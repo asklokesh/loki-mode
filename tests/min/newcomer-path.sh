@@ -588,4 +588,33 @@ const l = d.evaluateClaudeLogin(a.loggedIn, d.claudeSignInNote(a, process.env));
 has "RM6 doctor row: 30 days left stays a plain pass" "$r" "pass Claude CLI is logged in (subscription/OAuth login)"
 # RM6 end
 
+# ---- LAUNCH lane legs (#920) ----
+# The first surfaces say the same thing: loki --help, README.md, docs/QUICKSTART.md and docs/index.html lead with the two flows and the free doors, word for word
+# (the lines are FIRST_SCREEN in registry.ts), say Windows is not tested and to use WSL, and name nothing on the not-claimed list; every `loki` command they show
+# is one the registry knows, and the free doors' own help runs on this build.
+# Plants: edit one line in README.md; delete the Windows line from QUICKSTART.md; add "better than" to docs/index.html; rename app-proof in the registry.
+L920="$(cd "$ROOT/loki-ts" && bun -e 'import { FIRST_SCREEN } from "./src/cli/registry.ts"; console.log(FIRST_SCREEN.join("\n"))' 2>&1)"
+l920_help="$(cd "$FS" && bash "$ROOT/bin/loki" --help 2>&1 </dev/null)"
+l920_html="$(python3 -I -c 'import html,re,sys; t=open(sys.argv[1]).read(); t=re.sub(r"<(script|style)[^>]*>.*?</\1>","",t,flags=re.S); print(html.unescape(re.sub(r"<[^>]+>","",t)))' "$ROOT/docs/index.html")"
+l920_bad=""
+while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    plain="${l#- }"
+    grep -qF -- "$l" <<< "$l920_help" || l920_bad="$l920_bad [help lacks: $l]"
+    for f in README.md docs/QUICKSTART.md; do grep -qF -- "$l" "$ROOT/$f" || l920_bad="$l920_bad [$f lacks: $l]"; done
+    grep -qF -- "$plain" <<< "$l920_html" || l920_bad="$l920_bad [docs/index.html lacks: $plain]"
+done <<< "$L920"
+[ -n "$L920" ] && [ -z "$l920_bad" ] && ok "first surfaces: loki --help, README, QUICKSTART and docs/index.html carry the two flows, the free doors and the Windows line word for word" || bad "first surfaces differ:$l920_bad"
+l920_pat='better than|cheaper than|better or cheaper|company readiness|certified|certification|production deploy|organi[sz]ation knowledge|long goals|transformation'
+l920_claims="$(grep -n -i -E "$l920_pat" "$ROOT/README.md" "$ROOT/docs/QUICKSTART.md" "$ROOT/docs/index.html")$(grep -i -E "$l920_pat" <<< "$l920_help")"
+[ -z "$l920_claims" ] && ok "first surfaces: nothing from the not-claimed list (better or cheaper, production deploy, organisation knowledge, long goals, transformation, company readiness, certification)" || bad "a first surface makes a claim the launch does not: $l920_claims"
+# Every command the flows and doors show is run once on this build: its help exits 0 and names the command.
+l920_run_bad=""
+for c in $(grep -o 'loki [a-z][a-z-]*' <<< "$L920" | awk '{print $2}' | sort -u); do
+    o="$(cd "$FS" && LOKI_CONTROL=0 timeout 60 bash "$ROOT/bin/loki" "$c" --help 2>&1 </dev/null; echo "rc=$?")"
+    case "$o" in *"loki $c"*"rc=0") ;; *) l920_run_bad="$l920_run_bad [$c: ${o:0:80}]" ;; esac
+done
+[ -z "$l920_run_bad" ] && ok "first surfaces: every command the flows and free doors show (start, app-proof, verify-pr) runs on this build: its help names it and exits 0" || bad "a shown command does not run:$l920_run_bad"
+# ---- LAUNCH lane legs end ----
+
 finish

@@ -4,6 +4,19 @@ Your agent says done. Loki proves it: an autonomous coding agent that turns a ta
 
 [Website](https://www.autonomi.dev/) | [First hour](docs/QUICKSTART.md) | [Install guide](docs/INSTALLATION.md) | [User guide](docs/v10/GUIDE.md) | [CLI reference](docs/CLI-REFERENCE.md) | [Changelog](CHANGELOG.md)
 
+## Two ways in
+
+Two ways in:
+
+- An issue to a proven pull request: loki start owner/repo#123
+- An idea to a running app proved line by line: loki start "<idea>", then loki app-proof run (the hosted preview link is not built yet)
+
+Free doors, no model call: loki verify-pr owner/repo#123 checks any pull request in a container (needs Docker), and the loki-seal plugin refuses "done" while tests are red (Claude Code only).
+
+Windows: not tested; use WSL.
+
+An issue becomes a pull request with a signed receipt that says what was and was not proven ([what you get](#what-you-get)). An idea becomes an app that Loki starts from a clean checkout and uses once per acceptance line, with a recording per line ([docs/app-proof.md](docs/app-proof.md)). The pull request check is described in [Verify any pull request](#verify-any-pull-request), and the plugin in [packages/loki-seal](packages/loki-seal/README.md).
+
 <!-- generated:facts -->
 The npm badge above tracks the current release; see [CHANGELOG.md](CHANGELOG.md) for release notes.
 
@@ -80,7 +93,7 @@ A finished run prints a short block (Result, Files, Cost, Elapsed, Receipt and t
 
 ### Models, providers and local models
 
-Claude Code is the supported provider: the `claude` CLI, or, with only `ANTHROPIC_API_KEY`, the Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter, but no opencode run has been finished and priced yet, so treat it as unproven. codex, cline, aider and gemini were removed and exit 2 with a one-line migration message. To keep the Claude harness on OpenRouter or a local model, set `LOKI_MODEL_ROUTE=<kind>/<id>` (kinds: `openrouter`, `ollama`, `lmstudio`, `llamacpp`, `vllm`, `custom`) before `loki start`.
+Claude Code is the provider Loki runs on: the `claude` CLI, or, with only `ANTHROPIC_API_KEY`, the Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter, but no opencode run has been finished and priced yet, so treat it as unproven. codex, cline, aider and gemini were removed and exit 2 with a one-line migration message. To keep the Claude harness on OpenRouter or a local model, set `LOKI_MODEL_ROUTE=<kind>/<id>` (kinds: `openrouter`, `ollama`, `lmstudio`, `llamacpp`, `vllm`, `custom`) before `loki start`.
 
 ```bash
 LOKI_MODEL_ROUTE=ollama/qwen3-coder loki start prd.md
@@ -125,7 +138,7 @@ Optional:
 - opencode (`--provider opencode`, unproven), Ollama or an OpenRouter key for model routes.
 - Docker, to run Loki from the published image.
 
-macOS and Linux are supported.
+macOS and Linux are supported. Windows: not tested; use WSL.
 
 Loki sends no usage reports unless you turn them on with `loki telemetry on`.
 
