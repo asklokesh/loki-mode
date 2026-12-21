@@ -436,6 +436,13 @@ export interface RunChecks { items: CheckItem[]; items_cut?: number; disclosed: 
 /** GET /v1/runs/:source/:run/checks. */
 export const getRunChecks = (source: string, run: string): Promise<RunChecks> => get<RunChecks>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/checks`);
 
+/** One live preview made of a run's build (GET /v1/runs/:source/:run/previews). label is null when this machine did not sign its state. */
+export interface Preview {
+  id: string; state: string; signed: boolean; label: string | null; proven: boolean; why: string; host: string; url: string;
+  health: { status: string; code: string }; database: boolean; commit: string; created_at: string; removed_at: string | null;
+}
+export const getPreviews = (source: string, run: string): Promise<{ previews: Preview[] }> => get<{ previews: Preview[] }>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/previews`);
+
 /** Whether the run's branch merges into its target, from the run's merge-state.json (branch_merges) or the receipt's pr_base.branch_merges. */
 export interface MergeState { state: boolean | "unknown"; target: string; conflicts: string[]; behind: number | null }
 // Optional: today's server does not send it, and null means neither source recorded it.

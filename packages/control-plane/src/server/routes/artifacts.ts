@@ -7,6 +7,7 @@ import { join, sep } from "node:path";
 import { and, asc, eq, gt } from "drizzle-orm";
 import type { Context } from "hono";
 import { events, localRepos, runs } from "../../db/schema.ts";
+import { listPreviews } from "../../../../../loki-ts/src/ship/preview.ts";
 import type { RouteCtx } from "./index.ts";
 
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024;
@@ -62,6 +63,22 @@ export function mount(ctx: RouteCtx): void {
     const rows = db.select().from(events).where(and(eq(events.sourceId, source), eq(events.runId, run), gt(events.seq, after))).orderBy(asc(events.seq)).limit(limit + 1).all();
     const out = rows.slice(0, limit).map((r) => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }));
     return c.json({ events: out, next_after: out.length ? out[out.length - 1]?.seq ?? null : null, has_more: rows.length > limit });
+  });
+
+  // The live previews made of this run's build (<repo>/.loki/previews, #913 and #915), newest first. Loopback only, as the files are this machine's own. A state
+  // file this machine did not sign is listed as unsigned and its label is not repeated as Loki's.
+  act.get("/v1/runs/:source/:run/previews", (c) => {
+    if (!ctx.peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
+    const source = c.req.param("source"), run = c.req.param("run");
+    if (!known(source, run)) return c.json({ error: "run not found" }, 404);
+    const repo = db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
+    const mine = repo ? listPreviews(repo.p).filter((p) => p.state.run_id === run) : [];
+    return c.json({
+      previews: mine.map(({ state: s, signed }) => ({
+        id: s.id, state: s.state, signed, label: signed ? s.label : null, proven: signed && s.proven, why: signed ? s.why : "", host: s.host, url: s.url,
+        health: s.health, database: s.database !== null, commit: s.head_sha, created_at: s.created_at, removed_at: s.removed_at,
+      })),
+    });
   });
 
   // One allowlisted artifact file. Loopback peer only; a non-loopback bind never registers this route (act is detached).

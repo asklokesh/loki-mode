@@ -246,6 +246,7 @@ export async function recordPerformedDeploy(repoDir: string, recordPath: string,
       record_sha256: createHash("sha256").update(raw).digest("hex"), record_kid: str((rec.signature as Obj | undefined)?.kid),
       decision_id: decision && decision.decision === "allow" ? str(decision.id) : null,
       url: url && url.length <= 300 && /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[A-Za-z0-9._~\/-]*)?$/.test(url) ? url : null,
+      ...(str((rec.preview as Obj | undefined)?.label) ? { preview: str((rec.preview as Obj).label) } : {}),
       ...(rec.rollback_attempted === true ? { rollback: { exit: typeof rec.rollback_exit === "number" ? rec.rollback_exit : null, post_health: str(rec.post_rollback_health) } } : {}),
     };
     // signed only when the record it cites is signed by the local key and still verifies: a deploy with unsigned evidence never counts
@@ -325,7 +326,7 @@ export function deployLines(repoDir: string, changeId: string): string[] {
     const signed = !observed && key !== null && signatureHolds(d, (kid) => (kidOf(key) === kid ? key : undefined));
     const how = observed ? `observed (${clean(String(d.source).slice(9))}, not signed by Loki)` : signed ? "performed by Loki, signed" : "performed by Loki, UNSIGNED (not counted)";
     const rb = d.rollback && typeof d.rollback === "object" ? `; rollback exit ${clean((d.rollback as Obj).exit)}, health after ${clean((d.rollback as Obj).post_health)}` : "";
-    out.push(`  ${clean(d.environment)}: ${clean(d.status)} at ${clean(when(d))} (${how})${d.url ? ` ${clean(d.url)}` : ""}${rb}`);
+    out.push(`  ${clean(d.environment)}${d.preview ? ` (${clean(d.preview)})` : ""}: ${clean(d.status)} at ${clean(when(d))} (${how})${d.url ? ` ${clean(d.url)}` : ""}${rb}`);
   }
   return out;
 }

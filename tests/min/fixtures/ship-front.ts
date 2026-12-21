@@ -22,14 +22,15 @@ const mkEnv = (): NodeJS.ProcessEnv => ({ PATH: "/usr/bin", HOME: "/h", VERCEL_T
 const TOKENS = ["vt-secret", "ft-secret", "nt-secret", "wt-secret"];
 const holds = (env: NodeJS.ProcessEnv | undefined): boolean => env !== undefined && Object.values(env).some((v) => TOKENS.includes(String(v)));
 
-interface Calls { build: Array<{ rest: string[]; env: NodeJS.ProcessEnv }>; deploy: Array<{ args: string[]; env: NodeJS.ProcessEnv }>; ws: Array<[string, string]>; publish: number }
-const mk = (o: { buildRc?: number; wsRc?: number; deployRc?: number | number[]; worktrees?: Record<string, string>; ordered?: string[] } = {}): { calls: Calls; deps: Parameters<typeof runFront>[1] } => {
-  const calls: Calls = { build: [], deploy: [], ws: [], publish: 0 };
+interface Calls { preview: string[][]; build: Array<{ rest: string[]; env: NodeJS.ProcessEnv }>; deploy: Array<{ args: string[]; env: NodeJS.ProcessEnv }>; ws: Array<[string, string]>; publish: number }
+const mk = (o: { previewRc?: number; buildRc?: number; wsRc?: number; deployRc?: number | number[]; worktrees?: Record<string, string>; ordered?: string[] } = {}): { calls: Calls; deps: Parameters<typeof runFront>[1] } => {
+  const calls: Calls = { preview: [], build: [], deploy: [], ws: [], publish: 0 };
   let di = 0;
   return { calls, deps: {
     build: async (rest: string[], env: NodeJS.ProcessEnv) => { calls.build.push({ rest, env: { ...env } }); return o.buildRc ?? 0; },
     workspace: async (name: string, brief: string) => { calls.ws.push([name, brief]); return { rc: o.wsRc ?? 0, worktrees: o.worktrees ?? {}, ordered: o.ordered ?? [] }; },
     deploy: async (args: string[]) => { calls.deploy.push({ args, env: providerEnv({ PATH: "/usr/bin" }) }); const r = o.deployRc; return Array.isArray(r) ? (r[di++] ?? 0) : (r ?? 0); },
+    preview: async (args: string[]) => { calls.preview.push(args); return { rc: o.previewRc ?? 0, url: "https://x.example" }; },
     publish: async () => { calls.publish++; return 0; },
   } };
 };
@@ -51,6 +52,19 @@ const mk = (o: { buildRc?: number; wsRc?: number; deployRc?: number | number[]; 
   const { calls, deps } = mk({ buildRc: 7 });
   const { v, err } = await quiet(() => runFront(["--deploy", "fix"], deps, mkEnv()));
   chk("start --deploy: a build that exits 7 is not deployed and returns 7", v === 7 && calls.deploy.length === 0 && err.includes("start exited 7: not deploying"), [v, err]);
+}
+// #915: a preview is made of a build that is there but not proven; the run's own exit code stays the answer, and no other deploy runs
+for (const [buildRc, made] of [[0, 1], [6, 1], [1, 1], [2, 0], [4, 0], [130, 0]] as const) {
+  releaseHeldCredentials();
+  const { calls, deps } = mk({ buildRc });
+  const { v } = await quiet(() => runFront(["--deploy", "--destination", "preview", "an app"], deps, mkEnv()));
+  chk(`start --deploy --destination preview after a build that exits ${buildRc}: ${made ? "a preview is made" : "nothing is made"} and the start exits ${buildRc}`, v === buildRc && calls.preview.length === made && calls.deploy.length === 0, [v, calls.preview, calls.deploy]);
+}
+{
+  releaseHeldCredentials();
+  const { calls, deps } = mk({ buildRc: 6 });
+  const { v } = await quiet(() => runFront(["--deploy", "--destination", "production", "an app"], deps, mkEnv()));
+  chk("start --deploy --destination production after a build that exits 6 deploys nothing", v === 6 && calls.preview.length === 0 && calls.deploy.length === 0, [v, calls]);
 }
 // --github runs after a good deploy only
 {

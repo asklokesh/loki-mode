@@ -7,10 +7,11 @@ import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { holdDeployCredentials, providerEnv } from "./credentials.ts";
-import { authorizingReceipt, gate } from "./gate.ts";
+import { askTargetYes, authorizingReceipt, gate, noYes, targetOf, targetYes } from "./gate.ts";
 import { DEPLOY_HELP } from "./help.ts";
 import { commandOnPath, detectCicd, detectType, firstInstalledCommand, isDestructive, optionsForType, provenanceRoot, rollbackFor } from "./providers.ts";
 import { BOLD, clearProvenance, domainStep, GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, recordOnChange, RED, writeDeployRecord, writeProvenance, YELLOW } from "./record.ts";
+import type { PreviewResult } from "./preview.ts";
 
 export interface DeployOpts {
   dir: string; clip: boolean; execute: boolean; healthUrl: string; healthMatch: string; autoRollback: boolean;
@@ -192,7 +193,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
       return 1;
     }
   }
-  if (o.destination === "preview" || o.destination === "staging") {
+  if (o.destination === "staging") {
     if (command === "vercel --prod") execCmd = "vercel";
     else {
       err(`${RED}REFUSED: --destination ${o.destination} is not supported for: ${command}${NC}`);
@@ -228,6 +229,11 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
     }
   }
   const reasons = gate(dir, command, o.destination, env);
+  const target = targetOf(command, o.destination);
+  if (!targetYes(dir, target, env)) {
+    const what = `This deploy runs ${execCmd} with your own login at that host, for the commit the receipt proves.`;
+    if (reasons.length || !(await askTargetYes(dir, target, what, env))) reasons.push(noYes(target));
+  }
   if (reasons.length) {
     out("");
     err(`${RED}REFUSED: not deploying. The evidence gate did not pass.${NC}`);
@@ -391,6 +397,15 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
   return rc;
 }
 
+/** The live preview of a project: the deploy step for a build that may not be proven yet. The result carries the live address for what comes after it. */
+export async function runPreview(o: DeployOpts, env: NodeJS.ProcessEnv = process.env): Promise<PreviewResult> {
+  const type = detectType(o.dir);
+  if (type) return await (await import("./preview.ts")).createPreview(o.dir, type, o, env);
+  err(`${RED}REFUSED: no live preview was made.${NC}`);
+  err(`  - no project a host can run was found in ${o.dir} (package.json, a built index.html)`);
+  return { rc: 1, url: "", proven: false, state: null, record: "" };
+}
+
 /** `loki deploy [flags]`. Takes the deploy credentials out of the process environment before anything else runs. */
 export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   holdDeployCredentials(env);
@@ -400,9 +415,16 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
     const { runDeliveryStatus } = await import("../integrations/delivery.ts");
     return runDeliveryStatus(args.slice(1));
   }
+  if (args[0] === "previews" || args[0] === "down") {
+    const { printPreviews, removePreview } = await import("./preview.ts");
+    const dir = resolve(env["TARGET_DIR"] || ".");
+    if (args.length > (args[0] === "down" ? 2 : 1)) { err("Usage: loki deploy previews | loki deploy down <preview id or address>"); return 2; }
+    return args[0] === "down" ? removePreview(dir, args[1] ?? "", env) : printPreviews(dir, env);
+  }
   const o = parseDeployArgs(args, env);
   if ("done" in o) return o.done;
   if ("error" in o) { err(o.error); return o.code; }
+  if (o.execute && o.destination === "preview") return (await runPreview(o, env)).rc;
   const cicd = detectCicd(o.dir);
   const type = detectType(o.dir);
   if (cicd) {

@@ -3,7 +3,7 @@
 // the current stage lit, what it is doing now from the live event stream, promised and spend so far, and Stop. Everything drawn comes from the run
 // detail, its events and stream, its checks and the piece of work; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ackWork, continueRun, deleteRun, getDecisions, getRunChecks, getRunDetail, getWorkItem, HttpError, publishRun, stopRun, unackWork, type CheckItem, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ackWork, continueRun, deleteRun, getDecisions, getPreviews, getRunChecks, getRunDetail, getWorkItem, HttpError, publishRun, stopRun, unackWork, type CheckItem, type Preview, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, statusSentence, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, holdCause, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
@@ -17,7 +17,7 @@ import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
 import { useStartWatch, type StartWatch } from "../lib/data";
 import { Steer } from "./Steer";
-import { DeliveryCard, GitHubCard, type PublishAction } from "./GitHubCard";
+import { DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in Verify and the label is computed from them) and the words for what can check each line. */
@@ -48,10 +48,16 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
   const [events, setEvents] = useState<RunEvent[] | null>(null);
   const [eventsCut, setEventsCut] = useState(false);
   const [checks, setChecks] = useState<RunChecks | null>(null);
+  const [previews, setPreviews] = useState<readonly Preview[]>([]);
   const [work, setWork] = useState<WorkItem | null>(null);
   const [dec, setDec] = useState<RunDecisions | null>(null);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
-  useEffect(() => { setD(null); setErr(null); setEvents(null); setChecks(null); setWork(null); setDec(null); }, [source, run]);
+  useEffect(() => { setD(null); setErr(null); setEvents(null); setChecks(null); setWork(null); setDec(null); setPreviews([]); }, [source, run]);
+  useEffect(() => {
+    let live = true;
+    getPreviews(source, run).then((x) => { if (live) setPreviews(x.previews); }).catch(() => { if (live) setPreviews([]); }); // an older server, or one on another machine
+    return () => { live = false; };
+  }, [source, run, tick]);
   useEffect(() => {
     let live = true;
     getRunDetail(source, run).then((x) => { if (live) { setD(x); setErr(null); } }).catch((e: Error) => { if (live) setErr(e.message); });
@@ -105,7 +111,7 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
   const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
   if (!r) return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
   const base = workView ? (s: RunSection): string => href.work(workView.work.change_id ?? workView.work.id, s) : undefined;
-  return <RunPage r={r} d={d} err={err} section={section} back={back} onGone={onGone} events={events} eventsCut={eventsCut} checks={checks} work={work} checking={workView?.checking ?? false} decisions={dec}
+  return <RunPage r={r} d={d} err={err} section={section} back={back} onGone={onGone} events={events} eventsCut={eventsCut} previews={previews} checks={checks} work={work} checking={workView?.checking ?? false} decisions={dec}
     caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
 }
 
@@ -150,9 +156,9 @@ function fileOfRaw(raw: string, plain: string): string | null {
 /** caps: what this Hub can do (canDo draws a control that cannot succeed as disabled, with the reason). base: tab addresses (the work page keeps
  *  them on #work/<id>). workPage: this is the latest attempt of the work page, so the newer-attempt banner is never drawn and the earlier attempts
  *  and total cost are. onStarted: a start from this page began a run (the work page reads the work again and shows the new attempt in place). */
-export function RunPage({ r, d, err, section, back, onGone, events = null, eventsCut = false, checks = null, work = null, checking = false, decisions = null, caps = null, base, workPage = false, onStarted, newer: arrived = false, onSeen }: {
+export function RunPage({ r, d, err, section, back, onGone, events = null, eventsCut = false, previews = [], checks = null, work = null, checking = false, decisions = null, caps = null, base, workPage = false, onStarted, newer: arrived = false, onSeen }: {
   r: RunDetail | RunRow; d: RunDetail | null; err: string | null; section: RunSection; back: React.ReactNode; onGone: () => void;
-  events?: RunEvent[] | null; eventsCut?: boolean; checks?: RunChecks | null; work?: WorkItem | null; checking?: boolean; decisions?: RunDecisions | null;
+  events?: RunEvent[] | null; eventsCut?: boolean; previews?: readonly Preview[]; checks?: RunChecks | null; work?: WorkItem | null; checking?: boolean; decisions?: RunDecisions | null;
   caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void; newer?: boolean; onSeen?: WorkView["onSeen"];
 }) {
   const [decAbsent, setDecAbsent] = useState(false);
@@ -304,6 +310,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
           <>
             <Actions r={r} d={d} running={false} reason={reason} items={items} holding={holding} why={why} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} briefPr={prOpen && !(r.issue_ref ?? "").trim() ? safeHttpsHref(prNow) : null} />
             {d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={next === "publish"} /> : null}
+            <PreviewCard previews={previews} />
             <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} />
             {tl}
             <Disclosed rest={rest} openHref={to("open")} />

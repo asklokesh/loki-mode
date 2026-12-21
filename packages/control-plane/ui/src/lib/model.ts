@@ -380,7 +380,7 @@ export function signedLine(x: KindFact): string {
   const d = x.f.data ?? {};
   if (x.kind === "decision") return `Policy decision: ${field(d, "decision") || "recorded"} for ${field(d, "action") || "an action"}`;
   if (x.kind === "approval") return `Approval: ${field(d, "decision") || "recorded"} by ${field(d, "approver") || "someone"} for ${field(d, "action") || "an action"}`;
-  if (x.kind === "deploy") return `Deploy ${field(d, "status") || "recorded"}${field(d, "environment") ? ` in ${field(d, "environment")}` : ""}`;
+  if (x.kind === "deploy") return `Deploy ${field(d, "status") || "recorded"}${field(d, "environment") ? ` in ${field(d, "environment")}` : ""}${field(d, "preview") ? ` (${field(d, "preview")})` : ""}`;
   return `Linked ${field(d, "rel") || "item"}: ${field(d, "ref") || field(d, "url")}`;
 }
 /** What an unsigned entry claims to be. Never the word for the signed thing alone: an unsigned approval is a claim, not an approval. */

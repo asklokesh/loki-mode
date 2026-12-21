@@ -1,6 +1,6 @@
 // The On GitHub card: whether the branch merges into its target (the run's merge field) and the pull request's state (GET /v1/pr-state, which
 // records only open, merged or closed). New file: the card reads two sources the rest of the detail does not, and draws nothing it was not told.
-import type { Delivery, MergeState, PrStateEntry } from "../api";
+import type { Delivery, MergeState, Preview, PrStateEntry } from "../api";
 import { ago, hostOf, notOpenedPlain, PUSH_FAILED, safeHttpsHref } from "../lib/model";
 import { prNumber, shortSha } from "../lib/detail";
 import { CopyCommand } from "./CheckItems";
@@ -65,6 +65,34 @@ export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head
       {!publish.can && publish.whyNot ? <p className="note">{publish.whyNot}</p> : null}
       {publish.msg ? <p className={`msg${publish.msg.bad ? " bad" : ""}`} role="status">{publish.msg.t}</p> : null}
       {delivery?.publish_command ? <><p className="note">Or from a terminal in the repository:</p><CopyCommand cmd={delivery.publish_command} /></> : null}
+    </div>
+  );
+}
+
+/** The live previews made of this run's build, newest first: the label, whether it is still there, and how to remove it. A preview of an unproven build says so
+ *  before its link. Nothing was made: no card. */
+export function PreviewCard({ previews }: { previews: readonly Preview[] }) {
+  if (previews.length === 0) return null;
+  return (
+    <div className="card">
+      <h3>Live preview</h3>
+      {previews.map((p) => {
+        const safe = safeHttpsHref(p.url), live = p.state === "live";
+        return (
+          <div key={p.id}>
+            <div className="gh">
+              <span className={`dot${p.proven && live ? "" : live ? " i" : " b"}`} />
+              <span>
+                <b>{p.label ? `${p.label.charAt(0).toUpperCase()}${p.label.slice(1)}.` : "This preview's record is not signed by this machine."}</b> {p.why}{" "}
+                {live ? `On ${p.host}, a preview and not production.` : p.state === "removed" ? `Removed ${p.removed_at ? ago(p.removed_at) : ""}.` : `State: ${p.state}.`}
+              </span>
+              <span className="dim">{live && safe ? <a href={safe} target="_blank" rel="noopener noreferrer">Open on {hostOf(safe)}</a> : null}</span>
+            </div>
+            <p className="note">Commit <span className="mono">{shortSha(p.commit)}</span>, made {ago(p.created_at)}. Address: {p.health.status}{p.health.code ? ` (HTTP ${p.health.code})` : ""}. {p.database ? "It has its own database, deleted with it." : "It has no database."}</p>
+            {p.state !== "removed" ? <CopyCommand cmd={`loki deploy down ${p.id}`} /> : null}
+          </div>
+        );
+      })}
     </div>
   );
 }

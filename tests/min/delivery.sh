@@ -21,6 +21,9 @@
 #   D11. a hand-written or badly signed receipt never links a deploy; a VERIFIED one does.
 #   D10. LOKI_CHANGE_ID is honoured only when a run of that Change sealed the commit; otherwise ignored with one line and the receipt rule applies.
 #   D7. `loki status` prints exactly as before when no deploy is recorded for the run's Change, and adds the deploys when one is.
+#   D17 (#913, #915). a live preview: an unproven build gets a preview labelled "preview of an unproven build" on its link page, in its statement and in its
+#       record, with its own database made and removed with it; a failed deploy leaves no database; an address that does not answer is not called live;
+#       `loki deploy down` removes only what a file signed by this machine names; no secret or database address is shown or kept.
 # Planted defects (each reverted; each turned the named legs red; rerun on the final HEAD):
 #   Q1 delivery.ts statusOfRecord: always "succeeded": the D3 failed, rolled back and health legs.
 #   Q2 delivery.ts recordPerformedDeploy: sign whenever this machine holds a key: the D2 hand-written unsigned record leg.
@@ -56,6 +59,12 @@ BIN="$T/bin"; mkdir -p "$BIN"
 cat > "$BIN/vercel" <<'SH'
 #!/usr/bin/env bash
 [ "${1:-}" = rollback ] && { echo "rolled back"; exit 0; }
+[ "${1:-}" = remove ] && { echo "remove=$*" >> "${STUB_ARGS_LOG:-/dev/null}"; exit "${STUB_RM_RC:-0}"; }
+if [ "${1:-}" = --yes ] && [ -n "${STUB_SITE:-}" ]; then # a preview: what was uploaded becomes what the stand-in link serves
+    rm -rf "$STUB_SITE"; mkdir -p "$STUB_SITE"; cp -R . "$STUB_SITE/"; echo "folder=$(basename "$PWD")" >> "${STUB_ARGS_LOG:-/dev/null}"
+    echo "args=$*" >> "${STUB_ARGS_LOG:-/dev/null}"; echo "building with $5 https://inspect.example/build" >&2
+    [ "${STUB_RC:-0}" = 0 ] && echo "$STUB_LINK"; exit "${STUB_RC:-0}"
+fi
 echo "token=${VERCEL_TOKEN:-none}" >> "${STUB_ENV_LOG:-/dev/null}"
 echo "args=$*" >> "${STUB_ARGS_LOG:-/dev/null}"
 echo "Deploying (stub)"; exit "${STUB_RC:-0}"
@@ -72,11 +81,23 @@ esac
 [ -f "$f" ] && { cat "$f"; exit 0; }
 exit 1
 SH
-chmod +x "$BIN/vercel" "$BIN/gh"
+cat > "$BIN/neon" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "${STUB_NEON_LOG:-/dev/null}"
+case "$1 $2" in
+  "projects create") [ "${STUB_NEON_RC:-0}" = 0 ] || { echo "ERROR: project limit reached" >&2; exit "$STUB_NEON_RC"; }
+     printf '{"project":{"id":"quiet-moon-%s","name":"%s"},"connection_uris":[{"connection_uri":"postgresql://app:pw-of-this-preview@db.example/neondb?sslmode=require"}]}\n' "$(wc -l < "$STUB_NEON_LOG" | tr -d ' ')" "$4" ;;
+  "projects delete") exit "${STUB_NEON_RM_RC:-0}" ;;
+  *) exit 9 ;;
+esac
+SH
+chmod +x "$BIN/vercel" "$BIN/gh" "$BIN/neon"
 export PATH="$BIN:$PATH" STUB_GH_LOG="$T/gh.log"
 : > "$STUB_GH_LOG"
 gh_calls() { wc -l < "$STUB_GH_LOG" | tr -d ' '; }
 
+# the person's yes for each deploy target the legs use (policy.sh covers asking for it and a target without one)
+YES="$(for t in vercel-production vercel-staging vercel-preview; do printf '%s"%s":{"by":"tester","at":"2026-12-21T09:00:00Z"}' "${sep:-}" "$t"; sep=,; done)"
 # a nextjs repo with one commit; Loki's own .loki folder is ignored as it is in a real run, so a sealed run leaves the tree clean
 mkrepo() {
     local r="$T/repo-$1"
@@ -84,6 +105,7 @@ mkrepo() {
     printf '{"dependencies":{"next":"14"}}\n' > "$r/package.json"; printf 'x\n' > "$r/public/a.txt"
     git -C "$r" add -A && git -C "$r" commit -qm init
     mkdir -p "$r/.loki"; printf '*\n' > "$r/.loki/.gitignore"
+    printf '{"deploy_targets":{%s}}\n' "$YES" > "$r/.loki/policies.json"
     printf '%s' "$r"
 }
 # sealrun <repo> <change_id> [ok|hand|badsig]: a Loki run whose receipt sealed HEAD. ok: a receipt `loki verify` reads VERIFIED (signed with this
@@ -173,7 +195,7 @@ printf '{"v":1,"seq":0,"ts":"2026-12-09T10:00:00Z","run":"change-policy","type":
 run "$R"; S="$(stream "$R")"
 [ "$(jf data.change_id <<< "$S")|$(jf data.decision_id <<< "$S")" = "chg-run|$(printf '%064d' 1)" ] && ok "D2 with no LOKI_CHANGE_ID the Change comes from the sealed run's receipt and decision_id from the deploy's policy decision" || bad "D2 policy chain: $(jf data.change_id <<< "$S") $(jf data.decision_id <<< "$S")"
 # the same chain with the real policy engine: check.js records the deploy decision (as the deploy gate asks it) on the same Change
-R="$(mkrepo d2real)"; H="$(git -C "$R" rev-parse HEAD)"; sealrun "$R" chg-real; printf '{"actions":{"deploy":"allow"}}' > "$R/.loki/policies.json"
+R="$(mkrepo d2real)"; H="$(git -C "$R" rev-parse HEAD)"; sealrun "$R" chg-real; printf '{"actions":{"deploy":"allow"},"deploy_targets":{%s}}' "$YES" > "$R/.loki/policies.json"
 (cd "$R" && env -i PATH="$PATH" HOME="$HOME" LOKI_PROJECT_DIR="$R" LOKI_POLICY_RECORD=1 node "$ROOT/src/policies/check.js" pre_deployment "{\"action\":\"deploy\",\"subject\":\"$H\"}" >/dev/null 2>&1)
 DID="$(sed -n 's/.*"type":"policy.decided".*"id":"\([0-9a-f]\{64\}\)".*/\1/p' "$R/.loki/policy/events.jsonl" | sed -n '1p')"
 DCID="$(sed -n 's/.*"type":"policy.decided".*"change_id":"\([^"]*\)".*/\1/p' "$R/.loki/policy/events.jsonl" | sed -n '1p')"
@@ -181,7 +203,7 @@ run "$R"; S="$(stream "$R")"
 [ -n "$DID" ] && [ "$(jf data.decision_id <<< "$S")|$(jf data.change_id <<< "$S")|$DCID" = "$DID|chg-real|chg-real" ] && ok "D2 a decision check.js recorded is the deploy's decision_id, and the decision and the deploy name the same Change" || bad "D2 real decision: did=$DID dcid=$DCID event=$(jf data <<< "$S")"
 # D8: no policy file, no LOKI_CHANGE_ID: the commit a sealed run produced is recorded on that run's Change; a malformed override is ignored
 R="$(mkrepo d8)"; sealrun "$R" chg-d8; run "$R"; S="$(stream "$R")"
-[ ! -e "$R/.loki/policies.json" ] && [ "$(jf data.change_id <<< "$S")" = chg-d8 ] && ok "D8 no policy file and no LOKI_CHANGE_ID: the deploy of a commit a sealed run produced is on that run's Change" || bad "D8 receipt link: $(jf data <<< "$S") err $ERR"
+[ ! -e "$R/.loki/policy" ] && [ "$(jf data.change_id <<< "$S")" = chg-d8 ] && ok "D8 no policy file and no LOKI_CHANGE_ID: the deploy of a commit a sealed run produced is on that run's Change" || bad "D8 receipt link: $(jf data <<< "$S") err $ERR"
 R="$(mkrepo d8b)"; sealrun "$R" chg-d8b; run "$R" LOKI_CHANGE_ID='bad id!'; S="$(stream "$R")"
 [ "$(jf data.change_id <<< "$S")" = chg-d8b ] && ok "D8 a LOKI_CHANGE_ID that fails the change id format is not used; the receipt's Change is" || bad "D8 bad override: $(jf data <<< "$S")"
 # D9: a deploy record for a commit no run produced (a deploy of something Loki did not build): nothing recorded, one line saying why, the writer exits 0, even
@@ -350,7 +372,7 @@ fx="$(cd "$T" && bun "$ROOT/tests/min/fixtures/ship-front.ts" "$ROOT" 2>&1)"
 while IFS= read -r l; do
     case "$l" in "PASS: "*) ok "${l#PASS: }" ;; "FAIL: "*) bad "${l#FAIL: }" ;; "") ;; *) bad "ship-front: $l" ;; esac
 done <<< "$fx"
-[ "$(grep -c '^PASS: ' <<< "$fx")" -ge 17 ] || bad "ship-front: fewer than 17 legs ran"
+[ "$(grep -c '^PASS: ' <<< "$fx")" -ge 24 ] || bad "ship-front: fewer than 24 legs ran"
 # start --deploy through the real command: the flag checks run before any build
 out="$(cd "$T" && bun "$LOKI_TS_ENTRY" start --deploy --health-url notaurl x 2>&1)"; rc=$?
 [ "$rc" = 2 ] && has "D15 start --deploy --health-url notaurl is refused with exit 2 before the build" "$out" "--health-url must be an http or https URL" || bad "D15 start flag check: rc $rc $out"
@@ -377,5 +399,57 @@ R="$(mkrepo d16e)"; sealrun "$R" chg-d16e; run "$R" CANARY=1
 R="$(mkrepo d16f)"; sealrun "$R" chg-d16f; run "$R" STUB_RC=0
 [ "$RC" = 0 ] && grep -q '"signature"' "$R"/.loki/deploys/*.json && grep -q "public/.well-known/loki-provenance.json" <<< "$OUT" && grep -q '"signature"' "$R/public/.well-known/loki-provenance.json" && [ -z "$(git -C "$R" status --porcelain)" ] \
     && ok "D16 the deploy record and the provenance doc are signed, and the provenance doc leaves the tree clean for the next deploy" || bad "D16 signed record: rc $RC"
+
+# ---- D17 (#913, #915). A live preview with its own database: made, looked at, removed ----
+# the stand-in for the live link: serves what the vercel stub was given, or 500 when STUB_SITE/down exists
+export STUB_SITE="$T/site" STUB_NEON_LOG="$T/neon.log" STUB_ARGS_LOG="$T/pv.args"
+: > "$STUB_NEON_LOG"; : > "$STUB_ARGS_LOG"
+cat > "$T/site.ts" <<'TS'
+import { existsSync, writeFileSync } from "node:fs";
+const site = process.env.STUB_SITE!;
+const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (r) => {
+  if (existsSync(`${site}.down`)) return new Response("no", { status: 500 });
+  if (existsSync(`${site}.wall`)) return new Response("sign in", { status: 401 });
+  const p = new URL(r.url).pathname, f = Bun.file(`${site}/public${p}`);
+  return p === "/" ? new Response("the app") : f.exists().then((y) => (y ? new Response(f) : new Response("none", { status: 404 })));
+} });
+writeFileSync(process.argv[2]!, String(s.port));
+TS
+bun "$T/site.ts" "$T/site.port" & SITE_PID=$!
+for _ in $(seq 1 50); do [ -s "$T/site.port" ] && break; sleep 0.1; done
+export STUB_LINK="http://127.0.0.1:$(cat "$T/site.port")"
+mkapp() { local r; r="$(mkrepo "$1")"; printf 'export const url = process.env.DATABASE_URL;\n' > "$r/db.js"; printf 'SECRET=never-ship\n' > "$r/.env"; printf '.env\n' > "$r/.gitignore"; git -C "$r" add -A && git -C "$r" commit -qm app; printf '%s' "$r"; }
+pvstate() { cat "$1"/.loki/previews/pv-*.json; }
+R="$(mkapp d17)"; run "$R" DEST=preview "${HE[@]}"; d17="$OUT$ERR"; PV="$(sed -n 's/.*loki deploy down \(pv-[0-9a-f-]*\).*/\1/p' <<< "$OUT" | sed -n 1p)"
+[ "$RC" = 0 ] && grep -q "Live preview:.* $STUB_LINK" <<< "$OUT" && grep -q "Label: preview of an unproven build. Not VERIFIED: no Loki run of this commit has a receipt." <<< "$OUT" && grep -q "Host: Vercel" <<< "$OUT" && grep -q "Health: it answers (HTTP 200)" <<< "$OUT" \
+    && ok "D17 a build with no receipt gets a live preview; the statement says it is a preview of an unproven build and names the host, the address and the health result" || bad "D17 unproven preview: rc $RC $(mask "$OUT") $ERR"
+has "D17 the link page served with the preview carries the label" "$(cat "$STUB_SITE/public/.well-known/loki-preview.html" 2>&1)" "preview of an unproven build"
+grep -q "Link page to share: $STUB_LINK/.well-known/loki-preview.html" <<< "$OUT" && ok "D17 the link page to share is the one the preview serves" || bad "D17 link page: $OUT"
+[ "$(sed -n 1p "$STUB_NEON_LOG")" = "projects create --name loki-preview-$PV --output json" ] && grep -q 'args=--yes -e DATABASE_URL=postgresql://app:pw-of-this-preview@' "$STUB_ARGS_LOG" && ok "D17 the preview gets a database of its own, given to the app as DATABASE_URL" || bad "D17 database: $(cat "$STUB_NEON_LOG") $(cat "$STUB_ARGS_LOG")"
+[ -n "$PV" ] && ! grep -q 'pw-of-this-preview' <<< "$d17" && ! grep -rq 'pw-of-this-preview' "$R/.loki" && ok "D17 the database address and password are in no output, state or record" || bad "D17 the database address leaked"
+[ ! -e "$STUB_SITE/.env" ] && [ ! -e "$STUB_SITE/.loki" ] && [ -f "$STUB_SITE/db.js" ] && ok "D17 what ships is the commit: no .env and no .loki folder" || bad "D17 shipped: $(ls -A "$STUB_SITE")"
+[ -z "$(git -C "$R" status --porcelain)" ] && ok "D17 the project's own tree is left clean" || bad "D17 tree: $(git -C "$R" status --porcelain)"
+v="$(cd "$R" && bun "$LOKI_TS_ENTRY" engine10 verify "$(ls "$R"/.loki/deploys/*.json | sed -n 1p)" 2>&1)"; rc=$?
+[ "$rc" = 2 ] && grep -q "verdict: UNCHECKED" <<< "$v" && grep -q "preview: preview of an unproven build" <<< "$v" && grep -q "address: $STUB_LINK" <<< "$v" && ok "D17 loki verify on the record states the label, host, address and health, and never says VERIFIED" || bad "D17 verify: rc $rc $v"
+o="$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy down "$PV" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && grep -q "projects delete quiet-moon-1" "$STUB_NEON_LOG" && grep -q "remove=remove ${STUB_LINK#http://} --yes" "$STUB_ARGS_LOG" && ok "D17 loki deploy down removes the preview and its database, by the names the signed state holds" || bad "D17 down: rc $rc $o"
+has "D17 loki deploy previews lists it as removed" "$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy previews 2>&1)" "$PV  removed"
+R="$(mkapp d17v)"; sealrun "$R" chg-d17v; run "$R" DEST=preview "${HE[@]}"
+[ "$RC" = 0 ] && grep -q "Label: preview of a VERIFIED build" <<< "$OUT" && [ "$(cd "$R" && bun "$LOKI_TS_ENTRY" engine10 verify "$(ls "$R"/.loki/deploys/*.json | sed -n 1p)" 2>&1 | sed -n 2p)" = "verdict: VERIFIED" ] && ok "D17 a preview of a VERIFIED build says that, and its record verifies" || bad "D17 proven: rc $RC $(mask "$OUT") $ERR"
+R="$(mkapp d17f)"; : > "$STUB_NEON_LOG"; run "$R" DEST=preview STUB_RC=3 "${HE[@]}"
+[ "$RC" = 3 ] && grep -q "projects delete" "$STUB_NEON_LOG" && grep -q '"state": "failed"' <<< "$(pvstate "$R")" && [ ! -d "$R/.loki/deploys" ] && ok "D17 a deploy the host refuses leaves no database behind and is not called a preview" || bad "D17 failed deploy: rc $RC $(cat "$STUB_NEON_LOG") $ERR"
+R="$(mkapp d17n)"; run "$R" DEST=preview STUB_NEON_RC=1 "${HE[@]}"
+[ "$RC" = 1 ] && grep -q "project limit reached" <<< "$ERR" && ok "D17 no database, no preview: the provider's reason is shown" || bad "D17 neon refusal: rc $RC $ERR"
+R="$(mkapp d17d)"; : > "$STUB_SITE.down"; run "$R" DEST=preview "${HE[@]}"; rm -f "$STUB_SITE.down"
+[ "$RC" = 4 ] && grep -q "it does not answer (last status 500)" <<< "$OUT" && ! grep -q "Live preview:" <<< "$OUT" && ok "D17 an address that does not answer is not called a live preview (exit 4)" || bad "D17 down link: rc $RC $OUT"
+R="$(mkapp d17w)"; : > "$STUB_SITE.wall"; run "$R" DEST=preview "${HE[@]}"; rm -f "$STUB_SITE.wall"
+grep -q "the host asks for a sign-in first (HTTP 401)" <<< "$OUT" && ok "D17 a sign-in wall of the host is named as that" || bad "D17 wall: rc $RC $OUT"
+# a state file nobody here signed names a database: nothing is removed
+F="$(ls "$R"/.loki/previews/pv-*.json)"; sed -i.bak 's/quiet-moon-[0-9]*/the-real-database/' "$F"; rm -f "$F.bak"; : > "$STUB_NEON_LOG"; : > "$STUB_ARGS_LOG"
+o="$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy down "$(basename "$F" .json)" 2>&1)"; rc=$?
+[ "$rc" = 1 ] && [ ! -s "$STUB_NEON_LOG" ] && [ ! -s "$STUB_ARGS_LOG" ] && grep -q "Nothing was removed" <<< "$o" && ok "D17 an edited state file removes nothing: neither host is called" || bad "D17 edited state: rc $rc $o $(cat "$STUB_NEON_LOG")"
+R="$(mkrepo d17s)"; : > "$STUB_NEON_LOG"; run "$R" DEST=preview "${HE[@]}"
+[ "$RC" = 0 ] && [ ! -s "$STUB_NEON_LOG" ] && grep -q "none: the app reads no database address" <<< "$OUT" && ok "D17 an app that reads no database address gets none, and the statement says so" || bad "D17 no database: rc $RC $OUT"
+kill "$SITE_PID" 2>/dev/null; wait "$SITE_PID" 2>/dev/null
 
 finish
