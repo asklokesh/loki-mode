@@ -1130,6 +1130,37 @@ check "set v2: one repository is at most 5%, and the built file says how far the
 check "set v2: test B's issues are correct changes in neither half" test "$(cu2b '(len(ids["issues"]), len(ids["issues"] & (ids["dev"] | ids["heldout"])), len(ids["dev"] & ids["heldout"]))')" = "(10, 0, 0)"
 check "set v2: the agreement of the two people is written with its kappa" test "$(cu2b '(b["agreement"]["double_labelled"] > 0, b["agreement"]["share"] is not None, b["agreement"]["kappa"] is not None)')" = "(True, True, True)"
 
+# SOURCES OF SET V2 (GitHub issue 940; benchmarks/sets/collect.py), with a made-up gh: one usable pull request, one merged before the cutoff, one by a bot, one
+# with no test and one reverted. Only the first becomes a candidate; its patch holds no test file, and its suite and labels are left for a person.
+# Planted fault: code_part() returns the whole diff (the no-test leg fails).
+mkdir -p "$CU/col"
+cat > "$CU/col/gh" <<'GHPY'
+#!/usr/bin/env python3
+import json, sys
+a = " ".join(sys.argv[1:])
+
+
+def pr(n, merged="2026-08-01T00:00:00Z", who="User", files=("src/a.py", "tests/test_a.py")):
+    return {"number": n, "title": f"Fix {n}", "mergedAt": merged, "baseRefOid": "b" * 40, "mergeCommit": {"oid": str(n) * 40}, "author": {"__typename": who, "login": "x"},
+            "files": {"totalCount": len(files), "nodes": [{"path": f} for f in files]},
+            "closingIssuesReferences": {"nodes": [{"number": 90 + n, "title": "It breaks", "body": "words", "repository": {"nameWithOwner": "o/r"}}]}}
+
+
+if "graphql" in a:
+    print(json.dumps({"data": {"repository": {"pullRequests": {"nodes": [pr(1), pr(2, "2026-06-01T00:00:00Z"), pr(3, who="Bot"), pr(4, files=("src/a.py",)), pr(5)]}}}}))
+elif "search/commits" in a:
+    print(json.dumps({"items": [{"commit": {"message": "Revert it\n\nThis reverts commit " + "5" * 40}}, {"commit": {"message": "Fix 1"}}]}))
+elif "search/issues" in a:
+    print(json.dumps({"items": []}))
+else:
+    print("diff --git a/src/a.py b/src/a.py\n+code\ndiff --git a/tests/test_a.py b/tests/test_a.py\n+TEST_TEXT")
+GHPY
+chmod +x "$CU/col/gh"
+printf '{"checker_model": "m", "checker_cutoff": "2026-06-30", "repositories": [{"repo": "o/r", "language": "python", "service": false, "monorepo": false, "usable": true}]}\n' > "$CU/col/c.json"
+COLLECT_GH="$CU/col/gh" python3 -I benchmarks/sets/collect.py pulls --candidates "$CU/col/c.json" --out "$CU/col/out" --pause 0 > "$CU/col/log" 2>&1
+check "set v2 sources: a pull request merged before the cutoff, by a bot, with no test or reverted later is left out" test "$(python3 -I -c 'import json; print([(c["id"], c["issue"], c["full_suite"], c["labels"]) for c in json.load(open("'"$CU"'/col/out/pool.json"))["cases"]])')" = "[('o-r-1', 'o/r#91', None, None)]"
+check "set v2 sources: the patch holds the code alone and the tests are named, never copied" test "$(grep -c '^diff' "$CU/col/out/patches/o-r-1.patch")" = 1 -a -z "$(grep -r TEST_TEXT "$CU/col/out")"
+
 # GATE C2 AND THE DEFAULT LABEL (GitHub issue 939): the default version and the page's sentence follow RESULTS.json. A copy of the engine's constant and page.
 # Planted fault: label_gate_problems() returns [] (the three legs that expect a failure pass nothing and fail).
 CG="$T/custody-gate"; mkdir -p "$CG/benchmarks/sets" "$CG/loki-ts/src/engine10" "$CG/docs"; git -C "$CG" init -q
