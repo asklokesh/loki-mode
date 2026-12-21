@@ -490,7 +490,7 @@ export async function sessionChildMain(): Promise<never> {
   const { resolveAdapter } = await import("../runner/providers.ts");
   const provider = (process.env["LOKI_E10_PROVIDER"] ?? "claude") as Parameters<typeof resolveAdapter>[0];
   const iteration = process.env["LOKI_ITERATION"] ?? "0", cwd = process.cwd();
-  const adapter = resolveAdapter(provider);
+  const adapter = await resolveAdapter(provider);
   const brief = process.env["LOKI_E10_BRIEF_FILE"] ? readFileSync(process.env["LOKI_E10_BRIEF_FILE"], "utf8") : process.env["LOKI_E10_BRIEF"] ?? "";
   const session = await adapter.start(cwd, brief, [], { tier: process.env["LOKI_E10_TIER"] ?? "development", mainLoop: true }, sandboxOfThisProcess());
   let end: Extract<AdapterEvent, { type: "ended" }> | null = null;

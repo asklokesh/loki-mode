@@ -1,5 +1,5 @@
 // opencode provider for the Bun runner and engine10 (mirrors providers/opencode.sh).
-//   opencode run --auto [-m provider/model] --format json [--session id] [LOKI_OPENCODE_FLAGS...] <prompt>
+//   opencode run --auto [-m provider/model] --format json --print-logs --log-level ERROR [--session id] [LOKI_OPENCODE_FLAGS...] <prompt>
 // Verified flags (opencode 1.18.9): `run` takes the prompt positionally,
 // --auto auto-approves permissions, -m takes "provider/model", --format json
 // prints one event a line with the tokens each step used. Claude stays the
@@ -14,7 +14,7 @@ import { run as shellRun } from "../util/shell.ts";
 import { effortArgv } from "../providers/model_routes.ts";
 import { GUIDANCE_BASE_NOTE, GUIDANCE_FILE_CAP, GUIDANCE_LEAD, PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
 import { createAdapter } from "./agent_adapter.ts";
-import { neutralizeEngineMarkers } from "./retry_class.ts";
+import { neutralizeEngineMarkers, usageLimitOf } from "./retry_class.ts";
 import type { AdapterEvent, AdapterTurn, AdapterTurnResult, AgentAdapter } from "./types.ts";
 
 /** Pure argv builder so the invocation shape is unit-testable without spawning. */
@@ -26,7 +26,7 @@ export function buildOpencodeArgv(prompt: string, env: Record<string, string | u
   const model = (env["LOKI_OPENCODE_MODEL"] ?? "").trim();
   if (model.length > 0) argv.push("-m", model);
   argv.push(...effortArgv("opencode", model, "development", env)); // LOKI_EFFORT -> --variant (catalog-clamped)
-  argv.push("--format", "json"); // one JSON event a line: text, tool calls, tokens, the session id
+  argv.push("--format", "json", "--print-logs", "--log-level", "ERROR"); // one JSON event a line: text, tool calls, tokens, the session id; its errors on stderr
   if (resumeId) argv.push("--session", resumeId);
   for (const tok of (env["LOKI_OPENCODE_FLAGS"] ?? "").split(/\s+/)) if (tok.length > 0) argv.push(tok);
   argv.push(`${PROVIDER_COMMIT_HYGIENE}\n\n${prompt}`);
@@ -76,9 +76,31 @@ export function opencodeLine(line: string): { events: AdapterEvent[]; text?: str
   return { ...id, events: [] };
 }
 
+/** opencode asks its model again for as long as the provider refuses (2 s, doubling to 30 s, with no end) and says so only in its log. A turn whose model
+ *  names a usage limit twice, or fails this many times in a row, is ended with the provider's own words as the cause. */
+const MODEL_ERRORS_IN_A_ROW = 10;
+/** The provider's words in one line of opencode's error log about the session's own model call; null for any other line. */
+export function opencodeModelError(line: string): string | null {
+  if (!/ message="stream error" /.test(line) || / small=true /.test(line)) return null;
+  const m = / error\.error="((?:[^"\\]|\\.)*)"/.exec(line);
+  return m ? redactSecrets(m[1]!.replace(/^[A-Za-z_]+Error: /, "")).slice(0, 500) : null;
+}
+
 export async function opencodeTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
-  let sessionId: string | undefined, rest = "", output = "";
-  const errors: string[] = [];
+  let sessionId: string | undefined, rest = "", errRest = "", output = "", refusedInARow = 0;
+  const errors: string[] = [], other: string[] = [], gaveUp = new AbortController();
+  const readError = (line: string): void => {
+    const why = opencodeModelError(line);
+    if (why === null) {
+      if (line.trim() !== "" && !line.startsWith("timestamp=")) other.push(neutralizeEngineMarkers(line));
+      return;
+    }
+    refusedInARow++;
+    const limited = usageLimitOf({ exit: 1, stderrTail: why }) !== null;
+    if (gaveUp.signal.aborted || refusedInARow < (limited ? 2 : MODEL_ERRORS_IN_A_ROW)) return;
+    errors.push(`${why} (the model call failed ${refusedInARow} times in a row)`);
+    gaveUp.abort();
+  };
   const add = (text: string): void => { output += `${output && !output.endsWith("\n") ? "\n" : ""}${text}`; };
   const read = (line: string): void => {
     if (line.trim() === "") return;
@@ -90,13 +112,19 @@ export async function opencodeTurn(call: AdapterTurn): Promise<AdapterTurnResult
     sessionId = got.sessionId ?? sessionId;
     if (got.text !== undefined) add(got.text);
     if (got.error) errors.push(got.error);
+    if (got.events.length > 0) refusedInARow = 0;
     for (const e of got.events) call.emit?.(e);
     process.stdout.write("\n"); // the watcher outside reads any byte as a sign of life; opencode itself is silent until it ends
   };
   const prompt = call.resumeId ? call.prompt : opencodeBaseGuidance(call.cwd) + call.prompt;
   const r = await shellRun(buildOpencodeArgv(prompt, process.env, call.resumeId), {
     cwd: call.cwd,
-    ...(call.signal ? { signal: call.signal } : {}),
+    signal: call.signal ? AbortSignal.any([call.signal, gaveUp.signal]) : gaveUp.signal,
+    onStderr: (chunk) => {
+      const lines = (errRest + chunk).split("\n");
+      errRest = lines.pop() ?? "";
+      lines.forEach(readError);
+    },
     onStdout: (chunk) => {
       const lines = (rest + chunk).split("\n");
       rest = lines.pop() ?? "";
@@ -104,8 +132,9 @@ export async function opencodeTurn(call: AdapterTurn): Promise<AdapterTurnResult
     },
   });
   read(rest);
-  const err = [neutralizeEngineMarkers(r.stderr).trimEnd(), ...errors].filter(Boolean).join("\n");
-  return { exitCode: r.exitCode === 0 && errors.length > 0 && output.trim() === "" ? 1 : r.exitCode, output: err ? `${err}\n${output}` : output, ...(sessionId ? { sessionId } : {}) };
+  readError(errRest);
+  const err = [...other, ...errors].join("\n"), failed = gaveUp.signal.aborted || (errors.length > 0 && output.trim() === "");
+  return { exitCode: failed ? 1 : r.exitCode, output: err ? `${err}\n${output}` : output, ...(sessionId ? { sessionId } : {}) };
 }
 
 /** opencode: any model behind an OpenAI-style or Anthropic-style endpoint. It has no sandbox of its own. */

@@ -44,7 +44,7 @@ import { adapterEventsOf, consumeSdkStream, createTurnMeter, meterOn, type StopR
 import { writeSessionId } from "./session_resume.ts";
 import { createTrimHook } from "./trim.ts";
 import { createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds, hostGuardConfig, type HostGuardConfig } from "./host_guard.ts";
-import { credentialStorePaths } from "../util/credential_env.ts";
+import { credentialStorePaths, untrackedSecretFiles } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { getVersion } from "../version.ts";
 import { fenceEnabled, fencedDenyRules, harnessOutputs, stateDenyRules } from "../util/config_fence.ts";
@@ -100,7 +100,7 @@ export function mergeDisallowedTools(policy: string[] | undefined, stageCsv: str
 // Resolve a provider name to its adapter. Mirrors loader.sh:25
 // (load_provider) -- validates name, then dispatches to the per-provider
 // builder. Throws on unknown name (loader.sh:29).
-export function resolveAdapter(name: ProviderName): AgentAdapter {
+export async function resolveAdapter(name: ProviderName): Promise<AgentAdapter> {
   const guardCwd = process.env["LOKI_TARGET_DIR"] ?? process.cwd();
   if (name !== "claude" && hostGuardRequired(guardCwd)) {
     throw new Error(`host command guard is required, but provider '${name}' has no enforced PreToolUse hook`);
@@ -118,9 +118,9 @@ export function resolveAdapter(name: ProviderName): AgentAdapter {
       // see selectClaudeInvokerKind for the precedence. Decision is extracted to
       // a pure helper so the release-safety rollback can be unit-tested without
       // constructing/spawning a provider.
-      return selectClaudeInvokerKind(process.env) === "sdk"
-        ? claudeSdkAdapter()
-        : claudeCliAdapter();
+      if (selectClaudeInvokerKind(process.env) === "sdk") return claudeSdkAdapter();
+      await ensureClaudeHelpCache(); // the CLI's capabilities are read from its own help
+      return claudeCliAdapter();
     case "opencode":
       return opencodeAdapter();
     default: {
@@ -630,14 +630,19 @@ export function sessionIsolationTier(provider: string, env: Readonly<Record<stri
 /** #291: Claude Code's native Bash sandbox for a worker session, from isolationTier. off, or auto on a host without it: undefined, so nothing is sent.
  *  Otherwise enabled, failIfUnavailable always true (a session that cannot be sandboxed is refused, never run unconfined: auto already fell back
  *  above, with its reason printed), no escape for the model (allowUnsandboxedCommands false), the run-owned scratch ($LOKI_SCRATCH) writable, and
- *  the user's credential stores (util/credential_env.ts credentialStorePaths) plus the guard config folder unreadable to sandboxed commands (the
+ *  the user's credential stores (util/credential_env.ts credentialStorePaths), the checkout's own untracked secret files (.env and the like) and the guard config folder unreadable to sandboxed commands (the
  *  folder unwritable too). Shape: SandboxSettings in @anthropic-ai/claude-agent-sdk sdk.d.ts (Options.sandbox, and the sandbox key of the --settings JSON). */
 export function osSandboxSettings(env: Readonly<Record<string, string | undefined>> = process.env, cwd?: string, guardDir?: string, avail?: SandboxProbe): SandboxSettings | undefined {
   if (containerAsked(env)) return undefined; // #828: inside a container session the container is the boundary; Claude Code's OS sandbox is not sent
   const t = isolationTier("claude", env, avail);
   if (t.tier !== "process with OS sandbox" && !t.refuse) return undefined;
-  const scratch = env["LOKI_SCRATCH"], denied = [...credentialStorePaths(env as NodeJS.ProcessEnv, cwd), ...(guardDir ? [guardDir] : [])];
+  const scratch = env["LOKI_SCRATCH"], denied = [...credentialStorePaths(env as NodeJS.ProcessEnv, cwd), ...(cwd ? untrackedSecretFiles(cwd) : []), ...(guardDir ? [guardDir] : [])];
   return { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { ...(scratch ? { allowWrite: [scratch] } : {}), denyRead: denied, ...(guardDir ? { denyWrite: [guardDir] } : {}) } };
+}
+/** Bun loads .env by itself and stops, with no message, when it may not read it; a session whose sandbox hides one tells bun not to look. */
+export function hiddenEnvFileEnv(sandbox: SandboxSettings | undefined, env: Readonly<Record<string, string | undefined>> = process.env): Record<string, string> {
+  const hidden = (sandbox?.filesystem?.denyRead ?? []).some((p) => /\/\.env[^/]*$/.test(p));
+  return hidden ? { BUN_OPTIONS: `${env["BUN_OPTIONS"] ?? ""} --no-env-file`.trim() } : {};
 }
 /** SESSION-SECRETS item 2: Read and Edit deny rules for the credential stores (and the guard config folder), for an engine10 session on both routes.
  *  Read rules cover the Read, Grep and Glob tools; a Bash command naming one is refused by the command guard's credential rule (validate-bash.sh). */
@@ -796,7 +801,7 @@ export async function claudeTurn(call: AdapterTurn): Promise<AdapterTurnResult> 
   const _callTimeoutMs = providerCallTimeoutMs(process.env);
   const r = await shellRun(argv, {
     cwd: call.cwd,
-    env: { ...otelPassthroughEnv(process.env), ...cavemanEnv, ...modelRouteEnv(process.env), ...engine10CacheTtlEnv(process.env), ...autoMemoryEnv(process.env, memory !== undefined) },
+    env: { ...otelPassthroughEnv(process.env), ...cavemanEnv, ...modelRouteEnv(process.env), ...engine10CacheTtlEnv(process.env), ...autoMemoryEnv(process.env, memory !== undefined), ...hiddenEnvFileEnv(sandbox) },
     timeoutMs: _callTimeoutMs,
     ...(onStdin ? { input: prompt } : {}),
     ...(call.signal ? { signal: call.signal } : {}),
@@ -1194,6 +1199,7 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
       complexity: process.env["DETECTED_COMPLEXITY"] ?? process.env["LOKI_COMPLEXITY"],
       allowHaiku: process.env["LOKI_ALLOW_HAIKU"] === "true",
     });
+    Object.assign(env, hiddenEnvFileEnv(extra.sandbox));
     if (extra.settings?.autoMemoryDirectory) delete env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; // TASK MEMORY: a session with Loki's task memory drops an inherited off switch; every other session's env is unchanged
     for (const [k, v] of Object.entries(extra.authEnv ?? {})) if (env[k] === undefined) env[k] = v; // user-settings auth and proxy env, never over a value the process has
 
@@ -1297,7 +1303,7 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
       ...(meter ? { onTurn: meter.onTurn } : {}), // BARE-SESSION meter
       ...(process.env["LOKI_E10_STAGE"] ? { onSessionId: (id: string) => writeSessionId(call.cwd, process.env["LOKI_ITERATION"] ?? "0", { sessionId: id }) } : {}),
     });
-    captured = res.capturedText;
+    captured = structured !== undefined ? JSON.stringify(structured) : res.capturedText;
     sessionId = res.refusedNoFallback ? undefined : res.sessionId; // a refusal sits in that session's history: never resumed
     // MW-2: engine10 reads this id to resume the session later. Best-effort; a miss only means a fresh fix session.
     if (process.env["LOKI_E10_STAGE"]) writeSessionId(call.cwd, process.env["LOKI_ITERATION"] ?? "0", res);

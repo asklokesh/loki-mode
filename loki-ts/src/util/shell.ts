@@ -20,6 +20,7 @@ export type ShellOpts = {
   signal?: AbortSignal; // abort: SIGTERM, then SIGKILL after 2s (same as a timeout)
   onFirstStdout?: () => void; // fires once when the first stdout byte arrives (a throwing callback is ignored)
   onStdout?: (text: string) => void; // each decoded stdout chunk as it arrives (a throwing callback is ignored)
+  onStderr?: (text: string) => void; // the same for stderr
   silenceMs?: number; // NO-DEFAULT-BUDGET: stop the process after this long with no stdout or stderr byte; a non-finite timeoutMs implies cmdSilenceS()
   input?: string; // #827: written to the child's stdin, then closed (no input: stdin is not connected, as before)
 };
@@ -148,7 +149,7 @@ export async function run(
       // v7.77.0 (W77-D LOW): bounded read so a runaway child cannot OOM the
       // parent. Timeout behavior above is preserved -- the cap is independent.
       readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, opts.onFirstStdout, quiet || opts.onStdout ? (text) => { touch(); opts.onStdout?.(text); } : undefined),
-      quiet ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stderr).text(),
+      quiet || opts.onStderr ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, (text) => { touch(); opts.onStderr?.(text); }) : new Response(proc.stderr).text(),
       proc.exited,
     ]);
     return { stdout, stderr, exitCode, ...(timedOut ? { timedOut: true } : {}), ...(silent ? { silent: true } : {}) };
