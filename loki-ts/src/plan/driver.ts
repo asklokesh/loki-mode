@@ -651,7 +651,12 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         d.out(`loki: program ${progId}: round ${n}: fix parts ${specs.map((s) => s.id).join(", ")} (parts that did not land)\n`);
       } else {
         const n = p.rec.waves.length + 1;
-        if (rg.takeSteer(o.repoDir, p, n, env) !== null) d.out(`loki: program ${progId}: operator direction recorded for round ${n}\n`);
+        if (rg.takeSteer(o.repoDir, p, n, env) !== null) {
+          d.out(`loki: program ${progId}: operator direction recorded for round ${n}\n`);
+          const now = applyAnswers(p); // a direction can change a line too, and the round about to be planned has to see it
+          for (const t of now.said) say(t);
+          if (now.changed) { planAgain(); continue; }
+        }
         const first = n === 1, open = goalLines(p.rec).filter((l) => l.state === "open" && !l.drop);
         let depth = p.rec.plan?.depth ?? null;
         if (first && !depth) { depth = await planDepth({ repoDir: o.repoDir, runDir: jdir, goal, lines: goalLines(p.rec), job: p.rec.reading?.job ?? null, repos: known().map((r) => r.name), files: g(o.repoDir, ["ls-files"]).split("\n").filter(Boolean).length }, env); say(`plan depth: ${depth.level} (${depth.reason})`); }
