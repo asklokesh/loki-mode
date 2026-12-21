@@ -5,6 +5,7 @@
 //     - name: lint                       (or name + run)
 //       run: bun run lint
 // Fail closed: a check that exits non-zero, times out, cannot spawn, or a checks block that cannot be parsed, fails the gate.
+import { checkCommand } from "../runner/container_check.ts";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { inScope, loadStandardsPacks, readPackSnapshot, safeRelative, standardsConfigured, STANDARDS_REPORTED_ONLY, stdText, STD_LIMITS, type PackLoad } from "./knowledge.ts";
@@ -92,7 +93,8 @@ async function runOne(c: SkillCheck, cwd: string, timeoutMs: number): Promise<st
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // detached = own process group, so the timeout can kill backgrounded grandchildren too.
-    const proc = Bun.spawn({ cmd: ["sh", "-c", c.run], cwd, env: skillCheckEnv(), stdout: "pipe", stderr: "pipe", stdin: "ignore", detached: true });
+    const at = checkCommand("sh", ["-c", c.run], { cwd, env: skillCheckEnv(), timeoutMs });
+    const proc = Bun.spawn({ cmd: [at.cmd, ...at.args], cwd, env: at.env, stdout: "pipe", stderr: "pipe", stdin: "ignore", detached: true });
     const pid = proc.pid;
     const expired = new Promise<"timeout">((res) => { timer = setTimeout(() => { killGroup(pid, "SIGKILL"); try { proc.kill("SIGKILL"); } catch { /* exited */ } res("timeout"); }, timeoutMs); });
     const done = Promise.all([readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, 65536), readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, 65536), proc.exited]);

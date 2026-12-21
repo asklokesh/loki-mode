@@ -6,6 +6,7 @@
 //   1. /opt/homebrew/bin/python3.12  (macOS, required by chromadb / sentence-transformers)
 //   2. python3.12 on PATH
 //   3. python3 on PATH (fallback for distros where 3.12 is the system default)
+import { checkCommand } from "../runner/container_check.ts";
 import { commandExists, run } from "./shell.ts";
 import type { ShellResult } from "./shell.ts";
 import { accessSync, constants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -381,11 +382,11 @@ function spawnPytest(pythonBin: string, repoDir: string, timeoutMs: number, extr
     try { root = realpathSync(repoDir); } catch { /* spawn will report it */ }
     // Pin rootdir/confcutdir to the tree and the ini to the tree's own (sealed) config, so no parent-dir
     // ini or conftest.py is ever loaded; none in the tree means an empty config.
-    const res = spawnSync(pythonBin, ["-m", "pytest", "-p", "no:cacheprovider", "--rootdir", root, "--confcutdir", root,
+    const at = checkCommand(pythonBin, ["-m", "pytest", "-p", "no:cacheprovider", "--rootdir", root, "--confcutdir", root,
       "-c", pytestConfigFor(root), "-o", "xfail_strict=true", "-rX", ...(withJunit ? [`--junitxml=${junit}`] : []), ...extra], {
-      cwd: repoDir, encoding: "utf8", timeout: timeoutMs,
-      env: { ...tokenFreeEnv(), PYTHONDONTWRITEBYTECODE: "1", PYTHONPYCACHEPREFIX: pycPrefix },
+      cwd: repoDir, env: { ...tokenFreeEnv(), PYTHONDONTWRITEBYTECODE: "1", PYTHONPYCACHEPREFIX: pycPrefix }, ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     });
+    const res = spawnSync(at.cmd, at.args, { cwd: repoDir, encoding: "utf8", timeout: timeoutMs, env: at.env });
     if (withJunit) { try { junitXml = readFileSync(junit, "utf8"); } catch { junitXml = undefined; } }
     return { res, junitXml };
   } finally {

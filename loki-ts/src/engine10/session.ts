@@ -17,13 +17,13 @@ import { passedTwice, recordSessionCost, resultCostPath, spendNow, tokensUnmeasu
 import { hooks } from "./hooks.ts";
 import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
 import type { AdapterEvent, AdapterSandbox } from "../runner/types.ts";
-import { opencodeAccess } from "../runner/provider_opencode.ts";
-import { egressDown, egressPlan, egressUp, registryEnv } from "../runner/container_network.ts";
+import { egressDown, egressPlan, egressUp, modelAddress, registryEnv } from "../runner/container_network.ts";
+import { dockerClientEnv, runLabel } from "../runner/container_check.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
 import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
-import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
@@ -242,26 +242,27 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
       const cwd = resolve(o.cwd ?? process.cwd()), flags = sandboxHardeningFlags();
       if (typeof flags === "string") throw new Error(`container session refused: ${flags}`); // the run start refused this already; never started with less
       const name = `loki-session-${(o.sessionId ?? "s").replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 40)}-${randomUUID().slice(0, 8)}`, provider = o.provider ?? "claude", image = sandboxImage(o.env);
-      const access = provider === "claude" ? null : opencodeAccess({ ...process.env, LOKI_OPENCODE_MODEL: o.env["LOKI_OPENCODE_MODEL"] }); // the person's own settings, for the model this call runs
-      if (access && "why" in access) throw new Error(`container session refused: ${access.why}`);
-      const egress = access ? egressUp(name, egressPlan(access.endpoint, cwd), image) : null, logins = access ? egressPlan(access.endpoint, cwd).logins : [];
-      const masks = ownedTempDir("loki-mask-", o.env);
-      if (!masks) throw new Error("container session refused: no private folder for the files it must not see");
+      const access = containerAccess(provider, provider === "claude" ? o.env : { ...process.env, LOKI_OPENCODE_MODEL: o.env["LOKI_OPENCODE_MODEL"] }); // the person's own settings, for the model this call runs
+      if ("why" in access) throw new Error(`container session refused: ${access.why}`);
+      const plan = egressPlan(access, cwd), egress = egressUp(name, plan, image), logins = plan.logins;
+      const model = access.gateway && access.addressIn ? access.addressIn(modelAddress(egress.proxy)) : {};
       let child: ChildProcess;
       try {
-        const plan = containerRunArgv({ image, name, cwd, uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, hardening: flags, mounts: [...containerMounts(cwd, o.env), ...containerMasks(cwd, masks), ...(o.extra ?? [])], env: { ...gitIdentity(cwd, o.env), ...o.env }, provider,
-          ...(access ? { given: { ...access.env, ...registryEnv(logins, egress!.proxy) }, network: egress!.args } : {}), ...(o.entry ? { entry: o.entry } : {}) });
-        child = spawn("docker", plan.argv, { env: plan.clientEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-        if (plan.dropped.length > 0) containerDropped.set(child, plan.dropped);
+        const masks = ownedTempDir("loki-mask-", o.env);
+        if (!masks) throw new Error("container session refused: no private folder for the files it must not see");
+        const run = containerRunArgv({ image, name, cwd, uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, hardening: flags, mounts: [...containerMounts(cwd, o.env), ...containerMasks(cwd, masks), ...(o.extra ?? [])], env: { ...gitIdentity(cwd, o.env), ...o.env }, provider,
+          given: { ...access.env, ...model, ...registryEnv(logins, egress.proxy), LOKI_ISOLATION: "container" }, network: egress.args, ...(o.entry ? { entry: o.entry } : {}) });
+        child = spawn("docker", run.argv, { env: run.clientEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+        if (run.dropped.length > 0) containerDropped.set(child, run.dropped);
         // killGroupWithGrace signals the docker client, which passes the signal on; a client killed outright would leave the container, so every end removes
         // it by name, synchronously: this listener runs before the runner's own "close", so the fence restore and work recovery never race a live container
         child.on("exit", () => {
-          spawnSync("docker", ["rm", "-f", name], { env: plan.clientEnv, stdio: "ignore", timeout: 30000 });
-          if (egress) containerRefused.set(child, egressDown(name));
+          spawnSync("docker", ["rm", "-f", name], { env: run.clientEnv, stdio: "ignore", timeout: 30000 });
+          containerRefused.set(child, egressDown(name));
           rmSync(masks, { recursive: true, force: true });
         });
       } catch (e) {
-        if (egress) egressDown(name);
+        egressDown(name);
         throw e;
       }
       return child;
@@ -284,7 +285,7 @@ export const CONTAINER_LOKI = "/opt/loki-mode/loki-ts/dist/loki.js"; // docker/D
 const CONTAINER_TMP = "/tmp"; // a tmpfs in the container: HOME and TMPDIR (Claude Code's own state, caches); gone with the container
 /** The names a container session receives (a strict allowlist at this tier, on top of childEnv's secret filter): Loki's own settings, Claude Code's
  *  settings and login, git identity, locale and terminal. Never PATH, HOME or TMPDIR from this machine, never a toolchain variable that names a host
- *  path, and never a package-registry credential (the proxy that would inject those outside the boundary is not built yet). A LOKI_ value that is a
+ *  path, and never a package-registry credential (the proxy outside adds those, container_network.ts). A LOKI_ value that is a
  *  path outside every mount is dropped: the container cannot see it. */
 const CONTAINER_ENV = /^(LOKI_[A-Z0-9_]+|CLAUDE_CODE_[A-Z0-9_]+|MAX_THINKING_TOKENS|MAX_MCP_OUTPUT_TOKENS|BASH_(DEFAULT|MAX)_TIMEOUT_MS|DISABLE_[A-Z0-9_]+|GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|LANG|LC_ALL|LC_CTYPE|TERM|NO_COLOR|FORCE_COLOR|TZ)$/;
 export type ContainerMount = { src: string; dst: string; ro: boolean };
@@ -326,8 +327,8 @@ const within = (p: string, dir: string): boolean => p === dir || p.startsWith(di
  *  are inputs). Values never appear in argv: every passed name is `--env NAME` and its value sits in the client's environment, which docker reads.
  *  Fixed: --rm, --init (signals reach the session child, zombies are reaped), a unique --name and the loki.session label, no tty, stdin closed, the
  *  shared hardening flags, a read-only root with a tmpfs at /tmp (HOME and TMPDIR), the person's own uid and gid (files stay theirs), no Docker socket and
- *  no home mount. Network: the bridge for a Claude session, network (container_network.ts: an internal network whose only way out is the filtering proxy) for
- *  any other agent. given: what an agent other than Claude Code needs to reach its model (provider_opencode.ts opencodeAccess); it gets no login of Claude's. */
+ *  no home mount. network: container_network.ts, an internal network whose only way out is the filtering proxy; none when it is not given. given: what the
+ *  agent needs to reach its model (providers.ts containerAccess), over anything of the same name in the environment; no agent gets another's login. */
 export function containerRunArgv(o: { image: string; name: string; cwd: string; uid: number; gid: number; hardening: string[]; mounts: ContainerMount[]; env: NodeJS.ProcessEnv; provider?: string; given?: Record<string, string>; network?: string[]; entry?: string[] }): { argv: string[]; clientEnv: NodeJS.ProcessEnv; names: string[]; dropped: string[] } {
   const inMount = (v: string): boolean => o.mounts.some((m) => within(v, m.dst)), names: string[] = [], dropped: string[] = [];
   const claude = (o.provider ?? "claude") === "claude", auth: NodeJS.ProcessEnv = { ...(claude ? userAuthSettings(o.env).env : {}), ...o.env, ...o.given };
@@ -338,12 +339,11 @@ export function containerRunArgv(o: { image: string; name: string; cwd: string; 
     names.push(k);
   }
   names.sort();
-  const clientEnv: NodeJS.ProcessEnv = { PATH: process.env["PATH"], HOME: process.env["HOME"] };
-  for (const k of ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"]) if (process.env[k]) clientEnv[k] = process.env[k];
+  const clientEnv = dockerClientEnv();
   for (const k of names) clientEnv[k] = auth[k];
   for (const m of o.mounts) if (/[,\n]/.test(m.src)) throw new Error(`container session refused: a mounted path holds a comma or newline: ${m.src}`);
-  const argv = ["run", "--rm", "--init", "--name", o.name, "--label", "loki.session=1", ...o.hardening, "--read-only", "--tmpfs", `${CONTAINER_TMP}:rw,exec,nosuid,nodev,size=2g,mode=1777`,
-    "--user", `${o.uid}:${o.gid}`, ...(o.network ?? ["--network", "bridge"]), "--workdir", o.cwd,
+  const argv = ["run", "--rm", "--init", "--name", o.name, "--label", "loki.session=1", "--label", runLabel(o.env), ...o.hardening, "--read-only", "--tmpfs", `${CONTAINER_TMP}:rw,exec,nosuid,nodev,size=2g,mode=1777`,
+    "--user", `${o.uid}:${o.gid}`, ...(o.network ?? ["--network", "none"]), "--workdir", o.cwd,
     ...o.mounts.flatMap((m) => ["--mount", `type=bind,src=${m.src},dst=${m.dst}${m.ro ? ",readonly" : ""}`]),
     "--env", `HOME=${CONTAINER_TMP}`, "--env", `TMPDIR=${o.env["LOKI_SCRATCH"] && inMount(o.env["LOKI_SCRATCH"]) ? o.env["LOKI_SCRATCH"] : CONTAINER_TMP}`, "--env", `${IN_SESSION_CONTAINER_ENV}=1`, ...names.flatMap((k) => ["--env", k]),
     "--entrypoint", "bun", o.image, ...SAFE_BUN_FLAGS, ...(o.entry ?? [CONTAINER_LOKI, "engine10", "session"])];

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { cleanupSessionScratch, createSessionScratch, killGroup, ownedProcesses, scratchSessionEnv, withScratchMarker, type ScratchCleanup, type SessionScratch } from "../../runner/worker_proc.ts";
 import { plainTestEnv } from "../../util/check_result.ts";
+import { checksInContainer } from "../../runner/container_check.ts";
 import { treeFingerprint } from "../../util/anti_loop.ts";
 import { snapshotDiff } from "../../e10ext/treeswap.ts";
 import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts";
@@ -31,7 +32,7 @@ const off = (v: string | undefined): boolean => /^(0|off|false|no)$/i.test((v ??
 const num = (v: string | undefined, d: number): number => { const n = Number((v ?? "").trim()); return (v ?? "").trim() !== "" && Number.isFinite(n) && n > 0 ? n : d; };
 export const proveOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_PROVE"] ?? "").trim()); // off by default (2026-11-16 wrap-up); LOKI_E10_PROVE=1 turns the stage on
 /** The runs the prove stage owns. Every other run (a text goal, opencode, the opt-out) never sees this stage, its notes, its budget or its receipt key. */
-export const proveScope = (provider: string, o: Partial<Record<string, Obj>>, env: NodeJS.ProcessEnv = process.env): boolean => provider === "claude" && o.intake?.source === "issue" && proveOn(env);
+export const proveScope = (provider: string, o: Partial<Record<string, Obj>>, env: NodeJS.ProcessEnv = process.env): boolean => provider === "claude" && o.intake?.source === "issue" && proveOn(env) && !checksInContainer(env); // its scripts start servers this machine then looks for, which a container's checks cannot show
 /** The stage runs, and seal requires its record, when implement ended done (any other exit is already below VERIFIED). */
 export const proveApplies = (provider: string, o: Partial<Record<string, Obj>>, env: NodeJS.ProcessEnv = process.env): boolean => proveScope(provider, o, env) && o.implement?.exit === "done" && o.intake?.already_satisfied !== true;
 /** The stage's own budget (listing, prover session, head pass, base pass), held back from implement and added to a sized run cap. */

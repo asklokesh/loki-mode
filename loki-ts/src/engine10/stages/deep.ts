@@ -131,6 +131,7 @@ export async function runFullSuite(ctx: RunContext, signal: AbortSignal, opts: D
     if (reused) { checks.push(reused); continue; } // FULL-SUITE-REUSE: the disclosure is the check's own reused field; a NOT PROVEN line would cap every reused run
     const started = Date.now();
     const r = await run([spec.cmd, ...spec.args], {
+      check: true,
       cwd: ctx.repoDir,
       timeoutMs: opts.fullSuiteTimeoutMs ?? fullSuiteMs(),
       env: suiteEnv(opts.path),

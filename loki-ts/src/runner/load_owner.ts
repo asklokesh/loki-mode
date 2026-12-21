@@ -4,6 +4,7 @@
 //      a base-only dependency or tool-missing error ("Cannot find module 'dep'", "command not found") is non-reproduction unless head names it too;
 //  (b) no changed file is named in the error output (path, or module stem such as `from calc import`);
 //  (c) the check is not a Wall test or a task-relevant test (callers pass `protect`), and its target file is not itself new or edited.
+import { checkCommand } from "./container_check.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -118,8 +119,9 @@ export async function runOnBase(i: LoadOwnerInput, dir: string): Promise<string 
   const sub = (s: string): string => s.split(i.repoDir).join(dir);
   const stop = AbortSignal.any([i.signal, AbortSignal.timeout(i.timeoutMs ?? 60_000)]);
   try {
-    const proc = Bun.spawn([sub(i.cmd), ...i.args.map(sub)], {
-      cwd: sub(i.cwd ?? i.repoDir), stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true, env: { ...plainTestEnv(), ...(i.env ?? {}) }, // FC-69; // detached: its own process group, killed as a group on a cut
+    const cwd = sub(i.cwd ?? i.repoDir), at = checkCommand(sub(i.cmd), i.args.map(sub), { cwd, env: { ...plainTestEnv(), ...(i.env ?? {}) }, timeoutMs: i.timeoutMs ?? 60_000 }); // FC-69
+    const proc = Bun.spawn([at.cmd, ...at.args], {
+      cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true, env: at.env, // // detached: its own process group, killed as a group on a cut
     });
     let tail = ""; const rs = [proc.stdout, proc.stderr].map((x) => x.getReader());
     const pumps = rs.map(async (r) => { const d = new TextDecoder(); for (;;) { const c = await r.read().catch(() => ({ done: true, value: undefined })); if (c.done) return; tail = (tail + d.decode(c.value, { stream: true })).slice(-65536); } });

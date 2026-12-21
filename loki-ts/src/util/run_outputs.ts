@@ -639,6 +639,8 @@ export function policyFile(repoDir: string, env: NodeJS.ProcessEnv = process.env
  *  file in force (its sha256, or that none was set), and what confines its sessions (claude_flags.ts runIsolation, read from the environment they are
  *  started with). `loki answer` resumes the blocked run itself, and its run.resumed event carries the answer and answer_sha256. */
 export interface RanUnder { actor: string | null; actor_proof: Actor["proof"]; policy_revision: string | null; policy: string; isolation: string; network: string; push: string;
+  /** Where the model's login is, in words: held outside the session, or inside it and why. */
+  model_login: string;
   /** #898: what built the run and where its code was sent. isolation_tier is `isolation` under the name the statement uses; endpoint is a host, or "unknown". */
   adapter: string; adapter_version: string; model: string; endpoint: string; isolation_tier: string; label_definition_version: number;
   /** The models that answered the run's sessions (their cost events' answered_by); on the receipt only, and absent when no agent said. */
@@ -649,7 +651,7 @@ export function ranUnder(repoDir: string, provider: string, env: NodeJS.ProcessE
   let policy: string | null = null;
   if (pf) { try { policy = createHash("sha256").update(readFileSync(pf)).digest("hex"); } catch { /* unreadable: leave null */ } }
   const a = actorOf(repoDir, policy, env), i = runIsolation({ ...env, LOKI_PROVIDER: provider });
-  return { actor: a.who, actor_proof: a.proof, policy_revision: policy, policy: policyWords(policy), isolation: i.isolation, network: i.network, push: i.push, ...adapterIdentity(provider, env), model, isolation_tier: i.isolation, label_definition_version: LABEL_DEFINITION_VERSION, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" as const } : {}) };
+  return { actor: a.who, actor_proof: a.proof, policy_revision: policy, policy: policyWords(policy), isolation: i.isolation, network: i.network, push: i.push, model_login: i.model_login, ...adapterIdentity(provider, env), model, isolation_tier: i.isolation, label_definition_version: LABEL_DEFINITION_VERSION, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" as const } : {}) };
 }
 /** The same facts as the line a run prints when it starts. */
 export const identityLine = (r: Pick<RanUnder, "adapter" | "adapter_version" | "model" | "endpoint" | "label_definition_version">): string =>
