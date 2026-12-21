@@ -128,11 +128,11 @@ loki modernize rollback billing_tax --target staging
 loki modernize status
 ```
 
-Run these in the repository. A cut-over is `loki deploy --execute` of the
-transformation's branch with one setting changed (`SLICE_BILLING_TAX=new`), so
+Run these in the repository. A cut-over is `loki deploy --execute` of the newest
+proven commit of the transformation's branch with one setting changed (`SLICE_BILLING_TAX=new`), so
 the receipt, policy and health checks of `loki deploy` apply. The old code is in
 the same deploy, so a rollback deploys the commit that already runs there with the
-setting back. It works while other slices are being built.
+setting back. Both work while other slices are being built.
 
 - Each target (`preview`, `staging`, `production`, `live`) needs its own yes. At a
   terminal you type its name; in a script pass `--yes <target>`.

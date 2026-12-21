@@ -1,7 +1,7 @@
 // transform/cutover.ts: turns one proven slice over to its new code on one deploy target, and turns it back.
 // The code of both sides is in the deployed commit; what changes is the setting that picks the side. So a cut-over and a rollback are the same
 // step: `loki deploy --execute` with the settings of every slice, behind the same receipt, policy and health checks. A cut-over deploys the
-// branch's commit. A rollback deploys the commit the target runs already, so it works while other slices are built, and brings nothing new.
+// newest proven commit, a rollback the commit the target runs already. So both work while another slice is built, and a rollback brings nothing new.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
@@ -9,9 +9,9 @@ import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { sealedTests } from "./capture.ts";
 import { notRunAsProgram, sideDifferences } from "./prove.ts";
-import { deployedCommit, headCommit, type Plan, type Side, type TransformLog, type TransformStatus, treeDir } from "./record.ts";
+import { deployedCommit, headCommit, type Plan, provenCommit, type Side, type TransformLog, type TransformStatus, treeDir } from "./record.ts";
 import { switchVariable } from "./slices.ts";
-import { commitOf, git, withCheckout } from "./tree.ts";
+import { commitOf, git, gitOk, withCheckout } from "./tree.ts";
 
 /** "live" is the one place a project without separate environments deploys to. */
 export const TARGETS = ["preview", "staging", "production", "live"] as const;
@@ -77,9 +77,9 @@ export function switchSlice(o: CutoverInput): CutoverResult {
   const why = refusal(o, sideNow(o.slice));
   if (why) return { ok: false, reasons: [why] };
   const here = commitOf(tree, "HEAD");
-  const commit = o.side === "old" ? deployedCommit(o.repoDir, o.id, o.target) : here;
-  if (commit === null || (o.side === "new" && commit !== headCommit(o.repoDir, o.id))) return { ok: false, reasons: ["the transformation's branch is not where Loki left it, so what would be deployed is not what was proven"] };
-  const switched = o.status.slices.filter((s) => s.prepared !== null).map((s) => s.slice);
+  const commit = o.side === "old" ? deployedCommit(o.repoDir, o.id, o.target) : provenCommit(o.repoDir, o.id);
+  if (commit === null || (o.side === "new" && commitOf(o.repoDir, `refs/heads/${o.status.branch}`) !== headCommit(o.repoDir, o.id))) return { ok: false, reasons: ["the transformation's branch is not where Loki left it, so what would be deployed is not what was proven"] };
+  const switched = o.status.slices.filter((s) => s.prepared !== null && gitOk(o.repoDir, ["merge-base", "--is-ancestor", s.prepared, commit])).map((s) => s.slice);
   const before: Record<string, Side> = Object.fromEntries(switched.map((s) => [s, sideNow(s)]));
   const after: Record<string, Side> = { ...before, [o.slice]: o.side };
   if (o.side === "new") { // each slice was proven alone; what is deployed is this combination
