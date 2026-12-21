@@ -442,7 +442,8 @@ done
 # `loki verify-pr attest` and checks every statement with the real `loki verify` in an empty HOME. This set is part of the one gate, so it runs on every
 # change to the workflow, the signer and the verifier.
 # Planted 2026-12-21, each alone in a committed tree, seen red, restored: the workflow name left out of the identity checks, the event left out, the
-# commit pin left out, the log word not compared with the bundle, a checkout step in the sign job, the head comparison left out of the sign job.
+# commit pin left out, the log word not compared with the bundle, a checkout step in the sign job, the head comparison left out of the sign job, a
+# limit that is not a text read as none, the staging twin left out of the public Sigstore, LOKI_AIRGAP not read, the cancelled check signed.
 mkdir -p "$T/at"
 at="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/attest-forge.ts" "$ROOT" "$T/at" 2>&1)"
 while IFS= read -r l; do case "$l" in "PASS "*) ok "AT ${l#PASS }" ;; "FAIL "*) bad "AT ${l#FAIL }" ;; esac; done <<< "$at"

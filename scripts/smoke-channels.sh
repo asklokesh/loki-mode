@@ -42,12 +42,18 @@ cd "$T" || exit 2
 # Each check prints why it failed and returns 1, or returns 3 when a tool it needs is not here.
 needs() { local t; for t in "$@"; do command -v "$t" >/dev/null 2>&1 || { echo "$t is not installed here"; return 3; }; done; }
 says_version() { grep -qF "$version" <<< "$1" || { echo "it says: $(head -c 200 <<< "$1" | tr '\n' ' ')"; return 1; }; }
+# starts CMD...: it must exit 0 and name the version on its output. What it writes to stderr never counts: docker names the version it could not find.
+starts() {
+    local said
+    said="$("$@" 2> "$T/log")" || { echo "it did not start: $(tail -3 "$T/log" | tr '\n' ' ')"; return 1; }
+    says_version "$said"
+}
 
 check_npm() {
     needs npm bun || return
     rm -rf "$T/npm"
     npm install --global --prefix "$T/npm" --omit=optional --no-audit --no-fund "loki-mode@$version" > "$T/log" 2>&1 || { tail -3 "$T/log"; return 1; }
-    says_version "$("$T/npm/bin/loki" --version 2>&1)"
+    starts "$T/npm/bin/loki" --version
 }
 check_npm_sdk() {
     needs npm node || return
@@ -66,7 +72,7 @@ check_pypi() {
 check_docker() {
     needs docker || return
     docker info > /dev/null 2>&1 || { echo "the docker daemon is not running here"; return 3; }
-    says_version "$(docker run --rm "asklokesh/loki-mode:$version" --version 2>&1)"
+    starts docker run --rm "asklokesh/loki-mode:$version" --version
 }
 check_homebrew() {
     needs curl || return

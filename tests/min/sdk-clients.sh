@@ -11,7 +11,8 @@
 #   3. sdk/typescript/src/client.ts queryAudit: back to GET /api/v2/audit (dist rebuilt): the ts audit leg and "audit goes to /v1/audit" fail.
 #   5. (#999) audit.ts: rename `actor` in the answer: "the frozen answer of GET /v1/audit" fails. sdk/python client.py: call /v1/repos: "the SDKs call only
 #      frozen routes" fails. sdk/api-v1.json: drop a field: the checksum leg fails. scripts/smoke-channels.sh: check_pypi returns 0 at once, or the
-#      channel left out of ALL: the channel legs fail. release.yml: drop a channel's job from smoke-channels needs: its leg fails.
+#      channel left out of ALL: the channel legs fail. smoke-channels.sh starts(): stderr read as output, or its exit status ignored: the
+#      docker-missing and npm-crash legs fail. release.yml: drop a channel's job from smoke-channels needs: its leg fails.
 #   4. sdk/typescript/src/client.ts: change any string or signature without rebuilding dist: "dist matches a fresh compile of src" fails and names the file.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -78,7 +79,7 @@ pkg="${!#}"
 case "$pkg" in
   loki-mode@*) p=""; prev=""; for a in "$@"; do [ "$prev" = --prefix ] && p="$a"; prev="$a"; done
     v="${pkg#*@}"; [ "$CH_BREAK" = npm ] && v=1.0.0
-    mkdir -p "$p/bin"; printf '#!/bin/bash\necho "Loki Mode v%s"\n' "$v" > "$p/bin/loki"; chmod +x "$p/bin/loki" ;;
+    mkdir -p "$p/bin"; printf '#!/bin/bash\necho "Loki Mode v%s"\n' "$v" > "$p/bin/loki"; [ "$CH_BREAK" != npm-crash ] || printf 'exit 1\n' >> "$p/bin/loki"; chmod +x "$p/bin/loki" ;;
   loki-mode-sdk@*) [ "$CH_BREAK" = npm-sdk ] && { echo "no matching version" >&2; exit 1; }
     mkdir -p node_modules/loki-mode-sdk; echo '{"name":"loki-mode-sdk","type":"module","main":"i.js"}' > node_modules/loki-mode-sdk/package.json
     echo 'export class AutonomiClient { listRuns() {} }' > node_modules/loki-mode-sdk/i.js ;;
@@ -94,7 +95,7 @@ chmod +x "$3/bin/python"
 SH
 cat > "$CB/docker" <<'SH'
 #!/bin/bash
-case "$1" in info) [ "$CH_GONE" != docker ] ;; run) i="$3"; v="${i##*:}"; [ "$CH_BREAK" = docker ] && v=1.0.0; echo "Loki Mode v$v" ;; esac
+case "$1" in info) [ "$CH_GONE" != docker ] ;; run) i="$3"; v="${i##*:}"; [ "$CH_BREAK" = docker ] && v=1.0.0; [ "$CH_BREAK" != docker-missing ] || { echo "Unable to find image '$i' locally" >&2; echo "docker: Error response from daemon: manifest for $i not found" >&2; exit 125; }; echo "Loki Mode v$v" ;; esac
 SH
 cat > "$CB/curl" <<'SH'
 #!/bin/bash
@@ -112,9 +113,9 @@ chmod +x "$CB"/*
 channels() { env PATH="$CB:$PATH" CH_V=9.8.7 CH_SHA="$brew_sha" CH_SRC="$T/brew.src" CH_BREAK="${1:-}" CH_GONE="${2:-}" bash "$SM" 9.8.7 2>&1; }
 r="$(channels)"; rc=$?
 [ "$rc" = 0 ] && [ "$(grep -c '^PASS  ' <<< "$r")" = 6 ] && ok "channels: npm, the npm SDK, PyPI, the container image, Homebrew and the MCP registry each have a check that passes when they serve the version" || bad "channels all good: rc $rc: $r"
-for c in npm npm-sdk pypi docker homebrew homebrew-sum mcp-registry; do
+for c in npm npm-crash npm-sdk pypi docker docker-missing homebrew homebrew-sum mcp-registry; do
     r="$(channels "$c")"; rc=$?
-    [ "$rc" = 1 ] && [ "$(grep -c '^FAIL  ' <<< "$r")" = 1 ] && grep -q "^FAIL  ${c%-sum} " <<< "$r" && ok "channels: $c broken fails the gate and names it" || bad "channels $c broken: rc $rc: $r"
+    [ "$rc" = 1 ] && [ "$(grep -c '^FAIL  ' <<< "$r")" = 1 ] && grep -q "^FAIL  $(sed -E 's/-(sum|missing|crash)$//' <<< "$c") " <<< "$r" && ok "channels: $c broken fails the gate and names it" || bad "channels $c broken: rc $rc: $r"
 done
 r="$(channels "" docker)"; rc=$?
 [ "$rc" = 3 ] && grep -q '^NOT CHECKED  docker' <<< "$r" && ok "channels: one that cannot be checked here is said and is never a pass (exit 3)" || bad "channels no docker: rc $rc: $r"

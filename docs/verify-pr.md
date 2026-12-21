@@ -281,7 +281,9 @@ writes the same check in a form the pull request cannot touch, plus a job that s
 - The `sign` job runs after it. It holds `id-token: write`, the job's own identity, and nothing else. It checks out nothing,
   runs no pull request code and reads the result as data. It signs only when the result is for this pull request and this
   commit, and a check that could not run is not signed because it has no label.
-- Pull requests from forks work too: the job belongs to your repository, not to the fork.
+- Pull requests from forks work too: the job belongs to your repository, not to the fork. GitHub does not hold these runs for
+  approval the way it can hold a `pull_request` run by a new contributor, so anyone who can open a pull request uses your
+  Actions minutes.
 
 The statement is a file, `loki-statement.sigstore.json`, in the run's `loki-statement` artifact: an in-toto statement with
 SLSA provenance inside, in a Sigstore bundle. No key is kept anywhere. Anyone can check it, on a machine that has never seen

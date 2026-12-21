@@ -39,7 +39,10 @@ receipt without a single packet leaving the machine.
 Checking a receipt is offline too: `loki verify <run id>` reads only the run
 directory (`.loki/runs/<run id>/`) and the signing key, or the key given with
 `--pubkey`, so an auditor gets a genuine verdict with no network. It makes a
-network call only with `--url`. (The two receipt rows this table used to carry
+network call only with `--url`. A signed pull request check
+(`loki verify FILE --repo ...`) reads Sigstore's public keys over the network
+unless you pass them with `--trusted-root FILE`; with `LOKI_AIRGAP=true` it
+fetches nothing and answers UNCHECKED without that file. (The two receipt rows this table used to carry
 were measured on the proof pages of the removed legacy loop.)
 
 ## The one required egress, stated plainly

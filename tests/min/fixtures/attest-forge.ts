@@ -172,6 +172,7 @@ add({ name: "honest-fork", valid: true, exit: 0, shows: "an honest pull request 
 add({ name: "no-log", valid: true, exit: 0, shows: "a private repository whose own Sigstore keeps no log: a time stamp only, and the statement says so", bytes: must(await signJob({ visibility: "private", config: sigstore.config({ log: false }), id: identity({ visibility: "private" }) }), "a private repository with no log"), says: "log: none, a time stamp only" });
 add({ name: "label-tested", valid: false, exit: 4, shows: "a genuine statement whose label is TESTED, which is not VERIFIED", bytes: must(await signJob({ result: result({ verdict: "TESTED", source: "pr-tests" }) }), "a TESTED result"), says: "label is TESTED" });
 add({ name: "label-limited", valid: false, exit: 4, shows: "a genuine VERIFIED against another branch than the default one, which the label's limit says", bytes: must(await signJob({ result: result({ limit: "it targets release/1, not the default branch" }) }), "a limited result"), says: "limited: it targets release/1" });
+add({ name: "label-limit-not-text", valid: false, exit: 4, shows: "a genuine VERIFIED whose limit is not a text: only null means there is none", bytes: await forge(identity(), (_s, p) => void (p["limit"] = { branch: "release/1" })), says: "limited:" });
 
 // 1. The pull request edits the caller workflow. Its copy runs with the pull request's ref and event, whatever it does in it.
 const caller = "a pull request that edits the caller workflow";
@@ -259,6 +260,7 @@ await refused("the sign job refuses a workflow that is not the default branch's"
 await refused("a private repository without its own Sigstore is not signed, and the reason is said", "would publish its name and commits for good", { visibility: "private", config: null });
 await refused("an internal repository counts as private", "the repository is internal", { visibility: "internal", config: null });
 await refused("a private repository is never sent to the public Sigstore, also when the setting names it", "names the public Sigstore", { visibility: "private", config: sigstore.config().replaceAll(sigstore.url, "https://fulcio.sigstore.dev") });
+for (const host of ["fulcio.sigstore.dev.", "fulcio.sigstage.dev"]) await refused(`a private repository is never sent to the public Sigstore as ${host}`, "names the public Sigstore", { visibility: "private", config: sigstore.config().replaceAll(sigstore.url, `https://${host}`) });
 await refused("a Sigstore address that is not https is refused", "must be https", { visibility: "private", config: sigstore.config().replaceAll(sigstore.url, "http://sigstore.example.com") });
 await refused("a certificate authority that cannot be reached signs nothing, and no token is printed", "nothing was signed", { config: sigstore.config().replaceAll(sigstore.url, "http://127.0.0.1:9") });
 const blocked = await signJob({ result: result({ verdict: "NOT PROVEN", blocked: true }) });
@@ -272,6 +274,8 @@ const bare = await loki(["verify", honestFile], {});
 check("a statement is never verified without the repository, branch and commit", bare.rc === 2 && bare.text.includes("say what you are about to trust") && !bare.text.includes("verdict: VERIFIED"), `rc ${bare.rc}: ${bare.text.slice(0, 300)}`);
 const noRoot = await loki(["verify", honestFile, "--repo", REPO, "--branch", BRANCH, "--commit", A, "--trusted-root", honestFile], {});
 check("a file that is not a trusted root is UNCHECKED, not a verdict", noRoot.rc !== 0 && !noRoot.text.includes("verdict: VERIFIED"), `rc ${noRoot.rc}: ${noRoot.text.slice(0, 300)}`);
+const cut = await loki(["verify", honestFile, "--repo", REPO, "--branch", BRANCH, "--commit", A], { LOKI_AIRGAP: "true" });
+check("with LOKI_AIRGAP set nothing is fetched: UNCHECKED, and it names --trusted-root", cut.rc === 2 && cut.text.includes("LOKI_AIRGAP is set, so nothing was fetched") && cut.text.includes("--trusted-root FILE"), `rc ${cut.rc}: ${cut.text.slice(0, 300)}`);
 
 // ---- the workflow itself: which file runs, what each job may do, and that no job touches the pull request's code ----
 type Job = { needs?: string; if?: string; uses?: string; permissions?: Rec; steps?: { uses?: string; run?: string; env?: Rec }[] };
@@ -284,6 +288,7 @@ const steps = [...Object.values(attested.jobs), ...Object.values(reusable.jobs)]
 const scripts = steps.map((s) => s.run ?? "");
 check("the attested file runs from the default branch: pull_request_target and the merge queue only", same(Object.keys(attested.on), ["pull_request_target", "merge_group"]) && same(attested.permissions, {}), JSON.stringify(attested.on));
 check("the sign job is a job of its own after the check, and holds the job's identity and nothing else", same(Object.keys(attested.jobs), ["loki", "sign"]) && sign.needs === "loki" && same(sign.permissions, { "id-token": "write" }), JSON.stringify(sign.permissions));
+check("a check that a newer push stopped is not signed and leaves no failed job", (sign.if ?? "").includes("needs.loki.result != 'cancelled'"), String(sign.if));
 check("the check's jobs never hold the signing identity", [attested.jobs["loki"]!, ...Object.values(reusable.jobs)].every((j) => !("id-token" in (j.permissions ?? {}))), "id-token outside sign");
 check("the job that handles the pull request reads only", same(reusable.jobs["verify"]!.permissions, { contents: "read", "pull-requests": "read", issues: "read" }), JSON.stringify(reusable.jobs["verify"]!.permissions));
 check("no job of either file checks out a repository", steps.every((s) => !/checkout/i.test(s.uses ?? "")) && scripts.every((s) => !/\bgit (?:clone|checkout|fetch|pull)\b/.test(s)), "a checkout step");

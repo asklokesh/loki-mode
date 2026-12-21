@@ -234,6 +234,19 @@
       }
     },
     {
+      "file": "pull-request/label-limit-not-text.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 4,
+      "shows": "a genuine VERIFIED whose limit is not a text: only null means there is none",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
       "file": "pull-request/forge-caller-edited.json",
       "statement": "pull-request",
       "valid": false,

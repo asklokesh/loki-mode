@@ -25,7 +25,7 @@ const ATTEST_RUNNER = "github-hosted";
 const OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 const GITHUB_URL = "https://github.com";
 const SLSA_BUILD_TYPE = "https://autonomi.dev/loki/pr-check/github-actions/v1";
-const PUBLIC_SIGSTORE = /(?:^|\.)sigstore\.dev$/i;
+const PUBLIC_SIGSTORE = /(?:^|\.)(?:sigstore|sigstage)\.dev\.?$/i; // the service and its public staging twin; a name may end in a dot
 const SHA = /^[0-9a-f]{40,64}$/;
 const REPO = /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/;
 const MAX_FILE = 4 << 20;
@@ -183,6 +183,7 @@ export async function signPrStatement(statement: Rec, config: Rec | null): Promi
 
 /** One file of the public Sigstore's signed repository (its keys and addresses). Read over the network, checked against the root this Loki ships, and cached. */
 async function publicTarget(name: string): Promise<Rec> {
+  if (process.env["LOKI_AIRGAP"] === "true") throw new Error("LOKI_AIRGAP is set, so nothing was fetched");
   const { initTUF } = await import("@sigstore/tuf");
   const tuf = await initTUF({ retry: 2, timeout: 10_000 });
   return JSON.parse(await tuf.getTarget(name)) as Rec;
@@ -288,7 +289,8 @@ export async function verifyPrStatement(text: string, pins: StatementPins, root:
   // 7. The label, under a definition this verifier knows.
   if (p["label_version"] !== PR_LABEL_VERSION) return no(`the label definition is version ${JSON.stringify(p["label_version"])}, and this Loki knows version ${PR_LABEL_VERSION}`);
   const label = strOf(p["label"]) ?? "none";
-  const limit = strOf(p["limit"]);
+  const said = p["limit"] ?? null;
+  const limit = said === null || typeof said === "string" ? said : JSON.stringify(said); // only null is "no limit": anything else keeps the label from passing
   const lines = [
     `pull request: ${pins.repo}#${String(at(p, "pull_request", "number"))}`,
     `commit: ${covered} (base ${String(p["base"])})`,
@@ -419,7 +421,7 @@ jobs:
     uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v${version}
 ${requireVerified ? "    with: { require-verified: true }\n" : ""}  sign:
     needs: loki
-    if: \${{ !cancelled() && github.event_name == '${ATTEST_EVENT}' }}
+    if: \${{ !cancelled() && needs.loki.result != 'cancelled' && github.event_name == '${ATTEST_EVENT}' }} # a newer push stops the check of the older commit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

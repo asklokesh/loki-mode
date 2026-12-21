@@ -79,7 +79,7 @@ either, whatever its label.
 | `schema` | `loki.pr-check/1`. |
 | `label` | The label, from the table above. |
 | `label_version` | The version of its definition. |
-| `limit` | Why a VERIFIED must not count for the default branch, or null. |
+| `limit` | Why a VERIFIED must not count for the default branch, or null. Any other value than null is a limit. |
 | `pull_request.repository` | `owner/name` of the repository the pull request is to. |
 | `pull_request.number` | Its number. |
 | `base` | The commit the checks ran on first. |
@@ -190,7 +190,9 @@ a receipt never holds an empty stand-in for it.
 | `verification` | `jwt`, the receipt's own signature, and `kid`, its key's name. |
 
 **The receipt hash.** Take the receipt without `receipt_sha256` and `verification`. Write it as JSON with the keys of every
-object sorted, no spaces, and every character from U+0080 up as `\uXXXX`. The hash is the sha256 of those bytes, in hex.
+object sorted by UTF-16 code unit, no spaces, and every character from U+0080 up as `\uXXXX` (lower case, two for a character
+above U+FFFF). Strings and numbers are otherwise written as ECMAScript's `JSON.stringify` writes them: `3`, `0.093`, `1e-7`.
+The hash is the sha256 of those bytes, in hex.
 
 **The receipt's own signature.** `verification.jwt` is a JWT with `alg` `EdDSA` and `kid`, over `run_id` and `receipt_sha256`.
 The envelope is made later than the receipt, so both are checked.
