@@ -76,7 +76,7 @@ function workspacePaths(texts: string[]): Map<string, string> {
   return out;
 }
 /** A workspace path is read only when its real location is under the repository's parent directory or ~/.loki/repos (the whole home directory only with LOKI_KNOWLEDGE_HOME=1), so a committed loki.yaml cannot point the brief at an arbitrary checkout. */
-function workspaceRootOk(repoDir: string, root: string, env: NodeJS.ProcessEnv): boolean {
+export function workspaceRootOk(repoDir: string, root: string, env: NodeJS.ProcessEnv): boolean {
   try {
     const real = realpathSync(root), under = (base: string): boolean => real === base || real.startsWith(base + sep);
     const bases = [resolve(repoDir, ".."), join(homedir(), ".loki", "repos"), ...(env["LOKI_KNOWLEDGE_HOME"] === "1" ? [homedir()] : [])];

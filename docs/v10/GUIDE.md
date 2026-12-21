@@ -244,7 +244,7 @@ the end it checks every goal line again on the finished branch and opens one pul
 With `--no-pr`, or in a folder with no origin to push to, no pull request is opened.
 
 If this folder is in a workspace of `loki.yaml`, the goal may change the other repositories of that workspace too, in the order the
-workspace gives. You can also name one with `--repo <folder>`.
+workspace gives, when its checkout is beside this one or under `~/.loki/repos`. Name any other one with `--repo <folder>`.
 
 **The ledger.** A goal is finished when every line is shown, or dropped with your agreement, and never before. Loki may propose to
 drop a line, with its reason; the line stays open until you answer. The ledger is in `loki status`: each line, the order and

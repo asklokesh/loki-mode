@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { extractJson, graphOrder, NO_JSON_REASON, oneLine, readSlice, strList, type Slice } from "../commands/issues_epic.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
+import { workspaceRootOk } from "../util/knowledge.ts";
 import { lokiYamlTexts } from "../util/yaml_key.ts";
 import type { OrderInput, ProductPlan, TechnicalPlan } from "./record.ts";
 
@@ -47,6 +48,8 @@ export type Round =
   | ({ ok: true; orders: []; dropped: DroppedLine[]; complete: string } & RoundExtras)
   | { ok: false; reason: string };
 
+/** A goal line id as the record writes it: "l2" is "L2". Anything else is left as it is. */
+const lineId = (s: string): string => (/^l\d+$/.test(s) ? s.toUpperCase() : s);
 const str = (v: unknown): string => (typeof v === "string" ? oneLine(v) : "");
 const rows = (v: unknown): Record<string, unknown>[] | null => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : null);
 /** The product plan: who it is for, and what each part must do, tied to the goal's lines. A sentence when it cannot be used. */
@@ -55,12 +58,12 @@ export function productPlanOf(v: unknown, lines: readonly string[] = []): Produc
   if (!o || typeof o !== "object") return 'the first round needs a "product" plan';
   const for_whom = str(o["for_whom"]);
   if (!for_whom) return 'the product plan needs "for_whom": who the result is for';
-  const parts = (rows(o["parts"]) ?? []).map((p) => ({ name: str(p["name"]), must_do: strList(p["must_do"], Infinity) ?? [], lines: (strList(p["lines"], Infinity) ?? []).map((x) => x.toUpperCase()) }));
+  const parts = (rows(o["parts"]) ?? []).map((p) => ({ name: str(p["name"]), must_do: strList(p["must_do"], Infinity, true) ?? [], lines: (strList(p["lines"], Infinity) ?? []).map((x) => x.toUpperCase()) }));
   if (!parts.length || parts.some((p) => !p.name || !p.must_do.length)) return 'the product plan needs "parts", each with a name and what it must do';
   const covered = new Set(parts.flatMap((p) => p.lines));
   const missing = lines.filter((l) => !covered.has(l));
   if (missing.length) return `the product plan leaves out goal line${missing.length === 1 ? "" : "s"} ${missing.join(", ")}: name each line in the part it belongs to`;
-  return { for_whom, parts, not_included: strList(o["not_included"], Infinity) ?? [] };
+  return { for_whom, parts, not_included: strList(o["not_included"], Infinity, true) ?? [] };
 }
 /** The technical plan: the structure, the named interfaces between parts and repositories, the data and the risks. A sentence when it cannot be used. */
 export function technicalPlanOf(v: unknown): TechnicalPlan | string {
@@ -95,7 +98,7 @@ function readOrder(r: unknown, at: string, seen: Set<string>): WorkOrder | strin
   if (inputs.some((x) => !x.from || !x.what)) return `${base.id}: each input names the order it comes from in "from" and what it is in "what"`;
   const hands = o["hands_over"] === undefined || o["hands_over"] === null ? [] : strList(o["hands_over"], Infinity, true);
   if (!hands) return `${base.id}: hands_over must be a list of what the order leaves for the orders after it`;
-  return { ...base, lines, ...(str(sup) ? { supersedes: str(sup) } : {}), ...(seals.length ? { seals } : {}), ...(repo && repo !== "." ? { repo } : {}), ...(needs.length ? { needs: [...new Set(needs)] } : {}), inputs, hands_over: hands };
+  return { ...base, lines: lines.map(lineId), ...(str(sup) ? { supersedes: str(sup) } : {}), ...(seals.length ? { seals } : {}), ...(repo && repo !== "." ? { repo } : {}), ...(needs.length ? { needs: [...new Set(needs)] } : {}), inputs, hands_over: hands };
 }
 /** The rules a graph of orders has to meet, or the sentence for the first one it breaks: every named order is there, no cycle, every open goal line is in at
  *  least one order, and every hand-over between two repositories goes through an interface the technical plan names. Pure. */
@@ -142,7 +145,7 @@ export function parseRound(text: string, ctx: RoundContext = {}): Round {
       if (!id) return `each "${what}" entry names ${key === "line" ? "a goal line id" : "an inventoried file"} in "${key}"`;
       const reason = str(x?.["reason"]);
       if (!reason) return need(id);
-      out.push({ [key]: id, reason } as { [P in K]: string } & { reason: string });
+      out.push({ [key]: key === "line" ? lineId(id) : id, reason } as { [P in K]: string } & { reason: string });
     }
     return out;
   };
@@ -200,9 +203,11 @@ export function scopesOverlap(a: readonly string[], b: readonly string[]): boole
 export interface WorkspaceRepo { name: string; dir: string; after: string[] }
 const real = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
 /** The workspace this checkout is a member of (loki.yaml `workspaces:`, the block `loki workspace` reads), as the other member repositories a goal may change
- *  and what each comes after. Null: no workspace names this checkout, or two do (then --repo says which). Members with no checkout here are left out. */
-export interface Workspace { name: string; after: string[]; repos: WorkspaceRepo[]; missing: string[] }
-export function workspaceOf(repoDir: string): Workspace | null {
+ *  and what each comes after. Null: no workspace names this checkout, or two do (then --repo says which). Members with no checkout here are left out, and so is
+ *  one whose folder is outside this repository's parent folder and ~/.loki/repos: loki.yaml is committed, so whoever wrote the repository would choose what else
+ *  on this machine a goal reads and changes. The person names such a folder themselves, with --repo. */
+export interface Workspace { name: string; after: string[]; repos: WorkspaceRepo[]; missing: string[]; outside: string[] }
+export function workspaceOf(repoDir: string, env: NodeJS.ProcessEnv = process.env): Workspace | null {
   const here = real(repoDir);
   const slug = /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(readOriginUrl(repoDir) ?? "")?.[1]?.toLowerCase() ?? "";
   const found: Workspace[] = [];
@@ -223,7 +228,9 @@ export function workspaceOf(repoDir: string): Workspace | null {
       if (!home) continue;
       const nameOf = (repo: string): string => (repo === home.repo ? "." : repo.split("/").pop()!);
       const others = entries.filter((e) => e !== home);
-      found.push({ name, after: home.after.map(nameOf), repos: others.filter((e) => existsSync(join(e.dir, ".git"))).map((e) => ({ name: nameOf(e.repo), dir: e.dir, after: e.after.map(nameOf) })), missing: others.filter((e) => !existsSync(join(e.dir, ".git"))).map((e) => e.repo) });
+      const here0 = others.filter((e) => existsSync(join(e.dir, ".git")));
+      const inside = here0.filter((e) => workspaceRootOk(repoDir, e.dir, env));
+      found.push({ name, after: home.after.map(nameOf), outside: here0.filter((e) => !inside.includes(e)).map((e) => `${e.repo} (${e.dir})`), repos: inside.map((e) => ({ name: nameOf(e.repo), dir: e.dir, after: e.after.map(nameOf) })), missing: others.filter((e) => !existsSync(join(e.dir, ".git"))).map((e) => e.repo) });
     }
   }
   return found.length === 1 ? found[0]! : null;

@@ -3011,9 +3011,9 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
   f.push("GL3 " + got.join(" ; ")); }
 
 // GL3w the repositories loki.yaml says belong together are the ones a goal may change, and what comes after what there is an edge of the graph
-{ const W1 = repo("ws-web"), R = repo("ws-api"); fs.writeFileSync(R + "/loki.yaml", "workspaces:\n  shop:\n    repos:\n      - {repo: acme/api, path: .}\n      - {repo: acme/web, path: ../ws-web, after: [acme/api]}\n      - {repo: acme/gone, path: ../not-here}\n");
+{ const W1 = repo("ws-web"), R = repo("ws-api"); fs.writeFileSync(R + "/loki.yaml", "workspaces:\n  shop:\n    repos:\n      - {repo: acme/api, path: .}\n      - {repo: acme/web, path: ../ws-web, after: [acme/api]}\n      - {repo: acme/gone, path: ../not-here}\n      - {repo: acme/far, path: ../../far-repo}\n"); fs.mkdirSync(D + "/../far-repo/.git", { recursive: true });
   const w = od.workspaceOf(R), o = od.withWorkspaceOrder([ORD("web1", { repo: "web" }), ORD("api1"), ORD("api2", { depends_on: ["web1"] })], w.repos, w.after);
-  f.push("GL3w " + [w.name, w.repos.map((x) => x.name + ":" + (fs.realpathSync(x.dir) === fs.realpathSync(W1)) + ":" + x.after.join("+")).join(), w.missing.join(), o.map((x) => x.id + "<" + x.depends_on.join("+")).join(), od.workspaceOf(W1) === null].join(" ")); }
+  f.push("GL3w " + [w.name, w.repos.map((x) => x.name + ":" + (fs.realpathSync(x.dir) === fs.realpathSync(W1)) + ":" + x.after.join("+")).join(), w.missing.join(), w.outside.map((x) => x.split(" ")[0]).join(), o.map((x) => x.id + "<" + x.depends_on.join("+")).join(), od.workspaceOf(W1) === null].join(" ")); }
 
 // GL4 a line only a person can let go: a proposed drop leaves the line open, the goal is not finished and waits for them; once they agree it is finished, the label
 // says a line was dropped, and the ledger reads the same from the record and the work record after a restart
@@ -3061,6 +3061,24 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
   const waits = []; let n = 0; const lim8 = { run: async (o) => { if (n++ === 0) return { exit: 1, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "[sdk-loop error: usage limit: You have hit your limit, resets 5pm (UTC)]", summary: "" }; fs.writeFileSync(o.outputs[0], JSON.stringify({ orders: [ORD("a")] })); return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "", summary: "" }; } };
   const pw = await pn.planRound({ repoDir: D, lokiDir: D + "/l8/.loki", provider: "stub", goal: { number: 0, title: "g", body: "g", labels: [] }, program: { wave: 2, recordPath: "/r" }, sessions: lim8, env: {}, clock: { now: () => 0, sleep: async () => {} }, onWait: (t) => waits.push(t) });
   f.push("GL8 " + [pr.ok && pr.orders.length, rd.lines.length, rc, run.calls.length, part(q, "a").attempt, slept.length, /usage limit was reached; the goal waits/.test(out.join("")), part(q, "a").spent.length, "|", pw.kind, waits.length].join(" ")); }
+// GL9 what a person says while Loki is busy is never overtaken by VERIFIED: a line changed while the planner answers complete, or during the closing check, is
+// shown on its new words first; an order that still waited is taken back and does not hold the label; their own start answers the plan they were shown
+{ const two = "Two\n\nAcceptance criteria:\n- one\n- two", o1 = () => ({ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }), all = { complete: true, orders: [], account: "all" }, say9 = (R) => ba.recordProgramAnswer(R, "change L2: two and a half", "loki answer"), out9 = [];
+  const read9 = (R, q) => [q.complete, q.acceptance.filter((l) => !l.part).map((l) => l.text.replace(/ /g, "_") + ":" + l.state).join("+")].join("/"); judged({});
+  const R = repo("gl9a"), in9 = planner([o1(), all, { orders: [ORD("b", { lines: ["L2"] })] }, all]); let n = 0; const rc = await goal3(R, two, { plan: async (o) => { if (++n === 2) await say9(R); return in9(o); }, runner: withProof(mkRunner()), out: out9 });
+  const Rb = repo("gl9b"), pb = planner([o1(), all, { orders: [ORD("b", { lines: ["L2"] })] }, all]); let k = 0; const rcb = await dr.startProgram({ repoDir: Rb, noPr: true, provider: "claude", goal: two, explicit: true, env: { ...process.env }, inject: { plan: pb, runner: withProof(mkRunner()), out: (s) => out9.push(s), askPerson: null, landDeps: async () => [], verifyReceipt: vr, runTests: () => 1, runCheck: async () => ({ exitCode: 0 }), reprove: async (tree, dir) => { if (++k === 2) await say9(Rb); return mkReprove()(tree, dir); } } });
+  const Rc = repo("gl9c"), pc = planner([{ ...o1(), orders: [ORD("a", { lines: ["L1"] }), ORD("b", { lines: ["L2"], depends_on: ["a"] }), ORD("c", { depends_on: ["b"] })] }, { orders: [ORD("d", { lines: ["L2"] })] }, all]), rn = withProof(mkRunner({ b: { verdict: null, rc: 1, events: [{ type: "escalated", data: { stop: "fatal:auth" } }] } }));
+  await goal3(Rc, two, { plan: pc, runner: rn, out: out9 }); await say9(Rc); const rcc = await goal3(Rc, two, { plan: pc, runner: rn, out: out9 }), qc = rec(Rc, two);
+  const Rd = repo("gl9d"), pd = planner([o1(), all]), rd9 = withProof(mkRunner()); await goal3(Rd, two, { plan: pd, runner: rd9, out: out9, env: { LOKI_CONFIRM: "1" } }); await goal3(Rd, two, { plan: pd, runner: rd9, out: out9, env: { LOKI_CONFIRM: "1" } });
+  f.push("GL9 " + [rc, read9(R, rec(R, two)), "|", rcb, read9(Rb, rec(Rb, two)), "|", rcc, read9(Rc, qc), ["a", "b", "c", "d"].map((x) => x + ":" + part(qc, x).state + (part(qc, x).withdrawn ? "/withdrawn" : "")).join(), "|", lg.goalLedger(Rd, rec(Rd, two)).asks.open.length].join(" ")); }
+
+// GL10 the words that change a line, and the ones that only look like it; a line they take back is open again, the words of an order's own check can become a
+// line of the goal, and an order's check Loki cannot deliver can be let go; the record's ids win over labels in the goal's own text
+{ const R = repo("gl10"), p = rg.openProgram(R, "words"), ap = (t) => lg.applyChanges(p, lg.lineChanges(t), "me"); rg.addAcceptance(p, 0, [{ text: "one" }, { text: "two" }]); rg.addAcceptance(p, 1, [{ text: "tests pass", part: "a" }, { text: "no lint", part: "a" }]); lg.freezeLines(p, "me");
+  const loose = lg.lineChanges("change L2 to be built first\ndrop L2-related code from the page\nkeep going").length; ap("drop L2: not now"); const d = p.rec.acceptance[1].state, back = ap("keep L2"), b = p.rec.acceptance[1].state; ap("add line: tests pass"); rg.proposeDrop(p, "L4", "no linter here", 1); const w = lg.waitingDrops(p.rec).length; ap("accept drop L4");
+  const gl = dr.goalLineIds(["L1", "L2"], new Set(["L1", "L2", "L3"]), [{ id: "L1", text: "L0: a" }, { id: "L2", text: "L1: b" }, { id: "L3", text: "L2: c" }]).ids.join("+"), low = od.parseRound(JSON.stringify({ orders: [ORD("a", { lines: ["l1"] })], dropped: [{ line: "l2", reason: "r" }] }), { known: ["L1", "L2"], open: ["L1", "L2"] });
+  const ig = await import(ROOT + "/loki-ts/src/plan/integrate.ts"), miss = await ig.runCommand(R, { cmd: "true", cwd: "gone" }, async () => { throw new Error("ENOENT"); });
+  f.push("GL10 " + [loose, d, b, back.changed, lg.goalLines(p.rec).map((l) => l.id).join("+"), w, p.rec.acceptance[3].state, lg.frozenProblem(p.rec) === null, "|", gl, low.orders[0].lines.join() + "/" + low.dropped[0].line, "|", ig.redLine(miss).replace(/ /g, "_")].join(" ")); }
 oc.__setJudgeCallForTests(null);
 
 // PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
@@ -3131,8 +3149,8 @@ grep -qxF 'GL2 0 3 two_and_a_half 2 the_person_at_the_terminal true 1 2 | 130 he
     && ok "goal GL2: the person sees the plan once before the build and can change a line there: the lines get a new hash and the plan is made again on the new words; with LOKI_CONFIRM=1 and nobody at the terminal nothing is built until they start it" || bad "GL2: $(grep '^GL2 ' <<< "$PD")"
 grep -qxF 'GL3 dependency cycle among a, b ; goal line L2 is in no order: every open line needs at least one order that shows it, or a proposed drop with a reason ; b (web) takes from a (.) in another repository without naming the interface: give the input an "interface" the technical plan names ; b names the interface grpc between web and ., which the technical plan does not have ; b needs docs built beside ., and the technical plan names no interface between them ; a<,b<a ; a< ; a takes an input from unknown order zz' <<< "$PD" \
     && ok "goal GL3: a cycle, a goal line in no order, a hand-over between repositories with no interface or an unknown one, and an unknown order are each refused by name; a good graph passes and taking an input is waiting for it" || bad "GL3: $(grep '^GL3 ' <<< "$PD")"
-grep -qxF 'GL3w shop web:true:. acme/gone web1<api1,api1<,api2<web1 true' <<< "$PD" \
-    && ok "goal GL3w: the repositories of the loki.yaml workspace this checkout is in are the ones the goal may change, a member with no checkout here is named, and what comes after what is an edge of the graph (never one that would close a circle)" || bad "GL3w: $(grep '^GL3w ' <<< "$PD")"
+grep -qxF 'GL3w shop web:true:. acme/gone acme/far web1<api1,api1<,api2<web1 true' <<< "$PD" \
+    && ok "goal GL3w: the repositories of the loki.yaml workspace this checkout is in are the ones the goal may change, a member with no checkout here is named, one whose folder is outside the parent folder is left to --repo, and what comes after what is an edge of the graph (never one that would close a circle)" || bad "GL3w: $(grep '^GL3w ' <<< "$PD")"
 grep -qxF 'GL4 130 held L1:shown+L2:open false no_fax_service_here 1 | 6 L1:shown+L2:dropped true loki_answer 0 true true a true 0.5 true' <<< "$PD" \
     && ok "goal GL4: a drop the planner proposes leaves the line open and the goal unfinished, waiting for the person; once they agree the goal is finished, the label says which line was dropped, and the ledger (the order and statement behind each line, asks, dollars, days) reads the same from the work record after a restart" || bad "GL4: $(grep '^GL4 ' <<< "$PD")"
 grep -qxF 'GL5 6 false false false 1/1 true true' <<< "$PD" \
@@ -3143,6 +3161,47 @@ grep -qxF 'GL7 other:0:red:other/model:["b.txt","a.txt"]:true env:0:merged:-:no-
     && ok "goal GL7: a model judges whose fault a failed integration is: a landed order at fault is repaired by the fix order too, an environment failure is run once more and lands, and an answer that names no landed order falls back to building the order again" || bad "GL7: $(grep '^GL7 ' <<< "$PD")"
 grep -qxF 'GL8 40 40 0 2 2 60 true 2 | wave 1' <<< "$PD" \
     && ok "goal GL8: a round holds 40 orders and a goal 40 lines with nothing set; a usage limit in a part is waited out by the driver and the same round goes on, and one in the planner is waited out by the planner" || bad "GL8: $(grep '^GL8 ' <<< "$PD")"
+grep -qxF 'GL9 0 true/one:proven+two_and_a_half:proven | 0 true/one:proven+two_and_a_half:proven | 0 true/one:proven+two_and_a_half:proven a:done,b:held/withdrawn,c:held/withdrawn,d:done | 0' <<< "$PD" \
+    && ok "goal GL9: a line changed while the planner answers complete or during the closing check is built and shown on its new words before the goal is finished; the orders that still waited are taken back and do not hold the label; a start after LOKI_CONFIRM=1 answers the plan" || bad "GL9: $(grep '^GL9 ' <<< "$PD")"
+grep -qxF 'GL10 0 dropped open true L1+L2+L3 1 dropped true | L1+L2 L1/L2 | `true`_in_gone_exits_127' <<< "$PD" \
+    && ok "goal GL10: only the documented words change a line; a line taken back is open again, an order's own check can become a goal line or be let go; the record's ids win over labels in the goal's text; a recorded folder that is gone is a red check, not a crash" || bad "GL10: $(grep '^GL10 ' <<< "$PD")"
+# GL11 a person who leaves the plan prompt with Ctrl-C or Ctrl-D has not said yes: nothing is built, and the next start shows the plan again (a real terminal, the prompt the driver opens itself)
+cat > "$T/plan_prompt.py" <<'GLPY'
+import os, pty, select, sys, time
+key = {"c": b"\x03", "d": b"\x04", "enter": b"\r"}[sys.argv[1]]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+buf, sent, end = b"", False, time.time() + 120
+while time.time() < end:
+    if not select.select([fd], [], [], 1)[0]:
+        continue
+    try:
+        got = os.read(fd, 65536)
+    except OSError:
+        break
+    if not got:
+        break
+    buf += got
+    if not sent and b"to build this plan" in buf:
+        time.sleep(0.3)
+        os.write(fd, key)
+        sent = True
+os.waitpid(pid, 0)
+print("".join(l for l in buf.decode("utf-8", "replace").splitlines(True) if l.startswith("GL11 ")).strip() if sent else "no prompt")
+GLPY
+{ sed -n '1,/^const untouched = /p' "$T/pd.js"; sed -n '/^const pn = await/,/^const ORD = /p' "$T/pd.js"; cat <<'GLJS'
+{ const R = repo("gl11-" + process.env.GL_KEY), goal = "Two\n\nAcceptance criteria:\n- one\n- two", run = withProof(mkRunner()); judged({});
+  const plan = planner([{ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }, { complete: true, orders: [], account: "all" }]), inj = { plan, runner: run, landDeps: async () => [], verifyReceipt: vr, runTests: () => 1, reprove: mkReprove(), runCheck: async () => ({ exitCode: 0 }) };
+  const rc = await dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env }, inject: inj }), q = rec(R, goal), ran = run.calls.length, out = [];
+  if (!q.complete) await dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env }, inject: { ...inj, askPerson: async (t) => { out.push(t); return ""; } } });
+  process.stdout.write("\nGL11 " + [process.env.GL_KEY, rc, ran, q.wanted, out.length, rec(R, goal).complete].join(" ") + "\n"); process.exit(0); }
+GLJS
+} > "$T/gl11.js"
+mkdir -p "$T/gl11"
+GL11="$(for k in c d enter; do (cd "$T/gl11" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null LOKI_JUDGE=off ROOT="$ROOT" PD_DIR="$T/gl11" GL_KEY="$k" python3 -I "$T/plan_prompt.py" "$k" bun --no-env-file --config=/dev/null "$T/gl11.js"); done)"
+[ "$GL11" = "$(printf 'GL11 c 130 0 stopped 1 true\nGL11 d 130 0 stopped 1 true\nGL11 enter 0 1 stopped 0 true')" ] \
+    && ok "goal GL11: Ctrl-C or Ctrl-D at the plan prompt stops the goal with nothing built, and the next start shows the plan again; Enter builds it" || bad "GL11: $GL11"
 # RELEASE A rewrite of PD12: the intake-size and program questions are gone with the size judge (no model asks for a program; --program is the one way in).
 grep -qxF 'PD12 {"size":"large","plan_or_skip":"plan","reason":"r","program":true} {"size":"normal","plan_or_skip":"skip","reason":"r"} {"size":"large","plan_or_skip":"plan","reason":"r","pieces":25} 9 8 3 9 false' <<< "$PD" \
     && ok "program PD12: judgedSizeOf keeps program only on a large answer and has no pieces ceiling; --parallel, LOKI_START_PARALLEL and limits.json max_runs are used as given; no automatic entry from a model exists (PROGRAM_AUTO_ENTRY is gone)" || bad "PD12: $(grep '^PD12 ' <<< "$PD")"
@@ -3457,6 +3516,14 @@ fs.mkdirSync(D + "/wk", { recursive: true });
   const p2 = go(R, goal, mkPlan([]), h); await until(async () => (await items(h)).length > 0); setWanted(R, goal, "held", "done looking"); await p2;
   f.push("RP11 " + [n1, /matched a secret at conf\.txt:1/.test(r1.out), cmd?.[2] === B, (await items(h)).length, part(rec(R, goal), "a").attempt, g(R + ".git", "rev-parse", B) === at].join(" ")); h.a.close(); }
 
+// RP12 a line the person changed while the attempt ran on a worker is not shown by that attempt: it lands, and the line stays open on its new words. The words and
+// the pack the worker got stay in the record when the driver takes the attempt up again
+{ const R = repo("rp12"), goal = "changed under way", h = hub(), run = partRunner(), aj = await import(ROOT + "/loki-ts/src/features/blocked_answer.ts"); let open = null;
+  const p1 = go(R, goal, mkPlan([W([S("a", { lines: ["L1", "L2"] })], { goal_lines: ["a works", "b works"] })]), h); await until(async () => (await items(h)).some((i) => i.state === "queued") && part(rec(R, goal), "a").remote.item); setWanted(R, goal, "held", "a person looks first"); await p1;
+  const pack = part(rec(R, goal), "a").pack.sha256; await aj.recordProgramAnswer(R, "change L2: b works twice", "loki answer"); await work(h, run);
+  const r = await go(R, goal, mkPlan([(o) => { open = o.program.open.join("+"); return { kind: "not_now", cause: "usage_limit", line: "x", resets: null }; }]), h), q = rec(R, goal), a = part(q, "a");
+  f.push("RP12 " + [a.state, a.attempt, q.acceptance.filter((l) => !l.part).map((l) => l.id + ":" + l.state).join(), open, /built for other words of L2/.test(r.out), a.pack.sha256 === pack].join(" ")); h.a.close(); }
+
 for (const l of f) console.log(l);
 process.exit(0);
 RPJS
@@ -3465,6 +3532,8 @@ grep -qxF 'RP1 2 true none 2 true 0' <<< "$RP" \
     && ok "remote RP1: a remote program with no Hub answering, or with no origin, refuses at start (exit 2) and says why; nothing is enqueued, no part runs here and the record never says running" || bad "RP1: $(grep '^RP1 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP2 130 started 1 true true part queued true true true true true true 130 1 true 1 true' <<< "$RP" \
     && ok "remote RP2: a part becomes one Hub item (intent on the record first, the base pushed as its attempt branch, its tagged lines word for word, the program's change id); a restart finds the item by its key and never enqueues it twice" || bad "RP2: $(grep '^RP2 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP12 done 1 L1:proven,L2:open L2 true true' <<< "$RP" \
+    && ok "remote RP12: an attempt built for other words of a line does not show it: the line stays open on the words the person gave, and the record keeps the pack the worker got" || bad "RP12: $(grep '^RP12 ' <<< "$RP")"
 grep -qxF 'RP3 0 0 1 true true 1 true true true 3 done true done true merged true L1:proven:tree,L2:proven:tree true true main pushing' <<< "$RP" \
     && ok "remote RP3: a worker leases the part, runs it in a worktree cut from the attempt branch with the driver's part env, pushes the work and an evidence commit holding only the run folder, reports its stage on the heartbeat (pushing) and completes; the driver fetches both, reads the receipt from the evidence, lands the work through the one integrator, proves the lines on the merged tree and closes VERIFIED, never running a part itself" || bad "RP3: $(grep '^RP3 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP4 true 0 0 409 lease_lost false true 1 true true done true true' <<< "$RP" \

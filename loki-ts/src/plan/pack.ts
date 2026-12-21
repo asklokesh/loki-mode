@@ -23,16 +23,21 @@ export interface OrderPack { v: 1; order: string; repo: string; at: string; line
 /** A repository an order may be shown: its name in the goal, and a tree of it at the commit the order starts from. */
 export interface PackSource { name: string; dir: string }
 
-// Files that hold credentials by what they are, never shown whatever a model asks for (a tracked one is still a secret).
-const SECRET_FILE = /(^|\/)(\.env(\.[\w-]+)*|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|credentials?(\.json|\.ya?ml)?|[\w.-]*\.(pem|key|p12|pfx|jks|keystore))$/i;
+// Files that hold credentials by what they are, never shown whatever a model asks for (a tracked one is still a secret). The names are the ones
+// autonomy/lib/secret-scan.sh _commit_path_looks_secret refuses to commit; as there, a word like "secret" in the name of a program file says nothing.
+const SECRET_FILE = /(^|\/)(\.env(\.[\w-]+)*|\.envrc|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.dockercfg|\.docker\/config\.json|id_(rsa|dsa|ecdsa|ed25519)(\.[\w-]+)?|[\w.-]*\.(env|pem|key|p12|pfx|jks|keystore|ppk|token|kubeconfig|tfstate|tfvars)|kubeconfig)$/i;
+const SECRET_WORD = /credential|secret|service-?account|gcp-key|(^|[/._-])token([/._-]|$)/i;
+const CODE_FILE = /\.(tsx?|jsx?|mjs|cjs|py|go|rb|rs|java|kt|swift|cs|php|sql|vue|svelte|c|h|cpp|sh|md)$/i;
 const EXAMPLE_FILE = /\.(example|sample|template|dist)$/i;
 /** May this file be shown to an order? Only a tracked file of a repository the order works with, never one that holds credentials. Pure. */
-export const mayShow = (path: string): boolean => !/^([/~]|[A-Za-z]:)/.test(path) && !path.split("/").includes("..") && !path.startsWith(".loki/") && (EXAMPLE_FILE.test(path) || !SECRET_FILE.test(path));
+export const mayShow = (path: string): boolean => !/^([/~]|[A-Za-z]:)/.test(path) && !path.split("/").includes("..") && !path.startsWith(".loki/") && (EXAMPLE_FILE.test(path) || (!SECRET_FILE.test(path) && (CODE_FILE.test(path) || !SECRET_WORD.test(path))));
 /** The repositories an order may be shown: its own, the ones it takes an input from, and the ones its acceptance needs. No other repository of the goal. */
 export function allowedSources(x: Pick<ProgramPart, "repo" | "inputs">, needs: readonly string[], repoOf: (order: string) => string, all: readonly PackSource[]): PackSource[] {
   const names = new Set([x.repo ?? ".", ...(x.inputs ?? []).map((i) => repoOf(i.from)), ...needs]);
   return all.filter((s) => names.has(s.name));
 }
+/** What a fact file writes in `visibility` when its facts may leave their repository. Anything else, a word nobody knows included, keeps them in it. */
+const SHAREABLE = /^(workspace|organi[sz]ation|company|public)$/i;
 /** The facts a repository recorded about itself, each with where it came from. A repository's own facts stay in it unless its file says they may be shared. */
 function factsOf(s: PackSource, own: boolean, refused: string[]): PackFact[] {
   try {
@@ -43,8 +48,7 @@ function factsOf(s: PackSource, own: boolean, refused: string[]): PackFact[] {
     const kept = readKnowledge(s.dir, ref).kept;
     const shared = new Map(filesAtRef(s.dir, ref, [...new Set(kept.map((f) => f.file))]).map((f) => [f.path, parseKnowFile(f.text).visibility]));
     return kept.flatMap((f) => {
-      const visibility = shared.get(f.file) || "repository";
-      if (!own && visibility === "repository") { refused.push(`${s.name}: a fact of ${f.file} stays in its repository`); return []; }
+      if (!own && !SHAREABLE.test(shared.get(f.file) ?? "")) { refused.push(`${s.name}: a fact of ${f.file} stays in its repository`); return []; }
       return [{ id: `${s.name}:${f.id}`, repo: s.name, text: f.text, source: `${s.name === "." ? "" : `${s.name}/`}${f.citation.path} (${f.citation.symbol}), recorded in ${f.file} at ${ref.slice(0, 12)}` }];
     });
   } catch { return []; }

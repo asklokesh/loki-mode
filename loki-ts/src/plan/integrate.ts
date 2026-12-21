@@ -1,7 +1,7 @@
 // Integration of a goal (#967): what one landed order's checks are and in which folder each ran, who is at fault when an order that passed alone fails beside the
 // others, and the closing check of the whole goal on its final tree. New file: util/group_integrate.ts owns the merge itself (mergeOnePart, shared with the Hub
 // workers); this decides what is run after it. The merge, the reruns and what is green are code; whose fault a failure is is a model's judgment.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ProofRerun } from "../engine10/proof_rerun.ts";
 import { readEvents } from "../engine10/events.ts";
@@ -45,7 +45,9 @@ export function commandsOf(receipt: string): OrderCommand[] {
 const TAIL = 4000;
 /** One recorded command, run in its folder of a tree. */
 export async function runCommand(tree: string, c: OrderCommand, run: RunCheck): Promise<CommandRun> {
-  const r = await run(join(tree, c.cwd), c.cmd);
+  const dir = join(tree, c.cwd);
+  if (!existsSync(dir)) return { ...c, exitCode: 127, silent: false, tail: `the folder ${c.cwd} is not in this tree` }; // a later order moved it: a red check, never a crash of the driver
+  const r = await run(dir, c.cmd);
   return { ...c, exitCode: r.exitCode, silent: r.silent === true, tail: `${r.stdout ?? ""}\n${r.stderr ?? ""}`.trim().slice(-TAIL) };
 }
 /** A red command as a person reads it. */

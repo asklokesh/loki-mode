@@ -87,7 +87,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
     const rows: ProgramPartRow[] = [], questions: ProgramQuestion[] = [], waits: { reason: string; resets_at: string | null }[] = [];
     let usd = 0, measured = 0, costRuns = 0, firstStart = Infinity, lastStart = -Infinity, authAt = -Infinity;
     for (const w of rec.waves) for (const x of Object.values(w.parts)) {
-      const newest = rg.findPart(rec, x.id) === x, sup = (x as { superseded_by?: unknown }).superseded_by; // a part planned again in a later round, or re-scoped by the planner
+      const newest = rg.findPart(rec, x.id) === x, sup = x.superseded_by || (x.withdrawn ? "withdrawn" : null); // a part planned again in a later round, re-scoped by the planner, or taken back because the person changed the goal
       const state: ProgramPartRow["state"] = !newest || (typeof sup === "string" && sup) ? "superseded" : x.state === "done" ? "done" : x.state === "started" ? "running" : x.state === "held" ? "held" : x.state === "lost" ? "lost" : "not started";
       const startMs = x.started_at ? Date.parse(x.started_at) : NaN;
       if (Number.isFinite(startMs)) { firstStart = Math.min(firstStart, startMs); lastStart = Math.max(lastStart, startMs); }

@@ -48,7 +48,7 @@ export type LineChange =
   | { kind: "add"; text: string }
   | { kind: "go" };
 /** The line changes in what a person wrote, one per line of text: "accept drop L3", "keep L3", "drop L3: why", "change L2: new words", "add line: words", "go".
- *  Anything else is a direction for the planner and is left as it is. Pure. */
+ *  Anything else is a direction for the planner and is left as it is: a sentence that only begins like one ("change L2 to be built first") never rewrites a line. Pure. */
 export function lineChanges(text: string): LineChange[] {
   return text.split("\n").flatMap((raw): LineChange[] => {
     const t = oneLine(raw);
@@ -56,9 +56,9 @@ export function lineChanges(text: string): LineChange[] {
     if (accept) return [{ kind: "accept", id: accept[1]!.toUpperCase() }];
     const keep = /^keep\s+(L\d+)\W*$/i.exec(t);
     if (keep) return [{ kind: "keep", id: keep[1]!.toUpperCase() }];
-    const drop = /^drop\s+(L\d+)\s*[:,-]\s*(\S.*)$/i.exec(t);
+    const drop = /^drop\s+(L\d+)(?:\s*[:,]\s*|\s+-\s+)(\S.*)$/i.exec(t);
     if (drop) return [{ kind: "drop", id: drop[1]!.toUpperCase(), reason: drop[2]! }];
-    const change = /^change\s+(L\d+)\s*(?::|\bto\b)\s*(\S.*)$/i.exec(t);
+    const change = /^change\s+(L\d+)\s*:\s*(\S.*)$/i.exec(t);
     if (change) return [{ kind: "change", id: change[1]!.toUpperCase(), text: change[2]! }];
     const add = /^add\s+line\s*:\s*(\S.*)$/i.exec(t);
     if (add) return [{ kind: "add", text: add[1]! }];
@@ -74,14 +74,26 @@ export function applyChanges(p: Program, changes: readonly LineChange[], by: str
     if (c.kind === "go") continue;
     if (c.kind === "add") {
       const id = addAcceptance(p, p.rec.waves.length, [{ text: c.text }])[0]!;
+      const l = lineOf(p, id); // the same words can be there already, as an order's own check or a dropped line: the person makes it a line of the goal
+      delete l.part;
+      if (l.state === "dropped") Object.assign(l, { state: "open", reason: null, drop: null, accepted: null });
       refreeze(p, by, `${id} added`);
       said.push(`${id} added: ${c.text}`);
       changed = true;
       continue;
     }
-    const l = goalLines(p.rec).find((x) => x.id === c.id);
+    const l = p.rec.acceptance.find((x) => x.id === c.id && (!x.part || c.kind !== "change")); // an order's own check is Loki's words, but a person can keep it or let it go
     if (!l) { said.push(`${c.id} is not a line of this goal; nothing was changed`); continue; }
-    if (c.kind === "keep") { l.drop = null; said.push(`${c.id} stays in the goal`); continue; }
+    if (c.kind === "keep") {
+      if (l.state === "dropped") { // they agreed to drop it before and take that back: it has to be shown after all
+        Object.assign(l, { state: "open", reason: null, accepted: null });
+        refreeze(p, by, `${c.id} back in the goal`);
+        changed = true;
+      }
+      l.drop = null;
+      said.push(`${c.id} stays in the goal`);
+      continue;
+    }
     if (c.kind === "accept" && !l.drop) { said.push(`nobody proposed to drop ${c.id}; to drop it yourself, write: drop ${c.id}: <why>`); continue; }
     if (c.kind === "change") {
       Object.assign(l, { text: c.text, state: "open", proven_by: null, proven_on: null, proven_across: null, reason: null, drop: null, accepted: null });
@@ -130,7 +142,7 @@ export function ask(p: Program, q: Pick<GoalAsk, "kind" | "text" | "lines">): Go
   return made;
 }
 /** Open lines the planner proposed to drop and nobody has answered. */
-export const waitingDrops = (rec: ProgramRecord): AcceptanceLine[] => goalLines(rec).filter((l) => l.state === "open" && !!l.drop);
+export const waitingDrops = (rec: ProgramRecord): AcceptanceLine[] => rec.acceptance.filter((l) => l.state === "open" && !!l.drop);
 
 // ---------- what is shown ----------
 /** A line counts as shown only by a landed order's proof on the goal branch; one that needs several repositories only once a check passed with their final
@@ -155,7 +167,7 @@ export function goalLedger(repoDir: string, rec: ProgramRecord, judged: readonly
   const parts = rec.waves.flatMap((w) => Object.values(w.parts).filter((x) => !x.closing).map((x) => ({ round: w.n, x })));
   const lines = goalLines(rec).map((l): LedgerLine => {
     const state = lineProven(l) ? "shown" : l.state === "dropped" && l.accepted ? "dropped" : "open";
-    return { id: l.id, text: oneLine(l.text), state, carried_by: parts.filter((p) => !p.x.superseded_by && (p.x.lines ?? []).includes(l.id)).map((p) => p.x.id),
+    return { id: l.id, text: oneLine(l.text), state, carried_by: parts.filter((p) => !p.x.superseded_by && !p.x.withdrawn && (p.x.lines ?? []).includes(l.id)).map((p) => p.x.id),
       ...(state === "shown" ? { shown_by: { order: l.proven_by!.part, statement: l.proven_by!.receipt, statement_sha256: fileSha(resolve(repoDir, l.proven_by!.receipt)), tree: l.proven_on?.tree ?? null } } : {}),
       ...(state === "dropped" ? { dropped: { reason: l.reason ?? "", agreed_by: l.accepted!.by, at: l.accepted!.at } } : {}),
       ...(state === "open" && l.drop ? { proposed_drop: l.drop.reason } : {}) };
@@ -171,7 +183,7 @@ export function goalLedger(repoDir: string, rec: ProgramRecord, judged: readonly
     frozen: rec.frozen ? { sha256: rec.frozen.sha256, revision: rec.frozen.revision, at: rec.frozen.at, intact: frozenProblem(rec) === null } : null,
     job: rec.reading?.job ? { kind: rec.reading.job.kind, size: rec.reading.job.size } : null,
     plan: rec.plan ? { depth: rec.plan.depth, product: rec.plan.product, technical: rec.plan.technical, sha256: rec.plan.sha256, shown: rec.plan.shown } : null,
-    orders: parts.map(({ round, x }) => ({ id: x.id, round, repo: x.repo ?? ".", title: x.title, state: x.superseded_by ? "replaced" : x.state === "done" ? "landed" : x.state, lines: x.lines ?? [], after: x.depends_on, inputs: x.inputs ?? [], hands_over: x.hands_over ?? [], pack_sha256: x.pack?.sha256 ?? null, statement: x.result?.receipt ?? null, usd: x.usd ?? null })),
+    orders: parts.map(({ round, x }) => ({ id: x.id, round, repo: x.repo ?? ".", title: x.title, state: x.withdrawn ? "withdrawn" : x.superseded_by ? "replaced" : x.state === "done" ? "landed" : x.state, lines: x.lines ?? [], after: x.depends_on, inputs: x.inputs ?? [], hands_over: x.hands_over ?? [], pack_sha256: x.pack?.sha256 ?? null, statement: x.result?.receipt ?? null, usd: x.usd ?? null })),
     asks: { total: asks.length, open: asks.filter((q) => !q.answered).map((q) => ({ id: q.id, kind: q.kind, text: q.text })) },
     days: Number.isFinite(started) ? Math.max(0, Math.round(((ended - started) / 86_400_000) * 100) / 100) : null,
     usd: known.length ? Math.round(known.reduce((a, b) => a + b, 0) * 10_000) / 10_000 : null, usd_unmeasured: spent.length - known.length,
@@ -193,7 +205,7 @@ export function ledgerText(l: GoalLedger, each = true): string[] {
 // ---------- the label ----------
 /** One order's row in the program record (a SliceResult plus where it sits in the program). `landed` is true only when the part's
  *  commit is in the program's target tip; a missing value is not landed. A re-scoped part stays in the account with `superseded_by`. */
-export interface OrderRow extends SliceResult { wave: number; landed?: boolean; superseded_by?: string | null; lines?: string[]; receipt?: string | null; closing?: boolean /* a closing part (re-proves on the final tree): judged only through ProgramState.closing */ }
+export interface OrderRow extends SliceResult { wave: number; landed?: boolean; superseded_by?: string | null; lines?: string[]; receipt?: string | null; withdrawn?: boolean /* a person changed the lines while it waited: it is in the account and never a reason against the label */; closing?: boolean /* a closing part (re-proves on the final tree): judged only through ProgramState.closing */ }
 /** One goal line: proven only with the receipt that proved it (proven_by); dropped only with a written reason. */
 export interface ProgramLine { id: string; text: string; state: "proven" | "open" | "dropped"; proven_by?: string | null; reason?: string | null }
 /** The sealed old-behaviour tests: their hashes, the commit they were sealed at, whether the old system could be run here, and whether the sealed
@@ -230,7 +242,7 @@ export function programOutcome(s: ProgramState, planUsd: readonly (number | null
   };
   const caps: string[] = [];
   if (s.parts.length === 0) caps.push("no part ran");
-  for (const p of s.parts) if (!p.closing && p.id !== s.closing?.id && !satisfied(p)) caps.push(`part ${p.id}: ${oneLine(p.outcome)}${p.outcome === "VERIFIED" ? " but not landed" : ""}${p.superseded_by ? `, superseded by ${p.superseded_by} without a VERIFIED successor holding its lines` : ""}`);
+  for (const p of s.parts) if (!p.closing && !p.withdrawn && p.id !== s.closing?.id && !satisfied(p)) caps.push(`part ${p.id}: ${oneLine(p.outcome)}${p.outcome === "VERIFIED" ? " but not landed" : ""}${p.superseded_by ? `, superseded by ${p.superseded_by} without a VERIFIED successor holding its lines` : ""}`);
   if (s.acceptance.length === 0) caps.push("no goal line was recorded");
   for (const l of s.acceptance) {
     if (l.state === "dropped") caps.push(`goal line ${l.id} was dropped with your agreement${l.reason ? `: ${oneLine(l.reason)}` : ""}`);

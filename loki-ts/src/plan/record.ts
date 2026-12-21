@@ -35,7 +35,7 @@ export function readMilestoneRecord(path: string, sha: string): MilestoneRecord 
 export type PartState = "planned" | "started" | "done" | "held" | "lost";
 export interface PartResult { verdict: string | null; rc: number; head_sha: string | null; receipt: string | null }
 export interface ProgramPart { id: string; title: string; slice: string; depends_on: string[]; state: PartState; run_id: string | null; worktree: string | null; started_at: string | null; result: PartResult | null; note: string | null;
-  /** Set by the program driver (commands/issues_run.ts startProgram): the goal line ids the part was handed, the old-behaviour tests it seals, the later
+  /** Set by the goal driver (plan/driver.ts startProgram): the goal line ids the part was handed, the old-behaviour tests it seals, the later
    *  part that re-scoped it, its own measured cost (null when unmeasured) and whether it is the closing part. */
   lines?: string[]; seals?: string[]; superseded_by?: string | null; usd?: number | null; closing?: boolean;
   /** Fleet lane 1: the paths this part may write (from the planner's files; [] overlaps everything, so the part runs alone), its attempt count, its
@@ -57,7 +57,11 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
   /** #968: the context pack its last attempt started with: sha256 of the pack file beside the record. */
   pack?: { sha256: string; file: string } | null;
   /** What each attempt cost, in order; null: not measured. `usd` above is the sum, or null when one attempt was not measured. */
-  spent?: (number | null)[] }
+  spent?: (number | null)[];
+  /** The words of each line its last attempt was handed, by line id. A line a person changed since is not shown by that attempt. */
+  given?: Record<string, string>;
+  /** A person changed the goal's lines while this order waited, so it is not built any more: it stays in the account and asks nothing of the goal. */
+  withdrawn?: boolean }
 export interface OrderInput { from: string; what: string; interface?: string }
 export interface RecordWave { n: number; parts: Record<string, ProgramPart> }
 export interface AcceptanceLine { /** Set on a check a part adds for itself: the part's id. A line without it is the goal's own. */ part?: string; id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null;
