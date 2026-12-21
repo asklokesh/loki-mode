@@ -29,7 +29,7 @@
 #  16. capture.ts readInputs: read no program input for a file with functions: TF3 "also a program", TF5 "no longer runs as a program".
 #  17. py_calls.py child: look at `args` only, and drop exc["v"]: TF5 the named argument and the error's code.
 #  18. prove.ts proveSlice: skip neighboursChanged: TF5 "alters another slice that was proven before".
-#  19. cutover.ts switchSlice: a rollback takes the branch's commit: TF8 "a rollback works while the branch is somewhere else".
+#  19. cutover.ts switchSlice: a rollback takes the branch's commit: TF8 "a rollback works while a run is at work".
 #      and a cut-over takes the branch's head: TF8 "while the next slice is built".
 #  20. record.ts casesPath: leave the hash out of the name: TF12 "recorded again under the same id".
 #  21. slices.ts cutSlices: never set `twin`: TF2 "differ only in their extension".

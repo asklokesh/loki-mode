@@ -449,10 +449,14 @@ new rec.TransformLog(good.dir, good.id).append("slice.held", { slice: "jobs_next
 git(good.dir, "update-ref", branchAt, provenAt);
 git(rec.treeDir(good.dir, good.id), "checkout", "-q", `loki/transform-${good.id}`);
 const ran = provenAt;
-git(rec.treeDir(good.dir, good.id), "commit", "-q", "--allow-empty", "-m", "someone else");
+git(rec.treeDir(good.dir, good.id), "commit", "-q", "--allow-empty", "-m", "the next slice, proven");
+new rec.TransformLog(good.dir, good.id).append("slice.proven", { slice: "jobs_next", commit: git(rec.treeDir(good.dir, good.id), "rev-parse", "HEAD"), compared: 1, statement: "" });
+git(rec.treeDir(good.dir, good.id), "checkout", "-q", "-b", "loki/e10-at-work-2");
 let sent: { head: string; records: string; clean: string } | null = null;
 const late = turn(good, "jobs_pad", "production", "old", { deploy: (args: string[], cwd: string, records: string) => { sent = { head: git(cwd, "rev-parse", "HEAD"), records, clean: git(cwd, "status", "--porcelain") }; return deployer(good.dir, good.id)(args); } });
-res("TF8 a rollback works while the branch is somewhere else, and deploys the commit the target runs, never a newer one", late.ok && sent!.head === ran && sent!.clean === "" && sent!.records === join(rec.treeDir(good.dir, good.id), ".loki") && sideOn(good, "jobs_pad", "production") === "old", [late, sent, ran]);
+res("TF8 a rollback works while a run is at work, and deploys the commit the target runs, never a newer one", late.ok && sent!.head === ran && sent!.clean === "" && sent!.records === join(rec.treeDir(good.dir, good.id), ".loki") && sideOn(good, "jobs_pad", "production") === "old", [late, sent, ran]);
+git(rec.treeDir(good.dir, good.id), "checkout", "-q", `loki/transform-${good.id}`);
+git(rec.treeDir(good.dir, good.id), "commit", "-q", "--allow-empty", "-m", "someone else");
 res("TF8 a branch that moved since the proof is not deployed", /not where Loki left it/.test(turn(good, "jobs_stamp", "live", "new").reasons[0]));
 
 // ---- TF9 a person's own code ----
