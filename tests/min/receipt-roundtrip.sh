@@ -640,7 +640,7 @@ for k in $(g337 S4keys | tr ',' ' '); do
     r="$(verdict --pubkey "$R337/pub.jwk" "$R337/t-$k/receipt.json")"
     [ "$r" = "1 TAMPERED" ] || s4_bad="$s4_bad $k=$r"
 done
-r="$(cd "$(dirname "$HBD")/../../.." && verdict --pubkey "$R337/pub.jwk" "$HBD")"
+r="$(cd "$(dirname "$HBD")/../../.." && LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 verdict --pubkey "$R337/pub.jwk" "$HBD")" # the stub run leaves its repository on another head than the sealed one: the drift check is not what this leg is about
 [ -z "$s4_bad" ] && [ "$r" = "0 VERIFIED" ] && ok "S4 changing the adapter, model, isolation, label version or checker roles block of a signed receipt reads TAMPERED rc 1; the untouched one reads VERIFIED" || bad "S4 tamper: [$s4_bad] untouched: $r"
 [ "$(g337 S5a)" = 'api.anthropic.com|openrouter.ai|localhost:11434|unknown:opencode|unknown:ANTHROPI' ] && ok "S5 the endpoint host is the one the run was sent to (base URL, route, provider default); opencode and a bad URL say unknown with a reason" || bad "S5 endpoint host: $(g337 S5a)"
 [ "$(g337 S5b)" = "LOKI_E10_WALL_TIER=haiku,LOKI_MODEL_OVERRIDE=sonnet|LOKI_E10_WALL_TIER|judge-x|follows the builder|2.9.9" ] && ok "S5 a checker model override is listed with its setting, and each role names where its model came from" || bad "S5 override: $(g337 S5b)"

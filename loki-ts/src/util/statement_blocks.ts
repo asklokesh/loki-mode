@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { REPO_ROOT } from "./paths.ts";
 import { plainTestEnv } from "./check_result.ts";
-import { roleModel } from "./claude_model.ts";
+import { ROLE_FLAG_ENV, roleModel } from "./claude_model.ts";
 import { wallModel } from "../engine10/sizing.ts";
 import { isolationTier, sessionIsolationTier } from "../runner/providers.ts";
 
@@ -72,7 +72,7 @@ export function endpointHost(provider: string, env: Env): Known<string> {
   return unknownBecause(`${provider} sends requests to the endpoint its own configuration names; Loki does not read it`);
 }
 
-const OVERRIDE_VARS = ["LOKI_E10_WALL_TIER", "LOKI_ROLE_TEST", "LOKI_MODELS", "LOKI_MODEL_OVERRIDE"] as const;
+const OVERRIDE_VARS = ["LOKI_E10_WALL_TIER", ROLE_FLAG_ENV.get("--test-model") ?? "", "LOKI_MODELS", "LOKI_MODEL_OVERRIDE"].filter(Boolean); // the test role's variable is read from the role table, so its name is written once
 
 function adapterBlock(i: StatementInput, env: Env): AdapterBlock {
   const root = i.root ?? REPO_ROOT, file = join(root, "providers", `${i.provider}.sh`);

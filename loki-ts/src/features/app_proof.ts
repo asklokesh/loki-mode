@@ -88,7 +88,7 @@ export function runScript(file: string, url: string, tag: string, n: number, o: 
       resolve({ state, reason: maskOutbound(reason).slice(0, 300), recording });
     };
     let child;
-    try { child = spawn("node", [file], { cwd: o.dir, env: { ...scriptEnv(), ...(o.env ?? {}), APP_URL: url, RECORD_DIR: recordDir, LOKI_APP_PROOF: "1" }, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { settle("not_runnable", `could not start node: ${(e as Error).message}`); return; }
+    try { child = spawn("node", [file], { cwd: o.dir, env: { ...scriptEnv(), ...(o.env ?? {}), APP_URL: url, RECORD_DIR: recordDir }, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { settle("not_runnable", `could not start node: ${(e as Error).message}`); return; }
     child.stdout.on("data", (d: Buffer) => { out += d.toString("utf8"); });
     child.stderr.on("data", (d: Buffer) => { out += d.toString("utf8"); });
     child.on("error", (e) => settle("not_runnable", `could not start node: ${e.message}`));
