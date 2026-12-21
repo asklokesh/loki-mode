@@ -11,11 +11,25 @@ SUPPORTED_PROVIDERS=("claude" "opencode")
 # Mirror of REMOVED_PROVIDERS / removedProviderMessage in
 # loki-ts/src/runner/types.ts (tests/min/providers-supported.sh
 # checks the two messages are byte-identical).
-REMOVED_PROVIDERS=("codex" "cline" "aider" "gemini")
+REMOVED_PROVIDERS=("cline" "aider" "gemini")
+
+# Agents the engine reaches through the Agent Client Protocol, in the sandbox image.
+# They have no shell config here and are never auto-detected: a run uses one only
+# when it is named. Mirror of PROTOCOL_PROVIDERS in loki-ts/src/runner/types.ts.
+PROTOCOL_PROVIDERS=("codex")
+
+# loki_is_protocol_provider NAME -- 0 when NAME is one of them.
+loki_is_protocol_provider() {
+    local p
+    for p in "${PROTOCOL_PROVIDERS[@]}"; do
+        [ "$p" = "${1:-}" ] && return 0
+    done
+    return 1
+}
 
 # loki_removed_provider_message NAME -- the one line a removed provider prints.
 loki_removed_provider_message() {
-    printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK) and opencode (any model, including OpenRouter via OPENROUTER_API_KEY). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n" "$1"
+    printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n" "$1"
 }
 
 # loki_removed_saved_provider_hint NAME -- the second line when NAME came from the
@@ -64,7 +78,7 @@ loki_otel_passthrough_export() {
 # Validate provider name
 validate_provider() {
     local provider="$1" p
-    for p in "${SUPPORTED_PROVIDERS[@]}"; do
+    for p in "${SUPPORTED_PROVIDERS[@]}" "${PROTOCOL_PROVIDERS[@]}"; do
         if [[ "$p" == "$provider" ]]; then
             return 0
         fi
@@ -72,11 +86,11 @@ validate_provider() {
     return 1
 }
 
-# loki_supported_providers_joined [SEP] -- SUPPORTED_PROVIDERS joined by SEP (default ", "),
-# independent of the caller's IFS.
+# loki_supported_providers_joined [SEP] -- every name validate_provider takes, joined by
+# SEP (default ", "), independent of the caller's IFS.
 loki_supported_providers_joined() {
     local sep="${1-, }" out="" p
-    for p in "${SUPPORTED_PROVIDERS[@]}"; do out="${out:+$out$sep}$p"; done
+    for p in "${SUPPORTED_PROVIDERS[@]}" "${PROTOCOL_PROVIDERS[@]}"; do out="${out:+$out$sep}$p"; done
     printf '%s' "$out"
 }
 
@@ -88,6 +102,11 @@ load_provider() {
     if ! validate_provider "$provider"; then
         echo "ERROR: Unknown provider: $provider" >&2
         echo "Supported providers: ${SUPPORTED_PROVIDERS[*]}" >&2
+        return 1
+    fi
+
+    if loki_is_protocol_provider "$provider"; then
+        echo "loki: $provider runs only through loki start, in a container (docs/agents.md), and this command would call it directly. Nothing was run. Use --provider claude here." >&2
         return 1
     fi
 

@@ -9,7 +9,7 @@ import { listProjectFiles, tokenFreeEnv } from "./safe_git.ts";
 import { languageBytes } from "../project_model/linguist.ts";
 import { buildTestMap } from "../engine10/testmap.ts";
 import { currentLabel, type RunnerName } from "../engine10/types.ts";
-import { PROVIDERS, VALID_PROVIDERS } from "../runner/types.ts";
+import { PROVIDERS } from "../runner/types.ts";
 
 export type FunnelKind = "first_run_blocked" | "build_verified" | "run_started" | "run_finished";
 
@@ -85,7 +85,7 @@ export const modelTier = (model: unknown, perModel?: unknown): (typeof MODEL_TIE
   const tiers = new Set((names.length ? names : typeof model === "string" ? [model] : []).map(tierOfModel));
   return tiers.size === 0 || tiers.has("unknown") ? "unknown" : tiers.size === 1 ? [...tiers][0]! : "mixed";
 };
-const providerBucket = (v: unknown): (typeof RUN_PROVIDERS)[number] => (typeof v !== "string" ? "unknown" : VALID_PROVIDERS.has(v) ? (v as (typeof RUN_PROVIDERS)[number]) : "other");
+const providerBucket = (v: unknown): (typeof RUN_PROVIDERS)[number] => (typeof v !== "string" ? "unknown" : (PROVIDERS as readonly string[]).includes(v) ? (v as (typeof RUN_PROVIDERS)[number]) : "other");
 /** Repo-derived buckets: tracked file count, top language by linguist bytes, first detected test runner. Names and paths are read but only the bucket leaves. */
 function repoBuckets(cwd: string): string[] {
   let size: (typeof SIZE_BUCKETS)[number] = "xs", lang: (typeof LANG_BUCKETS)[number] = "other", runner: RunnerKind = "unknown";

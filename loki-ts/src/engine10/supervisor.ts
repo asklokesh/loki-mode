@@ -39,7 +39,7 @@ import { baseLine, finishRunBranch, prBasePlan, worktreeCommand } from "../util/
 import { identityLine, noticeOf, outcomeData, policyGate, prGate, ranUnder, resultFrom, resultOfRun, runBaseOverride, settleResult, summaryCache, summaryTokens, type PolicyGate } from "../util/run_outputs.ts";
 
 export { backstopS, BACKSTOP_GRACE_S }; // re-exported: callers import the backstop math from here, its home before r4
-import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts";
+import { createStuckWatch, stuckMinutes } from "../util/slack_events.ts"; import { agentModelVar } from "../runner/types.ts";
 import { encodeEstimate, sizedQuoteLine } from "../runner/router/cost_preview.ts";
 export const START_LINE = "Loki 10 engine";
 /** BARE-SESSION D8: the run output's one sentence for a bare build session (the receipt field waits for a release that carries a calibration run). */
@@ -690,7 +690,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const inferred = olg.inferProvider(process.env, providerNamed); if (inferred) { provider = inferred.provider; process.env.LOKI_PROVIDER = provider; process.stderr.write(`${inferred.note}\n`); }
   const isoTier = await readyTier(provider); // ISOLATION TIER (#827, fleet lane 3): after the provider is final; printed with the start lines, on run.started and in the --json result
   if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\n`); noteRefusal("unsupported_flag"); return 2; } // asked for the OS sandbox and it is not here: never a weaker run than asked for
-  if (provider === "opencode") process.env.LOKI_OPENCODE_MODEL = (await import("../runner/provider_opencode.ts")).opencodeModel(process.env); // the one model whose endpoint its sessions may reach, named on every record
+  const modelVar = agentModelVar(provider); if (modelVar) process.env[modelVar] = (await import("../runner/provider_acp.ts")).agentModel(provider, process.env); // the one model whose endpoint its sessions may reach, named on every record
   if (isoTier.asked === "auto") process.env.LOKI_OS_SANDBOX = isoTier.tier === "process with OS sandbox" ? "on" : "off"; // auto is decided once, here: every worker and session inherits the answer the run printed, never a probe of its own
   let localReason: import("../util/one_line_goal.ts").LocalReason | null = null;
   if (!noPr && sealPatch === null) { const pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>))); localReason = pp.reason; noPr = pp.noPr; const note = olg.publishNote(pp.reason); if (note) process.stderr.write(`${note}\n`); }

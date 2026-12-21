@@ -13,7 +13,7 @@
 // Side-effect free: reads env + filesystem only. Returns flags as an array of
 // alternating ["--flag", "value", ...] that the caller appends to its CLI argv.
 import { sessionIsolationTier } from "../runner/providers.ts";
-import { opencodeAccess } from "../runner/provider_opencode.ts";
+import { agentAccess } from "../runner/provider_acp.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve as resolvePath, dirname } from "node:path";
@@ -803,7 +803,7 @@ export interface RunIsolation { isolation: string; network: string; push: string
 /** What confines the sessions of a run and what they hold, read from the environment a session is started with (engine10/session.ts childEnv): each field is
  *  what Loki itself put in place, in words a person can read, and never "unknown". given: the names of the variables passed, never a value. */
 export function runIsolation(env: NodeJS.ProcessEnv): RunIsolation {
-  const provider = env["LOKI_PROVIDER"] || "claude", access = provider === "claude" ? null : opencodeAccess(env), isolation = sessionIsolationTier(provider, env), box = isolation.startsWith("container"), sandbox = isolation === "process with OS sandbox";
+  const provider = env["LOKI_PROVIDER"] || "claude", access = provider === "claude" ? null : agentAccess(provider, env), isolation = sessionIsolationTier(provider, env), box = isolation.startsWith("container"), sandbox = isolation === "process with OS sandbox";
   const token = GITHUB_TOKEN_VARS.filter((k) => env[k] && !env[k]!.startsWith(SENTINEL_PREFIX));
   return {
     isolation,

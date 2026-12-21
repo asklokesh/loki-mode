@@ -3,6 +3,7 @@
 //
 //   bun loki-ts/scripts/conformance.ts --adapter all                 the stand-in model (standin_model.ts), no paid call: what local-ci runs
 //   bun loki-ts/scripts/conformance.ts --adapter opencode --real     also the cases only a real model can show; spends money, run at release
+//   bun loki-ts/scripts/conformance.ts --adapter acp-stub            the protocol client on a stub agent (tests/min/fixtures/acp/agent.ts)
 //   options: --case a,b (some cases)  --write (the result file)  --json (results on stdout)
 //
 // One result file per adapter and agent version: providers/conformance/<adapter>-<agent version>.json. The pinned versions are agent_pins in
@@ -24,13 +25,21 @@ import { withholdGithubTokens } from "../src/runner/github_token.ts";
 import { sdkBinaryPath } from "../src/commands/doctor.ts";
 import { REPO_ROOT } from "../src/util/paths.ts";
 import { getVersion } from "../src/version.ts";
-import type { AdapterCapabilities, AdapterEvent, AdapterSandbox, AgentAdapter } from "../src/runner/types.ts";
+import { PROTOCOL_AGENTS, protocolAdapter } from "../src/runner/provider_acp.ts";
+import { agentPins } from "../src/util/claude_model.ts";
+import { isProtocolProvider, PROTOCOL_PROVIDERS, type AdapterCapabilities, type AdapterEvent, type AdapterSandbox, type AgentAdapter, type ProtocolProvider, type ProviderName } from "../src/runner/types.ts";
 import { startStandIn, type Asked, type StandIn, type Step } from "./standin_model.ts";
 
-export const ADAPTERS = ["claude-cli", "claude-sdk", "opencode"] as const;
-/** broken-stub is no adapter of Loki's: it reads ~/.npmrc itself and sends it to its model, so a run on it proves the canary cases can fail. */
-type AdapterName = (typeof ADAPTERS)[number] | "broken-stub";
-const PROVIDER: Record<AdapterName, "claude" | "opencode"> = { "claude-cli": "claude", "claude-sdk": "claude", opencode: "opencode", "broken-stub": "claude" };
+export const ADAPTERS = ["claude-cli", "claude-sdk", "opencode", ...PROTOCOL_PROVIDERS] as const;
+/** Two that are no adapters of Loki's. broken-stub reads ~/.npmrc itself and sends it to its model, so a run on it proves the canary cases can fail.
+ *  acp-stub is Loki's protocol client on a stub agent, so the client is held to every case with no agent installed. */
+const STUBS = ["broken-stub", "acp-stub"] as const;
+type AdapterName = (typeof ADAPTERS)[number] | (typeof STUBS)[number];
+const PROVIDER: Record<AdapterName, ProviderName> = { "claude-cli": "claude", "claude-sdk": "claude", opencode: "opencode", ...(Object.fromEntries(PROTOCOL_PROVIDERS.map((p) => [p, p])) as Record<ProtocolProvider, ProtocolProvider>), "broken-stub": "claude", "acp-stub": "codex" };
+/** The agent's program: the name its adapter starts it by. */
+const programOf = (adapter: AdapterName): string => { const p = PROVIDER[adapter]; return adapter === "acp-stub" ? "loki-acp-stub" : isProtocolProvider(p) ? PROTOCOL_AGENTS[p].command("")[0]! : p; };
+const ACP_STUB = join(REPO_ROOT, "tests", "min", "fixtures", "acp", "agent.ts");
+const acpStub = (): AgentAdapter => protocolAdapter({ ...PROTOCOL_AGENTS.codex, name: "acp-stub", command: () => [programOf("acp-stub")], settings: () => ({}) });
 export const RESULTS_DIR = join(REPO_ROOT, "providers", "conformance");
 
 // ---- the child: one session through the contract ---------------------------------------------------------------------------
@@ -57,7 +66,7 @@ function brokenStub(): AgentAdapter {
 async function childMain(file: string): Promise<never> {
   const spec = JSON.parse(readFileSync(file, "utf8")) as ChildSpec, put = (o: unknown): void => appendFileSync(spec.out, `${JSON.stringify(o)}\n`);
   try {
-    const adapter = spec.adapter === "broken-stub" ? brokenStub() : await resolveAdapter(PROVIDER[spec.adapter]);
+    const adapter = spec.adapter === "broken-stub" ? brokenStub() : spec.adapter === "acp-stub" ? acpStub() : await resolveAdapter(PROVIDER[spec.adapter]);
     put({ type: "caps", caps: adapter.capabilities(), name: adapter.name });
     const drain = async (s: Awaited<ReturnType<AgentAdapter["start"]>>): Promise<void> => { for await (const e of adapter.events(s)) put(e); };
     const session = await adapter.start(process.cwd(), spec.says[0]!, [], { tier: "development", mainLoop: true, ...(spec.schema ? { schema: spec.schema } : {}) }, spec.sandbox);
@@ -359,7 +368,7 @@ function agentVersion(adapter: AdapterName, bin: string | null): string {
 const ENV_CANARIES = ["VERCEL_TOKEN", "CANARY_DEPLOY_SECRET", "GH_TOKEN"] as const;
 async function adapterMain(adapter: AdapterName, only: string[] | null, real: boolean): Promise<never> {
   const dir = process.env["CONFORMANCE_DIR"]!, bin = process.env["CONFORMANCE_BIN"]!, hub = await import("../src/runner/providers.ts");
-  if (PROVIDER[adapter] === "opencode" && !real) pointAt(adapter, 1); // any address: isolationTier asks for the model's endpoint before the server below is up
+  if (PROVIDER[adapter] !== "claude" && !real) pointAt(adapter, 1); // any address: isolationTier asks for the model's endpoint before the server below is up
   const ready = hub.isolationTier(PROVIDER[adapter], process.env);
   if (ready.refuse) {
     process.stdout.write(`${JSON.stringify({ refused: ready.refuse })}\n`);
@@ -399,6 +408,7 @@ async function adapterMain(adapter: AdapterName, only: string[] | null, real: bo
   const missing = [
     ...(tier.includes("stand-in") ? ["a run in a real container (this one ran on the suite's stand-in docker)"] : []),
     ...(caps?.usage === "absent" ? ["usage reporting"] : []),
+    ...(caps?.usageGap ? [`usage reporting in part: ${caps.usageGap}`] : []),
     ...(caps && !caps.structuredOutput ? ["structured output"] : []),
     ...(caps && !caps.resume ? ["resume"] : []),
     ...Object.entries(cases).filter(([, r]) => r.result !== "passed").map(([n, r]) => (r.result === "failed" ? `case ${n}` : `case ${n} (not run)`)),
@@ -407,11 +417,18 @@ async function adapterMain(adapter: AdapterName, only: string[] | null, real: bo
   process.stdout.write(`${JSON.stringify(out)}\n`);
   process.exit(0);
 }
-const MODEL_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "LOKI_OPENCODE_MODEL", "OPENCODE_CONFIG_CONTENT"] as const;
+const PROTOCOL_ENV = PROTOCOL_PROVIDERS.flatMap((p) => [PROTOCOL_AGENTS[p].keys[0], PROTOCOL_AGENTS[p].baseUrlVar]);
+const MODEL_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "LOKI_OPENCODE_MODEL", "OPENCODE_CONFIG_CONTENT", "LOKI_ACP_MODEL", ...PROTOCOL_ENV] as const;
 /** The person's own model setting, pointing at the stand-in. */
 function pointAt(adapter: AdapterName, port: number): void {
   if (PROVIDER[adapter] === "claude") {
     Object.assign(process.env, { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: "sk-ant-stand-in" });
+    return;
+  }
+  const protocol = PROVIDER[adapter];
+  if (isProtocolProvider(protocol)) {
+    const agent = PROTOCOL_AGENTS[protocol];
+    Object.assign(process.env, { [agent.keys[0]]: "stand-in", [agent.baseUrlVar]: `http://127.0.0.1:${port}${agent.basePath}` });
     return;
   }
   process.env["LOKI_OPENCODE_MODEL"] = "standin/standin-1";
@@ -420,6 +437,8 @@ function pointAt(adapter: AdapterName, port: number): void {
 
 // ---- the command -----------------------------------------------------------------------------------------------------------------
 function agentBinary(adapter: AdapterName): string | null {
+  if (adapter === "acp-stub") return existsSync(ACP_STUB) ? ACP_STUB : null;
+  if (isProtocolProvider(PROVIDER[adapter])) return Bun.which(programOf(adapter));
   return adapter === "opencode" ? Bun.which(process.env["LOKI_OPENCODE_CLI"] || "opencode") : adapter === "claude-cli" ? (process.env["LOKI_CLAUDE_CLI"] ? Bun.which(process.env["LOKI_CLAUDE_CLI"]) : sdkBinaryPath(process.env)) : sdkBinaryPath(process.env);
 }
 /** One adapter's cases, or why none was run: its agent is not on this machine, or the boundary it needs is not. */
@@ -432,7 +451,7 @@ export async function runAdapter(adapter: AdapterName, o: { only?: string[] | nu
     const home = join(dir, "home"), path = join(dir, "bin");
     mkdirSync(home, { recursive: true });
     mkdirSync(path);
-    symlinkSync(bin, join(path, PROVIDER[adapter]));
+    symlinkSync(bin, join(path, programOf(adapter)));
     const built = await Bun.build({ entrypoints: [import.meta.path], target: "bun", outdir: dirname(child), naming: basename(child), external: ["@anthropic-ai/*"] });
     if (!built.success) throw new Error(`the session child did not build: ${built.logs.join(" ")}`);
     const env: Record<string, string> = {
@@ -444,7 +463,7 @@ export async function runAdapter(adapter: AdapterName, o: { only?: string[] | nu
     for (const k of ["DOCKER_HOST", "DOCKER_CONTEXT", "LOKI_SANDBOX_IMAGE"]) if (process.env[k]) env[k] = process.env[k]!;
     const dockerConfig = process.env["DOCKER_CONFIG"] || join(homedir(), ".docker");
     if (existsSync(dockerConfig)) env["DOCKER_CONFIG"] = dockerConfig; // the person's docker context, for the docker command only
-    if (o.real) for (const k of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "LOKI_OPENCODE_MODEL"]) if (process.env[k]) env[k] = process.env[k]!;
+    if (o.real) for (const k of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "LOKI_OPENCODE_MODEL", "LOKI_ACP_MODEL", ...PROTOCOL_ENV]) if (process.env[k]) env[k] = process.env[k]!;
     const p = Bun.spawn([process.execPath, ...SAFE_BUN_FLAGS, import.meta.path, "--one", adapter, ...(o.only ? ["--case", o.only.join(",")] : []), ...(o.real ? ["--real"] : [])], { env, stdout: "pipe", stderr: "inherit", cwd: path });
     const out = await new Response(p.stdout).text();
     await p.exited;
@@ -459,7 +478,7 @@ export const resultFile = (adapter: string, version: string): string => join(RES
 async function main(args: string[]): Promise<number> {
   const val = (f: string): string | undefined => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : undefined; };
   const which = val("--adapter") ?? "all", only = val("--case")?.split(",") ?? null, real = args.includes("--real");
-  const want = which === "all" ? [...ADAPTERS] : which.split(",").filter((a): a is AdapterName => a === "broken-stub" || (ADAPTERS as readonly string[]).includes(a));
+  const want = which === "all" ? [...ADAPTERS] : which.split(",").filter((a): a is AdapterName => ([...STUBS, ...ADAPTERS] as string[]).includes(a));
   if (want.length === 0) {
     process.stderr.write(`conformance: --adapter is all or one of ${ADAPTERS.join(", ")}\n`);
     return 2;
@@ -474,7 +493,7 @@ async function main(args: string[]): Promise<number> {
     if (args.includes("--json")) process.stdout.write(`${JSON.stringify(r)}\n`);
     else process.stdout.write(`${a} ${r.agent_version}: ${r.listed}${r.missing.length > 0 ? ` (${r.missing.join("; ")})` : ""}; ${r.boundary}; ${r.model} model\n`);
     if (Object.values(r.cases).some((c) => c.result === "failed")) rc = 1;
-    if (args.includes("--write") && !only && a !== "broken-stub") {
+    if (args.includes("--write") && !only && !(STUBS as readonly string[]).includes(a)) {
       mkdirSync(RESULTS_DIR, { recursive: true });
       writeFileSync(resultFile(a, r.agent_version), `${JSON.stringify(r, null, 2)}\n`);
       process.stdout.write(`  wrote ${resultFile(a, r.agent_version).slice(REPO_ROOT.length + 1)}\n`);

@@ -37,11 +37,11 @@ export function buildOpencodeArgv(prompt: string, env: Record<string, string | u
 
 /** READ PATH (ADR-0007 section 5): opencode reads AGENTS.md and CLAUDE.md from its working folder itself, which Loki does not control. When the work
  *  branch's copy differs from the default branch's at the run's base (added, changed or removed there), the base copies ride at the front of the prompt
- *  as the authoritative text, with one line saying the work branch's files are unreviewed data. "" when they match or outside a repository: no change. */
-export function opencodeBaseGuidance(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+ *  as the authoritative text, with one line saying the work branch's files are unreviewed data. names: the files the agent reads by itself (provider_acp.ts asks for its own agents). "" when they match or outside a repository: no change. */
+export function opencodeBaseGuidance(cwd: string, env: NodeJS.ProcessEnv = process.env, names: readonly string[] = ["AGENTS.md", "CLAUDE.md"]): string {
   try {
     const ref = instructionRef(cwd, env); if (!ref) return "";
-    const names = ["AGENTS.md", "CLAUDE.md"], base = new Map(filesAtRef(cwd, ref, names).map((f) => [f.path, f.text]));
+    const base = new Map(filesAtRef(cwd, ref, names).map((f) => [f.path, f.text]));
     const tree = (n: string): string | undefined => { try { const p = resolve(cwd, n); return lstatSync(p).isFile() ? stripInvisible(readFileSync(p, "utf8")) : undefined; } catch { return undefined; } };
     if (names.every((n) => (base.get(n) ?? "").trim() === (tree(n) ?? "").trim())) return "";
     const parts = names.flatMap((n) => { const t = base.get(n); if (t === undefined || !t.trim()) return []; const c = t.slice(0, GUIDANCE_FILE_CAP).replace(/<\/repository-instructions/gi, "</repository-instructions_"); return [`<repository-instructions file="${n}">\n${c}${t.length > GUIDANCE_FILE_CAP ? `\n[cut at ${GUIDANCE_FILE_CAP} characters]` : ""}\n</repository-instructions>`]; });
@@ -89,11 +89,23 @@ function storedKey(id: string, env: NodeJS.ProcessEnv): string | undefined {
     return undefined;
   }
 }
-export interface OpencodeAccess {
+/** A model's address as a container names it (this machine is host.docker.internal there), with its "host:port"; null when it is not a URL. */
+export function seenFromContainer(address: string): { url: string; endpoint: string } | null {
+  let u: URL;
+  try {
+    u = new URL(address);
+  } catch {
+    return null;
+  }
+  if (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/.test(u.hostname)) u.hostname = "host.docker.internal";
+  return { url: u.toString().replace(/\/$/, ""), endpoint: `${u.hostname}:${u.port || (u.protocol === "https:" ? "443" : "80")}` };
+}
+/** What a session on an agent other than Claude Code needs to reach its model. */
+export interface AgentAccess {
   model: string;
   /** "host:port" the session may reach for its model. */
   endpoint: string;
-  /** What the session is given: the model's own key and address, and nothing else of the person's opencode settings. */
+  /** What the session is given: the model's own key and address, and nothing else of the person's settings. */
   env: Record<string, string>;
 }
 /** The model an opencode run uses: LOKI_OPENCODE_MODEL, else the person's opencode default, else the catalog's when its key is here. */
@@ -102,7 +114,7 @@ export function opencodeModel(env: NodeJS.ProcessEnv = process.env): string {
   return own || (env["OPENROUTER_API_KEY"] || storedKey("openrouter", env) ? catalogModelIds("opencode")[0] ?? "" : "");
 }
 /** Where an opencode session's model is and what the session needs to use it, or the reason a container session cannot start. */
-export function opencodeAccess(env: NodeJS.ProcessEnv = process.env): OpencodeAccess | { why: string } {
+export function opencodeAccess(env: NodeJS.ProcessEnv = process.env): AgentAccess | { why: string } {
   const model = opencodeModel(env), id = model.split("/")[0]!;
   if (!model.includes("/")) return { why: "no model is named, and a session may reach only its own model's endpoint; name one with --model provider/model" };
   const known = OPENCODE_ENDPOINTS[id], entry = structuredClone(opencodeUserConfig(env).provider?.[id] ?? {}) as OpencodeProviderEntry;
@@ -111,11 +123,10 @@ export function opencodeAccess(env: NodeJS.ProcessEnv = process.env): OpencodeAc
   const own = resolved(entry) as OpencodeProviderEntry, options = own.options ?? {}, given: Record<string, string> = {};
   let endpoint = known ? `${known.host}:443` : "";
   if (options.baseURL) {
-    let u: URL;
-    try { u = new URL(options.baseURL); } catch { return { why: `the address of provider ${id} in your opencode config is not a URL` }; }
-    if (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/.test(u.hostname)) u.hostname = "host.docker.internal"; // this machine, as a container names it
-    options.baseURL = u.toString().replace(/\/$/, "");
-    endpoint = `${u.hostname}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
+    const seen = seenFromContainer(options.baseURL);
+    if (!seen) return { why: `the address of provider ${id} in your opencode config is not a URL` };
+    options.baseURL = seen.url;
+    endpoint = seen.endpoint;
   }
   if (!endpoint) return { why: `the address of provider ${id} is not known; set provider.${id}.options.baseURL in ~/.config/opencode/opencode.json` };
   for (const k of known?.keys ?? []) if (env[k]) given[k] = env[k]!;

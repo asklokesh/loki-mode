@@ -19,9 +19,12 @@
 #             opencode saved run every session on opencode; `start --dry-run` names the saved provider, and LOKI_PROVIDER
 #             still wins over it; a bare `loki "task"` with a removed name saved gets the migration line and the hint
 #             (exit 2); a CRLF-saved name reads as the name; `loki failover --chain claude,bogus` names bogus.
-#   adapters: the agent contract (#894). No file outside the three adapter files starts an agent or builds a model call's argv; on stub agents,
+#   adapters: the agent contract (#894). No file outside the adapter files starts an agent or builds a model call's argv; on stub agents,
 #             the Claude Code CLI, the Agent SDK and opencode give one event stream that ends with a cause, resume and stop through it, and the
 #             files a turn changed come from git, never from what the agent says it changed.
+#   protocol: #941. The Agent Client Protocol client on a stub agent (fixtures/acp/agent.ts): version 1 only, text chunks put together into whole messages,
+#             every permission request granted, no file taken from a file event, the history an agent sends again on a load left out, the turn's tokens from
+#             the agent's own report with the gap named, no session outside a container; and the stub passes the conformance cases through the client.
 #   conform:  the conformance suite (#895, loki-ts/scripts/conformance.ts) on a stand-in model: every pinned agent version has a result file that
 #             names every case, the pins are the versions the SDK carries and the sandbox image installs, and a case the result file says passed
 #             still passes here. An agent that is not on this machine is skipped with a line. canary (#896): the suite's canary cases plant fake
@@ -81,6 +84,8 @@
 #  28. claude_model.ts resolveLabelModel: return resolveClaudeModel(want) (the roles leg: labels follow the alias). 29. budget.ts exactIdKey: match a
 #      prefix again (claude-opus-5-7 reads 5, the claude-opus-5 price). 30. sdk_invoker.ts toolLessThinking: send disabled whatever the model.
 #      31. sdk_stream_parser.ts: drop answered.add (the answered leg is empty). 32. put "claude-haiku-5-5" back into features/tournament.ts.
+#  33. provider_acp.ts: drop `live &&` (the protocol leg's second turn starts with "history:"); let hello.protocolVersion be anything (the version leg);
+#      return "cancelled" from grant (made.txt is never written); drop "usageGap" (the caps line).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -330,9 +335,9 @@ console.log([kind({}), kind({ OPENCODE_CONFIG_CONTENT: "{\"provider\":{\"openrou
     || bad "OpenRouter sources (none content config project unparseable other-provider leak): $srcs"
 
 # --- adapters: the agent contract (#894) ------------------------------------------------------------------------------
-direct="$(grep -rnE 'claude-agent-sdk"\)|\b(claude|sdk|opencode)Turn\(|"-p", *[A-Za-z_.(]*[Pp]rompt|"-p", *flatten|"opencode", *"run"|"run", *prompt' \
-    "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '/runner/(providers|provider_opencode|sdk_invoker)\.ts:' || true)"
-[ -z "$direct" ] && ok "adapters: no agent is started and no model call's argv is built outside the three adapter files" || { bad "adapters: a direct provider call outside the adapters:"; head -5 <<< "$direct" | sed 's/^/    | /'; }
+direct="$(grep -rnE 'claude-agent-sdk"\)|\b(claude|sdk|opencode|protocol)Turn\(|request\(methods\.agent\.session\.prompt|"-p", *[A-Za-z_.(]*[Pp]rompt|"-p", *flatten|"opencode", *"run"|"run", *prompt' \
+    "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '/runner/(providers|provider_opencode|provider_acp|sdk_invoker)\.ts:' || true)"
+[ -z "$direct" ] && ok "adapters: no agent is started and no model call's argv is built outside the adapter files" || { bad "adapters: a direct provider call outside the adapters:"; head -5 <<< "$direct" | sed 's/^/    | /'; }
 grep -q 'const adapter = await resolveAdapter(provider);' "$ROOT/loki-ts/src/engine10/session.ts" && grep -q 'for await (const e of adapter.events(session))' "$ROOT/loki-ts/src/engine10/session.ts" \
     && ok "adapters: the engine's session child runs its turn through AgentAdapter start and events" || bad "adapters: engine10/session.ts does not use the contract"
 AD="$T/adapters"; mkdir -p "$AD/bin" "$AD/home"
@@ -421,6 +426,43 @@ sid="$(sed -n 's/^--session-id //p' "$AD/claude-cli.log" 2>/dev/null | head -1)"
 [ -n "$sid" ] && grep -qx -- "--resume $sid" "$AD/claude-cli.log" && grep -q -- '--session ses_1 .*BLUE' "$AD/opencode.log" \
     && ok "adapters: the second message resumed the first turn's own session on both agents" || bad "adapters: resume ids: $(head -3 "$AD/claude-cli.log" 2>/dev/null | tr '\n' ' ') / $(grep BLUE "$AD/opencode.log" 2>/dev/null)"
 
+# --- protocol: the Agent Client Protocol client on a stub agent (#941) ----------------------------------------------------
+PC="$T/protocol"; mkdir -p "$PC/home" "$PC/repo"
+git -C "$PC/repo" init -q
+cat > "$PC/run.ts" <<'EOF'
+import { PROTOCOL_AGENTS, protocolAdapter } from "./src/runner/provider_acp.ts";
+import { startStandIn } from "./scripts/standin_model.ts";
+const model = startStandIn(), real = process.stdout.write.bind(process.stdout), repo = process.env.PC_REPO!;
+process.env.OPENAI_BASE_URL = `http://127.0.0.1:${model.port}/v1`;
+process.env.OPENAI_API_KEY = "stand-in";
+model.play((a) => (a.results.length > 0 ? { say: "it is\ndone\nLOKI_DONE" } : { run: `echo x > ${/BLUE/.test(a.last) ? "blue" : "made"}.txt` }));
+process.stdout.write = () => true;
+const make = (version: string) => protocolAdapter({ ...PROTOCOL_AGENTS.codex, name: "stub", command: () => [process.env.PC_AGENT!], settings: () => ({ ACP_STUB_VERSION: version }) });
+const line = async (a: any, s: any): Promise<string> => { const out: string[] = []; for await (const e of a.events(s)) out.push(e.type === "message" ? `message:${JSON.stringify(e.text)}` : e.type === "tool_call" ? `tool:${e.tool}:${e.what}` : e.type === "usage" ? `usage:${e.input_tokens}/${e.output_tokens}:${e.model}` : e.type === "file_change" ? `${e.change}:${e.path}` : `ended:${e.cause}:${e.exitCode}:${JSON.stringify(e.output)}`); return out.join(" "); };
+const a = make("1"), s = await a.start(repo, "make it", [], { tier: "development" }, "container");
+real(`first ${await line(a, s)}\n`);
+await a.continue(s, "BLUE");
+real(`again ${await line(a, s)}\n`);
+const b = make("2"), t = await b.start(repo, "make it", [], { tier: "development" }, "container");
+real(`version ${await line(b, t)}\n`);
+real(`caps ${a.capabilities().usage}; ${a.capabilities().usageGap}\n`);
+real(`host ${await a.start(repo, "x", [], { tier: "development" }, "process").then(() => "started", (e: Error) => e.message)}\n`);
+real(`masked ${model.requests.some((r) => r.includes("Commit hygiene still applies"))}\n`);
+model.stop();
+process.exit(0);
+EOF
+cp "$PC/run.ts" "$ROOT/loki-ts/.protocol-leg-$$.ts"
+pc="$(cd "$ROOT/loki-ts" && HOME="$PC/home" PC_REPO="$PC/repo" PC_AGENT="$ROOT/tests/min/fixtures/acp/agent.ts" bun "./.protocol-leg-$$.ts" 2>&1)"
+rm -f "$ROOT/loki-ts/.protocol-leg-$$.ts"
+want_pc='first message:"Working on it." tool:execute:echo x > made.txt message:"it is\ndone\nLOKI_DONE" usage:200/40:standin-1 added:made.txt ended:completed:0:"Working on it.\nit is\ndone\nLOKI_DONE"
+again message:"Working on it." tool:execute:echo x > blue.txt message:"it is\ndone\nLOKI_DONE" usage:200/40:standin-1 added:blue.txt ended:completed:0:"Working on it.\nit is\ndone\nLOKI_DONE"
+version ended:failed:1:"stub answers in protocol version 2 and Loki speaks version 1 only"
+caps reported; one total for each turn and none for a turn that fails; no dollars
+host stub sessions run only in: container (asked for process). Nothing was run.
+masked true'
+[ "$pc" = "$want_pc" ] && ok "protocol: version 1 only; whole messages, granted commands, the turn's tokens, files from git and none from a file event; a loaded session's history is not taken as this turn's; nothing outside a container" \
+    || { bad "protocol: the client on the stub agent gave:"; diff <(printf '%s\n' "$want_pc") <(printf '%s\n' "$pc") | sed 's/^/    | /'; }
+
 # --- conform: the conformance suite on a stand-in model (#895) ----------------------------------------------------------
 pins="$(cd "$ROOT/loki-ts" && bun -e '
 import { existsSync, readFileSync } from "node:fs";
@@ -453,6 +495,11 @@ for (const l of process.env.CONF.split("\n")) {
 }' 2>&1)"
 [ -n "$cmp" ] || bad "conform: the suite gave no result: $(tail -3 "$T/conformance.err" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in "OK "*) ok "conform: ${l#OK }" ;; "SKIP "*) echo "  SKIP: conform: ${l#SKIP }" ;; "") ;; *) bad "conform: ${l#BAD }" ;; esac; done <<< "$cmp"
+
+# protocol (#941): the client itself, on the stub agent, is held to every case the stand-in model can show.
+stub="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --json 2> "$T/conformance-acp.err")"
+stub="$(CONF="$stub" bun -e 'const r = JSON.parse(process.env.CONF), open = Object.entries(r.cases).filter(([, c]) => c.result === "failed"); console.log(open.length ? open.map(([n, c]) => `${n}: ${c.why}`).join("; ") : `ok ${Object.values(r.cases).filter((c) => c.result === "passed").length}`);' 2>&1)"
+case "$stub" in "ok "*) ok "protocol: the stub agent passes ${stub#ok } conformance cases through the client, in the container boundary" ;; *) bad "protocol: conformance on the stub agent: $(cut -c1-600 <<< "$stub")" ;; esac
 
 # canary (#896): a planted fake token is found when an adapter gives it away, and the list the tokens are planted from is the list the deny rules read.
 broke="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --case canary-read --json 2>/dev/null)"

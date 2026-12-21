@@ -17,6 +17,7 @@
 
 import { claudeThinkingAccepted, isClaudeModel, noteRoleSkip, providerOf, roleNamesModel } from "../util/claude_model.ts"; import { maskForModel, redactSecrets } from "../util/redact.ts";
 import { inferenceGeoParam } from "../providers/model_routes.ts";
+import { agentModelVar } from "./types.ts";
 import { claudeCallEnv, claudeCallOverlay } from "../util/credential_env.ts";
 import { run } from "../util/shell.ts";
 import { assertStaticSchema, normalizeEnumValue } from "../council/finding_schema.ts";
@@ -641,7 +642,7 @@ export async function toolLessCall(asked: ToolLessParams): Promise<ToolLessResul
   const lokiDir = p.ledger?.lokiDir ?? process.env["LOKI_DIR"];
   const ledger = lokiDir ? { lokiDir, phase: p.ledger?.phase ?? "toolless" } : undefined;
   const remaining = toolLessRemainingUsd(process.env, lokiDir);
-  if (providerOf(process.env) === "opencode" && !isClaudeModel(p.model) && roleNamesModel(p.model)) { const reason = `${p.model} is not a Claude model and this call runs on the Anthropic API only (opencode run)`; noteRoleSkip(p.ledger?.phase ?? "toolless", reason); return { outcome: { kind: "unsupported", reason }, route: "api", usd: null, thinkingTokens: null }; } // ROLE-MODELS: skipped with the reason, never sent to the wrong API
+  if (agentModelVar(providerOf(process.env)) && !isClaudeModel(p.model) && roleNamesModel(p.model)) { const reason = `${p.model} is not a Claude model and this call runs on the Anthropic API only (${providerOf(process.env)} run)`; noteRoleSkip(p.ledger?.phase ?? "toolless", reason); return { outcome: { kind: "unsupported", reason }, route: "api", usd: null, thinkingTokens: null }; } // ROLE-MODELS: skipped with the reason, never sent to the wrong API
   await loadSdk();
   if (remaining !== null && remaining <= 0) return { outcome: { kind: "budget" }, route: client() ? "api" : "agent-sdk", usd: null, thinkingTokens: null };
   if (client() === null) return toolLessViaAgentSdkRetrying(p, ledger, remaining);

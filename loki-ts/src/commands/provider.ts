@@ -83,7 +83,7 @@ export function runProviderShow(positional?: string): number {
 }
 
 // Tiers per CLAUDE.md: claude full (1), opencode model-agnostic.
-const PROVIDER_TIER: Readonly<Record<Provider, string>> = {
+const PROVIDER_TIER: Readonly<Partial<Record<Provider, string>>> = {
   claude: "1",
   opencode: "model-agnostic",
 };

@@ -1,5 +1,6 @@
 // Provider invocation module. Port of providers/loader.sh + the per-provider
-// shell configs (claude.sh, opencode.sh). Supported providers: claude, opencode.
+// shell configs (claude.sh, opencode.sh), plus the agents reached through the Agent
+// Client Protocol (runner/provider_acp.ts), which have no shell config.
 //
 // Bash sources (the single source of truth -- keep references current when
 // the shell side changes):
@@ -64,7 +65,8 @@ import type {
 import { createAdapter } from "./agent_adapter.ts";
 import { agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
-import { opencodeAccess, opencodeAdapter } from "./provider_opencode.ts";
+import { opencodeAdapter } from "./provider_opencode.ts";
+import { agentAccess, PROTOCOL_AGENTS, protocolAdapter } from "./provider_acp.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { maskForModel, stripInvisible } from "../util/redact.ts";
@@ -124,6 +126,8 @@ export async function resolveAdapter(name: ProviderName): Promise<AgentAdapter> 
       return claudeCliAdapter();
     case "opencode":
       return opencodeAdapter();
+    case "codex":
+      return protocolAdapter(PROTOCOL_AGENTS[name]);
     default: {
       // Defensive: TS exhaustiveness should make this unreachable, but a
       // bad cast at the call site (e.g. user-supplied name) lands here.
@@ -585,7 +589,7 @@ function containerTier(provider: string, env: Readonly<Record<string, string | u
   if (c.imageVersion !== want) return refuse(`the image ${image} was built for Loki ${c.imageVersion || "(no version label)"} and this is Loki ${want}; rebuild it with \`loki sandbox build\``);
   const h = flags(); if (typeof h === "string") return refuse(`${h}; reinstall Loki so autonomy/sandbox.sh and autonomy/seccomp-sandbox.json are whole`);
   if (claude && !containerLogin(env)) return refuse("no Claude login reaches a container: the CLI keeps its login in the macOS Keychain or ~/.claude, which the container cannot read. Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then run again");
-  const access = claude ? null : opencodeAccess(env as NodeJS.ProcessEnv);
+  const access = claude ? null : agentAccess(provider, env as NodeJS.ProcessEnv);
   if (access && "why" in access) return refuse(access.why);
   const tier: IsolationTier = `container (${c.runtime} ${image})`;
   return { tier, asked, line: `isolation: ${tier}; sessions in container, checks on host${access ? `; network: ${access.endpoint} and the package registries only` : ""}` };
@@ -1386,11 +1390,11 @@ export function claudeSdkAdapter(): AgentAdapter {
 export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; endpoint: string } {
   const adapter = provider !== "claude" ? provider : env["LOKI_E10_INVOKER"] === "cli" ? "claude-cli" : "claude-sdk";
   const version = containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
-  return { adapter, adapter_version: version || "unknown", endpoint: (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown" };
+  return { adapter, adapter_version: version || "unknown", endpoint: (provider === "claude" ? claudeEndpoint(env) : agentEndpoint(provider, env)) || "unknown" };
 }
 const hostOf = (url: string | undefined): string => { try { return new URL(url ?? "").hostname; } catch { return ""; } };
-function opencodeEndpoint(env: NodeJS.ProcessEnv): string {
-  const access = opencodeAccess(env);
+function agentEndpoint(provider: string, env: NodeJS.ProcessEnv): string {
+  const access = agentAccess(provider, env);
   return "endpoint" in access ? access.endpoint.replace(/:\d+$/, "") : "";
 }
 /** The host Claude Code sends the session to: a model route or base URL when one is set, the cloud it was told to use, else Anthropic's API. */
