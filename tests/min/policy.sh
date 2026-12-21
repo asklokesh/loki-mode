@@ -905,13 +905,13 @@ has "allow list: loki deploy --execute is refused by the same list, so it is no 
 tgt '{"action":"merge","subject":"c"}'
 [ "$RC" = 0 ] && ok "allow list: it judges deploys only, a merge is decided as before" || bad "allow list: merge rc $RC"
 badt=0
-for t in '{"targets":{}}' '{"targets":[{"name":"web","environments":["live"],"provider":"rehearsal"}]}' '{"targets":[{"name":"web","environments":["preview"],"provider":"pipeline"}]}' '{"targets":[{"name":"web","environments":["preview"],"provider":"rehearsal","token":"x"}]}' '{"approvers":[{"name":"Lee","classes":["everything"]}]}' '{"target":[]}'; do
+for t in '{"targets":{}}' '{"targets":[{"name":"web","environments":["live"],"provider":"rehearsal"}]}' '{"targets":[{"name":"web","environments":["preview"],"provider":"pipeline"}]}' '{"targets":[{"name":"web","environments":["preview"],"provider":"rehearsal","token":"x"}]}' '{"targets":[{"name":"web","environments":["preview"],"provider":"rehearsal","database":{"provider":"neon"}}]}' '{"approvers":[{"name":"Lee","classes":["everything"]}]}' '{"target":[]}'; do
     b="$(mkfx "allowbad$badt" policies.json "{\"actions\":{\"deploy\":\"allow\"},\"production\":$t}")"
     chk "$b" pre_deployment '{"action":"deploy","subject":"c","target":"web","environment":"preview"}'
     [ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = policy-file ] || { bad "allow list: a block that cannot be read allowed a deploy: $t (rc $RC)"; badt=99; break; }
     badt=$((badt + 1))
 done
-[ "$badt" = 6 ] && ok "allow list: a production block with an unknown key, environment, provider setting or class denies everything (6 shapes)"
+[ "$badt" = 7 ] && ok "allow list: a production block with an unknown key, environment, provider setting or class denies everything (7 shapes)"
 
 # ---- 9. dead modules gone ----
 gone=0; for f in index approval cost; do [ -e "$ROOT/src/policies/$f.js" ] || gone=$((gone + 1)); done

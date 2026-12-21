@@ -4,7 +4,7 @@
 import { SQL } from "bun";
 import { randomBytes } from "node:crypto";
 import { appendShip, newShipId, type Environment } from "./ledger.ts";
-import { yesLine, type Place } from "./environments.ts";
+import { databaseLine, linesFor, yesLine, type Place } from "./environments.ts";
 import { rehearsalDatabase, type DatabaseFacts, type DatabasePlace, type DatabaseProvider } from "./providers.ts";
 import { putSecret, secretsFor, type Step } from "./secrets.ts";
 import { policyRefusal, type TargetSpec } from "./targets.ts";
@@ -122,7 +122,7 @@ export async function createDatabase(p: Place, a: { target: string; environment:
   const provider = databaseProvider(target);
   if (!provider) refused.push(target.database ? `Loki has no database provider ${target.database.provider} (it has ${DATABASE_PROVIDERS.join(", ")})` : `target ${target.name} names no database in .loki/policies.json`);
   if (!yesLine(p.lines, target.name, a.environment, null)) refused.push(`a database costs money and holds data, so ${target.name} in ${a.environment} needs a yes from a named person: loki deploy yes --target ${target.name} --environment ${a.environment} --by "<name>"`);
-  if (p.lines.some((l) => l.trusted && l.kind === "database" && l.target === target.name && l.environment === a.environment)) refused.push(`${a.environment} of ${target.name} already has a database`);
+  if (databaseLine(linesFor(p.lines, target), target.name, a.environment)) refused.push(`${a.environment} of ${target.name} already has a database`);
   if (refused.length || !provider) return { refused };
   const place = { recordDir: p.recordDir, target: target.name, environment: a.environment };
   const made = await provider.create({ recordDir: p.recordDir, target, environment: a.environment, secrets: secretsFor(place, "migrations", p.env, p.now()) });

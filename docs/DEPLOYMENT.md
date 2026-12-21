@@ -522,7 +522,7 @@ Everything is in `.loki/policies.json`, under `production`. A target or an envir
 ```
 
 `provider` is `pipeline`, which starts and watches a workflow of your own, or `rehearsal`, which writes files on this machine only, so you can try every
-step first. Every rehearsal says so in its record.
+step first. Every rehearsal says so in its record, and once a target has a real provider its rehearsals count for nothing.
 
 ```bash
 loki deploy environments                                   # what is where
@@ -535,7 +535,8 @@ loki deploy history
 ```
 
 A yes and an answer are signed by this machine's key and bound to one build. They show who said it on this machine; they do not show that a second
-person looked. An agent session cannot give either.
+person looked. An agent session is refused both commands. That holds for a session that keeps to its rules; a program that runs as you, outside a
+container, could still use your key.
 
 ### Your own pipeline
 
@@ -584,18 +585,20 @@ loki deploy yes --target web --environment staging --by Dana
 loki deploy database create --target web --environment staging --by Dana
 ```
 
-Changes that are not SQL are refused, because Loki cannot prove them.
+Changes that are not SQL are refused, because Loki cannot prove them. The address of a production database leaves the store after 24 hours, as every
+production secret does, so give your pipeline its own copy.
 
 ### After a deploy
 
 Loki asks the health address, runs your read-only scripts against the live address, and reads your error count before and after a watch window. A script
 gets the address in `LOKI_LIVE_URL`; only reads pass through it, so a script that writes is refused and does not pass. A model then says accept, hold or
-roll back from those findings, and may not accept an app that does not answer. With no model, a fixed rule decides. What was not connected is recorded
-as not known, never as good.
+roll back from those findings, and may not accept when the app does not answer, a script failed or errors passed your limit. With no model, a fixed rule
+decides. What was not connected is recorded as not known, never as good.
 
-A rollback puts the earlier build back, then the data: the proven reversal, which keeps rows written since, or the snapshot, which does not. The record
-says which. `loki deploy rollback --target web --environment production --by Dana --reason "slow"` does the same when you ask.
-`loki deploy incident --commit C --link URL --by Dana` links an incident to a build, and the [scorecard](metrics.md#scorecard) counts it.
+A rollback puts the earlier build back, then every schema change made since that build: the proven reversal, which keeps rows written since, or the
+snapshot, which does not. The record says which. `loki deploy rollback --target web --environment production --by Dana --reason "slow"` does the same when you ask.
+`loki deploy incident --commit C --link URL --by Dana` links an incident to a build, and the [scorecard](metrics.md#scorecard) counts it for the changes that build was the first to carry. For a build Loki did
+not deploy, it counts only for the change that is that commit.
 
 ### Merging without a reviewer
 

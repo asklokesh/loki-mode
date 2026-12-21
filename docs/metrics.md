@@ -15,7 +15,8 @@ interface, code) it shows:
 - how many stayed: merged, and 14 days passed with no revert, rollback or incident. Younger ones are "too early to say";
 - wrong holds: a change held below VERIFIED that people merged as delivered and that stayed;
 - cost per change that stayed, questions per change and minutes to an answer;
-- the revert rate with its upper 95% bound, beside the revert rate of the changes people merged in the same repository over the same time.
+- the revert rate with its upper 95% bound, beside the revert rate of the changes people merged in the same repository over the same time. Both
+  count changes at least 14 days old and, for people, reverts within those 14 days.
 
 "Not shown worse than the human baseline" is written only when that upper bound is at or below the human rate, and the human rate comes from at least 100
 changes. With a human rate of 2%, that takes about 150 changes with no revert. How many outcomes could be read is always shown.

@@ -64,11 +64,13 @@ function categoryOfRun(repoDir: string, folder: string, o: RunOutcome): CardRow[
   }
 }
 
+/** Read when at least STAY_DAYS had passed since the merge, so "no revert" means something. */
+const oldEnough = (o: RunOutcome): boolean => o.merged_at !== null && Date.parse(o.read_at) - Date.parse(o.merged_at) >= STAY_DAYS * DAY_MS;
 const stayedOf = (o: RunOutcome, now: number): boolean | null => {
   if (o.state !== "merged") return false;
   if (o.reverted || o.after_deploy?.length) return false;
   if (o.reverted === null || !o.merged_at) return null;
-  return now - Date.parse(o.merged_at) >= STAY_DAYS * DAY_MS && Date.parse(o.read_at) - Date.parse(o.merged_at) >= STAY_DAYS * DAY_MS ? true : null;
+  return now - Date.parse(o.merged_at) >= STAY_DAYS * DAY_MS && oldEnough(o) ? true : null;
 };
 
 /** One row per closed, labelled pull request, and how many closed or unread ones there are, so what was not read is visible. */
@@ -112,7 +114,8 @@ export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process
 
 export interface HumanChange { sha: string; at: string; category: Category; reverted: boolean }
 /** The changes people merged into the default branch since a time, from its first-parent history: Loki's own merges and the reverts themselves left out.
- *  A change is reverted when a later commit names it ("This reverts commit <sha>", or `Revert "<subject>"`). */
+ *  A change is reverted when a commit within STAY_DAYS after it names it: by its id ("This reverts commit <sha>"), else the newest one before the revert
+ *  with the title it quotes. Loki's own changes are read no longer than that, so a later revert is counted for neither. */
 export function humanChanges(repoDir: string, since: string, loki: { shas: ReadonlySet<string>; prs: ReadonlySet<number> }): HumanChange[] {
   let ref = "HEAD";
   try {
@@ -125,12 +128,19 @@ export function humanChanges(repoDir: string, since: string, loki: { shas: Reado
     const [sha = "", at = "", subject = "", body = "", names = ""] = x.split("\x1f");
     return { sha: sha.trim(), at, subject, body, names: names.split("\n").filter(Boolean) };
   });
-  const named = new Set(commits.flatMap((c) => [...`${c.subject}\n${c.body}`.matchAll(/This reverts commit ([0-9a-f]{7,64})/g)].map((m) => m[1]!)));
-  const titles = new Set(commits.flatMap((c) => /^Revert "(.+)"/.exec(c.subject)?.[1] ?? []));
+  const taken = new Map<string, number>(); // the commit that was reverted, and when (newest commit first, as git lists them)
+  commits.forEach((c, i) => {
+    const ids = [...c.body.matchAll(/This reverts commit ([0-9a-f]{7,64})/g)].map((m) => m[1]!);
+    const title = /^Revert "(.+)"/.exec(c.subject)?.[1];
+    const older = commits.slice(i + 1);
+    const hit = ids.length ? older.filter((x) => ids.some((id) => x.sha.startsWith(id))) : title === undefined ? [] : older.filter((x) => x.subject === title).slice(0, 1);
+    for (const x of hit) taken.set(x.sha, Date.parse(c.at));
+  });
+  const soon = (c: (typeof commits)[number]): boolean => (taken.get(c.sha) ?? Infinity) - Date.parse(c.at) <= STAY_DAYS * DAY_MS;
   const isRevert = (c: (typeof commits)[number]): boolean => /^Revert "/.test(c.subject) || /This reverts commit/.test(c.body);
   const prOf = (subject: string): number => Number(/\(#(\d+)\)\s*$|^Merge pull request #(\d+)\b/.exec(subject)?.slice(1).find(Boolean) ?? 0);
   const byLoki = (c: (typeof commits)[number]): boolean => loki.shas.has(c.sha) || loki.prs.has(prOf(c.subject)) || /^Loki-Run:/m.test(c.body);
-  return commits.filter((c) => c.names.length && !isRevert(c) && !byLoki(c)).map((c) => ({ sha: c.sha, at: c.at, category: categoryOf(c.names), reverted: titles.has(c.subject) || [...named].some((n) => c.sha.startsWith(n)) }));
+  return commits.filter((c) => c.names.length && !isRevert(c) && !byLoki(c)).map((c) => ({ sha: c.sha, at: c.at, category: categoryOf(c.names), reverted: soon(c) }));
 }
 
 // ---------- the bound ----------
@@ -213,7 +223,8 @@ export function cardLine(category: CardLine["category"], rows: readonly CardRow[
   const stayed = known.filter((r) => r.stayed);
   const held = rows.filter((r) => HELD.has(r.label) && r.stayed !== null);
   const priced = rows.filter((r) => r.usd !== null);
-  const merged = rows.filter((r) => r.outcome.state === "merged" && r.outcome.reverted !== null && (r.stayed !== null || r.outcome.reverted));
+  // one that was rolled back in production is not a revert, so it counts as "not reverted" only once it is as old as the others
+  const merged = rows.filter((r) => r.outcome.state === "merged" && r.outcome.reverted !== null && (r.outcome.reverted || oldEnough(r.outcome)));
   const people = category === "all" ? human : human.filter((h) => h.category === category);
   return {
     category,
@@ -236,7 +247,8 @@ export async function scorecard(repoDir: string, env: NodeJS.ProcessEnv = proces
   if (!got) return null;
   const { rows, unread, open, loki } = got;
   const since = rows.map((r) => r.outcome.merged_at ?? r.outcome.read_at).sort()[0] ?? null;
-  const old = (h: HumanChange): boolean => h.reverted || now.getTime() - Date.parse(h.at) >= STAY_DAYS * DAY_MS; // counted by the same rule as Loki's
+  // young ones are left out whether reverted or not: counting only the reverted ones would raise the rate Loki is held against
+  const old = (h: HumanChange): boolean => now.getTime() - Date.parse(h.at) >= STAY_DAYS * DAY_MS;
   const human = since ? humanChanges(repoDir, since, loki).filter(old) : [];
   const allowed = (() => {
     try {

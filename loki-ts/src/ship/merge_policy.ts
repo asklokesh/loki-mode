@@ -7,7 +7,8 @@ import { safeGit } from "../util/safe_git.ts";
 import { writeAtomic } from "../util/repo_record.ts";
 import { CATEGORIES, categoryOf, changeOf, type Category } from "./change.ts";
 import { verifiedReceipt, type Place } from "./environments.ts";
-import { holdsOf, holdStates, waitingFor } from "./holds.ts";
+import { judgeDir } from "./after_deploy.ts";
+import { holdsOf, holdStates, moreHolds, waitingFor } from "./holds.ts";
 import { POLICY_FILE } from "./targets.ts";
 
 export const STATUS_NAME = "Loki merge policy";
@@ -23,7 +24,11 @@ export async function mergeAnswer(p: Place, base: string, head: string): Promise
   if (!p.policy.merge_without_review.includes(category)) reasons.push(`${category} changes need a reviewer: your policy lets ${p.policy.merge_without_review.join(", ") || "no kind of change"} merge without one`);
   const receipt = await verifiedReceipt(p.repoDir, p.recordDir, head);
   if ("why" in receipt) reasons.push(`only a VERIFIED change may merge without a reviewer: ${receipt.why}`);
-  const states = holdStates(holdsOf(change, "why" in receipt ? "" : receipt.asked), head, p.policy, p.lines);
+  const asked = "why" in receipt ? "" : receipt.asked;
+  const found = holdsOf(change, asked);
+  // the same reading a production deploy gets, asked only when nothing else already needs a reviewer
+  const more = reasons.length ? [] : await moreHolds({ runDir: judgeDir(p.recordDir, head.slice(0, 12)), repoDir: p.repoDir }, change, asked, found, p.env);
+  const states = holdStates([...found, ...more], head, p.policy, p.lines);
   reasons.push(...waitingFor(states, head, p.policy));
   return { may: reasons.length === 0, category, head, reasons };
 }

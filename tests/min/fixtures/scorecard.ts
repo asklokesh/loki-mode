@@ -114,6 +114,8 @@ const human = commit("src/person.js", "a person's change (#90)");
 commit("docs/person.md", "a person's document");
 commit("src/person.js", `Revert "a person's change (#90)"\n\nThis reverts commit ${human}.`);
 commit("src/young.js", "too young to judge", "2026-12-18T00:00:00Z");
+const young = commit("src/young2.js", "young and taken back", "2026-12-18T01:00:00Z");
+commit("src/young2.js", `Revert "young and taken back"\n\nThis reverts commit ${young}.`, "2026-12-18T02:00:00Z");
 const card = await sc.scorecard(dir, process.env, NOW);
 const line = (c: string) => card.lines.find((l: { category: string }) => l.category === c);
 
@@ -139,6 +141,26 @@ await leg("SC7 the human baseline leaves out Loki's changes, the reverts themsel
 });
 await leg("SC8 what was not read is shown: open and unread pull requests are counted apart, never as good", () => {
   eq([card.closed, card.open, card.outcomes_read], [8, 1, { n: 8, of: 9, rate: 0.8889 }], "coverage");
+});
+await leg("SC12 a revert counts against people only as it would against Loki: within the same days, for the one change it names, and young changes are left out whole", () => {
+  const at2 = join(T, "people");
+  mkdirSync(at2, { recursive: true });
+  const g = (when: string, message: string): string => {
+    const env = { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when };
+    const run = (...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: at2, encoding: "utf8", env }).stdout.trim();
+    if (message === "init") return run("init", "-q", "-b", "main");
+    writeFileSync(join(at2, "a.js"), `${message} ${when}\n`);
+    run("add", "a.js");
+    run("commit", "-qm", message);
+    return run("rev-parse", "HEAD");
+  };
+  g("2026-09-01T00:00:00Z", "init");
+  for (const d of ["01", "02", "03"]) g(`2026-09-${d}T00:00:00Z`, "Bump the packages");
+  g("2026-09-04T00:00:00Z", 'Revert "Bump the packages"');
+  const late = g("2026-09-05T00:00:00Z", "reverted long after");
+  g("2026-10-20T00:00:00Z", `Revert "reverted long after"\n\nThis reverts commit ${late}.`);
+  const got = sc.humanChanges(at2, "2026-08-01T00:00:00Z", { shas: new Set(), prs: new Set() });
+  eq(got.map((h: { at: string; reverted: boolean }) => [h.at.slice(5, 10), h.reverted]), [["09-05", false], ["09-03", true], ["09-02", false], ["09-01", false]], "which were reverted");
 });
 const cli = (...argv: string[]) => spawnSync("bash", [join(ROOT, "bin/loki"), ...argv], { cwd: dir, encoding: "utf8", env: process.env });
 await leg("SC9 loki report scorecard prints it, --json holds the same numbers, --sample lists closed changes with their links", () => {

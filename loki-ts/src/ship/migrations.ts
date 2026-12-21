@@ -102,10 +102,11 @@ export interface MigrationProof {
 const rowsIn = (f: DatabaseFacts): number => Object.values(f).reduce((n, t) => n + t.rows, 0);
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
 
-async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: readonly { name: string; sql: string }[]): Promise<string | null> {
-  for (const m of list) {
+async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: readonly { name: string; sql: string }[], ran: (n: number) => void = () => undefined): Promise<string | null> {
+  for (const [i, m] of list.entries()) {
     try {
       await db.run(p, id, m.sql);
+      ran(i + 1);
     } catch (e) {
       return `${m.name}: ${why(e)}`;
     }
@@ -147,11 +148,20 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
   const proof = await proveOnCopy(db, p, snapshot, m);
   const step: DataStep = { database: id, snapshot, proof, applied: false, note: "", migrations: [...m] };
   if (!proof.proven) return { ...step, note: `not applied: ${proof.forward.ok ? `the reversal is not proven (${proof.reversal.note})` : `the migration fails on the copy (${proof.forward.note})`}` };
-  const failed = await runAll(db, p, id, forward(m));
+  let ran = 0;
+  const failed = await runAll(db, p, id, forward(m), (n) => {
+    ran = n;
+  });
   if (!failed) return { ...step, applied: true, note: `applied to ${p.environment}` };
+  // the one that failed left nothing, because each runs in one transaction; those before it go back by their proven reversal, so nothing people wrote
+  // since the snapshot is lost
+  const undone = await runAll(db, p, id, backward(m.slice(0, ran)));
+  if (!undone && !otherColumns(await db.facts(p, snapshot), await db.facts(p, id)).length) return { ...step, note: `it failed on ${p.environment} (${failed}); the schema is as it was and no row was lost` };
   await db.restore(p, id, snapshot);
-  return { ...step, note: `it failed on ${p.environment} (${failed}) and the snapshot was restored` };
+  return { ...step, note: `it failed on ${p.environment} (${failed}) and the snapshot was restored; what was written since the snapshot is gone` };
 }
+
+const otherColumns = (before: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys({ ...before, ...now }).filter((t) => before[t]?.schema !== now[t]?.schema);
 
 export interface DataBack { ok: boolean; how: "reversal" | "snapshot" | "none"; note: string }
 /** Takes a deploy's data step back: its proven reversal, else the snapshot (which loses what was written since). */
@@ -161,8 +171,7 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
   const failed = step.proof.proven ? await runAll(db, p, step.database, backward(step.migrations)) : "its reversal was never proven";
   if (!failed) {
     const now = await db.facts(p, step.database);
-    const schemas = Object.keys({ ...before, ...now }).filter((t) => before[t]?.schema !== now[t]?.schema);
-    if (!schemas.length) return { ok: true, how: "reversal", note: digest(before) === digest(now) ? "the reversal ran and every table is as it was before the deploy" : "the reversal ran; rows written since the deploy are kept" };
+    if (!otherColumns(before, now).length) return { ok: true, how: "reversal", note: digest(before) === digest(now) ? "the reversal ran and every table is as it was before the deploy" : "the reversal ran; rows written since the deploy are kept" };
   }
   await db.restore(p, step.database, step.snapshot);
   const same = digest(await db.facts(p, step.database)) === digest(before);

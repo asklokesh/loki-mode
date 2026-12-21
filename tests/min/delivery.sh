@@ -344,6 +344,18 @@ has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "per
 #   S10 database.ts createDatabase: drop the yes                                              -> B1
 #   S11 merge_policy.ts: drop the holds                                                       -> G1
 #   S12 after_ship.ts: drop the build before                                                  -> O1
+#   V1 change.ts changeOf: without --text                                                     -> H8
+#   V2 holds.ts fromFile: read added lines only                                               -> H8
+#   V3 environments.ts linesFor: return every line                                            -> P3
+#   V4 environments.ts layersOf: a rollback takes nothing off                                 -> R5
+#   V5 environments.ts takeBack: only the newest deploy's schema change                       -> R6
+#   V6 migrations.ts applyMigrations: restore the snapshot at once                            -> M6
+#   V7 after_deploy.ts decideAfter: only a dead app stops an accept                           -> D4
+#   V8 after_ship.ts: count rehearsals                                                        -> O2
+#   V9 merge_policy.ts: without the model's reading                                           -> G4
+#   V10 change.ts DOC: every file under docs/ is a document                                   -> G3
+#   V11 secrets.ts maskValues: whole values only                                              -> X7
+#   V12 environments.ts moveTo: do not read the record again                                  -> E11
 mkdir -p "$T/ship/home"
 res="$(HOME="$T/ship/home" bun "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T/ship" 2>&1)"
 while IFS= read -r l; do

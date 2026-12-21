@@ -8,13 +8,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readEvents } from "../engine10/events.ts";
 import type { Obj } from "../engine10/types.ts";
-import { copyTree, ensureSub } from "../util/repo_record.ts";
+import { copyTree, ensureSub, withGate } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { checkAfter, decideAfter, healthUrl, judgeDir, liveUrl, probeHealth, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { changeOf, type Change } from "./change.ts";
 import { databaseProvider } from "./database.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./holds.ts";
-import { appendShip, isMove, newShipId, nowOf, readShip, settled, shipRecordDir, standings, writeStatement, type Environment, type Now, type ReadLine, type Standing } from "./ledger.ts";
+import { appendShip, isMove, newShipId, nowOf, readShip, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type Now, type ReadLine, type Standing } from "./ledger.ts";
 import { applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
 import { pipelineDeploy } from "./pipeline.ts";
 import { rehearsalDeploy, type DatabasePlace, type DeployProvider, type DeployResult } from "./providers.ts";
@@ -25,10 +25,46 @@ const PROVIDERS: Record<TargetSpec["provider"], DeployProvider> = { pipeline: pi
 export const UNPROVEN = "preview of an unproven build";
 
 const standing = (lines: readonly ReadLine[], target: string, environment: Environment): Standing | null => standings(lines).find((s) => s.target === target && s.environment === environment) ?? null;
-/** The newest healthy version in an environment before its current one. */
-function earlier(lines: readonly ReadLine[], target: string, environment: Environment, current: string | null): Now | null {
-  const seen = lines.filter((l) => isMove(l) && l.target === target && l.environment === environment).flatMap((l) => nowOf(l) ?? []);
-  return seen.findLast((n) => n.state === "live" && n.commit !== null && n.commit !== current) ?? null;
+/** The record as it counts for a target the way it is set up now. A rehearsal left nothing in a real place, so once a target has a real provider its
+ *  rehearsals open no gate, are no base for a change and are nothing to go back to. The same for a database another provider made. */
+export const linesFor = (lines: readonly ReadLine[], target: TargetSpec): ReadLine[] => lines.filter((l) => {
+  if (l.target !== target.name) return true;
+  if (l.kind === "database") return l.data["provider"] === target.database?.provider;
+  return !isMove(l) || (l.data["rehearsal"] === true) === PROVIDERS[target.provider].rehearsal;
+});
+
+/** One build that is, or was, in an environment, with the deploys that put it there. */
+interface Layer { commit: string; url: string | null; live: boolean; deploys: ReadLine[] }
+/** What an environment is made of, oldest first: each deploy goes on top, and a rollback takes off everything above the build it went back to, so a build
+ *  that was taken back is never what a later rollback goes to. A deploy whose data could not be taken back stays with the build under it. */
+function layersOf(lines: readonly ReadLine[], target: string, environment: Environment): Layer[] {
+  const layers: Layer[] = [];
+  const lay = (n: Now, l: ReadLine): void => {
+    const top = layers.at(-1);
+    if (top?.commit === n.commit) {
+      top!.live ||= n.state === "live";
+      top!.deploys.push(l);
+    } else layers.push({ commit: n.commit!, url: n.url, live: n.state === "live", deploys: [l] });
+  };
+  for (const l of settled(lines).filter((x) => isMove(x) && x.target === target && x.environment === environment)) {
+    const n = nowOf(l);
+    const back = l.data["rolled_back"] as { to?: string | null; data?: DataBack } | null | undefined;
+    if (!n?.commit || l.data["end"] === "failed") continue;
+    if (!back?.to) {
+      if (l.kind === "deploy") lay(n, l);
+      continue;
+    }
+    const to = layers.findLastIndex((x) => x.commit === back.to);
+    const off = to < 0 ? [] : layers.splice(to + 1);
+    if (back.data?.ok === false) layers.at(-1)?.deploys.push(...off.flatMap((x) => x.deploys), ...(l.kind === "deploy" ? [l] : []));
+  }
+  return layers;
+}
+/** The newest build that was live under the current one, and the deploys that came after it, newest first: what goes back when it comes back. */
+function earlier(lines: readonly ReadLine[], target: string, environment: Environment, current: string): { to: Layer | null; since: ReadLine[] } {
+  const layers = layersOf(lines, target, environment);
+  const at = layers.findLastIndex((x) => x.live && x.commit !== current);
+  return { to: layers[at] ?? null, since: layers.slice(at + 1).flatMap((x) => x.deploys).reverse() };
 }
 
 // ---------- the receipt ----------
@@ -98,6 +134,7 @@ const NEEDS: Record<Environment, Environment | null> = { preview: null, staging:
 /** Everything a move needs, and one sentence for each thing that is missing. A production move also asks a model for holds the rules did not see. */
 export async function prepare(p: Place, a: { target: string; environment: Environment; commit: string }): Promise<Prepared> {
   const target = p.policy.targets.find((t) => t.name === a.target) ?? null;
+  const lines = target ? linesFor(p.lines, target) : p.lines;
   const got: Prepared = { target, change: null, plan: { migrations: [], problems: [] }, receipt: null, holds: [], yes: null, refused: [] };
   const no = (why: string): void => void got.refused.push(why);
   const refusal = policyRefusal(p.repoDir, a, p.env);
@@ -112,17 +149,17 @@ export async function prepare(p: Place, a: { target: string; environment: Enviro
   } else got.receipt = receipt;
   const before = NEEDS[a.environment];
   if (before) {
-    const there = standing(p.lines, target.name, before);
+    const there = standing(lines, target.name, before);
     if (!target.environments.includes(before)) no(`${a.environment} comes after ${before}, and target ${target.name} has no ${before} environment`);
     else if (there?.commit !== a.commit) no(`this build is not on ${before} yet: loki deploy to ${before} --target ${target.name} --commit ${a.commit.slice(0, 12)}`);
     else if (there.state !== "live" || !there.healthy) no(`this build is on ${before} but ${there.state === "live" ? "nobody saw it answer there" : `it is ${there.state === "held" ? "held" : "in an unknown state"} there`}`);
   }
-  got.change = changeOf(p.repoDir, standing(p.lines, target.name, a.environment)?.commit ?? null, a.commit);
+  got.change = changeOf(p.repoDir, standing(lines, target.name, a.environment)?.commit ?? null, a.commit);
   got.plan = migrationsOf(got.change, readAt(p.repoDir, a.commit));
   for (const x of got.plan.problems) no(x);
   if (got.plan.migrations.length && !target.database) no(`this build changes the database schema (${got.plan.migrations[0]!.name}) and target ${target.name} names no database, so the change cannot be proven`);
   else if (got.plan.migrations.length && !databaseProvider(target)) no(`Loki has no database provider ${target.database!.provider}`);
-  else if (got.plan.migrations.length && !databaseLine(p.lines, target.name, a.environment)) no(`this build changes the database schema and ${a.environment} has no database yet: loki deploy database create --target ${target.name} --environment ${a.environment}`);
+  else if (got.plan.migrations.length && !databaseLine(lines, target.name, a.environment)) no(`this build changes the database schema and ${a.environment} has no database yet: loki deploy database create --target ${target.name} --environment ${a.environment}`);
   if (a.environment !== "production") return got;
   got.yes = yesLine(p.lines, target.name, "production", a.commit);
   if (!got.yes) no(`production needs a yes for ${target.name} and this build from a named person: loki deploy yes --target ${target.name} --environment production --commit ${a.commit.slice(0, 12)} --by "<name>"`);
@@ -166,26 +203,38 @@ const NO_DATA: DataBack = { ok: true, how: "none", note: "the deploy changed no 
 /** Puts the earlier version back, then the data: the old code first, so new code never runs on an old schema. When the code cannot go back the data
  *  stays as it is, because the code that is still there needs it. */
 async function takeBack(p: Place, target: TargetSpec, environment: Environment, id: string, bad: { commit: string; step: DataStep | null }): Promise<TakenBack> {
-  const to = earlier(p.lines, target.name, environment, bad.commit);
-  const noWay = (note: string): TakenBack => ({ ok: false, commit: null, code: { ok: false, ref: null, url: null, note }, data: bad.step?.applied ? { ok: false, how: "none", note: "the data was left as it is, because the new code is still there" } : NO_DATA, health: null });
+  const { to, since } = earlier(p.lines, target.name, environment, bad.commit);
+  // every schema change since that build, newest first: a build can go back over one that was held, or over an earlier deploy of itself
+  const steps = [bad.step, ...since.map((l) => stepOf(p, l))].filter((s): s is DataStep => s !== null && s.applied);
+  const noWay = (note: string): TakenBack => ({ ok: false, commit: null, code: { ok: false, ref: null, url: null, note }, data: steps.length ? { ok: false, how: "none", note: "the data was left as it is, because the new code may still be there" } : NO_DATA, health: null });
   if (!to?.commit) return noWay(`there is no earlier healthy version of ${target.name} in ${environment} to go back to`);
   const secrets = secretsFor({ recordDir: p.recordDir, target: target.name, environment }, "deploy", p.env, p.now());
   const code = await PROVIDERS[target.provider].rollback({ id, repoDir: p.repoDir, recordDir: p.recordDir, target, environment, commit: to.commit, secrets });
   if (!code.ok) return { ...noWay(code.note), code };
-  const data = bad.step ? await reverseData(databaseProvider(target)!, dbPlace(p, target, environment), bad.step) : NO_DATA;
+  const data = steps.length ? await reverseAll(p, target, environment, steps) : NO_DATA;
   const health = await probeHealth(healthUrl(target, liveUrl(target, environment, code.url ?? to.url)), p.env);
   return { ok: data.ok && health.status !== "FAILED_HEALTH", commit: to.commit, code, data, health };
+}
+
+async function reverseAll(p: Place, target: TargetSpec, environment: Environment, steps: readonly DataStep[]): Promise<DataBack> {
+  const done: DataBack[] = [];
+  for (const s of steps) {
+    done.push(await reverseData(databaseProvider(target)!, dbPlace(p, target, environment), s));
+    if (!done.at(-1)!.ok) break;
+  }
+  return { ok: done.every((d) => d.ok), how: done.some((d) => d.how === "snapshot") ? "snapshot" : "reversal", note: done.map((d) => d.note).join("; then the one before it: ") };
 }
 
 const after = (b: TakenBack, bad: string): Now => (b.commit === null ? { commit: bad, state: "held", healthy: false, url: null } : { commit: b.commit, state: b.ok ? "live" : "held", healthy: b.health?.status === "healthy", url: b.health?.url ?? null });
 
 /** Puts one build in one environment: gate, data, deploy, checks, decision, and back again when the decision says so. */
-export async function moveTo(p: Place, a: { target: string; environment: Environment; commit: string }): Promise<MoveResult> {
-  const busy = running(p.lines, a.target, a.environment);
+export async function moveTo(asked: Place, a: { target: string; environment: Environment; commit: string }): Promise<MoveResult> {
+  const busy = running(asked.lines, a.target, a.environment);
   if (busy) return refusedMove([`${busy.id} is moving a build to ${a.environment} of ${a.target} now`]);
-  const got = await prepare(p, a);
+  const got = await prepare(asked, a);
   if (got.refused.length || !got.target) return refusedMove(got.refused);
   const { target, receipt } = got;
+  const p: Place = { ...asked, lines: linesFor(asked.lines, target) };
   const provider = PROVIDERS[target.provider];
   const id = newShipId(p.now());
   const started = stamp(p.now());
@@ -203,7 +252,12 @@ export async function moveTo(p: Place, a: { target: string; environment: Environ
   let end: MoveEnd = "failed";
   // written before anything changes, and again once the data did: a move that is cut off leaves a line that says so, never a gap
   const begun = (): void => void appendShip(p.recordDir, { id, kind: "deploy", at: stamp(p.now()), target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null, data: { end: "started", pid: process.pid, now: { commit: a.commit, state: "unknown", healthy: false, url: null }, verified: receipt !== null, rehearsal: provider.rehearsal, provider: provider.name, data: step ? kept(step) : null } });
-  begun();
+  const overtaken = withGate(`${shipFile(p.recordDir)}.gate`, () => { // read again: preparing can take minutes
+    const other = running(readShip(p.recordDir), a.target, a.environment);
+    if (!other) begun();
+    return other;
+  });
+  if (overtaken) return refusedMove([`${overtaken.id} is moving a build to ${a.environment} of ${a.target} now`]);
 
   if (got.plan.migrations.length) {
     p.tell(`trying ${got.plan.migrations.length} schema change(s) and their reversal on a copy of the data`);
@@ -261,27 +315,26 @@ function stepOf(p: Place, l: ReadLine): DataStep | null {
   const s = l.data["data"] as KeptStep | null | undefined;
   if (!s || !s.applied || !l.commit) return null;
   const read = readAt(p.repoDir, l.commit);
-  const files = s.proof.names.map((path) => ({ path, status: "added" as const, added: "" }));
+  const files = s.proof.names.map((path) => ({ path, status: "added" as const, added: "", removed: "" }));
   const { migrations } = migrationsOf({ base: null, head: l.commit, files }, read);
   const same = migrationsSha(migrations) === s.proof.sha256;
   return { ...s, proof: { ...s.proof, proven: s.proof.proven && same }, migrations };
 }
 
 /** `loki deploy rollback`: takes the newest deploy of an environment back, code and data, whenever a person asks. */
-export async function rollBack(p: Place, a: { target: string; environment: Environment; by: string; reason: string }): Promise<MoveResult> {
-  const target = p.policy.targets.find((t) => t.name === a.target);
+export async function rollBack(asked: Place, a: { target: string; environment: Environment; by: string; reason: string }): Promise<MoveResult> {
+  const target = asked.policy.targets.find((t) => t.name === a.target);
   if (!target) return refusedMove([`no target ${a.target} is set up in .loki/policies.json`]);
+  const p: Place = { ...asked, lines: linesFor(asked.lines, target) };
   const busy = running(p.lines, a.target, a.environment);
   if (busy) return refusedMove([`${busy.id} is moving a build to ${a.environment} of ${a.target} now; wait for it, or stop it first`]);
   const cur = standing(p.lines, a.target, a.environment);
   if (!cur?.commit) return refusedMove([`nothing Loki put there is in ${a.environment} of ${a.target}`]);
-  const line = p.lines.findLast((l) => isMove(l) && l.kind === "deploy" && l.target === a.target && l.environment === a.environment && l.commit === cur.commit);
   const refusal = policyRefusal(p.repoDir, { target: a.target, environment: a.environment, commit: cur.commit }, p.env);
   if (refusal) return refusedMove([refusal]);
   const id = newShipId(p.now());
   const started = stamp(p.now());
-  const step = line ? stepOf(p, line) : null;
-  const back = await takeBack(p, target, a.environment, id, { commit: cur.commit, step });
+  const back = await takeBack(p, target, a.environment, id, { commit: cur.commit, step: null });
   const receipt = await verifiedReceipt(p.repoDir, p.recordDir, cur.commit);
   const finished = stamp(p.now());
   const provider = PROVIDERS[target.provider];

@@ -8,7 +8,7 @@ import { openBrowser } from "../commands/control.ts";
 import type { AfterDeploy } from "./after_deploy.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
-import { moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, type MoveResult, type Place } from "./environments.ts";
+import { linesFor, moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, type MoveResult, type Place } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
@@ -155,7 +155,8 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
 
 async function holdsCmd(p: Place, a: Args): Promise<number> {
   const head = commit(p, a.get("--commit"));
-  const live = standings(p.lines).find((s) => s.target === a.get("--target") && s.environment === "production")?.commit ?? null;
+  const target = p.policy.targets.find((t) => t.name === a.get("--target"));
+  const live = target ? standings(linesFor(p.lines, target)).find((s) => s.target === target.name && s.environment === "production")?.commit ?? null : null;
   const base = a.get("--base") ? commit(p, a.get("--base")) : live;
   const r = await verifiedReceipt(p.repoDir, p.recordDir, head);
   const states = holdStates(holdsOf(changeOf(p.repoDir, base, head), "why" in r ? "" : r.asked), head, p.policy, p.lines);

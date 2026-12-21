@@ -19,6 +19,8 @@ export const isStep = (v: unknown): v is Step => (STEPS as readonly unknown[]).i
 
 const NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 const DAY_S = 86_400;
+/** A shorter value cannot be masked in output without breaking the words around it. */
+const MASK_MIN = 4;
 /** The longest a production credential may live: a standing one is refused, so Loki never holds lasting production access. */
 export const PRODUCTION_MAX_S = DAY_S;
 /** Names a child needs to run at all or that would change what runs: a stored secret may not take one over. */
@@ -33,7 +35,7 @@ export interface SecretView { name: string; steps: Step[]; by: string; set_at: s
 const lokiHome = (env: NodeJS.ProcessEnv): string => join(env["HOME"] || homedir(), ".loki");
 const keyFile = (env: NodeJS.ProcessEnv): string => join(lokiHome(env), "keys", "secrets.key");
 /** The record folder below ~/.loki/repos as one name, so a value belongs to one repository. */
-const repoPart = (recordDir: string): string => recordDir.split("/.loki/repos/").pop()!.replace(/[^A-Za-z0-9._-]+/g, "__");
+const repoPart = (recordDir: string): string => encodeURIComponent(recordDir.split("/.loki/repos/").pop()!);
 export const storeFile = (p: Place, env: NodeJS.ProcessEnv = process.env): string => join(lokiHome(env), "secrets", repoPart(p.recordDir), `${p.target}.${p.environment}.json`);
 
 function privateDir(dir: string): void {
@@ -118,6 +120,7 @@ export function putSecret(p: Place, a: { name: string; value: string; steps: Ste
   const why = secretProblem({ ...a, environment: p.environment });
   if (why) throw new Error(why);
   if (!a.value || a.value.length > 16_384 || a.value.includes("\0")) throw new Error(`${a.name} is empty or longer than 16 KB, so it was not stored`);
+  if (a.value.length < MASK_MIN) throw new Error(`${a.name} is shorter than ${MASK_MIN} characters, so it could not be told from other text and masked: it was not stored`);
   const key = storeKey(env);
   const expires_at = a.lifetime_s === null ? null : new Date(now.getTime() + a.lifetime_s * 1000).toISOString();
   change(p, env, now, (s) => {
@@ -147,12 +150,13 @@ export function secretsFor(p: Place, step: Step, env: NodeJS.ProcessEnv = proces
   });
 }
 
-/** The text with every given value, and its common encodings, replaced; then the general secret rules (util/redact.ts). */
+/** The text with every given value, each line of a value of several lines, and their common encodings, replaced; then the general secret rules (util/redact.ts). */
 export function maskValues(text: string, values: Record<string, string>): string {
   let out = text;
   for (const [name, v] of Object.entries(values)) {
-    const forms = [v, encodeURIComponent(v), Buffer.from(v).toString("base64"), Buffer.from(v).toString("base64").replace(/=+$/, ""), Buffer.from(v).toString("base64url"), JSON.stringify(v).slice(1, -1)];
-    for (const f of [...new Set(forms)].filter((x) => x.length >= 4).sort((a, b) => b.length - a.length)) out = out.split(f).join(`[${name}]`);
+    const lines = v.includes("\n") ? v.split(/\r?\n/).filter((l) => l.length >= 8) : [];
+    const forms = [v, ...lines].flatMap((x) => [x, encodeURIComponent(x), Buffer.from(x).toString("base64"), Buffer.from(x).toString("base64").replace(/=+$/, ""), Buffer.from(x).toString("base64url"), JSON.stringify(x).slice(1, -1)]);
+    for (const f of [...new Set(forms)].filter((x) => x.length >= MASK_MIN).sort((a, b) => b.length - a.length)) out = out.split(f).join(`[${name}]`);
   }
   return maskOutbound(out);
 }

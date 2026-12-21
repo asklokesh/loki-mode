@@ -147,7 +147,8 @@ export function ruleDecision(c: AfterDeploy): AfterDecision {
   return { action: "accept", reason: "the app answers and every check that ran passed", by: "rule" };
 }
 
-/** Accept, hold or roll back, read from the findings by a model. It may not accept an app that does not answer: that is a measured fact. */
+/** Accept, hold or roll back, read from the findings by a model. It may not accept over a check that failed: that is a measured fact, and a script's
+ *  output is text from the live app, so no wording in it can open the next environment. */
 export async function decideAfter(ctx: JudgeCtx, c: AfterDeploy, env: NodeJS.ProcessEnv = process.env): Promise<AfterDecision> {
   const rule = ruleDecision(c);
   const answer = await judge(ctx, {
@@ -161,7 +162,8 @@ export async function decideAfter(ctx: JudgeCtx, c: AfterDeploy, env: NodeJS.Pro
     },
   }, env);
   if (!answer) return rule;
-  if (answer.action === "accept" && c.health.status === "FAILED_HEALTH") return rule;
+  const failed = c.health.status === "FAILED_HEALTH" || c.scripts.some((s) => !s.ok) || (c.errors.new_errors ?? 0) > (c.errors.allowed ?? Infinity);
+  if (answer.action === "accept" && failed) return rule;
   return { ...answer, by: "model" };
 }
 
