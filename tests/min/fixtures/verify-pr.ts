@@ -374,6 +374,23 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const edited = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", "tests/other.test.ts": "expect:double(\n" }, { "src/calc.ts": FIX.replace("double", "twice"), "tests/other.test.ts": "expect:twice(\n" }), hs, check("tests/calc.test.ts"));
   expect("PF4 the pull request edits a base test whose base copy fails on it: not VERIFIED, 'intended change' with the test named, and never a failed check", edited.res.verdict !== "VERIFIED" && edited.res.failed === undefined && /intended change: needs an acceptance line or a person: `tests\/other\.test\.ts > t1`/.test(edited.res.reasons.join(" ")), JSON.stringify([edited.res.verdict, edited.res.reasons]));
 }
+// SR: a base failure counts for the right reason (#890). The pull request adds triple(), so the test fails on the base commit because the name is missing; the same
+// test then runs on the base commit with a stand-in for triple(). Plant: in baseFailures give a missing name counted: true.
+{
+  const TRI = "export function double(x: number) { return x + 1 }\nexport function triple(x: number) { return x * 3 }\n", miss = "TypeError: (0 , __vi_import_0__.triple) is not a function";
+  const files = { ...HB, "tests/triple.test.ts": "import { triple } from '../src/calc'\n" }, id = { name: "triples", cls: "tests/triple.test.ts" };
+  const by = (withStub: string | null) => (s: string, cmd: string) => (isSuite(cmd) ? done(0) : s.endsWith("-stand-ins") ? (withStub === null ? done(0, junit([id])) : done(1, junit([{ ...id, fail: withStub }]))) : s === "base" || s === "overlay" ? done(1, junit([{ ...id, fail: miss }])) : done(0, junit([id])));
+  const go = (withStub: string | null) => run(trees(files, { "src/calc.ts": TRI }), by(withStub), check("tests/triple.test.ts"));
+  const empty = go(null), real = go("AssertionError: expected { lokiStub: true } to be 6"), other = go("TypeError: Cannot read properties of undefined (reading 'x')");
+  expect("SR1 the issue's check only shows that a name is new (it passes with a stand-in): not VERIFIED, and says so", empty.res.verdict !== "VERIFIED" && /with a stand-in for it it passes, so it does not show what the change does/.test(empty.res.reasons.join(" ")) && empty.res.failBefore?.[0]?.class === "missing name" && empty.res.failBefore?.[0]?.with_stubs === "passes" && empty.res.failBefore?.[0]?.counted === false, JSON.stringify([empty.res.verdict, empty.res.reasons, empty.res.failBefore]));
+  expect("SR2 control: the same check fails on an assertion with the stand-in: VERIFIED, and the result says why it counts", real.res.verdict === "VERIFIED" && real.res.failBefore?.[0]?.with_stubs === "assertion" && real.res.failBefore?.[0]?.counted === true, JSON.stringify([real.res.verdict, real.res.reasons, real.res.failBefore]));
+  expect("SR3 with the stand-in it fails for another reason than a wrong value: not VERIFIED", other.res.verdict !== "VERIFIED" && /for another reason than a wrong value/.test(other.res.reasons.join(" ")), JSON.stringify([other.res.verdict, other.res.reasons]));
+  const own = (withStub: string | null) => run(trees(BASE, { "src/calc.ts": TRI, "tests/triple.test.ts": "import { triple } from '../src/calc'\n" }), by(withStub));
+  const o1 = own("AssertionError: expected { lokiStub: true } to be 6"), o2 = own(null);
+  expect("SR4 the pull request's own test of a new function: TESTED when it fails on an assertion with the stand-in, NOT PROVEN when it passes", o1.res.verdict === "TESTED" && o2.res.verdict === "NOT PROVEN" && o2.res.onlyNew === true, JSON.stringify([o1.res.verdict, o1.res.reasons, o2.res.verdict, o2.res.reasons]));
+  const exists = run(trees(files, { "src/calc.ts": TRI }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? done(1, junit([{ ...id, fail: "AssertionError: expected 'undefined' to be 'function'" }])) : done(0, junit([id]))), check("tests/triple.test.ts"));
+  expect("SR5 a check that asks only whether the name exists fails on an assertion and passes with the stand-in: not VERIFIED", exists.res.verdict !== "VERIFIED" && exists.res.failBefore?.[0]?.class === "assertion" && exists.res.failBefore?.[0]?.counted === false, JSON.stringify([exists.res.verdict, exists.res.reasons, exists.res.failBefore]));
+}
 // U: the upgrade path. A TESTED result suggests the PR's own test as a ready-to-paste loki-test fence plus the Check line, which after H1 is the
 // only way that test can give VERIFIED.
 {

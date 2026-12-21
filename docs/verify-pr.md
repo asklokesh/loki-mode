@@ -92,8 +92,12 @@ code. When a pull request comes out TESTED, the result shows its own test as a f
   changed, and the result says so.
 
 A check proves the change only with a test that fails on the base commit and passes on the pull request, read from the
-runner's report. A run on the base commit that crashed before any test is not a failure of a test. With `bun test`, a test
-file that imports something the base commit does not have yet is such a crash, so give an existing name in that test.
+runner's report. A run on the base commit that crashed before any test is not a failure of a test.
+
+Loki says why each test failed on the base commit: assertion, missing name, crash or timeout. A test that calls something the
+pull request adds fails there only because the name is missing. So Loki runs it once more on the base commit with a stand-in
+for each added name (TypeScript, JavaScript and Python): it exists, can be called, and returns a value equal to nothing. The
+test counts when it then fails on an assertion. A test that passes with the stand-in only shows that a name is new.
 
 A dependency Loki does not read (named only in `setup.py` or under `[tool.poetry.dependencies]`) is missing on both commits, so a
 pull request that adds a module of that name can turn such a check green: read what it adds.

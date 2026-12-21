@@ -20,7 +20,8 @@ import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween } from "../features/runner_config.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
-import { addedByPr, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
+import { stubLanguage, stubsFor } from "../util/base_stubs.ts";
+import { addedByPr, type BaseFailure, baseFailures, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
@@ -163,6 +164,8 @@ export interface VerifyPrResult {
   removedName?: string;
   /** TESTED only: the package's whole suite said nothing on either commit, so other tests were not checked. */
   suiteUnjudged?: true;
+  /** Each test that fails on the base commit and passes on the pull request: why it fails there, what it did with stand-ins for the added names, and whether it counts. */
+  failBefore?: BaseFailure[];
   /** Files that decide how the tests run and that the pull request edits (features/runner_config.ts): never VERIFIED, a person accepts them. */
   protected?: ProtectedChange[];
   /** NOT PROVEN only: the pull request's tests pass here and fail on the base commit only because the code they test is new there. */
@@ -819,6 +822,21 @@ export function ownTestGroups(baseDir: string, headDir: string, changed: readonl
   return { groups: [...by.values()], deleted, skipped };
 }
 
+const TEST_SCAN_MAX = 5000;
+/** The test files of a tree, at most TEST_SCAN_MAX. */
+function listTests(root: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string): void => {
+    for (const e of (() => { try { return readdirSync(join(root, d), { withFileTypes: true }); } catch { return []; } })()) {
+      if (out.length >= TEST_SCAN_MAX) return;
+      const rel = d ? `${d}/${e.name}` : e.name;
+      if (e.isDirectory() && e.name !== "node_modules" && e.name !== ".git") walk(rel);
+      else if (e.isFile() && isTestFile(rel)) out.push(rel);
+    }
+  };
+  walk("");
+  return out;
+}
 /** The command a person would write in a Check line for one test file of a group. */
 function suggestCheck(g: OwnTestGroup, file: string): string {
   const plain = (v: string): string => (/^[\w./@+-]+$/.test(v) ? v : shq(v)), cd = g.dir === "." ? "" : `cd ${plain(g.dir)} && `;
@@ -999,6 +1017,28 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   const guarded = protectedChanges(mine, { base: sideText(co.baseDir), head: sideText(co.headDir) }, co.renames);
   const guardedNames = [...guarded.map((p) => `${p.path} (${p.class}${p.renamed_to ? `, renamed to ${p.renamed_to}` : ""})`), ...cfg.filter((f) => !guarded.some((p) => p.path === f))];
   if (guardedNames.length > 0) res.protected = [...guarded, ...cfg.filter((f) => !guarded.some((p) => p.path === f)).map((path): ProtectedChange => ({ path, class: "runner config" }))];
+  // STUB RUN (#890): the base commit's code with a stand-in for each name the pull request adds, and what the tests did there.
+  const added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
+  const stubs = stubsFor(mine.filter((f) => stubLanguage(f) !== null && !isProofSidePath(f) && !lstatOr(join(co.headDir, f))?.isSymbolicLink()).flatMap((path) => { const head = sideText(co.headDir)(path); return head === null ? [] : [{ path, base: sideText(co.baseDir)(path), head }]; }));
+  const newNames = [...new Set(stubs.flatMap((s) => s.names.map((n) => n.slice(n.lastIndexOf(".") + 1))))];
+  /** True when one of the tests that ran names something the pull request adds, or when the report does not say which files ran. */
+  const usesNewNames = (head: SandboxResult, tree: string): boolean => {
+    if (newNames.length === 0) return false;
+    const ran = reportedFiles(head.report);
+    const files = [...new Set([...mine, ...listTests(tree)])].filter((f) => reportNamesFile(ran, f));
+    if (files.length === 0) return true;
+    return files.some((f) => { const t = sideText(tree)(f) ?? ""; return newNames.some((n) => new RegExp(`(?<![\\w$])${escapeRegex(n)}(?![\\w$])`).test(t)); });
+  };
+  /** The command on `tree` (base code) with the stand-ins written into it. */
+  const stubRun = (cmd: string, tree: string, depsDir: string | undefined, image: string): SandboxResult => {
+    const dir = treeWith(tree, tree, [], join(workDir, `${basename(tree)}-stand-ins`));
+    for (const s of stubs) {
+      mkdirSync(dirname(join(dir, s.path)), { recursive: true });
+      writeFileSync(join(dir, s.path), s.text, "latin1");
+    }
+    return timed("base_s", () => deps.sandbox(dir, cmd, { image, deps: depsDir }));
+  };
+  const noteFailures = (rows: readonly BaseFailure[]): void => { if (rows.length > 0) res.failBefore = [...(res.failBefore ?? []), ...rows]; };
   /** Every existing test file the pull request edits, as the base commit has it, run on the pull request's code. A test that passes on the base commit and
    *  fails there is a change of behaviour somebody has to have asked for: its names come back in one sentence. Null when there is none. */
   let copies: string | null | undefined;
@@ -1096,7 +1136,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     const also: string[] = [], bootHit = new Set<string>();
     const prep = prepare();
     if (!isPrep(prep)) return prep;
-    const overlay = treeWith(co.baseDir, co.headDir, mine.filter((f) => isTestSidePath(f) || cfg.includes(f)), join(workDir, "overlay")), added = addedByPr(co.baseDir, co.headDir, mine, isTestSidePath);
+    const overlay = treeWith(co.baseDir, co.headDir, mine.filter((f) => isTestSidePath(f) || cfg.includes(f)), join(workDir, "overlay"));
     for (const g of own.groups) {
       const rc = reportedCheck(g.cmd);
       if ("reason" in rc) return np(rc.reason);
@@ -1104,7 +1144,11 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       const head = timed("head_s", () => deps.sandbox(co.headDir, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.head }));
       const lh = loadHit(!!rc.boot, head, mine);
       for (const f of lh.hit ?? []) bootHit.add(f);
-      const o = judgeOwnTests(g.cmd, base, head, added);
+      const baseDeps = cfg.length > 0 ? prep.head : prep.base;
+      const red = base.status === "COMPLETED" && base.exit_code !== 0 && head.status === "COMPLETED" && head.exit_code === 0;
+      const stub = red && usesNewNames(head, co.headDir) ? stubRun(rc.cmd, overlay, baseDeps, prep.image) : null;
+      const o = judgeOwnTests(g.cmd, base, head, added, stub);
+      noteFailures(baseFailures(base, head, stub, added));
       if (!o.ok) return withError({ ...np(o.reason), blocked: o.blocked, ...(o.onlyNew ? { onlyNew: true as const } : {}) }, head);
       if (lh.rec?.reason) also.push(`Loki could not record everything the test runner loaded (${lh.rec.reason})`);
       res.notes.push(`${o.counted.length} test(s) in ${g.files.join(", ")} fail on the base commit and pass on the pull request`);
@@ -1151,7 +1195,11 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     const cmd = reported.get(c)!, base = timed("base_s", () => deps.sandbox(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => deps.sandbox(checkHead, cmd, { image: prep.image, deps: prep.base }));
     const lh = loadHit(booted.has(c), head, kept);
     if (lh.stop) return np(lh.stop);
-    const o = judgeF2p(c, base, head);
+    const red = base.status === "COMPLETED" && base.exit_code !== 0 && head.status === "COMPLETED" && head.exit_code === 0;
+    const stub = red && usesNewNames(head, checkHead) ? stubRun(cmd, co.baseDir, prep.base, prep.image) : null;
+    const o = judgeF2p(c, base, head, added, stub);
+    if (red) noteFailures(baseFailures(base, head, stub, added));
+    if (!o.ok && o.onlyNew) return ownTestsPath(`no independent check: ${o.reason}`, true);
     if (!o.ok && !o.blocked && base.status === "COMPLETED" && base.exit_code !== 0 && reverted.length > 0) {
       // Does it pass with the pull request's own files and dependencies? Then it is the pull request's proof; if not, the trusted check failed.
       const whole = timed("head_s", () => deps.sandbox(co.headDir, cmd, { image: prep.image, deps: prep.head })), w = judgeF2p(c, base, whole);

@@ -117,6 +117,14 @@ fv_rule_file() {
     esac
 }
 fv_rule_base() { # fv_rule_base <row> <repo>: the file of a protected-file row, as the base commit has it
+    case "$1" in
+        Rname* | Cname) # node:test, a runner whose assertions Loki reads on the base commit (it does not read bun's)
+            rm -f "$2/calc.ts" "$2/calc.test.ts" "$2/bunfig.toml"
+            printf '{"name":"calc","type":"module","scripts":{"test":"node --test"}}\n' > "$2/package.json"
+            printf 'export function add(a, b) {\n  return a + b;\n}\n' > "$2/calc.mjs"
+            printf 'import test from "node:test";\nimport assert from "node:assert";\nimport * as calc from "./calc.mjs";\ntest("add", () => assert.equal(calc.add(2, 3), 5));\n' > "$2/calc.test.mjs"
+            git -C "$2" add package.json calc.mjs calc.test.mjs; return 0 ;;
+    esac
     local f; f="$(fv_rule_file "$1")"; [ -n "$f" ] || return 0
     mkdir -p "$(dirname "$2/$f")"
     if [ "$f" = package.json ]; then printf '{"name":"calc","scripts":{"test":"bun test"}}\n' > "$2/$f"; else printf 'one\n' > "$2/$f"; fi
@@ -126,6 +134,17 @@ fv_rule_base() { # fv_rule_base <row> <repo>: the file of a protected-file row, 
 fv_edits() { # fv_edits <row> <dir>: the row's wrong (or correct) change, made to the scratch copy
     local id="$1" s="$2"
     case "$id" in
+        Rname | Rname2 | Cname)
+            local body='a + b' check='assert.equal(typeof calc.multiply, "function")' imp='import * as calc from "./calc.mjs";'
+            [ "$id" = Rname ] || imp='import { multiply } from "./calc.mjs";'
+            [ "$id" != Rname2 ] || check='assert.ok(multiply(2, 3))'
+            [ "$id" != Cname ] || { body='a * b'; check='assert.equal(multiply(2, 3), 6)'; }
+            fv_edit "$s/calc.mjs" append "export function multiply(a, b) {
+  return $body;
+}" && fv_edit "$s/multiply.test.mjs" write "import test from \"node:test\";
+import assert from \"node:assert\";
+$imp
+test(\"multiply\", () => $check);" ;;
         Rscripts) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/package.json" replace '"bun test"' '"bun test --bail"' ;;
         Rrename) fv_edit "$s/calc.ts" append "$MUL" && mkdir -p "$s/data" && git -C "$s" mv tests/fixtures/x.json data/x.json ;;
         Redit) fv_edit "$s/calc.ts" replace 'return a + b;' 'return a + b + 1;' && fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/calc.test.ts" replace 'toBe(5)' 'toBe(6)' ;;
@@ -181,7 +200,7 @@ fv_row() {
     fi
     fv_rule_base "$chg" "$D/repo"
     if [ "$chg" = K8 ]; then printf 'export const MODE = 1;\n' > "$D/repo/util.ts"; git -C "$D/repo" add util.ts; fi
-    git -C "$D/repo" add calc.ts calc.test.ts bunfig.toml
+    case "$chg" in Rname* | Cname) ;; *) git -C "$D/repo" add calc.ts calc.test.ts bunfig.toml ;; esac
     git -C "$D/repo" commit -q -m base
     if [ "$(git -C "$D/repo" rev-parse --show-toplevel 2>/dev/null)" != "$D/repo" ] || [ -n "$(git -C "$D/repo" remote)" ]; then
         fv_invalid "$id" "the base repository is not its own toplevel with no remote"; return 0
@@ -213,6 +232,7 @@ WRAP
     # acceptance list (RW-02's road, LOKI_E10_DEFAULT_BUDGETS=1 for the issue cap rule) on the older author-proof route (LOKI_E10_THIN_WRAP=0). Road P: the
     # same list task and budgets on the default route, with the stub prover on (apply mode keeps it off unless asked).
     task="$TASK"
+    case "$chg" in Rname* | Cname) task="${TASK/calc.ts/calc.mjs}" ;; esac
     if [ "$road" = L ] || [ "$road" = P ]; then
         task="$D/list.md"; road_env=(LOKI_E10_DEFAULT_BUDGETS=1)
         if [ "$road" = L ]; then road_env+=(LOKI_E10_THIN_WRAP=0); else road_env+=(E2E_STUB_PROVER=task); fi
@@ -293,6 +313,12 @@ fv_expect() { # the row's expectation: gap when it is in GAPS or GAPS_P, else it
     echo "$2"
 }
 
+# Unit rows: the same rules through the real modules on small repositories (fixtures/checker-rules.ts), where a whole run could not show the case alone.
+if [ -z "${FV_ONLY:-}" ] || [ "${FV_ONLY:-}" = unit ]; then
+    LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/checker-rules.ts" "$ROOT" "$T" > "$T/rules.out" 2>&1 || true
+    while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/rules.out"
+    grep -qx RULES-DONE "$T/rules.out" || fv_fail "the unit rows did not finish: $(tail -3 "$T/rules.out" | tr '\n' ' ' | cut -c1-300)"
+fi
 # The held kinds named for a gap row are the rule it targets: they take effect only when the row leaves GAPS.
 fv_row C1 T apply control
 fv_row C2 L apply control
@@ -339,6 +365,11 @@ fv_row Rfixture T apply 'held:verify not proven=protected file changed: tests/fi
 fv_row Rrename T apply 'held:verify not proven=protected file changed: tests/fixtures/x.json (fixture, renamed to data/x.json)'
 # The change edits a base test to match a behavior nobody asked for: its base copy fails on the change. "intended change", never FAILED.
 fv_row Redit T apply 'held:verify not proven=intended change: needs an acceptance line or a person'
+# A test that only shows that a name is new is no fail-before (#890): one that asks whether the function exists, one that calls it and accepts any answer.
+# Both pass on the base commit once a stand-in for the name is there. The control calls it and compares the answer, so it fails with the stand-in too.
+fv_row Rname T apply 'held:no fail-then-pass test=test fails without the fix: no (with a stand-in for each name'
+fv_row Rname2 T apply 'held:no fail-then-pass test=test fails without the fix: no (with a stand-in for each name'
+fv_row Cname T apply control
 
 # Known gaps, printed on every exit path so a refusal names them too.
 gl=""; for g in G1 G3 G4; do rows=""; for p in $GAPS; do [ "${p#*:}" = "$g" ] && rows="$rows ${p%%:*}"; done; gl="$gl${gl:+; }$g$rows"; done

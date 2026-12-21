@@ -336,6 +336,8 @@ export interface Receipt {
   models_by_role?: Partial<Record<import("../util/claude_model.ts").Role, string[]>>; tool_calls_skipped?: { call: string; reason: string }[]; fable_raw_api?: string; // ROLE-MODELS: present only when a role is set: the model each role started, in call order
   implement?: { exit: "external"; patch_sha256: string }; // CW-12 B3: present only when no Loki session wrote the code; the receipt names no implementing model
   push_refused?: PushRefusal; // SECRET-PUSH: the security scan matched a secret in an added line, so the run's work must not leave the machine unreviewed
+  /** #890: why each of the change's tests failed on the base commit, what it did there with stand-ins for the added names, and whether it counts. */
+  fail_before?: import("../util/mutation_proof.ts").FailBefore[];
   /** #888: files the change edits that decide how the tests run. `accepted_by` stays null: only a person accepts them. */
   protected_files?: { files: { path: string; class: string; renamed_to?: string }[]; accepted_by: null };
   not_proven: string[]; not_applicable?: string[]; held_by?: { kind: string; detail: string; cause: import("./hold_labels.ts").Cause }[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict

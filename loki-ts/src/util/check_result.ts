@@ -2148,6 +2148,24 @@ export function assertionFailure(runner: string, output: string, reported: Repor
   if (runner === "unittest" && assertUnittestOn()) return unittestAssertionFailure(out);
   return false;
 }
+/** Why a test failed on the base commit (#890). assertion: it compared a value and the value was wrong. missing name: something it calls, imports or reads is not
+ *  there. timeout: it did not end. crash: anything else (an error the code threw, a process that died, a build that failed). */
+export type FailureClass = "assertion" | "missing name" | "crash" | "timeout";
+const MISSING_NAME_RE = /\bis not a (?:function|constructor)\b|\bis not defined\b|does not provide an export named|[Ee]xport named '[^']+' not found|is not exported (?:by|from)|Cannot find (?:module|package)|Failed to resolve import|Failed to load url|cannot import name|No module named|has no attribute '|\bundefined: \w|cannot find (?:function|value|type|symbol|method)|\bundefined \(type .* has no field or method|cannot read propert(?:y|ies) of undefined/i;
+/** The class of one failure's text: a report's message, or a whole run whose runner is not read by assertionFailure. */
+export function failureClassOf(text: string): FailureClass {
+  const t = stripAnsi(text);
+  if (MISSING_NAME_RE.test(t)) return "missing name";
+  if (/\btimed out\b|\btimeout\b(?! must)|exceeded timeout/i.test(t)) return "timeout";
+  return /\bAssertionError\b|\bERR_ASSERTION\b|^E?\s*assert\b|\bexpect(?:ed)?\b|_test\.go:\d+: |DID NOT RAISE|assertion .* failed/im.test(t) ? "assertion" : "crash";
+}
+/** The class of one test file's run on the base commit. `status` null: the run was stopped by its time limit or never started. */
+export function baseFailureClass(runner: string, output: string, status: number | null, reported?: ReportedErrors, src = ""): FailureClass {
+  if (status === null) return "timeout";
+  if (assertionFailure(runner, output, reported, src)) return "assertion";
+  const read = failureClassOf(output);
+  return read === "assertion" && runner !== "bun" ? "crash" : read; // a runner assertionFailure reads was not red by assertion; bun it does not read
+}
 /** SPAWN-NOT-RUN (LOKI_E10_SPAWN_NOT_RUN, default on, =0 opts out): the tool a failed check could not start, or null. A wrapper that could not spawn its tool
  *  (`uv run -- ruff`: "error: Failed to spawn: `ruff`"), a shell that could not find it (exit 127, "ruff: command not found"), or node's "spawn ruff ENOENT",
  *  and only when that is essentially all the output (at most 6 non-empty lines), so a test that itself spawns a missing program still reads as its own failure. */
