@@ -7,15 +7,18 @@ import { dirname, join } from "node:path";
 import { NO_PROGRESS_ROUNDS } from "../engine10/types.ts";
 import { holdoutSplit } from "../util/holdout.ts";
 import { canonicalJson } from "../util/receipt_signer.ts";
+import { redactDeep } from "../util/redact.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
 import { type Captured, casesPath, readStatus, sha256, type TransformLog } from "./record.ts";
 import { type CaseInput, type CaseResult, difference, type Outcome, replay, type Tagged } from "./replay.ts";
-import { newPath, type Slice } from "./slices.ts";
+import { newPath, oldPath, type Slice } from "./slices.ts";
 
 /** A slice needs at least this many cases, and this share of its branches, before its tests count as a proof. A program's branches are not counted, so it needs more cases. */
 export const MIN_CASES = { call: 3, command: 5 } as const;
 export const BRANCH_FLOOR_PCT = 80;
 const HELD_OUT_SHARE = 0.2;
+/** What py_calls.py writes for a name that is a class. */
+const A_CLASS = canonicalJson({ t: "text", v: "a class" });
 
 export interface CapturedCase extends CaseInput { want: Outcome; python2?: true }
 export type Runtime = Pick<Captured, "python" | "python2">;
@@ -84,7 +87,7 @@ export function readInputs(slice: Slice, text: string, shared = false): CaseInpu
       o = parseLine(line) as Record<string, unknown>;
       if (o === null || typeof o !== "object") continue;
       if (typeof o["slice"] === "string" && o["slice"] !== slice.id) continue;
-      if (slice.kind === "call") {
+      if (slice.kind === "call" && (o["entry"] !== undefined || !slice.program)) {
         if (!slice.entries.includes(String(o["entry"]))) continue;
         const input = { entry: String(o["entry"]), args: ((o["args"] ?? []) as unknown[]).map(tagInput), kwargs: Object.fromEntries(Object.entries((o["kwargs"] ?? {}) as object).map(([k, v]) => [k, tagInput(v)])) };
         out.push({ case: sha256(canonicalJson(input)).slice(0, 16), ...input });
@@ -102,9 +105,32 @@ export function readInputs(slice: Slice, text: string, shared = false): CaseInpu
 
 // ---- the search ----
 
-export interface Ask { round: number; branches_missed: string[]; functions_without: string[]; dropped: { input: string; why: string }[] }
+export interface Ask { round: number; branches_missed: string[]; functions_without: string[]; program_runs_missing: boolean; dropped: { input: string; why: string }[] }
 /** Suggests inputs. An empty answer counts as a round with no gain. */
 export type Propose = (ask: Ask) => Promise<CaseInput[]>;
+
+/** The test of a file's public names (py_calls.py): a name the new file lacks breaks its callers, though every function test passes. */
+export const isNamesCase = (c: CaseInput): boolean => c.entry?.endsWith(":*") === true;
+const listOf = (names: readonly string[]): Tagged => ({ t: "list", v: names.map((v) => ({ t: "text", v })) });
+const namesCase = (file: string, args: Tagged[]): CaseInput => {
+  const input = { entry: `${file}:*`, args, kwargs: {} };
+  return { case: sha256(canonicalJson(input)).slice(0, 16), ...input };
+};
+const pairsOf = (got: Outcome | undefined): [string, string][] => (((got?.["return"] as Tagged | undefined)?.v ?? []) as [Tagged, unknown][]).map(([k, v]) => [String(k.v), canonicalJson(v)]);
+
+/** One input per file: its public names, and those to compare by value. A value that changes from run to run, or looks like a secret, is compared by its name only. */
+function namesInputs(slice: Slice, run: (cases: readonly CaseInput[]) => CaseResult[]): CaseInput[] {
+  if (slice.kind !== "call") return [];
+  return slice.files.flatMap((file) => {
+    const found = run([namesCase(file, [])])[0]!.got?.["return"] as Tagged | undefined;
+    const names = ((found?.v ?? []) as Tagged[]).map((n) => String(n.v));
+    if (names.length === 0) return [];
+    const all = namesCase(file, [listOf(names), listOf(names)]);
+    const again = new Map(pairsOf(run([all])[0]!.got));
+    const steady = pairsOf(run([all])[0]!.got).filter(([name, v]) => again.get(name) === v && canonicalJson(redactDeep(JSON.parse(v))) === v).map(([name]) => name);
+    return [namesCase(file, [listOf(names), listOf(steady)])];
+  });
+}
 
 const visible = (got: Outcome): boolean => {
   const returned = got["return"] as Tagged | undefined;
@@ -155,9 +181,13 @@ export async function recordBehaviour(o: { tree: string; slice: Slice; runtime: 
   };
   const pct = (): number | null => (slice.kind === "command" ? null : branches.length === 0 ? 100 : Math.floor((1000 * branches.filter((b) => took.has(b)).length) / branches.length) / 10);
   const without = (): string[] => slice.entries.filter((e) => ![...kept.values()].some((c) => c.entry === e));
+  const behaviours = (): number => [...kept.values()].filter((c) => !isNamesCase(c)).length;
+  const programRuns = (): number => [...kept.values()].filter((c) => c.entry === undefined).length;
+  // Asked for, never required: a program that waits for the network gives no result here. The statement and the question before a cut-over say how many there are.
+  const wantsRuns = (): boolean => slice.program !== undefined && programRuns() < MIN_CASES.command;
   const shortOf = (): string[] => {
     const why: string[] = [];
-    if (kept.size < floor) why.push(`${kept.size} test(s) recorded, ${floor} needed`);
+    if (behaviours() < floor) why.push(`${behaviours()} test(s) recorded, ${floor} needed`);
     if (without().length > 0) why.push(`no test for ${without().join(", ")}`);
     const silent = (slice.kind === "call" ? slice.entries : [undefined]).filter((e) => {
       const own = [...kept.values()].filter((c) => c.entry === e);
@@ -168,15 +198,15 @@ export async function recordBehaviour(o: { tree: string; slice: Slice; runtime: 
     if (p !== null && p < BRANCH_FLOOR_PCT) why.push(`the tests reach ${p}% of the old code's branches, ${BRANCH_FLOOR_PCT}% needed`);
     return why;
   };
-  const progress = (): string => [took.size, without().length, Math.min(kept.size, floor)].join();
-  add(o.given);
+  const progress = (): string => [took.size, without().length, Math.min(behaviours(), floor), Math.min(programRuns(), MIN_CASES.command)].join();
+  add([...namesInputs(slice, (cases) => run(cases, false)), ...o.given]);
   let still = 0;
   for (let round = 1; o.propose; round++) {
     const missed = branches.filter((b) => !took.has(b));
-    if (shortOf().length === 0 && (missed.length === 0 || still > 0)) break;
+    if (shortOf().length === 0 && ((missed.length === 0 && !wantsRuns()) || still > 0)) break;
     if (still >= NO_PROGRESS_ROUNDS) break;
     const before = progress();
-    add(await o.propose({ round, branches_missed: missed, functions_without: without(), dropped: dropped.slice(-20) }));
+    add(await o.propose({ round, branches_missed: missed, functions_without: without(), program_runs_missing: wantsRuns(), dropped: dropped.slice(-20) }));
     still = progress() === before ? still + 1 : 0;
   }
   return { cases: [...kept.values()], dropped, branch_pct: pct(), runtime: version, short_of: shortOf() };
@@ -189,15 +219,17 @@ export function sealTests(o: { repoDir: string; id: string; slice: Slice; log: T
   const { repoDir, id, slice, recording } = o;
   const had = readStatus(repoDir, id)?.slices.find((s) => s.slice === slice.id)?.captured;
   if (had) throw new Error(`the tests of ${slice.id} were already recorded and are never replaced`);
-  const early = slice.switched.map((f) => newPath(slice, f)).find((f) => existsSync(join(o.tree, f)));
+  const early = slice.switched.flatMap((f) => [newPath(slice, f), oldPath(f)]).find((f) => existsSync(join(o.tree, f)));
   if (early) throw new Error(`${early} exists already: the tests have to be recorded before the new code`);
-  const path = casesPath(id, slice.id);
   const text = recording.cases.map((c) => `${canonicalJson(c)}\n`).join("");
+  const path = casesPath(id, slice.id, sha256(text));
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, text, { flag: "wx", mode: 0o400 });
+  if (!existsSync(path)) writeFileSync(path, text, { flag: "wx", mode: 0o400 });
   const captured = {
-    slice: slice.id, tests: recording.cases.length, held_out: holdoutSplit(slice.id, recording.cases.map((c) => c.case), { ratio: HELD_OUT_SHARE, min: MIN_CASES.call }),
+    slice: slice.id, tests: recording.cases.length, held_out: holdoutSplit(slice.id, recording.cases.filter((c) => !isNamesCase(c)).map((c) => c.case), { ratio: HELD_OUT_SHARE, min: MIN_CASES.call }),
     sha256: sha256(text), old_commit: o.oldCommit, runtime: recording.runtime, python: o.runtime.python, python2: o.runtime.python2, branch_pct: recording.branch_pct, inputs_from: o.inputsFrom, dropped: recording.dropped.length,
+    program_runs: slice.program === undefined ? null : recording.cases.filter((c) => c.entry === undefined).length,
+    classes: recording.cases.filter(isNamesCase).flatMap((c) => pairsOf(c.want)).filter(([name, v]) => v === A_CLASS && !name.includes(".")).map(([name]) => name),
   };
   const e = o.log.append("slice.captured", captured);
   return { ...captured, at: e.ts };
@@ -205,7 +237,7 @@ export function sealTests(o: { repoDir: string; id: string; slice: Slice; log: T
 
 /** The slice's tests as they were sealed. Throws when the file is not the one the log records. */
 export function sealedTests(id: string, captured: Captured): CapturedCase[] {
-  const path = casesPath(id, captured.slice);
+  const path = casesPath(id, captured.slice, captured.sha256);
   if (!existsSync(path)) throw new Error(`the recorded tests of ${captured.slice} are not on this machine (${path}): go on where they were recorded, or start again`);
   const text = readFileSync(path, "utf8");
   if (sha256(text) !== captured.sha256) throw new Error(`the recorded tests of ${captured.slice} were changed after they were sealed`);

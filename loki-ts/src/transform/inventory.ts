@@ -7,6 +7,7 @@ import { buildTestMap } from "../engine10/testmap.ts";
 import { importTargets } from "../features/dependents.ts";
 import { excludedPaths } from "../project_model/linguist.ts";
 import { posix, readJsResolve } from "../util/js_resolve.ts";
+import { redactSecrets } from "../util/redact.ts";
 import { pyprojectRuntimeRequirements, setupCfgRuntimeRequirements, setupPyRuntimeRequirements } from "../util/python.ts";
 import { type Link, unitsInOrder } from "./cluster.ts";
 
@@ -115,6 +116,9 @@ function linkFinder(root: string, sources: ReadonlyMap<string, string>): (rel: s
     return words ? [...text.matchAll(words)].flatMap((m) => named(rel, (m[1] ?? m[2])!)) : [];
   };
 }
+
+/** A start line or a package address is copied into the record, and can hold a password. */
+const withoutSecrets = (s: string): string => redactSecrets(s).replace(/(\s--?(?:password|passwd|pwd|token|secret|api-?key)\s+|\bmysql\w*\b[^\n]*?\s-p)(?=\S)[^\s\]]+/gi, "$1[REDACTED]");
 
 // ---- entry points ----
 
@@ -240,7 +244,7 @@ function dependencies(root: string, files: readonly string[]): Dependency[] {
   return files.flatMap((rel) => {
     const rule = MANIFESTS.find(([re]) => re.test(basename(rel)));
     if (!rule) return [];
-    return rule[2](read(root, rel)).filter(([name]) => name !== "").map(([name, version]) => ({ ecosystem: rule[1], name, version, declared_in: rel }));
+    return rule[2](read(root, rel)).filter(([name]) => name !== "").map(([name, version]) => ({ ecosystem: rule[1], name, version: withoutSecrets(version), declared_in: rel }));
   });
 }
 
@@ -273,7 +277,7 @@ export function takeInventory(root: string, commit: string, now: Date = new Date
   const blind = Object.keys(languages).filter((l) => l !== "SQL" && !VIA_IMPORTS.has(l) && !LINK_WORDS[l]);
   return {
     schema: "loki.inventory/1", at: now.toISOString(), commit, files: all.length, languages, units,
-    entry_points: entryPoints(root, sources, files), data_stores: stores, tables, dependencies: dependencies(root, files),
+    entry_points: entryPoints(root, sources, files).map((e) => ({ ...e, how: withoutSecrets(e.how) })), data_stores: stores, tables, dependencies: dependencies(root, files),
     tests: files.filter(isTest),
     not_read: [
       ...(skip.size > 0 ? [`${skip.size} vendored, generated or documentation file(s)`] : []),

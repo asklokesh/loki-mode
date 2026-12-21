@@ -1,26 +1,26 @@
 // transform/cutover.ts: turns one proven slice over to its new code on one deploy target, and turns it back.
 // The code of both sides is in the deployed commit; what changes is the setting that picks the side. So a cut-over and a rollback are the same
-// step: `loki deploy --execute` of the same commit with the settings of every slice, behind the same receipt, policy and health checks.
+// step: `loki deploy --execute` with the settings of every slice, behind the same receipt, policy and health checks. A cut-over deploys the
+// branch's commit. A rollback deploys the commit the target runs already, so it works while other slices are built, and brings nothing new.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { sealedTests } from "./capture.ts";
-import { sideDifferences } from "./prove.ts";
-import { headCommit, type Plan, type Side, type TransformLog, type TransformStatus, treeDir } from "./record.ts";
+import { notRunAsProgram, sideDifferences } from "./prove.ts";
+import { deployedCommit, headCommit, type Plan, type Side, type TransformLog, type TransformStatus, treeDir } from "./record.ts";
 import { switchVariable } from "./slices.ts";
-import { commitOf, withCheckout } from "./tree.ts";
+import { commitOf, git, withCheckout } from "./tree.ts";
 
 /** "live" is the one place a project without separate environments deploys to. */
 export const TARGETS = ["preview", "staging", "production", "live"] as const;
 export type Target = (typeof TARGETS)[number];
 
-export type Deployer = (args: string[], cwd: string) => number;
-/** The deploy command of this Loki, run in the folder it deploys: it finds receipts and writes its records there. */
-const lokiDeploy: Deployer = (args, cwd) => {
-  const env = { ...process.env };
-  delete env["LOKI_DIR"];
+export type Deployer = (args: string[], cwd: string, records: string) => number;
+/** The deploy command of this Loki, run in the folder it deploys. `records` is the .loki folder it finds receipts in and writes its records to. */
+const lokiDeploy: Deployer = (args, cwd, records) => {
+  const env = { ...process.env, LOKI_DIR: records };
   return spawnSync(join(REPO_ROOT, "bin", "loki"), ["deploy", ...args], { cwd, stdio: "inherit", env }).status ?? 1;
 };
 
@@ -41,6 +41,9 @@ export interface CutoverInput {
   deploy?: Deployer;
 }
 export type CutoverResult = { ok: true; deployRecord: string | null } | { ok: false; reasons: string[] };
+
+/** Where a deploy program keeps which project a folder belongs to. Git ignores them, so a throwaway checkout needs a copy. */
+const PROJECT_LINKS = [".vercel", ".netlify"];
 
 /** Exits of the deploy step that mean the target was deployed and is not right: unhealthy, unhealthy after its own rollback, no domain or TLS. */
 const DEPLOYED_NOT_RIGHT = new Set([4, 5, 6]);
@@ -70,11 +73,12 @@ const newestDeploy = (tree: string, since: number): string | null => {
 
 export function switchSlice(o: CutoverInput): CutoverResult {
   const tree = treeDir(o.repoDir, o.id);
-  const commit = commitOf(tree, "HEAD");
-  if (commit === null || commit !== headCommit(o.repoDir, o.id)) return { ok: false, reasons: ["the transformation's branch is not where Loki left it, so what would be deployed is not what was proven"] };
   const sideNow = (slice: string): Side => o.status.slices.find((s) => s.slice === slice)?.targets[o.target]?.side ?? "old";
   const why = refusal(o, sideNow(o.slice));
   if (why) return { ok: false, reasons: [why] };
+  const here = commitOf(tree, "HEAD");
+  const commit = o.side === "old" ? deployedCommit(o.repoDir, o.id, o.target) : here;
+  if (commit === null || (o.side === "new" && commit !== headCommit(o.repoDir, o.id))) return { ok: false, reasons: ["the transformation's branch is not where Loki left it, so what would be deployed is not what was proven"] };
   const switched = o.status.slices.filter((s) => s.prepared !== null).map((s) => s.slice);
   const before: Record<string, Side> = Object.fromEntries(switched.map((s) => [s, sideNow(s)]));
   const after: Record<string, Side> = { ...before, [o.slice]: o.side };
@@ -82,12 +86,15 @@ export function switchSlice(o: CutoverInput): CutoverResult {
     const diffs = withCheckout(o.repoDir, commit, (dir) => switched.flatMap((name) => {
       const slice = o.plan.slices.find((s) => s.id === name)!;
       const captured = o.status.slices.find((s) => s.slice === name)!.captured!;
-      return sideDifferences(dir, slice, sealedTests(o.id, captured), after, captured).diffs.map((d) => `${name}: ${d}`);
+      const found = sideDifferences(dir, slice, sealedTests(o.id, captured), after, captured);
+      return [...found.diffs, ...found.kept_back].map((d) => `${name}: ${d}`);
     }));
     if (diffs.length > 0) return { ok: false, reasons: [`${diffs.length} recorded test(s) differ with the slices set as they would be on ${o.target}`, ...diffs.slice(0, 5)] };
   }
   const by = userInfo().username;
-  if (!o.confirm(`Switch ${o.slice} to its ${o.side} code on ${o.target}, commit ${commit.slice(0, 12)}?`)) return { ok: false, reasons: [`no yes for ${o.target}: nothing was deployed`] };
+  const slice = o.plan.slices.find((s) => s.id === o.slice)!;
+  const unseen = o.side === "new" && o.status.slices.find((s) => s.slice === o.slice)?.captured?.program_runs === 0 ? ` Not known: ${notRunAsProgram(slice)}.` : "";
+  if (!o.confirm(`Switch ${o.slice} to its ${o.side} code on ${o.target}, commit ${commit.slice(0, 12)}?${unseen}`)) return { ok: false, reasons: [`no yes for ${o.target}: nothing was deployed`] };
   const run = (sides: Record<string, Side>): { exit: number; record: string | null } => {
     const dir = mkdtempSync(join(tmpdir(), "loki-cutover-"));
     try {
@@ -95,10 +102,14 @@ export function switchSlice(o: CutoverInput): CutoverResult {
       const own = o.envFile ? `${readFileSync(o.envFile, "utf8").trimEnd()}\n` : "";
       writeFileSync(file, own + Object.entries(sides).map(([s, side]) => `${switchVariable({ id: s })}=${side}\n`).join(""), { mode: 0o600 });
       const since = Math.floor(Date.now() / 1000) * 1000;
-      const exit = (o.deploy ?? lokiDeploy)([
-        "--dir", tree, "--no-clip", "--execute", "--env-file", file, ...(o.target === "live" ? [] : ["--destination", o.target]),
+      const from = (folder: string): number => (o.deploy ?? lokiDeploy)([
+        "--dir", folder, "--no-clip", "--execute", "--env-file", file, ...(o.target === "live" ? [] : ["--destination", o.target]),
         ...(o.healthUrl ? ["--health-url", o.healthUrl] : []), ...(o.healthMatch ? ["--health-match", o.healthMatch] : []),
-      ], tree);
+      ], folder, join(tree, ".loki"));
+      const exit = commit === here && git(tree, ["status", "--porcelain"]) === "" ? from(tree) : withCheckout(o.repoDir, commit, (folder) => {
+        for (const link of PROJECT_LINKS) if (existsSync(join(tree, link)) && !existsSync(join(folder, link))) cpSync(join(tree, link), join(folder, link), { recursive: true });
+        return from(folder);
+      }, true);
       return { exit, record: newestDeploy(tree, since) };
     } finally {
       rmSync(dir, { recursive: true, force: true });

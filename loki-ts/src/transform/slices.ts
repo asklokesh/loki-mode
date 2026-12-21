@@ -18,6 +18,10 @@ export interface Slice {
   entries: string[];
   /** command: the program that runs the first file. */
   runner: string | null;
+  /** call: the file that is also run as a program, when there is one. */
+  program?: string;
+  /** command: another program has the same name with another extension, so this one's new file keeps its extension in the name. */
+  twin?: true;
   lines: number;
   /** Slices this one uses. They come earlier in the plan. */
   uses: string[];
@@ -28,7 +32,7 @@ export const switchVariable = (slice: Pick<Slice, "id">): string => `SLICE_${sli
 const withoutExt = (f: string): string => f.slice(0, f.length - extname(f).length);
 export const oldPath = (f: string): string => `${withoutExt(f)}__old${extname(f)}`;
 /** A call slice's new file is Python; a command's new program is any executable file. */
-export const newPath = (slice: Pick<Slice, "kind">, f: string): string => `${withoutExt(f)}__new${slice.kind === "call" ? ".py" : ""}`;
+export const newPath = (slice: Pick<Slice, "kind" | "twin">, f: string): string => `${withoutExt(f)}${slice.twin ? extname(f).replace(".", "_") : ""}__new${slice.kind === "call" ? ".py" : ""}`;
 /** The files whose absence shows the new code stands alone: the slice's old code under its name after the switch. */
 export const oldFiles = (slice: Slice): string[] => slice.files.map((f) => (slice.switched.includes(f) ? oldPath(f) : f));
 
@@ -79,7 +83,8 @@ export function cutSlices(root: string, inv: Inventory): Plan {
     const main = program[i];
     if (calls.length > 0) {
       const id = sliceId(u.files.find((f) => calls.some((c) => c.startsWith(`${f}:`)))!, taken);
-      slices.push({ id, kind: "call", files: u.files, switched: u.files, entries: calls, runner: null, lines: u.lines, uses: u.uses.flatMap((x) => idOf.get(x) ?? []) });
+      const run = u.files.find((f) => programs.has(f));
+      slices.push({ id, kind: "call", files: u.files, switched: u.files, entries: calls, runner: null, ...(run ? { program: run } : {}), lines: u.lines, uses: u.uses.flatMap((x) => idOf.get(x) ?? []) });
       idOf.set(i, id);
       return;
     }
@@ -92,7 +97,8 @@ export function cutSlices(root: string, inv: Inventory): Plan {
       const helpers = inv.units.filter((_, x) => reachedBy[x]!.size === 1 && reachedBy[x]!.has(i)).flatMap((x) => x.files);
       const files = [main, ...u.files.filter((f) => f !== main), ...helpers];
       const id = sliceId(main, taken);
-      slices.push({ id, kind: "command", files, switched: [main], entries: [], runner, lines: files.reduce((n, f) => n + src.get(f)!.split("\n").filter((l) => l.trim() !== "").length, 0), uses: u.uses.flatMap((x) => idOf.get(x) ?? []) });
+      const twin = program.some((f, x) => x !== i && f !== null && runners[x] !== null && withoutExt(f) === withoutExt(main));
+      slices.push({ id, kind: "command", files, switched: [main], entries: [], runner, ...(twin ? { twin: true as const } : {}), lines: files.reduce((n, f) => n + src.get(f)!.split("\n").filter((l) => l.trim() !== "").length, 0), uses: u.uses.flatMap((x) => idOf.get(x) ?? []) });
       idOf.set(i, id);
       return;
     }
@@ -106,7 +112,7 @@ export function cutSlices(root: string, inv: Inventory): Plan {
 export function planText(plan: Plan): string {
   const lines = [`Slices: ${plan.slices.length}`];
   for (const s of plan.slices) {
-    const how = s.kind === "call" ? `${s.entries.length} function(s)` : `run with ${s.runner}`;
+    const how = s.kind === "call" ? `${s.entries.length} function(s)${s.program ? `, ${s.program} is also run as a program` : ""}` : `run with ${s.runner}`;
     lines.push(`  ${s.id}: ${s.files.join(", ")} (${s.lines} lines, ${how}${s.uses.length ? `, uses ${s.uses.join(", ")}` : ""})`);
   }
   if (plan.left.length > 0) lines.push(`Left as it is: ${plan.left.length} unit(s)`);

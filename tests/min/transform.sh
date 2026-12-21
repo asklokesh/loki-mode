@@ -24,6 +24,15 @@
 #  11. cutover.ts: send only the switched slice's setting: TF8 "another slice's cut-over keeps the first one on".
 #  12. cli.ts confirmer: accept any --yes: TF10 "a yes for another target".
 #  13. record.ts newestTransform: pick by the id's name again: the last two TF9 legs (and TF10 now and then: a dry run in the same second).
+#  14. prove.ts sideDifferences: put held-out differences into `diffs`: TF5 "reaches neither the next run's task nor the log".
+#  15. capture.ts recordBehaviour: leave namesInputs out: TF3 "the public names of a file", TF5 the missing class and the other value.
+#  16. capture.ts readInputs: read no program input for a file with functions: TF3 "also a program", TF5 "no longer runs as a program".
+#  17. py_calls.py child: look at `args` only, and drop exc["v"]: TF5 the named argument and the error's code.
+#  18. prove.ts proveSlice: skip neighboursChanged: TF5 "alters another slice that was proven before".
+#  19. cutover.ts switchSlice: a rollback takes the branch's commit: TF8 "a rollback works while the branch is somewhere else".
+#  20. record.ts casesPath: leave the hash out of the name: TF12 "recorded again under the same id".
+#  21. slices.ts cutSlices: never set `twin`: TF2 "differ only in their extension".
+#  22. inventory.ts: keep `how` and `version` as they are written: TF1 "a password in a start line".
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -47,12 +56,12 @@ while IFS= read -r line; do
 done <<< "$out"
 grep -q '^EXIT 0$' <<< "$out" || bad "the module legs crashed: $(tail -12 <<< "$out")"
 legs="$(grep -c '^\(OK\|NO\) ' <<< "$out")"
-[ "$legs" -ge 88 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 88 or more"
+[ "$legs" -ge 104 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 104 or more"
 
 echo "TEST: loki modernize, from start to rollback"
 R="$T/app"
 mkdir -p "$R/tests" "$T/bin"
-printf 'RATES = {"ca": 0.0725, "ny": 0.04}\n\n\ndef rate(state):\n    if state not in RATES:\n        raise KeyError(state)\n    return RATES[state]\n' > "$R/rates.py"
+printf '_RATES = {"ca": 0.0725, "ny": 0.04}\n\n\ndef rate(state):\n    if state not in _RATES:\n        raise KeyError(state)\n    return _RATES[state]\n' > "$R/rates.py"
 printf 'import rates\n\n\ndef test_rate():\n    assert rates.rate("ny") == 0.04\n' > "$R/tests/test_rates.py"
 printf '[pytest]\npythonpath = .\n' > "$R/pytest.ini"
 printf '{"name":"x","dependencies":{"next":"1"}}\n' > "$R/package.json"
@@ -90,15 +99,15 @@ has "TF10 --dry-run prints the inventory with its commit" "$out" "Inventory of c
 has "TF10 --dry-run prints the slices" "$out" "rates: rates.py (5 lines, 1 function(s))"
 out="$(loki modernize . --to "a table" --cases "$T/cases.jsonl")"; rc=$?
 [ "$rc" = 0 ] && ok "TF10 a real engine run on the stub writes the slice, and the command exits 0" || bad "TF10 the run: rc $rc: $(tail -25 <<< "$out")"
-has "TF10 it says the slice is proven equal and how many tests say so" "$out" "rates: proven equal: 4 of 4 recorded tests, old code deleted"
+has "TF10 it says the slice is proven equal and how many tests say so" "$out" "rates: proven equal: 5 of 5 recorded tests, old code deleted"
 has "TF10 one pull request is opened for the branch" "$out" "Pull request: local://$T/origin.git#loki/transform-"
 [ "$(git -C "$T/origin.git" for-each-ref --format='%(refname)' 'refs/heads/loki/*' | wc -l | tr -d ' ')" = 1 ] && ok "TF10 and only the transformation's branch was pushed" || bad "TF10 pushed: $(git -C "$T/origin.git" for-each-ref --format='%(refname)')"
-grep -q '| rates | proven equal | 4 |' "$R"/.loki/transform/mod-*/pull-request.md && ok "TF10 its text gives each slice, the result and the number of tests" || bad "TF10 pull request text: $(cat "$R"/.loki/transform/mod-*/pull-request.md)"
+grep -q '| rates | proven equal | 5 |' "$R"/.loki/transform/mod-*/pull-request.md && ok "TF10 its text gives each slice, the result and the number of tests" || bad "TF10 pull request text: $(cat "$R"/.loki/transform/mod-*/pull-request.md)"
 TREE="$(ls -d "$R"/.loki/transform/mod-*/tree 2>/dev/null | tail -1)"
 ST="$TREE/.loki/transform/rates.json"
 v="$(loki verify "$ST")"; rc=$?
 [ "$rc" = 0 ] && grep -q '^verdict: VERIFIED$' <<< "$v" && ok "TF10 loki verify checks the slice's statement, signature and run receipt" || bad "TF10 verify: rc $rc: $v"
-sed 's/"tests": 4/"tests": 40/' "$ST" > "$TREE/.loki/transform/changed.json"
+sed 's/"tests": 5/"tests": 50/' "$ST" > "$TREE/.loki/transform/changed.json"
 v="$(loki verify "$TREE/.loki/transform/changed.json")"; rc=$?
 [ "$rc" = 1 ] && grep -q '^verdict: TAMPERED$' <<< "$v" && ok "TF10 a changed statement reads TAMPERED" || bad "TF10 changed statement: rc $rc: $v"
 rm -f "$TREE/.loki/transform/changed.json"

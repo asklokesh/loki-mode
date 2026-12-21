@@ -14,7 +14,11 @@ IN has one JSON object per line: {"case": id, "entry": "path/file.py:function", 
 has one line per case, in order: {"case", "got": {...}} or {"case", "error": "<why it has no result>"},
 with "unsupported" naming values that cannot be compared and "took" the branches the case reached in
 --files. "got" holds "return" or "exc", "stdout", "files" (what the call wrote in its empty working
-directory) and "changed" (arguments the call changed in place).
+directory) and "changed" (arguments the call changed in place). A case with no entry is a run of the program and
+is not for this file.
+
+The entry "path/file.py:*" is about the file itself. With no arguments it returns the public names the file defines;
+with a list of names and a list of those to compare by value it returns what each name is.
 
 Each case runs in its own process, so one case never sees another one's state, and a case that exits
 or crashes the interpreter ends only itself.
@@ -239,6 +243,62 @@ class Branches(object):
         return sorted(name for name, rel, line, target in self.points if (rel, line, target) in self.arcs)
 
 
+# ---- the names a file gives to its callers ----
+
+_MISSING = object()
+
+
+def defined(stmts, prefix=""):
+    """Public names these statements define: functions, classes with their methods, and values."""
+    for stmt in stmts:
+        if isinstance(stmt, _DEFS):
+            if not stmt.name.startswith("_"):
+                yield prefix + stmt.name
+                if isinstance(stmt, ast.ClassDef):
+                    for name in defined([s for s in stmt.body if isinstance(s, _DEFS)], prefix + stmt.name + "."):
+                        yield name
+        elif isinstance(stmt, (ast.If, ast.With) + _TRY):
+            parts = [getattr(stmt, part, []) for part in ("body", "orelse", "finalbody")]
+            for part in parts + [h.body for h in getattr(stmt, "handlers", [])]:
+                for name in defined(part, prefix):
+                    yield name
+        else:
+            targets = getattr(stmt, "targets", []) if isinstance(stmt, ast.Assign) else [getattr(stmt, "target", None)]
+            for target in targets if not isinstance(stmt, (ast.For, ast.While)) else []:
+                for node in ast.walk(target) if target is not None else []:
+                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and not node.id.startswith("_"):
+                        yield prefix + node.id
+
+
+def surface(module, path):
+    def find(name):
+        value = module
+        for part in name.split("."):
+            value = getattr(value, part, _MISSING)
+        return value
+
+    def look(names=None, by_value=()):
+        if names is None:
+            with open(path, "rb") as fh:
+                return sorted(TEXT(n) for n in set(defined(ast.parse(fh.read()).body)) if find(n) is not _MISSING)
+        out = {}
+        for name in names:
+            value = find(name)
+            if value is _MISSING:
+                out[name] = TEXT("nothing")
+            elif type(value) is type or type(value).__name__ == "classobj" or isinstance(value, type):
+                out[name] = TEXT("a class")
+            elif callable(value):
+                out[name] = TEXT("a function")
+            else:
+                tag(value)
+                out[name] = (value,) if name in by_value and not _unsupported else TEXT("a value")
+                del _unsupported[:]
+        return out
+
+    return look
+
+
 # ---- one case, in its own process ----
 
 def written_files(folder):
@@ -262,7 +322,9 @@ def child(fn, args, kwargs, branches, pipe):
         os.dup2(null, 0)
         os.dup2(shown.fileno(), 1)
         os.dup2(null, 2)
-        before = [canon(tag(a)) for a in args]
+        given = dict((str(i), a) for i, a in enumerate(args))
+        given.update(kwargs)
+        before = dict((k, canon(tag(a))) for k, a in given.items())
         del _unsupported[:]
         got = {}
         branches.on()
@@ -275,9 +337,12 @@ def child(fn, args, kwargs, branches, pipe):
         except BaseException as exc:  # SystemExit is behaviour too
             sys.settrace(None)
             got["exc"] = {"type": type(exc).__name__, "args": [tag(a) for a in getattr(exc, "args", ())]}
+            shown_on = dict((TEXT(k), tag(v)) for k, v in getattr(exc, "__dict__", {}).items() if not k.startswith("_"))
+            if shown_on:
+                got["exc"]["v"] = shown_on
         sys.stdout.flush()
-        after = [tag(a) for a in args]
-        changed = dict((str(i), a) for i, a in enumerate(after) if canon(a) != before[i])
+        after = dict((k, tag(a)) for k, a in given.items())
+        changed = dict((k, a) for k, a in after.items() if canon(a) != before[k])
         if changed:
             got["changed"] = changed
         shown.seek(0)
@@ -366,7 +431,7 @@ def results(root, cases, files=()):
     for case in cases:
         rel, _, name = case["entry"].rpartition(":")
         module = modules[rel]
-        fn = None if isinstance(module, TEXT) or isinstance(module, str) else getattr(module, name, None)
+        fn = None if isinstance(module, TEXT) or isinstance(module, str) else surface(module, os.path.join(root, rel)) if name == "*" else getattr(module, name, None)
         if fn is None or not callable(fn):
             why = module if fn is None and not hasattr(module, "__name__") else "%s has no function %s" % (rel, name)
             yield {"case": case["case"], "error": why}
@@ -396,7 +461,7 @@ def by_content(value):
 def differences(root, cases_file):
     """The recorded cases whose result is another one now, for the tests a slice leaves in the repository."""
     with open(cases_file) as fh:
-        cases = [json.loads(line) for line in fh if line.strip()]
+        cases = [case for case in (json.loads(line) for line in fh if line.strip()) if case.get("entry")]
     out = []
     lines = results(root, cases)
     next(lines)

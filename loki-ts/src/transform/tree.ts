@@ -34,8 +34,9 @@ export function openTree(repoDir: string, id: string, commit: string): string {
   return tree;
 }
 
-/** Runs `use` in a throwaway checkout of one commit. Installed packages of the repository (node_modules, vendor) are linked in when git does not hold them. */
-export function withCheckout<T>(repoDir: string, commit: string, use: (dir: string) => T): T {
+/** Runs `use` in a throwaway checkout of one commit. Installed packages of the repository (node_modules, vendor) are linked in when git does not hold them,
+ *  unless `clean` asks for a tree git calls unchanged. */
+export function withCheckout<T>(repoDir: string, commit: string, use: (dir: string) => T, clean = false): T {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "loki-transform-")));
   const dir = join(root, "tree");
   const cleanUp = (): void => {
@@ -45,7 +46,7 @@ export function withCheckout<T>(repoDir: string, commit: string, use: (dir: stri
   let waits = false;
   try {
     git(repoDir, ["worktree", "add", "-q", "--detach", dir, commit]);
-    for (const packages of ["node_modules", "vendor"]) if (existsSync(join(repoDir, packages)) && !existsSync(join(dir, packages))) symlinkSync(join(repoDir, packages), join(dir, packages));
+    for (const packages of clean ? [] : ["node_modules", "vendor"]) if (existsSync(join(repoDir, packages)) && !existsSync(join(dir, packages))) symlinkSync(join(repoDir, packages), join(dir, packages));
     const r = use(dir);
     if (r instanceof Promise) {
       waits = true;

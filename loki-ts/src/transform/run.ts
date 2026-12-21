@@ -10,7 +10,7 @@ import { inventoryText, takeInventory } from "./inventory.ts";
 import { prepareSlice } from "./prepare.ts";
 import { SessionFailed, sessionPropose } from "./propose.ts";
 import type { CaseInput } from "./replay.ts";
-import { type Proof, proveSlice, writeStatement } from "./prove.ts";
+import { type Neighbour, notRunAsProgram, type Proof, proveSlice, writeStatement } from "./prove.ts";
 import { branchName, headCommit, makeTransformId, type Plan, readInventory, readPlan, readStatus, sha256, type SliceStatus, transformDir, TransformLog, treeDir } from "./record.ts";
 import { cutSlices, newPath, planText, type Slice } from "./slices.ts";
 import { commitOf, git, openTree, repoProblem, withCheckout } from "./tree.ts";
@@ -137,9 +137,9 @@ async function capture(w: Work, slices: readonly Slice[]): Promise<string | null
 }
 
 /** The commit with the switch and the tests, made now when the branch does not hold it yet. Null when the old code fails its own tests there. */
-function prepared(w: Work, tree: string, slice: Slice): string | null {
+function prepared(w: Work, tree: string | null, slice: Slice): string | null {
   const s = statusOf(w, slice);
-  if (s.prepared) return s.prepared;
+  if (s.prepared || tree === null) return s.prepared;
   const r = prepareSlice({ repoDir: w.o.repoDir, tree, slice, captured: s.captured!, tests: sealedTests(w.id, s.captured!) });
   if ("why" in r) {
     hold(w, slice, "the switch", r.why);
@@ -151,9 +151,25 @@ function prepared(w: Work, tree: string, slice: Slice): string | null {
 
 function check(w: Work, slice: Slice, preparedAt: string, commit: string): Proof {
   const captured = statusOf(w, slice).captured!;
-  return proveSlice({
-    repoDir: w.o.repoDir, slices: w.plan.slices, slice, captured, tests: sealedTests(w.id, captured), prepared: preparedAt, head: headCommit(w.o.repoDir, w.id)!, commit,
+  const others = readStatus(w.o.repoDir, w.id)!.slices.flatMap((s): Neighbour[] => {
+    const own = s.captured;
+    if (own === null || s.slice === slice.id) return [];
+    return [{ slice: w.plan.slices.find((x) => x.id === s.slice)!, captured: own, tests: () => sealedTests(w.id, own), prepared: s.prepared, proven: s.proven?.commit ?? null }];
   });
+  return proveSlice({
+    repoDir: w.o.repoDir, slices: w.plan.slices, slice, captured, tests: sealedTests(w.id, captured), prepared: preparedAt, head: headCommit(w.o.repoDir, w.id)!, commit, others,
+  });
+}
+
+/** The worktree with the branch checked out where Loki left it, or null (and the reason is said) when it holds changes Loki did not make.
+ *  `recover`: a run that was stopped can leave the worktree on its own branch. Only the command that starts the runs may take it back from there. */
+function landingTree(w: Work, recover: boolean): string | null {
+  const tree = openTree(w.o.repoDir, w.id, w.oldCommit);
+  const changed = git(tree, ["status", "--porcelain", "--untracked-files=no"]) !== "";
+  if (!changed && recover) git(tree, ["checkout", "-q", branchName(w.id)]);
+  if (!changed && commitOf(tree, "HEAD") === headCommit(w.o.repoDir, w.id)) return tree;
+  problem(recover || changed ? `${tree} holds changes Loki did not make: move them to a branch of their own first` : `a run is at work in ${tree}, or was stopped there: wait for it, or go on with --resume ${w.id}`);
+  return null;
 }
 
 /** One slice: its commit with the tests, runs that write the new code until it is equal or an attempt gets no closer, and the landing. Returns why the whole transformation must stop, or null. */
@@ -185,10 +201,11 @@ async function buildOne(w: Work, tree: string, slice: Slice): Promise<string | n
       const statement = writeStatement({ repoDir: w.o.repoDir, slice, captured, prepared: at, id: w.id, to: w.to, proof, run: { id: b.runId, receipt_sha256: b.receiptSha } });
       w.log.append("slice.proven", { slice: slice.id, commit: b.commit, compared: proof.compared, statement, sha256: sha256(readFileSync(statement)) });
       say(`${slice.id}: proven equal: ${proof.compared} of ${proof.compared} recorded tests, old code deleted (loki verify ${statement})`);
+      if (captured.program_runs === 0) say(`  not known: ${notRunAsProgram(slice)}`);
       return null;
     }
     if (proof.equal) {
-      hold(w, slice, "build", [`all ${proof.compared} recorded tests are equal, but the run that wrote the code ended ${b.verdict ?? "with no result"}, not VERIFIED (its branch: loki/${b.runId})`], tree);
+      hold(w, slice, "build", [`all ${proof.compared} recorded tests are equal, but the run that wrote the code ${b.verdict === "VERIFIED" ? "left no receipt" : `ended ${b.verdict ?? "with no result"}, not VERIFIED`} (its branch: loki/${b.runId})`], tree);
       return null;
     }
     const now = proof.compared === 0 ? Infinity : proof.compared - proof.new_equal;
@@ -279,15 +296,11 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
   }
   const w: Work = { o, id, to: status.to, plan, oldCommit: status.old_commit, log: new TransformLog(o.repoDir, id), purse: new Purse(o.budgetUsd), deps };
   if (o.until === "build") say(`Each slice takes one or more runs of loki start. ${o.budgetUsd === null ? "No spend limit is set; --budget USD sets one." : `They stop at $${o.budgetUsd}.`}`);
+  if (slices.some((s) => !statusOf(w, s).captured)) say("The old code now runs on this machine to record it. It does what it always did: keep live databases and services out of its reach.");
   let stopped = await capture(w, slices);
   if (o.until === "build" && stopped === null) {
-    const tree = openTree(o.repoDir, id, w.oldCommit);
-    const changed = git(tree, ["status", "--porcelain", "--untracked-files=no"]) !== "";
-    if (!changed) git(tree, ["checkout", "-q", branchName(id)]); // a run that was stopped can leave the worktree on its own branch
-    if (changed || commitOf(tree, "HEAD") !== headCommit(o.repoDir, id)) {
-      problem(`${tree} holds changes Loki did not make: move them to a branch of their own first`);
-      return 2;
-    }
+    const tree = landingTree(w, true);
+    if (tree === null) return 2;
     for (const slice of slices) {
       if (stopped !== null || !statusOf(w, slice).captured || statusOf(w, slice).proven) continue;
       stopped = await buildOne(w, tree, slice);
@@ -317,8 +330,9 @@ export function checkSlice(repoDir: string, id: string, name: string, from: stri
     problem(`${slice.id} has no recorded tests yet`);
     return 1;
   }
-  const tree = openTree(repoDir, id, status.old_commit);
   const fresh = statusOf(w, slice).prepared === null;
+  const tree = fresh ? landingTree(w, false) : null;
+  if (fresh && tree === null) return 2;
   const at = prepared(w, tree, slice);
   if (at === null) return 1;
   if (fresh) say(`${slice.id}: branch ${status.branch} now holds the recorded tests and the switch (${at.slice(0, 12)}). Write ${slice.switched.map((f) => newPath(slice, f)).join(", ")} on a branch made from it.`);
@@ -334,5 +348,6 @@ export function checkSlice(repoDir: string, id: string, name: string, from: stri
   }
   say(`${slice.id} at ${commit.slice(0, 12)}: not proven equal`);
   for (const r of proof.reasons) say(`  ${r}`);
+  for (const r of proof.kept_back.slice(0, 5)) say(`  held out, shown only here: ${r}`);
   return 1;
 }

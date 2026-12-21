@@ -6,7 +6,7 @@ import { basename, extname, join } from "node:path";
 import type { CapturedCase, Runtime } from "./capture.ts";
 import type { Captured } from "./record.ts";
 import { difference, PY_CALLS, replay } from "./replay.ts";
-import { oldPath, type Slice, switchVariable } from "./slices.ts";
+import { newPath, oldPath, type Slice, switchVariable } from "./slices.ts";
 import { commitPaths, git, withCheckout } from "./tree.ts";
 
 /** What Loki adds to the repository lives here, one folder per slice. */
@@ -22,6 +22,7 @@ export function switchText(slice: Slice, file: string, old: string): string {
   const v = switchVariable(slice);
   const first = old.split("\n")[0]!;
   const name = basename(file, extname(file));
+  const next = basename(newPath(slice, file));
   const ext = extname(file);
   const bang = first.startsWith("#!") ? `${first}\n` : "";
   if (slice.kind === "call") {
@@ -37,12 +38,13 @@ exec(_code)
   if (slice.runner === "python") {
     return `${bang}${note(slice, "#")}
 import os as _os, sys as _sys
-_here = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "${name}__")
+_here = _os.path.dirname(_os.path.abspath(__file__))
 if _os.environ.get("${v}") == "new":
     _sys.stdout.flush()
-    _os.execv(_here + "new", [_here + "new"] + _sys.argv[1:])
-with open(_here + "old${ext}", "rb") as _file:
-    _code = compile(_file.read(), _here + "old${ext}", "exec", 0, True)
+    _os.execv(_os.path.join(_here, "${next}"), [_os.path.join(_here, "${next}")] + _sys.argv[1:])
+_path = _os.path.join(_here, "${name}__old${ext}")
+with open(_path, "rb") as _file:
+    _code = compile(_file.read(), _path, "exec", 0, True)
 exec(_code)
 `;
   }
@@ -50,33 +52,33 @@ exec(_code)
     return `${bang}${note(slice, "#")}
 use File::Basename ();
 use File::Spec ();
-my $loki_here = File::Spec->rel2abs(File::Basename::dirname(__FILE__)) . "/${name}__";
-exec { $loki_here . "new" } $loki_here . "new", @ARGV if ($ENV{"${v}"} // "") eq "new";
-${/\bcaller\b/.test(old) ? `exec $^X, $loki_here . "old${ext}", @ARGV;` : `do($loki_here . "old${ext}");\ndie $@ if $@;`}
+my $loki_here = File::Spec->rel2abs(File::Basename::dirname(__FILE__)) . "/";
+exec { $loki_here . "${next}" } $loki_here . "${next}", @ARGV if ($ENV{"${v}"} // "") eq "new";
+${/\bcaller\b/.test(old) ? `exec $^X, $loki_here . "${name}__old${ext}", @ARGV;` : `do($loki_here . "${name}__old${ext}");\ndie $@ if $@;`}
 `;
   }
   if (slice.runner === "ruby") {
     return `${bang}${note(slice, "#")}
-loki_here = File.join(File.dirname(File.expand_path(__FILE__)), "${name}__")
-exec([loki_here + "new", loki_here + "new"], *ARGV) if ENV["${v}"] == "new"
-${/^__END__$/m.test(old) ? `exec(RbConfig.ruby, loki_here + "old${ext}", *ARGV)` : `eval(File.read(loki_here + "old${ext}"), TOPLEVEL_BINDING, $0)`}
+loki_here = File.dirname(File.expand_path(__FILE__)) + "/"
+exec([loki_here + "${next}", loki_here + "${next}"], *ARGV) if ENV["${v}"] == "new"
+${/^__END__$/m.test(old) ? `exec(RbConfig.ruby, loki_here + "${name}__old${ext}", *ARGV)` : `eval(File.read(loki_here + "${name}__old${ext}"), TOPLEVEL_BINDING, $0)`}
 `;
   }
   if (slice.runner === "node") {
     return `${bang}${note(slice, "//")}
-const lokiHere = require("node:path").join(__dirname, "${name}__");
+const lokiHere = __dirname + "/";
 const lokiNew = process.env["${v}"] === "new";
 const lokiArgs = process.argv.slice(2);
-const lokiRun = lokiNew ? [lokiHere + "new", lokiArgs] : [process.execPath, [lokiHere + "old${ext}", ...lokiArgs]];
+const lokiRun = lokiNew ? [lokiHere + "${next}", lokiArgs] : [process.execPath, [lokiHere + "${name}__old${ext}", ...lokiArgs]];
 const lokiEnd = require("node:child_process").spawnSync(lokiRun[0], lokiRun[1], { stdio: "inherit" });
 if (lokiEnd.error) throw lokiEnd.error;
 process.exit(lokiEnd.status ?? 1);
 `;
   }
   return `${bang || "#!/bin/sh\n"}${note(slice, "#")}
-loki_here="$(cd "$(dirname "$0")" && pwd)/${name}__"
-if [ "\${${v}:-}" = new ]; then exec "\${loki_here}new" "$@"; fi
-. "\${loki_here}old${ext}"
+loki_here="$(cd "$(dirname "$0")" && pwd)"
+if [ "\${${v}:-}" = new ]; then exec "\${loki_here}/${next}" "$@"; fi
+. "\${loki_here}/${name}__old${ext}"
 `;
 }
 
@@ -134,11 +136,14 @@ export function commitPreparation(tree: string, slice: Slice, captured: Captured
   ].join("\n"));
 }
 
-/** Runs every recorded test on the old side, through the switch. Returns what differs; empty when the switch changes nothing. */
-export function oldSideDifferences(repoDir: string, commit: string, slice: Slice, tests: readonly CapturedCase[], runtime: Runtime): string[] {
+/** Runs every recorded test on the old side, through the switch. Returns what differs; empty when the switch changes nothing. The result goes to the log, so a held-out test is only named as one. */
+export function oldSideDifferences(repoDir: string, commit: string, slice: Slice, tests: readonly CapturedCase[], runtime: Runtime & Pick<Captured, "held_out">): string[] {
   return withCheckout(repoDir, commit, (dir) => {
     const { results } = replay({ tree: dir, slice, cases: tests, sides: { [slice.id]: "old" }, python: runtime.python });
-    return tests.flatMap((c, i) => difference(c.want, results[i]!, runtime.python2) ?? []);
+    return tests.flatMap((c, i) => {
+      const why = difference(c.want, results[i]!, runtime.python2);
+      return why === null ? [] : [runtime.held_out.includes(c.case) ? "a held-out test differs" : why];
+    });
   });
 }
 

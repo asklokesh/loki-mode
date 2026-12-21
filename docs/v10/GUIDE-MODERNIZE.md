@@ -51,8 +51,9 @@ loki modernize ./shop --to "Python 3.12 with type hints"
    your file (`--cases`), and from a session that sees only the old code of that
    slice and writes no code. The results always come from running the old system.
    Every input is run twice; one that does not give the same result twice is
-   dropped. The tests are hashed and kept in `~/.loki/transform/<id>/`. One in five
-   is held out: the repository and the run that writes the new code never get it.
+   dropped. The public names of each Python file are a test too. The tests are
+   hashed and kept in `~/.loki/transform/<id>/`. One in five is held out: it is in
+   no commit, and a run that writes new code is told only how many of them differ.
 2. **Prepare.** One commit on the branch `loki/transform-<id>` puts a switch at
    the old file's place. The old code moves beside it (`tax__old.py`), and the
    recorded tests go to `loki_transform/<slice>/`. Loki writes this commit
@@ -68,6 +69,11 @@ loki modernize ./shop --to "Python 3.12 with type hints"
 All slices are recorded before the first new code is written. Your own checkout
 is never changed: the work is in `.loki/transform/<id>/tree`.
 
+**The old code really runs** on your machine while it is recorded and compared,
+without the credentials in your environment but with everything else it can reach.
+Keep live databases and services out of its reach, and give your own inputs
+(`--cases`) to a program that deletes or sends things.
+
 If it stops, go on with `--resume <id>`. Recorded tests are never recorded again.
 
 ## What "proven equal" means
@@ -77,15 +83,25 @@ If it stops, go on with `--resume <id>`. Recorded tests are never recorded again
 - The tests reach at least 80% of the old code's branches, every public function
   has a test, and the tests of each function see something happen. For a program
   the branches are not counted, and the statement says so.
+- Every public name of an old Python file (functions, classes, values) is in the
+  new one.
+- A slice whose change goes beyond its own new files leaves the recorded tests of
+  every other slice as they were.
 - The run that wrote the code ended VERIFIED.
 
 The signed statement of a slice names the recorded tests as the source of the
 proof, with their number, hash, date, the old commit and who chose the inputs.
 Check it with `loki verify .loki/transform/<id>/tree/.loki/transform/<slice>.json`.
 
-It also names what was not compared: speed and memory use, what goes to standard
-error, and the order of keys in a dictionary. A behaviour no recorded test shows
-is not covered.
+It also names what was not compared: speed and memory use, standard error, the
+order of keys in a dictionary, what a call leaves in memory for the next one,
+anything outside the folder the code runs in (a database, the network), and the
+methods of classes no recorded call reaches. A behaviour no recorded test shows is
+not covered.
+
+A Python file with functions can also be run as a program. Its runs are recorded
+when an input file or the session gives some. With none, the output, the statement
+and the question before a cut-over say that nobody tested it.
 
 ## Your own test inputs
 
@@ -96,7 +112,8 @@ is not covered.
 {"slice": "jobs_report", "args": ["in.txt"], "files": {"in.txt": "a,1\n"}, "stdin": ""}
 ```
 
-The first form calls a function, the second runs a program; the slice ids are in
+The first form calls a function, the second runs a program (or a file of functions
+that is also one); the slice ids are in
 the output of `--dry-run`. When your inputs are enough, no session is started.
 
 `loki modernize capture <repo> --to "<target>"` records and stops there. Then write
@@ -114,7 +131,8 @@ loki modernize status
 Run these in the repository. A cut-over is `loki deploy --execute` of the
 transformation's branch with one setting changed (`SLICE_BILLING_TAX=new`), so
 the receipt, policy and health checks of `loki deploy` apply. The old code is in
-the same deploy, so a rollback is the same step with the setting back.
+the same deploy, so a rollback deploys the commit that already runs there with the
+setting back. It works while other slices are being built.
 
 - Each target (`preview`, `staging`, `production`, `live`) needs its own yes. At a
   terminal you type its name; in a script pass `--yes <target>`.

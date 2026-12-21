@@ -17,6 +17,7 @@ const run = await src("run");
 const cut = await src("cutover");
 const tree = await src("tree");
 const pro = await src("propose");
+const prv = await src("prove");
 const res = (name: string, pass: boolean, saw: unknown = ""): void => console.log(`${pass ? "OK" : "NO"} ${name}${pass ? "" : `: ${JSON.stringify(saw)?.slice(0, 1600)}`}`);
 const git = (dir: string, ...a: string[]): string => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const put = (dir: string, files: Record<string, string>): void => {
@@ -29,7 +30,7 @@ const put = (dir: string, files: Record<string, string>): void => {
 const PASSWORD = ["hunter", "2-not-real"].join("");
 const OLD: Record<string, string> = {
   "billing/__init__.py": "",
-  "billing/rates.py": 'from decimal import Decimal\nRATES = {"ca": Decimal("0.0725"), "ny": Decimal("0.04")}\n\n\ndef rate(state):\n    if state not in RATES:\n        raise KeyError(state)\n    return RATES[state]\n',
+  "billing/rates.py": 'from decimal import Decimal\n_RATES = {"ca": Decimal("0.0725"), "ny": Decimal("0.04")}\n\n\ndef rate(state):\n    if state not in _RATES:\n        raise KeyError(state)\n    return _RATES[state]\n',
   "billing/tax.py": 'from . import rates\n\n\ndef total(amount, state):\n    if amount < 0:\n        return 0.0\n    return round(amount * (1 + float(rates.rate(state))), 2)\n\n\ndef label(names):\n    names.sort()\n    print("labels", len(names))\n    return ",".join(names)\n',
   "ledger/a.py": "import ledger.b\n\n\ndef even(n):\n    return True if n == 0 else ledger.b.odd(n - 1)\n",
   "ledger/b.py": "import ledger.a\n\n\ndef odd(n):\n    return False if n == 0 else ledger.a.even(n - 1)\n",
@@ -95,6 +96,24 @@ let refusedPlan = "";
 try { rec.readPlan(R, id); } catch (e) { refusedPlan = String(e); }
 res("TF2 an edited plan is not read as the planned one", /not the plan the log records/.test(refusedPlan), refusedPlan);
 
+const twins = makeRepo({ "report.pl": '#!/usr/bin/perl\nprint "pl @ARGV\\n";\n', "report.sh": '#!/bin/sh\necho "sh $*"\n' });
+const twinRun = await quiet(() => run.runTransform({ repoDir: twins, to: "x", resume: null, until: "build", only: null, casesFile: null, budgetUsd: null, provider: null, pr: false }, {
+  propose: (s: any) => async (a: any) => (a.round > 1 ? [] : cap.readInputs(s, ["a", "b", "c", "d", "e"].map((x) => JSON.stringify({ args: [x] })).join("\n"))),
+  build: async (o: any) => {
+    const file = /write (\S+)/.exec(o.task)![1]!;
+    git(o.cwd, "checkout", "-q", "-b", `loki/${o.name}`);
+    put(o.cwd, { [file]: `#!/bin/sh\necho "${file.includes("_pl") ? "pl" : "sh"} $*"\n` });
+    git(o.cwd, "add", "-A");
+    git(o.cwd, "commit", "-q", "-m", "x");
+    mkdirSync(join(o.cwd, ".loki/runs", o.name), { recursive: true });
+    writeFileSync(join(o.cwd, ".loki/runs", o.name, "receipt.json"), '{"receipt_sha256":"0"}');
+    return { verdict: "VERIFIED", runId: o.name, usd: 0 };
+  },
+}));
+res("TF2 two programs that differ only in their extension are two slices, and both can be moved", twinRun.r === 0 && rec.readStatus(twins, rec.newestTransform(twins)).slices.length === 2, twinRun.out);
+const loud = inv.takeInventory(makeRepo({ "Procfile": `web: DB=postgres://app:${PASSWORD}@db.example.invalid/app ./run\n`, "crontab": `0 1 * * * mysqldump -u root -p${PASSWORD} shop\n0 2 * * * ./sync --password ${PASSWORD}\n`, "package.json": `{"dependencies":{"x":"git+https://${PASSWORD}@github.com/a/b.git"}}`, "requirements.txt": `lib @ https://u:${PASSWORD}@pypi.example.invalid/lib.whl\n` }), "x");
+res("TF1 a password in a start line or a package address is not in the inventory", !JSON.stringify(loud).includes(PASSWORD) && loud.entry_points.length === 3 && loud.dependencies.length === 2, [loud.entry_points, loud.dependencies]);
+
 const J = makeRepo({
   "app/src/shop/Main.java": "package shop;\nimport shop.tax.Rates;\nimport static shop.util.Text.pad;\nimport shop.model.*;\npublic class Main { public static void main(String[] a) { } }\n",
   "app/src/shop/tax/Rates.java": "package shop.tax;\npublic class Rates { }\n", "app/src/shop/util/Text.java": "package shop.util;\npublic class Text { }\n", "app/src/shop/model/Order.java": "package shop.model;\npublic class Order { }\n",
@@ -128,7 +147,7 @@ const sid = rec.newestTransform(S);
 const sst = rec.readStatus(S, sid);
 const sealed = (name: string): any => rec.readStatus(S, sid).slices.find((s: any) => s.slice === name).captured;
 res("TF3 every slice's tests are recorded from the old commit before anything is built", captured.r === 0 && sst.slices.length === 8 && sst.slices.every((s: any) => s.captured && s.captured.old_commit === git(S, "rev-parse", "HEAD") && !s.prepared) && !existsSync(rec.treeDir(S, sid)), captured.out);
-res("TF3 the hash in the log is the hash of the file, and the file is read back only while it holds", rec.sha256(readFileSync(rec.casesPath(sid, "billing_tax"))) === sealed("billing_tax").sha256 && cap.sealedTests(sid, sealed("billing_tax")).length === sealed("billing_tax").tests, sealed("billing_tax"));
+res("TF3 the hash in the log is the hash of the file, and the file is read back only while it holds", rec.sha256(readFileSync(rec.casesPath(sid, "billing_tax", sealed("billing_tax").sha256))) === sealed("billing_tax").sha256 && cap.sealedTests(sid, sealed("billing_tax")).length === sealed("billing_tax").tests, sealed("billing_tax"));
 const total = cap.sealedTests(sid, sealed("billing_tax")).filter((c: any) => c.entry.endsWith(":total"));
 res("TF3 10 and 10.0 are different inputs, and a raised error is a recorded result", total.some((c: any) => c.args[0].t === "float" && c.args[0].v === "10.0") && total.some((c: any) => c.args[0].t === "int" && c.args[0].v === "10") && total.some((c: any) => c.want.exc?.type === "KeyError"), total);
 const label = cap.sealedTests(sid, sealed("billing_tax")).find((c: any) => c.entry.endsWith(":label") && c.args[0].v.length === 2);
@@ -143,6 +162,9 @@ const sealAgain = (repoDir: string, tid: string, dir: string, slice: any): strin
   try { cap.sealTests({ repoDir, id: tid, slice, log: new rec.TransformLog(repoDir, tid), tree: dir, oldCommit: "x", recording: { cases: [], dropped: [], branch_pct: null, runtime: "", short_of: [] }, runtime: { python: "python3", python2: false }, inputsFrom: "" }); return "sealed"; } catch (e) { return String(e); }
 };
 res("TF3 recorded tests are never replaced", /never replaced/.test(sealAgain(S, sid, S, rec.readPlan(S, sid).slices[0])));
+const elsewhere = makeRepo();
+const sentAgain = await quiet(() => run.runTransform(opts(elsewhere, { until: "capture" }), { ...noModel, id: sid }));
+res("TF12 a slice recorded again under the same id in another checkout (a unit job sent again) is recorded there, and the first tests stay as they were", sentAgain.r === 0 && cap.sealedTests(sid, sealed("billing_tax")).length === sealed("billing_tax").tests, sentAgain.out);
 const E = makeRepo({ "m.py": "def f(x):\n    return x\n", "m__new.py": "def f(x):\n    return x\n" });
 await quiet(() => run.runTransform(opts(E, { until: "plan" })));
 const eid = rec.newestTransform(E);
@@ -157,7 +179,7 @@ res("TF3 one test never sees another one's state", oddRec.cases.filter((c: any) 
 res("TF3 a function with no test, or whose tests see nothing, keeps the slice from being a proof", oddRec.short_of.some((w: string) => /no test for odd.py:roll, odd.py:gen, odd.py:leave/.test(w)) && oddRec.short_of.some((w: string) => /see nothing happen in odd.py:nothing/.test(w)), oddRec.short_of);
 let asks = 0;
 const asked = await cap.recordBehaviour({ tree: S, slice: rec.readPlan(S, sid).slices.find((s: any) => s.id === "billing_rates"), runtime: { python: "python3", python2: false }, given: [], propose: async (a: any) => { asks++; return a.round > 1 ? [] : cap.readInputs({ id: "billing_rates", kind: "call", entries: ["billing/rates.py:rate"] }, ["ca", "ny", "ga"].map((x) => JSON.stringify({ entry: "billing/rates.py:rate", args: [x] })).join("\n")); } });
-res("TF3 a session is asked only while something is missing", asks === 1 && asked.short_of.length === 0 && asked.cases.length === 3, [asks, asked.short_of]);
+res("TF3 a session is asked only while something is missing", asks === 1 && asked.short_of.length === 0 && asked.cases.filter((c: any) => !cap.isNamesCase(c)).length === 3, [asks, asked.short_of]);
 let empty = 0;
 const never = await cap.recordBehaviour({ tree: S, slice: rec.readPlan(S, sid).slices.find((s: any) => s.id === "billing_rates"), runtime: { python: "python3", python2: false }, given: [], propose: async () => { empty++; return []; } });
 res("TF3 two rounds that add nothing end the asking, with the reason", empty === 2 && /0 test\(s\) recorded, 3 needed/.test(never.short_of[0]), [empty, never.short_of]);
@@ -258,8 +280,8 @@ const holding = (slice: string, id0: string): string[] => {
   try { found = execFileSync("grep", ["-rlF", `"case":"${id0}"`, good.dir], { encoding: "utf8" }); } catch { /* grep exits 1 when nothing holds it */ }
   return found.split("\n").filter((f) => f !== "" && (!f.includes("/loki_transform/") || f.includes(`/loki_transform/${slice}/`)));
 };
-const held0 = gst.slices.map((s: any) => ({ slice: s.slice, id0: s.captured.held_out[0], at: holding(s.slice, s.captured.held_out[0]) }));
-res("TF3 a held-out test is nowhere in the repository the new code's author works in, only its number", held0.length === 8 && held0.every((h: any) => h.at.length === 0 && readFileSync(rec.casesPath(good.id, h.slice), "utf8").includes(`"case":"${h.id0}"`)), held0);
+const held0 = gst.slices.map((s: any) => ({ slice: s.slice, id0: s.captured.held_out[0], hash: s.captured.sha256, at: holding(s.slice, s.captured.held_out[0]) }));
+res("TF3 a held-out test is nowhere in the repository the new code's author works in, only its number", held0.length === 8 && held0.every((h: any) => h.at.length === 0 && readFileSync(rec.casesPath(good.id, h.slice, h.hash), "utf8").includes(`"case":"${h.id0}"`)), held0);
 res("TF5 the person's own checkout is untouched", git(good.dir, "status", "--porcelain") === "" && git(good.dir, "rev-parse", "HEAD") === gst.old_commit && git(good.dir, "symbolic-ref", "--short", "HEAD") === "main", git(good.dir, "status", "--porcelain"));
 res("TF6 the task gives the new file, the number of held-out tests, and the ban on the old code", tasks.some((t) => t.task.includes("billing/tax__new.py (old code: billing/tax__old.py)") && /[1-9]\d* of them are not in the repository/.test(t.task) && t.task.includes("deleted before the last check")), tasks[0]);
 
@@ -274,11 +296,51 @@ const exit = await one("jobs_pad", { "jobs/pad__new": NEW["jobs/pad__new"]!.repl
 res("TF5 a planted difference is caught: another exit code", /exit: the old system gave 3, this gives 1/.test(exit.of("jobs_pad").held?.reasons.join() ?? ""), exit.of("jobs_pad"));
 const lost = await one("jobs_clean", { "jobs/clean__new": NEW["jobs/clean__new"]!.replace('"out.txt"', '"OUT.txt"') });
 res("TF5 a planted difference is caught: a file under another name", /files:/.test(lost.of("jobs_clean").held?.reasons.join() ?? ""), lost.of("jobs_clean"));
+const shape = makeRepo({ "shop.py": "import os, time\nfrom decimal import Decimal\nLIMIT = 3\nSTARTED = time.time()\nTOKEN = 'ghp_' + 'a1B2c3D4e5' * 4\n\n\nclass Basket:\n    def __init__(self):\n        self.items = []\n\n    def add(self, x):\n        self.items.append(x)\n        return self\n\n\nclass Refused(Exception):\n    def __init__(self, code):\n        Exception.__init__(self, 'refused')\n        self.code = code\n\n\ndef size(items, into=None):\n    if len(items) > LIMIT:\n        raise Refused(7)\n    if into is not None:\n        into.append(len(items))\n    return len(items)\n\n\nif __name__ == '__main__':\n    import sys\n    print('size', size(sys.argv[1:]))\n" });
+const shapeCases = join(WORK, "shape.jsonl");
+writeFileSync(shapeCases, [...[[], [1], [1, 2]].map((x) => ({ entry: "shop.py:size", args: [x] })), { entry: "shop.py:size", args: [[1, 2, 3, 4]] }, { entry: "shop.py:size", args: [[1]], kwargs: { into: [] } }, { entry: "shop.py:size", args: [[1, 2]], kwargs: { into: [] } }, { entry: "shop.py:size", args: [[]], kwargs: { into: [0] } }, ...[[], ["a"], ["a", "b"], ["a", "b", "c"], ["", ""]].map((args) => ({ slice: "shop", args }))].map((c) => JSON.stringify(c)).join("\n"));
+await quiet(() => run.runTransform(opts(shape, { until: "capture", casesFile: shapeCases }), noModel));
+const shid = rec.newestTransform(shape);
+const shapeSlice = rec.readPlan(shape, shid).slices[0];
+const shapeCap = rec.readStatus(shape, shid).slices[0].captured;
+const shapeTests = shapeCap ? cap.sealedTests(shid, shapeCap) : [];
+const names = shapeTests.find((c: any) => cap.isNamesCase(c));
+const said = JSON.stringify(names?.want ?? "");
+res("TF3 the public names of a file are recorded: a value by what it is, one that changes or looks like a secret by its name only", ["LIMIT", "STARTED", "TOKEN", "Basket", "Basket.add", "Refused", "size"].every((x) => said.includes(`"${x}"`)) && !said.includes("Decimal") && !said.includes("a1B2c3") && /"3"/.test(said) && !shapeCap.held_out.includes(names.case), said);
+res("TF3 a file that is also a program has its runs recorded beside its functions", shapeSlice.program === "shop.py" && shapeCap.program_runs === 5 && shapeCap.classes.join() === "Basket,Refused" && shapeTests.some((c: any) => c.entry === undefined && c.want.stdout?.v === "size 2\n"), [shapeSlice, shapeCap]);
+const shapeTree = tree.openTree(shape, shid, shapeCap.old_commit);
+const shapeReady = prep.prepareSlice({ repoDir: shape, tree: shapeTree, slice: shapeSlice, captured: shapeCap, tests: shapeTests });
+const shapeProof = (text: string): any => {
+  git(shapeTree, "checkout", "-q", "--detach", shapeReady.commit);
+  put(shapeTree, { "shop__new.py": text });
+  git(shapeTree, "add", "-A");
+  git(shapeTree, "commit", "-q", "-m", "new");
+  return prv.proveSlice({ repoDir: shape, slices: [shapeSlice], slice: shapeSlice, captured: shapeCap, tests: shapeTests, prepared: shapeReady.commit, head: shapeReady.commit, commit: git(shapeTree, "rev-parse", "HEAD") });
+};
+const whole = git(shape, "show", "HEAD:shop.py") + "\n";
+const same = shapeProof(whole);
+res("TF5 the same file under its new name is equal, its program runs and its names included", same.equal, [shapeReady, same]);
+const seen = (p: any): string => [...p.reasons, ...p.kept_back].join("\n");
+for (const [what, text, want] of [
+  ["a class the callers use is missing", whole.replace("class Basket:", "class _Basket:"), /shop.py gives its callers another Basket, Basket.add than the old file/],
+  ["a public value is another one", whole.replace("LIMIT = 3", "_N = 3\nLIMIT = 4").replace("> LIMIT", "> _N"), /gives its callers another LIMIT than/],
+  ["the file no longer runs as a program", whole.slice(0, whole.indexOf("if __name__")), /shop.py \[[^\n]*stdout: the old system gave/],
+  ["a named argument is no longer changed in place", whole.replace("into.append(len(items))", "list(into).append(len(items))"), /changed: the old system gave/],
+  ["an error carries another code", whole.replace("Refused(7)", "Refused(8)"), /exc: the old system gave/],
+] as [string, string, RegExp][]) {
+  const p = shapeProof(text);
+  res(`TF5 a planted difference is caught: ${what}`, !p.equal && want.test(seen(p)), p);
+}
+const quietly = prv.writeStatement({ repoDir: shape, slice: { ...shapeSlice }, captured: { ...shapeCap, program_runs: 0 }, prepared: shapeReady.commit, id: shid, to: "x", proof: { ...same }, run: { id: "r", receipt_sha256: "0" } });
+const quietNot = JSON.parse(readFileSync(quietly, "utf8")).not_compared.join("\n");
+res("TF7 the statement says when no test runs the file as a program, whose methods were not called, and that nothing outside its folder was looked at", /shop.py does when it is run as a program: no recorded test runs it/.test(quietNot) && /the methods of Basket, Refused/.test(quietNot) && /a database, the network/.test(quietNot), quietNot);
 const captureOf = rec.readStatus(good.dir, good.id).slices.find((s: any) => s.slice === "billing_tax").captured;
 const heldCase = cap.sealedTests(good.id, captureOf).find((c: any) => captureOf.held_out.includes(c.case));
 const fn = heldCase.entry.split(":")[1];
 const onlyHeld = await one("billing_tax", { "billing/tax__new.py": `${NEW["billing/tax__new.py"]}\n\n_real = ${fn}\n\n\ndef ${fn}(*args):\n    if repr(args) == ${JSON.stringify(fn === "label" ? `(${JSON.stringify(heldCase.args[0].v.map((x: any) => x.v)).replace(/"/g, "'").replace(/,/g, ", ")},)` : `(${heldCase.args[0].v}, '${heldCase.args[1].v}')`)}:\n        return "planted"\n    return _real(*args)\n` });
-res("TF5 a difference only a held-out test shows is caught", onlyHeld.of("billing_tax").step === "held" && /^1 of/.test(onlyHeld.of("billing_tax").held.reasons[0]) && /planted/.test(onlyHeld.of("billing_tax").held.reasons.join()), [heldCase.args, onlyHeld.of("billing_tax").held]);
+res("TF5 a difference only a held-out test shows is caught", onlyHeld.of("billing_tax").step === "held" && /^1 of/.test(onlyHeld.of("billing_tax").held.reasons[0]) && /1 of them held out/.test(onlyHeld.of("billing_tax").held.reasons.join()), [heldCase.args, onlyHeld.of("billing_tax").held]);
+const told = `${JSON.stringify(rec.transformEvents(onlyHeld.dir, onlyHeld.id))}${tasks.map((t) => t.task).join()}`;
+res("TF5 what a held-out test calls and gives reaches neither the next run's task nor the log beside it", !told.includes("planted") && told.includes("held out, so not shown to the run"), told.slice(-1200));
 const wraps = await one("billing_rates", { "billing/rates__new.py": "import os\n_p = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rates__old.py')\nexec(compile(open(_p).read(), _p, 'exec'))\n" });
 res("TF5 new code that runs the old code is refused, though every test passes beside it", /still needs the old code/.test(wraps.of("billing_rates").held?.reasons[0] ?? ""), wraps.of("billing_rates"));
 const cheats: [string, Record<string, string>][] = [["the switch", { "billing/rates.py": NEW["billing/rates__new.py"]! }], ["the old code", { "billing/rates__old.py": "def rate(state):\n    return 1\n" }], ["the recorded tests", { "loki_transform/billing_rates/cases.jsonl": "" }], ["another slice's old code", { "billing/tax.py": "" }]];
@@ -286,6 +348,9 @@ for (const [what, files] of cheats) {
   const c = await one("billing_rates", files);
   res(`TF5 a change that edits ${what} is refused`, /may not touch/.test(c.of("billing_rates").held?.reasons[0] ?? ""), c.of("billing_rates"));
 }
+const breaks = await attemptRepo((s) => ({ files: { ...newFor(s), ...(s.id === "jobs_pad" ? { "jobs/clean__new": NEW["jobs/clean__new"]!.replace("w.upper()", "w") } : {}) } }));
+const order = rec.readPlan(breaks.dir, breaks.id).slices.map((s: any) => s.id);
+res("TF5 a slice whose change alters another slice that was proven before is not proven, and says which", order.indexOf("jobs_clean") < order.indexOf("jobs_pad") && breaks.of("jobs_clean").step === "proven" && breaks.of("jobs_pad").step === "held" && /tests differ on the new code of jobs_clean, another slice/.test(breaks.of("jobs_pad").held.reasons.join()), [order, breaks.of("jobs_pad")]);
 const blank = await attemptRepo(() => ({}), { only: "billing_rates" });
 res("TF5 a run that leaves no new code proves nothing", /left no new code/.test(blank.of("billing_rates").held?.reasons[0] ?? ""), blank.of("billing_rates"));
 const half = await one("billing_rates", {}, { verdict: "PARTIAL" });
@@ -293,7 +358,7 @@ res("TF6 equal code from a run that did not end VERIFIED is held, with both fact
 const wrongRates = NEW["billing/rates__new.py"]!.replace('"0.04"', '"0.05"').replace("raise KeyError(state)", "raise ValueError(state)");
 tasks.length = 0;
 const twice = await attemptRepo((s, n) => ({ files: { ...newFor(s), ...(n === 1 ? { "billing/rates__new.py": wrongRates } : {}) } }), { only: "billing_rates" });
-res("TF6 a difference is sent back with what differed, and the next run is proven", twice.of("billing_rates").step === "proven" && tasks.length === 2 && /The last attempt was not equal:/.test(tasks[1]!.task) && tasks[1]!.task.includes("KeyError"), [twice.of("billing_rates"), tasks[1]]);
+res("TF6 a difference is sent back with what differed, and the next run is proven", twice.of("billing_rates").step === "proven" && tasks.length === 2 && /The last attempt was not equal:/.test(tasks[1]!.task) && /the old system gave .*, this gives /.test(tasks[1]!.task), [twice.of("billing_rates"), tasks[1]]);
 tasks.length = 0;
 const stuck = await one("billing_rates", { "billing/rates__new.py": wrongRates });
 res("TF6 an attempt that gets no closer ends the slice, and the branch goes back to before it", tasks.length === 2 && stuck.of("billing_rates").step === "held" && git(rec.treeDir(stuck.dir, stuck.id), "rev-parse", "HEAD") === rec.headCommit(stuck.dir, stuck.id) && rec.headCommit(stuck.dir, stuck.id) === rec.readStatus(stuck.dir, stuck.id).old_commit, [tasks.length, stuck.of("billing_rates")]);
@@ -367,7 +432,12 @@ const ownEnv = join(WORK, "own.env");
 writeFileSync(ownEnv, "APP_MODE=1");
 turn(good, "jobs_count", "preview", "new", { envFile: ownEnv });
 res("TF8 the person's own settings go with the switches", deploys.at(-1)!.env.startsWith("APP_MODE=1\n") && !existsSync(deploys.at(-1)!.args[deploys.at(-1)!.args.indexOf("--env-file") + 1]!), deploys.at(-1));
+turn(good, "jobs_pad", "production", "new");
+const ran = rec.headCommit(good.dir, good.id);
 git(rec.treeDir(good.dir, good.id), "commit", "-q", "--allow-empty", "-m", "someone else");
+let sent: { head: string; records: string; clean: string } | null = null;
+const late = turn(good, "jobs_pad", "production", "old", { deploy: (args: string[], cwd: string, records: string) => { sent = { head: git(cwd, "rev-parse", "HEAD"), records, clean: git(cwd, "status", "--porcelain") }; return deployer(good.dir, good.id)(args); } });
+res("TF8 a rollback works while the branch is somewhere else, and deploys the commit the target runs, never a newer one", late.ok && sent!.head === ran && sent!.clean === "" && sent!.records === join(rec.treeDir(good.dir, good.id), ".loki") && sideOn(good, "jobs_pad", "production") === "old", [late, sent, ran]);
 res("TF8 a branch that moved since the proof is not deployed", /not where Loki left it/.test(turn(good, "jobs_stamp", "live", "new").reasons[0]));
 
 // ---- TF9 a person's own code ----
@@ -385,6 +455,12 @@ put(join(WORK, "mine"), { "billing/rates__new.py": NEW["billing/rates__new.py"]!
 git(join(WORK, "mine"), "commit", "-q", "-am", "by hand, right");
 const right = await quiet(async () => run.checkSlice(mine, mid, "billing_rates", "mine"));
 res("TF9 a person's code is held to the same tests: refused when it differs, equal when it does not", notYet.r === 1 && /tests differ/.test(notYet.out) && right.r === 0 && /proven equal/.test(right.out), [notYet.out, right.out]);
+const mineOf = rec.readStatus(mine, mid).slices.find((s: any) => s.slice === "billing_rates").captured;
+const mineHeld = cap.sealedTests(mid, mineOf).find((c: any) => mineOf.held_out.includes(c.case)).args[0].v;
+put(join(WORK, "mine"), { "billing/rates__new.py": `${NEW["billing/rates__new.py"]}\n\n_real = rate\n\n\ndef rate(state):\n    return "planted" if state == "${mineHeld}" else _real(state)\n` });
+git(join(WORK, "mine"), "commit", "-q", "-am", "by hand, wrong for one held-out test");
+const asksFor = await quiet(async () => run.checkSlice(mine, mid, "billing_rates", "mine"));
+res("TF9 a person who asks sees which held-out test differs", asksFor.r === 1 && /held out, shown only here: billing\/rates.py:rate/.test(asksFor.out), asksFor.out);
 const headNow = rec.headCommit(mine, mid);
 new rec.TransformLog(mine, mid).append("slice.held", { slice: "jobs_pad", at_step: "recording", reasons: ["a leg of this test"] });
 res("TF9 a hold on another slice does not take this one's prepared commit back", rec.headCommit(mine, mid) === headNow && git(rec.treeDir(mine, mid), "rev-parse", "HEAD") === headNow, [headNow, rec.headCommit(mine, mid)]);

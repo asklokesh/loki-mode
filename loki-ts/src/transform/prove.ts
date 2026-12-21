@@ -5,10 +5,10 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicWriteJson } from "../util/atomic.ts";
 import { signDeployRecord, TRANSFORM_SCHEMA } from "../util/receipt_signer.ts";
-import type { CapturedCase, Runtime } from "./capture.ts";
+import { type CapturedCase, isNamesCase, type Runtime } from "./capture.ts";
 import { guardedPaths, testsPath } from "./prepare.ts";
 import { type Captured, type Side, statementPath } from "./record.ts";
-import { difference, replay } from "./replay.ts";
+import { type CaseResult, difference, replay, type Tagged } from "./replay.ts";
 import { newPath, oldFiles, type Slice } from "./slices.ts";
 import { changedPaths, commitOf, git, gitOk, withCheckout } from "./tree.ts";
 
@@ -19,9 +19,14 @@ export interface Proof {
   /** Tests that give the recorded result on the new side with the old code gone, and on the old side of the same commit. */
   new_equal: number;
   old_equal: number;
+  /** These reach the code's author and the log, so a held-out test is only counted in them. */
   reasons: string[];
+  /** The differences of held-out tests, for a person who asks (loki modernize prove). */
+  kept_back: string[];
   runtime: string;
 }
+/** Another slice whose tests are recorded: a change must leave its behaviour alone. The commits are null when its switch or its new code is not in the change. */
+export interface Neighbour { slice: Slice; captured: Captured; tests: () => CapturedCase[]; prepared: string | null; proven: string | null }
 export interface ProveInput {
   repoDir: string;
   slices: readonly Slice[];
@@ -34,28 +39,60 @@ export interface ProveInput {
   head: string;
   /** The commit to check. */
   commit: string;
+  others?: readonly Neighbour[];
 }
 
 const newRuntime = (slice: Slice, r: Runtime): string => (slice.kind === "call" && r.python2 ? "python3" : r.python);
 
-/** The tests of one slice on one side of a checkout: what differs, as "<test>: <why>". */
-export function sideDifferences(dir: string, slice: Slice, tests: readonly CapturedCase[], sides: Record<string, Side>, runtime: Runtime): { diffs: string[]; runtime: string } {
+/** The names a file no longer defines, or defines as something else. */
+function namesDifference(c: CapturedCase, r: CaseResult): string {
+  const of = (tagged: unknown): Map<string, string> => new Map((((tagged as Tagged | undefined)?.v ?? []) as [Tagged, unknown][]).map(([k, v]) => [String(k.v), JSON.stringify(v)]));
+  const now = of(r.got!["return"]);
+  const other = [...of(c.want["return"])].filter(([name, v]) => now.get(name) !== v).map(([name]) => name);
+  return `${c.entry!.slice(0, -2)} gives its callers another ${other.slice(0, 20).join(", ")} than the old file: a public name is missing, or is not the same class, function or value`;
+}
+
+/** The tests of one slice on one side of a checkout: what differs, as "<test>: <why>". `kept_back` are the ones of held-out tests, which never go into `diffs`. */
+export function sideDifferences(dir: string, slice: Slice, tests: readonly CapturedCase[], sides: Record<string, Side>, runtime: Runtime & Pick<Captured, "held_out">): { diffs: string[]; kept_back: string[]; runtime: string } {
   const r = replay({ tree: dir, slice, cases: tests, sides, python: sides[slice.id] === "new" ? newRuntime(slice, runtime) : runtime.python });
-  return { diffs: tests.flatMap((c, i) => {
+  const held = new Set(runtime.held_out);
+  const diffs: string[] = [];
+  const keptBack: string[] = [];
+  tests.forEach((c, i) => {
     const why = difference(c.want, r.results[i]!, runtime.python2);
-    return why === null ? [] : [`${c.entry ?? slice.files[0]} ${JSON.stringify(c.args)}: ${why}`];
-  }), runtime: r.runtime };
+    if (why === null) return;
+    if (isNamesCase(c) && r.results[i]!.got?.["return"]) diffs.push(namesDifference(c, r.results[i]!));
+    else (held.has(c.case) ? keptBack : diffs).push(`${c.entry ?? slice.program ?? slice.files[0]} ${JSON.stringify(c.args)}: ${why}`);
+  });
+  return { diffs, kept_back: keptBack, runtime: r.runtime };
+}
+/** How many differ, the first few that may be shown, and how many of them are held out. Empty when none differs. */
+export function differing(found: { diffs: string[]; kept_back: string[] }, of: number, where: string): string[] {
+  const n = found.diffs.length + found.kept_back.length;
+  if (n === 0) return [];
+  return [`${n} of ${of} tests differ ${where}`, ...found.diffs.slice(0, 5), ...(found.kept_back.length > 0 ? [`${found.kept_back.length} of them held out, so not shown to the run that writes the code`] : [])];
+}
+
+/** The recorded tests of the other slices, run with this change in. Only a change that goes beyond the slice's own new files can alter them. */
+function neighboursChanged(o: ProveInput, dir: string): string[] {
+  const has = (commit: string | null): boolean => commit !== null && gitOk(o.repoDir, ["merge-base", "--is-ancestor", commit, o.commit]);
+  return (o.others ?? []).flatMap((x) => {
+    const sides: Record<string, Side>[] = !has(x.prepared) ? [{}] : has(x.proven) ? [{ [x.slice.id]: "old" }, { [x.slice.id]: "new" }] : [{ [x.slice.id]: "old" }];
+    const tests = x.tests();
+    return sides.flatMap((side) => differing(sideDifferences(dir, x.slice, tests, side, x.captured), tests.length, `on the ${side[x.slice.id] ?? "old"} code of ${x.slice.id}, another slice, with this change in`));
+  });
 }
 
 export function proveSlice(o: ProveInput): Proof {
   const { repoDir, slice, tests, commit } = o;
-  const no = (...reasons: string[]): Proof => ({ equal: false, commit, compared: 0, new_equal: 0, old_equal: 0, reasons, runtime: "" });
+  const no = (...reasons: string[]): Proof => ({ equal: false, commit, compared: 0, new_equal: 0, old_equal: 0, reasons, kept_back: [], runtime: "" });
   if (tests.length !== o.captured.tests || tests.length === 0) return no("the recorded tests are not all there");
   if (commitOf(repoDir, commit) === null) return no(`${commit} is not a commit of this repository`);
   if (!gitOk(repoDir, ["merge-base", "--is-ancestor", o.prepared, commit])) return no("this commit does not come after the commit that holds the recorded tests");
   const guarded = guardedPaths(o.slices);
   const base = git(repoDir, ["merge-base", o.head, commit]);
-  const touched = changedPaths(repoDir, base, commit).filter((f) => guarded.has(f) || o.slices.some((s) => f.startsWith(`${testsPath(s)}/`)));
+  const changed = changedPaths(repoDir, base, commit);
+  const touched = changed.filter((f) => guarded.has(f) || o.slices.some((s) => f.startsWith(`${testsPath(s)}/`)));
   if (touched.length > 0) return no(`the change edits files it may not touch: ${touched.join(", ")}`);
   const files = slice.switched.map((f) => newPath(slice, f));
   if (files.some((f) => gitOk(repoDir, ["cat-file", "-e", `${o.prepared}:${f}`]))) return no("new code existed before the tests were recorded");
@@ -66,13 +103,19 @@ export function proveSlice(o: ProveInput): Proof {
     const beside = sideDifferences(dir, slice, tests, { [slice.id]: "new" }, o.captured);
     for (const f of oldFiles(slice)) rmSync(join(dir, f), { force: true });
     const alone = sideDifferences(dir, slice, tests, { [slice.id]: "new" }, o.captured);
+    const count = (found: { diffs: string[]; kept_back: string[] }): number => found.diffs.length + found.kept_back.length;
     const reasons: string[] = [];
-    if (alone.diffs.length > 0 && beside.diffs.length === 0) reasons.push("the new code still needs the old code of this slice: with it deleted, the tests fail");
-    if (alone.diffs.length > 0) reasons.push(`${alone.diffs.length} of ${tests.length} tests differ on the new code`, ...alone.diffs.slice(0, 5));
-    if (old.diffs.length > 0) reasons.push(`${old.diffs.length} of ${tests.length} tests differ on the old side of this commit, so going back would not bring the old behaviour back`, ...old.diffs.slice(0, 5));
-    return { equal: reasons.length === 0, commit, compared: tests.length, new_equal: tests.length - alone.diffs.length, old_equal: tests.length - old.diffs.length, reasons, runtime: alone.runtime };
+    if (count(alone) > 0 && count(beside) === 0) reasons.push("the new code still needs the old code of this slice: with it deleted, the tests fail");
+    reasons.push(...differing(alone, tests.length, "on the new code"));
+    reasons.push(...differing(old, tests.length, "on the old side of this commit, so going back would not bring the old behaviour back"));
+    if (changed.some((f) => !files.includes(f))) reasons.push(...withCheckout(repoDir, commit, (whole) => neighboursChanged(o, whole)));
+    return {
+      equal: reasons.length === 0, commit, compared: tests.length, new_equal: tests.length - count(alone), old_equal: tests.length - count(old), reasons, kept_back: [...alone.kept_back, ...old.kept_back], runtime: alone.runtime,
+    };
   });
 }
+
+export const notRunAsProgram = (slice: Slice): string => `what ${slice.program} does when it is run as a program: no recorded test runs it`;
 
 /** The signed statement of one proven slice. It names the recorded tests as the source of the proof and says what was not compared. Returns its path. */
 export function writeStatement(o: Pick<ProveInput, "repoDir" | "slice" | "captured" | "prepared"> & { id: string; to: string; proof: Proof; run: { id: string; receipt_sha256: string } }): string {
@@ -83,11 +126,14 @@ export function writeStatement(o: Pick<ProveInput, "repoDir" | "slice" | "captur
     proof_source: {
       kind: "behaviour recorded from the old system before the new code existed", tests: captured.tests, held_out: captured.held_out.length, sha256: captured.sha256,
       recorded_at: captured.at, old_commit: captured.old_commit, recorded_in: o.prepared, old_runtime: captured.runtime, branch_pct: captured.branch_pct,
-      inputs_from: captured.inputs_from, results_from: "running the old system", written_by_the_builder: false,
+      ...(captured.program_runs === null ? {} : { runs_as_a_program: captured.program_runs }), inputs_from: captured.inputs_from, results_from: "running the old system", written_by_the_builder: false,
     },
     comparison: { compared: proof.compared, equal_on_new: proof.new_equal, equal_on_old_side: proof.old_equal, differences: 0, old_code_deleted: true, new_runtime: proof.runtime },
     not_compared: [
-      "speed and memory use", "what goes to standard error", "the order of keys in a dictionary",
+      "speed and memory use", "what goes to standard error", "the order of keys in a dictionary", "what a call leaves in memory for the next one",
+      "what the code does outside the folder it runs in: a database, the network, files elsewhere", "file permissions and empty folders",
+      ...(captured.classes.length > 0 ? [`the methods of ${captured.classes.join(", ")}, except where a recorded call reaches them: only their names are tested`] : []),
+      ...(captured.program_runs === 0 ? [notRunAsProgram(slice)] : []),
       ...(captured.branch_pct === null ? ["how much of the old program the tests reach: it was not measured"] : []),
       ...(captured.python2 ? ["whether a Python 2 string comes back as text or bytes: strings are compared by content"] : []),
     ],

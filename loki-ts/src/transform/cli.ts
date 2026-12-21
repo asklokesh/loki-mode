@@ -35,7 +35,7 @@ export function parse(args: readonly string[]): Parsed | string {
   const out: Parsed = { words: [], values: {}, on: new Set() };
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (REMOVED[a]) return `${a} is gone: ${REMOVED[a]}`;
+    if (Object.hasOwn(REMOVED, a)) return `${a} is gone: ${REMOVED[a]}`;
     if (SWITCHES.has(a)) out.on.add(a);
     else if (VALUES.has(a)) {
       const v = args[++i];

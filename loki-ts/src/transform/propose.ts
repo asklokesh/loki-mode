@@ -17,6 +17,7 @@ function brief(slice: Slice, ask: Ask): string {
     ? [
         `One line per input: {"entry": "${slice.entries[0]}", "args": [10.5, "abc"], "kwargs": {}}`,
         'Values are plain JSON. For a type JSON lacks write {"t": "tuple", "v": [1, 2]}, {"t": "set", "v": [..]}, {"t": "bytes", "v": "<base64>"}, {"t": "decimal", "v": "1.10"}, {"t": "date", "v": "2024-01-31"} or {"t": "datetime", "v": "2024-01-31T10:00:00"}.',
+        ...(slice.program ? [`${slice.program} is also run as a program. Write at least 5 inputs for that too: {"args": ["--total", "in.txt"], "stdin": "", "files": {"in.txt": "first line\\n"}}, with no "entry". It starts in an empty folder that holds only the files you list.`] : []),
       ]
     : ['One line per input: {"args": ["--total", "in.txt"], "stdin": "", "files": {"in.txt": "first line\\n"}}. The program starts in an empty folder that holds only the files you list.'];
   return [
@@ -28,6 +29,7 @@ function brief(slice: Slice, ask: Ask): string {
     "Write at least 15 inputs.",
     "Leave out anything that depends on the clock, chance, the network or this machine: such an input cannot be a test.",
     ...(ask.functions_without.length ? [`These have no test yet: ${ask.functions_without.join(", ")}.`] : []),
+    ...(ask.program_runs_missing ? [`There are too few runs of ${slice.program} as a program.`] : []),
     ...(ask.branches_missed.length ? [`These branches (file:line:outcome) are not reached yet: ${ask.branches_missed.slice(0, 200).join(", ")}.`] : []),
     ...(ask.dropped.length ? ["These inputs were not usable:", ...ask.dropped.map((d) => `  ${d.input}: ${d.why}`)] : []),
   ].join("\n");

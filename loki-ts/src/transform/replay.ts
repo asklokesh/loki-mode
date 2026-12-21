@@ -16,7 +16,7 @@ const COMMAND_TIMEOUT_MS = 60_000;
 
 /** A value with its type, as autonomy/lib/transform/py_calls.py writes it. */
 export interface Tagged { t: string; v?: unknown; type?: string; base?: Tagged }
-/** One input: a function with its arguments, or a program with its arguments, standard input and files in its folder. */
+/** One input: a function with its arguments, or (no entry) a program with its arguments, standard input and files in its folder. */
 export interface CaseInput {
   case: string;
   entry?: string;
@@ -65,8 +65,8 @@ function runCommand(o: ReplayOptions, c: CaseInput, env: NodeJS.ProcessEnv): Cas
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, body);
     }
-    const runner = o.slice.runner === "python" ? o.python : o.slice.runner!;
-    const r = spawnSync(runner, [join(o.tree, o.slice.files[0]!), ...((c.args ?? []) as string[])], {
+    const runner = o.slice.kind === "call" || o.slice.runner === "python" ? o.python : o.slice.runner!;
+    const r = spawnSync(runner, [join(o.tree, o.slice.program ?? o.slice.files[0]!), ...((c.args ?? []) as string[])], {
       cwd: folder, env, input: c.stdin ?? "", timeout: COMMAND_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 256 * 1024 * 1024,
     });
     if (r.error) return { case: c.case, error: (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? `no result after ${COMMAND_TIMEOUT_MS / 1000} seconds` : `${runner}: ${r.error.message}` };
@@ -103,14 +103,14 @@ export function replay(given: ReplayOptions): Replay {
   try {
     const input = join(dir, "cases.jsonl");
     const output = join(dir, "out.jsonl");
-    writeFileSync(input, o.cases.map((c) => `${JSON.stringify(c)}\n`).join(""));
+    writeFileSync(input, o.cases.filter((c) => c.entry !== undefined).map((c) => `${JSON.stringify(c)}\n`).join(""));
     const files = o.branches ? ["--files", o.slice.files.join(",")] : [];
     const r = spawnSync(o.python, [PY_CALLS, "--root", o.tree, "--cases", input, "--out", output, ...files], { cwd: dir, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
     const lines = existsSync(output) ? readFileSync(output, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as CaseResult & Partial<Replay> & { took?: string[] }) : [];
     const head = lines.shift();
     const why = r.error?.message ?? String(r.stderr ?? "").trim().split("\n").at(-1) ?? "";
     const byId = new Map(lines.map((l) => [l.case, l]));
-    const results = o.cases.map((c) => byId.get(c.case) ?? { case: c.case, error: `not run: ${why || "the caller ended early"}` });
+    const results = o.cases.map((c) => (c.entry === undefined ? runCommand(o, c, env) : byId.get(c.case)) ?? { case: c.case, error: `not run: ${why || "the caller ended early"}` });
     return { runtime: head?.runtime ?? versionOf(o.python), branches: head?.branches ?? [], results };
   } finally {
     rmSync(dir, { recursive: true, force: true });

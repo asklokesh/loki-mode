@@ -23,7 +23,8 @@ export function makeTransformId(now: Date = new Date()): string {
 export const transformsDir = (repoDir: string): string => join(repoDir, ".loki", "transform");
 export const transformDir = (repoDir: string, id: string): string => join(transformsDir(repoDir), id);
 export const treeDir = (repoDir: string, id: string): string => join(transformDir(repoDir, id), "tree");
-export const casesPath = (id: string, slice: string): string => join(process.env["LOKI_DATA_DIR"] || join(homedir(), ".loki"), "transform", id, `${slice}.jsonl`);
+/** The name holds the hash: two checkouts that record the same slice under one id (a unit job sent again) never meet in one file. */
+export const casesPath = (id: string, slice: string, hash: string): string => join(process.env["LOKI_DATA_DIR"] || join(homedir(), ".loki"), "transform", id, `${slice}-${hash.slice(0, 16)}.jsonl`);
 /** Beside the run records of the tree, so `loki verify` finds the receipt a statement names. */
 export const statementPath = (repoDir: string, id: string, slice: string): string => join(treeDir(repoDir, id), ".loki", "transform", `${slice}.json`);
 export const branchName = (id: string): string => `loki/transform-${id}`;
@@ -72,6 +73,10 @@ export interface Captured {
   /** Who chose the inputs. The recorded results always come from running the old system. */
   inputs_from: string;
   dropped: number;
+  /** Of the tests, how many run the slice's file as a program; null when nothing says it is one. */
+  program_runs: number | null;
+  /** Public classes of the files. Their names are tested; what their methods do only where a recorded call reaches them. */
+  classes: string[];
 }
 export type Side = "old" | "new";
 export interface CutoverState { side: Side; at: string; commit: string; by: string; deploy_record: string | null }
@@ -163,6 +168,12 @@ export function headCommit(repoDir: string, id: string): string | null {
     }
   }
   return head;
+}
+
+/** The commit a target runs: the last one a switch, a rollback or a put-back deployed there. */
+export function deployedCommit(repoDir: string, id: string, target: string): string | null {
+  const last = transformEvents(repoDir, id).findLast((e) => e.type === "slice.cutover" && e.data["target"] === target && (e.data["ok"] === true || e.data["restored"] === true));
+  return last ? String(last.data["commit"]) : null;
 }
 
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
