@@ -2,6 +2,7 @@
 import { readEvents } from "../events.ts";
 import { readReceiptJson } from "../hold_labels.ts";
 import { execSpecBriefOf } from "../../features/exec_spec.ts"; import { recoverTournamentUndo, runTournamentGate, tournamentEnabled } from "../../features/tournament.ts"; import { startNrdGate } from "../../features/no_regression.ts";
+import { migrationAsk } from "../../ship/migrations.ts";
 import { installOwned, patchDepsInstall } from "../../project_model/install.ts";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { implementCostSplit } from "../../util/cost_breakdown.ts"; // IMPLEMENT-COST
@@ -484,7 +485,7 @@ export const implementStage: Stage = {
     const choiceAdvice = picked.length && !thin && !bare && consultEnabled() && !ownId && !signal.aborted ? await runConsult({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement", trigger: "open-choice", task, evidence: picked.join("\n"), diff: null, code: bc.packText ?? bc.text }) : null;
     const kitLabel = scratch ? labelAsks(ctx.provider, prior.intake, prior.plan, ctx.repoDir) : null, kitAsks = kitLabel?.asks ?? [];
     const guidePaths = knownFiles(ctx.runDir, bc.files, impacted, prior.plan?.relevant_files as unknown[] | undefined); if (guidePaths.length) process.env[GUIDANCE_PATHS_ENV] = JSON.stringify(guidePaths); // RELEASE A: the build session reads CLAUDE.md and AGENTS.md on the path to these files (runner/providers.ts projectGuidanceRead), and the brief record below reads the same list
-    const rulesText = issue ? repoRulesBlock(ctx.repoDir, ctx.baseSha, guidePaths) : ""; // RELEASE A: the repository's REVIEW.md rules, per-task untrusted data, every Claude route
+    const rulesText = [issue ? repoRulesBlock(ctx.repoDir, ctx.baseSha, guidePaths) : "", migrationAsk(ctx.repoDir)].filter(Boolean).join("\n\n"); // RELEASE A: the repository's REVIEW.md rules, per-task untrusted data, every Claude route
     if (scratch) writeProofKit(scratch.dir, kitAsks); // the check functions and the numbered acceptance lines the proof script must use
     const memText = scratch && !thin && !bare && ctx.provider === "claude" && taskMemoryOn() ? taskMemoryText({ title: task.split("\n").map((l) => l.trim()).find(Boolean) ?? "", asks: kitAsks, sites: namedSitesEnabled() ? namedSites(task, ctx.repoDir) : [], ...(namedSitesEnabled() ? { siteRule: NAMED_SITE_LINE } : {}) }) : null;
     const memDir = scratch && memText ? writeTaskMemory(scratch.dir, memText) : null;
