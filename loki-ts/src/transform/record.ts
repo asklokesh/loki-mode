@@ -28,11 +28,14 @@ export const casesPath = (id: string, slice: string): string => join(process.env
 export const statementPath = (repoDir: string, id: string, slice: string): string => join(treeDir(repoDir, id), ".loki", "transform", `${slice}.json`);
 export const branchName = (id: string): string => `loki/transform-${id}`;
 
-/** The newest transformation of a repository (ids sort by their time), or null. */
+/** The transformation a command means when no id is given: the newest one that got past planning, else the newest. A dry run made after a real
+ *  move never hides it, and the time is the log's own: an id only holds seconds. */
 export function newestTransform(repoDir: string): string | null {
   const dir = transformsDir(repoDir);
   if (!existsSync(dir)) return null;
-  return readdirSync(dir).filter(isTransformId).sort().at(-1) ?? null;
+  const all = readdirSync(dir).filter(isTransformId).flatMap((id) => readStatus(repoDir, id) ?? []);
+  all.sort((a, b) => a.started_at.localeCompare(b.started_at));
+  return (all.findLast((t) => t.slices.some((s) => s.step !== "planned")) ?? all.at(-1))?.id ?? null;
 }
 
 export type TransformEvent =

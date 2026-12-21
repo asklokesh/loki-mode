@@ -390,4 +390,9 @@ new rec.TransformLog(mine, mid).append("slice.held", { slice: "jobs_pad", at_ste
 res("TF9 a hold on another slice does not take this one's prepared commit back", rec.headCommit(mine, mid) === headNow && git(rec.treeDir(mine, mid), "rev-parse", "HEAD") === headNow, [headNow, rec.headCommit(mine, mid)]);
 res("TF9 and it gets no statement and no cut-over", rec.readStatus(mine, mid).slices.find((s: any) => s.slice === "billing_rates").proven === null && /no signed statement and no cut-over/.test(right.out));
 res("TF5 Python 2 strings are compared by content, and only when the old system ran on Python 2", rep.difference({ return: { t: "bytes", v: "YWI=" } }, { case: "1", got: { return: { t: "text", v: "ab" } } }, true) === null && rep.difference({ return: { t: "bytes", v: "YWI=" } }, { case: "1", got: { return: { t: "text", v: "ab" } } }) !== null);
+const looked = (await quiet(() => run.runTransform(opts(mine, { until: "plan" })))).r;
+res("TF9 a dry run made later does not hide the move that is under way: commands with no id still mean that one", looked === 0 && rec.newestTransform(mine) === mid, rec.newestTransform(mine));
+const looks = makeRepo({ "m.py": "def f(x):\n    return x\n" });
+for (const tid of ["mod-20261221T000000Z-ffffff", "mod-20261221T000000Z-000000"]) await quiet(() => run.runTransform(opts(looks, { until: "plan" }), { id: tid }));
+res("TF9 of two started in one second the later one is the newest", rec.newestTransform(looks) === "mod-20261221T000000Z-000000", rec.newestTransform(looks));
 void L;

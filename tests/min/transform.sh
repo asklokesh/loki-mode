@@ -23,6 +23,7 @@
 #  10. cutover.ts switchSlice: record ok on any exit: TF8 "a refused deploy changes no state".
 #  11. cutover.ts: send only the switched slice's setting: TF8 "another slice's cut-over keeps the first one on".
 #  12. cli.ts confirmer: accept any --yes: TF10 "a yes for another target".
+#  13. record.ts newestTransform: pick by the id's name again: the last two TF9 legs (and TF10 now and then: a dry run in the same second).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -46,7 +47,7 @@ while IFS= read -r line; do
 done <<< "$out"
 grep -q '^EXIT 0$' <<< "$out" || bad "the module legs crashed: $(tail -12 <<< "$out")"
 legs="$(grep -c '^\(OK\|NO\) ' <<< "$out")"
-[ "$legs" -ge 86 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 86 or more"
+[ "$legs" -ge 88 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 88 or more"
 
 echo "TEST: loki modernize, from start to rollback"
 R="$T/app"
