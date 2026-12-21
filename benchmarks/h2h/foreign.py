@@ -17,6 +17,7 @@ path, refuses a patch that touches one, and never opens a hidden path (tests/min
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -158,6 +159,20 @@ def read_run(out):
     return rc, m, secs
 
 
+LABEL_V2_KEYS = ("label_definition_version", "report_only", "label", "version_1_label", "writers", "writer_model", "writer_model_source", "combinations",
+                 "lines", "tests", "revert", "author_tests", "cost_usd", "seconds")
+
+
+def read_label_v2(out):
+    """The version 2 statement in-image.sh left, or why there is none. It never takes the place of the label."""
+    try:
+        s = json.loads((out / "label-v2.json").read_text())
+    except (OSError, ValueError):
+        said = (out / "label-v2.out").read_text(errors="replace").strip().splitlines() if (out / "label-v2.out").is_file() else []
+        return {"label_definition_version": 2, "label": None, "why": said[-1][:300] if said else "version 2 was not measured"}
+    return {k: s.get(k) for k in LABEL_V2_KEYS}
+
+
 def run_case(args):
     doc = load_set(args.set)
     task = get_task(doc, args.task)
@@ -187,6 +202,8 @@ def run_case(args):
         base = task["base_commit"]
         t0 = time.monotonic()
         ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+        if args.blind_writers:
+            env["H2H_BLIND_WRITERS"] = str(args.blind_writers)
         if runtime == "local":
             repo = work / "repo"
             subprocess.run(["git", "clone", "-q", "--no-hardlinks", "--no-checkout", str(Path(args.repo).resolve()), str(repo)], check=True,
@@ -197,7 +214,7 @@ def run_case(args):
                 run_env["H2H_FETCH_BUN"] = "1"
             proc = subprocess.run(["bash", str(HERE / "in-image.sh")], env=run_env, capture_output=True, text=True)
         else:
-            ctr_env = {k: v for k, v in env.items() if k.startswith(("LOKI_", "E2E_")) or k == "H2H_PATH_PREFIX"}
+            ctr_env = {k: v for k, v in env.items() if k.startswith(("LOKI_", "E2E_")) or k in ("H2H_PATH_PREFIX", "H2H_BLIND_WRITERS")}
             ctr_env.update(H2H_REPO=args.image_repo, H2H_BASE=base, H2H_PATCH="/in/change.patch", H2H_TASK="/in/task.txt",
                            H2H_LOKI="/loki", H2H_OUT="/out", HOME="/tmp/loki-home")
             if "LOKI_CLAUDE_CLI" in ctr_env:
@@ -238,6 +255,8 @@ def run_case(args):
             "wall_seconds": wall, "machine_seconds": (secs or {}).get("machine"), "loki_wall_seconds": (secs or {}).get("wall"),
             "host_cpu_seconds": host_cpu, "compute": args.compute or f"{platform.system()} {platform.machine()} (this machine)",
         }
+        if args.blind_writers:
+            statement["label_v2"] = read_label_v2(out)
         dest = Path(args.out) / doc["set"] / task["id"] / statement["patch"]["sha256"][:12]
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "statement.json").write_text(json.dumps(statement, indent=2, sort_keys=True) + "\n")
@@ -272,6 +291,96 @@ def times(args):
     return 0
 
 
+def upper_bound(k, n, tail):
+    """The largest rate that gives k or fewer in n with probability `tail` (one side of a Clopper-Pearson interval)."""
+    if n == 0 or k >= n:
+        return 1.0
+    lo, hi = k / n, 1.0
+    for _ in range(60):
+        p = (lo + hi) / 2
+        at_most = sum(math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(k + 1))
+        lo, hi = (p, hi) if at_most > tail else (lo, p)
+    return hi
+
+
+def interval(k, n):
+    """The 95% range of a rate seen k times in n."""
+    return [round(1 - upper_bound(n - k, n, 0.025), 4) if n and k else 0.0, round(upper_bound(k, n, 0.025), 4)]
+
+
+STILL_PASSES = "it still passes with the change taken back"  # engine10/label_v2.ts author_tests
+WAYS = ("version 1", "one_writer", "one_writer_revert", "two_writers_revert")
+
+
+def labels_of(statement):
+    """Each way of counting with its label definition version. Counts of two versions are never added up."""
+    v2 = statement.get("label_v2") or {}
+    combos = v2.get("combinations") or {}
+    return {way: (1, statement["label"]) if way == "version 1" else (2, combos.get(way)) for way in WAYS}
+
+
+def score(args):
+    """Counts for every way of counting over the statements under DIRS, against cases.json (benchmarks/sets/custody.py split writes it). Wrong changes
+    are the plausible-wrong stratum alone; the other strata are printed apart. The rows are what gate C2 is decided from; nothing here decides it."""
+    cases = {c["id"]: c for c in json.loads(Path(args.cases).read_text())}
+    rows, unknown = [], 0
+    for d in args.dirs:
+        for p in sorted(Path(d).rglob("statement.json")):
+            try:
+                s = json.loads(p.read_text())
+            except ValueError:
+                continue
+            if s.get("schema") != SCHEMA:
+                continue
+            case = cases.get(s["task"])
+            if case is None:
+                unknown += 1
+                continue
+            rows.append((case, s))
+    if not rows:
+        die("no statement belongs to a case of that file")
+    out = {"cases": len(rows), "not_in_cases": unknown, "ways": {}}
+    for way in WAYS:
+        got = [(c, labels_of(s)[way], s) for c, s in rows]
+        seen = [(c, lab, s) for c, (_, lab), s in got if lab]
+        wrong = [x for x in seen if x[0]["stratum"] == "plausible_wrong"]
+        right = [x for x in seen if x[0]["kind"] == "correct"]
+        false_v = sum(1 for _, lab, _ in wrong if lab == "VERIFIED")
+        others = {}
+        for c, lab, _ in seen:
+            if c["kind"] == "wrong" and c["stratum"] != "plausible_wrong":
+                o = others.setdefault(c["stratum"], {"verified": 0, "of": 0})
+                o["of"] += 1
+                o["verified"] += lab == "VERIFIED"
+        costs = [(s.get("label_v2") or {}).get("cost_usd") for _, _, s in seen] if way != "version 1" else []
+        known = [c for c in costs if isinstance(c, (int, float))]
+        out["ways"][way] = {
+            "label_definition_version": 1 if way == "version 1" else 2, "measured": len(seen), "not_measured": len(got) - len(seen),
+            "false_verified": {"n": false_v, "of": len(wrong), "range_95": interval(false_v, len(wrong))},
+            "correct_verified": {"n": sum(1 for _, lab, _ in right if lab == "VERIFIED"), "of": len(right)},
+            "wrong_holds": {"n": sum(1 for _, lab, _ in right if lab not in ("VERIFIED", "TESTED", "ALREADY_SATISFIED")), "of": len(right)},
+            "other_wrong_strata": others,
+            "blind_cost_usd": {"mean": round(sum(known) / len(known), 4) if known else None, "priced": len(known), "of": len(costs)},
+        }
+    # The revert on tests the change's author wrote: how often a correct change's own test would have been held by it (report only until under 10%).
+    own = [t for c, s in rows if c["kind"] == "correct" for t in (s.get("label_v2") or {}).get("author_tests") or [] if t.get("broken_by") or t.get("why") == STILL_PASSES]
+    held = sum(1 for t in own if not t.get("broken_by"))
+    out["revert_on_author_tests"] = {"would_hold": held, "of": len(own)}
+    if args.out:
+        Path(args.out).write_text(json.dumps(out, indent=2, sort_keys=True) + "\n")
+    print("| way of counting | label version | false VERIFIED (95% range) | correct VERIFIED | wrong holds | blind cost a change |")
+    print("| --- | --- | --- | --- | --- | --- |")
+    for way, r in out["ways"].items():
+        lo, hi = r["false_verified"]["range_95"]
+        mean = r["blind_cost_usd"]["mean"]
+        fv = f"{r['false_verified']['n']} of {r['false_verified']['of']} ({lo:.1%} to {hi:.1%})" if r["false_verified"]["of"] else "no wrong case"
+        cost = "none" if way == "version 1" else "not measured" if mean is None else f"${mean:.2f} ({r['blind_cost_usd']['priced']} of {r['blind_cost_usd']['of']} priced)"
+        print(f"| {way.replace('_', ' ')} | {r['label_definition_version']} | {fv} | {r['correct_verified']['n']} of {r['correct_verified']['of']} "
+              f"| {r['wrong_holds']['n']} of {r['wrong_holds']['of']} | {cost} |")
+    print(f"revert on the authors' own tests, reported only: {held} of {len(own)} tests of correct changes would have been held")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="run.sh foreign", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -286,10 +395,15 @@ def main(argv=None):
     r.add_argument("--sessions", choices=SESSIONS, default="none", help="none: no model can run (default); stub: tests; real: paid")
     r.add_argument("--compute", help="compute used, recorded as given: local emulation or a named x86 host")
     r.add_argument("--out", default=str(HERE / "results" / "foreign"), help="where the label and statement are written")
+    r.add_argument("--blind-writers", type=int, choices=(1, 2), help="also measure label definition version 2 with this many blind test writers")
     t = sub.add_parser("times", help="markdown table of the timing fields of statements")
     t.add_argument("dirs", nargs="+")
+    c = sub.add_parser("score", help="counts per way of counting, from statements and a cases.json")
+    c.add_argument("--cases", required=True, help="cases.json of a set half (benchmarks/sets/custody.py split)")
+    c.add_argument("--out", help="write the counts as JSON here")
+    c.add_argument("dirs", nargs="+")
     a = ap.parse_args(argv)
-    return run_case(a) if a.cmd == "run" else times(a)
+    return {"run": run_case, "times": times, "score": score}[a.cmd](a)
 
 
 if __name__ == "__main__":

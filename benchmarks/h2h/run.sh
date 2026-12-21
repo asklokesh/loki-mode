@@ -12,6 +12,7 @@
 #   bash benchmarks/h2h/run.sh --suite hard --configs oracle,noop      hard suite self-check
 #   bash benchmarks/h2h/run.sh foreign run --set S.json --task ID --patch P --patch-source TEXT [--image IMG | --repo DIR]
 #       a patch someone else wrote through the `loki start` check (no build session); `foreign times DIR...` tabulates timings
+#       --blind-writers 1|2 also measures label definition version 2; `foreign score --cases cases.json DIR...` counts each way of counting
 #   bash benchmarks/h2h/run.sh --sequences all --configs raw-sonnet,loki-sonnet-learn --laps 2   learning curve: raw arms
 #       (raw-haiku, raw-sonnet) run the sequences beside the Loki arms; --laps N repeats each sequence N times in one repo
 #       (reset to base between laps, Loki memory kept), with a per-run curve and a paired table in the output

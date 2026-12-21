@@ -264,6 +264,31 @@ py_rc=$?
 n_checks="$(grep -c '^PASS ' "$T/py.out")"
 if [ "$py_rc" -eq 0 ]; then ok "all $n_checks value checks match jq and the hand-computed numbers"; else bad "value checks failed: $(grep '^FAIL ' "$T/py.out" | head -12 | tr '\n' ';')"; fi
 
+# LABEL DEFINITION VERSIONS (#939): a rate is read from one version, the newest, and the others stand beside it; one version alone adds no field.
+# Planted fault: byLabelVersion() in engine10/types.ts returns one group (both legs fail).
+cat > "$T/versions.ts" <<'TS'
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, dir] = process.argv.slice(2) as [string, string];
+const trust = await import(join(root, "loki-ts/src/metrics/trust.ts"));
+const stats = await import(join(root, "packages/control-plane/src/server/routes/stats.ts"));
+const put = (id: string, o: object): void => {
+  mkdirSync(join(dir, "runs", id), { recursive: true });
+  writeFileSync(join(dir, "runs", id, "receipt.json"), JSON.stringify(o));
+};
+put("e10-20260101T000000Z-aaaa", { verdict: "VERIFIED", label_definition_version: 1 });
+put("e10-20260102T000000Z-aaab", { verdict: "FAILED", label_definition_version: 1 });
+put("e10-20260103T000000Z-aaac", { verdict: "VERIFIED", label_definition_version: 2 });
+const t = trust.computeTrajectory(dir);
+console.log(JSON.stringify([t.labels, t.older_label_versions]));
+const row = (labelVersion: number, verdict: string, costUsd: number) => ({ originRepo: "o/r", startedAt: "a", endedAt: "b", verdict, tampered: 0, attested: 1, sigChecked: 1, costUsd, totalSessions: 1, fixRounds: 0, escalations: 0, inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, wallS: 1, size: null, labelVersion });
+const two = stats.outcomesReport([row(1, "VERIFIED", 4), row(1, "FAILED", 4), row(2, "VERIFIED", 1)]);
+console.log(JSON.stringify([two.cost_per_verified_usd.value, two.by_label_version["1"].cost_per_verified_usd.value, "by_label_version" in stats.outcomesReport([row(1, "VERIFIED", 4)])]));
+TS
+lvv="$(bun "$T/versions.ts" "$ROOT" "$T/versions" 2>&1)"
+[ "$(sed -n 1p <<< "$lvv")" = '[{"VERIFIED":1},[{"label_definition_version":1,"runs":2,"labels":{"VERIFIED":1,"FAILED":1}}]]' ] && ok "loki trust counts one label definition version and shows the older one apart" || bad "trust over two label versions: $lvv"
+[ "$(sed -n 2p <<< "$lvv")" = '[1,8,false]' ] && ok "cost per VERIFIED run is read from one label definition version, the older one beside it" || bad "stats over two label versions: $lvv"
+
 # One implementation of the per-verified division: costPerVerified in routes/stats.ts; cost.ts reads it.
 defs="$(grep -rn 'function costPerVerified' packages/control-plane/src loki-ts/src | wc -l | tr -d ' ')"
 DIV='[A-Za-z0-9_)] */ *(a\.)?(verified|pricedVerified)\b' # an expression divided by a verified count (the old cost.ts read a.usd / a.verified)

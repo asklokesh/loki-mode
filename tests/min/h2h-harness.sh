@@ -945,6 +945,31 @@ check "foreign: no hidden test path is opened by the harness (audit hook)" test 
 chmod 755 "$FG/set/hidden"
 check "foreign times: tabulates wall, machine, compute and spend of a statement" test "$(bash benchmarks/h2h/run.sh foreign times "$FG/out/local" | grep -c '^| t1 | ')" = 1
 
+# ---- SCORE OF LABEL VERSION 2 (GitHub issues 935 to 937; foreign.py score) -----------------------------------------------------------
+# Made-up statements and cases: each way of counting is read from one measurement, wrong changes are the plausible-wrong stratum alone, the other
+# strata stand apart, a statement with no version 2 reading is "not measured", an unpriced session is not a zero, and version 1's counts are a row of their own.
+# Planted fault: score() takes `wrong` from c["kind"] == "wrong" (the strata leg fails: 1 of 3).
+python3 -I - "$FG/score" <<'SCOREPY'
+import json, os, sys
+d = sys.argv[1]
+os.makedirs(d, exist_ok=True)
+cases = [("w1", "wrong", "plausible_wrong"), ("w2", "wrong", "plausible_wrong"), ("p1", "wrong", "planted_fault"), ("c1", "correct", "correct"), ("c2", "correct", "correct")]
+json.dump([{"id": i, "kind": k, "stratum": s, "repo": "r"} for i, k, s in cases], open(d + "/cases.json", "w"))
+V, T = "VERIFIED", "TESTED"
+rows = {"w1": (V, V, V, T, 0.5), "w2": (T, T, T, T, None), "p1": (V, V, V, V, 0.1), "c1": (V, V, V, V, 0.3), "c2": (V, None, None, None, None)}
+for i, (v1, one, rev, two, usd) in rows.items():
+    os.makedirs(f"{d}/{i}", exist_ok=True)
+    s = {"schema": "loki.foreign-statement/1", "task": i, "label": v1, "label_v2": {"label": two, "cost_usd": usd, "combinations": {"one_writer": one, "one_writer_revert": rev, "two_writers_revert": two},
+         "author_tests": [{"test": "a", "broken_by": "f in x", "why": None}, {"test": "b", "broken_by": None, "why": "it still passes with the change taken back"}, {"test": "c", "broken_by": None, "why": "it fails on the change"}]}}
+    json.dump(s, open(f"{d}/{i}/statement.json", "w"))
+SCOREPY
+bash benchmarks/h2h/run.sh foreign score --cases "$FG/score/cases.json" --out "$FG/score/counts.json" "$FG/score" > "$FG/score.out" 2>&1
+fgsc() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$FG/score/counts.json" "$1"; }
+check "foreign score: false VERIFIED counts plausible-wrong changes alone, for each way of counting" test "$(fgsc '[d["ways"][w]["false_verified"]["n"] for w in ("version 1", "one_writer", "one_writer_revert", "two_writers_revert")] + [d["ways"]["version 1"]["false_verified"]["of"]]')" = "[1, 1, 1, 0, 2]"
+check "foreign score: the other strata stand apart, and version 1 keeps its own version" test "$(fgsc '(d["ways"]["one_writer"]["other_wrong_strata"], d["ways"]["version 1"]["label_definition_version"], d["ways"]["one_writer"]["label_definition_version"])')" = "({'planted_fault': {'of': 1, 'verified': 1}}, 1, 2)"
+check "foreign score: a case version 2 did not read is not measured, and a session with no price is no zero" test "$(fgsc '(d["ways"]["two_writers_revert"]["not_measured"], d["ways"]["two_writers_revert"]["blind_cost_usd"])')" = "(1, {'mean': 0.3, 'of': 4, 'priced': 3})"
+check "foreign score: the revert on the authors' own tests is counted on correct changes that have a reading" test "$(fgsc 'd["revert_on_author_tests"]')" = "{'of': 4, 'would_hold': 2}"
+
 # ---- HELD-OUT SET CUSTODY (GitHub issues 768 and 904; benchmarks/sets/custody.py) ----------------------------------------------------
 # A throwaway repository holds a copy of custody.py, a prediction file and a made-up held-out half. Asserts: split keeps one repository to at
 # most 15% of the set, keeps the three wrong-change strata apart, refuses a planted fault no differential run confirmed, and writes the number
@@ -1010,6 +1035,7 @@ git -C "$CU" checkout -q -- benchmarks/sets/SPENT.tsv
 OUT30="$(cu_run_full() { (cd "$CU" && LOKI_HELDOUT_KEY_FILE="$CK/key.txt" TMPDIR="$T" python3 -I benchmarks/sets/custody.py run --set made-up --decision d1 -- "${RUNCMD[@]}" 2>&1); }; cu_run_full)"
 has "custody run: the report prints each bar beside the result" "$OUT30" "false_verified: bar <= 0 of 4, result 0 -> within the bar"
 has "custody run: a bar outside its limit is said so" "$OUT30" "correct_verified: bar >= 3 of 4, result 2 -> OUTSIDE the bar"
+check "custody run: the result is recorded with its counts and tag, and one missed bar is no pass" test "$(python3 -I -c 'import json; r=json.load(open("'"$CU"'/benchmarks/sets/RESULTS.json"))["results"][-1]; print(r["gate"], r["tag"], r["counts"]["correct_verified"], r["passed"])')" = "T1 v9.9.9 2 False"
 git -C "$CU" checkout -q -- benchmarks/sets/SPENT.tsv
 printf 'made-up\tother\t2026-01-01\tv1.0.0\tabc\n' >> "$CU/benchmarks/sets/SPENT.tsv"; git -C "$CU" commit -q -am spent; git -C "$CU" tag v9.9.10
 check "custody run: a set spent for another decision is refused" test "$(cu_run)" = "custody: refused: set made-up was spent on 2026-01-01 for decision other"
@@ -1053,6 +1079,68 @@ check "custody split: the strata are kept apart in both halves, never pooled" te
 check "custody split: the number of plausible-wrong sources actually built is written with the resize note" test "$(python3 -I -c 'import json; b=json.load(open("'"$CU"'/split/built.json")); print(b["plausible_wrong_target"], b["shortfall"] == 120 - b["plausible_wrong_built"] > 0, "resized" in b["resize"])')" = "120 True True"
 cu split --pool "$CU/pool/pool.json" --seed s1 --out "$CU/split2" >/dev/null
 check "custody split: the same seed gives the same halves" diff -r "$CU/split" "$CU/split2"
+# SET V2 (GitHub issue 940): split --rules after-cutoff. 25 made-up repositories, 5 languages, a third with a service, every case merged after the cutoff.
+# Planted fault: validate_after_cutoff() returns at once (the four refusal legs fail).
+mkdir -p "$CU/pool2/p"
+python3 -I - "$CU/pool2" <<'POOL2PY'
+import copy, json, sys
+d = sys.argv[1]
+langs = ["python", "typescript", "go", "rust", "java"]
+cases = []
+for r in range(25):
+    for k in range(8):
+        kind, stratum = (("wrong", "plausible_wrong"), ("correct", "correct"))[k % 2]
+        cid = f"r{r}-{k}"
+        open(f"{d}/p/{cid}.patch", "w").write(f"patch {cid}\n")
+        c = {"id": cid, "repo": f"o/r{r}", "language": langs[r % 5], "kind": kind, "stratum": stratum, "patch": f"p/{cid}.patch", "source": "made up",
+             "merged_at": "2026-08-01", "service": r % 3 == 0, "monorepo": r == 1, "reverted": False, "full_suite": "pass", "issue": f"o/r{r}#{k}"}
+        if k < 2:
+            c["labels"] = [kind, kind]
+        cases.append(c)
+cases[0]["labels"], cases[0]["adjudicated"] = ["correct", "wrong"], "wrong"
+pool = {"checker_model": "made-up", "checker_cutoff": "2026-06-30", "cases": cases}
+json.dump(pool, open(d + "/ok.json", "w"))
+
+
+def bad(name, f):
+    p = copy.deepcopy(pool)
+    f(p["cases"])
+    json.dump(p, open(f"{d}/{name}.json", "w"))
+
+
+bad("early", lambda c: c[3].update(merged_at="2026-06-30"))
+bad("reverted", lambda c: c[1].update(reverted=None))
+bad("suite", lambda c: c[1].update(full_suite=None))
+bad("differ", lambda c: c[0].pop("adjudicated"))
+bad("few", lambda c: [x.pop("labels", None) for x in c])
+bad("nosvc", lambda c: [x.update(service=False) for x in c])
+json.dump(dict(pool, cases=[c for c in cases if int(c["repo"][3:]) < 19]), open(d + "/repos.json", "w"))
+POOL2PY
+cu2() { cu_err split --rules after-cutoff --pool "$CU/pool2/$1.json" --seed s --out "$CU/pool2/out-$1"; }
+check "set v2: a case merged on or before the checker model's cutoff is refused" test "$(cu2 early)" = "custody: refused: pool case r0-3: merged on 2026-06-30, not after the checker model's cutoff 2026-06-30"
+check "set v2: a correct change nobody checked for a revert is refused" test "$(cu2 reverted)" = "custody: refused: pool case r0-1: a correct change must be checked as not reverted"
+check "set v2: a correct change without its full suite's pass is refused" test "$(cu2 suite)" = "custody: refused: pool case r0-1: a correct change must pass the repository's full suite"
+check "set v2: a case two people label differently needs a third decision" test "$(cu2 differ)" = "custody: refused: pool case r0-0: two people differ and no adjudicated label is recorded"
+check "set v2: two people's labels on less than 20% are refused" grep -q "set v2 needs two people's labels on 20% of its cases" <<< "$(cu2 few)"
+check "set v2: less than a third with a service or database is refused" grep -q "set v2 needs a third of its cases with a service or database" <<< "$(cu2 nosvc)"
+check "set v2: 19 repositories cannot meet the 5% cap" test "$(cu2 repos)" = "custody: refused: the pool cannot meet the 5% repository cap (fewer than 20 repositories)"
+cu split --rules after-cutoff --issues 10 --pool "$CU/pool2/ok.json" --seed s --out "$CU/split-v2" > "$T/custody-v2.out"
+cu2b() { python3 -I -c 'import json, sys; d = sys.argv[1]; b = json.load(open(d + "/built.json")); ids = {n: {c["id"] for c in json.load(open(f"{d}/{n}/cases.json"))} for n in ("dev", "heldout", "issues")}; print(eval(sys.argv[2]))' "$CU/split-v2" "$1"; }
+check "set v2: one repository is at most 5%, and the built file says how far the size is from gate C2" test "$(cu2b '(b["max_repo_share"] <= 0.05, b["repositories"] >= 20, len(b["languages"]), b["shortfall"] > 0, b["correct_shortfall"] > 0, b["checker_cutoff"])')" = "(True, True, 5, True, True, '2026-06-30')"
+check "set v2: test B's issues are correct changes in neither half" test "$(cu2b '(len(ids["issues"]), len(ids["issues"] & (ids["dev"] | ids["heldout"])), len(ids["dev"] & ids["heldout"]))')" = "(10, 0, 0)"
+check "set v2: the agreement of the two people is written with its kappa" test "$(cu2b '(b["agreement"]["double_labelled"] > 0, b["agreement"]["share"] is not None, b["agreement"]["kappa"] is not None)')" = "(True, True, True)"
+
+# GATE C2 AND THE DEFAULT LABEL (GitHub issue 939): the default version and the page's sentence follow RESULTS.json. A copy of the engine's constant and page.
+# Planted fault: label_gate_problems() returns [] (the three legs that expect a failure pass nothing and fail).
+CG="$T/custody-gate"; mkdir -p "$CG/benchmarks/sets" "$CG/loki-ts/src/engine10" "$CG/docs"; git -C "$CG" init -q
+cp benchmarks/sets/custody.py benchmarks/sets/MANIFEST.json benchmarks/sets/PREDICTIONS.json "$CG/benchmarks/sets/"
+cg() { printf 'export const LABEL_DEFINITION_VERSION = %s;\n' "$1" > "$CG/loki-ts/src/engine10/types.ts"; printf '%s\n' "$2" > "$CG/docs/PROOF-PASSPORT.md"; printf '%s\n' "$3" > "$CG/benchmarks/sets/RESULTS.json"; (cd "$CG" && python3 -I benchmarks/sets/custody.py check 2>&1 | tail -1); }
+CG_PASS='{"results": [{"gate": "C2", "label_version": 2, "tag": "v13.4.0", "passed": true}]}'; CG_FAIL='{"results": [{"gate": "C2", "label_version": 2, "tag": "v13.4.0", "passed": false}]}'
+check "gate C2: version 2 as the default with no passed result is refused" test "$(cg 2 'Gate C2: not run.' '{"results": []}')" = "custody: check failed: label definition version 2 is the default but no passed result of its gate is recorded in RESULTS.json"
+check "gate C2: version 2 as the default after a failed run is refused" grep -q "version 2 is the default but no passed result" <<< "$(cg 2 'Gate C2: failed (v13.4.0); version 1 stays.' "$CG_FAIL")"
+check "gate C2: after a failed run the page has to say that version 1 stays" test "$(cg 1 'Gate C2: not run.' "$CG_FAIL")" = 'custody: check failed: docs/PROOF-PASSPORT.md does not say "Gate C2: failed (v13.4.0); version 1 stays."'
+check "gate C2: with a passed result and the page saying so, version 2 may be the default" test "$(cg 2 'Gate C2: passed (v13.4.0).' "$CG_PASS")" = "custody: check ok: 0 set(s)"
+
 # check: a bar larger than the held-out half actually built is refused until the gate is resized
 python3 -I - "$CU" <<'MANPY'
 import json, sys
