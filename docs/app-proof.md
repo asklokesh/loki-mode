@@ -19,6 +19,10 @@ loki app-proof show [<run-id>]
 
 The record is `app-proof.json`, signed with the receipt key when there is one and citing the receipt's hash. The Hub serves it, each script and each recording through the run's artifact route (`GET /v1/runs/:source/:run/artifact/app-proof.json`).
 
+## What runs on your machine
+
+The scripts are written by a model. Loki runs each one with node, in the run's `app-proof/` folder, with no token in its environment, a 30 second limit and its output kept (secret-shaped text is masked). Read them there before you trust the result: `line-N.mjs` is the script, `line-N.local.log` what it printed against your app, `line-N.stub.log` the run with the routes stubbed out. A script is not sandboxed beyond that, so run `loki app-proof` only on an app you are willing to run.
+
 ## The safety list
 
 `loki app-proof safety` runs before any preview is published, and a finding blocks the publish. It checks for: a secret in what the browser downloads (the built client folders, and a secret-named variable with a browser-exposed prefix such as `VITE_` or `NEXT_PUBLIC_`); a route that returns data to a visitor who has not signed in (it needs the running address and says it did not run without one, which also blocks); row level security off on a Postgres database (tables made in SQL files with no `enable row level security`); and a development database pointed at production (an environment file on the production file's host, or a host named as production). It is not a full security review.
