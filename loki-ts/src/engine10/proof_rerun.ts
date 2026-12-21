@@ -3,6 +3,7 @@
 // each requested item; after the session and every fix round, Loki runs that script itself in a new run-owned scratch directory and records the real
 // exit code and output. The acceptance line check reads that output, not the reply. (New file: no module owned a harness-run proof; stages/prove.ts is
 // the separate prover session, off by default.)
+import { HOSTILE_HELPER_SH, HOSTILE_ROWS } from "../features/hostile_input.ts";
 import { defaultBudgetsOn } from "./types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -100,7 +101,7 @@ export function unmetBrief(unmet: { line: string; reason: string }[], note = "")
 export { optionalAsk };
 
 export const PROOF_SCRIPT = "loki-proof.sh", SETUP_FILE = "loki-setup.sh", SETUP_FIX_FILE = "loki-setup-fix.patch"; // the last two are the names e10ext/repomemory.ts writes into the session's scratch
-const HANDED = [SETUP_FILE, SETUP_FIX_FILE];
+const HANDED = [SETUP_FILE, SETUP_FIX_FILE, HOSTILE_ROWS];
 export const PROOF_HELPER = "loki-check.sh", ACCEPTANCE_FILE = "acceptance.txt";
 /** The check functions the proof script must use. Loki writes this file (the session never edits it) and writes it again, with a random token, into the
  *  directory of its own run: only lines these functions print with that token are counted, so the label is a tally of checks Loki executed, never a reading
@@ -228,7 +229,7 @@ loki_services_stop() {
   [ -n "\${LOKI_REDIS_PID:-}" ] && [ -f "$LOKI_REDIS_PID" ] && kill "$(cat "$LOKI_REDIS_PID")" 2>/dev/null
   return 0
 }
-`;
+${HOSTILE_HELPER_SH}`;
 /** TASK MEMORY (runner/providers.ts taskMemorySettings): the MEMORY.md a Haiku implement session loads as its auto memory, which Claude Code reads again
  *  after every compaction. Byte-stable for one task (no time, no run id), short, and framed as untrusted task text. */
 export function taskMemoryText(t: { title: string; asks: string[]; sites: { symbol: string; path: string; line: number }[]; siteRule?: string }): string {
@@ -363,7 +364,7 @@ export function scriptFunctions(text: string): ScriptFunctions {
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const at = m.index; if (here.some(([a, b]) => at >= a && at < b)) continue;
     const name = (m[1] ?? m[2])!, r = shellRead(text, at + m[0].length, true);
-    if (!/^(loki_http|loki_cmd|_lp|_lmore)$/.test(name)) out.set(name, out.has(name) || !r ? null : r.texts);
+    if (!/^(loki_http|loki_cmd|loki_hostile|_lp|_lmore)$/.test(name)) out.set(name, out.has(name) || !r ? null : r.texts);
     if (r) re.lastIndex = r.end;
   }
   if (opaqueScript(text)) for (const k of out.keys()) out.set(k, null);
@@ -498,7 +499,7 @@ export function proofScriptRefusal(text: string): string | null {
   if (printed) return `the proof script prints a "LOKI-PROOF <marker> PROVED <n>" result line itself${printed}; a pass counts only when loki_http or loki_cmd print it. A summary line is fine if it does not have that shape`;
   const direct = at(/(^|[\s;&|({])_lp\s+["']?PROVED\b/);
   if (direct) return `the proof script calls _lp PROVED directly${direct}; a pass counts only when loki_http or loki_cmd made the check. Use loki_cmd with the command that shows it`;
-  if (/(^|[\s;&|({])(function\s+)?(loki_http|loki_cmd|_lp)\s*\(\s*\)/.test(code)) return "the proof script redefines loki_http, loki_cmd or _lp; source loki-check.sh and use its functions unchanged";
+  if (/(^|[\s;&|({])(function\s+)?(loki_http|loki_cmd|loki_hostile|_lp)\s*\(\s*\)/.test(code)) return "the proof script redefines loki_http, loki_cmd, loki_hostile or _lp; source loki-check.sh and use its functions unchanged";
   return null;
 }
 /** RUN-FILES (#739): the run folder of Loki's own re-run (the empty directory the script gets) is inside the scratch, which is removed after the run, so a
@@ -580,7 +581,12 @@ export async function rerunProof(repoDir: string, runDir: string, signal?: Abort
   return out;
 }
 const RERUN_CACHE = "proof-rerun.json";
-const scriptSha = (runDir: string): string => createHash("sha256").update(readFileSync(join(runDir, PROOF_SCRIPT))).digest("hex");
+/** What a kept result was measured on: the script, and the hostile rows a reviewer added since (#689), so rows that came later are run. */
+const scriptSha = (runDir: string): string => {
+  const h = createHash("sha256").update(readFileSync(join(runDir, PROOF_SCRIPT)));
+  try { h.update(readFileSync(join(runDir, HOSTILE_ROWS))); } catch { /* none: the script alone, as before */ }
+  return h.digest("hex");
+};
 /** Loki's last own run of the kept script, with the tree and the script it was measured on, and one check record per test file a step of it ran. */
 export function saveRerun(repoDir: string, runDir: string, r: ProofRerun, tests: readonly ProofTestRun[] = []): void {
   try {

@@ -6504,4 +6504,50 @@ L4ST="$(cd "$L4D/repo" && bash "$ROOT/bin/loki" status 2>&1)"
 # ---- LANE 9 legs (12.0.0) begin ----
 # ---- LANE 9 legs (12.0.0) end ----
 
+
+# ---- HOSTILE INPUTS (#689; loki-ts/src/features/hostile_input.ts). A change to code that refuses or rewrites hostile input: the proof runs a table of
+# inputs through it, each hostile row also with a tab, a newline or a return inside a word and in mixed case, and a reviewer's rows too. The first filter
+# below is the one four reviews passed: it keeps those three characters and wants the scheme in one piece.
+# Planted defects: P-H1 _lhv prints only the input itself: the split-word leg fails. P-H2 loki_hostile drops the no-kept-row rule: that leg fails.
+# P-H3 scriptSha without the rows file: the rows-came-later leg fails. P-H4 hostileFilesOf counts test files: the finder leg fails.
+HI="$T/hostile"; mkdir -p "$HI/s" "$HI/run"
+bun -e 'process.stdout.write((await import(process.argv[1] + "/loki-ts/src/engine10/proof_rerun.ts")).PROOF_HELPER_SH)' "$ROOT" > "$HI/s/loki-check.sh"
+cat > "$HI/keeps-tab.js" <<'JS'
+const s = require("fs").readFileSync(0, "utf8").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "").replace(/javascript:/gi, "");
+process.stdout.write(s);
+JS
+cat > "$HI/whole.js" <<'JS'
+let s = require("fs").readFileSync(0, "utf8").replace(/[\x00-\x1f]/g, "");
+for (let was = ""; was !== s;) { was = s; s = s.replace(/javascript:/gi, ""); }
+process.stdout.write(s);
+JS
+printf 'absent\tjavascript:\tjavascript:alert(1)\nkept\texample\\.com\thttps://example.com/a\n' > "$HI/t.tsv"
+printf 'absent\tjavascript:\tjavascript:alert(1)\n' > "$HI/nokept.tsv"
+hi() { (cd "$HI" && /bin/bash -c '. s/loki-check.sh; loki_hostile 1 "hostile input: no script address" "$@"' _ "$@" 2>&1); }
+o="$(hi t.tsv node keeps-tab.js)"; rc=$?
+[ "$rc" = 1 ] && grep -qF 'got through: ja\tvascript:alert(1)' <<< "$o" && ok "hostile input: a filter that keeps a tab fails its row, and the input that got through is shown" || bad "hostile input, split word: rc $rc $o"
+o="$(hi t.tsv node whole.js)"; rc=$?
+[ "$rc" = 0 ] && [ "$(grep -c ' PROVED 1: ' <<< "$o")" = 2 ] && ok "hostile input: a filter that holds passes, one check for each row" || bad "hostile input, good filter: rc $rc $o"
+o="$(hi nokept.tsv node whole.js)"; rc=$?
+[ "$rc" = 1 ] && grep -q "no harmless row" <<< "$o" && ok "hostile input: a table with no harmless input fails, because dropping everything would pass it" || bad "hostile input, no kept row: rc $rc $o"
+o="$(hi t.tsv ./not-there)"; grep -q "PROVED" <<< "$o" && bad "hostile input: a command that did not start counted: $o" || ok "hostile input: a command that does not start proves nothing"
+o="$(bun -e '
+const [ROOT, RUN] = process.argv.slice(1), h = await import(ROOT + "/loki-ts/src/features/hostile_input.ts"), x = await import(ROOT + "/loki-ts/src/engine10/stages/xreview.ts"), fs = await import("node:fs");
+const d = (f, l) => `diff --git a/${f} b/${f}\n+++ b/${f}\n@@ -0,0 +1 @@\n+${l}\n`, say = (n, c) => console.log((c ? "ok " : "NO ") + n);
+say("finder", h.hostileFilesOf(d("src/clean.ts", "export function sanitizeHtml(s) {") + d("src/add.ts", "export const add = (a, b) => a + b;") + d("tests/clean.test.ts", "sanitizeHtml(x)") + d("docs/a.md", "sanitizeHtml")).join() === "src/clean.ts");
+const reply = "VERDICT: FLAG\n- DEFECT: single pass\nHOSTILE ROW: absent :: javascript: :: java\\nscript:alert(1)\n- `HOSTILE ROW: refused :: - :: ../../x`\nHOSTILE ROW: kept :: a :: b\n";
+const r = x.parseReview("codex", reply);
+say("review", r.reasons.length === 1 && r.reasons[0].startsWith("DEFECT") && !JSON.stringify(r).includes("HOSTILE"));
+say("rows", h.saveHostileRows(RUN, reply) === 2 && h.saveHostileRows(RUN, reply) === 0 && fs.readFileSync(RUN + "/" + h.HOSTILE_ROWS, "utf8") === "absent\tjavascript:\tjava\\nscript:alert(1)\nrefused\t-\t../../x\n");
+say("note", /disclosed, does not cap/.test(h.hostileNote(["src/a.ts"], ["login works"])) && h.hostileNote(["src/a.ts"], ["hostile input: x"]) === null && h.hostileNote([], []) === null);' "$ROOT" "$HI/run" 2>&1)"
+[ "$(grep -c '^ok ' <<< "$o")" = 4 ] && ! grep -q '^NO ' <<< "$o" && ok "hostile input: the finder reads code only, a reviewer's rows are kept once and are never findings, and a change with no table is disclosed without holding the label" || bad "hostile input parts: $o"
+cp "$HI/run/loki-hostile-rows.tsv" "$HI/s/"; o="$(hi t.tsv node whole.js)"; rm -f "$HI/s/loki-hostile-rows.tsv"
+grep -qF 'absent: java\nscript:alert(1)' <<< "$o" && ok "hostile input: Loki runs the reviewer's rows with the table" || bad "hostile input, reviewer rows: $o"
+HR="$T/hostile-repo"; mkdir -p "$HR/.loki/runs/r"; git -C "$HR" init -q -b main; printf 'x\n' > "$HR/a.txt"; git -C "$HR" add a.txt; git -C "$HR" -c user.name=t -c user.email=t@e commit -qm a
+o="$(bun -e '
+const [ROOT, R] = process.argv.slice(1), p = await import(ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), fs = await import("node:fs"), run = R + "/.loki/runs/r";
+fs.writeFileSync(run + "/loki-proof.sh", "true\n"); p.saveRerun(R, run, { exit: 0, seconds: 1, proved: 1, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: {} });
+const had = p.cachedRerun(R, run) !== null; fs.writeFileSync(run + "/loki-hostile-rows.tsv", "absent\tx\ty\n"); console.log(had, p.cachedRerun(R, run) === null);' "$ROOT" "$HR" 2>&1)"
+[ "$o" = "true true" ] && ok "hostile input: rows that came after a result was kept make Loki run the proof again" || bad "hostile input, rows came later: $o"
+
 finish
