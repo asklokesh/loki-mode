@@ -413,7 +413,7 @@ lines = [l for l in text.split("\n") if not l.lstrip().startswith("#")]
 body = "\n".join(lines)
 out = []
 on = re.search(r"^on:\n((?:[ ].*\n)+)", body, re.M).group(1)
-out.append("W1 " + ("ok" if re.findall(r"^  (\w[\w-]*):", on, re.M) == ["workflow_call"] and "pull_request_target" not in body else "bad: " + on))
+out.append("W1 " + ("ok" if re.findall(r"^  (\w[\w-]*):", on, re.M) == ["workflow_call"] and set(re.findall(r"^.*pull_request_target.*$", body, re.M)) == set(re.findall(r"^    if: .*github\.event_name == 'pull_request_target'.*$", body, re.M)) else "bad: " + on))
 def job(name):
     m = re.search(r"^  %s:\n((?:(?:    .*)?\n)+?)(?=^  \w|\Z)" % name, body, re.M)
     return m.group(1) if m else ""
@@ -433,11 +433,20 @@ PY
 for w in W1 W2 W3 W4; do
     line="$(grep "^$w " <<< "$wfres")"
     case "$line" in
-        "$w ok") case "$w" in W1) ok "W1 the reusable workflow's only trigger is workflow_call, and pull_request_target appears nowhere outside comments" ;; W2) ok "W2 nothing by default; the verify job (it runs pull request code) reads only: contents, pull-requests, issues" ;;
+        "$w ok") case "$w" in W1) ok "W1 the reusable workflow's only trigger is workflow_call, and pull_request_target appears outside comments only as an event the verify and report jobs accept" ;; W2) ok "W2 nothing by default; the verify job (it runs pull request code) reads only: contents, pull-requests, issues" ;;
                    W3) ok "W3 the report job holds only checks: write, checks out nothing, reads the result with reseal --from and posts for the event's head sha" ;; W4) ok "W4 no \${{ }} expression inside any run script (values reach scripts through env)" ;; esac ;;
         *) bad "$w ${line:-missing}" ;;
     esac
 done
+# AT: attested statements (#993) and their forge set (#994). The fixture runs a stand-in GitHub and a stand-in Sigstore, signs with the real
+# `loki verify-pr attest` and checks every statement with the real `loki verify` in an empty HOME. This set is part of the one gate, so it runs on every
+# change to the workflow, the signer and the verifier.
+# Planted 2026-12-21, each alone in a committed tree, seen red, restored: the workflow name left out of the identity checks, the event left out, the
+# commit pin left out, the log word not compared with the bundle, a checkout step in the sign job, the head comparison left out of the sign job.
+mkdir -p "$T/at"
+at="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/attest-forge.ts" "$ROOT" "$T/at" 2>&1)"
+while IFS= read -r l; do case "$l" in "PASS "*) ok "AT ${l#PASS }" ;; "FAIL "*) bad "AT ${l#FAIL }" ;; esac; done <<< "$at"
+grep -qx 'FORGE-DONE' <<< "$at" || { bad "AT the forge set did not finish"; tail -15 <<< "$at" | sed 's/^/    | /'; }
 # Q1-Q5: a merge queue waits for the required check on its own commit, so both generated files list merge_group and the reusable workflow and the
 # server file each have a `queue` job that only answers neutral. verify and report keep their pull_request condition.
 qres="$(python3 -I - "$WF" "$SWF" "$PWF" <<'PYQ'
