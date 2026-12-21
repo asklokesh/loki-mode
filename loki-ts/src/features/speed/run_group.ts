@@ -505,7 +505,9 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
   /** Fleet lane 5: the key (kid) whose signature on the remote receipt was accepted when the part landed, and the Hub runner that reported it. */
   signed_by?: { kid: string; runner: string | null } | null;
   /** Fleet lane 10: the repository the part changes, by its name in record.repos; absent for the program's home repository (the record's checkout). */
-  repo?: string }
+  repo?: string;
+  /** Which step of a change across repositories the part is (knowledge/change_order.ts). */
+  phase?: import("../../knowledge/change_order.ts").Phase }
 export interface RecordWave { n: number; parts: Record<string, ProgramPart> }
 export interface AcceptanceLine { /** Set on a check a part adds for itself: the part's id. A line without it is the goal's own. */ part?: string; id: string; text: string; covers: string[]; added_wave: number; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null;
   /** Fleet lane 1: the tree the line was last shown green on (a check run on the integration tree after a merge, or the closing check), and the target base commit merged into it then. */
@@ -548,6 +550,8 @@ export interface ProgramRecord extends MilestoneRecord {
   publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string };
   /** Fleet lane 10: the other repositories this program changes, by name, and the checkout folders the person named with --repo (kept, so a bare start
    *  that continues the program finds them again). Both absent for a program of one repository. */
+  /** The calls between the program's repositories, by its names for them, as last read from their manifests and contracts. */
+  calls?: import("../../knowledge/edges.ts").Edge[];
   repos?: Record<string, ProgramRepo>; repo_folders?: string[];
 }
 export interface Program { path: string; rec: ProgramRecord }

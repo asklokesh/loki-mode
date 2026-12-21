@@ -5,6 +5,7 @@
 //      run branch (roots on HEAD), with the PR base set to that parent branch. The PR itself is the run's own PR stage;
 //   3. a slice that is not VERIFIED or PARTIAL with a PR stops its dependents and only its dependents (independent slices still run), which are recorded SKIPPED with the reason;
 //   4. renderEpicTree prints the epic as a tree of slice, outcome, PR and cost.
+import { isPhase, PHASES, type Phase } from "../knowledge/change_order.ts";
 import type { GhIssue } from "./issues_run.ts";
 import { exitCodeOf, labelCol, partialCostText } from "../engine10/output.ts";
 import { sliceHeadLine } from "../util/run_outputs.ts";
@@ -29,6 +30,8 @@ export interface Slice {
    *  its acceptance needs built together (its lines are proven only with their final trees side by side). */
   repo?: string;
   needs?: string[];
+  /** Program mode, a change of an interface other repositories use: which step of the change order this part is (knowledge/change_order.ts). */
+  phase?: Phase;
 }
 /** Program mode: a goal line the planner dropped, with its written reason. */
 export interface DroppedLine { line: string; reason: string }
@@ -159,7 +162,7 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
     const files = o.files === undefined ? [] : strList(o.files, 50);
     if (!files) return { ok: false, reason: `${o.id}: files must be a list of paths` };
     const listed = Array.isArray(o.files) ? new Set(o.files.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "")).size : 0, dropped = listed - files.length;
-    let prog: Pick<Slice, "lines" | "supersedes" | "seals" | "repo" | "needs"> = {};
+    let prog: Pick<Slice, "lines" | "supersedes" | "seals" | "repo" | "needs" | "phase"> = {};
     if (program) {
       const lines = o.lines === undefined ? [] : strList(o.lines, Infinity);
       if (!lines) return { ok: false, reason: `${o.id}: lines must be a list of goal line ids` };
@@ -169,8 +172,9 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
       if (o.repo !== undefined && o.repo !== null && (typeof o.repo !== "string" || !REPO_NAME_RE.test(o.repo.trim()))) return { ok: false, reason: `${o.id}: repo must be the name of one repository` };
       const needs = o.needs === undefined || o.needs === null ? [] : strList(o.needs, Infinity);
       if (!needs || needs.some((n) => !REPO_NAME_RE.test(n))) return { ok: false, reason: `${o.id}: needs must be a list of repository names` };
+      if (o.phase !== undefined && o.phase !== null && !isPhase(o.phase)) return { ok: false, reason: `${o.id}: phase must be one of ${PHASES.join(", ")}` };
       const repo = typeof o.repo === "string" && o.repo.trim() !== "" ? o.repo.trim() : null;
-      prog = { ...(lines.length ? { lines } : {}), ...(typeof o.supersedes === "string" ? { supersedes: o.supersedes } : {}), ...(seals.length ? { seals } : {}), ...(repo ? { repo } : {}), ...(needs.length ? { needs: [...new Set(needs)] } : {}) };
+      prog = { ...(lines.length ? { lines } : {}), ...(typeof o.supersedes === "string" ? { supersedes: o.supersedes } : {}), ...(seals.length ? { seals } : {}), ...(repo ? { repo } : {}), ...(needs.length ? { needs: [...new Set(needs)] } : {}), ...(isPhase(o.phase) ? { phase: o.phase } : {}) };
     }
     slices.push({ id: o.id, title: oneLine(o.title), acceptance, depends_on: [...new Set(deps)], files, ...(dropped > 0 ? { files_dropped: dropped } : {}), ...prog });
   }
@@ -206,6 +210,10 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
       continue;
     }
     const top = s.depends_on.find((d) => s.depends_on.every((o) => o === d || ancestors.get(d)!.has(o)));
+    if (!top && program) { // a program lands each part on its repository's branch, so a part may wait for two that do not build on each other
+      parent[s.id] = s.depends_on.at(-1)!;
+      continue;
+    }
     if (!top) return { ok: false, reason: `${s.id} depends on ${s.depends_on.join(" and ")}, which are not on one stack; a stacked PR has one base` };
     parent[s.id] = top;
   }
@@ -224,7 +232,9 @@ export const epicTag = (n: number): string => (n > 0 ? `#${n}` : "task");
  *  tests every part must keep green. The record is written by the program driver; the planner only reads it. */
 export interface ProgramWave { wave: number; recordPath: string; mustKeepGreen?: readonly string[];
   /** Fleet lane 10: the repositories the program knows besides this one ("." names this one). Absent or empty: one repository, and the brief is unchanged. */
-  repos?: readonly { name: string; path: string }[] }
+  repos?: readonly { name: string; path: string }[];
+  /** What is known of the calls between them and the order a change follows (knowledge/change_order.ts orderBrief). */
+  order?: readonly string[] }
 /** A repository name a planner may give: a folder or repository name, or owner/name. */
 export const REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99})?$|^\.$/;
 const PLAN_RULES = [
@@ -245,7 +255,7 @@ function programBrief(slug: string, i: GhIssue, outPath: string, p: ProgramWave,
     "Earlier waves are already in the tree: depends_on names only parts of this wave. Give each part ids unique across the program, for example w" + k + "-1.",
     `Use at most ${max} parts in this wave; one part is fine. Each part is a whole run with its own review and proof, so it costs minutes and money: use as few as the goal allows, put points that change the same files in one part, and never plan a part that only writes tests for code another part writes. Prefer parts that can be built at the same time over a chain.`,
     'List in "files" every path the part will write: that list is its write scope. Parts whose lists share no path and that do not depend on each other are built at the same time; a part with an empty list runs alone. A part that writes outside its list is not merged and is built again alone.',
-    ...(p.repos?.length ? [`This program changes several repositories. You are in the home repository, named "."; the others are ${p.repos.map((r) => `"${r.name}" (${r.path})`).join(", ")}. A part changes exactly one repository: give "repo": "<name>" on a part that changes another one, and leave it out for the home repository. Its "files" are paths in that repository. A part may depend on a part in another repository; the dependency lands first. A part whose acceptance can only be checked with several repositories built together (for example a client here and its server there) lists them in "needs": ["<name>", "."]; its lines count only when a check passes with those repositories' final trees side by side. Naming a repository not listed here makes the program ask the person where it is before that part runs.`] : []),
+    ...(p.repos?.length ? [`This program changes several repositories. You are in the home repository, named "."; the others are ${p.repos.map((r) => `"${r.name}" (${r.path})`).join(", ")}. A part changes exactly one repository: give "repo": "<name>" on a part that changes another one, and leave it out for the home repository. Its "files" are paths in that repository. A part may depend on a part in another repository; the dependency lands first. A part whose acceptance can only be checked with several repositories built together (for example a client here and its server there) lists them in "needs": ["<name>", "."]; its lines count only when a check passes with those repositories' final trees side by side. Naming a repository not listed here makes the program ask the person where it is before that part runs.`, ...(p.order ?? [])] : []),
     'Name in "lines" the goal line ids from the record that each part proves. A part that ended FAILED or PARTIAL may be re-scoped as a new part with a new id and "supersedes": "<old id>"; the new part carries every goal line the old one held. Never drop a goal line silently: a line you drop goes in "dropped" with a written reason.',
     "When every goal line is proven, or dropped with a reason, and nothing is left to build, answer complete instead of planning a wave.",
     ...PLAN_RULES,
