@@ -754,6 +754,23 @@ await leg("C7 a lease lost while running (the item was cancelled) tells the run 
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "cancelled", "stays cancelled");
   a.close();
 });
+// Planted defect: commands/queue.ts takeBack: drop the closeStopped line: C7b (the run never ends).
+await leg("C7b a run stopped while its runner was down (#958): the next start writes its end with who stopped it and from where, once, and sends it", async () => {
+  const a = mk({ queue: true }), d = checkout("c7b"), c = cli(a, d), work = await import(join(ROOT, "loki-ts/src/util/runner_work.ts")), id = "e10-20261221T000000Z-down", dir = join(d, ".loki", "runs", id);
+  await c.run(["add", "#1"]);
+  const l = await call(a, "POST", "/v1/queue/lease", { body: { owner: "cli-w", kinds: ["start"], repo: "acme/api" } }), item = l.body.item as { id: string };
+  mkdirSync(dir, { recursive: true });
+  const ev = (seq: number, type: string, data: unknown) => `${JSON.stringify({ v: 1, seq, ts: `2026-12-21T00:00:0${seq}.000Z`, run: id, type, stage: null, data })}\n`;
+  writeFileSync(join(dir, "events.jsonl"), ev(0, "run.started", { started_by: `queue:${item.id}`, provider: "claude", model: "haiku" }) + ev(1, "note", { text: "killed here" }));
+  work.writeHeld(join(d, ".loki"), { item, lease_token: l.body.lease_token });
+  const held = join(d, ".loki", "runner", `${item.id}.held.json`), rec = JSON.parse(readFileSync(held, "utf8")); writeFileSync(held, JSON.stringify({ ...rec, start: "another process" }));
+  await call(a, "POST", `/v1/queue/items/${item.id}/cancel`, { body: { by: "ada", from: "chat" } });
+  const ends = () => readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x)).filter((e) => e.type === "run.completed");
+  await c.run(["work", "--once"]); await c.run(["work", "--once"]);
+  eq(ends().map((e) => [e.seq, e.data.outcome, e.data.stopped_by, e.data.stopped_from, e.data.not_proven]), [[2, "CANCELLED", "ada", "chat", ["run stopped by ada from team chat"]]], "one end, with who stopped it");
+  eq([existsSync(held), c.calls.includes("POST /v1/ingest")], [false, true], "the item is let go and the end is sent");
+  a.close();
+});
 await leg("C8 run with the switch on drains this repository's items through the runner and writes the morning digest", async () => {
   const a = mk({ queue: true }), d = checkout("c8"), c = cli(a, d);
   await c.run(["add", "#1", "#2"]); c.outs.length = 0;

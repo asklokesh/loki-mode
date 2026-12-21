@@ -951,9 +951,22 @@ function answeredByEnv(item: { kind: string; request: Record<string, unknown> | 
   return who ? { LOKI_ANSWERED_BY: JSON.stringify(who) } : {};
 }
 
+/** Writes the end of a held item's run that was stopped while no process of it was left, and marks it to be sent to the Hub. */
+async function closeStopped(d: QueueDeps, item: CpItem, stop: StopOrder, env: NodeJS.ProcessEnv): Promise<void> {
+  const named = /^(?:run|answer):(e10-[A-Za-z0-9-]+)$/.exec(item.ref)?.[1];
+  const at = named ? await work.folderOfRun(d.lokiDir, named, env) : null;
+  const ran = named ? (at ? { runId: named, repoDir: at } : null) : await work.runOfItem(d.lokiDir, item.id, env).catch(() => null);
+  if (!ran) return;
+  const runDir = join(ran.repoDir, ".loki", "runs", ran.runId);
+  try {
+    if (work.endStopped(runDir, ran.runId, stop)) d.err(`loki queue work: ${item.ref} (${item.id}): ${stopWords(stop)} while this runner was not there; its record says so\n`);
+  } catch (e) { d.err(`loki queue work: could not write the end of run ${ran.runId}: ${e instanceof Error ? e.message : String(e)}\n`); }
+  work.noteToShip(d.lokiDir, ran.runId, runDir, ran.repoDir);
+}
+
 /** #955: the items a worker of this folder held when it was killed, for as long as their leases are still this runner's: whatever it left running is ended in
  *  order first, so the run is never worked on twice. An item whose lease is gone is forgotten; the queue gives it out again. */
-async function takeBack(cp: Cp, d: QueueDeps, leaseSec: number, graceMs: number): Promise<{ item: CpItem; lease_token: string }[]> {
+async function takeBack(cp: Cp, d: QueueDeps, leaseSec: number, graceMs: number, env: NodeJS.ProcessEnv): Promise<{ item: CpItem; lease_token: string }[]> {
   const out: { item: CpItem; lease_token: string }[] = [];
   for (const h of work.abandoned<CpItem>(d.lokiDir)) {
     if (h.end) { // finished before the restart: only its end was still to be told
@@ -961,9 +974,12 @@ async function takeBack(cp: Cp, d: QueueDeps, leaseSec: number, graceMs: number)
       if (r.status !== 0 && r.status < 500) work.dropHeld(d.lokiDir, h.item.id);
       continue;
     }
-    if (await work.endLeftover(h, graceMs)) d.err(`loki queue work: ended the run the last worker left running for ${h.item.ref} (${h.item.id})\n`);
     let r: { status: number; body: Record<string, unknown> } = { status: 0, body: {} };
     try { r = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(h.item.id)}/heartbeat`, { lease_token: h.lease_token, lease_seconds: leaseSec }); } catch { /* the Hub did not answer: kept for the next start */ }
+    const stopped = r.status === 409 && r.body.state === "cancelled" ? stopOrderOf(r.body.stop) : null; // #958: stopped while this runner was down: its run still ends with who stopped it
+    if (stopped) try { writeControlFile(work.stopFile(d.lokiDir, h.item.id), "cancel", stopped); } catch { /* a run left alive is ended all the same; its end then names no one */ }
+    if (await work.endLeftover(h, graceMs)) d.err(`loki queue work: ended the run the last worker left running for ${h.item.ref} (${h.item.id})\n`);
+    if (stopped) await closeStopped(d, h.item, stopped, env);
     if (r.status === 200) {
       d.err(`loki queue work: going on with ${h.item.ref} (${h.item.id}), which this runner held when it stopped\n`);
       out.push({ item: h.item, lease_token: h.lease_token });
@@ -1022,7 +1038,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   };
   const hubToken = hubHeaders(o.env, cp.url).authorization?.replace(/^Bearer /, "");
   const ship = (): Promise<string[]> => work.shipPending(d.lokiDir, cp.url, hubToken, o.ci.fetchImpl).catch(() => []);
-  const back = o.task || o.drain ? [] : await takeBack(cp, d, leaseSec, queueKillGraceMs(o.env.LOKI_QUEUE_KILL_GRACE_SEC));
+  const back = o.task || o.drain ? [] : await takeBack(cp, d, leaseSec, queueKillGraceMs(o.env.LOKI_QUEUE_KILL_GRACE_SEC), o.ci.env ?? process.env);
   if (!o.task) await ship();
   try {
     while (!stop.signal.aborted) {

@@ -70,7 +70,7 @@ export async function giveRun(args: readonly string[], env: NodeJS.ProcessEnv = 
   if (!runId) { warn("there is no run to hand over in this folder; start one, or start the goal from the Hub"); return 3; }
   const runDir = join(root, runId);
   const already = readGiven(runDir);
-  if (already) { say(`Run ${runId} already runs on the runner: ${already.run_link}`); return 0; }
+  if (already) { say(await onRunner([runDir], env) ? `Run ${runId} already runs on the runner: ${already.run_link}` : `Run ${runId} was handed to a runner before; what became of it: ${already.run_link}`); return 0; }
   const stuck = await settle(runDir, runId, await commandLinePerson(repoDir, env), 60_000);
   if (stuck !== null) { warn(`${stuck}. Nothing was handed over`); return 1; }
 

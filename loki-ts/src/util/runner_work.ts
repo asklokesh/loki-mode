@@ -9,11 +9,12 @@ import { createPublicKey } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSource, shipRun } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { readEvents } from "../engine10/events.ts";
+import { EventLog, readEvents } from "../engine10/events.ts";
 import { MODEL_PROVIDER_KEY_VARS, providerAuthName, registryCredentialName, secretShapedName, userKeepsName } from "./credential_env.ts";
 import { rawHostId } from "./outbox.ts";
 import { kidOf } from "./receipt_signer.ts";
-import { processStartTime } from "./run_pid.ts";
+import { stopWords, type StopOrder } from "./run_control.ts";
+import { processStartTime, runOwnerAlive } from "./run_pid.ts";
 
 const RUN_ID = /^e10-[A-Za-z0-9-]{1,80}$/;
 const fileOf = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120);
@@ -131,6 +132,20 @@ export async function runOfItem(lokiDir: string, itemId: string, env: NodeJS.Pro
 export function hasAnswer(runDir: string): boolean {
   const last = readEvents(join(runDir, "events.jsonl")).findLast((e) => e.type === "run.completed" || (e.type === "run.resumed" && e.data["answered"] === true));
   return last?.type === "run.resumed";
+}
+
+/** #958: a run that was stopped while its runner was down has no process left that could write its end, so it is written here: stopped, by whom and from
+ *  where. Never over an end the run wrote itself, and never sealed: this runner did not watch the log being written, so it does not vouch for it. True when
+ *  an end was written. */
+export function endStopped(runDir: string, runId: string, stop: StopOrder): boolean {
+  const path = join(runDir, "events.jsonl");
+  if (!existsSync(path) || runOwnerAlive(runDir)) return false;
+  const events = readEvents(path);
+  const last = events.findLast((e) => e.type === "run.started" || e.type === "run.resumed" || e.type === "run.completed");
+  if (!last || last.type === "run.completed") return false;
+  const wall = Math.max(0, (Date.parse(events.at(-1)!.ts) - Date.parse(events[0]!.ts)) / 1000);
+  new EventLog(path, runId).append("run.completed", null, { verdict: "FAILED", cancelled: true, signal: "request", outcome: "CANCELLED", stopped_by: stop.by, stopped_from: stop.from, pr_url: null, not_proven: [stopWords(stop)], cost_usd: null, wall_s: wall });
+  return true;
 }
 
 /** What an item's run was started with, less what a build has no use for: every secret-shaped name except the model's own sign-in, the GitHub token its
