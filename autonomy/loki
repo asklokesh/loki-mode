@@ -556,53 +556,14 @@ _deprecated_alias() {
     # lacks. events/emit.sh creates "$LOKI_DIR/events/pending" as a side effect,
     # which would make a no-session directory suddenly contain .loki and flip the
     # exit code of downstream guards (e.g. cmd_share's "No .loki/ directory"
-    # check). It also removes a bash-vs-bun race for read-only reporters
-    # (cmd_stats sees .loki appear vs Bun seeing it absent). So we only emit
-    # telemetry when .loki already exists; the stderr pointer line is always
-    # printed (modulo the machine-output suppression above). The matching Bun
-    # helper (loki-ts/src/util/deprecated_alias.ts) emits no telemetry, so the
-    # two routes are side-effect consistent.
+    # check). So we only emit telemetry when .loki already exists; the stderr
+    # pointer line is always printed (modulo the machine-output suppression above).
     if [ -d "${LOKI_DIR:-.loki}" ]; then
         emit_event cli_command_deprecated cli alias \
             "from=${old}" \
             "to=${new}" \
             "argv=${*:-}"
     fi
-}
-
-# CLI consolidation (Phase B): kpis is a Bun-only command (Phase K, v7.5.28+).
-# It ships in the Bun runtime (loki-ts) and reuses the canonical cost arithmetic
-# in loki-ts/src/runner/budget.ts (PRICING map + calculateCostFromRecords, the
-# cost single-source-of-truth). It is deliberately NOT reimplemented in bash:
-# a bash port would duplicate that arithmetic and risk drift. On the bash route
-# (LOKI_LEGACY_BASH=1, or a machine without Bun) both the canonical
-# `report kpis` and the deprecated `kpis` alias print this honest requirement
-# message rather than the generic "Unknown command" (which would contradict
-# `loki help` listing kpis). --json yields a structured {"available": false}
-# payload so a machine consumer is not handed prose. Exits 1.
-# Usage: _kpis_bash_unavailable "$@"   (the alias arm prints the pointer first)
-# --json is honored FLAG-ANYWHERE (not just as $1): a machine consumer that
-# passes the suppression flags first -- e.g. `kpis --quiet --json` or `report
-# kpis -q --json` -- must still get the structured {"available": false} payload
-# on stdout, not prose. This mirrors _deprecated_alias_should_suppress, which
-# also scans all of "$@". Exit 1 either way (the bash route never produces KPIs).
-# Copy points at the CANONICAL `loki report kpis` (the deprecated `loki kpis`
-# alias prints its own pointer first, at the alias arm).
-_kpis_bash_unavailable() {
-    local _ka _want_json=""
-    for _ka in "$@"; do
-        if [ "$_ka" = "--json" ]; then
-            _want_json=1
-            break
-        fi
-    done
-    if [ -n "$_want_json" ]; then
-        printf '{"available": false, "reason": "loki report kpis requires the Bun runtime; it is not implemented on the bash (LOKI_LEGACY_BASH) route"}\n'
-    else
-        echo "loki report kpis requires the Bun runtime and is not available on the bash route." >&2
-        echo "Remove LOKI_LEGACY_BASH=1 (or install Bun: https://bun.sh) to use 'loki report kpis'." >&2
-    fi
-    exit 1
 }
 
 # Emit learning signal (non-blocking) - SYN-018
@@ -2537,315 +2498,6 @@ else:
 }
 
 # Session statistics
-cmd_stats() {
-    # v7.6.2 B-13 fix: --help must print help, not render the stats panel.
-    case "${1:-}" in
-        --help|-h|help)
-            echo -e "${BOLD}Loki Mode -- session statistics${NC}"
-            echo ""
-            echo "Usage: loki stats [options]"
-            echo ""
-            echo "Prints session-level statistics: tasks completed, iterations,"
-            echo "tokens used, cost, gate verdicts."
-            echo ""
-            echo "Options:"
-            echo "  --json          JSON output (machine-readable)"
-            echo "  --efficiency    Include cost/token efficiency breakdown"
-            echo "  --help, -h      Show this help and exit"
-            echo ""
-            echo "See also: loki kpis, loki status"
-            return 0
-            ;;
-    esac
-    local show_json=false
-    local show_efficiency=false
-
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --json) show_json=true; shift ;;
-            --efficiency) show_efficiency=true; shift ;;
-            *) echo "Unknown option: $1 (see: loki stats --help)" >&2; return 2 ;;
-        esac
-    done
-
-    if [ ! -d "$LOKI_DIR" ]; then
-        if [ "$show_json" = true ]; then
-            echo '{"error": "No active session"}'
-        else
-            echo -e "${YELLOW}No active session found.${NC}"
-            echo "Start a session with: loki start <prd>"
-        fi
-        return 0
-    fi
-
-    local loki_dir="$LOKI_DIR"
-    local eff_flag="$show_efficiency"
-    local json_flag="$show_json"
-
-    python3 -c "
-import json, os, sys, glob
-
-loki_dir = sys.argv[1]
-show_efficiency = sys.argv[2] == 'true'
-show_json = sys.argv[3] == 'true'
-
-# --- Gather data ---
-
-# Session state (orchestrator)
-phase = 'N/A'
-iteration_count = 0
-orch_file = os.path.join(loki_dir, 'state', 'orchestrator.json')
-if os.path.isfile(orch_file):
-    try:
-        with open(orch_file) as f:
-            orch = json.load(f)
-        phase = orch.get('currentPhase', 'N/A')
-        iteration_count = orch.get('currentIteration', 0)
-    except Exception:
-        pass
-
-# Per-iteration metrics
-eff_dir = os.path.join(loki_dir, 'metrics', 'efficiency')
-iterations = []
-if os.path.isdir(eff_dir):
-    for path in sorted(glob.glob(os.path.join(eff_dir, 'iteration-*.json'))):
-        try:
-            with open(path) as f:
-                iterations.append(json.load(f))
-        except Exception:
-            pass
-
-# If we have iteration files, use their count (more accurate)
-if iterations:
-    iteration_count = max(iteration_count, len(iterations))
-
-total_input = sum(it.get('input_tokens', 0) for it in iterations)
-total_output = sum(it.get('output_tokens', 0) for it in iterations)
-total_tokens = total_input + total_output
-total_cost = sum(it.get('cost_usd', 0) for it in iterations)
-cost_measured = any(it.get('cost_usd') is not None for it in iterations)
-total_duration = sum(it.get('duration_seconds', 0) for it in iterations)
-
-# Budget
-budget_limit = 0
-budget_used = 0
-budget_file = os.path.join(loki_dir, 'metrics', 'budget.json')
-if os.path.isfile(budget_file):
-    try:
-        with open(budget_file) as f:
-            bd = json.load(f)
-        budget_limit = bd.get('budget_limit', 0)
-        budget_used = bd.get('budget_used', 0)
-    except Exception:
-        pass
-
-# Quality gates
-gates_passed = 0
-gates_total = 0
-gates_file = os.path.join(loki_dir, 'state', 'quality-gates.json')
-if os.path.isfile(gates_file):
-    try:
-        with open(gates_file) as f:
-            gates = json.load(f)
-        if isinstance(gates, dict):
-            for k, v in gates.items():
-                if isinstance(v, dict):
-                    gates_total += 1
-                    if v.get('passed') or v.get('status') == 'passed':
-                        gates_passed += 1
-                elif isinstance(v, bool):
-                    gates_total += 1
-                    if v:
-                        gates_passed += 1
-        elif isinstance(gates, list):
-            for g in gates:
-                gates_total += 1
-                if isinstance(g, dict) and (g.get('passed') or g.get('status') == 'passed'):
-                    gates_passed += 1
-                elif g is True:
-                    gates_passed += 1
-    except Exception:
-        pass
-
-# Gate failures
-gate_failures = {}
-gf_file = os.path.join(loki_dir, 'quality', 'gate-failure-count.json')
-if os.path.isfile(gf_file):
-    try:
-        with open(gf_file) as f:
-            gate_failures = json.load(f)
-        if not isinstance(gate_failures, dict):
-            gate_failures = {}
-    except Exception:
-        pass
-
-# Code reviews
-reviews_total = 0
-reviews_approved = 0
-reviews_revision = 0
-quality_dir = os.path.join(loki_dir, 'quality')
-if os.path.isdir(quality_dir):
-    for fname in os.listdir(quality_dir):
-        if not fname.endswith('.json') or fname == 'gate-failure-count.json':
-            continue
-        fpath = os.path.join(quality_dir, fname)
-        try:
-            with open(fpath) as f:
-                rev = json.load(f)
-            if isinstance(rev, dict) and ('verdict' in rev or 'approved' in rev or 'reviewers' in rev):
-                reviews_total += 1
-                verdict = rev.get('verdict', '').lower()
-                if rev.get('approved') or verdict in ('approved', 'approve', 'pass'):
-                    reviews_approved += 1
-                elif verdict in ('revision', 'revise', 'changes_requested', 'reject'):
-                    reviews_revision += 1
-        except Exception:
-            pass
-
-# --- Format duration helper ---
-def fmt_duration(secs):
-    secs = int(secs)
-    if secs < 60:
-        return f'{secs}s'
-    hours = secs // 3600
-    mins = (secs % 3600) // 60
-    secs_rem = secs % 60
-    if hours > 0:
-        return f'{hours}h {mins:02d}m'
-    return f'{mins}m {secs_rem:02d}s'
-
-def fmt_number(n):
-    return f'{n:,}'
-
-# --- JSON output ---
-if show_json:
-    output = {
-        'session': {
-            'iterations': iteration_count,
-            'duration_seconds': total_duration,
-            'phase': phase
-        },
-        'tokens': {
-            'input': total_input,
-            'output': total_output,
-            'total': total_tokens,
-            'cost_usd': round(total_cost, 2)
-        },
-        'quality': {
-            'gates_passed': gates_passed,
-            'gates_total': gates_total,
-            'reviews_total': reviews_total,
-            'reviews_approved': reviews_approved,
-            'reviews_revision': reviews_revision,
-            'gate_failures': gate_failures
-        },
-        'efficiency': {
-            'avg_tokens_per_iteration': round(total_tokens / iteration_count) if iteration_count > 0 else 0,
-            'avg_cost_per_iteration': round(total_cost / iteration_count, 2) if iteration_count > 0 else 0,
-            'avg_duration_per_iteration': round(total_duration / iteration_count, 1) if iteration_count > 0 else 0
-        },
-        'budget': {
-            'used': round(budget_used, 2),
-            'limit': budget_limit,
-            'percent': round((budget_used / budget_limit) * 100, 1) if budget_limit > 0 else 0
-        }
-    }
-    if show_efficiency:
-        output['iterations'] = []
-        for i, it in enumerate(iterations, 1):
-            output['iterations'].append({
-                'number': i,
-                'input_tokens': it.get('input_tokens', 0),
-                'output_tokens': it.get('output_tokens', 0),
-                'cost_usd': round(it.get('cost_usd', 0), 2),
-                'duration_seconds': it.get('duration_seconds', 0)
-            })
-    print(json.dumps(output, indent=2))
-    sys.exit(0)
-
-# --- Text output ---
-print('Loki Mode Session Statistics')
-print('============================')
-print()
-
-# Session
-print('Session')
-print(f'  Iterations completed: {iteration_count}')
-print(f'  Duration: {fmt_duration(total_duration)}')
-print(f'  Current phase: {phase}')
-print()
-
-# Token Usage
-print('Token Usage')
-if iterations:
-    print(f'  Input tokens:  {fmt_number(total_input)}')
-    print(f'  Output tokens: {fmt_number(total_output)}')
-    print(f'  Total tokens:  {fmt_number(total_tokens)}')
-    if cost_measured:
-        print(f'  Estimated cost: \${total_cost:.2f}')
-    else:
-        print('  Estimated cost: unmeasured')
-else:
-    print('  N/A (no iteration metrics found)')
-print()
-
-# Quality Gates
-print('Quality Gates')
-if gates_total > 0:
-    pct = round((gates_passed / gates_total) * 100) if gates_total > 0 else 0
-    print(f'  Gates passed: {gates_passed}/{gates_total} ({pct}%)')
-else:
-    print('  Gates passed: N/A')
-if reviews_total > 0:
-    parts = []
-    if reviews_approved > 0:
-        parts.append(f'{reviews_approved} approved')
-    if reviews_revision > 0:
-        parts.append(f'{reviews_revision} revision requested')
-    detail = ', '.join(parts) if parts else 'N/A'
-    print(f'  Code reviews: {reviews_total} ({detail})')
-if gate_failures:
-    failure_parts = [f'{k} ({v})' for k, v in gate_failures.items() if v > 0]
-    if failure_parts:
-        sep = ', '
-        print(f'  Gate failures: {sep.join(failure_parts)}')
-print()
-
-# Efficiency
-print('Efficiency')
-if iteration_count > 0 and iterations:
-    avg_tokens = round(total_tokens / iteration_count)
-    avg_cost = total_cost / iteration_count
-    avg_dur = total_duration / iteration_count
-    print(f'  Avg tokens/iteration: {fmt_number(avg_tokens)}')
-    print(f'  Avg cost/iteration: \${avg_cost:.2f}')
-    print(f'  Avg duration/iteration: {fmt_duration(avg_dur)}')
-else:
-    print('  N/A (no iteration metrics found)')
-print()
-
-# Budget
-print('Budget')
-if budget_limit > 0:
-    pct = round((budget_used / budget_limit) * 100, 1)
-    print(f'  Used: \${budget_used:.2f} / \${budget_limit:.2f} ({pct}%)')
-elif budget_used > 0:
-    print(f'  Used: \${budget_used:.2f} (no limit set)')
-else:
-    print('  N/A')
-
-# Per-iteration breakdown
-if show_efficiency and iterations:
-    print()
-    print('Per-Iteration Breakdown')
-    for i, it in enumerate(iterations, 1):
-        inp = fmt_number(it.get('input_tokens', 0))
-        out = fmt_number(it.get('output_tokens', 0))
-        cost = it.get('cost_usd', 0)
-        dur = fmt_duration(it.get('duration_seconds', 0))
-        print(f'  #{i:<3} input: {inp:<10} output: {out:<10} cost: \${cost:.2f}  time: {dur}')
-" "$loki_dir" "$eff_flag" "$json_flag"
-}
 
 # Provider management
 cmd_provider() {
@@ -13649,12 +13301,8 @@ main() {
             cmd_next "$@"
             ;;
         stats)
-            # CLI consolidation (Phase A): 'stats' is a deprecated alias of
-            # 'report session'. On the Bun route this arm is never reached
-            # (stats is Bun-native); the matching deprecation lives in
-            # loki-ts/src/commands/stats.ts so both routes behave identically.
-            _deprecated_alias stats "report session" "$@"
-            cmd_report session "$@"
+            echo "loki stats needs the Bun engine (https://bun.sh)." >&2
+            exit 1
             ;;
         dashboard)
             cmd_dashboard "$@"
@@ -13944,16 +13592,6 @@ main() {
             echo "loki verify-pr needs the Bun runtime, and Bun was not found on PATH." >&2
             echo "Install Bun (https://bun.sh), or in GitHub Actions add oven-sh/setup-bun before loki." >&2
             exit 2
-            ;;
-        kpis)
-            # CLI consolidation (Phase B): `kpis` is a deprecated alias of the
-            # canonical `report kpis`. Emit the one-line pointer (suppressed
-            # under --json/-q/--quiet by _deprecated_alias), then print the
-            # honest Bun-requirement message via the shared helper. On a machine
-            # WITH Bun, bin/loki routes `kpis` to the Bun runtime before this arm
-            # is ever reached; this arm is the LOKI_LEGACY_BASH / no-Bun path.
-            _deprecated_alias kpis "report kpis" "$@"
-            _kpis_bash_unavailable "$@"
             ;;
         help|--help|-h)
             # CLI consolidation (Phase A): `loki help aliases` prints the full
@@ -15565,9 +15203,8 @@ except Exception as e:
         economics)
             # v7.6.6 B-3d fix: previously only read .loki/memory/token_economics.json
             # which is rarely written by current sessions, so users saw
-            # "No token economics data" while `loki kpis` correctly read
-            # .loki/metrics/efficiency/iter-*.json. Unify: prefer the
-            # canonical kpis source; fall back to the legacy file for
+            # "No token economics data" while .loki/metrics/efficiency/iter-*.json
+            # held it. Prefer that source; fall back to the legacy file for
             # backward compat with pre-v7.6.6 sessions.
             # v7.7.7 fix: also check iteration-*.json (the canonical filename)
             # in addition to iter-*.json. Use a portable glob check (no compgen)
@@ -19193,24 +18830,20 @@ for ev, props in s["events"].items():
     esac
 }
 
-# loki trust: the trust trajectory from the signed receipts Loki 10 seals at
-# .loki/runs/<run id>/receipt.json. One implementation, loki-ts/src/commands/
+# loki trust: the per-path record behind an earned merge. One implementation, loki-ts/src/commands/
 # trust.ts; this arm only hands off to the Bun CLI (bin/loki is the normal
 # route; this covers 'loki help trust' and a direct bash invocation).
 cmd_trust() {
     case "${1:-}" in
         --help|-h|help)
-            echo -e "${BOLD}loki trust${NC} - Trust trajectory from your run receipts"
+            echo -e "${BOLD}loki trust${NC} - The per-path record behind an earned merge"
             echo ""
             echo "Usage: loki trust [--json | --check | --help]"
             echo ""
-            echo "Reads .loki/runs/<run id>/receipt.json and shows run labels over"
-            echo "time (all receipts and the last 10), the VERIFIED rate and check"
-            echo "pass rate trend, checks passed, and recorded cost. Runs that"
-            echo "stopped before seal have no receipt and are not counted. With"
-            echo "fewer than 2 receipts it prints 'not enough history yet' rather"
-            echo "than a fabricated trend. Autonomy advice is advisory and never"
-            echo "writes the policy file. Needs the Bun runtime."
+            echo "Per path: VERIFIED receipts whose pull request merged, and reverts."
+            echo "--check reads paths from standard input and prints the merge gate's"
+            echo "decision for each. How often Loki's changes held: loki report scorecard."
+            echo "Needs the Bun runtime."
             return 0
             ;;
     esac
@@ -19684,7 +19317,7 @@ COST_SCRIPT
 # Fetch and display Prometheus metrics from dashboard
 # `loki metrics` / `loki report metrics`: the session productivity report read the legacy loop's files (checkpoint index,
 # autonomy-state.json, state/agents.json, queue/*.json, efficiency/*.json), none of which a Loki 10 run writes. The Loki 10
-# figures are `loki report kpis` (runs, verdicts, cost) and `loki runs`; the Prometheus text from the Hub stays here.
+# figures are `loki report scorecard` and `loki runs`; the Prometheus text from the Hub stays here.
 cmd_metrics() {
     case "${1:-}" in
         prometheus)
@@ -19714,11 +19347,11 @@ cmd_metrics() {
             ;;
         --help|-h)
             echo "Usage: loki metrics prometheus   (Prometheus text from the Control Plane, GET /v1/metrics)"
-            echo "The session productivity report is removed; run figures: loki report kpis, loki runs."
+            echo "The session productivity report is removed; what became of changes: loki report scorecard; runs: loki runs."
             exit 0
             ;;
     esac
-    echo "loki metrics: the session productivity report read the removed legacy loop's state files and is removed. Run figures: loki report kpis (runs, verdicts, cost), loki runs; Prometheus text: loki metrics prometheus." >&2
+    echo "loki metrics: the session productivity report read the removed legacy loop's state files and is removed. What became of changes: loki report scorecard; runs: loki runs; Prometheus text: loki metrics prometheus." >&2
     exit 2
 }
 
@@ -21994,68 +21627,38 @@ cmd_canary() {
     python3 "$tool" "$@"
 }
 
-# loki outcomes: what happened to the work AFTER the receipt was written.
-#
-# Every competing agent reports VOLUME. Factory AI's analytics expose files
-# edited, lines modified, commits, PRs created, tokens and DAU -- and no defect
-# rate, no revert rate, no change-failure rate; their own telemetry doc leaves
-# outcome correlation to the customer. Devin's security page concedes the agent
-# "can still experience hallucinations, introduce bugs into code" and points at
-# your existing review. Both can prove the agent was BUSY. Neither shows it was
-# RIGHT. This answers the other question, from local git history alone.
-#
-# It reports UNKNOWN far more often than it reports a number, and that is the
-# feature. See autonomy/lib/outcome_ledger.py for the anchor gate and the
-# measured evidence behind it.
+# loki outcomes: the Control Plane accuracy ledger (LOKI_OUTCOMES_SOURCE=control, loki-ts trust.ts runOutcomesControl), its owner corrections, and the
+# canary workflow. The ledger computed from local commits is replaced by `loki report scorecard`, which counts changes and what became of them.
 cmd_outcomes() {
     if [ "${1:-}" = "canary" ]; then
         shift
         cmd_canary "$@"
         return $?
     fi
-    local lib="${_LOKI_SCRIPT_DIR}/lib/outcome_ledger.py"
-    if [ ! -f "$lib" ]; then
-        echo "outcome ledger is not installed at $lib" >&2
-        return 2
-    fi
     case "${1:-}" in
         --help|-h|help)
-            echo -e "${BOLD}loki outcomes${NC} - did the work turn out to be RIGHT, not just that it happened"
+            echo -e "${BOLD}loki outcomes${NC} - the Control Plane's accuracy ledger"
             echo ""
-            echo "Usage: loki outcomes [--json] [--run-id <id>]"
+            echo "Usage: LOKI_OUTCOMES_SOURCE=control loki outcomes [--json]"
+            echo "       LOKI_OUTCOMES_SOURCE=control loki outcomes override <pull request URL> --reverted|--not-reverted|--clear --reason TEXT"
             echo "       loki outcomes canary <command> [options]"
             echo ""
-            echo "Follows each run receipt (.loki/runs) past the moment it was sealed and"
-            echo "reports, from local git only: was it reverted, did its lines survive,"
-            echo "how much was reworked, and the change-failure rate across receipts."
-            echo ""
-            echo "A receipt is measured ONLY when base..head re-derives to its diff_sha256"
-            echo "and head is reachable from HEAD. Everything else reads UNKNOWN with a named reason -- never 0,"
-            echo "never a pass. Read-only: it never writes to the repo it analyses."
-            echo ""
-            echo "'loki outcomes canary' runs the local plan, record, evaluate, receipt,"
-            echo "and verify workflow; each step retains its explicit opt-in gate."
+            echo "What became of the changes Loki labelled in a repository, with no Control Plane: loki report scorecard"
             return 0
             ;;
     esac
-    # D3: LOKI_OUTCOMES_SOURCE=control reads the Control Plane accuracy ledger (loki-ts trust.ts runOutcomesControl) for a bare
-    # `loki outcomes` or `loki outcomes --json`. Exit 69 means no ledger (one stderr line), and the local ledger below runs exactly as
-    # without the switch. Unset, nothing here runs.
-    # `loki outcomes override ...` (an owner correction in the Control Plane ledger) goes the same way and never falls back to the local ledger.
     if [ "${LOKI_OUTCOMES_SOURCE:-}" = "control" ] && { [ $# -eq 0 ] || [ "${1:-}" = "override" ] || { [ $# -eq 1 ] && [ "$1" = "--json" ]; }; }; then
         local _oc_cli="$SKILL_DIR/loki-ts/dist/loki.js" _oc_rc=0
         [ -f "$_oc_cli" ] || _oc_cli="$SKILL_DIR/loki-ts/src/cli.ts"
         if command -v bun >/dev/null 2>&1; then
             bun --no-env-file --config=/dev/null "$_oc_cli" outcomes "$@" || _oc_rc=$?
-            [ "$_oc_rc" -eq 69 ] && [ "${1:-}" != "override" ] || return "$_oc_rc"
-        elif [ "${1:-}" = "override" ]; then
-            echo "loki outcomes override: needs bun; nothing recorded" >&2
-            return 1
+            [ "$_oc_rc" -eq 69 ] || return "$_oc_rc"
         else
-            echo "loki outcomes: LOKI_OUTCOMES_SOURCE=control needs bun; printing the local ledger" >&2
+            echo "loki outcomes: LOKI_OUTCOMES_SOURCE=control needs bun; nothing was read" >&2
         fi
     fi
-    LOKI_DIR="${LOKI_DIR:-.loki}" python3 "$lib" "$@"
+    echo "loki outcomes: the local ledger was removed. Use: loki report scorecard" >&2
+    return 2
 }
 
 # loki control -- D56 control plane (on by default). The live route is the Bun CLI
@@ -23899,7 +23502,7 @@ _test_gen_bats() {
 # Session report generator (v6.27.0)
 # CLI consolidation (Phase A): `report` noun dispatcher.
 # Groups the read-only reporting cluster under one noun:
-#   report session  -> cmd_stats       (session statistics)
+#   report scorecard -> loki-ts/src/metrics/scorecard.ts, routed by bin/loki
 #   report metrics  -> cmd_metrics     (productivity report)
 #   report cost     -> cmd_cost        (cost + budget view)
 #   report export   -> cmd_export      (session data export)
@@ -23913,46 +23516,9 @@ _test_gen_bats() {
 # is emitted at the alias dispatch arm (main()), never here, so `report <sub>`
 # stays clean.
 cmd_report() {
-    # CLI consolidation (Phase B): `report kpis` is the canonical KPI snapshot
-    # entry. kpis is Bun-only; on a machine WITH Bun, bin/loki two-token-routes
-    # `report kpis` (flag-anywhere) to the Bun runtime before this function is
-    # reached. This is the bash-route (LOKI_LEGACY_BASH / no-Bun) path: print
-    # the honest requirement message, NO deprecation pointer (this IS the
-    # canonical form), exit 1. `kpis` is the report subcommand ONLY when it is the
-    # FIRST non-flag token after `report` (so `report kpis --json` and `report
-    # --json kpis` both route here, mirroring the bin/loki + Bun cli.ts routing),
-    # NOT when it appears anywhere. A `kpis` token that is a positional VALUE of a
-    # different report subcommand -- e.g. `report export json kpis`, where `kpis`
-    # is the export OUTPUT FILENAME -- must NOT be hijacked; it falls through to
-    # the export arm below and behaves exactly as on main (v7.31.0): exit 0, file
-    # `kpis` created. Only the subcommand token is stripped before forwarding to
-    # the helper; flags (e.g. --json) are passed through so it still emits the
-    # structured machine payload.
-    local _report_first_sub="" _kpis_args=() _dropped_kpis=""
-    local _a
-    for _a in "$@"; do
-        case "$_a" in
-            -*) _kpis_args+=("$_a") ;;
-            *)
-                if [ -z "$_report_first_sub" ]; then
-                    _report_first_sub="$_a"
-                    # Drop only the subcommand token itself, once.
-                    if [ "$_a" = "kpis" ]; then
-                        _dropped_kpis=1
-                        continue
-                    fi
-                fi
-                _kpis_args+=("$_a")
-                ;;
-        esac
-    done
-    if [ -n "$_dropped_kpis" ]; then
-        # ${arr[@]:-} guards the empty-array expansion under `set -u` on the
-        # bare `report kpis` case (no extra flags) for older bash (3.2/4.2).
-        _kpis_bash_unavailable "${_kpis_args[@]:-}"
-    fi
     case "${1:-}" in
-        session)  shift; cmd_stats "$@";   return $? ;;
+        scorecard) echo "loki report scorecard needs the Bun engine (https://bun.sh)." >&2; return 1 ;;
+        session|kpis) echo "loki report $1 was removed: it read files Loki no longer writes. Use: loki report scorecard" >&2; return 2 ;;
         metrics)  shift; cmd_metrics "$@"; return $? ;;
         cost)     shift; cmd_cost "$@";    return $? ;;
         export)   shift; cmd_export "$@";  return $? ;;
@@ -24026,8 +23592,8 @@ cmd_report_legacy() {
         --help|-h|help) ;;
         *) echo "loki report: the session report read the removed legacy loop's state files, which Loki 10 does not write." >&2 ;;
     esac
-    echo "For one run: loki status, loki receipt show <run id>. Across runs: loki receipt list, loki report kpis." >&2
-    echo "Subcommands: kpis, session, metrics, cost, export, release-notes." >&2
+    echo "For one run: loki status, loki receipt show <run id>. Across runs: loki receipt list, loki report scorecard." >&2
+    echo "Subcommands: scorecard, metrics, cost, export, release-notes." >&2
     return 2
 }
 

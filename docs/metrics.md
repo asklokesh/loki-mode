@@ -1,5 +1,39 @@
 # Metrics Guide
 
+## Scorecard
+
+```bash
+loki report scorecard                 # this repository
+loki report scorecard --all --json    # every repository on this machine that Loki worked in
+loki report scorecard --sample 40     # 40 closed changes with their links, to check by hand
+```
+
+One unit: a pull request Loki opened and labelled, and that has closed. For all changes and for each kind (documents, tests, dependencies, schema, user
+interface, code) it shows:
+
+- per label: merged as delivered, edited first, not merged, reverted, checks that failed after the merge, rolled back or linked to an incident;
+- how many stayed: merged, and 14 days passed with no revert, rollback or incident. Younger ones are "too early to say";
+- wrong holds: a change held below VERIFIED that people merged as delivered and that stayed;
+- cost per change that stayed, questions per change and minutes to an answer;
+- the revert rate with its upper 95% bound, beside the revert rate of the changes people merged in the same repository over the same time.
+
+"Not shown worse than the human baseline" is written only when that upper bound is at or below the human rate, and the human rate comes from at least 100
+changes. With a human rate of 2%, that takes about 150 changes with no revert. How many outcomes could be read is always shown.
+
+### What it replaces
+
+Four reports counted different things (iterations, runs, receipts, commits) and gave different answers to how much was verified. Each thing a person could
+read from them, and where it is now:
+
+| Report, removed | What it showed | Now |
+|---|---|---|
+| `loki report kpis` | approval and unanimous rates of a review council; iterations, tokens and cost of the current folder | nothing writes council votes any more; cost per change is in the scorecard, tokens per run in `loki stats --outcomes` |
+| `loki report session` (`loki stats`) | gates passed, reviews approved, tokens and cost of a session | nothing writes gate or review files any more; per run in `loki stats --outcomes` |
+| `loki trust` (the trajectory) | labels over time, VERIFIED rate, check pass rate, cost | labels and what became of them in the scorecard; `loki trust` keeps the per-path record the merge gate reads |
+| `loki outcomes` (the local ledger) | reverts, surviving lines and a change-failure rate from local commits | reverts, rollbacks and incidents per label in the scorecard; the Control Plane ledger stays under `LOKI_OUTCOMES_SOURCE=control` |
+
+## Prometheus metrics
+
 Prometheus text metrics for one repository's Loki runs, served by the Control
 Plane (the Hub).
 

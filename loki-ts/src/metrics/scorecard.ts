@@ -8,7 +8,7 @@ import { readEvents } from "../engine10/events.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { productionPolicy } from "../ship/targets.ts";
 import { categoryOf, type Category } from "../ship/change.ts";
-import { outcomeRows, outcomeWords, refreshOutcomes } from "../util/receipt_record.ts";
+import { deliveredHeadOf, outcomeRows, outcomeWords, refreshOutcomes } from "../util/receipt_record.ts";
 import { listRuns, registeredCheckouts, repoId, type RunEnd, type RunOutcome, type RunStart } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
@@ -72,11 +72,14 @@ const stayedOf = (o: RunOutcome, now: number): boolean | null => {
 };
 
 /** One row per closed, labelled pull request, and how many closed or unread ones there are, so what was not read is visible. */
-export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<{ rows: CardRow[]; unread: number; open: number } | null> {
+export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<{ rows: CardRow[]; unread: number; open: number; loki: { shas: Set<string>; prs: Set<number> } } | null> {
   const rec = await outcomeRows(repoDir, env);
   if (!rec) return null;
   const all = listRuns(rec.dir);
-  const out = { rows: [] as CardRow[], unread: 0, open: 0 };
+  // every change of Loki's, read or not, so none of them is counted as a person's
+  const heads = all.flatMap((r) => deliveredHeadOf(rec.dir, r) ?? []);
+  const merged = rec.rows.flatMap((r) => [r.outcome?.merge_sha, r.outcome?.final_head]).filter((s): s is string => typeof s === "string");
+  const out = { rows: [] as CardRow[], unread: 0, open: 0, loki: { shas: new Set([...heads, ...merged]), prs: new Set(rec.rows.map((r) => r.pr)) } };
   for (const row of rec.rows) {
     const o = row.outcome;
     if (!o) {
@@ -110,7 +113,7 @@ export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process
 export interface HumanChange { sha: string; at: string; category: Category; reverted: boolean }
 /** The changes people merged into the default branch since a time, from its first-parent history: Loki's own merges and the reverts themselves left out.
  *  A change is reverted when a later commit names it ("This reverts commit <sha>", or `Revert "<subject>"`). */
-export function humanChanges(repoDir: string, since: string, loki: ReadonlySet<string>): HumanChange[] {
+export function humanChanges(repoDir: string, since: string, loki: { shas: ReadonlySet<string>; prs: ReadonlySet<number> }): HumanChange[] {
   let ref = "HEAD";
   try {
     ref = safeGit(repoDir, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"]).trim() || "HEAD";
@@ -125,7 +128,8 @@ export function humanChanges(repoDir: string, since: string, loki: ReadonlySet<s
   const named = new Set(commits.flatMap((c) => [...`${c.subject}\n${c.body}`.matchAll(/This reverts commit ([0-9a-f]{7,64})/g)].map((m) => m[1]!)));
   const titles = new Set(commits.flatMap((c) => /^Revert "(.+)"/.exec(c.subject)?.[1] ?? []));
   const isRevert = (c: (typeof commits)[number]): boolean => /^Revert "/.test(c.subject) || /This reverts commit/.test(c.body);
-  const byLoki = (c: (typeof commits)[number]): boolean => loki.has(c.sha) || /^Loki-Run:/m.test(c.body);
+  const prOf = (subject: string): number => Number(/\(#(\d+)\)\s*$|^Merge pull request #(\d+)\b/.exec(subject)?.slice(1).find(Boolean) ?? 0);
+  const byLoki = (c: (typeof commits)[number]): boolean => loki.shas.has(c.sha) || loki.prs.has(prOf(c.subject)) || /^Loki-Run:/m.test(c.body);
   return commits.filter((c) => c.names.length && !isRevert(c) && !byLoki(c)).map((c) => ({ sha: c.sha, at: c.at, category: categoryOf(c.names), reverted: titles.has(c.subject) || [...named].some((n) => c.sha.startsWith(n)) }));
 }
 
@@ -230,9 +234,8 @@ export function cardLine(category: CardLine["category"], rows: readonly CardRow[
 export async function scorecard(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<(Scorecard & { rows: CardRow[] }) | null> {
   const got = await cardRows(repoDir, env, now);
   if (!got) return null;
-  const { rows, unread, open } = got;
+  const { rows, unread, open, loki } = got;
   const since = rows.map((r) => r.outcome.merged_at ?? r.outcome.read_at).sort()[0] ?? null;
-  const loki = new Set(rows.flatMap((r) => [r.outcome.merge_sha, r.outcome.final_head, r.outcome.delivered_head].filter((s): s is string => typeof s === "string")));
   const old = (h: HumanChange): boolean => h.reverted || now.getTime() - Date.parse(h.at) >= STAY_DAYS * DAY_MS; // counted by the same rule as Loki's
   const human = since ? humanChanges(repoDir, since, loki).filter(old) : [];
   const allowed = (() => {

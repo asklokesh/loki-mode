@@ -606,7 +606,7 @@ export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => bo
 // the pass prints one stderr line. The refresh state (clocks, backlog, backoff) lives in the server process: two server processes on one store
 // each run their own pass, so the GitHub calls double; the values stay consistent, because every revert write is guarded in SQL. Text from GitHub is only matched by fixed regexes: no title, body,
 // branch or author is stored, printed or passed to a shell (gh runs with a fixed argv and no shell).
-// Revert rules, ported from autonomy/lib/outcome_ledger.py detect_revert: (1) trailer: a commit on the default branch whose message carries
+// Revert rules: (1) trailer: a commit on the default branch whose message carries
 // git's own trailer line "This reverts commit <sha>." for the pull request's merge commit (stricter than detect_revert's --fixed-strings grep,
 // which also matched the phrase inside a changelog or a quoted line);
 // (2) revert_pr: a MERGED pull request of the same repo whose body says "Reverts owner/name#N" (GitHub's Revert button text; detect_revert has no

@@ -134,7 +134,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   // ---- Bun-native (loki-ts dispatcher) ----
   cmd("version", "HIDE", "bun", "Show version", "Bun-native, no legacy dependency", { aliases: ["--version", "-v"] }),
   cmd("status", "KEEP", "both", "Show the current run, and what the next loki start will do with an interrupted one", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json", evidence: suite("repo-record, 11.213.0 tree: status in one folder names the live run in another") }),
-  cmd("stats", "HIDE", "bun", "Session statistics (alias of report session)", "Deprecated alias; use report session", { flags: [json, bool("--efficiency", "Token and cost efficiency")] }),
+  cmd("stats", "HIDE", "bun", "Run statistics: --outcomes for this repository's runs, --metering for usage per period", "Numbers per run; what became of changes is report scorecard", { flags: [json, bool("--outcomes", "Cost per VERIFIED run, first-pass rate, sessions and wall time of this repository's runs"), bool("--metering", "Usage per organisation, team, repository or change, from the Control Plane")] }),
   cmd("doctor", "KEEP", "both", "System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes)", "Core onboarding gate", { flags: [json, bool("--fix", "Apply safe fixes; with --repo, build or refresh the repo profile"), bool("--yes", "With --fix: run the claude install and login without asking"), bool("--airgap", "Air-gapped check"), bool("--repo", "Print the repo profile and readiness score"), bool("--requirements", "Requirements per execution path")], example: "loki doctor --json", evidence: suite("cli-entrypoints and repo-record, 11.213.0 tree: doctor --json is valid JSON; doctor prints the record section") }),
   cmd("provider", "FOLD", "both", "Show, list or set the AI provider", "Provider-agnostic core", { migrate: "loki config set provider NAME",
     subcommands: [
@@ -217,7 +217,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("runs", "FOLD", "bun", "List runs across registered projects; --remote lists this repository's Loki pull requests with each receipt's verdict and trust", "R100-008: one list over the loki projects registry", { migrate: "loki status", flags: [json, bool("--remote", "This repository's Loki pull requests on GitHub, each receipt verified, unchecked or unverified; refreshes this machine's run record"), bool("--outcomes", "What happened to this repository's Loki pull requests after delivery: merged as delivered or edited, closed, reverted, checks (reads GitHub first unless --no-refresh)"), bool("--no-refresh", "With --outcomes: print only what the record holds, no GitHub read"), { name: "--compare", type: "enum", values: ["knowledge", "outcomes"], desc: "This repository's recorded runs with and without shared knowledge or the earlier-outcomes block: finish rate, cost, time, fix rounds; says when there are too few runs" }] }),
   cmd("intent", "FOLD", "bun", "Show a past run's intent card", "Read-only intent view", { migrate: "loki status <run>", subcommands: [sub("show", "Print the intent card and answer", { positionals: [runId] })] }),
-  cmd("kpis", "HIDE", "bun", "KPI snapshot (alias of report kpis)", "Bun-native KPI report", { flags: [json, str("--since", "<Nd|YYYY-MM-DD>", "Limit iteration totals to a window")] }),
+  cmd("kpis", "REMOVED", "bash", "KPI snapshot", "It read council and iteration files nothing writes; one of the four reports the scorecard replaces", { migrate: "Use: loki report scorecard" }),
   cmd("improve", "HIDE", "bun", "Why runs fail, where each cause is fixed, and a counted improvement loop (causes, why, loop, mark, agreement, export)", "New: no command owns cross-run failure causes; stats --outcomes owns numbers per run, lessons owns PR lessons", {
     evidence: suite("outcome-metrics, 11.213.0 tree: loki improve --json prints the causes schema"),
     flags: [json, bool("--detail", "Add the rule, layer, confidence and evidence"), str("--since", "<30d|12h|YYYY-MM-DD>", "Only runs since then")],
@@ -232,10 +232,9 @@ export const REGISTRY: readonly CmdSpec[] = [
         subcommands: [sub("allow", "Allow export for this checkout from now on"), sub("deny", "Stop export for this checkout")] }),
     ],
   }),
-  cmd("report", "HIDE", "both", "Reporting: kpis, session, metrics, cost, export, share, dogfood, release-notes", "Mixed route; only kpis is Bun", {
+  cmd("report", "HIDE", "both", "Reporting: scorecard, metrics, cost, export, share, release-notes", "Mixed route; only scorecard is Bun", {
     subcommands: [
-      sub("kpis", "Canonical KPI snapshot", { flags: [json, str("--since", "<Nd|YYYY-MM-DD>", "Limit iteration totals to a window")] }),
-      sub("session", "Session report", { flags: [bool("--efficiency", "Token and cost stats")] }),
+      sub("scorecard", "What became of the changes Loki labelled, by kind, beside the changes people made here", { flags: [json, bool("--all", "Every repository on this machine that Loki worked in"), bool("--no-refresh", "Do not read the code host first"), str("--sample", "<n>", "List closed changes with their links, to check by hand")] }),
       sub("metrics", "Metrics report"),
       sub("cost", "Cost report"),
       sub("export", "Export session", { positionals: [{ name: "format", type: "enum", values: ["json", "markdown", "csv", "timeline", "vibe-kanban"] }] }),
@@ -243,7 +242,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("release-notes", "Changes in a <from>..<to> range", { flags: [str("--format", "<text|json>", "Output format")] }),
     ],
   }),
-  cmd("trust", "FOLD", "both", "Trust trajectory from run receipts: labels over time, VERIFIED rate, check pass rate, cost", "Trust trajectory surface", { migrate: "loki status --json", flags: [bool("--json", "Print the trust trajectory as JSON")] }),
+  cmd("trust", "FOLD", "both", "The per-path record behind an earned merge", "The merge gate asks trust --check", { migrate: "loki report scorecard", flags: [bool("--json", "Print the record as JSON"), bool("--check", "Read paths from standard input and print the earned-merge decision for each")] }),
   cmd("crash", "HIDE", "both", "Inspect or submit scrubbed crash reports", "Local-only crash plumbing", {
     subcommands: [sub("list", "List stored crash reports"), sub("show", "Show one scrubbed crash report"), sub("submit", "Submit a scrubbed crash report"),sub("help", "Show crash usage")],
   }),
@@ -380,7 +379,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("migrate", "FOLD", "bash", "Legacy migration", "Superseded by modernize", { migrate: "loki \"modernize <what> to <target>\"" }),
   cmd("dogfood", "REMOVED", "bash", "Dogfood run", "Legacy engine", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("steer", "FOLD", "bash", "Nudge a running build", "Session control", { migrate: "loki chat --attach" }),
-  cmd("outcomes", "HIDE", "bash", "Outcome analytics: revert, survival and change-failure per receipt; canary {plan,record,evaluate,receipt,verify}", "Live: lib/outcome_ledger.py via cmd_outcomes; documented for self-hosted operators"),
+  cmd("outcomes", "HIDE", "bash", "The Control Plane accuracy ledger (LOKI_OUTCOMES_SOURCE=control) and its owner corrections; canary {plan,record,evaluate,receipt,verify}", "The local ledger is replaced by report scorecard"),
   cmd("worktree", "REMOVED", "bash", "Worktree management", "Legacy parallel mode", { aliases: ["wt"], migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("checkpoint", "FOLD", "bash", "Legacy checkpoints", "Legacy engine", { aliases: ["cp"], migrate: "loki undo" }),
   cmd("analyze", "REMOVED", "bash", "Codebase analysis", "Legacy analyze flow", { migrate: "Use: loki start \"<goal>\"" }),
@@ -429,6 +428,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("A CLI reporting to a remote Hub", "live", "LOKI_CONTROL_URL, LOKI_CONTROL_TOKEN; loki control backfill", CONTROL_UI),
   hub("The signed record of a piece of work: its runs, decisions, deploys and approvals", "live", "GET /v1/changes/:id", CONTROL_UI),
   hub("One Hub per machine on 127.0.0.1:47821; an older one is replaced", "live", "loki control serve", suite("Loki's own command tests, at 11.213.0")),
+  hub("The deploys, checks and rollbacks of each environment, and the scorecard, as data", "live", "GET /v1/ship/history, /v1/ship/scorecard (loopback bind; the records of this machine)", codeOnly("New. Tested with rehearsed deploys only, and no page shows it yet.")),
   hub("Work queue that workers lease from, and campaigns", "prev", "LOKI_QUEUE=control on the Hub", CONTROL_UI),
   hub("Organisations, roles, scoped tokens and the audit list", "prev", "LOKI_TENANCY=1 on the Hub", CONTROL_UI),
   hub("Did merged changes last", "prev", "LOKI_CP_ACCURACY=1 on the Hub", NO_EVIDENCE),
@@ -478,6 +478,16 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Compare recorded runs with and without shared knowledge or the earlier-outcomes block; pair two runs of one issue", "loki runs --compare knowledge|outcomes; LOKI_COMPARE_ID", NO_EVIDENCE),
   feat("Knowledge in its own pull request", "loki.yaml knowledge.delivery: separate-pr", NO_EVIDENCE, "prev"),
   feat("Accept a held review question, or answer it in words", "loki answer <run> --accept, --text", NO_EVIDENCE),
+  feat("Preview, staging and production of each target, with what is in each, who said yes, and a refusal for each missing step", "loki deploy environments, to, yes, history", codeOnly("new; shown by a rehearsal on this machine only, no real target has been deployed to")),
+  feat("Secrets typed into a form, encrypted, given only to the step that needs them, with that step's output masked", "loki deploy secrets", codeOnly("new; shown with made-up values only")),
+  feat("A change that touches production data, sign-in, payments, personal data, infrastructure or permissions waits for a named approver", "loki deploy holds, approve; production.approvers in .loki/policies.json", codeOnly("new; one planted change per class is held in a test, no real change yet")),
+  feat("A schema change and its reversal run on a copy of the data before the change touches an environment", "loki deploy to", codeOnly("new; shown on a rehearsal database only, never on a real Postgres")),
+  feat("Rollback puts back the earlier build and its data", "loki deploy rollback", codeOnly("new; shown on a rehearsal only")),
+  feat("Production through your own pipeline, started and watched with a short-lived credential", "production.targets with provider pipeline", codeOnly("new; shown against a stand-in for the GitHub CLI only")),
+  feat("After a deploy: health, read-only scripts against the live address, an error watch, and accept, hold or roll back", "loki deploy to", codeOnly("new; shown against an app on this machine only")),
+  feat("A database for staging and production from one provider, its address kept in the secrets store", "loki deploy database create", codeOnly("new; the provider's calls are checked against a stand-in, no real database has been created")),
+  feat("Which kinds of VERIFIED change may merge without a reviewer, enforced by your branch rule", "loki merge policy", codeOnly("new; no repository uses it yet")),
+  feat("What became of the changes Loki labelled, by kind, beside the changes people made in the same repository", "loki report scorecard", codeOnly("new; no outside repository has been scored and no rows have been checked by hand")),
   feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
 ];
 
