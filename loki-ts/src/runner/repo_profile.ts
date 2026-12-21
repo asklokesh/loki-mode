@@ -415,13 +415,16 @@ const UI_DEPS = ["react-dom", "vue", "svelte", "@angular/core", "next", "nuxt", 
 const MAX_MODEL_PACKAGES = 200;
 const ORCHESTRATOR = /\b(nx|turbo|lerna|run-many|wsrun|ultra)\b|\bpnpm\b[^&|;]*\s(-r|--recursive|--filter|-F)\b|\byarn workspaces\b|\bnpm\b[^&|;]*\s(--workspaces|-ws)\b/;
 type RawCmd = { cmd: string; cwd: string; cite: string[] } | null;
-/** The line that fans out over the workspace: the test script, followed through up to 3 `<pm> run <script>` hops; null when none does. */
-function fanOutLine(scripts: Record<string, unknown>): string | null {
-  let body = scripts["test"];
+/** The line that fans out over the workspace: the test script, followed through up to 3 `<pm> run <script>` hops; null when none does. `hooked`: a script on the
+ *  way has a pre or post script (a build before the tests), which running the line alone would leave out. */
+function fanOut(scripts: Record<string, unknown>): { line: string; hooked: boolean } | null {
+  let body = scripts["test"], name = "test", hooked = false;
   for (let hop = 0; hop < 4 && typeof body === "string"; hop++) {
-    if (ORCHESTRATOR.test(body)) return body.trim();
+    hooked ||= typeof scripts[`pre${name}`] === "string" || typeof scripts[`post${name}`] === "string";
+    if (ORCHESTRATOR.test(body)) return { line: body.trim(), hooked };
     const next = /^\s*(?:pnpm|npm|yarn|bun)(?:\s+run)?\s+([\w:.-]+)\s*$/.exec(body)?.[1];
     body = next && next !== "test" ? scripts[next] : undefined;
+    name = next ?? "";
   }
   return null;
 }
@@ -436,7 +439,7 @@ function workspaceMembers(repoDir: string, tracked: readonly string[], isFile: (
 export interface WorkspaceMember { dir: string; name: string; /** The name nx knows it by: project.json's, else the package's. */ project: string; /** Directories of the members its manifest depends on. */ dependsOn: string[] }
 /** #805: a JS workspace as verify needs it to leave out packages a change cannot reach: its members with their edges, and the root's fan-out test line (null
  *  when the root's test script does not fan out). Null when there is no workspace of at least two members. Read from the manifests; never throws. */
-export function jsWorkspace(repoDir: string): { fanOut: string | null; members: WorkspaceMember[] } | null {
+export function jsWorkspace(repoDir: string): { fanOut: string | null; hooked: boolean; members: WorkspaceMember[] } | null {
   try {
     const tracked = safeGit(repoDir, ["ls-files", "-z"], { maxBuffer: 256 * 1024 * 1024 }).split("\0").filter(Boolean);
     const json = (rel: string): Record<string, unknown> => { try { return JSON.parse(read(join(repoDir, rel))) as Record<string, unknown>; } catch { return {}; } };
@@ -450,7 +453,8 @@ export function jsWorkspace(repoDir: string): { fanOut: string | null; members: 
       const deps = DEP_KEYS.flatMap((k) => Object.keys((m[k] as Record<string, unknown> | undefined) ?? {}));
       return { dir, name, project: typeof project === "string" && project ? project : name, dependsOn: [...new Set(deps.map((x) => byName.get(x)).filter((d): d is string => d !== undefined && d !== dir))] };
     });
-    return { fanOut: fanOutLine((json("package.json")["scripts"] ?? {}) as Record<string, unknown>), members };
+    const fan = fanOut((json("package.json")["scripts"] ?? {}) as Record<string, unknown>);
+    return { fanOut: fan?.line ?? null, hooked: fan?.hooked === true, members };
   } catch { return null; }
 }
 export function manifestModel(repoDir: string): Record<string, unknown> | { fanOut: string } | null {
@@ -486,7 +490,7 @@ export function manifestModel(repoDir: string): Record<string, unknown> | { fanO
       commands: { test: cmdOf("test"), lint: cmdOf("lint"), build: cmdOf("build"), start: null }, ui: { present: boot !== null, boot, cite: boot ? boot.cite : [] }, install, ...js };
   });
   // A test script that fans out over the workspace (nx, turbo, lerna, recursive pnpm or yarn) names no one package's suite, so the manifests cannot answer; the caller is told why ({ fanOut }) and decides whether a session is worth it.
-  const fan = dirs.find((d) => fanOutLine((json(d)?.["scripts"] ?? {}) as Record<string, unknown>) !== null);
+  const fan = dirs.find((d) => fanOut((json(d)?.["scripts"] ?? {}) as Record<string, unknown>) !== null);
   if (fan !== undefined) return { fanOut: at(fan, "package.json") };
   if (!packages.some((p) => p.commands.test)) return null;
   const wsCite = trackedSet.has("pnpm-workspace.yaml") ? "pnpm-workspace.yaml" : packages[0]!.cite[0]!;

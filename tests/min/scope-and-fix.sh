@@ -6343,6 +6343,13 @@ res("SCOPE the not-run note is an n/a note that names the package, its command a
   const fan = (line: string) => { root(line); return n(["packages/app/src/i.ts"]).spec?.cmd; };
   res("WORKSPACE-SUITE nx, lerna, pnpm and npm are told in their own words", fan("nx run-many -t test") === "nx run-many -t test --projects=@w/app,@w/site" && fan("lerna run test") === "lerna run test --scope=@w/app --include-dependents" && fan("CI=1 pnpm -r run test") === "CI=1 pnpm --filter=...@w/app run test" && fan("npm test --workspaces") === "npm --workspace=packages/app --workspace=packages/site test");
   res("WORKSPACE-SUITE a script with a shell operator, its own filter or arguments passed on is run whole", [fan("turbo run lint && turbo run test"), fan("turbo run test --filter=@w/cli"), fan("turbo run test -- --run")].every((x) => x === undefined));
+  w("package.json", JSON.stringify({ name: "ws", private: true, workspaces: ["packages/*"], scripts: { pretest: "turbo run build", test: "turbo run test" } }));
+  res("WORKSPACE-SUITE a test script with a pre or post script runs whole: the line alone would skip it", said(n(["packages/core/src/i.ts"]), /pre or post script/));
+  root("turbo run test");
+  res("WORKSPACE-SUITE a test file in no package keeps a root vitest run whole", said(ps.narrowRootSuite(W, "vitest", ["packages/app/src/i.ts"], [...tests, "e2e/all.test.ts"]), /e2e\/all\.test\.ts is a test in no package/));
+  w("tsconfig.base.json", '{"compilerOptions":{"paths":{"@w/*":["packages/*/src"]}}}');
+  res("WORKSPACE-SUITE imports mapped to folders keep the whole command: a manifest need not name what a package uses", said(n(["packages/core/src/i.ts"]), /tsconfig\.base\.json maps imports/));
+  rmSync(W + "/tsconfig.base.json");
   root("turbo run test"); w("loki.yaml", "verify:\n  scope: all\n");
   res("WORKSPACE-SUITE the repository's own rule, verify.scope: all in loki.yaml, runs every package", said(n(["packages/core/src/i.ts"]), /loki\.yaml says verify\.scope: all/));
 }
@@ -6404,7 +6411,7 @@ res("BUDGET a suite's timeout is the time left of the stage, at most 300 s with 
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/rw01.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "rw01 unit script crashed or exited non-zero: $(printf '%s\n' "$out" | tail -3)"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 32 ] || bad "rw01 unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 32"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 42 ] || bad "rw01 unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 42"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"

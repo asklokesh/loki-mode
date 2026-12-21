@@ -14,7 +14,8 @@
 - Previews run on one host, Vercel. An app that reads `DATABASE_URL` or `POSTGRES_URL`, or uses a Postgres client package, gets its own Neon project for each preview:
   a new, empty Postgres database that shares no data, role or password with any other. The app makes its own tables when it builds or starts. An app that reads no
   database address gets none.
-- What ships is a clean checkout of the commit: no ignored file, no `.env`, no `.loki`. `--env-file` values go to the host only. A database address in that file is not
+- What ships is a clean checkout of the commit: no ignored or untracked file (so no `.env` you keep out of git), no `.loki`. After `loki start` it is the
+  commit the run left, because the run puts your checkout back on the branch it started from. `--env-file` values go to the host only. A database address in that file is not
   used, so a preview does not open your real database through those two names.
 - The statement names the host, the address, the health probe's result, the database and the time each step took. The link page is served with the preview at
   `/.well-known/loki-preview.html` when the project has a static folder; a copy is in `.loki/previews`.

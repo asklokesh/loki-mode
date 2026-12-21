@@ -397,12 +397,14 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
   return rc;
 }
 
-/** The live preview of a project: the deploy step for a build that may not be proven yet. The result carries the live address for what comes after it. */
-export async function runPreview(o: DeployOpts, env: NodeJS.ProcessEnv = process.env): Promise<PreviewResult> {
-  const type = detectType(o.dir);
-  if (type) return await (await import("./preview.ts")).createPreview(o.dir, type, o, env);
+/** The live preview of a project: the deploy step for a build that may not be proven yet. `commit`: the build to show when it is not the one checked out
+ *  (`loki start` puts the checkout back). The result carries the live address for what comes after it. */
+export async function runPreview(o: DeployOpts, env: NodeJS.ProcessEnv = process.env, commit = ""): Promise<PreviewResult> {
+  const p = await import("./preview.ts");
+  const type = commit ? p.typeAt(o.dir, commit) : detectType(o.dir);
+  if (type) return await p.createPreview(o.dir, type, o, env, commit);
   err(`${RED}REFUSED: no live preview was made.${NC}`);
-  err(`  - no project a host can run was found in ${o.dir} (package.json, a built index.html)`);
+  err(`  - no project a host can run was found in ${o.dir}${commit ? ` at ${commit.slice(0, 12)}` : ""} (package.json, a built index.html)`);
   return { rc: 1, url: "", proven: false, state: null, record: "" };
 }
 

@@ -16,7 +16,7 @@ import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { providerEnv } from "./credentials.ts";
 import { askTargetYes, authorizingReceipt, bindingReceipts, deploysDir, noYes, policyRefusal, targetOf, targetYes, treeDirty } from "./gate.ts";
-import { commandOnPath, optionsForType, provenanceRoot } from "./providers.ts";
+import { commandOnPath, detectType, optionsForType, provenanceRoot } from "./providers.ts";
 import { GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, RED, recordOnChange, writeDeployRecord, writeProvenance, YELLOW, type PreviewFacts } from "./record.ts";
 import type { DeployOpts } from "./deploy.ts";
 
@@ -79,10 +79,10 @@ export function listPreviews(dir: string, env: NodeJS.ProcessEnv = process.env):
 }
 
 /** True when the committed app reads a Postgres address: a Postgres client among its packages, or one of DATABASE_NAMES in its code. */
-export function readsDatabase(dir: string): boolean {
-  const pkg = git(dir, ["show", "HEAD:package.json"]);
+export function readsDatabase(dir: string, at = "HEAD"): boolean {
+  const pkg = git(dir, ["show", `${at}:./package.json`]);
   if (/"(pg|postgres|@neondatabase\/serverless|@vercel\/postgres)"\s*:/.test(pkg)) return true;
-  return git(dir, ["grep", "-lE", DATABASE_NAMES.join("|"), "HEAD", "--", ".", ":(exclude,glob)**/*.md"]) !== "";
+  return git(dir, ["grep", "-lE", DATABASE_NAMES.join("|"), at, "--", ".", ":(exclude,glob)**/*.md"]) !== "";
 }
 
 /** Runs one provider command with the deploy credentials. Its output is shown with every value in `hide` and every secret shape taken out; stdout is returned. */
@@ -129,15 +129,17 @@ function removeDatabase(dir: string, db: PreviewDatabase, env: NodeJS.ProcessEnv
   return spawnSync(cli, ["projects", "delete", db.project_id], { cwd: dir, env: providerEnv(), stdio: ["ignore", "ignore", "inherit"], timeout: 120_000 }).status === 0;
 }
 
-/** HEAD in a folder of its own, so what ships is the commit: no ignored file, no .env, no .loki. The host's link file (.vercel) is copied in when there is one.
+/** One commit in a folder of its own, so what ships is the commit: no ignored or untracked file (a .env kept out of git), no .loki. The host's link file (.vercel) is copied in when there is one.
  *  `app` is the project folder inside it, named as the project is, because the host names a new project after its folder. */
-function cleanCheckout(dir: string): { root: string; app: string } | { error: string } {
+function cleanCheckout(dir: string, at: string): { root: string; app: string } | { error: string } {
   const top = git(dir, ["rev-parse", "--show-toplevel"]);
   if (!top) return { error: "the project's git folder could not be read" };
   const root = mkdtempSync(join(realpathSync(tmpdir()), "loki-preview-"));
   const tree = join(root, basename(top));
   mkdirSync(tree);
-  const r = safeGitSpawn(top, ["checkout-index", "-a", "-f", `--prefix=${tree}/`], { encoding: "utf8" });
+  const own = { ...process.env, GIT_INDEX_FILE: join(root, "index") }; // an index of its own: the project's index and checkout are not touched
+  let r = safeGitSpawn(top, ["read-tree", at], { encoding: "utf8", env: own });
+  if (r.status === 0) r = safeGitSpawn(top, ["checkout-index", "-a", "-f", `--prefix=${tree}/`], { encoding: "utf8", env: own });
   if (r.status !== 0) {
     rmSync(root, { recursive: true, force: true });
     return { error: `the commit could not be checked out: ${redactSecrets(plain((r.stderr ?? "").trim().split("\n").pop()))}` };
@@ -147,6 +149,13 @@ function cleanCheckout(dir: string): { root: string; app: string } | { error: st
   const link = join(dir, ".vercel", "project.json");
   if (existsSync(link)) cpSync(link, join(app, ".vercel", "project.json"), { recursive: true });
   return { root, app };
+}
+
+/** The kind of project the commit `at` holds, read from the commit and not from the checkout. "" when no host can run it. */
+export function typeAt(dir: string, at: string): string {
+  const co = cleanCheckout(dir, at);
+  if ("error" in co) return "";
+  try { return detectType(co.app); } finally { rmSync(co.root, { recursive: true, force: true }); }
 }
 
 /** Whether the preview answers. A sign-in wall of the host is named as that: the app may be fine, but nobody without an account at the host can open the link. */
@@ -202,27 +211,28 @@ export function linkPage(s: Pick<PreviewState, "label" | "proven" | "why" | "hea
 }
 
 /** Everything that stops a preview, or an empty list. A receipt is not asked for: that is what the label says. */
-export function previewRefusals(dir: string, type: string, o: DeployOpts, needsDb: boolean, env: NodeJS.ProcessEnv): string[] {
+export function previewRefusals(dir: string, type: string, o: DeployOpts, needsDb: boolean, env: NodeJS.ProcessEnv, commit = ""): string[] {
   const reasons: string[] = [];
   if (!optionsForType(type).some((x) => x.cli === HOST.cli)) reasons.push(`previews are made on ${HOST.name}, which does not run a ${type} project`);
   if (!commandOnPath(HOST.cli, env)) reasons.push(`the ${HOST.name} CLI is not installed (npm i -g vercel, then vercel login)`);
   if (needsDb && !DATABASE.clis.some((c) => commandOnPath(c, env))) reasons.push(`the app reads a database address and the Neon CLI, which makes the preview's own database, is not installed (npm i -g neonctl, then neon auth)`);
   if (o.canary || o.autoRollback) reasons.push("--canary and --auto-rollback are for production; a preview is removed (loki deploy down <id>), never rolled back");
   if (o.domain) reasons.push("--domain is for production; a preview keeps the address its host gives it");
-  if (!git(dir, ["rev-parse", "--verify", "HEAD"])) reasons.push("there is no commit to make a preview of");
-  const dirty = treeDirty(dir);
+  if (!git(dir, ["rev-parse", "--verify", commit || "HEAD"])) reasons.push("there is no commit to make a preview of");
+  const dirty = commit ? "" : treeDirty(dir); // a named commit is what ships, whatever the checkout holds
   if (dirty) reasons.push(dirty);
-  const policy = policyRefusal(dir, env);
+  const policy = policyRefusal(dir, env, commit || "HEAD");
   if (policy) reasons.push(policy);
   return reasons;
 }
 
-/** Makes one live preview of HEAD and says what it is. `rc` 0: it is live; 1 refused; 4 it was made and does not answer; else the provider's own exit code. */
-export async function createPreview(dir: string, type: string, o: DeployOpts, env: NodeJS.ProcessEnv = process.env): Promise<PreviewResult> {
+/** Makes one live preview of `commit` (HEAD when empty) and says what it is. `rc` 0: it is live; 1 refused; 4 it was made and does not answer; else the provider's own exit code. */
+export async function createPreview(dir: string, type: string, o: DeployOpts, env: NodeJS.ProcessEnv = process.env, commit = ""): Promise<PreviewResult> {
   const nothing = (rc: number): PreviewResult => ({ rc, url: "", proven: false, state: null, record: "" });
-  const needsDb = readsDatabase(dir);
+  const at = commit || "HEAD";
+  const needsDb = readsDatabase(dir, at);
   const target = targetOf(HOST.cli, "preview");
-  const reasons = previewRefusals(dir, type, o, needsDb, env);
+  const reasons = previewRefusals(dir, type, o, needsDb, env, commit);
   let pairs: Array<[string, string]> = [];
   if (o.envFile) {
     const loaded = loadEnvFile(o.envFile, join(dir, ".env.example"), needsDb ? DATABASE_NAMES : []);
@@ -239,14 +249,14 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
     return nothing(1);
   }
 
-  const auth = authorizingReceipt(dir, env);
+  const auth = authorizingReceipt(dir, env, at);
   const proven = auth.kind === "ok";
-  const receipt = proven ? auth.path : (bindingReceipts(dir, env)[0] ?? "");
+  const receipt = proven ? auth.path : (bindingReceipts(dir, env, at)[0] ?? "");
   const runId = receipt ? basename(dirname(receipt)) : "";
   let receiptSha = "";
   try { receiptSha = String((JSON.parse(readFileSync(receipt, "utf8")) as { receipt_sha256?: unknown }).receipt_sha256 || ""); } catch { /* no receipt */ }
-  const head = git(dir, ["rev-parse", "HEAD"]);
-  const tree = git(dir, ["rev-parse", "HEAD^{tree}"]);
+  const head = git(dir, ["rev-parse", at]);
+  const tree = git(dir, ["rev-parse", `${at}^{tree}`]);
   const id = `pv-${nowZ().replace(/[^0-9]/g, "")}-${randomBytes(3).toString("hex")}`;
   const state: PreviewState = {
     schema: PREVIEW_SCHEMA, id, state: "creating", label: proven ? LABEL_PROVEN : LABEL_UNPROVEN, proven,
@@ -284,7 +294,7 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
     writeState(dir, state, env); // before the deploy: whatever happens next, `loki deploy down` can find the database
   }
 
-  const ship = await step("check out the commit", () => cleanCheckout(dir));
+  const ship = await step("check out the commit", () => cleanCheckout(dir, head));
   if ("error" in ship) return await undo(ship.error, 1);
   const root = provenanceRoot(ship.app, type);
   const bound = proven && root !== "" && writeProvenance(dir, root, head, tree, receiptSha, runId);

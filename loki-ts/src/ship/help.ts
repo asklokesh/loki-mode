@@ -24,7 +24,7 @@ export const DEPLOY_HELP: readonly string[] = [
   "not proven yet: it is then labelled 'preview of an unproven build' on its link",
   "page, in its statement and in the Hub. An app that reads DATABASE_URL gets its",
   "own new, empty Neon Postgres database, removed with the preview. What ships is",
-  "the commit: no .env, no .loki. It is never production: no custom domain, no",
+  "the commit: no file git ignores, no .loki. It is never production: no custom domain, no",
   "data moved, no rollback of data.",
   "  loki deploy previews            The previews of this project",
   "  loki deploy down <id|address>   Remove one preview and its database",

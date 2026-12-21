@@ -23,7 +23,8 @@
 #   D7. `loki status` prints exactly as before when no deploy is recorded for the run's Change, and adds the deploys when one is.
 #   D17 (#913, #915). a live preview: an unproven build gets a preview labelled "preview of an unproven build" on its link page, in its statement and in its
 #       record, with its own database made and removed with it; a failed deploy leaves no database; an address that does not answer is not called live;
-#       `loki deploy down` removes only what a file signed by this machine names; no secret or database address is shown or kept.
+#       `loki deploy down` removes only what a file signed by this machine names; no secret or database address is shown or kept. After `loki start` the
+#       preview is of the commit the run left, not of the branch the checkout went back to; a start that left no commit gets none.
 # Planted defects (each reverted; each turned the named legs red; rerun on the final HEAD):
 #   Q1 delivery.ts statusOfRecord: always "succeeded": the D3 failed, rolled back and health legs.
 #   Q2 delivery.ts recordPerformedDeploy: sign whenever this machine holds a key: the D2 hand-written unsigned record leg.
@@ -450,6 +451,16 @@ o="$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy down "$(basename "$F" .json)" 2>&1)"
 [ "$rc" = 1 ] && [ ! -s "$STUB_NEON_LOG" ] && [ ! -s "$STUB_ARGS_LOG" ] && grep -q "Nothing was removed" <<< "$o" && ok "D17 an edited state file removes nothing: neither host is called" || bad "D17 edited state: rc $rc $o $(cat "$STUB_NEON_LOG")"
 R="$(mkrepo d17s)"; : > "$STUB_NEON_LOG"; run "$R" DEST=preview "${HE[@]}"
 [ "$RC" = 0 ] && [ ! -s "$STUB_NEON_LOG" ] && grep -q "none: the app reads no database address" <<< "$OUT" && ok "D17 an app that reads no database address gets none, and the statement says so" || bad "D17 no database: rc $RC $OUT"
+# after a start: the run put the checkout back on main, so the build is on the run's branch and main still holds the code from before it
+R="$(mkrepo d17start)"; RID=e10-20261221T090000Z-ab12; git -C "$R" checkout -q -b "loki/$RID"; printf 'export const url = process.env.DATABASE_URL;\n' > "$R/built.js"; git -C "$R" add built.js; git -C "$R" commit -qm build
+BUILT="$(git -C "$R" rev-parse HEAD)"; git -C "$R" checkout -q -
+after_start() { (cd "$R" && env "${HE[@]}" TARGET_DIR="$R" bun -e 'const f = await import(process.argv[1] + "/loki-ts/src/ship/front.ts"); const r = await f.productionDeps().preview(["--execute", "--destination", "preview"], Number(process.argv[2])); console.log(`rc=${r.rc} url=${r.url}`);' "$ROOT" "$1" 2>&1); }
+: > "$STUB_ARGS_LOG"; o="$(after_start 0)"
+grep -q "rc=1 url=$" <<< "$o" && grep -q "this start left no commit" <<< "$o" && [ ! -s "$STUB_ARGS_LOG" ] && ok "D17 a start that left no commit here gets no preview of the older code" || bad "D17 no run: $o"
+mkdir -p "$R/.loki/runs/$RID"; printf '{}\n' > "$R/.loki/runs/$RID/events.jsonl"
+o="$(after_start 0)"
+grep -q "rc=0 url=$STUB_LINK" <<< "$o" && [ -f "$STUB_SITE/built.js" ] && grep -q "of ${BUILT:0:12} on Vercel" <<< "$o" && grep -q '"provider": "Neon Postgres"' <<< "$(pvstate "$R")" && [ ! -e "$R/built.js" ] \
+    && ok "D17 after a start the preview is of the commit the run left, with the database that commit reads, and the checkout is not touched" || bad "D17 after a start: $(mask "$o") $(ls "$STUB_SITE")"
 kill "$SITE_PID" 2>/dev/null; wait "$SITE_PID" 2>/dev/null
 
 finish

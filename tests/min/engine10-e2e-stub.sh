@@ -6543,11 +6543,25 @@ say("note", /disclosed, does not cap/.test(h.hostileNote(["src/a.ts"], ["login w
 [ "$(grep -c '^ok ' <<< "$o")" = 4 ] && ! grep -q '^NO ' <<< "$o" && ok "hostile input: the finder reads code only, a reviewer's rows are kept once and are never findings, and a change with no table is disclosed without holding the label" || bad "hostile input parts: $o"
 cp "$HI/run/loki-hostile-rows.tsv" "$HI/s/"; o="$(hi t.tsv node whole.js)"; rm -f "$HI/s/loki-hostile-rows.tsv"
 grep -qF 'absent: java\nscript:alert(1)' <<< "$o" && ok "hostile input: Loki runs the reviewer's rows with the table" || bad "hostile input, reviewer rows: $o"
+printf 'absent\tjava(script\tjavascript:alert(1)\nkept\texample\thttps://example.com/a\n' > "$HI/badpat.tsv"
+o="$(hi badpat.tsv node keeps-tab.js)"; rc=$?
+[ "$rc" = 1 ] && grep -q "FAILED 1: .*cannot read the pattern" <<< "$o" && ok "hostile input: a pattern grep cannot read fails its row; it matched nothing, so it used to read as held" || bad "hostile input, bad pattern: rc $rc $o"
+# a reviewer's rows belong to one table: a script with two gives nothing to say which, so they are not run and the receipt names them
+printf 'refused\t-\t../../x\n' > "$HI/s/loki-hostile-rows.tsv"
+printf '. s/loki-check.sh\nloki_hostile 1 "hostile input: a" t.tsv node whole.js\n' > "$HI/one.sh"; { cat "$HI/one.sh"; printf 'loki_hostile 2 "hostile input: b" t.tsv node whole.js\n'; } > "$HI/two.sh"
+o1="$(cd "$HI" && bash one.sh 2>&1)"; o2="$(cd "$HI" && bash two.sh 2>&1)"
+o="$(bun -e '
+const [ROOT, S, F] = process.argv.slice(1), h = await import(ROOT + "/loki-ts/src/features/hostile_input.ts"), t = (f) => require("fs").readFileSync(F + f, "utf8"), rows = t("/s/loki-hostile-rows.tsv");
+const n = (ran, f) => h.unrunRows(S, ran, t(f)).length;
+console.log(n(rows, "/one.sh"), n("", "/one.sh"), n(rows, "/two.sh"), /1 input a reviewer asked for was not run \(\.\.\/\.\.\/x\)/.test(h.hostileNote(["a.ts"], ["hostile input: x"], h.unrunRows(S, "", ""))), h.hostileRowsOf("HOSTILE ROW: absent :: (?i)x( :: y").length);' "$ROOT" "$HI/s" "$HI" 2>&1)"; rm -f "$HI/s/loki-hostile-rows.tsv"
+grep -q "refused: ../../x" <<< "$o1" && ! grep -q "../../x" <<< "$o2" && [ "$o" = "0 1 1 true 0" ] && ok "hostile input: a reviewer's rows run with the one table there is; rows that did not run are named" || bad "hostile input, whose rows: $o / $o2"
 HR="$T/hostile-repo"; mkdir -p "$HR/.loki/runs/r"; git -C "$HR" init -q -b main; printf 'x\n' > "$HR/a.txt"; git -C "$HR" add a.txt; git -C "$HR" -c user.name=t -c user.email=t@e commit -qm a
 o="$(bun -e '
 const [ROOT, R] = process.argv.slice(1), p = await import(ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), fs = await import("node:fs"), run = R + "/.loki/runs/r";
 fs.writeFileSync(run + "/loki-proof.sh", "true\n"); p.saveRerun(R, run, { exit: 0, seconds: 1, proved: 1, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: {} });
-const had = p.cachedRerun(R, run) !== null; fs.writeFileSync(run + "/loki-hostile-rows.tsv", "absent\tx\ty\n"); console.log(had, p.cachedRerun(R, run) === null);' "$ROOT" "$HR" 2>&1)"
-[ "$o" = "true true" ] && ok "hostile input: rows that came after a result was kept make Loki run the proof again" || bad "hostile input, rows came later: $o"
+const had = p.cachedRerun(R, run) !== null; fs.writeFileSync(run + "/loki-hostile-rows.tsv", "absent\tx\ty\n"); const again = p.cachedRerun(R, run) === null, i = await import(ROOT + "/loki-ts/src/commands/issues_run.ts"), S = R + "/../hostile-scratch";
+fs.mkdirSync(S, { recursive: true }); fs.writeFileSync(S + "/loki-proof.sh", "true\n"); fs.writeFileSync(S + "/loki-hostile-rows.tsv", ""); p.keepProofScript(S, run);
+console.log(had, again, i.priorProof(run) !== null, fs.readFileSync(run + "/loki-hostile-rows.tsv", "utf8") === "absent\tx\ty\n");' "$ROOT" "$HR" 2>&1)"
+[ "$o" = "true true true true" ] && ok "hostile input: rows that came after a result was kept make Loki run the proof again, a later attempt can still reuse the script, and the session's scratch cannot empty the rows" || bad "hostile input, rows came later: $o"
 
 finish

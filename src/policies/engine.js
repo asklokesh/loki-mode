@@ -805,7 +805,8 @@ class PolicyEngine {
     // (the strictest wins), so a repository cannot drop an organisation deny.
     const found = fs.existsSync(jsonPath) ? jsonPath : fs.existsSync(yamlPath) ? yamlPath : null;
     this._targetsPath = found; // where the person's yes for a deploy target is kept, whether or not the file sets a policy
-    const projectPath = onlyTargets(found) ? null : found;
+    // a policies.json that holds only that yes hides no policies.yaml beside it: the YAML file is then the policy
+    const projectPath = !onlyTargets(found) ? found : fs.existsSync(yamlPath) ? yamlPath : null;
     if (this._workDir !== this._projectDir) {
       // review A2 item 3: a policies file inside a linked worktree is not the policy; refuse it rather than skip it silently
       const own = ['policies.json', 'policies.yaml'].map(function (f) { return path.join(this._workDir, '.loki', f); }, this).filter(function (f) { return fs.existsSync(f); })[0];

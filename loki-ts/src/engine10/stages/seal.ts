@@ -1,6 +1,6 @@
 // E-10: commit and Seal (docs/v10/ENGINE.md sections 4, 9). Writes receipt.json and receipt.md, computes receipt_sha256, and signs natively with node:crypto Ed25519 (A-121; no python, no
 // `cryptography`). The key is the A-120 local key, created on first use. An empty token means UNSIGNED, never presented as attested.
-import { hostileFiles, hostileNote } from "../../features/hostile_input.ts";
+import { hostileFiles, hostileNote, unrunRows } from "../../features/hostile_input.ts";
 import { labelWords, NO_MODEL_COST, pushByHand } from "../output.ts"; import { REVIEWER_ITEM } from "../../util/check_result.ts"; import { noModelUsed } from "../../util/child_ledger.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { isOff } from "../../council/role_agents.ts";
@@ -876,7 +876,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     for (const n of baseNotes) notProven.add(n); for (const n of droppedNotes) notProven.add(n);
     if (allLinesMet && proverWroteProof(o.implement)) for (const n of unfinished) notProven.add(`${n} (outside the acceptance lines, every one of which is met by a proof an independent session wrote; disclosed, does not cap)`); // #841
     for (const n of proveDisclosures(o)) notProven.add(n); // Q1 PROVE: the tree put back after the prover or its scripts touched it; a disclosure, never a cap
-    const hostileOpen = hostileNote(hostileFiles(ctx.repoDir, ctx.baseSha), (cachedRerun(ctx.repoDir, ctx.runDir)?.checks ?? []).map((c) => c.what)); // #689: a disclosure, after the verdict is decided
+    const hostileRan = (proofRun?.checks ?? []).map((c) => c.what), hostileOpen = hostileNote(hostileFiles(ctx.repoDir, ctx.baseSha), hostileRan, unrunRows(ctx.runDir, proofRun?.rows ?? "", (() => { try { return readFileSync(join(ctx.runDir, PROOF_SCRIPT), "utf8"); } catch { return ""; } })())); // #689: a disclosure, after the verdict is decided; read from the run the label rests on, not the cache, which a review of this very seal outdates
     if (hostileOpen) notProven.add(hostileOpen);
     for (const n of consultNotes(ctx.runDir)) notProven.add(n); // LOKI_E10_OPUS_CONSULT: what each consult cost and said, a disclosure only (the verdict is already decided)
     if (verdict === "VERIFIED") for (const n of wpAll.weak) notProven.add(n); // WALL-ASSERT-STRENGTH: a disclosure on the final VERIFIED verdict only, never an input to it

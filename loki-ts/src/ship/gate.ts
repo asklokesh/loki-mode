@@ -44,15 +44,15 @@ export function deploysDir(dir: string, env: NodeJS.ProcessEnv = process.env): s
   return d && existsSync(d) && statSync(d).isDirectory() ? join(d, "deploys") : join(dir, ".loki", "deploys");
 }
 
-/** Every .loki/runs/<id>/receipt.json that binds HEAD, newest first: its head_sha is HEAD, or HEAD is that run's own Wall child commit. */
-export function bindingReceipts(dir: string, env: NodeJS.ProcessEnv = process.env): string[] {
+/** Every .loki/runs/<id>/receipt.json that binds the commit `at` (HEAD), newest first: its head_sha is that commit, or the commit is that run's own Wall child commit. */
+export function bindingReceipts(dir: string, env: NodeJS.ProcessEnv = process.env, at = "HEAD"): string[] {
   const runs = runsDir(dir, env);
   if (!existsSync(runs)) return [];
-  const head = (git(dir, ["rev-parse", "HEAD"]) ?? "").trim();
+  const head = (git(dir, ["rev-parse", at]) ?? "").trim();
   if (!head) return [];
-  const parent = (git(dir, ["rev-parse", "HEAD^"]) ?? "").trim();
-  const msg = git(dir, ["log", "-1", "--format=%B", "HEAD"]) ?? "";
-  const changed = (git(dir, ["diff", "--name-only", "--no-renames", "-z", "HEAD^", "HEAD"]) ?? "").split("\0").filter(Boolean);
+  const parent = (git(dir, ["rev-parse", `${at}^`]) ?? "").trim();
+  const msg = git(dir, ["log", "-1", "--format=%B", at]) ?? "";
+  const changed = (git(dir, ["diff", "--name-only", "--no-renames", "-z", `${at}^`, at]) ?? "").split("\0").filter(Boolean);
   const top = (git(dir, ["rev-parse", "--show-toplevel"]) ?? "").trim() || dir;
   const wallChild = (r: Json): boolean => {
     if (!parent || r["head_sha"] !== parent || !msg.split("\n").includes(`Loki-Wall-Publish: ${String(r["run_id"])}`) || changed.length === 0) return false;
@@ -63,7 +63,7 @@ export function bindingReceipts(dir: string, env: NodeJS.ProcessEnv = process.en
       if (o && typeof o === "object" && typeof o["path"] === "string") want.set(isAbsolute(o["path"]) ? relative(top, o["path"]) : o["path"], o["sha256"]);
     }
     for (const n of changed) {
-      const blob = gitBuf(dir, ["cat-file", "blob", `HEAD:${n}`]);
+      const blob = gitBuf(dir, ["cat-file", "blob", `${at}:${n}`]);
       if (!want.has(n) || blob === null || sha256(blob) !== want.get(n)) return false;
     }
     return true;
@@ -107,8 +107,8 @@ export function receiptVerdict(dir: string, rp: string, env: NodeJS.ProcessEnv =
 
 export type Authorizing = { kind: "ok"; path: string } | { kind: "refused"; reason: string } | { kind: "none" };
 /** The newest binding receipt that passes the verdict; else the newest one's refusal reason; else none. */
-export function authorizingReceipt(dir: string, env: NodeJS.ProcessEnv = process.env): Authorizing {
-  const list = bindingReceipts(dir, env);
+export function authorizingReceipt(dir: string, env: NodeJS.ProcessEnv = process.env, at = "HEAD"): Authorizing {
+  const list = bindingReceipts(dir, env, at);
   if (list.length === 0) return { kind: "none" };
   let first = "";
   for (const rp of list) {
@@ -131,7 +131,7 @@ export function treeDirty(dir: string): string {
 const PERM_PROBE = 'var E=require(process.argv[1].replace(/check\\.js$/,"engine.js")).PolicyEngine;var e=new E(process.env.LOKI_PROJECT_DIR);var p=e._policies;p=p&&(p.policies||p);var a=p&&p.actions&&typeof p.actions==="object"?p.actions.deploy:undefined;process.stdout.write(p&&(p.autonomy!==undefined||a!==undefined)?"yes":"");try{e.destroy()}catch(x){}process.exit(0)';
 
 /** "" when the policy file permits a deploy (or there is none), else the refusal reason. Fail closed; scoped env, no secrets forwarded. */
-export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env): string {
+export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env, at = "HEAD"): string {
   if (policyFile(dir, env) === null) return "";
   const checkJs = join(REPO_ROOT, "src", "policies", "check.js");
   const scoped = (record: boolean): NodeJS.ProcessEnv => ({
@@ -143,7 +143,7 @@ export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env)
   });
   if (spawnSync("node", ["--version"], { env: { PATH: env["PATH"] }, encoding: "utf8" }).status !== 0) return "policy file present but node is unavailable: cannot evaluate policy (fail-closed)";
   if (!existsSync(checkJs)) return "policy file present but check.js is missing (fail-closed)";
-  const head = (git(dir, ["rev-parse", "HEAD"]) ?? "").trim();
+  const head = (git(dir, ["rev-parse", at]) ?? "").trim();
   const ctx = JSON.stringify(head ? { action: "deploy", subject: head } : { action: "deploy" });
   const r = spawnSync("node", [checkJs, "pre_deployment", ctx], { env: scoped(true), encoding: "utf8", timeout: 30000 });
   const out = r.stdout ?? "";
@@ -180,6 +180,21 @@ export function stagingReceiptOk(dir: string, sha: string, env: NodeJS.ProcessEn
     if (/^verdict: VERIFIED/m.test(runSelf(["engine10", "verify", f], { cwd: dir, env }).stdout)) return true;
   }
   return false;
+}
+
+/** The commit the start that began at `sinceMs` left behind: what its newest run sealed, else the tip of its kept branch. "" when there is none here. A run puts
+ *  the checkout back on the branch it started from (util/base_guard.ts finishRunBranch), so HEAD is the code from before the build. */
+export function builtCommit(dir: string, sinceMs: number, env: NodeJS.ProcessEnv = process.env): string {
+  const runs = runsDir(dir, env);
+  const fresh = (f: string): boolean => { try { return statSync(f).mtimeMs >= sinceMs; } catch { return false; } };
+  let names: string[] = [];
+  try { names = readdirSync(runs); } catch { return ""; }
+  const id = names.filter((n) => /^e10-[A-Za-z0-9-]+$/.test(n) && fresh(join(runs, n, "events.jsonl"))).sort().pop();
+  if (!id) return "";
+  const receipt = join(runs, id, "receipt.json");
+  const sealed = fresh(receipt) ? String(readJson(receipt)?.["head_sha"] ?? "") : "";
+  const commit = (ref: string): string => (git(dir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]) ?? "").trim();
+  return (/^[0-9a-f]{40}$/.test(sealed) && commit(sealed)) || commit(`refs/heads/loki/${id}`);
 }
 
 /** All refusal reasons for deploying `command`, one per entry; empty means the gate passed. Every check is evaluated so a refusal names everything at once. */
@@ -222,7 +237,10 @@ export async function askTargetYes(dir: string, target: string, what: string, en
   if (env["LOKI_E10_STAGE"] || !process.stdin.isTTY || !process.stdout.isTTY) return false;
   process.stdout.write(`${what}\n`);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const answer = await new Promise<string>((done) => rl.question(`Allow Loki to deploy to ${target} for this repository? Type yes to allow it from now on: `, done));
+  const answer = await new Promise<string>((done) => {
+    rl.on("close", () => done("")); // the input ended with no answer: that is a no, and the refusal is still printed
+    rl.question(`Allow Loki to deploy to ${target} for this repository? Type yes to allow it from now on: `, done);
+  });
   rl.close();
   if (answer.trim().toLowerCase() !== "yes") return false;
   const who = env["LOKI_ACTOR"] || (git(dir, ["config", "user.name"]) ?? "").trim() || env["USER"] || "";

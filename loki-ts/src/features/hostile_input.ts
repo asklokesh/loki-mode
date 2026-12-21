@@ -5,6 +5,7 @@
 // have caught something has not been measured on stored changes (loki-ts/scripts/hostile-replay.ts counts how often such code is written at all).
 // New file: proof_rerun.ts runs any proof and xreview.ts asks any reviewer; nothing owned what a hostile input is.
 
+import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
@@ -48,11 +49,13 @@ export const hostileReviewLine = (files: readonly string[]): string => `This cha
 
 const ROW_LINE = /^[\s>*_`-]*HOSTILE ROW\s*:\s*`?(absent|refused)\s*::\s*(.+?)\s*::\s*(.+?)`?\s*$/i;
 export const isHostileRow = (line: string): boolean => /^[\s>*_`-]*HOSTILE ROW\s*:/i.test(line);
-/** The rows of a review reply as table lines. One that does not parse, or carries a raw control character, is left out. */
+/** Whether grep -E, which the helper matches with, can read a pattern. */
+const grepReads = (pattern: string): boolean => (spawnSync("grep", ["-Eiq", "--", pattern], { input: "", timeout: 5000 }).status ?? 2) <= 1;
+/** The rows of a review reply as table lines. One that does not parse, carries a raw control character or has a pattern grep cannot read is left out. */
 export function hostileRowsOf(reply: string): string[] {
   const rows = reply.split("\n").flatMap((l) => {
     const m = ROW_LINE.exec(l.replace(/\r$/, ""));
-    return m && m[2]!.length <= 200 && m[3]!.length <= 2000 && !/[\x00-\x1f\x7f]/.test(m[2]! + m[3]!) ? [`${m[1]!.toLowerCase()}\t${m[2]!}\t${m[3]!}`] : [];
+    return m && m[2]!.length <= 200 && m[3]!.length <= 2000 && !/[\x00-\x1f\x7f]/.test(m[2]! + m[3]!) && grepReads(m[2]!) ? [`${m[1]!.toLowerCase()}\t${m[2]!}\t${m[3]!}`] : [];
   });
   return [...new Set(rows)].slice(0, MAX_ROWS);
 }
@@ -66,9 +69,21 @@ export function saveHostileRows(runDir: string, reply: string): number {
   return fresh.length;
 }
 
-/** The disclosure for a change of this kind when Loki ran no hostile input. `ran`: what each check of Loki's own run was for. */
-export function hostileNote(files: readonly string[], ran: readonly string[]): string | null {
-  if (files.length === 0 || ran.some((w) => /hostile input/i.test(w))) return null;
+/** The rows a reviewer asked for that Loki's own run left out: asked for after it began (`ran`: the rows it was given), or the script has several tables. */
+export function unrunRows(runDir: string, ran: string, script: string): string[] {
+  let rows: string[] = [];
+  try { rows = readFileSync(join(runDir, HOSTILE_ROWS), "utf8").split("\n").filter(Boolean); } catch { /* none */ }
+  const tables = script.split("\n").filter((l) => !/^\s*#/.test(l) && /loki_hostile\s/.test(l)).length;
+  const given = new Set(tables > 1 ? [] : ran.split("\n"));
+  return rows.filter((r) => !given.has(r));
+}
+/** The disclosure for a change of this kind when Loki ran no hostile input, or not all a reviewer asked for. `ran`: what each check of Loki's own run was for. */
+export function hostileNote(files: readonly string[], ran: readonly string[], unrun: readonly string[] = []): string | null {
+  if (files.length === 0) return null;
+  if (ran.some((w) => /hostile input/i.test(w))) {
+    if (unrun.length === 0) return null;
+    return `hostile input: ${unrun.length} input${unrun.length === 1 ? "" : "s"} a reviewer asked for ${unrun.length === 1 ? "was" : "were"} not run (${unrun.slice(0, 3).map((r) => r.split("\t").slice(2).join(" ").slice(0, 80)).join("; ")}); try ${unrun.length === 1 ? "it" : "them"} by hand before you rely on this (disclosed, does not cap)`;
+  }
   return `hostile input: ${files.slice(0, 5).join(", ")} ${files.length === 1 ? "refuses or rewrites" : "refuse or rewrite"} input nobody can trust, and no hostile input was run through ${files.length === 1 ? "it" : "them"}; try some by hand before you rely on it (disclosed, does not cap)`;
 }
 
@@ -78,6 +93,7 @@ export const HOSTILE_HELPER_SH = `
 #   Runs the command once for each row of the table, with the row's input on standard input. ${ROW_WORDS.replace(/`/g, "")}.
 #   absent reads the output with control characters taken out, in any case. Each absent and refused row is also tried with a tab, a newline and a carriage
 #   return inside its first long word, and in mixed case. Every row is one check. A table with no kept row fails: a command that drops everything would pass it.
+#   A pattern grep cannot read fails its row. Inputs a reviewer asked for are run too, when the script calls loki_hostile on one line only: with more, nothing says which command they are for.
 _lhv() {  # the shapes of one input: itself, then the ones a reader misses
   printf '%s\\n' "$2"
   [ "$1" = kept ] && return 0
@@ -91,14 +107,18 @@ loki_hostile() {
   what="\${what//|//}"
   local cmdline; cmdline="$(printf '%s ' "$@" | tr '\\n' ' ' | cut -c1-200)"; cmdline="\${cmdline//|/%7C}"
   all="$(mktemp "\${TMPDIR:-/tmp}/lph.XXXXXX")" || return 1
-  { cat "$table"; echo; cat "$(dirname "\${BASH_SOURCE[0]}")/${HOSTILE_ROWS}"; } > "$all" 2>/dev/null
+  { cat "$table"; echo; } > "$all" 2>/dev/null
+  if [ "$(grep -v '^[[:space:]]*#' "$0" 2>/dev/null | grep -c 'loki_hostile[[:space:]]')" -le 1 ]; then cat "$(dirname "\${BASH_SOURCE[0]}")/${HOSTILE_ROWS}" >> "$all" 2>/dev/null; fi
   _lstep "start $n $(date +%s) $(printf '%s' "$what" | tr '\\n' ' ')"
   while IFS="$(printf '\\t')" read -r rule pat input <&3 || [ -n "$rule" ]; do
     case "$rule" in absent|refused|kept) ;; *) rule=""; continue ;; esac
-    rows=$((rows + 1)); bad=""; [ "$rule" = kept ] && kept=1
+    printf '' | grep -Eiq -- "$pat" 2>/dev/null; rc=$?
+    bad=""; [ "$rc" -le 1 ] || bad="grep -E cannot read the pattern: $pat"
+    rows=$((rows + 1)); [ "$rule" = kept ] && kept=1
     shown="$(printf '%s' "$input" | cut -c1-120)"; shown="\${shown//|//}"
     vs="$(_lhv "$rule" "$input")"
     while IFS= read -r v <&4; do
+      [ -z "$bad" ] || break
       out="$(printf '%b' "$v" | "$@" 2>&1; exit "\${PIPESTATUS[1]}")"; rc=$?
       flat="$(printf '%s' "$out" | LC_ALL=C tr -d '\\000-\\037\\177')"
       if [ "$rc" = 126 ] || [ "$rc" = 127 ]; then bad="the command did not start (exit $rc)"

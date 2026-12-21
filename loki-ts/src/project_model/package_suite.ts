@@ -114,9 +114,14 @@ export function narrowRootSuite(repoDir: string, runner: RunnerName, changed: re
   const full = fullSuiteCmd(runner, repoDir), generic = runner === "npm" ? "npm test --silent" : runner === "bun" ? "bun test" : runner === "jest" ? "npx jest" : "npx vitest run";
   if ([full.cmd, ...full.args].join(" ") !== generic) return whole("the repository documents its own test command");
   if (!changed || changed.length === 0 || changed.some((f) => f.startsWith('"'))) return whole("the list of changed files is not known");
+  if (runner === "npm" && ws.hooked) return whole("its test script has a pre or post script, which the packages may need");
+  const mapped = ["tsconfig.base.json", "tsconfig.json"].find((f) => { try { return /"paths"\s*:/.test(readFileSync(join(repoDir, f), "utf8")); } catch { return false; } });
+  if (mapped) return whole(`${mapped} maps imports to folders, so a package can use another without its manifest saying so`);
   const ownerOf = (f: string): string | undefined => ws.members.filter((m) => f.startsWith(`${m.dir}/`)).sort((a, b) => b.dir.length - a.dir.length)[0]?.dir;
   const loose = changed.find((f) => ownerOf(f) === undefined && !DOC_FILE.test(f));
   if (loose !== undefined) return whole(`${loose} is in no package, so it may reach all of them`);
+  const outside = runner === "npm" ? undefined : tests.find((t) => ownerOf(t) === undefined);
+  if (outside !== undefined) return whole(`${outside} is a test in no package, so it may test any of them`);
   const touched = [...new Set(changed.map(ownerOf).filter((d): d is string => d !== undefined))];
   if (touched.length === 0) return whole("no changed file is in a package");
   const scope = closure(ws.members, touched), left = ws.members.filter((m) => !scope.has(m.dir)).map((m) => m.dir);
