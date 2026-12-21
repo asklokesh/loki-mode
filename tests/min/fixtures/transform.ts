@@ -297,8 +297,9 @@ res("TF6 a difference is sent back with what differed, and the next run is prove
 tasks.length = 0;
 const stuck = await one("billing_rates", { "billing/rates__new.py": wrongRates });
 res("TF6 an attempt that gets no closer ends the slice, and the branch goes back to before it", tasks.length === 2 && stuck.of("billing_rates").step === "held" && git(rec.treeDir(stuck.dir, stuck.id), "rev-parse", "HEAD") === rec.headCommit(stuck.dir, stuck.id) && rec.headCommit(stuck.dir, stuck.id) === rec.readStatus(stuck.dir, stuck.id).old_commit, [tasks.length, stuck.of("billing_rates")]);
+git(rec.treeDir(stuck.dir, stuck.id), "checkout", "-q", "-b", "loki/e10-stopped");
 const goOn = await quiet(() => run.runTransform(opts(stuck.dir, { resume: stuck.id, only: "billing_rates" }), { ...noModel, build: builder(() => ({ files: { "billing/rates__new.py": NEW["billing/rates__new.py"]! } })) }));
-res("TF6 a held slice is tried again when the transformation goes on, with the same recorded tests", goOn.r === 0 && stuck.of("billing_rates").step === "proven", goOn.out);
+res("TF6 a held slice is tried again when the transformation goes on, with the same recorded tests, also after a run that was stopped on its own branch", goOn.r === 0 && stuck.of("billing_rates").step === "proven", goOn.out);
 tasks.length = 0;
 const cheap = await attemptRepo((s) => ({ files: newFor(s), usd: 0.6 }), { budgetUsd: 1 });
 res("TF6 a budget is what is left for each run, and the next slice waits when it is used up", tasks.length === 2 && tasks[0]!.flags.join(" ") === "--max-cost 1" && tasks[1]!.flags[1]!.startsWith("0.4") && /the budget of \$1 is used up/.test(cheap.out) && cheap.out.includes("They stop at $1.") && cheap.out.includes("Cost: $1.20 for 2 model step(s)\n"), [tasks.map((t) => t.flags), cheap.out.slice(-400)]);
@@ -384,6 +385,9 @@ put(join(WORK, "mine"), { "billing/rates__new.py": NEW["billing/rates__new.py"]!
 git(join(WORK, "mine"), "commit", "-q", "-am", "by hand, right");
 const right = await quiet(async () => run.checkSlice(mine, mid, "billing_rates", "mine"));
 res("TF9 a person's code is held to the same tests: refused when it differs, equal when it does not", notYet.r === 1 && /tests differ/.test(notYet.out) && right.r === 0 && /proven equal/.test(right.out), [notYet.out, right.out]);
+const headNow = rec.headCommit(mine, mid);
+new rec.TransformLog(mine, mid).append("slice.held", { slice: "jobs_pad", at_step: "recording", reasons: ["a leg of this test"] });
+res("TF9 a hold on another slice does not take this one's prepared commit back", rec.headCommit(mine, mid) === headNow && git(rec.treeDir(mine, mid), "rev-parse", "HEAD") === headNow, [headNow, rec.headCommit(mine, mid)]);
 res("TF9 and it gets no statement and no cut-over", rec.readStatus(mine, mid).slices.find((s: any) => s.slice === "billing_rates").proven === null && /no signed statement and no cut-over/.test(right.out));
 res("TF5 Python 2 strings are compared by content, and only when the old system ran on Python 2", rep.difference({ return: { t: "bytes", v: "YWI=" } }, { case: "1", got: { return: { t: "text", v: "ab" } } }, true) === null && rep.difference({ return: { t: "bytes", v: "YWI=" } }, { case: "1", got: { return: { t: "text", v: "ab" } } }) !== null);
 void L;

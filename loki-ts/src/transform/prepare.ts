@@ -2,7 +2,7 @@
 // place: the old code moves beside it as <name>__old, the new code will be <name>__new, and one environment variable picks the side.
 // Callers keep the path they use, and going back is a setting, not a revert. Loki writes all of it; no model does.
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import type { CapturedCase, Runtime } from "./capture.ts";
 import type { Captured } from "./record.ts";
 import { difference, PY_CALLS, replay } from "./replay.ts";

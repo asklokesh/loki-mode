@@ -3,7 +3,7 @@
 // unless a VALID Opus route record (plan.units: every unit executor "haiku" with a reason, nothing NOT PROVEN) names haiku.
 import { roleModel } from "../../util/claude_model.ts";
 import { resolveModelAlias } from "../../engine10/sizing.ts";
-import { PROVIDER_DEFAULT_MODEL, resolveModel, sessionPinModel } from "../../engine10/session.ts";
+import { PROVIDER_DEFAULT_MODEL, sessionPinModel } from "../../engine10/session.ts";
 import { envOverride, unitRedo } from "./decision.ts";
 import { presetExecutor, routerEnabled, routerPreset } from "./flag.ts";
 import { historyRaisedRoute, type RunExecutor } from "./history.ts";

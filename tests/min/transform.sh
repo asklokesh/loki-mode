@@ -46,7 +46,7 @@ while IFS= read -r line; do
 done <<< "$out"
 grep -q '^EXIT 0$' <<< "$out" || bad "the module legs crashed: $(tail -12 <<< "$out")"
 legs="$(grep -c '^\(OK\|NO\) ' <<< "$out")"
-[ "$legs" -ge 84 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 84 or more"
+[ "$legs" -ge 86 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 86 or more"
 
 echo "TEST: loki modernize, from start to rollback"
 R="$T/app"

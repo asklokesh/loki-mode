@@ -143,20 +143,20 @@ export function readStatus(repoDir: string, id: string): TransformStatus | null 
 /** Where Loki left the branch: the last preparation or landed slice, a held slice's preparation taken back. */
 export function headCommit(repoDir: string, id: string): string | null {
   let head: string | null = null;
-  let before: string | null = null;
+  let open: { slice: unknown; before: string | null } | null = null; // the last prepared slice, while it is neither landed nor held
   for (const e of transformEvents(repoDir, id)) {
     if (e.type === "transform.started") head = String(e.data["old_commit"]);
     if (e.type === "slice.prepared") {
-      before = head;
+      open = { slice: e.data["slice"], before: head };
       head = String(e.data["commit"]);
     }
     if (e.type === "slice.proven") {
-      before = null;
+      open = null;
       head = String(e.data["commit"]);
     }
-    if (e.type === "slice.held" && before !== null) {
-      head = before;
-      before = null;
+    if (e.type === "slice.held" && open !== null && open.slice === e.data["slice"]) {
+      head = open.before;
+      open = null;
     }
   }
   return head;

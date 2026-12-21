@@ -282,7 +282,9 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
   let stopped = await capture(w, slices);
   if (o.until === "build" && stopped === null) {
     const tree = openTree(o.repoDir, id, w.oldCommit);
-    if (commitOf(tree, "HEAD") !== headCommit(o.repoDir, id) || git(tree, ["status", "--porcelain", "--untracked-files=no"]) !== "") {
+    const changed = git(tree, ["status", "--porcelain", "--untracked-files=no"]) !== "";
+    if (!changed) git(tree, ["checkout", "-q", branchName(id)]); // a run that was stopped can leave the worktree on its own branch
+    if (changed || commitOf(tree, "HEAD") !== headCommit(o.repoDir, id)) {
       problem(`${tree} holds changes Loki did not make: move them to a branch of their own first`);
       return 2;
     }

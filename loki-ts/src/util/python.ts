@@ -8,7 +8,7 @@
 //   3. python3 on PATH (fallback for distros where 3.12 is the system default)
 import { commandExists, run } from "./shell.ts";
 import type { ShellResult } from "./shell.ts";
-import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { safeGit, tokenFreeEnv } from "./safe_git.ts";
 import { spawnSync } from "node:child_process";
