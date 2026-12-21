@@ -754,7 +754,7 @@ await leg("C7 a lease lost while running (the item was cancelled) tells the run 
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "cancelled", "stays cancelled");
   a.close();
 });
-// Planted defects: util/runner_work.ts runEnvOf: read the switches from env again (auth unused): C7a loses the AWS sign-in; return env: C7a keeps the deploy token.
+// Planted defects: util/runner_work.ts runEnvOf: read the switches from env again (auth unused) and the provider from LOKI_PROVIDER: C7a loses the AWS and Claude sign-ins.
 await leg("C7a what a worker's run is started with (#955): the model sign-in stays, also a cloud one switched on in the person's Claude settings and that of a provider the item names; a deploy credential does not", async () => {
   const a = mk({ queue: true }), d = checkout("c7a"), home = join(T, "c7a-home"), seen: NodeJS.ProcessEnv[] = [];
   mkdirSync(join(home, ".claude"), { recursive: true });

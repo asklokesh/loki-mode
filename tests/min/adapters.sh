@@ -643,6 +643,7 @@ case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_can
 #   TE4. engine10/types.ts taskBlock: quote the task unchanged: injection.
 #   TE5. features/runner_entry.ts linearWord: drop the MARK test: own comment.
 #   TE6. features/runner_entry.ts approve: drop the approvers test: approve.
+#   TE7 to TE10 were planted together in a copy of these assertions at review: all four went red.
 #   TE7. features/runner_entry.ts runListen: drop the firstSeen line of the tracker door: sent again (the old reply answers the next question).
 #   TE8. features/runner_entry.ts heard: drop `&& !yes`: approver (a person who may only approve is refused).
 #   TE9. features/runner_entry.ts stop: drop the `t.waiting` branch: stop while it waits (the Hub is asked to stop a run that has ended, and what people say next is an answer).

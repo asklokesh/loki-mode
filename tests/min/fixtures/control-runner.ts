@@ -12,7 +12,7 @@
 //   RW6. engine10/supervisor.ts: drop stopped_by and stopped_from: the stop legs.
 //   RW8. commands/queue.ts: do not keep the end (drop `end:` from the writeHeld before the end is sent): away (the finished work is started again).
 //   RW9. util/runner_work.ts hasAnswer: return false: answered (the same answer joins the task twice).
-//   RW10. features/runner_entry.ts heard: drop the command-word branch before start: chat ("approve all" is queued as a goal).
+//   RW10. (written at review, not run yet; expected) features/runner_entry.ts heard: drop the command-word branch before start: chat ("approve all" is queued as a goal).
 //   RW7. util/runner_work.ts runEnvOf: return env: restart (a deploy credential reaches a session and a check).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHmac } from "node:crypto";

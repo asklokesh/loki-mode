@@ -2391,6 +2391,7 @@ TS
 #   CR1. implement.ts: drop `&& treeIsEmpty(ctx)` from the already_done branch: wrote is not VERIFIED.
 #   CR2. implement.ts treeIsEmpty: drop theirs.has(f): there reads FAILED.
 #   CR3. e10ext/preexisting_dirty.ts withStoppedEdits: return intake: edited has calc.ts and person.md in the change.
+#   Written at review with the legs they belong to, not run yet (suites were deferred to after the merge); expected:
 #   CR4. implement.ts treeIsEmpty: drop `.filter(wordsOnly)`: theirs reads ALREADY_SATISFIED.
 #   CR5. e10ext/preexisting_dirty.ts stoppedEditNotes: hold tracked paths only: edited does not hold the label for helper.ts.
 unit_crash_resume() {
