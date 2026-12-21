@@ -92,6 +92,21 @@ Verified against v7.5.13 source on 2026-04-29. Line numbers drift; re-verify wit
 | `cmd_heal()` | `autonomy/loki` | Legacy system healing |
 | `hook_healing_phase_gate()` | `autonomy/hooks/migration-hooks.sh` | Healing phase transition gate |
 
+### `loki modernize` modules (moving an existing system)
+
+One way in (`transform/cli.ts`), one state (the event log under `.loki/transform/<id>/`); [guide](../v10/GUIDE-MODERNIZE.md).
+
+| File | Role |
+|---|---|
+| `loki-ts/src/transform/run.ts` | The order of the whole move, what holds a slice, the budget, going on after a stop, the pull request |
+| `loki-ts/src/transform/inventory.ts`, `cluster.ts`, `slices.ts` | What the old system is made of at one commit, and how it is cut |
+| `loki-ts/src/transform/capture.ts`, `propose.ts`, `replay.ts` | Recording the old behaviour: inputs, running them, comparing two results, the seal |
+| `loki-ts/src/transform/prepare.ts` | The commit before the new code: the switch between old and new, and the recorded tests |
+| `loki-ts/src/transform/build.ts`, `prove.ts` | The `loki start` run that writes a slice, the proof with the old code deleted, the signed statement (`loki.transform/1`) |
+| `loki-ts/src/transform/cutover.ts` | Switching a slice on one deploy target, and back, through `loki deploy --execute` |
+| `loki-ts/src/transform/record.ts`, `tree.ts` | Paths, the log and the status read from it; the worktree and throwaway checkouts |
+| `autonomy/lib/transform/py_calls.py` | Calls Python functions with recorded inputs, on Python 2.7 and 3; copied into a repository beside a slice's tests |
+
 ### `loki improve` modules (why runs fail)
 
 Read and advise only; see `docs/dev/architecture-reference.md` "Why runs fail" for the rules.

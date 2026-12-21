@@ -1,6 +1,6 @@
 // Schema migrations proven forward and back on a copy of the data (#1009). A change that alters the schema carries each migration with its reversal, as
 // SQL. Loki takes a snapshot, runs the migration, its reversal and the migration again on a copy, compares every table before and after, and only then
-// touches the environment's own database. New file: engine10/modernize moves code between stacks; no module ran a database change.
+// touches the environment's own database. New file: transform/ moves code between stacks; no module ran a database change.
 import { createHash } from "node:crypto";
 import { safeGit } from "../util/safe_git.ts";
 import { MIGRATION_FILE, type Change } from "./change.ts";

@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# `loki modernize`: an old system is read, cut into slices, recorded, rebuilt, proven equal and switched over (loki-ts/src/transform/,
+# autonomy/lib/transform/py_calls.py). New file: no suite owned this command; scope-and-fix.sh held four legs on its limits and nothing ran it.
+# Hermetic: made-up systems in a temp dir, stand-in builders or the stub engine, a stub vercel, a health page on a loopback port, no model.
+#   TF1 inventory   TF2 slices   TF3 recording   TF4 the switch   TF5 the proof   TF6 the loop   TF7 the statement   TF8 cut-over and rollback
+#   TF9 a person's own code      (tests/min/fixtures/transform.ts)
+#   TF10 the command from start to rollback: the real bin/loki, a real engine run on the stub, a signed statement that `loki verify` checks, and the
+#        real deploy step: refused without its yes, healthy, not healthy and put back, back to the old code.
+#   TF11 the words of the command: what it refuses and why, and heal and migrate still reach the bash command.
+#   TF12 one slice of a GitHub repository, as a trigger server starts it.
+#   TF13 every capability of the code this replaced is in the guide with the leg that covers it, and that code is gone.
+#
+# Planted defects used to prove this test can fail (each reverted afterwards):
+#   1. inventory.ts takeInventory(dir, commit): read o.repoDir instead of the checkout of the commit: TF1 "it reads the commit, not the folder".
+#   2. inventory.ts dataStores: record the line instead of its place: TF1 "never the connection string".
+#   3. capture.ts sealTests: drop the `early` test: TF3 "tests are refused when the new code is already there".
+#   4. capture.ts recordBehaviour: keep an input whose second run differs: TF3 "a result that changes".
+#   5. prove.ts proveSlice: do not delete the old files: TF5 "new code that runs the old code is refused".
+#   6. replay.ts difference: compare only "return": TF5 the exit code, file and changed-in-place legs.
+#   7. prove.ts proveSlice: drop the guarded paths: TF5 the four "a change that edits" legs.
+#   8. run.ts capture: hand the held-out tests to commitPreparation as visible: TF4 "the held-out tests are not in the repository".
+#   9. run.ts buildOne: land without the VERIFIED test: TF6 "did not end VERIFIED is held".
+#  10. cutover.ts switchSlice: record ok on any exit: TF8 "a refused deploy changes no state".
+#  11. cutover.ts: send only the switched slice's setting: TF8 "another slice's cut-over keeps the first one on".
+#  12. cli.ts confirmer: accept any --yes: TF10 "a yes for another target".
+#  13. record.ts newestTransform: pick by the id's name again: the last two TF9 legs (and TF10 now and then: a dry run in the same second).
+#  14. prove.ts sideDifferences: put held-out differences into `diffs`: TF5 "reaches neither the next run's task nor the log".
+#  15. capture.ts recordBehaviour: leave namesInputs out: TF3 "the public names of a file", TF5 the missing class and the other value.
+#  16. capture.ts readInputs: read no program input for a file with functions: TF3 "also a program", TF5 "no longer runs as a program".
+#  17. py_calls.py child: look at `args` only, and drop exc["v"]: TF5 the named argument and the error's code.
+#  18. prove.ts proveSlice: skip neighboursChanged: TF5 "alters another slice that was proven before".
+#  19. cutover.ts switchSlice: a rollback takes the branch's commit: TF8 "a rollback works while the branch is somewhere else".
+#  20. record.ts casesPath: leave the hash out of the name: TF12 "recorded again under the same id".
+#  21. slices.ts cutSlices: never set `twin`: TF2 "differ only in their extension".
+#  22. inventory.ts: keep `how` and `version` as they are written: TF1 "a password in a start line".
+
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+need bun
+need git
+need python3
+need perl
+need ruby
+need node
+cd "$ROOT" || exit 2
+FIX="$ROOT/tests/min/fixtures/e2e"
+export LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem"
+unset LOKI_MOD_OLD_RUNTIME VIRTUAL_ENV LOKI_PROVIDER
+git config --global user.name t
+git config --global user.email t@example.invalid
+
+echo "TEST: loki modernize, by module"
+mkdir -p "$T/units"
+out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/transform.ts" "$ROOT" "$T/units" 2>&1; echo "EXIT $?")"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
+done <<< "$out"
+grep -q '^EXIT 0$' <<< "$out" || bad "the module legs crashed: $(tail -12 <<< "$out")"
+legs="$(grep -c '^\(OK\|NO\) ' <<< "$out")"
+[ "$legs" -ge 104 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 104 or more"
+
+echo "TEST: loki modernize, from start to rollback"
+R="$T/app"
+mkdir -p "$R/tests" "$T/bin"
+printf '_RATES = {"ca": 0.0725, "ny": 0.04}\n\n\ndef rate(state):\n    if state not in _RATES:\n        raise KeyError(state)\n    return _RATES[state]\n' > "$R/rates.py"
+printf 'import rates\n\n\ndef test_rate():\n    assert rates.rate("ny") == 0.04\n' > "$R/tests/test_rates.py"
+printf '[pytest]\npythonpath = .\n' > "$R/pytest.ini"
+printf '{"name":"x","dependencies":{"next":"1"}}\n' > "$R/package.json"
+git -C "$R" init -q -b main && git -C "$R" add -A && git -C "$R" commit -q -m base
+git clone -q --bare "$R" "$T/origin.git"
+git -C "$R" remote add origin "$T/origin.git"
+for s in ca ny zz ""; do printf '{"entry":"rates.py:rate","args":["%s"]}\n' "$s"; done > "$T/cases.jsonl"
+cat > "$T/new.patch" <<'P'
+diff --git a/rates__new.py b/rates__new.py
+new file mode 100644
+--- /dev/null
++++ b/rates__new.py
+@@ -0,0 +1,8 @@
++_TABLE = [("ca", 0.0725), ("ny", 0.04)]
++
++
++def rate(state):
++    for name, value in _TABLE:
++        if name == state:
++            return value
++    raise KeyError(state)
+P
+printf '#!/bin/sh\necho "$*" >> "%s/vercel.log"\necho "https://app.example.invalid"\n' "$T" > "$T/bin/vercel"
+chmod +x "$T/bin/vercel"
+: > "$T/vercel.log"
+loki() {
+    (cd "$R" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" LOKI_DEPLOY_HEALTH_ATTEMPTS=1 LOKI_DEPLOY_HEALTH_INTERVAL=0 \
+        LOKI_E10_ONE_ROAD=0 LOKI_E10_PLAN=0 E2E_STUB_MODE=apply E2E_STUB_APPLY_PATCH="$T/new.patch" E2E_STUB_APPLY_MARK="$T/applied" bash "$ROOT/bin/loki" "$@" 2>&1 < /dev/null)
+}
+has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1: no '$3' in: $(tail -c 900 <<< "$2")" ;; esac; }
+
+out="$(loki modernize . --to "a table" --dry-run)"; rc=$?
+[ "$rc" = 0 ] && [ ! -e "$T/applied" ] && ok "TF10 --dry-run exits 0 and starts no run" || bad "TF10 --dry-run: rc $rc: $out"
+has "TF10 --dry-run prints the inventory with its commit" "$out" "Inventory of commit $(git -C "$R" rev-parse --short=12 HEAD)"
+has "TF10 --dry-run prints the slices" "$out" "rates: rates.py (5 lines, 1 function(s))"
+out="$(loki modernize . --to "a table" --cases "$T/cases.jsonl")"; rc=$?
+[ "$rc" = 0 ] && ok "TF10 a real engine run on the stub writes the slice, and the command exits 0" || bad "TF10 the run: rc $rc: $(tail -25 <<< "$out")"
+has "TF10 it says the slice is proven equal and how many tests say so" "$out" "rates: proven equal: 5 of 5 recorded tests, old code deleted"
+has "TF10 one pull request is opened for the branch" "$out" "Pull request: local://$T/origin.git#loki/transform-"
+[ "$(git -C "$T/origin.git" for-each-ref --format='%(refname)' 'refs/heads/loki/*' | wc -l | tr -d ' ')" = 1 ] && ok "TF10 and only the transformation's branch was pushed" || bad "TF10 pushed: $(git -C "$T/origin.git" for-each-ref --format='%(refname)')"
+grep -q '| rates | proven equal | 5 |' "$R"/.loki/transform/mod-*/pull-request.md && ok "TF10 its text gives each slice, the result and the number of tests" || bad "TF10 pull request text: $(cat "$R"/.loki/transform/mod-*/pull-request.md)"
+TREE="$(ls -d "$R"/.loki/transform/mod-*/tree 2>/dev/null | tail -1)"
+ST="$TREE/.loki/transform/rates.json"
+v="$(loki verify "$ST")"; rc=$?
+[ "$rc" = 0 ] && grep -q '^verdict: VERIFIED$' <<< "$v" && ok "TF10 loki verify checks the slice's statement, signature and run receipt" || bad "TF10 verify: rc $rc: $v"
+sed 's/"tests": 5/"tests": 50/' "$ST" > "$TREE/.loki/transform/changed.json"
+v="$(loki verify "$TREE/.loki/transform/changed.json")"; rc=$?
+[ "$rc" = 1 ] && grep -q '^verdict: TAMPERED$' <<< "$v" && ok "TF10 a changed statement reads TAMPERED" || bad "TF10 changed statement: rc $rc: $v"
+rm -f "$TREE/.loki/transform/changed.json"
+if python3 -c 'import pytest' 2>/dev/null; then
+    p="$(cd "$TREE" && python3 -m pytest -q 2>&1)" && ok "TF10 the repository's own suite passes on the branch, the recorded tests with it" || bad "TF10 suite on the branch: $(tail -8 <<< "$p")"
+fi
+
+# a health page: 200 while $T/healthy exists, else 503
+python3 -I - "$T" > "$T/port" <<'P' &
+import http.server, os, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if os.path.exists(sys.argv[1] + "/healthy") else 503)
+        self.end_headers()
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True)
+s.serve_forever()
+P
+HP=$!
+trap 'kill "$HP" 2>/dev/null; _min_cleanup' EXIT
+for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
+URL="http://127.0.0.1:$(cat "$T/port")/"
+sent() { grep -c . "$T/vercel.log"; }
+out="$(loki modernize cutover rates --target staging)"; rc=$?
+[ "$rc" = 1 ] && [ "$(sent)" = 0 ] && ok "TF10 a cut-over with no yes deploys nothing" || bad "TF10 no yes: rc $rc, $(sent) deploys: $out"
+out="$(loki modernize cutover rates --target staging --yes production)"; rc=$?
+[ "$rc" = 1 ] && [ "$(sent)" = 0 ] && ok "TF10 a yes for another target deploys nothing" || bad "TF10 wrong yes: rc $rc, $(sent) deploys: $out"
+out="$(loki modernize cutover rates --target staging --yes staging --health-url "$URL")"; rc=$?
+[ "$rc" = 1 ] && [ "$(tr '\n' ';' < "$T/vercel.log")" = "-e SLICE_RATES=new;-e SLICE_RATES=old;" ] && ok "TF10 not healthy after the switch: the deploy step runs again with the old side" || bad "TF10 unhealthy: rc $rc: $(cat "$T/vercel.log"): $(tail -5 <<< "$out")"
+has "TF10 and it says the slice was put back" "$out" "so rates was put back on its old code"
+touch "$T/healthy"
+: > "$T/vercel.log"
+out="$(loki modernize cutover rates --target staging --yes staging --health-url "$URL")"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/vercel.log")" = "-e SLICE_RATES=new" ] && ok "TF10 a healthy cut-over goes through loki deploy, its receipt gate included" || bad "TF10 cut-over: rc $rc: $(tail -12 <<< "$out")"
+has "TF10 the deploy step's own gate passed on the run's receipt" "$out" "Evidence gate PASSED"
+has "TF10 status names the target and the side it runs" "$(loki modernize status)" "staging runs the new code since"
+rec="$(loki modernize status --json | python3 -I -c 'import json,sys; t=json.load(sys.stdin)["slices"][0]["targets"]["staging"]; r=json.load(open(t["deploy_record"])); print(t["side"], r["destination"], r["anchor_sha"] == t["commit"], r["health_status"], ",".join(r["env_keys"]))' 2>&1)"
+[ "$rec" = "new staging True healthy SLICE_RATES" ] && ok "TF10 the recorded state points at the signed deploy record of the same commit" || bad "TF10 deploy record: $rec"
+out="$(loki modernize rollback rates --target staging --yes staging --health-url "$URL")"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -1 "$T/vercel.log")" = "-e SLICE_RATES=old" ] && ok "TF10 rollback returns the slice to the old code" || bad "TF10 rollback: rc $rc: $(tail -5 <<< "$out")"
+has "TF10 status names it" "$(loki modernize status)" "staging runs the old code since"
+[ -z "$(git -C "$R" status --porcelain)" ] && [ "$(git -C "$R" symbolic-ref --short HEAD)" = main ] && ok "TF10 the person's checkout was never changed" || bad "TF10 checkout: $(git -C "$R" status --porcelain)"
+
+echo "TEST: loki modernize, its words"
+no() { local name="$1" want="$2" o r; shift 2; o="$(loki "$@")"; r=$?; [ "$r" = 2 ] && case "$o" in *"$want"*) true ;; *) false ;; esac && ok "$name" || bad "$name: rc $r: $(head -c 400 <<< "$o")"; }
+no "TF11 a flag that was dropped says why" "each commit that is deployed has its own receipt" modernize . --to x --workers 4
+no "TF11 an unknown flag is refused" "unknown flag: --bogus" modernize . --to x --bogus
+no "TF11 an agent Loki does not run is refused before anything starts" "nosuch" modernize . --to x --provider nosuch
+no "TF11 a folder that is not there is refused" "not a folder" modernize ./nowhere --to x
+no "TF11 a target that is not one is refused" "--target must be one of preview, staging, production, live" modernize cutover rates --target moon
+no "TF11 a slice's name is needed" "name the slice" modernize prove
+mkdir -p "$T/plain"
+o="$(cd "$T/plain" && bash "$ROOT/bin/loki" modernize . --to x 2>&1)"; r=$?
+[ "$r" = 2 ] && has "TF11 a folder outside git is refused, with the reason" "$o" "the inventory is tied to a commit" || bad "TF11 outside git: rc $r: $o"
+o="$(loki modernize --help)"
+has "TF11 --help lists the new words" "$o" "cutover <slice>"
+has "TF11 and still heal and migrate" "$o" "heal <path>"
+has "TF11 heal still reaches the bash command" "$(loki modernize heal --help)" "loki heal"
+o="$(loki modernize bogus)"; r=$?
+[ "$r" = 1 ] && has "TF11 an unknown word keeps its message" "$o" "Unknown modernize command: bogus" || bad "TF11 bogus: rc $r: $o"
+
+echo "TEST: loki modernize unit"
+git config --global url."$T/github/".insteadOf "https://github.com/"
+mkdir -p "$T/github/acme"
+git clone -q --bare "$R" "$T/github/acme/rates.git"
+git -C "$T/github/acme/rates.git" config uploadpack.allowAnySHA1InWant true
+rm -f "$T/applied"
+o="$(LOKI_RUN_TMP="" TMPDIR="$T" loki modernize unit --repo acme/rates --ref main --unit nothing.py)"; r=$?
+[ "$r" = 1 ] && has "TF12 a unit that is no slice exits 1 with the reason" "$o" "no slice is or holds nothing.py" || bad "TF12 no such unit: rc $r: $o"
+[ -z "$(find "$T" -maxdepth 1 -name 'loki-unit-*')" ] && ok "TF12 and its checkout is removed" || bad "TF12 a checkout was left"
+no "TF12 a repository that is not owner/name is refused" "invalid --repo" modernize unit --repo ../x --ref main --unit a
+o="$(cd "$ROOT" && python3 -I - "$ROOT" <<'P'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ts", sys.argv[1] + "/autonomy/trigger-server.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+job, err = m.validate_unit_job({"kind": "unit", "repo": "acme/rates", "ref": "main", "unit": "rates.py", "mid": "mod-20261221T000000Z-abcdef", "target": "python3"})
+print(err or " ".join(m.unit_start_args(job)))
+P
+)"
+# shellcheck disable=SC2086
+o2="$(TMPDIR="$T" loki ${o/rates.py/nothing.py})"
+has "TF12 the trigger server's own command line is understood" "$o2" "no slice is or holds nothing.py"
+
+echo "TEST: what the old code did"
+G="$ROOT/docs/v10/GUIDE-MODERNIZE.md"
+rows="$(sed -n '/^## What it did before/,/^## /p' "$G" | grep '^| [A-Z]' | grep -vc '^| Before')"
+[ "$rows" -ge 15 ] && ok "TF13 the guide lists $rows capabilities of the code this replaced" || bad "TF13 only $rows capabilities listed"
+gone=""
+for leg in $(sed -n '/^## What it did before/,/^## /p' "$G" | grep -o 'TF[0-9]*' | sort -u); do grep -q "[\"\`]$leg " "$ROOT/tests/min/transform.sh" "$ROOT/tests/min/fixtures/transform.ts" || gone="$gone $leg"; done
+[ -z "$gone" ] && ok "TF13 every leg the list names is in this suite" || bad "TF13 legs named but not here:$gone"
+open_rows="$(sed -n '/^## What it did before/,/^## /p' "$G" | grep '^| [A-Z]' | grep -v '^| Before' | grep -vc 'TF[0-9]\|Dropped')"
+[ "$open_rows" = 0 ] && ok "TF13 each capability is covered by a leg or says it was dropped" || bad "TF13 $open_rows rows say neither"
+old_dir="engine10/modernize"
+[ ! -e "$ROOT/loki-ts/src/$old_dir" ] && [ ! -e "$ROOT/autonomy/lib/modernize" ] && ! ls "$ROOT"/loki-ts/src/util/modernize_* > /dev/null 2>&1 && ok "TF13 the old code is gone" || bad "TF13 old code is still in the tree"
+tag="$(sed -n 's/.*git worktree add [^ ]* \(v[0-9.]*\).*/\1/p' "$G" | head -1)"
+if [ -n "$tag" ] && git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" > /dev/null 2>&1; then
+    git -C "$ROOT" cat-file -e "$tag:loki-ts/src/$old_dir/cli.ts" 2>/dev/null && ok "TF13 the guide's tag $tag still holds the old code" || bad "TF13 $tag does not hold the old code"
+else
+    [ -n "$tag" ] && ok "TF13 the guide names $tag for the old code (no tags in this checkout to look at)" || bad "TF13 the guide names no tag for the old code"
+fi
+finish

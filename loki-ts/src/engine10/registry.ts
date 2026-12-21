@@ -15,7 +15,7 @@ export const REGISTRY: Readonly<Record<string, () => Promise<Mod>>> = {
   "./stages/deep.ts": () => import("./stages/deep.ts"),
   "./verify_cmd.ts": () => import("./verify_cmd.ts"),
   "./keys_cmd.ts": () => import("./keys_cmd.ts"),
-  "./modernize/cli.ts": () => import("./modernize/cli.ts"),
+  "./../transform/cli.ts": () => import("../transform/cli.ts"),
   "./worker.ts": () => import("./worker.ts"),
   "./session.ts": () => import("./session.ts"),
   "./supervisor.ts": () => import("./supervisor.ts"),

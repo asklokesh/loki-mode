@@ -174,6 +174,8 @@ export function takeMaxAge(args: readonly string[]): { args: readonly string[]; 
 
 // ---- loki.deploy/1: a deploy record signed with the receipt signer and bound to the receipt that authorized it ----
 export const DEPLOY_SCHEMA = "loki.deploy/1";
+/** The statement of one proven slice of a transformation (transform/prove.ts): signed and checked exactly like a deploy record, receipt included. */
+export const TRANSFORM_SCHEMA = "loki.transform/1";
 export interface DeployDeps {
   pubFor(kid: unknown): KeyObject | undefined; // the key for a kid, or undefined (never creates a key)
   verifyReceipt(path: string): Promise<{ verdict: string; reasons: string[] }>; // engine10 receipt.json check, injected
@@ -341,9 +343,10 @@ export async function deployAttestCmd(args: readonly string[], env: { takePubkey
   if (!file || file.startsWith("-")) return null;
   let rec: Obj;
   try { if (statSync(file).size > 1_000_000) return null; rec = JSON.parse(readFileSync(file, "utf8")) as Obj; } catch { return si >= 0 ? (process.stderr.write(`loki verify: cannot read deploy record ${file}\n`), 2) : null; }
-  if (rec === null || typeof rec !== "object" || rec["schema"] !== DEPLOY_SCHEMA) return si >= 0 ? (process.stderr.write(`loki verify: ${file} is not a ${DEPLOY_SCHEMA} record\n`), 2) : null;
+  const slice = si < 0 && rec?.["schema"] === TRANSFORM_SCHEMA;
+  if (rec === null || typeof rec !== "object" || (rec["schema"] !== DEPLOY_SCHEMA && !slice)) return si >= 0 ? (process.stderr.write(`loki verify: ${file} is not a ${DEPLOY_SCHEMA} record\n`), 2) : null;
   if (si < 0 && pk.error) return (process.stderr.write(`loki verify: ${pk.error}\n`), 2);
-  if (si < 0 && env.maxAge) return (process.stdout.write(`deploy: ${file}\nverdict: UNCHECKED\n  --max-age is not supported on a ${DEPLOY_SCHEMA} record (no signed iat); freshness was not checked\n`), 2);
+  if (si < 0 && env.maxAge) return (process.stdout.write(`deploy: ${file}\nverdict: UNCHECKED\n  --max-age is not supported on a ${String(rec["schema"])} record (no signed iat); freshness was not checked\n`), 2);
   if (si < 0 && pk.args.length > 1) return (process.stderr.write(`loki verify: unexpected arguments after the deploy record: ${pk.args.slice(1).join(" ")}\n`), 2);
   if (si >= 0) {
     if (jsonTooDeep(rec)) return (process.stderr.write(`loki verify: deploy record ${file} cannot be signed (nested too deeply)\n`), 2);
@@ -355,7 +358,7 @@ export async function deployAttestCmd(args: readonly string[], env: { takePubkey
     return 0;
   }
   const r = await verifyDeployRecord(file, rec, deps, receiptFile);
-  process.stdout.write(`deploy: ${file}\nverdict: ${r.verdict}\n${r.reasons.map((x) => `  ${x}\n`).join("")}`);
+  process.stdout.write(`${slice ? `slice ${String(rec["slice"])}` : "deploy"}: ${file}\nverdict: ${r.verdict}\n${r.reasons.map((x) => `  ${x}\n`).join("")}`);
   if (r.verdict === "VERIFIED") process.stdout.write(`receipt_sha256: ${String(rec["receipt_sha256"])}\n`);
   return r.verdict === "VERIFIED" ? 0 : r.verdict === "TAMPERED" ? 1 : 2;
 }

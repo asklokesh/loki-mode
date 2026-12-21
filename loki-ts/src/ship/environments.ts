@@ -15,6 +15,7 @@ import { checkAfter, decideAfter, healthUrl, judgeDir, liveUrl, probeHealth, wat
 import { changeOf, type Change } from "./change.ts";
 import { databaseProvider } from "./database.ts";
 import { hostTool, type DeployOpts } from "./deploy.ts";
+import { runsDir } from "./gate.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./holds.ts";
 import { appendShip, isMove, newShipId, nowOf, readShip, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type Now, type ReadLine, type Standing } from "./ledger.ts";
 import { applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
@@ -78,7 +79,7 @@ const PROVEN: readonly unknown[] = ["VERIFIED", "ALREADY_SATISFIED"];
 export async function verifiedReceipt(repoDir: string, recordDir: string, commit: string): Promise<BuildReceipt | { why: string }> {
   const tree = safeGit(repoDir, ["rev-parse", `${commit}^{tree}`]).trim();
   let why = `no Loki run sealed ${commit.slice(0, 12)} or the same files`;
-  for (const root of [join(repoDir, ".loki", "runs"), join(recordDir, "runs")]) {
+  for (const root of new Set([runsDir(repoDir), join(repoDir, ".loki", "runs"), join(recordDir, "runs")])) { // LOKI_DIR when set: a cut-over deploys a checkout whose receipts are elsewhere
     let ids: string[] = [];
     try {
       ids = readdirSync(root).sort().reverse();

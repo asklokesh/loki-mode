@@ -168,15 +168,15 @@ if [ -f "$ROOT/loki-ts/node_modules/typescript/lib/typescript.js" ]; then
     while IFS= read -r l; do case "$l" in PASS\ *) ok "gates: ${l#PASS }" ;; *) [ -n "$l" ] && bad "gates: ${l#FAIL }" ;; esac; done <<< "$res"
 else echo "SKIP: gates (typescript is not installed under loki-ts/node_modules)"; fi
 res="$(cd "$ROOT/loki-ts" && LOKI_DIR="$T/mg" bun -e '
-const r = await import("./src/util/redact.ts"), s = await import("./src/runner/sdk_invoker.ts"), x = await import("./src/runner/providers.ts"), o = await import("./src/runner/provider_opencode.ts"), pl = await import("./src/util/pr_lessons.ts"), sh = await import("./src/engine10/modernize/ship.ts");
+const r = await import("./src/util/redact.ts"), s = await import("./src/runner/sdk_invoker.ts"), x = await import("./src/runner/providers.ts"), o = await import("./src/runner/provider_opencode.ts"), pl = await import("./src/util/pr_lessons.ts"), sh = await import("./src/transform/run.ts");
 const gh = "gh" + "p_" + "Zq8Wv7Ut6Sr5Qp4On3Ml2Kj1Ih0Gf9Ed8Cb7", cut = "ey" + "JhbGciOiJIUzI1NiIs", bodies = [];
 process.env.ANTHROPIC_API_KEY = "test-key"; s.__setSdkClientForTests({ messages: { create: async (b) => { bodies.push(JSON.stringify(b)); return { content: [{ type: "text", text: "ok" }], usage: {}, stop_reason: "end_turn" }; } } });
 await s.toolLessCall({ model: "claude-haiku-5-5", prompt: `the step printed ${gh}`, system: `rules ${gh}`, maxTokens: 50, thinking: "off" }); await s.judgeText({ model: "claude-haiku-5-5", prompt: `tail ${cut}`, maxTokens: 50 });
 const code = "const token = nextToken();\nif (password === undefined) return { secret: value, apiKey: load() };\nnpm_config\n", hold = "e".repeat(40);
 const reply = pl.renderAddressReply({ kind: "thread", id: 1, url: "", read: 7 }, { ok: false, reason: "the fix run ended FAILED", result: { left: [{ what: `a check failed: login used ${gh}` }], ended: "finished", done: null }, at: hold });
-const wave = sh.renderWaveBody(1, null, [{ unit: "u", verdict: "NOT_PROVEN", not_proven: [`the capture printed ${gh}`], rate: null, branchPct: null, runId: "r", receiptPath: "p", receiptSha256: "a".repeat(64) }]);
+const wave = sh.pullRequestText({ to: "python3", old_commit: "a".repeat(40), slices: [{ slice: "u", step: "held", held: { at_step: "proof", reasons: [`the capture printed ${gh}`] }, captured: null }] }, "mod-1");
 console.log([bodies.length === 2 && bodies.every((b) => b.includes("[REDACTED")) && !bodies.join().includes(gh) && !bodies.join().includes(cut), !x.reviewArgv(`diff ${gh}`, {}).join(" ").includes(gh), !o.buildOpencodeArgv(`brief ${gh}`, {}).join(" ").includes(gh), r.maskForModel(code) === code,
-  !reply.includes(gh) && reply.includes("[REDACTED") && reply.includes(pl.heldMark(hold)) && reply.includes(pl.readMark(7)), !wave.includes(gh) && wave.includes("[REDACTED") && wave.includes("a".repeat(64))].join(","));' 2>&1 | tail -1)"
+  !reply.includes(gh) && reply.includes("[REDACTED") && reply.includes(pl.heldMark(hold)) && reply.includes(pl.readMark(7)), !wave.includes(gh) && wave.includes("[REDACTED") && wave.includes("a".repeat(40))].join(","));' 2>&1 | tail -1)"
 [ "$res" = "true,true,true,true,true,true" ] && ok "gates: recorded request bodies, the reviewer and opencode command lines, a review reply and a wave body hold no token; code in a prompt stays byte for byte, and so do a reply's marks" || bad "gates (bodies, reviewer, opencode, code kept, reply, wave): $res"
 
 echo "TEST: loki improve marks, agreement and training export (no secret reaches an export file)"

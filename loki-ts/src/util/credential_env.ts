@@ -211,7 +211,7 @@ const sessionSecrets = new WeakMap<NodeJS.ProcessEnv, SessionSecretsResult>();
 /** What withholdSessionSecrets did to this env (undefined for an env it did not filter). */
 export const sessionSecretsOf = (env: NodeJS.ProcessEnv): SessionSecretsResult | undefined => sessionSecrets.get(env);
 /** The hint sentence for this env, the first time in this process it is asked for (once per run); undefined after that, or when nothing was withheld
- *  or the person has a list. The session.started emitter claims it, so an env built for another use (modernize) never spends it. */
+ *  or the person has a list. The session.started emitter claims it, so an env built for another use never spends it. */
 export function takeKeepHint(env: NodeJS.ProcessEnv): string | undefined {
   const h = sessionSecrets.get(env)?.hint;
   if (!h || keepHintTaken) return undefined;

@@ -1,0 +1,158 @@
+// transform/prepare.ts: the commit that comes before a slice's new code. It holds the recorded tests and puts a switch at the old file's
+// place: the old code moves beside it as <name>__old, the new code will be <name>__new, and one environment variable picks the side.
+// Callers keep the path they use, and going back is a setting, not a revert. Loki writes all of it; no model does.
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { basename, extname, join } from "node:path";
+import type { CapturedCase, Runtime } from "./capture.ts";
+import type { Captured } from "./record.ts";
+import { difference, PY_CALLS, replay } from "./replay.ts";
+import { newPath, oldPath, type Slice, switchVariable } from "./slices.ts";
+import { commitPaths, git, withCheckout } from "./tree.ts";
+
+/** What Loki adds to the repository lives here, one folder per slice. */
+export const TESTS_DIR = "loki_transform";
+export const testsPath = (slice: Pick<Slice, "id">): string => `${TESTS_DIR}/${slice.id}`;
+
+const note = (slice: Slice, mark: string): string =>
+  `${mark} Written by Loki: runs the new code when ${switchVariable(slice)} is "new", else the old code beside this file.`;
+
+/** The switch for one old file. The old side runs in the same process where the language allows it, so $0, arguments and input stay what they were.
+ *  Whether the switch is invisible is never assumed: the recorded tests are run through it before any new code is asked for. */
+export function switchText(slice: Slice, file: string, old: string): string {
+  const v = switchVariable(slice);
+  const first = old.split("\n")[0]!;
+  const name = basename(file, extname(file));
+  const next = basename(newPath(slice, file));
+  const ext = extname(file);
+  const bang = first.startsWith("#!") ? `${first}\n` : "";
+  if (slice.kind === "call") {
+    return `${bang}${note(slice, "#")}
+import os as _os
+_side = "new" if _os.environ.get("${v}") == "new" else "old"
+_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "${name}__" + _side + ".py")
+with open(_path, "rb") as _file:
+    _code = compile(_file.read(), _path, "exec", 0, True)
+exec(_code)
+`;
+  }
+  if (slice.runner === "python") {
+    return `${bang}${note(slice, "#")}
+import os as _os, sys as _sys
+_here = _os.path.dirname(_os.path.abspath(__file__))
+if _os.environ.get("${v}") == "new":
+    _sys.stdout.flush()
+    _os.execv(_os.path.join(_here, "${next}"), [_os.path.join(_here, "${next}")] + _sys.argv[1:])
+_path = _os.path.join(_here, "${name}__old${ext}")
+with open(_path, "rb") as _file:
+    _code = compile(_file.read(), _path, "exec", 0, True)
+exec(_code)
+`;
+  }
+  if (slice.runner === "perl") {
+    return `${bang}${note(slice, "#")}
+use File::Basename ();
+use File::Spec ();
+my $loki_here = File::Spec->rel2abs(File::Basename::dirname(__FILE__)) . "/";
+exec { $loki_here . "${next}" } $loki_here . "${next}", @ARGV if ($ENV{"${v}"} // "") eq "new";
+${/\bcaller\b/.test(old) ? `exec $^X, $loki_here . "${name}__old${ext}", @ARGV;` : `do($loki_here . "${name}__old${ext}");\ndie $@ if $@;`}
+`;
+  }
+  if (slice.runner === "ruby") {
+    return `${bang}${note(slice, "#")}
+loki_here = File.dirname(File.expand_path(__FILE__)) + "/"
+exec([loki_here + "${next}", loki_here + "${next}"], *ARGV) if ENV["${v}"] == "new"
+${/^__END__$/m.test(old) ? `exec(RbConfig.ruby, loki_here + "${name}__old${ext}", *ARGV)` : `eval(File.read(loki_here + "${name}__old${ext}"), TOPLEVEL_BINDING, $0)`}
+`;
+  }
+  if (slice.runner === "node") {
+    return `${bang}${note(slice, "//")}
+const lokiHere = __dirname + "/";
+const lokiNew = process.env["${v}"] === "new";
+const lokiArgs = process.argv.slice(2);
+const lokiRun = lokiNew ? [lokiHere + "${next}", lokiArgs] : [process.execPath, [lokiHere + "${name}__old${ext}", ...lokiArgs]];
+const lokiEnd = require("node:child_process").spawnSync(lokiRun[0], lokiRun[1], { stdio: "inherit" });
+if (lokiEnd.error) throw lokiEnd.error;
+process.exit(lokiEnd.status ?? 1);
+`;
+  }
+  return `${bang || "#!/bin/sh\n"}${note(slice, "#")}
+loki_here="$(cd "$(dirname "$0")" && pwd)"
+if [ "\${${v}:-}" = new ]; then exec "\${loki_here}/${next}" "$@"; fi
+. "\${loki_here}/${name}__old${ext}"
+`;
+}
+
+/** The test runs in a process of its own: another test of the repository may have loaded the same module on the other side already. */
+const testText = (slice: Slice): string => `"""What the old code of this slice did, recorded by Loki before its new code was written.
+${slice.files.join(", ")}
+It checks the new code. Set ${switchVariable(slice)}=old to check the old code.
+"""
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+
+
+class Behaviour(unittest.TestCase):
+    def test_same_as_the_old_code(self):
+        env = dict(os.environ, ${switchVariable(slice)}=os.environ.get("${switchVariable(slice)}", "new"), PYTHONHASHSEED="0", TZ="UTC")
+        run = [sys.executable, os.path.join(os.path.dirname(HERE), "py_calls.py"), "--root", ROOT, "--check", os.path.join(HERE, "cases.jsonl")]
+        found = subprocess.Popen(run, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        text = found.communicate()[0].decode("utf-8", "replace")
+        self.assertEqual(0, found.returncode, text)
+`;
+
+/** The files the new code must not touch: the switches, the old code, and the recorded tests of every slice. */
+export const guardedPaths = (slices: readonly Slice[]): Set<string> => new Set(slices.flatMap((s) => [...s.switched, ...s.files, ...s.switched.map(oldPath)]));
+
+/** Writes the switch and the visible tests of one slice into the tree and commits them. The held-out tests stay out, named only by their number. */
+export function commitPreparation(tree: string, slice: Slice, captured: Captured, tests: readonly CapturedCase[]): string {
+  for (const f of slice.switched) {
+    const at = join(tree, f);
+    const mode = statSync(at).mode & 0o777;
+    const old = readFileSync(at, "utf8");
+    renameSync(at, join(tree, oldPath(f)));
+    writeFileSync(at, switchText(slice, f, old));
+    chmodSync(at, mode);
+  }
+  const dir = join(tree, testsPath(slice));
+  mkdirSync(dir, { recursive: true });
+  const held = new Set(captured.held_out);
+  writeFileSync(join(dir, "cases.jsonl"), tests.filter((c) => !held.has(c.case)).map((c) => `${JSON.stringify(c)}\n`).join(""));
+  const added = [testsPath(slice)];
+  if (slice.kind === "call") {
+    added.push(`${TESTS_DIR}/py_calls.py`, `${TESTS_DIR}/__init__.py`);
+    copyFileSync(PY_CALLS, join(tree, TESTS_DIR, "py_calls.py"));
+    for (const d of [join(tree, TESTS_DIR), dir]) writeFileSync(join(d, "__init__.py"), "");
+    writeFileSync(join(dir, "test_behaviour.py"), testText(slice));
+  }
+  return commitPaths(tree, [...slice.switched, ...slice.switched.map(oldPath), ...added], [
+    `Record what ${slice.id} does, before its new code`, "",
+    `${captured.tests} tests recorded from ${captured.old_commit.slice(0, 12)} with ${captured.runtime}, ${captured.held_out.length} of them kept back.`,
+    `sha256 of all tests: ${captured.sha256}`,
+  ].join("\n"));
+}
+
+/** Runs every recorded test on the old side, through the switch. Returns what differs; empty when the switch changes nothing. The result goes to the log, so a held-out test is only named as one. */
+export function oldSideDifferences(repoDir: string, commit: string, slice: Slice, tests: readonly CapturedCase[], runtime: Runtime & Pick<Captured, "held_out">): string[] {
+  return withCheckout(repoDir, commit, (dir) => {
+    const { results } = replay({ tree: dir, slice, cases: tests, sides: { [slice.id]: "old" }, python: runtime.python });
+    return tests.flatMap((c, i) => {
+      const why = difference(c.want, results[i]!, runtime.python2);
+      return why === null ? [] : [runtime.held_out.includes(c.case) ? "a held-out test differs" : why];
+    });
+  });
+}
+
+/** Prepares one slice on the branch: the commit above, then the tests run on the old side. On any difference the branch goes back to where it was. */
+export function prepareSlice(o: { repoDir: string; tree: string; slice: Slice; captured: Captured; tests: readonly CapturedCase[] }): { commit: string } | { why: string[] } {
+  const before = git(o.tree, ["rev-parse", "HEAD"]);
+  const commit = commitPreparation(o.tree, o.slice, o.captured, o.tests);
+  const diffs = oldSideDifferences(o.repoDir, commit, o.slice, o.tests, o.captured);
+  if (diffs.length === 0) return { commit };
+  git(o.tree, ["reset", "-q", "--hard", before]);
+  return { why: [`${diffs.length} of ${o.tests.length} tests fail on the old code once it is behind the switch`, ...diffs.slice(0, 5)] };
+}

@@ -537,36 +537,22 @@ _loki_bun_why() {
     echo missing
 }
 
-# M-08 (docs/v10/MODERNIZE.md section 2): the NEW `loki modernize <repo> --to
-# <target>` form always reaches the Loki 10 (Bun) modernize CLI, regardless of
-# the default engine flip. Ahead of the v10 block below so
-# tonight's legacy default never blocks it; $1 is already "modernize" so "$@"
-# reproduces it as the router's own first argument without a shift.
-#
-# `loki modernize` is ALSO an existing legacy noun (autonomy/loki cmd_modernize,
-# `heal`/`migrate` subcommands, documented in README.md and
-# wiki/CLI-Reference.md): a plain catch-all here broke `loki heal`/`loki
-# migrate` forwarding parity and `modernize bogus`'s error-channel contract
-# (tests/cli/test-alias-forwarding.sh). --to is the one flag every valid
-# engine10 invocation requires (modernize/cli.ts: "missing --to" otherwise), so
-# it is the routing signal: only args containing --to go to engine10; bare
-# `modernize`, `--help`/`-h`/`help`, `heal`, `migrate`, and any other token
-# fall through unchanged to the existing dispatch below, which already sends
-# them to the legacy CLI today. (`--help`'s own content -- whether it should
-# also mention heal/migrate -- is modernize/cli.ts's USAGE text, outside this
-# arm's file set; left unchanged.)
-# M-23: `loki modernize unit ...` (the remote unit worker) is the second routing
-# signal. It takes no --to, and the legacy cmd_modernize has no `unit` subcommand,
-# so routing it to Bun changes nothing for heal/migrate.
+# `loki modernize` is two things: the slice by slice move of a system (loki-ts/src/transform/cli.ts, Bun) and the older
+# noun over `heal` and `migrate` (autonomy/loki cmd_modernize). Bun gets the words only it knows, and any line with --to
+# or --resume; everything else (heal, migrate, --help, an unknown word) goes on to the bash command and its messages.
 if [ "${1:-}" = "modernize" ]; then
+    _loki_mod=0
+    case "${2:-}" in capture|status|prove|cutover|rollback|unit) _loki_mod=1 ;; esac
     for _loki_mod_a in "$@"; do
-        if [ "$_loki_mod_a" = "--to" ] || [ "${2:-}" = "unit" ]; then
-            _lb=$(_loki_bun)
-            [ -n "$_lb" ] || { echo "Error: loki modernize needs bun." >&2; exit 1; }
-            exec "$_lb" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" engine10 "$@"
-        fi
+        case "$_loki_mod_a" in --to|--resume) _loki_mod=1 ;; esac
     done
-    unset _loki_mod_a
+    case "${2:-}" in heal|migrate) _loki_mod=0 ;; esac
+    if [ "$_loki_mod" = 1 ]; then
+        _lb=$(_loki_bun)
+        [ -n "$_lb" ] || { echo "Error: loki modernize needs bun." >&2; exit 1; }
+        exec "$_lb" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" engine10 "$@"
+    fi
+    unset _loki_mod _loki_mod_a
 fi
 
 # Removed commands (registry class REMOVED) exit 2 with a migration line before any engine, provider

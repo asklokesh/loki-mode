@@ -1,96 +1,226 @@
 # loki modernize guide
 
-`loki modernize` converts a legacy codebase to a modern target with no
-human steps, using behavior captured from the old code as proof of
-equivalence. It is a v10 engine subcommand (the
-design source of truth; this page is the user-facing summary).
+`loki modernize` moves an existing system to a new form in slices. For each
+slice it first records what the old code does, then has the new code written,
+and calls the slice **proven equal** only when the new code does the same on
+every recorded test. A proven slice is switched over on one deploy target at a
+time, and can be switched back.
 
-## What it does
+Nobody has moved a real system with it yet. What is shown so far comes from
+`tests/min/transform.sh`: made-up systems and stand-in builders.
 
-- Inventories the repo, builds a dependency graph, and clusters files into
-  units sized to convert in well under an agent's reliable working horizon.
-- Prints a cost, wall-time and risk estimate before any model spend.
-- Captures the old code's behavior (inputs, outputs, exceptions) as a
-  sealed oracle, then converts each unit and checks the new code against
-  that oracle case by case, held-out cases included.
-- A unit is only ever claimed proven when its equivalence rate is 100% on
-  every case. Anything less is reported as NOT PROVEN with the reason; it
-  is never rounded up.
-- Ships one pull request per wave of units, with old and new code coexisting
-  behind a routing flag until every unit in that wave is proven.
-
-## When to use it
-
-Use it to port a legacy codebase (Python 2 to 3 today; Java 8 to 21 next)
-where you want a paper trail of exactly what was proven equivalent and
-what was not, rather than a model's unverified claim that the port works.
-Do not use it for the existing `loki migrate` (a different, agent-judged
-legacy engine); that command is unchanged and out of scope here.
-
-Only two targets exist right now: `python3` and `java21`. COBOL-to-Java and
-AngularJS-to-React are planned but not built.
-
-## Commands and flags
+## A first look, free
 
 ```
-loki modernize <repo> --to "<target>" [--budget USD] [--workers N] [--remote URL]
-               [--resume <mid>] [--dry-run] [--provider P] [--no-pr]
+loki modernize ./shop --to "Python 3.12 with type hints" --dry-run
 ```
+
+This reads the last commit of `./shop` and prints two things. It runs nothing,
+changes nothing and calls no model.
+
+- **The inventory:** units (files that import each other in a circle are one),
+  entry points, data stores, dependencies, tests, and what it could not read.
+  It is saved as `.loki/transform/<id>/inventory.json` with its date and commit.
+- **The slices,** in the order they can be moved, and what stays as it is with
+  the reason.
+
+This is the start of the output for docutils 0.22.4, a public Python package
+first released in 2002 (204 files):
+
+```
+Inventory of commit 88c792c7ef5b, read 2026-12-21T21:52:21.340Z
+204 files: Python 129, JavaScript 1
+Units: 121 (41148 lines)
+Entry points: 13
+  docutils/__main__.py (script: /usr/bin/env python3)
+  docutils/examples.py (main)
+  and 11 more
+Data stores: 0
+Slices: 30
+Left as it is: 90 unit(s)
+```
+
+## The whole move
+
+```
+loki modernize ./shop --to "Python 3.12 with type hints"
+```
+
+1. **Record.** For every slice Loki runs the old code on many inputs and keeps
+   what it returned, raised, printed, wrote and changed. The inputs come from
+   your file (`--cases`), and from a session that sees only the old code of that
+   slice and writes no code. The results always come from running the old system.
+   Every input is run twice; one that does not give the same result twice is
+   dropped. The public names of each Python file are a test too. The tests are
+   hashed and kept in `~/.loki/transform/<id>/`. One in five is held out: it is in
+   no commit, and a run that writes new code is told only how many of them differ.
+2. **Prepare.** One commit on the branch `loki/transform-<id>` puts a switch at
+   the old file's place. The old code moves beside it (`tax__old.py`), and the
+   recorded tests go to `loki_transform/<slice>/`. Loki writes this commit
+   without a model, then runs all recorded tests on the old code through it.
+3. **Build.** An ordinary `loki start` run writes the new code (`tax__new.py`),
+   with its own checks and its own signed receipt.
+4. **Prove.** Loki deletes the old code in a throwaway copy and runs every
+   recorded test on the new code, the ones kept back included. A difference is
+   sent back to a new run until the slice is equal or an attempt gets no closer.
+5. **Publish.** One pull request holds the branch, a draft while a slice is not
+   proven. `--no-pr` leaves it on this machine.
+
+All slices are recorded before the first new code is written. Your own checkout
+is never changed: the work is in `.loki/transform/<id>/tree`.
+
+**The old code really runs** on your machine while it is recorded and compared,
+without the credentials in your environment but with everything else it can reach.
+Keep live databases and services out of its reach, and give your own inputs
+(`--cases`) to a program that deletes or sends things.
+
+If it stops, go on with `--resume <id>`. Recorded tests are never recorded again.
+
+## What "proven equal" means
+
+- Every recorded test ran on the new code with the old code deleted, every
+  result could be compared, and none differs.
+- The tests reach at least 80% of the old code's branches, every public function
+  has a test, and the tests of each function see something happen. For a program
+  the branches are not counted, and the statement says so.
+- Every public name of an old Python file (functions, classes, values) is in the
+  new one.
+- A slice whose change goes beyond its own new files leaves the recorded tests of
+  every other slice as they were.
+- The run that wrote the code ended VERIFIED.
+
+The signed statement of a slice names the recorded tests as the source of the
+proof, with their number, hash, date, the old commit and who chose the inputs.
+Check it with `loki verify .loki/transform/<id>/tree/.loki/transform/<slice>.json`.
+
+It also names what was not compared: speed and memory use, standard error, the
+order of keys in a dictionary, what a call leaves in memory for the next one,
+anything outside the folder the code runs in (a database, the network), and the
+methods of classes no recorded call reaches. A behaviour no recorded test shows is
+not covered.
+
+A Python file with functions can also be run as a program. Its runs are recorded
+when an input file or the session gives some. With none, the output, the statement
+and the question before a cut-over say that nobody tested it.
+
+## Your own test inputs
+
+`--cases FILE` takes one JSON object per line. Plain JSON values are enough.
+
+```
+{"entry": "billing/tax.py:total", "args": [10.0, "ca"]}
+{"slice": "jobs_report", "args": ["in.txt"], "files": {"in.txt": "a,1\n"}, "stdin": ""}
+```
+
+The first form calls a function, the second runs a program (or a file of functions
+that is also one); the slice ids are in
+the output of `--dry-run`. When your inputs are enough, no session is started.
+
+`loki modernize capture <repo> --to "<target>"` records and stops there. Then write
+the new code yourself on a branch made from `loki/transform-<id>`, and check it
+with `loki modernize prove <slice> --from <branch>`.
+
+## Switching a slice over
+
+```
+loki modernize cutover billing_tax --target staging --health-url https://staging.example.com/health
+loki modernize rollback billing_tax --target staging
+loki modernize status
+```
+
+Run these in the repository. A cut-over is `loki deploy --execute` of the
+transformation's branch with one setting changed (`SLICE_BILLING_TAX=new`), so
+the receipt, policy and health checks of `loki deploy` apply. The old code is in
+the same deploy, so a rollback deploys the commit that already runs there with the
+setting back. It works while other slices are being built.
+
+- Each target (`preview`, `staging`, `production`, `live`) needs its own yes. At a
+  terminal you type its name; in a script pass `--yes <target>`.
+- Before the deploy, all recorded tests run again with the slices set as they
+  will be on that target.
+- When the target is not healthy after the switch, Loki deploys the old setting
+  again at once.
+- `status` shows, for each slice and target, which code runs there, since when,
+  and the deploy record.
+- A rollback changes code, not data. Rows the new code wrote stay.
+- `--env-file` adds your own settings to the deploy.
+- When `.loki/policies.json` lists deploy targets, a cut-over goes to the one whose
+  provider is `cli`, through the same front as `loki deploy to`: the order of the
+  environments, a named person's yes and every hold. `--deploy-target NAME` picks one
+  when there are several. A target with your own pipeline cannot take a cut-over.
+
+Once a slice runs everywhere on its new code, removing the old file and the
+switch is a normal change.
+
+## What it can move today
+
+| Old code | What a slice is |
+| --- | --- |
+| Python 3 or 2 | the public functions of a file, or a script |
+| Perl, Ruby, shell, JavaScript on Node | a program |
+
+The new code of a program can be in any language: it is one executable file.
+The new code of a Python function is Python.
+
+- Classes with no function in front of them, web pages, and programs in other
+  languages (Java, PHP, COBOL, C) are in the inventory and are listed as left.
+- Python 2 code is recorded on a Python 2. Loki uses `python2.7` or `python2` on
+  the machine, or the one named in `LOKI_MOD_OLD_RUNTIME`; with none, the slice is
+  held and says so. A Python function that goes from Python 2 to 3 can be proven
+  equal, but not switched: one process cannot hold both. Its strings are compared
+  by content.
+- An object is compared by its class name and its attributes.
+- Slices are built one after another, so each deployed commit has its own receipt.
+
+## Flags
 
 | Flag | Meaning |
-|---|---|
-| `<repo>` | Required. Path to the repo to convert. |
-| `--to` | Required. Target: `python3` or `java21`. An unrecognized target exits 2 and lists the supported ones. |
-| `--budget` | USD hard cap for the whole run. Dispatch stops once spend plus the in-flight estimate would exceed it. |
-| `--workers` | Concurrent unit workers. Default 4. Any positive whole number is used as given, locally or with `--remote`. |
-| `--remote` | Dispatches units to a remote worker cluster at the given URL instead of running them locally. |
-| `--resume` | Resumes a prior run from its modernization id (`mod-<utc>-<short>`), picking up where the event log left off. |
-| `--dry-run` | Runs inventory only: prints the unit count, wave plan and estimate, then exits 0 with zero model spend. |
-| `--provider` | Overrides the model provider used for unit conversion. |
-| `--no-pr` | Keeps everything local; skips opening a pull request. |
+| --- | --- |
+| `--to` | What the new code should be, in your words. |
+| `--dry-run` | Inventory and slices only. |
+| `--cases` | Your own test inputs. |
+| `--budget` | Dollars for the whole move. Each run gets what is left; a step whose cost was not measured ends it. |
+| `--provider` | The agent that chooses inputs and writes the new code. |
+| `--no-pr` | No pull request. |
+| `--resume` | Go on with a transformation id. |
 
-Running it with no arguments prints the same usage text.
+Exit codes: 0 when every slice got as far as asked, 1 when one did not, 2 when
+nothing could start.
 
-## Worked example
+## What it did before
 
-Estimate a conversion with no spend, using up to 8 local workers:
+The code of 12.1.0 behind this command (`engine10/modernize`) was replaced and
+deleted. It runs from its tag: `git worktree add ../loki-12.1.0 v12.1.0`, then
+`../loki-12.1.0/bin/loki modernize`. Each thing it could do, and the leg of
+`tests/min/transform.sh` that covers it now:
 
-```
-loki modernize ./legacy-service --to python3 --dry-run --workers 8
-```
-
-This inventories the repo, clusters it into units, and prints the unit
-count, wave plan, and cost/time/risk estimate, then stops. Nothing is
-converted and no model is called.
-
-To actually run it with a budget cap and no pull request:
-
-```
-loki modernize ./legacy-service --to python3 --budget 50 --no-pr
-```
-
-If it is interrupted, resume it with the modernization id it printed:
-
-```
-loki modernize ./legacy-service --to python3 --resume mod-20260928T143022Z-ab12cd
-```
-
-## Limits
-
-- Only `python3` and `java21` targets exist. Passing anything else fails
-  with exit 2.
-- A non-dry run captures each unit's oracle, runs the waves, merges, verifies
-  and ships. Capture needs `python2.7` (or `python2`) or `LOKI_MOD_OLD_RUNTIME`;
-  without it every unit is NOT PROVEN ("old runtime unavailable") and the run
-  exits 1.
-- Multi-file units (and any unit that is not a single `.py` file) are NOT
-  PROVEN for now: oracle capture reads one source file.
-- A wave whose repo has no integration tests is verified with a warning
-  ("integration not detected: warned"). A missing build or original-suite
-  command still blocks the wave.
-- The Java target's dependency graph builder is not wired in yet; a
-  `java21` run reports that gap honestly instead of clustering on an
-  empty graph.
-- A unit is claimed proven only when its captured-case equivalence rate is
-  100%, including held-out cases. Anything short of that stays NOT PROVEN
-  with its reason; the tool never claims more than the evidence supports.
+| Before | Now |
+| --- | --- |
+| Inventory: files, languages, entry points, tests | TF1, and it is tied to a commit |
+| Python import graph, Python 2 source included | TF1 |
+| Java import graph | TF1. Compiling the project to run `jdeps` was dropped: an inventory runs nothing |
+| Units from import circles, in dependency order | TF1, TF2 |
+| Print of units, waves and cost before spending | TF10. Dropped: the cost line, which always read "not measured" |
+| Input search guided by the branches not reached | TF3 |
+| Choice of the old runtime | TF3 |
+| Results recorded with their types, replayed twice | TF3 |
+| Sealed tests, one in five held out, 80% branch floor | TF3 |
+| Tests must notice empty code | TF3, TF5 |
+| Comparison of every case on the new code | TF5 |
+| Tests and test settings bound to the seal | TF5 |
+| Tolerance, unordered and skipped fields | Dropped: no command could set them, so every comparison was exact, as it is now |
+| The project's own tests on the new code | TF6, TF10: the run's own checks |
+| Several attempts, a clean worktree for each | TF6 |
+| Parallel workers | Dropped: each deployed commit needs its own receipt |
+| Budget stop | TF6 |
+| One commit per unit, never merged twice | TF6 |
+| Going on after a stop | TF3, TF6 |
+| Stronger model for very large units | Dropped: a slice is an ordinary run, which sizes itself and picks its model |
+| Smaller units after a failed one | Dropped: a smaller unit had no tests of its own and always ended not proven |
+| `futurize` before the model | TF6: the task names it when it is installed |
+| OpenRewrite for Java | Dropped: no Java unit could be proven, as today |
+| Secret scan and pull request | TF10: one for the branch instead of one per wave |
+| Report of every unit | TF7, TF10 |
+| Old and new side by side, with a routing state | TF4, TF8 |
+| One unit on another machine (`modernize unit`) | TF12 |
+| Sending units to another machine and checking them again | Dropped: nothing called it. `loki queue work` runs whole runs on other machines |

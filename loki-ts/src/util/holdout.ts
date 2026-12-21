@@ -1,4 +1,4 @@
-// Shared deterministic holdout (P12-05): modernize holds out oracle cases, engine10's Wall holds out acceptance tests.
+// Shared deterministic holdout (P12-05): transform/ holds out recorded behaviour tests, engine10's Wall holds out acceptance tests.
 // Selection is ranked by sha256(seed:id): no clock, file order or RNG. Held files live outside the repo (the implementer's cwd).
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
