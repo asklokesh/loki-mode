@@ -31,7 +31,7 @@ const ship = await import(src("ship/after_ship.ts"));
 const { runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
 const { __setJudgeCallForTests } = await import(src("features/opus_consult.ts"));
 const { signReceipt, loadSigningKey } = await import(src("util/receipt_signer.ts"));
-const { computeReceiptHash, verifyReceipt } = await import(src("engine10/verify_cmd.ts"));
+const { computeReceiptHash } = await import(src("engine10/verify_cmd.ts"));
 
 // a stub gh, first on PATH before anything runs: the real one is never reached
 const STUB = join(T, "ship-bin");
@@ -154,6 +154,8 @@ const sayYes = (dir: string, commit: string | null = head(dir), environment = "p
   ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target: "web", environment, commit, by: "Dana", data: {} });
 };
 const now = (dir: string, environment: string) => ledger.standings(place(dir).lines).find((s: { environment: string }) => s.environment === environment);
+const { repoId } = await import(src("util/repo_record.ts"));
+const ledgerKey = (dir: string): string => repoId(dir).key;
 /** All the way to production, each step expected to be accepted. */
 const toProduction = async (dir: string): Promise<void> => {
   sayYes(dir);
@@ -386,6 +388,17 @@ await leg("H5 a model can add a hold the rules missed and never take one away", 
   const none = await holds.moreHolds({ runDir: join(T, "judge-h5b"), repoDir: T }, c, "", found, on);
   __setJudgeCallForTests(null);
   eq([more.map((h: { class: string }) => h.class), none, found.length], [["payments"], [], 1], "added, then left as found");
+});
+await leg("H7 a signed answer by a person who is not the approver, or for another class, is no answer", () => {
+  const dir = mkRepo({ targets: [target()], approvers });
+  const p = place(dir);
+  const answer = (by: string, c: string) => ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "approval", at: p.now().toISOString(), target: null, environment: null, commit: head(dir), by, data: { class: c } });
+  const state = () => holds.holdStates([{ class: "payments", why: "x" }], head(dir), p.policy, ledger.readShip(p.recordDir))[0].approved_by;
+  answer("Mallory", "payments");
+  answer("Lee", "sign-in");
+  eq(state(), null, "neither counts");
+  answer("Lee", "payments");
+  eq(state(), "Lee", "the approver's does");
 });
 await leg("H6 the page on production states the sentence with every exception, the same as the command", () => {
   const page = readFileSync(join(ROOT, "docs/DEPLOYMENT.md"), "utf8").replace(/\s+/g, " ");
@@ -707,8 +720,29 @@ await leg("O1 a rollback and an incident are linked to the changes the build fir
   eq([of(first), of(second), of(third)], [[], ["incident", "rollback"], ["incident", "rollback"]], "linked");
 });
 
+// ---------- W: the Hub (#1006, #1014, #1015) ----------
+await leg("W1 GET /v1/ship/history gives each environment with its build and every check and rollback, to the owner on this machine only", async () => {
+  const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
+  const { requiredScope } = await import(join(ROOT, "packages/control-plane/src/server/auth.ts"));
+  const dir = mkRepo();
+  await move(dir, "preview");
+  const cp = createApp({ dbPath: join(T, "ship-hub.db"), loopbackOnly: true, repoDir: dir });
+  const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req, s) => cp.app.fetch(req, { requestIP: s.requestIP.bind(s) }) });
+  try {
+    const r = await fetch(`http://127.0.0.1:${hub.port}/v1/ship/history`);
+    const j = (await r.json()) as { repos: { repo: string; environments: { environment: string; commit: string }[]; history: { kind: string; trusted: boolean }[] }[] };
+    const mine = j.repos.find((x) => x.repo === ledgerKey(dir))!;
+    eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["deploy", true]]], "history");
+    const s = await fetch(`http://127.0.0.1:${hub.port}/v1/ship/scorecard`);
+    eq([s.status, Array.isArray(((await s.json()) as { cards: unknown[] }).cards)], [200, true], "scorecard");
+  } finally {
+    void hub.stop(true);
+    cp.close();
+  }
+  eq([requiredScope("GET", "/v1/ship/history"), requiredScope("GET", "/v1/ship/scorecard")], ["machine", "machine"], "no scoped token reads them");
+});
+
 server.stop(true);
 __setJudgeCallForTests(null);
-void verifyReceipt;
 console.log(lines.join("\n"));
 process.exit(lines.some((l) => l.startsWith("FAIL")) ? 1 : 0);

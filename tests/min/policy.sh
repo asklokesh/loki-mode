@@ -888,6 +888,31 @@ chk "$SP/app" pre_deployment '{"action":"deploy"}'
 [ "$RC" = 1 ] && has "item 3: a subproject's own policies file (main worktree, not linked) is still read as before" "$(dep "$T/deploy-new.sh" "$SP/app")" "policy denied deploy: actions.deploy is deny" || bad "item 3 subproject: rc $RC $(field "$OUT" reason)"
 
 
+# ---- 8b. the allow list of deploy targets (#1013): production.targets decides which target may be deployed to, in which environment ----
+# Planted defect: engine.js _unlistedTarget returns null at once: the four refusal legs fail.
+PT='{"actions":{"deploy":"allow"},"production":{"targets":[{"name":"web","environments":["preview","production"],"provider":"rehearsal"}]}}'
+AL="$(mkfx allowlist policies.json "$PT")"
+tgt() { chk "$AL" pre_deployment "$1"; }
+tgt '{"action":"deploy","subject":"c","target":"web","environment":"production"}'
+[ "$RC" = 0 ] && [ "$(field "$OUT" decision)" = ALLOW ] && ok "allow list: a listed target in a listed environment is allowed" || bad "allow list: listed target rc $RC $(field "$OUT" reason)"
+tgt '{"action":"deploy","subject":"c","target":"shop","environment":"production"}'
+[ "$RC" = 1 ] && has "allow list: a target that is not listed is refused and the allowed ones are named" "$(field "$OUT" reason)" "target shop is not on the allow list in .loki/policies.json (allowed: web)" || bad "allow list: unlisted target rc $RC"
+tgt '{"action":"deploy","subject":"c","target":"web","environment":"staging"}'
+[ "$RC" = 1 ] && has "allow list: a listed target in another environment is refused" "$(field "$OUT" reason)" "target web is not allowed in staging" || bad "allow list: other environment rc $RC"
+tgt '{"action":"deploy","subject":"c"}'
+[ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = production.targets ] && has "allow list: a deploy that names no target is refused, actions.deploy allow or not" "$(field "$OUT" reason)" "names no target" || bad "allow list: no target rc $RC"
+has "allow list: loki deploy --execute is refused by the same list, so it is no way around it" "$(dep "$T/deploy-new.sh" "$AL")" "names no target"
+tgt '{"action":"merge","subject":"c"}'
+[ "$RC" = 0 ] && ok "allow list: it judges deploys only, a merge is decided as before" || bad "allow list: merge rc $RC"
+badt=0
+for t in '{"targets":{}}' '{"targets":[{"name":"web","environments":["live"],"provider":"rehearsal"}]}' '{"targets":[{"name":"web","environments":["preview"],"provider":"pipeline"}]}' '{"targets":[{"name":"web","environments":["preview"],"provider":"rehearsal","token":"x"}]}' '{"approvers":[{"name":"Lee","classes":["everything"]}]}' '{"target":[]}'; do
+    b="$(mkfx "allowbad$badt" policies.json "{\"actions\":{\"deploy\":\"allow\"},\"production\":$t}")"
+    chk "$b" pre_deployment '{"action":"deploy","subject":"c","target":"web","environment":"preview"}'
+    [ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = policy-file ] || { bad "allow list: a block that cannot be read allowed a deploy: $t (rc $RC)"; badt=99; break; }
+    badt=$((badt + 1))
+done
+[ "$badt" = 6 ] && ok "allow list: a production block with an unknown key, environment, provider setting or class denies everything (6 shapes)"
+
 # ---- 9. dead modules gone ----
 gone=0; for f in index approval cost; do [ -e "$ROOT/src/policies/$f.js" ] || gone=$((gone + 1)); done
 refs="$(grep -rn -E "policies/(index|approval|cost)(\.js)?['\"]|require\(['\"]\./(approval|cost)['\"]\)|require\(['\"][./]*src/policies['\"]\)" "$ROOT/src" "$ROOT/autonomy" "$ROOT/loki-ts/src" "$ROOT/wiki" "$ROOT/docs" 2>/dev/null | head -3)"
