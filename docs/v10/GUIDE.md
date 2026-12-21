@@ -46,13 +46,13 @@ empty folder they create the repository first.
 
 A flag Loki 10 does not support (for example `--simple`, `--parallel`,
 `--github`, `--sandbox`, `--max-iterations`) is refused with exit 2 and a line
-naming its replacement. A provider other than claude or opencode, or a
+naming its replacement. A provider Loki does not know, or a
 machine with no working bun, also exits 2 with the fix. The removed providers
-(codex, cline, aider, gemini) exit 2 with one line, from `--provider` or
+(cline, aider, gemini) exit 2 with one line, from `--provider` or
 `LOKI_PROVIDER`, for every command:
 
 ```
-loki: provider 'codex' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK) and opencode (any model, including OpenRouter via OPENROUTER_API_KEY). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
+loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
 ```
 
 The previous loop (run.sh) was removed. `--engine legacy` and
@@ -137,8 +137,8 @@ loki quick "fix the login redirect loop"
 ```
 
 If bun is not installed, or LOKI_PROVIDER names a provider the v10 engine
-has no invoker for (anything but claude or opencode), these entry points exit 2
-with the fix; a removed provider (codex, cline, aider, gemini) prints the
+has no invoker for, these entry points exit 2
+with the fix; a removed provider (cline, aider, gemini) prints the
 migration line above.
 
 Issue refs work the same way:
@@ -573,7 +573,7 @@ Claude Code is the default and the only Tier-1 provider. It runs through the
 `claude` CLI, or, for API-key users, through the Anthropic Agent SDK
 (`@anthropic-ai/claude-agent-sdk`) with `ANTHROPIC_API_KEY`; both are
 `--provider claude`. opencode is the optional model-agnostic provider. Select
-one with `--provider <name>` or `LOKI_PROVIDER`. codex, cline, aider and gemini
+one with `--provider <name>` or `LOKI_PROVIDER`. cline, aider and gemini
 were removed.
 
 ### Guardrails on non-Claude providers

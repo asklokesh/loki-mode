@@ -138,7 +138,7 @@ export interface ParsedStartOpts {
 
 export const START_USAGE =
   "usage: loki start <spec> [--budget-limit USD] [--max-time DUR] [--verify-max-time DUR]\n" +
-  "                        [--provider claude|opencode] [--session-model small|medium|high|opus|sonnet|haiku] [--session full|bare|auto]\n" +
+  "                        [--provider claude|opencode|codex] [--session-model small|medium|high|opus|sonnet|haiku] [--session full|bare|auto]\n" +
   "                        [--prd FILE | --brief TEXT] [--cost lean|off] [--haiku]\n" +
   "                        [--spec FILE | --spec-first] [--dry-run]\n" +
   "                        [--plan-model M] [--dev-model M] [--test-model M] [--review-model M] [--advisor-model M]\n" +

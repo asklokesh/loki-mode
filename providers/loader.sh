@@ -106,7 +106,7 @@ load_provider() {
     fi
 
     if loki_is_protocol_provider "$provider"; then
-        echo "loki: $provider runs only through loki start, in a container (docs/agents.md), and this command would call it directly. Nothing was run. Use --provider claude here." >&2
+        echo "loki: $provider runs only through loki start, in a container (docs/coding-agents.md), and this command would call it directly. Nothing was run. Use --provider claude here." >&2
         return 1
     fi
 

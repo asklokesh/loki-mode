@@ -233,7 +233,7 @@ Claude is the default provider and the only CLI pre-installed in this image.
 | Claude Code | Tier 1 (default) | Yes | Full feature support (subagents, parallel, Task tool, MCP) |
 | opencode | Model-agnostic | No | Any model, including OpenRouter. Install the CLI in a derived image. |
 
-codex, cline, aider and gemini were removed; `LOKI_PROVIDER` set to one of them exits 2 with a migration line.
+cline, aider and gemini were removed; `LOKI_PROVIDER` set to one of them exits 2 with a migration line.
 
 To use opencode, build a derived image that installs its CLI, then set `LOKI_PROVIDER` and the relevant API key. Example skeleton:
 

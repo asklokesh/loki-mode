@@ -274,7 +274,8 @@ export const getWorkspace = (): Promise<Workspace> => get<Workspace>("/v1/worksp
 export interface RepoKnowledge { repo: string; instructions: { path: string; bytes: number; truncated: boolean; text: string }[]; notes: { path: string; bytes: number; preview: string }[] }
 export const getKnowledge = (repo: string): Promise<RepoKnowledge> => get<RepoKnowledge>(`/v1/repo/knowledge?repo=${encodeURIComponent(repo)}`);
 
-export interface ProviderRow { id: string; installed: boolean; version: string | null; auth_present: boolean; tiers: Record<string, string | null> }
+/** in_image: the agent is in Loki's sandbox image, not on this machine; it can be used once its API key is set. */
+export interface ProviderRow { id: string; installed: boolean; in_image?: boolean; version: string | null; auth_present: boolean; tiers: Record<string, string | null> }
 export const getProviders = (): Promise<{ providers: ProviderRow[]; catalog_updated: string | null }> => get("/v1/providers");
 
 

@@ -300,7 +300,7 @@ To adopt a new model: edit providers/model_catalog.json -> bump latest_<tier>
 and add to models[]. Then re-run this script to confirm it disappears from new_candidates.
 ```
 `--strict` exits nonzero when new models are found. Note it may still probe
-sections for removed providers; Loki supports only claude and opencode, so
+sections for removed providers; Loki no longer runs them, so
 those candidates are not adoptable.
 
 ### `regen-state-machine-refs.py`

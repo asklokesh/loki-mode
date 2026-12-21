@@ -266,7 +266,8 @@ One table in `loki-ts/src/providers/provider_guard.ts` (`CAPABILITIES`) records 
 | provider | engine | cost | budget kill | cancel (pgroup) | sandbox flags | receipt | resume | guard scan | kill blocking |
 |---|---|---|---|---|---|---|---|---|---|
 | claude | engine10 | measured | post-iteration | yes | none | yes | yes | native | native |
-| opencode | engine10 | none | none | yes | none | yes | no | post-iteration | none |
+| opencode | engine10 | estimated | none | yes | none | yes | no | post-iteration | none |
+| codex | engine10 | estimated | none | yes | none | yes | no | post-iteration | none |
 
 ### Parallel units and groups
 

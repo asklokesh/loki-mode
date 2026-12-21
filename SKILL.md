@@ -95,7 +95,7 @@ Run outcomes and receipt verdicts are two vocabularies: the receipt seals one of
 
 ## Providers
 
-Claude Code (the `claude` CLI) is the default. With only `ANTHROPIC_API_KEY` set and no CLI login, the same `--provider claude` runs on the bundled Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter: set `LOKI_OPENCODE_MODEL=openrouter/<vendor>/<model>` and `OPENROUTER_API_KEY`. To keep the Claude harness on another endpoint, set `LOKI_MODEL_ROUTE=<kind>/<id>`. codex, cline, aider and gemini were removed and exit 2 with a migration line. Details: [providers.md](skills/providers.md).
+Claude Code (the `claude` CLI) is the default. With only `ANTHROPIC_API_KEY` set and no CLI login, the same `--provider claude` runs on the bundled Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter: set `LOKI_OPENCODE_MODEL=openrouter/<vendor>/<model>` and `OPENROUTER_API_KEY`. To keep the Claude harness on another endpoint, set `LOKI_MODEL_ROUTE=<kind>/<id>`. cline, aider and gemini were removed and exit 2 with a migration line. Details: [providers.md](skills/providers.md).
 
 The previous bash loop was removed: `--engine legacy` and `LOKI_ENGINE=legacy` are refused with one line, and every input runs on Loki 10.
 

@@ -8,7 +8,8 @@ import { commandExists, commandVersion } from "../util/shell.ts";
 import { BOLD, CYAN, GREEN, YELLOW, RED, DIM, NC } from "../util/colors.ts";
 import { lokiDir } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
-import { PROVIDERS, REMOVED_PROVIDERS, removedProviderMessage, removedSavedProviderHint, type ProviderName } from "../runner/types.ts";
+import { agentPins } from "../util/claude_model.ts";
+import { PROTOCOL_PROVIDERS, PROVIDERS, REMOVED_PROVIDERS, VALID_PROVIDERS, isProtocolProvider, removedProviderMessage, removedSavedProviderHint, type ProviderName } from "../runner/types.ts";
 
 type Provider = ProviderName;
 
@@ -38,9 +39,9 @@ function defaultProvider(positional: string | undefined, saved: string): string 
 }
 
 export function runProviderShow(positional?: string): number {
-  if (positional && !(ALL_PROVIDERS as readonly string[]).includes(positional)) {
+  if (positional && !VALID_PROVIDERS.has(positional)) {
     process.stderr.write(
-      `${RED}Error: unknown provider '${positional}'. Valid providers: ${ALL_PROVIDERS.join(", ")}${NC}\n`,
+      `${RED}Error: unknown provider '${positional}'. Valid providers: ${[...VALID_PROVIDERS].join(", ")}${NC}\n`,
     );
     return 2;
   }
@@ -65,6 +66,7 @@ export function runProviderShow(positional?: string): number {
       break;
     default:
       // Match bash: no status line for unknown providers.
+      if (isProtocolProvider(current)) process.stdout.write(`${GREEN}Status:${NC}   In a container, through the Agent Client Protocol (limited; docs/coding-agents.md)\n`);
       break;
   }
 
@@ -87,6 +89,8 @@ const PROVIDER_TIER: Readonly<Partial<Record<Provider, string>>> = {
   claude: "1",
   opencode: "model-agnostic",
 };
+/** The agents reached through the protocol, each with the version the sandbox image holds. */
+const imageAgents = (): { name: Provider; version: string | null }[] => { const pins = agentPins(); return PROTOCOL_PROVIDERS.map((name) => ({ name, version: pins[name] ?? null })); };
 
 /** Machine-readable provider list for CI and editor integrations. */
 export async function runProviderListJson(): Promise<number> {
@@ -97,7 +101,8 @@ export async function runProviderListJson(): Promise<number> {
       return { name, tier: PROVIDER_TIER[name], installed, version };
     }),
   );
-  process.stdout.write(`${JSON.stringify({ providers }, null, 2)}\n`);
+  const inImage = imageAgents().map(({ name, version }) => ({ name, tier: "protocol", installed: false, version, in_image: true }));
+  process.stdout.write(`${JSON.stringify({ providers: [...providers, ...inImage] }, null, 2)}\n`);
   return 0;
 }
 
@@ -125,6 +130,11 @@ export async function runProviderList(): Promise<number> {
   for (const [p, label] of rows) {
     const marker = current === p ? ` ${CYAN}(current)${NC}` : "";
     process.stdout.write(`  ${label} ${statusOf.get(p)}${marker}\n`);
+  }
+
+  for (const { name, version } of imageAgents()) {
+    const marker = current === name ? ` ${CYAN}(current)${NC}` : "";
+    process.stdout.write(`  ${name.padEnd(8)} - in a container, Agent Client Protocol  ${DIM}in the sandbox image${version ? ` (${version})` : ""}${NC}${marker}\n`);
   }
 
   // Hints go to STDERR so stdout carries only the status lines (a choice

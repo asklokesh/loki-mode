@@ -32,7 +32,7 @@ export interface ProtocolAgent {
   /** Settings the program reads from its environment. */
   settings(model: string, env: NodeJS.ProcessEnv): Record<string, string>;
   /** The variables that may hold the person's API key, best first. The session gets the first name only. A login of the agent's own is never read: only an
-   *  API key may be used by another program under the terms Loki read (docs/agents.md). */
+   *  API key may be used by another program under the terms Loki read (docs/coding-agents.md). */
   keys: readonly [string, ...string[]];
   /** The variable that moves the model's endpoint, the path an address in it ends in, and the host without it. */
   baseUrlVar: string;

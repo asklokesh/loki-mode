@@ -20,8 +20,8 @@ _loki_completion() {
         start|quick)
             # If the previous word was --provider, show provider names
             if [[ "$prev" == "--provider" ]]; then
-                # Keep in sync with providers/loader.sh SUPPORTED_PROVIDERS.
-                COMPREPLY=( $(compgen -W "claude opencode" -- "$cur") )
+                # Keep in sync with providers/loader.sh SUPPORTED_PROVIDERS and PROTOCOL_PROVIDERS.
+                COMPREPLY=( $(compgen -W "claude opencode codex" -- "$cur") )
                 return 0
             fi
 

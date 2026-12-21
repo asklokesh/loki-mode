@@ -473,6 +473,13 @@ export async function runAdapter(adapter: AdapterName, o: { only?: string[] | nu
     if (process.env["CONFORMANCE_KEEP"]) process.stderr.write(`kept ${dir}\n`); else rmSync(dir, { recursive: true, force: true });
   }
 }
+/** The result file of a pinned protocol agent no machine has run yet: listed "limited", every case "not run" with the reason. Never written over a file
+ *  that holds a run. */
+function notRunYet(adapter: ProtocolProvider, version: string, why: string): AdapterResult {
+  const gap = protocolAdapter(PROTOCOL_AGENTS[adapter]).capabilities().usageGap;
+  const missing = ["a run on the agent itself (no case has run yet)", ...(gap ? [`usage reporting in part: ${gap}`] : []), "structured output", ...CASES.map((c) => `case ${c.name} (not run)`)];
+  return { adapter, agent_version: version, loki_version: getVersion(), model: "none", boundary: "none", platform: "none", listed: "limited", missing, cases: Object.fromEntries(CASES.map((c) => [c.name, { result: "not run", why }])) };
+}
 export const resultFile = (adapter: string, version: string): string => join(RESULTS_DIR, `${adapter}-${version}.json`);
 
 async function main(args: string[]): Promise<number> {
@@ -488,6 +495,11 @@ async function main(args: string[]): Promise<number> {
   for (const { a, r } of results) {
     if ("refused" in r) {
       process.stdout.write(`${a}: ${r.refused}\n`);
+      const version = agentPins()[a] ?? "", at = resultFile(a, version);
+      if (args.includes("--write") && isProtocolProvider(a) && version && !existsSync(at)) {
+        writeFileSync(at, `${JSON.stringify(notRunYet(a, version, `the agent was not on the machine that wrote this file: ${r.refused}`), null, 2)}\n`);
+        process.stdout.write(`  wrote ${at.slice(REPO_ROOT.length + 1)}, with every case not run\n`);
+      }
       continue;
     }
     if (args.includes("--json")) process.stdout.write(`${JSON.stringify(r)}\n`);

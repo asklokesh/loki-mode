@@ -1,5 +1,6 @@
 // CP-ASK slice 7: provider argv for an Ask job. Pure; no spawn. The prompt travels on stdin so a question can never become an option.
-// claude is the only path. opencode has no read-only guard and is refused.
+// claude is the only path. No other agent has a read-only guard, so every other one is refused.
+import { isProtocolProvider } from "../../../../loki-ts/src/runner/types.ts";
 import { ALLOWED_TOOLS, DENIED_TOOLS } from "./policy.ts";
 
 export interface InvokeOpts {
@@ -17,7 +18,7 @@ export const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/;
 export const REFUSED = "Ask needs claude for now";
 
 export function buildInvocation(o: InvokeOpts): Invocation {
-  if (o.provider === "opencode") return { ok: false, error: REFUSED };
+  if (o.provider === "opencode" || isProtocolProvider(o.provider)) return { ok: false, error: REFUSED };
   if (o.model && !MODEL_RE.test(o.model)) return { ok: false, error: "model must match [A-Za-z0-9][A-Za-z0-9._/-]{0,79}" };
   const model = o.model ? ["--model", o.model] : []; // the default model is omitted so the provider's own default applies
   if (o.provider === "claude") {

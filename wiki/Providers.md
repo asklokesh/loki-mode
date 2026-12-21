@@ -15,10 +15,10 @@ Source: `providers/*.sh` (`PROVIDER_HAS_PARALLEL`, `PROVIDER_MAX_PARALLEL`, `PRO
 
 **Anthropic API key, no CLI login:** the claude provider also runs through the Anthropic Agent SDK (`@anthropic-ai/claude-agent-sdk`, `@anthropic-ai/sdk`). Set `ANTHROPIC_API_KEY` and keep `--provider claude`.
 
-**Removed providers:** codex, cline, aider and gemini are no longer supported. `--provider <name>` or `LOKI_PROVIDER=<name>` for any of them exits 2 with one line:
+**Removed providers:** cline, aider and gemini are no longer supported. `--provider <name>` or `LOKI_PROVIDER=<name>` for any of them exits 2 with one line:
 
 ```
-loki: provider 'codex' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK) and opencode (any model, including OpenRouter via OPENROUTER_API_KEY). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
+loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
 ```
 
 ---
