@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Loki MCP server in TypeScript (loki-ts/src/mcp, started by `loki mcp`): its tool list equals server.json and docs/dev/mcp-capabilities.md, the result
 # contract (errors with a code and a hint, stored text under untrusted_content, results cut to the byte cap), paths held inside the project, every tool group on made-up
-# projects, read-only mode, the loopback HTTP transport with its bearer token and `loki mcp install`. New file: no tests/min file owns the MCP server (cli-entrypoints.sh only checks that `loki mcp --help` answers).
+# projects, read-only mode, the loopback HTTP transport with its bearer token, `loki mcp install`, and the language-server proxy (`loki mcp lsp`) on a stand-in
+# language server. New file: no tests/min file owns the MCP server (cli-entrypoints.sh only checks that `loki mcp --help` answers).
 # Offline and hermetic: stand-ins for bin/loki, ChromaDB, the Hub, graphify, the managed-memory client and the language servers; no model runs.
 #
 # Planted defects used to prove this test can fail (each committed first, then reverted by file):
@@ -15,6 +16,8 @@
 #   8. loki-ts/src/mcp/server.ts serveHttp: skip the bearer check: the http leg fails.
 #   9. loki-ts/src/mcp/tools_magic.ts PLACEMENT_RE: accept anything: the magic leg fails (a bad placement reaches loki).
 #  10. loki-ts/src/mcp/tools_memory.ts: capture without scrub: the memory leg fails (a secret reaches the episode).
+#  11. loki-ts/src/mcp/lsp.ts (document sync): never send didChange: the lsp leg's edited-file diagnostics check fails.
+#  12. loki-ts/src/mcp/lsp.ts (framing): wrong Content-Length: every lsp leg fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun

@@ -83,5 +83,23 @@ These tools are ported, so the count stays 43, but what stands behind them is th
 
 ## Language-server proxy (`loki mcp lsp`)
 
-Seven tools, each with the name and arguments of the Python proxy: `lsp_find_references`, `lsp_go_to_definition`, `lsp_symbol_at_position`, `lsp_check_exists`,
-`lsp_get_diagnostics`, `lsp_workspace_symbols`, `lsp_find_definition_by_name`. See `loki-ts/src/mcp/lsp_server.ts`.
+A second MCP server, name `loki-mode-lsp-proxy`, in `loki-ts/src/mcp/lsp.ts` and `lsp_server.ts`. It answers with the plain JSON of each tool (no result contract), as the
+Python proxy did. What the Python proxy (`mcp/lsp_proxy.py`) did, and the leg of `tests/min/fixtures/mcp-lsp.ts` that covers it:
+
+| Capability | Covered by |
+|---|---|
+| Seven tools with the Python names, argument names, defaults and required arguments: `lsp_find_references`, `lsp_go_to_definition`, `lsp_symbol_at_position`, `lsp_check_exists`, `lsp_get_diagnostics`, `lsp_workspace_symbols`, `lsp_find_definition_by_name` | the tool-shapes leg |
+| References (with `include_declaration`), definition and hover come back as `{result, language}`; an unsupported file type and a language with no server answer `{error}` | the position-tools leg |
+| `check_exists` with the `kind` filter (an unknown kind filters nothing), `workspace_symbols` limit (default 20, hard cap 100, 0 means 20), `find_definition_by_name` (first match, or `location: null`) | the workspace-symbols leg |
+| Diagnostics: error and warning counts, at most 50 entries, one second of polling, an edited file re-synced with `didChange` so its old diagnostics are not returned | the diagnostics leg |
+| Requests from many callers at once are matched to their own answers; writes to a server never interleave | the concurrency leg |
+| The pid of each language server in `.loki/lsp/pids.json`, shut down (`shutdown`, `exit`, SIGTERM after 2 s, SIGKILL after 1 s more) and the file removed when the proxy stops | the pid leg |
+| No language server on PATH: the proxy stays up and every tool says so | the no-server leg |
+| `--write-diagnostics [--root R]`: the gate artifact `.loki/quality/lsp-diagnostics.json` for the changed files (HEAD~1..HEAD, else staged, else tracked), sorted, with only `file`, `severity` and `message`; no artifact (and a stale one removed) when nothing can be measured | the write-diagnostics leg |
+| `--check-symbols [--root R]`: names on stdin, `{"available", "results"}` out, `null` for a name when no server answered | the check-symbols leg |
+| `--transport http --port N`, loopback, bearer token from `LOKI_MCP_AUTH_TOKEN` | the http leg |
+
+Languages and servers: `.ts .tsx` and `.js .jsx .mjs .cjs` typescript-language-server, `.py` pyright-langserver (else pylsp), `.go` gopls, `.rs` rust-analyzer, `.java` jdtls.
+None of the real servers was run: the legs use a stand-in server (`tests/min/fixtures/fake-lsp.js`).
+
+No caller of `--write-diagnostics` or `--check-symbols` exists in the tree today (`grep -rIn "write-diagnostics\|check-symbols" autonomy loki-ts/src scripts packages` finds nothing outside this proxy): the modes stay because the diagnostics gate artifact path is documented, and the lead can drop them.
