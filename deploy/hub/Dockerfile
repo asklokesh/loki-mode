@@ -40,6 +40,7 @@ WORKDIR /app
 # under the repository root, which util/paths.ts resolves to three levels above dist/ (here /app). Without the
 # last two the server exits 1 with ENOENT before it listens. Only these data files are copied, no source.
 COPY --from=build /src/packages/control-plane/dist/server.js ./packages/control-plane/dist/server.js
+COPY --from=build /src/packages/control-plane/dist/pg-worker.js ./packages/control-plane/dist/pg-worker.js
 COPY --from=build /src/packages/control-plane/drizzle ./packages/control-plane/drizzle
 COPY --from=build /src/packages/control-plane/ui/dist ./packages/control-plane/ui/dist
 COPY --from=build /src/loki-ts/data ./loki-ts/data

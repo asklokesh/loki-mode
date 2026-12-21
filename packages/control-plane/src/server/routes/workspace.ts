@@ -14,8 +14,8 @@ import type { Context } from "hono";
 import { localRepos, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { audit } from "../audit.ts";
-import { currentActor } from "../auth.ts";
-import { listMembers, listTokens, repoAccessLost, repoConflicts, tokenExpired, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
+import { actorLabel, currentActor } from "../auth.ts";
+import { listMembers, listTokens, ownerOrg, repoAccessLost, repoConflicts, tokenExpired, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
 import { repoNames } from "../repos.ts";
 import { originOk } from "./start.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
@@ -150,26 +150,29 @@ export function mount(ctx: RouteCtx): void {
     const b = await body(c); if (!b.ok) return b.res;
     const p = parseWorkspace(b.json); if (!p.ok) { audit(db, { kind: "workspace.save", result: "refused", detail: p.error }); return c.json({ error: p.error }, 400); }
     // tenancy (S3): a save that drops an organisation's owner/repo entry would silently remove that repository's access; refuse it, write nothing
-    let lost: string[] = []; if (ctx.tenancy) { try { lost = repoAccessLost(db, p.ws.orgs); } catch { lost = []; /* store unreadable: the file save goes ahead, as below */ } }
-    let clash: string[] = []; if (ctx.tenancy) { try { clash = repoConflicts(db, p.ws.orgs); } catch { clash = []; } }
+    // #991: only a store that holds an organisation beside the owner's own is written; a one-person Hub keeps its grouping in the file, as it always did
+    let inStore = !!ctx.tenancy;
+    if (inStore) { try { inStore = storeWorkspaceOrgs(db) !== null; } catch { /* unreadable: the save below tries, and records why it failed */ } }
+    let lost: string[] = []; if (inStore) { try { lost = repoAccessLost(db, p.ws.orgs); } catch { lost = []; /* store unreadable: the file save goes ahead, as below */ } }
+    let clash: string[] = []; if (inStore) { try { clash = repoConflicts(db, p.ws.orgs); } catch { clash = []; } }
     if (clash.length) { audit(db, { kind: "workspace.save", result: "refused", detail: `repository in two organisations: ${clash.join(", ")}` }); return c.json({ error: `a repository can belong to one organisation only (${clash.join(", ")})`, code: "repo_in_two_orgs", repos: clash }, 409); }
     if (lost.length) { audit(db, { kind: "workspace.save", result: "refused", detail: `would remove repository access: ${lost.join(", ")}` }); return c.json({ error: `this save would remove repository access (${lost.join(", ")}); keep those owner/repo entries, or remove access with loki control tenancy`, code: "repo_access_would_be_removed", repos: lost }, 409); }
     try { saveWorkspace(p.ws); } catch (e) { return c.json({ error: `could not save: ${(e as Error).message}` }, 500); }
     let storeErr = ""; // tenancy: the file is saved either way; a store that cannot be written is recorded, never a failed save
-    if (ctx.tenancy) { try { saveWorkspaceOrgs(db, p.ws.orgs); } catch (e) { storeErr = `; the store was not updated: ${(e as Error).message}`; } }
+    if (inStore) { try { saveWorkspaceOrgs(db, p.ws.orgs); } catch (e) { storeErr = `; the store was not updated: ${(e as Error).message}`; } }
     audit(db, { kind: "workspace.save", result: "saved", detail: `${p.ws.orgs.length} org(s), ${p.ws.orgs.reduce((a, o) => a + o.projects.length, 0)} project(s)${storeErr}` });
     const active = reposWithRuns(db), ws = ctx.tenancy ? current(active) : p.ws;
     return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active) });
   });
   if (ctx.tenancy) {
-    // The token's own organisation. The owner has no organisation: these answer 400 for it (it uses `loki control tenancy`).
+    // The caller's own organisation: a token's, or the owner's tenant.
     const scoped = (c: Context) => { const a = currentActor(); return a && a.kind !== "owner" ? a : null; };
-    const ownerNote = { error: "the owner token belongs to no organisation; use loki control tenancy", code: "owner_no_org" };
-    app.get("/v1/whoami", (c) => { const a = scoped(c); if (!a) return c.json({ kind: "owner" }); return c.json({ kind: a.kind, actor: a.label, org: a.orgId, user: a.userId, role: a.role, scopes: a.scopes, token_id: a.tokenId }); });
-    app.get("/v1/org/members", (c) => { const a = scoped(c); return a ? c.json({ org: a.orgId, members: listMembers(db, a.orgId) }) : c.json(ownerNote, 400); });
+    const orgHere = (c: Context): string => scoped(c)?.orgId ?? ownerOrg(db) ?? "";
+    app.get("/v1/whoami", (c) => { const a = scoped(c); if (!a) return c.json({ kind: "owner", actor: actorLabel(), org: ownerOrg(db) }); return c.json({ kind: a.kind, actor: a.label, org: a.orgId, user: a.userId, role: a.role, scopes: a.scopes, token_id: a.tokenId }); });
+    app.get("/v1/org/members", (c) => { const org = orgHere(c); return c.json({ org, members: listMembers(db, org) }); });
     // review 4 item 1: tables that cannot be read give unknown counts, never a 500 (rule 3)
     app.get("/v1/tenancy", (c) => { try { const ts = listTokens(db, { all: true }), now = Date.now(); return c.json({ on: true, tokens: ts.length, active: ts.filter((t) => !t.revoked_at && !tokenExpired(t.expires_at, now)).length }); } catch { return c.json({ on: true, tokens: null, active: null }); } });
-    app.get("/v1/org/tokens", (c) => { const a = scoped(c); return a ? c.json({ org: a.orgId, tokens: listTokens(db, { orgId: a.orgId, all: true }) }) : c.json(ownerNote, 400); });
+    app.get("/v1/org/tokens", (c) => { const org = orgHere(c); return c.json({ org, tokens: listTokens(db, { orgId: org, all: true }) }); });
   }
   app.get("/v1/repo/knowledge", (c) => {
     if (!probeAllowed(ctx, c)) return c.json(deny, 403);

@@ -269,7 +269,7 @@ export function registerSteer(ctx: RouteCtx): void {
       const item = steerFeed(db, r).find((f) => f.id === same.id);
       return c.json({ ok: true, deduped: true, id: same.id, rev: same.rev, status: item?.status ?? "received", feed: `/v1/runs/${r.source}/${r.run}/steer` }, 200);
     }
-    const d = deliverDirection(db, r, clean, actorLabel("local"), typeof reqId === "string" ? reqId : undefined);
+    const d = deliverDirection(db, r, clean, actorLabel(), typeof reqId === "string" ? reqId : undefined);
     if (!d.ok) return d.code === "audit_failed" ? c.json({ error: d.error, code: d.code }, 500) : done(d.status, d.status === 500 ? "error" : "refused", { error: d.error, code: d.code });
     return c.json({ ok: true, id: d.id, rev: d.rev, status: "received", chars: clean.chars, applies: "before the run's next plan or implement session", feed: `/v1/runs/${r.source}/${r.run}/steer` }, 202);
   });
@@ -292,7 +292,7 @@ export function registerSteer(ctx: RouteCtx): void {
     const live = liveCheck(r.runDir, r.run, ev);
     if (!live.ok) return done(409, "refused", { error: `the run is not running: ${live.error}`, code: "run_not_running" });
     if (readRunControl(r.runDir) === "cancel") return done(200, "deduped", { ok: true, deduped: true, status: "requested", effect: "the run stops at its next stage boundary and completes as CANCELLED" });
-    try { writeRunControl(r.runDir, "cancel", { by: actorLabel("local"), from: "hub" }); } catch (e) { return done(500, "error", { error: `could not write the stop request: ${(e as Error).message}`, code: "write_failed" }); }
+    try { writeRunControl(r.runDir, "cancel", { by: actorLabel(), from: "hub" }); } catch (e) { return done(500, "error", { error: `could not write the stop request: ${(e as Error).message}`, code: "write_failed" }); }
     return done(202, "ok", { ok: true, status: "requested", effect: "the run stops at its next stage boundary and completes as CANCELLED" }, "cancel at next stage boundary");
   });
 }

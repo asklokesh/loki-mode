@@ -17,6 +17,7 @@ import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type EventEnvelope, type O
 import type { Db } from "../db/migrate.ts";
 import { changes, events, runs } from "../db/schema.ts";
 import { effectiveVerdict, endSealSeq, pubkeysFromEnv, SEAL_TYPES, type KeyResolver } from "./integrity.ts";
+import { tenantOf } from "../db/tenancy.ts";
 import { PERFORMED_SOURCE, signatureHolds, signedBodyHash } from "../../../../loki-ts/src/integrations/delivery.ts";
 
 export const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED);
@@ -188,15 +189,16 @@ function sealingRunBinds(db: Db, evs: EvRow[]): (e: EvRow, d: Obj, changeId: str
 
 /** Re-folds one Change (deletes its row when nothing belongs to it). Callers run it inside the transaction that wrote the runs rows. */
 export function rebuildChange(db: Db, changeId: string): void {
-  const row = foldChange(changeId, memberAgg(db, changeId), changeFacts(db, changeId));
-  if (!row) { db.delete(changes).where(eq(changes.changeId, changeId)).run(); return; }
+  const folded = foldChange(changeId, memberAgg(db, changeId), changeFacts(db, changeId));
+  if (!folded) { db.delete(changes).where(eq(changes.changeId, changeId)).run(); return; }
+  const row = { ...folded, orgId: tenantOf(db, folded.repo) };
   db.insert(changes).values(row).onConflictDoUpdate({ target: changes.changeId, set: row }).run();
 }
 
 /** rebuildChange for a caller that must not fail because of it (ingest, prune, reconcile): a failure is one stderr line and the Change waits for the
- *  next boot sync; the runs and events the caller wrote stay written. */
+ *  next boot sync; the runs and events the caller wrote stay written (the fold is a savepoint of its own inside the caller's transaction). */
 export function refoldSafely(db: Db, changeId: string): void {
-  try { rebuildChange(db, changeId); } catch (err) {
+  try { db.transaction((tx) => rebuildChange(tx as unknown as Db, changeId)); } catch (err) {
     try { process.stderr.write(`loki-control: change ${changeId} not re-folded (the next start re-folds it): ${err instanceof Error ? err.message : String(err)}\n`); } catch { /* nothing more */ }
   }
 }

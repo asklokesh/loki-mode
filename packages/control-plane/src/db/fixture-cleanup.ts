@@ -1,6 +1,6 @@
 // One-time cleanup of fixture runs that earlier test suites leaked into real control DBs (FC-07b).
 // Runs at CP start. A marker audit row makes it run once per DB; every removal is audited first, in the same transaction.
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -46,7 +46,7 @@ export function cleanupLeakedFixtures(sqlite: Database, rootsOverride?: string[]
     const touched = new Set<string>();
     for (const k of doomed) {
       const ev = (sqlite.query("select count(*) n from events where source_id = ? and run_id = ?").get(k.source_id, k.run_id) as { n: number }).n;
-      audit(sqlite, "fixture.cleanup", "startup", { source_id: k.source_id, run_id: k.run_id, origin_repo: k.origin_repo, events: ev });
+      audit(sqlite, "fixture.cleanup", "service:loki-hub", { source_id: k.source_id, run_id: k.run_id, origin_repo: k.origin_repo, events: ev });
       sqlite.query("delete from events where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
       sqlite.query("delete from runs where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
       touched.add(k.source_id);
@@ -55,7 +55,7 @@ export function cleanupLeakedFixtures(sqlite: Database, rootsOverride?: string[]
     for (const id of touched) {
       sqlite.query("delete from sources where id = ? and not exists (select 1 from runs where source_id = ?) and not exists (select 1 from events where source_id = ?)").run(id, id, id);
     }
-    audit(sqlite, DONE, "startup", { removed });
+    audit(sqlite, DONE, "service:loki-hub", { removed });
   }).immediate();
   return removed;
 }

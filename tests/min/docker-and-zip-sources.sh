@@ -406,9 +406,9 @@ res("both enterprise files document a restore that stops the server first and re
 bound = []
 for rel in ("deploy/helm/README.md", "docs/air-gapped.md", "deploy/docker-compose/README.md", "wiki/Enterprise-Setup.md"):
     t = re.sub(r"\s+", " ", open(os.path.join(root, rel)).read())
-    if "one SQLite Control Plane per organisation" not in t or not all(w in t for w in ("server database", "high availability", "OIDC", "SCIM")):
+    if "one Control Plane on a SQLite file" not in t or "control-plane-container.md" not in t:
         bound.append(rel)
-res("install docs state the version 1 bound and what is not built (4 files)", bound)
+res("install docs say these profiles run one Control Plane on a file, and where several on a database are set up (4 files)", bound)
 # The backup copy lands on a disk the tool can read back: compose writes it to the projects volume (not the store
 # directory, not the tmpfs /tmp, which docker cp cannot copy and which counts against mem_limit) and streams it out;
 # the Helm profile writes to a disk-backed emptyDir /tmp with a sizeLimit.
@@ -691,6 +691,10 @@ PY
     t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set queue=true --set tenancy=true 2>&1)"
     has "Hub chart: queue=true sets LOKI_QUEUE=control" "$t" $'- name: LOKI_QUEUE\n              value: control'
     has "Hub chart: tenancy=true sets LOKI_TENANCY=1" "$t" $'- name: LOKI_TENANCY\n              value: "1"'
+    t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set replicas=2 2>&1)"; rc=$?
+    t2="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set replicas=2 --set database.existingSecret=hub-db 2>&1)"
+    [ "$rc" -ne 0 ] && grep -q "needs a Postgres store" <<< "$t" && grep -q "type: RollingUpdate" <<< "$t2" && grep -q "name: hub-db" <<< "$t2" && ! grep -qE "/data/control.db|claimName" <<< "$t2" \
+        && ok "Hub chart: two replicas need the Postgres store, which comes from a Secret, and mount no claim that one node holds" || bad "Hub chart: replicas=2 without a database rc $rc: $(head -c 200 <<< "$t")"
 else
     echo "  SKIP: Hub chart legs: helm is not installed"
 fi

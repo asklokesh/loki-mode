@@ -120,7 +120,7 @@ const PLACE_OR_SETTING = new Set(["DIR", "DIRS", "HOME", "PATH", "SOCK", "SOCKET
 export function secretShapedName(name: string, value: string | undefined): boolean {
   if (NEVER_WITHHELD.test(name) || (GITHUB_TOKEN_VARS as readonly string[]).includes(name) || name === "PWD" || name === "OLDPWD") return false; // PWD and OLDPWD are the shell's folders
   if (value !== undefined && SWITCH_VALUE.test(value.trim())) return false;
-  if (URL_NAME.test(name) && URL_WITH_PASSWORD.test(value ?? "")) return true;
+  if ((URL_NAME.test(name) || name === "LOKI_CONTROL_DB") && URL_WITH_PASSWORD.test(value ?? "")) return true; // the Hub's store may be a postgres:// URL
   if (SECRET_PREFIX.test(name)) return true;
   const up = name.toUpperCase(), parts = up.split(/[^A-Z0-9]+/).filter(Boolean);
   if (PLACE_OR_SETTING.has(parts[parts.length - 1] ?? "")) return false;

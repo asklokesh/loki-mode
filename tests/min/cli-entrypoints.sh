@@ -359,14 +359,14 @@ du_out="$(dash dashboard url)"; dj_out="$(dash dashboard url --format json)"
 # The server's cwd has no .loki/, so /v1/metrics answers its fixed "# loki_up 0" line (routes/metrics.ts:14).
 mp_out="$(dash metrics prometheus)"; mp_rc=$?
 [ "$mp_rc" = 0 ] && grep -qxF '# loki_up 0' <<< "$mp_out" && ok "loki metrics prometheus reads the Control Plane's /v1/metrics" || bad "metrics prometheus: rc $mp_rc: $(head -c 300 <<< "$mp_out")"
-# #835: a server database URL in LOKI_CONTROL_DB (or --db) is refused by every opener, exit 2, with one line that never echoes the
-# value (it can hold a password); no file named after the URL is created.
+# #835: a database URL in LOKI_CONTROL_DB (or --db) that does not answer is refused by every opener, exit 2, with one line that never echoes the
+# value (it can hold a password); no file named after the URL is created. The store on a real Postgres is control-ui.sh's.
 for c in "control serve" "control prune --repo a/b" "control tenancy org list"; do
     # shellcheck disable=SC2086
-    pg_out="$(cd "$T/dash-cwd" && LOKI_CONTROL=1 LOKI_TENANCY=1 LOKI_CONTROL_DB='postgres://u:pgsecret@db.invalid/loki' run bash "$ROOT/bin/loki" $c </dev/null)"; pg_rc=$?
-    [ "$pg_rc" = 2 ] && grep -qF "a server database is not supported yet" <<< "$pg_out" && ! grep -qF pgsecret <<< "$pg_out" \
+    pg_out="$(cd "$T/dash-cwd" && LOKI_CONTROL=1 LOKI_CONTROL_DB='postgres://u:pgsecret@db.invalid/loki' run bash "$ROOT/bin/loki" $c </dev/null)"; pg_rc=$?
+    [ "$pg_rc" = 2 ] && grep -qF "the database at postgres://db.invalid/loki did not open" <<< "$pg_out" && ! grep -qF pgsecret <<< "$pg_out" \
         && [ -z "$(find "$T/dash-cwd" "$HOME/.loki" -name 'postgres*' 2>/dev/null)" ] \
-        && ok "loki $c refuses a server database URL in LOKI_CONTROL_DB (exit 2, no password echoed, no file)" || bad "loki $c with a postgres URL: rc $pg_rc: $(head -c 300 <<< "$pg_out")"
+        && ok "loki $c refuses a database URL that does not answer (exit 2, no password echoed, no file)" || bad "loki $c with a postgres URL: rc $pg_rc: $(head -c 300 <<< "$pg_out")"
 done
 dash control stop >/dev/null; cs_rc=$?
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$co_pid" 2>/dev/null || break; sleep 0.3; done

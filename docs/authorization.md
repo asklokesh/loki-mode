@@ -1,41 +1,42 @@
 # Authorization
 
-What an API token of the Loki Control Plane may do. How a request authenticates, how tokens are created and revoked, and what is not
-implemented (OIDC login, SCIM) are in [authentication.md](authentication.md).
+What a signed-in person or an API token may do in the Loki Hub. How people sign in and how tokens are created and revoked are in
+[authentication.md](authentication.md).
 
-Everything on this page applies only when the Control Plane runs with `LOKI_TENANCY=1`. With the switch off there are no roles or scopes: the
+With `LOKI_TENANCY=0` there are no roles or scopes: the
 holder of the owner token can do everything, and nobody else can do anything ([authentication.md](authentication.md), "The owner token").
-
-Earlier versions of this page described the roles of the removed classic dashboard server (admin, operator, viewer, auditor, the `control`,
-`write`, `read` and `audit` scopes, OIDC role mapping and `.loki/config.yaml` role settings). None of that exists any more.
 
 ## Who can do what
 
 | Actor | How | Can |
 |---|---|---|
 | Owner | holds the owner token | everything, including `machine` |
-| Organisation member | a user token: the user's role in the organisation, narrowed by the token's scopes | that organisation's runs, per the scopes below |
+| Organisation member | a sign-in, or a user token: the person's role in the organisation, narrowed by the token's scopes | that organisation's records, per the scopes below |
 | Service | a service token: the token's own role, narrowed by its scopes | that organisation's runs, per the scopes below |
 
 ## Roles and scopes
 
 | Role | Scopes it allows |
 |---|---|
-| `owner` | `runs:read`, `runs:write`, `org:read`, `org:admin` |
-| `admin` | `runs:read`, `runs:write`, `org:read`, `org:admin` |
+| `owner` | `runs:read`, `runs:write`, `org:read`, `work:start`, `org:admin` |
+| `admin` | `runs:read`, `runs:write`, `org:read`, `work:start`, `org:admin` |
+| `operator` | `runs:read`, `runs:write`, `org:read`, `work:start` |
 | `member` | `runs:read`, `runs:write`, `org:read` |
 | `viewer` | `runs:read`, `org:read` |
+| `worker`, `intake`, `provisioner` | service tokens only: `queue:work` and `queue:stats`; `queue:enqueue`; `org:provision` |
 
-An organisation `owner` and `admin` have the same rights in this release. `machine` is never granted to a role; only the owner token has it.
+An organisation `owner` and `admin` have the same rights, except that only the Hub's owner makes or changes an `owner`. `machine` is never granted to a role; only the owner token has it.
 A token's scopes are always intersected with its role's at the moment of the request.
 
 | Scope | Allows |
 |---|---|
-| `runs:read` | list the organisation's runs; read one run, its events and its live stream. For a finished run whose source is a checkout on the Control Plane's machine, the run also carries `diff_stat`: the changed file paths and their added and removed line counts, read from that checkout |
+| `runs:read` | list the organisation's runs, work, changes and queue items; read one run, its events and its live stream; the live stream of all its runs. For a finished run whose source is a checkout on the Control Plane's machine, the run also carries `diff_stat`: the changed file paths and their added and removed line counts, read from that checkout |
 | `runs:write` | answer a blocked question of a run of its organisation whose source is a repository on the Control Plane's machine |
-| `org:read` | `GET /v1/whoami`, `GET /v1/org/members` |
-| `org:admin` | `GET /v1/org/tokens` (never the token or its hash) |
-| `machine` | shipping runs (`POST /v1/ingest`, `/v1/import`: runs reach the store only through the owner token in this release), `/v1/changes`, `/v1/tenancy`, and everything that spans organisations or acts on this machine: stats, cost, fleet, `/v1/stream`, audit, Ask, workspace, settings, memory, starting runs, removing runs, service restart and stop, and a run's artifacts, stop, retry, resume and verify (these find the run's checkout on this machine by its source id, which an ingesting client chooses) |
+| `work:start` | on a Hub other machines reach: start work for the organisation's repositories (it goes to the work queue) and cancel its queue items. On a loopback Hub a start is a process of that machine, so it stays the owner's |
+| `org:read` | `GET /v1/whoami`, `GET /v1/org/members`, `DELETE /v1/session` (sign out) |
+| `org:admin` | the organisation's audit rows (`GET /v1/audit`, `/v1/audit/export`, `/v1/audit/streams`), its tokens (never a token or its hash), giving and taking roles (`PUT` and `DELETE /v1/org/members/<person>`), and its retention and spend caps |
+| `org:provision` | `/scim/v2`, nothing else |
+| `machine` | shipping runs (`POST /v1/ingest`, `/v1/import`: runs reach the store only through the owner token in this release), `/v1/tenancy`, the sign-in and audit stream settings (they name a file or an address of the Hub's machine), and everything that spans organisations or acts on this machine: stats, cost, fleet, Ask, workspace, settings, memory, starting runs on this machine, removing runs, service restart and stop, and a run's artifacts, stop, retry, resume and verify (these find the run's checkout on this machine by its source id, which an ingesting client chooses) |
 
 ## Which route needs which scope
 
@@ -49,10 +50,9 @@ A run belongs to an organisation when its `origin_repo` is one of the organisati
 
 ## Not implemented
 
-- Mapping identity provider groups to roles (there is no OIDC login).
-- Permissions per team: teams are recorded and grant nothing.
+- Permissions per team: a group from the identity provider can give a role; a team made by hand grants nothing.
 - Per-organisation versions of the `machine` views (a viewer cannot see their organisation's stats or cost yet).
-- An HTTP API to manage organisations, members or tokens; use `loki enterprise` (with `LOKI_TENANCY=1`) or `loki control tenancy`.
+- An HTTP API to create organisations or tokens; use `loki enterprise`.
 
 ## Known limits
 

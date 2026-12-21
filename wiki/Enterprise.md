@@ -7,14 +7,17 @@ Each item below is new, and each is off by default behind the switch named, exce
 - Change graph: runs carry a `change_id`, and the Control Plane answers `GET /v1/changes`. Always on, additive.
 - Policy decisions for `pr`, `deploy` and `merge`, each decision recorded, with signed local approvals and a `github_review` approval source. On only when a policies file names the action.
 - Adapters with a durable outbox and a ServiceNow adapter, and `loki outbox`. Switch: `LOKI_OUTBOX=1` and the `LOKI_SERVICENOW_*` settings.
-- Tenancy: organisations, users, roles and scoped API tokens. Switch: `LOKI_TENANCY=1`. Scoped tokens read and answer; they cannot ship runs, and per-organisation runner tokens are not built.
+- Organisations, people, roles and scoped API tokens, on by default (`LOKI_TENANCY=0` turns them off). A token cannot ship runs, and per-organisation runner tokens are not built.
+- Sign-in through an identity provider (OIDC or SAML) and SCIM: `loki enterprise sign-in`.
+- Retention, spend caps, an audit export and an audit stream: `loki enterprise retention`, `loki enterprise cap`, `loki audit export`, `loki audit stream`.
+- A Postgres store several Hubs write to at once: `LOKI_CONTROL_DB=postgres://...`.
 - A durable work queue and `loki queue work`. Switch: `LOKI_QUEUE=control`.
 - A signed attestation bundle and a NIST SSDF control mapping. Switch: `LOKI_ATTEST=1`.
 - Standards packs: read-only checks, reported only. Switches: `LOKI_STANDARDS=1`, `LOKI_STANDARDS_REPO=1`.
 - Dashboard: a Changes list and page, a leader Overview, and a read-only Organisation area.
 - Install profiles: enterprise and air-gapped Helm values and a Compose override.
 
-Not built: OIDC login, SCIM, a server database, high availability, per-team permissions, Harness and Jenkins adapters.
+Not built: per-team permissions, Harness and Jenkins adapters.
 
 Coming in the next release, not in this one: campaigns, budgets and metering, the delivery record (deploy tracking), incident intake and the accuracy ledger.
 
@@ -24,7 +27,7 @@ Loki Mode includes an enterprise layer (since v5.51.0) for organizations that ne
 
 ### Security
 
-**[Authentication](../docs/authentication.md)** and **[Authorization](../docs/authorization.md)** -- The owner token (`LOKI_CONTROL_TOKEN`) and, with `LOKI_TENANCY=1`, organisations, roles (owner, admin, member, viewer) and scoped API tokens on the Control Plane. OIDC login, SCIM and per-team permissions are not implemented. Hash-chained audit logging detects corruption and truncation; it is NOT tamper-proof against an adversary with write access to the log (see `docs/AUDIT-CHAIN-THREAT-MODEL.md`).
+**[Authentication](../docs/authentication.md)** and **[Authorization](../docs/authorization.md)** -- The owner token (`LOKI_CONTROL_TOKEN`), sign-in through an identity provider, organisations, roles (owner, admin, operator, member, viewer) and scoped API tokens on the Control Plane. Per-team permissions are not implemented. Hash-chained audit logging detects corruption and truncation; it is NOT tamper-proof against an adversary with write access to the log (see `docs/AUDIT-CHAIN-THREAT-MODEL.md`).
 
 ## Feature Overview
 
@@ -102,7 +105,7 @@ One-way write-back from a run to the Jira or Linear issue it came from: a commen
 
 ### Control Plane API
 
-The Control Plane serves the `/v1/*` API: runs, their events and live stream, changes, cost, audit and, with `LOKI_TENANCY=1`, organisation members and tokens (see `docs/authorization.md` for which route needs which scope). There is no v2 API and no key rotation; a token is revoked and a new one created.
+The Control Plane serves the `/v1/*` API: runs, their events and live stream, changes, cost, audit, and organisation members and tokens (see `docs/authorization.md` for which route needs which scope). There is no v2 API and no key rotation; a token is revoked and a new one created.
 
 **Activate:** `loki dashboard` (or `loki control serve`) starts it on port 47821.
 

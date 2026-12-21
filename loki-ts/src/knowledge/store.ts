@@ -6,12 +6,13 @@
 //   a fact is data with a source, a date and a commit, never an instruction (facts.ts writes it into a brief);
 //   secrets are removed before anything is written;
 //   who can read what is a snapshot per source with a time to live, and an old snapshot refuses (access.ts);
-//   every row carries a tenant and every read is limited to one tenant. Until people sign in there is one tenant, "".
+//   every row carries a tenant, the id of an organisation (#991), and every read is limited to one tenant. This machine's own store is the owner's: "" only
+//   until the Hub has made the owner's organisation, which then takes those rows over (packages/control-plane/src/db/tenancy.ts ensureOwnerTenant).
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { redactSecrets, stripInvisible } from "../util/redact.ts";
 
 export const SOURCE_KINDS = ["code", "code_host", "tracker", "documents"] as const;
@@ -121,6 +122,8 @@ export class KnowledgeStore {
     readonly dir: string,
     readonly tenant: string = "",
     readonly now: () => Date = () => new Date(),
+    /** Who the audit log says asked, where the person of this machine does. */
+    readonly person: () => string = () => LOCAL,
   ) {}
 
   private at(): string {
@@ -207,13 +210,13 @@ export class KnowledgeStore {
   private put(sourceId: string, i: ItemIn): void {
     const title = clean(i.title, MAX_TITLE).replace(/\s+/g, " ").trim();
     this.db.query(`insert into knowledge_items (tenant, id, source_id, kind, title, body, url, at, commit_sha, path, symbol, anchor_sha, check_cmd, checked_at, state, state_note, access_key)
-      values ($t, $id, $s, $kind, $title, $body, $url, $at, $commit, $path, $symbol, $anchor, $check, $checked, 'current', null, $key)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'current', null, ?)
       on conflict (tenant, id) do update set kind = excluded.kind, title = excluded.title, body = excluded.body, url = excluded.url, at = excluded.at, commit_sha = excluded.commit_sha,
         path = excluded.path, symbol = excluded.symbol, anchor_sha = excluded.anchor_sha, check_cmd = excluded.check_cmd, checked_at = excluded.checked_at, state = 'current', state_note = null, access_key = excluded.access_key`)
-      .run({
-        $t: this.tenant, $id: i.id, $s: sourceId, $kind: i.kind, $title: title || i.id, $body: clean(i.body, MAX_BODY), $url: i.url ?? null, $at: i.at, $commit: i.commit ?? null,
-        $path: i.path ?? null, $symbol: i.symbol ?? null, $anchor: i.anchor ?? null, $check: i.check ?? null, $checked: i.check ? this.at() : null, $key: accessKey(i.readers),
-      });
+      .run(
+        this.tenant, i.id, sourceId, i.kind, title || i.id, clean(i.body, MAX_BODY), i.url ?? null, i.at, i.commit ?? null,
+        i.path ?? null, i.symbol ?? null, i.anchor ?? null, i.check ?? null, i.check ? this.at() : null, accessKey(i.readers),
+      );
   }
 
   /** What a source holds now, in one step: its items, its readers, and the differences from the snapshot before. An item the source no longer has is removed,
@@ -282,8 +285,8 @@ export class KnowledgeStore {
   // ---- the audit log ----
   /** One row in the Hub's audit log. It throws when the row cannot be written, so a read that is not on record never answers. */
   audit(actor: string, kind: string, target: string, result: string, detail: string): void {
-    this.db.query("insert into actions (ts, actor, kind, target, result, detail) values (?, ?, ?, ?, ?, ?)")
-      .run(this.at(), clean(actor, 200), kind, clean(target, 500), result, clean(detail, 2000));
+    this.db.query("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, ?, ?, ?, ?, ?, ?)")
+      .run(this.at(), clean(actor.replace(new RegExp(`^${LOCAL}(?= |$)`), this.person()), 200), kind, clean(target, 500), result, clean(detail, 2000), this.tenant || null);
   }
 }
 
@@ -294,15 +297,19 @@ export const INDEX_FILE = "code.db";
 /** Whether a person connected anything. The index file says so, never the folder: older versions kept other files in it. */
 export const knowledgeConnected = (env: NodeJS.ProcessEnv = process.env): boolean => existsSync(join(knowledgeDir(env), INDEX_FILE));
 
-/** The store of this machine: the Hub's database. With `create` false, null when there is no Hub database yet, so a plain run makes no file. */
+/** The store of this machine: the Hub's database, a file or the team's Postgres. With `create` false, null when there is no Hub database yet, so a plain
+ *  run makes no file. */
 export async function openKnowledge(env: NodeJS.ProcessEnv = process.env, create = true): Promise<{ store: KnowledgeStore; close: () => void } | null> {
-  const { controlDb } = await import("../commands/control.ts");
-  const path = controlDb(env);
-  if (!create && !existsSync(path)) return null;
-  const { openDb } = await import("../../../packages/control-plane/src/db/migrate.ts");
-  const { mkdirSync } = await import("node:fs");
-  const { dirname } = await import("node:path");
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const { sqlite } = openDb(path);
-  return { store: new KnowledgeStore(sqlite, knowledgeDir(env)), close: () => sqlite.close() };
+  const { storeAt } = await import("../commands/control.ts");
+  const { isPgUrl, openDb } = await import("../../../packages/control-plane/src/db/migrate.ts");
+  const { ownerOrg } = await import("../../../packages/control-plane/src/db/tenancy.ts");
+  const { hubOwner } = await import("../util/run_identity.ts");
+  const path = storeAt(env);
+  if (!isPgUrl(path)) {
+    if (!create && !existsSync(path)) return null;
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  }
+  const { db, sqlite } = openDb(path);
+  const person = (): string => `cli:${hubOwner(env)}`;
+  return { store: new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "", undefined, person), close: () => sqlite.close() };
 }

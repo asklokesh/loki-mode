@@ -240,7 +240,7 @@ curl -k https://<proxy-host>/health
 
 ## See Also
 
-- [Authentication Guide](authentication.md) - owner token and scoped API tokens (OIDC/SSO is not implemented)
-- [Authorization Guide](authorization.md) - roles and scopes (`LOKI_TENANCY=1`)
+- [Authentication Guide](authentication.md) - owner token, sign-in through an identity provider, and scoped API tokens
+- [Authorization Guide](authorization.md) - roles and scopes
 - [Audit Logging](audit-logging.md) - Security event tracking
 - [Enterprise Features](../wiki/Enterprise-Features.md) - Complete enterprise guide

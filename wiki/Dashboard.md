@@ -255,4 +255,4 @@ loki dashboard start
 - [[API Reference]] - HTTP API documentation
 - [[CLI Reference]] - Dashboard CLI commands
 - [[Cross-Project Learning]] - Learnings system
-- [[Enterprise Features]] - tokens, roles (`LOKI_TENANCY=1`), monitoring
+- [[Enterprise Features]] - sign-in, roles, tokens, monitoring

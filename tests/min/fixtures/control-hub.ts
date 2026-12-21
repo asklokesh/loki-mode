@@ -840,7 +840,7 @@ await leg("HUB true ack: a start the CLI refuses at once answers 409 cli_refused
 
 await leg("HUB reports here: the spawned run gets this Hub's own loopback URL; discovery prefers it over instance.json when it answers as loki-control, ignores it off loopback, and it never turns on runner reports", async () => {
   eq(seen().at(-1).hub, "http://127.0.0.1", "the child env names the Hub the click came from");
-  eq([sp.hubEnv("http://127.0.0.1:47999/v1/start"), sp.hubEnv("http://10.0.0.5:47999/v1/start"), sp.hubEnv(undefined)], [{ LOKI_CONTROL_HUB_URL: "http://127.0.0.1:47999", LOKI_STARTED_BY: "hub:local" }, { LOKI_STARTED_BY: "hub:local" }, { LOKI_STARTED_BY: "hub:local" }], "loopback only");
+  eq([sp.hubEnv("http://127.0.0.1:47999/v1/start"), sp.hubEnv("http://10.0.0.5:47999/v1/start"), sp.hubEnv(undefined)], [{ LOKI_CONTROL_HUB_URL: "http://127.0.0.1:47999", LOKI_STARTED_BY: "hub:service:loki-hub" }, { LOKI_STARTED_BY: "hub:service:loki-hub" }, { LOKI_STARTED_BY: "hub:service:loki-hub" }], "loopback only");
   const disc = await import(join(CP, "shipper/discover.ts"));
   const asked: string[] = [];
   const f = (async (u: string) => { asked.push(u); return new Response(JSON.stringify({ service: "loki-control" })); }) as unknown as typeof fetch;

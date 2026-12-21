@@ -87,20 +87,17 @@ loki control serve
 curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" http://localhost:47821/v1/runs
 ```
 
-Without `LOKI_TENANCY=1`, `loki enterprise token generate` writes `~/.loki/dashboard/tokens.json`, which no server reads since the classic dashboard server was removed (#677).
+### Roles, sign-in and scoped tokens
 
-### Roles and scoped tokens (`LOKI_TENANCY=1`, off by default)
-
-With `LOKI_TENANCY=1` on the Control Plane, organisations have members with a role (`owner`, `admin`, `member`, `viewer`) and scoped API tokens:
+Organisations have members with a role (`owner`, `admin`, `operator`, `member`, `viewer`) who sign in through your identity provider, and scoped API tokens:
 
 ```bash
-export LOKI_TENANCY=1
 loki enterprise token create dash-bot --org acme --role viewer
 ```
 
-A scoped token can read its organisation's runs and answer a blocked question; it cannot ship runs (ingest needs the owner token), and per-organisation runner tokens are not built. Per-team permissions and OIDC login are not implemented. See `docs/authorization.md`.
+A scoped token can read its organisation's runs and answer a blocked question; it cannot ship runs (ingest needs the owner token), and per-organisation runner tokens are not built. Per-team permissions are not implemented. See `docs/authorization.md`.
 
-Two roles exist only for service tokens: `worker` (`queue:work`, `queue:stats`) for queue workers and `intake` (`queue:enqueue`) for a webhook receiver. See `docs/authentication.md`.
+Three roles exist only for service tokens: `worker` (`queue:work`, `queue:stats`) for queue workers, `intake` (`queue:enqueue`) for a webhook receiver and `provisioner` (`org:provision`) for an identity provider. See `docs/authentication.md`.
 
 ---
 
@@ -241,7 +238,6 @@ These files contain sensitive data and should be protected:
 | File | Content | Protection |
 |------|---------|------------|
 | `.env` | API keys, webhooks | gitignore, chmod 600 |
-| `~/.loki/dashboard/tokens.json` | API tokens (hashed) | chmod 600 |
 | `~/.loki/learnings/*.jsonl` | Project patterns | Review before sharing |
 | `.loki/logs/*.log` | Session logs | May contain code snippets |
 | `.loki/runs/<run id>/events.jsonl` | Run event log | What the run did; review before sharing |

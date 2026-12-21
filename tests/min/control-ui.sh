@@ -57,7 +57,7 @@ case "$res" in *PASS*) ;; *) bad "driver printed no legs: $(head -3 <<< "$res" |
 if grep -rqiE "sample data|loki-factory-v7" "$CP/ui/src" "$T/dist" 2>/dev/null; then bad "sample data text found in the UI source or build"; else ok "no sample data text in the UI"; fi
 if grep -rqE "fonts.googleapis|cdn\." "$T/dist" 2>/dev/null; then bad "the build loads a remote font or script"; else ok "the build loads nothing remote"; fi
 
-# ---- Control Plane tenancy (lane A4, LOKI_TENANCY=1): driver tests/min/fixtures/control-tenancy.ts, in-process, nothing bound or spawned ----
+# ---- Control Plane tenancy (lane A4; on by default since #991): driver tests/min/fixtures/control-tenancy.ts, in-process, nothing bound or spawned ----
 echo "TEST: control plane tenancy (organisations, roles, scoped tokens)"
 mkdir -p "$T/tenancy"
 res="$(bun "$ROOT/tests/min/fixtures/control-tenancy.ts" "$ROOT" "$T/tenancy" 2>&1)"
@@ -66,24 +66,23 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "tenancy driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
-# `loki enterprise`: with the switch off the old default (tokens.json) is kept; with LOKI_TENANCY=1 it writes the store through `loki control tenancy`.
+# `loki enterprise` writes the store through `loki control tenancy`; LOKI_TENANCY=0 turns organisations off and both refuse.
 ent() { (cd "$T" && env HOME="$T/home" LOKI_CONTROL=0 LOKI_CONTROL_DB="$T/tenancy/cli.db" "$@" </dev/null 2>&1); }
-eo="$(ent bash "$ROOT/autonomy/loki" enterprise token generate old-style)"; e_rc=$?
-[ "$e_rc" = 0 ] && grep -q '"old-style"' "$T/home/.loki/dashboard/tokens.json" 2>/dev/null && grep -qE '^  loki_' <<< "$eo" && [ ! -e "$T/tenancy/cli.db" ] \
-    && ok "switch off: loki enterprise token generate keeps writing ~/.loki/dashboard/tokens.json and touches no store" || bad "switch off: rc $e_rc, $(head -c 300 <<< "$eo")"
-ct="$(ent env -u LOKI_TENANCY bun "$ROOT/loki-ts/src/cli.ts" control tenancy org create sneaky)"; ct_rc=$?
-[ "$ct_rc" = 2 ] && grep -q 'LOKI_TENANCY=1' <<< "$ct" && [ ! -e "$T/tenancy/cli.db" ] \
-    && ok "switch off: loki control tenancy refuses (exit 2, names LOKI_TENANCY) and writes no store" || bad "switch off: loki control tenancy rc $ct_rc: $(head -c 300 <<< "$ct")"
-ent env -u LOKI_TENANCY bun "$ROOT/loki-ts/src/cli.ts" control tenancy >/dev/null; na_rc=$?
-ent env -u LOKI_TENANCY bun "$ROOT/loki-ts/src/cli.ts" control tenancy help >/dev/null; nh_rc=$?
+for how in "bash $ROOT/autonomy/loki enterprise" "bun $ROOT/loki-ts/src/cli.ts control tenancy"; do
+    # shellcheck disable=SC2086
+    ct="$(ent env LOKI_TENANCY=0 $how org create sneaky)"; ct_rc=$?
+    [ "$ct_rc" = 2 ] && grep -q 'LOKI_TENANCY=0' <<< "$ct" && [ ! -e "$T/tenancy/cli.db" ] \
+        && ok "organisations off: ${how##*/} refuses (exit 2, names LOKI_TENANCY) and writes no store" || bad "organisations off: $how rc $ct_rc: $(head -c 300 <<< "$ct")"
+done
+ent bun "$ROOT/loki-ts/src/cli.ts" control tenancy >/dev/null; na_rc=$?
+ent bun "$ROOT/loki-ts/src/cli.ts" control tenancy help >/dev/null; nh_rc=$?
 [ "$na_rc" = 2 ] && [ "$nh_rc" = 0 ] && ok "loki control tenancy with no command exits 2; help exits 0" || bad "control tenancy no-command rc $na_rc, help rc $nh_rc"
-rm -f "$T/home/.loki/dashboard/tokens.json"
-L() { ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" enterprise "$@"; }
+L() { ent bash "$ROOT/autonomy/loki" enterprise "$@"; }
 s1="$(L org create acme --name Acme)"; s2="$(L org repos acme --add acme/api)"; s3="$(L user create alice)"; s4="$(L member add acme alice --role member)"
 to="$(L token generate laptop --org acme --user alice -e 30)"; t_rc=$?
 tok="$(grep -oE 'lkt_[0-9a-f]{12}_[A-Za-z0-9_-]{43}' <<< "$to" | head -1)"
 [ "$t_rc" = 0 ] && [ -n "$tok" ] && grep -q 'shown only once' <<< "$to" && grep -q 'Expires:' <<< "$to" && [ ! -e "$T/home/.loki/dashboard/tokens.json" ] \
-    && ok "LOKI_TENANCY=1: org, user, member and token create go to the store; the token is printed once; no tokens.json" || bad "tenancy CLI: rc $t_rc, $s1 / $s2 / $s3 / $s4 / $(head -c 300 <<< "$to")"
+    && ok "by default: org, user, member and token create go to the store; the token is printed once; no tokens.json" || bad "tenancy CLI: rc $t_rc, $s1 / $s2 / $s3 / $s4 / $(head -c 300 <<< "$to")"
 if [ -n "$tok" ]; then
     stored="$(python3 -I -c 'import sqlite3,sys,hashlib; c=sqlite3.connect(sys.argv[1]); h=c.execute("select secret_sha256 from api_tokens where name=?",("laptop",)).fetchone()[0]; print("hash-only" if h==hashlib.sha256(sys.argv[2][17:].encode()).hexdigest() else "other")' "$T/tenancy/cli.db" "$tok" 2>&1)"
     sec="${tok:17}"  # after lkt_<12 hex id>_ (the base64url secret may itself hold an underscore)
@@ -92,33 +91,68 @@ if [ -n "$tok" ]; then
     if grep -q 'laptop' <<< "$tl" && ! grep -qF "$sec" <<< "$tl$ta" && ! grep -q 'secret_sha256' <<< "$ta"; then ok "token list shows the token without its secret or hash"; else bad "token list: $(head -c 300 <<< "$tl")"; fi
     rv="$(L token revoke laptop)"; tl2="$(L token list)"; ta2="$(L token list --include-revoked)"; dl="$(L token delete laptop)"; d_rc=$?
     grep -q '^Revoked' <<< "$rv" && ! grep -q 'laptop' <<< "$tl2" && grep -q 'REVOKED. laptop' <<< "$ta2" && [ "$d_rc" = 2 ] \
-        && ok "token revoke keeps the record (listed with --include-revoked), and delete is refused under LOKI_TENANCY=1" || bad "revoke: $rv / $tl2 / $ta2 / delete rc $d_rc"
+        && ok "token revoke keeps the record (listed with --include-revoked), and delete is refused" || bad "revoke: $rv / $tl2 / $ta2 / delete rc $d_rc"
 fi
-cr="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" control tenancy token revoke no-such-token)"; cr_rc=$?
-cl="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" control tenancy org list)"; cl_rc=$?
+cr="$(ent bash "$ROOT/autonomy/loki" control tenancy token revoke no-such-token)"; cr_rc=$?
+cl="$(ent bash "$ROOT/autonomy/loki" control tenancy org list)"; cl_rc=$?
 [ "$cr_rc" = 1 ] && grep -q 'no token no-such-token' <<< "$cr" && [ "$cl_rc" = 0 ] && grep -q '^acme' <<< "$cl" \
     && ok "LOKI_CONTROL=0: loki control tenancy still runs; a revoke of an unknown token exits 1" || bad "control tenancy under LOKI_CONTROL=0: revoke rc $cr_rc ($cr), list rc $cl_rc ($cl)"
-st="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
-s0="$(ent env -u LOKI_TENANCY bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
-grep -q 'Tenancy: *Enabled' <<< "$st" && grep -q 'Owner Token:' <<< "$st" && grep -q 'Token Auth: *Disabled' <<< "$s0" && ! grep -qE 'Tenancy|Owner Token|LOKI_TENANCY' <<< "$s0" \
-    && ok "loki enterprise status shows the tenancy lines only with LOKI_TENANCY on; off it keeps the Token Auth line" || bad "status on: $(head -c 200 <<< "$st") / off: $(head -c 300 <<< "$s0")"
-th0="$(ent env -u LOKI_TENANCY bash "$ROOT/autonomy/loki" enterprise --help | sed 's/\x1b\[[0-9;]*m//g')"
-th1="$(ent env LOKI_TENANCY=1 bash "$ROOT/autonomy/loki" enterprise --help | sed 's/\x1b\[[0-9;]*m//g')"
-tr0="$s0$th0" tr1="$st$th1"
-! grep -q 'LOKI_ENTERPRISE_AUTH=true' <<< "$tr0$tr1" && ! grep -q 'requires LOKI_ENTERPRISE_AUTH' <<< "$tr0$tr1" && ! grep -q 'LOKI_OIDC_ISSUER=https' <<< "$tr0$tr1" \
-    && grep -q 'export LOKI_CONTROL_TOKEN' <<< "$s0" && grep -q 'export LOKI_CONTROL_TOKEN' <<< "$st" && grep -q 'not read them' <<< "$th0" && ! grep -q 'LOKI_TENANCY' <<< "$tr0" \
-    && grep -q 'export LOKI_TENANCY=1' <<< "$th1" && grep -q 'org|user|member|team <cmd>' <<< "$th1" \
-    && ok "truth fix: enterprise status and --help never say LOKI_ENTERPRISE_AUTH gives token auth or that OIDC works (switch off and on); tenancy text only when on" \
-    || bad "enterprise status/help: off $(head -c 300 <<< "$tr0") / on $(head -c 300 <<< "$tr1")"
-agree=1; for v in 1 true TRUE True tRuE yes 0 on; do
+st="$(ent bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
+s0="$(ent env LOKI_TENANCY=0 bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
+grep -q 'Tenancy: *Enabled' <<< "$st" && grep -q 'Owner Token:' <<< "$st" && grep -q 'Tenancy: *Off' <<< "$s0" \
+    && ok "loki enterprise status says organisations are on by default, and off with LOKI_TENANCY=0" || bad "status on: $(head -c 200 <<< "$st") / off: $(head -c 300 <<< "$s0")"
+th1="$(ent bash "$ROOT/autonomy/loki" enterprise --help | sed 's/\x1b\[[0-9;]*m//g')"
+! grep -qE 'LOKI_ENTERPRISE_AUTH=true|requires LOKI_ENTERPRISE_AUTH|LOKI_OIDC_ISSUER=https|tokens\.json' <<< "$st$th1" && grep -q 'org|user|member|team <cmd>' <<< "$th1" \
+    && ok "truth fix: enterprise status and --help never say LOKI_ENTERPRISE_AUTH gives token auth, and name no token file nothing reads" || bad "enterprise status/help: $(head -c 300 <<< "$st$th1")"
+agree=1; for v in 1 true yes 0 false FALSE False off oFf; do
     ts="$(env LOKI_TENANCY="$v" bun -e 'const m = await import(process.argv[1]); console.log(m.tenancyOn(process.env) ? "on" : "off")' "$ROOT/packages/control-plane/src/db/tenancy.ts" 2>&1)"
     bs="$(ent env LOKI_TENANCY="$v" bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g' | grep -q 'Tenancy: *Enabled' && echo on || echo off)"
     [ "$ts" = "$bs" ] || { agree=0; bad "LOKI_TENANCY=$v: TypeScript $ts, bash $bs"; }
 done
-[ "$agree" = 1 ] && ok "LOKI_TENANCY means the same in TypeScript and bash for 1 true TRUE True tRuE yes 0 on"
+[ "$agree" = 1 ] && ok "LOKI_TENANCY means the same in TypeScript and bash for 1 true yes 0 false FALSE False off oFf"
 so="$(ent env LOKI_OIDC_ISSUER=https://idp.example LOKI_OIDC_CLIENT_ID=x bash "$ROOT/autonomy/loki" enterprise status | sed 's/\x1b\[[0-9;]*m//g')"
-grep -q 'OIDC/SSO: *Not implemented' <<< "$so" && ! grep -q 'idp.example' <<< "$so" && ! grep -q 'LOKI_OIDC_ISSUER=https' <<< "$so" \
-    && ok "truth fix: loki enterprise status no longer reports OIDC as enabled or tells you to configure it" || bad "status with OIDC set: $(head -c 400 <<< "$so")"
+grep -q 'LOKI_OIDC_\* / LOKI_ENTERPRISE_AUTH enable no login' <<< "$so" && grep -q 'sign-in show <org>' <<< "$so" && ! grep -q 'idp.example' <<< "$so" \
+    && ok "truth fix: loki enterprise status says the old LOKI_OIDC_ names enable nothing, and names the command that does" || bad "status with OIDC set: $(head -c 400 <<< "$so")"
+# ---- Signing in through an identity provider, roles and SCIM (#860): driver tests/min/fixtures/control-people.ts, two made-up providers in-process ----
+echo "TEST: sign-in through an identity provider, roles and provisioning"
+mkdir -p "$T/people"
+res="$(bun "$ROOT/tests/min/fixtures/control-people.ts" "$ROOT" "$T/people" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "people: ${l#PASS }" ;; FAIL\ *) bad "people: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "people driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+# ---- The audit export, its stream to a security team's system and spend caps (#850, #861, #862): driver tests/min/fixtures/control-audit.ts, in-process ----
+echo "TEST: audit export, audit streams and spend caps"
+mkdir -p "$T/audit"
+res="$(bun "$ROOT/tests/min/fixtures/control-audit.ts" "$ROOT" "$T/audit" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "audit: ${l#PASS }" ;; FAIL\ *) bad "audit: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "audit driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+# The way a person meets a cap and what their run records (#862, #850): a real Hub on a free port and the real command with the stub provider.
+echo "TEST: a start held to an admin's cap, and what the run then records about its start"
+CR="$T/capped"; FIX="$ROOT/tests/min/fixtures/e2e"; CTOK="cap-suite-$$-$RANDOM"
+cp -R "$FIX/repo" "$CR"; git -C "$CR" init -q -b main; git -C "$CR" config user.name cap; git -C "$CR" config user.email cap@example.invalid
+git -C "$CR" add calc.ts calc.test.ts bunfig.toml; git -C "$CR" commit -q -m base; git -C "$CR" remote add origin https://github.com/acme/capped.git
+(cd "$T/audit" && exec env LOKI_CONTROL_TOKEN="$CTOK" LOKI_CONTROL_DB="$T/audit/hub.db" PORT=0 bun "$CP/src/server/serve.ts" >"$T/audit/hub.log" 2>&1) & cap_pid=$!
+trap 'kill "$cap_pid" 2>/dev/null; _min_cleanup' EXIT
+i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$T/audit/hub.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+CURL="$(sed -n 's/^loki-control listening on \(http:[^ ]*\)/\1/p' "$T/audit/hub.log" | head -1 | sed 's:/*$::')"
+cap_run() { (cd "$CR" && env LOKI_CONTROL=1 LOKI_CONTROL_AUTOSTART=0 LOKI_CONTROL_URL="$CURL" LOKI_CONTROL_TOKEN="$CTOK" LOKI_ACTOR=mia LOKI_CLAUDE_CLI="$FIX/bin/claude" LOKI_E10_INVOKER=cli \
+    PATH="$FIX/bin:$PATH" E2E_STUB_MODE=good bash "$ROOT/bin/loki" "add a multiply(a, b) function to calc.ts" --no-pr </dev/null 2>&1); }
+hub_cap() { curl -s -o /dev/null -w '%{http_code}' -X PUT -H "authorization: Bearer $CTOK" -H 'content-type: application/json' --data "{\"scope\":\"person\",\"subject\":\"mia\",\"usd\":$1}" "$CURL/v1/org/caps"; }
+c0="$(hub_cap 0)"; co="$(cap_run)"; c_rc=$?
+[ "$c0" = 200 ] && [ "$c_rc" = 3 ] && grep -q 'run not started: mia has spent \$0.00 of the \$0.00 a month an admin of main allows' <<< "$co" && [ -z "$(ls "$CR/.loki/runs" 2>/dev/null | grep '^e10-')" ] \
+    && ok "a start over the cap exits 3 with one line and starts nothing" || bad "over the cap: put $c0, rc $c_rc: $(tail -c 400 <<< "$co")"
+c1="$(hub_cap 500)"; co="$(cap_run)"
+i=0; while [ $i -lt 50 ] && ! curl -s -H "authorization: Bearer $CTOK" "$CURL/v1/audit/export" | grep -q '"action":"run.end"'; do sleep 0.2; i=$((i + 1)); done
+ce="$(env LOKI_CONTROL=0 LOKI_CONTROL_URL="$CURL" LOKI_CONTROL_TOKEN="$CTOK" bash "$ROOT/autonomy/loki" audit export 2>&1 | grep '"action":"run.start"')"
+[ "$c1" = 200 ] && grep -q '"actor":"mia"' <<< "$ce" && grep -q '"session":"ci"' <<< "$ce" && grep -q '"trigger":"ci"' <<< "$ce" && grep -q '"login_kind":"subscription"' <<< "$ce" \
+    && ok "raised, the run goes, and loki audit export names who started it, how, and the kind of login" || bad "raised: put $c1: $ce / $(tail -c 300 <<< "$co")"
+kill "$cap_pid" 2>/dev/null; wait "$cap_pid" 2>/dev/null; trap _min_cleanup EXIT
+
 # ---- Loki Hub server routes (/v1/work, /v1/runners, checks, merge): driver tests/min/fixtures/control-hub.ts, in-process, scratch git repos ----
 echo "TEST: control plane Hub routes (work grouping, hidden rule, checks and diff, merge, runners, tenancy)"
 mkdir -p "$T/hub"
@@ -244,6 +278,36 @@ PY
 echo "  store race: $hv"
 case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased once each, never two at once" ;; *) bad "store race: $hv" ;; esac
 
+# ---- The store on Postgres (#1000): control-store.ts, then the drivers above again with every store a Postgres database (fixtures/on-postgres.ts). A server
+# of this suite's own under $T on a free port, stopped by its PID. Skipped by name when this machine has no initdb.
+echo "TEST: the Hub's store on Postgres (two servers on one database, and the route drivers again)"
+PGBIN=""; for d in /opt/homebrew/opt/postgresql@*/bin /usr/local/opt/postgresql@*/bin /usr/lib/postgresql/*/bin; do [ -x "$d/pg_ctl" ] && [ -x "$d/initdb" ] && PGBIN="$d"; done
+if [ -z "$PGBIN" ]; then
+    echo "  SKIP: postgres (no pg_ctl and initdb on this machine)"
+else
+    PGPORT_="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    "$PGBIN/initdb" -D "$T/pgdata" -A trust -U loki --locale=C -E UTF8 >"$T/pg-init.log" 2>&1
+    "$PGBIN/pg_ctl" -D "$T/pgdata" -l "$T/pg.log" -o "-p $PGPORT_ -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c max_connections=200" -w start >/dev/null 2>&1 </dev/null
+    trap '"$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1; _min_cleanup' EXIT
+    PGU="postgres://loki@127.0.0.1:$PGPORT_"; mkdir -p "$T/pg"
+    # Legs about the SQLite file itself: its catalogue, its query plan, its older schemas, its tables dropped by hand, a second process that opens the file.
+    PG_FILE_ONLY='review 3 decision: no scoped token may ingest|#991 upgrade|fail open \(review 2, item 2\)|migration order with lane A1|Q10 cost|K10 cost|R4 rule 2|tenancy_status|loki control status says tenancy'
+    bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/pg/store" "$PGU" >"$T/pg/store.log" 2>&1 & pgpids=("$!")
+    for fx in tenancy people audit decisions runners queue; do
+        mkdir -p "$T/pg/$fx/home"
+        HOME="$T/pg/$fx/home" LOKI_CONTROL=0 LOKI_TEST_PG="$PGU" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/control-$fx.ts" "$ROOT" "$T/pg/$fx" >"$T/pg/$fx.log" 2>&1 & pgpids+=("$!")
+    done
+    for p in "${pgpids[@]}"; do wait "$p"; done
+    for fx in store tenancy people audit decisions runners queue; do
+        while IFS= read -r l; do
+            case "$l" in PASS\ *) ok "postgres, $fx: ${l#PASS }" ;; FAIL\ *) grep -qE "$PG_FILE_ONLY" <<< "$l" || bad "postgres, $fx: ${l#FAIL }" ;; esac
+        done < "$T/pg/$fx.log"
+        grep -q '^PASS' "$T/pg/$fx.log" || bad "postgres, $fx: the driver printed no legs: $(head -c 400 "$T/pg/$fx.log" | tr '\n' ' ')"
+    done
+    "$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1
+    trap _min_cleanup EXIT
+fi
+
 # ---- B2 campaigns across processes: one real server, the real `loki queue campaign` CLI and real worker processes (stub runner) ----
 # 1. kill -9 of the client half way through a create (its batches go through a proxy that holds each items POST 0.3 s, so the kill lands after
 #    two or more of 15 batches); 2. two clients then run the same create, and then the same start, at once; 3. a campaign run by three workers is
@@ -334,10 +398,6 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "contract: ${l#PASS }" ;; FAIL\ *) bad "contract: ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "contract driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
-
-eg="$(ent env LOKI_ENTERPRISE_AUTH=true bash "$ROOT/autonomy/loki" enterprise token generate truth-check | sed 's/\x1b\[[0-9;]*m//g')"
-grep -q 'tokens.json are not read by the Control Plane' <<< "$eg" && ! grep -q 'LOKI_TENANCY' <<< "$eg" \
-    && ok "truth fix: token generate says the token file is not read (even with LOKI_ENTERPRISE_AUTH=true) and names no tenancy switch" || bad "token generate warning: $(head -c 300 <<< "$eg")"
 
 # ---- Hub steering (lane STEER, routes/steer.ts registerSteer): driver tests/min/fixtures/control-steer.ts, in-process, nothing bound ----
 # The live stub-run leg (a direction reaches a real engine run and is acknowledged) is in tests/min/engine10-e2e-stub.sh, block HUB-STEER.

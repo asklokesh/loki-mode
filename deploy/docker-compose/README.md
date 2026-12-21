@@ -45,9 +45,9 @@ All enterprise features are opt-in via environment variables in `.env`.
 ### Authentication
 
 The Control Plane is protected by the owner token (`LOKI_CONTROL_TOKEN`).
-Organisations, roles and scoped API tokens are off unless `LOKI_TENANCY=1`
-(see [docs/authentication.md](../../docs/authentication.md)). OIDC sign-in is
-not built: `LOKI_OIDC_ISSUER`, `LOKI_OIDC_CLIENT_ID` and `LOKI_ENTERPRISE_AUTH`
+Organisations, roles, sign-in through an identity provider and scoped API tokens
+are set with `loki enterprise` (see [docs/authentication.md](../../docs/authentication.md)).
+`LOKI_OIDC_ISSUER`, `LOKI_OIDC_CLIENT_ID` and `LOKI_ENTERPRISE_AUTH`
 in this file sign nobody in (on a Control Plane without a token they only make
 the legacy `/api/*` routes refuse every request).
 
@@ -85,15 +85,14 @@ docker compose -f docker-compose.yml -f docker-compose.enterprise.yml up -d
 
 It adds a read-only root filesystem (tmpfs at `/tmp` and `/home/loki`; the store
 stays on the `projects` volume), no new privileges, every capability dropped,
-uid 1000, CPU and memory caps, `LOKI_TENANCY` from `.env` (off unless `1`),
+uid 1000, CPU and memory caps, `LOKI_TENANCY` from `.env` (on unless `0`),
 every switch that turns off nonessential outbound traffic, and `LOKI_IMAGE` to
 run an image from your own registry by digest. The token still comes from
 `.env` (keep it `chmod 600`). The backup command is in the file: it uses
 SQLite's online backup API, never a raw copy of the open database.
 
-Version 1 bound: one SQLite Control Plane per organisation; one container
-writes the store. Not built: a server database, high availability, OIDC sign-in,
-SCIM. The override has been checked with `docker compose config` only, not
+This file runs one Control Plane on a SQLite file; one container writes the
+store. For several, see docs/control-plane-container.md. The override has been checked with `docker compose config` only, not
 started.
 
 ## Persistent Data

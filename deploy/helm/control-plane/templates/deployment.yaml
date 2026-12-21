@@ -1,4 +1,6 @@
 {{- include "lcp.noModelKeys" . }}
+{{- /* one node holds the claim at a time, so only a Hub that runs alone mounts it, and its old pod goes before the new one starts */}}
+{{- $claim := and .Values.persistence.enabled (le (int .Values.replicas) 1) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,7 +10,7 @@ metadata:
 spec:
   replicas: {{ .Values.replicas }}
   strategy:
-    type: Recreate
+    type: {{ if and .Values.database.existingSecret (not $claim) }}RollingUpdate{{ else }}Recreate{{ end }}
   selector:
     matchLabels:
       {{- include "lcp.selector" . | nindent 6 }}
@@ -38,7 +40,15 @@ spec:
             - name: LOKI_CONTROL_HOST
               value: "0.0.0.0"
             - name: LOKI_CONTROL_DB
+              {{- if .Values.database.existingSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.key }}
+              {{- else }}
+              {{- if gt (int .Values.replicas) 1 }}{{ fail "replicas above 1 needs a Postgres store: set database.existingSecret (a SQLite file is for one Hub)" }}{{ end }}
               value: /data/control.db
+              {{- end }}
             - name: LOKI_CONTROL_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -86,7 +96,7 @@ spec:
               mountPath: /tmp
       volumes:
         - name: data
-          {{- if .Values.persistence.enabled }}
+          {{- if $claim }}
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.existingClaim | default (include "lcp.fullname" .) }}
           {{- else }}

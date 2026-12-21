@@ -1,5 +1,5 @@
 // The knowledge layer on the Hub (PLAN-FINAL section 5): what is connected and how fresh it is, a question, the sync report, the drift report, and the
-// same questions over MCP for any agent on this machine. Loopback only and with the Hub's token, like every route that reads this machine; one tenant.
+// same questions over MCP for any agent on this machine. Loopback only and with the Hub's token, like every route that reads this machine; its tenant is the owner's organisation.
 // The permission check, the audit row and the stale marks are in loki-ts/src/knowledge/knowledge.ts, not here.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -9,6 +9,9 @@ import { KnowledgeRefusal, type Who } from "../../../../../loki-ts/src/knowledge
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
 import { knowledgeDir, KnowledgeStore, LOCAL } from "../../../../../loki-ts/src/knowledge/store.ts";
+import { dbOf } from "../../db/migrate.ts";
+import { ownerOrg } from "../../db/tenancy.ts";
+import { actorLabel } from "../actor.ts";
 import type { RouteCtx } from "./index.ts";
 import { mutationAllowed } from "./memory.ts";
 
@@ -41,10 +44,12 @@ export function knowledgeServer(k: Knowledge, who: Who): McpServer {
 
 export function mount(ctx: RouteCtx): void {
   if (!ctx.sqlite) return;
-  const store = new KnowledgeStore(ctx.sqlite, knowledgeDir());
+  const sqlite = ctx.sqlite;
+  /** The owner's organisation, read each time: the routes are the owner's, and the Hub makes that organisation at its first start. */
+  const storeNow = (): KnowledgeStore => new KnowledgeStore(sqlite, knowledgeDir(), ownerOrg(dbOf(sqlite)) ?? "", undefined, actorLabel);
   let index: CodeIndex | null = null;
   /** With nothing connected the index stays in memory, so looking at an empty page does not make the file that says something is. */
-  const layer = (): Knowledge => new Knowledge(store, store.sources().length === 0 ? new CodeIndex(":memory:") : (index ??= new CodeIndex(store.dir)));
+  const layer = (store = storeNow()): Knowledge => new Knowledge(store, store.sources().length === 0 ? new CodeIndex(":memory:") : (index ??= new CodeIndex(store.dir)));
   /** The owner of this Hub, as themselves; for a run, only what the account the run acts as can read too. */
   const who = (c: Context): Who => ({ asker: LOCAL, run: c.req.header(RUN_HEADER)?.slice(0, 200) || null });
   const read = (path: string, answer: (k: Knowledge, c: Context) => unknown): void => {
@@ -77,7 +82,8 @@ export function mount(ctx: RouteCtx): void {
   ctx.act.post("/v1/knowledge/sync", async (c) => {
     if (!mutationAllowed(c)) return c.json({ error: "loopback JSON requests only" }, 403);
     const body = (await c.req.json().catch(() => null)) as { source?: unknown } | null;
-    const k = layer();
+    const store = storeNow();
+    const k = layer(store);
     const wanted = store.sources().filter((s) => body?.source === undefined || s.id === body.source || s.name === body.source);
     if (wanted.length === 0) return c.json({ error: "no such source" }, 404);
     const results = [];

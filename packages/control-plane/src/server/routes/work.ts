@@ -5,8 +5,7 @@
 // checked by tenancyGuard through runInOrg). /v1/work counts every run in scope and pages the list by cursor, with a fixed number of queries per request, never one per run.
 import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
-import { orgRepos } from "../../db/tenancy.ts";
-import { events, localRepos, prState, runs, workAcks } from "../../db/schema.ts";
+import { events, prState, runs, workAcks } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
@@ -22,7 +21,7 @@ import { costPerVerified, outcomeClass } from "./stats.ts";
 import { unnamedFolders } from "./workspace.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
-export const WORK_MAX_ATTEMPTS = 50, RUNNERS_MAX = 200, HIDDEN_EXAMPLES = 5;
+export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
 /** The checks route lists at most CHECKS_MAX_ITEMS items and reads a diff (one git spawn, at most 20 kB) for the first CHECKS_MAX_DIFFS named files only. */
 export const CHECKS_MAX_ITEMS = 200, CHECKS_MAX_DIFFS = 20;
 const BUCKETS = new Set(["needs", "running", "delivered", "history", "all"]);
@@ -71,7 +70,7 @@ const LABELS: Record<string, (label: string) => boolean> = {
  *  repo: owner/name, or the name of a folder whose runs name no repository. label: one of LABELS.
  *  goals: the long goals the caller may see. A goal's row stands for its part runs: they are left out of the list and the counts, and the goal is counted on its own
  *  list. A runner, person, model or period picks runs, so under one of those the parts are listed as work and the goals are not. */
-export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; repos?: string[]; change?: string; limit?: number; cursor?: string }
+export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; org?: string; change?: string; limit?: number; cursor?: string }
 const changeOf = (r: Row): string => r.changeId ?? r.runId;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const asEnv = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
@@ -132,13 +131,13 @@ function inRepo(db: Db, repo: string) {
   const r = repo.toLowerCase(), named = sql`(${runs.originRepo} is null and substr(lower(${runs.issueRef}), 1, ${r.length + 1}) = ${`${r}#`})`;
   if (r.includes("/")) return sql`(lower(${runs.originRepo}) = ${r} or ${named})`;
   const folders = Object.entries(unnamedFolders(db)).filter(([, n]) => n.toLowerCase() === r).map(([s]) => s);
-  return sql`(lower(${runs.originRepo}) = ${r} or substr(lower(${runs.originRepo}), ${-(r.length + 1)}) = ${`/${r}`} or ${folders.length ? sql`(${runs.originRepo} is null and ${inArray(runs.sourceId, folders)})` : sql`0`})`;
+  return sql`(lower(${runs.originRepo}) = ${r} or substr(lower(${runs.originRepo}), length(${runs.originRepo}) - ${r.length}) = ${`/${r}`} or ${folders.length ? sql`(${runs.originRepo} is null and ${inArray(runs.sourceId, folders)})` : sql`1 = 0`})`;
 }
 
 export function listWork(db: Db, q: WorkQuery) {
   const where = and(
     q.repo ? inRepo(db, q.repo) : undefined,
-    q.repos ? (q.repos.length ? inArray(sql`lower(${runs.originRepo})`, q.repos) : sql`0`) : undefined,
+    q.org !== undefined ? eq(runs.orgId, q.org) : undefined,
   );
   // Every run in scope is read, so a count is a count of the store and never of a sample, and the newest attempt of a piece of work is the newest even when
   // a person, model or runner filter would not keep it. The filters choose pieces afterwards. The lookups below run once for all groups, in chunks.
@@ -252,36 +251,14 @@ export function listWork(db: Db, q: WorkQuery) {
 }
 
 /** The people, models, runners and repositories the store holds, with how many runs each has, so a filter box offers every value and not the ones on screen.
- *  Scope (a scoped token's repositories) applies; the filters do not, or choosing one value would hide the rest. */
-export function workFacets(db: Db, repos: string[] | undefined) {
-  const scope = repos ? (repos.length ? inArray(sql`lower(${runs.originRepo})`, repos) : sql`0`) : undefined;
+ *  Scope (a scoped token's organisation) applies; the filters do not, or choosing one value would hide the rest. */
+export function workFacets(db: Db, org: string | undefined) {
+  const scope = org !== undefined ? eq(runs.orgId, org) : undefined;
   const n = sql<number>`count(*)`;
   const by = (col: any) => db.select({ value: col, n }).from(runs).where(and(scope, sql`${col} is not null`)).groupBy(col).orderBy(desc(n), asc(col)).limit(FACET_MAX + 1).all() as { value: string; n: number }[];
   const cut = <T,>(xs: T[]): { values: T[]; more: boolean } => ({ values: xs.slice(0, FACET_MAX), more: xs.length > FACET_MAX });
   const runners = db.select({ value: runs.runnerId, name: sql<string | null>`max(${runs.runnerName})`, n }).from(runs).where(and(scope, sql`${runs.runnerId} is not null`)).groupBy(runs.runnerId).orderBy(desc(n), asc(runs.runnerId)).limit(FACET_MAX + 1).all() as { value: string; name: string | null; n: number }[];
   return { actors: cut(by(runs.actor)), models: cut(by(runs.model)), runners: cut(runners), repos: cut(by(runs.originRepo)) };
-}
-
-// ---- GET /v1/runners ----
-const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$/;
-export function listRunners(db: Db, o: { repos?: string[]; owner: boolean }) {
-  const where = o.repos ? (o.repos.length ? inArray(sql`lower(${runs.originRepo})`, o.repos) : sql`0`) : undefined;
-  const lastAt = sql<string | null>`max(${runs.lastEventAt})`;
-  const rows = db.select({ id: runs.sourceId, total: sql<number>`count(*)`, running: sql<number>`sum(case when ${runs.endedAt} is null then 1 else 0 end)`, last: lastAt })
-    .from(runs).where(where).groupBy(runs.sourceId).orderBy(desc(lastAt), asc(runs.sourceId)).limit(RUNNERS_MAX).all();
-  const ids = rows.map((r) => r.id);
-  const names = new Map<string, string>();
-  if (o.owner && ids.length) for (const x of db.select({ s: localRepos.sourceId, n: localRepos.name }).from(localRepos).where(inArray(localRepos.sourceId, ids)).all()) names.set(x.s, x.n);
-  // the version a runner last reported: the loki_version its newest finished run sealed into receipt.json (read from the contained run directory)
-  const newest = ids.length ? db.select({ s: runs.sourceId, r: runs.runId, at: sql<string>`max(${runs.startedAt})` }).from(runs)
-    .where(and(where, inArray(runs.sourceId, ids), sql`${runs.endedAt} is not null`)).groupBy(runs.sourceId).all() : [];
-  const versions = new Map<string, string>();
-  for (const n of newest) {
-    const loc = runDirFor(db, n.s, n.r);
-    const v = loc ? readRunJson(loc.runDir, "receipt.json")?.["loki_version"] : null;
-    if (typeof v === "string" && VERSION_RE.test(v)) versions.set(n.s, v);
-  }
-  return { runners: rows.map((r) => ({ id: r.id, name: names.get(r.id) ?? r.id, version: versions.get(r.id) ?? null, running: Number(r.running ?? 0), last_event_at: r.last ?? null, runs_total: Number(r.total) })) };
 }
 
 // ---- GET /v1/runs/:source/:run/checks ----
@@ -348,7 +325,7 @@ export function mount(ctx: RouteCtx): void {
   const capsOf = (c: Parameters<RouteCtx["peerIsLoopback"]>[0], at: { source_id: string; run_id: string } | null): WorkCaps => ({
     act: ctx.act === ctx.app && ctx.peerIsLoopback(c), queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null,
   });
-  const scopedRepos = (): string[] | undefined => { const a = currentActor(); return a && a.kind !== "owner" ? orgRepos(db, a.orgId) : undefined; };
+  const scopedOrg = (): string | undefined => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : undefined; };
   // The goals GET /v1/programs read in the folders of this machine, for the person whose machine it is; a scoped token sees only runs.
   const goalsFor = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): readonly GoalView[] => { const a = currentActor(); return ctx.act === ctx.app && ctx.peerIsLoopback(c) && (!a || a.kind === "owner") ? ctx.goals?.rows ?? [] : []; };
   // Reading the list is what keeps its pull requests true, on a shared Hub too: no page has to ask for that on the machine that runs Loki.
@@ -360,8 +337,8 @@ export function mount(ctx: RouteCtx): void {
     if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);
     if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200) return c.json({ error: "repo and q are at most 200 characters" }, 400);
     if (q.limit !== undefined && !/^[1-9][0-9]{0,3}$/.test(q.limit)) return c.json({ error: `limit must be a whole number from 1 to ${WORK_PAGE_MAX}` }, 400);
-    const repos = scopedRepos(), checking = !q.cursor && readPrs(c);
-    return c.json({ checking, ...listWork(db, { goals: goalsFor(c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", repos, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, repos) }), caps: capsOf(c, null) });
+    const org = scopedOrg(), checking = !q.cursor && readPrs(c);
+    return c.json({ checking, ...listWork(db, { goals: goalsFor(c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", org, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, org) }), caps: capsOf(c, null) });
   });
   // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
   // attempt it was given on (the body names it, so a person never marks an attempt they have not seen), and a later attempt puts the work back in front of people. Only work that is waiting can be marked.
@@ -372,18 +349,18 @@ export function mount(ctx: RouteCtx): void {
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
     const seen = ((await c.req.json().catch(() => null)) as { run_id?: unknown } | null)?.run_id;
     if (typeof seen !== "string" || !seen || seen.length > 300) return c.json({ error: "run_id is the attempt the person was looking at", code: "bad_run_id" }, 400);
-    const w = listWork(db, { include_hidden: true, repos: scopedRepos(), change: id }).work[0];
+    const w = listWork(db, { include_hidden: true, org: scopedOrg(), change: id }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     if (w.latest.run_id !== seen) return c.json({ error: "A newer attempt has arrived. Open it.", code: "newer_attempt", run_id: w.latest.run_id }, 409);
     if (w.bucket !== "needs") return c.json({ error: "Nothing is waiting on a person for this work.", code: "not_waiting" }, 409);
-    const row = { workId: w.id, runId: w.latest.run_id, actor: actorLabel("local"), at: new Date().toISOString() };
+    const row = { workId: w.id, runId: w.latest.run_id, actor: actorLabel(), at: new Date().toISOString() };
     db.insert(workAcks).values(row).onConflictDoUpdate({ target: workAcks.workId, set: row }).run();
     audit(db, { kind: "work.ack", target: w.id, result: "ok", detail: row.runId });
     return c.json({ ok: true, work_id: w.id, run_id: row.runId, by: row.actor, at: row.at });
   });
   app.delete("/v1/work/:id/ack", (c) => {
     if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
-    const w = listWork(db, { include_hidden: true, repos: scopedRepos(), change: c.req.param("id") }).work[0];
+    const w = listWork(db, { include_hidden: true, org: scopedOrg(), change: c.req.param("id") }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     db.delete(workAcks).where(eq(workAcks.workId, w.id)).run();
     audit(db, { kind: "work.unack", target: w.id, result: "ok" });
@@ -394,7 +371,7 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/work/:id", (c) => {
     const id = c.req.param("id");
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
-    const w = listWork(db, { include_hidden: true, repos: scopedRepos(), change: id }).work[0];
+    const w = listWork(db, { include_hidden: true, org: scopedOrg(), change: id }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     return c.json({ work: w, checking: readPrs(c), caps: capsOf(c, w.latest) });
   });

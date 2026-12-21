@@ -5,13 +5,15 @@ import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import { redactEnvelope } from "../../../../loki-ts/src/util/redact.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, localRepos, runs, sources } from "../db/schema.ts";
+import { pastRetention } from "../db/prune.ts";
+import { tenantOf } from "../db/tenancy.ts";
 import { TEST_RUN_ID, tempRoots, underTemp } from "../db/fixture-cleanup.ts";
 import { rebuildRun } from "./runs.ts";
 
 export const MAX_EVENTS = 500;
 
 export type IngestResult =
-  | { status: 200; body: { accepted: number; duplicate: number; conflict: number; last_seq: number } }
+  | { status: 200; body: { accepted: number; duplicate: number; conflict: number; last_seq: number; /** events of a run the organisation keeps no longer: taken and dropped */ expired?: number } }
   | { status: 400; body: { error: string } }
   | { status: 409; body: { accepted: number; duplicate: number; conflict: number; last_seq: number; error: string } };
 
@@ -36,6 +38,11 @@ export function ingest(db: Db, body: unknown): IngestResult {
     const json = JSON.stringify(e);
     rows.push({ e, json, sha: createHash("sha256").update(json).digest("hex") });
   }
+
+  // #992: a runner that still holds an old log must not bring back what retention removed; the run's own end says how old it is
+  const known = db.select({ org: runs.orgId, ended: runs.endedAt }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
+  const repo = rows.find((r) => r.e.type === "run.started")?.e.data.origin_repo, over = known ? known.ended !== null : rows.some((r) => r.e.type === "run.completed");
+  if (over && rows.length > 0 && pastRetention(db.$client, known ? known.org : tenantOf(db, typeof repo === "string" ? repo : null), rows.map((r) => r.e.ts).reduce((a, b) => (a > b ? a : b)))) return { status: 200, body: { accepted: 0, duplicate: 0, conflict: 0, last_seq: Math.max(...rows.map((r) => r.e.seq)), expired: rows.length } };
 
   const now = new Date().toISOString();
   let accepted = 0, duplicate = 0, conflict = 0;

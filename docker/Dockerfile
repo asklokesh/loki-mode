@@ -164,6 +164,7 @@ RUN node -e "require('/opt/loki-mode/src/policies/claude_permissions.js')"
 # cache. `loki control serve` runs dist/server.js, which resolves ../drizzle and
 # ../ui/dist relative to dist/.
 COPY --from=cp-build --chown=loki:loki /src/packages/control-plane/dist/server.js ./packages/control-plane/dist/server.js
+COPY --from=cp-build --chown=loki:loki /src/packages/control-plane/dist/pg-worker.js ./packages/control-plane/dist/pg-worker.js
 COPY --from=cp-build --chown=loki:loki /src/packages/control-plane/drizzle ./packages/control-plane/drizzle
 COPY --from=cp-build --chown=loki:loki /src/packages/control-plane/ui/dist ./packages/control-plane/ui/dist
 

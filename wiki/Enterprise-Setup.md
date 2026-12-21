@@ -30,9 +30,9 @@ Kubernetes Secret, run one replica (the store is single-writer SQLite), add a
 NetworkPolicy and a read-only root filesystem, and document a consistent backup
 and a restore. The compose override keeps the store on a named volume, adds a
 read-only root filesystem and drops privileges, and documents the same backup
-and restore; it takes the token from `.env` and adds no network policy. Version 1 bound:
-one SQLite Control Plane per organisation. Not built: a server database, high
-availability, OIDC sign-in, SCIM. The profiles were rendered and linted, not
+and restore; it takes the token from `.env` and adds no network policy. They run one
+Control Plane on a SQLite file; a Postgres store with several Hubs uses the Hub chart
+(docs/control-plane-container.md). The profiles were rendered and linted, not
 installed on a real cluster. Details:
 [deploy/helm/README.md](https://github.com/asklokesh/loki-mode/blob/main/deploy/helm/README.md)
 and [docs/air-gapped.md](https://github.com/asklokesh/loki-mode/blob/main/docs/air-gapped.md).
@@ -126,8 +126,7 @@ loki verify <run id>
 # The owner token: every /v1 request needs it; required for a non-loopback bind
 export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
 
-# Optional, off by default: organisations, roles and scoped API tokens in the Control Plane store
-export LOKI_TENANCY=1
+# Organisations, roles and scoped API tokens in the Control Plane store
 loki enterprise org create acme && loki enterprise org repos acme --add acme/api
 loki enterprise user create alice && loki enterprise member add acme alice --role member
 loki enterprise token create alice-laptop --org acme --user alice   # printed once
@@ -135,7 +134,7 @@ loki enterprise token create alice-laptop --org acme --user alice   # printed on
 
 In this release runs reach the store only through the owner token: the shipper on each machine that runs Loki uses `LOKI_CONTROL_TOKEN`;
 scoped tokens read their organisation's runs and answer its blocked runs, and per-organisation runner tokens are not built yet.
-See [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md). OIDC login and SCIM are not implemented.
+See [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md). It also has sign-in through an identity provider (OIDC, SAML) and SCIM.
 
 ### TLS
 
@@ -199,7 +198,7 @@ curl -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
 | `LOKI_OTEL_GENAI` | -- | `1`: the bridge exports each finished run's spans |
 | `LOKI_SERVICE_NAME` | `loki-mode` | OTEL service name |
 | `LOKI_CONTROL_TOKEN` | -- | Owner bearer token for the Control Plane `/v1` API |
-| `LOKI_TENANCY` | -- | `1` turns on organisations, roles and scoped API tokens (off by default) |
+| `LOKI_TENANCY` | -- | `0` turns off organisations, roles, sign-in and scoped API tokens (on by default) |
 | `LOKI_TLS_CERT` | -- | TLS certificate path |
 | `LOKI_TLS_KEY` | -- | TLS key path |
 
@@ -212,10 +211,10 @@ No audit settings. The removed dashboard audit log's variables
 `LOKI_AUDIT_VERIFIER` and `LOKI_AUDIT_EXPECT_KID` configure the `verify.sh` in
 a `loki receipt bundle --audit` archive (see Environment Variables).
 
-### OIDC
+### Sign-in
 
-OIDC login is not implemented (it was part of the removed classic dashboard server). `LOKI_OIDC_ISSUER` and `LOKI_OIDC_CLIENT_ID` enable no
-login; on a Control Plane without `LOKI_CONTROL_TOKEN` they only make the legacy `/api/*` routes refuse every request.
+Set with `loki enterprise sign-in set <org> oidc|saml`, not with environment variables (docs/authentication.md). `LOKI_OIDC_ISSUER` and
+`LOKI_OIDC_CLIENT_ID` enable nothing.
 
 ### Integrations
 

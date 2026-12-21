@@ -58,8 +58,7 @@ export function newestBlocked(repoDir: string): string | null {
   for (let i = ids.length - 1; i >= 0; i--) if (typeof readBlocked(repoDir, ids[i]!) !== "string") return ids[i]!;
   return null;
 }
-/** This checkout's source id when tenancy is on (the strict reader below), else undefined: with LOKI_TENANCY off `loki answer` reads answers
- *  exactly as 11.208.0 did (review 2 item 7, rule 1). */
+/** This checkout's source id (the strict reader below); undefined with LOKI_TENANCY=0, when `loki answer` takes the first answer it finds. */
 export const answerOwnSource = (env: NodeJS.ProcessEnv, repoDir: string): string | undefined => (tenancyOn(env) ? sourceId(repoDir) : undefined);
 /** Source directories other than ownSource that hold an answer for the run (for the message when the strict reader found none of its own). */
 export function answerElsewhere(answerDir: string, runId: string, ownSource: string): string[] {
@@ -265,7 +264,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
   const file = text === undefined && !decide ? readAnswerFile(d.answerDir, id, own) : null;
   if (text === undefined && !decide && !file && own !== undefined) {
     const others = answerElsewhere(d.answerDir, id, own);
-    if (others.length > 1) d.err(`loki answer: answers for ${id} exist under other source ids (${others.join(", ")}), none of them this checkout's (${own}); with LOKI_TENANCY=1 only this checkout's own answer is used`);
+    if (others.length > 1) d.err(`loki answer: answers for ${id} exist under other source ids (${others.join(", ")}), none of them this checkout's (${own}); only this checkout's own answer is used`);
   }
   if (text === undefined && !decide && !file && d.ask) { // a TTY: show the card and take one reply
     for (const l of cardLines(id, b.card, b.question)) d.out(l);

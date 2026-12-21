@@ -12596,6 +12596,10 @@ process.exit(0);
 cmd_audit() {
     local subcommand="${1:-help}"
     case "$subcommand" in
+        export|stream)
+            _loki_control_cli audit "$@"
+            return $?
+            ;;
         scan)
             shift
             local preset="default"
@@ -12829,7 +12833,7 @@ print(RigourIntegration().export_report(fmt="json"))
             ;;
 
         --help|-h|help)
-            echo -e "${BOLD}loki audit${NC} - Quality scanning"
+            echo -e "${BOLD}loki audit${NC} - Audit export and quality scanning"
             echo ""
             echo "Usage: loki audit <subcommand> [options]"
             echo ""
@@ -12837,6 +12841,10 @@ print(RigourIntegration().export_report(fmt="json"))
             echo "  scan               Run quality scan against dashboard API"
             echo "  lint               Run static analysis on project files"
             echo "  test               Run test coverage check"
+            echo "  export             Write runs, Hub actions and policy decisions for your own tools"
+            echo "                     [--since ISO_DATE] [--format jsonl|csv] [--org ID]"
+            echo "  stream             Send the same records to a webhook or a syslog collector as they"
+            echo "                     come: stream add NAME --to URL, stream list, stream remove NAME"
             echo "  help               Show this help"
             echo ""
             echo "Quality Scan Options (loki audit scan):"
@@ -12844,7 +12852,7 @@ print(RigourIntegration().export_report(fmt="json"))
             echo "  --export        Save report to .loki/quality/report-{date}.json"
             echo ""
             echo "A run's record is .loki/runs/<run id>/events.jsonl and its sealed receipt"
-            echo "(loki verify <run id> checks both). Actions taken through the Hub: GET /v1/audit."
+            echo "(loki verify <run id> checks both). What people and services did through the Hub: loki audit export."
             ;;
         *)
             echo -e "${RED}Unknown audit subcommand: $subcommand${NC}"
@@ -15961,367 +15969,63 @@ for check, passed in checks.items():
     esac
 }
 
-# LOKI_TENANCY is on for exactly 1, true, TRUE or True, here and in TypeScript (packages/control-plane/src/db/tenancy.ts tenancyOn).
+# Organisations are on unless LOKI_TENANCY is 0, false or off, here and in TypeScript (packages/control-plane/src/db/tenancy.ts tenancyOn).
 _loki_tenancy_on() {
-    case "${LOKI_TENANCY:-}" in 1|true|TRUE|True) return 0 ;; esac
-    return 1
+    case "${LOKI_TENANCY:-}" in 0|false|FALSE|False|off) return 1 ;; esac
+    return 0
 }
 
-# Enterprise features (optional - requires env vars)
+# Organisations, people, roles and tokens of the Hub: one word for `loki control tenancy`, plus what is set up.
 cmd_enterprise() {
     local subcommand="${1:-status}"
-    # LOKI_TENANCY=1 (lane A4): org, user, member, team and token use the Control Plane store through `loki control tenancy`.
-    # Without it, `loki enterprise token` keeps writing ~/.loki/dashboard/tokens.json as before (no server reads that file).
-    case "$(_loki_tenancy_on && echo on)" in
-        on)
-            case "$subcommand" in
-                org|user|member|team|token)
-                    shift
-                    local _ten_args=()
-                    if [ "$subcommand" = "token" ]; then
-                        local _ten_cmd="${1:-list}"
-                        [ $# -gt 0 ] && shift
-                        if [ "$_ten_cmd" = "delete" ]; then
-                            echo "loki enterprise token delete: with LOKI_TENANCY=1 a token is revoked and its record kept: loki enterprise token revoke <id|name>" >&2
-                            exit 2
-                        fi
-                        _ten_args=(token "$_ten_cmd")
-                        while [ $# -gt 0 ]; do
-                            case "$1" in
-                                -s) _ten_args+=(--scopes) ;;
-                                -e) _ten_args+=(--expires) ;;
-                                --include-revoked) _ten_args+=(--all) ;;
-                                *) _ten_args+=("$1") ;;
-                            esac
-                            shift
-                        done
-                    else
-                        _ten_args=("$subcommand" "$@")
-                    fi
-                    _loki_control_cli tenancy "${_ten_args[@]}"
-                    exit $?
-                    ;;
-            esac
-            ;;
-    esac
-    local token_dir="${HOME}/.loki/dashboard"
-    local token_file="${token_dir}/tokens.json"
-
-    # Ensure directory exists
-    mkdir -p "$token_dir"
-
-    # Initialize empty tokens if needed
-    if [ ! -f "$token_file" ]; then
-        echo '{"version":"1.0","tokens":{}}' > "$token_file"
-        chmod 600 "$token_file"
-    fi
-
     case "$subcommand" in
+        org|user|member|team|token|sign-in|retention|cap)
+            shift
+            local _ten_args=()
+            if [ "$subcommand" = "token" ]; then
+                local _ten_cmd="${1:-list}"
+                [ $# -gt 0 ] && shift
+                if [ "$_ten_cmd" = "delete" ]; then
+                    echo "loki enterprise token delete: a token is revoked and its record kept: loki enterprise token revoke <id|name>" >&2
+                    exit 2
+                fi
+                _ten_args=(token "$_ten_cmd")
+                while [ $# -gt 0 ]; do
+                    case "$1" in
+                        -s) _ten_args+=(--scopes) ;;
+                        -e) _ten_args+=(--expires) ;;
+                        --include-revoked) _ten_args+=(--all) ;;
+                        *) _ten_args+=("$1") ;;
+                    esac
+                    shift
+                done
+            else
+                _ten_args=("$subcommand" "$@")
+            fi
+            _loki_control_cli tenancy "${_ten_args[@]}"
+            exit $?
+            ;;
+
         status)
             echo -e "${BOLD}Enterprise Features Status${NC}"
             echo ""
-
-            local auth_enabled="${LOKI_ENTERPRISE_AUTH:-false}"
-            # Tenancy lines only with LOKI_TENANCY on; off, this output is the 11.208.0 text (plus the truth fixes below)
-            local tenancy_on=""
-            _loki_tenancy_on && tenancy_on=1
-
-            if [ -n "$tenancy_on" ]; then
-                if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
-                    echo -e "  Owner Token:    ${GREEN}Set${NC} (LOKI_CONTROL_TOKEN)"
-                else
-                    echo -e "  Owner Token:    ${DIM}Not set${NC} (LOKI_CONTROL_TOKEN; the Control Plane then keeps its own token and serves 127.0.0.1 only)"
-                fi
-                echo -e "  Tenancy:        ${GREEN}Enabled${NC} (LOKI_TENANCY: organisations, roles and scoped tokens in the Control Plane store)"
-            elif [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
-                echo -e "  Token Auth:     ${GREEN}Enabled${NC}"
+            if [ -n "${LOKI_CONTROL_TOKEN:-}" ]; then
+                echo -e "  Owner Token:    ${GREEN}Set${NC} (LOKI_CONTROL_TOKEN)"
             else
-                echo -e "  Token Auth:     ${DIM}Disabled${NC}"
+                echo -e "  Owner Token:    ${DIM}Not set${NC} (LOKI_CONTROL_TOKEN; the Control Plane then keeps its own token and serves 127.0.0.1 only)"
             fi
-
-            # OIDC/SSO login was part of the classic dashboard server removed in #677; nothing implements it now.
-            echo -e "  OIDC/SSO:       ${DIM}Not implemented${NC}"
-            if [ -n "${LOKI_OIDC_ISSUER:-}" ] || [ "$auth_enabled" = "true" ] || [ "$auth_enabled" = "1" ]; then
-                echo "                  LOKI_OIDC_* / LOKI_ENTERPRISE_AUTH enable no login"
+            if _loki_tenancy_on; then
+                echo -e "  Tenancy:        ${GREEN}Enabled${NC} (organisations, roles and scoped tokens in the Control Plane store)"
+            else
+                echo -e "  Tenancy:        ${DIM}Off${NC} (LOKI_TENANCY=${LOKI_TENANCY:-})"
             fi
-
+            echo "  Sign-in:        OIDC or SAML, one per organisation: loki enterprise sign-in show <org>"
+            if [ -n "${LOKI_OIDC_ISSUER:-}" ] || [ -n "${LOKI_ENTERPRISE_AUTH:-}" ]; then
+                echo "                  LOKI_OIDC_* / LOKI_ENTERPRISE_AUTH enable no login (loki enterprise sign-in set does)"
+            fi
             echo "  Audit:          each run's event log and signed receipt (.loki/runs/<id>/); Hub actions at GET /v1/audit"
-
             echo ""
-            echo "Configure with environment variables:"
-            # truth fix: LOKI_ENTERPRISE_AUTH turns on no token authentication (nothing reads its tokens since #677); the owner token does
-            echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
-            [ -n "$tenancy_on" ] && echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens"
-            echo ""
-            echo "See docs/authentication.md. OIDC/SSO login and SCIM are not implemented."
-            ;;
-
-        token)
-            local token_cmd="${2:-list}"
-            shift 2 2>/dev/null || shift 1 2>/dev/null || true
-
-            case "$token_cmd" in
-                generate|create|new)
-                    local name="${1:-}"
-                    local scopes=""
-                    local expires=""
-
-                    if [ -z "$name" ]; then
-                        echo -e "${RED}Error: Token name required${NC}"
-                        echo "Usage: loki enterprise token generate <name> [--scopes '*'] [--expires 30]"
-                        exit 2
-                    fi
-
-                    # Validate name is not a flag
-                    if [[ "$name" == -* ]]; then
-                        echo -e "${RED}Error: Token name cannot start with '-'${NC}"
-                        echo "Usage: loki enterprise token generate <name> [--scopes '*'] [--expires 30]"
-                        exit 1
-                    fi
-
-                    # Nothing reads this file since the classic dashboard server was removed (#677); say so instead of suggesting a flag that does not help.
-                    echo -e "${YELLOW}Warning: tokens in ~/.loki/dashboard/tokens.json are not read by the Control Plane${NC}"
-                    echo ""
-
-                    shift
-
-                    while [[ $# -gt 0 ]]; do
-                        case "$1" in
-                            --scopes|-s)
-                                scopes="${2:-}"
-                                shift 2
-                                ;;
-                            --expires|-e)
-                                expires="${2:-}"
-                                shift 2
-                                ;;
-                            *)
-                                shift
-                                ;;
-                        esac
-                    done
-
-                    _TOKEN_FILE="$token_file" _TOKEN_NAME="$name" _TOKEN_SCOPES="$scopes" _TOKEN_EXPIRES="$expires" python3 -c "
-import json
-import secrets
-import hashlib
-from datetime import datetime, timezone, timedelta
-import os
-
-token_file = os.environ['_TOKEN_FILE']
-name = os.environ['_TOKEN_NAME']
-scopes_str = os.environ['_TOKEN_SCOPES']
-expires_str = os.environ['_TOKEN_EXPIRES']
-
-# Parse scopes
-scopes = scopes_str.split(',') if scopes_str else ['*']
-
-# Parse expiration
-expires_at = None
-if expires_str:
-    days = int(expires_str)
-    expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
-
-# Generate token
-raw_token = f'loki_{secrets.token_urlsafe(32)}'
-token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
-token_id = token_hash[:12]
-
-# Load tokens
-with open(token_file, 'r') as f:
-    data = json.load(f)
-
-tokens = data.get('tokens', {})
-
-# Check duplicate name
-for existing in tokens.values():
-    if existing.get('name') == name:
-        print(f'Error: Token with name \"{name}\" already exists')
-        exit(1)
-
-# Create token entry
-tokens[token_id] = {
-    'id': token_id,
-    'name': name,
-    'hash': token_hash,
-    'scopes': scopes,
-    'created_at': datetime.now(timezone.utc).isoformat(),
-    'expires_at': expires_at,
-    'last_used': None,
-    'revoked': False,
-}
-
-data['tokens'] = tokens
-with open(token_file, 'w') as f:
-    json.dump(data, f, indent=2)
-
-# Set restrictive permissions
-os.chmod(token_file, 0o600)
-
-print(f'Token created: {name}')
-print(f'ID: {token_id}')
-print(f'Scopes: {scopes}')
-if expires_at:
-    print(f'Expires: {expires_at[:10]}')
-print('')
-print('Token (save this - shown only once):')
-print(f'  {raw_token}')
-"
-                    ;;
-
-                list|ls)
-                    local include_revoked="false"
-                    if [ "${1:-}" = "--all" ] || [ "${1:-}" = "--include-revoked" ]; then
-                        include_revoked="true"
-                    fi
-
-                    echo -e "${BOLD}API Tokens${NC}"
-                    if [ "$include_revoked" = "true" ]; then
-                        echo -e "${DIM}(including revoked)${NC}"
-                    fi
-                    echo ""
-
-                    python3 -c "
-import json
-import os
-
-token_file = '$token_file'
-include_revoked = '$include_revoked' == 'true'
-
-with open(token_file, 'r') as f:
-    data = json.load(f)
-
-tokens = data.get('tokens', {})
-if include_revoked:
-    token_list = list(tokens.values())
-else:
-    token_list = [t for t in tokens.values() if not t.get('revoked')]
-
-if not token_list:
-    print('  (no tokens)')
-    if not include_revoked:
-        print('')
-        print('  Use --all to include revoked tokens')
-else:
-    for t in token_list:
-        if t.get('revoked'):
-            status = '[REVOKED]'
-        elif t.get('expires_at'):
-            from datetime import datetime, timezone
-            expires = datetime.fromisoformat(t['expires_at'])
-            if datetime.now(timezone.utc) > expires:
-                status = '[EXPIRED]'
-            else:
-                status = '[OK]'
-        else:
-            status = '[OK]'
-        print(f\"  {status} {t['name']} ({t['id']})\")
-        print(f\"      Scopes: {', '.join(t['scopes'])}\")
-        if t.get('created_at'):
-            print(f\"      Created: {t['created_at'][:10]}\")
-        if t.get('expires_at'):
-            print(f\"      Expires: {t['expires_at'][:10]}\")
-        if t.get('last_used'):
-            print(f\"      Last used: {t['last_used'][:10]}\")
-        print()
-" 2>/dev/null
-                    ;;
-
-                revoke)
-                    local identifier="${1:-}"
-
-                    if [ -z "$identifier" ]; then
-                        echo -e "${RED}Error: Token ID or name required${NC}"
-                        exit 2
-                    fi
-
-                    _TOKEN_FILE="$token_file" _IDENTIFIER="$identifier" python3 -c "
-import json, os
-from datetime import datetime, timezone
-
-token_file = os.environ['_TOKEN_FILE']
-identifier = os.environ['_IDENTIFIER']
-
-with open(token_file, 'r') as f:
-    data = json.load(f)
-
-tokens = data.get('tokens', {})
-found_id = None
-
-for tid, token in tokens.items():
-    if tid == identifier or token.get('name') == identifier:
-        found_id = tid
-        break
-
-if found_id:
-    tokens[found_id]['revoked'] = True
-    tokens[found_id]['revoked_at'] = datetime.now(timezone.utc).isoformat()
-    data['tokens'] = tokens
-    with open(token_file, 'w') as f:
-        json.dump(data, f, indent=2)
-    print(f'Revoked: {tokens[found_id][\"name\"]}')
-else:
-    print(f'Token not found: {identifier}')
-    exit(1)
-"
-                    ;;
-
-                delete)
-                    local identifier="${1:-}"
-
-                    if [ -z "$identifier" ]; then
-                        echo -e "${RED}Error: Token ID or name required${NC}"
-                        exit 2
-                    fi
-
-                    _TOKEN_FILE="$token_file" _IDENTIFIER="$identifier" python3 -c "
-import json, os
-
-token_file = os.environ['_TOKEN_FILE']
-identifier = os.environ['_IDENTIFIER']
-
-with open(token_file, 'r') as f:
-    data = json.load(f)
-
-tokens = data.get('tokens', {})
-found_id = None
-found_name = None
-
-for tid, token in tokens.items():
-    if tid == identifier or token.get('name') == identifier:
-        found_id = tid
-        found_name = token.get('name')
-        break
-
-if found_id:
-    del tokens[found_id]
-    data['tokens'] = tokens
-    with open(token_file, 'w') as f:
-        json.dump(data, f, indent=2)
-    print(f'Deleted: {found_name}')
-else:
-    print(f'Token not found: {identifier}')
-    exit(1)
-"
-                    ;;
-
-                *)
-                    echo -e "${RED}Unknown token command: $token_cmd${NC}"
-                    echo ""
-                    echo "Usage: loki enterprise token <command>"
-                    echo ""
-                    echo "Commands:"
-                    echo "  generate <name>   Create a new API token"
-                    echo "  list              List all active tokens"
-                    echo "  revoke <id>       Revoke a token (keeps record)"
-                    echo "  delete <id>       Permanently delete a token"
-                    echo ""
-                    echo "Options for 'generate':"
-                    echo "  --scopes, -s      Comma-separated scopes (default: *)"
-                    echo "  --expires, -e     Days until expiration (default: never)"
-                    exit 1
-                    ;;
-            esac
+            echo "See docs/authentication.md."
             ;;
 
         audit)
@@ -16332,29 +16036,21 @@ else:
             ;;
 
         --help|-h|help)
-            echo -e "${BOLD}loki enterprise${NC} - Enterprise features (optional)"
+            echo -e "${BOLD}loki enterprise${NC} - Organisations, people, roles and tokens of the Hub"
             echo ""
             echo "Usage: loki enterprise <command>"
             echo ""
             echo "Commands:"
-            echo "  status            Show which enterprise features are enabled"
-            # truth fix: token never needed LOKI_ENTERPRISE_AUTH to work, because nothing reads the file it writes; OIDC login does not exist
-            case "$(_loki_tenancy_on && echo on)" in
-                on)
-                    echo "  token <cmd>       Manage Control Plane API tokens (LOKI_TENANCY=1): create, list, revoke"
-                    echo "  org|user|member|team <cmd>"
-                    echo "                    Organisations, users, roles and teams (loki control tenancy help)"
-                    ;;
-                *)
-                    echo "  token <cmd>       Write tokens to ~/.loki/dashboard/tokens.json (the Control Plane does not read them)"
-                    ;;
-            esac
+            echo "  status            Show what is set up"
+            echo "  token <cmd>       Manage Control Plane API tokens: create, list, revoke"
+            echo "  org|user|member|team <cmd>"
+            echo "                    Organisations, users, roles and teams (loki control tenancy help)"
+            echo "  sign-in <cmd>     Sign-in through an identity provider, OIDC or SAML: set, show, remove"
+            echo "  retention <org>   For how many days runs, events, audit rows and facts are kept"
+            echo "  cap <org>         What a person or a project may spend in a month"
             echo ""
-            echo "Configure enterprise features:"
-            echo "  export LOKI_CONTROL_TOKEN=<secret>   # Owner token for the Control Plane /v1 API"
-            _loki_tenancy_on && echo "  export LOKI_TENANCY=1                # Organisations, roles and scoped API tokens"
-            echo ""
-            echo "OIDC/SSO login and SCIM are not implemented (see docs/authentication.md)."
+            echo "LOKI_CONTROL_TOKEN=<secret> sets the owner token of a Hub other machines reach. LOKI_TENANCY=0 turns organisations off."
+            echo "See docs/authentication.md."
             ;;
 
         *)

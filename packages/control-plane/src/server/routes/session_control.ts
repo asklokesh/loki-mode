@@ -20,7 +20,7 @@ export type ControlAction = (typeof ACTIONS)[number];
 export const isAction = (v: string): v is ControlAction => (ACTIONS as readonly string[]).includes(v);
 
 /** A browser Origin, when present, must be this server's own host; a cross-site fetch is refused. Absent Origin (curl, the CLI, the extension host) is allowed. */
-export function sameOrigin(c: Context): boolean {
+export function sameOrigin(c: { req: { header: (n: string) => string | undefined } }): boolean {
   if (c.req.header("sec-fetch-site") === "cross-site") return false;
   const origin = c.req.header("origin");
   if (origin === undefined) return true;
@@ -36,7 +36,7 @@ export function applyControl(repoDir: string, action: ControlAction): ControlRes
   const live = liveRun(join(lokiDirOf(repoDir), "runs"));
   if (live === null) return { status: 503, body: { success: false, message: "No Loki 10 run is running in this repository" } };
   if (action === "stop") {
-    const r = stopRunNow(live.dir, live.id, { by: actorLabel("local"), from: "hub" });
+    const r = stopRunNow(live.dir, live.id, { by: actorLabel(), from: "hub" });
     return r.ok ? { status: 200, body: { success: true, message: `Stopped run ${live.id}`, run_id: live.id, process_verified: true } }
       : { status: 503, body: { success: false, message: r.reason, run_id: live.id } };
   }

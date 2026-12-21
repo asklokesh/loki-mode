@@ -6,19 +6,23 @@
     "test": "bun test ./test/",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build:ui": "cd ui && bun install --frozen-lockfile && bun run build",
-    "build:server": "bun build src/server/serve.ts --target=bun --external '@sigstore/*' --outfile dist/server.js && bun build src/ask/tools_server.ts --target=bun --external '@sigstore/*' --outfile dist/ask-tools-server.js",
+    "build:server": "bun build src/server/serve.ts --target=bun --external '@sigstore/*' --outfile dist/server.js && bun build src/ask/tools_server.ts --target=bun --external '@sigstore/*' --outfile dist/ask-tools-server.js && bun build src/db/pg_worker.ts --target=bun --external pg-native --external '@sigstore/*' --outfile dist/pg-worker.js",
     "build:all": "bun run build:ui && bun run build:server",
     "db:generate": "drizzle-kit generate --dialect sqlite --schema ./src/db/schema.ts --out ./drizzle"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "@node-saml/node-saml": "^5.2.0",
     "drizzle-orm": "^0.45.3",
     "hono": "^4.13.12",
+    "openid-client": "^6.9.1",
+    "pg": "^8.23.1",
     "yaml": "^2.9.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@playwright/test": "1.58.1",
+    "@types/pg": "^8.23.1",
     "axe-core": "4.13.0",
     "drizzle-kit": "^0.31.11"
   }

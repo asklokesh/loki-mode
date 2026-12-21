@@ -267,15 +267,14 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const r = resolveItem(v.items, want);
     if ("error" in r) return done(r.error === "item_ambiguous" ? 409 : 422, "refused", { error: r.error === "item_ambiguous" ? "more than one holding item matches; send its id" : "no item that holds this run's label matches", code: r.error, ...(r.candidates ? { candidates: r.candidates } : {}), items: v.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file })) });
     const caller = currentActor(), named = !caller || caller.kind === "owner" ? stopOrderOf(b) : null; // #956: the entry from chat holds the owner's token and names the person who said yes
-    const who = named ? `${named.by} (${named.from})` : actorLabel("local"), at = now().toISOString(), it = r.item;
+    const who = named ? `${named.by} (${named.from})` : actorLabel(), at = now().toISOString(), it = r.item;
     // Idempotent: the same person sending the same decision and note on the same receipt again changes nothing and is answered as before.
     const last = sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? order by id desc limit 1").get(k.source, k.run, v.receipt, it.id) as DecisionRow | null;
     let row: DecisionRow, existing = false;
     if (last && last.decision === decision && last.actor === who && (last.note ?? null) === note) { row = last; existing = true; }
     else {
-      sql.query("insert into run_decisions (source_id, run_id, receipt_sha256, item_id, item_kind, item_file, item_raw, decision, note, actor, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(k.source, k.run, v.receipt, it.id, it.kind.slice(0, 200), it.file, it.raw.slice(0, 4000), decision, note, who, at);
-      row = sql.query("select * from run_decisions where id = last_insert_rowid()").get() as DecisionRow;
+      row = sql.query("insert into run_decisions (source_id, run_id, receipt_sha256, item_id, item_kind, item_file, item_raw, decision, note, actor, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning *")
+        .get(k.source, k.run, v.receipt, it.id, it.kind.slice(0, 200), it.file, it.raw.slice(0, 4000), decision, note, who, at) as DecisionRow;
     }
     const st = itemState(sql, v);
     const body: Record<string, unknown> = { ok: true, existing, decision: { id: row.id, item_id: row.item_id, item_kind: row.item_kind, item_file: row.item_file, decision: row.decision, note: row.note, by: row.actor, at: row.created_at, receipt_sha256: row.receipt_sha256 }, all_fair: st.all_fair };
@@ -385,7 +384,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
         if (!r.ok) return done(502, "error", { error: `the pull request was not marked ready: ${clean(r.reason, 300)}`, code: "github_failed" });
       }
       // The owner's name on this Hub is the computer's account name, which is nobody's business on GitHub; the comment is posted with the owner's own GitHub login anyway.
-      const who = actorLabel("owner"), a = currentActor(), shown = !a || a.kind === "owner" ? "the owner of this Loki Control Plane" : who, at = now().toISOString();
+      const who = actorLabel(), a = currentActor(), shown = !a || a.kind === "owner" ? "the owner of this Loki Control Plane" : who, at = now().toISOString();
       // A retry redoes only what failed before: a comment already posted is never posted twice.
       let commented = prev?.comment_posted === 1;
       if (!commented) {

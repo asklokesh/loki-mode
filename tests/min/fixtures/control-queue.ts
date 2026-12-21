@@ -70,7 +70,7 @@ const Q = await import(join(CP, "server/routes/queue.ts"));
 const { createApp } = await import(join(CP, "server/app.ts"));
 const auth = await import(join(CP, "server/auth.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
-const { openDb } = await import(join(CP, "db/migrate.ts"));
+const { dbOf, openDb } = await import(join(CP, "db/migrate.ts"));
 
 const out: string[] = [];
 // A leg that never finishes (a planted defect can leave a worker polling forever) fails by name: after 240 s the legs so far are printed with one
@@ -255,14 +255,14 @@ await leg("Q9 bounds: enqueue past LOKI_QUEUE_MAX_OPEN is 429 queue_full; finish
   eq(Q.enqueue(db, { kind: "start", ref: "#4", repo: "checkout.local/t" }, { now: at(3), limits: lim }).status, 201, "room again");
   Q.enqueue(db, { kind: "start", ref: "#5", repo: "checkout.local/t" }, { now: at(2 * 86_400), limits: { ...lim, maxOpen: 10 } });
   ok(!db.query("select 1 from queue_items where id = ?").get(l.body.item.id), "the 2-day-old finished item was removed");
-  // review N1: a refused enqueue still runs the retention, and the queue's actions rows past it go too
+  // review N1: a refused enqueue still runs the retention; the queue's audit rows stay (#992: an admin sets how long those are kept)
   const db2 = store(), l2 = { ...lim, maxOpen: 1 };
   Q.enqueue(db2, { kind: "start", ref: "#1", repo: "checkout.local/t" }, { now: at(0), limits: l2 });
   const k = Q.lease(db2, { owner: "w" }, { now: at(1), limits: l2 }); Q.finish(db2, k.body.item.id, "complete", { lease_token: k.body.lease_token }, { now: at(2) });
   Q.enqueue(db2, { kind: "start", ref: "#2", repo: "checkout.local/t" }, { now: at(3), limits: l2 });
   eq(Q.enqueue(db2, { kind: "start", ref: "#3", repo: "checkout.local/t" }, { now: at(3 * 86_400), limits: l2 }).body.code, "queue_full", "refused");
   ok(!db2.query("select 1 from queue_items where id = ?").get(k.body.item.id), "the old finished item went with a refused enqueue");
-  eq((db2.query("select count(*) n from actions where kind like 'queue.%' and ts < ?").get(at(86_400).toISOString()) as { n: number }).n, 0, "old queue actions rows pruned");
+  eq((db2.query("select count(*) n from actions where kind like 'queue.%' and ts < ?").get(at(86_400).toISOString()) as { n: number }).n, 4, "the audit rows of the queue are all kept");
   eq(Q.queueLimits({ LOKI_QUEUE_MAX_ACTIVE: "0", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "x" }), { maxActive: 4, maxActivePerRepo: 1, maxOpen: 10000, retentionDays: 30, maxReleases: 20 }, "bad env keeps defaults (one run per repository: review S4)");
 });
 await leg("Q10 cost at 5000 queued and 5000 finished items: lease in a saturated repository with one eligible item at the end, list, enqueue, key lookup; each uses its index", () => {
@@ -322,13 +322,13 @@ await leg("R2 switch on: enqueue, lease, heartbeat, complete and cancel over HTT
   ok(au.includes("queue.enqueue") && au.includes("queue.lease") && au.includes("queue.complete"), `audit: ${au.slice(0, 300)}`);
   a.close();
 });
-await leg("R3 tenancy: queue routes are machine but the lease cycle (queue:work), stats (queue:stats) and enqueue (queue:enqueue) (#828), and a scoped token (admin role, all its scopes) gets 403 on each; the owner passes", async () => {
-  const WORKER_ROUTE = (m: string, p: string) => m === "POST" && (p === "/v1/queue/lease" || /\/(heartbeat|complete|fail|release)$/.test(p)) ? "queue:work" : m === "GET" && p === "/v1/queue/stats" ? "queue:stats" : m === "POST" && p === "/v1/queue/items" ? "queue:enqueue" : "machine";
+await leg("R3 tenancy: queue routes are machine but the lease cycle (queue:work), stats (queue:stats) and enqueue (queue:enqueue) (#828), and a scoped token (admin role, all its scopes) gets 403 on each but its own organisation's items; the owner passes", async () => {
+  const WORKER_ROUTE = (m: string, p: string) => m === "POST" && (p === "/v1/queue/lease" || /\/(heartbeat|complete|fail|release)$/.test(p)) ? "queue:work" : m === "GET" && p === "/v1/queue/stats" ? "queue:stats" : m === "POST" && p === "/v1/queue/items" ? "queue:enqueue" : m === "GET" && /^\/v1\/queue\/items(\/|$)/.test(p) ? "runs:read" : /\/cancel$/.test(p) ? "work:start" : "machine"; // #860: read and cancel, of its organisation
   for (const [m, p] of ROUTES) eq(auth.requiredScope(m, p), WORKER_ROUTE(m, p), `${m} ${p}`);
   const a = mk({ queue: true, tenancy: true, token: "own" });
   ten.createOrg(a.db, { id: "acme" }); ten.createUser(a.db, { id: "ada" }); ten.setMembership(a.db, { orgId: "acme", userId: "ada", role: "admin" });
   const tok = ten.createToken(a.db, { orgId: "acme", name: "ada", userId: "ada" }).token as string;
-  for (const [m, p] of ROUTES) { const r = await call(a, m, p, { tok, body: m === "POST" ? { kind: "start", ref: "x", owner: "w" } : undefined }); eq(r.status, 403, `${m} ${p}`); }
+  for (const [m, p] of ROUTES) { const r = await call(a, m, p, { tok, body: m === "POST" ? { kind: "start", ref: "x", owner: "w" } : undefined }); eq(r.status, WORKER_ROUTE(m, p) === "runs:read" && p === "/v1/queue/items" ? 200 : ["runs:read", "work:start"].includes(WORKER_ROUTE(m, p)) ? 404 : 403, `${m} ${p}`); }
   eq((a.db as unknown as { $client: { query: (s: string) => { get: () => { n: number } } } }).$client.query("select count(*) n from queue_items").get().n, 0, "nothing written by a scoped token");
   eq((await call(a, "GET", "/v1/queue/stats", { tok: "own" })).status, 200, "owner");
   a.close();
@@ -1391,12 +1391,11 @@ await leg("F4b caps: the global stored cap and, with tenancy on, an organisation
   eq(add(db, "acme/api#3").status, 201, "queued once the cap is removed");
   eq(Q.setQueueSettings(db, { org: "acme", max_open: 1 }).status, 404, "an unknown organisation is refused");
   db.query("insert into orgs (id, name, created_at) values ('acme', 'Acme', ?)").run(at(0).toISOString());
-  db.query("insert into projects (org_id, id, name, created_at) values ('acme', 'p', 'P', ?)").run(at(0).toISOString());
-  db.query("insert into project_repos (org_id, project_id, repo) values ('acme', 'p', 'acme/api')").run();
+  ten.addProjectRepos(dbOf(db), { orgId: "acme", projectId: "p", repos: ["acme/api"] });
   eq(Q.setQueueSettings(db, { org: "acme", max_open: 3 }).status, 200, "organisation cap set");
   const was = process.env.LOKI_TENANCY;
   try {
-    delete process.env.LOKI_TENANCY;
+    process.env.LOKI_TENANCY = "0";
     eq(add(db, "acme/api#4").status, 201, "tenancy off: the organisation cap is not read");
     process.env.LOKI_TENANCY = "1";
     const o = add(db, "acme/api#5");

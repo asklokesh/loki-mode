@@ -7,6 +7,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { verifyRunPid } from "../../../../loki-ts/src/util/run_pid.ts";
 import type { Db } from "../db/migrate.ts";
 import { localRepos, runs } from "../db/schema.ts";
+import { audit } from "./audit.ts";
 import { refoldSafely } from "./changes.ts";
 
 export const STOPPED_VERDICT = "STOPPED";
@@ -28,6 +29,7 @@ export function reconcileDeadRuns(db: Db, o: { now?: number; graceMs?: number; v
     if (verify(dir, r.runId).ok) continue;
     db.update(runs).set({ endedAt: r.lastEventAt ?? new Date(last).toISOString(), verdict: r.verdict ?? STOPPED_VERDICT })
       .where(and(eq(runs.sourceId, r.sourceId), eq(runs.runId, r.runId), isNull(runs.endedAt))).run();
+    audit(db, { kind: "run.stopped", target: `${r.sourceId}/${r.runId}`, result: "ok", detail: STOPPED_REASON, org: r.orgId }); // no event says so, so the audit list does
     refoldSafely(db, r.changeId ?? r.runId); // A1: the Change of a stopped run stops showing as running
     n++;
   }

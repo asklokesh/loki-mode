@@ -788,8 +788,8 @@ const ingest = async (id: string, repo: string, usd: number | null, tokens: numb
 };
 await ingest("api-1", "acme/api", 0.3, 100); await ingest("api-2", "acme/api", 0.2, 50); await ingest("web-1", "acme/web", null, 40);
 await ingest("api-old", "acme/api", 9, 9000, 40 * 86400e3); // 40 days ago: outside every day, week and month window
-let requests = 0;
-const fetchImpl = (async (u: string, init?: RequestInit) => { requests++; const x = new URL(u); return app.request(x.pathname + x.search, init); }) as unknown as typeof fetch;
+let requests = 0, capAsked = 0;
+const fetchImpl = (async (u: string, init?: RequestInit) => { const x = new URL(u); if (x.pathname === "/v1/caps/check") capAsked++; else requests++; /* #862: an admin's cap is asked at every start; the policy budgets of these legs are not it */ return app.request(x.pathname + x.search, init); }) as unknown as typeof fetch;
 const down = (async () => { requests++; throw new Error("connect ECONNREFUSED"); }) as unknown as typeof fetch;
 const repo = (name: string, policy: string | null, origin: string | null) => {
   const d = join(base, name); mkdirSync(join(d, ".loki"), { recursive: true });
@@ -801,10 +801,10 @@ const B = (b: Record<string, unknown>[]) => JSON.stringify({ budgets: b });
 const decisions = (d: string) => { const f = join(d, ".loki", "policy", "events.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "policy.decided" && e.data.action === "spend").map((e) => e.data) : []; };
 const run = async (d: string, o: { cap?: number; env?: Record<string, string>; f?: typeof fetch; checkJs?: string } = {}) => {
   const cap = { usd: o.cap ?? 0, source: "default" as string }, env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, ...(o.f === undefined ? { LOKI_CONTROL_URL: "http://cp.invalid" } : {}), ...o.env };
-  let err = ""; const w = process.stderr.write.bind(process.stderr); requests = 0;
+  let err = ""; const w = process.stderr.write.bind(process.stderr); requests = 0; capAsked = 0;
   (process.stderr as unknown as { write: (s: string) => boolean }).write = (s: string) => { err += s; return true; };
   let code: number | null; try { code = await budgetStart(d, "run-b3", cap as never, env, { fetchImpl: o.f ?? fetchImpl, ...(o.checkJs ? { checkJs: o.checkJs } : {}) }); } finally { (process.stderr as unknown as { write: typeof w }).write = w; }
-  return { code, cap, err, env, requests, rec: decisions(d) };
+  return { code, cap, err, env, requests, capAsked, rec: decisions(d) };
 };
 const leg = (name: string, cond: boolean, detail: unknown) => console.log(`${cond ? "PASS" : "FAIL"} ${name}${cond ? "" : `: ${JSON.stringify(detail).slice(0, 600)}`}`);
 const API = "https://github.com/acme/api.git", WEB = "git@github.com:acme/web.git";
@@ -812,7 +812,7 @@ const API = "https://github.com/acme/api.git", WEB = "git@github.com:acme/web.gi
 // nothing declared: no file, and a file without budgets; a missing check.js proves no node process ran
 for (const [n, pol] of [["none", null], ["nobudget", JSON.stringify({ autonomy: "execute", actions: { pr: "require_approval" } })]] as const) {
   const r = await run(repo(`b-${n}`, pol, API), { cap: 2, checkJs: "/nonexistent/check.js" });
-  leg(`nothing declared (${n}): no request, no output, no record, cap and env untouched`, r.code === null && r.requests === 0 && r.err === "" && r.rec.length === 0 && r.cap.usd === 2 && r.cap.source === "default" && r.env.LOKI_E10_BUDGET_UNMETERED === undefined, r);
+  leg(`nothing declared (${n}): no budget read, only the one question whether an admin set a cap, no output, no record, cap and env untouched`, r.code === null && r.requests === 0 && r.capAsked === 1 && r.err === "" && r.rec.length === 0 && r.cap.usd === 2 && r.cap.source === "default" && r.env.LOKI_E10_BUDGET_UNMETERED === undefined, r);
 }
 let r = await run(repo("b-room", B([{ name: "api-day", repo: "acme/api", period: "day", max_usd: 1 }]), API));
 leg("repo budget with room: allowed, one request, the per-run cap becomes the $0.50 headroom, decision recorded allow", r.code === null && r.requests === 1 && r.cap.usd === 0.5 && r.cap.source === "budget" && r.rec.length === 1 && r.rec[0].decision === "allow" && r.rec[0].rule === "budgets", r);

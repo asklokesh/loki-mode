@@ -13,7 +13,6 @@ import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import { currentActor } from "../actor.ts";
 import { isLoopbackHost } from "../auth.ts";
-import { orgRepos } from "../../db/tenancy.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -157,24 +156,23 @@ function pruneClaims(sqlite: Database, now: Date): void {
 export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Date; orgId?: string | null; filter?: RunnerFilter; localId?: string | null; localName?: string } = {}): { runners: RunnerRow[]; hidden_gone: number; thresholds: { live_s: number; gone_s: number } } {
   const now = o.now ?? new Date();
   const scoped = o.orgId !== undefined && o.orgId !== null;
-  const repos = scoped ? new Set(orgRepos(db, o.orgId as string)) : null;
-  const inOrg = (repo: string | null): boolean => !repos || (!!repo && repos.has(repo.toLowerCase()));
+  const inOrg = (org: string | null): boolean => !scoped || org === o.orgId;
   type Agg = { visible: boolean; running: number; repos: Set<string>; total: number; last: string };
-  const agg = new Map<string, Agg>(), bump = (k: string, x: { origin_repo: string | null; ended_at: string | null; at: string | null }): void => {
+  const agg = new Map<string, Agg>(), bump = (k: string, x: { org_id: string | null; origin_repo: string | null; ended_at: string | null; at: string | null }): void => {
     const e = agg.get(k) ?? { visible: false, running: 0, repos: new Set<string>(), total: 0, last: "" };
-    if (inOrg(x.origin_repo)) { e.visible = true; e.total++; if (x.ended_at === null) e.running++; if (x.origin_repo) e.repos.add(x.origin_repo); if (x.at && x.at > e.last) e.last = x.at; } // running: the same rule as a run's status (runs.ts)
+    if (inOrg(x.org_id)) { e.visible = true; e.total++; if (x.ended_at === null) e.running++; if (x.origin_repo) e.repos.add(x.origin_repo); if (x.at && x.at > e.last) e.last = x.at; } // running: the same rule as a run's status (runs.ts)
     agg.set(k, e);
   };
-  const runRows = sqlite.query(`select r.source_id, r.run_id, r.origin_repo, r.ended_at, coalesce(r.last_event_at, r.started_at) at, r.runner_id, r.runner_name, r.runner_where, r.runner_pool, r.loki_version,
+  const runRows = sqlite.query(`select r.source_id, r.run_id, r.org_id, r.origin_repo, r.ended_at, coalesce(r.last_event_at, r.started_at) at, r.runner_id, r.runner_name, r.runner_where, r.runner_pool, r.loki_version,
     (select group_concat(rr.org_id || char(2) || rr.runner_id, char(1)) from runner_runs rr where rr.source_id = r.source_id and rr.run_id = r.run_id) claims,
-    exists (select 1 from local_repos l where l.source_id = r.source_id) local from runs r`).all() as { source_id: string; run_id: string; origin_repo: string | null; ended_at: string | null; at: string | null; runner_id: string | null; runner_name: string | null; runner_where: string | null; runner_pool: string | null; loki_version: string | null; claims: string | null; local: number }[];
+    exists (select 1 from local_repos l where l.source_id = r.source_id) local from runs r`).all() as { source_id: string; run_id: string; org_id: string | null; origin_repo: string | null; ended_at: string | null; at: string | null; runner_id: string | null; runner_name: string | null; runner_where: string | null; runner_pool: string | null; loki_version: string | null; claims: string | null; local: number }[];
   const recorded = new Map<string, { name: string | null; where: string | null; pool: string | null; version: string | null; at: string }>(), loose = new Map<string, Agg>();
   for (const x of runRows) {
     if (x.claims) { for (const c of x.claims.split("\u0001")) bump(c.replace("\u0002", "\0"), x); continue; }
     if (x.runner_id) { bump(`\0${x.runner_id}`, x); const p = recorded.get(x.runner_id); if (!p || (x.at ?? "") > p.at) recorded.set(x.runner_id, { name: x.runner_name, where: x.runner_where, pool: x.runner_pool, version: x.loki_version, at: x.at ?? "" }); continue; }
     if (x.local && o.localId) { bump(`\0${o.localId}`, x); continue; }
     const g = loose.get(x.source_id) ?? { visible: false, running: 0, repos: new Set<string>(), total: 0, last: "" };
-    if (inOrg(x.origin_repo)) { g.visible = true; g.total++; if (x.ended_at === null) g.running++; if (x.origin_repo) g.repos.add(x.origin_repo); if (x.at && x.at > g.last) g.last = x.at; }
+    if (inOrg(x.org_id)) { g.visible = true; g.total++; if (x.ended_at === null) g.running++; if (x.origin_repo) g.repos.add(x.origin_repo); if (x.at && x.at > g.last) g.last = x.at; }
     loose.set(x.source_id, g);
   }
   const rows = sqlite.query("select org_id, id, name, kind, version, capacity, holding, where_kind, pool, last_heard_at from runners").all() as { org_id: string; id: string; name: string; kind: string; version: string | null; capacity: number | null; holding: number | null; where_kind: string | null; pool: string | null; last_heard_at: string }[];

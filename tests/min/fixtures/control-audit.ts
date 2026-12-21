@@ -1,0 +1,125 @@
+// Driver for tests/min/control-ui.sh: the audit export (#850), its stream to a security team's system (#861) and spend caps (#862). Prints "PASS <leg>" or
+// "FAIL <leg>: <why>". New file: control-tenancy.ts owns who may read the audit list; nothing drove what leaves the Hub.
+// Usage: bun control-audit.ts <repo root> <temp dir>
+//
+// Plants (each alone, its leg red, then restored): runner_report.ts startFacts ignoring tty, and its login order reversed; audit_export.ts without the
+// organisation clause, and csvCell without the leading-character rule; audit_stream.ts marks moved before the send (a failed batch is lost), arrived read by
+// "ts" (a late run is passed by), a claim that does not move next_at (two Hubs send twice), record() without redactSecrets.
+import { createHmac } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
+const ROOT = process.argv[2]!, T = process.argv[3]!, CP = join(ROOT, "packages/control-plane/src");
+const { createApp } = await import(join(CP, "server/app.ts")), ten = await import(join(CP, "db/tenancy.ts")), { openDb } = await import(join(CP, "db/migrate.ts"));
+const exp = await import(join(CP, "server/audit_export.ts")), stream = await import(join(CP, "server/audit_stream.ts")), { recordAction } = await import(join(CP, "server/audit.ts"));
+const RR = await import(join(ROOT, "loki-ts/src/e10ext/runner_report.ts"));
+
+const out: string[] = [];
+const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
+const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
+const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
+const OWNER = "audit-suite-owner";
+let n = 0;
+const mk = () => { const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true }); const file = join(dir, "control.db"); return { ...createApp({ dbPath: file, repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: OWNER, tenancy: true, owner: "ana" }), file, dir }; };
+type App = ReturnType<typeof mk>;
+const call = async (t: App, method: string, path: string, o: { tok?: string; body?: unknown } = {}) => { const r = await t.app.fetch(new Request(`http://hub${path}`, { method, headers: { authorization: `Bearer ${o.tok ?? OWNER}`, "content-type": "application/json" }, body: o.body === undefined ? undefined : JSON.stringify(o.body) })), text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* lines */ } return { status: r.status, text, json, type: r.headers.get("content-type") }; };
+const ev = (run: string, seq: number, type: string, ts: string, data: Record<string, unknown>) => ({ v: 1, seq, ts, run, type, stage: null, data });
+const ship = (t: App, run: string, repo: string, at: string, more: Record<string, unknown> = {}, src = "s") => call(t, "POST", "/v1/ingest", { body: { source: src, run_id: run, events: [ev(run, 0, "run.started", at, { origin_repo: repo, provider: "claude", model: "haiku", actor: "mia", ...RR.startFacts({ GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "schedule", ANTHROPIC_API_KEY: "x" }, "claude", false), started_by: "cli", ...more }), ev(run, 1, "policy.decided", at, { action: "deploy", decision: "deny", subject: run, reason: "=cmd, needs approval", change_id: run }), ev(run, 2, "run.completed", at, { verdict: "PARTIAL", cost_usd: 1.25 })] } });
+const orgs = (t: App) => { ten.createOrg(t.db, { id: "acme" }); ten.addProjectRepos(t.db, { orgId: "acme", repos: ["acme/api"] }); ten.createUser(t.db, { id: "ada" }); ten.setMembership(t.db, { orgId: "acme", userId: "ada", role: "admin" }); return ten.createToken(t.db, { orgId: "acme", name: "ada", userId: "ada" }).token as string; };
+
+await leg("a run records whether a person at a terminal, a job or CI started it, what set it off, and the kind of login, never a value", () => {
+  const f = (env: Record<string, string>, tty = false, provider = "claude") => { const x = RR.startFacts(env, provider, tty); return [x.session, x.trigger, x.login_kind]; };
+  eq([f({}, true), f({}), f({ GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request" }, true), f({ CI: "1" }), f({ LOKI_STARTED_BY: "hub:ana" }), f({ LOKI_STARTED_BY: "queue:q-1", CI: "true" })],
+    [["attended", "cli", "subscription"], ["unattended", "cli", "subscription"], ["ci", "github:pull_request", "subscription"], ["ci", "ci", "subscription"], ["unattended", "hub", "subscription"], ["ci", "queue", "subscription"]], "session and trigger");
+  const K = "made-up-value-never-written";
+  eq([{ CLAUDE_CODE_OAUTH_TOKEN: K }, { ANTHROPIC_API_KEY: K, CLAUDE_CODE_OAUTH_TOKEN: K }, { ANTHROPIC_AUTH_TOKEN: K }, { CLAUDE_CODE_USE_BEDROCK: "1", ANTHROPIC_API_KEY: K }, { CLAUDE_CODE_USE_VERTEX: "true" }, { CLAUDE_CODE_USE_FOUNDRY: "1" }, { CLAUDE_CODE_USE_BEDROCK: "0" }].map((e) => f(e as unknown as Record<string, string>)[2]), ["oauth_token", "api_key", "api_key", "bedrock", "vertex", "foundry", "subscription"], "login");
+  eq(f({ OPENROUTER_API_KEY: K }, false, "opencode")[2], "api_key", "another provider"); ok(!JSON.stringify(RR.recordedRunner({ HOME: T, ANTHROPIC_API_KEY: K, LOKI_RUNNER_ID: "rn_0123456789abcdefghij" }, "claude", true)).includes(K), "no value");
+});
+await leg("the export holds runs with who or what started them, actions and policy decisions, oldest first, as lines and as a table with one header", async () => {
+  const t = mk(), ada = orgs(t); await ship(t, "r1", "acme/api", "2026-12-01T00:00:00.000Z"); await ship(t, "r2", "ana/own", "2026-12-03T00:00:00.000Z", { login_kind: "made-up", session: 7 }); await call(t, "POST", "/v1/runs/s/r1/answer", { body: { answer: "x" } });
+  recordAction(t.db.$client, { kind: "made.up", target: "x", result: "ok", detail: `a token sk-ant-api03-${"A".repeat(40)} in a note` });
+  const lines = (s: string) => s.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>), all = await call(t, "GET", "/v1/audit/export"), rows = lines(all.text);
+  eq([all.status, all.type, rows.slice(0, 6).map((r) => r.action)], [200, "application/x-ndjson; charset=utf-8", ["run.start", "run.end", "deploy", "run.start", "run.end", "deploy"]], "by time");
+  eq(Object.fromEntries(["type", "org", "id", "actor", "started_by", "session", "trigger", "login_kind", "repo"].map((k) => [k, rows[0]![k]])), { type: "run", org: "acme", id: "s/r1", actor: "mia", started_by: "cli", session: "ci", trigger: "github:schedule", login_kind: "api_key", repo: "acme/api" }, "a run");
+  eq([rows[1]!.result, rows[1]!.cost_usd, rows[2]!.result, rows[2]!.target, rows[3]!.login_kind, rows[3]!.session], ["NOT_PROVEN", 1.25, "deny", "r1", null, null], "its end, the decision, and values nobody defined left out");
+  ok(rows.every((r) => JSON.stringify(Object.keys(r)) === JSON.stringify(exp.FIELDS)) && rows.some((r) => r.action === "run.answer" && r.actor === "ana") && !all.text.includes("sk-ant-api03"), "every record has every field; an action names who did it; no secret");
+  const csv = (await call(t, "GET", "/v1/audit/export?format=csv&since=2026-12-02")).text.trim().split("\n"); eq([csv[0], csv.filter((l) => l.startsWith("run,")).length, csv.find((l) => l.startsWith("policy,"))?.includes(`"'=cmd, needs approval"`)], [exp.FIELDS.join(","), 2, true], "a table from a date on; a cell never starts a formula");
+  const mine = lines((await call(t, "GET", "/v1/audit/export", { tok: ada })).text); eq([[...new Set(mine.map((r) => r.org))], mine.filter((r) => r.type === "run").length], [["acme"], 2], "an organisation's admin gets its own");
+  eq([(await call(t, "GET", "/v1/audit/export?format=xml")).status, (await call(t, "GET", "/v1/audit/export?since=soon")).status], [400, 400], "refused");
+  if (process.env.LOKI_TEST_PG) { t.close(); return; } // the command below opens the file by its path
+  const cli = (...a: string[]) => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "audit", ...a], { env: { PATH: process.env.PATH!, HOME: t.dir, LOKI_CONTROL: "0" }, stdin: "ignore" }), c1 = cli("export", "--db", t.file, "--since", "2026-12-02", "--org", "main");
+  eq([c1.exitCode, lines(String(c1.stdout)).filter((r) => r.type === "run").map((r) => r.id), cli("export", "--format", "xml").exitCode, cli("export", "--since", "soon").exitCode, cli("export", "--bogus", "1").exitCode], [0, ["s/r2", "s/r2"], 2, 2, 2], `loki audit export: ${c1.stderr}`); t.close();
+});
+await leg("a stream sends each record once to a webhook, signed; what is not taken is sent again later and nothing is skipped; a run that arrives late is sent too", async () => {
+  const t = mk(), sq = t.db.$client, got: { sig: string; body: string }[] = []; orgs(t); let up = true; process.env.AUDIT_SUITE_KEY = "made-for-this-run";
+  const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) { if (!up) return new Response("no", { status: 503 }); got.push({ sig: r.headers.get("x-loki-signature") ?? "", body: await r.text() }); return new Response("ok"); } });
+  eq((await call(t, "PUT", "/v1/audit/streams/siem", { body: { url: `http://127.0.0.1:${hook.port}/in`, secret: "env:AUDIT_SUITE_KEY", since: "2026-01-01" } })).status, 200, "set");
+  const soon = (s = 10) => new Date(Date.now() + s * 1000), ids = () => got.flatMap((g) => (JSON.parse(g.body) as { records: { action: string; id: string }[] }).records).filter((r) => r.action !== "audit.stream.set").map((r) => `${r.action} ${r.id}`);
+  await ship(t, "r1", "acme/api", "2026-12-20T00:00:00.000Z"); await stream.streamTick(sq, { now: soon() }); const first = ids();
+  eq(first, ["run.start s/r1", "run.end s/r1", "deploy s/r1/1"], "sent"); eq(got.every((g) => g.sig === `sha256=${createHmac("sha256", "made-for-this-run").update(g.body).digest("hex")}`), true, "signed");
+  await stream.streamTick(sq, { now: soon(20) }); eq(ids(), first, "nothing twice");
+  up = false; await ship(t, "late", "acme/api", "2026-11-01T00:00:00.000Z"); const later = Date.now(); await stream.streamTick(sq, { now: new Date(later + 30_000) }); // its own clock is weeks behind what was already sent
+  const state = (await call(t, "GET", "/v1/audit/streams")).json.streams[0]; eq([state.failures, state.last_error, ids().length], [1, "answered 503", 3], "not taken");
+  await stream.streamTick(sq, { now: new Date(later + 31_000) }); eq((await call(t, "GET", "/v1/audit/streams")).json.streams[0].failures, 1, "not tried again before its pause is over");
+  up = true; await stream.streamTick(sq, { now: new Date(later + 60_000) }); eq(ids().slice(3), ["run.start s/late", "run.end s/late", "deploy s/late/1"], "taken after the pause, whole"); eq((await call(t, "GET", "/v1/audit/streams")).json.streams[0].failures, 0, "well again");
+  ok(!JSON.stringify([sq.query("select * from audit_sinks").all(), got]).includes("made-for-this-run"), "the key is in no row and no message"); hook.stop(true); t.close();
+});
+await leg("a stream of one organisation sends only its records; two Hubs on one store send a batch once; the key can go in a header a collector asks for", async () => {
+  const t = mk(), sq = t.db.$client, seen: string[] = []; orgs(t); process.env.AUDIT_SUITE_KEY = "Splunk made-for-this-run"; let header = "";
+  const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) { header = r.headers.get("authorization") ?? ""; await Bun.sleep(50); for (const x of (await r.json() as { records: { id: string; org: string; action: string }[] }).records) seen.push(`${x.org} ${x.action}`); return new Response("ok"); } });
+  stream.putSink(sq, "acme-only", { url: `http://127.0.0.1:${hook.port}`, org: "acme", since: "2026-01-01", secret: "env:AUDIT_SUITE_KEY", auth_header: "Authorization" });
+  await ship(t, "r1", "acme/api", "2026-12-20T00:00:00.000Z"); await ship(t, "r2", "ana/own", "2026-12-20T00:00:00.000Z"); const other = openDb(t.file).sqlite, now = new Date(Date.now() + 10_000);
+  await Promise.all([stream.streamTick(sq, { now }), stream.streamTick(other, { now })]); eq([seen.sort(), header], [["acme deploy", "acme run.end", "acme run.start"], "Splunk made-for-this-run"], "one organisation, once"); other.close(); hook.stop(true); t.close();
+});
+await leg("syslog: each record is one RFC 5424 message with its length, over one connection; a collector that is not there is tried again", async () => {
+  const t = mk(), sq = t.db.$client; orgs(t); let text = ""; const srv = createServer((s) => { s.on("data", (d) => { text += d.toString(); }); }); await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r)); const port = (srv.address() as { port: number }).port;
+  stream.putSink(sq, "collector", { url: `syslog://127.0.0.1:${port}`, since: "2026-01-01" }); await ship(t, "r1", "acme/api", "2026-12-20T00:00:00.000Z", { model: "caf\u00e9" }); await stream.streamTick(sq, { now: new Date(Date.now() + 10_000) }); await Bun.sleep(200);
+  const msgs: string[] = []; for (let b = Buffer.from(text); b.length;) { const sp = b.indexOf(" "), len = Number(b.subarray(0, sp)); msgs.push(b.subarray(sp + 1, sp + 1 + len).toString()); b = b.subarray(sp + 1 + len); }
+  eq([msgs.length, /^<110>1 2026-12-20T00:00:00\.000Z \S+ loki-hub - run\.start - \{/.test(msgs[0]!), (JSON.parse(msgs[0]!.slice(msgs[0]!.indexOf("{"))) as { model: string }).model], [3, true, "caf\u00e9"], `messages: ${text.slice(0, 200)}`);
+  await new Promise((r) => srv.close(r)); await ship(t, "r2", "acme/api", "2026-12-20T00:00:00.000Z"); await stream.streamTick(sq, { now: new Date(Date.now() + 20_000) }); eq(stream.listSinks(sq)[0].failures, 1, "nobody there"); t.close();
+});
+await leg("a stream's address and key are the owner's to set, and are refused when they would carry a secret or go out unencrypted", async () => {
+  const t = mk(), ada = orgs(t), put = (body: object, tok = OWNER) => call(t, "PUT", "/v1/audit/streams/x", { tok, body });
+  eq([(await put({ url: "https://siem.example/in" }, ada)).json.code, (await call(t, "GET", "/v1/audit/streams", { tok: ada })).json], ["scope_missing", { streams: [] }], "an organisation's admin reads its own only");
+  for (const [body, why] of [[{ url: "http://siem.example/in" }, /must be https/], [{ url: "https://u:p@siem.example/in" }, /must not carry/], [{ url: "ftp://siem.example" }, /must be https/], [{ url: "syslog://logs.example" }, /needs its port/], [{ url: "https://siem.example", secret: "itself" }, /never the secret itself/], [{ url: "https://siem.example", secret: "env:SPLUNK_HEC" }, /does not read as a secret/], [{ url: "https://siem.example", auth_header: "X-Key" }, /needs a header name and a secret/], [{ url: "https://siem.example", org: "nobody" }, /no organisation/], [{}, /give the address/]] as const) { const r = await put(body); ok(r.status === 400 && why.test(r.json.error), `${JSON.stringify(body)}: ${r.text}`); }
+  const cli = (...a: string[]) => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "audit", "stream", ...a, "--db", t.file], { env: { PATH: process.env.PATH!, HOME: t.dir, LOKI_CONTROL: "0" }, stdin: "ignore" }), add = cli("add", "siem", "--to", "syslog+tls://logs.example:6514");
+  eq([add.exitCode, /siem {2}syslog\+tls:\/\/logs\.example:6514 {2}every organisation/.test(String(add.stdout)), cli("remove", "siem").exitCode, cli("remove", "siem").exitCode, String(cli("list").stdout), cli("add").exitCode], [0, true, 0, 1, "(no streams)\n", 2], `loki audit stream: ${add.stdout}${add.stderr}`); t.close();
+});
+// #862. Plants (each alone, its leg red, then restored): caps.ts month window without its start; checkCaps `rest < 0` for `<= 0`; the own cap not going before "*";
+// spent() without org_id; queue.ts lease without the capped clause; budget_cap.ts adminCapStart returning null on a stop, and without lowerCap.
+const NOW = new Date("2027-03-15T12:00:00.000Z"), caps = await import(join(CP, "db/caps.ts"));
+const cost = (t: App, run: string, repo: string, actor: string, usd: number, at = "2027-03-10T00:00:00.000Z") => call(t, "POST", "/v1/ingest", { body: { source: "s", run_id: run, events: [ev(run, 0, "run.started", at, { origin_repo: repo, provider: "claude", actor }), ev(run, 1, "cost", at, { usd, input_tokens: 1, output_tokens: 1 }), ev(run, 2, "run.completed", at, { verdict: "PARTIAL", cost_usd: usd })] } });
+await leg("spend caps: none until an admin sets one; a person and a project are each held to their own calendar month; a warning before, one clear line when reached", async () => {
+  const t = mk(), ada = orgs(t), ask = (person: string | null, repo: string | null) => caps.checkCaps(t.db, { person, repo }, NOW);
+  await cost(t, "a", "acme/api", "Mia", 41); await cost(t, "last-month", "acme/api", "Mia", 500, "2027-02-28T23:59:59.999Z"); await cost(t, "elsewhere", "ana/own", "Mia", 900);
+  eq(ask("mia", "acme/api"), { org: "acme", left_usd: null, stop: null, warnings: [] }, "no cap: no limit, no word");
+  const put = (body: object, tok = ada) => call(t, "PUT", "/v1/org/caps", { tok, body });
+  eq((await put({ scope: "person", subject: "mia", usd: 50 })).status, 200, "set by the organisation's admin");
+  eq(ask("mia", "acme/api"), { org: "acme", left_usd: 9, stop: null, warnings: ["mia has spent $41.00 of the $50.00 a month an admin of acme allows (82%); $9.00 is left until 1 April"] }, "near: this month, this organisation, whatever the letter case");
+  await cost(t, "b", "acme/api", "mia", 9); eq([ask("mia", "acme/api").stop, ask("mia", "acme/api").left_usd], ["mia has spent $50.00 of the $50.00 a month an admin of acme allows. It can start again on 1 April, or when an admin raises it", 0], "reached exactly");
+  eq([ask("bo", "acme/api").stop, ask("mia", "ana/own").stop], [null, null], "someone else, and another organisation's work");
+  await put({ scope: "person", subject: "*", usd: 10 }); await cost(t, "c", "acme/api", "bo", 10); eq([/^bo has spent \$10\.00 of the \$10\.00/.test(ask("bo", "acme/api").stop ?? ""), /\$50\.00/.test(ask("mia", "acme/api").stop ?? ""), ask("cy", "acme/api").left_usd], [true, true, 10], "each person without a cap of their own; one's own goes first");
+  await put({ scope: "person", subject: "mia", usd: null }); await put({ scope: "person", subject: "*", usd: null }); await put({ scope: "project", subject: "Acme/API", usd: 60, warn_pct: 100 });
+  eq([ask("cy", "acme/api").stop, ask(null, "acme/api").left_usd], ["acme/api has spent $60.00 of the $60.00 a month an admin of acme allows. It can start again on 1 April, or when an admin raises it", 0], "a project, whoever asks");
+  await put({ scope: "project", subject: "acme/api", usd: null }); await put({ scope: "project", subject: "default", usd: 100 }); eq(ask("cy", "acme/api").left_usd, 40, "a project of the organisation with its repositories");
+  const list = caps.listCaps(t.db, "acme", NOW); eq([list.month, list.caps.map((c: { subject: string; usd: number; spent_usd: number; set_by: string }) => [c.subject, c.usd, c.spent_usd, c.set_by])], ["2027-03", [["default", 100, 60, "user:ada@acme"]]], "the list says what was spent and who set it");
+  for (const [b, why] of [[{ scope: "team", subject: "x", usd: 1 }, /person or project/], [{ scope: "person", subject: "", usd: 1 }, /name the person/], [{ scope: "person", subject: "x", usd: -1 }, /usd must be/], [{ scope: "person", subject: "x", usd: 1, warn_pct: 0 }, /percentage/], [{ scope: "project", subject: "ana/own", usd: 1 }, /not a repository of acme/], [{ scope: "person", subject: "nobody", usd: null }, /there is no cap/]] as const) { const r = await put(b); ok(r.status === 400 && why.test(r.json.error), `${JSON.stringify(b)}: ${r.text}`); }
+  ten.createUser(t.db, { id: "op" }); ten.setMembership(t.db, { orgId: "acme", userId: "op", role: "operator" }); eq((await put({ scope: "person", subject: "op", usd: 1e6 }, ten.createToken(t.db, { orgId: "acme", name: "op", userId: "op" }).token)).json.code, "scope_missing", "an operator sets none");
+  let said = ""; const io = { out: (x: string) => { said += x; }, err: (x: string) => { said += x; } }; eq([ten.runTenancyCommand(t.db, ["cap", "acme", "--person", "mia", "--usd", "75", "--warn", "50"], io, NOW), /person mia {2}\$75\.00 a month, warns at 50%, \$50\.00 spent in 2027-03/.test(said), ten.runTenancyCommand(t.db, ["cap", "acme", "--person", "mia", "--usd", "none"], io, NOW), ten.runTenancyCommand(t.db, ["cap", "acme", "--usd", "5"], io, NOW), ten.runTenancyCommand(t.db, ["cap", "acme"], io, NOW)], [0, true, 0, 1, 0], `loki enterprise cap: ${said}`); t.close();
+});
+await leg("a start asks first: a reached cap stops it before anything is spent, a near one is said and the run may spend what is left; with no Hub, no cap or no answer nothing is held up", async () => {
+  const t = mk(); orgs(t); const repo = join(t.dir, "checkout"); mkdirSync(repo, { recursive: true }); for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/api.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
+  const { budgetStart } = await import(join(ROOT, "loki-ts/src/e10ext/budget_cap.ts")), real = process.stderr.write.bind(process.stderr), fetchImpl = ((u: string, i: RequestInit) => t.app.fetch(new Request(u, i))) as unknown as typeof fetch;
+  const start = async (env: Record<string, string> = {}, o: object = { fetchImpl }, usd = 0) => { const cap = { usd, source: "default" }; let text = ""; process.stderr.write = ((x: string) => { text += x; return true; }) as typeof process.stderr.write; try { const code = await budgetStart(repo, "r", cap, { HOME: t.dir, LOKI_ACTOR: "mia", LOKI_CONTROL_URL: "http://hub", LOKI_CONTROL_TOKEN: OWNER, ...env }, o); return [code, cap.usd, cap.source, text]; } finally { process.stderr.write = real; } };
+  eq(await start(), [null, 0, "default", ""], "no cap set"); const today = new Date().toISOString(); await cost(t, "a", "acme/api", "mia", 9, today); caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  const near = await start(); eq([near.slice(0, 3), /^loki: mia has spent \$9\.00 of the \$10\.00 a month .*\$1\.00 is left until .*\n$/.test(String(near[3]))], [[null, 1, "budget"], true], `near: ${near[3]}`); eq((await start({}, { fetchImpl }, 0.5)).slice(0, 3), [null, 0.5, "default"], "a smaller cap of one's own stays");
+  await cost(t, "b", "acme/api", "mia", 1, today); const full = await start(); eq([full.slice(0, 3), /^loki: run not started: mia has spent \$10\.00 of the \$10\.00 a month an admin of acme allows\. It can start again on .*\n$/.test(String(full[3]))], [[3, 0, "default"], true], `reached: ${full[3]}`);
+  eq([(await start({ LOKI_ACTOR: "bo" }))[0], await start({ LOKI_CONTROL: "0" }), (await start({}, { fetchImpl: (async () => new Response("{}", { status: 404 })) as unknown as typeof fetch })).slice(0, 1), await start({}, { fetchImpl: (async () => { throw new Error("down"); }) as unknown as typeof fetch })], [null, [null, 0, "default", ""], [null], [null, 0, "default", "loki: the Hub did not answer, so an admin's spend cap was not checked\n"]], "someone else; the Hub off; an older Hub; no answer"); t.close();
+});
+await leg("the queue hands out no work of a project that has reached its cap: it waits, other work goes on, and it is handed out once the cap is raised", async () => {
+  const t = mk(), sq = t.db.$client, Q = await import(join(CP, "server/routes/queue.ts")); orgs(t); await cost(t, "a", "acme/api", "mia", 5, new Date().toISOString()); caps.setCap(t.db, "acme", { scope: "project", subject: "acme/api", usd: 5 }, "ana");
+  for (const [ref, repo] of [["acme/api#1", "acme/api"], ["ana/own#1", "ana/own"]] as const) Q.enqueue(sq, { kind: "start", ref, repo }); const take = () => { const r = Q.lease(sq, { owner: "w" }).body; return r.item?.ref ?? r.reason; };
+  eq([take(), take()], ["ana/own#1", "spend_cap"], "the other work, then the reason"); caps.setCap(t.db, "acme", { scope: "project", subject: "acme/api", usd: 6 }, "ana"); eq(take(), "acme/api#1", "raised"); t.close();
+});
+for (const l of out) console.log(l);
+process.exit(0);

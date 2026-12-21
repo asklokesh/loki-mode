@@ -9,5 +9,8 @@ export type Actor = { kind: "owner"; label: string } | ScopedActor;
 export const actorStore = new AsyncLocalStorage<Actor>();
 /** The actor of the request being handled. Every /v1 request has one (auth.ts apiGuard); null outside a request. */
 export const currentActor = (): Actor | null => actorStore.getStore() ?? null;
-/** The name an audit row records for the current request; outside a request the caller's fallback. Never a token, an id prefix of one, or a hash. */
-export const actorLabel = (fallback: string): string => actorStore.getStore()?.label ?? fallback;
+/** What the Hub itself is called when it acts outside a request (a timer, a start). */
+export const HUB_SERVICE = "service:loki-hub";
+/** The name recorded for the current request: the signed-in person or the named service whose token it carries; outside a request, the Hub itself.
+ *  There is no shared name to fall back on (#991). Never a token, an id prefix of one, or a hash. */
+export const actorLabel = (): string => actorStore.getStore()?.label ?? HUB_SERVICE;

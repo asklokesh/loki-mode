@@ -413,7 +413,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
         eq(readAnswerFile(two, "e10-m2", "notthereatall0")?.text ?? null, null, "several and none is the own source: no answer");
         eq(readAnswerFile(two, "e10-m2")?.text !== undefined, true, "tenancy off (no own source): several directories are read as 11.208.0 did");
         const { answerOwnSource, answerElsewhere } = await import(join(ROOT, "loki-ts/src/features/blocked_answer.ts"));
-        eq([answerOwnSource({}, ROOT), typeof answerOwnSource({ LOKI_TENANCY: "1" }, ROOT)], [undefined, "string"], "loki answer is strict only with LOKI_TENANCY on");
+        eq([answerOwnSource({ LOKI_TENANCY: "0" }, ROOT), typeof answerOwnSource({}, ROOT)], [undefined, "string"], "loki answer is strict unless LOKI_TENANCY turns organisations off");
         eq(answerElsewhere(two, "e10-m2", "notthereatall0").sort(), ["0000-evil", "ownsource00000", "someothersource"], "the message can name the other sources");
       } finally { rmSync(two, { recursive: true, force: true }); }
     });

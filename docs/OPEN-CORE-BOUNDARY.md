@@ -27,9 +27,8 @@ Everything that exists today, including:
 - Sharing a receipt bundle to a GitHub Gist: `loki receipt share <run id>` (uses
   your own `gh` auth; no Loki service involved).
 - Healing (`loki heal`), all CLI commands.
-- Control Plane access control, env-gated, not paywalled: the owner token (`LOKI_CONTROL_TOKEN`) and, off by
-  default, organisations, roles and scoped API tokens (`LOKI_TENANCY=1`, see `docs/authentication.md`); audit logging.
-  OIDC/SSO login and SCIM are not implemented (the classic server's OIDC login was removed in #677).
+- Control Plane access control, not paywalled: the owner token (`LOKI_CONTROL_TOKEN`), organisations, roles and scoped API tokens, sign-in
+  through an identity provider (OIDC, SAML, SCIM), retention, spend caps, and the audit list with its export and stream (`docs/authentication.md`).
 
 The default tier is `oss` (`LOKI_TIER` unset or `oss`). In OSS tier the
 tier/license gate is a no-op that allows everything.
@@ -43,8 +42,8 @@ any free feature.
 |---|---|---|
 | Tier / license entitlement | `LOKI_TIER` (default `oss`), `LOKI_LICENSE_KEY`, `loki_tier_gate` (bash) / `tierGate` (Bun) | Seam only. No verification backend. OSS = allow-all no-op. |
 | Managed team memory / cross-project sync | `LOKI_MANAGED_MEMORY` (pre-existing) | Pre-existing gated seam. |
-| Enterprise SSO (OIDC login) and SCIM provisioning | none | Not built. `LOKI_ENTERPRISE_AUTH` and `LOKI_OIDC_*` enable no login (the classic server that read them was removed). |
-| Organisations, roles, scoped tokens | `LOKI_TENANCY=1` | Built, off by default, free; not exercised against a real multi-user deployment. |
+| Sign-in through an identity provider (OIDC, SAML) and SCIM provisioning | `loki enterprise sign-in` | Built, free; not connected to a real identity provider yet. |
+| Organisations, roles, scoped tokens | on by default (`LOKI_TENANCY=0` turns them off) | Built, free; not exercised against a real multi-user deployment. |
 
 A future hosted build would replace the honest stubs (no-op allow / "backend not
 available" messages) with real verification and a managed endpoint. Until then,

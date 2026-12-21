@@ -455,7 +455,7 @@ export function mount(ctx: { app: Hono; db: Db }): void {
     if (typeof b.reason === "string") b.reason = b.reason.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
     if (typeof b.reason !== "string" || !/^[^\u0000-\u001f\u007f]{1,300}$/.test(b.reason)) return c.json({ error: "reason must be 1 to 300 printable characters" }, 400);
     if (b.by !== undefined && (typeof b.by !== "string" || !/^[A-Za-z0-9._@-]{1,64}$/.test(b.by))) return c.json({ error: "by must be 1 to 64 of A-Z a-z 0-9 . _ @ -" }, 400);
-    const at = new Date().toISOString(), who = `${actorLabel("owner")}${b.by ? ` (${b.by})` : ""}`;
+    const at = new Date().toISOString(), who = `${actorLabel()}${b.by ? ` (${b.by})` : ""}`;
     const set = b.outcome === "clear" ? { override: null, overrideBy: null, overrideAt: null, overrideReason: null } : { override: b.outcome, overrideBy: who, overrideAt: at, overrideReason: b.reason };
     try {
       ctx.db.insert(prOutcomes).values({ prUrl: k.url, repo: k.repo, checkedAt: at, ...set }).onConflictDoUpdate({ target: prOutcomes.prUrl, set }).run();

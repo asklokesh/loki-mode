@@ -93,17 +93,21 @@ export function mount(ctx: RouteCtx): void {
   });
 
   ctx.app.get("/v1/stream", (c) => {
+    // tenancy: a scoped token hears of its organisation's runs only, and stops hearing when its access ends (as the stream of one run does)
+    const actor = currentActor(), scoped = actor && actor.kind !== "owner" ? actor : null;
     const snapshot = (): Map<string, string> => {
-      const m = new Map<string, string>();
-      for (const e of db.select({ s: events.sourceId, r: events.runId, m: sql<number>`max(${events.seq})` }).from(events).groupBy(events.sourceId, events.runId).all()) m.set(`${e.s}:${e.r}`, String(e.m));
-      for (const r of db.select({ s: runs.sourceId, r: runs.runId, v: runs.verdict, e: runs.endedAt }).from(runs).all()) {
+      const m = new Map<string, string>(), seqs = new Map<string, string>();
+      for (const e of db.select({ s: events.sourceId, r: events.runId, m: sql<number>`max(${events.seq})` }).from(events).groupBy(events.sourceId, events.runId).all()) seqs.set(`${e.s}:${e.r}`, String(e.m));
+      if (!scoped) for (const [k, v] of seqs) m.set(k, v); // the owner also hears of change streams, which have no runs row
+      for (const r of db.select({ s: runs.sourceId, r: runs.runId, v: runs.verdict, e: runs.endedAt }).from(runs).where(scoped ? eq(runs.orgId, scoped.orgId) : undefined).all()) {
         const k = `${r.s}:${r.r}`;
-        m.set(k, `${m.get(k) ?? ""}|${r.v ?? ""}|${r.e ?? ""}`);
+        m.set(k, `${seqs.get(k) ?? ""}|${r.v ?? ""}|${r.e ?? ""}`);
       }
       return m;
     };
     let seen = snapshot();
-    const tick = (): string[] => {
+    const tick = (): string[] | { frames: string[]; end: true } => {
+      if (scoped && !tokenScopesNow(db, scoped.tokenId)?.includes("runs:read")) return { frames: ["event: end\ndata: {\"reason\":\"access ended\"}\n\n"], end: true };
       const now = snapshot();
       const out: string[] = [];
       for (const [k, sig] of now) {
@@ -114,6 +118,6 @@ export function mount(ctx: RouteCtx): void {
       seen = now;
       return out;
     };
-    return sse(c.req.raw.signal, "retry: 3000\n: connected\n\n", tick);
+    return sse(c.req.raw.signal, "retry: 3000\n: connected\n\n", tick, scoped ? { org: scoped.orgId, token: scoped.tokenId } : undefined);
   });
 }

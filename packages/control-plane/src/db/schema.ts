@@ -69,6 +69,10 @@ export const runs = sqliteTable("runs", {
   lokiVersion: text("loki_version"),
   actor: text("actor"),
   startedBy: text("started_by"),
+  session: text("session"), // #850, from run.started: attended | unattended | ci; null on a run an older Loki wrote, as the two below
+  trigger: text("trigger"), // hub | queue | github:<event> | ci | cli
+  loginKind: text("login_kind"), // subscription | oauth_token | api_key | bedrock | vertex | foundry
+  orgId: text("org_id"), // #991: the tenant the run belongs to (tenancy.ts tenantOf): the organisation holding its repository, else the owner's
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId] }),
   index("runs_started").on(t.startedAt),
@@ -76,6 +80,7 @@ export const runs = sqliteTable("runs", {
   index("runs_group").on(t.groupId),
   index("runs_change").on(t.changeId),
   index("runs_runner").on(t.runnerId),
+  index("runs_org").on(t.orgId),
 ]);
 
 // A1 CHANGE GRAPH: one row per Change, a projection folded from the runs rows of the change plus its change events (policy.decided,
@@ -107,9 +112,11 @@ export const changes = sqliteTable("changes", {
   deployAt: text("deploy_at"),
   firstSeen: text("first_seen"),
   lastSeen: text("last_seen"),
+  orgId: text("org_id"), // #991: the tenant of its latest run
 }, (t) => [
   index("changes_last_seen").on(t.lastSeen),
   index("changes_repo").on(t.repo),
+  index("changes_org").on(t.orgId),
 ]);
 
 // Append-only record of destructive operator actions (run removal, prune). Written before the delete runs.
@@ -119,6 +126,7 @@ export const audit = sqliteTable("audit", {
   action: text("action").notNull(),
   actor: text("actor").notNull(),
   detail: text("detail", { mode: "json" }).notNull(),
+  orgId: text("org_id"), // #991: the tenant whose record was touched
 });
 
 // LOCAL-ONLY: written by local discovery (shipper/discover.ts), never by /v1/ingest. realpath is never returned over the API.
@@ -138,7 +146,8 @@ export const actions = sqliteTable("actions", {
   target: text("target"),
   result: text("result").notNull(),
   detail: text("detail"),
-}, (t) => [index("actions_ts").on(t.ts)]);
+  orgId: text("org_id"), // #991: the tenant whose record was touched, else the actor's
+}, (t) => [index("actions_ts").on(t.ts), index("actions_org_ts").on(t.orgId, t.ts)]);
 
 // Ask Loki: async read-only Q&A jobs over runs, receipts, repos and issues (CP-ASK).
 export const askThreads = sqliteTable("ask_threads", {
@@ -149,6 +158,7 @@ export const askThreads = sqliteTable("ask_threads", {
   provider: text("provider").notNull(),
   model: text("model"),
   title: text("title"),
+  orgId: text("org_id"), // #991
 });
 
 // role: user | assistant. status: queued | running | done | failed | timeout | over_budget | interrupted
@@ -230,14 +240,15 @@ export const prOutcomes = sqliteTable("pr_outcomes", {
   checkedAt: text("checked_at").notNull(), // the last refresh that wrote this row
 }, (t) => [index("pr_outcomes_repo").on(t.repo)]);
 
-// ---- Tenancy (lane A4, migration 0010). With LOKI_TENANCY unset the server never reads these tables and the commands that write them
-// (`loki control tenancy`, `loki enterprise org|user|member|team|token`) refuse, so nothing writes them either. ----
+// ---- Tenancy (lane A4, migration 0010; on by default since #991). Every run, change, action, audit row, queue item, campaign and Ask thread carries
+// the tenant it belongs to in org_id. The rest (events, decisions, claims, messages, campaign items) belong through the row they hang on. ----
 // Organisations, teams, users, memberships with a role, projects and their repositories, and API tokens. A token is stored only as the sha256 of its
 // secret; the secret is shown once at creation and never stored, logged or returned again.
 export const orgs = sqliteTable("orgs", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   createdAt: text("created_at").notNull(),
+  owner: integer("owner").notNull().default(0), // #991: 1 on the one tenant of the person who runs this Hub, which holds every record no other organisation does
 });
 
 export const teams = sqliteTable("teams", {
@@ -245,6 +256,7 @@ export const teams = sqliteTable("teams", {
   id: text("id").notNull(),
   name: text("name").notNull(),
   createdAt: text("created_at").notNull(),
+  provisioned: integer("provisioned").notNull().default(0), // #860: 1 when the identity provider keeps it (a SCIM group)
 }, (t) => [primaryKey({ columns: [t.orgId, t.id] })]);
 
 export const users = sqliteTable("users", {
@@ -254,7 +266,7 @@ export const users = sqliteTable("users", {
   createdAt: text("created_at").notNull(),
 });
 
-// role: owner | admin | member | viewer | worker (tenancy.ts ROLE_SCOPES; worker is a queue worker's service token)
+// role: owner | admin | operator | member | viewer | worker (tenancy.ts ROLE_SCOPES; worker is a queue worker's service token)
 export const memberships = sqliteTable("memberships", {
   orgId: text("org_id").notNull().references(() => orgs.id),
   userId: text("user_id").notNull().references(() => users.id),
@@ -290,6 +302,78 @@ export const teamRepos = sqliteTable("team_repos", {
   teamId: text("team_id").notNull(),
   repo: text("repo").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.teamId, t.repo] }), index("team_repos_repo").on(t.orgId, t.repo)]);
+
+// How long an organisation keeps a kind of record (#992, db/prune.ts RETENTION_KINDS), set by its admin. No row: kept.
+export const retention = sqliteTable("retention", {
+  orgId: text("org_id").notNull(),
+  kind: text("kind").notNull(),
+  days: integer("days").notNull(),
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.kind] })]);
+
+// What an organisation's admin lets a person or a project spend in a calendar month, UTC (#862, db/caps.ts). No row, no limit: Loki has none of its own.
+// scope: person (the name a run records) or project (owner/repo, or the id of one of the organisation's projects); subject "*": each one without a row.
+export const spendCaps = sqliteTable("spend_caps", {
+  orgId: text("org_id").notNull(),
+  scope: text("scope").notNull(),
+  subject: text("subject").notNull(),
+  usdMicros: integer("usd_micros").notNull(),
+  warnPct: integer("warn_pct").notNull().default(80),
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.scope, t.subject] })]);
+
+// Where the audit records are sent as they come (#861, server/audit_stream.ts). org_id '' : every organisation's. secret_ref names a place, never the secret.
+export const auditSinks = sqliteTable("audit_sinks", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull().default(""),
+  url: text("url").notNull(), // https://, syslog:// or syslog+tls://
+  secretRef: text("secret_ref"),
+  authHeader: text("auth_header"), // the header the secret goes in; none: it signs the body
+  marks: text("marks").notNull(), // JSON {source: [time, id]}: what was delivered
+  failures: integer("failures").notNull().default(0), // in a row
+  nextAt: text("next_at").notNull(),
+  lastOkAt: text("last_ok_at"),
+  lastError: text("last_error"),
+  createdAt: text("created_at").notNull(),
+});
+
+// ---- Sign-in through an identity provider (#860, db/people.ts). One provider per organisation: OIDC or SAML. secret_ref names where the client secret is
+// (env:NAME or file:/path), never the secret. group_roles: JSON {group: role}; default_role null: a person in none of those groups is refused.
+export const ssoProviders = sqliteTable("sso_providers", {
+  orgId: text("org_id").primaryKey(),
+  kind: text("kind").notNull(), // oidc | saml
+  issuer: text("issuer").notNull(), // the OIDC issuer URL, or the SAML provider's entity id
+  clientId: text("client_id"), // oidc
+  secretRef: text("secret_ref"), // oidc
+  ssoUrl: text("sso_url"), // saml: where its sign-in page is
+  idpCert: text("idp_cert"), // saml: the certificate its answers are signed with (public)
+  baseUrl: text("base_url").notNull(), // this Hub's own address, as a browser reaches it
+  defaultRole: text("default_role"),
+  groupClaim: text("group_claim").notNull().default("groups"),
+  groupRoles: text("group_roles").notNull().default("{}"),
+  updatedAt: text("updated_at").notNull(),
+});
+// A sign-in that was started and not finished: used once, gone after ten minutes. id is a hash; the browser holds the value.
+export const ssoRequests = sqliteTable("sso_requests", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  data: text("data").notNull(),
+  expiresAt: text("expires_at").notNull(),
+});
+// What the identity provider calls a member: subject (issuer and its own id, set at the first sign-in), external_id (SCIM), active (SCIM, or an admin who removed them; 0: may not sign in).
+export const identities = sqliteTable("identities", {
+  orgId: text("org_id").notNull(),
+  userId: text("user_id").notNull(),
+  subject: text("subject"),
+  externalId: text("external_id"),
+  active: integer("active").notNull().default(1),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  email: text("email"), // what this organisation's provider calls the person: kept here, never in users, which every organisation shares
+  name: text("name"),
+}, (t) => [primaryKey({ columns: [t.orgId, t.userId] }), uniqueIndex("identities_subject").on(t.orgId, t.subject)]);
 
 // A user token (user_id set: its scopes are capped by that user's role in the org) or a service token (user_id null: role set, capped by it).
 // secret_sha256: hex sha256 of the secret part; compared in constant time. scopes: JSON string[].
@@ -335,6 +419,7 @@ export const queueItems = sqliteTable("queue_items", {
   finishedAt: text("finished_at"),
   lastError: text("last_error"),
   result: text("result"),
+  orgId: text("org_id"), // #991: the tenant of its repository
 }, (t) => [
   index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt),
   index("queue_items_lease").on(t.state, t.leaseExpiresAt),
@@ -370,6 +455,7 @@ export const campaigns = sqliteTable("campaigns", {
   updatedAt: text("updated_at").notNull(),
   startedAt: text("started_at"),
   finishedAt: text("finished_at"),
+  orgId: text("org_id"), // #991
 }, (t) => [
   uniqueIndex("campaigns_name").on(t.name),
   index("campaigns_state").on(t.state),

@@ -1,0 +1,101 @@
+// Spend caps an organisation's admin sets, per person and per project and calendar month (#862). New file: usage.ts adds up what was spent; nothing
+// owned a limit. Loki has no limit of its own: with no cap set, nothing here ever stops or warns.
+//
+// The spend is the metering's (usage.ts usageOf): the priced dollars of the runs that started in the month. A run asks before it spends (GET /v1/caps/check,
+// loki-ts e10ext/budget_cap.ts) and may then spend no more than what is left; the queue hands out no work of a project that has reached its cap.
+import type { Database } from "bun:sqlite";
+import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { dbOf, type Db } from "./migrate.ts";
+import { projectRepos, projects, runs, spendCaps } from "./schema.ts";
+import { tenantOf, TenancyError } from "./tenancy.ts";
+import { meterPeriod, usageOf } from "./usage.ts";
+
+export const SCOPES_OF_CAPS = ["person", "project"] as const;
+type CapScope = (typeof SCOPES_OF_CAPS)[number];
+type Cap = typeof spendCaps.$inferSelect;
+const EACH = "*", REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const refuse = (m: string): never => { throw new TenancyError(m); };
+const dollars = (micros: number): number => Math.round(micros / 10_000) / 100;
+const money = (micros: number): string => `$${(micros / 1e6).toFixed(2)}`;
+
+export interface CapIn { scope?: unknown; subject?: unknown; usd?: unknown; warn_pct?: unknown }
+/** Sets one cap, or takes it away with usd null. */
+export function setCap(db: Db, org: string, b: CapIn, by: string, at = new Date()): void {
+  const scope = (SCOPES_OF_CAPS as readonly unknown[]).includes(b.scope) ? b.scope as CapScope : refuse("scope must be person or project");
+  const raw = typeof b.subject === "string" ? b.subject.trim() : "", subject = scope === "project" || raw.includes("@") ? raw.toLowerCase() : raw;
+  if (!subject || subject.length > 200) refuse(`name the ${scope} the cap is for, or * for each one`);
+  if (scope === "project" && subject !== EACH) {
+    if (REPO.test(subject)) { if (tenantOf(db, subject) !== org) refuse(`${subject} is not a repository of ${org}`); } else if (!db.select().from(projects).where(and(eq(projects.orgId, org), eq(projects.id, subject))).get()) refuse(`${org} has no project ${subject}; name one of its projects or a repository (owner/repo)`);
+  }
+  const one = and(eq(spendCaps.orgId, org), eq(spendCaps.scope, scope), eq(spendCaps.subject, subject));
+  if (b.usd === null) {
+    if (db.delete(spendCaps).where(one).returning().all().length === 0) refuse(`there is no cap for ${scope} ${subject}`);
+    return;
+  }
+  if (typeof b.usd !== "number" || !Number.isFinite(b.usd) || b.usd < 0 || b.usd > 1e9) refuse("usd must be an amount from 0, or null (none on the command line) for no cap");
+  const warn = b.warn_pct ?? 80;
+  if (!Number.isInteger(warn) || (warn as number) < 1 || (warn as number) > 100) refuse("the warning must be a whole percentage from 1 to 100");
+  const row = { orgId: org, scope, subject, usdMicros: Math.round((b.usd as number) * 1e6), warnPct: warn as number, setBy: by, setAt: at.toISOString() };
+  db.insert(spendCaps).values(row).onConflictDoUpdate({ target: [spendCaps.orgId, spendCaps.scope, spendCaps.subject], set: row }).run();
+}
+
+const month = (at: Date): { since: string; until: string } => meterPeriod("month", at.getTime())!;
+/** The dollars one person or one project spent in the month, in micro-dollars, and how many of the runs had no price. */
+function spent(db: Db, org: string, scope: CapScope, subject: string, at: Date): { micros: number; unpriced: number } {
+  const w = month(at), ofPerson = sql`lower(${runs.actor}) = ${subject.toLowerCase()}`;
+  const ofProject = REPO.test(subject) ? sql`lower(${runs.originRepo}) = ${subject.toLowerCase()}` : sql`lower(${runs.originRepo}) in (select lower(${projectRepos.repo}) from ${projectRepos} where ${projectRepos.orgId} = ${org} and ${projectRepos.projectId} = ${subject})`;
+  const a = usageOf(db, and(eq(runs.orgId, org), gte(runs.startedAt, w.since), lt(runs.startedAt, w.until), scope === "person" ? ofPerson : ofProject)!);
+  return { micros: Number(a.pricedMicros) + Number(a.partialMicros), unpriced: Number(a.unpriced) };
+}
+export function listCaps(db: Db, org: string, at = new Date()) {
+  const rows = db.select().from(spendCaps).where(eq(spendCaps.orgId, org)).orderBy(spendCaps.scope, spendCaps.subject).all();
+  return {
+    month: month(at).since.slice(0, 7),
+    caps: rows.map((c) => {
+      const s = c.subject === EACH ? null : spent(db, org, c.scope as CapScope, c.subject, at); // each one's own figure is their own row's
+      return { scope: c.scope, subject: c.subject, usd: dollars(c.usdMicros), warn_pct: c.warnPct, spent_usd: s ? dollars(s.micros) : null, unpriced_runs: s ? s.unpriced : null, reached: s ? s.micros >= c.usdMicros : null, set_by: c.setBy, set_at: c.setAt };
+    }),
+  };
+}
+
+/** The caps one start falls under: the person's own or the one for each person, and every one its repository is in. */
+function capsFor(db: Db, org: string, who: { person: string | null; repo: string | null }): { cap: Cap; subject: string }[] {
+  const all = db.select().from(spendCaps).where(eq(spendCaps.orgId, org)).all(), out: { cap: Cap; subject: string }[] = [];
+  if (all.length === 0) return out;
+  const person = who.person?.toLowerCase(), repo = who.repo?.toLowerCase();
+  if (person) {
+    const own = all.find((c) => c.scope === "person" && c.subject.toLowerCase() === person) ?? all.find((c) => c.scope === "person" && c.subject === EACH);
+    if (own) out.push({ cap: own, subject: who.person! });
+  }
+  if (repo) {
+    const held = db.select({ p: projectRepos.projectId }).from(projectRepos).where(and(eq(projectRepos.orgId, org), sql`lower(${projectRepos.repo}) = ${repo}`)).all().map((x) => x.p);
+    const own = all.filter((c) => c.scope === "project" && (c.subject === repo || held.includes(c.subject)));
+    out.push(...own.map((cap) => ({ cap, subject: cap.subject })));
+    const each = all.find((c) => c.scope === "project" && c.subject === EACH);
+    if (each && own.length === 0) out.push({ cap: each, subject: repo });
+  }
+  return out;
+}
+export interface CapCheck { org: string | null; /** what may still be spent, the least of the caps; null: no cap applies */ left_usd: number | null; /** why nothing may start */ stop: string | null; warnings: string[] }
+/** What a start by this person in this repository may spend now, in plain sentences for the person who asked. */
+export function checkCaps(db: Db, who: { person: string | null; repo: string | null }, at = new Date()): CapCheck {
+  const org = tenantOf(db, who.repo), out: CapCheck = { org, left_usd: null, stop: null, warnings: [] };
+  if (!org) return out;
+  const over = new Date(month(at).until).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+  let left = Infinity;
+  for (const { cap, subject } of capsFor(db, org, who)) {
+    const s = spent(db, org, cap.scope as CapScope, subject, at), rest = cap.usdMicros - s.micros, pct = cap.usdMicros > 0 ? Math.floor((s.micros / cap.usdMicros) * 100) : 100;
+    left = Math.min(left, Math.max(0, rest));
+    if (rest <= 0) out.stop ??= `${subject} has spent ${money(s.micros)} of the ${money(cap.usdMicros)} a month an admin of ${org} allows. It can start again on ${over}, or when an admin raises it`;
+    else if (pct >= cap.warnPct) out.warnings.push(`${subject} has spent ${money(s.micros)} of the ${money(cap.usdMicros)} a month an admin of ${org} allows (${pct}%); ${money(rest)} is left until ${over}`);
+    if (s.unpriced > 0) out.warnings.push(`${s.unpriced} of ${subject}'s runs this month have no price, so the true figure is higher than the one the cap is held against`);
+  }
+  if (Number.isFinite(left)) out.left_usd = Math.floor(left / 10_000) / 100;
+  return out;
+}
+/** The repositories with work in the queue whose project has reached its cap, so their items wait (routes/queue.ts lease). */
+export function reachedRepos(sqlite: Database, at = new Date()): string[] {
+  if (!sqlite.query("select 1 x from spend_caps where scope = 'project' limit 1").get()) return [];
+  const db = dbOf(sqlite), waiting = sqlite.query("select distinct repo from queue_items where state = 'queued' and repo is not null").all() as { repo: string }[];
+  return waiting.map((r) => r.repo).filter((repo) => checkCaps(db, { person: null, repo }, at).stop !== null);
+}

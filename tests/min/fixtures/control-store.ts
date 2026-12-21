@@ -1,0 +1,127 @@
+// Driver for tests/min/control-ui.sh: the Hub's store on Postgres (#1000, #835). Prints "PASS <leg>" or "FAIL <leg>: <why>".
+// New file: the other control-*.ts drivers prove the routes on whichever store they are given (on-postgres.ts gives them this one); none owns the store.
+// Usage: bun control-store.ts <repo root> <temp dir> <postgres://user@host:port of a server this suite started>
+//
+// Plants (each alone, its leg red, then restored): pg.ts transaction without the advisory lock (two servers); pg.ts toPg without the desc rule (SQL);
+// migrate.ts storeRefusal always null (refusal); pg_worker.ts without its error listener's reset (lost connection); pg.ts copyStore without setval (copy);
+// pg.ts PG_LOCAL_REPOS without the where clause (machines).
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { Database } from "bun:sqlite";
+const [, , ROOT, T, PG] = process.argv as [string, string, string, string, string];
+const CP = join(ROOT, "packages/control-plane/src");
+const { openDb, openReadOnly, storeLabel } = await import(join(CP, "db/migrate.ts"));
+const { PgDatabase, toPg, copyStore } = await import(join(CP, "db/pg.ts"));
+const { createApp } = await import(join(CP, "server/app.ts"));
+
+const out: string[] = [];
+const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
+const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
+const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
+let n = 0;
+const database = (): string => {
+  const name = `store_${process.pid}_${++n}`, admin = new PgDatabase(`${PG}/postgres`);
+  try { admin.exec(`create database ${name}`); } finally { admin.close(); }
+  return `${PG}/${name}`;
+};
+const TOKEN = "store-suite-owner-token", J = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+const ev = (run: string, seq: number, type = seq === 0 ? "run.started" : "stage.started") => ({ v: 1, seq, ts: new Date(Date.UTC(2026, 11, 1, 0, 0, seq)).toISOString(), run, type, stage: null, data: seq === 0 ? { origin_repo: "acme/api", provider: "claude" } : { n: seq } });
+
+await leg("two Hub servers on one database, both written to at once: no event is lost, none is kept twice, and every run's row is up to date", async () => {
+  const store = database(), dir = join(T, "two"), env = { PATH: process.env.PATH ?? "", HOME: dir, PORT: "0", LOKI_CONTROL_DB: store, LOKI_CONTROL_TOKEN: TOKEN, LOKI_QUEUE: "control", LOKI_QUEUE_MAX_ACTIVE: "100", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "100", LOKI_CONTROL: "0" };
+  mkdirSync(dir, { recursive: true });
+  const servers = [1, 2].map(() => Bun.spawn(["bun", join(CP, "server/serve.ts")], { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })); // both make the empty database's tables at once
+  try {
+    const urls = await Promise.all(servers.map(async (s) => {
+      const rd = s.stdout.getReader(), dec = new TextDecoder(); let text = "";
+      for (;;) { const x = await rd.read(); if (x.done) throw new Error(`a server did not start: ${text} ${await new Response(s.stderr).text()}`); text += dec.decode(x.value); const m = /listening on (http:\S+?)\/?\s/.exec(text); if (m) { void (async () => { while (!(await rd.read()).done); })(); return m[1]!; } }
+    }));
+    const RUNS = 30, BATCHES = 8, PER = 5, post = async (at: number, path: string, body: unknown) => { const r = await fetch(`${urls[at % 2]}${path}`, { method: "POST", headers: J, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() as Record<string, any> }; };
+    // each batch of a run goes to the two servers at the same moment, and its neighbour batches of the same run with it
+    const sent = await Promise.all(Array.from({ length: RUNS }, async (_, r) => {
+      const run = `run-${r}`, all = await Promise.all(Array.from({ length: BATCHES }, (_, b) => { const events = Array.from({ length: PER }, (_, i) => ev(run, b * PER + i)); return Promise.all([0, 1].map((s) => post(s, "/v1/ingest", { source: "src", run_id: run, events }))); }));
+      return all.flat();
+    }));
+    eq([...new Set(sent.flat().map((x) => x.status))], [200], "every batch was taken");
+    eq([sent.flat().reduce((a, x) => a + x.body.accepted, 0), sent.flat().reduce((a, x) => a + x.body.duplicate, 0)], [RUNS * BATCHES * PER, RUNS * BATCHES * PER], "each event accepted once, by one of the two, and known to the other");
+    const db = openReadOnly(store);
+    eq(db.query("select count(*) n, count(distinct run_id) r from events where source_id = 'src'").get(), { n: RUNS * BATCHES * PER, r: RUNS }, "events in the store");
+    eq(db.query("select run_id from runs where source_id = 'src' and last_seq != ?").all(BATCHES * PER - 1), [], "rows that missed the last event");
+    for (const u of urls) eq(((await (await fetch(`${u}/v1/runs?limit=200`, { headers: J })).json()) as { total: number }).total, RUNS, "each server shows every run");
+    // read, then write: 60 items leased through both servers by 8 workers, never one item to two of them
+    await Promise.all(Array.from({ length: 60 }, (_, i) => post(i, "/v1/queue/items", { kind: "start", ref: `acme/api#${i + 1}`, repo: "acme/api" })));
+    const got = (await Promise.all(Array.from({ length: 8 }, async (_, w) => { const mine: string[] = []; for (;;) { const r = await post(w, "/v1/queue/lease", { owner: `w${w}` }); if (!r.body.item) return mine; mine.push(r.body.item.id); } }))).flat();
+    eq([got.length, new Set(got).size], [60, 60], "leases, and items leased");
+    eq(Number((db.query("select count(*) n from actions where kind = 'queue.lease'").get() as { n: number }).n), 60, "one audit row per lease");
+    db.close();
+  } finally { for (const s of servers) s.kill(); await Promise.all(servers.map((s) => s.exited)); }
+});
+await leg("SQLite's SQL means the same on Postgres: order of nulls, letter case, rounding, missing values and automatic numbers", () => {
+  const { sqlite: pg } = openDb(database()), { sqlite: lite } = openDb(":memory:");
+  const both = (q: string, ...a: unknown[]) => { eq(pg.query(q).all(...a), lite.query(q).all(...a), q); return pg.query(q).all(...a); };
+  for (const h of [pg, lite]) for (const [id, title, at] of [["a", "Zed", null], ["b", "alpha", "2026"], ["c", null, "2025"], ["d", "Beta", "2025"]]) h.query("insert into ask_threads (id, created_at, updated_at, provider, title, model) values (?, '1', '1', 'claude', ?, ?)").run(id, title, at);
+  both("select id from ask_threads order by model desc, id asc"); both("select id from ask_threads order by model asc, id asc"); both("select id from ask_threads where title like 'b%'"); both("select id from ask_threads where title is ? order by id", null); both("select id from ask_threads where title is not ? order by id", "Zed");
+  both("select title from ask_threads where title is not null order by title asc"); both("select count(*) n, sum(case when title is null then 1 else 0 end) none from ask_threads");
+  both("select cast(round(0.0000005 * 1000000) as integer) x"); both("select exists (select 1 from ask_threads where id = 'a') known");
+  both("select group_concat(id, char(1)) ids from (select id from ask_threads order by id asc) t");
+  for (const h of [pg, lite]) { h.query("insert or ignore into ask_threads (id, created_at, updated_at, provider) values (?, '2', '2', 'x')").run("a"); h.query("insert into audit (ts, action, actor, detail) values ('1', 'x', 'y', '{\"change_id\":\"c1\"}')").run(); }
+  both("select created_at from ask_threads where id = 'a'"); both("select id, json_extract(detail, '$.change_id') c, json_extract(detail, '$.none') d from audit where action = 'x'");
+  eq(toPg("select '?' q, \"a?\" from t where x = ? and y = ?"), "select '?' q, \"a?\" from t where x = $1 and y = $2", "a question mark inside quotes is text");
+  let threw = false; try { pg.transaction(() => { pg.query("insert into audit (ts, action, actor, detail) values ('1', 'undone', 'y', '{}')").run(); try { pg.transaction(() => { pg.query("select nope").get(); })(); } catch { /* the inner one alone is undone */ } eq((pg.query("select count(*) n from audit where action = 'undone'").get() as { n: number }).n, 1, "after an inner failure"); throw new Error("stop"); })(); } catch { threw = true; }
+  eq([threw, (pg.query("select count(*) n from audit where action = 'undone'").get() as { n: number }).n], [true, 0], "a failed transaction leaves nothing");
+  pg.close(); lite.close();
+});
+await leg("a migration with a full-text table works on both stores: words are found, the best match first, and a changed row counts at once", () => {
+  const up = ["CREATE TABLE `notes` (\n\t`n` integer PRIMARY KEY AUTOINCREMENT,\n\t`tenant` text NOT NULL DEFAULT '',\n\t`title` text NOT NULL,\n\t`body` text NOT NULL\n);", "CREATE VIRTUAL TABLE `notes_fts` USING fts5(title, body, content='notes', content_rowid='n', tokenize='porter unicode61');",
+    "CREATE TRIGGER `notes_ai` AFTER INSERT ON `notes` BEGIN\n\tINSERT INTO notes_fts(rowid, title, body) VALUES (new.n, new.title, new.body);\nEND;", "CREATE TRIGGER `notes_au` AFTER UPDATE OF title, body ON `notes` BEGIN\n\tINSERT INTO notes_fts(notes_fts, rowid, title, body) VALUES ('delete', old.n, old.title, old.body);\n\tINSERT INTO notes_fts(rowid, title, body) VALUES (new.n, new.title, new.body);\nEND;"];
+  const pg = new PgDatabase(database()), lite = new Database(":memory:"), handles = [pg, lite] as (typeof pg)[];
+  pg.migrate([{ tag: "x", when: 1, sql: up.join("\n--> statement-breakpoint\n") }], []);
+  for (const s of up) lite.exec(s);
+  const find = (h: typeof pg, w: string) => (h.query("select i.title from notes_fts f join notes i on i.n = f.rowid where notes_fts match ? and i.tenant in (select value from json_each(?)) order by bm25(notes_fts, 4.0, 1.0), i.n desc limit ?").all(w, JSON.stringify([""]), 5) as { title: string }[]).map((r) => r.title);
+  for (const h of handles) {
+    for (const [t0, a, b] of [["", "Retry rules", "a payment is retried twice"], ["", "Payments", "payment payment payments are taken here"], ["x", "Other", "payment"]]) h.query("insert into notes (tenant, title, body) values (?, ?, ?)").run(t0, a, b);
+    eq([find(h, "payment"), find(h, "retried"), find(h, "nothing")], [["Payments", "Retry rules"], ["Retry rules"], []], "found");
+    h.query("update notes set title = 'Refunds', body = 'money back' where title = 'Payments'").run();
+    eq([find(h, "payment"), find(h, "money")], [["Retry rules"], ["Refunds"]], "after a row changed");
+  }
+  pg.close(); lite.close();
+});
+await leg("a database URL connects or refuses with one line that holds no password, and never becomes a file (#835)", async () => {
+  const dir = join(T, "refuse"); mkdirSync(join(dir, "home"), { recursive: true });
+  for (const [url, why] of [["postgres://u:pgsecret@127.0.0.1:1/loki", "postgres://127.0.0.1:1/loki did not open"], ["mysql://u:pgsecret@h/loki", "a URL of neither"]] as const) for (const cmd of [["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "serve"], ["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "tenancy", "org", "list"], ["bun", join(CP, "server/serve.ts")]]) {
+    const p = Bun.spawnSync(cmd, { cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: join(dir, "home"), LOKI_CONTROL_DB: url, LOKI_CONTROL_PORT: "0", PORT: "0" }, stdin: "ignore", timeout: 30_000 }), text = `${p.stdout}${p.stderr}`;
+    eq([p.exitCode, text.trim().split("\n").length, text.includes(why), text.includes("pgsecret")], [2, 1, true, false], `${cmd.slice(1).join(" ").replace(ROOT, "")} with ${storeLabel(url).slice(0, 12)}: ${text.slice(0, 300)}`);
+  }
+  eq(readdirSync(dir), ["home"], "no file named after the URL");
+});
+await leg("a connection the database drops is made again: the next call answers, and /ready says so", async () => {
+  const url = database(), dir = join(T, "drop"); mkdirSync(join(dir, "repo"), { recursive: true });
+  const app = createApp({ dbPath: url, repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: TOKEN, tenancy: true });
+  const get = async (p: string) => (await app.app.request(`http://hub${p}`, { headers: J })).status;
+  eq([await get("/ready"), await get("/v1/runs")], [200, 200], "before");
+  const admin = new PgDatabase(`${PG}/postgres`), name = new URL(url).pathname.slice(1);
+  admin.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = ?").all(name); await Bun.sleep(200);
+  eq([await get("/v1/runs"), await get("/ready")], [200, 200], "after the drop");
+  admin.close(); app.close();
+});
+await leg("folders are one machine's: a second machine on the same database sees none of the first's, so it never acts on them", () => {
+  const url = database(), { sqlite: here } = openDb(url), add = "insert into local_repos (source_id, realpath, name, discovered_at) values (?, '/workspace', 'api', '1') on conflict (source_id) do update set name = 'api'";
+  here.query(add).run("s-here"); here.query(add).run("s-here");
+  const there = new PgDatabase(url); there.exec("set loki.machine = 'another'"); there.query(add).run("s-there");
+  eq([here.query("select source_id from local_repos").all(), there.query("select source_id from local_repos").all()], [[{ source_id: "s-here" }], [{ source_id: "s-there" }]], "each its own");
+  here.close(); there.close();
+});
+await leg("loki control copy moves a file store into an empty database: every row the same, new rows still get numbers, and a second copy is refused", async () => {
+  const dir = join(T, "copy"); mkdirSync(join(dir, "repo"), { recursive: true });
+  const file = join(dir, "control.db"), app = createApp({ dbPath: file, repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: TOKEN, tenancy: true, owner: "ana" });
+  for (const r of ["c1", "c2"]) eq((await app.app.request("http://hub/v1/ingest", { method: "POST", headers: J, body: JSON.stringify({ source: "s", run_id: r, events: [ev(r, 0), ev(r, 1)] }) })).status, 200, "ingest");
+  await app.app.request("http://hub/v1/runs/s/c1/answer", { method: "POST", headers: J, body: JSON.stringify({ answer: "x" }) }); app.close();
+  const url = database(), run = () => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "copy", "--to", url, "--db", file], { env: { PATH: process.env.PATH ?? "", HOME: dir }, stdin: "ignore" });
+  const first = run(); eq([first.exitCode, /copied 2 runs, 4 events, 1 actions/.test(String(first.stdout))], [0, true], `${first.stdout}${first.stderr}`);
+  const a = openReadOnly(file), { sqlite: b, db } = openDb(url);
+  for (const t of ["runs", "events", "changes", "actions", "audit", "orgs", "users", "memberships", "sources"]) { const rows = (h: typeof a) => (h.query(`select * from ${t}`).all() as object[]).map((r) => JSON.stringify(Object.entries(r).sort())).sort(); eq(rows(b), rows(a), t); }
+  const { audit } = await import(join(CP, "server/audit.ts")); eq(audit(db, { kind: "after.copy", result: "ok" }), true, "a new action is numbered after the copied ones");
+  a.close(); b.close(); const again = run(); eq([again.exitCode, /already holds runs/.test(String(again.stderr))], [1, true], "a second copy"); ok(existsSync(file), "the file stays");
+});
+for (const l of out) console.log(l);
+process.exit(0);

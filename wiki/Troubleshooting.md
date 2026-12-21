@@ -223,7 +223,7 @@ loki control status
    curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" http://localhost:47821/v1/runs
    ```
 
-2. **With `LOKI_TENANCY=1`:** a scoped token made with `loki enterprise token create` also works for the routes its scopes allow (`docs/authorization.md`). Tokens from `loki enterprise token generate` without `LOKI_TENANCY=1` authenticate nothing.
+2. **A scoped token** made with `loki enterprise token create` also works for the routes its scopes allow (`docs/authorization.md`). Old tokens of the `loki_...` kind authenticate nothing.
 
 ### API Connection Refused
 
@@ -367,7 +367,7 @@ loki memory clear patterns
    loki enterprise token list
    ```
 
-3. **Replace it (`LOKI_TENANCY=1`):**
+3. **Replace it:**
    ```bash
    loki enterprise token revoke old-token --org acme
    loki enterprise token create new-token --org acme --role viewer
@@ -388,7 +388,7 @@ loki memory clear patterns
    ```bash
    curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" "http://127.0.0.1:47821/v1/audit?limit=20"
    ```
-   A `loki start` on a laptop is not in this table. Without `LOKI_TENANCY=1` every row's actor is `local`.
+   A `loki start` on a laptop is not in this table.
 
 See [[Audit Logging]].
 

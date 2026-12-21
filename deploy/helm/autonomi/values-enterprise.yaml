@@ -58,8 +58,8 @@ controlplane:
   # in the pod, and no Role (security.rbac.enabled below).
   automountServiceAccountToken: false
 
-  # Organisations, roles and scoped API tokens (LOKI_TENANCY=1). Off unless you
-  # set it. See docs/authentication.md before turning it on.
+  # Organisations, roles and scoped API tokens are on by default; true sets
+  # LOKI_TENANCY=1 as well. See docs/authentication.md.
   tenancy: false
 
   # Control-plane-only security context: read-only root filesystem. The worker

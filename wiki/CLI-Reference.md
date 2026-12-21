@@ -990,7 +990,7 @@ loki projects remove my-saas-app
 
 ### `loki enterprise`
 
-Manage enterprise features: organisations, users and scoped API tokens (with `LOKI_TENANCY=1`). OIDC login is not implemented.
+Organisations, people, roles, sign-in through an identity provider, scoped API tokens, retention and spend caps of the Hub.
 
 ```bash
 loki enterprise [SUBCOMMAND]
@@ -1001,8 +1001,10 @@ loki enterprise [SUBCOMMAND]
 | Command | Description |
 |---------|-------------|
 | `status` | Show enterprise status |
-| `token generate NAME [OPTIONS]` | Without `LOKI_TENANCY=1`: writes `~/.loki/dashboard/tokens.json`, which no server reads |
-| `org`, `user`, `member`, `token create` | With `LOKI_TENANCY=1`: organisations, users, memberships and scoped Control Plane tokens (see `docs/authentication.md`) |
+| `org`, `user`, `member`, `team`, `token` | Organisations, users, memberships and scoped Control Plane tokens (see `docs/authentication.md`) |
+| `sign-in set\|show\|remove ORG` | Sign-in through an identity provider, OIDC or SAML |
+| `retention ORG` | For how many days runs, logs, audit rows and facts are kept |
+| `cap ORG` | What a person or a project may spend in a month |
 | `token list [--all]` | List tokens |
 | `token revoke {ID\|NAME}` | Revoke token |
 | `token delete {ID\|NAME}` | Delete token |
@@ -1014,8 +1016,8 @@ loki enterprise [SUBCOMMAND]
 # Check enterprise feature status
 loki enterprise status
 
-# With LOKI_TENANCY=1: a read-only service token for one organisation (expires in 30 days)
-LOKI_TENANCY=1 loki enterprise token create ci-bot --org acme --role viewer --expires 30
+# A read-only service token for one organisation (expires in 30 days)
+loki enterprise token create ci-bot --org acme --role viewer --expires 30
 
 # List all tokens
 loki enterprise token list

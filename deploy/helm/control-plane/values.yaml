@@ -6,7 +6,14 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
-replicas: 1          # SQLite on one volume: keep at 1
+replicas: 1          # a SQLite file on one volume serves one Hub; more needs database.existingSecret below
+
+# The store of a team: a Postgres database that several Hubs write to at once. Create the Secret yourself:
+#   kubectl create secret generic loki-hub-db --from-literal=LOKI_CONTROL_DB='postgres://user:password@host/database'
+# Empty: a SQLite file on the volume below.
+database:
+  existingSecret: ""
+  key: LOKI_CONTROL_DB
 
 service:
   type: ClusterIP
@@ -25,14 +32,15 @@ ingress:
   host: loki-control.example.com
   tls: []
 
+# With replicas above 1 no pod mounts the claim: the records are in the database, and a claim serves one node.
 persistence:
   enabled: true
   size: 1Gi
   storageClass: ""
   existingClaim: ""
 
-# Off unless set: organisations, roles and scoped API tokens (LOKI_TENANCY=1), and the work queue that
-# `loki queue work` workers lease from (LOKI_QUEUE=control).
+# tenancy: true sets LOKI_TENANCY=1, which is the Hub's own default: organisations, roles and scoped API tokens are on (turn them off with
+# extraEnv LOKI_TENANCY=0). queue: the work queue that `loki queue work` workers lease from (LOKI_QUEUE=control), off unless set.
 tenancy: false
 queue: false
 

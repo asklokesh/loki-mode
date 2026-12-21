@@ -9,7 +9,7 @@
 #     (LOKI_CONTROL_DB=/workspace/.loki/control/control.db) stays on the named
 #     volume `projects`, so it survives restarts and upgrades.
 #   - no new privileges, every capability dropped, uid 1000, CPU and memory caps.
-#   - LOKI_TENANCY passed through from .env (off unless you set it to 1).
+#   - LOKI_TENANCY passed through from .env (organisations are on unless it is 0).
 #   - every switch that turns off nonessential outbound traffic.
 #   - LOKI_IMAGE: point at your private registry, by digest
 #     (registry.example.internal/loki/loki-mode@sha256:...); default is the base image.

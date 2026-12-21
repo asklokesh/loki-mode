@@ -71,7 +71,7 @@ export function mount(ctx: RouteCtx): void {
     const t0 = Date.now();
     const attempt = (): boolean => {
       if (note.status !== "pending") return true;
-      const d = deliverDirection(db, { run: f.run_id, target, lokiDir, runDir }, clean, actorLabel("local"), r.id.slice(0, 64));
+      const d = deliverDirection(db, { run: f.run_id, target, lokiDir, runDir }, clean, actorLabel(), r.id.slice(0, 64));
       if (d.ok) { note.status = "delivered"; note.reason = null; note.run_id = f.run_id; return true; }
       const transient = d.code === "run_not_running" || d.code === "direction_pending";
       if (!transient || Date.now() - t0 > NOTE_TRY_MS) { note.status = "not_delivered"; note.reason = d.error; return true; }

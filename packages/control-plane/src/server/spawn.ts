@@ -280,7 +280,7 @@ export const ISSUE_OF = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100
 /** The child env that points a run at the Hub the click came from (discover.ts HUB_URL_ENV), when that Hub is on a loopback http address, and
  *  (RELEASE C) LOKI_STARTED_BY=hub:<who clicked>, which the run records on run.started (e10ext/runner_report.ts startedBy). */
 export function hubEnv(requestUrl: string | undefined): Record<string, string> {
-  const by = { LOKI_STARTED_BY: `hub:${actorLabel("local").replace(/[^\w@.:-]+/g, "-").slice(0, 60) || "local"}` };
+  const by = { LOKI_STARTED_BY: `hub:${actorLabel().replace(/[^\w@.:-]+/g, "-").slice(0, 60)}` };
   try { const o = new URL(requestUrl ?? "").origin; return isLoopbackHttp(o) ? { [HUB_URL_ENV]: o, ...by } : by; } catch { return by; }
 }
 

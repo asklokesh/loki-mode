@@ -115,8 +115,23 @@ export function runnerIdentity(env: NodeJS.ProcessEnv, kind: RunnerKind, extra: 
  *  backfill to a remote LOKI_CONTROL_URL); rewriting them at send time would read as tampering. So the recorded name is never user@host: it is
  *  LOKI_RUNNER_NAME when the operator set it, else the neutral runner-<6 chars of the id>. The readable name goes only in the unsigned live report to a
  *  loopback Hub (startRunReports), which never leaves the machine. */
-export function recordedRunner(env: NodeJS.ProcessEnv): { runner?: RunnerIdentity; started_by: string } {
-  try { const id = runnerIdentity(env, runnerKind(env), {}, getVersion, null, true); return { ...(id ? { runner: id } : {}), started_by: startedBy(env) }; } catch { return { started_by: startedBy(env) }; }
+export function recordedRunner(env: NodeJS.ProcessEnv, provider = "claude", tty = !!process.stdin.isTTY && !!process.stdout.isTTY): { runner?: RunnerIdentity; started_by: string } & StartFacts {
+  const facts = { started_by: startedBy(env), ...startFacts(env, provider, tty) };
+  try { const id = runnerIdentity(env, runnerKind(env), {}, getVersion, null, true); return { ...(id ? { runner: id } : {}), ...facts }; } catch { return facts; }
+}
+
+/** #850: how the run was started, for run.started only (never the receipt), so a security team can tell a person at a terminal from a job. session: attended
+ *  (a terminal on both stdin and stdout), ci, or unattended. trigger: hub, queue, github:<event>, ci or cli. login_kind: how the model provider is signed in
+ *  to, read from which variable is set, in the order Claude Code reads them; never a value of one. */
+export const SESSIONS = ["attended", "unattended", "ci"] as const, LOGIN_KINDS = ["subscription", "oauth_token", "api_key", "bedrock", "vertex", "foundry"] as const;
+export interface StartFacts { session: (typeof SESSIONS)[number]; trigger: string; login_kind: (typeof LOGIN_KINDS)[number] }
+export function startFacts(env: NodeJS.ProcessEnv, provider: string, tty: boolean): StartFacts {
+  const set = (k: string): boolean => (env[k] ?? "").trim() !== "", on = (k: string): boolean => /^(1|true|yes|on)$/i.test((env[k] ?? "").trim());
+  const ci = on("GITHUB_ACTIONS") || on("CI"), by = startedBy(env), event = /^[a-z_]{1,40}$/.exec(env.GITHUB_EVENT_NAME ?? "")?.[0];
+  const trigger = by.startsWith("hub:") ? "hub" : by.startsWith("queue:") ? "queue" : on("GITHUB_ACTIONS") && event ? `github:${event}` : ci ? "ci" : "cli";
+  const cloud = ([["CLAUDE_CODE_USE_BEDROCK", "bedrock"], ["CLAUDE_CODE_USE_VERTEX", "vertex"], ["CLAUDE_CODE_USE_FOUNDRY", "foundry"]] as const).find(([k]) => on(k))?.[1];
+  const login = provider === "claude" && cloud ? cloud : provider !== "claude" || set("ANTHROPIC_AUTH_TOKEN") || set("ANTHROPIC_API_KEY") ? "api_key" : set("CLAUDE_CODE_OAUTH_TOKEN") ? "oauth_token" : "subscription";
+  return { session: ci ? "ci" : tty ? "attended" : "unattended", trigger, login_kind: login };
 }
 
 /** One POST. Returns the HTTP status, or 0 when nothing answered. Never throws. */

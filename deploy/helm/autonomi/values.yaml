@@ -84,7 +84,7 @@ controlplane:
   automountServiceAccountToken: true
 
   # Organisations, roles and scoped API tokens in the Control Plane store
-  # (LOKI_TENANCY=1, docs/authentication.md). Off unless set.
+  # (docs/authentication.md) are on by default; true sets LOKI_TENANCY=1 as well.
   tenancy: false
 
   # Control-plane-only container securityContext. Empty = use

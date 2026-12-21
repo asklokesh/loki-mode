@@ -13,11 +13,15 @@ import type { Database } from "bun:sqlite";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel, currentActor } from "../actor.ts";
-import { orgRepos } from "../../db/tenancy.ts";
+import { recordAction } from "../audit.ts";
+import { reachedRepos } from "../../db/caps.ts";
+import { dbOf } from "../../db/migrate.ts";
+import { tenantOf } from "../../db/tenancy.ts";
 import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
+import { sameOrigin } from "./session_control.ts";
 import { checkMany, runFlags, type RunOpts } from "../spawn.ts";
 import { resolveRepo } from "../repos.ts";
 import { loadEvents } from "../runs.ts";
@@ -128,8 +132,7 @@ export function startRefOk(ref: string): boolean {
 
 /** One actions row per state change, in the caller's transaction (the same table and shape audit.ts writes for owner actions). */
 function record(sqlite: Database, at: string, kind: string, id: string, result: string, detail: Record<string, unknown>): void {
-  sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values (?, ?, ?, ?, ?, ?)")
-    .run(at, actorLabel("local"), `queue.${kind}`, id, result, clip(redactSecrets(JSON.stringify(detail)), 2000));
+  recordAction(sqlite, { ts: at, kind: `queue.${kind}`, target: id, result, detail: redactSecrets(JSON.stringify(detail)) });
 }
 
 // F4 (#828): the Hub's queue settings, a global halt and caps on open (queued plus leased) items, global or per organisation. Kept as rows of the
@@ -163,14 +166,13 @@ export function setQueueSettings(sqlite: Database, b: Record<string, unknown>, o
     const halted = b.halt === undefined ? cur.halted : (b.halt as boolean);
     const reason = !halted ? null : typeof b.reason === "string" ? b.reason : b.halt === undefined ? cur.reason : null;
     const next = { halted, reason, max_open: cap === undefined ? cur.max_open : cap };
-    sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values (?, ?, ?, ?, ?, ?)")
-      .run(now, actorLabel("local"), SETTINGS_KIND, target, "ok", clip(redactSecrets(JSON.stringify(next)), 2000));
+    recordAction(sqlite, { ts: now, kind: SETTINGS_KIND, target, result: "ok", detail: redactSecrets(JSON.stringify(next)), org });
     out = { status: 200, body: { target, settings: queueSettings(sqlite, target) } };
   }).immediate();
   return out;
 }
-/** The 429 for an enqueue over a stored cap, or null. The global cap counts every open item; with tenancy on, each organisation holding the item's
- *  repository (project_repos) is checked against its own cap over the open items of its repositories. Called inside the enqueue transaction. */
+/** The 429 for an enqueue over a stored cap, or null. The global cap counts every open item; with tenancy on, the organisation the item's
+ *  repository belongs to is checked against its own cap over its open items. Called inside the enqueue transaction. */
 function capRefusal(sqlite: Database, repo: string | null): QueueResult | null {
   const g = queueSettings(sqlite, "*");
   if (g.max_open !== null) {
@@ -178,14 +180,10 @@ function capRefusal(sqlite: Database, repo: string | null): QueueResult | null {
     if (n >= g.max_open) return { status: 429, body: { error: `the Hub caps open queue items at ${g.max_open} and ${n} are open; retry when some finish`, code: "queue_quota", max_open: g.max_open } };
   }
   if (repo === null || !tenancyOn(process.env)) return null;
-  const orgIds = (sqlite.query("select distinct org_id from project_repos where lower(repo) = ?").all(repo) as { org_id: string }[]).map((r) => r.org_id);
-  for (const org of orgIds) {
-    const c = queueSettings(sqlite, org);
-    if (c.max_open === null) continue;
-    const n = (sqlite.query(`select count(*) n from queue_items where state in ${OPEN} and repo in (select lower(repo) from project_repos where org_id = ?)`).get(org) as { n: number }).n;
-    if (n >= c.max_open) return { status: 429, body: { error: `organisation ${org} caps open queue items at ${c.max_open} and ${n} are open; retry when some finish`, code: "queue_quota", org, max_open: c.max_open } };
-  }
-  return null;
+  const org = tenantOf(dbOf(sqlite), repo), max = org ? queueSettings(sqlite, org).max_open : null;
+  if (max === null) return null;
+  const n = (sqlite.query(`select count(*) n from queue_items where state in ${OPEN} and org_id = ?`).get(org) as { n: number }).n;
+  return n < max ? null : { status: 429, body: { error: `organisation ${org} caps open queue items at ${max} and ${n} are open; retry when some finish`, code: "queue_quota", org, max_open: max } };
 }
 
 export type EnqueueIn = { kind?: unknown; ref?: unknown; repo?: unknown; request?: unknown; dedupe_key?: unknown; priority?: unknown; max_attempts?: unknown };
@@ -194,14 +192,18 @@ const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400
 
 /** Enqueue one item. Idempotent on dedupe_key while an item with that key is open (200 with deduped true; a different kind, ref or repo under the
  *  same key is a 409). Refused with 429 when the open items reach maxOpen. Finished items older than the retention are removed here, 100 at a time. */
-export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string } } = {}): QueueResult {
+export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string }; /** #860: the organisation of the token that asked; its repositories only */ org?: string | null } = {}): QueueResult {
   const lim = o.limits ?? queueLimits();
   if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || (b.kind === "task" && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}${b.kind === "task" ? " (a task item is queued only by its campaign)" : ""}`);
   if (typeof b.ref !== "string" || b.ref.trim() === "" || b.ref.length > 2000) return bad("ref must be a non-empty string of at most 2000 characters");
   const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
+  if (o.org && (!repo || tenantOf(dbOf(sqlite), repo) !== o.org)) return { status: 403, body: { error: `this token may start work only for organisation ${o.org}'s repositories`, code: "repo_not_in_org" } };
   if (repo === undefined) return bad("repo must be owner/repo or null");
-  const request = b.request === undefined ? {} : b.request;
-  if (request === null || typeof request !== "object" || Array.isArray(request)) return bad("request must be a JSON object");
+  if (b.request !== undefined && (b.request === null || typeof b.request !== "object" || Array.isArray(b.request))) return bad("request must be a JSON object");
+  const request: Record<string, unknown> = { ...(b.request as Record<string, unknown> | undefined) }, asking = currentActor();
+  // #862: the signed-in person who asked, said by the Hub and never by the request; the worker's run is theirs, so it counts toward their spend cap
+  delete request.by;
+  if (asking?.kind === "user" && asking.userId) request.by = asking.userId;
   const sk = secretKey(request);
   if (sk) return bad(`request field '${sk}' looks like a credential or a reply address; the queue never stores one`, "secret_refused");
   const requestText = JSON.stringify(request);
@@ -268,19 +270,19 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   }
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
-    // Retention first, so a refused enqueue (a replay, a conflict, a full queue) still removes old rows (review N1): finished items and the queue's
-    // own actions rows older than LOKI_QUEUE_RETENTION_DAYS, 100 of each per enqueue (indexed on state and finished_at, and on ts).
+    // Retention first, so a refused enqueue (a replay, a conflict, a full queue) still removes old rows (review N1): finished items
+    // older than LOKI_QUEUE_RETENTION_DAYS, 100 per enqueue (indexed on state and finished_at). The audit rows of the queue are the admin's to keep or
+    // prune like every other (#992, db/prune.ts applyRetention).
     const cutoff = new Date(Date.parse(now) - lim.retentionDays * 86_400_000).toISOString();
     sqlite.query(`delete from queue_items where id in (select id from queue_items where state in ${TERMINAL} and finished_at < ? limit 100)`).run(cutoff);
-    sqlite.query("delete from actions where id in (select id from actions where ts < ? and kind like 'queue.%' limit 100)").run(cutoff);
     // review M3: the dedupe key is the caller's idempotency key for one item. It is remembered for finished items too, for as long as the row is
     // kept (LOKI_QUEUE_RETENTION_DAYS), so a replayed enqueue of an item that already ran answers with that item and creates nothing.
     if (key) {
-      const have = sqlite.query("select * from queue_items where dedupe_key = ? order by rowid desc limit 1").get(key) as Row | null;
+      const have = sqlite.query("select * from queue_items where dedupe_key = ? order by rowid desc limit 1").get(key) as (Row & { org_id: string | null }) | null;
       if (have) {
         out = have.kind === kind && have.ref === ref && have.repo === repo
           ? { status: 200, body: { item: itemOut(have), deduped: true } }
-          : { status: 409, body: { error: "an item already holds this dedupe_key with a different kind, ref or repo", code: "dedupe_conflict", item: itemOut(have) } };
+          : { status: 409, body: { error: "an item already holds this dedupe_key with a different kind, ref or repo", code: "dedupe_conflict", ...(o.org && have.org_id !== o.org ? {} : { item: itemOut(have) }) } }; // another organisation's item is not shown
         return;
       }
     }
@@ -296,8 +298,8 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     const id = `q-${randomUUID()}`;
     const joined = handedOver ? (request as { resume: { change_id?: string } }).resume.change_id : undefined;
     const changeId = o.internal ? o.internal.changeId : joined ? joined : kind === "part" ? (request as { change_id: string }).change_id /* a part joins its program's change */ : changeIdFor({ issueRef: ref, originRepo: repo, runId: id });
-    sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at)
-      values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?)`).run(id, kind, repo, ref, requestText, changeId, key, priority, maxAttempts, now, now);
+    sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at, org_id)
+      values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?)`).run(id, kind, repo, ref, requestText, changeId, key, priority, maxAttempts, now, now, tenantOf(dbOf(sqlite), repo));
     record(sqlite, now, "enqueue", id, "ok", { kind, ref: clip(ref, 300), repo, dedupe_key: key });
     out = { status: 201, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row), deduped: false } };
   }).immediate();
@@ -324,8 +326,8 @@ export type LeaseIn = { owner?: unknown; kinds?: unknown; repo?: unknown; lease_
 /** Lease the next item: highest priority, then oldest. One immediate transaction: expired leases are swept, the overall and per-repository caps are
  *  counted, and the item is taken, so no two callers can pass a cap together or take one item. `repo` present (a string or null) limits the lease
  *  to that repository's items (null: items with no repository); absent, any repository. Nothing to take is a 200 with item null and the reason. */
-// #828: orgRepos, when given, limits the pick to those repositories (a worker token's organisation's; an empty list leases nothing).
-export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: QueueLimits; orgRepos?: string[] } = {}): QueueResult {
+// #828: org, when given, limits the pick to that organisation's items (a worker token's; org_id, #991).
+export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: QueueLimits; org?: string } = {}): QueueResult {
   const lim = o.limits ?? queueLimits();
   if (typeof b.owner !== "string" || b.owner.trim() === "" || b.owner.length > 200) return bad("owner must be a non-empty string of at most 200 characters");
   const kinds = b.kinds === undefined ? [...DEFAULT_LEASE_KINDS] : Array.isArray(b.kinds) && b.kinds.length > 0 && b.kinds.every((k) => (KINDS as readonly string[]).includes(k as string)) ? (b.kinds as string[]) : null;
@@ -347,16 +349,20 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     const active = (sqlite.query("select count(*) n from queue_items where state = 'leased'").get() as { n: number }).n;
     if (active >= lim.maxActive) { out = { status: 200, body: { item: null, reason: "limit_total", active, max_active: lim.maxActive } }; return; }
     const full = (sqlite.query("select repo from queue_items where state = 'leased' and repo is not null group by repo having count(*) >= ?").all(lim.maxActivePerRepo) as { repo: string }[]).map((r) => r.repo);
+    const capped = reachedRepos(sqlite, t); // #862: work of a project that has spent its month waits in the queue
+    if (hasRepo && repo !== null && capped.includes(repo)) { out = { status: 200, body: { item: null, reason: "spend_cap", repo } }; return; }
     if (hasRepo && repo !== null && full.includes(repo)) { out = { status: 200, body: { item: null, reason: "limit_repo", repo, max_active_per_repo: lim.maxActivePerRepo } }; return; }
+    const notCapped = capped.length ? ` and (repo is null or repo not in (${capped.map(() => "?").join(", ")}))` : "";
     const kindIn = kinds.map(() => "?").join(", "), fullIn = full.map(() => "?").join(", ");
     const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && !hasRepo ? [`(repo is null or repo not in (${fullIn}))`] : []),
-      ...(o.orgRepos ? [o.orgRepos.length ? `repo in (${o.orgRepos.map(() => "?").join(", ")})` : "0"] : []),
+      ...(notCapped ? [notCapped.replace(" and ", "")] : []),
+      ...(o.org !== undefined ? ["org_id = ?"] : []),
       DEFERRED_UNTIL]; // F5 (#828): an item handed back for a provider wait is not leased before its not_before
-    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...(o.orgRepos ?? []), now];
+    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...capped, ...(o.org !== undefined ? [o.org] : []), now];
     const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
     if (!pick) {
-      const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []));
-      out = { status: 200, body: { item: null, reason: waiting ? "limit_repo" : "empty" } };
+      const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""}${notCapped} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...capped);
+      out = { status: 200, body: { item: null, reason: waiting ? "limit_repo" : capped.length ? "spend_cap" : "empty" } };
       return;
     }
     const token = randomBytes(24).toString("base64url"), expires = new Date(t.getTime() + secs * 1000).toISOString();
@@ -460,9 +466,12 @@ export function release(sqlite: Database, id: string, b: { lease_token?: unknown
   return out;
 }
 
-/** Who stops an item: the request's own {by, from} (chat, the tracker and the command line name the person; every caller here is the owner), else this
- *  request's actor from the Hub. */
-export const stopOf = (b: unknown): StopOrder => stopOrderOf(b) ?? { by: actorLabel("local"), from: "hub" };
+/** Who stops an item: the request's own {by, from} when it comes with the owner's token (chat, the tracker and the command line hold it and name the
+ *  person), else this request's actor from the Hub. A person or service with a token of its own is always recorded as itself (#860). */
+export const stopOf = (b: unknown): StopOrder => {
+  const caller = currentActor();
+  return (!caller || caller.kind === "owner" ? stopOrderOf(b) : null) ?? { by: actorLabel(), from: "hub" };
+};
 /** Cancel a queued or leased item (a leased one's worker learns at its next heartbeat, 409 lease_lost, and stops its run). 409 when finished. The item's
  *  result keeps who stopped it and from where. */
 export function cancel(sqlite: Database, id: string, o: { now?: Date; stop?: StopOrder } = {}): QueueResult {
@@ -481,7 +490,7 @@ export function cancel(sqlite: Database, id: string, o: { now?: Date; stop?: Sto
   return out;
 }
 
-export interface ListQuery { state?: string; kind?: string; repo?: string; ref?: string; dedupe_key?: string; limit?: number; cursor?: string }
+export interface ListQuery { /** a token's organisation */ org?: string; state?: string; kind?: string; repo?: string; ref?: string; dedupe_key?: string; limit?: number; cursor?: string }
 /** A page of items, newest first (at most 200), with the total and an opaque offset cursor, as GET /v1/runs. Each filter is one indexed column. */
 export function listItems(sqlite: Database, q: ListQuery): QueueResult {
   const states = q.state ? q.state.split(",").map((s) => s.trim()).filter(Boolean) : [];
@@ -490,6 +499,7 @@ export function listItems(sqlite: Database, q: ListQuery): QueueResult {
   const offset = Math.min(Math.max(Number.parseInt(q.cursor ?? "0", 10) || 0, 0), 1_000_000_000);
   const where: string[] = [], args: (string | number)[] = [];
   if (states.length) { where.push(`state in (${states.map(() => "?").join(", ")})`); args.push(...states); }
+  if (q.org !== undefined) { where.push("org_id = ?"); args.push(q.org); }
   if (q.kind) { where.push("kind = ?"); args.push(q.kind); }
   if (q.repo) { where.push("repo = ?"); args.push(normRepo(q.repo)); }
   if (q.ref) { where.push("ref = ?"); args.push(q.ref); }
@@ -514,14 +524,14 @@ export function queueGuard(ctx: RouteCtx, what: string) {
   if (!ctx.queue || !ctx.sqlite) return null;
   // Mounted as /v1/start is (review M1): on a loopback bind only loopback requests (the socket peer and the Host) from a loopback page or a
   // non-browser client, and a JSON body on every POST, so no web page open on this machine can queue work. On any other bind only with the owner
-  // token (the bearer guard enforces it) and never from a browser (an Origin header is refused); with no token the queue is not mounted at all.
+  // token or a scoped one (the bearer guard enforces it), from no page but this Hub's own; with no token the queue is not mounted at all.
   const loopback = ctx.act === ctx.app;
   if (!loopback && !ctx.token) { process.stderr.write(`loki-control: the ${what} ${what === "work queue" ? "is" : "routes are"} not mounted: a non-loopback bind needs LOKI_CONTROL_TOKEN\n`); return null; }
   const app = loopback ? ctx.act : ctx.app;
   const refusal = (c: GuardC): string | null => {
     if (loopback && (!ctx.peerIsLoopback(c as never) || !isLoopbackHost(c.req.header("host")))) return "loopback requests only";
     const origin = c.req.header("origin");
-    if (loopback ? !originOk(origin) : origin !== undefined) return "origin not allowed";
+    if (loopback ? !originOk(origin) : !sameOrigin(c)) return "origin not allowed";
     if (c.req.method === "POST" && !(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return "content-type must be application/json";
     return null;
   };
@@ -553,24 +563,19 @@ export function mount(ctx: RouteCtx): void {
   const g = queueGuard(ctx, "work queue");
   if (!g) return;
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
-  // #828: an intake token (queue:enqueue) enqueues only for its own organisation's repositories; the owner enqueues for any. The open-item caps
-  // apply to both alike (enqueue); the halt stops leasing, not enqueueing, for both.
-  const scopedOrg = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
+  const scoped = askingOrg;
+  // #828, #860: a token enqueues only for its own organisation's repositories (enqueue checks it), the owner for any. The open-item caps apply to all
+  // alike; the halt stops leasing, not enqueueing. A token reads and cancels its organisation's items only.
+  const itemHere = (id: string): Row | null => { const r = sqlite.query("select * from queue_items where id = ?").get(id) as (Row & { org_id: string | null }) | null, org = scoped(); return r && (org === null || r.org_id === org) ? r : null; };
   app.post("/v1/queue/items", async (c) => send(c, await guard(c, (b) => {
-    const org = scopedOrg();
-    if (org !== null) {
-      const repo = typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : null;
-      if (repo === null || !orgRepos(ctx.db, org).includes(repo)) return { status: 403, body: { error: `this token may enqueue only for organisation ${org}'s repositories`, code: "repo_not_in_org" } };
-    }
-    return enqueue(sqlite, b);
+    return enqueue(sqlite, b, { org: askingOrg() });
   })));
-  app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
+  app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { org: scoped() ?? undefined, state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
   app.get("/v1/queue/items/:id", async (c) => send(c, await guard(c, () => {
-    const r = sqlite.query("select * from queue_items where id = ?").get(c.req.param("id")) as Row | null;
+    const r = itemHere(c.req.param("id"));
     return r ? { status: 200, body: { item: itemOut(r), view: itemView(sqlite, r) } } : { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
   })));
   // #828: a scoped token (queue:stats, an autoscaler) gets depth only: queued, leased and the halt; the owner gets the full body
-  const scoped = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
   app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => {
     const s = queueStats(sqlite), halted = queueSettings(sqlite).halted;
     const st = s.body.states as Record<string, number>;
@@ -586,12 +591,12 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/queue/settings", async (c) => send(c, await guard(c, () => { const org = c.req.query("org"); return { status: 200, body: { settings: queueSettings(sqlite), ...(org ? { org: queueSettings(sqlite, org) } : {}) } }; })));
   app.post("/v1/queue/settings", async (c) => send(c, await guard(c, (b) => setQueueSettings(sqlite, b))));
   // #828: a worker token leases only items of its organisation's repositories; the owner leases any
-  app.post("/v1/queue/lease", async (c) => send(c, await guard(c, (b) => { const org = scoped(); return lease(sqlite, b, org === null ? {} : { orgRepos: orgRepos(ctx.db, org) }); })));
+  app.post("/v1/queue/lease", async (c) => send(c, await guard(c, (b) => { const org = scoped(); return lease(sqlite, b, org === null ? {} : { org }); })));
   app.post("/v1/queue/items/:id/heartbeat", async (c) => send(c, await guard(c, (b) => heartbeat(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/complete", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "complete", b))));
   app.post("/v1/queue/items/:id/fail", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "fail", b))));
   app.post("/v1/queue/items/:id/release", async (c) => send(c, await guard(c, (b) => release(sqlite, c.req.param("id"), b))));
-  app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, (b) => cancel(sqlite, c.req.param("id"), { stop: stopOf(b) }))));
+  app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, (b) => (itemHere(c.req.param("id")) ? cancel(sqlite, c.req.param("id"), { stop: stopOf(b) }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
   // HUB-QUEUE: on a non-loopback Hub the start actions exist only as enqueues (the loopback router that spawns is never registered there), behind the
   // same guard as the queue: the owner token (tokenGuard; auth.ts declares each `machine`, so a scoped token gets 403), no browser Origin, JSON only.
   if (app === ctx.app && ctx.act !== ctx.app) {
@@ -641,6 +646,9 @@ export function runnersHeard(sqlite: Database, now: Date = new Date(), env: Reco
   return { last_heard_at: last, quiet_min: quietMin, quiet, sentence: !quiet ? null : last === null ? "No runner has reported to this Hub yet, so queued work waits until one starts (loki queue work)." : `No runner has reported in ${quietMin} minutes, so queued work may be waiting for one.` };
 }
 
+/** The organisation of the token this request carries, or null for the owner (and outside a request). */
+const askingOrg = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
+
 /** One start item from a Hub click. Only the options the user set are carried, each checked as the start route checks it (runFlags); a cost cap
  *  the user did not set is never added. A retry passes the change id of the run it retries, so the new run joins the same change. */
 export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOpts; via: string; from_run?: string; changeId?: string | null }): QueueResult {
@@ -656,7 +664,7 @@ export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOp
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   if (s.from_run) request.from_run = s.from_run;
   const repo = normRepo(m[1]!);
-  return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, s.changeId ? { internal: { changeId: s.changeId } } : {});
+  return enqueue(sqlite, { kind: "start", ref: `${repo}#${m[2]}`, repo, request }, { org: askingOrg(), ...(s.changeId ? { internal: { changeId: s.changeId } } : {}) });
 }
 
 /** GAP-PODS: a brief (text) start from the Hub as a queue item of the GitHub repository it names (owner/name). The options are checked as for an issue. */
@@ -673,7 +681,7 @@ export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: stri
   if (fl.budget) request.budget = fl.budget;
   if (fl.roleArgs.length) request.roles = Object.fromEntries(Object.entries(o.roles as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== ""));
   const repo = normRepo(s.repo);
-  return enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request });
+  return enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request }, { org: askingOrg() });
 }
 
 /** The click's answer for an enqueue: 200 {ok, state: "queued", queued: true, item_id, poll, item: itemView, deduped, ...extra}, else the refusal. */
