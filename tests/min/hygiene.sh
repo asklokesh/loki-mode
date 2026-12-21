@@ -469,4 +469,50 @@ for m in $(grep -ohE '(from|import) dashboard\.[a-z_]+' "$ROOT"/autonomy/loki "$
 done
 [ -z "$imp_bad" ] && ok "every dashboard module the bash CLI imports exists" || bad "the bash CLI imports a module that is not in the tree:$imp_bad"
 
+
+# The launch page (docs/launch.html, #921): it says what the plan fixes, claims nothing on the not-claimed list, and stays a marked draft while a number or a
+# recording is owed. Planted defects (each seen red on this leg): "certified" added to a sentence outside the not-claimed list; "robots" removed with parts owed;
+# data-lead="app" while the app gate count is owed; 25.9% changed to 26%.
+lp="$(python3 -I - "$ROOT/docs/launch.html" <<'PY'
+import re, sys
+raw = open(sys.argv[1], encoding="utf-8").read()
+page = re.sub(r"<!--.*?-->|<style>.*?</style>", " ", raw, flags=re.S)
+not_claimed = re.search(r'<section id="not-claimed">.*?</section>', page, re.S)
+text = lambda h: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h)).strip()
+bad, whole = [], text(page)
+need = ["Describe it. Loki builds it, puts it live, and proves every line works.", "Loki shows exactly what it ran, before and after, and what would prove the rest", "Using Loki on your own machine is free",
+        "This is a preview, not production", "Nothing here is certified", "under 25.9%", "under 4.9%", '"Works with Loki" means', "Before real people use a preview"]
+bad += ["missing: " + n for n in need if n not in whole]
+left = re.sub(r'<section id="not-claimed">.*?</section>', " ", page, flags=re.S)
+for w in (r"better than", r"cheaper", r"certified", r"supported", r"production-ready", r"company", r"organi[sz]ation", r"transform", r"no engineering team", r"guarantee", r"any model"):
+    for m in re.finditer(w, text(left), re.I):
+        around = text(left)[max(0, m.start() - 60):m.end() + 60]
+        if w == "company" and "Whoever answers for data in your company" in around:
+            continue
+        bad.append("claims or hints: " + around)
+if not not_claimed or len(re.findall("<li>", not_claimed.group(0))) < 5:
+    bad.append("the not-claimed list is gone or short")
+owed = re.findall(r'data-owed="([^"]+)"', page)
+draft = "Draft, not published." in whole and 'content="noindex"' in raw
+if owed and not draft:
+    bad.append("parts are owed (%d) and the page is not marked as a draft" % len(owed))
+if any("app" in o for o in owed) and '<body data-lead="app"' in raw:
+    bad.append("the app flow leads while its gate or recording is owed")
+print("ok %d" % len(owed) if not bad else "; ".join(bad))
+PY
+)"
+case "$lp" in "ok "*) ok "launch page: it says what it must, claims nothing on the not-claimed list, and ${lp#ok } parts still owed keep it a draft" ;; *) bad "launch page: $lp" ;; esac
+
+# The demand test (#926): its signals, thresholds and reading day are in the prediction file, as counts, before launch day.
+dm="$(python3 -I - "$ROOT/benchmarks/sets/PREDICTIONS.json" <<'PY'
+import datetime as dt, json, sys
+g = [x for x in json.load(open(sys.argv[1]))["gates"] if x.get("gate") == "demand"]
+ok = len(g) == 1 and len(g[0]["bars"]) >= 3 and all(isinstance(b.get("min"), int) and b["min"] > 0 for b in g[0]["bars"].values()) and set(g[0]["how_counted"]) == set(g[0]["bars"]) \
+    and (dt.date.fromisoformat(g[0]["read_on"]) - dt.date.fromisoformat(g[0]["launch_day"])).days == 28 and "Company" in g[0]["decides"]
+print("ok" if ok else "incomplete")
+PY
+)"
+[ "$dm" = ok ] && (cd "$ROOT" && printf '{"company_inquiries": 6}' > "$T/demand.json" && python3 -I benchmarks/sets/custody.py report --set demand-after-launch --counts "$T/demand.json" | grep -q "company_inquiries: bar >= 5, result 6 -> within the bar") \
+    && ok "demand test: signals, thresholds as counts, how each is counted and the reading day are in the prediction file, and custody.py report reads the result against them" || bad "demand test: $dm"
+
 finish

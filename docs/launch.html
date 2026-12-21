@@ -1,0 +1,124 @@
+<!doctype html>
+<!--
+  The launch page (issue 921). It is a draft until no element carries data-owed: each such element is a count or a recording that has not been made yet.
+  Fill one only from its finished run, with the count, the size and the bound, never with a round number or a word like "most".
+  data-lead on <body> picks the flow that leads. It is "issue" until the app gate has passed; "app" puts the idea flow and its line first.
+  tests/min/hygiene.sh holds the page to its rules: what it must say, what it must not claim, and the draft mark while anything is owed.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Loki Mode</title>
+<style>
+  :root { --ink: #18181b; --soft: #52525b; --line: #d4d4d8; --mark: #5b4eea; --owed: #fef3c7; }
+  body { margin: 0; color: var(--ink); background: #fff; font: 17px/1.6 system-ui, sans-serif; }
+  main { display: flex; flex-direction: column; max-width: 46rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+  h1 { font-size: 2.2rem; line-height: 1.2; margin: 1rem 0 .5rem; }
+  h2 { font-size: 1.35rem; margin: 2.5rem 0 .5rem; }
+  p, ul, table { margin: .5rem 0; }
+  a { color: var(--mark); }
+  pre { background: #f4f4f5; padding: .8rem 1rem; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); padding: .5rem .5rem .5rem 0; }
+  .soft { color: var(--soft); }
+  .draft { border: 2px solid #b45309; padding: .6rem 1rem; }
+  [data-owed] { background: var(--owed); padding: 0 .25rem; }
+  .app-lead, .issue-lead { display: none; }
+  [data-lead="app"] .app-lead, [data-lead="issue"] .issue-lead { display: block; }
+  header { order: 1; } #issue { order: 2; } #app { order: 3; } main > section, main > footer { order: 4; }
+  [data-lead="app"] #app { order: 2; } [data-lead="app"] #issue { order: 3; }
+</style>
+</head>
+<body data-lead="issue">
+<main>
+
+<header>
+  <p class="draft"><strong>Draft, not published.</strong> The marked parts wait for runs that have not finished.</p>
+  <div class="app-lead">
+    <h1>Describe it. Loki builds it, puts it live, and proves every line works.</h1>
+    <p>Or point it at an issue in your repository. On Claude, or on another model through opencode.</p>
+  </div>
+  <div class="issue-lead">
+    <h1>Loki shows exactly what it ran, before and after, and what would prove the rest.</h1>
+    <p>Point it at an issue in your repository. On Claude, or on another model through opencode.</p>
+  </div>
+  <p>Already have an agent? Loki proves its work too: <code>loki verify-pr owner/repo#123</code>.</p>
+  <pre>npm install -g loki-mode
+loki doctor --fix
+loki start owner/repo#123</pre>
+  <p class="soft">Using Loki on your own machine is free. You pay your model provider for the model, and every run prints what it cost.</p>
+</header>
+
+<section id="issue">
+  <h2>From an issue to a pull request with its proof</h2>
+  <p>Loki reads the issue, writes the change, and runs tests on the code as it was and on the code as it is now. The pull request says which lines of the issue are shown, by which test, and which are not.</p>
+  <p>The whole run, uncut, with what it cost at each step: <span data-owed="recording of the issue flow, with its cost lines">not recorded yet</span></p>
+</section>
+
+<section id="app">
+  <h2>From an idea to a live preview</h2>
+  <pre>loki start "a booking page for a dog groomer" --deploy --destination preview</pre>
+  <p>Loki builds the app and puts it at a live link with its own empty database. A session that did not build the app writes a script for each line you asked for, and the scripts run again on the live link.</p>
+  <p>This is a preview, not production. A preview of a build that is not proven says so on its own page: "preview of an unproven build".</p>
+  <p>The whole run, uncut, with what it cost at each step: <span data-owed="recording of the app flow, with its cost lines">not recorded yet</span></p>
+</section>
+
+<section id="labels">
+  <h2>What the labels mean</h2>
+  <table>
+    <tr><th>VERIFIED</th><td>Every line asked for has a check that ran, and failed without the change.</td></tr>
+    <tr><th>TESTED</th><td>Every line has a check that passed. Something is left for a person, and it is named.</td></tr>
+    <tr><th>NOT PROVEN</th><td>The work is there. What would prove it is written down.</td></tr>
+    <tr><th>FAILED</th><td>A check failed because of the change, or the run did not finish the work.</td></tr>
+  </table>
+</section>
+
+<section id="counts">
+  <h2>What we measured, and how sure it is</h2>
+  <p>Counts, not percentages rounded up. The bars were written down before the runs, in <a href="https://github.com/asklokesh/loki-mode/blob/main/benchmarks/sets/PREDICTIONS.json">a public file</a>.</p>
+  <table>
+    <tr><th>Question</th><th>Result</th><th>What the size allows us to say</th></tr>
+    <tr><td>Of 60 wrong changes, how many did Loki label VERIFIED?</td><td><span data-owed="C1 false VERIFIED count">not run yet</span></td><td>0 of 60 would mean the true rate is under 4.9%, with 95% confidence.</td></tr>
+    <tr><td>Of 60 correct changes, how many did it label VERIFIED, and how many did it wrongly hold?</td><td><span data-owed="C1 yield and wrong holds">not run yet</span></td><td>The floor is written before the run.</td></tr>
+    <tr><td>Of 10 apps with one line broken on purpose, how many did it label VERIFIED?</td><td><span data-owed="app gate count">not run yet</span></td><td>0 of 10 would only mean the true rate is under 25.9%. Ten is a small set.</td></tr>
+    <tr><td>On 40 public pull requests we did not write, which labels came out?</td><td>TESTED: <span data-owed="R1 share of TESTED">not run yet</span>; NOT PROVEN: <span data-owed="R1 share of NOT PROVEN">not run yet</span></td><td>These two are common. We print them because you will see them.</td></tr>
+  </table>
+  <h3>Which agents and models</h3>
+  <p>"Works with Loki" means that Loki's adapter for it passed our conformance cases: <span data-owed="adapters that passed conformance">none has a finished run yet</span></p>
+  <p>The same tasks by each agent and model alone, and with Loki, each with its interval: <span data-owed="A0 matrix with intervals">not run yet</span>. The table describes what happened. It is too small to rank them.</p>
+</section>
+
+<section id="not-claimed">
+  <h2>What we do not claim</h2>
+  <ul>
+    <li>That Loki is better or cheaper than another product, or than an agent used by itself.</li>
+    <li>That it deploys to production. It makes previews.</li>
+    <li>That it knows your organisation, finishes goals that take weeks, or transforms an old system.</li>
+    <li>That it is ready for a company, or certified for anything. Nothing here is certified.</li>
+    <li>That a VERIFIED change has no bugs. It shows which checks ran, and what they checked.</li>
+  </ul>
+</section>
+
+<section id="approve">
+  <h2>Before real people use a preview</h2>
+  <p>Someone has to say yes to each of these. Loki cannot do it for them.</p>
+  <table>
+    <tr><th>Who</th><th>What they approve</th></tr>
+    <tr><td>The person who owns the product</td><td>That it does what was meant, and that it is worth releasing.</td></tr>
+    <tr><td>An engineer</td><td>Sign-in, who can see what, payments, and how the app is run, watched and restored.</td></tr>
+    <tr><td>Whoever answers for data in your company</td><td>Personal data: what is kept, where, for how long, and who may read it.</td></tr>
+    <tr><td>Whoever holds the hosting and database accounts</td><td>The cost, and moving from the preview to accounts of your own.</td></tr>
+  </table>
+  <p>A preview's database is deleted with it. Do not put real customer data in one.</p>
+</section>
+
+<footer>
+  <h2>If a label is wrong</h2>
+  <p>A wrong change that Loki labelled VERIFIED is the worst thing it can do. <a href="https://github.com/asklokesh/loki-mode/issues/new">Tell us</a>, with the pull request or the receipt.</p>
+</footer>
+
+</main>
+</body>
+</html>
