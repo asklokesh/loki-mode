@@ -137,6 +137,9 @@ export const planMode = (env = process.env): "auto" | "always" | "never" =>
   knob(env.LOKI_E10_PLAN, ["0", "off", "never", "false"]) ? "never" : knob(env.LOKI_E10_PLAN, ["1", "on", "always", "true"]) ? "always" : "auto";
 /** EVAL-2026-11-05-3: the single-attempt Wall session lost to no Wall (merge-ready 9/20 vs 11/20, 1 false VERIFIED vs 0, higher cost per merge-ready), so it is OFF unless LOKI_E10_WALL=1/on/true opts in. The code stays reachable for a parallel-attempt selector. */
 export const wallEnabled = (env = process.env): boolean => knob(env.LOKI_E10_WALL, ["1", "on", "true"]) || (cascadeV0On(env) && !knob(env.LOKI_E10_WALL, ["0", "off", "false"])); // CASCADE-V0: the oracle needs the Wall
+/** LOKI_E10_WALL=blind or blind2 (#939): no Wall before the build; after the run has ended, label definition version 2 is measured beside the sealed label with one
+ *  or two blind test writers (engine10/label_v2.ts). 0 for every other value, so nothing changes unless it is asked for. */
+export const blindWritersAfterRun = (env = process.env): 0 | 1 | 2 => (knob(env.LOKI_E10_WALL, ["blind"]) ? 1 : knob(env.LOKI_E10_WALL, ["blind2"]) ? 2 : 0);
 /** W1-S3: Wall session cap, 90s small / 180s normal; LOKI_E10_WALL_LIMIT_S overrides at any size (garbage, zero or negative falls back). */
 export const wallLimitS = (size: TaskSize, env = process.env): number => {
   const raw = env.LOKI_E10_WALL_LIMIT_S, n = Number(raw), dflt = size === "small" ? 90 : 180;

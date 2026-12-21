@@ -1,19 +1,22 @@
 // Label definition version 2 (#935 to #939), measured beside version 1 and gating nothing. New file: seal.ts decides version 1 inside a run; this runs after a
 // run has ended, on its two commits, and writes its own statement. Nothing here is loaded by a run that did not ask for it, so a default run's label, receipt
 // and output are what they were. LABEL_DEFINITION_VERSION (types.ts) stays 1 until gate C2 has passed (benchmarks/sets/custody.py check holds that).
-//   loki verify [run] --label-version 2 [--writers 2] [--fresh] [--json]
+//   loki verify [run] --label-version 2 [--writers 2] [--fresh] [--json]     a finished run
+//   LOKI_E10_WALL=blind (or blind2) loki start ...                           each run, right after it ended
 // A line is shown when a test its author did not write fails three times before the change on the same assertion, passes three times after it in fixed and in
 // shuffled order, and fails on an assertion again when the change is taken back. The statement and the tests are kept in ~/.loki/blind, never in the checkout:
 // no build session may read them.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { capMeter, resolveCap } from "../e10ext/budget_cap.ts";
 import { isProofSidePath } from "../features/runner_config.ts";
 import { loadProjectApi } from "../project_model/resolve.ts";
 import { UNMETERED } from "../providers/provider_cost.ts";
 import { resolveRunProvider } from "../runner/state.ts";
+import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
 import { NO_STUB_LANGUAGE, type Stub, stubLanguage, stubsFor } from "../util/base_stubs.ts";
 import { type FailureClass, failureLines, proofExcerpt } from "../util/check_result.ts";
@@ -534,4 +537,12 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   atomicWriteJson(file, sealStatement(statement));
   return show(statement);
+}
+/** What names this run in the environment. The writer's session gets none of it: each would lead it to the change. */
+const RUN_NAMES = ["LOKI_E10_RUN_ID", "LOKI_E10_RUN_DIR", "LOKI_E10_REPO_DIR", "LOKI_E10_BASE_SHA", "LOKI_E10_TASK_TEXT", "LOKI_E10_ISSUE_JSON", "LOKI_E10_SPEC_PATH", "LOKI_E10_SEAL_EXISTING_PATCH", "LOKI_E10_WALL"];
+/** The measurement right after a run (LOKI_E10_WALL=blind or blind2), as a process of its own. Its result never changes how the run ended. */
+export function measureAfterRun(repoDir: string, runId: string, writers: Writer, json: boolean): void {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !RUN_NAMES.includes(k)));
+  const args = [...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "verify", runId, "--label-version", "2", "--writers", String(writers)];
+  spawnSync(process.execPath, args, { cwd: repoDir, env, stdio: ["ignore", json ? 2 : 1, 2] });
 }
