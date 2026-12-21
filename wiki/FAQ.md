@@ -168,7 +168,6 @@ loki notify test
 The run records need no setup. API authentication is opt-in on the Control Plane:
 ```bash
 export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"   # owner token
-export LOKI_TENANCY=1                                  # optional: organisations, roles, scoped tokens
 ```
 
 ---

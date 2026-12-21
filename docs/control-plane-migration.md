@@ -46,7 +46,7 @@ Environment variables:
 | --- | --- |
 | `LOKI_CONTROL_PORT` | listen port for `loki control serve`, and the port clients assume (default 47821) |
 | `LOKI_CONTROL_URL` | where clients and the shipper send runs (overrides discovery) |
-| `LOKI_CONTROL_DB` | SQLite path (default `~/.loki/control/control.db`). A URL such as `postgres://...` is refused at start: a server database is not supported yet. |
+| `LOKI_CONTROL_DB` | SQLite path (default `~/.loki/control/control.db`), or `postgres://user@host/database` for a team ([control-plane-container.md](control-plane-container.md#a-database-for-a-team)). A database that does not answer is refused at start with one line |
 | `LOKI_CONTROL_HOST` | bind address (default 127.0.0.1) |
 | `LOKI_CONTROL_TOKEN` | bearer token for `/v1/*`. Unset, the Control Plane makes one and keeps it in `~/.loki/control/token` (mode 0600). Required for any non-loopback bind, otherwise the server exits 2 |
 | `LOKI_CONTROL_ANSWER_DIR` | where BLOCKED-run answers are written |
@@ -86,10 +86,10 @@ These classic features have no Control Plane route today:
 - `POST /api/control/pause`, `/api/control/app-restart` and `/api/control/app-stop`.
 - `GET /api/audit/summary` and `GET /api/audit/verify` (the Control Plane has `GET /v1/audit` only).
 - `GET /api/cost/timeline` and `GET /api/health/processes`.
-- API key creation, rotation and revocation over HTTP (`/api/keys` POST routes, `loki dashboard token`) and OIDC login. The Control Plane uses `LOKI_CONTROL_TOKEN`; with `LOKI_TENANCY=1` (off by default) it also accepts scoped tokens made with `loki enterprise token create`, with the roles and scopes in [authorization.md](authorization.md). There is no key rotation.
+- API key creation, rotation and revocation over HTTP (`/api/keys` POST routes, `loki dashboard token`). The Control Plane uses `LOKI_CONTROL_TOKEN`, sign-ins through an identity provider, and scoped tokens made with `loki enterprise token create`, with the roles and scopes in [authorization.md](authorization.md). There is no key rotation.
 - The `/lab/` web app and the memory browser.
 - Classic-server options: `loki dashboard --host` (non-loopback), `--tls-cert`, `--tls-key`, `LOKI_DASHBOARD_CORS`, `LOKI_DASHBOARD_PORT`. They refuse or do nothing now.
-- Without `LOKI_TENANCY=1`, `loki enterprise token` still writes `~/.loki/dashboard/tokens.json`, which only the removed classic server read. With it, `loki enterprise token` creates scoped tokens in the Control Plane store.
+- `~/.loki/dashboard/tokens.json`, which only the removed classic server read, is no longer written: `loki enterprise token` creates scoped tokens in the Control Plane store.
 - The migration routes (`/api/migration/*`): use `loki migrate status`.
 
 ## Deploy

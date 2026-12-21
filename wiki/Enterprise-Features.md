@@ -17,15 +17,14 @@ All enterprise features are **opt-in** and disabled by default. This ensures:
 
 ## Authentication, Organisations and Roles
 
-The Control Plane (`loki dashboard`, port 47821) authenticates with one owner token, `LOKI_CONTROL_TOKEN`. Organisations, roles and scoped API
-tokens are new and off by default: set `LOKI_TENANCY=1` on the Control Plane to turn them on.
+The Control Plane (`loki dashboard`, port 47821) authenticates its owner with one token, `LOKI_CONTROL_TOKEN`, people through your identity
+provider, and services with scoped API tokens. Organisations are on by default (`LOKI_TENANCY=0` turns them off).
 
 ```bash
-export LOKI_TENANCY=1
 loki enterprise org create acme --name "Acme"
 loki enterprise org repos acme --add acme/api
 loki enterprise user create alice
-loki enterprise member add acme alice --role member      # owner, admin, member or viewer
+loki enterprise member add acme alice --role member      # owner, admin, operator, member or viewer
 loki enterprise token create alice-laptop --org acme --user alice --expires 90
 loki enterprise token list
 loki enterprise token revoke alice-laptop --org acme
@@ -34,12 +33,12 @@ curl -H "Authorization: Bearer lkt_..." http://127.0.0.1:47821/v1/runs   # only 
 ```
 
 Tokens are printed once and stored only as a sha256 hash; they can expire and be revoked. Roles and scopes: viewer reads runs; member also
-answers blocked runs; admin and owner also list the organisation's tokens. In this release runs reach the store only through the owner token
+answers blocked runs; operator also starts and cancels work; admin and owner also read the audit list and set roles, retention and spend caps. In this release runs reach the store only through the owner token
 (`LOKI_CONTROL_TOKEN`): scoped tokens read and answer, and per-organisation runner tokens are not built yet. Views that span organisations or act on the machine stay with the
 `LOKI_CONTROL_TOKEN` holder. Full detail: [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md) and
 [docs/authorization.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authorization.md).
 
-Not implemented: OIDC or SSO login, SCIM provisioning, role mapping from identity provider groups, per-team permissions. The old
+Not implemented: per-team permissions. The old
 `LOKI_ENTERPRISE_AUTH` token auth, `~/.loki/dashboard/tokens.json` and the admin, operator, viewer and auditor roles belonged to the classic
 dashboard server, which was removed (#677); nothing reads them now.
 
@@ -51,7 +50,7 @@ Loki keeps three records: each run's event log
 (`.loki/runs/<run id>/events.jsonl`), its signed receipt
 (`.loki/runs/<run id>/receipt.json`, checked with `loki verify <run id>`), and,
 on a Control Plane, the Hub's `actions` table. How to read and export each one,
-and the gaps (no syslog or SIEM export, no retention setting for Hub actions),
+the export and the stream to a SIEM, and the gaps,
 are in [Audit Logging](Audit-Logging) and
 [docs/audit-logging.md](https://github.com/asklokesh/loki-mode/blob/main/docs/audit-logging.md).
 
@@ -62,8 +61,7 @@ Nothing has written that log since the Python dashboard server was removed.
 ### Tracked Actions
 
 `GET /v1/audit` returns the Control Plane's `actions` table. These are the kinds it writes (each row: time, actor, kind, target, result,
-detail; never a token or its hash). The actor is `local` for the owner, `user:<id>@<org>` or `service:<name>@<org>` for an API token
-(LOKI_TENANCY=1), and `cli:<OS user>` for `loki control tenancy` / `loki enterprise` commands.
+detail; never a token or its hash). The actor is the owner's own name, `user:<id>@<org>` for a signed-in person or their token, `service:<name>@<org>` for a service token, and `cli:<OS user>` for `loki control tenancy` / `loki enterprise` commands.
 
 | Kind | Written when |
 |------|--------------|
@@ -112,11 +110,18 @@ Terminate TLS at a reverse proxy or Ingress in front of the Control Plane.
 
 ---
 
-## OIDC/SSO Authentication
+## Sign-in through an identity provider
 
-Not implemented. The OIDC login of the classic dashboard server was removed with that server (#677). `LOKI_OIDC_ISSUER` and
-`LOKI_OIDC_CLIENT_ID` no longer enable a login; on a Control Plane with no `LOKI_CONTROL_TOKEN` they only make the legacy `/api/*` routes
-refuse every request. Use `LOKI_CONTROL_TOKEN` and, for several people or services, scoped tokens (above).
+OIDC or SAML, one provider per organisation, with roles from its groups and SCIM to keep people and groups:
+
+```bash
+loki enterprise sign-in set main oidc --issuer https://login.example.com --client-id loki-hub \
+  --client-secret env:HUB_OIDC_SECRET --base-url https://loki-hub.example.com --group-role "Hub Admins=admin" --default-role viewer
+```
+
+People then open `https://loki-hub.example.com/auth/login`. Full detail:
+[docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md). `LOKI_OIDC_ISSUER` and `LOKI_OIDC_CLIENT_ID` of the
+classic dashboard server enable nothing.
 
 ---
 
@@ -341,7 +346,7 @@ port 47821, token from a Secret); see `deploy/helm/README.md` and
 
 ### Security Checklist
 
-- [ ] Set `LOKI_CONTROL_TOKEN` for API access (and `LOKI_TENANCY=1` with scoped tokens for several people or services)
+- [ ] Set `LOKI_CONTROL_TOKEN` for API access (and sign-in or scoped tokens for several people or services)
 - [ ] Keep `.loki/runs/` (event logs and receipts) and check runs with `loki verify`
 - [ ] Use `LOKI_SANDBOX_MODE` for untrusted code
 - [ ] Enable `LOKI_SANDBOX_MODE` first: SANDBOX-SCOPED, so `LOKI_ALLOWED_PATHS`

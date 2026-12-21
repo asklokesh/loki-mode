@@ -20,7 +20,26 @@ Health: `/health` (liveness; reports `version` from the image's VERSION file) an
 `/ready` (answers 200 once the database answers a query, else 503). The image's
 HEALTHCHECK and the Helm readiness probe both call `/ready`.
 
-One SQLite store has one writer: run exactly one Hub per volume.
+A SQLite store has one writer: run exactly one Hub per volume. More than one Hub needs the database below.
+
+## A database for a team
+
+One person needs nothing here: the Hub keeps its data in a SQLite file. A team can put it in Postgres (tested on 15), which several Hubs, runners and
+command lines write to at once:
+
+```bash
+export LOKI_CONTROL_DB='postgres://loki@db.example.internal/loki_hub?sslmode=verify-full'   # the password in PGPASSWORD or ~/.pgpass
+loki control copy --to "$LOKI_CONTROL_DB" --db ~/.loki/control/control.db   # once: brings an existing file store along, which is left as it is
+loki control serve
+```
+
+- The Hub makes its tables itself, and two Hubs that start at once take turns. The database must be its own; give the user the right to create in it.
+- It connects or does not start: one line says which host and database, never the password.
+- Every Hub on one database needs the same `LOKI_CONTROL_TOKEN` and the same trusted receipt keys, so each judges a run the same way.
+- With Helm: `--set database.existingSecret=<secret with LOKI_CONTROL_DB> --set replicas=2`.
+- What stays with one Hub: a checkout belongs to the machine it is on, so stop, retry and steer of a run work on the Hub of that machine or through the work
+  queue. Ask Loki reads the file store only and answers 501 on Postgres.
+- Back it up as you do your other databases.
 
 The image is not published by the release workflow today: build it yourself
 and push it to your registry.
@@ -51,8 +70,8 @@ docker compose -f deploy/hub/compose.yaml up -d --build
 
 Optional variables: `LOKI_HUB_BIND` (default 127.0.0.1; set 0.0.0.0 behind a TLS
 proxy to serve other machines), `LOKI_HUB_PORT` (default 47821), `LOKI_HUB_IMAGE`
-(an image from your registry), `LOKI_TENANCY=1` (organisations and scoped API
-tokens), `LOKI_QUEUE=control` (the work queue).
+(an image from your registry), `LOKI_QUEUE=control` (the work queue), `LOKI_CONTROL_DB`
+(a Postgres URL), `LOKI_TENANCY=0` (organisations off).
 
 ### 3. Helm
 
@@ -70,7 +89,7 @@ The chart renders a Deployment (1 replica, Recreate), a PersistentVolumeClaim fo
 `/data`, a Service and, when `ingress.enabled=true`, an Ingress. The token comes
 only from the Secret you name; the chart refuses to render without
 it. The pod runs non-root with a read-only root filesystem
-and no Kubernetes API token. `tenancy=true` sets `LOKI_TENANCY=1`; `queue=true`
+and no Kubernetes API token. Organisations are on by default; `queue=true`
 sets `LOKI_QUEUE=control`. Model provider keys (`ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, and the rest) are refused in `secretKeys`
 and `extraEnv`: the Hub pod holds none. Keep `replicas: 1`.
@@ -87,8 +106,8 @@ EFS volume, the token from Secrets Manager).
 
 Everything that talks to the Hub reads two variables: `LOKI_CONTROL_URL` (the
 Hub's address) and `LOKI_CONTROL_TOKEN` (sent as the bearer token). Runs reach the
-store only through the owner token, also when tenancy is on (scoped API tokens
-read runs and answer questions; they cannot ingest).
+store only through the owner token (a sign-in or a scoped API token reads runs and
+answers questions; it cannot ingest).
 
 A developer machine:
 
@@ -126,9 +145,9 @@ shipping off. The CI runner must reach the Hub's address.
 | `PORT` | 47821 | listen port |
 | `LOKI_CONTROL_HOST` | 0.0.0.0 | bind address (outside the image: 127.0.0.1) |
 | `LOKI_CONTROL_TOKEN` | none (required) | owner bearer token for `/v1/*`; required on a non-loopback bind |
-| `LOKI_CONTROL_DB` | /data/control.db | SQLite path; a server database URL is refused at start |
+| `LOKI_CONTROL_DB` | /data/control.db | SQLite path, or a `postgres://` URL (above) |
 | `LOKI_VERSION_FILE` | /app/VERSION | where `/health` reads the version |
-| `LOKI_TENANCY` | unset | `1` turns on organisations, roles and scoped API tokens |
+| `LOKI_TENANCY` | unset (on) | `0` turns off organisations, roles, sign-in and scoped API tokens |
 | `LOKI_QUEUE` | unset | `control` turns on the work queue (`/v1/queue`) |
 
 ## What the Hub image does not do

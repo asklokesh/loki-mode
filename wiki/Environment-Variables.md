@@ -106,9 +106,10 @@ This is not complete secret-file protection: `Read` denies do not stop `Bash(cat
 
 Removed with the dashboard audit log (read by nothing now): `LOKI_ENTERPRISE_AUDIT`, `LOKI_AUDIT_DISABLED`, `LOKI_AUDIT_SYSLOG_HOST`, `LOKI_AUDIT_SYSLOG_PORT`, `LOKI_AUDIT_SYSLOG_PROTO`, `LOKI_AUDIT_NO_INTEGRITY`, `LOKI_AUDIT_MAX_SIZE_MB`, `LOKI_AUDIT_MAX_FILES`, `LOKI_AUDIT_RETENTION_DAYS`. Where audit records live now: [[Audit Logging]].
 
-### OIDC / SSO Authentication (not implemented)
+### Sign-in through an identity provider
 
-OIDC and SSO login are not implemented; the classic server's OIDC login was removed in #677. `LOKI_OIDC_ISSUER`, `LOKI_OIDC_CLIENT_ID` and `LOKI_OIDC_AUDIENCE` enable no login. The only effect of `LOKI_OIDC_ISSUER` with `LOKI_OIDC_CLIENT_ID` (or `LOKI_ENTERPRISE_AUTH`) is that, on a Control Plane with no `LOKI_CONTROL_TOKEN`, the legacy `/api/*` routes refuse every request. See `docs/authentication.md`.
+Set with `loki enterprise sign-in`, not with environment variables. `LOKI_OIDC_ISSUER`, `LOKI_OIDC_CLIENT_ID` and `LOKI_OIDC_AUDIENCE` enable nothing.
+
 
 ## Budget Control (v5.37.0)
 
@@ -269,12 +270,12 @@ loki dashboard start --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
 # The Control Plane checks one owner token
 export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
 # Optional, off by default: organisations, roles and scoped API tokens (docs/authorization.md)
-# export LOKI_TENANCY=1
+# export LOKI_TENANCY=0
 export LOKI_SANDBOX_MODE=true
 export LOKI_STAGED_AUTONOMY=true
 ```
 
-OIDC/SSO setup is not listed because OIDC login is not implemented.
+Sign-in through an identity provider is set with `loki enterprise sign-in`, not here.
 
 ### CI/CD Setup
 ```bash

@@ -552,7 +552,7 @@ them without a refusal.
   (`config.controlDb=/tmp/control.db` would put the store off its volume).
 - Resource requests and limits, and liveness and readiness probes on the
   Control Plane's own routes: `/health`, and `/ready`, which queries the store.
-- `LOKI_TENANCY` as a value (`controlplane.tenancy`), off unless you set it.
+- Organisations are on by default; `controlplane.tenancy` sets `LOKI_TENANCY=1` as well.
 - No Kubernetes API token in the Control Plane pod
   (`controlplane.automountServiceAccountToken=false`) and no Role
   (`security.rbac.enabled=false`): the Control Plane never calls the API.
@@ -575,8 +575,8 @@ lists every outbound reach and what the profile does about each.
 
 What this is and is not:
 
-- Version 1 bound: one SQLite Control Plane per organisation, persistence on.
-- Not built: a server database, high availability, OIDC sign-in, SCIM.
+- This chart runs one Control Plane on a SQLite file, persistence on. Several on a
+  Postgres store: the Hub chart, docs/control-plane-container.md.
 - Rendered and linted (`helm lint`, `helm template`, the legs in
   `tests/min/docker-and-zip-sources.sh`), not installed on a real cluster. The
   read-only root filesystem was derived from what `loki control serve` writes

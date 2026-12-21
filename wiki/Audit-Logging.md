@@ -103,16 +103,18 @@ counts.
 
 ---
 
+## Getting the records out
+
+`loki audit export` writes runs, Hub actions and policy decisions as JSON lines or CSV; `loki audit stream add NAME --to URL` sends them to a webhook or a
+syslog collector as they come. See [docs/siem-integration.md](../docs/siem-integration.md).
+
+---
+
 ## Gaps
 
-- No file, CSV, syslog or SIEM export of the Hub `actions` rows; page
-  `GET /v1/audit` to get them out.
-- No retention setting for them. Rows with `queue.` kinds are deleted after
-  `LOKI_QUEUE_RETENTION_DAYS` (default 30); other rows are kept.
-- No streaming of audit records to another system.
+- Rows are kept until an organisation's admin sets a retention (`loki enterprise retention <org> --audit DAYS`).
 - Actions outside the Hub (a `loki start` on a laptop) are not in the `actions`
   table; their record is the run's event log and receipt.
-- Without `LOKI_TENANCY=1` every `actions` row has the actor `local`.
 - The receipt key lives on the machine that ran the run, so a receipt does not
   protect against someone who controls that machine.
 

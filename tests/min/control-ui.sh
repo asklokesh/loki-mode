@@ -131,6 +131,28 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "audit driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# The way a person meets a cap and what their run records (#862, #850): a real Hub on a free port and the real command with the stub provider.
+echo "TEST: a start held to an admin's cap, and what the run then records about its start"
+CR="$T/capped"; FIX="$ROOT/tests/min/fixtures/e2e"; CTOK="cap-suite-$$-$RANDOM"
+cp -R "$FIX/repo" "$CR"; git -C "$CR" init -q -b main; git -C "$CR" config user.name cap; git -C "$CR" config user.email cap@example.invalid
+git -C "$CR" add calc.ts calc.test.ts bunfig.toml; git -C "$CR" commit -q -m base; git -C "$CR" remote add origin https://github.com/acme/capped.git
+(cd "$T/audit" && exec env LOKI_CONTROL_TOKEN="$CTOK" LOKI_CONTROL_DB="$T/audit/hub.db" PORT=0 bun "$CP/src/server/serve.ts" >"$T/audit/hub.log" 2>&1) & cap_pid=$!
+trap 'kill "$cap_pid" 2>/dev/null; _min_cleanup' EXIT
+i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$T/audit/hub.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+CURL="$(sed -n 's/^loki-control listening on \(http:[^ ]*\)/\1/p' "$T/audit/hub.log" | head -1 | sed 's:/*$::')"
+cap_run() { (cd "$CR" && env LOKI_CONTROL=1 LOKI_CONTROL_AUTOSTART=0 LOKI_CONTROL_URL="$CURL" LOKI_CONTROL_TOKEN="$CTOK" LOKI_ACTOR=mia LOKI_CLAUDE_CLI="$FIX/bin/claude" LOKI_E10_INVOKER=cli \
+    PATH="$FIX/bin:$PATH" E2E_STUB_MODE=good bash "$ROOT/bin/loki" "add a multiply(a, b) function to calc.ts" --no-pr </dev/null 2>&1); }
+hub_cap() { curl -s -o /dev/null -w '%{http_code}' -X PUT -H "authorization: Bearer $CTOK" -H 'content-type: application/json' --data "{\"scope\":\"person\",\"subject\":\"mia\",\"usd\":$1}" "$CURL/v1/org/caps"; }
+c0="$(hub_cap 0)"; co="$(cap_run)"; c_rc=$?
+[ "$c0" = 200 ] && [ "$c_rc" = 3 ] && grep -q 'run not started: mia has spent \$0.00 of the \$0.00 a month an admin of main allows' <<< "$co" && [ -z "$(ls "$CR/.loki/runs" 2>/dev/null | grep '^e10-')" ] \
+    && ok "a start over the cap exits 3 with one line and starts nothing" || bad "over the cap: put $c0, rc $c_rc: $(tail -c 400 <<< "$co")"
+c1="$(hub_cap 500)"; co="$(cap_run)"
+i=0; while [ $i -lt 50 ] && ! curl -s -H "authorization: Bearer $CTOK" "$CURL/v1/audit/export" | grep -q '"action":"run.end"'; do sleep 0.2; i=$((i + 1)); done
+ce="$(env LOKI_CONTROL=0 LOKI_CONTROL_URL="$CURL" LOKI_CONTROL_TOKEN="$CTOK" bash "$ROOT/autonomy/loki" audit export 2>&1 | grep '"action":"run.start"')"
+[ "$c1" = 200 ] && grep -q '"actor":"mia"' <<< "$ce" && grep -q '"session":"ci"' <<< "$ce" && grep -q '"trigger":"ci"' <<< "$ce" && grep -q '"login_kind":"subscription"' <<< "$ce" \
+    && ok "raised, the run goes, and loki audit export names who started it, how, and the kind of login" || bad "raised: put $c1: $ce / $(tail -c 300 <<< "$co")"
+kill "$cap_pid" 2>/dev/null; wait "$cap_pid" 2>/dev/null; trap _min_cleanup EXIT
+
 # ---- Loki Hub server routes (/v1/work, /v1/runners, checks, merge): driver tests/min/fixtures/control-hub.ts, in-process, scratch git repos ----
 echo "TEST: control plane Hub routes (work grouping, hidden rule, checks and diff, merge, runners, tenancy)"
 mkdir -p "$T/hub"

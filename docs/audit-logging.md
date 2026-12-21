@@ -9,7 +9,7 @@ There are three records:
 |--------|-------|------------|--------|
 | Run event log | `<repo>/.loki/runs/<run id>/events.jsonl` | the run's supervisor | everything one run did, stage by stage |
 | Receipt | `<repo>/.loki/runs/<run id>/receipt.json` | the seal stage at the end of the run | the run's outcome, bound to its event log and signed |
-| Hub actions | the Control Plane's SQLite table `actions` | the Control Plane (Hub) | actions people and services take through the Hub |
+| Hub actions | the Control Plane's table `actions` | the Control Plane (Hub) | actions people and services take through the Hub |
 
 A `loki start` run on a laptop writes the first two and nothing else. The
 third exists only where a Control Plane (`loki control serve`) is running, and
@@ -155,17 +155,18 @@ releases (`.loki/proofs/<id>/`), not `.loki/runs/`.
 
 ## 3. Hub actions (`GET /v1/audit`)
 
-The Control Plane writes one row to its SQLite table `actions` for each action
+The Control Plane writes one row to its table `actions` for each action
 taken through it (`packages/control-plane/src/server/audit.ts`). Columns:
 
 | Column | Meaning |
 |--------|---------|
 | `ts` | ISO-8601 time |
-| `actor` | the name of whoever did it: the owner's (`LOKI_ACTOR`, else the account whose token file it is, else `owner`; see [authentication.md](authentication.md)), a scoped token's label (`user:<id>@<org>` or `service:<name>@<org>`), `cli:<name>` for commands that edit the store, and `loki` for what the Hub does by itself; never a token |
+| `actor` | the name of whoever did it: the owner's (`LOKI_ACTOR`, else the account whose token file it is, else `service:hub-token`; see [authentication.md](authentication.md)), a signed-in person's or a token's label (`user:<id>@<org>` or `service:<name>@<org>`), `cli:<name>` for commands that edit the store, and `service:loki-hub` for what the Hub does by itself; never a token |
 | `kind` | what was done, for example `run.start`, `run.stop` |
 | `target` | what it was done to (clipped to 500 characters) |
 | `result` | the outcome, for example `ok`, `refused`, `error` |
 | `detail` | free text (clipped to 2000 characters) |
+| `org_id` | the organisation whose record was touched; its admins read the row |
 
 The writer never stores secrets. Kinds recorded include run start, stop, retry,
 resume and steer; service stop and restart; queue changes (enqueue, cancel,
@@ -224,20 +225,22 @@ runs. Each row is written before the rows it describes are deleted.
 returns counts by action and by actor over the last N days. There is no route
 that lists its rows.
 
+## Getting the records out
+
+`loki audit export [--since DATE] [--format jsonl|csv]` writes runs (who or what started each, from a terminal or a job, and the kind of login), Hub
+actions and policy decisions, oldest first. `loki audit stream add` sends the same records to a webhook or a syslog collector as they come. Both are in
+[siem-integration.md](siem-integration.md).
+
 ## Gaps
 
-- There is no file, CSV, syslog or SIEM export of the Hub `actions` rows; the
-  only way out is paging `GET /v1/audit`.
-- There is no retention setting for the Hub `actions` rows. Rows with `queue.`
-  kinds are deleted after `LOKI_QUEUE_RETENTION_DAYS` (default 30); every other
-  row is kept until the database is removed.
-- There is no streaming of audit records to another system.
+- Rows are kept until an organisation's admin sets a retention (`loki enterprise retention <org> --audit DAYS`); each prune is a row of its own, and
+  the rows that hold a setting are never pruned.
 - Actions taken outside the Hub, such as a `loki start` on a laptop, are not in
   the `actions` table; their record is the run's event log and receipt.
 - An `actions` row can be missing: the writer never fails the action it
   records, so if the insert fails the action still happens with no row.
-- The name of the owner is the account that holds the token file, not a company
-  sign-in: the Hub has no login page yet.
+- The name of the Hub's owner is the account that holds the token file. People who sign in through an identity provider are recorded as themselves
+  ([authentication.md](authentication.md)).
 - The receipt is signed with a key on the machine that ran the run. It shows the
   log was not changed after the seal by anyone without that key; it does not
   protect against someone who controls that machine and its key. See

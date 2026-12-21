@@ -3,10 +3,30 @@
 How to get Loki's records into a Security Information and Event Management
 (SIEM) system, and what Loki does not do for you.
 
-Loki has no built-in SIEM forwarding. Nothing Loki runs sends audit records to
-syslog, Splunk, Elastic, QRadar, ArcSight or Datadog on its own. What you can
-ship is described below; the records themselves are described in
-[audit-logging.md](audit-logging.md).
+Two ways out of the Hub, with the same records: an export you load yourself, and a stream the Hub sends as things happen.
+
+```bash
+loki audit export --since 2026-12-01 --format csv > loki-audit.csv     # or jsonl; --org ID for one organisation
+loki audit stream add siem --to https://siem.example.com/in --secret env:SIEM_KEY     # a webhook, signed with the key
+loki audit stream add splunk --to https://splunk.example.com:8088/services/collector/raw --secret file:/run/secrets/hec --auth-header Authorization
+loki audit stream add logs --to syslog+tls://logs.example.com:6514
+loki audit stream list
+```
+
+Each record is one JSON object with the same fields: `type` (`run`, `action` or `policy`), `ts`, `org`, `id`, `actor`, `action`, `target`, `result`, `detail`,
+`repo`, `issue`, and for a run `started_by`, `session` (`attended`: a person at a terminal, `unattended` or `ci`), `trigger` (`cli`, `hub`, `queue`, `ci` or
+`github:<event>`), `login_kind` (`subscription`, `oauth_token`, `api_key`, `bedrock`, `vertex` or `foundry`, never a value), `runner`, `provider`, `model`,
+`loki_version`, `ended_at`, `pr_url` and `cost_usd`. A run is one record when it starts and one when it ends. Runs of a Loki older than this field set leave them
+empty. Sign-ins, and refused ones, are actions of kind `sign_in`.
+
+How the stream delivers: at least once and in order within each kind of record. A webhook gets `{"source": "loki-hub", "records": [...]}` of up to 200 records;
+any answer but a 2xx is tried again after 5 seconds, then after growing pauses of at most an hour, and nothing later of that kind is sent before it. A batch sent
+again has the same `x-loki-delivery` header. `x-loki-signature` is `sha256=` and the HMAC-SHA256 of the body with your key; with `--auth-header` the key goes in that
+header instead. Syslog is RFC 5424 over TCP or TLS, facility 13, one message per record with its length before it; a collector never answers, so what it
+drops after taking it is not sent again. Every text passes the redactor, and the key is read from where you say at each send, never stored. The Hub sends every
+few seconds while it runs; `loki audit stream list` says when the last batch was taken and why one was not.
+
+The records themselves are described in [audit-logging.md](audit-logging.md).
 
 > Removed: syslog forwarding (`LOKI_AUDIT_SYSLOG_HOST`, `LOKI_AUDIT_SYSLOG_PORT`,
 > `LOKI_AUDIT_SYSLOG_PROTO`) and the dashboard audit log under
@@ -22,7 +42,7 @@ ship is described below; the records themselves are described in
 |--------|-------|-------------------|
 | Run event log | `<repo>/.loki/runs/<run id>/events.jsonl` (JSON Lines) | have your log shipper read the file |
 | Receipt | `<repo>/.loki/runs/<run id>/receipt.json` | have your log shipper read the file, or `loki receipt bundle` |
-| Hub actions | Control Plane SQLite table `actions` | page `GET /v1/audit` and write the rows to a file your shipper reads |
+| Runs, Hub actions, policy decisions | the Hub's store | `loki audit export`, `GET /v1/audit/export`, or `loki audit stream` |
 
 ## Run event logs and receipts
 
@@ -54,29 +74,9 @@ Things to know before you build detections on it:
 - The files live inside each repository Loki ran in, not in one central place.
 - The event types are Loki's run events (`run.started`, stage events,
   `run.completed`, `receipt.sealed`, `tamper.detected` and so on), not login or
-  API-access events. Loki has no authentication events to send.
+  API-access events. Sign-ins to the Hub are in the export and the stream above.
 - A copy in your SIEM is not signed. To check a run, use `loki verify` on the
   original files, or keep a `loki receipt bundle` next to the copy.
-
-## Hub actions
-
-Actions taken through the Control Plane are rows in its `actions` table. The
-only way out is `GET /v1/audit` with the owner token. A small job can page it
-and write JSON Lines for your shipper to pick up:
-
-```bash
-UNTIL=$(date -u +%Y-%m-%dT%H:%M:%SZ); CURSOR=0
-while [ -n "$CURSOR" ]; do
-  PAGE=$(curl -s -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
-    "http://127.0.0.1:47821/v1/audit?since=$SINCE&until=$UNTIL&limit=200&cursor=$CURSOR")
-  echo "$PAGE" | jq -c '.actions[]'
-  CURSOR=$(echo "$PAGE" | jq -r '.next_cursor // empty')
-done >> /var/log/loki/hub-actions.jsonl
-```
-
-Set `SINCE` to the `UNTIL` of the previous run of the job. Query parameters,
-row fields and the list of recorded kinds are in
-[audit-logging.md](audit-logging.md#3-hub-actions-get-v1audit).
 
 ## No CEF or Splunk HEC exporter
 
@@ -84,8 +84,7 @@ Loki has no CEF formatter or Splunk HEC sender. An unused module that had them
 (`src/observability/siem-export.js`, with `LOKI_SPLUNK_HEC_URL`,
 `LOKI_SPLUNK_HEC_TOKEN`, `LOKI_SPLUNK_HEC_INDEX`, `LOKI_SPLUNK_HEC_SOURCETYPE`,
 `LOKI_CEF_VENDOR` and `LOKI_CEF_PRODUCT`) was removed: nothing called it, so
-those settings never sent anything. Ship the run event logs and the
-`/v1/audit` pages above with your own collector.
+those settings never sent anything. For a Splunk collector use the stream above with its raw endpoint.
 
 ## OpenTelemetry vendor templates (Datadog, Honeycomb)
 
@@ -137,11 +136,8 @@ and a `verify.sh` an auditor can run. Build framework reporting in your SIEM.
 
 ## Gaps
 
-- No built-in forwarding to syslog or any SIEM, and no streaming.
-- No export of Hub `actions` rows other than paging `GET /v1/audit`.
-- No retention setting for Hub `actions` rows (rows with `queue.` kinds are
-  deleted after `LOKI_QUEUE_RETENTION_DAYS`, default 30).
-- No authentication or login events.
+- The stream has no UDP syslog: a lost message could not be sent again.
+- A run the Hub marks stopped because its process is gone has no end record in the stream; the action `run.stopped` says so.
 - The CEF and HEC module has no caller.
 
 ## See Also

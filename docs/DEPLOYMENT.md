@@ -71,7 +71,7 @@ the webhook secret as a value:
 ```bash
 kubectl create secret generic gh-hook --from-literal=github-webhook-secret='<that value>'
 # the receiver's own token: role intake (queue:enqueue only), in an organisation
-# that lists the repositories (LOKI_TENANCY=1 on the Hub; docs/authentication.md)
+# that lists the repositories (docs/authentication.md)
 loki enterprise token create hook-intake --org acme --role intake
 kubectl create secret generic loki-intake --from-literal=token='<the lkt_ token>'
 helm upgrade --install loki deploy/helm/autonomi \
