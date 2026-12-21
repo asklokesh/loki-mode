@@ -542,8 +542,14 @@ export function mount(ctx: RouteCtx): void {
   const scoped = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
   app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => {
     const s = queueStats(sqlite), halted = queueSettings(sqlite).halted;
-    if (scoped() !== null) { const st = s.body.states as Record<string, number>; return { status: 200, body: { queued: st.queued ?? 0, leased: st.leased ?? 0, halted } }; }
-    return { status: s.status, body: { ...s.body, halted, runners: runnersHeard(sqlite) } };
+    const st = s.body.states as Record<string, number>;
+    const queued = st.queued ?? 0;
+    const leased = st.leased ?? 0;
+    // #793: how many workers have something to do. An autoscaler reads this one figure, with either token: an item being built still needs its
+    // worker, so counting queued items alone would take the pod away from under it. Halted: nothing more is handed out.
+    const workers_wanted = halted ? leased : queued + leased;
+    if (scoped() !== null) return { status: 200, body: { queued, leased, workers_wanted, halted } };
+    return { status: s.status, body: { ...s.body, workers_wanted, halted, runners: runnersHeard(sqlite) } };
   })));
   // F4 (#828): the halt switch and the open-item caps (owner only, auth.ts ROUTE_SCOPES)
   app.get("/v1/queue/settings", async (c) => send(c, await guard(c, () => { const org = c.req.query("org"); return { status: 200, body: { settings: queueSettings(sqlite), ...(org ? { org: queueSettings(sqlite, org) } : {}) } }; })));

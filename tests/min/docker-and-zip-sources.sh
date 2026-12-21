@@ -83,6 +83,10 @@
 #  46. deploy/hub/Dockerfile: drop the autonomy/lib/setup-requirements.json COPY: the same two legs fail (ENOENT at load).
 #  47. autonomy/loki _LOKI_AIRGAP_EGRESS_ENV: drop the LOKI_SERVICENOW_URL row: the airgap registry guard names it unlisted
 #      and the doctor leg does not name its host.
+#  49. (#793, planted 2026-12-21, each alone, seen red, restored) values.yaml worker.mode back to job, or persistence.controlDb.enabled back to false: the
+#      default-render legs fail. _helpers.tpl: drop the worker.spec refusal: its leg fails. job-worker.yaml: the fixed name back: the new-Job leg fails.
+#      docker/Dockerfile: drop the .loki folders: the mount leg fails. release.yml: drop the chart package: its leg fails. keda-scaledobject.yaml: drop
+#      selectPolicy: the scale-in leg fails. deploy/helm/exercise.sh: report the lost run as kept, or count no pods: its legs fail.
 #  48. the airgap registry leg: drop packages/control-plane from AIRGAP_TREES: the fixture mutation under it stays green
 #      and its leg fails.
 
@@ -471,7 +475,7 @@ if command -v helm >/dev/null 2>&1; then
         d="$(cat "$T/def.yaml")"
         case "$d" in *writable-*|*LOKI_TENANCY*|*LOKI_AIRGAP*|*"from:"*|*"@sha256:"*) bad "default render carries a profile setting" ;; *) ok "default render carries no profile setting (writable dirs, tenancy, air-gap switches, ingress from, digest; seccomp RuntimeDefault is the default since #828)" ;; esac
         has "default render still has the chart-made token Secret" "$d" "name: rel-autonomi-control-token"
-        has "default render still has the worker Job" "$d" "name: rel-autonomi-worker"
+        has "default render has the worker pods" "$d" "name: rel-autonomi-worker"
         has "default render still mounts the service account token in the Control Plane pod" "$d" "automountServiceAccountToken: true"
     else
         bad "default render failed: $(head -c 200 "$T/def.err")"
@@ -491,7 +495,7 @@ if command -v helm >/dev/null 2>&1; then
         has "worker: seccomp RuntimeDefault (Pod Security restricted)" "$hq" "type: RuntimeDefault"
         case "$hq" in *LOKI_RUN_ID*|*queue-consumer*|*LOKI_QUEUE_BACKEND*|*rel-autonomi-checkpoints*) bad "hub queue: a removed setting, the old consumer or the workspace claim still renders" ;; *) ok "hub queue: no LOKI_RUN_ID, old consumer or workspace claim" ;; esac
         has "hub queue: the worker serves any repository" "$hq" "name: LOKI_QUEUE_ANY_REPO"
-        has "hub queue: KEDA scales on the Hub's queued count" "$hq" "valueLocation: states.queued"
+        has "hub queue: KEDA scales on the Hub's count of items queued or being built" "$hq" "valueLocation: workers_wanted"
         has "hub queue: KEDA reads /v1/queue/stats on the in-cluster Hub" "$hq" "url: http://rel-autonomi-controlplane:47821/v1/queue/stats"
         has "hub queue: a TriggerAuthentication hands KEDA the owner token" "$hq" "kind: TriggerAuthentication"
         has "hub queue: the token comes from the named secret" "$hq" "name: hub-owner"
@@ -505,7 +509,7 @@ if command -v helm >/dev/null 2>&1; then
         bad "serverless render with a stats token failed"
     fi
     if helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=serverless --set worker.hubQueue.enabled=false --set 'queue.command={my-consumer}' > "$T/hubq0.yaml" 2>/dev/null; then
-        case "$(cat "$T/hubq0.yaml")" in *LOKI_QUEUE_ANY_REPO*|*TriggerAuthentication*|*states.queued*) bad "hub queue off still renders Hub queue settings" ;; *) ok "hub queue off with an own queue.command renders no Hub queue settings" ;; esac
+        case "$(cat "$T/hubq0.yaml")" in *LOKI_QUEUE_ANY_REPO*|*TriggerAuthentication*|*workers_wanted*) bad "hub queue off still renders Hub queue settings" ;; *) ok "hub queue off with an own queue.command renders no Hub queue settings" ;; esac
     else
         bad "serverless render with an own queue.command failed"
     fi
@@ -688,6 +692,95 @@ PY
     has "Hub chart: tenancy=true sets LOKI_TENANCY=1" "$t" $'- name: LOKI_TENANCY\n              value: "1"'
 else
     echo "  SKIP: Hub chart legs: helm is not installed"
+fi
+
+# --- #793: what an install with the default values is, what an upgrade keeps, and the exercise script ---
+mounts="$(sed -n '/^RUN mkdir -p \/workspace/,/[^\\]$/p' "$ROOT/docker/Dockerfile")"
+case "$mounts" in *" /home/loki/.loki/control /home/loki/.loki/dashboard/audit "*"chown -R loki:loki"*"/home/loki"*) ok "the image has the folders the chart mounts volumes on, owned by the user it runs as (the runtime would make them owned by root)" ;; *) bad "docker/Dockerfile does not make the chart's mount folders before the chown: $mounts" ;; esac
+rel="$ROOT/.github/workflows/release.yml"
+if grep -q 'helm package deploy/helm/autonomi --version "${V}" --app-version "${V}" --destination release$' "$rel" && grep -q '^            "release/loki-mode-chart-${V}.tgz" ' "$rel"; then ok "release.yml packages the chart under the release's version and attaches it"; else bad "release.yml does not package and attach the chart"; fi
+if command -v helm >/dev/null 2>&1; then
+    doc() { python3 -I -c 'import sys
+for d in open(sys.argv[1]).read().split("\n---\n"):
+    if "\nkind: " + sys.argv[2] + "\n" in "\n" + d and "\n  name: " + sys.argv[3] + "\n" in d: print(d)' "$@"; }
+    helm template rel "$H" --set secrets.controlToken=E3PINNED > "$T/d793.yaml" 2>&1
+    w="$(doc "$T/d793.yaml" Deployment rel-autonomi-worker)"; c="$(doc "$T/d793.yaml" Deployment rel-autonomi-controlplane)"
+    case "$w" in *"- loki
+            - queue
+            - work
+"*"name: LOKI_QUEUE
+              value: \"control\""*) [ -z "$(grep '^kind: Job' "$T/d793.yaml")" ] && ok "default values: worker pods take work from the Hub's queue, and there is no one-build Job" || bad "default values still render a Job" ;; *) bad "default values: the worker does not run loki queue work on the Hub's queue: $(head -c 300 <<< "$w")" ;; esac
+    has "default values: the Hub puts started work on that queue" "$c" 'name: LOKI_QUEUE'
+    wt="$(grep -A4 'name: LOKI_CONTROL_TOKEN$' <<< "$w" | tr -d ' ')"; ct="$(grep -A4 'name: LOKI_CONTROL_TOKEN$' <<< "$c" | tr -d ' ')"
+    [ -n "$wt" ] && [ "$wt" = "$ct" ] && ok "default values: the worker and the Hub read the same token Secret" || bad "default values: token sources differ: $wt | $ct"
+    pvc="$(doc "$T/d793.yaml" PersistentVolumeClaim rel-autonomi-control-db)"; dbdir="$(sed -n '/name: LOKI_CONTROL_DB$/{n;s/.*value: "\(.*\)\/[^/]*"$/\1/p;}' <<< "$c")"
+    [ -n "$dbdir" ] && grep -q "mountPath: $dbdir$" <<< "$c" && grep -q 'helm.sh/resource-policy: keep' <<< "$pvc" && grep -q 'type: Recreate' <<< "$c" && ok "default values: the Hub's database is on a volume of its own that an upgrade and an uninstall keep" || bad "default values: the Hub's database ($dbdir) is not on a kept volume"
+    t="$(helm template rel "$H" --set worker.spec=acme/shop#1 2>&1)"; rc=$?
+    [ "$rc" != 0 ] && grep -q 'Set worker.mode=job' <<< "$t" && ok "worker.spec without job mode is refused, naming the setting (0.1.0 ran it by default)" || bad "worker.spec in deployment mode rendered: rc $rc"
+    jn() { helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=job "$@" | sed -n '/^kind: Job/,/^spec:/s/^  name: //p'; }
+    j1="$(jn)"; j2="$(jn)"; j3="$(jn --set image.tag=99.0.0)"
+    [ -n "$j1" ] && [ "$j1" = "$j2" ] && [ "$j1" != "$j3" ] && ok "job mode: the same values keep the Job, and a new image makes a new one (Kubernetes refuses a changed pod in the same Job)" || bad "job mode names: '$j1' '$j2' '$j3'"
+    t="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set keda.enabled=true 2>&1)"; t2="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set keda.enabled=true --set keda.minReplicaCount=1 2>&1)"
+    grep -q 'selectPolicy: Disabled' <<< "$t" && ! grep -q 'selectPolicy: Disabled' <<< "$t2" && ok "queue scaling: with minReplicaCount 0 no single pod is removed while others build; with 1 or more it can scale in" || bad "queue scaling: scale-in rules are wrong"
+    for f in production ha; do check "helm lint: values-$f.yaml" helm lint "$H" -f "$H/values-$f.yaml"; done
+    if helm package "$H" --version 9.8.7 --app-version 9.8.7 --destination "$T" >/dev/null 2>&1 && helm template rel "$T/autonomi-9.8.7.tgz" --set secrets.controlToken=E3PINNED > "$T/pk.yaml" 2>&1; then
+        [ "$(grep -c 'image: asklokesh/loki-mode:9.8.7$' "$T/pk.yaml")" = 2 ] && ok "the packaged chart renders with the image of its own release" || bad "the packaged chart does not use its release's image: $(grep 'image:' "$T/pk.yaml" | tr '\n' ' ')"
+    else bad "the chart does not package or the package does not render"; fi
+else
+    echo "  SKIP: default-install legs: helm is not installed"
+fi
+
+# The exercise script against a real Hub (tests/min/fixtures/chart-exercise.ts) with a stand-in kubectl and helm: the stand-ins answer for the cluster,
+# so these legs show that the script asks the right things, and says FAIL when the cluster misbehaves. They do not show that the chart installs.
+if [ -d "$ROOT/packages/control-plane/node_modules" ]; then
+    EX="$T/ex"; mkdir -p "$EX/bin" "$EX/hub"
+    cat > "$EX/bin/kubectl" <<'SH'
+#!/bin/bash
+echo "kubectl $*" >> "$EX_LOG"
+case "$*" in
+  *"get secret"*) printf 'exercise-token' | base64 ;;
+  *port-forward*) exec sleep 600 ;;
+  *"component=controlplane"*) cat "$EX_DIR/uid" ;;
+  *"component=worker"*) if [ -f "$EX_DIR/keda" ]; then [ "$EX_BAD" = scale ] && exit 0; printf 'header = "Authorization: Bearer exercise-token"\n' | curl -s --config - "$EX_URL/v1/queue/stats" | python3 -I -c 'import json, sys
+for i in range(min(3, json.load(sys.stdin)["workers_wanted"])): print("pod-%d" % i)'
+    else echo pod-0; fi ;;
+  *"get crd"*) [ "$EX_BAD" != nokeda ] ;;
+esac
+SH
+    cat > "$EX/bin/helm" <<'SH'
+#!/bin/bash
+echo "helm $*" >> "$EX_LOG"
+case "$*" in *" test "*) [ "$EX_BAD" != test ] || { echo "pod failed"; exit 1; } ;; *" upgrade "*)
+  [ "$EX_BAD" != install ] || { echo "Error: context deadline exceeded"; exit 1; }
+  rm -f "$EX_DIR/keda"; case "$*" in *keda.enabled=true*) touch "$EX_DIR/keda" ;; esac
+  case "$*" in *podAnnotations*) [ "$EX_BAD" = same ] || echo uid-2 > "$EX_DIR/uid"
+    [ "$EX_BAD" != lose ] || printf 'header = "Authorization: Bearer exercise-token"\n' | curl -s --config - "$EX_URL/forget" >/dev/null ;; esac ;;
+esac
+exit 0
+SH
+    chmod +x "$EX/bin/kubectl" "$EX/bin/helm"
+    printf 'ANTHROPIC_API_KEY=made-up-value-for-this-test\n' > "$EX/keys.env"
+    ex() { # ex <what misbehaves> [arguments]: a fresh Hub and one run of the script; prints its lines, rc last
+        local how="$1" hp port="" i rc; shift
+        rm -rf "${EX:?}/hub" "$EX/keda"; mkdir -p "$EX/hub"; echo uid-1 > "$EX/uid"; : > "$EX/log"
+        bun --no-env-file "$ROOT/tests/min/fixtures/chart-exercise.ts" "$ROOT" "$EX/hub" > "$EX/hub.out" 2>&1 & hp=$!
+        for i in $(seq 1 100); do port="$(sed -n 's/^port //p' "$EX/hub.out")"; [ -z "$port" ] || break; sleep 0.1; done
+        env PATH="$EX/bin:$PATH" EX_LOG="$EX/log" EX_DIR="$EX" EX_BAD="$how" EX_URL="http://127.0.0.1:$port" LOKI_EXERCISE_PORT="$port" LOKI_EXERCISE_WAIT=3 LOKI_EXERCISE_RUN_WAIT=6 LOKI_EXERCISE_STEP=0.2 \
+            bash "$ROOT/deploy/helm/exercise.sh" --context stand-in "$@" 2>&1; rc=$?
+        kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
+        echo "rc=$rc"
+    }
+    r="$(ex "" --from old.tgz --issue acme/shop#7 --secret-env "$EX/keys.env")"
+    [ "$(grep -c '^PASS  ' <<< "$r")" = 4 ] && grep -qx 'rc=0' <<< "$r" && grep -q 'went to 3 with 3 items queued and to 0 with none (counts seen: .*3.* 0)' <<< "$r" && grep -q 'ended .* with receipt abab' <<< "$r" && ok "exercise: install, upgrade with the Hub's data kept, scaling counts and a run with a receipt are each seen and said" || bad "exercise, all well: $r"
+    grep -q ' old.tgz ' "$EX/log" && grep -q '^kubectl --context stand-in delete namespace loki-exercise-' "$EX/log" && ! grep -vE -- '--(kube-)?context stand-in( |$)' "$EX/log" | grep -q . && ok "exercise: it starts from the earlier chart, names the cluster in every call and removes only its own namespace" || bad "exercise calls: $(cut -c1-120 "$EX/log" | head -20 | tr '\n' '|')"
+    { cat "$EX/log"; printf '%s\n' "$r"; } | grep -c 'made-up-value-for-this-test\|exercise-token' > "$EX/leaks"; [ "$(cat "$EX/leaks")" != 0 ] && bad "exercise: a credential is on a command line or in its output" || ok "exercise: no key or token is printed or put on a command line"
+    r="$(ex nokeda)"; [ "$(grep -c '^SKIP  ' <<< "$r")" = 2 ] && [ "$(grep -c '^PASS  ' <<< "$r")" = 2 ] && grep -qx 'rc=0' <<< "$r" && ok "exercise: with no KEDA and no issue, both steps are said to be skipped" || bad "exercise without KEDA: $r"
+    for how in "install:install" "test:install" "lose:data" "same:data" "scale:scaling"; do
+        r="$(ex "${how%%:*}")"; grep -q "^FAIL  ${how#*:}: " <<< "$r" && grep -qx 'rc=1' <<< "$r" && ok "exercise: ${how%%:*} going wrong is a FAIL of the ${how#*:} step" || bad "exercise ${how%%:*}: $r"
+    done
+    bash "$ROOT/deploy/helm/exercise.sh" >/dev/null 2>&1; [ "$?" = 2 ] && ok "exercise: no cluster is assumed; without --context it does nothing" || bad "exercise without --context did not stop"
+else
+    echo "  SKIP: exercise legs: the Control Plane's dependencies are not installed"
 fi
 
 # The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.

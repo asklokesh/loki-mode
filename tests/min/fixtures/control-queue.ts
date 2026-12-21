@@ -1383,6 +1383,7 @@ await leg("F4c the settings routes are the owner's: declared machine, a halted H
   eq([s.status, (s.body.settings as { halted: boolean }).halted], [200, true], "set");
   eq((await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body.halted, true, "stats shows the halt");
   eq((await call(a, "POST", "/v1/queue/items", { tok: "own", body: { kind: "start", ref: "acme/api#1", repo: "acme/api" } })).status, 201, "enqueue works");
+  eq((await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body.workers_wanted, 0, "#793 a halted Hub wants no worker for a queued item");
   eq((await call(a, "POST", "/v1/queue/lease", { tok: "own", body: { owner: "w" } })).body.reason, "halted", "lease answers halted");
   eq(((await call(a, "GET", "/v1/queue/settings", { tok: "own" })).body.settings as { reason: string }).reason, "stop now", "read back");
   a.close();
@@ -1409,7 +1410,9 @@ await leg("F4d worker token (#828): role worker holds only queue:work and queue:
   eq((await call(a, "POST", `/v1/queue/items/${item.id}/heartbeat`, { tok: w.token, body: { lease_token: l.body.lease_token } })).status, 200, "heartbeat");
   eq(((await call(a, "POST", `/v1/queue/items/${item.id}/complete`, { tok: w.token, body: { lease_token: l.body.lease_token, result: { rc: 0 } } })).body.item as { state: string }).state, "done", "complete");
   const st = await call(a, "GET", "/v1/queue/stats", { tok: w.token });
-  eq([st.status, st.body], [200, { queued: 1, leased: 0, halted: false }], "depth only for a scoped token");
+  eq([st.status, st.body], [200, { queued: 1, leased: 0, workers_wanted: 1, halted: false }], "depth only for a scoped token");
+  await call(a, "POST", "/v1/queue/lease", { tok: "own", body: { owner: "pool-2" } });
+  eq([(await call(a, "GET", "/v1/queue/stats", { tok: w.token })).body.workers_wanted, (await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body.workers_wanted], [1, 1], "#793 a leased item still wants its worker, and both tokens read the same figure");
   ok("runners" in (await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body, "the owner gets the full body");
   for (const [m, p, body] of [["POST", "/v1/queue/items", { kind: "start", ref: "acme/api#2", repo: "acme/api" }], ["POST", "/v1/queue/settings", { halt: true }], ["GET", "/v1/queue/settings", undefined], ["POST", `/v1/queue/items/${item.id}/cancel`, {}], ["GET", "/v1/queue/items", undefined]] as [string, string, unknown][])
     eq((await call(a, m, p, { tok: w.token, body })).status, 403, `worker refused on ${m} ${p}`);

@@ -5,6 +5,10 @@ metadata:
   name: {{ include "autonomi.fullname" . }}-control-db
   labels:
     {{- include "autonomi.labels" . | nindent 4 }}
+  {{- if .Values.persistence.controlDb.retainOnUninstall }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
 spec:
   accessModes:
     - {{ .Values.persistence.controlDb.accessMode }}

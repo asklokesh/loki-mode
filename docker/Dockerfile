@@ -202,7 +202,9 @@ RUN mkdir -p /home/loki/.claude/skills && \
     ln -sf /opt/loki-mode/bin/loki /usr/local/bin/loki
 
 # Security: Set ownership and switch to non-root user
-RUN mkdir -p /workspace && \
+# The .loki folders are the Helm chart's volume mounts: a folder that is missing here is made by the container runtime, owned by root, and the
+# loki user can then write nothing beside it.
+RUN mkdir -p /workspace /home/loki/.loki/control /home/loki/.loki/dashboard/audit && \
     chown -R loki:loki /opt/loki-mode /workspace /home/loki
 
 # Set workspace as working directory

@@ -491,6 +491,9 @@ jobs:
           tar -tzf "release/loki-mode-${V}.tar.gz" > "$RUNNER_TEMP/brew.list"
           grep -qxF "loki-mode-${V}/loki-ts/dist/loki.js" "$RUNNER_TEMP/brew.list" || { echo "ERROR: brew asset has no loki-ts/dist/loki.js"; exit 1; }
           file "release/loki-mode-${V}.tar.gz" | grep -q 'gzip compressed' || { echo "ERROR: brew asset is not gzip"; exit 1; }
+          # The Helm chart as a package, under the release's own version (helm is on the runner image).
+          helm package deploy/helm/autonomi --version "${V}" --app-version "${V}" --destination release
+          mv "release/autonomi-${V}.tgz" "release/loki-mode-chart-${V}.tgz"
 
       # a tag already on the remote is reused only if it points at the
       # release SHA. Never --force, never delete a tag.
@@ -540,6 +543,7 @@ jobs:
             "release/loki-mode-${V}.tar.gz" \
             "release/loki-mode-claude-code-${V}.zip" \
             "release/loki-mode-claude-code-${V}.tar.gz" \
+            "release/loki-mode-chart-${V}.tgz" \
             --title "Loki Mode v${V}" \
             --notes-file changelog_body.txt
 

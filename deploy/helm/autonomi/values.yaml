@@ -173,15 +173,11 @@ worker:
   # Worker execution model. Pick ONE. Tradeoffs are stated honestly: none of the
   # scale modes are turnkey -- they require infrastructure you must run yourself.
   #
-  #   job        -- run-to-completion batch Job (DEFAULT; simplest).
-  #                 Runs ONE `loki start` build to completion on the
-  #                 /workspace volume, then exits. No queue, no autoscaler, no
-  #                 always-on cost. This is the only mode that works with zero
-  #                 extra infrastructure. Best for: one build per release.
-  #
-  #   deployment -- long-running worker Deployment for STEADY throughput. Each
-  #                 pod runs `loki queue work`: it leases items from the Hub's
-  #                 queue (worker.hubQueue) and runs a build per item. Scales via
+  #   deployment -- long-running worker Deployment (DEFAULT). Each pod runs
+  #                 `loki queue work`: it leases items from the Hub's queue
+  #                 (worker.hubQueue) and runs a build per item, so work started
+  #                 in the Hub is taken with nothing more to set. Needs no
+  #                 extra infrastructure at a fixed worker.replicas. Scales via
   #                 a plain HPA (CPU/memory) OR a KEDA ScaledObject on the Hub's
   #                 queued count (keda.enabled=true; KEDA must be installed).
   #
@@ -190,6 +186,12 @@ worker:
   #                 installed. The work folder is an emptyDir: each item is cloned
   #                 fresh by `loki queue work`, so no volume is needed.
   #
+  #   job        -- run-to-completion batch Job: ONE `loki start` build on the
+  #                 /workspace volume (worker.spec), then exit. It takes nothing
+  #                 from the Hub's queue. A `helm upgrade` that changes any value
+  #                 or the image starts a new Job, because Kubernetes does not
+  #                 let a Job's pod be changed. Best for: one build per release.
+  #
   # Resource gating by mode:
   #   job        -> renders the worker Job (job-worker.yaml). No HPA/Service/PDB.
   #   deployment -> renders the worker Deployment (+ Service, optional PDB, and
@@ -197,7 +199,7 @@ worker:
   #   serverless -> renders ONLY a KEDA ScaledJob (no Job, Deployment, HPA, or PDB).
   # The HPA is never pointed at a Job; ScaledObject and HPA are mutually exclusive
   # (KEDA owns the HPA it creates from a ScaledObject, so do not enable both).
-  mode: "job"
+  mode: "deployment"
 
   # Engine selector. "" (default) runs `loki start`. "v10" runs the engine10
   # modernize unit instead (`loki modernize unit`), the worker side of
@@ -312,7 +314,7 @@ worker:
       name: ""
       key: ""
     scaleOnQueued: true
-    # Queued items per worker before KEDA adds one (metrics-api targetValue).
+    # Items queued or being built per worker (metrics-api targetValue).
     queuedPerWorker: "1"
 
   nodeSelector: {}
@@ -417,7 +419,11 @@ keda:
   cooldownPeriod: 300
   # Polling interval (seconds) for the trigger metric.
   pollingInterval: 30
-  # Deployment-mode (ScaledObject) replica bounds.
+  # Deployment-mode (ScaledObject) replica bounds. With minReplicaCount 0 the
+  # workers go away together, once nothing is queued or being built. With 1 or
+  # more they are also removed one by one while others build, and Kubernetes may
+  # pick a busy one: its item is then started again by another worker. Use
+  # worker.mode=serverless (one Job per item) to scale in without that.
   minReplicaCount: 0
   maxReplicaCount: 10
   # Serverless-mode (ScaledJob) bounds.
@@ -542,13 +548,16 @@ ingress:
 # Concurrent independent builds require separate releases (or a future
 # generateName / per-Job dynamic claim); that is not implemented here.
 persistence:
-  # Control Plane SQLite (runs, events, verdicts). Off by default: the database
-  # then lives in the pod filesystem and is LOST on restart or reschedule, so
-  # the UI starts empty until workers re-ship. Enable for durability. A
-  # ReadWriteOnce claim needs controlplane replicas=1 and a Recreate-safe
-  # rollout; SQLite must not be shared by two pods.
+  # Control Plane SQLite (runs, events, verdicts, the queue). On by default from
+  # chart 0.2.0. Set false only for a throwaway install: the database then lives
+  # in the pod filesystem and is LOST on every restart, reschedule and upgrade.
+  # The claim is ReadWriteOnce, so the Deployment uses the Recreate strategy;
+  # SQLite must not be shared by two pods.
   controlDb:
-    enabled: false
+    enabled: true
+    # Keep the claim when the release is uninstalled, so the record outlives a
+    # mistake. Delete it by hand when you want it gone (deploy/helm/README.md).
+    retainOnUninstall: true
     storageClass: ""
     accessMode: ReadWriteOnce
     size: 1Gi

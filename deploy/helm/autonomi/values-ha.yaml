@@ -28,17 +28,28 @@ controlplane:
                   - controlplane
           topologyKey: kubernetes.io/hostname
 
-# The worker is a run-to-completion Job: a single pod per release. replicas,
-# autoscaling, and worker pod-anti-affinity (which spreads multiple replicas)
-# do not apply and are intentionally omitted.
+# Workers take builds from the Hub's queue. A lost worker's lease expires and
+# another one starts the item again, so more than one worker is what keeps work
+# moving when a node goes away; they are spread over nodes where that is possible.
+worker:
+  replicas: 3
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchExpressions:
+                - key: app.kubernetes.io/component
+                  operator: In
+                  values:
+                    - worker
+            topologyKey: kubernetes.io/hostname
 
 persistence:
-  # Job-mode /workspace volume. ReadWriteOnce is correct: a single Job pod (and
-  # its retry) mounts it. ReadWriteMany is NOT needed for the Job model and is
-  # intentionally not set here.
-  checkpoints:
-    enabled: true
-    size: 100Gi
+  # The Hub's record: runs, events, verdicts and the queue. One writer.
+  controlDb:
+    size: 20Gi
 
   # Control-plane hash-chain audit volume. Left at the chart default
   # (ReadWriteOnce), which is correct for the single audit-writing control plane

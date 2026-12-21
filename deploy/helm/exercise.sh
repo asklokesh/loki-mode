@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# deploy/helm/exercise.sh - install the Loki chart on a real cluster, use it, and write down what was seen (#793).
+# Rendering and linting a chart does not show that it installs. This makes one namespace of its own, never touches another, and removes it at the end.
+#
+# usage: deploy/helm/exercise.sh --context NAME [--chart DIR|FILE.tgz|URL] [--from DIR|FILE.tgz|URL] [--image REPO:TAG] [--issue OWNER/REPO#N --secret-env FILE] [--keep]
+#   --context     the kubectl context to use. There is no default, so it never lands on whatever cluster happens to be current.
+#   --chart       the chart to exercise (default: deploy/helm/autonomi beside this script; a release carries loki-mode-chart-X.Y.Z.tgz)
+#   --from        an earlier chart: installed first, given data, then upgraded to --chart
+#   --image       a container image other than the chart's own, for a cluster that cannot pull
+#   --issue       a real issue a worker pod builds, with a model: this one costs money. Needs --secret-env, a file of KEY=value lines
+#                 (a model key and a GitHub token) that becomes the chart's Secret. Its values are never printed.
+#   --keep        leave the namespace for a look
+# Steps, each PASS, FAIL or SKIP with what was seen:
+#   install   the chart installs with its default values, its own test pod passes, and a worker pod is running
+#   data      a run recorded in the Hub before a `helm upgrade` is there after it
+#   scaling   with KEDA in the cluster: worker pods are counted while items are queued and after they are gone (the pods sleep, so no model is used)
+#   run       with --issue: a worker pod takes the item from the Hub, and the run ends with a receipt
+# Exit: 0 every step that ran passed, 1 one failed, 2 usage. A skipped step is named and is not a pass.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+usage() { sed -n '5p' "${BASH_SOURCE[0]}" | cut -c3- >&2; exit 2; }
+context="" chart="$HERE/autonomi" from="" image="" issue="" secret_env="" keep=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --context|--chart|--from|--image|--issue|--secret-env) [ -n "${2:-}" ] || usage ;;
+    esac
+    case "$1" in
+        --context) context="$2"; shift ;;
+        --chart) chart="$2"; shift ;;
+        --from) from="$2"; shift ;;
+        --image) image="$2"; shift ;;
+        --issue) issue="$2"; shift ;;
+        --secret-env) secret_env="$2"; shift ;;
+        --keep) keep=1 ;;
+        *) usage ;;
+    esac
+    shift
+done
+[ -n "$context" ] || usage
+[ -z "$issue" ] || [ -f "$secret_env" ] || usage
+for t in kubectl helm curl python3; do command -v "$t" >/dev/null 2>&1 || { echo "exercise: $t is needed" >&2; exit 2; }; done
+
+ns="loki-exercise-$$"
+rel="ex"
+name="$rel-autonomi"
+wait_s="${LOKI_EXERCISE_WAIT:-300}"
+port="${LOKI_EXERCISE_PORT:-47931}"
+K() { kubectl --context "$context" --namespace "$ns" "$@"; }
+H() { helm --kube-context "$context" --namespace "$ns" "$@"; }
+failed=0
+forward=""
+pass() { echo "PASS  $*"; }
+skip() { echo "SKIP  $*"; }
+fail() { echo "FAIL  $*"; failed=1; }
+finish() {
+    [ -z "$forward" ] || kill "$forward" 2>/dev/null
+    if [ "$keep" = 1 ]; then echo "left in place: namespace $ns (kubectl --context $context delete namespace $ns)"; else kubectl --context "$context" delete namespace "$ns" --wait=false >/dev/null 2>&1; fi
+}
+kubectl --context "$context" create namespace "$ns" >/dev/null || { echo "exercise: no namespace could be made in $context" >&2; exit 1; }
+trap finish EXIT
+
+values=()
+[ -z "$image" ] || values+=(--set "image.repository=${image%:*}" --set "image.tag=${image##*:}")
+if [ -n "$secret_env" ]; then
+    K create secret generic loki-keys --from-env-file="$secret_env" >/dev/null || { echo "exercise: the Secret could not be made from $secret_env" >&2; exit 1; }
+    values+=(--set secrets.existingSecret=loki-keys)
+fi
+put() { # put <chart> [more helm arguments]: install or upgrade, and wait until the pods are ready
+    local c="$1"
+    shift
+    H upgrade --install "$rel" "$c" ${values[@]+"${values[@]}"} "$@" --wait --timeout "${wait_s}s" 2>&1 | tail -3
+    return "${PIPESTATUS[0]}"
+}
+api() { # api METHOD PATH [JSON]: the Hub, through a forwarded port; the token stays off the command line
+    local token
+    token="$(K get secret "$name-control-token" -o 'jsonpath={.data.LOKI_CONTROL_TOKEN}' | base64 -d)"
+    printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --silent --show-error --fail --max-time 20 --config - -X "$1" -H 'content-type: application/json' ${3:+--data "$3"} "http://127.0.0.1:$port$2"
+}
+connect() { # a new port-forward: the old one ends with the pod it was tied to
+    [ -z "$forward" ] || kill "$forward" 2>/dev/null
+    K port-forward "svc/$name-controlplane" "$port:47821" >/dev/null 2>&1 &
+    forward=$!
+    local i
+    for i in $(seq 1 30); do
+        curl --silent --fail --max-time 2 "http://127.0.0.1:$port/ready" >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    echo "exercise: the Hub did not answer on port $port" >&2
+    return 1
+}
+field() { python3 -I -c 'import json, sys
+v = json.load(sys.stdin)
+for k in sys.argv[1].split("."):
+    v = v.get(k) if isinstance(v, dict) else None
+print("" if v is None else v)' "$1"; }
+workers() { K get pods -l app.kubernetes.io/component=worker --field-selector=status.phase=Running --no-headers 2>/dev/null | grep -c .; }
+
+# ---- install, with data written before an upgrade when an earlier chart was given ----
+marker='{"source":"exercise","run_id":"before-upgrade","events":[{"v":1,"seq":0,"ts":"2026-01-01T00:00:00Z","run":"before-upgrade","type":"run.started","stage":null,"data":{"provider":"claude"}}]}'
+# An earlier chart is installed with the Hub's volume on: chart 0.1.0 left it off, and such an install has no data to keep.
+if why="$(if [ -n "$from" ]; then put "$from" --set persistence.controlDb.enabled=true; else put "$chart"; fi)"; then
+    if test_out="$(H test "$rel" 2>&1)"; then
+        seen="$(workers)"
+        if [ -n "$from" ]; then pass "install: the earlier chart $from installs and its own test pod passed"
+        elif [ "$seen" -ge 1 ]; then pass "install: the Hub is ready, its own test pod passed, and $seen worker pod(s) run with the default values"
+        else fail "install: the Hub is ready and no worker pod runs"; fi
+    else
+        fail "install: the chart's test pod failed: $(tail -2 <<< "$test_out" | tr '\n' ' ')"
+    fi
+else
+    fail "install: $why"
+fi
+if [ "$failed" = 0 ] && connect && api POST /v1/ingest "$marker" >/dev/null; then
+    before="$(K get pod -l app.kubernetes.io/component=controlplane -o 'jsonpath={.items[0].metadata.uid}')"
+    if why="$(put "$chart" --set-string "controlplane.podAnnotations.exercise=second")" && connect; then
+        after="$(K get pod -l app.kubernetes.io/component=controlplane -o 'jsonpath={.items[0].metadata.uid}')"
+        kept="$(api GET /v1/runs/exercise/before-upgrade 2>/dev/null | field run_id)"
+        if [ "$kept" != before-upgrade ]; then fail "data: the run recorded before the upgrade is gone"
+        elif [ "$before" = "$after" ]; then fail "data: the Hub's pod was not replaced, so this shows nothing"
+        elif [ "$(workers)" -lt 1 ]; then fail "data: the record was kept and no worker pod runs after the upgrade"
+        else pass "data: the Hub's pod was replaced by the upgrade${from:+ from $from} and the run recorded before it is still there"; fi
+    else
+        fail "data: the upgrade failed: $why"
+    fi
+else
+    fail "data: no run could be recorded in the Hub"
+fi
+
+# ---- scaling ----
+if ! kubectl --context "$context" get crd scaledobjects.keda.sh >/dev/null 2>&1; then
+    skip "scaling: KEDA is not in this cluster"
+elif [ "$failed" = 0 ] && why="$(put "$chart" --set keda.enabled=true --set keda.minReplicaCount=0 --set keda.maxReplicaCount=3 --set keda.pollingInterval=5 --set keda.cooldownPeriod=10 --set 'queue.command={sleep,3600}' --set worker.terminationGracePeriodSeconds=1)" && connect; then
+    ids=()
+    for i in 1 2 3; do ids+=("$(api POST /v1/queue/items "{\"kind\":\"start\",\"repo\":\"loki-exercise/none\",\"ref\":\"loki-exercise/none#$i\"}" | field item.id)"); done
+    counts=""
+    most=0
+    watch_pods() { # watch_pods <want>: samples every 5 s until that many run, or the time is up
+        local end=$((SECONDS + wait_s)) n
+        while :; do
+            n="$(workers)"
+            counts="$counts $n"
+            [ "$n" -le "$most" ] || most="$n"
+            [ "$n" != "$1" ] || return 0
+            [ "$SECONDS" -lt "$end" ] || return 1
+            sleep "${LOKI_EXERCISE_STEP:-5}"
+        done
+    }
+    if watch_pods 3; then
+        for i in "${ids[@]}"; do api POST "/v1/queue/items/$i/cancel" '{}' >/dev/null; done
+        watch_pods 0 && pass "scaling: worker pods went to $most with 3 items queued and to 0 with none (counts seen:$counts)" || fail "scaling: worker pods stayed after the queue was empty (counts seen:$counts)"
+    else
+        fail "scaling: 3 items were queued and the worker pods did not reach 3 (counts seen:$counts)"
+    fi
+else
+    fail "scaling: the chart did not come up with KEDA on${why:+: $why}"
+fi
+
+# ---- a real run ----
+if [ -z "$issue" ]; then
+    skip "run: no --issue was given (it uses a model and costs money)"
+elif [ "$failed" = 0 ] && why="$(put "$chart")" && connect; then
+    id="$(api POST /v1/queue/items "{\"kind\":\"start\",\"repo\":\"${issue%#*}\",\"ref\":\"$issue\"}" | field item.id)"
+    end=$((SECONDS + ${LOKI_EXERCISE_RUN_WAIT:-7200}))
+    state=""
+    while [ "$SECONDS" -lt "$end" ]; do
+        state="$(api GET "/v1/queue/items/$id" 2>/dev/null | field item.state)"
+        case "$state" in done|failed|cancelled) break ;; esac
+        sleep "${LOKI_EXERCISE_STEP:-15}"
+    done
+    run="$(api GET '/v1/runs?limit=50' | python3 -I -c 'import json, sys
+print(next((r["source_id"] + ":" + r["run_id"] for r in json.load(sys.stdin)["runs"] if r["run_id"] != "before-upgrade"), ""))')"
+    detail="$([ -z "$run" ] || api GET "/v1/runs/$run")"
+    receipt="$(field receipt.sha256 <<< "${detail:-null}" 2>/dev/null)"
+    if [ "$state" = done ] && [ -n "$receipt" ]; then pass "run: a worker pod took $issue from the Hub; run $run ended $(field effective_verdict <<< "$detail") with receipt $receipt"
+    else fail "run: the item ended ${state:-unfinished}, run ${run:-none}, receipt ${receipt:-none}"; fi
+else
+    fail "run: the chart did not come up${why:+: $why}"
+fi
+exit "$failed"

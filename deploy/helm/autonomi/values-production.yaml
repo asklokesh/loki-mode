@@ -23,10 +23,10 @@ controlplane:
     prometheus.io/port: "47821"
     prometheus.io/path: "/v1/metrics" # needs the owner token as a bearer token: give it to the scrape job
 
-# The worker is a run-to-completion Job (one build per release). replicas /
-# autoscaling do not apply and are intentionally omitted. Concurrent builds =
-# separate releases.
+# Two workers take builds from the Hub's queue, one each at a time. Raise
+# worker.replicas for more, or let KEDA follow the queue (keda.enabled).
 worker:
+  replicas: 2
   resources:
     requests:
       cpu: "1"
@@ -36,10 +36,9 @@ worker:
       memory: 4Gi
 
 persistence:
-  # Job-mode /workspace volume (the checkout and its .loki run folder).
-  checkpoints:
-    enabled: true
-    size: 50Gi
+  # The Hub's record: runs, events, verdicts and the queue.
+  controlDb:
+    size: 10Gi
 
   # Control-plane hash-chain audit volume.
   auditLogs:
