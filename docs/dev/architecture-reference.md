@@ -142,6 +142,23 @@ These ran only on the bash loop (`run.sh`), which was removed with its `loki int
 - `LOKI_E10_CLAIM_CHECK` -- off by default under `LOKI_E10_LEAN_CALLS` (`1` turns it on; with `LOKI_E10_LEAN_CALLS=0` it is on by default and `0` opts out; only with `LOKI_E10_COVERAGE_RESUME`; one extra session only when a claim is found absent): the coverage turn also asks for `SITE <path>:<line>: changed|unchanged` lines; a site claimed changed whose line is byte-identical to the base (claimed_change_absent) is re-asked once (`-c2`), recorded as `implement.claim_absent`. With `0`, the coverage turn is exactly as before.
 - `LOKI_E10_ATTEMPTS_EARLY` -- `1` (off by default): on Haiku, run the `LOKI_E10_ATTEMPTS` attempts (N=2 in all when that is unset) right after the first red verify, before any fix round, and skip the fix rounds when an attempt goes green; if none does, the fix rounds run on the best tree as usual. The switch also makes N=2 apply to the after-fix hook on Haiku when `LOKI_E10_ATTEMPTS` is unset.
 
+## A long goal: `loki-ts/src/plan/` (#964 to #968, #827)
+
+`loki start --program` enters `plan/driver.ts startProgram`. One file per goal, `.loki/milestones/<sha16>.json`, holds everything a restart needs.
+
+| File | Owns |
+|---|---|
+| `record.ts` | The goal record: lines, plans, rounds of orders, asks, answers, spend. Every change is written before the driver goes on |
+| `planner.ts` | Reading the goal's lines, the judged depth, the brief for both plans and the orders, one round of planning |
+| `orders.ts` | The planner's answer checked by code (cycle, unmapped line, unnamed interface), write scopes, `loki.yaml` workspaces |
+| `pack.ts` | Each order's context pack: what may be shown is code, what matters is a model's choice, its hash is in the record |
+| `integrate.ts` | Each command in its recorded folder, whose fault a failed integration is, the closing check |
+| `ledger.ts` | Frozen lines, what a person changed or agreed to, the ledger and the label |
+| `driver.ts` | The loop, the goal branch, worktrees, Hub parts, pull requests |
+
+The merge itself is `util/group_integrate.ts mergeOnePart`, shared with the Hub workers. The ledger is also written to the work record (`util/work_record.ts`).
+Judgments (`plan-depth`, `order-pack`, `integration-fault`) go through `features/opus_consult.ts judge` and are kept in `<record>.judge/`; each has a fixed rule as its fallback.
+
 ## engine10 improvement knobs, on by default (opt out with `=0`)
 
 Rules marked off/observe/enforce read their mode through `ruleMode` (`loki-ts/src/engine10/closure.ts`); observe records what the rule would do and changes no label.
