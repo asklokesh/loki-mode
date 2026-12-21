@@ -18,6 +18,8 @@
 #      is refused again; a broken file merges with one note.
 #   7. _deploy_policy_refusal (with check.js) prints the same refusal as 67eaf6a71 for 13 file shapes, records
 #      a named decision, and a matching scoped allow rule permits deploy.
+#  7b. deploy targets (#915): a target with no recorded yes is refused; `loki policy approve deploy:<target>` records it once in .loki/policies.json; a file that
+#      holds only that yes sets no policy and does not replace the global one; a preview of an unproven build is allowed and labelled; production is not.
 #   8. the engine10 PR gate (run_outputs.ts policyGate/prGate): no file is unchanged and carries no record;
 #      require_approval is a draft with a record; a recorded approval for this run id is a ready PR.
 #   9. src/policies/index.js, approval.js and cost.js are gone and nothing requires them.
@@ -732,6 +734,38 @@ git -C "$DR" init -q; git -C "$DR" remote add origin https://github.com/acme/pay
 [ -z "$(dep ts "$DR")" ] && ok "a matching scoped allow rule is explicit deploy permission" || bad "deploy rule: '$(dep ts "$DR")'"
 git -C "$DR" remote set-url origin https://github.com/other/pay.git
 has "a scoped deploy rule that does not match still needs explicit permission" "$(dep ts "$DR")" "policy file sets no autonomy/actions.deploy for deploy"
+
+# ---- 7b. deploy targets: a person's yes for each, asked once (#915) ----
+TB="$T/tbin"; mkdir -p "$TB"; printf '#!/usr/bin/env bash\necho "$*" >> "%s"\necho http://127.0.0.1:9\n' "$T/tvercel.log" > "$TB/vercel"; chmod +x "$TB/vercel"
+TG="$T/target"; mkdir -p "$TG/public"; printf '{"dependencies":{"next":"14"}}\n' > "$TG/package.json"; printf 'x\n' > "$TG/public/a.txt"
+git -C "$TG" init -q; git -C "$TG" config user.email t@example.com; git -C "$TG" config user.name t; git -C "$TG" add -A; git -C "$TG" commit -qm init
+tdep() { : > "$T/tvercel.log"; OUT="$(cd "$TG" && PATH="$TB:$PATH" LOKI_DEPLOY_HEALTH_ATTEMPTS=1 bun "$ROOT/loki-ts/src/cli.ts" deploy --execute --no-clip "$@" 2>&1 </dev/null)"; RC=$?; }
+pol() { (cd "$TG" && SKILL_DIR="$ROOT" LOKI_ACTOR=dana bash "$ROOT/autonomy/loki" policy "$@" 2>&1); }
+for dest in preview staging production; do
+    tdep --destination "$dest"
+    [ "$RC" = 1 ] && [ ! -s "$T/tvercel.log" ] && grep -q "nobody has said yes to the deploy target vercel-$dest yet: run .loki policy approve deploy:vercel-$dest. once" <<< "$OUT" && ok "7b a $dest deploy with no recorded yes is refused, names the target and how to say yes, and runs nothing" || bad "7b no yes for $dest: rc $RC $OUT"
+done
+o="$(cd "$TG" && LOKI_E10_STAGE=implement SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy approve deploy:vercel-preview --by x 2>&1)"; r1=$?
+o2="$(cd "$TG" && LOKI_E10_STAGE=implement LOKI_PROJECT_DIR="$TG" node "$CHECK" --approve deploy:vercel-preview --by x 2>&1)"; r2=$?
+[ "$r1$r2" = 11 ] && [ ! -e "$TG/.loki/policies.json" ] && ok "7b a build session cannot say yes for the person" || bad "7b session yes: $r1 $o / $r2 $o2"
+pol approve deploy:vercel-preview >/dev/null; at1="$(cat "$TG/.loki/policies.json")"; pol approve deploy:vercel-preview >/dev/null
+[ "$(field "$at1" deploy_targets.vercel-preview.by)" = dana ] && [ "$(cat "$TG/.loki/policies.json")" = "$at1" ] && ok "7b the yes is kept in .loki/policies.json with who and when, and a second yes changes nothing" || bad "7b record: $at1"
+tdep --destination preview
+[ "$RC" = 4 ] && [ "$(cat "$T/tvercel.log")" = "--yes" ] && grep -q "Label: preview of an unproven build" <<< "$OUT" && ok "7b with its yes, a preview of a build with no receipt is made and labelled a preview of an unproven build" || bad "7b unproven preview: rc $RC $OUT"
+pol approve deploy:vercel-production >/dev/null; tdep
+[ "$RC" = 1 ] && [ ! -s "$T/tvercel.log" ] && grep -q "no receipt for this commit" <<< "$OUT" && ! grep -q "nobody has said yes" <<< "$OUT" && ok "7b production with its yes and no VERIFIED receipt is still refused" || bad "7b production unproven: rc $RC $OUT"
+chk "$TG" pre_deployment '{"action":"pr","subject":"r1"}'
+[ "$OUT" = '{"allowed":true,"decision":"ALLOW","reason":"No policies configured","requiresApproval":false,"violations":[]}' ] && [ -z "$(dep ts "$TG")" ] && ok "7b a file that holds only the yes sets no policy" || bad "7b yes-only file: $OUT / $(dep ts "$TG")"
+mkdir -p "$T/gdata"; printf '{"autonomy":"propose"}' > "$T/gdata/policies.json"
+chk "$TG" pre_deployment '{"action":"pr"}' LOKI_DATA_DIR="$T/gdata"
+[ "$RC" = 1 ] && has "7b the global policy still decides under a yes-only file" "$OUT" "autonomy propose does not permit pr" || bad "7b global: rc $RC $OUT"
+YT="$(mkfx target-yaml policies.yaml $'autonomy: operate\n')"; o="$(LOKI_PROJECT_DIR="$YT" node "$CHECK" --approve deploy:vercel-preview --by dana 2>&1)"; rc=$?
+[ "$rc" = 1 ] && [ ! -e "$YT/.loki/policies.json" ] && grep -q "Add these lines to it" <<< "$o" && ok "7b a YAML policy file is not rewritten: the lines to add are printed" || bad "7b yaml: rc $rc $o"
+printf '\n%s\n' "$(sed -n '/^deploy_targets:/,$p' <<< "$o")" >> "$YT/.loki/policies.yaml"
+LOKI_PROJECT_DIR="$YT" node "$CHECK" --target-yes vercel-preview >/dev/null 2>&1 && ok "7b those lines, added by hand, are the yes" || bad "7b yaml lines are not read: $(cat "$YT/.loki/policies.yaml")"
+chk "$(mkfx target-bad policies.json '{"autonomy":"operate","deploy_targets":{"vercel-preview":true}}')" pre_deployment '{"action":"deploy"}'
+[ "$RC" = 1 ] && has "7b a yes with no name and time is an error, not a yes" "$OUT" "deploy_targets.vercel-preview must hold by" || bad "7b malformed: rc $RC $OUT"
+grep -q "preview of an unproven build" "$ROOT/docs/DEPLOY-PLAN.md" && grep -q "deploy_targets" "$ROOT/docs/DEPLOY-PLAN.md" && ok "7b docs/DEPLOY-PLAN.md states the preview rule and the yes" || bad "7b docs/DEPLOY-PLAN.md does not state the rule"
 
 # ---- 8. engine10 PR gate ----
 cat > "$T/gate.ts" <<'EOF'

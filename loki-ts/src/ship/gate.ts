@@ -6,7 +6,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { REPO_ROOT } from "../util/paths.ts";
@@ -197,4 +198,35 @@ export function gate(dir: string, command: string, destination: string, env: Nod
   return reasons;
 }
 
+/** The deploy target a command and a destination name, as the person says yes to it: `<host>-<preview|staging|production>`. An unset destination is the production verb. */
+export const targetOf = (command: string, destination: string): string => `${command.split(" ")[0]!}-${destination || "production"}`;
 
+/** src/policies/check.js for this project, run with a scoped environment. The one reader and writer of the recorded yes (engine.js targetYes, approveTarget). */
+function policyCheck(dir: string, args: readonly string[], env: NodeJS.ProcessEnv): { status: number | null; stdout: string; stderr: string } {
+  const scoped: NodeJS.ProcessEnv = { PATH: env["PATH"], HOME: env["HOME"], LOKI_PROJECT_DIR: resolve(dir) };
+  if (env["LOKI_DATA_DIR"]) scoped["LOKI_DATA_DIR"] = env["LOKI_DATA_DIR"];
+  if (env["LOKI_E10_STAGE"]) scoped["LOKI_E10_STAGE"] = env["LOKI_E10_STAGE"];
+  const r = spawnSync("node", [join(REPO_ROOT, "src", "policies", "check.js"), ...args], { env: scoped, encoding: "utf8", timeout: 30000 });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+/** True when a person's yes for this deploy target is recorded in the project's policies file (deploy_targets). One that cannot be read is no yes. */
+export function targetYes(dir: string, target: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return policyCheck(dir, ["--target-yes", target], env).status === 0;
+}
+
+export const noYes = (target: string): string => `nobody has said yes to the deploy target ${target} yet: run \`loki policy approve deploy:${target}\` once (it is kept in .loki/policies.json)`;
+
+/** Asks for the yes once, on a terminal only, and records it. `what` says what the yes allows. False when it was not given or could not be recorded. */
+export async function askTargetYes(dir: string, target: string, what: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (env["LOKI_E10_STAGE"] || !process.stdin.isTTY || !process.stdout.isTTY) return false;
+  process.stdout.write(`${what}\n`);
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await new Promise<string>((done) => rl.question(`Allow Loki to deploy to ${target} for this repository? Type yes to allow it from now on: `, done));
+  rl.close();
+  if (answer.trim().toLowerCase() !== "yes") return false;
+  const who = env["LOKI_ACTOR"] || (git(dir, ["config", "user.name"]) ?? "").trim() || env["USER"] || "";
+  const r = policyCheck(dir, ["--approve", `deploy:${target}`, "--by", who], env);
+  if (r.status !== 0) process.stderr.write(r.stderr);
+  return r.status === 0;
+}

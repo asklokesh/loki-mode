@@ -15547,7 +15547,7 @@ cmd_policy() {
             return "$rc"
             ;;
         approve)
-            [ $# -gt 0 ] || { echo "Usage: loki policy approve <decision-id> [--by <name>] [--note <text>]" >&2; return 2; }
+            [ $# -gt 0 ] || { echo "Usage: loki policy approve <decision-id | deploy:TARGET> [--by <name>] [--note <text>]" >&2; return 2; }
             # A build session's shell carries LOKI_E10_STAGE (engine10/session.ts childEnv); env -i below would drop it, so refuse here.
             if [ -n "${LOKI_E10_STAGE:-}" ]; then
                 echo "loki policy approve: refused: this shell is inside a Loki build session (LOKI_E10_STAGE is set); a build session must not approve a policy decision" >&2
@@ -15586,6 +15586,9 @@ cmd_policy() {
             echo "                                    that command. A local approval is same-machine evidence, not proof"
             echo "                                    against the build session itself; approval_source: github_review is"
             echo "                                    the control that does not depend on the machine."
+            echo "  approve deploy:<host>-<preview|staging|production>"
+            echo "                                    Say yes, once, to Loki deploying there from this repository"
+            echo "                                    (kept in .loki/policies.json under deploy_targets)."
             echo "  approvals                         List recorded approvals."
             echo "  decisions                         List decisions made outside a run (merge, deploy)."
             echo "Policies live in .loki/policies.json or .yaml (then ${LOKI_DATA_DIR:-~/.loki}). With none, nothing changes."
