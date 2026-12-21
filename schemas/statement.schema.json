@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autonomi.dev/loki-mode/schemas/statement.schema.json",
+  "title": "Loki statement (the signed receipt of a run, .loki/runs/<run id>/receipt.json)",
+  "description": "What a Loki run states about one change: both commits, the label and the version of the label definitions that decided it, the adapter, model and endpoint, the isolation tier the sessions ran in, the checker's own model roles, each check with its source and its before and after results, and each acceptance line. A statement written by this release validates against this file. The file's version changes only with its content: tests/min/receipt-roundtrip.sh compares the hash of this file with the hash recorded for the version, so a change without a bump fails. Signing with an identity from outside comes in the Company release; today the receipt is signed with the local key named in verification.kid (docs/SIGNED-RECEIPTS.md).",
+  "version": 1,
+  "type": "object",
+  "required": ["schema", "run_id", "task", "repo", "base_sha", "head_sha", "verdict", "label_version", "adapter", "model_used", "isolation", "checker_roles", "provider", "model", "checks", "not_proven", "receipt_sha256", "verification"],
+  "properties": {
+    "schema": { "const": "loki.v10.receipt/1" },
+    "run_id": { "type": "string", "minLength": 1 },
+    "task": {
+      "type": "object",
+      "required": ["source", "sha256"],
+      "properties": { "source": { "enum": ["text", "issue"] }, "sha256": { "type": "string" } }
+    },
+    "repo": { "type": "string" },
+    "base_sha": { "type": "string", "pattern": "^[0-9a-f]{40,64}$", "description": "The commit the change was made on." },
+    "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40,64}$", "description": "The commit the label is about." },
+    "tree": { "type": "string" },
+    "diff_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "verdict": { "enum": ["VERIFIED", "PARTIAL", "ALREADY_SATISFIED", "SPEC_CONFLICT", "FAILED"], "description": "The label." },
+    "label_version": { "type": "integer", "minimum": 1, "description": "The version of the label definitions that decided the label." },
+    "adapter": {
+      "type": "object",
+      "required": ["name", "version", "checksum"],
+      "properties": { "name": { "type": "string" }, "version": { "$ref": "#/$defs/known_string" }, "checksum": { "$ref": "#/$defs/known_string" } },
+      "description": "The agent adapter that built the change: its name, the agent's version and the sha256 of the adapter definition file."
+    },
+    "model_used": {
+      "type": "object",
+      "required": ["id", "endpoint_host"],
+      "properties": { "id": { "$ref": "#/$defs/known_string" }, "endpoint_host": { "$ref": "#/$defs/known_string" } },
+      "description": "The model that received the code and the host its requests went to."
+    },
+    "isolation": {
+      "type": "object",
+      "required": ["tier", "asked"],
+      "properties": { "tier": { "type": "string", "description": "The tier the sessions really ran in." }, "asked": { "type": "string", "description": "What the person asked for." } }
+    },
+    "checker_roles": {
+      "type": "object",
+      "required": ["proof_session", "blind_test_writer", "line_mapping", "override"],
+      "properties": {
+        "proof_session": { "$ref": "#/$defs/role" },
+        "blind_test_writer": { "$ref": "#/$defs/role" },
+        "line_mapping": { "$ref": "#/$defs/role" },
+        "override": { "type": "array", "items": { "type": "string" }, "description": "Each setting that moved a checker model off its default, as NAME=value." }
+      }
+    },
+    "provider": { "type": "string" },
+    "model": { "type": "string" },
+    "checks": {
+      "type": "array",
+      "description": "Each check that ran, with its source (provenance) and, where the check was also run on the base commit, its before result.",
+      "items": {
+        "type": "object",
+        "required": ["name", "cmd", "result"],
+        "properties": {
+          "name": { "type": "string" },
+          "cmd": { "type": "string" },
+          "result": { "enum": ["pass", "fail", "not_run"], "description": "After: the result on the head commit." },
+          "provenance": { "enum": ["exogenous", "independent", "agent_authored", "llm_judge"], "description": "Where the check came from." },
+          "pre_red": { "const": true, "description": "Before: the check also fails on the base commit." },
+          "repo_skipped": { "const": true },
+          "n": { "type": "integer", "minimum": 0 },
+          "duration_s": { "type": "number" }
+        }
+      }
+    },
+    "issue_acceptance": {
+      "type": "array",
+      "description": "Each acceptance line of the task and whether it was met.",
+      "items": { "type": "object", "required": ["line", "status"], "properties": { "line": { "type": "string" }, "status": { "type": "string" }, "evidence": { "type": "string" } } }
+    },
+    "own_proof": {
+      "type": "object",
+      "description": "Loki's run of the proof script on the change (checks_control) and in a copy with the change taken out (checks_without).",
+      "properties": { "ok": { "type": "boolean" }, "steps": { "type": "array", "items": { "type": "string" } }, "checks_control": { "type": "integer" }, "checks_without": { "type": "integer" }, "before": { "type": "array", "items": { "type": "object" } } }
+    },
+    "mutation_before": { "type": "array", "description": "For a proving test file: its output on the base commit.", "items": { "type": "object", "required": ["file", "lines"], "properties": { "file": { "type": "string" }, "lines": { "type": "array", "items": { "type": "string" } } } } },
+    "not_proven": { "type": "array", "items": { "type": "string" } },
+    "receipt_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "sha256 of the canonical JSON of this document without the verification key." },
+    "verification": {
+      "type": "object",
+      "required": ["jwt", "kid"],
+      "properties": { "jwt": { "type": ["string", "null"] }, "kid": { "type": ["string", "null"] } }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "unknown": { "type": "object", "required": ["unknown"], "properties": { "unknown": { "type": "string", "minLength": 1, "description": "Why the value could not be filled." } }, "additionalProperties": false },
+    "known_string": { "oneOf": [{ "type": "string", "minLength": 1 }, { "$ref": "#/$defs/unknown" }] },
+    "role": { "oneOf": [{ "type": "object", "required": ["model"], "properties": { "model": { "$ref": "#/$defs/known_string" }, "source": { "type": "string" } }, "additionalProperties": false }, { "$ref": "#/$defs/unknown" }] }
+  }
+}

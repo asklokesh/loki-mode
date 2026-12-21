@@ -564,6 +564,93 @@ PY
 )"
 case "$HB" in "FAILED|list|fails-match|VERIFIED|absent"|"PARTIAL|list|fails-match|VERIFIED|absent") ok "F0 held_by: a run held below VERIFIED by a failing check carries held_by [{kind, detail, cause}] (cause a non-empty string) with one 'check fails' entry per failing check in the receipt; a VERIFIED receipt has no held_by" ;; *) bad "F0 held_by gave: $HB" ;; esac
 
+# --- #337 / #916 statement blocks and the published schema (util/statement_blocks.ts, schemas/statement.schema.json) ---
+# Real receipts from the two stub runs above ($HBW wrong, $HBD done). Legs: S1 the five new keys are on both receipts and say what ran; S2 both validate against the
+# schema (ajv), and so do a receipt with every block unknown and one that drops a required block fails; S3 the receipt sealed before this change (the pinned
+# fixture, whose file hash is pinned here) has no new block and still verifies; S4 changing any new block in a signed receipt reads TAMPERED; S5 unknown blocks
+# carry a reason, an override is printed, an external run names no model; S6 receipt.md prints the lines; S7 the schema's version, the version constant and the
+# recorded hash agree.
+# Plants: seal.ts: drop the statementBlocks spread (S1 and S2 fail); statement_blocks.ts: leave `override` empty (S5 fails); change one word in the schema
+# without bumping version (S7 fails); statement_blocks.ts endpointHost: return "api.anthropic.com" for every provider (S5 fails).
+R337="$T/r337"; mkdir -p "$R337"; export R337
+cat > "$R337/chk.ts" <<'TS'
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync } from "node:fs";
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import { dirname, join } from "node:path";
+const root = process.env.RT_ROOT!, out = process.env.R337!, [hbw, hbd] = process.argv.slice(2) as [string, string];
+const Ajv = (await import(`${root}/loki-ts/node_modules/ajv/dist/2020.js`)).default, sb = await import(`${root}/loki-ts/src/util/statement_blocks.ts`);
+const schema = JSON.parse(readFileSync(`${root}/schemas/statement.schema.json`, "utf8")), ajv = new Ajv({ strict: false, allErrors: true }), validate = ajv.compile(schema);
+const say = (k: string, v: unknown) => console.log(`${k} ${typeof v === "string" ? v : JSON.stringify(v)}`);
+const D = JSON.parse(readFileSync(hbd, "utf8")), W = JSON.parse(readFileSync(hbw, "utf8"));
+const keys = ["adapter", "model_used", "isolation", "label_version", "checker_roles"];
+say("S1a", keys.every((k) => k in D && k in W));
+say("S1b", [D.adapter.name, D.model_used.id === D.model, typeof D.isolation.tier === "string" && D.isolation.tier.length > 0, D.label_version, D.checker_roles.override.length].join("|"));
+say("S1c", [typeof D.adapter.checksum === "string" && /^[0-9a-f]{64}$/.test(D.adapter.checksum), D.model_used.endpoint_host].join("|"));
+say("S2a", [validate(D), validate(W)].join("|") + (validate.errors ? " " + JSON.stringify(validate.errors.slice(0, 2)) : ""));
+const unk = sb.statementBlocks({ provider: "opencode", model: "m", external: true, proofRan: false, wallRan: false, lineMappingModel: null, env: {}, agentVersion: () => null, root: "/nonexistent" });
+const allUnknown = { ...D, ...unk };
+say("S2b", validate(allUnknown));
+const missing = { ...D }; delete (missing as Record<string, unknown>).adapter;
+say("S2c", validate(missing));
+const emptyReason = { ...D, adapter: { ...D.adapter, version: { unknown: "" } } };
+say("S2d", validate(emptyReason));
+// S3 the fixture sealed before this change
+const fx = readFileSync(`${root}/skills/fixtures/demo-receipt/receipt.json`);
+const F = JSON.parse(fx.toString());
+say("S3", [createHash("sha256").update(fx).digest("hex"), keys.some((k) => k in F)].join("|"));
+// S4 tamper each new block in a signed receipt: the signing key of the run is the one in the run's folder
+const kp = join(dirname(dirname(dirname(dirname(hbd)))), "..", "k.pem");
+const pub = createPublicKey(createPrivateKey(readFileSync(kp)));
+const jwk = pub.export({ format: "jwk" }) as { x: string };
+const { publicJwk } = await import(`${root}/loki-ts/src/util/receipt_bundle.ts`);
+writeFileSync(`${out}/pub.jwk`, `${publicJwk(pub)}\n`);
+const muts: Record<string, (r: Record<string, any>) => void> = {
+  adapter: (r) => { r.adapter.name = "other"; }, model_used: (r) => { r.model_used.endpoint_host = "evil.example"; }, isolation: (r) => { r.isolation.tier = "container"; },
+  label_version: (r) => { r.label_version = 2; }, checker_roles: (r) => { r.checker_roles.override = ["LOKI_MODELS=x"]; },
+};
+for (const [k, f] of Object.entries(muts)) {
+  const d = `${out}/t-${k}`; mkdirSync(d, { recursive: true });
+  const r = JSON.parse(readFileSync(hbd, "utf8")); f(r);
+  writeFileSync(`${d}/receipt.json`, JSON.stringify(r, null, 2)); copyFileSync(join(dirname(hbd), "events.jsonl"), `${d}/events.jsonl`);
+}
+say("S4keys", Object.keys(muts).join(","));
+void jwk;
+// S5 unit cases
+const host = (p: string, e: Record<string, string>) => sb.endpointHost(p, e);
+const h = (x: any) => (typeof x === "string" ? x : "unknown:" + x.unknown.slice(0, 8));
+say("S5a", [host("claude", {}), host("claude", { ANTHROPIC_BASE_URL: "https://openrouter.ai/api/v1" }), host("claude", { LOKI_MODEL_ROUTE: "ollama/qwen3" }), host("opencode", {}), host("claude", { ANTHROPIC_BASE_URL: "not a url" })].map(h).join("|"));
+const o = sb.statementBlocks({ provider: "claude", model: "m1", external: false, proofRan: true, wallRan: true, lineMappingModel: "judge-x", env: { LOKI_E10_WALL_TIER: "haiku", LOKI_MODEL_OVERRIDE: "sonnet" }, agentVersion: () => "2.9.9", root });
+say("S5b", [o.checker_roles.override.join(","), o.checker_roles.blind_test_writer.source, o.checker_roles.line_mapping.model, o.checker_roles.proof_session.source, o.adapter.version].join("|"));
+say("S5c", [JSON.stringify(unk.model_used.id), JSON.stringify(unk.adapter.version).slice(0, 60), JSON.stringify(unk.checker_roles.proof_session).slice(0, 60), JSON.stringify(unk.adapter.checksum).slice(0, 60)].join("|"));
+say("S5d", sb.statementLines(o).join(" // "));
+say("S5e", sb.statementLines({}).length);
+// S7
+const pin = readFileSync(`${root}/schemas/statement.schema.sha256`, "utf8").split("\n").map((l: string) => l.trim().split(/\s+/)).find((p: string[]) => p[0] === String(schema.version));
+say("S7", [schema.version === sb.STATEMENT_SCHEMA_VERSION, !!pin && pin[1] === createHash("sha256").update(readFileSync(`${root}/schemas/statement.schema.json`)).digest("hex")].join("|"));
+void existsSync;
+TS
+r337="$(cd "$ROOT/loki-ts" && RT_ROOT="$ROOT" bun "$R337/chk.ts" "$HBW" "$HBD" 2>&1)"
+g337() { sed -n "/^$1 /{s/^$1 //p;q;}" <<< "$r337"; }
+[ "$(g337 S1a)" = true ] && [ "$(g337 S1b)" = "claude|true|true|1|0" ] && [[ "$(g337 S1c)" == "true|api.anthropic.com" ]] && ok "S1 a real receipt carries adapter, model_used, isolation, label_version and checker_roles, and says what ran" || bad "S1 statement blocks: $(g337 S1a) / $(g337 S1b) / $(g337 S1c) / ${r337:0:300}"
+[ "$(g337 S2a)" = "true|true" ] && [ "$(g337 S2b)" = true ] && [ "$(g337 S2c)" = false ] && [ "$(g337 S2d)" = false ] && ok "S2 both stub receipts validate against schemas/statement.schema.json, a receipt with every block unknown validates, one without a block or with an empty reason does not" || bad "S2 schema: $(g337 S2a) / $(g337 S2b) / $(g337 S2c) / $(g337 S2d)"
+S3v="$(g337 S3)"; verdict --pubkey "$ROOT/skills/fixtures/demo-receipt/pubkey.jwk" "$ROOT/skills/fixtures/demo-receipt/receipt.json" > "$R337/s3.out"
+[ "$S3v" = "fb3c4c7b59eb951286108df9ee77dad9e2fbe6086542dcf26fba871cda2e5a1f|false" ] && [ "$(cat "$R337/s3.out")" = "0 VERIFIED" ] && ok "S3 the receipt sealed before this change (pinned fixture, file hash pinned) has none of the new blocks and still verifies VERIFIED rc 0" || bad "S3 pinned fixture: $S3v / $(cat "$R337/s3.out")"
+s4_bad=""
+for k in $(g337 S4keys | tr ',' ' '); do
+    r="$(verdict --pubkey "$R337/pub.jwk" "$R337/t-$k/receipt.json")"
+    [ "$r" = "1 TAMPERED" ] || s4_bad="$s4_bad $k=$r"
+done
+r="$(cd "$(dirname "$HBD")/../../.." && verdict --pubkey "$R337/pub.jwk" "$HBD")"
+[ -z "$s4_bad" ] && [ "$r" = "0 VERIFIED" ] && ok "S4 changing the adapter, model, isolation, label version or checker roles block of a signed receipt reads TAMPERED rc 1; the untouched one reads VERIFIED" || bad "S4 tamper: [$s4_bad] untouched: $r"
+[ "$(g337 S5a)" = 'api.anthropic.com|openrouter.ai|localhost:11434|unknown:opencode|unknown:ANTHROPI' ] && ok "S5 the endpoint host is the one the run was sent to (base URL, route, provider default); opencode and a bad URL say unknown with a reason" || bad "S5 endpoint host: $(g337 S5a)"
+[ "$(g337 S5b)" = "LOKI_E10_WALL_TIER=haiku,LOKI_MODEL_OVERRIDE=sonnet|LOKI_E10_WALL_TIER|judge-x|follows the builder|2.9.9" ] && ok "S5 a checker model override is listed with its setting, and each role names where its model came from" || bad "S5 override: $(g337 S5b)"
+case "$(g337 S5c)" in '{"unknown":"no Loki session wrote this code, so no model received it"}|{"unknown":"opencode --version printed nothing us'*'|{"unknown":"no proof session ran in this run"}|{"unknown":"providers/opencode.sh is not in th'*) ok "S5 a block that cannot be filled says unknown with its reason (an external run names no model; a missing agent and a missing adapter file say why)" ;; *) bad "S5 unknown reasons: $(g337 S5c)" ;; esac
+case "$(g337 S5d)" in *"- Adapter: claude, version 2.9.9, checksum "*"- Model: m1, sent to api.anthropic.com // - Isolation: "*"Label version: 1"*"Checker models: proof session m1 (follows the builder); blind test writer "*"line mapping judge-x (judge call) // - Checker model override: LOKI_E10_WALL_TIER=haiku, LOKI_MODEL_OVERRIDE=sonnet") ok "S6 the receipt text prints the adapter, model and endpoint, isolation, label version, checker models and any override; a receipt without the blocks prints none" ;; *) bad "S6 lines: $(g337 S5d)" ;; esac
+[ "$(g337 S5e)" = 0 ] || bad "S6 an older receipt printed statement lines"
+HBMD="$(dirname "$HBD")/receipt.md"
+grep -q '^- Adapter: claude' "$HBMD" && grep -q '^- Checker models: ' "$HBMD" && ok "S6 receipt.md of a real run holds the statement lines" || bad "S6 receipt.md lacks the statement lines: $(head -c 400 "$HBMD")"
+[ "$(g337 S7)" = "true|true" ] && ok "S7 the schema's version equals STATEMENT_SCHEMA_VERSION and the file hash equals the one recorded for that version (a schema change needs a bump and a new line in schemas/statement.schema.sha256)" || bad "S7 schema version and hash: $(g337 S7)"
+
 # --- VERIFY-PLAN V7: ruleMode (S1), verificationStamp (S2, one cell per proved_by branch in order), and the seal's stamp on real receipts (S3) ---
 S12="$(cd "$ROOT/loki-ts" && bun -e '
 import { ruleMode, verificationStamp } from "./src/engine10/closure.ts";

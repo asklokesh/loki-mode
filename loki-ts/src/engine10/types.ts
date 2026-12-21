@@ -322,6 +322,8 @@ export interface PushRefusal { check: string; matches: string[]; command: string
 export interface Receipt {
   schema: "loki.v10.receipt/1";
   run_id: string;
+  // #337: what a reader needs to know what the label means (util/statement_blocks.ts); a block that cannot be filled says unknown with a reason. Absent on a receipt sealed before it existed, which still verifies.
+  adapter?: import("../util/statement_blocks.ts").AdapterBlock; model_used?: import("../util/statement_blocks.ts").ModelBlock; isolation?: import("../util/statement_blocks.ts").IsolationBlock; label_version?: number; checker_roles?: import("../util/statement_blocks.ts").CheckerRoles;
   ran_under?: import("../util/run_outputs.ts").RanUnder; // who the run acted for, the policy it was under and what confined its sessions; absent on a receipt of a run that was refused
   task: { source: "text" | "issue"; sha256: string };
   repo: string;
