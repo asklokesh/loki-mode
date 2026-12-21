@@ -263,6 +263,7 @@ export async function runWorkspace(name: string, ref: string, workspaces: Worksp
 
   try {
     while (pending.length || running.size) {
+      const before = `${pending.length}:${Object.keys(kind).length}:${Object.keys(gate).length}`;
       if (perStage) await processGates();
       for (const entry of [...pending]) {
         const failedDep = (entry.after ?? []).filter((d) => d in kind && kind[d] !== "ok");
@@ -307,6 +308,10 @@ export async function runWorkspace(name: string, ref: string, workspaces: Worksp
         say(`workspace: ${repo} ${outcome[repo]}`);
       }
       if (running.size) await sleep(50);
+      else if (pending.length && before === `${pending.length}:${Object.keys(kind).length}:${Object.keys(gate).length}`) {
+        // nothing runs and nothing moved: the repos left can never start. Say so and stop, never spin.
+        for (const e of pending.splice(0)) { outcome[e.repo] = "SKIPPED (stalled: a predecessor never finished)"; kind[e.repo] = "fail"; say(`workspace: ${e.repo} ${outcome[e.repo]}`); }
+      }
     }
   } finally {
     if (o.install !== false) { process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal); }
