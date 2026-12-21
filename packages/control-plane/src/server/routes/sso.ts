@@ -16,6 +16,7 @@ import { ssoRequests } from "../../db/schema.ts";
 import { ownerOrg, removeMembership, setMembership, TenancyError } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
+import { checkCaps, listCaps, setCap } from "../../db/caps.ts";
 import { actorLabel, currentActor, signedInPage } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
 
@@ -132,6 +133,13 @@ export function mount(ctx: RouteCtx): void {
     const org = orgAsked(c), user = c.req.param("user");
     return change(c, "member.remove", org, user, () => { ownersOnly(org, user, null); if (!removeMembership(db, { orgId: org, userId: user })) throw new TenancyError(`${user} is not a member of ${org}`); });
   });
+  // ---- spend caps (#862) ----
+  app.get("/v1/org/caps", (c) => { const org = orgAsked(c); return c.json({ org, ...listCaps(db, org) }); });
+  app.put("/v1/org/caps", async (c) => {
+    const b = await json(c), org = orgAsked(c);
+    return b ? change(c, "cap.set", org, `${String(b.scope)} ${String(b.subject)}`.slice(0, 300), () => { setCap(db, org, b, actorLabel()); return listCaps(db, org); }) : c.json({ error: "a JSON object is required" }, 400);
+  });
+  app.get("/v1/caps/check", (c) => c.json(checkCaps(db, { person: c.req.query("person") || null, repo: c.req.query("repo") || null })));
   // ---- retention (#992) ----
   app.get("/v1/org/retention", (c) => { const org = orgAsked(c); return c.json({ org, retention: getRetention(ctx.sqlite!, org) }); });
   app.put("/v1/org/retention", async (c) => {

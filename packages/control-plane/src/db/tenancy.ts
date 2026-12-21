@@ -9,6 +9,7 @@ import type { Db } from "./migrate.ts";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { getProvider, removeProvider, setProvider } from "./people.ts";
+import { listCaps, setCap } from "./caps.ts";
 import { getRetention, RETENTION_KINDS, setRetention } from "./prune.ts";
 import { actions, apiTokens, askThreads, audit, campaigns, changes, memberships, orgs, projectRepos, projects, queueItems, runs, teamMembers, teamRepos, teams, users } from "./schema.ts";
 
@@ -392,6 +393,9 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
                                                 People of the organisation sign in to the Hub at URL through their identity
                                                 provider; their groups can give them a role. The secret itself is never stored
   sign-in show <org> | remove <org>             What is set, with the addresses the provider asks for
+  cap <org> --person NAME|--project OWNER/REPO|PROJECT-ID [--usd AMOUNT|none] [--warn PERCENT]
+                                                What a person or a project may spend in a calendar month (UTC); * is each one without a
+                                                cap of its own. With no option: every cap and what was spent. There is none until you set one
   retention <org> [--runs DAYS|keep] [--events DAYS|keep] [--audit DAYS|keep] [--facts DAYS|keep]
                                                 For how many days each kind of record is kept (counted from a run's last event); with no
                                                 option, what is set. Everything is kept until you say otherwise
@@ -412,7 +416,7 @@ function positional(args: string[], valued: string[]): string[] {
 }
 
 // review 4 item 7: the commands that change the store, each recorded as one actions row (GET /v1/audit). Lists are not recorded.
-const CHANGING = new Set(["org create", "org repos", "team create", "team add", "team repos", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke", "sign-in set", "sign-in remove", "retention"]);
+const CHANGING = new Set(["org create", "org repos", "team create", "team add", "team repos", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke", "sign-in set", "sign-in remove", "retention", "cap"]);
 const osUser = (): string => { try { return userInfo().username || "unknown"; } catch { return "unknown"; } };
 
 /** Runs one tenancy command against an open store. Returns the exit code; writes only to out and err. A command that changes the store
@@ -421,12 +425,13 @@ const osUser = (): string => { try { return userInfo().username || "unknown"; } 
 export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
   let errText = "";
   const code = runTenancyInner(db, args, { out: io.out, err: (s) => { errText += s; io.err(s); } }, at);
-  const key = args[0] === "retention" ? (args.some((a) => a.startsWith("--") && a !== "--db") ? "retention" : "") : `${args[0] ?? ""} ${args[1] ?? ""}`;
+  const settings = args[0] === "retention" || args[0] === "cap"; // `<word> <org>` with an option sets, without one shows
+  const key = settings ? (args.some((a) => a.startsWith("--") && a !== "--db") ? args[0]! : "") : `${args[0] ?? ""} ${args[1] ?? ""}`;
   if (CHANGING.has(key) && (code === 0 || code === 1)) {
     const target = args.slice(2).filter((a, i, all) => !a.startsWith("--") && !all[i - 1]?.startsWith("--")).join("/").slice(0, 500);
     try {
-      const named = args[0] === "retention" ? args[1] : ["org", "team", "member", "sign-in"].includes(args[0]!) ? args[2] : opt(args, "--org"), org = named && db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, named)).get()?.id;
-      db.insert(actions).values({ orgId: org || ownerOrg(db), ts: (at ?? new Date()).toISOString(), actor: `cli:${osUser()}`, kind: key === "retention" ? "retention.set" : `tenancy.${key.replace(/ (generate|new)$/, " create").replace(" ", ".")}`, target, result: code === 0 ? "ok" : "refused",
+      const named = settings ? args[1] : ["org", "team", "member", "sign-in"].includes(args[0]!) ? args[2] : opt(args, "--org"), org = named && db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, named)).get()?.id;
+      db.insert(actions).values({ orgId: org || ownerOrg(db), ts: (at ?? new Date()).toISOString(), actor: `cli:${osUser()}`, kind: settings ? `${key}.set` : `tenancy.${key.replace(/ (generate|new)$/, " create").replace(" ", ".")}`, target, result: code === 0 ? "ok" : "refused",
         detail: (code === 0 ? args.join(" ") : errText.trim()).slice(0, 2000) }).run();
     } catch { /* an audit failure never changes the command's result */ }
   }
@@ -443,12 +448,21 @@ function signInLines(db: Db, org: string): string {
 }
 
 function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
-  const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--remove", "--db", "--issuer", "--client-id", "--client-secret", "--sso-url", "--idp-cert", "--base-url", "--default-role", "--group-role", "--group-claim"];
+  const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--remove", "--db", "--issuer", "--client-id", "--client-secret", "--sso-url", "--idp-cert", "--base-url", "--default-role", "--group-role", "--group-claim", "--person", "--project", "--usd", "--warn"];
   const [group, verb] = args;
   const rest = args.slice(2);
   for (const v of valued) { const i = rest.indexOf(v); if (i >= 0 && (rest[i + 1] === undefined || rest[i + 1]!.startsWith("--"))) { io.err(`loki tenancy: ${v} needs a value\n`); return 2; } }
   const pos = positional(rest, valued);
   try {
+    if (group === "cap" && verb) {
+      needOrg(db, verb);
+      const person = opt(rest, "--person"), project = opt(rest, "--project"), usd = opt(rest, "--usd"), warn = opt(rest, "--warn");
+      if (person !== undefined || project !== undefined) setCap(db, verb, { scope: person !== undefined ? "person" : "project", subject: person ?? project, usd: usd === "none" ? null : usd === undefined ? undefined : Number(usd), ...(warn === undefined ? {} : { warn_pct: Number(warn) }) }, `cli:${osUser()}`, at);
+      else if (rest.some((a) => a !== "--db" && a.startsWith("--"))) fail("name who the cap is for: --person NAME or --project OWNER/REPO");
+      const { caps, month } = listCaps(db, verb, at);
+      io.out(caps.length ? caps.map((c) => `${c.scope} ${c.subject}  $${c.usd.toFixed(2)} a month, warns at ${c.warn_pct}%${c.spent_usd === null ? "" : `, $${c.spent_usd.toFixed(2)} spent in ${month}`}\n`).join("") : `${verb}: no spend caps\n`);
+      return 0;
+    }
     if (group === "retention" && verb) {
       needOrg(db, verb);
       const set: Record<string, unknown> = {};

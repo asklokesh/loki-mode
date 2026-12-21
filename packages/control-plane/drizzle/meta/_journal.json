@@ -176,6 +176,13 @@
       "when": 1797892783442,
       "tag": "0024_audit_sinks",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1797893128165,
+      "tag": "0025_spend_caps",
+      "breakpoints": true
     }
   ]
 }

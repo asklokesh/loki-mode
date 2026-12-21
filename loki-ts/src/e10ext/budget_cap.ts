@@ -177,10 +177,39 @@ export async function budgetGate(repoDir: string, runId: string, env: NodeJS.Pro
  *  cap to min(cap, dollar headroom) when a dollar budget applies. Nothing declared: null, and cap and the environment are untouched. */
 export async function budgetStart(repoDir: string, runId: string, cap: { usd: number; source: CapSource }, env: NodeJS.ProcessEnv = process.env, o: Parameters<typeof budgetGate>[3] = {}): Promise<number | null> {
   if (env.LOKI_E10_BUDGET_UNMETERED !== undefined) delete env.LOKI_E10_BUDGET_UNMETERED; // set only by this check, never inherited from a parent run
+  return await policyStart(repoDir, runId, cap, env, o) ?? await adminCapStart(repoDir, cap, env, o);
+}
+/** #862: the cap an organisation's admin set in the Hub for this person or this project and month (packages/control-plane db/caps.ts). Asked once, before
+ *  anything is spent: a reached cap stops the start with the Hub's own sentence, a near one is said, and the run may spend at most what is left. With no Hub,
+ *  or none set, nothing is said and nothing changes. A named Hub (LOKI_CONTROL_URL) that does not answer never stops work: one line says it was not asked. */
+async function adminCapStart(repoDir: string, cap: { usd: number; source: CapSource }, env: NodeJS.ProcessEnv, o: Parameters<typeof budgetGate>[3] = {}): Promise<number | null> {
+  try {
+    const url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env);
+    if (!url) return null;
+    const { actorOf } = await import("../util/run_identity.ts"), { githubRepoFromUrl, readOriginUrl } = await import("../util/engine_origin.ts");
+    const q = new URLSearchParams({ person: actorOf(repoDir, null, env).who ?? "", repo: githubRepoFromUrl(readOriginUrl(repoDir)) ?? "" });
+    const r = await (o.fetchImpl ?? fetch)(`${url.replace(/\/+$/, "")}/v1/caps/check?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(5000) }).catch(() => null);
+    if (!r?.ok) { // an older Hub has no such route
+      if (!r && env.LOKI_CONTROL_URL) process.stderr.write("loki: the Hub did not answer, so an admin's spend cap was not checked\n");
+      return null;
+    }
+    const c = (await r.json()) as { left_usd?: unknown; stop?: unknown; warnings?: unknown };
+    if (typeof c.stop === "string") { process.stderr.write(`loki: run not started: ${c.stop}\n`); return 3; }
+    for (const w of Array.isArray(c.warnings) ? c.warnings : []) process.stderr.write(`loki: ${String(w)}\n`);
+    if (typeof c.left_usd === "number") lowerCap(cap, c.left_usd);
+  } catch { /* a check that cannot be made never stops a run */ }
+  return null;
+}
+/** A run may spend at most `left` dollars: cents, rounded down, and never none (a cap of 0 means no cap). */
+function lowerCap(cap: { usd: number; source: CapSource }, left: number): void {
+  const usd = Math.max(Math.floor(left * 100) / 100, 0.01);
+  if (!(cap.usd > 0) || usd < cap.usd) { cap.usd = usd; cap.source = "budget"; }
+}
+async function policyStart(repoDir: string, runId: string, cap: { usd: number; source: CapSource }, env: NodeJS.ProcessEnv, o: Parameters<typeof budgetGate>[3]): Promise<number | null> {
   const g = await budgetGate(repoDir, runId, env, o);
   if (g === null) return null;
   if ("deny" in g) { process.stderr.write(`loki: run not started: ${g.deny}\n`); return 3; }
   if (g.offline) { env.LOKI_E10_BUDGET_UNMETERED = "1"; process.stderr.write(`loki: started without reading what was spent, as you set it (${g.unchecked.join(", ") || "no budget"} not checked); the per-run cap is the only limit\n`); return null; }
-  if (g.remainingUsd !== null) { const left = Math.max(Math.floor(g.remainingUsd * 100) / 100, 0.01); if (!(cap.usd > 0) || left < cap.usd) { cap.usd = left; cap.source = "budget"; } }
+  if (g.remainingUsd !== null) lowerCap(cap, g.remainingUsd);
   return null;
 }

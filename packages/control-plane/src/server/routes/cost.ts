@@ -4,7 +4,9 @@
 import { and, gte, lt, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { projectRepos, runs, teamRepos } from "../../db/schema.ts";
-import { orgRepos, ownerOrg, teamRepoList } from "../../db/tenancy.ts";
+import { orgRepos, teamRepoList } from "../../db/tenancy.ts";
+import { meterPeriod, USAGE_COLS, usageOf, ZERO, type UsageAgg } from "../../db/usage.ts";
+export { meterPeriod };
 import type { RouteCtx } from "./index.ts";
 import { costPerVerified } from "./stats.ts";
 
@@ -18,29 +20,10 @@ import { costPerVerified } from "./stats.ts";
 const ISO_Z = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/;
 export const METER_BY = ["org", "team", "repo", "change"] as const;
 type MeterBy = (typeof METER_BY)[number];
-const USAGE_COLS = {
-  runs: sql<number>`count(*)`,
-  unpriced: sql<number>`coalesce(sum(case when ${runs.costUsd} is null then 1 else 0 end), 0)`,
-  pricedMicros: sql<number>`coalesce(sum(case when ${runs.costUsd} is not null then cast(round(${runs.costUsd} * 1000000) as integer) else 0 end), 0)`,
-  partialMicros: sql<number>`coalesce(sum(case when ${runs.costUsd} is null then cast(round(${runs.partialUsd} * 1000000) as integer) else 0 end), 0)`,
-  input: sql<number>`coalesce(sum(${runs.inputTokens}), 0)`, output: sql<number>`coalesce(sum(${runs.outputTokens}), 0)`,
-  cacheRead: sql<number>`coalesce(sum(${runs.cacheReadTokens}), 0)`, cacheCreation: sql<number>`coalesce(sum(${runs.cacheCreationTokens}), 0)`,
-  sessions: sql<number>`coalesce(sum(${runs.totalSessions}), 0)`, measured: sql<number>`coalesce(sum(${runs.measuredSessions}), 0)`,
-  // runs whose run.started (seq 0 of the signed log; the outer columns are written qualified, since drizzle leaves them bare and they would bind to e) says the start was allowed with LOKI_BUDGET_OFFLINE=1 and no usage read
-  unmetered: sql<number>`coalesce(sum(case when exists (select 1 from events e where e.source_id = "runs"."source_id" and e.run_id = "runs"."run_id" and e.seq = 0 and e.type = 'run.started' and json_extract(e.data, '$.budget') = 'unmetered') then 1 else 0 end), 0)`,
-};
-type UsageAgg = { runs: number; unpriced: number; pricedMicros: number; partialMicros: number; input: number; output: number; cacheRead: number; cacheCreation: number; sessions: number; measured: number; unmetered: number };
-const ZERO: UsageAgg = { runs: 0, unpriced: 0, pricedMicros: 0, partialMicros: 0, input: 0, output: 0, cacheRead: 0, cacheCreation: 0, sessions: 0, measured: 0, unmetered: 0 };
 const addAgg = (a: UsageAgg, b: UsageAgg): UsageAgg => Object.fromEntries(Object.keys(ZERO).map((k) => [k, a[k as keyof UsageAgg] + Number(b[k as keyof UsageAgg] ?? 0)])) as UsageAgg;
 const inPeriod = (since: string, until: string): SQL => and(gte(runs.startedAt, since), lt(runs.startedAt, until))!;
 const repoIn = (list: readonly string[]): SQL => (list.length ? sql`lower(${runs.originRepo}) in (${sql.join(list.map((r) => sql`${r}`), sql`, `)})` : sql`1 = 0`);
 
-/** The UTC calendar period (day, week from Monday, month) holding `at`; the same windows src/policies/engine.js periodWindow uses. */
-export function meterPeriod(period: string, at: number): { since: string; until: string } | null {
-  const d = new Date(at), y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate(), back = (d.getUTCDay() + 6) % 7;
-  const w = period === "day" ? [Date.UTC(y, m, day), Date.UTC(y, m, day + 1)] : period === "week" ? [Date.UTC(y, m, day - back), Date.UTC(y, m, day - back + 7)] : period === "month" ? [Date.UTC(y, m, 1), Date.UTC(y, m + 1, 1)] : null;
-  return w ? { since: new Date(w[0]!).toISOString(), until: new Date(w[1]!).toISOString() } : null;
-}
 /** since/until from the query: both given (UTC ISO, ending in Z), or period (day|week|month, default month) at `at` (default now). */
 export function windowOf(q: (k: string) => string | undefined, nowMs: number = Date.now()): { since: string; until: string; period: string | null } | { error: string } {
   const since = q("since"), until = q("until");
@@ -53,7 +36,6 @@ export function windowOf(q: (k: string) => string | undefined, nowMs: number = D
   const w = meterPeriod(period, at);
   return w ? { ...w, period } : { error: "period must be day, week or month" };
 }
-const usageOf = (db: Db, where: SQL): UsageAgg => db.select(USAGE_COLS).from(runs).where(where).get() ?? ZERO;
 
 /** One metering row: dollars only when every run is priced (else null, "not priced"), the measured dollars as a stated lower bound, tokens, sessions. */
 export function meterRow(a: UsageAgg) {

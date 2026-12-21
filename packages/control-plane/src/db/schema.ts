@@ -312,6 +312,18 @@ export const retention = sqliteTable("retention", {
   setAt: text("set_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.kind] })]);
 
+// What an organisation's admin lets a person or a project spend in a calendar month, UTC (#862, db/caps.ts). No row, no limit: Loki has none of its own.
+// scope: person (the name a run records) or project (owner/repo, or the id of one of the organisation's projects); subject "*": each one without a row.
+export const spendCaps = sqliteTable("spend_caps", {
+  orgId: text("org_id").notNull(),
+  scope: text("scope").notNull(),
+  subject: text("subject").notNull(),
+  usdMicros: integer("usd_micros").notNull(),
+  warnPct: integer("warn_pct").notNull().default(80),
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.scope, t.subject] })]);
+
 // Where the audit records are sent as they come (#861, server/audit_stream.ts). org_id '' : every organisation's. secret_ref names a place, never the secret.
 export const auditSinks = sqliteTable("audit_sinks", {
   id: text("id").primaryKey(),
