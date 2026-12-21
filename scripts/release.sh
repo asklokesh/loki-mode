@@ -217,9 +217,12 @@ Options:
                candidate". With --verbose, where each was read on this machine goes to stderr.
   --require-evidence LIST
                Comma list of evidence kinds --ship (and --check-evidence) must have, else exit 4
-               (SHIP_EVIDENCE_MISSING): suite, false-verified, score, real-run (at least 5 rows for
-               the version being shipped). Default: the list in ~/.loki-dev/release-require-evidence
-               (absent or empty: report only).
+               (SHIP_EVIDENCE_MISSING): suite, false-verified, score (with its set name), real-run (at
+               least 5 rows for the version being shipped), prediction (benchmarks/sets/PREDICTIONS.json
+               committed with every bar a count). Default: the list in ~/.loki-dev/release-require-evidence;
+               absent or empty, the gate rows are required: suite, score, real-run, prediction. Every missing
+               row is named in one refusal. --check-evidence is the dry run of this gate. 'none' only reports
+               and is accepted by --check-evidence alone; --ship refuses it (SHIP_EVIDENCE_WAIVED).
   --truth-notes FILE
                Print FILE with the '### Truth meter' section --ship would append (the blind
                score measured on identical runtime files, or "not measured"). No writes.
@@ -781,20 +784,29 @@ ship_record_false_verified() { # ship_record_false_verified <exit> <count senten
 # The evidence kinds a release must have: --require-evidence LIST when given, else the file
 # ${LOKI_RELEASE_REQUIRE_EVIDENCE_FILE:-~/.loki-dev/release-require-evidence} (kinds separated by commas, spaces or lines; '#' starts a
 # comment). Absent or empty: nothing is required and the Evidence section only reports. An unknown kind refuses.
-SHIP_EVIDENCE_KINDS="suite false-verified score real-run"
+SHIP_EVIDENCE_KINDS="suite false-verified score real-run prediction"
+# The gate rows (issue 776): the full suite on the commit, the blind score with its set name, the founder's real cases and the prediction
+# file with its bars. Required when nothing else is given. `none` (report only) is accepted by --check-evidence and refused by --ship.
+SHIP_EVIDENCE_DEFAULT="suite score real-run prediction"
 ship_required_evidence() {
-    local raw k out=""
+    local raw k out="" waived=""
     if [ "$REQUIRE_EVIDENCE_SET" = "true" ]; then
         raw="$REQUIRE_EVIDENCE"
     else
         raw="$(sed 's/#.*//' "${LOKI_RELEASE_REQUIRE_EVIDENCE_FILE:-$HOME/.loki-dev/release-require-evidence}" 2>/dev/null || true)"
     fi
+    [ -n "$(printf '%s' "$raw" | tr -d ' ,\n\t')" ] || raw="$SHIP_EVIDENCE_DEFAULT"
     for k in $(printf '%s\n' "$raw" | tr ',' ' '); do
+        case "$k" in none) waived=yes; continue ;; esac
         case " $SHIP_EVIDENCE_KINDS " in
             *" $k "*) case " $out " in *" $k "*) ;; *) out="$out $k" ;; esac ;;
-            *) ship_refuse SHIP_EVIDENCE_UNKNOWN "unknown evidence kind '$k' (known: $SHIP_EVIDENCE_KINDS)" ;;
+            *) ship_refuse SHIP_EVIDENCE_UNKNOWN "unknown evidence kind '$k' (known: $SHIP_EVIDENCE_KINDS, or none to only report)" ;;
         esac
     done
+    if [ -n "$waived" ] && [ "$SHIP" = "true" ]; then
+        ship_refuse SHIP_EVIDENCE_WAIVED "--ship does not accept 'none': a release is refused without its gate rows ($SHIP_EVIDENCE_DEFAULT)"
+    fi
+    [ -z "$waived" ] || out=""
     printf '%s\n' "${out# }"
 }
 
@@ -802,20 +814,23 @@ ship_required_evidence() {
 # which records its result); every other kind must already read "yes" for this candidate (ship_evidence_lines), else
 # SHIP_EVIDENCE_MISSING names the kind and its line.
 ship_require_evidence() { # ship_require_evidence <notes> <version being shipped>
-    local notes="$1" version="$2" req k lines st
+    local notes="$1" version="$2" req k lines st missing
     req="$(ship_required_evidence)" || exit 4 # ship_refuse inside $(...) exits only the subshell
     [ -n "$req" ] || { log_info "Evidence: nothing required (report only)"; return 0; }
     log_info "Evidence required: $req"
     case " $req " in *" false-verified "*) ship_require_false_verified "$notes" ;; esac
     lines="$(ship_evidence_lines "$version")"
+    missing=""
     for k in $req; do
         [ "$k" != false-verified ] || continue
         st="$(awk -F'\t' -v k="$k" '$1 == k { print $2 "\t" $3; exit }' <<< "$lines")"
         case "$st" in
             yes*) log_info "Evidence $k: ${st#*	}" ;;
-            *) ship_refuse SHIP_EVIDENCE_MISSING "$k is required and missing: ${st#*	}" ;;
+            *) missing="$missing${missing:+; }$k is required and missing: ${st#*	}" ;;
         esac
     done
+    # every missing row is named in one refusal (a dry run, --check-evidence, shows the whole gate at once)
+    [ -z "$missing" ] || ship_refuse SHIP_EVIDENCE_MISSING "$missing"
 }
 
 # One line per evidence kind, "<kind>\t<yes|no>\t<bullet>\t<where on this machine>", computed for HEAD of ${LOKI_RELEASE_EVIDENCE_REPO:-the release repository}
@@ -907,9 +922,29 @@ for f in sorted(glob.glob(os.path.join(sdir, "*.json"))):
         sc.append(d)
 if sc:
     d = max(sc, key=lambda x: x["engine"].get("frozen_utc") or "")
-    rows.append(("score", "yes", "Blind score: yes, on %s at %s: %s" % ((d["engine"].get("sha") or "")[:9], d["engine"].get("frozen_utc") or "an unrecorded time", d["line"]), d["file"]))
+    sname = d.get("set") if isinstance(d.get("set"), str) and d["set"].strip() else ""
+    when = "on %s at %s" % ((d["engine"].get("sha") or "")[:9], d["engine"].get("frozen_utc") or "an unrecorded time")
+    if sname:
+        rows.append(("score", "yes", "Blind score: yes, set %s, %s: %s" % (sname, when, d["line"]), d["file"]))
+    else:
+        rows.append(("score", "no", "Blind score: measured %s but its set name is not recorded (the score file needs a \"set\" field)." % when, d["file"]))
 else:
     rows.append(("score", "no", "Blind score: %s." % nr, sdir))
+pf = "benchmarks/sets/PREDICTIONS.json"
+pr = git("show", "HEAD:" + pf)
+try:
+    gates = json.loads(pr.stdout).get("gates") if pr.returncode == 0 else None
+except ValueError:
+    gates = None
+is_count = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0
+bars_ok = lambda g: isinstance(g, dict) and isinstance(g.get("bars"), dict) and g["bars"] and all(isinstance(b, dict) and b and all(is_count(v) for v in b.values()) for b in g["bars"].values())
+if isinstance(gates, list) and gates and all(bars_ok(g) for g in gates):
+    owed = [str(g.get("gate")) for g in gates if g.get("owed")]
+    rows.append(("prediction", "yes", "Prediction file: yes, %d gate(s) with their bars written as counts, committed on %s%s." % (len(gates), head[:9], "; bars still owed for gate " + ", ".join(owed) if owed else ""), pf))
+elif pr.returncode != 0:
+    rows.append(("prediction", "no", "Prediction file: not committed on this candidate (%s)." % head[:9], pf))
+else:
+    rows.append(("prediction", "no", "Prediction file: committed on %s but a gate has no bars or a bar is not a count." % head[:9], pf))
 try:
     runs = list(csv.DictReader(open(ledger, newline="")))
 except (OSError, csv.Error):

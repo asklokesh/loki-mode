@@ -152,6 +152,34 @@ if [ "$body" = "Release v${VERSION}" ]; then
     exit 1
 fi
 
+# Evidence classes (GitHub issue 776). From 12.1.0 on, every '- ' claim in the release notes ends with the class of its evidence: the
+# tag [evidence: real run] (a run of the product), [evidence: suite] (a test suite that ran), or [evidence: code only, not run] (read in
+# the code, never run: the tag is its wording). A bullet with none of the three fails here, so release.yml and `release.sh --ship` both
+# refuse it before anything is tagged. The '### Evidence' and '### Truth meter' sections release.sh appends carry measured facts with their
+# own commit and time and are exempt, as is '### Diet' (counted lines).
+version_at_least() { # version_at_least <version> <floor>: true when <version> sorts at or above <floor>
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | sed -n 1p)" = "$2" ]
+}
+missing_class() { # prints the first claim bullet with no evidence class, or nothing
+    awk '
+        function flush() { if (cur != "" && !has) { print cur; found = 1; exit } cur = ""; has = 0 }
+        /^### / { flush(); skip = ($0 ~ /^### (Evidence|Truth meter|Diet)/); next }
+        skip { next }
+        /^- / { flush(); cur = $0; has = ($0 ~ /\[evidence: (real run|suite|code only, not run)\]/); next }
+        /^[[:space:]]+[^[:space:]]/ { if (cur != "" && $0 ~ /\[evidence: (real run|suite|code only, not run)\]/) has = 1; next }
+        { flush() }
+        END { if (!found) flush() }
+    ' <<<"$1"
+}
+if version_at_least "$VERSION" 12.1.0; then
+    bad_line="$(missing_class "$body")"
+    if [ -n "$bad_line" ]; then
+        echo "release-notes: v${VERSION} note line has no evidence class: ${bad_line:0:100}" >&2
+        echo "release-notes: end each claim with [evidence: real run], [evidence: suite] or [evidence: code only, not run]" >&2
+        exit 1
+    fi
+fi
+
 out="$body"
 
 # --include: append the named versions' own sections, each under its own
