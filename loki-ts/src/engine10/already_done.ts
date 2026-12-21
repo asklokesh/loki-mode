@@ -91,8 +91,8 @@ export function citedPerLine(there: AlreadyThere, said: unknown, lines: readonly
     return false;
   });
   if (open.length === lines.length) return { missing: "unknown", evidence: [], left: [] };
-  const out = shared.length ? { ...there, shared } : there;
-  return open.length ? { ...out, missing: "little", left: [...new Set([...there.left, ...open])] } : out;
+  if (there.missing === "nothing" && !open.length) return shared.length ? { ...there, shared } : there;
+  return { ...there, missing: "little", left: [...new Set([...there.left, ...open, ...shared.map((x) => x.line)])] }; // something is built anyway, and no test runs first to settle a shared place, so its line is built too
 }
 /** The lines `shared` holds that no test settles: no test of the file ran and passed here. They are built, so one place never makes half a request look done. Pure. */
 export function sharedUnshown(there: AlreadyThere, ran: readonly VerifyCheck[], testsOf: (file: string) => readonly string[]): string[] {
