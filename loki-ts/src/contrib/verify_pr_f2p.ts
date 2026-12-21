@@ -56,6 +56,43 @@ export function extractTestFences(issueBody: string): TestFence[] {
   return out;
 }
 
+// WHO WROTE THE LINE (#891). A Check line or a loki-test fence is the owner's test only when a person other than the change's author and committers wrote it,
+// before the change's first commit. An agent that can write to the tracker could otherwise bring its own test back as the owner's.
+/** One version of an issue's or a comment's text: who saved it and when. `author` null: the account cannot be read. */
+export interface TextVersion { at: string | null; author: string | null; bot: boolean; text: string }
+/** Who wrote the change: every account of its author and committers, and the time of its first commit. Null when that could not be read. */
+export interface ChangeAuthors { logins: string[]; firstCommitAt: string }
+/** The version in which `holds` first became true and stayed true to the newest one, or null when the newest text does not hold it. `versions`: oldest first. */
+export function firstVersionWith(versions: readonly TextVersion[], holds: (text: string) => boolean): TextVersion | null {
+  let found: TextVersion | null = null;
+  for (let k = versions.length - 1; k >= 0 && holds(versions[k]!.text); k--) found = versions[k]!;
+  return found;
+}
+/** Why a line from this version does not count, or null when it does. */
+export function ignoredLine(v: TextVersion, change: ChangeAuthors | null): string | null {
+  if (change === null) return "who wrote the change, and when, could not be read";
+  if (v.author === null || v.at === null || Number.isNaN(Date.parse(v.at))) return "who wrote it, and when, could not be read";
+  if (v.bot || v.author.toLowerCase().endsWith("[bot]")) return `${v.author} is a bot`;
+  if (change.logins.some((l) => l.toLowerCase() === v.author!.toLowerCase())) return `the same author: ${v.author} also wrote the change`;
+  return Date.parse(v.at) < Date.parse(change.firstCommitAt) ? null : `it was written after the change's first commit (${v.at}, the commit ${change.firstCommitAt})`;
+}
+/** One line or fence of a trusted issue, and whether it counts. */
+export interface CheckSource { ref: string; line: string; author: string | null; at: string | null; used: boolean; reason?: string }
+/** The checks and test files a text gives, each with the version that brought it in. Only those that count come back in `checks` and `fences`. */
+export function usableLines(ref: string, versions: readonly TextVersion[], change: ChangeAuthors | null): { checks: string[]; fences: TestFence[]; sources: CheckSource[] } {
+  const out: { checks: string[]; fences: TestFence[]; sources: CheckSource[] } = { checks: [], fences: [], sources: [] };
+  const now = versions.at(-1)?.text ?? "";
+  const judge = (line: string, holds: (t: string) => boolean): boolean => {
+    const v = firstVersionWith(versions, holds) ?? { at: null, author: null, bot: false, text: now };
+    const reason = ignoredLine(v, change);
+    out.sources.push({ ref, line, author: v.author, at: v.at, used: reason === null, ...(reason === null ? {} : { reason }) });
+    return reason === null;
+  };
+  for (const c of extractChecks(now)) if (judge(`Check: ${c}`, (t) => extractChecks(t).includes(c))) out.checks.push(c);
+  for (const f of extractTestFences(now)) if (judge(`loki-test ${f.path || "(no path)"}`, (t) => extractTestFences(t).some((x) => x.path === f.path && x.body === f.body))) out.fences.push(f);
+  return out;
+}
+
 /** True when a check command names the file `f`, whatever folder the command changes into first (`cd pkg && ...`), with a pytest node id, a line number or a --flag=value around it, or as a dotted Python module. Case is ignored: two spellings are one file on some hosts. Over-matching is the safe side: a named file is taken from the base commit. */
 export function checkNamesFile(cmd: string, f: string): boolean {
   const low = `/${f.toLowerCase()}`, dotted = low.endsWith(".py") ? low.slice(1, -3).replace(/\//g, ".") : "";

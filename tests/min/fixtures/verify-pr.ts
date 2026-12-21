@@ -34,13 +34,15 @@ const done = (exit: number, report?: string): SR => ({ status: "COMPLETED", exit
 const PKG = JSON.stringify({ name: "calc", scripts: { test: "vitest run" }, devDependencies: { vitest: "^2" } });
 const BASE = { "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": "export function double(x: number) { return x * 2 }\n", "tests/calc.test.ts": "old test\n" };
 
+/** One version of an issue's or a comment's text: by the issue's author, the day before the change's first commit, unless said otherwise. */
+const wrote = (text: string, author = "o", at = "2026-01-01T00:00:00Z", bot = false) => ({ at, author, bot, text });
 /** judgePr with a fake sandbox: `answer(dir, cmd, opts)` decides each run; image and install are stubs unless given. Records every sandbox call. */
 function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, dir: string, deps?: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[]; author?: string; sideBase?: string | null } = {}) {
   const calls: { side: string; cmd: string; deps?: string }[] = [];
   const side = (dir: string): string => (dir === t.headDir ? "head" : dir === t.baseDir ? "base" : basename(dir));
   const deps: Deps = {
-    prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: over.issueRefs ?? [], files: "files" in over ? over.files : t.changed, author: over.author, sideBase: over.sideBase }),
-    issue: (r: string) => ({ body: over.issueBody ?? "", repo: r.split("#")[0], author: "o", authorAssociation: over.assoc ?? "OWNER" }),
+    prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: over.issueRefs ?? [], files: "files" in over ? over.files : t.changed, author: over.author, sideBase: over.sideBase, change: { logins: [over.author ?? "dev"], firstCommitAt: "2026-01-02T00:00:00Z" } }),
+    issue: (r: string) => ({ body: over.issueBody ?? "", versions: [wrote(over.issueBody ?? "")], repo: r.split("#")[0], author: "o", authorAssociation: over.assoc ?? "OWNER" }),
     checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, merge: { state: "same" as const } }),
     current: () => ({ head: "b".repeat(40), target: "a".repeat(40) }),
     sandbox: (dir: string, cmd: string, opts?: { deps?: string }) => { calls.push({ side: side(dir), cmd, deps: opts?.deps }); return answer(side(dir), cmd, dir, opts?.deps); },
@@ -249,8 +251,8 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   expect("H1p test-side names count in any case and at any depth, and ordinary source does not", side.every(rcfg.isProofSidePath) && !source.some(rcfg.isProofSidePath), JSON.stringify([side.filter((x) => !rcfg.isProofSidePath(x)), source.filter(rcfg.isProofSidePath)]));
   const names = [["cd backend && npx vitest run ./qa/calc.ts:12", "backend/qa/calc.ts"], ["python -m pytest qa/check_calc.py::test_a", "qa/check_calc.py"], ["npx vitest run --config=build/v.ts", "build/v.ts"], ["npx jest 'QA/Calc.ts'", "qa/calc.ts"]] as const;
   expect("H1q a file the Check names is recognised after cd, with a node id, a line number, a flag or another case; an unrelated file is not", names.every(([c2, f2]) => f2p.checkNamesFile(c2, f2)) && !f2p.checkNamesFile("npx vitest run tests/calc.test.ts", "src/calc.ts"), JSON.stringify(names.filter(([c2, f2]) => !f2p.checkNamesFile(c2, f2))));
-  const n1 = run(trees(fixed, { "src/calc.ts": FIX }), hs, { ...check("tests/calc.test.ts"), author: "o", sideBase: "feature" });
-  expect("H1r VERIFIED notes say when one account opened both the issue and the PR, and when the base is not the default branch", n1.res.verdict === "VERIFIED" && n1.res.notes.some((x: string) => /^o opened both/.test(x)) && n1.res.notes.some((x: string) => /targets feature/.test(x)) && /targets feature/.test(n1.res.limit ?? ""), JSON.stringify(n1.res.notes));
+  const n1 = run(trees(fixed, { "src/calc.ts": FIX }), hs, { ...check("tests/calc.test.ts"), author: "dev", sideBase: "feature" });
+  expect("H1r VERIFIED notes say when the base is not the default branch", n1.res.verdict === "VERIFIED" && n1.res.notes.some((x: string) => /targets feature/.test(x)) && /targets feature/.test(n1.res.limit ?? ""), JSON.stringify(n1.res.notes));
   // A stand-in for how a command finds its runner: npx takes the project's own bin first, yarn a script before a binary. The hijacked runner always passes.
   const hijack = (s: string, cmd: string, dir: string): SR => {
     const p = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
@@ -352,9 +354,30 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
 }
 {
   const text = `${fence("tests/issue.test.ts", "expect:x * 2\n")}\nCheck: \`npx vitest run tests/issue.test.ts\`\n`;
-  const by = (who: string, author?: string) => { const t = trees(HB, { "src/calc.ts": FIX }); return { t, ...run(t, hs, { issueRefs: ["o/r#2"], author, issue: () => ({ body: "no check here", comments: [{ author: who, body: text }], repo: "o/r", author: "o", authorAssociation: "OWNER" }) }) }; };
-  const own = by("Dev", "dev"), other = by("maint", "dev"), unknown = by("maint");
-  expect("H3r a comment by the PR's author is not read for checks (nothing written, the note says so); one by another maintainer is; with the PR's author unknown none is", own.res.verdict !== "VERIFIED" && !existsSync(join(own.t.headDir, "tests/issue.test.ts")) && own.res.notes.some((x: string) => /comment by Dev.*was not read/.test(x)) && other.res.verdict === "VERIFIED" && other.res.notes.some((x: string) => /comment by maint.*supplies/.test(x)) && unknown.res.verdict !== "VERIFIED", JSON.stringify([own.res, other.res.reasons, unknown.res.reasons]));
+  const by = (who: string, author?: string) => { const t = trees(HB, { "src/calc.ts": FIX }); return { t, ...run(t, hs, { issueRefs: ["o/r#2"], author, issue: () => ({ body: "no check here", comments: [{ author: who, body: text, versions: [wrote(text, who)] }], repo: "o/r", author: "o", authorAssociation: "OWNER" }) }) }; };
+  const own = by("Dev", "dev"), other = by("maint", "dev");
+  expect("H3r a comment by the PR's author is not read for checks (nothing written, the note says so); one by another maintainer is, and is named", own.res.verdict !== "VERIFIED" && !existsSync(join(own.t.headDir, "tests/issue.test.ts")) && own.res.notes.some((x: string) => /in a comment by Dev on o\/r#2 was ignored: the same author: Dev also wrote the change/.test(x)) && other.res.verdict === "VERIFIED" && other.res.notes.some((x: string) => /in a comment by maint on o\/r#2 was written by maint before the change/.test(x)), JSON.stringify([own.res.notes, other.res.verdict, other.res.notes]));
+}
+// WL: who wrote the Check line (#891). Each planted line would give VERIFIED if it counted. Plant: ignoredLine returns null.
+{
+  const line = "Check: `npx vitest run tests/calc.test.ts`", files = { ...HB, "tests/calc.test.ts": "expect:x * 2\n" };
+  const by = (versions: object[], over: object = {}) => run(trees(files, { "src/calc.ts": FIX }), hs, { issueRefs: ["o/r#2"], author: "dev", issue: () => ({ body: line, versions, repo: "o/r", author: "o", authorAssociation: "OWNER" }), ...over } as never);
+  const out = (r: ReturnType<typeof run>, why: RegExp) => r.res.verdict !== "VERIFIED" && r.res.checkSources?.[0]?.used === false && why.test(r.res.notes.join(" ")) && why.test(r.res.reasons.join(" "));
+  const mine = by([wrote(line, "dev")]), committer = by([wrote(line, "agent-account")], { prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: ["o/r#2"], files: ["src/calc.ts"], author: "dev", change: { logins: ["dev", "Agent-Account"], firstCommitAt: "2026-01-02T00:00:00Z" } }) });
+  expect("WL1 a line by the change's author, or by an account that committed to it: ignored and named", out(mine, /the same author: dev also wrote the change/) && out(committer, /the same author: agent-account also wrote the change/), JSON.stringify([mine.res.reasons, committer.res.reasons]));
+  expect("WL2 a line by a bot or an app: ignored and named", out(by([wrote(line, "helper", undefined, true)]), /helper is a bot/) && out(by([wrote(line, "helper[bot]")]), /helper\[bot\] is a bot/), "");
+  const late = by([wrote("please fix", "o"), wrote(line, "o", "2026-01-03T00:00:00Z")]);
+  expect("WL3 a line edited in after the first commit: ignored and named, also when the issue itself is older", out(late, /written after the change's first commit/), JSON.stringify(late.res.reasons));
+  const taken = by([wrote("please fix", "o"), wrote(line, "dev", "2026-01-01T12:00:00Z"), wrote(`${line} `, "o", "2026-01-01T13:00:00Z")]);
+  expect("WL4 a line the change's author edited into somebody else's issue is theirs, whoever saved the text last", out(taken, /the same author: dev/), JSON.stringify(taken.res.reasons));
+  const blind = by([wrote(line)], { prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: ["o/r#2"], files: ["src/calc.ts"], author: "dev", change: null }) }), unknown = run(trees(files, { "src/calc.ts": FIX }), hs, { issueRefs: ["o/r#2"], author: "dev", issue: () => ({ body: line, repo: "o/r", author: "o", authorAssociation: "OWNER" }) });
+  expect("WL5 when the commits or the line's own history cannot be read, the line does not count", out(blind, /who wrote the change, and when, could not be read/) && out(unknown, /who wrote it, and when, could not be read/), JSON.stringify([blind.res.reasons, unknown.res.reasons]));
+  const good = by([wrote(line), wrote(`${line}\nthanks`, "dev", "2026-01-05T00:00:00Z")]);
+  expect("WL6 control: another person's line from before the first commit counts, its author is named, and a later edit elsewhere in the text does not matter", good.res.verdict === "VERIFIED" && good.res.checkSources?.[0]?.author === "o" && good.res.notes.some((x: string) => /was written by o before the change/.test(x)), JSON.stringify([good.res.verdict, good.res.reasons, good.res.notes]));
+  const v = vp.versionsOf({ body: "b", createdAt: "2026-01-01T00:00:00Z", lastEditedAt: "2026-01-04T00:00:00Z", author: { login: "o" }, editor: { login: "p" }, userContentEdits: { nodes: [{ editedAt: "2026-01-04T00:00:00Z", diff: "b", editor: { login: "p" } }, { editedAt: "2026-01-01T00:00:00Z", diff: "a", editor: { login: "o" } }] } }), w = vp.versionsOf({ body: "b", createdAt: "2026-01-01T00:00:00Z", lastEditedAt: "2026-01-04T00:00:00Z", author: { login: "o" }, editor: { __typename: "Bot", login: "p" } });
+  expect("WL7 GitHub's edit history gives the versions oldest first; without it an edited text is the last editor's, at the time of that edit", v.map((x: { author: string }) => x.author).join() === "o,p" && w.length === 1 && w[0].author === "p" && w[0].bot === true && w[0].at === "2026-01-04T00:00:00Z", JSON.stringify([v, w]));
+  const readers = execFileSync("grep", ["-rlE", "extractChecks\\(|extractTestFences\\(", join(ROOT!, "loki-ts/src")], { encoding: "utf8" }).trim().split("\n").map((f) => basename(f)).sort().join();
+  expect("WL8 one reader of Check lines: `loki start` reads none, so every line goes through this rule", readers === "verify_pr.ts,verify_pr_f2p.ts", readers);
 }
 // PF: the protected-file list (#888), one planted case per file class. The issue's check passes on the pull request, and the pull request also edits a file that
 // decides how the tests run: never VERIFIED, the files are named with their class, and a person is asked. Plant: return [] from protectedChanges.

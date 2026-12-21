@@ -21,7 +21,7 @@ import { isTestSidePath } from "../util/test_file_text.ts";
 import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween } from "../features/runner_config.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { stubLanguage, stubsFor } from "../util/base_stubs.ts";
-import { addedByPr, type BaseFailure, baseFailures, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence } from "../contrib/verify_pr_f2p.ts";
+import { addedByPr, type BaseFailure, baseFailures, type ChangeAuthors, type CheckSource, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence, type TextVersion, usableLines } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
@@ -103,14 +103,14 @@ export function bootRecord(hits: string | undefined): { files: Set<string>; reas
 /** `host`: the GitHub server of the pull request when it is not github.com. */
 export interface PrRef { repo: string; number: number; host?: string }
 /** `files`: the files the pull request itself changes as GitHub lists them (against the merge base, renames with their old path); undefined when they could not be read. `author`: who opened it. `sideBase`: the branch it targets when that is not the repository's default branch, null when that could not be read. */
-export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string | null; /** The tip of the branch it goes into, as it is now; `baseSha` when that could not be read. */ targetSha?: string; /** Where the pull request left that branch, as GitHub computes it for `targetSha`. */ mergeBase?: string }
+export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string | null; /** The tip of the branch it goes into, as it is now; `baseSha` when that could not be read. */ targetSha?: string; /** Where the pull request left that branch, as GitHub computes it for `targetSha`. */ mergeBase?: string; /** Who wrote the pull request's commits, and when the first was made (#891); null when that could not be read. */ change?: ChangeAuthors | null }
 /** `renames`: old path to new path, as git's rename detection sees the two commits. */
 export interface Checkout { baseDir: string; headDir: string; changed: string[]; renames?: ReadonlyMap<string, string>; merge: MergeResult }
 /** The pull request's head merged with the tip of the branch it goes into (#889). same: the head already holds that tip, so the merge is the head's own tree.
  *  clean: the merged tree, exported to `dir`. conflict: the files that do not merge. unknown: the merge could not be built. */
 export type MergeResult = { state: "same" } | { state: "clean"; dir: string; tree: string } | { state: "conflict"; files: string[] } | { state: "unknown"; why: string };
 /** `body`: the issue's own text. `comments`: the comments by owners, members and collaborators, each with its author, because a comment by the pull request's author is not read for checks. */
-export interface IssueInfo { body: string; comments?: Pick<IssueComment, "author" | "body">[]; repo?: string; author?: string; authorAssociation?: string; updatedAt?: string; lookupFailed?: boolean }
+export interface IssueInfo { body: string; /** Every version of the text, oldest first, the last one being `body` (#891). */ versions?: TextVersion[]; comments?: (Pick<IssueComment, "author" | "body"> & { versions?: TextVersion[] })[]; repo?: string; author?: string; authorAssociation?: string; updatedAt?: string; lookupFailed?: boolean }
 /** `reported` maps a suite command to the same suite asked to write a runner report (REPORT_TOKEN), when its test script is one recognised runner invocation. */
 export interface PackageSuites { suites: string[]; removed: string[]; reported?: Record<string, string> }
 /** Where and how one sandbox run happens: the image, the tree's installed dependencies (mounted read-only), install mode (fills `deps` with network on), and the time limit in seconds. */
@@ -169,6 +169,8 @@ export interface VerifyPrResult {
   removedName?: string;
   /** TESTED only: the package's whole suite said nothing on either commit, so other tests were not checked. */
   suiteUnjudged?: true;
+  /** Every Check line and loki-test fence of a trusted issue: who wrote it, when, and why it was ignored when it was (#891). */
+  checkSources?: CheckSource[];
   /** The merge the result also holds for (#889): the head commit, the target's tip, and the merged tree when it is another tree than the head's. */
   merge?: { head: string; target: string; state: MergeResult["state"]; tree?: string; files?: string[] };
   /** Set when the head or the target moved while the checks ran: which one, from where to where. The result then counts for nothing. */
@@ -207,6 +209,8 @@ function treeHas(root: string, name: string): boolean {
   try { return readdirSync(root, { recursive: true, encoding: "utf8" }).some((f) => isNamed(basename(f), name)); } catch { return true; }
 }
 
+/** #891: which lines count. Said wherever a line is suggested, because one written now cannot prove a change that has started. */
+export const LINE_RULE = "A Check line or a test in an issue counts only when a person who did not write the change put it there before the change's first commit.";
 /** One block of what a VERIFIED or TESTED result does not show. */
 export const NOT_SHOWN_TEXT = "Only the tests listed above ran, on these two commits, in a container with no network. This does not show that the change is complete, that it is safe to deploy, or that code these tests do not reach still works.";
 /** The pull request's own tests and the issue check give different kinds of proof; this sentence says which one TESTED is. */
@@ -275,13 +279,20 @@ const issueExec = (env: NodeJS.ProcessEnv, host: string): Execer => (cmd, args) 
  *  authors. `gh issue view --json` has no authorAssociation field, so the association comes from the REST issue object, and the body
  *  with it (fetchIssue's body has the comments appended, without saying whose words are whose). A failed lookup is flagged, never guessed. */
 export function defaultIssue(ref: string, env: NodeJS.ProcessEnv = process.env, host: string = GITHUB, fetch: (r: string) => { comments?: IssueComment[] } = (r) => fetchIssue(r, issueExec(env, host))): IssueInfo {
-  const comments = (fetch(ref).comments ?? []).map((c) => ({ author: c.author, body: c.body }));
+  const kept = fetch(ref).comments ?? [];
   const m = /^([^#]+)#(\d+)$/.exec(ref);
   if (!m) return { body: "", lookupFailed: true };
   try {
     const j = JSON.parse(sh(["api", `repos/${m[1]!}/issues/${m[2]!}`, "--jq", "{a:.author_association,u:.user.login,t:.updated_at,b:.body}"], env, host)) as { a?: string; u?: string; t?: string; b?: string | null };
     if (!j.a) return { body: "", repo: m[1]!, lookupFailed: true };
-    return { body: j.b ?? "", comments, repo: m[1]!, author: j.u, authorAssociation: j.a, updatedAt: j.t };
+    const history = editHistory(m[1]!, m[2]!, env, host);
+    const nodes = (history?.comments?.nodes ?? []).filter((n): n is Edited => n !== null);
+    const comments = kept.map((c) => {
+      const node = nodes.find((n) => n.createdAt === c.created_at && n.author?.login === c.author && n.body === c.body);
+      return { author: c.author, body: c.body, ...(node ? { versions: versionsOf(node) } : {}) };
+    });
+    const own = history !== null && history.body === (j.b ?? "") ? { versions: versionsOf(history) } : {};
+    return { body: j.b ?? "", ...own, comments, repo: m[1]!, author: j.u, authorAssociation: j.a, updatedAt: j.t };
   } catch { return { body: "", repo: m[1]!, lookupFailed: true }; }
 }
 
@@ -292,6 +303,43 @@ function branchTip(repo: string, branch: string | undefined, env: NodeJS.Process
   try {
     const sha = sh(["api", `repos/${repo}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, "--jq", ".object.sha"], env, host).trim();
     return SHA.test(sha) ? sha : null;
+  } catch { return null; }
+}
+/** The accounts that wrote the pull request's commits (author and committer), and the time of the earliest one. The opening of the pull request is a bound: a
+ *  commit's own dates are what its author set them to. Null when any of it cannot be read. */
+export function changeAuthors(ref: PrRef, env: NodeJS.ProcessEnv, host: string): ChangeAuthors | null {
+  type Commit = { a?: string | null; c?: string | null; ae?: string; ce?: string; ad?: string; cd?: string };
+  try {
+    const rows = sh(["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/commits`, "--jq", ".[] | {a:.author.login,c:.committer.login,ae:.commit.author.email,ce:.commit.committer.email,ad:.commit.author.date,cd:.commit.committer.date} | @json"], env, host).split("\n").filter(Boolean).map((l) => JSON.parse(l) as Commit);
+    const opened = sh(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", "{o:.created_at,u:.user.login}"], env, host);
+    const pr = JSON.parse(opened) as { o?: string; u?: string };
+    if (rows.length === 0 || !pr.o || !pr.u) return null;
+    const byMail = (m: string | undefined): string | undefined => /^(?:\d+\+)?([^@+]+)@users\.noreply\./.exec(m ?? "")?.[1];
+    const logins = new Set([pr.u, ...rows.flatMap((r) => [r.a ?? byMail(r.ae), r.c ?? byMail(r.ce)])].filter((l): l is string => !!l && l !== "web-flow"));
+    const times = [pr.o, ...rows.flatMap((r) => [r.ad, r.cd])].map((t) => Date.parse(t ?? "")).filter((t) => !Number.isNaN(t));
+    return { logins: [...logins], firstCommitAt: new Date(Math.min(...times)).toISOString() };
+  } catch { return null; }
+}
+/** The versions of an issue's text and of its newest comments, from GitHub's edit history: oldest first, the last one being the text as it is. A text that was
+ *  edited and whose history cannot be read is one version by its last editor, at the time of that edit. */
+type Account = { __typename?: string; login?: string } | null;
+interface Edited { body?: string; createdAt?: string; lastEditedAt?: string | null; author?: Account; editor?: Account; userContentEdits?: { nodes?: ({ editedAt?: string; diff?: string | null; editor?: Account } | null)[] | null } | null }
+const personOf = (a: Account | undefined): Pick<TextVersion, "author" | "bot"> => ({ author: a?.login ?? null, bot: a?.__typename === "Bot" });
+export function versionsOf(e: Edited): TextVersion[] {
+  const text = e.body ?? "";
+  if (!e.lastEditedAt) return [{ at: e.createdAt ?? null, ...personOf(e.author), text }];
+  const same = (a: string, b: string): boolean => a.replace(/\r\n/g, "\n").trim() === b.replace(/\r\n/g, "\n").trim();
+  const seen = (e.userContentEdits?.nodes ?? []).filter((n) => n !== null && typeof n.diff === "string" && typeof n.editedAt === "string").map((n) => ({ at: n!.editedAt!, ...personOf(n!.editor), text: n!.diff! })).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  if (seen.length > 0 && same(seen.at(-1)!.text, text)) return [...seen.slice(0, -1), { ...seen.at(-1)!, text }];
+  return [{ at: e.lastEditedAt, ...personOf(e.editor), text }];
+}
+const EDITS_QUERY = `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){body createdAt lastEditedAt author{__typename login} editor{__typename login} userContentEdits(first:100){nodes{editedAt diff editor{__typename login}}}
+comments(last:100){nodes{body createdAt lastEditedAt author{__typename login} editor{__typename login} userContentEdits(first:50){nodes{editedAt diff editor{__typename login}}}}}}}}`;
+function editHistory(repo: string, number: string, env: NodeJS.ProcessEnv, host: string): (Edited & { comments?: { nodes?: (Edited | null)[] } }) | null {
+  const [o = "", r = ""] = repo.split("/");
+  try {
+    const j = JSON.parse(sh(["api", "graphql", "-f", `query=${EDITS_QUERY}`, "-F", `o=${o}`, "-F", `r=${r}`, "-F", `n=${number}`], env, host)) as { data?: { repository?: { issue?: (Edited & { comments?: { nodes?: (Edited | null)[] } }) | null } | null } };
+    return j.data?.repository?.issue ?? null;
   } catch { return null; }
 }
 /** The pull request's head and its target's tip, read again. */
@@ -321,7 +369,7 @@ export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env):
   const targetSha = branchTip(ref.repo, now.b, env, host) ?? j.baseRefOid;
   let mergeBase: string | undefined;
   try { mergeBase = sh(["api", `repos/${ref.repo}/compare/${targetSha}...${j.headRefOid}`, "--jq", ".merge_base_commit.sha"], env, host).trim(); } catch { /* the checkout then asks git */ }
-  return { targetSha, ...(mergeBase && SHA.test(mergeBase) ? { mergeBase } : {}), baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
+  return { change: changeAuthors(ref, env, host), targetSha, ...(mergeBase && SHA.test(mergeBase) ? { mergeBase } : {}), baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
 }
 
 /** The environment of the one git call that may carry a token, the fetch: the header goes in as GIT_CONFIG_* entries git reads for `host` alone, so it is on no command line and in no file, and redirects are off so it cannot follow one elsewhere. An empty entry first drops any header the user's own config sets for that host; git tracing is off because it can print headers. safeGit still withholds every token variable. */
@@ -1013,7 +1061,16 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   res.base = meta.baseSha; res.head = meta.headSha;
   // Why no trusted issue gives a check; null when one does. With a reason, the pull request's own tests are the proof (TESTED at best).
   let why: string | null = null;
-  const bodies: string[] = [];
+  const bodies: string[] = [], checks: string[] = [], fences: TestFence[] = [];
+  const change = meta.change ?? null;
+  /** Takes the lines of one text that count, and says for each whose it is, or why it was left out. */
+  const readLines = (ref2: string, where: string, text: string, versions: TextVersion[] | undefined): void => {
+    const got = usableLines(ref2, versions ?? [{ at: null, author: null, bot: false, text }], change);
+    checks.push(...got.checks);
+    fences.push(...got.fences);
+    if (got.sources.length > 0) res.checkSources = [...(res.checkSources ?? []), ...got.sources];
+    for (const s of got.sources) res.notes.push(s.used ? `${s.line} in ${where} was written by ${s.author} before the change` : `${s.line} in ${where} was ignored: ${s.reason}`);
+  };
   if (meta.issueRefs.length === 0) why = "no linked issue: nothing to derive a check from";
   else {
     const baseRepo = ref.repo.toLowerCase();
@@ -1026,11 +1083,10 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
       lookups.push(i.lookupFailed === true);
       if (!trusted) continue;
       bodies.push(i.body ?? "");
-      // A comment counts as the issue's only when someone other than the pull request's author wrote it; an unknown pull request author could be anyone.
+      readLines(r, `issue ${r}`, i.body ?? "", i.versions);
       for (const c of (i.comments ?? []).filter((x) => extractChecks(x.body).length + extractTestFences(x.body).length > 0)) {
-        const theirs = !meta.author || c.author.toLowerCase() === meta.author.toLowerCase();
-        res.notes.push(theirs ? `a comment by ${c.author} on ${r} has a Check line or a loki-test fence that was not read, because ${meta.author ? "they opened this pull request" : "the pull request's author could not be read"}` : `a comment by ${c.author} on ${r} supplies a Check line or a loki-test fence`);
-        if (!theirs) bodies.push(c.body);
+        bodies.push(c.body);
+        readLines(r, `a comment by ${c.author} on ${r}`, c.body, c.versions);
       }
     }
     const failed = meta.issueRefs.filter((_, k) => lookups[k]);
@@ -1038,8 +1094,9 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
     else if (bodies.length === 0) why = "check from an untrusted issue: the linked issue is not in the PR's repo or its author is not OWNER, MEMBER or COLLABORATOR";
     else {
       res.criteria = bodies.reduce((n, b) => n + parseContract(b).criteria.length, 0);
-      res.checks = [...new Set(bodies.flatMap(extractChecks))];
-      if (res.checks.length === 0) why = "the linked issue defines no runnable check (Check: `cmd` or a loki-check fence)";
+      res.checks = [...new Set(checks)];
+      const ignored = (res.checkSources ?? []).find((s) => !s.used && s.line.startsWith("Check: "));
+      if (res.checks.length === 0) why = ignored ? `the linked issue's ${ignored.line} does not count: ${ignored.reason}` : "the linked issue defines no runnable check (Check: `cmd` or a loki-check fence)";
     }
   }
   const co = timed("checkout_s", () => deps.checkout(ref, meta, workDir));
@@ -1054,7 +1111,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   if (merged.state === "same") res.notes.push(`the pull request's head ${meta.headSha.slice(0, 12)} already holds its target at ${target.slice(0, 12)}, so its own tree is the merge result`);
   // Test files the trusted issue supplies (loki-test fences): a fence that cannot be used is NOT PROVEN with the reason, before anything runs.
   const trees = [co.baseDir, co.headDir, ...(merged.state === "clean" ? [merged.dir] : [])];
-  const fences = bodies.flatMap(extractTestFences), badFence = fences.length > 0 ? fenceProblem(fences, trees) : null;
+  const badFence = fences.length > 0 ? fenceProblem(fences, trees) : null;
   if (badFence !== null) { res.source = "issue"; return np(badFence); }
   if (fences.length > 0 && why !== null) why += "; its loki-test fence needs a Check line that runs the test";
   const fenced = new Set(fences.length > 0 && why === null ? placeFences(fences, trees) : []);
@@ -1313,8 +1370,6 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPr
   if (sr) return sr;
   const intended = intendedChange(prep);
   if (intended) return ownTestsPath(`no independent check: ${intended}`, true);
-  const same = res.issues.filter((i) => i.trusted && i.author !== null && i.author === meta.author).map((i) => i.ref);
-  if (same.length > 0) res.notes.push(`${meta.author} opened both this pull request and ${same.join(", ")}: the check comes from the issue, not from the pull request, but not from another person`);
   if (meta.sideBase !== undefined) {
     res.limit = meta.sideBase === null ? "the branch the pull request targets could not be read, so it is not known to be the default branch" : `the pull request targets ${meta.sideBase}, not the default branch`;
     res.notes.push(`${res.limit}: the tests on the branch it targets count as the base commit's, so check who put them there; the "Loki verify" check is neutral, because the pull request could be pointed at another branch later without a new commit`);
@@ -1367,10 +1422,10 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
   }[kind];
   const line = (s: string, max = 400): string => { const t = s.replace(/\s+/g, " ").slice(0, max); return t.split("`").length % 2 ? t : `${t}\``; }; // a cut inside a test's name must not leave its text outside the code
   const issue = res.issues.find((i) => i.trusted) ?? res.issues[0];
-  const what = res.suggestedTest ? "this" : "this line", where = issue ? `Add ${what} to issue ${issue.ref.replace(/^.*#/, "#")}${issue.trusted ? " (in its text, or in a comment by someone other than the pull request's author)" : " (or to an issue opened by an owner, member or collaborator of this repository, linked with Fixes #N)"}:` : `Link the pull request to an issue opened by an owner, member or collaborator (write \`Fixes #N\` in its description), and add ${what} to that issue:`;
+  const what = res.suggestedTest ? "this" : "this line", where = issue ? `Add ${what} to issue ${issue.ref.replace(/^.*#/, "#")}${issue.trusted ? " (in its text, or in a comment)" : " (or to an issue opened by an owner, member or collaborator of this repository, linked with Fixes #N)"}:` : `Link the pull request to an issue opened by an owner, member or collaborator (write \`Fixes #N\` in its description), and add ${what} to that issue:`;
   const check = res.suggestedCheck ?? "<the test command that fails before this change and passes after it>", paste = res.suggestedTest ? pasteLines(res.suggestedTest, check) : [], outer = "`".repeat((/^`+/.exec(paste[0] ?? "")?.[0].length ?? 3) + 1);
-  const how = kind === "VERIFIED" ? [] : ["", "**How to make it provable**", "", where, "",
-    ...(paste.length ? [`${outer}text`, ...paste, outer, "", "This is the pull request's own test. Read it first: from the issue it counts as the owner's test, with exactly these lines. If it needs other new test files, add a fence for each."] : [`    Check: \`${check}\``, "", "The test it runs must be on the base commit already, or come from the issue in a `loki-test` fence: a test the pull request adds or changes is not independent proof."]),
+  const how = kind === "VERIFIED" ? [] : ["", "**How to make it provable**", "", LINE_RULE, "", where, "",
+    ...(paste.length ? [`${outer}text`, ...paste, outer, "", "This is the pull request's own test. Read it first: from the issue it counts as the test of the person who puts it there, with exactly these lines. If it needs other new test files, add a fence for each."] : [`    Check: \`${check}\``, "", "The test it runs must be on the base commit already, or come from the issue in a `loki-test` fence: a test the pull request adds or changes is not independent proof."]),
     "", "The command must run vitest, jest, pytest or bun test. Loki runs it on the base commit and on this pull request, each in a fresh container."];
   const summary = [`**${kind}**`, "",
     ...(kind === "TESTED" ? [TESTED_TEXT, ""] : []),
@@ -1686,7 +1741,7 @@ export function runInit(args: readonly string[], cwd: string, out: (s: string) =
   writeFileSync(file, text);
   const carried = [...(kept?.requireVerified ? ["require-verified: true"] : []), ...(o.runsOn === undefined && runsOn ? [`runner labels ${runsOn}`] : [])];
   if (old !== null && old !== text) out(`Replaced the earlier ${rel}. Kept from it: ${carried.join(", ") || "nothing (no require-verified: true in it)"}. Any other change you made to that file is gone: compare with git diff ${rel} before you commit.\n`);
-  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n${host !== GITHUB ? `It is for the GitHub Enterprise Server ${host} and has not yet been run on a real one. What its runner needs: docs/verify-pr.md\n` : runsOn ? "This file calls no action and no reusable workflow, so an organization that allows only its own actions can run it.\n" : ""}\n${fit}\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: the check runs only on pull requests that have this file.\n  2. To see a result now, close and reopen a pull request that is already open and has no merge conflict.\n     New pull requests get the check by themselves.\n  3. For VERIFIED, put the test in the issue the pull request fixes (an issue opened by an owner, member or\n     collaborator, linked with Fixes #N):\n       \`\`\`loki-test path=tests/the.test.ts\n       <the test>\n       \`\`\`\n       Check: \`npx vitest run tests/the.test.ts\`\n     A Check line alone is enough when the test is already on the base commit. A test the pull request adds or changes\n     gives TESTED at best; the check's text then shows it as a fence you can paste into the issue.\n`);
+  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n${host !== GITHUB ? `It is for the GitHub Enterprise Server ${host} and has not yet been run on a real one. What its runner needs: docs/verify-pr.md\n` : runsOn ? "This file calls no action and no reusable workflow, so an organization that allows only its own actions can run it.\n" : ""}\n${fit}\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: the check runs only on pull requests that have this file.\n  2. To see a result now, close and reopen a pull request that is already open and has no merge conflict.\n     New pull requests get the check by themselves.\n  3. For VERIFIED, put the test in the issue before the work starts (an issue opened by an owner, member or\n     collaborator who does not write the change, linked with Fixes #N):\n       \`\`\`loki-test path=tests/the.test.ts\n       <the test>\n       \`\`\`\n       Check: \`npx vitest run tests/the.test.ts\`\n     A Check line alone is enough when the test is already on the base commit. A test the pull request adds or changes\n     gives TESTED at best; the check's text then shows it as a fence you can paste into the issue.\n`);
   warn();
   return 0;
 }
@@ -1695,7 +1750,8 @@ const USAGE = `Usage: loki verify-pr <https://github.com/o/r/pull/N | o/r#N> [--
 Runs the pull request's checks on its base commit and on its head, each in a fresh container with no network and no token.
   VERIFIED  a Check line in the linked issue (written by an owner, member or collaborator) fails on base and passes on head
             with a test the pull request did not write or change: one on the base commit, or one the issue gives in a
-            \`\`\`loki-test path=FILE fence (never from a comment by the pull request's author). The touched packages' suites pass, or fail only where they fail on base.
+            \`\`\`loki-test path=FILE fence. A line or fence counts only when a person other than the change's author and committers
+            wrote it before the first commit. The touched packages' suites pass, or fail only where they fail on base.
   TESTED    no such proof, and the pull request's own tests fail on base and pass on head. Not independent proof:
             the same author wrote the change and the tests.
 Docker is the only requirement: the image is picked from the repository (Node, Python or Go, pinned by digest, pulled once;
@@ -1858,7 +1914,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     out(`pr: ${prName(ref)}\nverdict: ${result.verdict}\n`);
     for (const r of result.reasons) out(`  ${r}\n`);
     for (const n of result.notes) out(`  note: ${n}\n`);
-    if (result.verdict === "TESTED" && result.suggestedTest && result.suggestedCheck) out(`\nTo make it VERIFIED, read the pull request's test and add it to the issue it fixes, as this:\n\n${pasteLines(result.suggestedTest, result.suggestedCheck).join("\n")}\n`);
+    if (result.verdict === "TESTED" && result.suggestedTest && result.suggestedCheck) out(`\n${LINE_RULE} For the next one, read this pull request's test and put it in the issue, as this:\n\n${pasteLines(result.suggestedTest, result.suggestedCheck).join("\n")}\n`);
   }
   return exitCodeFor(result);
 }

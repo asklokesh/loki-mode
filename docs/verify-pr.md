@@ -60,12 +60,18 @@ file wins over a file at the same path in the pull request.
 - A test that contains ``` lines needs a longer fence (four backticks).
 - A fence in an issue that is not trusted is ignored.
 - `Check:` lines and fences are also read from comments on that issue by owners, members and collaborators (the newest 16 KB
-  of them), but never from a comment by the pull request's author. The result names the author of each comment it used or
-  left out for that reason.
+  of them).
+- A line or a fence counts only when a person other than the change's author and every committer wrote it, that person is not
+  a bot, and it was there before the change's first commit. Loki reads this from the issue's edit history, so a line added to
+  an older issue later does not count. Every line is named in the result with who wrote it, and an ignored one with the
+  reason. When the history or the commits cannot be read, the line does not count.
+- So a test you paste into the issue after the work started cannot make that pull request VERIFIED. It counts for a change
+  that starts after it.
 
 The command must run vitest, jest, pytest or bun test, because Loki reads the runner's own report file, never only an exit
 code. When a pull request comes out TESTED, the result shows its own test as a fence plus the `Check:` line, ready to paste
-(unless the test is over 32 KiB). Read it first: from the issue it counts as the owner's test, with exactly those lines.
+(unless the test is over 32 KiB), for the next change. Read it first: from the issue it counts as the test of the person who
+puts it there, with exactly those lines.
 
 ### How the test stays out of the pull request's hands
 
@@ -115,9 +121,8 @@ A dependency Loki does not read (named only in `setup.py` or under `[tool.poetry
 pull request that adds a module of that name can turn such a check green: read what it adds.
 
 Limits: a test helper outside any test-named folder or file counts as source, and the code under test runs in the same
-process as the test, so a VERIFIED result does not replace reading the diff of an author you do not trust. When one
-account opened both the issue and the pull request, the result says so. GitHub lets anyone with write access edit another
-person's issue or comment, and Loki does not look at who edited it.
+process as the test, so a VERIFIED result does not replace reading the diff of an author you do not trust. One person with two
+accounts counts as two people.
 
 ## What runs where
 
