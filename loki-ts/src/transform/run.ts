@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { excludeLokiDir } from "../engine10/stages/intake.ts";
-import { runScannedPushPr } from "../engine10/stages/pr.ts";
+import { runPrReady, runScannedPushPr } from "../engine10/stages/pr.ts";
 import { type Builder, buildSlice, landSlice, startBuilder } from "./build.ts";
 import { oldRuntime, type Propose, readInputs, recordBehaviour, type Runtime, sealedTests, sealTests } from "./capture.ts";
 import { inventoryText, takeInventory } from "./inventory.ts";
@@ -37,18 +37,24 @@ const problem = (line: string): void => void process.stderr.write(`loki moderniz
 /** Dollars left under --budget; null when none was given. A step whose cost was not measured ends the budget: what is left is then not known. */
 class Purse {
   private spent = 0;
-  private unknown = false;
+  private steps = 0;
+  private unknown = 0;
   constructor(private readonly limit: number | null) {}
   add(usd: number | null): void {
-    if (usd === null) this.unknown = true;
+    this.steps++;
+    if (usd === null) this.unknown++;
     else this.spent += usd;
   }
   left(): number | null {
-    return this.limit === null ? null : this.unknown ? 0 : Math.max(0, this.limit - this.spent);
+    return this.limit === null ? null : this.unknown > 0 ? 0 : Math.max(0, this.limit - this.spent);
+  }
+  text(): string | null {
+    if (this.steps === 0) return null;
+    return `Cost: $${this.spent.toFixed(2)} for ${this.steps} model step(s)${this.unknown > 0 ? `, ${this.unknown} of them not measured` : ""}`;
   }
   stop(): string | null {
     if (this.limit === null || this.left()! > 0) return null;
-    return this.unknown ? "the last step's cost was not measured, so the budget cannot be kept" : `the budget of $${this.limit} is used up`;
+    return this.unknown > 0 ? "the last step's cost was not measured, so the budget cannot be kept" : `the budget of $${this.limit} is used up`;
   }
 }
 
@@ -222,6 +228,10 @@ async function publish(w: Work): Promise<void> {
     problem(`no pull request: ${r.reason}`);
     return;
   }
+  if (r.existing) { // opened by an earlier start: its text and draft state follow the slices
+    const ready = runPrReady({ repoDir: treeDir(w.o.repoDir, w.id), branch: status.branch, bodyFile: body, url: r.url, pinnedOrigin: origin, keepDraft: proven.length < status.slices.length });
+    if (!ready.ok) problem(`the text of ${r.url} was not updated: ${ready.reason}`);
+  }
   w.log.append("transform.published", { url: r.url });
   say(`Pull request: ${r.url}`);
 }
@@ -268,6 +278,7 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
     return 1;
   }
   const w: Work = { o, id, to: status.to, plan, oldCommit: status.old_commit, log: new TransformLog(o.repoDir, id), purse: new Purse(o.budgetUsd), deps };
+  if (o.until === "build") say(`Each slice takes one or more runs of loki start. ${o.budgetUsd === null ? "No spend limit is set; --budget USD sets one." : `They stop at $${o.budgetUsd}.`}`);
   let stopped = await capture(w, slices);
   if (o.until === "build" && stopped === null) {
     const tree = openTree(o.repoDir, id, w.oldCommit);
@@ -283,6 +294,8 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
   }
   if (stopped !== null) problem(stopped);
   say(statusText(o.repoDir, id));
+  const cost = w.purse.text();
+  if (cost !== null) say(cost);
   const reached = (s: Slice): boolean => (o.until === "capture" ? statusOf(w, s).captured !== null : statusOf(w, s).proven !== null);
   return slices.every(reached) ? 0 : 1;
 }

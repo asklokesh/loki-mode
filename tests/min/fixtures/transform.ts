@@ -252,9 +252,14 @@ const ev = rec.transformEvents(good.dir, good.id);
 const at = (type: string, slice: string): number => ev.findIndex((e: any) => e.type === type && e.data.slice === slice);
 res("TF3 in the log every slice is recorded before the first new code of any slice", Math.max(...gst.slices.map((s: any) => at("slice.captured", s.slice))) < Math.min(...gst.slices.map((s: any) => at("slice.built", s.slice))), ev.map((e: any) => e.type));
 res("TF3 the commit with the tests holds no new code and comes before the one that does", gst.slices.every((s: any) => git(good.dir, "ls-tree", "-r", "--name-only", s.prepared).split("\n").every((f) => !sl.oldFiles(rec.readPlan(good.dir, good.id).slices.find((x: any) => x.id === s.slice)).map((o: string) => o.replace("__old", "__new")).includes(f)) && git(good.dir, "merge-base", s.prepared, s.proven.commit) === s.prepared));
-const holding = (dir: string, text: string): string => { try { return execFileSync("grep", ["-rlF", text, dir], { encoding: "utf8" }).trim(); } catch { return ""; } };
-const hold0 = gst.slices.map((s: any) => s.captured.held_out[0]);
-res("TF3 a held-out test is nowhere in the repository the new code's author works in, only its number", hold0.length === 8 && hold0.every((h: string) => holding(good.dir, `"case":"${h}"`) === "") && hold0.every((h: string, i: number) => readFileSync(rec.casesPath(good.id, gst.slices[i].slice), "utf8").includes(`"case":"${h}"`)), hold0.map((h: string) => holding(good.dir, `"case":"${h}"`)));
+// A program called with nothing has the same case id in every slice, so another slice's own visible tests do not count.
+const holding = (slice: string, id0: string): string[] => {
+  let found = "";
+  try { found = execFileSync("grep", ["-rlF", `"case":"${id0}"`, good.dir], { encoding: "utf8" }); } catch { /* grep exits 1 when nothing holds it */ }
+  return found.split("\n").filter((f) => f !== "" && (!f.includes("/loki_transform/") || f.includes(`/loki_transform/${slice}/`)));
+};
+const held0 = gst.slices.map((s: any) => ({ slice: s.slice, id0: s.captured.held_out[0], at: holding(s.slice, s.captured.held_out[0]) }));
+res("TF3 a held-out test is nowhere in the repository the new code's author works in, only its number", held0.length === 8 && held0.every((h: any) => h.at.length === 0 && readFileSync(rec.casesPath(good.id, h.slice), "utf8").includes(`"case":"${h.id0}"`)), held0);
 res("TF5 the person's own checkout is untouched", git(good.dir, "status", "--porcelain") === "" && git(good.dir, "rev-parse", "HEAD") === gst.old_commit && git(good.dir, "symbolic-ref", "--short", "HEAD") === "main", git(good.dir, "status", "--porcelain"));
 res("TF6 the task gives the new file, the number of held-out tests, and the ban on the old code", tasks.some((t) => t.task.includes("billing/tax__new.py (old code: billing/tax__old.py)") && /[1-9]\d* of them are not in the repository/.test(t.task) && t.task.includes("deleted before the last check")), tasks[0]);
 
@@ -296,7 +301,7 @@ const goOn = await quiet(() => run.runTransform(opts(stuck.dir, { resume: stuck.
 res("TF6 a held slice is tried again when the transformation goes on, with the same recorded tests", goOn.r === 0 && stuck.of("billing_rates").step === "proven", goOn.out);
 tasks.length = 0;
 const cheap = await attemptRepo((s) => ({ files: newFor(s), usd: 0.6 }), { budgetUsd: 1 });
-res("TF6 a budget is what is left for each run, and the next slice waits when it is used up", tasks.length === 2 && tasks[0]!.flags.join(" ") === "--max-cost 1" && tasks[1]!.flags[1]!.startsWith("0.4") && /the budget of \$1 is used up/.test(cheap.out), [tasks.map((t) => t.flags), cheap.out.slice(-400)]);
+res("TF6 a budget is what is left for each run, and the next slice waits when it is used up", tasks.length === 2 && tasks[0]!.flags.join(" ") === "--max-cost 1" && tasks[1]!.flags[1]!.startsWith("0.4") && /the budget of \$1 is used up/.test(cheap.out) && cheap.out.includes("They stop at $1.") && cheap.out.includes("Cost: $1.20 for 2 model step(s)\n"), [tasks.map((t) => t.flags), cheap.out.slice(-400)]);
 tasks.length = 0;
 const unmeasured = await attemptRepo((s) => ({ files: newFor(s), usd: null }), { budgetUsd: 1 });
 res("TF6 a cost that was not measured ends a budget instead of counting as nothing", tasks.length === 1 && /cost was not measured/.test(unmeasured.out), tasks.length);
