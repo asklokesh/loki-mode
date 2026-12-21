@@ -648,7 +648,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
   await leg("run page review: the lead sentence follows the label and the promised lines, never the bare label", async () => {
     const wd = await import(join(ui, "components/WorkDetail.tsx"));
-    const p = row({ verdict: "NOT_PROVEN", status: "completed" }), rfr = row({ verdict: "NOT_PROVEN", display_label: "READY_FOR_REVIEW", status: "completed" });
+    const p = row({ verdict: "NOT_PROVEN", status: "completed" }), rfr = row({ verdict: "NOT_PROVEN", display_label: "TESTED", status: "completed" });
     eq(wd.leadSentence(p, 0, 0, 5), "5 promises were not checked, so this is not verified.", "waiting lines");
     eq(wd.leadSentence(p, 2, 0, 0), "Not verified yet. 2 things need your eyes.", "NOT_PROVEN with items");
     eq(wd.leadSentence(rfr, 1, 0, 0), "The work is done. One thing needs your eyes.", "TESTED");
@@ -818,8 +818,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   await leg("F2: chip and tone show TESTED in amber", () => {
     const r = row({ verdict: "NOT_PROVEN", effective_verdict: "NOT_PROVEN", status: "completed", display_label: "TESTED", display_reason: "1 item to check" });
     eq(model.chipText(r), "TESTED", "chip"); eq(model.tone(r), "warn", "tone (amber, never bad)");
-    eq(model.chipText(row({ verdict: "VERIFIED", effective_verdict: "VERIFIED", status: "completed", display_label: "TESTED" })), "VERIFIED", "a display label never relabels a non-PARTIAL run");
-    eq(model.chipText(row({ verdict: "NOT_PROVEN", effective_verdict: "NOT_PROVEN", status: "completed" })), "NOT_PROVEN", "no display label: the verdict");
+    eq(model.chipText(row({ verdict: "VERIFIED", effective_verdict: "VERIFIED", status: "completed", display_label: "TESTED" })), "VERIFIED", "a display label never relabels a run that is not NOT PROVEN");
+    eq(model.chipText(row({ verdict: "NOT_PROVEN", effective_verdict: "NOT_PROVEN", status: "completed" })), "NOT PROVEN", "no display label: the verdict");
   });
 }
 

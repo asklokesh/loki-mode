@@ -729,7 +729,7 @@ export function digestSummary(rows: readonly Row[]): string {
 export function renderIssuesDigest(slug: string, started: Date, finished: Date, rows: readonly Row[]): string {
   const L = [`# Loki issues run: ${slug}`, "", `Started: ${started.toISOString()}  `, `Finished: ${finished.toISOString()}`, ""];
   L.push("| Issue | Triage | Outcome | PR | Cost | Time |", "| --- | --- | --- | --- | --- | --- |");
-  for (const r of rows) L.push(`| #${r.issue} ${clip(r.title, 60)} | ${r.triage} | ${r.outcome} | ${r.pr} | ${r.cost} | ${r.time} |`);
+  for (const r of rows) L.push(`| #${r.issue} ${clip(r.title, 60)} | ${r.triage} | ${labelWords(r.outcome)} | ${r.pr} | ${r.cost} | ${r.time} |`);
   if (rows.length === 0) L.push("| (none) | | | | | |");
   if (rows.length > 0) L.push("", digestSummary(rows));
   return L.join("\n") + "\n";
@@ -1069,7 +1069,7 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
     d.out(`${tag} ${s.id} ${verdict}  pr ${prUrl ?? "none"}  cost ${r.cost}\n`);
     return r;
   };
-  const results = await runEpicSlices(e.plan, runSlice, (r) => d.out(`${tag} ${r.id} ${r.title}: ${r.outcome}\n`), parallel, (p) => d.out(`${progressLine(n, p)}\n`), pr);
+  const results = await runEpicSlices(e.plan, runSlice, (r) => d.out(`${tag} ${r.id} ${r.title}: ${labelWords(r.outcome)}\n`), parallel, (p) => d.out(`${progressLine(n, p)}\n`), pr);
   let combined: CombineResult | undefined;
   if (combine) {
     combined = await combine(results);
@@ -1976,7 +1976,7 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     `Branch: ${rec.branch ?? "(unknown)"}${tipNow ? ` at ${tipNow.slice(0, 12)}` : ""}; your checkout was not changed (it is on ${g(["symbolic-ref", "-q", "--short", "HEAD"]) || "a detached HEAD"})`,
     ...(lb ? [`Label computed on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${rec.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}${lb.base && baseNow && baseNow !== lb.base ? `; ${rec.base_branch} has moved to ${baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${rec.base_branch}` : ""}${tipNow && tipNow !== lb.tree ? `; the program branch has moved since` : ""}`] : []),
     "Parts:",
-    ...state.parts.map((x) => { const r = rg.findPart(rec, x.id); return `  ${x.id} (round ${x.wave})${r?.repo ? ` in ${r.repo}` : ""}: ${x.outcome}${x.landed ? ", landed" : ""}${r?.merge && r.merge.state !== "merged" ? `, not landed: ${r.merge.why ?? r.merge.state}` : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}, receipt ${x.receipt ?? "none"}, cost ${x.cost}`; }),
+    ...state.parts.map((x) => { const r = rg.findPart(rec, x.id); return `  ${x.id} (round ${x.wave})${r?.repo ? ` in ${r.repo}` : ""}: ${labelWords(x.outcome)}${x.landed ? ", landed" : ""}${r?.merge && r.merge.state !== "merged" ? `, not landed: ${r.merge.why ?? r.merge.state}` : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}, receipt ${x.receipt ?? "none"}, cost ${x.cost}`; }),
     "Goal lines:",
     ...rec.acceptance.map((l) => `  ${l.id} ${lineText(l, (r) => r)}${l.needs?.length ? ` (needs ${l.needs.join(", ")} together)` : ""}: ${l.text}`),
     `Inventory: ${!inv.measured ? "none taken" : `${rec.inventory!.files.length} file(s) for ${rec.inventory!.patterns.join(", ")}: ${inv.covered.length} covered by a goal line, ${inv.excluded.length} excluded, ${inv.uncovered.length} not covered`}`,

@@ -287,7 +287,7 @@ esac
 # NOT PROVEN in README.md; "Verified by" followed by the product name in packages/loki-seal/README.md; a second line with the old word in types.ts.
 retired_out="$(python3 -I - <<'PY'
 import re, subprocess
-OLD = re.compile(r"(?<![-\w])PARTIAL(?![-\w])|READY FOR REVIEW|Not [Vv]erified by Loki|Verified by Loki|base-test (?:route|rule)")
+OLD = re.compile(r"(?<![-\w])PARTIAL(?![-\w])|READY[ _]FOR[ _]REVIEW|Not [Vv]erified by Loki|Verified by Loki|base-test (?:route|rule)")
 SKIP = re.compile(r"^(CHANGELOG\.md$|benchmarks/|tests/|\.gitleaksignore$)|(^|/)(package-lock\.json|bun\.lock)$")
 READER = "loki-ts/src/engine10/types.ts"
 # a run outcome of the learning store, spelled as a Python or TypeScript constant; its value is lower case and it is no label

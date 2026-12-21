@@ -357,7 +357,7 @@ export function renderEpicTree(n: number, title: string, rows: readonly SliceRes
   for (const r of rows) kids.set(r.parent, [...(kids.get(r.parent) ?? []), r]);
   const walk = (p: string | null, lvl: number): void => {
     for (const r of kids.get(p) ?? []) {
-      L.push(`${"  ".repeat(lvl)}- ${r.id} ${r.title}: ${r.outcome}, ${r.pr ?? "no PR"}, ${r.cost}`);
+      L.push(`${"  ".repeat(lvl)}- ${r.id} ${r.title}: ${labelWords(r.outcome)}, ${r.pr ?? "no PR"}, ${r.cost}`);
       walk(r.id, lvl + 1);
     }
   };
@@ -504,7 +504,7 @@ export function epicOutcome(rows: readonly SliceResult[], planUsd: readonly (num
   const answer = outcome === "NOT_PROVEN" && why === stopped && why?.reason ? ` (needs an answer: ${oneLine(why.reason.replace(/^spec conflict:\s*/i, "")).slice(0, 160)})` : "";
   // ONE-PR: one PR line per distinct PR (the combined one first), so a combined split prints one PR line for the issue, plus one per fallback slice
   const urls = [...new Set([...(combined?.pr ? [combined.pr] : []), ...rows.filter((r) => r.pr).map((r) => r.pr!)])];
-  const reason = why && outcome !== "VERIFIED" ? `slice ${why.id}: ${oneLine(why.outcome)}${answer}${got}` : lowered ? oneLine(combined!.notProven[0] ?? `combined: verdict ${combined!.verdict}`) : null;
+  const reason = why && outcome !== "VERIFIED" ? `slice ${why.id}: ${labelWords(oneLine(why.outcome))}${answer}${got}` : lowered ? oneLine(combined!.notProven[0] ?? `combined: verdict ${combined!.verdict}`) : null;
   const lines = [`${labelCol("Outcome")}${labelWords(outcome)}`, ...(reason ? [`${labelCol("Reason")}${reason}`] : []),
     ...prLines(urls, 8 - 2 - (reason ? 1 : 0) - (combined ? 1 : 0)), ...(combined ? [`${labelCol("Combined")}${combinedText(combined)}`] : []), `${labelCol("Cost")}${splitCostText(splitCost(rows, planUsd))}`];
   return { outcome, rc: exitCodeOf(outcome, env), lines: `${lines.join("\n")}\n` };

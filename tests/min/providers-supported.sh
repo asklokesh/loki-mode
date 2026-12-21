@@ -513,7 +513,8 @@ console.log([p.ultracodeArgv(f, true, "claude-haiku-5-5", {}), p.ultracodeArgv(f
 # route. The session leaves a proof script whose steps print a made-up token (assembled here, so this file holds none) and fail at first, so the output travels
 # into the later prompts; every prompt each route's command line received is recorded. On the opencode route Loki asks for no proof script, so there the repository's
 # own test is the step: it prints the token and fails until the fix round. Planted faults (each seen red, then restored): redact.ts maskForModel
-# returning its input (the task's token is in the prompts); session.ts childEnv using opts.brief (the same).
+# returning its input (the task's token is in the prompts); session.ts childEnv using opts.brief (the claude route; on the
+# opencode route buildOpencodeArgv masks the line again).
 MKTOK="gh""p_""Zq8Wv7Ut6Sr5Qp4On3Ml2Kj1Ih0Gf9Ed8Cb7"; MKTASK="gh""p_""Yq8Wv7Ut6Sr5Qp4On3Ml2Kj1Ih0Gf9Ed8Cb7"
 mkdir -p "$T/mask/bin"
 cat > "$T/mask/leave" <<EOF

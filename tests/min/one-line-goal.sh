@@ -1095,8 +1095,8 @@ JQC="not run: bun:calc.test.ts"; JQN="^loki: No open item needs a change in the 
 jq1() { # jq1 <home> <name> <kind> <line> <words of it>
     local id f; ow_new "$1"; ow "$OWN" start acme/one#7; ow_settle "$OWN"; jq_open 0 "$3" "$4" "check not run" "$JQC"; jq_start; ow_settle "$OWN"
     id="$(ow_runs "$OWN" | tail -1)"; f="$RC $(jq_run "$5") $(wc -l < "$OW/stub.log" | tr -d ' ') $(grep -q "$5" "$OW/prs/8" && echo body)"
-    [ "$f" = "6 NOT_PROVEN READY_FOR_REVIEW 1 1 1 you 0 body" ] && grep -q "$JQN" <<< "$OUT" && grep -q '^loki: It still waits for your answer, and holds the label until then: ' <<< "$OUT" && ! grep -q 'finding.* to fix' <<< "$OUT" \
-        && ok "joins JQ1 $2: only the check runs, and the question still holds the label, in the receipt, the result and the pull request" || { bad "joins JQ1 $2: '$f' (want 6 NOT_PROVEN READY_FOR_REVIEW 1 1 1 you 0 body)"; ow_show; }
+    [ "$f" = "6 NOT_PROVEN TESTED 1 1 1 you 0 body" ] && grep -q "$JQN" <<< "$OUT" && grep -q '^loki: It still waits for your answer, and holds the label until then: ' <<< "$OUT" && ! grep -q 'finding.* to fix' <<< "$OUT" \
+        && ok "joins JQ1 $2: only the check runs, and the question still holds the label, in the receipt, the result and the pull request" || { bad "joins JQ1 $2: '$f' (want 6 NOT_PROVEN TESTED 1 1 1 you 0 body)"; ow_show; }
     git -C "$OWN" checkout -qf main; ow "$OWN" start acme/one#7; f="$RC $(grep -c '^loki: https://github.com/acme/one/pull/8 waits for you: ' <<< "$OUT")"; ow "$OWN" answer "$id" --accept; ow "$OWN" start acme/one#7
     [ "$f" = "2 1" ] && [ "$RC" = 0 ] && grep -q '^loki: Nothing is left for Loki to do; ' <<< "$OUT" && ok "joins JQ1 $2: the next start waits for the person, and their answer settles it" || { bad "joins JQ1 $2 answer: before '$f' (want 2 1), after rc $RC"; ow_show; }
 }
@@ -1165,8 +1165,8 @@ has "joins JQ1: a carried choice is settled by the same option decided, or by a 
 OWENV+=(LOKI_PR_RESPOND_CMD= LOKI_WATCH_DIR="$OW/watch36" E2E_STUB_PROOF=multiply)
 ow_new 36; ow "$OWN" start acme/one#7; ow_settle "$OWN"; JWB="$(sed -n 1p "$OW/prs/8")"; jq_open 0 "open note" "open choice the issue does not decide, picked by the run: Open choice: round or truncate -> no evidence picks one"
 ow_ask 711 again; OW_MODE=apply ow "$OWN" start acme/one#7; JW25R="$RC"; ow_settle "$OWN"; JW25="$JW25R $(jq_run "round or truncate") $(grep -c implement "$OW/stub.log")"; JW25S="$(ow_said "$(ow_tip "$JWB")" | tail -1)"
-[ "$JW25" = "6 NOT_PROVEN READY_FOR_REVIEW 1 1 1 you 2" ] && grep -q '^loki: Now the whole pull request is checked again after that fix$' <<< "$OUT" && grep -q '^loki: It still waits for your answer, and holds the label until then: ' <<< "$OUT" && [ -n "$JW25S" ] && ! grep -q '^success' <<< "$JW25S" \
-    && ok "joins JW25: a question nobody answered still holds the label after a review fix and the check of the whole pull request" || { bad "joins JW25: '$JW25' (want 6 NOT_PROVEN READY_FOR_REVIEW 1 1 1 you 2), state '$JW25S'"; ow_show; }
+[ "$JW25" = "6 NOT_PROVEN TESTED 1 1 1 you 2" ] && grep -q '^loki: Now the whole pull request is checked again after that fix$' <<< "$OUT" && grep -q '^loki: It still waits for your answer, and holds the label until then: ' <<< "$OUT" && [ -n "$JW25S" ] && ! grep -q '^success' <<< "$JW25S" \
+    && ok "joins JW25: a question nobody answered still holds the label after a review fix and the check of the whole pull request" || { bad "joins JW25: '$JW25' (want 6 NOT_PROVEN TESTED 1 1 1 you 2), state '$JW25S'"; ow_show; }
 ow_new 37; ow "$OWN" start acme/one#7; ow_settle "$OWN"; JWB="$(sed -n 1p "$OW/prs/8")"; ow_ask 712 once; JW26M="$(git --git-dir "$OW/origin.git" rev-parse main)"
 rm -rf "$OW/jwmover"; git clone -q "$OW/origin.git" "$OW/jwmover"; printf 'export function power(a: number, b: number): number {\n  return a ** b;\n}\n' >> "$OW/jwmover/calc.ts"; git -C "$OW/jwmover" -c user.name=e2e -c user.email=e2e@example.invalid commit -qam "main adds power"; git -C "$OW/jwmover" push -q origin main
 rm -f "$OW"/jw26.*; OWENV+=(E2E_STUB_PROMPT_LOG="$OW/jw26"); OW_MODE=apply ow "$OWN" start acme/one#7; OWENV+=(E2E_STUB_PROMPT_LOG=); ow_settle "$OWN"; git --git-dir "$OW/origin.git" update-ref refs/heads/main "$JW26M"
