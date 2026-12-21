@@ -3810,9 +3810,15 @@ _policy_root() {
 _policy_files_present() {
     local dir="${1:-.}" gdir="${LOKI_DATA_DIR:-$HOME/.loki}" root=""
     root="$(_policy_root "$dir")" # a linked worktree: the main checkout's file (review A2 item 3); the engine refuses one in the worktree itself
-    [ -f "$dir/.loki/policies.json" ] || [ -f "$dir/.loki/policies.yaml" ] \
-        || [ -f "$root/.loki/policies.json" ] || [ -f "$root/.loki/policies.yaml" ] \
-        || [ -f "$gdir/policies.json" ] || [ -f "$gdir/policies.yaml" ]
+    # A policies.json that holds only a person's yes for deploy targets sets no policy (src/policies/engine.js onlyTargets).
+    # Without node that cannot be told, so the file counts and the caller refuses (fail closed).
+    local f=""
+    for f in "$dir/.loki/policies.json" "$dir/.loki/policies.yaml" "$root/.loki/policies.json" "$root/.loki/policies.yaml" "$gdir/policies.json" "$gdir/policies.yaml"; do
+        [ -f "$f" ] || continue
+        node -e 'const k=Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")));process.exit(k.length===1&&k[0]==="deploy_targets"?0:1)' "$f" >/dev/null 2>&1 && continue
+        return 0
+    done
+    return 1
 }
 
 # _policy_checkjs: path of src/policies/check.js (the skill dir, then the project dir), or nothing.

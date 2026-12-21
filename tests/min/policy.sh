@@ -759,6 +759,9 @@ chk "$TG" pre_deployment '{"action":"pr","subject":"r1"}'
 mkdir -p "$T/gdata"; printf '{"autonomy":"propose"}' > "$T/gdata/policies.json"
 chk "$TG" pre_deployment '{"action":"pr"}' LOKI_DATA_DIR="$T/gdata"
 [ "$RC" = 1 ] && has "7b the global policy still decides under a yes-only file" "$OUT" "autonomy propose does not permit pr" || bad "7b global: rc $RC $OUT"
+o="$(bash -c '. "$1"; SKILL_DIR="$2"; _policy_files_present "$3" && echo a policy || echo none' _ <(awk '/^_policy_root\(\) \{/,/^}/; /^_policy_files_present\(\) \{/,/^}/' "$ROOT/autonomy/loki") "$ROOT" "$TG" 2>&1)"
+o2="$(bash -c '. "$1"; SKILL_DIR="$2"; _policy_files_present "$3" && echo a policy || echo none' _ <(awk '/^_policy_root\(\) \{/,/^}/; /^_policy_files_present\(\) \{/,/^}/' "$ROOT/autonomy/loki") "$ROOT" "$T/fx/operate" 2>&1)"
+[ "$o|$o2" = "none|a policy" ] && ok "7b loki merge, too, reads a yes-only file as no policy, and any other as one" || bad "7b merge reads the yes-only file as: $o / $o2"
 YT="$(mkfx target-yaml policies.yaml $'autonomy: operate\n')"; o="$(LOKI_PROJECT_DIR="$YT" node "$CHECK" --approve deploy:vercel-preview --by dana 2>&1)"; rc=$?
 [ "$rc" = 1 ] && [ ! -e "$YT/.loki/policies.json" ] && grep -q "Add these lines to it" <<< "$o" && ok "7b a YAML policy file is not rewritten: the lines to add are printed" || bad "7b yaml: rc $rc $o"
 printf '\n%s\n' "$(sed -n '/^deploy_targets:/,$p' <<< "$o")" >> "$YT/.loki/policies.yaml"
