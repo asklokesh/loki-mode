@@ -31,6 +31,15 @@ export function pgLabel(url: string): string {
 function outsideQuotes(sql: string, f: (code: string) => string): string {
   return sql.split(/('(?:[^']|'')*'|"[^"]*"|`[^`]*`|--[^\n]*)/).map((part, i) => (i % 2 ? (part.startsWith("`") ? `"${part.slice(1, -1)}"` : part) : f(part))).join("");
 }
+/** Full-text search over the view ddlToPg makes of a `<table>_fts`: `match ?` and its bm25 rank. The words are read the way a person types them. */
+function searchToPg(sql: string): string {
+  const at = sql.search(/\bmatch\s+\?/i);
+  if (at < 0) return sql;
+  const held = sql.slice(0, at).split("?").length; // the parameter that holds the words, used again for the rank
+  const named = /\b(?:from|join)\s+([a-z_]+_fts)\s+(?!on\b|join\b|where\b|order\b)([a-z_]+)/i.exec(sql), words = (t: string): string => `${named?.[1] === t ? named[2] : t}.words`;
+  return sql.replace(/\b([a-z_]+_fts)\s+match\s+\?/gi, (_, t: string) => `${words(t)} @@ websearch_to_tsquery('english', ?)`)
+    .replace(/\bbm25\(\s*([a-z_]+_fts)\b[^)]*\)/gi, (_, t: string) => `-ts_rank(${words(t)}, websearch_to_tsquery('english', $${held}))`);
+}
 const cache = new Map<string, string>();
 export function toPg(sql: string): string {
   const hit = cache.get(sql);
@@ -38,6 +47,7 @@ export function toPg(sql: string): string {
   let ignore = false, n = 0;
   let out = sql.replace(/\bcast\(round\(([^()]+)\)\s+as\s+integer\)/gi, "cast(round(($1)::numeric) as bigint)") // half away from zero, as SQLite rounds
     .replace(/json_extract\(\s*([^,()]+?)\s*,\s*'\$\.([a-z_]+)'\s*\)/gi, "(($1)::json->>'$2')");
+  out = searchToPg(out).replace(/\bselect\s+value\s+from\s+json_each\(\s*\?\s*\)/gi, "select value from json_array_elements_text((?)::json) as value");
   out = out.replace(/\bon conflict \(([^)]*)\)/gi, (_, cols: string) => `on conflict (${cols.replace(/"[a-z_]+"\."/g, '"')})`); // the table is not named there
   out = outsideQuotes(out, (code) => code
     .replace(/\binsert\s+or\s+ignore\s+into\b/gi, () => { ignore = true; return "insert into"; })
@@ -58,9 +68,19 @@ export function toPg(sql: string): string {
 }
 /** One migration statement: types, automatic ids and the row order the queue reads, and no foreign keys (SQLite never enforced them here). */
 export function ddlToPg(sql: string): string {
+  // a full-text table keeps an index of another table's rows, fed by triggers: here it is a view over that table, always current, and the triggers have no part
+  const fts = /^\s*create\s+virtual\s+table\s+`([a-z_]+)`\s+using\s+fts5\(([^']*)content='([a-z_]+)',\s*content_rowid='([a-z_]+)'/i.exec(sql);
+  if (fts) {
+    const cols = fts[2]!.split(",").map((c) => c.trim()).filter(Boolean);
+    return `create view "${fts[1]}" as select ${fts[4]} as rowid, ${cols.join(", ")}, to_tsvector('english', ${cols.map((c) => `coalesce(${c}, '')`).join(" || ' ' || ")}) as words from ${fts[3]}`;
+  }
+  if (/^\s*create\s+trigger\b/i.test(sql)) {
+    if (/_fts\b/.test(sql)) return "select 1";
+    throw new Error("a trigger in a migration has no Postgres form here");
+  }
   const table = /^\s*create\s+table\s+(?:if\s+not\s+exists\s+)?`([a-z_]+)`/i.exec(sql)?.[1];
   let out = sql.replace(/,\s*FOREIGN KEY \([^)]*\) REFERENCES `[a-z_]+`\([^)]*\)[^,\n]*/gi, "")
-    .replace(/\binteger\s+PRIMARY KEY AUTOINCREMENT NOT NULL/gi, "bigserial PRIMARY KEY")
+    .replace(/\binteger\s+PRIMARY KEY AUTOINCREMENT(\s+NOT NULL)?/gi, "bigserial PRIMARY KEY")
     .replace(/(`\s+)integer\b/gi, "$1bigint")
     .replace(/(`\s+)real\b/gi, "$1double precision")
     .replace(/(`\s+)text\b/gi, '$1text COLLATE "C"'); // compared byte by byte, as SQLite does
@@ -165,7 +185,7 @@ export class PgDatabase {
     return Object.assign(run, { deferred: run, immediate: run, exclusive: run });
   }
   /** Applies the migrations this database has not had, each in the order of the journal. Two servers starting at once take turns. */
-  migrate(entries: { tag: string; when: number; sql: string }[]): void {
+  migrate(entries: { tag: string; when: number; sql: string }[], once: readonly string[] = PG_LOCAL_REPOS): void {
     this.transaction(() => {
       this.raw('create table if not exists __drizzle_migrations (id bigserial primary key, hash text not null, created_at bigint)', []);
       const last = Number((this.raw("select max(created_at) from __drizzle_migrations", []).rows[0]?.[0] as number | null) ?? 0);
@@ -174,7 +194,7 @@ export class PgDatabase {
         for (const s of e.sql.split("--> statement-breakpoint")) if (s.replace(/--[^\n]*/g, "").trim()) this.raw(ddlToPg(s), []);
         this.raw("insert into __drizzle_migrations (hash, created_at) values ($1, $2)", [createHash("sha256").update(e.sql).digest("hex"), e.when]);
       }
-      if (last === 0) for (const s of PG_LOCAL_REPOS) this.raw(s, []);
+      if (last === 0) for (const s of once) this.raw(s, []);
     })();
   }
   close(): void { this.port.close(); void this.worker.terminate(); }
@@ -185,7 +205,9 @@ export class PgDatabase {
 export function copyStore(from: Database, to: Database): Record<string, number> {
   const count = (h: Database, t: string): number => Number((h.query(`select count(*) n from ${t}`).get() as { n: number }).n);
   if (count(to, "runs") > 0 || count(to, "events") > 0) throw new Error("the target already holds runs; copy into an empty database");
-  const tables = (from.query("select name from sqlite_master where type = 'table' and name not like 'sqlite%' and name != '__drizzle_migrations' order by name").all() as { name: string }[]).map((t) => t.name);
+  const all = from.query("select name, sql from sqlite_master where type = 'table' and name not like 'sqlite%' and name != '__drizzle_migrations' order by name").all() as { name: string; sql: string }[];
+  const search = all.filter((t) => /^create virtual/i.test(t.sql)).map((t) => t.name); // a full-text table, and the tables it keeps for itself, follow from the rows they index
+  const tables = all.map((t) => t.name).filter((t) => !search.some((v) => t === v || t.startsWith(`${v}_`)));
   const done: Record<string, number> = {};
   to.transaction(() => {
     for (const table of tables) {
@@ -198,7 +220,10 @@ export function copyStore(from: Database, to: Database): Record<string, number> 
         into.run(...cols.map((c) => row[c]!));
         done[table]++;
       }
-      if (to instanceof PgDatabase && ["actions", "audit", "run_decisions"].includes(table)) to.exec(`select setval(pg_get_serial_sequence('${table}', 'id'), coalesce((select max(id) from ${table}), 0) + 1, false)`);
+      if (!(to instanceof PgDatabase)) continue;
+      // rows copied with their numbers: the next number given goes on after them
+      const numbered = to.query("select column_name c from information_schema.columns where table_schema = current_schema() and table_name = ? and column_default like 'nextval%'").all(table) as { c: string }[];
+      for (const { c } of numbered) to.exec(`select setval(pg_get_serial_sequence('${table}', '${c}'), coalesce((select max("${c}") from ${table}), 0) + 1, false)`);
     }
   })();
   return done;

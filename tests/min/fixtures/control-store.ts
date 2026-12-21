@@ -7,6 +7,7 @@
 // pg.ts PG_LOCAL_REPOS without the where clause (machines).
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
 const [, , ROOT, T, PG] = process.argv as [string, string, string, string, string];
 const CP = join(ROOT, "packages/control-plane/src");
 const { openDb, openReadOnly, storeLabel } = await import(join(CP, "db/migrate.ts"));
@@ -68,6 +69,21 @@ await leg("SQLite's SQL means the same on Postgres: order of nulls, letter case,
   eq(toPg("select '?' q, \"a?\" from t where x = ? and y = ?"), "select '?' q, \"a?\" from t where x = $1 and y = $2", "a question mark inside quotes is text");
   let threw = false; try { pg.transaction(() => { pg.query("insert into audit (ts, action, actor, detail) values ('1', 'undone', 'y', '{}')").run(); try { pg.transaction(() => { pg.query("select nope").get(); })(); } catch { /* the inner one alone is undone */ } eq((pg.query("select count(*) n from audit where action = 'undone'").get() as { n: number }).n, 1, "after an inner failure"); throw new Error("stop"); })(); } catch { threw = true; }
   eq([threw, (pg.query("select count(*) n from audit where action = 'undone'").get() as { n: number }).n], [true, 0], "a failed transaction leaves nothing");
+  pg.close(); lite.close();
+});
+await leg("a migration with a full-text table works on both stores: words are found, the best match first, and a changed row counts at once", () => {
+  const up = ["CREATE TABLE `notes` (\n\t`n` integer PRIMARY KEY AUTOINCREMENT,\n\t`tenant` text NOT NULL DEFAULT '',\n\t`title` text NOT NULL,\n\t`body` text NOT NULL\n);", "CREATE VIRTUAL TABLE `notes_fts` USING fts5(title, body, content='notes', content_rowid='n', tokenize='porter unicode61');",
+    "CREATE TRIGGER `notes_ai` AFTER INSERT ON `notes` BEGIN\n\tINSERT INTO notes_fts(rowid, title, body) VALUES (new.n, new.title, new.body);\nEND;", "CREATE TRIGGER `notes_au` AFTER UPDATE OF title, body ON `notes` BEGIN\n\tINSERT INTO notes_fts(notes_fts, rowid, title, body) VALUES ('delete', old.n, old.title, old.body);\n\tINSERT INTO notes_fts(rowid, title, body) VALUES (new.n, new.title, new.body);\nEND;"];
+  const pg = new PgDatabase(database()), lite = new Database(":memory:"), handles = [pg, lite] as (typeof pg)[];
+  pg.migrate([{ tag: "x", when: 1, sql: up.join("\n--> statement-breakpoint\n") }], []);
+  for (const s of up) lite.exec(s);
+  const find = (h: typeof pg, w: string) => (h.query("select i.title from notes_fts f join notes i on i.n = f.rowid where notes_fts match ? and i.tenant in (select value from json_each(?)) order by bm25(notes_fts, 4.0, 1.0), i.n desc limit ?").all(w, JSON.stringify([""]), 5) as { title: string }[]).map((r) => r.title);
+  for (const h of handles) {
+    for (const [t0, a, b] of [["", "Retry rules", "a payment is retried twice"], ["", "Payments", "payment payment payments are taken here"], ["x", "Other", "payment"]]) h.query("insert into notes (tenant, title, body) values (?, ?, ?)").run(t0, a, b);
+    eq([find(h, "payment"), find(h, "retried"), find(h, "nothing")], [["Payments", "Retry rules"], ["Retry rules"], []], "found");
+    h.query("update notes set title = 'Refunds', body = 'money back' where title = 'Payments'").run();
+    eq([find(h, "payment"), find(h, "money")], [["Retry rules"], ["Refunds"]], "after a row changed");
+  }
   pg.close(); lite.close();
 });
 await leg("a database URL connects or refuses with one line that holds no password, and never becomes a file (#835)", async () => {
