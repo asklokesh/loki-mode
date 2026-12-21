@@ -998,7 +998,7 @@ case "$KP" in *'yamllist=[["a/*.md","b c.md"],["a.md","b.md"],[],["./docs","x.md
 # knowledge.ts open() without markStale (a_changed_file_makes_its_fact_stale_before_it_is_read_again, planted_cases_serve_no_stale_fact); facts.ts reread
 # confirms without comparing the cited block (read_again_with_the_cited_code_changed_it_stays_stale); factsBlock without fence() (ticket_text_stays_data);
 # access.ts snapshotStale always false (a_stale_snapshot_refuses_the_query); heldKeys without the source's own readers (planted_cases_leak_nothing);
-# store.ts clean() without redactSecrets (a_token_in_an_issue_is_removed_at_ingest); connect_github.ts readers public for a private repository
+# store.ts clean() without redactSecrets (a_token_in_an_issue_is_removed_at_ingest); store.ts search() without its tenant (planted_cases_leak_nothing); connect_github.ts readers public for a private repository
 # (a_private_item_reaches_only_who_can_read_it); connect_tracker.ts drops the security level (tracker_rights_hold_for_each_ticket_and_comment);
 # connect_documents.ts reads a page with no word on its limits as open (a_page_follows_its_own_limits_and_its_parents).
 KL="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/knowledge/layer.ts" "$ROOT/loki-ts/src" "$T/layer" 2>&1)"

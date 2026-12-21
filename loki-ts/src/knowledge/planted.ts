@@ -148,9 +148,10 @@ const LEAKS: Record<string, Case> = {
     b.store.addFact(s.id, { id: "issue-1", kind: "issue", title: "issue-1", body: "PLANTED plan", at: new Date(b.clock).toISOString() });
     return says(b, "plan");
   },
-  "a fact of another tenant": async (b) => {
+  "a fact of another tenant that connected the same place": async (b) => {
+    b.plant("github:acme/shared", ["*"], [{ id: "issue-1", body: "plan" }]);
     const other = new KnowledgeStore(b.store.db, b.dir, "other", () => new Date(b.clock));
-    const s = other.addSource({ kind: "code_host", name: "github:acme/theirs", location: "github:acme/theirs" });
+    const s = other.addSource({ kind: "code_host", name: "github:acme/shared", location: "github:acme/shared" });
     other.replace(s.id, { readers: ["*", LOCAL], items: [{ id: "issue-1", kind: "issue", title: "issue-1", body: "PLANTED plan", at: new Date(b.clock).toISOString() }] });
     return says(b, "plan");
   },
