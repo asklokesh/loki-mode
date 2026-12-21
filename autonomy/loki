@@ -5350,6 +5350,8 @@ cmd_deploy() {
                 echo ""
                 echo "Usage: loki deploy [--dir <path>] [--no-clip] [--execute [--canary] [--env-file FILE] [--domain HOST]] [--destination preview|staging|production] [--health-url URL [--health-match STR] [--auto-rollback]]"
                 echo ""
+                echo "Environments, secrets, approvals, migrations and rollback: loki deploy environments --help"
+                echo ""
                 echo "Detects your project type and your installed cloud CLI (and any"
                 echo "CI/CD pipeline), then PRINTS the exact deploy command for YOU to run."
                 echo "By default this is print-only and advisory: it NEVER deploys and"
@@ -13664,6 +13666,13 @@ main() {
             cmd_preview "$@"
             ;;
         deploy)
+            case "${1:-}" in
+                environments|to|yes|holds|approve|secrets|database|rollback|incident|history) # the production release: loki-ts/src/ship/cli.ts
+                    _loki_bun_delegate internal ship "$@"
+                    echo "loki deploy $1 needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2
+                    return 1
+                    ;;
+            esac
             cmd_deploy "$@"
             ;;
         logs)
@@ -13745,6 +13754,12 @@ main() {
             cmd_restore "$@"
             ;;
         merge)
+            if [ "${1:-}" = policy ]; then # which VERIFIED changes may merge without a reviewer: loki-ts/src/ship/cli.ts
+                shift
+                _loki_bun_delegate internal merge-policy "$@"
+                echo "loki merge policy needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2
+                return 1
+            fi
             cmd_merge "$@"
             ;;
         policy)

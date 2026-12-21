@@ -1,0 +1,333 @@
+// The scorecard (#1015, #772): per repository and kind of change, what became of the changes Loki labelled, beside what became of the changes people made
+// in the same repository over the same time. New file: it replaces four reports that counted runs, iterations, receipts and commits and never agreed on
+// how much was verified (docs/metrics.md names them). One unit here: a pull request that Loki opened and labelled, and that has closed.
+// Read only. Sources: the repository record (runs.jsonl, the run copies, outcomes.jsonl, ship.jsonl) and git. Nothing unread is counted as good.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { readEvents } from "../engine10/events.ts";
+import type { EventEnvelope } from "../engine10/types.ts";
+import { productionPolicy } from "../ship/targets.ts";
+import { categoryOf, type Category } from "../ship/change.ts";
+import { outcomeRows, outcomeWords, refreshOutcomes } from "../util/receipt_record.ts";
+import { listRuns, registeredCheckouts, repoId, type RunEnd, type RunOutcome, type RunStart } from "../util/repo_record.ts";
+import { safeGit } from "../util/safe_git.ts";
+import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
+import { measures } from "./compare_arms.ts";
+
+/** A merge counts as stayed once this long has passed with no revert, rollback or incident. */
+export const STAY_DAYS = 14;
+/** The human baseline is quoted only from at least this many changes: a rate from a handful supports nothing. */
+export const HUMAN_MIN = 100;
+const DAY_MS = 86_400_000;
+const HELD = new Set(["PARTIAL", "FAILED", "UNVERIFIED"]);
+
+export interface CardRow {
+  run_id: string;
+  pr_url: string;
+  label: string;
+  category: Category | "unknown";
+  outcome: RunOutcome;
+  stayed: boolean | null; // null: merged too recently, or something about it could not be read
+  usd: number | null; // null when any run of this change has no measured cost
+  asks: number;
+  answer_minutes: number[];
+}
+
+type Pair = { start: RunStart; end: RunEnd | null };
+const copyOf = (record: string, r: Pair): string => (r.end?.copy ? join(record, r.end.copy) : join(r.start.path, ".loki", "runs", r.start.run_id));
+
+/** How often a run stopped to ask, and how long each answer took. */
+export function asksOf(events: readonly EventEnvelope[]): { asks: number; minutes: number[] } {
+  let asks = 0;
+  let open: number | null = null;
+  const minutes: number[] = [];
+  for (const e of events) {
+    if (e.type === "run.completed" && e.data["verdict"] === "SPEC_CONFLICT") {
+      asks++;
+      open = Date.parse(e.ts);
+    } else if (e.type === "run.resumed" && e.data["answered"] === true && open !== null) {
+      minutes.push(Math.max(0, (Date.parse(e.ts) - open) / 60_000));
+      open = null;
+    }
+  }
+  return { asks, minutes };
+}
+
+function categoryOfRun(repoDir: string, folder: string, o: RunOutcome): CardRow["category"] {
+  try {
+    const r = JSON.parse(readFileSync(join(folder, "receipt.json"), "utf8")) as { base_sha?: unknown; head_sha?: unknown };
+    if (typeof r.base_sha !== "string" || typeof r.head_sha !== "string") return "unknown";
+    const names = safeGit(repoDir, ["diff", "--name-only", "--no-renames", "-z", r.base_sha, o.merge_sha && o.edit.kind !== "as-delivered" ? o.final_head ?? r.head_sha : r.head_sha]).split("\0").filter(Boolean);
+    return names.length ? categoryOf(names) : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+const stayedOf = (o: RunOutcome, now: number): boolean | null => {
+  if (o.state !== "merged") return false;
+  if (o.reverted || o.after_deploy?.length) return false;
+  if (o.reverted === null || !o.merged_at) return null;
+  return now - Date.parse(o.merged_at) >= STAY_DAYS * DAY_MS && Date.parse(o.read_at) - Date.parse(o.merged_at) >= STAY_DAYS * DAY_MS ? true : null;
+};
+
+/** One row per closed, labelled pull request, and how many closed or unread ones there are, so what was not read is visible. */
+export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<{ rows: CardRow[]; unread: number; open: number } | null> {
+  const rec = await outcomeRows(repoDir, env);
+  if (!rec) return null;
+  const all = listRuns(rec.dir);
+  const out = { rows: [] as CardRow[], unread: 0, open: 0 };
+  for (const row of rec.rows) {
+    const o = row.outcome;
+    if (!o) {
+      out.unread++;
+      continue;
+    }
+    if (o.state === "open" || o.state === "draft") {
+      out.open++;
+      continue;
+    }
+    const mine = all.find((r) => r.start.run_id === row.run_id)!;
+    const runs = all.filter((r) => r.end?.pr_url === o.pr_url || (mine.start.issue !== null && r.start.issue === mine.start.issue));
+    let usd: number | null = 0;
+    let asks = 0;
+    const answer_minutes: number[] = [];
+    for (const r of runs) {
+      const ev = readEvents(join(copyOf(rec.dir, r), "events.jsonl"));
+      const cost = measures(ev, r.end?.verdict ?? null).usd;
+      usd = usd === null || cost === null ? null : usd + cost;
+      const a = asksOf(ev);
+      asks += a.asks;
+      answer_minutes.push(...a.minutes);
+    }
+    out.rows.push({ run_id: row.run_id, pr_url: o.pr_url, label: o.verdict ?? "no label", category: categoryOfRun(repoDir, copyOf(rec.dir, mine), o), outcome: o, stayed: stayedOf(o, now.getTime()), usd, asks, answer_minutes });
+  }
+  return out;
+}
+
+// ---------- the human baseline ----------
+
+export interface HumanChange { sha: string; at: string; category: Category; reverted: boolean }
+/** The changes people merged into the default branch since a time, from its first-parent history: Loki's own merges and the reverts themselves left out.
+ *  A change is reverted when a later commit names it ("This reverts commit <sha>", or `Revert "<subject>"`). */
+export function humanChanges(repoDir: string, since: string, loki: ReadonlySet<string>): HumanChange[] {
+  let ref = "HEAD";
+  try {
+    ref = safeGit(repoDir, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"]).trim() || "HEAD";
+  } catch {
+    // no remote head here: this checkout's own branch
+  }
+  const text = safeGit(repoDir, ["-c", "core.quotePath=false", "log", "--first-parent", "-m", "--no-renames", `--since=${since}`, "--format=%x1e%H%x1f%cI%x1f%s%x1f%b%x1f", "--name-only", ref]);
+  const commits = text.split("\x1e").filter((x) => x.trim()).map((x) => {
+    const [sha = "", at = "", subject = "", body = "", names = ""] = x.split("\x1f");
+    return { sha: sha.trim(), at, subject, body, names: names.split("\n").filter(Boolean) };
+  });
+  const named = new Set(commits.flatMap((c) => [...`${c.subject}\n${c.body}`.matchAll(/This reverts commit ([0-9a-f]{7,64})/g)].map((m) => m[1]!)));
+  const titles = new Set(commits.flatMap((c) => /^Revert "(.+)"/.exec(c.subject)?.[1] ?? []));
+  const isRevert = (c: (typeof commits)[number]): boolean => /^Revert "/.test(c.subject) || /This reverts commit/.test(c.body);
+  const byLoki = (c: (typeof commits)[number]): boolean => loki.has(c.sha) || /^Loki-Run:/m.test(c.body);
+  return commits.filter((c) => c.names.length && !isRevert(c) && !byLoki(c)).map((c) => ({ sha: c.sha, at: c.at, category: categoryOf(c.names), reverted: titles.has(c.subject) || [...named].some((n) => c.sha.startsWith(n)) }));
+}
+
+// ---------- the bound ----------
+
+/** The highest true rate that still leaves a 5% chance of seeing at most k in n (the exact one-sided 95% bound). 1 when nothing was seen. */
+export function upperBound(k: number, n: number): number {
+  if (n === 0 || k >= n) return 1;
+  const atMost = (p: number): number => {
+    let term = n * Math.log1p(-p);
+    let sum = Math.exp(term);
+    for (let i = 1; i <= k; i++) {
+      term += Math.log((n - i + 1) / i) + Math.log(p) - Math.log1p(-p);
+      sum += Math.exp(term);
+    }
+    return sum;
+  };
+  let lo = k / n;
+  let hi = 1;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (atMost(mid) > 0.05) lo = mid;
+    else hi = mid;
+  }
+  return hi;
+}
+
+export interface Compared { loki: { reverted: number; merged: number; rate: number | null; upper: number | null }; human: { reverted: number; merged: number; rate: number | null }; not_shown_worse: boolean; say: string }
+/** Loki's revert rate beside the repository's own. The sentence "not shown worse" is written only when even the upper bound of Loki's rate is at or
+ *  below the human rate, and that rate comes from enough changes. */
+export function compared(loki: { reverted: number; merged: number }, human: { reverted: number; merged: number }): Compared {
+  const upper = loki.merged ? upperBound(loki.reverted, loki.merged) : null;
+  const rate = human.merged ? human.reverted / human.merged : null;
+  const ok = upper !== null && rate !== null && human.merged >= HUMAN_MIN && upper <= rate;
+  const pct = (x: number | null): string => (x === null ? "not measured" : `${(x * 100).toFixed(1)}%`);
+  const why = !loki.merged ? "no merged change is old enough to count" : human.merged < HUMAN_MIN ? `only ${human.merged} changes by people in this time, ${HUMAN_MIN} are needed` : `Loki's rate could be as high as ${pct(upper)}, above the ${pct(rate)} of people here`;
+  return { loki: { ...loki, rate: loki.merged ? loki.reverted / loki.merged : null, upper }, human: { ...human, rate }, not_shown_worse: ok, say: ok ? "not shown worse than the human baseline" : `nothing is shown yet: ${why}` };
+}
+
+// ---------- the card ----------
+
+export interface CardLine {
+  category: CardRow["category"] | "all";
+  closed: number;
+  labels: Record<string, { closed: number; as_delivered: number; edited: number; closed_unmerged: number; reverted: number; failed_after_merge: number; after_deploy: number; stayed: number; too_early: number }>;
+  stayed: { n: number; of: number; rate: number | null }; // of: merged long enough ago to know
+  wrong_holds: { n: number; of: number }; // a change held below VERIFIED that people merged as delivered and that stayed
+  cost_per_stayed_usd: number | null;
+  unpriced: number;
+  asks_per_change: number | null;
+  minutes_to_answer: number | null; // the median
+  revert: Compared;
+  merge_without_review: boolean; // the team's own policy for this kind (loki merge policy)
+}
+export interface Scorecard { repo: string; since: string | null; closed: number; outcomes_read: { n: number; of: number; rate: number | null }; open: number; stay_days: number; lines: CardLine[] }
+
+const median = (xs: readonly number[]): number | null => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+};
+const round = (x: number, d: number): number => Math.round(x * 10 ** d) / 10 ** d;
+
+export function cardLine(category: CardLine["category"], rows: readonly CardRow[], human: readonly HumanChange[], allowed: readonly string[]): CardLine {
+  const labels: CardLine["labels"] = {};
+  for (const r of rows) {
+    const l = (labels[r.label] ??= { closed: 0, as_delivered: 0, edited: 0, closed_unmerged: 0, reverted: 0, failed_after_merge: 0, after_deploy: 0, stayed: 0, too_early: 0 });
+    const merged = r.outcome.state === "merged";
+    l.closed++;
+    if (!merged) l.closed_unmerged++;
+    else if (r.outcome.edit.kind === "as-delivered") l.as_delivered++;
+    else if (r.outcome.edit.kind === "edited") l.edited++;
+    if (r.outcome.reverted) l.reverted++;
+    if (r.outcome.merge_checks?.failed) l.failed_after_merge++;
+    if (r.outcome.after_deploy?.length) l.after_deploy++;
+    if (r.stayed) l.stayed++;
+    if (r.stayed === null) l.too_early++;
+  }
+  const known = rows.filter((r) => r.stayed !== null);
+  const stayed = known.filter((r) => r.stayed);
+  const held = rows.filter((r) => HELD.has(r.label) && r.stayed !== null);
+  const priced = rows.filter((r) => r.usd !== null);
+  const merged = rows.filter((r) => r.outcome.state === "merged" && r.outcome.reverted !== null && (r.stayed !== null || r.outcome.reverted));
+  const people = category === "all" ? human : human.filter((h) => h.category === category);
+  return {
+    category,
+    closed: rows.length,
+    labels,
+    stayed: { n: stayed.length, of: known.length, rate: known.length ? round(stayed.length / known.length, 4) : null },
+    wrong_holds: { n: held.filter((r) => r.stayed && r.outcome.edit.kind === "as-delivered").length, of: held.length },
+    cost_per_stayed_usd: stayed.length && priced.length === rows.length ? round(priced.reduce((n, r) => n + r.usd!, 0) / stayed.length, 2) : null,
+    unpriced: rows.length - priced.length,
+    asks_per_change: rows.length ? round(rows.reduce((n, r) => n + r.asks, 0) / rows.length, 2) : null,
+    minutes_to_answer: median(rows.flatMap((r) => r.answer_minutes)),
+    revert: compared({ reverted: merged.filter((r) => r.outcome.reverted).length, merged: merged.length }, { reverted: people.filter((h) => h.reverted).length, merged: people.length }),
+    merge_without_review: category !== "all" && allowed.includes(category),
+  };
+}
+
+/** The card of one repository, or null when it has no Loki record. */
+export async function scorecard(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<(Scorecard & { rows: CardRow[] }) | null> {
+  const got = await cardRows(repoDir, env, now);
+  if (!got) return null;
+  const { rows, unread, open } = got;
+  const since = rows.map((r) => r.outcome.merged_at ?? r.outcome.read_at).sort()[0] ?? null;
+  const loki = new Set(rows.flatMap((r) => [r.outcome.merge_sha, r.outcome.final_head, r.outcome.delivered_head].filter((s): s is string => typeof s === "string")));
+  const old = (h: HumanChange): boolean => h.reverted || now.getTime() - Date.parse(h.at) >= STAY_DAYS * DAY_MS; // counted by the same rule as Loki's
+  const human = since ? humanChanges(repoDir, since, loki).filter(old) : [];
+  const allowed = (() => {
+    try {
+      return productionPolicy(repoDir).merge_without_review;
+    } catch {
+      return [];
+    }
+  })();
+  const kinds = [...new Set(rows.map((r) => r.category))].sort();
+  const total = rows.length + unread;
+  return {
+    repo: repoId(repoDir).key,
+    since,
+    closed: rows.length,
+    outcomes_read: { n: rows.length, of: total, rate: total ? round(rows.length / total, 4) : null },
+    open,
+    stay_days: STAY_DAYS,
+    lines: rows.length ? [cardLine("all", rows, human, allowed), ...kinds.map((k) => cardLine(k, rows.filter((r) => r.category === k), human, allowed))] : [],
+    rows,
+  };
+}
+
+const clean = (s: string): string => s.replace(UNSAFE_TERMINAL_CHARS_RE, "?");
+const share = (n: number, of: number): string => (of ? `${n} of ${of} (${Math.round((n / of) * 100)}%)` : "none yet");
+const money = (x: number | null): string => (x === null ? "not measured" : `$${x.toFixed(2)}`);
+
+export function renderScorecard(c: Scorecard): string {
+  const out = [`Scorecard for ${clean(c.repo)}: ${c.closed} closed changes with a label${c.since ? ` since ${c.since.slice(0, 10)}` : ""}, ${c.open} open`, `Outcomes read: ${share(c.outcomes_read.n, c.outcomes_read.of)}`];
+  if (!c.lines.length) out.push("Nothing has closed yet, so there is nothing to score.");
+  for (const l of c.lines) {
+    out.push("", `${l.category === "all" ? "All changes" : l.category}${l.merge_without_review ? " (your policy lets these merge without a reviewer)" : ""}`);
+    for (const [label, x] of Object.entries(l.labels)) out.push(`  ${clean(label)}: ${x.closed} closed; merged as delivered ${x.as_delivered}, edited first ${x.edited}, not merged ${x.closed_unmerged}; reverted ${x.reverted}, checks failed after the merge ${x.failed_after_merge}, rolled back or in an incident ${x.after_deploy}; stayed ${x.stayed}, too early to say ${x.too_early}`);
+    out.push(`  stayed ${c.stay_days} days: ${share(l.stayed.n, l.stayed.of)}; wrong holds: ${share(l.wrong_holds.n, l.wrong_holds.of)}`);
+    out.push(`  cost per change that stayed: ${money(l.cost_per_stayed_usd)}${l.unpriced ? ` (${l.unpriced} changes have no measured cost)` : ""}; questions per change: ${l.asks_per_change ?? "none yet"}; minutes to an answer: ${l.minutes_to_answer === null ? "none asked" : Math.round(l.minutes_to_answer)}`);
+    out.push(`  reverted: Loki ${share(l.revert.loki.reverted, l.revert.loki.merged)}${l.revert.loki.upper === null ? "" : `, at most ${(l.revert.loki.upper * 100).toFixed(1)}% at 95%`}; people ${share(l.revert.human.reverted, l.revert.human.merged)}: ${l.revert.say}`);
+  }
+  return `${out.join("\n")}\n`;
+}
+
+const HELP = `loki report scorecard: what became of the changes Loki labelled, beside the changes people made
+
+  loki report scorecard [--json] [--no-refresh]   This repository
+  loki report scorecard --all [--json]            Every repository on this machine that Loki worked in
+  loki report scorecard --sample N                N closed changes with their links and what was read, to check by hand
+
+A change stayed when it was merged and ${STAY_DAYS} days passed with no revert, rollback or linked incident. "Not shown worse than the human baseline"
+is written only when the upper 95% bound of Loki's revert rate is at or below the rate of at least ${HUMAN_MIN} changes by people in the same time.
+`;
+
+export async function runScorecard(argv: readonly string[], o: { env?: NodeJS.ProcessEnv; repoDir?: string; out?: (s: string) => void } = {}): Promise<number> {
+  const env = o.env ?? process.env;
+  const out = o.out ?? ((s: string) => void process.stdout.write(s));
+  const has = (f: string): boolean => argv.includes(f);
+  if (has("--help") || has("-h")) {
+    out(HELP);
+    return 0;
+  }
+  const at = argv.indexOf("--sample");
+  const sample = at >= 0 ? Number(argv[at + 1]) : 0;
+  const known = argv.filter((a, i) => !["--json", "--all", "--no-refresh", "--sample"].includes(a) && !(at >= 0 && i === at + 1));
+  if (known.length || (at >= 0 && !(Number.isInteger(sample) && sample > 0))) {
+    process.stderr.write(`loki report scorecard: ${known.length ? `unknown option ${known[0]}` : "--sample needs a whole number"}\n`);
+    return 2;
+  }
+  const dirs = has("--all") ? registeredCheckouts(env) : [o.repoDir ?? process.cwd()];
+  const seen = new Set<string>();
+  const cards: (Scorecard & { rows: CardRow[] })[] = [];
+  for (const dir of dirs) {
+    const key = (() => {
+      try {
+        return repoId(dir).key;
+      } catch {
+        return null;
+      }
+    })();
+    if (key === null || seen.has(key)) continue;
+    seen.add(key);
+    if (!has("--no-refresh")) {
+      const r = await refreshOutcomes(dir, { env, max: 200 });
+      if (r.failed) process.stderr.write(`loki report scorecard: ${key}: ${r.failed}; showing what is stored\n`);
+    }
+    const c = await scorecard(dir, env);
+    if (c) cards.push(c);
+  }
+  if (sample) {
+    const rows = cards.flatMap((c) => c.rows.map((r) => ({ ...r, repo: c.repo }))).sort((a, b) => (a.run_id < b.run_id ? 1 : -1)).slice(0, sample);
+    if (has("--json")) out(`${JSON.stringify(rows)}\n`);
+    else for (const r of rows) {
+      const w = outcomeWords(r.outcome);
+      out(clean(`${r.pr_url}  ${r.label}  ${r.category}  ${w.state}; edits: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}; after deploy: ${w.after}`) + "\n");
+    }
+    return 0;
+  }
+  if (has("--json")) out(`${JSON.stringify(cards.map(({ rows: _rows, ...c }) => c))}\n`);
+  else out(cards.length ? cards.map(renderScorecard).join("\n") : "No Loki pull request has been recorded here yet, so there is nothing to score.\n");
+  return 0;
+}
