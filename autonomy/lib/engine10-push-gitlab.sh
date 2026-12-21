@@ -106,15 +106,35 @@ git init -q --template= "$tmp" >/dev/null 2>&1 \
     fi; } \
     && git -C "$tmp" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1 \
     || die "could not stage branch '$branch' in a fresh repo"
-git -C "$tmp" push -q "$url" "refs/heads/$branch:refs/heads/$branch" || die "push failed (rc=$?)"
+# Why it failed, as one class on stdout (engine10-push.sh _e10_class_of_push, _e10_class_of_answer): git's and the API's own fixed forms, never a guess.
+push_err="$(git -C "$tmp" push -q "$url" "refs/heads/$branch:refs/heads/$branch" 2>&1 >/dev/null)" || {
+    rc=$?
+    printf '%s\n' "$push_err" >&2
+    case "$push_err" in
+        *"[remote rejected]"*) c=policy ;;
+        *"returned error: 429"*) c=rate-limit ;;
+        *"returned error: 40"[13]* | *"Authentication failed"* | *"could not read Username"* | *"Permission denied (publickey"*) c=auth ;;
+        *"returned error: 5"* | *"Could not resolve host"* | *"Failed to connect"* | *"timed out"* | *"unable to access"*) c=network ;;
+        *) c=other ;;
+    esac
+    printf 'publish-class: %s\n' "$c"
+    die "push failed (rc=$rc)"
+}
+glab_class() { # asks for the project with the same login: the status of the answer
+    local out
+    out="$(_e10_glab api --include "projects/$enc" 2>&1)" || true
+    case "$(printf '%s\n' "$out" | sed -nE 's#^HTTP/[0-9.]+ ([0-9]{3}).*#\1#p' | tail -n 1)" in
+        '') echo network ;; 401 | 403 | 404) echo auth ;; 429) echo rate-limit ;; 5??) echo network ;; *) echo other ;;
+    esac
+}
 
 mr="$(_e10_glab mr list --repo "$proj" --source-branch "$branch" --output json 2>/dev/null \
     | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("web_url","") if d else "")' 2>/dev/null)" \
-    || die "glab mr list failed"
+    || { printf 'publish-class: %s\n' "$(glab_class)"; die "glab mr list failed"; }
 if [ -z "$mr" ]; then
     mr="$(_e10_glab mr create --repo "$proj" --source-branch "$branch" --title "$title" \
         --description "$(cat "$body")" --yes "${draft[@]}" | grep -Eo 'https://gitlab\.com/[^[:space:]]+' | tail -n 1)" \
-        || die "glab mr create failed"
+        || { printf 'publish-class: %s\n' "$(glab_class)"; die "glab mr create failed"; }
     [ -n "$mr" ] || die "glab mr create printed no URL"
 fi
 printf '%s\n' "$mr"

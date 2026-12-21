@@ -434,6 +434,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("The Loki verify check says the first error the test runner printed, and carries its result for programs", "loki verify-pr", realRun("11.250.0 candidate: 22 public pull requests whose tests failed in the container, each with its first error")),
   feat("A run works in a worktree of its own with nothing asked, and the checkout is left as it was", "loki start (--isolation checkout works in the checkout)", NO_EVIDENCE),
   feat("The sessions of every agent, and Loki's own checks, run in containers where this machine can give one; a run that cannot says why", "loki start (--isolation host keeps them on this machine)", NO_EVIDENCE),
+  feat("A push or pull request that fails says which kind of failure it is: policy, auth, no-diff, rate-limit, network or other", "loki start, loki receipt show", NO_EVIDENCE),
   feat("The model's login is held by a proxy outside the session where it is a header, and the statement says where it was", "loki start; model_login in the receipt's ran_under", NO_EVIDENCE),
   feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),
   feat("A start outside a checkout runs in a worktree based on the remote default branch, never on local commits", "loki start owner/repo#N", realRun("each real run named the origin commit it started from")),

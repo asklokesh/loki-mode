@@ -4921,6 +4921,82 @@ DE_DIE="$(_LOKI_ORIGIN_PINNED=1 _LOKI_PINNED_ORIGIN="$DE/hook.git" bash "$ROOT/a
 case "$DE_DIE" in *"engine10-push: push refused or failed (rc=1): push failed: "*"rejected by the test hook: branch protection"*"rc=2") ok "DELIVER-ENG A: engine10-push.sh puts git's words on its die line (local origin, a hook that rejects)" ;;
     *) bad "DELIVER-ENG A: die line: $DE_DIE" ;; esac
 # ---- DELIVER-ENG A end ----
+# ---- PUBLISH CLASS (#229): every push or pull request call that fails is one of six classes, read from the host's own answer (an HTTP status, a header, a
+#    validation error, git's "[remote rejected]" line), printed by the push child, and carried to the outcome line, the signed log and the signed publish
+#    record beside the receipt. The host is a stub gh and a bare repository; every class is planted. Mutation: engine10-push.sh _e10_class_of_answer and
+#    _e10_class_of_push made to print "other" turn the policy, auth, no-diff, rate-limit and network cells red.
+PC="$T/pubclass"; mkdir -p "$PC/bin" "$PC/home"
+git init -q --bare -b main "$PC/host.git"; git init -q -b main "$PC/repo"; git -C "$PC/repo" config user.name t; git -C "$PC/repo" config user.email t@example.invalid
+printf 'a\n' > "$PC/repo/a.txt"; git -C "$PC/repo" add a.txt; git -C "$PC/repo" commit -q -m base; git -C "$PC/repo" push -q "$PC/host.git" main
+git -C "$PC/repo" remote add origin https://github.com/acme/fixture.git; git -C "$PC/repo" checkout -q -b loki/e10-pc; printf 'b\n' >> "$PC/repo/a.txt"; git -C "$PC/repo" commit -q -am change
+git config --file "$PC/gitconfig" "url.$PC/host.git.insteadOf" https://github.com/acme/fixture.git; printf 'body\n' > "$PC/body.md"
+cat > "$PC/bin/gh" <<'SH'
+#!/usr/bin/env bash
+# Answers as the REST API does, with a status line, headers and a body, for the case in PC_CASE.
+answer() { printf 'HTTP/2.0 %s\r\n%s\r\n\r\n%s\n' "$1" "$2" "$3"; exit 1; }
+case "$1 $2" in
+    "pr list") [ "$PC_CASE" != list ] || exit 1; exit 0 ;;
+    "repo view") [ "$PC_CASE" != norepo ] || exit 1; echo main; exit 0 ;;
+    "pr create") echo "pull request create failed" >&2; exit 1 ;;
+esac
+case "$*" in
+    *"--include --method POST"*"/pulls"*)
+        case "$PC_CASE" in
+            policy) answer 422 "X-Ratelimit-Remaining: 4000" '{"message":"Validation Failed","errors":[{"message":"An owner of this repository has limited the ability to open a pull request to users that are collaborators on this repository."}]}' ;;
+            auth) answer 401 "X-Ratelimit-Remaining: 40" '{"message":"Bad credentials"}' ;;
+            no-diff) answer 422 "X-Ratelimit-Remaining: 4000" '{"message":"Validation Failed","errors":[{"message":"No commits between main and loki/e10-pc"}]}' ;;
+            rate-limit) answer 403 "X-Ratelimit-Remaining: 0" '{"message":"API rate limit exceeded"}' ;;
+            network) echo "error connecting to the host" >&2; exit 1 ;;
+            server) answer 502 "Server: x" 'Bad Gateway' ;;
+            other) answer 422 "X-Ratelimit-Remaining: 4000" '{"message":"Validation Failed","errors":[{"field":"base","code":"invalid"}]}' ;;
+            late) printf 'HTTP/2.0 201 Created\r\n\r\n{"html_url":"https://github.com/acme/fixture/pull/9"}\n'; exit 0 ;;
+        esac ;;
+    *"--include repos/"*) answer 404 "X: y" '{"message":"Not Found"}' ;;
+    *".permissions.push"*) echo true; exit 0 ;;
+    *".default_branch"*) echo main; exit 0 ;;
+esac
+exit 1
+SH
+chmod +x "$PC/bin/gh"
+pc_push() { # pc_push <case> [origin]: the class the push child prints, then its exit code
+    (cd "$PC/repo" && env -u GH_TOKEN -u GITHUB_TOKEN HOME="$PC/home" GH_CONFIG_DIR="$PC/home/gh" GIT_CONFIG_GLOBAL="$PC/gitconfig" PC_CASE="$1" LOKI_PUSH_RETRY_S=0 PATH="$PC/bin:$PATH" _LOKI_ORIGIN_PINNED=1 _LOKI_PINNED_ORIGIN="${2:-https://github.com/acme/fixture.git}" \
+        bash "$ROOT/autonomy/lib/engine10-push.sh" push-pr "$PC/repo" loki/e10-pc title "$PC/body.md" 2>/dev/null; echo "rc=$?") | grep -E '^(publish-class|created|https|rc)' | tr '\n' ' '; }
+for c in policy auth no-diff rate-limit network other; do
+    got="$(pc_push "$c")"; [ "$got" = "publish-class: $c rc=2 " ] && ok "PUBLISH CLASS: a pull request call that fails as $c is classed $c" || bad "PUBLISH CLASS $c: $got"
+done
+got="$(pc_push server) $(pc_push list) $(pc_push norepo)"; [ "$got" = "publish-class: network rc=2  publish-class: auth rc=2  publish-class: auth rc=2 " ] && ok "PUBLISH CLASS: a host that answers 5xx is network; a list, or a repository, this login may not see is auth" || bad "PUBLISH CLASS server and list: $got"
+got="$(pc_push late)"; [ "$got" = "created https://github.com/acme/fixture/pull/9 rc=0 " ] && ok "PUBLISH CLASS: when the second, structured call opens the pull request, that is the pull request" || bad "PUBLISH CLASS late: $got"
+git init -q --bare -b main "$PC/hook.git"; printf '#!/bin/sh\nexit 1\n' > "$PC/hook.git/hooks/pre-receive"; chmod +x "$PC/hook.git/hooks/pre-receive"
+cat > "$PC/host-answers.py" <<'PY'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        code = int(self.path.strip("/").split("/")[0]); self.send_response(code); self.send_header("content-length", "0"); self.end_headers()
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H); print(s.server_address[1], flush=True); s.serve_forever()
+PY
+python3 "$PC/host-answers.py" > "$PC/port" & PC_HTTP=$!; for i in $(seq 1 50); do [ -s "$PC/port" ] && break; sleep 0.1; done
+git -C "$PC/repo" remote set-url origin "$PC/hook.git"; pc_h="$(pc_push x "$PC/hook.git")"; git -C "$PC/repo" remote set-url origin https://github.com/acme/fixture.git
+pc_all=""; for want in 401:auth 429:rate-limit 500:network; do
+    git config --file "$PC/gitconfig" --remove-section "url.$(git config --file "$PC/gitconfig" --get-regexp 'insteadof' | sed -E 's/^url\.(.*)\.insteadof .*/\1/')" 2>/dev/null
+    git config --file "$PC/gitconfig" "url.http://127.0.0.1:$(cat "$PC/port")/${want%%:*}/.insteadOf" https://github.com/acme/
+    got="$(pc_push x)"; [ "$got" = "publish-class: ${want#*:} rc=2 " ] || pc_all="$pc_all ${want}=$got"
+done
+kill "$PC_HTTP" 2>/dev/null
+[ "$pc_h" = "publish-class: policy rc=2 " ] && [ -z "$pc_all" ] && ok "PUBLISH CLASS: a push git refuses is classed from git's own answer: a hook is policy, 401 auth, 429 rate-limit, 500 network" || bad "PUBLISH CLASS push: hook='$pc_h'$pc_all"
+pc_u="$(cd "$ROOT/loki-ts" && RD="$PC/run" LOKI_RECEIPT_SIGNING_KEY_FILE="$PC/k.pem" bun -e '
+const h = await import("./src/engine10/hold_labels.ts"), o = await import("./src/engine10/output.ts"), p = await import("./src/engine10/stages/pr.ts"), fs = await import("node:fs");
+const out = [];
+for (const c of o.PUBLISH_CLASSES) {
+  const note = o.notOpenedNote("engine10-push.sh push-pr failed (exit 2): engine10-push: gh pr create failed", c), f = o.prFailureOf([note], "e10-x");
+  const r = h.runResultOf({ runId: "e10-x", events: [{ v: 1, seq: 0, ts: "t", run: "e10-x", type: "run.started", stage: null, data: {} }, { v: 1, seq: 1, ts: "t", run: "e10-x", type: "run.completed", stage: null, data: { verdict: "VERIFIED", not_proven: [note] } }], receipt: { verdict: "VERIFIED", run_id: "e10-x" } });
+  out.push(f.class === c && f.why === "gh pr create failed" && o.endOfRun(r).join("\n").includes(`the pull request could not be opened (${c}): gh pr create failed`) ? c : `BAD ${JSON.stringify([f, r.left])}`);
+}
+fs.mkdirSync(process.env.RD, { recursive: true }); fs.writeFileSync(process.env.RD + "/receipt.json", JSON.stringify({ receipt_sha256: "abc" }));
+p.writePublishRecord(process.env.RD, "e10-x", o.prFailureOf([o.notOpenedNote("x", "auth")], "e10-x")); const w = JSON.parse(fs.readFileSync(process.env.RD + "/receipt-publish.json", "utf8"));
+console.log(out.join(" "), "|", w.class, w.base_receipt_sha256, w.published, typeof w.verification.jwt, "|", p.publishClassOf({ stdout: "x\npublish-class: policy\n" }), p.publishClassOf({ stdout: "" }), p.publishClassOf({ error: Object.assign(new Error("t"), { code: "ETIMEDOUT" }) }));' 2>&1)"
+[ "$pc_u" = "policy auth no-diff rate-limit network other | auth abc false string | policy other network" ] && ok "PUBLISH CLASS: the class is in the outcome line and in the signed publish record beside the receipt; a push child that never answered is network" || bad "PUBLISH CLASS surfaces: $pc_u"
+# ---- PUBLISH CLASS end ----
 # B and C (units, from source): the FireLater#102 holds. seal.ts lists each reviewHolds line twice in held_by ("open note" and "review open"),
 #    which printed "the issue left a choice open and Loki picked one" twice and the review line twice under "2 items left to finish"; a check that
 #    did not run said only "run this check yourself". Now: one line per finding (named), the check line carries its recorded reason, the count is
