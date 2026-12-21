@@ -40,6 +40,9 @@ function failClosed(why, warnings) {
 // .env.prod, .env.keys, .env.vault and .env.bak. The templates are blocked too.
 // The list lives in autonomy/lib/secret-paths.json, shared with the OS sandbox (autonomy/lib/os_sandbox.py).
 var SECRET_RULES = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'autonomy', 'lib', 'secret-paths.json'), 'utf8')).rules;
+// Its home rules (one path under the person's home folder) become Read denies only: the command guard refuses a Bash command that names one.
+var HOME_RULES = SECRET_RULES.filter(function (r) { return r.kind === 'home'; });
+SECRET_RULES = SECRET_RULES.filter(function (r) { return r.kind !== 'home'; });
 // The same list also drives Bash rules for common file readers and input redirects. Measured on claude 2.1.308
 // (stub API): the Read denies alone refuse most plain reads, and these Bash rules newly deny `cat $PWD/.env`,
 // `xargs cat <<< .env`, `cat *.pem`, `source .env` and `. ./.env`. A shell cannot be sandboxed by pattern. Still
@@ -56,7 +59,9 @@ function bashOperands(g) {
     return g.charAt(0) === '*' ? [g] : [g, '* ' + g, '*/' + g];
 }
 function secretReadDenies() {
-    return SECRET_RULES.map(function (r) { return r.kind === 'file' ? 'Read(//**/' + r.glob + ')' : 'Read(//**/' + r.name + '/**)'; });
+    var out = SECRET_RULES.map(function (r) { return r.kind === 'file' ? 'Read(//**/' + r.glob + ')' : 'Read(//**/' + r.name + '/**)'; });
+    HOME_RULES.forEach(function (r) { out.push('Read(~/' + r.path + ')', 'Read(~/' + r.path + '/**)'); });
+    return out;
 }
 function secretBashDenies() {
     var out = [];

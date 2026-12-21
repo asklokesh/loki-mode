@@ -11,7 +11,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, lstatSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import secretPaths from "../../../autonomy/lib/secret-paths.json" with { type: "json" };
 
 export const GITHUB_TOKEN_VARS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
 /** The worker's assertWorkerEnv accepts a token var only when it starts with this. Alphanumeric after the prefix so the
@@ -262,9 +264,9 @@ export async function claudeCallOverlay(): Promise<Record<string, string>> {
 // SESSION-SECRETS item 2: the user's credential stores a session never reads, as absolute paths. One list, three readers: the Read deny rules of both
 // Claude routes and the OS sandbox's denyRead (runner/providers.ts), and the command guard's credential rule (validate-bash.sh, through the guard
 // config file runner/host_guard.ts writes). Home-anchored on purpose: a repository's own .npmrc or .docker folder stays readable.
-export const HOME_CREDENTIAL_STORES = [".ssh", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
-  ".docker/config.json", ".cargo/credentials", ".cargo/credentials.toml", ".claude/.credentials.json", ".loki/keys", ".loki/credentials", ".loki/control",
-  ".config/loki-mode/settings.json"] as const; // the last: the person's session.keep_env list (SESSION-KEEP), so a session can neither read nor widen it
+// The list itself is autonomy/lib/secret-paths.json (its home rules), which the permission rules, the bash-side sandbox and the conformance suite's
+// planted tokens read too. ~/.config/loki-mode/settings.json is on it for session.keep_env (SESSION-KEEP), so a session can neither read nor widen it.
+export const HOME_CREDENTIAL_STORES: readonly string[] = (secretPaths.rules as { kind: string; path?: string }[]).flatMap((r) => (r.kind === "home" && r.path ? [r.path] : []));
 /** The credential paths for this env (HOME, the receipt key file, the Claude config dir, the Hub database) plus the run's own Hub token file under cwd.
  *  Each path also by its real path when that differs, since a deny rule does not follow links. */
 export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?: string): string[] {
@@ -280,6 +282,20 @@ export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?:
   add(env["LOKI_CONTROL_DB"]?.trim());
   if (cwd) add(join(resolve(cwd), ".loki", "dashboard", "control-token"));
   return [...out];
+}
+
+/** The secret-named files of a checkout that git does not track (.env*, *.pem, anything in .aws/ or .ssh/: the file and dir rules of the same list), as absolute
+ *  paths. A tracked one is the project's own text and is in every clone; an untracked one is a person's, so a confined session never reads it. */
+export function untrackedSecretFiles(cwd: string): string[] {
+  const rules = secretPaths.rules as { kind: string; glob?: string; name?: string }[];
+  const file = rules.flatMap((r) => (r.kind === "file" && r.glob ? [new RegExp(`^${r.glob.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`)] : []));
+  const dirs = new Set(rules.flatMap((r) => (r.kind === "dir" && r.name ? [r.name] : [])));
+  const r = spawnSync("git", ["-C", cwd, "-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--", ":(exclude,glob)**/node_modules/**"], { encoding: "utf8", timeout: 30_000, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  if (r.status !== 0) return [];
+  return r.stdout.split("\0").filter((p) => {
+    const parts = p.split("/"), base = parts.pop() ?? "";
+    return base !== "" && (file.some((x) => x.test(base)) || parts.some((d) => dirs.has(d)));
+  }).map((p) => join(resolve(cwd), p));
 }
 
 // HUB TOKEN: the Loki Hub answers no call without a token. On this machine it is one file only its owner can read, made when the Hub first starts.
