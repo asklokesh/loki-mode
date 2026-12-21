@@ -136,6 +136,13 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/memory/patterns/:id", "machine"],
   ["GET", "/v1/memory/skills", "machine"],
   ["GET", "/v1/memory/economics", "machine"],
+  // the knowledge layer (routes/knowledge.ts): what this machine's owner connected, so the owner's until people sign in
+  ["GET", "/v1/knowledge", "machine"],
+  ["GET", "/v1/knowledge/find", "machine"],
+  ["GET", "/v1/knowledge/report", "machine"],
+  ["GET", "/v1/knowledge/drift", "machine"],
+  ["POST", "/v1/knowledge/sync", "machine"],
+  ["POST", "/v1/knowledge/mcp", "machine"],
   ["DELETE", "/v1/focus", "machine"],
   ["GET", "/v1/metrics", "machine"],
   ["GET", "/v1/providers", "machine"],

@@ -1258,8 +1258,7 @@ MemEvolve analyzes how memories are located and retrieved at inference time.
      (`memory/storage.py:477,521`), so the DATE DIRECTORY is what provides
      temporal navigation
    - The index layer itself is `index.json` at the memory ROOT, not under
-     `episodic/` (`memory/engine.py:151`). `memory/cross_project.py:67` walks
-     the store recursively and explicitly SKIPS `index.json` sidecars
+     `episodic/` (`memory/engine.py:151`).
    - Enables queries like "what happened last week"
 
 3. **Keyword Search:** Skill matching by keywords

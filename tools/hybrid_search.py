@@ -426,19 +426,23 @@ def main():
                         help="Token budget for the merged result set")
     parser.add_argument("--grep-only", action="store_true",
                         help="Lexical search only (skip semantic)")
+    parser.add_argument("--semantic", action="store_true",
+                        help="Also ask the vector index (off by default: no "
+                             "measurement has shown that it finds more)")
     parser.add_argument("--semantic-only", action="store_true",
                         help="Semantic search only (skip grep)")
     parser.add_argument("--json", action="store_true", help="Output JSON")
     args = parser.parse_args()
 
-    if args.grep_only and args.semantic_only:
-        print("error: --grep-only and --semantic-only are mutually exclusive",
+    if args.grep_only and (args.semantic or args.semantic_only):
+        print("error: --grep-only excludes --semantic and --semantic-only",
               file=sys.stderr)
         return 2
 
     payload = hybrid_search(
         args.query, top=args.top, budget=args.budget,
-        grep_only=args.grep_only, semantic_only=args.semantic_only)
+        grep_only=args.grep_only or not (args.semantic or args.semantic_only),
+        semantic_only=args.semantic_only)
 
     if args.json:
         print(json.dumps(payload, indent=2))

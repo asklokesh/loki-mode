@@ -10,8 +10,10 @@ import { BOLD, GREEN, YELLOW, CYAN, NC } from "../util/colors.ts";
 import { homeLokiDir, lokiDir, REPO_ROOT } from "../util/paths.ts";
 import { runInline } from "../util/python.ts";
 import { redactSecrets } from "../util/redact.ts";
-import { GhError, orgKnowledgeBlock, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel } from "../util/pr_lessons.ts";
+import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
+import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel } from "../util/pr_lessons.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
+import { LAYER_COMMANDS, LAYER_USAGE, runLayer } from "./knowledge.ts";
 import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow, setKnowledgeWrite } from "../e10ext/knowledge_facts.ts";
 import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock, standardsConfigured, STANDARDS_REPO_DIR, STANDARDS_REPORTED_ONLY, stdText, type PackLoad } from "../util/knowledge.ts";
 import { evaluateStandards, stdDeadlineS } from "../util/skill_checks.ts";
@@ -212,10 +214,11 @@ function unknownFlag(sub: string, rest: readonly string[], allowed: readonly str
 
 /** `loki knowledge`: what Loki has verified about this repository (the repo card, e10ext/repomemory.ts). `export` writes the one file a team commits. */
 export function runKnowledge(argv: readonly string[]): number | Promise<number> {
+  if ((LAYER_COMMANDS as readonly string[]).includes(argv[0] ?? "")) return runLayer(argv);
   if (argv[0] === "standards") return runStandards(argv.slice(1)); // D1 standards packs: validate, list what applies, check the working tree
   const usage = "Usage: loki knowledge [show] [--json]  show what Loki has verified about this repository: the card, and the committed knowledge a run would be given with why each dropped fact was dropped, and .loki-knowledge/KNOWLEDGE.md as a run would write it\n       loki knowledge on|off     turn knowledge writing on or off in loki.yaml (you commit the change; it is on by default)\n       loki knowledge export     write .github/loki-repo-card.md for your team to commit\n       loki knowledge compact    fold merged .loki-knowledge/ run files into .loki-knowledge/INDEX.md (commit the result in one pull request)\n       loki knowledge standards  validate, list or check the organisation standards packs (loki knowledge standards --help)\n";
   const sub = argv.find((a) => !a.startsWith("-")), bad = argv.find((a) => a.startsWith("-") && a !== "--json");
-  if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(usage); return 0; }
+  if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(usage + LAYER_USAGE); return 0; }
   if (bad || (sub !== undefined && !["show", "export", "compact", "on", "off"].includes(sub))) { process.stderr.write(`Error: unknown ${bad ? `flag '${bad}'` : `subcommand '${sub}'`} for 'knowledge'\n${usage}`); return 2; }
   if (sub === "export") {
     const r = exportRepoCard(process.cwd());
@@ -284,7 +287,7 @@ export async function runMemory(argv: readonly string[]): Promise<number> {
       const i = argv.indexOf("--task");
       const task = i >= 0 ? (argv[i + 1] ?? "") : "";
       if (i >= 0 && (task === "" || task.startsWith("--"))) { process.stderr.write("Usage: loki memory brief [--task <text>]\n"); return 2; }
-      process.stdout.write((formatLessonsForBrief(retrieveLessons(process.cwd(), task)) + orgKnowledgeBlock(process.cwd(), task)).trimStart());
+      process.stdout.write((formatLessonsForBrief(retrieveLessons(process.cwd(), task)) + (await orgKnowledgeBlock(process.cwd(), task))).trimStart());
       return 0;
     }
     case "search": {

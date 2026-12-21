@@ -41,7 +41,7 @@ run's receipt is checked with `loki verify <run id>`; see `loki receipt --help`.
 
 The tools that compose in CI share one convention.
 
-The convention covers the CI-composable tools and excludes six by name. The
+The convention covers the CI-composable tools and excludes five by name. The
 shell tool `preflight.sh` is never globbed by it; it follows the convention by
 observation here, not by enforcement.
 
@@ -67,9 +67,9 @@ a gate: its exit code is a verdict a machine branches on, and it may never exit
 `model-advisor.py` answering "NO BASIS" has answered the question honestly and
 exits 0. Forcing advisors non-zero would train operators to ignore them.
 
-Six Python tools are excluded from the convention by name, and are described
+Five Python tools are excluded from the convention by name, and are described
 under [Internal and maintenance](#internal-and-maintenance) below. They are
-benchmark harnesses and repo-maintenance scripts that predate it. One of the six,
+benchmark harnesses and repo-maintenance scripts that predate it. One of the five,
 `hybrid_search.py`, is genuinely user-facing and is documented under
 [Diagnose a run](#diagnose-a-run) instead.
 
@@ -226,15 +226,16 @@ budget: 3000 tokens, 3 result(s)
 [1] autonomy/sandbox.sh:1210  (match: grep, score: 0.016393)
     _sandbox_hardening_args() {
 ```
-`--semantic-only` requires the codebase index (see `index-codebase.py` below,
+The search is lexical. `--semantic` adds the vector index, which stays off by
+default because nothing has shown that it finds more. `--semantic-only` requires the codebase index (see `index-codebase.py` below,
 which currently does not run on Python 3.14). `--grep-only` needs nothing.
 
 ---
 
 ## Internal and maintenance
 
-Five of the tools below are excluded from the exit-code convention **by name** in
-the convention (the sixth named exclusion, `hybrid_search.py`,
+Four of the tools below are excluded from the exit-code convention **by name** in
+the convention (the fifth named exclusion, `hybrid_search.py`,
 is user-facing and appears under [Diagnose a run](#diagnose-a-run)). They are
 benchmark harnesses and repo maintenance scripts, not CI-composable gates.
 
@@ -263,25 +264,6 @@ $ python3 tools/bench_memory_retrieval.py --episodes 50 --runs 5 --json
 ```
 Defaults are 1000 episodes, 100 runs, 500ms threshold. Its own `--help` notes
 that 10000 episodes does NOT meet the 500ms bar with file-based storage.
-
-### `bench_cross_project_lift.py`
-
-Measures how much retrieval coverage a project gains from sibling projects'
-memory. The `method` field names its own limitation.
-
-```
-$ python3 tools/bench_cross_project_lift.py --json
-{
-  "goals": 6,
-  "baseline_covered": 0,
-  "cross_covered": 3,
-  "lift_absolute": 3,
-  "lift_pct_points": 50.0,
-  "net_new_from_siblings": 3,
-  "top_k": 5,
-  "method": "retrieval-coverage (keyword-overlap relevance proxy), NOT task-success"
-}
-```
 
 ### `probe-model-catalog.py`
 

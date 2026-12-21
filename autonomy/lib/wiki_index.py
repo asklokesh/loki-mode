@@ -6,12 +6,8 @@ cited answers: every chunk carries the REAL repo-relative file path and the
 REAL start/end line numbers it came from, so a citation can always be checked
 against the filesystem.
 
-Reuse note: the token-overlap scoring (`_tokenize` + overlap weighting) is
-ported from memory/knowledge_graph.py (OrganizationKnowledgeGraph), which scores
-memory patterns the same way. knowledge_graph.py is NOT a code index (it
-aggregates .loki/memory/semantic patterns), so the code scanning/chunking here
-is new. retrieval.py is a memory retriever, not a code indexer, so it is not
-reused for code retrieval.
+The score is token overlap (`_tokenize` + overlap weighting). memory/retrieval.py
+is a memory retriever, not a code indexer, so it is not reused here.
 
 No third-party dependencies. CI-safe (no Docker, no network, no provider).
 """
@@ -44,7 +40,6 @@ CHUNK_LINES = 60  # lines per chunk; overlap-free, line-anchored.
 MAX_FILES = 800   # safety cap so huge repos stay cheap.
 MAX_FILE_BYTES = 400_000  # skip very large generated/minified files.
 
-# Tokenizer ported from memory/knowledge_graph.py:_tokenize / _STOPWORDS.
 _STOPWORDS = {
     "the", "a", "an", "to", "for", "of", "and", "or", "with", "without",
     "is", "are", "be", "up", "on", "in", "by", "not", "this", "that",
@@ -54,11 +49,7 @@ _STOPWORDS = {
 
 
 def _tokenize(text):
-    """Lowercase, split on non-alphanumerics, drop stopwords + short tokens.
-
-    Ported from knowledge_graph.OrganizationKnowledgeGraph._tokenize so wiki
-    retrieval scores text the same way memory-pattern retrieval does.
-    """
+    """Lowercase, split on non-alphanumerics, drop stopwords + short tokens."""
     toks = re.split(r"[^a-z0-9_]+", str(text or "").lower())
     return {t for t in toks if len(t) > 2 and t not in _STOPWORDS}
 
@@ -173,7 +164,7 @@ def build_index(root):
 def retrieve(index, query, k=6):
     """Deterministic top-K chunk retrieval by token overlap.
 
-    Scoring mirrors knowledge_graph.query_patterns: token overlap between the
+    Scoring: token overlap between the
     query and the chunk text, plus a small bonus when the query substring
     appears verbatim and when query tokens appear in the file path (so
     "how does the cli dispatch" surfaces cli.* files). No LLM, no network.

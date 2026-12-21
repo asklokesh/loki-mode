@@ -2,8 +2,9 @@
 // line caps, and util/ is uncapped. Reuses seal_group's exported helpers; no second sealer.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { canonicalJson, collectToolchain, jsonTooDeep, TOOLCHAIN_KEYS, type Toolchain } from "./receipt_signer.ts";
+import { canonicalJson, collectToolchain, jsonTooDeep, signReceipt, TOOLCHAIN_KEYS, type Toolchain } from "./receipt_signer.ts";
 import { compositeVerdict, dirNames, ID_RE, isObj, readJson, sha, text, type RecHash, type VerifyOne } from "../features/speed/seal_group.ts";
+import { labelWords } from "../engine10/output.ts";
 import { currentLabel, LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import type { VerifyDeps } from "../engine10/verify_cmd.ts";
 
@@ -36,7 +37,7 @@ function integrationProblem(integ: Record<string, unknown>): string | null {
   return null;
 }
 const slugOf = (repo: string): string => repo.replace(/\//g, "__"); // mirrors workspace.py _slug
-export const isComposite = (r: Record<string, unknown>): boolean => r["schema"] === COMPOSITE_SCHEMA;
+export const isComposite = (r: Record<string, unknown>): boolean => r["schema"] === COMPOSITE_SCHEMA || r["schema"] === PROGRAM_COMPOSITE_SCHEMA;
 const relOk = (p: string): boolean => p !== "" && !p.startsWith("/") && !p.split("/").includes("..");
 /** Builds the unsigned composite body. Throws (message names the repo) unless every workspace repo has a readable child receipt. */
 export function composeComposite(runDir: string, rh: RecHash, toolchain: Toolchain = collectToolchain()): CompositeBody {
@@ -77,6 +78,7 @@ export function composeComposite(runDir: string, rh: RecHash, toolchain: Toolcha
 }
 /** Verify side for composite.json. Null problem means the composite body checks out against disk; `verdict` is the recomputed (capped) outcome. */
 export async function verifyComposite(receiptPath: string, receipt: Record<string, unknown>, rh: RecHash, verifyOne: VerifyOne, deps: VerifyDeps = {}): Promise<{ problem: { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null; verdict: string }> {
+  if (receipt["schema"] === PROGRAM_COMPOSITE_SCHEMA) return verifyProgramComposite(receiptPath, receipt);
   const runDir = dirname(receiptPath);
   const signed = isObj(receipt["verification"]) && typeof receipt["verification"]["jwt"] === "string";
   const bad = (reason: string): { problem: { verdict: "TAMPERED"; reason: string }; verdict: string } => ({ problem: { verdict: "TAMPERED", reason: `composite: ${reason}` }, verdict: "FAILED" });
@@ -138,8 +140,88 @@ export function compositeHash(r: Record<string, unknown>): string {
 }
 /** Human lines for `loki verify`: the integration result and the head SHA each child attests, so nobody opens the JSON. */
 export function compositeLines(c: Record<string, unknown>): string[] {
+  if (c["schema"] === PROGRAM_COMPOSITE_SCHEMA) return programCompositeLines(c as unknown as ProgramComposite);
   const i = isObj(c["integration"]) ? c["integration"] : null, kids = Array.isArray(c["children"]) ? c["children"] : [];
   const out = i ? [`integration: ${text(i["status"], 40)} (exit ${String(i["exit_code"] ?? "n/a")}, log_sha256 ${String(i["log_sha256"] ?? "none")})`] : ["integration: not stated (legacy composite)"];
   for (const k of kids) if (isObj(k)) out.push(`  ${text(k["repo"], 80)} head_sha: ${text(k["head_sha"], 64)} (${text(k["verdict"], 20)})`);
   return out;
+}
+
+// ---- the composite statement of a program over several repositories (commands/issues_run.ts programAccount) ----
+// One signed statement for every pull request of one goal: each step in the order it is merged and deployed in, with its branch and head, its own label and
+// the receipts that prove it; the checks that ran with several repositories side by side; and the calls between them that no such check covers. The label is
+// recomputed from those rows by whoever verifies it, and is never higher than the weakest of them.
+export const PROGRAM_COMPOSITE_SCHEMA = "loki.v10.program-composite/1";
+export interface ProgramStep {
+  name: string;
+  /** What a person calls it: the repository, and "the contract step" for the second one of a repository. */
+  title: string;
+  origin: string | null;
+  branch: string;
+  base: string | null;
+  head: string;
+  label: "VERIFIED" | "NOT_PROVEN" | "FAILED";
+  owners: string[];
+  proofs: { part: string; phase: string | null; verdict: string | null; receipt: string; receipt_sha256: string }[];
+}
+export interface ProgramComposite {
+  schema: typeof PROGRAM_COMPOSITE_SCHEMA;
+  run_id: string;
+  goal_sha256: string;
+  /** In merge and deploy order. */
+  steps: ProgramStep[];
+  rollback_order: string[];
+  calls: { from: string; to: string; kind: string; name: string; path: string; line: number }[];
+  interface_tests: { line: string; needs: string[]; passed: boolean }[];
+  verdict: "VERIFIED" | "NOT_PROVEN" | "FAILED";
+  label_definition_version: number;
+}
+/** Why the statement is not VERIFIED, from its own rows; [] when it is. */
+export function programHolds(c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests">): string[] {
+  const out = c.steps.filter((s) => s.label !== "VERIFIED").map((s) => `${s.title} is ${labelWords(s.label)}`);
+  if (c.steps.length === 0) out.push("no repository was changed");
+  for (const s of c.steps) if (s.proofs.length === 0) out.push(`${s.title} has no proof of its own`);
+  for (const t of c.interface_tests) if (!t.passed) out.push(`${t.line} did not pass with ${t.needs.join(" and ")} side by side`);
+  const changed = new Set(c.steps.map((s) => s.name));
+  const covered = (e: { from: string; to: string }): boolean => c.interface_tests.some((t) => t.needs.includes(e.from) && t.needs.includes(e.to));
+  const open = c.calls.filter((e) => changed.has(e.from) && changed.has(e.to) && !covered(e)).map((e) => `no check ran with ${e.from} and ${e.to} side by side, and ${e.from} uses ${e.name}`);
+  return [...out, ...new Set(open)];
+}
+export function programVerdict(c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests">): ProgramComposite["verdict"] {
+  if (programHolds(c).length === 0) return "VERIFIED";
+  return c.steps.length > 0 && c.steps.some((s) => s.label !== "FAILED") ? "NOT_PROVEN" : "FAILED";
+}
+/** The statement as it is written: hashed, and signed with the key every receipt of this machine is signed with. */
+export function sealProgramComposite(body: Omit<ProgramComposite, "schema" | "verdict" | "label_definition_version">): Record<string, unknown> & ProgramComposite {
+  const full: ProgramComposite = { schema: PROGRAM_COMPOSITE_SCHEMA, ...body, verdict: programVerdict(body), label_definition_version: LABEL_DEFINITION_VERSION };
+  const hash = compositeHash(full as unknown as Record<string, unknown>);
+  const sig = signReceipt(body.run_id, hash);
+  return { ...full, composite_sha256: hash, verification: { jwt: sig.jwt, kid: sig.kid } };
+}
+function verifyProgramComposite(path: string, receipt: Record<string, unknown>): { problem: { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null; verdict: string } {
+  const c = receipt as unknown as ProgramComposite;
+  const bad = (reason: string) => ({ problem: { verdict: "TAMPERED" as const, reason: `composite: ${reason}` }, verdict: "FAILED" });
+  if (!Array.isArray(c.steps) || !Array.isArray(c.calls) || !Array.isArray(c.interface_tests) || !c.steps.every((s) => isObj(s) && Array.isArray(s.proofs))) return bad("body malformed");
+  const expect = programVerdict(c);
+  if (c.verdict !== expect) return bad(`recorded verdict ${text(c.verdict, 20)} differs from its own rows (${expect})`);
+  let missing = 0;
+  for (const p of c.steps.flatMap((s) => s.proofs)) {
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(join(dirname(path), p.receipt));
+    } catch {
+      missing += 1;
+      continue;
+    }
+    if (sha(bytes) !== p.receipt_sha256) return bad(`the receipt of part ${text(p.part, 80)} does not match its recorded hash (swapped or edited)`);
+  }
+  return { problem: missing > 0 ? { verdict: "UNCHECKED", reason: `composite: ${missing} of the receipts it names ${missing === 1 ? "is" : "are"} not on this machine` } : null, verdict: expect };
+}
+export function programCompositeLines(c: ProgramComposite): string[] {
+  return [
+    `Composite statement: ${labelWords(text(c.verdict, 20))} over ${c.steps.length} pull request${c.steps.length === 1 ? "" : "s"}, in merge and deploy order`,
+    ...c.steps.map((s, i) => `  ${i + 1}. ${text(s.title, 120)}: ${text(s.branch, 80)} at ${text(s.head, 12)}: ${labelWords(text(s.label, 20))}${s.owners.length > 0 ? `; owned by ${s.owners.map((o) => text(o, 60)).join(" ")}` : ""}`),
+    `  Roll back in this order: ${c.rollback_order.map((n) => text(c.steps.find((s) => s.name === n)?.title ?? n, 120)).join(", then ")}`,
+    ...programHolds(c).map((h) => `  Held: ${text(h, 240)}`),
+  ];
 }

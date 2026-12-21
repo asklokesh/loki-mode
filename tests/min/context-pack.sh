@@ -991,4 +991,21 @@ $cell=true"*|"$cell=true"*) ok "knowledge: $cell" ;; *) bad "knowledge: $cell ($
 done
 case "$KP" in *'yamllist=[["a/*.md","b c.md"],["a.md","b.md"],[],["./docs","x.md"],["p","q"]]'*) ok "knowledge: yamlList reads flow, block and top-level lists" ;; *) bad "knowledge: yamlList" ;; esac
 
+# KNOWLEDGE LAYER (#978 to #984, loki-ts/src/knowledge/): symbols, references and text across repositories, call edges, facts, permission snapshots, the
+# connectors, the brief and the Hub's MCP service. fixtures/knowledge/layer.ts prints one line per cell; every one must be true and none may be missing.
+# Plants, each seen red and put back: scip.ts reads the line of an occurrence without adding one (symbol_references_cross_repositories); code_index.ts keeps
+# the file an indexer leaves (the_checkout_is_left_as_it_was); edges.ts drops the ecosystem from a manifest key (a_name_in_another_ecosystem_is_no_edge);
+# knowledge.ts open() without markStale (a_changed_file_makes_its_fact_stale_before_it_is_read_again, planted_cases_serve_no_stale_fact); facts.ts reread
+# confirms without comparing the cited block (read_again_with_the_cited_code_changed_it_stays_stale); factsBlock without fence() (ticket_text_stays_data);
+# access.ts snapshotStale always false (a_stale_snapshot_refuses_the_query); heldKeys without the source's own readers (planted_cases_leak_nothing);
+# store.ts clean() without redactSecrets (a_token_in_an_issue_is_removed_at_ingest); store.ts search() without its tenant (planted_cases_leak_nothing); connect_github.ts readers public for a private repository
+# (a_private_item_reaches_only_who_can_read_it); store.ts knowledgeConnected asks for the folder (an_older_version's_folder_is_not_a_connected_source); connect_tracker.ts drops the security level (tracker_rights_hold_for_each_ticket_and_comment);
+# connect_documents.ts reads a page with no word on its limits as open (a_page_follows_its_own_limits_and_its_parents).
+KL="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/knowledge/layer.ts" "$ROOT/loki-ts/src" "$T/layer" 2>&1)"
+KL_WANT="$(grep -c '^  *cell("' "$ROOT/tests/min/fixtures/knowledge/layer.ts")"; KL_N=0
+while IFS= read -r l; do
+    case "$l" in *=true) KL_N=$((KL_N + 1)); ok "knowledge layer: ${l%=true}" ;; *) bad "knowledge layer: ${l:0:500}" ;; esac
+done <<< "$KL"
+[ "$KL_N" = "$KL_WANT" ] && ok "knowledge layer: all $KL_WANT cells were printed" || bad "knowledge layer: $KL_N of $KL_WANT cells were true"
+
 finish
