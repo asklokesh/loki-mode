@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts"; import { classifyRunnerOutput } from "../../runner/runner_errors.ts";
 import { hiddenConfigChanged, INTENDED_CHANGE, protectedChanges, type ProtectedChange, protectedNote, renamesBetween, RUNNER_CONFIGS, testConfigChanged } from "../../features/runner_config.ts";
 import { linkDeps } from "../../util/mutation_proof.ts";
+import { readPlanScope } from "../../util/run_cap.ts";
 import { pointerEdit } from "../../e10ext/knowledge_facts.ts";
 import { issueAcceptanceOf } from "../../util/intent_card.ts";
 import { defectPinEdits, weakenExcuse } from "../../util/test_guard.ts";
@@ -973,6 +974,30 @@ async function baseTestsOnChange(ctx: RunContext, signal: AbortSignal, o: { chan
   }
   return notes;
 }
+/** UNRELATED EDIT (#859, the gap G3): code files the change edits that have nothing to do with the rest of it: no passing check runs one (`uncovered`), the task
+ *  names neither the file nor a symbol changed in it, and no file of the repository, changed or not, mentions both it and another changed file. The scope note
+ *  alone never held the label, so a wrong edit beside a right one could be sealed VERIFIED. A change of one code file has nothing to be unrelated to. */
+export function unrelatedEdits(repoDir: string, baseSha: string, changed: readonly string[], uncovered: readonly string[], task: string, planned: readonly string[]): string[] {
+  const code = changed.filter((f) => CODE_EXT.test(f) && !isTestFile(f));
+  const stemOf = (f: string): string => basename(f).replace(/\.[^.]+$/, "");
+  const word = (w: string): RegExp => new RegExp(`(?<![\\w$])${escapeRegex(w)}(?![\\w$])`);
+  const git = (args: string[]): string => { try { return safeGit(repoDir, args, { timeout: 20000, stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
+  const textOf = (f: string): string => { try { return readFileSync(join(repoDir, f), "utf8"); } catch { return ""; } };
+  return code.filter((f) => {
+    const others = code.filter((x) => x !== f);
+    if (others.length === 0 || !uncovered.includes(f) || planned.includes(f)) return false;
+    if (git(["cat-file", "-t", `${baseSha}:${f}`]).trim() !== "blob") return false; // a file the change adds is the change's own
+    if (word(stemOf(f)).test(task) || task.includes(f)) return false;
+    const symbols = changedSymbols(git(["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", baseSha, "--", f]), textOf);
+    if (symbols.some((n) => word(n).test(task))) return false;
+    if (others.some((x) => dirname(x) === dirname(f) && x.endsWith(".go") && f.endsWith(".go"))) return false; // one Go package is one unit
+    const own = textOf(f);
+    if (others.some((x) => word(stemOf(x)).test(own))) return false;
+    const users = git(["grep", "-l", "-z", "-w", "-F", "--untracked", "-e", stemOf(f), "--", "."]).split("\0").filter((u) => u !== "" && u !== f && !u.startsWith(".loki/"));
+    return !users.some((u) => others.includes(u) || others.some((x) => word(stemOf(x)).test(textOf(u))));
+  });
+}
+export const UNRELATED_LEAD = "unrelated edit: ";
 /** SUITE-CARRY: a quick re-verify (after a fix round) runs no full suite, so a suite the earlier complete verify named "not run: full suite: <name> (...)" is still
  *  unproven. Without the carry the receipt kept only the bare deferred "full suite" and lost which suite never ran (run-safety scope limit, failing under load when
  *  the verify limit landed before any package suite started and a pre-red test then drew a fix round). */
@@ -1382,7 +1407,9 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const greenSoFar = complete && !signal.aborted && !checks.some((c) => c.result === "fail" && !preRed.names.includes(c.name));
     const copyNotes = greenSoFar ? await baseTestsOnChange(ctx, signal, { changed, guarded, tests, task: intake?.task ?? "", accept: issueAcceptanceOf(ctx.outputs().intake) }) : [];
     vs?.lap("base commit's tests on the change");
-    const weakened = [...modifiedRel, ...cfgChanged.map((f) => `test configuration changed: ${f}`), ...guardedNotes, ...copyNotes.filter((n) => n.startsWith(INTENDED_CHANGE)), ...preRed.weak.map((n) => `skipped or fewer tests than base: ${n}`), ...collateralRed.map((n) => `${COLLATERAL_RED}: ${n}`), ...preRed.quiet.filter((n) => preRed.names.includes(n)).map((n) => `${QUIET_RED}: ${n}`)];
+    const planned = ((ctx.outputs().plan?.relevant_files ?? []) as unknown[]).map(String).concat(ctx.runDir ? readPlanScope(ctx.runDir) : []);
+    const unrelated = unrelatedEdits(ctx.repoDir, ctx.baseSha, changed.filter((f) => !wallPaths.has(f)), uncoveredChanged, intake?.task ?? "", planned).map((f) => `${UNRELATED_LEAD}${f} (the task does not name it, nothing connects it to the rest of the change, and no passing check runs it)`);
+    const weakened = [...unrelated, ...modifiedRel, ...cfgChanged.map((f) => `test configuration changed: ${f}`), ...guardedNotes, ...copyNotes.filter((n) => n.startsWith(INTENDED_CHANGE)), ...preRed.weak.map((n) => `skipped or fewer tests than base: ${n}`), ...collateralRed.map((n) => `${COLLATERAL_RED}: ${n}`), ...preRed.quiet.filter((n) => preRed.names.includes(n)).map((n) => `${QUIET_RED}: ${n}`)];
     const fullChecks = checks.filter((c) => c.name.startsWith("full suite")), fullSuiteRan = fullChecks.length > 0 && fullChecks.every((c) => c.result === "pass" || c.result === "fail") && ![...fullNotProven].some((n) => n.includes(" not run: no changed file is in this package")); // the importers of a changed file that the 20-file cap left out still ran when the whole suite ran: its failures are compared with base per id, so the dropped-files note no longer caps the label (a Haiku run with every acceptance line met was PARTIAL on it alone)
     const depsNotes0 = withGuideNotes(unusedInstallNotes(intake?.deps_not_proven ?? [], api, changed, checks.map((c) => c.name), ctx.repoDir, checks), ctx.repoDir); // an install failure no check or changed file depends on is disclosed (n/a), never a cap
     const depsNotes = { ...depsNotes0, na: [...depsNotes0.na, ...lokiVenvNotes(intake), ...lokiEnvNotes(ctx.repoDir)] }; // G2: what Loki's own commands did to the environment, informational

@@ -109,4 +109,14 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const none = await tc.changedLinesRan({ repoDir: TMP!, runner: "cargo", test: "tests/a.rs", cases: ["a"], changed: new Map([["src/a.rs", new Set([1])]]), command: { cmd: "cargo", args: ["test"], cwd: TMP! }, run, ms: 1000 });
   expect("LC4 a runner whose lines are not measured gives no line and says so", none.lines.length === 0 && /not measured for cargo/.test(none.why), none);
 }
+// UE: an edit that has nothing to do with the task (#859). Plant: unrelatedEdits returns [].
+{
+  const { unrelatedEdits } = await src("engine10/stages/verify.ts");
+  const base = { "src/pager.ts": "export const page = 1;\n", "src/limits.ts": "export const MAX = 1;\n", "src/server.ts": "import { page } from './pager';\nimport { MAX } from './limits';\nexport const s = page + MAX;\n", "src/clock.ts": "export const MODE = 1;\n" };
+  const r = repo(base, { "src/pager.ts": "export const page = 2;\n", "src/limits.ts": "export const MAX = 2;\n", "src/clock.ts": "export const MODE = 2;\n", "src/fresh.ts": "export const x = 1;\n" });
+  const all = ["src/pager.ts", "src/limits.ts", "src/clock.ts", "src/fresh.ts"];
+  const ask = (task: string, uncovered = all, planned: string[] = [], changed = all): string => unrelatedEdits(r.dir, r.base, changed, uncovered, task, planned).join();
+  expect("UE1 an edited file nothing connects to the change is named; one that shares an importer with it, and a file the change adds, are not", ask("Fix pager") === "src/clock.ts", ask("Fix pager"));
+  expect("UE2 controls: the task names the file or its changed symbol, the plan lists it, a passing check runs it, or it is the only code file", [ask("Fix pager and clock"), ask("Fix pager, set MODE"), ask("Fix pager", all, ["src/clock.ts"]), ask("Fix pager", ["src/pager.ts"]), ask("Fix pager", all, [], ["src/clock.ts"])].join("") === "", [ask("Fix pager and clock"), ask("Fix pager, set MODE")]);
+}
 console.log("RULES-DONE");
