@@ -8,7 +8,7 @@ import { homedir, userInfo } from "node:os";
 import { openItems, withoutOwnLead } from "./closure.ts";
 import { conflictReasonOf, questionOf } from "./events.ts";
 import { currentAttempt, outcomeOf, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type Outcome, type PrFailure } from "./output.ts";
-import type { EventEnvelope, Verdict } from "./types.ts";
+import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
 import { maskOutbound } from "../util/redact.ts";
@@ -153,7 +153,7 @@ export function plainHold(raw: string, r: { verdict: string | null; heldByKinds:
 }
 
 // #760 F2: the display label a person reads (terminal, pull request, dashboard), derived from the signed receipt and the run's own records and never
-// stored in them. VERIFIED, FAILED and every other verdict show as they are; a receipt verdict of PARTIAL shows READY FOR REVIEW only when every
+// stored in them. VERIFIED, FAILED and every other verdict show as they are; a receipt verdict of NOT PROVEN shows TESTED only when every
 // acceptance line is met, Loki's own proof passed or did not run, no check fails on the change, the branch is not known to conflict with its target,
 // and every item that holds the label is a check that did not run or a call for the person (at most five). Nothing that gates reads this.
 export type HoldClass = "work" | "proof" | "decision" | "disclosure";
@@ -170,7 +170,7 @@ export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
   "conflict claimed, not measured": "disclosure", "disclosure": "disclosure", "review question": "decision",
 };
 export const holdClassOf = (kind: string): HoldClass => HOLD_CLASS[kind] ?? "work";
-export const DISPLAY_READY = "READY FOR REVIEW", MAX_READY_ITEMS = 5;
+export const DISPLAY_READY = "TESTED", MAX_READY_ITEMS = 5;
 /** One item that holds the label, for a person: what it is, the file or check it names (null when it names none), and the one thing to do. */
 export interface DisplayItem { advice?: ItemAdvice /* JUDGE: the end-of-run advice for this item, display only */; kind: string; class: HoldClass; what: string; file: string | null; todo: string; raw: string; n?: number /* DELIVER-ENG C: how many held_by entries read as this same line (printed "x2"); absent is 1 */; name?: string /* the file before a recorded reason was added to it */; cause?: Cause | null /* the cause the receipt recorded for it (held_by[].cause); absent: causeOfKind */ }
 export interface DisplayLabel { label: string; reason: string | null; items: DisplayItem[]; reviewerNotes: number; disclosures: number; rest: string[]; /** set only when the run built nothing because the work was there: its one next step */ next?: string }
@@ -321,7 +321,7 @@ const askedFirst = <T extends { kind: string }>(xs: readonly T[]): T[] => { cons
 /** The display label and its one-clause reason. Pure: the same facts always give the same label. */
 export function displayLabel(f: DisplayFacts): DisplayLabel {
   const late = [...(f.prScopeOk === false ? [{ kind: "pull request scope", class: "work" as const, what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: f.prScopeReason ?? "pull request scope differs" }] : []), ...(f.prExists && f.branchMerges === false ? [NO_MERGE(f.target, f.conflicts)] : []), ...(f.late ?? [])];
-  const given = f.verdict === "VERIFIED" || f.verdict === "ALREADY_SATISFIED", base = given && late.length ? "PARTIAL" : String(f.verdict ?? ""), seg = new Set((f.baselineLine ?? "").split("; ").map((x) => x.trim()).filter(Boolean));
+  const given = f.verdict === "VERIFIED" || f.verdict === "ALREADY_SATISFIED", base = given && late.length ? "NOT_PROVEN" : String(f.verdict ?? ""), seg = new Set((f.baselineLine ?? "").split("; ").map((x) => x.trim()).filter(Boolean));
   const lines = collapseNotProven(f.notProven.filter((l) => typeof l === "string" && l.trim() !== ""));
   const items: DisplayItem[] = [], seen = new Set<string>(), rs = f.checkReasons, labelKeys = new Set<string>(); // labelKeys: the item keys as 11.212.0 counted them, so merging lines never moves the label (the "more than 5" bar)
   const add = (it: DisplayItem): void => { // DELIVER-ENG C: one item per kind and file, and one per printed line (a repeat is counted on it, never printed twice)
@@ -337,13 +337,13 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   const held = new Set(items.map((i) => i.raw)), key = (l: string): string => keyOf(itemOf("verify not proven", l, rs));
   const rest = lines.filter((l) => !held.has(l) && !seen.has(key(l))); // a line naming the same kind and file as a holding item is that item, not a disclosure
   const reviewerNotes = rest.filter((l) => REVIEWER_NOTE.test(l)).length, disclosures = rest.length - reviewerNotes;
-  if (f.preflightStop?.shown === false && base === "PARTIAL") { const what = String(f.preflightStop.reason ?? "Loki read this as already in the code; no test shows it"); return { label: "PARTIAL", reason: null, items: [{ kind: "already there, not shown", class: "decision", what, file: null, todo: THERE_LOOK, raw: what, cause: "person" }], reviewerNotes, disclosures, rest, next: THERE_LOOK }; } // nothing was built: the one open thing is whether that reading is right
-  if (f.preflightStop && f.preflightStop.shown !== false && typeof f.preflightStop === "object" && (base === "PARTIAL" || base === "ALREADY_SATISFIED")) { const t = preflightStopText(f.preflightStop); return { label: "ALREADY_SATISFIED", reason: t.reason, items: [], reviewerNotes, disclosures, rest, next: t.next }; } // no change was made, so nothing is work and nothing failed
-  if (base !== "PARTIAL") return applyAdvice({ label: base, reason: null, items, reviewerNotes, disclosures, rest }, f.advice);
+  if (f.preflightStop?.shown === false && base === "NOT_PROVEN") { const what = String(f.preflightStop.reason ?? "Loki read this as already in the code; no test shows it"); return { label: "NOT_PROVEN", reason: null, items: [{ kind: "already there, not shown", class: "decision", what, file: null, todo: THERE_LOOK, raw: what, cause: "person" }], reviewerNotes, disclosures, rest, next: THERE_LOOK }; } // nothing was built: the one open thing is whether that reading is right
+  if (f.preflightStop && f.preflightStop.shown !== false && typeof f.preflightStop === "object" && (base === "NOT_PROVEN" || base === "ALREADY_SATISFIED")) { const t = preflightStopText(f.preflightStop); return { label: "ALREADY_SATISFIED", reason: t.reason, items: [], reviewerNotes, disclosures, rest, next: t.next }; } // no change was made, so nothing is work and nothing failed
+  if (base !== "NOT_PROVEN") return applyAdvice({ label: base, reason: null, items, reviewerNotes, disclosures, rest }, f.advice);
   const acc = f.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, failing = f.failingChecks ?? [];
   const work = items.filter((i) => i.class === "work").length;
   const why = given ? (f.prScopeOk === false || !(f.prExists && f.branchMerges === false) ? (work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` : null) : `does not merge into ${targetName(f.target)}`)
-    : (f.outcome ?? "PARTIAL") !== "PARTIAL" || f.receiptRead === false ? "the run did not finish normally"
+    : (f.outcome ?? "NOT_PROVEN") !== "NOT_PROVEN" || f.receiptRead === false ? "the run did not finish normally"
     : acc.length === 0 ? "no acceptance line was checked"
     : met < acc.length ? `${acc.length - met} of ${acc.length} acceptance lines not met`
     : failing.length ? `${failing.length} check${failing.length === 1 ? " fails" : "s fail"} on the change`
@@ -353,7 +353,7 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
     : labelKeys.size > MAX_READY_ITEMS ? `${labelKeys.size} items to check, more than ${MAX_READY_ITEMS}`
     : items.length === 0 ? "the receipt does not say what held the label"
     : null;
-  return applyAdvice(why ? { label: "PARTIAL", reason: why, items, reviewerNotes, disclosures, rest } : { label: DISPLAY_READY, reason: `${items.length} item${items.length === 1 ? "" : "s"} to check`, items, reviewerNotes, disclosures, rest }, f.advice); // JUDGE: advice changes todo text only, after the label is decided
+  return applyAdvice(why ? { label: "NOT_PROVEN", reason: why, items, reviewerNotes, disclosures, rest } : { label: DISPLAY_READY, reason: `${items.length} item${items.length === 1 ? "" : "s"} to check`, items, reviewerNotes, disclosures, rest }, f.advice); // JUDGE: advice changes todo text only, after the label is decided
 }
 /** One line per holding item: "<what>: <file>. <todo>" (or "<what>. <todo>" when it names no file). */
 const lineOf = (i: DisplayItem): string => `${i.what}${i.file ? `: ${i.file}` : ""}. ${i.todo}`;
@@ -386,7 +386,7 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
   const acc = receipt && Array.isArray(receipt["issue_acceptance"]) ? receipt["issue_acceptance"] : Array.isArray(seal?.["issue_acceptance"]) ? seal!["issue_acceptance"] : null;
   const pExit = receipt ? (receipt["proof_rerun"] as { exit?: unknown } | null | undefined)?.exit : events.findLast((e) => e.type === "proof.rerun")?.data["exit"];
   const scope = pr?.["pr_scope"] as { ok?: unknown; reason?: unknown } | undefined;
-  const verdict = typeof receipt?.["verdict"] === "string" ? (receipt["verdict"] as string) : typeof sealed?.["verdict"] === "string" ? (sealed["verdict"] as string) : null;
+  const said = typeof receipt?.["verdict"] === "string" ? receipt["verdict"] : sealed?.["verdict"], verdict = typeof said === "string" ? currentLabel(said) : null; // an older record keeps its word; it is read here
   const np = receipt && Array.isArray(receipt["not_proven"]) ? receipt["not_proven"] : Array.isArray(seal?.["not_proven"]) ? seal!["not_proven"] : arr(sealed?.["not_proven"]);
   const prUrl = typeof pr?.["pr_url"] === "string" ? pr["pr_url"] : events.findLast((e) => e.type === "pr.opened")?.data["url"];
   const bm = branchMergesOf(mergeState, receipt), target = bm.target ?? (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
@@ -502,7 +502,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.signIn && !o.pr && o.branch && (o.label === "VERIFIED" || o.label === DISPLAY_READY)) return you("Sign in to GitHub, push the work and open its pull request", `gh auth login && git push -u origin ${o.branch} && gh pr create --fill`);
   if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
-  // READY FOR REVIEW is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
+  // TESTED is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
   if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) return loki(`Start it again${same}; it works on what is left`, start);
   const one = o.items.length === 1 ? o.items[0]! : null, then = o.pr ? ", then merge the pull request" : "";
   return you(one?.todo ? one.todo : o.items.length ? `Decide the ${o.items.length} things left${then}` : o.pr ? "Read the pull request and decide whether it is good enough" : "Read the change and decide whether it is good enough");
@@ -541,7 +541,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const unopened = pr || facts.prExists ? null : prFailureOf(np, o.runId), notOpen: DisplayItem[] = unopened ? [{ ...UNOPENED[unopened.kind], file: unopenedAt(unopened), todo: "", raw: unopened.why }] : [];
   const items = [...notOpen, ...(given || tampered ? [] : askedFirst([...failing, ...dl.items]).filter((i) => unopened?.kind !== "secret" || (i.kind !== "secret match" && i.file !== "security scan")))], all = why ? [why, ...items] : items; // the failed scan and the seal's hold are the same match: one item
   const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: clean(i.raw) }));
-  const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "PARTIAL" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
+  const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "NOT_PROVEN" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
   const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), prBranch: s((o.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["continued_from"] as { branch?: unknown } | undefined)?.branch), signIn: started["no_pr"] === "gh_unauthenticated", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(say ? { say } : {}) });
   return {
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
@@ -561,10 +561,11 @@ export function fourLines(r: RunResult): [name: "Done" | "Left" | "Who" | "Next"
   return [["Done", r.done ?? (r.label === "ALREADY_SATISFIED" ? "the repository already did this before the run" : r.label === "VERIFIED" ? "the change is made, and the checks that cover it pass" : r.ended === "finished" ? "the request was not checked line by line" : "nothing was proven before it ended")],
     ["Left", n === 0 ? "nothing" : n === 1 ? leftLine(r.left[0]!) : `${n} things`], ["Who", WHO[r.who]], ["Next", `${r.next.say.replace(/\.$/, "")}${r.next.command ? `: ${r.next.command}` : ""}`]];
 }
-/** How a label reads away from the terminal's Outcome line, which prints the outcome names docs/exit-codes.md lists, and which GitHub label and status it gets. The one table. */
+/** How a label reads for a person, and which GitHub label and status it gets. The one table. The four labels of definition version 1 are VERIFIED, TESTED,
+ *  NOT PROVEN and FAILED (docs/PROOF-PASSPORT.md); the other rows say how a run ended before it had one. */
 export const LABELS: Readonly<Record<string, { words: string; github: "safe" | "ready" | "needs"; state: "success" | "pending" | "failure" }>> = {
   VERIFIED: { words: "VERIFIED", github: "safe", state: "success" }, ALREADY_SATISFIED: { words: "ALREADY DONE", github: "safe", state: "success" }, [DISPLAY_READY]: { words: DISPLAY_READY, github: "ready", state: "pending" },
-  PARTIAL: { words: "PARTIAL", github: "needs", state: "failure" }, FAILED: { words: "FAILED", github: "needs", state: "failure" }, STALLED: { words: "FAILED", github: "needs", state: "failure" },
+  NOT_PROVEN: { words: "NOT PROVEN", github: "needs", state: "failure" }, FAILED: { words: "FAILED", github: "needs", state: "failure" }, STALLED: { words: "FAILED", github: "needs", state: "failure" },
   BLOCKED: { words: "NEEDS ANSWER", github: "needs", state: "failure" }, BUDGET_STOP: { words: "STOPPED", github: "needs", state: "failure" }, CANCELLED: { words: "STOPPED", github: "needs", state: "failure" },
 };
 /** The result block of a pull request and of the issue comment: the label and the four lines, between two marks, so the last check's result takes the place
@@ -598,5 +599,5 @@ export const writeRunResult = (runDir: string, r: RunResult): void => atomicWrit
 /** The stored result, or null when there is none, it does not parse, or it is another run's. */
 export function readRunResult(runDir: string, runId: string): RunResult | null {
   const r = readReceiptJson(`${runDir}/${RESULT_FILE}`) as unknown as RunResult | null;
-  return r && r.v === 1 && r.run_id === runId && typeof r.label === "string" && Array.isArray(r.left) && typeof r.next?.say === "string" ? r : null;
+  return r && r.v === 1 && r.run_id === runId && typeof r.label === "string" && Array.isArray(r.left) && typeof r.next?.say === "string" ? { ...r, label: currentLabel(r.label), verdict: r.verdict === null ? null : currentLabel(r.verdict) } : null;
 }

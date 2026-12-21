@@ -102,18 +102,18 @@ round.
   executed pass, and the receipt says so.
 - **Mutation proof**: after a VERIFIED with Wall tests, Loki checks they fail
   without the fix. With a "no" and a plan that declared a behavior change the
-  label is PARTIAL.
+  label is NOT PROVEN.
 - **Proof re-run** (`engine10/proof_rerun.ts`, `LOKI_E10_PROOF_RERUN`, on by
   default): the implement session leaves one proof script; Loki runs it itself
   after the session and after every fix round. On a run with acceptance lines
   (the issue's own list, `LOKI_E10_ISSUE_ACCEPTANCE`, on by default), a line is
   met by the passing checks of that run. A script that does not pass holds the
-  label at PARTIAL. With `LOKI_E10_PROOF_BASE_CAP=1`, a line whose passing
+  label at NOT PROVEN. With `LOKI_E10_PROOF_BASE_CAP=1`, a line whose passing
   checks also pass on the base commit is not met.
 - **Prove stage** (`stages/prove.ts`, off by default, `LOKI_E10_PROVE=1`;
   issue runs on the claude provider only): a session that did not write the
   change writes one script per ask of the issue; the harness runs them. An ask
-  not proved holds the label at PARTIAL.
+  not proved holds the label at NOT PROVEN.
 
 ## Cross-review
 
@@ -130,10 +130,10 @@ ALREADY_SATISFIED (a review can only lower it).
   out. A low-risk run records the skip, never a pass.
 - **What it reads**: the committed diff, read-only. The reply is
   `VERDICT: PASS`, `FLAG` or `BLOCK`, one reason per line.
-- **Effect**: BLOCK caps the label at PARTIAL. A FLAG's reasons go on the
+- **Effect**: BLOCK caps the label at NOT PROVEN. A FLAG's reasons go on the
   receipt's NOT PROVEN list; with `LOKI_E10_REVIEW_KINDS` on (the default),
   `LIMIT`, `INFO` and `QUESTION` reasons are marked as not capping. Of a
-  FLAG's reasons, an `UNMET` one holds the label at PARTIAL, unless every
+  FLAG's reasons, an `UNMET` one holds the label at NOT PROVEN, unless every
   acceptance line is met by Loki's own passing proof re-run; then it holds only
   when the acceptance line check also reads that line as not delivered, or did
   not answer.
@@ -147,12 +147,12 @@ Ed25519 key; `loki verify` re-checks it.
 - **FAILED**: the commit failed or left a file unrestored; the diff is empty
   without the already-done marker; a check failed that verify attributes to
   the change (a failure also red on the base commit is dropped as
-  pre-existing; one verify could not attribute holds PARTIAL instead; a run
-  whose implement hit its time limit reads PARTIAL); or, on a run that would
+  pre-existing; one verify could not attribute holds NOT PROVEN instead; a run
+  whose implement hit its time limit reads NOT PROVEN); or, on a run that would
   be VERIFIED, the supply guard finds a declared dependency that does not
   resolve in its registry (or one newer than `LOKI_SUPPLY_MIN_AGE_DAYS`, when
   that is set).
-- **PARTIAL** (VERIFIED held), the main holds: a check is `not_run`, or verify recorded a NOT
+- **NOT PROVEN** (VERIFIED held), the main holds: a check is `not_run`, or verify recorded a NOT
   PROVEN line; no agent-independent proof; the Wall is green on the base
   commit (it discriminates nothing); implement was stopped by its time limit
   (unless every check passed with a Wall or task-named test); a test was
@@ -177,7 +177,7 @@ machine or a service it lacks), Loki itself, or a choice only a person can make.
 ## Deep verify
 
 `stages/deep.ts`, spawned by `supervisor.ts` after the pull request opens, when
-the sealed label is VERIFIED or PARTIAL (never with `--no-pr`). Detached, no
+the sealed label is VERIFIED or NOT PROVEN (never with `--no-pr`). Detached, no
 model session. It runs the full suite (a failure counts only when the same
 suite measured on the base commit did not fail it), an app-boot probe, and a secret scan of the lines the
 change added or modified. It writes a signed `receipt-addendum-1.json`. When it

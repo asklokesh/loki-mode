@@ -113,7 +113,7 @@ export function spawnDeep(deepArgv: readonly string[], origin: string, o: { work
   o.append({ type: "deep.started", data: { pid } }); o.append({ type: "deep.started", data: { pid: ppid, poster: true } });
   return null;
 }
-const VERDICTS = new Set<string>(["VERIFIED", "PARTIAL", "ALREADY_SATISFIED", "SPEC_CONFLICT", "FAILED"]);
+const VERDICTS = new Set<string>(["VERIFIED", "NOT_PROVEN", "ALREADY_SATISFIED", "SPEC_CONFLICT", "FAILED"]);
 const ALIVE_BEAT_MS = 15_000;
 const SESSION_EXITS = new Set(["done", "already_done", "spec_conflict", "killed", "error"]);
 export const BACKSTOP_NOT_PROVEN = "worker killed by the supervisor backstop (cap minus grace)";
@@ -282,7 +282,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   { const rdir = join(opts.repoDir, ".loki", "runs", opts.runId), own = cleanupScratchRecord(rdir), sc = own ?? readExitCleanup(rdir); if (sc && (sc.stopped.length || sc.left.length)) log.append("scratch.cleanup", null, { when: own ? "after the worker exited" : "at the worker's exit", stopped: sc.stopped, left: sc.left, removed: sc.removed, ...(sc.kept ? { kept: sc.kept } : {}) }); } // Q1 SCRATCH-OWNED: a worker stopped by a signal or the backstop never ran its own cleanup
   // BACKSTOP-SEAL (dev4 gitoxide on 11.141.5: the worker's own soft cap never fired, the backstop killed it at 1141 s and no receipt existed): a worker killed by the
   // backstop before it sealed gets one seal pass. A fresh worker resumes from the durable log with only commit and seal (LOKI_E10_SEAL_ONLY), seals the current tree as
-  // PARTIAL "time ran out", and is itself bounded so the whole run still ends inside the ceiling plus the deadline margin. Off with LOKI_E10_BACKSTOP_SEAL=0.
+  // NOT PROVEN "time ran out", and is itself bounded so the whole run still ends inside the ceiling plus the deadline margin. Off with LOKI_E10_BACKSTOP_SEAL=0.
   let sealPass = false;
   if (worker.killed && !sealed && !worker.cancelled && backstopSealOn(env)) {
     const leftMs = Math.min(BACKSTOP_SEAL_MAX_MS, t0 + heldMs() + (ceilingS + BACKSTOP_SEAL_MARGIN_S) * 1000 - Date.now());
@@ -306,7 +306,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const intact = log.verify(); // unconditional re-check before the PR
   if (!intact) notProven.push(TAMPER_NOT_PROVEN);
   // E-66: already-satisfied opens no PR. E-67: FAILED (including a backstop kill) does not block the PR outright; backstopCommit lands what the kill left uncommitted so the diff below (against intake's base_sha) sees it. No diff falls to the comment/print branch below.
-  let hasDiff = false; // P1: every verdict needs a net diff to publish; a SPEC_CONFLICT or PARTIAL that changed nothing must not push an empty branch
+  let hasDiff = false; // P1: every verdict needs a net diff to publish; a SPEC_CONFLICT or NOT PROVEN that changed nothing must not push an empty branch
   if (!cancelled) {
     const stages = fold(readEvents(log.path)).stages; // A-104c: a failed commit stage already chose what to exclude (Wall files, lockfiles, pre-run dirt); a blanket `add -A` would undo it
     const baseE = stages["intake"], base = validBase(runBaseOverride(readEvents(log.path)) ?? (baseE?.type === "stage.completed" ? baseE.data.base_sha : null)); // D50-F4b: a worker-written base is never an option or ref
@@ -324,8 +324,8 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const pushable = !!opts.pr && !cancelled && intact && !!origin && hasDiff, failedPr = deliverAsDraft(verdict, receiptVerdict, env);
   let refusal = pushable ? secretPushRefusal(doneOf("verify"), opts.runId, doneOf("intake")) : null;
   if (pushable && refusal) process.stderr.write(`loki: run ${opts.runId}: ${secretPushLine(refusal)}\n`);
-  else if (pushable && verdict !== "ALREADY_SATISFIED" && verdict !== "VERIFIED" && verdict !== "PARTIAL" && !failedPr) process.stderr.write(localBranchNote(opts.runId, verdict, opts.repoDir)); // FC-NO-PUSH-UNVERIFIED: SPEC_CONFLICT, and a FAILED run with no receipt
-  if (opts.pr && pushable && !refusal && origin && (verdict === "VERIFIED" || verdict === "PARTIAL" || failedPr)) { // FC-NO-PUSH-UNVERIFIED: VERIFIED opens a ready PR, PARTIAL and FAILED a labelled DRAFT PR ("[PARTIAL]" title, Not proven first; a PR beats no PR, 2026-10-31; a FAILED run with a receipt, 2026-11-16); SPEC_CONFLICT, a FAILED run with no receipt, a secret match and cancelled stay local; ALREADY_SATISFIED opens no PR (E-66)
+  else if (pushable && verdict !== "ALREADY_SATISFIED" && verdict !== "VERIFIED" && verdict !== "NOT_PROVEN" && !failedPr) process.stderr.write(localBranchNote(opts.runId, verdict, opts.repoDir)); // FC-NO-PUSH-UNVERIFIED: SPEC_CONFLICT, and a FAILED run with no receipt
+  if (opts.pr && pushable && !refusal && origin && (verdict === "VERIFIED" || verdict === "NOT_PROVEN" || failedPr)) { // FC-NO-PUSH-UNVERIFIED: VERIFIED opens a ready PR, NOT PROVEN and FAILED a labelled DRAFT PR ("[NOT PROVEN]" title, Not proven first; a PR beats no PR, 2026-10-31; a FAILED run with a receipt, 2026-11-16); SPEC_CONFLICT, a FAILED run with no receipt, a secret match and cancelled stay local; ALREADY_SATISFIED opens no PR (E-66)
     const pushEnv: PushEnv = { _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin };
     const out = await opts.pr({ env, pushEnv, runId: opts.runId, repoDir: opts.repoDir, verdict, notProven, recordScan: (check) => { log.append("test.result", "pr", check); } });
     if (out?.refused) { refusal = out.refused; process.stderr.write(`loki: run ${opts.runId}: ${secretPushLine(refusal)}\n`); } // PUSH-SCAN (stages/pr.ts scanBeforePush): verify did not scan this change (below the high tier), the push step did
@@ -338,7 +338,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
       if (opts.deepArgv && deepAfterPr(verdict)) { noCheck = spawnDeep(opts.deepArgv, origin, { workerEnv, env, repoDir: opts.repoDir, append: (d) => log.append(d.type as never, "deep", d.data) }); checking = noCheck === null; if (noCheck) (await import("./stages/deep.ts")).noLastCheck(aliveDir, opts.runId, `the last check could not start: ${noCheck}`); }
     }
   }
-  if (verdict === "PARTIAL" && receiptVerdict && !nothingBuilt && !cancelled && !log.tampered) try { // JUDGE: what is left is judged once, before the result is worked out (the pull request step asks first when there is one; advice.json holds the answer)
+  if (verdict === "NOT_PROVEN" && receiptVerdict && !nothingBuilt && !cancelled && !log.tampered) try { // JUDGE: what is left is judged once, before the result is worked out (the pull request step asks first when there is one; advice.json holds the answer)
     const ev = readEvents(log.path), dl = displayLabel(displayFactsOf(ev, readReceiptJson(join(aliveDir, "receipt.json")), ev.some((e) => e.type === "cap.hit") ? "BUDGET_STOP" : verdict, readMergeState(aliveDir)));
     await (await import("../features/opus_consult.ts")).endOfRunAdvice({ runDir: aliveDir, repoDir: opts.repoDir, stage: "seal", emit: (t, st, d) => { log.append(t, st as StageName | null, d); } }, dl, dl.rest, env);
   } catch { /* the fixed next steps stand */ }
@@ -356,7 +356,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   log.sealLog(); log.state("closed", outcome); recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "failed", failedCheckNames(folded.stages["verify"]?.data.checks, folded.stages["verify"]?.data.pre_red_checks as string[] | undefined), cleanTreeId(opts.repoDir)); // Q17-03/FC-LINT-PRE-RED: real failing checks minus base-red, read by decideRecovery so a flaky check does not mask them
   try { const pl = await import("../util/pr_lessons.ts"); if (cancelled) pl.takeStopBlocks(opts.repoDir, opts.runId); else pl.learnFromRun(opts.repoDir, opts.runId, allEvents, verdict); } catch { /* memory is best-effort; a cancelled run learns nothing but still drops its stop-block lines */ } // learn from runs: every run's mistakes become categorized lessons the next brief can retrieve; here because only the supervisor holds the complete log, killed workers included
   recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "flaky", folded.stages["verify"]?.data.flaky, cleanTreeId(opts.repoDir));
-  if (prUrl === null && (cancelled || !receiptVerdict || (verdict !== "VERIFIED" && verdict !== "PARTIAL" && verdict !== "ALREADY_SATISFIED"))) commitUnsealedWork(intact && !log.tampered, opts.repoDir, workerEnv, opts.runId, folded.stages["intake"]?.type === "stage.completed" ? folded.stages["intake"].data : undefined); // run safety: unsealed work is committed on the run branch so the checkout can return to the start branch (e10ext/commit_filter.ts)
+  if (prUrl === null && (cancelled || !receiptVerdict || (verdict !== "VERIFIED" && verdict !== "NOT_PROVEN" && verdict !== "ALREADY_SATISFIED"))) commitUnsealedWork(intact && !log.tampered, opts.repoDir, workerEnv, opts.runId, folded.stages["intake"]?.type === "stage.completed" ? folded.stages["intake"].data : undefined); // run safety: unsealed work is committed on the run branch so the checkout can return to the start branch (e10ext/commit_filter.ts)
   const settled = settleResult(aliveDir, opts.runId) ?? result; // result.json: written here, or by the end of the last check when one runs on
   if (noCheck && origin) for (const n of await (await import("./stages/deep.ts")).endLastCheck({ repoDir: opts.repoDir, runDir: aliveDir, runId: opts.runId, origin, env }) ?? []) process.stderr.write(`loki: ${n}\n`); // the pull request was opened saying that a check runs: it gets the result now
   else if (!checking) await slackEvent(env, blocked ? "blocked" : "finished", noticeOf(opts.repoDir, aliveDir, settled)); // D51-A4; with a last check running, its end sends this

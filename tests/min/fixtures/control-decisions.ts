@@ -7,7 +7,7 @@
 // Planted defects (run 2026-12-09, each applied alone to routes/decisions.ts at commit 59caa6cca, run through LOCAL_CI_ONLY=control-ui, then
 // restored with git checkout of that one file; every one turned at least one leg red):
 //   P1 runView keeps every not_proven line, not only holds "yes" (8 legs, among them item_not_holding); P2 POST decisions skips the
-//   READY FOR REVIEW check (the not-ready leg); P3 itemState ignores the receipt sha (the stale leg); P4 scopedRefusal skips runInOrg (the
+//   TESTED check (the not-ready leg); P3 itemState ignores the receipt sha (the stale leg); P4 scopedRefusal skips runInOrg (the
 //   tenancy handler leg); P5 ready skips all_fair (5 legs, among them "ready is refused until"); P6 ready writes no audit row (the audit leg);
 //   P7 ready sets loki/receipt success (the ready leg, "never success").
 // Head drift (review MUST, 2026-12-09): the repo under argv[3] is a real git checkout holding the sealed commit A, this run's Wall child W of A and a
@@ -61,7 +61,7 @@ const receiptFor = (run: string, over: Record<string, unknown> = {}) => {
 };
 const PR = "https://github.com/o/r/pull/106";
 const ghCalls: string[][] = [];
-let prState = { url: PR, number: 106, state: "OPEN", isDraft: true, headRefName: "loki/e10-hub-r1", headRefOid: HEAD, body: "## Loki: READY FOR REVIEW\noriginal body" };
+let prState = { url: PR, number: 106, state: "OPEN", isDraft: true, headRefName: "loki/e10-hub-r1", headRefOid: HEAD, body: "## Loki: TESTED\noriginal body" };
 const gh = async (argv: string[]) => { ghCalls.push(argv); return { code: 0, stdout: JSON.stringify(prState), stderr: "" }; };
 let policyMode: "allow" | "approval" | "deny" = "allow";
 const policy = () => (policyMode === "allow" ? { decision: "allow", reason: "no policy file" } : policyMode === "deny" ? { decision: "deny", reason: "pr denied by rule r1" } : { decision: "approval", reason: "needs approval", record: { id: "b".repeat(64) } });
@@ -80,7 +80,7 @@ const SHA1 = receiptFor("hub-r1"), SHA2 = "2".repeat(64), SHA4 = receiptFor("hub
 const runEvents = (run: string, edit?: (e: { type: string; stage: string | null; data: Record<string, unknown> }) => void) => {
   const list = [{ type: "run.started", stage: null, ts: "2026-12-09T15:37:21.000Z", data: { provider: "claude", model: "haiku", task_source: "issue", issue_ref: "o/r#101", origin_repo: "o/r" } }, ...fx.events.map((e) => structuredClone(e))];
   const sealNp = (list.find((e) => e.type === "stage.completed" && e.stage === "seal")!.data.not_proven as string[]).slice();
-  list.push({ type: "run.completed", stage: null, ts: "2026-12-09T16:10:00.000Z", data: { verdict: "PARTIAL", not_proven: sealNp, pr_url: PR } });
+  list.push({ type: "run.completed", stage: null, ts: "2026-12-09T16:10:00.000Z", data: { verdict: "NOT_PROVEN", not_proven: sealNp, pr_url: PR } });
   for (const e of list) { if (e.type === "receipt.sealed") e.data.receipt_sha256 = SHA1; edit?.(e); }
   return list.map((e, seq) => ({ v: 1, seq, ts: e.ts, run, type: e.type, stage: e.stage, data: e.data }));
 };
@@ -106,9 +106,9 @@ const audits = (kind: string) => t.db.$client.query("select actor, kind, target,
 const rows = () => (t.db.$client.query("select count(*) n from run_decisions").get() as { n: number }).n;
 
 let itemId = "";
-await leg("GET decisions: the READY FOR REVIEW run lists its one holding item (the edited test), undecided, all_fair false", async () => {
+await leg("GET decisions: the TESTED run lists its one holding item (the edited test), undecided, all_fair false", async () => {
   const r = await call(t.app, "GET", D, { tok: OWNER });
-  eq([r.status, r.json.display_label, r.json.decidable, r.json.receipt_sha256, r.json.all_fair], [200, "READY FOR REVIEW", true, SHA1, false], "summary");
+  eq([r.status, r.json.display_label, r.json.decidable, r.json.receipt_sha256, r.json.all_fair], [200, "TESTED", true, SHA1, false], "summary");
   const items = r.json.items as { id: string; kind: string; file: string | null; decision: unknown }[];
   itemId = items[0]?.id ?? "";
   eq(items.map((i) => [i.kind, i.file, i.decision]), [["weakened or changed tests", "backend/tests/unit/jobs/index.test.ts", null]], "items");
@@ -121,9 +121,9 @@ await leg("a decision on an item that does not hold the label is refused (422 it
   }
   eq(rows(), before, "rows stored");
 });
-await leg("a decision on a run that is not READY FOR REVIEW is refused (409 not_ready_for_review)", async () => {
+await leg("a decision on a run that is not TESTED is refused (409 not_ready_for_review)", async () => {
   const r = await call(t.app, "POST", "/v1/runs/srcH/hub-r2/decisions", { tok: OWNER, body: { item: "backend/tests/unit/jobs/index.test.ts", decision: "fair" } });
-  eq([r.status, r.json.code, r.json.display_label], [409, "not_ready_for_review", "PARTIAL"], "not ready");
+  eq([r.status, r.json.code, r.json.display_label], [409, "not_ready_for_review", "NOT_PROVEN"], "not ready");
   eq((await call(t.app, "POST", "/v1/runs/srcH/nope/decisions", { tok: OWNER, body: { item: "x", decision: "fair" } })).status, 404, "unknown run");
 });
 await leg("input is bounded and cleaned: bad decision, oversized item, oversized body, non-JSON content type are refused", async () => {
@@ -258,13 +258,13 @@ await leg("the audit log has the decisions and the ready, with who and when", as
   const ts = t.db.$client.query("select ts from actions where kind = 'run.ready' and result = 'ok'").get() as { ts: string };
   ok(/^\d{4}-\d{2}-\d{2}T/.test(ts.ts), "when");
 });
-await leg("the signed receipt and the run's verdict are unchanged by decisions and ready (GET run: verdict PARTIAL, same receipt, same label)", async () => {
+await leg("the signed receipt and the run's verdict are unchanged by decisions and ready (GET run: verdict NOT_PROVEN, same receipt, same label)", async () => {
   const r = await call(t.app, "GET", "/v1/runs/srcH/hub-r1", { tok: OWNER });
-  eq([r.json.verdict, r.json.effective_verdict, r.json.display_label, (r.json.receipt as { sha256: string }).sha256], ["PARTIAL", "PARTIAL", "READY FOR REVIEW", SHA1], "run");
+  eq([r.json.verdict, r.json.effective_verdict, r.json.display_label, (r.json.receipt as { sha256: string }).sha256], ["NOT_PROVEN", "NOT_PROVEN", "TESTED", SHA1], "run");
 });
 await leg("a new receipt makes the old decisions stale: all_fair false, ready refused again", async () => {
   const n = runEvents("hub-r1").length;
-  await ingest("hub-r1", [{ v: 1, seq: n, ts: "2026-12-09T17:00:00.000Z", run: "hub-r1", type: "receipt.sealed", stage: "seal", data: { verdict: "PARTIAL", receipt_sha256: SHA2, not_proven: (fx.events.find((e) => e.type === "receipt.sealed")!.data.not_proven as string[]) } }]);
+  await ingest("hub-r1", [{ v: 1, seq: n, ts: "2026-12-09T17:00:00.000Z", run: "hub-r1", type: "receipt.sealed", stage: "seal", data: { verdict: "NOT_PROVEN", receipt_sha256: SHA2, not_proven: (fx.events.find((e) => e.type === "receipt.sealed")!.data.not_proven as string[]) } }]);
   const g = await call(t.app, "GET", D, { tok: OWNER });
   eq([g.json.receipt_sha256, g.json.all_fair, (g.json.items as { decision: unknown }[])[0]!.decision, (g.json.decisions as { stale: boolean }[]).every((x) => x.stale), g.json.ready], [SHA2, false, null, true, null], "stale");
   const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
@@ -304,7 +304,7 @@ await leg("tenancy (handler): another tenant gets 404 run_not_found; a member de
 await leg("registered: through the real guard an organisation member reads and decides on its run; ready is the owner's (machine, 403 scope_missing)", async () => {
   const m = ten.createToken(t.db, { orgId: "acme", name: "reg-alice", userId: "alice" });
   const g = await call(t.app, "GET", D, { tok: m.token });
-  eq([g.status, g.json.display_label], [200, "READY FOR REVIEW"], "member reads");
+  eq([g.status, g.json.display_label], [200, "TESTED"], "member reads");
   const p = await call(t.app, "POST", D, { tok: m.token, body: { item: itemId, decision: "fair" } });
   eq([p.status, (p.json.decision as { by?: string } | undefined)?.by], [200, "user:alice@acme"], "member decides");
   const r = await call(t.app, "POST", READY, { tok: m.token, body: {} });
@@ -322,7 +322,7 @@ await leg("removing a run removes its decisions and ready record, so the same ru
   const g = await call(t.app, "GET", D3, { tok: OWNER });
   eq([g.status, (g.json.items as { decision: unknown }[]).map((i) => i.decision), g.json.all_fair], [200, [null], false], "undecided again");
 });
-// Hub actions: POST /v1/runs/:source/:run/publish on a trimmed copy of a real PARTIAL run whose pull request was not opened (hub-actions-run.json).
+// Hub actions: POST /v1/runs/:source/:run/publish on a trimmed copy of a real NOT PROVEN run whose pull request was not opened (hub-actions-run.json).
 // Planted defects (run 2026-12-09, each applied alone to routes/decisions.ts, this driver run, the file restored from a copy; each turned only the
 // leg named red): U1 drop the loopback and origin checks (guards leg); U2 skip the pr_exists check (guards leg); U3 drop the parsed-link check so
 // any exit 0 is success (failed-publish leg); U4 answer success without the audit row (argv leg). After the argv became loki start --resume
@@ -336,7 +336,7 @@ await ingest("hub-failed", hubEvents("hub-failed", (e) => { if (e.type === "rece
 await leg("hub actions: the checks route and the decisions route list the same items of the real run, by the same ids, and PR not opened is neither", async () => {
   const c = await call(t.app, "GET", `/v1/runs/srcH/${HUB}/checks`, { tok: OWNER }), g = await call(t.app, "GET", `/v1/runs/srcH/${HUB}/decisions`, { tok: OWNER });
   const ci = c.json.items as { id: string; kind: string; raw: string }[], di = g.json.items as { id: string; raw: string }[];
-  eq([ci.length, di.length, g.json.decidable], [3, 3, false], "three items, PARTIAL takes no decisions");
+  eq([ci.length, di.length, g.json.decidable], [3, 3, false], "three items, NOT_PROVEN takes no decisions");
   eq(ci.map((i) => i.id).sort(), di.map((i) => i.id).sort(), "same ids");
   ok(![...ci, ...di].some((i) => i.raw.startsWith("PR not opened")), "PR not opened is not an item");
   const d = await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER });

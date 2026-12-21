@@ -1,7 +1,7 @@
 // `loki answer [<run-id>] ["<text>" | --text "..."]` closes the BLOCKED loop: the run resumes under the same run id, as a start goes on with a stopped one
 // (engine10/supervisor.ts goOnHere), the answer joins its task text, and settled stages are not re-run. The answer comes
 // from the argument, --text, or the Control Plane answer file (<answerDir>/<source>/<run>.answer.txt). The resume is injected for tests.
-// A PARTIAL run held by a review question (review_state.questions[], display kind "review question") is answered without a resume:
+// A NOT PROVEN run held by a review question (review_state.questions[], display kind "review question") is answered without a resume:
 // `--accept` writes the Hub's own "It is fair" record (a run_decisions row in control.db, the table routes/decisions.ts writes) for each such item;
 // `--text` posts the text on the issue (engine10-push.sh issue-comment) and keeps it in the run folder, so the next `loki start` of the issue
 // continues the draft with that text as its open item (commands/issues_run.ts draftHolds).
@@ -15,7 +15,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { conflictReasonOf, DECIDE_ANSWER, questionOf, readEvents, type QuestionCard } from "../engine10/events.ts";
 import { clipWords } from "../util/term_width.ts";
-import { asksPerson, causeOfKind, DISPLAY_READY, displayFactsOf, displayLabel, holdItemId, type LeftItem } from "../engine10/hold_labels.ts";
+import { currentLabel } from "../engine10/types.ts";
+import { asksPerson, causeOfKind, DISPLAY_READY, displayFactsOf, displayLabel, holdItemId, labelOf, type LeftItem } from "../engine10/hold_labels.ts";
 import { eventsPath, latestRunId, listRunIds, runsRoot } from "../commands/run_status.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { tenancyOn } from "../../../packages/control-plane/src/db/tenancy.ts";
@@ -93,19 +94,19 @@ export function cardLines(runId: string, card: QuestionCard | null, question: st
   return [`Loki needs a decision: ${c.summary}`, ...c.choices.map((x, i) => `  ${i + 1}  ${x}`), ...(c.decidable ? ["  d  Let Loki decide (it picks the safest option and says what it chose)"] : []),
     ...(c.choices.length ? [`Answer: loki answer ${runId} --choice <n>`] : []), ...(c.decidable ? [`        loki answer ${runId} --decide`] : []), `        loki answer ${runId} --text "<your decision>"`];
 }
-/** The items of a finished PARTIAL run that only a person can settle (a review question, a choice the issue leaves open), read from its local events as the Hub reads them (no receipt, outcome PARTIAL),
+/** The items of a finished NOT PROVEN run that only a person can settle (a review question, a choice the issue leaves open), read from its local events as the Hub reads them (no receipt, outcome NOT PROVEN),
  *  with the receipt sha the Hub keys decisions on. A string says why the run takes no review answer. */
 export interface ReviewRun { runId: string; runDir: string; receipt: string; items: { id: string; kind: string; file: string | null; raw: string; what: string }[]; /** the display label the Hub shows for the run (control-plane runs.ts displayFor reads it the same way) */ label: string; reason: string | null }
 export function readReviewQuestions(repoDir: string, runId: string): ReviewRun | string {
   if (!validId(runId)) return "invalid run id (letters, digits, . _ - only)";
   const p = eventsPath(runsRoot(process.env, repoDir), runId);
   if (!existsSync(p)) return `run ${runId} not found`;
-  const evs = readEvents(p), verdict = evs.findLast((e) => e.type === "run.completed")?.data.verdict;
-  if (verdict !== "PARTIAL") return `run ${runId} is not a PARTIAL run waiting on a review question (verdict ${typeof verdict === "string" ? verdict : "none yet"})`;
+  const evs = readEvents(p), said = evs.findLast((e) => e.type === "run.completed")?.data.verdict, verdict = typeof said === "string" ? currentLabel(said) : said;
+  if (verdict !== "NOT_PROVEN") return `run ${runId} is not a NOT PROVEN run waiting on a review question (verdict ${typeof verdict === "string" ? verdict : "none yet"})`;
   const sealed = evs.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined, receipt = typeof sealed?.["receipt_sha256"] === "string" && /^[0-9a-f]{64}$/.test(sealed["receipt_sha256"] as string) ? sealed["receipt_sha256"] as string : "";
   if (!receipt) return `run ${runId} has no sealed receipt`;
-  let items: ReviewRun["items"] = [], label = "PARTIAL", reason: string | null = null;
-  try { const dl = displayLabel(displayFactsOf(evs, null, "PARTIAL")); label = dl.label; reason = dl.reason; items = dl.items.filter((i) => (i.cause ?? causeOfKind(i.kind)) === "person").map((i) => ({ id: holdItemId(i.raw), kind: i.kind, file: i.file, raw: i.raw, what: i.what })); } catch { items = []; }
+  let items: ReviewRun["items"] = [], label = "NOT_PROVEN", reason: string | null = null;
+  try { const dl = displayLabel(displayFactsOf(evs, null, "NOT_PROVEN")); label = dl.label; reason = dl.reason; items = dl.items.filter((i) => (i.cause ?? causeOfKind(i.kind)) === "person").map((i) => ({ id: holdItemId(i.raw), kind: i.kind, file: i.file, raw: i.raw, what: i.what })); } catch { items = []; }
   if (!items.length) return `run ${runId} holds no review question`;
   return { runId, runDir: p.slice(0, -"/events.jsonl".length), receipt, items, label, reason };
 }
@@ -150,8 +151,8 @@ export async function withAnswers<T extends LeftItem & { run_id: string }>(items
 /** `loki answer <run> --accept | --text "..."` for a run held by a review question. Never resumes the run. */
 async function answerReview(r: ReviewRun, o: { accept: boolean; text?: string }, d: AnswerDeps): Promise<number> {
   if (o.accept) { // the answer is kept with the run whatever the Hub says, so the next start reads it (withAnswers)
-    // the Hub's rule (control-plane routes/decisions.ts: only a run labelled READY FOR REVIEW takes decisions), read from the same display label
-    if (r.label !== DISPLAY_READY) { d.err(`loki answer: run ${r.runId} reads ${r.label}${r.reason ? ` (${r.reason})` : ""}, not ${DISPLAY_READY}, so --accept cannot decide it; finish or answer what else holds it first.`); return 2; }
+    // the Hub's rule (control-plane routes/decisions.ts: only a run labelled TESTED takes decisions), read from the same display label
+    if (r.label !== DISPLAY_READY) { d.err(`loki answer: run ${r.runId} reads ${labelOf(r.label).words}${r.reason ? ` (${r.reason})` : ""}, not ${DISPLAY_READY}, so --accept cannot decide it; finish or answer what else holds it first.`); return 2; }
     writeFileSync(join(r.runDir, ACCEPT_FILE), `${JSON.stringify({ decision: "fair", items: r.items.map((i) => i.id), receipt_sha256: r.receipt, at: new Date().toISOString() })}\n`);
     const res = await (d.recordFair ?? recordFair)(d.dbPath ?? (await import("../commands/control.ts")).controlDb(d.env), d.repoDir, r);
     if (typeof res === "string") {
@@ -219,7 +220,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
   if (pos.length === 1) text = pos[0];
   if ([decide, choice !== undefined, text !== undefined, accept].filter(Boolean).length > 1) { d.err("loki answer: give one of --decide, --choice <n>, --accept or the answer text"); return 2; }
   if (accept && !runId) { d.err("loki answer: --accept needs the run id: loki answer <run-id> --accept"); return 2; }
-  if (accept && typeof readBlocked(d.repoDir, runId) !== "string") { d.err(`loki answer: run ${runId} is BLOCKED and waits on an answer; --accept is for a PARTIAL run's review question. Answer it with --choice, --text or --decide`); return 2; }
+  if (accept && typeof readBlocked(d.repoDir, runId) !== "string") { d.err(`loki answer: run ${runId} is BLOCKED and waits on an answer; --accept is for a NOT PROVEN run's review question. Answer it with --choice, --text or --decide`); return 2; }
   // A program is open: a part's question is answered in the program record only; an answer or direction with no run id goes into the record and
   // then, as before, to a blocked single run if there is one.
   const part = runId && !accept ? await programPartRun(d.repoDir, runId) : null;
@@ -233,7 +234,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
     d.out(`Your answer to part ${part.part}${part.blocked ? "'s question" : ""} is in the program record (${r.path}); round ${r.wave}'s planner reads it and plans what follows. Other parts go on.`);
     return 0;
   }
-  if (runId && (accept || text !== undefined) && typeof readBlocked(d.repoDir, runId) === "string") { // not BLOCKED: a PARTIAL run's review question, else the usual refusal below
+  if (runId && (accept || text !== undefined) && typeof readBlocked(d.repoDir, runId) === "string") { // not BLOCKED: a NOT PROVEN run's review question, else the usual refusal below
     const rv = readReviewQuestions(d.repoDir, runId);
     if (typeof rv !== "string") return answerReview(rv, { accept, ...(text !== undefined ? { text } : {}) }, d);
     if (accept) { d.err(`loki answer: ${rv}`); return 2; }
@@ -283,7 +284,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
   if (file && rc !== 2 && rc !== 3) consumeAnswerFiles(file.files); // the resume ran: a later block never reuses this answer; a refused resume keeps it
   return rc;
 }
-const USAGE = 'usage: loki answer [<run-id>] ["<text>" | --text "..." | --choice <n> | --decide]\n       loki answer <run-id> --accept | --text "<what you want>"   (a PARTIAL run held by a review question)';
+const USAGE = 'usage: loki answer [<run-id>] ["<text>" | --text "..." | --choice <n> | --decide]\n       loki answer <run-id> --accept | --text "<what you want>"   (a NOT PROVEN run held by a review question)';
 export function runAnswerCli(args: string[]): Promise<number> {
   const safe = answerEnv(process.env); // the resumed run is headless and never sees chat or control secrets
   for (const k of Object.keys(process.env)) if (!(k in safe)) delete process.env[k];

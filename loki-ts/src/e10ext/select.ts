@@ -116,7 +116,7 @@ export function quickScope(o: Record<string, Record<string, unknown> | undefined
  *  force until a verify that reran that check shows it passing. A quick re-verify after a fix round, and a verify stopped at its limit, rerun only part of the
  *  selection, so every check the previous verify recorded as fail, or as not_run, that `now` has no pass, fail or flaky result for is carried into the new
  *  result as it was recorded (ids, first error, base-red status, exogenous attribution), marked `carried`. Before it, a full-suite failure the complete verify
- *  saw vanished when the quick verify after the fix round excused its own reds, and the run was delivered PARTIAL in place of FAILED. `now` is in the
+ *  saw vanished when the quick verify after the fix round excused its own reds, and the run was delivered NOT PROVEN in place of FAILED. `now` is in the
  *  published form (a held-out check named "holdout"). Pre-red judgment is never redone: a carried check is base-red exactly when the earlier verify said so. */
 export const CARRIED_FROM_COMPLETE = "carried from the complete verify", CARRIED_FROM_EARLIER = "carried from an earlier quick verify that ran it";
 export type CarriedCheck = VerifyCheck & { carried?: string };

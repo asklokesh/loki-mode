@@ -30,7 +30,7 @@
 # E2E_STUB_WALL (Wall author, any mode): gopkg writes loki_wall_calc_test.go as "package calc" (the tests/ directory is
 #   "package tests"); rsnew writes loki_wall_calc.rs calling Calc::new() where the crate defines Calc::new(base); rsbase writes a
 #   correct test calling Calc::new(5) for a task that changes Calc::new() to Calc::new(base) (tests/min/scope-and-fix.sh); vitestred writes a vitest
-#   loki_wall_search.test.ts whose C3 never passes and whose C2 passes once the hook file says ts_rank (E2E_STUB_FIX=rank adds it) (tests/min/run-safety.sh: a Wall-only failure is delivered as PARTIAL)
+#   loki_wall_search.test.ts whose C3 never passes and whose C2 passes once the hook file says ts_rank (E2E_STUB_FIX=rank adds it) (tests/min/run-safety.sh: a Wall-only failure is delivered as NOT PROVEN)
 # E2E_STUB_TEST_EDIT=1: the implement session weakens calc.test.ts (adds a test.skip) and adds a new multiply.test.ts;
 # =update only appends a test case to calc.test.ts (assertions kept), plus the same new file; =mock adds a vi.mock call and =beforeeach a beforeEach hook (no case, no assertion lost); =delete only drops the add(2, 3) assertion (no case added back, which the count heuristic would offset).
 # E2E_STUB_SCOPE_EDIT=1: the implement session also edits util.ts (when the repo has one).

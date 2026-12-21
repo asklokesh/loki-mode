@@ -555,7 +555,7 @@ await leg("R10 migration journal: idx unique and `when` strictly rising with idx
   ok(existsSync(join(ROOT, "packages/control-plane/drizzle/meta/0013_snapshot.json")) && JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/0013_snapshot.json"), "utf8")).tables.pr_outcomes, "0013 snapshot holds pr_outcomes");
 });
 // the reviewer's four cases, each on its own store, written out for the report
-await leg("R11 the reviewer's cases: ten fresh merges; twelve with ten no-PR; FAILED, PARTIAL, VERIFIED; two Changes on one pull request", async () => {
+await leg("R11 the reviewer's cases: ten fresh merges; twelve with ten no-PR; FAILED, NOT_PROVEN, VERIFIED; two Changes on one pull request", async () => {
   const cases: Record<string, unknown> = {};
   const base = Date.parse("2026-12-01T00:00:00Z");
   const mkCase = async (name: string, runsFor: (k: number) => Run[], rows: Array<{ pr: string; merged: string; revert: string | null; checked: string }>) => {
@@ -576,8 +576,8 @@ await leg("R11 the reviewer's cases: ten fresh merges; twelve with ten no-PR; FA
   const old = "2026-10-01T00:00:00.000Z";
   const b = await mkCase("twelve_ten_without_pr", () => [...Array.from({ length: 10 }, (_, i) => one(`n${i}`, "VERIFIED", null)), one("p0", "VERIFIED", PR("lk/case", 50)), one("p1", "VERIFIED", PR("lk/case", 51))], [50, 51].map((k) => ({ pr: PR("lk/case", k), merged: old, revert: "none", checked: now0 })));
   eq(b.by_label.VERIFIED.merge_rate.text, "2 of 2 known, 0 unknown, 0 open, 10 with no pull request", "twelve with ten without a pull request");
-  const c = await mkCase("failed_partial_verified", () => [one("x", "FAILED", null, 10), one("x", "PARTIAL", null, 11), one("x", "VERIFIED", PR("lk/case", 60), 12)], [{ pr: PR("lk/case", 60), merged: old, revert: "none", checked: now0 }]);
-  eq([c.by_label.VERIFIED.changes, c.by_label.VERIFIED.prior_attempts_not_verified, c.by_label.FAILED, c.by_label.PARTIAL], [1, 1, undefined, undefined], "FAILED, PARTIAL, VERIFIED");
+  const c = await mkCase("failed_partial_verified", () => [one("x", "FAILED", null, 10), one("x", "NOT_PROVEN", null, 11), one("x", "VERIFIED", PR("lk/case", 60), 12)], [{ pr: PR("lk/case", 60), merged: old, revert: "none", checked: now0 }]);
+  eq([c.by_label.VERIFIED.changes, c.by_label.VERIFIED.prior_attempts_not_verified, c.by_label.FAILED, c.by_label.NOT_PROVEN], [1, 1, undefined, undefined], "FAILED, NOT_PROVEN, VERIFIED");
   const d = await mkCase("two_changes_one_pr", () => [one("s1", "VERIFIED", PR("lk/case", 70)), one("s2", "VERIFIED", `${PR("lk/case", 70)}/files`)], [{ pr: PR("lk/case", 70), merged: old, revert: "reverted", checked: now0 }]);
   eq([d.by_label.VERIFIED.changes, d.by_label.VERIFIED.pull_requests, d.by_label.VERIFIED.reverted, d.by_label.VERIFIED.changes_sharing_a_pr], [2, 1, 1, 2], "two Changes on one pull request");
   writeFileSync(join(TMP, "review-cases.json"), JSON.stringify(cases, null, 2));

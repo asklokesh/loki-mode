@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { repoCacheDir } from "../../engine10/cache.ts";
+import { currentLabel } from "../../engine10/types.ts";
 import { withFileLockSync } from "../../util/atomic.ts";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../../util/receipt_signer.ts";
@@ -127,9 +128,9 @@ export function sealedOutcomesByTier(receipts: readonly ShapedReceipt[]): Sealed
     const c = (byTier[tier] ??= { verified: 0, partial: 0, failed: 0, other: 0, unsealed: 0, total: 0 });
     c.total++;
     if (!receiptSealIntact(receipt)) { c.unsealed++; continue; }
-    const v = receipt["verdict"];
+    const v = currentLabel(String(receipt["verdict"] ?? ""));
     if (v === "VERIFIED") c.verified++;
-    else if (v === "PARTIAL") c.partial++;
+    else if (v === "NOT_PROVEN") c.partial++;
     else if (v === "FAILED") c.failed++;
     else c.other++;
   }

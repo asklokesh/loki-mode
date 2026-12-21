@@ -240,7 +240,7 @@ await leg("check: the UI helpers send only the roles that were set", async () =>
 // #687: Continue draft. Offered only for a finished issue run whose pull request is still a draft; it posts the retry route, which runs `loki start <issue>`
 // again (the engine continues that issue's open draft on its branch and pull request).
 await leg("continue: a finished issue run with a draft pull request offers Continue, and it starts loki start <issue> in the run's repo", async () => {
-  const draft = { verdict: "PARTIAL", status: "completed", pr_url: "https://github.com/o/r/pull/7", pr_draft: true, issue_ref: "o/r#24" };
+  const draft = { verdict: "NOT_PROVEN", status: "completed", pr_url: "https://github.com/o/r/pull/7", pr_draft: true, issue_ref: "o/r#24" };
   eq([model.canContinue(row(draft)), model.canContinue(row({ ...draft, pr_draft: false })), model.canContinue(row({ ...draft, issue_ref: null })), model.canContinue(row({ ...draft, status: "running" })), model.canContinue(row({ ...draft, pr_url: null }))],
     [true, false, false, false, false], "offered for a finished issue run with a draft only");
   const api = await import(join(ui, "api.ts")), real = globalThis.fetch, sent: string[] = [];
@@ -250,7 +250,7 @@ await leg("continue: a finished issue run with a draft pull request offers Conti
   const { runs: runsT, localRepos: lrT } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
   const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, spawnImpl: spawnImpl as never, startBin: "loki" });
   t.db.insert(lrT).values({ sourceId: "s", realpath: ROOT, name: "repo", discoveredAt: "2026-12-08T00:00:00Z" }).run();
-  t.db.insert(runsT).values({ partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0, sourceId: "s", runId: "e10-continue-leg", startedAt: "2026-12-08T10:00:00Z", verdict: "PARTIAL", prUrl: "https://github.com/o/r/pull/7", issueRef: "o/r#24" }).run();
+  t.db.insert(runsT).values({ partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0, sourceId: "s", runId: "e10-continue-leg", startedAt: "2026-12-08T10:00:00Z", verdict: "NOT_PROVEN", prUrl: "https://github.com/o/r/pull/7", issueRef: "o/r#24" }).run();
   const r = await t.app.request("http://127.0.0.1/v1/runs/s/e10-continue-leg/retry", { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1" }, body: "{}" }, peer);
   eq([r.status, calls.at(-1)?.argv], [200, ["loki", "start", "o/r#24"]], "the route runs loki start on the issue");
 });
@@ -369,7 +369,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     await seed("e10-q746old", { exit: "spec_conflict", spec_conflict_reason: CALC }, { verdict: "SPEC_CONFLICT" });
     await seed("e10-q746long", { exit: "spec_conflict", spec_conflict_reason: LONG }, { verdict: "SPEC_CONFLICT" });
     const NP = ["one reviewer", "no passing check references a changed symbol in this change: alpha, beta, gamma", "pre red: 2 tests already failing on base", "a thing no rule knows about. It has a second sentence."];
-    await seed("e10-q746partial", { exit: "done" }, { verdict: "PARTIAL", not_proven: NP });
+    await seed("e10-q746partial", { exit: "done" }, { verdict: "NOT_PROVEN", not_proven: NP });
     await seed("e10-q746verified", { exit: "done" }, { verdict: "VERIFIED", not_proven: ["one reviewer", "full suite", "security scan", "a thing no rule knows about."] });
 
     await leg("question card (#746 C1): a stored model card is served through ingest; an old run gets its first sentence whole, never cut at calc.test.ts:7 or v1.2", async () => {
@@ -608,7 +608,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
     const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
     const wd = await import(join(ui, "components/WorkDetail.tsx"));
-    const d = { ...row({ verdict: "PARTIAL", status: "completed", title: "Add paging" }), stages: [], stages_completed: [], receipt: null,
+    const d = { ...row({ verdict: "NOT_PROVEN", status: "completed", title: "Add paging" }), stages: [], stages_completed: [], receipt: null,
       acceptance: [{ line: "creates an alert", status: "met", checks: 1, reason: null }, { line: "pages the on-call", status: "met", checks: 1, reason: null }],
       not_proven: list.map((x) => x.raw), not_proven_plain: list };
     const page = (section: string): string => renderToStaticMarkup(createElement(wd.RunPage, { r: d, d, err: null, section, back: null, bucket: "needs", onDismiss: () => {}, onGone: () => {} }));
@@ -632,7 +632,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
   // Hub review fixes (2026-12-09): one count of what needs a person, a lead sentence that never contradicts the label, the Wall shown before Build,
   // and "Mark as seen" applied to the server's work list and the sidebar counts.
-  await leg("run page review: the tab badge, the To check tile and the lead card count the same items; a FAILED run counts its unclassed lines, a PARTIAL run only the server's items", async () => {
+  await leg("run page review: the tab badge, the To check tile and the lead card count the same items; a FAILED run counts its unclassed lines, a NOT PROVEN run only the server's items", async () => {
     const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
     const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
     const wd = await import(join(ui, "components/WorkDetail.tsx"));
@@ -643,15 +643,15 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (!html.includes("Check the 3 things")) throw new Error("the lead card does not offer the 3 unclassed lines of a FAILED run");
     if (!/To check<i class="hot">3<\/i>/.test(html)) throw new Error("the To check tab does not count 3");
     if (html.includes("The work is done")) throw new Error("a FAILED run leads with the work is done");
-    const p = at("PARTIAL");
-    if (/To check<i class="hot"/.test(p) || p.includes("Check the")) throw new Error("a PARTIAL run counted lines the server does not hold");
+    const p = at("NOT_PROVEN");
+    if (/To check<i class="hot"/.test(p) || p.includes("Check the")) throw new Error("a NOT PROVEN run counted lines the server does not hold");
   });
   await leg("run page review: the lead sentence follows the label and the promised lines, never the bare label", async () => {
     const wd = await import(join(ui, "components/WorkDetail.tsx"));
-    const p = row({ verdict: "PARTIAL", status: "completed" }), rfr = row({ verdict: "PARTIAL", display_label: "READY_FOR_REVIEW", status: "completed" });
+    const p = row({ verdict: "NOT_PROVEN", status: "completed" }), rfr = row({ verdict: "NOT_PROVEN", display_label: "READY_FOR_REVIEW", status: "completed" });
     eq(wd.leadSentence(p, 0, 0, 5), "5 promises were not checked, so this is not verified.", "waiting lines");
-    eq(wd.leadSentence(p, 2, 0, 0), "Not verified yet. 2 things need your eyes.", "PARTIAL with items");
-    eq(wd.leadSentence(rfr, 1, 0, 0), "The work is done. One thing needs your eyes.", "READY FOR REVIEW");
+    eq(wd.leadSentence(p, 2, 0, 0), "Not verified yet. 2 things need your eyes.", "NOT_PROVEN with items");
+    eq(wd.leadSentence(rfr, 1, 0, 0), "The work is done. One thing needs your eyes.", "TESTED");
     eq(wd.leadSentence(p, 0, 0, 0), "Work is unfinished or unproven.", "nothing else to say reads the glossary");
     eq(wd.leadSentence(p, 1, 2, 3), "2 promises were not met. One thing needs your eyes.", "unmet first");
   });
@@ -802,28 +802,28 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
 }
 
-// #760 F2: the display label. The FireLater#101 run (display-label-run.json, events only, as this server reads it) reads READY FOR REVIEW with one item;
-// each planted fact keeps PARTIAL with its reason; the chip shows the label in amber (never red); bucket, filter and counts keep reading the verdict.
+// #760 F2: the display label. The FireLater#101 run (display-label-run.json, events only, as this server reads it) reads TESTED with one item;
+// each planted fact keeps NOT PROVEN with its reason; the chip shows the label in amber (never red); bucket, filter and counts keep reading the verdict.
 {
   const { displayFor } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
   const fx = JSON.parse(await Bun.file(join(ROOT, "tests/min/fixtures/display-label-run.json")).text()) as { events: { type: string; stage: string | null; data: Record<string, unknown> }[] };
   const evs = (edit?: (e: { type: string; stage: string | null; data: Record<string, unknown> }) => void) => fx.events.map((e) => { const c = structuredClone(e); edit?.(c); return c; });
   // holds (the Hub's holding items) is checked by the hub actions legs; these legs read the label and its reason.
   const at = (v: string | null, list = evs()) => { const { holds: _h, ...label } = displayFor(null as never, "s", "r", v, list as never); return label; };
-  await leg("F2: the FireLater#101 run reads READY FOR REVIEW, 1 item to check", () => eq(at("PARTIAL"), { display_label: "READY FOR REVIEW", display_reason: "1 item to check" }, "display"));
-  await leg("F2: an unmet acceptance line stays PARTIAL with the count", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "seal" && e.type === "stage.completed") (e.data.issue_acceptance as { status: string }[])[3]!.status = "unmet"; })), { display_label: "PARTIAL", display_reason: "1 of 17 acceptance lines not met" }, "unmet"));
-  await leg("F2: a check failing on the change stays PARTIAL", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "verify" && e.type === "stage.completed") (e.data.checks as unknown[]).push({ name: "vitest:new.test.ts", result: "fail" }); })), { display_label: "PARTIAL", display_reason: "1 check fails on the change" }, "failing"));
-  await leg("F2: more than five items to check stays PARTIAL", () => eq(at("PARTIAL", evs((e) => { if (e.stage === "seal" && e.type === "stage.completed") (e.data.not_proven as string[]).push(...[1, 2, 3, 4, 5].map((i) => `weakened test: t${i}.test.ts`)); })), { display_label: "PARTIAL", display_reason: "6 items to check, more than 5" }, "six"));
+  await leg("F2: the FireLater#101 run reads TESTED, 1 item to check", () => eq(at("NOT_PROVEN"), { display_label: "TESTED", display_reason: "1 item to check" }, "display"));
+  await leg("F2: an unmet acceptance line stays NOT PROVEN with the count", () => eq(at("NOT_PROVEN", evs((e) => { if (e.stage === "seal" && e.type === "stage.completed") (e.data.issue_acceptance as { status: string }[])[3]!.status = "unmet"; })), { display_label: "NOT_PROVEN", display_reason: "1 of 17 acceptance lines not met" }, "unmet"));
+  await leg("F2: a check failing on the change stays NOT PROVEN", () => eq(at("NOT_PROVEN", evs((e) => { if (e.stage === "verify" && e.type === "stage.completed") (e.data.checks as unknown[]).push({ name: "vitest:new.test.ts", result: "fail" }); })), { display_label: "NOT_PROVEN", display_reason: "1 check fails on the change" }, "failing"));
+  await leg("F2: more than five items to check stays NOT PROVEN", () => eq(at("NOT_PROVEN", evs((e) => { if (e.stage === "seal" && e.type === "stage.completed") (e.data.not_proven as string[]).push(...[1, 2, 3, 4, 5].map((i) => `weakened test: t${i}.test.ts`)); })), { display_label: "NOT_PROVEN", display_reason: "6 items to check, more than 5" }, "six"));
   await leg("F2: a VERIFIED run keeps its verdict as the label", () => eq(at("VERIFIED"), { display_label: "VERIFIED", display_reason: null }, "verified"));
-  await leg("F2: chip and tone show READY FOR REVIEW in amber", () => {
-    const r = row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed", display_label: "READY FOR REVIEW", display_reason: "1 item to check" });
-    eq(model.chipText(r), "READY FOR REVIEW", "chip"); eq(model.tone(r), "warn", "tone (amber, never bad)");
-    eq(model.chipText(row({ verdict: "VERIFIED", effective_verdict: "VERIFIED", status: "completed", display_label: "READY FOR REVIEW" })), "VERIFIED", "a display label never relabels a non-PARTIAL run");
-    eq(model.chipText(row({ verdict: "PARTIAL", effective_verdict: "PARTIAL", status: "completed" })), "PARTIAL", "no display label: the verdict");
+  await leg("F2: chip and tone show TESTED in amber", () => {
+    const r = row({ verdict: "NOT_PROVEN", effective_verdict: "NOT_PROVEN", status: "completed", display_label: "TESTED", display_reason: "1 item to check" });
+    eq(model.chipText(r), "TESTED", "chip"); eq(model.tone(r), "warn", "tone (amber, never bad)");
+    eq(model.chipText(row({ verdict: "VERIFIED", effective_verdict: "VERIFIED", status: "completed", display_label: "TESTED" })), "VERIFIED", "a display label never relabels a non-PARTIAL run");
+    eq(model.chipText(row({ verdict: "NOT_PROVEN", effective_verdict: "NOT_PROVEN", status: "completed" })), "NOT_PROVEN", "no display label: the verdict");
   });
 }
 
-// Hub actions (2026-12-09): the run a person looked at (hub-actions-run.json, a trimmed real PARTIAL run with two open reviewer findings, a check that
+// Hub actions (2026-12-09): the run a person looked at (hub-actions-run.json, a trimmed real NOT PROVEN run with two open reviewer findings, a check that
 // did not run and a pull request that was not opened), ingested into a scratch server and read through its own routes, then drawn. One count of
 // what holds the label everywhere, a reading and real controls per kind, delivery at the top, and the next action as the primary button.
 // Planted defects (run 2026-12-09, each applied alone, this driver run, the file restored from a copy; the legs that went red): A1 model.ts
@@ -870,7 +870,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(model.holdingLine(model.groupHolding([checks.items[0], checks.items[1]].filter((i: { kind: string }) => i.kind !== "other").concat(checks.items.filter((i: { kind: string }) => i.kind === "other").slice(0, 1)))), "2 things keep it from verified: 1 reviewer finding is still open, and 1 check did not run.", "1 finding and 1 check that did not run are 2 things");
     for (const h of [over, open]) if (h.includes("Read it and decide whether it should keep the label where it is.")) throw new Error("the old sentence is still drawn");
   });
-  await leg("hub actions: each kind reads plainly with its controls: findings as text with their tag and a fix action, the check with why and its command, decisions off with the reason on a PARTIAL run", () => {
+  await leg("hub actions: each kind reads plainly with its controls: findings as text with their tag and a fix action, the check with why and its command, decisions off with the reason on a NOT PROVEN run", () => {
     const open = page("open"), t2 = text(open);
     for (const want of [">DEFECT</span>", ">UNMET</span>", ">Have Loki fix these 3</button>", "This starts fresh from the issue, because there is no draft pull request to continue.", "Read the whole finding", "it ends here in the run&#x27;s own record",
       "The file ran, but no test in it ran: it has no tests, or every test in it was skipped.", "cd backend &amp;&amp; npx --no-install vitest run tests/integration/sla-business-hours.test.ts", ">Copy the command</button>",
@@ -879,7 +879,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     // Since the three item groups (60edd9558) a finding another run can help is under "Loki can fix" with no decision buttons; decision buttons, off
     // with the reason on a run that cannot take decisions, belong to "Needs your decision".
     if (open.includes("It is fair") || open.includes("Decisions are taken only")) throw new Error("a fixable finding draws decision buttons");
-    const off = "Decisions are taken only on a run labelled READY FOR REVIEW. This one reads PARTIAL, so the decision buttons are off.";
+    const off = "Decisions are taken only on a run labelled TESTED. This one reads NOT PROVEN, so the decision buttons are off.";
     const q = renderToStaticMarkup(createElement(ci.ItemSections, { items: [{ id: "q1", kind: "weakened or changed tests", plain: "An existing test was changed.", file: "src/x.test.ts", raw: "weakened test: src/x.test.ts", holds: true, diff: null }], full: true, decideOff: off }));
     if (!q.includes(off) || !/<button class="btn" disabled="" title="Decisions are taken only[^"]*">It is fair<\/button>/.test(q)) throw new Error("a decision item's buttons are not off with their reason");
     const f = model.findingOf("reviewer finding still open after the fix: UNMET: First sentence here is long enough. And a second part that the record cuts mid-wo");
@@ -921,7 +921,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     ok0(!/<button class="btn[^"]*" disabled=""[^>]*>Start again/.test(brief), "Start again is off");
   });
   await leg("W2b a brief whose pull request is open is not offered Start again: it would begin from nothing and open a second one; Open on GitHub and one sentence stand in its place", () => {
-    const draft = { issue_ref: null, pr_url: "https://github.com/acme/api/pull/9", pr_draft: true, verdict: "PARTIAL", effective_verdict: "PARTIAL", display_label: "PARTIAL", task_source: "text", asked: "Redesign the settings page", title: "Redesign the settings page" };
+    const draft = { issue_ref: null, pr_url: "https://github.com/acme/api/pull/9", pr_draft: true, verdict: "NOT_PROVEN", effective_verdict: "NOT_PROVEN", display_label: "NOT_PROVEN", task_source: "text", asked: "Redesign the settings page", title: "Redesign the settings page" };
     const page = (r: Record<string, unknown>, pr: unknown = undefined) => renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...r }, d: { ...d, ...r }, err: null, section: "overview", back: null, onGone: () => {}, checks: { items: [], disclosed: { count: 0, groups: [] } }, decisions: null, events: [], work: wk, workPage: true, ...(pr ? { pr } : {}) }));
     const open = page(draft);
     ok0(!/>Start again</.test(open), "Start again on an open draft"); ok0(/<a class="btn"[^>]*href="https:\/\/github.com\/acme\/api\/pull\/9"[^>]*>Open on GitHub<\/a>/.test(open), "no Open on GitHub"); ok0(text(open).includes("Start again would begin from nothing"), "no sentence");
@@ -980,7 +980,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   }) as typeof fetch;
   const html = (el: unknown): string => renderToStaticMarkup(el);
   const item = (o: Record<string, unknown> = {}) => ({ id: "a1b2c3d4e5f60718", kind: "weakened or changed tests", plain: "An existing test was changed.", file: "src/x.test.ts", raw: "weakened test: src/x.test.ts", decision: null, decided_by: null, decided_at: null, note: null, ...o });
-  const dec = (o: Record<string, unknown> = {}) => ({ source_id: "s", run_id: "r", display_label: "READY FOR REVIEW", decidable: true, receipt_sha256: "f".repeat(64), pr_url: "https://github.com/o/r/pull/7", items: [item()], all_fair: false, decisions: [], ready: null, ...o });
+  const dec = (o: Record<string, unknown> = {}) => ({ source_id: "s", run_id: "r", display_label: "TESTED", decidable: true, receipt_sha256: "f".repeat(64), pr_url: "https://github.com/o/r/pull/7", items: [item()], all_fair: false, decisions: [], ready: null, ...o });
   const view = (d: unknown, extra: Record<string, unknown> = {}) => html(createElement(ci.DecisionsView, { dec: d, checks: [], busy: false, msg: null, retry: {}, onDecide: () => {}, onReady: () => {}, onSendBack: () => {}, ...extra }));
 
   // Plants (each turned its leg red, then restored): the button is drawn for one item; it is drawn on a run that takes no decisions; it counts items already decided.
@@ -995,9 +995,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     sent = []; answer = () => json({ ok: true, existing: false, decision: {}, all_fair: false, retry: null });
     eq(await ci.markAllFair(items, post), "Recorded: 3 items are fair.", "the message");
     eq(sent.map((x) => [x.method, x.path, x.body]), ["a1", "a3", "a4"].map((id) => ["POST", "/v1/runs/s/r/decisions", { item: id, decision: "fair" }]), "one post for each undecided item");
-    sent = []; answer = (x) => ((x.body as { item?: string } | null)?.item === "a3" ? json({ error: "Decisions are taken only on a run labelled READY FOR REVIEW.", code: "not_decidable" }, 409) : json({ ok: true, existing: false, decision: {}, all_fair: false, retry: null }));
+    sent = []; answer = (x) => ((x.body as { item?: string } | null)?.item === "a3" ? json({ error: "Decisions are taken only on a run labelled TESTED.", code: "not_decidable" }, 409) : json({ ok: true, existing: false, decision: {}, all_fair: false, retry: null }));
     let said = ""; try { await ci.markAllFair(items, post); } catch (e) { said = (e as Error).message; }
-    ok0(said.includes("READY FOR REVIEW"), `the refusal is not said: ${said}`); eq(sent.length, 2, "it stops at the refused item");
+    ok0(said.includes("TESTED"), `the refusal is not said: ${said}`); eq(sent.length, 2, "it stops at the refused item");
   });
   await leg("hub wiring: To check calls GET and POST decisions, ready and the returned retry request with the server's paths and bodies", async () => {
     sent = []; answer = (s) => json(s.path.endsWith("/decisions") && s.method === "POST" ? { ok: true, existing: false, decision: {}, all_fair: false, retry: { method: "POST", path: "/v1/runs/s%201/r/retry", headers: {}, body: {}, note: "n", note_carried: false } } : s.method === "GET" ? dec() : { ok: true });
@@ -1030,8 +1030,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const nf = view(dec({ items: [item({ decision: "not_fair", decided_by: "local", decided_at: "2026-12-09T10:00:00Z" })] }), { retry: { a1b2c3d4e5f60718: { method: "POST", path: "/v1/runs/s/r/retry", headers: {}, body: {}, note: "", note_carried: false } } });
     // The retry route carries the decision's note to the new run as a direction (decisions.ts retryPayload, note_carried true), and the page says so.
     if (!nf.includes("Send back: restore the original test and rerun") || !nf.includes("the note on this decision goes to the new run as a direction")) throw new Error("Not fair does not offer Send back, or does not say the note goes to the new run");
-    if (view(dec({ decidable: false, display_label: "PARTIAL" })).includes(">It is fair</button>")) throw new Error("decide buttons on a run that cannot take decisions");
-    const text = "only a finished run labelled READY FOR REVIEW with a sealed receipt can be marked ready";
+    if (view(dec({ decidable: false, display_label: "NOT_PROVEN" })).includes(">It is fair</button>")) throw new Error("decide buttons on a run that cannot take decisions");
+    const text = "only a finished run labelled TESTED with a sealed receipt can be marked ready";
     answer = () => json({ error: text, code: "not_ready_for_review" }, 409);
     let m = ""; await api.markReady("s", "r").catch((e: Error) => { m = e.message; });
     eq(m, text, "the refusal message");
@@ -1383,12 +1383,12 @@ await leg("HUB continued attempt: the intake's continued_from.continues replaces
   eq(model.continuesOf([{ type: "stage.completed", stage: "intake", data: { continued_from: { pr_url: "u" } } }]), null, "an older continue carries none");
   eq(model.continuesOf([{ type: "stage.completed", stage: "intake", data: { continued_from: { continues: { run_id: "r", lines_met: "3" } } } }]), null, "a malformed one is ignored");
 });
-// loki answer on a PARTIAL run's review question: --accept writes the Hub's own "It is fair" row (run_decisions, the item id holdItemId gives) into an
+// loki answer on a NOT PROVEN run's review question: --accept writes the Hub's own "It is fair" row (run_decisions, the item id holdItemId gives) into an
 // existing Hub database once, and never creates one; --accept needs the run id and never mixes with another answer. Plant: recordFair skips the
-// idempotency read (the second call writes a second row). TRIAGE: --accept applies the Hub decision route's rule (only a run labelled READY FOR REVIEW takes
-// decisions), read with the Hub's own display label; a run whose only held item is the review question reads READY FOR REVIEW and is accepted. Plant: answerReview
+// idempotency read (the second call writes a second row). TRIAGE: --accept applies the Hub decision route's rule (only a run labelled TESTED takes
+// decisions), read with the Hub's own display label; a run whose only held item is the review question reads TESTED and is accepted. Plant: answerReview
 // skips the label check: the run with a failing check besides the question is accepted (rc 0) and the leg goes red.
-await leg("loki answer --accept writes the Hub's fair decision once, only into an existing Hub database that holds the finished run, and only on a READY FOR REVIEW run", async () => {
+await leg("loki answer --accept writes the Hub's fair decision once, only into an existing Hub database that holds the finished run, and only on a TESTED run", async () => {
   const { mkdtempSync, existsSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const ba = await import(join(ROOT, "loki-ts/src/features/blocked_answer.ts"));
@@ -1411,15 +1411,15 @@ await leg("loki answer --accept writes the Hub's fair decision once, only into a
     const { displayFor } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
     const q = "reviewer finding still open after the fix: QUESTION: does the issue ask for rounding?", runEvs = (id: string, np: string[]) => [
       { type: "stage.completed", stage: "seal", data: { issue_acceptance: [{ status: "met", line: "adds multiply" }], not_proven: np } },
-      { type: "receipt.sealed", stage: null, data: { receipt_sha256: "a".repeat(64), verdict: "PARTIAL", not_proven: np } }, { type: "run.completed", stage: null, data: { verdict: "PARTIAL" } },
+      { type: "receipt.sealed", stage: null, data: { receipt_sha256: "a".repeat(64), verdict: "NOT_PROVEN", not_proven: np } }, { type: "run.completed", stage: null, data: { verdict: "NOT_PROVEN" } },
     ].map((e, i) => ({ v: 1, seq: i + 1, ts: "2026-12-10T00:00:00Z", run: id, ...e }));
     const ready = "e10-20261210T000000Z-rq02", held = "e10-20261210T000000Z-rq03", got: Record<string, unknown> = {};
     for (const [id, np] of [[ready, [q]], [held, [q, "a check fails: calc.test.ts"]]] as const) {
       const rd = join(dir, ".loki", "runs", id), evs = runEvs(id, [...np]); mkdirSync(rd, { recursive: true }); writeFileSync(join(rd, "events.jsonl"), evs.map((e) => JSON.stringify(e)).join("\n") + "\n");
       const e2: string[] = [], rc = await ba.runAnswer([id, "--accept"], { ...d, err: (l: string) => e2.push(l), recordFair: async () => ({ written: 1, existing: 0 }) });
-      got[id] = [displayFor(null, "src1", id, "PARTIAL", evs).display_label, rc, e2.join(" ")];
+      got[id] = [displayFor(null, "src1", id, "NOT_PROVEN", evs).display_label, rc, e2.join(" ")];
     }
-    eq(got, { [ready]: ["READY FOR REVIEW", 0, ""], [held]: ["PARTIAL", 2, `loki answer: run ${held} reads PARTIAL (1 left to finish, 1 to check), not READY FOR REVIEW, so --accept cannot decide it; finish or answer what else holds it first.`] }, "the Hub's label decides --accept");
+    eq(got, { [ready]: ["TESTED", 0, ""], [held]: ["NOT_PROVEN", 2, `loki answer: run ${held} reads NOT PROVEN (1 left to finish, 1 to check), not TESTED, so --accept cannot decide it; finish or answer what else holds it first.`] }, "the Hub's label decides --accept");
   } finally { rmSync(dir, { recursive: true, force: true }); } // #802: the ans- folder goes with the leg, as the kn- and q746- legs do
 });
 await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help, why} from the display label, absent when there is none", async () => {
@@ -1428,7 +1428,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   const items = holdingItems([{ kind: "work", plain: "p", raw: "r1", holds: "yes" }], [{ kind: "work", class: "work", what: "w", file: "f.ts", todo: a.next, raw: "r1", advice: a }, { kind: "work", class: "work", what: "w2", file: null, todo: "t", raw: "r2" }]);
   eq(items.map((i: any) => i.advice ?? null), [a, null], "advice carried by raw line");
 });
-// Hub gaps after 11.215.0 (gap-hub): the READY FOR REVIEW decisions list in the three groups, Start wired to canDo with the queue's words, the model's
+// Hub gaps after 11.215.0 (gap-hub): the TESTED decisions list in the three groups, Start wired to canDo with the queue's words, the model's
 // advice per item, the header's one status sentence, and the continued attempt line read from the run detail when the intake event is not on screen.
 {
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
@@ -1453,8 +1453,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(ci.nextStep(finding({ advice: { next: "Recount the rows." } })), "Recount the rows.", "advice next");
     if (!ci.nextStep(finding()).startsWith("The reviewer says")) throw new Error("no advice must fall back to the fixed sentence");
   });
-  await leg("GAP status sentence: from the advised groups, never counting notes; Ready to merge only with an open, mergeable pull request on VERIFIED or READY FOR REVIEW", () => {
-    const s = (items: unknown[], o: Record<string, unknown> = {}) => model.statusSentence({ items, running: false, loaded: true, label: "READY FOR REVIEW", mergeable: true, ...o });
+  await leg("GAP status sentence: from the advised groups, never counting notes; Ready to merge only with an open, mergeable pull request on VERIFIED or TESTED", () => {
+    const s = (items: unknown[], o: Record<string, unknown> = {}) => model.statusSentence({ items, running: false, loaded: true, label: "TESTED", mergeable: true, ...o });
     eq(s([]), "Ready to merge", "nothing open");
     eq(s([note()]), "Ready to merge", "notes are not counted");
     eq(s([question(), note()]), "Ready for your review: 1 question", "only decisions");
@@ -1462,12 +1462,12 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(s([finding(), finding({ id: "f2" }), question(), note()]), "2 things Loki can still fix", "fixable items win");
     eq(s([finding({ advice: { can_another_run_help: false } }), question()]), "Ready for your review: 2 questions", "an item another run cannot help is a question");
     eq(s([question()], { allFair: true }), "Ready to merge", "every item decided fair leaves nothing open");
-    eq([s([], { running: true }), s([], { loaded: false }), s([], { cut: 3 }), s([], { label: "FAILED" }), s([], { label: "PARTIAL" }), s([], { mergeable: false }), s([], { pinned: true })], [null, null, null, null, null, null, null], "no sentence");
+    eq([s([], { running: true }), s([], { loaded: false }), s([], { cut: 3 }), s([], { label: "FAILED" }), s([], { label: "NOT_PROVEN" }), s([], { mergeable: false }), s([], { pinned: true })], [null, null, null, null, null, null, null], "no sentence");
     const g = model.advisedGroups([finding(), finding({ id: "f2", advice: { can_another_run_help: false } }), question(), note()]);
     eq([g.fix.map((i: { id: string }) => i.id), g.decide.map((i: { id: string }) => i.id), g.notes.length], [["f1"], ["q1", "f2"], 1], "the list and the header group the same way");
   });
-  await leg("GAP READY FOR REVIEW: the decisions list draws the three groups, every item keeps its posting buttons, and the fix button counts only helpable items", () => {
-    const dec = { source_id: "s", run_id: "r", display_label: "READY FOR REVIEW", decidable: true, receipt_sha256: "f".repeat(64), pr_url: null, all_fair: false, decisions: [], ready: null,
+  await leg("GAP TESTED: the decisions list draws the three groups, every item keeps its posting buttons, and the fix button counts only helpable items", () => {
+    const dec = { source_id: "s", run_id: "r", display_label: "TESTED", decidable: true, receipt_sha256: "f".repeat(64), pr_url: null, all_fair: false, decisions: [], ready: null,
       items: [finding(), finding({ id: "f2", raw: "reviewer finding still open after the fix: DEFECT: needs a secret.", advice: { next: "Add the key.", can_another_run_help: false, why: "it needs a secret" } }), question(), note()].map((c) => ({ id: c.id, kind: c.kind, plain: c.plain, file: c.file, raw: c.raw, decision: null, decided_by: null, decided_at: null, note: null, ...(c.advice ? { advice: c.advice } : {}) })) };
     const checks = [finding(), finding({ id: "f2", raw: dec.items[1].raw }), question(), note()];
     const fix = { can: true, whyNot: null, busy: false, onFix: () => {}, note: "This continues the draft." };
@@ -1562,7 +1562,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     for (const [k, cls, word] of want) eq([pages.labelClass(k), STATES[k].word], [cls, word], k);
     const red = (kind: string | null, title: string): boolean => pages.isRedCheck({ kind, conclusion: "failure", title });
     eq([red("FAILED", ""), red("TESTED", ""), red(null, "Not proven: a test fails on this pull request"), red(null, "Not proven: the checks ran and did not hold"), pages.isRedCheck(null)], [true, false, true, false, false], "red");
-    eq([pages.labelClass("PARTIAL"), pages.labelClass("READY FOR REVIEW"), pages.labelClass("SPEC_CONFLICT"), pages.labelClass("RUNNING"), pages.labelClass(null)], ["chip warn", "chip c-rev", "chip warn", "chip run", "chip idle"], "run labels unchanged");
+    eq([pages.labelClass("NOT_PROVEN"), pages.labelClass("TESTED"), pages.labelClass("SPEC_CONFLICT"), pages.labelClass("RUNNING"), pages.labelClass(null)], ["chip warn", "chip c-rev", "chip warn", "chip run", "chip idle"], "run labels unchanged");
   });
   await leg("frame D6: #checks is its own page, the sidebar marks it and nothing else", () => {
     eq(router.parse("#checks").hub, "checks", "route");
@@ -1705,13 +1705,13 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   };
   await leg("frame D12: GET /v1/workspace names the folder of every run that names no repository, and the repositories this machine has a record of; a folder with no run is in neither", async () => {
     eq([(await ask("/v1/workspace")).folders, (await ask("/v1/workspace")).recorded], [{}, ["Acme/Recorded"]], "before any run");
-    await work(folderSource, "r-plain", 1, { origin_repo: null, issue_ref: null }, "Round the totals on the invoice page", "PARTIAL");
+    await work(folderSource, "r-plain", 1, { origin_repo: null, issue_ref: null }, "Round the totals on the invoice page", "NOT_PROVEN");
     await work("src-api", "r-a1", 2, { origin_repo: "acme/api", issue_ref: "acme/api#1", change_id: "chg-one" }, "First part of one change", "VERIFIED");
-    await work("src-api", "r-a2", 3, { origin_repo: "acme/api", issue_ref: "acme/api#2", change_id: "chg-one" }, "Second part of one change", "PARTIAL");
+    await work("src-api", "r-a2", 3, { origin_repo: "acme/api", issue_ref: "acme/api#2", change_id: "chg-one" }, "Second part of one change", "NOT_PROVEN");
     await work("src-api", "r-b", 4, { origin_repo: "acme/api", issue_ref: "acme/api#3" }, "Another piece of work", "VERIFIED");
     await work("src-api", "r-a3", 5, { origin_repo: "acme/api", issue_ref: "acme/api#4", change_id: "chg-one" }, "Third part of one change", "VERIFIED");
     await work("src-api", "r-c", 6, { origin_repo: "acme/api", issue_ref: "acme/api#5" }, "The last piece of work", "FAILED");
-    for (const [n, v] of [[30, "PARTIAL"], [50, "FAILED"], [70, "SPEC_CONFLICT"]] as const) await work("src-api", `e10-20261209T19331${n}Z-3a49`, n, { origin_repo: "acme/api", issue_ref: "acme/api#1", change_id: "chg-one" }, "First part of one change", v); // earlier attempts, folded into the first piece of work
+    for (const [n, v] of [[30, "NOT_PROVEN"], [50, "FAILED"], [70, "SPEC_CONFLICT"]] as const) await work("src-api", `e10-20261209T19331${n}Z-3a49`, n, { origin_repo: "acme/api", issue_ref: "acme/api#1", change_id: "chg-one" }, "First part of one change", v); // earlier attempts, folded into the first piece of work
     const w = await ask("/v1/workspace"); eq([w.folders, JSON.stringify(w).includes(box)], [{ [folderSource]: "plain-folder" }, false], "folder name, never its path");
   });
 
@@ -1732,11 +1732,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     // Fixed answers: two repositories, three runs, one red check. Anything not named here is a 404, as an older server would answer.
     const ago = (h: number): string => new Date(Date.now() - h * 3_600_000).toISOString();
     const runs = [row({ run_id: "r1", origin_repo: "acme/api", issue_ref: "acme/api#12", title: "Round invoice totals to two decimals", verdict: "VERIFIED", status: "completed", cost_usd: 1.25, started_at: ago(3) }),
-      row({ run_id: "r2", origin_repo: "acme/web", issue_ref: "acme/web#7", title: "Keep the search text after a reload", verdict: "PARTIAL", status: "completed", cost_usd: 2.5, started_at: ago(30) }),
+      row({ run_id: "r2", origin_repo: "acme/web", issue_ref: "acme/web#7", title: "Keep the search text after a reload", verdict: "NOT_PROVEN", status: "completed", cost_usd: 2.5, started_at: ago(30) }),
       row({ run_id: "r3", origin_repo: "acme/web", issue_ref: "acme/web#9", title: "Show a message when the upload is too large", verdict: "VERIFIED", status: "completed", started_at: ago(50) })];
     const chg = (id: string, o: Record<string, unknown>) => ({ change_id: id, request_ref: "acme/api#12", repo: "acme/api", status: "completed", pr_url: null, pr_state: null, verdict: "VERIFIED", last_run: null, run_count: 1, tampered: false, cost_usd: 1.25, partial_usd: 0, measured_sessions: 1, total_sessions: 1, decision_count: 0, approval_count: 0, deploy: null, first_seen: ago(3), last_seen: ago(3), ...o });
     const pid = "1a2b3c4d5e6f7a8b", pchg = chg(`program-${pid}`, { request_ref: null, repo: "acme/api", last_seen: ago(1) });
-    const changes = { changes: [chg("chg-1", {}), chg("chg-2", { request_ref: "acme/web#7", repo: "acme/web", verdict: "PARTIAL", cost_usd: 2.5 }), pchg], total: 3, next_cursor: null };
+    const changes = { changes: [chg("chg-1", {}), chg("chg-2", { request_ref: "acme/web#7", repo: "acme/web", verdict: "NOT_PROVEN", cost_usd: 2.5 }), pchg], total: 3, next_cursor: null };
     // One goal waits on an answer, one finished: GET /v1/programs (lane B's route) as the contract fixes it.
     const programs = { read_at: ago(0), skipped: [], programs: [goal({ repo: "acme/api" }), goal({ program_id: "9f8e7d6c5b4a3921", goal: "Move the settings page to the new layout.", state: "finished", waiting_for: null, questions: [], change_id: "program-9f8e7d6c5b4a3921" })] };
     const answers: Record<string, unknown> = {
@@ -1744,7 +1744,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       "/v1/changes": changes, [`/v1/changes/program-${pid}`]: { ...pchg, runs: [], runs_truncated: false, unsigned_decision_count: 0, unsigned_approval_count: 0, unsigned_deploy_count: 0, unsigned_link_count: 0, policy_decisions: [], approvals: [], deploys: [], links: [] },
       "/v1/programs": programs, "/v1/stats": { since: null, runs_total: 3, runs_finished: 3, runs_running: 0, blocked_waiting: 0, verified_rate: 0.67, breakdown: { verified: 2, failed: 1, already_satisfied: 0, other: 0 }, verified_unchecked: 0, cost: { measured_usd: 3.75, measured_runs: 2, partial_usd: 0, partial_runs: 0, label: "partial" } },
       "/v1/stats/outcomes": { cost_per_verified_usd: { value: 1.25, n: 1, label: "x", spend_usd: 1.25, priced_runs: 1, unpriced_runs: 0, verified_runs: 1 } },
-      "/v1/work": { work: [["r1", "acme/api#12", "Round invoice totals to two decimals", "VERIFIED (signature not checked)", "delivered"], ["r2", "acme/web#7", "Keep the search text after a reload", "PARTIAL", "needs"]].map(([id, ref, title, label, bucket]) => ({ id: `issue:${ref}`, change_id: `chg-${id}`, issue_ref: ref, title, origin_repo: ref!.split("#")[0], label, reason: null, holds: null, bucket, attempts: 1, cost_usd_total: 1.25,
+      "/v1/work": { work: [["r1", "acme/api#12", "Round invoice totals to two decimals", "VERIFIED (signature not checked)", "delivered"], ["r2", "acme/web#7", "Keep the search text after a reload", "NOT_PROVEN", "needs"]].map(([id, ref, title, label, bucket]) => ({ id: `issue:${ref}`, change_id: `chg-${id}`, issue_ref: ref, title, origin_repo: ref!.split("#")[0], label, reason: null, holds: null, bucket, attempts: 1, cost_usd_total: 1.25,
         latest: { source_id: "s", run_id: id, status: "completed", current_stage: null, started_at: ago(3), ended_at: ago(2), cost_usd: 1.25, elapsed_s: 600, pr_url: null }, runs: [] })) },
       "/v1/improve/causes": { schema: "x", window: { runs_read: 3, ok: 2, blamed: 1, skipped: {} }, groups: [{ key: "model|check", layer: "model", cause: "check", plain: "A check failed on the finished change.", count: 1, tasks: 1, cost: { usd: 2.5, priced: 1 }, wall_s: { total: 60, measured: 1 }, last_at: ago(30), runs: ["r2"], rules: ["B07"], confidence: { recorded: 1, mapped: 0, wording: 0 },
         subjects: [{ subject: "vitest:packages/storefront/src/checkout/summary/__tests__/InvoiceTotalsRoundingAndCurrencyFormatting.integration.test.tsx", count: 1, tasks: 1 }], note: null, fix: "x", fix_plain: "in the repository", next_step: "Read the failing check." }] },
@@ -1763,7 +1763,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const { listWork } = await import(join(ROOT, "packages/control-plane/src/server/routes/work.ts")), noRuns = (await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"))).openDb(":memory:").db;
     const workAs = (u: URL, goals = programs.programs): unknown => {
       const q = Object.fromEntries(u.searchParams), g = listWork(noRuns, { ...q, goals: goals.map(placed) } as never) as any, all = (answers["/v1/work"] as { work: Record<string, any>[] }).work;
-      const work = all.filter((i) => (!q.bucket || q.bucket === "all" || i.bucket === q.bucket) && (!q.label || (q.label === "work" && i.label === "PARTIAL")) && (!q.q || `${i.title} ${i.issue_ref}`.toLowerCase().includes(q.q)));
+      const work = all.filter((i) => (!q.bucket || q.bucket === "all" || i.bucket === q.bucket) && (!q.label || (q.label === "work" && i.label === "NOT_PROVEN")) && (!q.q || `${i.title} ${i.issue_ref}`.toLowerCase().includes(q.q)));
       for (const i of all) { g.counts[i.bucket]++; g.counts.all++; }
       return { ...g, work, total: work.length, runs: work.length, results: { ...g.results, pieces: 2, ended: 2, verified: 0, unchecked: 1, spend_usd: 2.5, unpriced: 0 }, facets: { actors: one(), models: one("a-model"), runners: one(), repos: one("acme/api", "acme/web") } };
     };
@@ -1953,8 +1953,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.close();
         // the page does not hear of the new attempt (its event stream is cut), so the person presses on the old one
         const q = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }); q.setDefaultTimeout(10_000); await q.route("**/v1/stream", (x: { abort: () => unknown }) => x.abort());
-        await q.goto(`${W}#work/${issueChange("acme/api#8")}`); await q.waitForSelector(".detail .err, .detail .empty"); await work("src-api", "r-n1", 0.2, { origin_repo: "acme/api", issue_ref: "acme/api#8" }, "Show the tax line", "PARTIAL");
-        await q.reload(); await q.waitForSelector(".seen .btn"); await work("src-api", "r-n2", 0.1, { origin_repo: "acme/api", issue_ref: "acme/api#8" }, "Show the tax line, second try", "PARTIAL");
+        await q.goto(`${W}#work/${issueChange("acme/api#8")}`); await q.waitForSelector(".detail .err, .detail .empty"); await work("src-api", "r-n1", 0.2, { origin_repo: "acme/api", issue_ref: "acme/api#8" }, "Show the tax line", "NOT_PROVEN");
+        await q.reload(); await q.waitForSelector(".seen .btn"); await work("src-api", "r-n2", 0.1, { origin_repo: "acme/api", issue_ref: "acme/api#8" }, "Show the tax line, second try", "NOT_PROVEN");
         await q.click('.seen button:text-is("Mark as seen")'); await q.waitForSelector('.seen:has-text("A newer attempt arrived while you were reading, so nothing was marked. It is the one shown now.")'); await q.waitForSelector('.detail h2:has-text("second try")');
         eq((await ask(`/v1/work/${issueChange("acme/api#8")}`)).work.bucket, "needs", "still in Needs you"); await q.close();
       });

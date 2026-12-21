@@ -7,8 +7,8 @@
 
 Each issue gets its own git worktree and branch (loki/backlog-N) beside the
 checkout; the launcher runs inside it. Success = the child exited 0 (the engine's
-ladder: 0 VERIFIED, 1 FAILED, 3 BUDGET_STOP, 4 BLOCKED, 5 STALLED, 6 PARTIAL). A
-draft PR from a failed run is still FAILED; a PARTIAL run counts only with its PR.
+ladder: 0 VERIFIED, 1 FAILED, 3 BUDGET_STOP, 4 BLOCKED, 5 STALLED, 6 NOT PROVEN). A
+draft PR from a failed run is still FAILED; a NOT PROVEN run counts only with its PR.
 A split issue prints one Outcome and one Cost line for all its slices, so its
 spend reaches the day ledger like any run. Exit: 0 all ok, 3 only budget stops, 1 other
 failures, 2 usage/config error.
@@ -304,8 +304,8 @@ def parse_result(rc, text):
         return False, "BLOCKED: " + (reason or "see the run log"), usd
     if rc == 3:
         return False, "BUDGET_STOP: " + (reason or "run cost cap reached"), usd
-    if rc == 6:  # PARTIAL: some proof missing; counts as done only with its (draft) PR
-        return bool(pr), ("PARTIAL, " + pr) if pr else "PARTIAL: " + (reason or "not every check proven"), usd
+    if rc == 6:  # NOT PROVEN: some proof missing; counts as done only with its (draft) PR
+        return bool(pr), ("NOT PROVEN, " + pr) if pr else "NOT PROVEN: " + (reason or "not every check proven"), usd
     return False, "FAILED: " + (reason or "exit %d" % rc), usd
 
 

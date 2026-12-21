@@ -4,7 +4,7 @@
 // redacts before it hashes, so a log whose bytes no longer match its seal is TAMPERED, one rewritten by redaction included.
 import { createHash, createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
+import { currentLabel, type EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import { kidOf, loadSigningKey, signingKeyProblem } from "../../../../loki-ts/src/util/receipt_signer.ts";
 import { isCancelDone, isResumableDone } from "../../../../loki-ts/src/util/run_outputs.ts";
 import { answeredBlockedBetween, isAnsweredResume, verifyLogSeals } from "../../../../loki-ts/src/util/seal_drift.ts";
@@ -102,9 +102,10 @@ export function verifyRunIntegrity(evs: readonly EventEnvelope[], opts: { pubkey
  *  sig_checked undefined (older captures) reads as checked. */
 export function effectiveVerdict(r: { verdict: string | null; tampered: boolean; attested?: boolean; sig_checked?: boolean }): string | null {
   if (r.tampered) return "TAMPERED";
-  const v = typeof r.verdict === "string" ? r.verdict.trim().toUpperCase() : null;
-  if (v === null) return r.verdict;
-  if (r.attested === false) return SUCCESS_VERDICTS.has(v) ? "UNVERIFIED" : `${r.verdict} (unattested)`;
+  const said = typeof r.verdict === "string" ? currentLabel(r.verdict) : null; // a run an older Loki sent keeps its word in the database
+  if (said === null) return r.verdict;
+  const v = said.trim().toUpperCase();
+  if (r.attested === false) return SUCCESS_VERDICTS.has(v) ? "UNVERIFIED" : `${said} (unattested)`;
   if (SUCCESS_VERDICTS.has(v)) return r.sig_checked === false ? `${v} (signature not checked)` : v;
-  return r.verdict;
+  return said;
 }

@@ -11,7 +11,7 @@
 // opus-consult-<trigger>), which the receipt cost and the bench's approved cost method (ledger + sdk-toolless records) both read.
 //
 // Never-stop (same knob): a headless run that would end SPEC_CONFLICT instead infers the most likely intent, implements it, names
-// the choice on an ASSUMPTION line, and is capped at PARTIAL by seal (neverStopNotes). LOKI_E10_INTAKE_ASK=1 is the explicit
+// the choice on an ASSUMPTION line, and is capped at NOT PROVEN by seal (neverStopNotes). LOKI_E10_INTAKE_ASK=1 is the explicit
 // interactive opt-in that keeps the old stop (a person is there to answer `loki answer`).
 import { noteRoleModel, providerOf, resolveClaudeModel, roleModel, type Role } from "../util/claude_model.ts";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -117,7 +117,7 @@ export const assumptionOf = (text: string | undefined): string | null => /^\W*AS
 /** A conflict the run settled itself (implement or fix), recorded on outputs.implement.never_stop and read by seal. */
 export interface NeverStopRecord { stage: string; conflict: string; assumption: string | null; consulted: boolean; decided?: boolean; out_of_scope?: string[]; removed?: string[] } // #746 decided: Let Loki decide (a person asked it to settle the question); out_of_scope and removed are measured from git
 const one = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300);
-/** Seal: one NOT PROVEN line per settled conflict. Always caps VERIFIED at PARTIAL, whatever LOKI_E10_OPEN_DECISION_CAP says: a stop the run overrode is never proven intent. */
+/** Seal: one NOT PROVEN line per settled conflict. Always caps VERIFIED at NOT PROVEN, whatever LOKI_E10_OPEN_DECISION_CAP says: a stop the run overrode is never proven intent. */
 export function neverStopNotes(implement: Record<string, unknown> | undefined): string[] {
   const xs = Array.isArray(implement?.never_stop) ? (implement!.never_stop as NeverStopRecord[]) : [];
   const files = (k: string, v: unknown): string => (Array.isArray(v) && v.length ? `; ${k}: ${one(v.slice(0, 10).join(", "))}${v.length > 10 ? ` and ${v.length - 10} more` : ""}` : "");

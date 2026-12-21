@@ -171,11 +171,11 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
     const raw = (d?.not_proven ?? []).filter((n) => !acc.some((a) => a.line === n));
     return raw.map((n) => d?.not_proven_plain?.find((p) => p.raw === n) ?? { kind: "other", plain: n, holds: "unknown" as const, raw: n });
   }, [d]); // eslint-disable-line react-hooks/exhaustive-deps
-  const bad = !running && tone(r) !== "ok" && labelOf(r) !== "READY FOR REVIEW"; // READY FOR REVIEW: only the lines that hold the label are items
+  const bad = !running && tone(r) !== "ok" && labelOf(r) !== "TESTED"; // TESTED: only the lines that hold the label are items
   // What holds the label: the checks route when it answered (the server's holding items, the same ones the decisions route and the work list read),
-  // else the items the run detail names (holds), else the holding lines of the run itself. On a run that did not pass and is not PARTIAL, the lines
+  // else the items the run detail names (holds), else the holding lines of the run itself. On a run that did not pass and did not end NOT PROVEN, the lines
   // Loki could not class are added, so a failed run shows what failed. "PR not opened" is never an item: it is the delivery card's.
-  const partial = String(verdictOf(r) ?? "").toUpperCase() === "PARTIAL";
+  const partial = String(verdictOf(r) ?? "").toUpperCase() === "NOT_PROVEN";
   const asItem = (h: { kind: string; plain: string; raw: string }): CheckItem => ({ kind: h.kind, plain: h.plain, file: fileOfRaw(h.raw, h.plain), raw: h.raw, holds: true, diff: null });
   const delivery = (h: { raw: string }): boolean => PR_NOT_OPENED.test(h.raw);
   const items: CheckItem[] = checks
@@ -202,7 +202,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const prNow = r.pr_url ?? pub.url ?? d?.delivery?.pr_url ?? null;
   const pubCan = canDo("publish", caps, { running });
   const pubWhyNot = running ? "The run is still running." : prNow ? null : !pubCan.ok ? pubCan.why : !d?.receipt ? "This run ended without a sealed receipt, so there is nothing to publish."
-    : !publishable(label, r.diff_stat ? files.length : 1) ? (r.diff_stat && files.length === 0 ? "The run changed no files, so there is nothing to publish." : `Loki opens a pull request only for work labelled VERIFIED, READY FOR REVIEW or PARTIAL; this run reads ${label || "no label"}.`) : null;
+    : !publishable(label, r.diff_stat ? files.length : 1) ? (r.diff_stat && files.length === 0 ? "The run changed no files, so there is nothing to publish." : `Loki opens a pull request only for work labelled VERIFIED, TESTED or NOT PROVEN; this run reads ${label || "no label"}.`) : null;
   const publish: PublishAction = {
     can: !running && !prNow && pubWhyNot === null, whyNot: pubWhyNot, busy: pub.busy, msg: pub.msg,
     onPublish: () => void (async () => {
@@ -224,7 +224,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   };
   const canReady = !!decisions && decisions.decidable && decisions.all_fair && decisions.ready === null;
   const next: NextAction = running ? null : nextAction({ canPublish: publish.can, canFix: fix.can, findings: fixItems, holding, canReady });
-  const decideOff = decisions && !decisions.decidable ? `Decisions are taken only on a run labelled READY FOR REVIEW. This one reads ${decisions.display_label ?? (label || "no label")}, so the decision buttons are off.` : null;
+  const decideOff = decisions && !decisions.decidable ? `Decisions are taken only on a run labelled TESTED. This one reads ${decisions.display_label?.replace(/_/g, " ") ?? (label || "no label")}, so the decision buttons are off.` : null;
   // A continued attempt checks the earlier lines again at the end: while none is checked yet, say so instead of an empty "0 of Y". The run detail
   // carries continued_from too, so a long run whose intake event is no longer among the events on screen still shows it. A line once checked is
   // a measured fact and is shown as measured.
@@ -311,7 +311,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
 
         {shown === "open" ? (
           <>
-            {!running && labelOf(r) === "READY FOR REVIEW" && !decAbsent ? (
+            {!running && labelOf(r) === "TESTED" && !decAbsent ? (
               <div className="card lead">
                 <div className="verdict">{holding} thing{holding === 1 ? "" : "s"} to check.</div>
                 <p className="plain">{holding === 1 ? "This is the only reason" : "These are the only reasons"} the label is not verified. Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
@@ -443,7 +443,7 @@ export function Group({ g, open }: { g: HoldGroup; open: boolean }) {
 }
 
 /** The lead verdict sentence for a finished run, from its label, its promised lines (unmet, and waiting: not checked) and what holds it. Only
- *  READY FOR REVIEW says the work is done; a label with nothing else to say reads its glossary sentence, never the bare label. */
+ *  TESTED says the work is done; a label with nothing else to say reads its glossary sentence, never the bare label. */
 export function leadSentence(r: RunRow, holding: number, unmet: number, waiting = 0): string {
   const v = String(verdictOf(r) ?? "").toUpperCase(), shown = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ").trim();
   if (v === "TAMPERED") return "The receipt no longer matches what Loki signed.";
@@ -453,7 +453,7 @@ export function leadSentence(r: RunRow, holding: number, unmet: number, waiting 
   const eyes = holding > 0 ? ` ${holding === 1 ? "One thing needs" : `${holding} things need`} your eyes.` : "";
   if (unmet > 0) return `${unmet} promise${unmet === 1 ? " was" : "s were"} not met.${eyes}`;
   if (waiting > 0) return `${waiting} promise${waiting === 1 ? " was" : "s were"} not checked, so this is not verified.${eyes}`;
-  if (holding > 0) return shown === "READY FOR REVIEW" ? `The work is done.${eyes}` : `Not verified yet.${eyes}`;
+  if (holding > 0) return shown === "TESTED" ? `The work is done.${eyes}` : `Not verified yet.${eyes}`;
   const g = GLOSSARY.find(([k]) => k.replace(/_/g, " ") === shown);
   return g ? g[1].split(". ")[0]!.replace(/\.?$/, ".") : "Finished, not verified.";
 }
@@ -646,8 +646,8 @@ export function reasonLine(r: RunRow, d: RunDetail | null, total: number, proven
   if (d?.blocked_question) return null;
   if (isRunning(r)) return runningStage(r.current_stage, d?.stages ?? []).sentence;
   const v = String(verdictOf(r) ?? "").trim();
-  // A PARTIAL run with its items grouped names them (holdLine, lib/model.ts holdingLine) instead of a second count in other words.
-  const shown = String(labelOf(r) ?? "").trim(), why = v === "PARTIAL" && r.display_reason && !(holdLine && holding > 0) ? ` (${r.display_reason})` : "";
-  const parts = [v ? `Loki labelled this ${shown || v}${why}.` : "", d?.stop_reason ?? "", total > 0 ? `${promisedText(proven, total)}.` : "", holding > 0 && v === "PARTIAL" ? (holdLine || `${holding} open item${holding === 1 ? " keeps" : "s keep"} it from VERIFIED.`) : ""].filter(Boolean);
+  // A NOT PROVEN run with its items grouped names them (holdLine, lib/model.ts holdingLine) instead of a second count in other words.
+  const shown = String(labelOf(r) ?? "").trim(), why = v === "NOT_PROVEN" && r.display_reason && !(holdLine && holding > 0) ? ` (${r.display_reason})` : "";
+  const parts = [v ? `Loki labelled this ${shown || v}${why}.` : "", d?.stop_reason ?? "", total > 0 ? `${promisedText(proven, total)}.` : "", holding > 0 && v === "NOT_PROVEN" ? (holdLine || `${holding} open item${holding === 1 ? " keeps" : "s keep"} it from VERIFIED.`) : ""].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
 }

@@ -21,7 +21,7 @@ export interface Stats {
   blocked_waiting: number;
   /** Plain VERIFIED (attested, signature-checked) over the VERIFIABLE finished outcomes (verified, signature-unchecked verified, failed); ALREADY_SATISFIED and other outcomes are not in the denominator. Null when there are none. */
   verified_rate: number | null;
-  /** Finished runs by outcome class: verified (checked), failed (FAILED, PARTIAL, TAMPERED), already_satisfied (either signature state), other (SPEC_CONFLICT, UNVERIFIED, unattested, anything else). Unchecked verified runs are in verified_unchecked. */
+  /** Finished runs by outcome class: verified (checked), failed (FAILED, NOT PROVEN, TAMPERED), already_satisfied (either signature state), other (SPEC_CONFLICT, UNVERIFIED, unattested, anything else). Unchecked verified runs are in verified_unchecked. */
   breakdown: { verified: number; failed: number; already_satisfied: number; other: number };
   /** Finished successes whose signature could not be checked (VERIFIED (signature not checked)); a rate of 0 with these is "not measured", not "failing". */
   verified_unchecked: number;
@@ -51,14 +51,14 @@ const displayVerdict = (r: VerdictFields): string | null =>
   r.verdict ? effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) : null;
 export type OutcomeClass = "verified" | "unchecked" | "satisfied" | "failed" | "other";
 /** The one outcome classifier: verified = plain VERIFIED (attested, signature-checked); unchecked = VERIFIED (signature not checked); satisfied = ALREADY_SATISFIED in either
- *  signature state; failed = FAILED, PARTIAL, TAMPERED; other = SPEC_CONFLICT, UNVERIFIED, unattested and anything else. Null when the run has no verdict. */
+ *  signature state; failed = FAILED, NOT PROVEN, TAMPERED; other = SPEC_CONFLICT, UNVERIFIED, unattested and anything else. Null when the run has no verdict. */
 export function outcomeClass(r: VerdictFields): OutcomeClass | null {
   const v = displayVerdict(r);
   if (v === null) return null;
   if (v === "VERIFIED") return "verified";
   if (v === "VERIFIED (signature not checked)") return "unchecked";
   if (v === "ALREADY_SATISFIED" || v === "ALREADY_SATISFIED (signature not checked)") return "satisfied";
-  if (v === "FAILED" || v === "PARTIAL" || v === "TAMPERED") return "failed";
+  if (v === "FAILED" || v === "NOT_PROVEN" || v === "TAMPERED") return "failed";
   return "other";
 }
 
@@ -188,7 +188,7 @@ export const OUTCOME_DEFINITIONS = {
   escalations: "escalated plus route.escalated events per finished run",
   cache_read_share: "cache_read_tokens over input + cache_read + cache_creation tokens, summed over finished runs that recorded input tokens",
   cost_per_verified_usd: "spend of finished priced runs over the plain VERIFIED runs among them; ALREADY_SATISFIED is not a success here",
-  first_pass_rate: "plain VERIFIED runs with 0 fix rounds over finished verifiable runs (VERIFIED, VERIFIED signature not checked, FAILED, PARTIAL, TAMPERED)",
+  first_pass_rate: "plain VERIFIED runs with 0 fix rounds over finished verifiable runs (VERIFIED, VERIFIED signature not checked, FAILED, NOT PROVEN, TAMPERED)",
   wall_s: "run.completed wall_s of finished runs: p50 (median) and p95 (h2h pct()), overall and by the plan stage's task size",
   n: "every value carries its n; n = 0 reads not measured and the value is null",
 } as const;

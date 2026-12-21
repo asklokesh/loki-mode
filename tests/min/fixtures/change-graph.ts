@@ -186,13 +186,13 @@ await leg("C5 an older Loki opens the 0009 store (applies nothing, writes runs w
   const before = (() => { const s = new Database(UP); const n = (s.query("select count(*) n from __drizzle_migrations").get() as { n: number }).n; s.close(); return n; })();
   const s = oldMigrate(UP);
   eq((s.query("select count(*) n from __drizzle_migrations").get() as { n: number }).n, before, "the 0008 migrator applies nothing");
-  insertOld(s, { source_id: "old-src", run_id: "e10-old-4", origin_repo: "acme/api", started_at: "2026-11-04T10:00:00.000Z", ended_at: "2026-11-04T10:00:09.000Z", verdict: "PARTIAL", last_event_at: "2026-11-04T10:00:09.000Z", attested: 1, sig_checked: 1, integrity_key_fp: pubkeysFromEnv().fingerprint ?? "", integrity_reasons: "[]" });
+  insertOld(s, { source_id: "old-src", run_id: "e10-old-4", origin_repo: "acme/api", started_at: "2026-11-04T10:00:00.000Z", ended_at: "2026-11-04T10:00:09.000Z", verdict: "NOT_PROVEN", last_event_at: "2026-11-04T10:00:09.000Z", attested: 1, sig_checked: 1, integrity_key_fp: pubkeysFromEnv().fingerprint ?? "", integrity_reasons: "[]" });
   eq((s.query("select change_id c from runs where run_id = 'e10-old-4'").get() as { c: string | null }).c, null, "an older Loki leaves change_id empty");
   s.close();
   const cp = createApp({ dbPath: UP });
   try {
     const d = await getJ(cp.app, "/v1/changes/e10-old-4");
-    eq([d.status, d.body.change_id, d.body.verdict, d.body.runs?.length], [200, "e10-old-4", "PARTIAL", 1], "the run an older Loki wrote is a Change after the next start");
+    eq([d.status, d.body.change_id, d.body.verdict, d.body.runs?.length], [200, "e10-old-4", "NOT_PROVEN", 1], "the run an older Loki wrote is a Change after the next start");
     eq((await getJ(cp.app, "/v1/changes")).body.total, 4, "four Changes");
   } finally { cp.close(); }
 });
@@ -202,7 +202,7 @@ const DB = join(TMP, "graph.db");
 const cp = createApp({ dbPath: DB });
 const ISSUE = ev.changeIdFor({ env: env0(), issueRef: "https://github.com/acme/api/issues/42", originRepo: "acme/api", runId: "unused" });
 const a1 = new Run(rid(1), 11).started({ task_source: "issue", issue_ref: "acme/api#42", origin_repo: "acme/api", change_id: ISSUE }).cost(0.3)
-  .add("policy.decided", { action: "pr", decision: "require_approval", policy_revision: "ab".repeat(32) }).seal("PARTIAL", "https://github.com/acme/api/pull/7");
+  .add("policy.decided", { action: "pr", decision: "require_approval", policy_revision: "ab".repeat(32) }).seal("NOT_PROVEN", "https://github.com/acme/api/pull/7");
 const a2 = new Run(rid(2), 12).started({ task_source: "issue", issue_ref: "https://github.com/acme/api/issues/42", origin_repo: "acme/api", change_id: ISSUE }).cost(0.2)
   .add("policy.decided", { action: "pr", decision: "allow" }).seal("VERIFIED", "https://github.com/acme/api/pull/8")
   .add("approval.recorded", { action: "merge", decision: "approved", approver: "late-writer" }); // after the end seal: listed, never counted

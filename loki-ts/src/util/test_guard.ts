@@ -1,5 +1,5 @@
 // util/test_guard.ts -- weakened-test detection for edited pre-existing test files. The implement and fix sessions may add to any existing test file
-// (the Wall stays read-only); the edit is never reverted. Seal caps the verdict at PARTIAL and names the file when a deletion, a dropped assertion or test
+// (the Wall stays read-only); the edit is never reverted. Seal caps the verdict at NOT PROVEN and names the file when a deletion, a dropped assertion or test
 // case, an added skip/only/xfail marker, an added setup/mock/fixture construct, a teardown added with no new case, or an added process exit is found (testFileWeakened). An added test block (with its own teardown) or a stricter assertion is kept and uncapped.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ const SKIP_RE = /\.(?:skip|only|todo|fails)\s*\(|\b(?:xit|xdescribe|xtest|fit|fd
 // Setup, teardown, mock and fixture constructs: one added to an existing test file can neuter its existing tests without deleting an assertion (PR 472 review).
 // Two kinds. FILE-WIDE constructs (hooks, module mocks, fixtures) reach every test in the file, so one added is always a possible weakening. PER-TEST
 // constructs (a spy, a stubbed global or env var, monkeypatch) act where they are written: one added together with a new test case is that new case's own
-// setup, not a change to the existing ones. A run that only ADDED a test case to an existing file, with a vi.spyOn inside it, was held at PARTIAL as
+// setup, not a change to the existing ones. A run that only ADDED a test case to an existing file, with a vi.spyOn inside it, was held at NOT PROVEN as
 // "weakened test" with every acceptance item met.
 const SETUP_RE = /\b(?:beforeEach|beforeAll|vi\.(?:mock|doMock)|jest\.(?:mock|doMock)|mock\.module|setUp|setup_method|autouse)\b|@pytest\.fixture\b|@Before(?:Each|All|Class)?\b|\[(?:SetUp|OneTimeSetUp)\]/g;
 // TEARDOWN-NOT-WEAK (realpr 10 on 11.200.0): a teardown hook runs after a test's assertions, so it cannot turn a failing assertion into a pass. One added

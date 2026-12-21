@@ -12,6 +12,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { instructionProblem, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
 import { actorLabel } from "../actor.ts";
 import type { RouteCtx } from "./index.ts";
 import { cancel, enqueue, normRepo, queueGuard, queueLimits, startRefOk, type QueueLimits, type QueueResult } from "./queue.ts";
@@ -323,7 +324,7 @@ export function campaignStatus(sqlite: Database, id: string, q: { failed_cursor?
     { finished: number; known: number; unpriced: number | null; usd: number | null; partial: number | null; tampered: number | null; prs: number; tokens: number | null };
   const verdicts: Record<string, number> = {};
   for (const r of sqlite.query(`select case when ch.change_id is null then 'unknown (no Change recorded yet)' when ch.tampered = 1 then 'TAMPERED' else coalesce(ch.verdict, 'unknown') end v, count(*) n
-    from campaign_items ci left join changes ch on ch.change_id = ci.change_id where ci.campaign_id = ? and ci.state in ('done', 'failed') group by v`).all(id) as { v: string; n: number }[]) verdicts[r.v] = r.n;
+    from campaign_items ci left join changes ch on ch.change_id = ci.change_id where ci.campaign_id = ? and ci.state in ('done', 'failed') group by v`).all(id) as { v: string; n: number }[]) verdicts[currentLabel(r.v)] = (verdicts[currentLabel(r.v)] ?? 0) + r.n;
   const unknownCost = roll.finished - roll.known + (roll.unpriced ?? 0);
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   return {

@@ -64,7 +64,7 @@ non-JSON or oversize body, or an unknown kid is UNCHECKED (2), never VERIFIED.
 ## Honest limits
 
 - A signature proves **provenance and integrity**, not correctness. The
-  receipt's own verdict (VERIFIED, PARTIAL, FAILED and the rest) is computed
+  receipt's own verdict (VERIFIED, NOT PROVEN, FAILED and the rest) is computed
   from the checks it records and remains the correctness statement; `loki
   verify` exits 4 for an intact receipt of a run that did not verify.
 - Signing does not retroactively protect receipts generated unsigned.

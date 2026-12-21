@@ -261,7 +261,7 @@ Every trigger source counts its own runs: `issues`, `pull_request`, `ci`
 (workflow_run), `review`, `sentry`, `slack`, `linear`, `jira`, `teams` and `jobs`.
 A run counts as failed when it exits non-zero or cannot be launched. Exit 130 and
 143 (cancelled) are ignored. For `loki start` runs, exit 0 means VERIFIED or
-ALREADY_SATISFIED; a BLOCKED, PARTIAL, STALLED or budget stop counts as a failure.
+ALREADY_SATISFIED; a BLOCKED, NOT PROVEN, STALLED or budget stop counts as a failure.
 Detached runs are counted too, when they exit.
 
 After `LOKI_TRIGGER_PAUSE_AFTER` consecutive failed runs from one source (default

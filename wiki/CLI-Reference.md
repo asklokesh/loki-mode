@@ -1556,7 +1556,7 @@ loki receipt <subcommand> [args]
 | `open <run_id>` | Open the receipt file |
 | `share <run_id>` | Publish the receipt bundle (receipt, event log, public key, VERIFY.md) as a GitHub Gist after a secret scan |
 | `md <run_id>` | Paste-able Markdown summary for a PR comment or Slack |
-| `badge <run_id>` | Print a copy-paste "Verified by Loki" markdown badge |
+| `badge <run_id>` | Print a copy-paste markdown badge with the receipt's label |
 | `bundle <run_id>` | Write a portable receipt bundle for offline verification |
 
 An id that has no receipt (for example a proof id from a release before
@@ -1583,13 +1583,13 @@ loki receipt share --public --yes <run_id>
 loki receipt badge <run_id>
 ```
 
-### Shareable "Verified by Loki" badge
+### Shareable badge
 
 `loki receipt badge <run_id>` prints a copy-paste markdown badge, and
 `loki receipt share <run_id>` and `loki receipt md <run_id>` print the same
 badge, linked to the gist after a share. The badge is printed only when the
-receipt's signature verifies and its verdict is `VERIFIED` (green "Verified by
-Loki") or `ALREADY_SATISFIED` (blue "Already satisfied"); for anything else
+receipt's signature verifies and its verdict is `VERIFIED` (green "VERIFIED")
+or `ALREADY_SATISFIED` (blue "ALREADY DONE"); for anything else
 `badge` prints why and exits 1.
 
 The badge uses a shields.io static-badge image URL

@@ -50,7 +50,7 @@ function addRun(repo: string, o: RunO): string {
   const id = runIdOf(N, "lp00"), b = new RunBuilder(id, { start: hour(N), ...(o.run_kind ? { run_kind: o.run_kind } : {}), model: o.model ?? "claude-sonnet-5-5" });
   b.started().intake(taskOf(o.task)).stage("implement", o.cascade ? { cascade: true } : {});
   if (o.verified) { b.verify([{ name: "bun:calc.test.ts", result: "pass" }]).completed("VERIFIED"); }
-  else if (o.notRun) { b.verify([{ name: o.notRun, result: "not_run", reason: "no tests executed" }]).completed("PARTIAL"); }
+  else if (o.notRun) { b.verify([{ name: o.notRun, result: "not_run", reason: "no tests executed" }]).completed("NOT_PROVEN"); }
   else { const cs = o.checks ?? ["bun:calc.test.ts"]; b.verify(cs.map((name) => ({ name, result: "fail", first_error: o.err ?? "expected 12, got 7" })), { introduced_checks: cs }).completed("FAILED"); }
   const files = o.applied ? { "lessons-injected.json": JSON.stringify({ ids: [], run_ids: [], bytes: 0, run_bytes: 0, worked: null, improve: o.applied }) + "\n" } : undefined;
   writeRun(runsDir(repo), id, { events: b.events, ...(files ? { files } : {}) });

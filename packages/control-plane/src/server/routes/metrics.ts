@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { NOT_MEASURED, costSnapshot, lokiDirExists, lokiDirOf, readJson } from "./cost_ledger.ts";
 import { pidAlive } from "./fleet.ts";
+import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
 
 type Rec = Record<string, unknown>;
 const isObj = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -41,7 +42,7 @@ export function buildMetricsText(repoDir: string): string {
     const d = readJson(join(runsDir, r, "receipt.json"));
     if (!isObj(d)) continue;
     total++;
-    const v = typeof d.verdict === "string" && /^[A-Z_]{1,40}$/.test(d.verdict) ? d.verdict.toLowerCase() : "unknown";
+    const v = typeof d.verdict === "string" && /^[A-Z_]{1,40}$/.test(d.verdict) ? currentLabel(d.verdict).toLowerCase() : "unknown";
     byVerdict.set(v, (byVerdict.get(v) ?? 0) + 1);
   }
   gauge("loki_runs_total", "Runs with a sealed receipt (.loki/runs/<id>/receipt.json)", "gauge", [`loki_runs_total ${total}`]);

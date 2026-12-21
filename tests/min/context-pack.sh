@@ -216,7 +216,7 @@ out.stream_reads = JSON.parse(readFileSync(join(sdkDir, ".loki/metrics/result-co
 
 const runs = join(T, "medruns");
 [0.5, 1, 0.25].forEach((r, i) => { mkdirSync(join(runs, `r${i}`), { recursive: true }); writeFileSync(join(runs, `r${i}`, "receipt.json"), JSON.stringify({ context: { context_recall: r } })); });
-mkdirSync(join(runs, "r9"), { recursive: true }); writeFileSync(join(runs, "r9", "receipt.json"), JSON.stringify({ verdict: "PARTIAL" }));
+mkdirSync(join(runs, "r9"), { recursive: true }); writeFileSync(join(runs, "r9", "receipt.json"), JSON.stringify({ verdict: "NOT_PROVEN" }));
 const m = cp.contextRecallMedian(runs);
 out.median = `${m.median} ${m.n} ${m.runs_considered}`;
 // L3/L5: release-note fragment convention line and the byte-stable rule prefix.

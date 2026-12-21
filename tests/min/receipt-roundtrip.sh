@@ -10,7 +10,7 @@
 #      flipped-digit and appended-event cases must fail.
 #
 # FR08 legs (proof passport, review queue, merge gate) and the defects planted to prove them:
-#   P1 buildPassport (receipt_bundle.ts): drop the run-outcome check; the PARTIAL leg fails.
+#   P1 buildPassport (receipt_bundle.ts): drop the run-outcome check; the NOT PROVEN leg fails.
 #   P2 buildPassport: drop the local-path guard; the leaked-HOME leg fails.
 #   P3 passportsIn (receipt_surface.ts): change a marker so it no longer matches what the renderer emits; the round-trip leg fails.
 #   P4 review_queue.ts judgePassport: drop the commit == headRefOid comparison; PR 2 turns READY.
@@ -19,7 +19,7 @@
 #   P7 review_queue.ts assess: pass process.env to classifyRisk; PR 3 is no longer high (the test exports LOKI_RISK_TIER=low).
 #   P8 autonomy/loki _merge_pr_gated: replace the receipt head_sha filter with `true`; the stale-head leg merges.
 #   Q1 autonomy/loki cmd_merge run: drop --require-verified for a Loki pull request (gargs stays empty): the queue leg with no receipt merges.
-#   Q2 autonomy/loki _pr_is_loki_own: return 1 for every branch: the queue legs for a Loki branch with no or a PARTIAL receipt merge.
+#   Q2 autonomy/loki _pr_is_loki_own: return 1 for every branch: the queue legs for a Loki branch with no or a NOT PROVEN receipt merge.
 #   Q3 autonomy/loki _pr_is_loki_own: return 1 when the branch cannot be read: the unreadable-branch leg merges.
 #   Q4 autonomy/loki _pr_is_loki_own: return 0 for every branch: the non-Loki queue leg is refused and prints no "carries no Loki receipt" line.
 #   Q5 autonomy/loki cmd_merge run: rebase every pull request before the gate (the old order): the two-entry legs call update-branch and the
@@ -70,7 +70,7 @@
 #   X1 buildAttestation: copy the mapping rows whole again; C1-5 finds nistCrossReference in a signed row.
 #   7a buildAttestation: bind up to the last run.completed again; C1-18 binds the later prefix (lines differ).
 #   N1 verifyAttestation: summary starts with attestation: again; C1-19 fails.
-#   A4a verify_cmd.ts attestFileCmd: drop the run-outcome test; C1-20 exits 0 for a PARTIAL run.
+#   A4a verify_cmd.ts attestFileCmd: drop the run-outcome test; C1-20 exits 0 for a NOT PROVEN run.
 #   A4b verify_cmd.ts: check a bundle beside a VERIFIED receipt only; C1-21 lets an unsigned receipt through (rc 3, no bundle check).
 #   A4c verifyAttestation: drop the nested-too-deeply test; C1-22 reads TAMPERED (unknown key), not UNCHECKED with the reason.
 #   C1l verifyAttestation: drop the unknown-mapping test; C1-9 unknown mapping reads TAMPERED (controls.mapping), not UNCHECKED.
@@ -206,7 +206,7 @@ pp() { # pp <outDir> <keyfile> [VAR=val...] -> first output line of pp.ts
 }
 HEAD_SHA="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$FX/receipt.json")"
 mkdir -p "$PP/good" "$PP/bad" "$PP/leak" "$PP/off" "$PP/other"
-mk "$PP/good" "$PP/k.pem"; mk "$PP/bad" "$PP/k.pem" MK_VERDICT=PARTIAL; mk "$PP/leak" "$PP/k.pem" "MK_LEAK=ran in $HOME/work"; mk "$PP/other" "$PP/k2.pem"
+mk "$PP/good" "$PP/k.pem"; mk "$PP/bad" "$PP/k.pem" MK_VERDICT=NOT_PROVEN; mk "$PP/leak" "$PP/k.pem" "MK_LEAK=ran in $HOME/work"; mk "$PP/other" "$PP/k2.pem"
 
 r="$(pp "$PP/good" "$PP/k.pem")"
 case "$r" in "OK n=1 head=$HEAD_SHA") ok "passport: built for a VERIFIED run, one block parsed back out of the rendered comment" ;; *) bad "passport leg gave: $r" ;; esac
@@ -222,7 +222,7 @@ PY
 r="$(verdict --pubkey "$PP/good/pubkey.jwk" "$PP/good/flip.dsse.json")"
 [ "$r" = "1 TAMPERED" ] && ok "passport: one changed payload character is TAMPERED" || bad "flipped passport gave: $r"
 r="$(pp "$PP/bad" "$PP/k.pem")"
-case "$r" in MISSING*"not issued"*) ok "passport: a PARTIAL run gets none ($r)" ;; *) bad "PARTIAL passport leg gave: $r" ;; esac
+case "$r" in MISSING*"not issued"*) ok "passport: a NOT PROVEN run gets none ($r)" ;; *) bad "NOT_PROVEN passport leg gave: $r" ;; esac
 r="$(pp "$PP/leak" "$PP/k.pem")"
 case "$r" in MISSING*"local paths"*) ok "passport: a receipt holding \$HOME is not published" ;; *) bad "leaked-path passport leg gave: $r" ;; esac
 r="$(pp "$PP/good" "$PP/k.pem" LOKI_PR_PASSPORT=0)"
@@ -273,7 +273,7 @@ const down = rr.listRemoteRuns("o/r", k1, () => ({ ok: false, out: "" }));
 say("down", "error" in down);
 const pa = await b.buildPassport(`${pp}/bad/.loki/runs/e10-fr08-r1`, process.env, { anyVerdict: true });
 say("anyVerdict", "missing" in pa ? `missing:${pa.missing}` : `ok:${pa.verdict}`);
-if (!("missing" in pa)) say("recordHead", s.renderReceiptComment({ ...base, verdict: "PARTIAL", passport: pa }).includes("It shows what the run reported, not that the change works."));
+if (!("missing" in pa)) say("recordHead", s.renderReceiptComment({ ...base, verdict: "NOT_PROVEN", passport: pa }).includes("It shows what the run reported, not that the change works."));
 // A public repository: the summary leaves cost out, the signed envelope keeps it, and the comment says so in one line naming receipts.pr_comment: false.
 if (!("missing" in pa)) say("envelopeCostNote", [true, false, null].map((pr) => s.renderReceiptComment({ ...base, costUsd: 1.5, publicRepo: pr, passport: pa }).includes("includes this run's cost figures")).join(","));
 say("noEnvelopeNoNote", c1.includes("cost figures"));
@@ -301,11 +301,11 @@ atBaseOff=false
 noBaseTree=true
 remote=7:draft:e10-fr08-r1:verified,8:merged:null:unverified
 down=true
-anyVerdict=ok:PARTIAL
+anyVerdict=ok:NOT_PROVEN
 recordHead=true
 envelopeCostNote=true,false,false
 noEnvelopeNoNote=false'
-[ "$r" = "$want" ] && ok "receipt record: per-run marker, private-only cost, verified/unchecked/unverified, loki.yaml switches, remote list, signed record for PARTIAL" || bad "receipt record legs gave: $r"
+[ "$r" = "$want" ] && ok "receipt record: per-run marker, private-only cost, verified/unchecked/unverified, loki.yaml switches, remote list, signed record for NOT_PROVEN" || bad "receipt record legs gave: $r"
 # The push script keys the receipt upsert on the run marker and has a pr-close mode (static: the gh calls need a network).
 grep -qF '_e10_key="$_e10_rk"' "$ROOT/autonomy/lib/engine10-push.sh" && grep -qF 'select(.body | contains(\"$_e10_key\"))' "$ROOT/autonomy/lib/engine10-push.sh" && grep -qE '^    pr-close\)$' "$ROOT/autonomy/lib/engine10-push.sh" \
     && ok "push script: receipt upsert keyed on the run marker; pr-close mode present" || bad "push script: run-keyed receipt upsert or pr-close missing"
@@ -366,7 +366,7 @@ const found = s.passportsIn(body);
 const env = found.length === 1 ? v.verifyEnvelopeWith(JSON.parse(found[0]!.envelope), pub).verdict : `blocks=${found.length}`;
 console.log(`plain=${plain} envelope=${env} unlisted=${rr.classifyReceiptComment(body, k2).trust} listed=${rr.classifyReceiptComment(body, k1).trust} verdict=${p.verdict}`);
 TS
-for V in VERIFIED PARTIAL FAILED; do
+for V in VERIFIED NOT_PROVEN FAILED; do
     mkdir -p "$PP/if1-$V"
     r="$(cd "$ROOT/loki-ts" && env PP="$PP" LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/k.pem" bun "$PP/inflight.ts" "$PP/if1-$V" "$V" 2>&1 | tail -1)"
     [ "$r" = "plain=UNCHECKED envelope=VERIFIED unlisted=unchecked listed=verified verdict=$V" ] \
@@ -416,7 +416,7 @@ open(g + "/checks-6", "w").write("1")
 PY
 cp "$PP/good/comment.md" "$PP/gh/comments-1.txt"
 for n in 2 3 5 6; do cp "$PP/good/comment.md" "$PP/gh/comments-$n.txt"; done
-printf '## Loki receipt\n- Passport: not issued: run outcome PARTIAL\n' > "$PP/gh/comments-4.txt"
+printf '## Loki receipt\n- Passport: not issued: run outcome NOT_PROVEN\n' > "$PP/gh/comments-4.txt"
 pp "$PP/other" "$PP/k2.pem" >/dev/null; cp "$PP/other/comment.md" "$PP/gh/comments-7.txt"
 queue() { (cd "$PP/good" && env PATH="$PP/bin:$PATH" LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/k.pem" LOKI_RISK_TIER=low LOKI_RISK_OVERRIDE_REASON=x bash "$ROOT/bin/loki" review queue "$@"); }
 : > "$GH_LOG"
@@ -464,8 +464,8 @@ out="$(gate "$PP/good" "$OTHER_SHA")"
 has "merge gate: a PR head the receipt does not name is refused" "$out" "gate: head"
 grep -q "^pr merge" "$GH_LOG" && bad "merge gate: merged a PR head with no receipt" || ok "merge gate: no gh pr merge for a stale head"
 out="$(gate "$PP/bad" "$HEAD_SHA")"
-has "merge gate: a PARTIAL run receipt is refused as a verdict" "$out" "gate: verdict"
-grep -q "^pr merge" "$GH_LOG" && bad "merge gate: merged a PARTIAL run" || ok "merge gate: no gh pr merge for a PARTIAL run"
+has "merge gate: a NOT PROVEN run receipt is refused as a verdict" "$out" "gate: verdict"
+grep -q "^pr merge" "$GH_LOG" && bad "merge gate: merged a NOT PROVEN run" || ok "merge gate: no gh pr merge for a NOT PROVEN run"
 
 # The merge queue (loki merge run): a Loki pull request (head branch loki/<run id>) needs the same VERIFIED receipt as `merge pr --require-verified`;
 # any other pull request keeps merging on green checks alone and the queue says it carries no Loki receipt; an unreadable branch counts as Loki's.
@@ -484,8 +484,8 @@ has "merge queue: a Loki pull request with no receipt is refused at gate: head" 
 has "merge queue: the refused Loki pull request stays queued" "$out" "#1: left in queue"
 nomerge "merge queue: Loki pull request with no receipt"
 out="$(qrun "$PP/bad" loki/e10-q3)"
-has "merge queue: a Loki pull request whose run is PARTIAL is refused at gate: verdict" "$out" "gate: verdict"
-nomerge "merge queue: Loki pull request with a PARTIAL receipt"
+has "merge queue: a Loki pull request whose run is NOT PROVEN is refused at gate: verdict" "$out" "gate: verdict"
+nomerge "merge queue: Loki pull request with a NOT PROVEN receipt"
 out="$(qrun "$PP/norcpt" '')"
 has "merge queue: a branch that cannot be read is treated as Loki's and refused" "$out" "gate: head"
 nomerge "merge queue: unreadable branch"
@@ -559,10 +559,10 @@ if not w or not d: print("no receipt: wrong=%s done=%s" % (bool(w), bool(d))); s
 hb = w.get("held_by")
 failing = sorted(c["name"] for c in w.get("checks", []) if c.get("result") == "fail")
 held_fail = sorted(h["detail"] for h in (hb or []) if h.get("kind") == "check fails")
-print("|".join([w["verdict"], "list" if isinstance(hb, list) and hb and all(set(h) == {"kind", "detail", "cause"} and isinstance(h.get("cause"), str) and h["cause"] for h in hb) else "none", "fails-match" if failing and held_fail == failing else "fails %s vs %s" % (held_fail, failing), d["verdict"], "absent" if "held_by" not in d else "present"]))
+print("|".join([w["verdict"], "list" if isinstance(hb, list) and hb and all(set(h) == {"kind", "detail", "cause"} and isinstance(h.get("cause"), str) and h["cause"] for h in hb) else "none", "fails-match" if failing and held_fail == failing else "fails %s vs %s" % (held_fail, failing), d["verdict"], "absent" if "held_by" not in d else "present", "v%s,v%s" % (w.get("label_definition_version"), d.get("label_definition_version"))]))
 PY
 )"
-case "$HB" in "FAILED|list|fails-match|VERIFIED|absent"|"PARTIAL|list|fails-match|VERIFIED|absent") ok "F0 held_by: a run held below VERIFIED by a failing check carries held_by [{kind, detail, cause}] (cause a non-empty string) with one 'check fails' entry per failing check in the receipt; a VERIFIED receipt has no held_by" ;; *) bad "F0 held_by gave: $HB" ;; esac
+case "$HB" in "FAILED|list|fails-match|VERIFIED|absent|v1,v1"|"NOT_PROVEN|list|fails-match|VERIFIED|absent|v1,v1") ok "F0 held_by: a run held below VERIFIED by a failing check carries held_by [{kind, detail, cause}] (cause a non-empty string) with one 'check fails' entry per failing check in the receipt; a VERIFIED receipt has no held_by; both name label definition version 1" ;; *) bad "F0 held_by gave: $HB" ;; esac
 
 # --- VERIFY-PLAN V7: ruleMode (S1), verificationStamp (S2, one cell per proved_by branch in order), and the seal's stamp on real receipts (S3) ---
 S12="$(cd "$ROOT/loki-ts" && bun -e '
@@ -991,12 +991,12 @@ out="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD on)/r
     && ok "C1-19 verify output: one 'attestation:' line (the receipt key line) and one 'evidence bundle:' line" || bad "C1-19 output words: $(grep -nE 'attestation:|evidence bundle:' <<< "$out" | cut -c1-60 | tr '\n' '|')"
 
 # C1-20 (review addendum 4): an intact bundle of a run whose outcome is not VERIFIED exits 4 on both paths and says so.
-c1mk partial C1_VERDICT=PARTIAL; c1hook partial LOKI_ATTEST=1 >/dev/null
+c1mk partial C1_VERDICT=NOT_PROVEN; c1hook partial LOKI_ATTEST=1 >/dev/null
 o1="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD partial)/attestation.dsse.json" 2>&1)"; r1=$?
 o2="$(cd "$C1" && bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" "$(RD partial)/receipt.json" 2>&1)"; r2=$?
-[ "$r1" = 4 ] && grep -qx 'verdict: NOT VERIFIED (run outcome PARTIAL; evidence bundle integrity intact) (head drift not checked: no checkout beside this file)' <<< "$o1" && grep -q '^evidence bundle: VERIFIED (kid ' <<< "$o1" \
-    && [ "$r2" = 4 ] && grep -qx 'verdict: NOT VERIFIED (run outcome PARTIAL; receipt integrity intact)' <<< "$o2" \
-    && ok "C1-20 a PARTIAL run's intact bundle: rc 4 with 'NOT VERIFIED (run outcome PARTIAL; evidence bundle integrity intact)'; the receipt path says rc 4 as before" || bad "C1-20 not-VERIFIED outcome: rc $r1 $(tr '\n' '|' <<< "${o1:0:300}") / rc $r2 $(tr '\n' '|' <<< "${o2:0:200}")"
+[ "$r1" = 4 ] && grep -qx 'verdict: NOT VERIFIED (run outcome NOT_PROVEN; evidence bundle integrity intact) (head drift not checked: no checkout beside this file)' <<< "$o1" && grep -q '^evidence bundle: VERIFIED (kid ' <<< "$o1" \
+    && [ "$r2" = 4 ] && grep -qx 'verdict: NOT VERIFIED (run outcome NOT_PROVEN; receipt integrity intact)' <<< "$o2" \
+    && ok "C1-20 a NOT PROVEN run's intact bundle: rc 4 with 'NOT VERIFIED (run outcome NOT_PROVEN; evidence bundle integrity intact)'; the receipt path says rc 4 as before" || bad "C1-20 not-VERIFIED outcome: rc $r1 $(tr '\n' '|' <<< "${o1:0:300}") / rc $r2 $(tr '\n' '|' <<< "${o2:0:200}")"
 # C1-21 (review addendum 4): an UNSIGNED receipt with a bundle beside it never passes: the bundle was signed over the signed receipt's bytes.
 c1copy un; python3 -I -c 'import json, sys; p = sys.argv[1]; r = json.load(open(p)); r["verification"] = {"jwt": None, "kid": None}; json.dump(r, open(p, "w"), indent=2)' "$(RD un)/receipt.json"
 o1="$(cd "$C1" && bash "$ROOT/bin/loki" verify --allow-unsigned --pubkey "$C1/k.jwk" "$(RD un)/receipt.json" 2>&1)"; r1=$?
@@ -1146,5 +1146,87 @@ for n in sa-none sa-old; do out="$(sav "$n")"; rc=$?; SA_GOT="$SA_GOT $n rc=$rc:
 out="$(sav sa-meas)"; rc=$?; SA_GOT="$SA_GOT sa-meas rc=$rc: $(tr '\n' '|' <<< "$out" | cut -c1-240)"
 { [ "$rc" = 0 ] && grep -qxF "$SAL" <<< "$out" && ! grep -qx 'null' <<< "$out"; } || SA_OK=0
 [ "$SA_OK" = 1 ] && ok "RELEASE A loki verify: an unmeasured receipt and an old not-measured one print no Seal accuracy line (never null); a measured receipt prints its line" || bad "RELEASE A loki verify Seal accuracy gave:$SA_GOT"
+
+# LABEL VERSION 1 (issue 892): every record Loki writes names the label definition it was written under; a record sealed under a retired word keeps its bytes,
+# still checks, and is read in today's word. Planted faults (each seen red, then restored): seal_group.ts compositeVerdict without currentLabel (the old
+# composite is TAMPERED); run_outputs.ts sealRefusal without label_definition_version (the refusal receipt names none).
+mkdir -p "$T/lv" && git -C "$T/lv" init -q && git -C "$T/lv" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m base
+cat > "$T/lv.ts" <<'EOF'
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+const root = process.env.ROOT!, dir = process.env.LV_DIR!, src = `${root}/loki-ts/src`;
+const { currentLabel, LABEL_DEFINITION_VERSION } = await import(`${src}/engine10/types.ts`);
+const { receiptSha256 } = await import(`${src}/engine10/stages/seal.ts`);
+const { composeComposite, verifyComposite } = await import(`${src}/util/composite_seal.ts`);
+const { composeGroupReceipt } = await import(`${src}/features/speed/seal_group.ts`);
+const { sealRefusal } = await import(`${src}/util/run_outputs.ts`);
+const { displayLabel, displayFactsOf, labelOf } = await import(`${src}/engine10/hold_labels.ts`);
+const { outcomeOf } = await import(`${src}/engine10/output.ts`);
+const sha = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
+const out: Record<string, unknown> = {};
+// the one reader: an exact word, a word with a note, and text that only contains one
+out.words = [currentLabel("PARTIAL"), currentLabel("READY FOR REVIEW"), currentLabel("PARTIAL (2 of 3)"), currentLabel("PARTIALLY"), currentLabel("VERIFIED"), labelOf(currentLabel("PARTIAL")).words].join(",");
+const old = { verdict: "PARTIAL", not_proven: [], held_by: [{ kind: "shared test setup changed", detail: "runner setup file changed: tests/setup.ts" }], issue_acceptance: [{ status: "met", line: "a" }], checks: [] };
+out.shown = displayLabel(displayFactsOf([], old, "PARTIAL".replace(/^.*$/, currentLabel))).label;
+out.outcome = outcomeOf("PARTIAL" as never, false, null, false, true);
+// a composite an older Loki sealed: the child and the composite both say the old word
+const child = (verdict: string) => { const body = { schema: "loki.v10.receipt/1", run_id: "e10-child", head_sha: "a".repeat(40), verdict }; return { ...body, receipt_sha256: receiptSha256(body), verification: { jwt: null, kid: null } }; };
+const composite = join(dir, "comp"), rd = join(composite, "worktrees", "acme__a", ".loki", "runs", "e10-child");
+mkdirSync(rd, { recursive: true });
+const bytes = JSON.stringify(child("PARTIAL")); writeFileSync(join(rd, "receipt.json"), bytes);
+writeFileSync(join(composite, "integration.json"), JSON.stringify({ status: "passed", exit_code: 0, log_sha256: null, heads: { "acme/a": "a".repeat(40) }, order: ["acme/a"], outcomes: { "acme/a": "ok" } }));
+const now = composeComposite(composite, receiptSha256);
+out.composite = `${now.verdict} v${now.label_definition_version}`;
+const { label_definition_version: _v, ...rest } = now, was = { ...rest, verdict: "PARTIAL", verification: { jwt: null, kid: null } };
+const checked = await verifyComposite(join(composite, "composite.json"), was as never, receiptSha256, async () => ({ verdict: "VERIFIED", reasons: [] }) as never);
+out.oldComposite = `${checked.problem === null ? "intact" : checked.problem.reason} ${checked.verdict}`;
+const lied = await verifyComposite(join(composite, "composite.json"), { ...was, verdict: "VERIFIED" } as never, receiptSha256, async () => ({ verdict: "VERIFIED", reasons: [] }) as never);
+out.liedComposite = lied.problem?.verdict ?? "not caught";
+out.childBytes = sha(readFileSync(join(rd, "receipt.json"))) === sha(bytes);
+const g = join(dir, "group"), u = join(g, "group", "units", "u1"); mkdirSync(u, { recursive: true }); writeFileSync(join(u, "receipt.json"), JSON.stringify(child("VERIFIED")));
+writeFileSync(join(g, "group", "manifest.json"), JSON.stringify({ group_id: "g1", units: [{ unit_id: "u1" }] }));
+try { out.group = (composeGroupReceipt(g, receiptSha256, { baseRef: "b", head: "h" }).receipt as Record<string, unknown>).label_definition_version; } catch (e) { out.group = String(e); }
+const ref = await sealRefusal({ repoDir: join(dir, "lv"), task: "t", reason: "refused" });
+out.refusal = ref ? (JSON.parse(readFileSync(ref.receiptPath, "utf8")) as Record<string, unknown>).label_definition_version : "no receipt";
+out.version = LABEL_DEFINITION_VERSION;
+console.log(JSON.stringify(out));
+EOF
+r="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" LV_DIR="$T" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/lv.pem" bun "$T/lv.ts" 2>&1 | tail -1)"
+want='{"words":"NOT_PROVEN,TESTED,NOT_PROVEN (2 of 3),PARTIALLY,VERIFIED,NOT PROVEN","shown":"TESTED","outcome":"NOT_PROVEN","composite":"NOT_PROVEN v1","oldComposite":"intact NOT_PROVEN","liedComposite":"TAMPERED","childBytes":true,"group":1,"refusal":1,"version":1}'
+[ "$r" = "$want" ] && ok "label version 1: composite, group and refusal receipts name it; a record sealed under a retired word still checks and is read in today's word" || bad "label version 1 gave: $r"
+
+# THE loki-seal PLUGIN'S LABELS (issue 893): one Stop per state, through the shipped hook with a throwaway repository. The hook runs in the session that writes
+# the code, so its best label is TESTED: VERIFIED is never printed, whatever happened. Planted fault (seen red, then restored): loki-seal.js `word` starting
+# from 'VERIFIED' where it says 'TESTED'.
+SL="$T/seal"; mkdir -p "$SL/state"
+seal_repo() { # seal_repo <name> <lib body>: a repository with one test, its baseline recorded
+    local d="$SL/$1"; mkdir -p "$d/test"
+    echo '{"scripts":{"test":"node --test --test-reporter=tap"}}' > "$d/package.json"
+    echo "module.exports = (a, b) => $2;" > "$d/lib.js"
+    printf '%s\n' "const test = require('node:test');" "const assert = require('node:assert');" "test('adds numbers', () => { assert.strictEqual(require('../lib.js')(1, 2), 3); });" > "$d/test/add.test.js"
+    seal_hook "$1" start >/dev/null
+}
+seal_hook() { # seal_hook <name> <start|stop> [transcript]: what the hook prints for a person (its systemMessage, or the refusal on stderr), then its exit code
+    local d="$SL/$1" rc
+    printf '{"session_id":"%s","cwd":"%s","transcript_path":"%s"}' "$1" "$d" "${3:-$SL/ask.jsonl}" | (cd "$d" && LOKI_SEAL_STATE_DIR="$SL/state" LOKI_RUN_TMP="$SL" node "$ROOT/packages/loki-seal/bin/loki-seal.js" "$2") > "$SL/out" 2> "$SL/err"; rc=$?
+    if [ "$rc" = 0 ]; then node -pe 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).systemMessage || ""' "$SL/out"; else cat "$SL/err"; fi
+    echo "rc=$rc"
+}
+printf '%s\n' '{"type":"user","message":{"role":"user","content":"Fix the adder.\n- adds numbers"}}' > "$SL/ask.jsonl"
+printf '%s\n' '{"type":"user","message":{"role":"user","content":"thanks"}}' > "$SL/none.jsonl"
+seal_repo fixed 'a - b'; echo 'module.exports = (a, b) => a + b;' > "$SL/fixed/lib.js"; S_TESTED="$(seal_hook fixed stop)"
+seal_repo broke 'a + b'; echo 'module.exports = (a, b) => a - b;' > "$SL/broke/lib.js"; S_FAILED="$(seal_hook broke stop "$SL/none.jsonl")"
+seal_repo gone 'a + b'; rm "$SL/gone/test/add.test.js"; S_GONE="$(seal_hook gone stop)"
+seal_repo vague 'a + b'; S_VAGUE="$(seal_hook vague stop "$SL/none.jsonl")"
+seal_first() { head -1 <<< "$1" | sed 's/ (.*//'; }
+[ "$(seal_first "$S_TESTED")|$(tail -1 <<< "$S_TESTED")" = "loki-seal: TESTED, grade local|rc=0" ] && [ "$(seal_first "$S_FAILED")|$(tail -1 <<< "$S_FAILED")" = "loki-seal: FAILED, grade local|rc=2" ] \
+    && [ "$(seal_first "$S_GONE")|$(tail -1 <<< "$S_GONE")" = "loki-seal: NOT PROVEN, grade local|rc=2" ] && [ "$(seal_first "$S_VAGUE")|$(tail -1 <<< "$S_VAGUE")" = "loki-seal: NOT PROVEN, grade local|rc=0" ] \
+    && [ "$(cat <<< "$S_TESTED$S_FAILED$S_GONE$S_VAGUE" | grep -c 'labels: definition version 1, ')" = 4 ] && ! grep -qiE 'verified' <<< "$S_TESTED$S_FAILED$S_GONE$S_VAGUE" \
+    && ok "loki-seal: TESTED for a fixed and covered request, FAILED for a new failure, NOT PROVEN for a removed test and for a request that names nothing; always grade local, never VERIFIED" \
+    || bad "loki-seal labels: [$(head -1 <<< "$S_TESTED")] [$(head -1 <<< "$S_FAILED")] [$(head -1 <<< "$S_GONE")] [$(head -1 <<< "$S_VAGUE")] $(tr '\n' '|' <<< "$S_TESTED" | cut -c1-300)"
+SEAL_CLAIM="checks the suite in your session and refuses done when tests newly fail or were weakened"
+SC=1; for f in README.md skills/loki-seal/SKILL.md; do grep -qF "$SEAL_CLAIM" "$ROOT/packages/loki-seal/$f" && grep -qiF "for Claude Code only" "$ROOT/packages/loki-seal/$f" || SC=0; done
+[ "$SC" = 1 ] && ok "loki-seal: README and SKILL.md state the plugin's claim in those words and say it is for Claude Code only" || bad "loki-seal: README or SKILL.md does not state the plugin's claim, or not that it is for Claude Code only"
 
 finish

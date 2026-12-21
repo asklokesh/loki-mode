@@ -1,5 +1,5 @@
 // E-13: live stage lines, the 60s heartbeat line, and the end of a run (endOfRun). Pure formatting: callers feed in already-folded numbers (events.ts fold(), section 5), this module never reads events.jsonl itself. Null is never rendered as 0 (section 5, section 10): a missing cost reads "not measured", a partially-priced run reads "partial: $X for N of M sessions" (E-69), and a priced-but-zero-usage session is never shown as a real $0.00.
-import type { EventEnvelope, Verdict } from "./types.ts";
+import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts";
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
@@ -53,17 +53,18 @@ export function formatHeartbeatLine(h: HeartbeatLine): string {
   return `[${formatClock(h.clockS)}] ${h.stage.padEnd(NAME_WIDTH)}${bits.join("  ")}`;
 }
 // A-110: one outcome name and a fixed exit ladder, mapped at the edge (the receipt keeps its verdict strings). 2 is usage/preflight, returned by main().
-export type Outcome = "VERIFIED" | "ALREADY_SATISFIED" | "BUDGET_STOP" | "BLOCKED" | "STALLED" | "PARTIAL" | "FAILED" | "CANCELLED";
-export const EXIT: Record<Outcome, number> = { VERIFIED: 0, ALREADY_SATISFIED: 0, FAILED: 1, PARTIAL: 6, BUDGET_STOP: 3, BLOCKED: 4, STALLED: 5, CANCELLED: 130 }; // CANCELLED: SIGINT/SIGTERM during a run, distinct from FAILED (docs/cost-controls.md)
+export type Outcome = "VERIFIED" | "ALREADY_SATISFIED" | "BUDGET_STOP" | "BLOCKED" | "STALLED" | "NOT_PROVEN" | "FAILED" | "CANCELLED";
+export const EXIT: Record<Outcome, number> = { VERIFIED: 0, ALREADY_SATISFIED: 0, FAILED: 1, NOT_PROVEN: 6, BUDGET_STOP: 3, BLOCKED: 4, STALLED: 5, CANCELLED: 130 }; // CANCELLED: SIGINT/SIGTERM during a run, distinct from FAILED (docs/cost-controls.md)
 export const exitCodeOf = (o: Outcome, env: NodeJS.ProcessEnv = process.env): number => env.LOKI_DURABLE_STATE === "1" && o !== "CANCELLED" && EXIT[o] !== 0 ? 20 : EXIT[o]; // LOKI_DURABLE_STATE=1: deterministic failures exit 20 like the legacy runner (docs/exit-codes.md); a signal cancel stays retryable
-export function outcomeOf(verdict: Verdict, capHit: boolean, stop: string | null, tampered = false, sealed = false): Outcome {
+export function outcomeOf(recorded: Verdict, capHit: boolean, stop: string | null, tampered = false, sealed = false): Outcome {
+  const verdict = currentLabel(recorded);
   if (tampered) return "FAILED"; // a run whose event log was modified is never VERIFIED, whatever the receipt says
   if (verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED") return verdict;
-  return capHit && !sealed ? "BUDGET_STOP" : verdict === "SPEC_CONFLICT" ? "BLOCKED" : stop === "stalled" ? "STALLED" : verdict === "PARTIAL" ? "PARTIAL" : "FAILED"; // FC-21 (d): the Outcome line names the receipt verdict; BUDGET_STOP/STALLED/BLOCKED stay the explicit stop reasons
+  return capHit && !sealed ? "BUDGET_STOP" : verdict === "SPEC_CONFLICT" ? "BLOCKED" : stop === "stalled" ? "STALLED" : verdict === "NOT_PROVEN" ? "NOT_PROVEN" : "FAILED"; // FC-21 (d): the Outcome line names the receipt verdict; BUDGET_STOP/STALLED/BLOCKED stay the explicit stop reasons
 }
 /** The outcome a result ends with. `raw` is what the receipt and the stop reason say; what the result itself found goes before it: work that was there already,
  *  and a label something after the receipt took down (a conflict, a scan that did not finish). */
-export const shownOutcome = (r: RunResult, raw: Outcome): Outcome => r.label === "ALREADY_SATISFIED" ? r.label : raw === "VERIFIED" && r.label !== "VERIFIED" ? "PARTIAL" : raw;
+export const shownOutcome = (r: RunResult, raw: Outcome): Outcome => r.label === "ALREADY_SATISFIED" ? r.label : raw === "VERIFIED" && r.label !== "VERIFIED" ? "NOT_PROVEN" : raw;
 /** The events of this attempt only: from the last run.started or run.resumed on, so a resumed run never reads a stop an earlier attempt recorded. */
 export const currentAttempt = (ev: readonly EventEnvelope[]): EventEnvelope[] => ev.slice(Math.max(0, ev.findLastIndex((e) => e.type === "run.started" || e.type === "run.resumed")));
 /** USAGE-LIMIT: the provider usage limit this attempt stopped on (the worker's escalated usage_limit stop, machine.ts USAGE_LIMIT_STOP), or null. */
@@ -124,7 +125,7 @@ export interface SummaryInput {
   flaky: string[];
   /** The kinds seal recorded as holding the label (receipt.sealed held_by, heldByKindsOf): those NOT PROVEN items print first, one per line. */
   heldByKinds?: string[];
-  /** #760 F2: the display label (hold_labels.ts displayLabel). Set only for a receipt verdict of PARTIAL: then the Outcome line shows it with its reason,
+  /** #760 F2: the display label (hold_labels.ts displayLabel). Set only for a receipt verdict of NOT PROVEN: then the Outcome line shows it with its reason,
    *  each holding item follows on its own line, and what holds nothing is one count line. Absent: the summary is as before. */
   display?: DisplayLabel | null;
   /** #765: "Merges into main: yes" (util/base_guard.ts mergeResultLine), printed on its own line right under the PR line. Absent prints nothing. */
@@ -181,11 +182,13 @@ export function prFailureOf(notProven: readonly string[], runId: string): PrFail
   const why = l.slice(PR_NOT_OPENED.length).replace(/^engine10-push(?:-gitlab)?\.sh push-(?:pr|mr) failed \(exit \d+\): /, "").replace(/^engine10-push(?:-gitlab)?: /, "").replace(/[\x00-\x1f\x7f]+/g, " ").trim();
   return { kind: /^policy denied\b/.test(why) ? (/fail-closed/.test(why) ? "policy check" : "policy") : why.startsWith("continue: ") ? "moved" : "failed", branch: `loki/${runId}`, why: why || "the push script gave no reason", publish: publishableNote(l) ? `loki start --resume ${runId}` : null };
 }
+/** An outcome on the terminal: the names docs/exit-codes.md lists, with NOT_PROVEN in the words of the label. */
+export const labelWords = (o: string): string => o.replace(/^NOT_PROVEN\b/, "NOT PROVEN");
 /** THE end of a run on the terminal: the label, the four lines (each open item on a line of its own), the pull request, what it cost and where the rest is.
  *  The supervisor prints this and nothing else. cost: a caller's own cost words (a partly measured run). more: the file that holds the details. */
 export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; more?: string | null; dashboard?: string | null } = {}): string[] {
   const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH);
-  return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : r.label), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, HOLD_LINES).map((i) => `${pad}${plainLine(leftLine(i), 300)}`), ...(r.left.length > HOLD_LINES ? [`${pad}and ${r.left.length - HOLD_LINES} more`] : [])] : [])]),
+  return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, HOLD_LINES).map((i) => `${pad}${plainLine(leftLine(i), 300)}`), ...(r.left.length > HOLD_LINES ? [`${pad}and ${r.left.length - HOLD_LINES} more`] : [])] : [])]),
     ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.more ? [row("Details", o.more)] : [])];
 }
 export const NO_MODEL_COST = "$0.00 (no model was used)";

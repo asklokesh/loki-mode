@@ -96,8 +96,8 @@ await leg("A3 broken input: never throws, exit 0, the other runs still reported"
   writeRun(dir, runIdOf(903), { events: corrupt.events, receiptRaw: "{ not json" });
   const badHash = new RunBuilder(runIdOf(904)).started().intake("4".repeat(64)).stage("implement").verify([{ name: "bun:z.test.ts", result: "fail" }], { introduced_checks: ["bun:z.test.ts"] }).completed("FAILED");
   writeRun(dir, runIdOf(904), { events: badHash.events, receipt: { ...receipt(runIdOf(904), { verdict: "FAILED" }), verdict: "VERIFIED" } });
-  const old = new RunBuilder(runIdOf(905)).started().intake("5".repeat(64)).stage("implement").completed("PARTIAL");
-  writeRun(dir, runIdOf(905), { events: old.events, receipt: receipt(runIdOf(905), { verdict: "PARTIAL", loki_version: undefined, not_proven: ["no tests executed"] }) });
+  const old = new RunBuilder(runIdOf(905)).started().intake("5".repeat(64)).stage("implement").completed("NOT_PROVEN");
+  writeRun(dir, runIdOf(905), { events: old.events, receipt: receipt(runIdOf(905), { verdict: "NOT_PROVEN", loki_version: undefined, not_proven: ["no tests executed"] }) });
   mkdirSync(join(dir, runIdOf(906)), { recursive: true });
   writeRun(dir, runIdOf(907), { files: { "preflight.json": "{\"ok\":false}" } });
   writeRun(dir, runIdOf(908), { eventsRaw: "garbage\nmore garbage\n" });
@@ -151,8 +151,8 @@ await leg("A4 blame.ts reads no clock, randomness, setting, network or process",
 
 // ---- A7 plain first
 await leg("A7 the default why text is plain; --detail has the rule and evidence; --json parses", async () => {
-  const repo = repoWith("a7", [get("introduced check after two fix rounds, stalled"), get("verify at its limit, sealed PARTIAL")]);
-  for (const id of [get("introduced check after two fix rounds, stalled").id, get("verify at its limit, sealed PARTIAL").id]) {
+  const repo = repoWith("a7", [get("introduced check after two fix rounds, stalled"), get("verify at its limit, sealed NOT PROVEN")]);
+  for (const id of [get("introduced check after two fix rounds, stalled").id, get("verify at its limit, sealed NOT PROVEN").id]) {
     const p = await improve(["why", id], repo);
     eq(p.rc, 0, "exit");
     ok(!/\bB\d\d\b/.test(p.stdout), `rule id in plain text: ${p.stdout}`);
@@ -212,8 +212,8 @@ await leg("A12 default pins are not routing; a route escalation is not routing",
 
 // ---- A13 no-step kinds
 await leg("A13 deep-check lines produce no step", () => {
-  for (const n of ["FAILED held only by deep-check lines", "PARTIAL held only by deep-check lines"]) { const s = steps(n); eq(s.map((x: { rule: string }) => x.rule), ["B99"], n); }
-  const b = new RunBuilder(runIdOf(960)).started().intake("6".repeat(64)).sealed(["app boot", "no tests executed"], "PARTIAL").completed("PARTIAL");
+  for (const n of ["FAILED held only by deep-check lines", "NOT_PROVEN held only by deep-check lines"]) { const s = steps(n); eq(s.map((x: { rule: string }) => x.rule), ["B99"], n); }
+  const b = new RunBuilder(runIdOf(960)).started().intake("6".repeat(64)).sealed(["app boot", "no tests executed"], "NOT_PROVEN").completed("NOT_PROVEN");
   const s = blame.blameRun(b.events, null).steps;
   eq(s.map((x: { cause: string }) => x.cause), ["no tests executed"], "app boot beside a known line");
 });
@@ -221,8 +221,8 @@ await leg("A13 deep-check lines produce no step", () => {
 // ---- A14 one owner
 await leg("A14 the limit owner in why and in ownReason agree", async () => {
   for (const st of ["verify", "implement", "fix"]) ok(String(ownReason(st, "limit")).startsWith(LOKI_OWN_LEAD), `ownReason ${st}`);
-  const repo = repoWith("a14", [get("verify at its limit, sealed PARTIAL"), get("implement at its limit")]);
-  for (const n of ["verify at its limit, sealed PARTIAL", "implement at its limit"]) {
+  const repo = repoWith("a14", [get("verify at its limit, sealed NOT PROVEN"), get("implement at its limit")]);
+  for (const n of ["verify at its limit, sealed NOT PROVEN", "implement at its limit"]) {
     const p = await improve(["why", get(n).id], repo);
     ok(p.stdout.includes(`Responsible: ${blame.LAYER_PLAIN.harness}.`), `${n}: ${p.stdout}`);
   }

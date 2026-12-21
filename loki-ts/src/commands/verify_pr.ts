@@ -7,6 +7,7 @@
 // Exit codes align with `loki verify`: 0 VERIFIED, 5 TESTED, 2 NOT PROVEN because the sandbox was blocked/usage, 3 NOT PROVEN
 // because no proof exists to run, 4 NOT PROVEN because the proof ran and failed.
 import { EXIT } from "../engine10/output.ts";
+import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -1685,13 +1686,14 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     rmSync(work, { recursive: true, force: true });
   }
   mkdirSync(deps.outDir, { recursive: true });
-  writeFileSync(join(deps.outDir, "verify-pr-result.json"), `${JSON.stringify(result, null, 2)}\n`);
+  const record = `${JSON.stringify({ label_definition_version: LABEL_DEFINITION_VERSION, ...result }, null, 2)}\n`;
+  writeFileSync(join(deps.outDir, "verify-pr-result.json"), record);
   if (verb === "explain") out(`${explainLines(result).join("\n")}\n`);
   else if (verb === "reseal") {
     const status = receiptStatus(result);
     writeFileSync(join(deps.outDir, "loki-receipt-status.json"), `${JSON.stringify(status)}\n`);
     out(`loki/receipt: ${status.state} (${status.description})\n`);
-  } else if (asJson) out(`${JSON.stringify(result, null, 2)}\n`);
+  } else if (asJson) out(record);
   else {
     out(`pr: ${prName(ref)}\nverdict: ${result.verdict}\n`);
     for (const r of result.reasons) out(`  ${r}\n`);

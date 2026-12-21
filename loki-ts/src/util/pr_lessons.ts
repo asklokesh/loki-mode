@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { DEFAULT_PUSH_SH, pushScanNoteLine, scanBeforePush, toPushShellArgs } from "../engine10/stages/pr.ts";
 import { githubRepoFromUrl, readOriginUrl } from "./engine_origin.ts";
 import { conflictReasonOf } from "../engine10/events.ts";
-import type { EventEnvelope, Receipt } from "../engine10/types.ts";
+import { currentLabel, type EventEnvelope, type Receipt } from "../engine10/types.ts";
 import { canonicalJson } from "./receipt_signer.ts";
 import { getVersion } from "../version.ts";
 import { stopBlocksPath } from "../runner/stop_checks.ts";
@@ -427,12 +427,12 @@ export const RECUR_DEMOTE = 2;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const KINDS = new Set(["pr", "receipt", "ticket", "rejected", "run"]);
-const VERDICT_BASE: Record<string, number> = { VERIFIED: 0.9, ALREADY_SATISFIED: 0.8, PARTIAL: 0.6 };
+const VERDICT_BASE: Record<string, number> = { VERIFIED: 0.9, ALREADY_SATISFIED: 0.8, NOT_PROVEN: 0.6 };
 /** v11.7: 0..1 confidence. Base from the receipt that justifies the lesson (a hash-cited receipt scores by verdict; anything uncited, malformed-hash or unverified is 0.5),
  *  then a prior-weight-2 blend toward the observed VERIFIED rate of runs that used it. Computed, never stored. */
 export function lessonConfidence(l: Lesson): number {
   const j = l.justified_by;
-  const base = j && typeof j.receipt_sha256 === "string" && HEX64.test(j.receipt_sha256) ? (VERDICT_BASE[j.verdict] ?? 0.3) : 0.5;
+  const base = j && typeof j.receipt_sha256 === "string" && HEX64.test(j.receipt_sha256) ? (VERDICT_BASE[currentLabel(j.verdict)] ?? 0.3) : 0.5;
   const { decided, verified } = lessonStats(l);
   return Math.round(((base * 2 + verified) / (2 + decided)) * 100) / 100;
 }
@@ -572,7 +572,7 @@ export function appendReceiptFact(repoDir: string, f: ReceiptFact, now: () => Da
 
 // Reuse past runs, part 1 (L007): an identical rerun returns its known verdict at zero cost. The key is everything that decides
 // the outcome: task bytes, base commit, Loki version, provider and model. Only a unanimous history replays: SPEC_CONFLICT after one
-// run, ALREADY_SATISFIED after two (a wrong zero-session success is worse than a wrong stop), never PARTIAL or FAILED. Any prior
+// run, ALREADY_SATISFIED after two (a wrong zero-session success is worse than a wrong stop), never NOT PROVEN or FAILED. Any prior
 // run on the key with another verdict, an unreadable or altered receipt, a dirty tree or --fresh runs the full pipeline.
 export interface ReplayKey { task_sha256: string; base_sha: string; loki_version: string | null; provider: string; model: string }
 export interface Replay { verdict: "SPEC_CONFLICT" | "ALREADY_SATISFIED"; runId: string; receiptSha256: string; reason: string | null; runs: number }
@@ -740,9 +740,9 @@ export function formatLessonList(ls: Lesson[], onBase: () => Set<string> = () =>
   if (ls.length === 0) return "PR lessons: none (learn some with 'loki memory learn <owner/repo#PR>')\n";
   const out = [`PR lessons (${ls.length})`, ""];
   for (const l of ls) {
-    const c: Record<string, number> = { VERIFIED: 0, PARTIAL: 0, FAILED: 0 };
+    const c: Record<string, number> = { VERIFIED: 0, NOT_PROVEN: 0, FAILED: 0 };
     let pending = 0;
-    for (const u of l.uses) { if (u.verdict === null) pending++; else if (u.verdict in c) c[u.verdict]!++; }
+    for (const u of l.uses) { if (u.verdict === null) pending++; else if (currentLabel(u.verdict) in c) c[currentLabel(u.verdict)]!++; }
     out.push(`  ${l.id}  ${l.source.pr}  ${l.source.comment_url}`);
     if (l.kind === "rejected") out.push("    REJECTED (PR closed without merge)");
     out.push(`    ${l.text.replace(/\s+/g, " ").slice(0, 120)}`);
@@ -756,15 +756,15 @@ export function formatLessonList(ls: Lesson[], onBase: () => Set<string> = () =>
     if (l.kind === "run") { out.push(`    category ${l.category ?? "unknown"}, seen ${l.seen ?? (l.subs ?? []).length}x${l.files?.length ? `, files ${l.files.join(" ")}` : ""}`); for (const s of l.subs ?? []) out.push(`      - run ${s.run_id}: ${s.text.replace(/\s+/g, " ").slice(0, 140)}`); }
     if (l.replay) out.push(`    replay key: task ${l.replay.task_sha256.slice(0, 12)}, base ${l.replay.base_sha.slice(0, 12)}, Loki ${l.replay.loki_version ?? "unknown"}, ${l.replay.provider} ${l.replay.model}`);
     if (l.example) out.push(`    worked example: ${l.example.files.map((f) => `${f.path} (+${f.added} -${f.removed})`).join(", ")}; ${l.example.tests.length} passing checks`);
-    out.push(`    ${l.justified_by ? `receipt ${l.justified_by.run_id} ${l.justified_by.receipt_sha256 ?? ""} ${l.justified_by.verdict}`.replace(/ {2,}/g, " ") : "no receipt"}`);
-    out.push(`    uses ${l.uses.length}: VERIFIED ${c.VERIFIED}, PARTIAL ${c.PARTIAL}, FAILED ${c.FAILED}${pending ? `, in-flight ${pending}` : ""}`);
+    out.push(`    ${l.justified_by ? `receipt ${l.justified_by.run_id} ${l.justified_by.receipt_sha256 ?? ""} ${currentLabel(l.justified_by.verdict)}`.replace(/ {2,}/g, " ") : "no receipt"}`);
+    out.push(`    uses ${l.uses.length}: VERIFIED ${c.VERIFIED}, NOT PROVEN ${c.NOT_PROVEN}, FAILED ${c.FAILED}${pending ? `, in-flight ${pending}` : ""}`);
     const st = lessonStats(l);
     if (st.decided > 0) out.push(`    VERIFIED ${st.verified}/${st.decided}${isDemoted(l) ? " (demoted: no longer injected into briefs)" : ""}`);
   }
   return out.join("\n") + "\n";
 }
 
-// Learn from runs: at run end, every run (failed, PARTIAL, STALLED, SPEC_CONFLICT or fixed) leaves categorized lessons read
+// Learn from runs: at run end, every run (failed, NOT PROVEN, STALLED, SPEC_CONFLICT or fixed) leaves categorized lessons read
 // deterministically from its own events, with no model call. One lesson per mistake class (category + key); a repeat of the
 // class adds a sub-lesson, never a duplicate. Same store, same retrieval, same use tags as the PR lessons above.
 export interface RunEvent { type: string; stage: string | null; data: Record<string, unknown> }
@@ -1134,7 +1134,7 @@ export function parseFixRun(stdout: string): FixRun | null {
 const NO_FAIL_FIRST: ReadonlySet<string> = new Set(["no fail-then-pass test", "no agent-independent proof"]);
 export function testsOnly(rec: Record<string, unknown>, kind: string, changed: readonly string[] | null): boolean {
   const rows = (k: string): Record<string, unknown>[] => (Array.isArray(rec[k]) ? (rec[k] as Record<string, unknown>[]) : []), held = rows("held_by"), asks = rows("issue_acceptance"), checks = rows("checks");
-  return (kind === "thread" || kind === "review" || kind === "comment") && rec["verdict"] === "PARTIAL" && held.length > 0 && held.every((h) => NO_FAIL_FIRST.has(String(h["kind"]))) && asks.length > 0 && asks.every((a) => a["status"] === "met" && a["disputed"] !== true)
+  return (kind === "thread" || kind === "review" || kind === "comment") && rec["verdict"] === "NOT_PROVEN" && held.length > 0 && held.every((h) => NO_FAIL_FIRST.has(String(h["kind"]))) && asks.length > 0 && asks.every((a) => a["status"] === "met" && a["disputed"] !== true)
     && checks.length > 0 && checks.every((c) => c["result"] === "pass") && (changed === null || changed.length > 0 && changed.every((f) => isTestFile(f) && checks.some((c) => String(c["name"]).endsWith(`:${f}`) && Number(c["n"]) > 0)));
 }
 /** The names of the tests a diff adds, in the order they stand there. */
@@ -1149,7 +1149,7 @@ export const addedTests = (diff: string): string[] => [...new Set(diff.split("\n
 export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre: string, vcs: (a: string[]) => string, verify: NonNullable<RespondDeps["verify"]>, item: Pick<OpenComment, "kind" | "body" | "path"> & { baseRef?: string }): Promise<{ ok: true; head: string; tests?: { before: boolean } } | { ok: false; reason: string }> {
   if (!run) return { ok: false, reason: "the fix run did not start or printed no result" };
   if (!/^e10-[A-Za-z0-9-]+$/.test(run.runId)) return { ok: false, reason: "the fix run printed no valid run id" };
-  const ended = `the fix run ended ${run.outcome.replace(/[^A-Z_]/g, "").slice(0, 30) || "without an outcome"}`, soft = run.outcome === "PARTIAL";
+  const ended = `the fix run ended ${run.outcome.replace(/[^A-Z_]/g, "").slice(0, 30) || "without an outcome"}`, soft = run.outcome === "NOT_PROVEN";
   if (run.outcome !== "VERIFIED" && !soft) return { ok: false, reason: ended };
   const path = join(repoDir, ".loki", "runs", run.runId, "receipt.json"), v = await verify(path);
   if (v.verdict !== "VERIFIED") return { ok: false, reason: `its receipt reads ${v.verdict}${v.reasons?.[0] ? ` (${v.reasons[0].slice(0, 160)})` : ""}` };

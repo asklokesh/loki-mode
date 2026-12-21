@@ -332,7 +332,7 @@ Usage:
 Reads the signed receipt each Loki 10 run seals at
 .loki/runs/<run id>/receipt.json (runs that stopped before seal have none and
 are not counted) and shows:
-  - Labels (VERIFIED, PARTIAL, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED) over
+  - Labels (VERIFIED, NOT PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED) over
     all receipts and over the last 10
   - VERIFIED rate and check pass rate, earlier half against later half
   - Checks passed, failed and not run; recorded cost and cost per VERIFIED run

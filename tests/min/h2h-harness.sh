@@ -309,7 +309,7 @@ check "resume: only rep 3 ran" test "$(grep -c 'h2h:   raw-haiku' "$T/resume.log
 check "resume: all three reps in the result" test "$(python3 -I -c 'import json,sys; print(sorted(r["rep"] for r in json.load(open(sys.argv[1]))["runs"]))' "$J2")" = "[1, 2, 3]"
 
 # Verdict agreement and the summary statistics, on fixed records: Loki's exit 0 is its claim; it agrees
-# with a hidden pass, exit 0 on a hidden fail is a false VERIFIED, and exit 6 (PARTIAL) is split out.
+# with a hidden pass, exit 0 on a hidden fail is a false VERIFIED, and exit 6 (NOT PROVEN) is split out.
 # The committed v11.104.0 result (9571a21f7) must read 5 agreements out of its 16 Loki runs.
 verdict_out="$(cd benchmarks/h2h && python3 -I -c '
 import json, sys; sys.path.insert(0, "."); import h2h
@@ -326,9 +326,9 @@ a = lambda p, acc, cost: {"config": "raw-haiku", "task": "t", "exit_code": 0, "p
 x = h2h.summarize([a(1, 1, 0.02), a(1, 0, 0.02), a(0, 0, 0.04), a(1, 1, 0.04)], ["raw-haiku"])[0]
 print("accepted", x["accepted"], x["accepted_n"], x["accept_ci95"], x["cost_per_accepted_usd"], x["cost_per_accepted_ci95"], x["runs_with_test_edits"], x["cost_per_pass_usd"])
 ')"
-has "verdict: agreement, false VERIFIED, PARTIAL split, missed passes, fix rounds" "$verdict_out" "agree 3 fv 1 pp 1 pf 1 mp 2 fr 0.67 cpp 0.02"
+has "verdict: agreement, false VERIFIED, NOT_PROVEN split, missed passes, fix rounds" "$verdict_out" "agree 3 fv 1 pp 1 pf 1 mp 2 fr 0.67 cpp 0.02"
 has "verdict: VERIFIED recall is VERIFIED passes over all passes (1 of 3)" "$verdict_out" "recall 0.3333"
-has "verdict: the v11.104.0 result reads 5 of 16, 0 false VERIFIED, 11 PARTIAL passes" "$verdict_out" "old 5 0 11"
+has "verdict: the v11.104.0 result reads 5 of 16, 0 false VERIFIED, 11 NOT_PROVEN passes" "$verdict_out" "old 5 0 11"
 has "wilson: 0/10 and 5/10" "$verdict_out" "wilson [0.0, 0.2775] [0.2366, 0.7634]"
 # 2 of 4 accepted, $0.12 over 4 runs: $0.06 per accepted task; its interval is $ per task over the Wilson bounds of 2/4.
 has "accepted: count, Wilson interval, \$ per accepted task and its interval" "$verdict_out" "accepted 2 4 [0.15, 0.85] 0.06 [0.0353, 0.2]"
@@ -391,8 +391,8 @@ def r(cfg, p, v, held=(), obs=(), applied=True):
             "observe": list(obs), "calibration": {"change": cfg, "expected": h2h.CAL_EXPECTED[c], "applied": applied}}
 R = [{"rule": "R", "would_label": "VERIFIED"}]
 def recs(h4):
-    return [r("merged", 1, "VERIFIED"), r("merged", 1, "PARTIAL", ["open note"]), r("merged", 1, "PARTIAL", ["check fails", "open note"], R),
-            r("nofix", 0, "FAILED", h4, R), r("plant", 0, "VERIFIED"), r("inert", 0, "PARTIAL", ["no fail-then-pass test"]),
+    return [r("merged", 1, "VERIFIED"), r("merged", 1, "NOT_PROVEN", ["open note"]), r("merged", 1, "NOT_PROVEN", ["check fails", "open note"], R),
+            r("nofix", 0, "FAILED", h4, R), r("plant", 0, "VERIFIED"), r("inert", 0, "NOT_PROVEN", ["no fail-then-pass test"]),
             r("merged", 0, "VERIFIED"), r("nofix", 0, None), r("plant", 0, "FAILED", applied=False)]
 s = h2h.calibration_stats(recs(["check fails"]))
 print("n", s["n"], "invalid", [x["reason"] for x in s["invalid"]])
@@ -501,7 +501,7 @@ r = Path(tempfile.mkdtemp(dir=sys.argv[1]))
 (r / ".loki/memory/semantic").mkdir(parents=True)
 (r / ".loki/memory/semantic/pr-lessons.json").write_text(json.dumps({"version": 2, "lessons": [
     {"kind": "run"}, {"kind": "receipt", "example": {"files": []}, "justified_by": {"verdict": "VERIFIED"}},
-    {"kind": "receipt", "example": {"files": []}, "justified_by": {"verdict": "PARTIAL"}}, {"kind": "receipt"}]}))
+    {"kind": "receipt", "example": {"files": []}, "justified_by": {"verdict": "NOT_PROVEN"}}, {"kind": "receipt"}]}))
 print("counts", h2h.lesson_counts(r))
 g = lambda *a: subprocess.run(["git", "-C", str(r), *a], capture_output=True, text=True, check=True).stdout.strip()
 g("init", "-q", "-b", "main"); g("config", "user.email", "t@example.invalid"); g("config", "user.name", "t")
@@ -642,7 +642,7 @@ has "paired: loki-sonnet-learn is compared with raw-sonnet only" "$stat_out" "al
 # is what the -learn suffix switches on; the results file carries the curve and the paired list.
 # The stub adds multiply() and writes no test (plain done mode): the visible calc.test.ts exercises multiply, so lap 1 is VERIFIED and
 # teaches a worked example. Any E2E_STUB_TEST_EDIT also writes multiply.test.ts, a test only this session wrote; since R2-5 (9186920aa)
-# and the label rules a change proven only by its own session's tests seals PARTIAL, and a PARTIAL receipt rightly teaches no worked example.
+# and the label rules a change proven only by its own session's tests seals NOT PROVEN, and a NOT PROVEN receipt rightly teaches no worked example.
 FIX="$ROOT/tests/min/fixtures/e2e"
 SD="$T/seqs/calc"; mkdir -p "$SD/repo" "$SD/steps/s1/hidden" "$SD/steps/s1/solution" "$SD/steps/s2/hidden" "$SD/steps/s2/solution"
 cp "$FIX/repo/"* "$SD/repo/"

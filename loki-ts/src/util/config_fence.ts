@@ -167,8 +167,8 @@ export function fenceNotes(r: FenceRecord, provenPass = false, inCommit: readonl
     capped: r.allowlisted.length > 0 || (r.denied.length > 0 && !provenPass) || inCommit.length > 0,
   };
 }
-/** A fence denial or allowlist caps VERIFIED and ALREADY_SATISFIED at PARTIAL. */
-export const capFenceVerdict = <V extends string>(verdict: V, rec: { capped: boolean }): V | "PARTIAL" => (rec.capped && (verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED") ? "PARTIAL" : verdict);
+/** A fence denial or allowlist caps VERIFIED and ALREADY_SATISFIED at NOT PROVEN. */
+export const capFenceVerdict = <V extends string>(verdict: V, rec: { capped: boolean }): V | "NOT_PROVEN" => (rec.capped && (verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED") ? "NOT_PROVEN" : verdict);
 
 /** CLI-route deny rules for .loki/ (a Claude Code deny rule always beats an allow rule, so the exception is built by omission): one rule for the whole
  *  tree without outputs; with outputs, a rule for every existing entry beside each output and its ancestor directories, plus every run record name in an

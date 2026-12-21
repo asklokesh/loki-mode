@@ -52,7 +52,7 @@ const ident = (o: Record<string, unknown> = {}) => ({ id: ID, name: "laptop", ki
 /** A run in the store: run.started (with an origin repo), and run.completed when done. */
 const ingest = async (a: App, source: string, run: string, o: { repo?: string; done?: boolean } = {}) => {
   const ev = [makeEvent(run, 0, "run.started", null, { origin_repo: o.repo ?? "acme/api" })];
-  if (o.done) ev.push(makeEvent(run, 1, "run.completed", null, { verdict: "PARTIAL" }));
+  if (o.done) ev.push(makeEvent(run, 1, "run.completed", null, { verdict: "NOT_PROVEN" }));
   const r = await call(a, "POST", "/v1/ingest", { body: { source, run_id: run, events: ev } });
   eq(r.status, 200, `ingest ${run}`);
 };
@@ -299,7 +299,7 @@ await leg("RN14 queue worker without LOKI_CONTROL_URL, discovered loopback Hub: 
 // ---- RELEASE C runner identity (legs written 2026-12-10, not run: the founder deferred suites to the final pass). Each names its planted defect.
 const ingestStarted = async (a: App, source: string, run: string, sd: Record<string, unknown>, o: { done?: boolean; ts?: string } = {}) => {
   const ev = [makeEvent(run, 0, "run.started", null, { origin_repo: "acme/api", ...sd })]; if (o.ts) (ev[0] as { ts: string }).ts = o.ts;
-  if (o.done) ev.push(makeEvent(run, 1, "run.completed", null, { verdict: "PARTIAL" }));
+  if (o.done) ev.push(makeEvent(run, 1, "run.completed", null, { verdict: "NOT_PROVEN" }));
   eq((await call(a, "POST", "/v1/ingest", { body: { source, run_id: run, events: ev } })).status, 200, `ingest ${run}`);
 };
 const RID = "rn_CCCCCCCCCCCCCCCCCCCCCC", LID = "rn_DDDDDDDDDDDDDDDDDDDDDD";

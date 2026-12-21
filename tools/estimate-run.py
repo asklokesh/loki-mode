@@ -241,7 +241,7 @@ def estimate(workspace=".", iterations=None, pricing_path=None):
                 "point")
         if len(cost_points) < found:
             n.append(
-                "PARTIAL: %d of %d records did not inform the estimate "
+                "INCOMPLETE: %d of %d records did not inform the estimate "
                 "(unmeasured or unpriced), and were excluded rather than "
                 "counted as zero" % (found - len(cost_points), found))
         if iterations is None:

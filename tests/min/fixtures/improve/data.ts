@@ -236,7 +236,7 @@ const mark = (name: string, item: string, v: string) => { const o = data.markIn(
 const raw = (run: string, target: string, key: string, v: string, rules_v = 1) => writeFileSync(imp.marksPath(agRepo), JSON.stringify({ v: 1, at: NOW, run_id: run, target, key, mark: v, rules_v, layer: "model", note: null }) + "\n", { flag: "a" });
 await leg("D2 the hand table", () => {
   mark("intake dirty tree", "blame", "right");                                     // environment, recorded
-  mark("verify at its limit, sealed PARTIAL", "blame", "wrong");                   // harness, mapped, verify reached its time limit
+  mark("verify at its limit, sealed NOT PROVEN", "blame", "wrong");                   // harness, mapped, verify reached its time limit
   mark("introduced check after two fix rounds, stalled", "blame", "wrong");
   mark("introduced check after two fix rounds, stalled", "blame", "right");        // model, recorded: the newest mark wins
   mark("held_by check fails", "blame", "right");                                   // model, recorded

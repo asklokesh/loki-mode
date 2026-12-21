@@ -185,7 +185,7 @@ export function prBasePlan(repoDir: string, o: { baseCurrent: boolean; env?: Nod
       [stackCmd, `rerun without --base-current to start from ${t.ref} (pull request into ${tname}, this change only)`]);
   }
   const where = behind > 0 ? `${branch ? `your branch ${branch}` : `your checkout (detached at ${short(head)})`} is ${behind} commit${behind === 1 ? "" : "s"} behind ${t.ref}` : `your branch ${branch} is not in ${t.ref}`;
-  if (!branch && behind === 0) return keep(t.ref, `detached HEAD ${short(head)} is not in ${t.ref}: the pull request would carry ${commits(n)}, so the label is held at PARTIAL and the pull request opens as a draft (check out a branch, or pass --no-pr)`);
+  if (!branch && behind === 0) return keep(t.ref, `detached HEAD ${short(head)} is not in ${t.ref}: the pull request would carry ${commits(n)}, so the label is held at NOT PROVEN and the pull request opens as a draft (check out a branch, or pass --no-pr)`);
   const dirt = trackedDirt(repoDir);
   if (dirt === null) return refuse(`cannot read the working tree state, so the run cannot safely start from ${t.ref} instead of your branch ${branch}`, [stackCmd, wtCmd]);
   if (dirt.length > 0) { // intake refuses a dirty tracked tree itself (unchanged); only a modified lockfile passes it, and that cannot be carried to another commit
@@ -232,7 +232,7 @@ export function intakePrBase(repoDir: string, env: NodeJS.ProcessEnv, startBranc
   if (!target || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,250}$/.test(target)) return {};
   return { pr_base: { target, target_sha: git(repoDir, ["rev-parse", "--verify", "-q", `${target}^{commit}`]), start_branch: startBranch, mode: fromTarget ? "target-tip" : env.LOKI_PR_BASE ? "current-branch" : "head" } };
 }
-/** Seal time (the worker, no network): the same measurement, as one open note that holds the label at PARTIAL and one receipt block. Both empty when intake recorded no target. */
+/** Seal time (the worker, no network): the same measurement, as one open note that holds the label at NOT PROVEN and one receipt block. Both empty when intake recorded no target. */
 export function sealPrScope(repoDir: string, intake: Record<string, unknown> | undefined, baseSha: string, head: string): { notes: string[]; receipt: Record<string, unknown> } {
   const pb = intake?.["pr_base"] as { target?: unknown; mode?: unknown; start_branch?: unknown } | undefined;
   if (!pb || typeof pb.target !== "string") return { notes: [], receipt: {} };
@@ -964,8 +964,8 @@ export function unverifiedRecovered(runDir: string, repoDir: string, verify: Rec
   const now = fileHashes(repoDir, paths);
   return paths.filter((p) => typeof seen[p] !== "string" || seen[p] !== now[p]);
 }
-/** LATE-RECOVERY: a run whose restored work no check saw is never VERIFIED (or ALREADY_SATISFIED): the label is held at PARTIAL, and workRecoveryNotes names the files. */
-export const capLateRecovery = <V extends string>(verdict: V, unverified: readonly string[]): V | "PARTIAL" => (unverified.length > 0 && (verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED") ? "PARTIAL" : verdict);
+/** LATE-RECOVERY: a run whose restored work no check saw is never VERIFIED (or ALREADY_SATISFIED): the label is held at NOT PROVEN, and workRecoveryNotes names the files. */
+export const capLateRecovery = <V extends string>(verdict: V, unverified: readonly string[]): V | "NOT_PROVEN" => (unverified.length > 0 && (verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED") ? "NOT_PROVEN" : verdict);
 /** The receipt lines of this run's record: what was restored, what was kept and where it is, and a branch a session left the checkout on. `repoDir` drops a
  *  kept or foreign line whose entry is no longer on the stash stack (restored by a later pass, or taken back by its owner). */
 export function workRecoveryNotes(runDir: string, repoDir: string, unverified: readonly string[] = []): string[] {
@@ -977,7 +977,7 @@ export function workRecoveryNotes(runDir: string, repoDir: string, unverified: r
     const id = String(l.sha ?? "").slice(0, 12);
     if (l.k === "recovered") {
       const unseen = (Array.isArray(l.paths) ? l.paths : [MORE_PATHS]).filter((p) => unverified.includes(p)), what = `${WORK_RECOVERED_NOTE}: ${l.files} file(s) ${l.where === "session" ? `a ${l.stage ?? "stage"} session had set aside with git stash` : "set aside with git stash during the run"} were put back on the work tree (stash ${id})`;
-      out.push(unseen.length > 0 ? `${what} after the last check ran: no check saw ${unseen.slice(0, 5).join(", ")}${unseen.length > 5 ? ` (+${unseen.length - 5} more)` : ""}; the label is held at PARTIAL` : `${what}; the checks ran on the restored files (disclosed, does not cap)`);
+      out.push(unseen.length > 0 ? `${what} after the last check ran: no check saw ${unseen.slice(0, 5).join(", ")}${unseen.length > 5 ? ` (+${unseen.length - 5} more)` : ""}; the label is held at NOT PROVEN` : `${what}; the checks ran on the restored files (disclosed, does not cap)`);
     }
     else if (l.k === "kept" && l.sha && lastKept.get(l.sha) === l && live.has(l.sha) && !recovered.has(l.sha)) out.push(`work NOT restored: stash ${id} was made during this run on its branch and is kept, not dropped: ${l.reason}; it is not in the delivered change; restore it with: git stash apply ${l.sha}`);
     else if (l.k === "foreign" && l.sha && live.has(l.sha)) out.push(`a stash entry made during the run was left untouched because it was not made on this run's branch: ${id} (${l.subject}); if it holds this run's work, restore it with: git stash apply ${l.sha}`);

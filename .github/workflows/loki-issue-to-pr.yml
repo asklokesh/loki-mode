@@ -137,7 +137,7 @@ jobs:
           # --no-pr is required: this job's token is read-only and cannot push, open a PR or comment.
           loki "${GITHUB_REPOSITORY}#${ISSUE}" --no-pr || RC=$?
           echo "$RC" > "$OUT/rc"
-          # A PARTIAL (6), FAILED (1) or BUDGET_STOP (3) run still hands over what it has: the publish
+          # A NOT PROVEN (6), FAILED (1) or BUDGET_STOP (3) run still hands over what it has: the publish
           # job opens the pull request when there is a change and always reports on the issue.
           echo "loki exited $RC"
           exit 0

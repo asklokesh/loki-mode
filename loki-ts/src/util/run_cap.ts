@@ -87,7 +87,7 @@ export function yamlRunCapS(text: string): number | null {
 }
 /** RUN-DEADLINE (LOKI_RUN_DEADLINE_S, or `loki start --max-time <s>`): an outer wall-clock limit the run must finish inside (a CI job timeout, the bench's
  *  20-minute kill). When set, the run cap is fixed at the time left of it minus DEADLINE_MARGIN_S, never more than any other fixed cap, so every stage is
- *  budgeted inside it and the machine's soft cap seals the current diff (cap.hit, PARTIAL "time ran out") about a minute before the deadline instead of
+ *  budgeted inside it and the machine's soft cap seals the current diff (cap.hit, NOT PROVEN "time ran out") about a minute before the deadline instead of
  *  being killed with no receipt (dev4: all 4 cap kills ran a 3600 s budget under a 1200 s kill). Measured from this process's start. Unset: unchanged. */
 export const DEADLINE_MARGIN_S = 30, DEADLINE_MIN_CAP_S = 60;
 /** NO-DEFAULT-BUDGET: the user's time-limit flags (`--max-time` -> LOKI_RUN_DEADLINE_S, `--verify-max-time` -> LOKI_E10_VERIFY_MAX_S). A duration is whole
@@ -131,5 +131,5 @@ export function planOutOfRepo(runDir: string): { reason: string } | null {
 }
 /** FC-OUT-OF-REPO: the plan brief line that lets the planner declare it. */
 export const outOfRepoInstruction = (scopePath: string): string => `If the requested change has no target in this repository (for example the code lives in a hosted service or another repo), write {"files":[],"out_of_repo":"<one sentence why>"} to ${scopePath} and do not guess files.`;
-/** FC-NO-PUSH-UNVERIFIED: the one line printed when a run that is neither VERIFIED nor PARTIAL (a PARTIAL run opens a labelled draft PR) keeps its branch local. */
+/** FC-NO-PUSH-UNVERIFIED: the one line printed when a run that is neither VERIFIED nor NOT PROVEN (a NOT PROVEN run opens a labelled draft PR) keeps its branch local. */
 export const localBranchNote = (runId: string, verdict: string, repoDir: string): string => `loki: run ${runId} sealed ${verdict}, not verified: branch loki/${runId} stays local (not pushed); inspect it in ${repoDir}\n`;

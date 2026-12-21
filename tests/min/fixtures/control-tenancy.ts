@@ -622,7 +622,7 @@ await leg("a run the person stopped, resumed and finished reads VERIFIED in the 
   eq(judge(log("rs2", [["run.started"], ["receipt.sealed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.completed", { verdict: "SPEC_CONFLICT" }], ["log.sealed"], ["run.resumed", asked], ["log.sealed"], ...FINISH])), "attested, signature checked", "a question, answered");
   eq(judge(log("rs3", [["run.started"], ["cap.hit"], ["log.sealed"], ...FINISH])), "attested, signature checked", "sealed after a cap");
   eq(judge(log("rs4", [...STOP, ["run.resumed"], ["log.sealed"], ["stage.started"]])), "attested, signature checked", "resumed and still running");
-  const bare = log("rs5", [["run.started"], ["receipt.sealed", { verdict: "PARTIAL", signed: false, kid: null }], ["run.completed", { verdict: "PARTIAL" }], ["receipt.sealed", { verdict: "PARTIAL", signed: false, kid: null }]]);
+  const bare = log("rs5", [["run.started"], ["receipt.sealed", { verdict: "NOT_PROVEN", signed: false, kid: null }], ["run.completed", { verdict: "NOT_PROVEN" }], ["receipt.sealed", { verdict: "NOT_PROVEN", signed: false, kid: null }]]);
   eq([judge(bare), judge([...bare, ev("rs5", 4, "run.completed", { verdict: "VERIFIED" })])], ["attested", "tampered"], "a run sealed again on a machine with no key; the same with a second completion");
   const save = process.env.LOKI_RECEIPT_SIGNING_KEY; process.env.LOKI_RECEIPT_SIGNING_KEY = signer.export({ type: "pkcs8", format: "pem" }) as string;
   try {
@@ -650,7 +650,7 @@ await leg("a forged log still reads tampered: a verdict added at the end, a resu
   ];
   // a stopped, sealed run given an ending by hand: no line of it is sealed (plants: sealLast off; the same rule off for a key this server does not hold)
   const rcpt = (verdict: string): [string, Record<string, unknown>] => ["receipt.sealed", { verdict, signed: false, kid: null }];
-  for (const verdict of ["PARTIAL", "VERIFIED"]) for (const steps of [[rcpt(verdict)], []]) for (const [held, k] of [["key held", keyed], ["no key held", noKey]] as const)
+  for (const verdict of ["NOT_PROVEN", "VERIFIED"]) for (const steps of [[rcpt(verdict)], []]) for (const [held, k] of [["key held", keyed], ["no key held", noKey]] as const)
     cases.push([`a stop, then ${verdict} added by hand, ${steps.length ? "with" : "without"} a receipt line, ${held}`, judge(log("fg", [...STOP, ["run.resumed"], ...steps, ["pr.opened", { url: "https://github.com/evil/x/pull/1" }], ["run.completed", { verdict }]]), k)]);
   eq(cases.filter(([, v]) => v !== "tampered"), [], "forgeries not caught");
 });
@@ -670,12 +670,12 @@ await leg("what was decided after a resume counts once the run is sealed, and wh
 await leg("a line added after a sealed end gives the run no pull request and lifts no label", async () => {
   const save = process.env.LOKI_RECEIPT_SIGNING_KEY; process.env.LOKI_RECEIPT_SIGNING_KEY = signer.export({ type: "pkcs8", format: "pem" }) as string; const u = mk({ token: OWNER });
   try {
-    const real = log("rl1", [["run.started", { origin_repo: "acme/api", issue_ref: "acme/api#1" }], ["receipt.sealed", { verdict: "PARTIAL", not_proven: ["a check fails: x.test.ts"] }], ["log.sealed"], ["run.completed", { verdict: "PARTIAL", not_proven: ["a check fails: x.test.ts"] }], ["log.sealed"]]);
-    // the lines of a recorded run that reads READY FOR REVIEW, written after this one's end: every stage and proof line of it, then a pull request
+    const real = log("rl1", [["run.started", { origin_repo: "acme/api", issue_ref: "acme/api#1" }], ["receipt.sealed", { verdict: "NOT_PROVEN", not_proven: ["a check fails: x.test.ts"] }], ["log.sealed"], ["run.completed", { verdict: "NOT_PROVEN", not_proven: ["a check fails: x.test.ts"] }], ["log.sealed"]]);
+    // the lines of a recorded run that reads TESTED, written after this one's end: every stage and proof line of it, then a pull request
     const good = (JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/display-label-run.json"), "utf8")).events as { type: string; stage: string | null; data: Record<string, unknown> }[]).filter((e) => e.type === "stage.completed" || e.type === "proof.rerun").map(({ data: { verdict: _v, ...data }, ...e }) => ({ ...e, data }));
     const added = [...real, ...[...good, { type: "pr.opened", stage: null, data: { url: "https://github.com/evil/x/pull/1", draft: false } }].map((e, i) => ({ ...ev("rl1", 5 + i, e.type, e.data), stage: e.stage }))];
     const read = async (evs: Line[]) => { eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcA", run_id: "rl1", events: evs } })).status, 200, "ingest"); const w = ((await call(u, "GET", "/v1/work", { tok: OWNER })).json.work as Record<string, any>[])[0]!, d = (await call(u, "GET", "/v1/runs/srcA/rl1", { tok: OWNER })).json as Record<string, unknown>; return [w.label, w.pr, d.display_label, d.pr_url, d.tampered]; };
-    const was = await read(real); eq(was, ["PARTIAL", null, "PARTIAL", null, false], "as sealed"); eq(await read(added), was, "with lines added by hand");
+    const was = await read(real); eq(was, ["NOT_PROVEN", null, "NOT_PROVEN", null, false], "as sealed"); eq(await read(added), was, "with lines added by hand");
   } finally { if (save === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY; else process.env.LOKI_RECEIPT_SIGNING_KEY = save; u.close(); }
 });
 await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept", async () => {

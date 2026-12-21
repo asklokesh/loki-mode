@@ -280,6 +280,47 @@ case "$claims_out" in
     *) bad "${claims_out#NO }" ;;
 esac
 
+# Retired label words (issue 892). Labels follow definition version 1 (docs/PROOF-PASSPORT.md): VERIFIED, TESTED, NOT PROVEN, FAILED. The words they replaced
+# may stand only in the one reader of older records (loki-ts/src/engine10/types.ts RETIRED_LABELS and currentLabel) and in CHANGELOG.md, which keeps history. Every
+# other shipped file is read: code, docs, the plugin, the workflows. Benchmarks hold sealed records, tests hold old receipts on purpose. The plugin's old result
+# line is on the list too, and so is the name of the verify-pr route that is not part of version 1. Planted faults (each seen red, 2026-12-21): the old word for
+# NOT PROVEN in README.md; "Verified by" followed by the product name in packages/loki-seal/README.md; a second line with the old word in types.ts.
+retired_out="$(python3 -I - <<'PY'
+import re, subprocess
+OLD = re.compile(r"(?<![-\w])PARTIAL(?![-\w])|READY FOR REVIEW|Not [Vv]erified by Loki|Verified by Loki|base-test (?:route|rule)")
+SKIP = re.compile(r"^(CHANGELOG\.md$|benchmarks/|tests/|\.gitleaksignore$)|(^|/)(package-lock\.json|bun\.lock)$")
+READER = "loki-ts/src/engine10/types.ts"
+# a run outcome of the learning store, spelled as a Python or TypeScript constant; its value is lower case and it is no label
+OTHER = {"learning/emitter.py", "learning/signals.py", "learning/signals.ts"}
+files = [f for f in subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]).decode().split("\0") if f and not SKIP.search(f)]
+hits, reader, scanned = [], 0, 0
+for f in files:
+    try:
+        data = open(f, "rb").read()
+    except OSError:
+        continue
+    if b"\0" in data:
+        continue
+    scanned += 1
+    for n, line in enumerate(data.decode("utf-8", "replace").split("\n"), 1):
+        m = OLD.search(line)
+        if not m or f in OTHER:
+            continue
+        if f == READER and ("RETIRED_LABELS" in line or line.startswith(" *")):
+            reader += 1
+            continue
+        hits.append("%s:%d (%s)" % (f, n, m.group()))
+if reader == 0:
+    hits.append(READER + " (the reader of older records is gone)")
+print(("OK no shipped text uses a retired label word outside the reader of older records (%d files)" % scanned) if not hits
+      else "NO %d line(s) use a retired label word: %s" % (len(hits), " ".join(hits[:15])))
+PY
+)"
+case "$retired_out" in
+    "OK "*) ok "${retired_out#OK }" ;;
+    *) bad "${retired_out#NO }" ;;
+esac
+
 report_out="$(node -e '
 var c = require(process.argv[1]);
 var entries = [

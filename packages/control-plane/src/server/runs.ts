@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { readRunnerBaseId } from "../../../../loki-ts/src/e10ext/runner_report.ts";
 import { changeIdFor, conflictReasonOf, fold, partialCost } from "../../../../loki-ts/src/engine10/events.ts";
-import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
+import { currentLabel, RETIRED_LABELS, type EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
@@ -96,7 +96,7 @@ const reasonsOf = (j: string | null): string[] => { try { const x = JSON.parse(j
 
 export const parseRun = (r: typeof runs.$inferSelect) => ({
   source_id: r.sourceId, run_id: r.runId, origin_repo: r.originRepo, issue_ref: r.issueRef, task_source: r.taskSource,
-  group_id: r.groupId, unit_id: r.unitId, provider: r.provider, model: r.model, started_at: r.startedAt, ended_at: r.endedAt, verdict: r.verdict,
+  group_id: r.groupId, unit_id: r.unitId, provider: r.provider, model: r.model, started_at: r.startedAt, ended_at: r.endedAt, verdict: r.verdict === null ? null : currentLabel(r.verdict),
   pr_url: r.prUrl, pr_draft: r.prDraft === null ? null : r.prDraft === 1,
   cost_usd: r.costUsd, partial_usd: r.partialUsd, measured_sessions: r.measuredSessions, total_sessions: r.totalSessions, token_sessions: r.tokenSessions,
   input_tokens: r.inputTokens, output_tokens: r.outputTokens, cache_read_tokens: r.cacheReadTokens, cache_creation_tokens: r.cacheCreationTokens,
@@ -153,12 +153,12 @@ export function fullTitleOf(d: Record<string, unknown> | undefined | null): stri
 /** #760 F2: the event types the display label reads (hold_labels.ts displayFactsOf). */
 export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened", "run.completed", "run.resumed", "log.sealed"];
 /** What the display label is read from: the run's lines up to the seal of its end, so a line added afterwards never lifts a label. The advice on an item moves no label. */
-export const displayFacts = (evs: readonly EventEnvelope[]): ReturnType<typeof displayFactsOf> => ({ ...displayFactsOf(sealedPrefix(evs), null, "PARTIAL"), advice: adviceFromEvents(evs) });
-/** #760 F2: the display label of a finished run, from its events only (this server never reads a receipt by a path an event names). Only a PARTIAL
- *  verdict is looked at: one indexed query per PARTIAL row of a page (at most 200 a request, whatever the total). Display only: no filter, bucket or
+export const displayFacts = (evs: readonly EventEnvelope[]): ReturnType<typeof displayFactsOf> => ({ ...displayFactsOf(sealedPrefix(evs), null, "NOT_PROVEN"), advice: adviceFromEvents(evs) });
+/** #760 F2: the display label of a finished run, from its events only (this server never reads a receipt by a path an event names). Only a NOT PROVEN
+ *  verdict is looked at: one indexed query per NOT PROVEN row of a page (at most 200 a request, whatever the total). Display only: no filter, bucket or
  *  gate reads it. A failure gives the verdict itself, never an error. */
 export function displayFor(db: Db, sourceId: string, runId: string, verdict: string | null, evs?: EventEnvelope[]): { display_label: string | null; display_reason: string | null; holds: { kind: string; raw: string }[] | null } {
-  if (verdict !== "PARTIAL") return { display_label: verdict, display_reason: null, holds: null };
+  if (verdict !== "NOT_PROVEN") return { display_label: verdict, display_reason: null, holds: null };
   try {
     const list = evs ?? db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), inArray(events.type, DISPLAY_TYPES))).orderBy(asc(events.seq)).all()
       .map((r) => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope);
@@ -166,7 +166,7 @@ export function displayFor(db: Db, sourceId: string, runId: string, verdict: str
     // Hub: the items that hold the label, read the way the decisions and checks routes read them (holdingItems), so the work list and the run page
     // group and count the same items. Kind and raw line only (the raw line capped), the list needs nothing else.
     const sealed = sealedPrefix(list).findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
-    const plain = facts.notProven.map((l) => plainHold(l, { verdict: "PARTIAL", heldByKinds: heldByKindsOf(sealed) }));
+    const plain = facts.notProven.map((l) => plainHold(l, { verdict: "NOT_PROVEN", heldByKinds: heldByKindsOf(sealed) }));
     return { display_label: d.label, display_reason: d.reason, holds: holdingItems(plain, d.items).map((i) => ({ kind: i.kind, raw: i.raw.slice(0, 400) })) };
   } catch (e) { process.stderr.write(`control-plane: display label for ${runId} not computed: ${(e as Error).message}\n`); return { display_label: verdict, display_reason: null, holds: null }; }
 }
@@ -227,7 +227,8 @@ const verdictFilter = (v: string | undefined) => {
   if (v === "UNVERIFIED") return and(eq(runs.tampered, 0), sql`${runs.verdict} is not null`, sql`coalesce(${runs.attested}, 0) != 1`);
   if (SUCCESS_VERDICTS.has(v)) return and(eq(runs.verdict, v), eq(runs.tampered, 0), eq(runs.attested, 1), eq(runs.sigChecked, 1));
   if (v.endsWith(SIG_SUFFIX) && SUCCESS_VERDICTS.has(v.slice(0, -SIG_SUFFIX.length))) return and(eq(runs.verdict, v.slice(0, -SIG_SUFFIX.length)), eq(runs.tampered, 0), eq(runs.attested, 1), sql`coalesce(${runs.sigChecked}, 0) != 1`);
-  return and(eq(runs.verdict, v), eq(runs.tampered, 0), eq(runs.attested, 1));
+  const words = [v, ...Object.entries(RETIRED_LABELS).filter(([, now]) => now === v).map(([old]) => old)]; // a run an older Loki sent is stored under its own word
+  return and(inArray(runs.verdict, words), eq(runs.tampered, 0), eq(runs.attested, 1));
 };
 
 const RECOMPUTE_CHUNK = 200;

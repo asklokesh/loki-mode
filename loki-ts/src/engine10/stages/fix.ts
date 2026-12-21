@@ -1,5 +1,5 @@
 // E-17: Fix rounds (ENGINE.md 4, 16). One fix round is one provider session: the fixed rules, the task, the failing tests with their first error lines and the diff of the files the run changed (no plan, repo map or file list, so the session does not reread the repo). The machine loops [Fix -> Fast verify], calling this stage
-// again after each failure; MAX_FIX_ROUNDS caps rounds itself (a 3rd call is a no-op stage.skipped, moving to Seal/PARTIAL). Depends on session.ts/verify.ts only through types.ts shapes.
+// again after each failure; MAX_FIX_ROUNDS caps rounds itself (a 3rd call is a no-op stage.skipped, moving to Seal/NOT PROVEN). Depends on session.ts/verify.ts only through types.ts shapes.
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { FINISH_LINE, fixedRules } from "../../e10ext/context.ts";
 import { routedFix, routerActive } from "../../runner/router/unit_model.ts"; import { roleModel } from "../../util/claude_model.ts";
 import { cascadeDowngrade, escalationModel } from "../sizing.ts";

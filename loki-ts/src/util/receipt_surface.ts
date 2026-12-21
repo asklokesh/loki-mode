@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Passport } from "./receipt_bundle.ts"; import { quoteSafe } from "../engine10/hold_labels.ts"; import { signedLine } from "../engine10/pr_body.ts";
 
 export interface ReceiptCommentInput {
-  /** The label a person sees where it differs from the signed outcome ("READY FOR REVIEW"); absent when they are the same. */
+  /** The label a person sees where it differs from the signed outcome ("TESTED"); absent when they are the same. */
   display?: string | null;
   verdict: string;
   draft: boolean;

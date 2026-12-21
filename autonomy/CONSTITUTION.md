@@ -198,7 +198,7 @@ Main Worktree (orchestrator)
 ## Quality Gates
 
 Note: what Loki 10 actually runs (verify checks, the proof road, cross-review,
-seal, deep verify) and what decides VERIFIED, PARTIAL or FAILED is in
+seal, deep verify) and what decides VERIFIED, NOT PROVEN or FAILED is in
 `skills/quality-gates.md`, the source of truth. The list below is an
 aspirational SDLC taxonomy for work done by hand; Loki 10 does not run it as
 numbered gates.

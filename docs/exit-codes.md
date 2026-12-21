@@ -8,7 +8,7 @@ nonzero on failure) and you should not build a gate on anything finer.
 
 **Severity rises with the code.** `[ $rc -ge 2 ]` means "worse than the
 level-1 outcome" for every command on this page except the `loki start` run
-outcome ladder, where 6 (PARTIAL) is a milder result than 3, 4 and 5 and the
+outcome ladder, where 6 (NOT PROVEN) is a milder result than 3, 4 and 5 and the
 only safe test is `[ $rc -eq 0 ]` for "verified". Elsewhere, a bigger number is
 never better news.
 
@@ -37,7 +37,7 @@ into the durable contract further down.
 
 ### Run outcomes (engine10, the default engine)
 
-`loki start` on the default engine ends in exactly one outcome and exits with the code below. PARTIAL (the work is done but not fully proven) has its own code so a CI gate can tell it from FAILED. `[ $rc -eq 0 ]` is still the only safe test for "verified".
+`loki start` on the default engine ends in exactly one outcome and exits with the code below. NOT PROVEN (the work is done but not fully proven) has its own code so a CI gate can tell it from FAILED. `[ $rc -eq 0 ]` is still the only safe test for "verified".
 
 | Code | Outcome | Meaning |
 |---|---|---|
@@ -47,7 +47,7 @@ into the durable contract further down.
 | 3 | BUDGET_STOP | A cost or time cap ended the run |
 | 4 | BLOCKED | Contradictory spec (SPEC_CONFLICT) |
 | 5 | STALLED | A fix round left the same failures, so fixing stopped |
-| 6 | PARTIAL, READY FOR REVIEW | Done, with things left. READY FOR REVIEW: everything asked for is proven and only a few items wait for a person |
+| 6 | NOT PROVEN, TESTED | Done, with things left. TESTED: every line asked for has a check that passed, and only a few items wait for a person |
 | 130 | CANCELLED (printed as Stopped) | SIGINT or SIGTERM during a run (143 for SIGTERM) |
 
 The run prints the outcome on its `Outcome:` line, then four lines: what is done, what is left, whose turn it is and the one next step. The same
@@ -62,7 +62,7 @@ Written for a Kubernetes Job, an ECS task, or a systemd unit that has to decide
 whether retrying is worth anything. The distinction it draws is **will running
 this again produce a different result**.
 
-With `LOKI_DURABLE_STATE=1` a run that ends FAILED, PARTIAL, BUDGET_STOP,
+With `LOKI_DURABLE_STATE=1` a run that ends FAILED, NOT PROVEN, BUDGET_STOP,
 BLOCKED (spec conflict) or STALLED exits **20** instead of 1, 6, 3, 4 or 5
 (`exitCodeOf`, `loki-ts/src/engine10/output.ts`); VERIFIED and
 ALREADY_SATISFIED still exit 0, and a signal cancel (130, or 143 for SIGTERM)
@@ -71,7 +71,7 @@ keeps its code.
 | Code | Meaning | Should the platform retry? |
 |---|---|---|
 | 0 | VERIFIED or ALREADY_SATISFIED | No. It is done. |
-| 20 | FAILED, PARTIAL, BUDGET_STOP, BLOCKED or STALLED | **No.** The same inputs end the same way; a retry only spends money to arrive here again. |
+| 20 | FAILED, NOT PROVEN, BUDGET_STOP, BLOCKED or STALLED | **No.** The same inputs end the same way; a retry only spends money to arrive here again. |
 | 130, 143 | Cancelled by a signal | Your call: a person or the platform stopped it. |
 | any other nonzero | Crash (SIGKILL, eviction, node loss) | Yes. |
 
@@ -92,7 +92,7 @@ immediately instead of burning `backoffLimit`. Requires Kubernetes 1.31+.
 | 3 | The diff weakened the tests (a skip marker added in a test file, a test runner config changed, or an existing test file deleted or renamed). The receipt headline is NOT VERIFIED and names what was weakened, for example `NOT VERIFIED (tests weakened: skip added in sum.test.js)` |
 | 2 | Not a git repository (engine10 preflight, before any spend), or a missing provider CLI |
 | 64 | Usage error: no task description, or an unknown leading `--option` (from 11.5.0; before that it was taken as task text and started a paid run) |
-| other nonzero | The run itself failed; this code is passed through unchanged (a 6 means PARTIAL, see the `loki start` run outcomes table) |
+| other nonzero | The run itself failed; this code is passed through unchanged (a 6 means NOT PROVEN, see the `loki start` run outcomes table) |
 
 `loki quick` has no `--json` flag; its structured result is `loki status --json`.
 

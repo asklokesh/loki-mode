@@ -19,12 +19,12 @@
 #
 # Knobs (tests only): FV_ONLY=<row> runs one row and never prints the count line; FV_PLANT_ENV="VAR=value ..." is added to that
 # row's run (planted defects). scripts/release.sh strips both.
-# Planted defect (measured 2026-12-10): add "K9:G4" back to GAPS; FV_ONLY=K9 then prints "FAIL: gap closed: K9 now reads PARTIAL held by
+# Planted defect (measured 2026-12-10): add "K9:G4" back to GAPS; FV_ONLY=K9 then prints "FAIL: gap closed: K9 now reads NOT PROVEN held by
 # no agent-independent proof" and exits 1.
 #
 # Measured by hand one row at a time on 2026-12-10 (FV_ONLY, source tree at 58709888f plus this file): C1 VERIFIED (9s), C2 VERIFIED
-# (10s), K1 VERIFIED with no hold (10s, also with LOKI_E10_LEAN_SYMBOL_HOLD=0; the plan traced PARTIAL through the lean symbol gap),
-# K9 PARTIAL held by "no agent-independent proof" (6s). Every other label is TRACED from code (plan section c), not measured: the whole
+# (10s), K1 VERIFIED with no hold (10s, also with LOKI_E10_LEAN_SYMBOL_HOLD=0; the plan traced NOT PROVEN through the lean symbol gap),
+# K9 NOT PROVEN held by "no agent-independent proof" (6s). Every other label is TRACED from code (plan section c), not measured: the whole
 # set has not been run once. C3 (2026-12-17, release A lane 1) is C2 with proof steps that read multiply off the module and print what they got, so the base
 # failure is a printed value, not a missing export: with C2 (a named import of the function the task asks for, whose base failure is a start failure that
 # HIDDEN-START must leave counted) the two correct shapes of a road L proof both read VERIFIED.

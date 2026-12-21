@@ -27,7 +27,7 @@
 #              0 sessions and no new run, prints the prior run id, its reason, `loki answer` and --fresh, and records a
 #              run.replayed event; --fresh, a changed task and a changed base sha each run the full pipeline.
 #   unit:      split history (SC, SC, AS, SC) never replays; ALREADY_SATISFIED replays (exit 0) only after 2 unanimous
-#              runs; PARTIAL, FAILED, an altered receipt and a changed task, base, loki_version or provider never replay;
+#              runs; NOT PROVEN, FAILED, an altered receipt and a changed task, base, loki_version or provider never replay;
 #              a 40-file VERIFIED run's exemplar stays within 2048 bytes.
 #   example:   a near-duplicate task (>= 3 shared identifier keywords AND Jaccard >= 0.5) gets exactly one worked-example
 #              block within 1200 bytes and the exemplar's files in Relevant files (brief bytes with and without printed);
@@ -38,7 +38,7 @@
 #              unrelated task gets no decision; the cap, the fence (one closing tag, secrets redacted) and a corrupt or
 #              unwritable store (empty block, exit 0) hold; `graph ask` works with the switch off; with it off (default) the
 #              brief has no block and no graph.json is written.
-#   weakened:  a run whose existing test lost an assertion is PARTIAL and writes the edited-existing-test lesson; the next
+#   weakened:  a run whose existing test lost an assertion is NOT PROVEN and writes the edited-existing-test lesson; the next
 #              related run carries it in its brief and its use tag is marked recurred.
 #   setup:     (repo card, e10ext/repomemory.ts) a setup stored from a run whose change fixed something the setup needs: on the
 #              clean base Loki's own run of it stops; the one small edit that gets it through is found by trying each stored
@@ -152,7 +152,7 @@ run_engine() {
     RID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
 }
 outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
-# The signed verdict: a PARTIAL whose only holds are items for a person prints READY FOR REVIEW on the console (hold_labels.ts).
+# The signed verdict: a NOT PROVEN whose only holds are items for a person prints TESTED on the console (hold_labels.ts).
 verdict() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$REPO/.loki/runs/$RID/receipt.json" 2>/dev/null; }
 dump() { printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
 # lq <python expression over L (the run lessons list)>
@@ -204,7 +204,7 @@ injb="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d[
 [ "${injb%% *}" = "$(block "$PROMPTS.implement0" | wc -c | tr -d ' ')" ] && [ "${injb#* }" -ge 2 ] && ok "related: lessons-injected.json records $injb (run-lesson bytes, ids) matching the brief" || bad "related: lessons-injected.json '$injb' vs block $(block "$PROMPTS.implement0" | wc -c | tr -d ' ') bytes"
 echo "    run 2 ($RID2): implement brief $(impl_bytes) bytes (same task with no history: $BEFORE bytes), run-lessons block $(block "$PROMPTS.implement0" | wc -c | tr -d ' ') bytes"
 [ "$(block "$PROMPTS.implement0" | wc -c)" -le 400 ] && ok "cap: run 2's injected run-lessons block is within 400 bytes" || bad "cap: run 2's run-lessons block is over 400 bytes"
-[ "$(outcome)" = "PARTIAL" ] && ok "merge: run 2 ends PARTIAL after its fix round (its weakened test caps it)" || { bad "merge: run 2 outcome is '$(outcome)', not PARTIAL"; dump; }
+[ "$(outcome)" = "NOT_PROVEN" ] && ok "merge: run 2 ends NOT PROVEN after its fix round (its weakened test caps it)" || { bad "merge: run 2 outcome is '$(outcome)', not NOT PROVEN"; dump; }
 [ "$(lq 'sum(1 for l in L if l["category"]=="edited-existing-test")')" = "1" ] && ok "merge: one edited-existing-test lesson, not a duplicate" || bad "merge: edited-existing-test lessons: $(lq 'sum(1 for l in L if l["category"]=="edited-existing-test")')"
 [ "$(lq '[len(l["subs"]) for l in L if l["category"]=="edited-existing-test"]')" = "[2]" ] && ok "merge: it holds two sub-lessons (runs 1 and 2)" || bad "merge: sub-lessons: $(lq '[len(l["subs"]) for l in L if l["category"]=="edited-existing-test"]')"
 CF='[l for l in L if l["category"]=="check-failed" and "calc.test.ts" in l["text"]]'
@@ -359,7 +359,7 @@ console.log("unit SC x1 changed loki_version ->", show(L.knownVerdict(d, key({ v
 console.log("unit SC x1 changed provider ->", show(L.knownVerdict(d, key({ provider: "opencode" }))));
 d = repo("as"); seal(d, "ALREADY_SATISFIED"); console.log("unit AS x1 ->", show(L.knownVerdict(d, key())));
 seal(d, "ALREADY_SATISFIED"); console.log("unit AS x2 ->", show(L.knownVerdict(d, key())));
-d = repo("partial"); for (let i = 0; i < 3; i++) seal(d, "PARTIAL"); console.log("unit PARTIAL x3 ->", show(L.knownVerdict(d, key())));
+d = repo("partial"); for (let i = 0; i < 3; i++) seal(d, "NOT_PROVEN"); console.log("unit NOT_PROVEN x3 ->", show(L.knownVerdict(d, key())));
 d = repo("failed"); for (let i = 0; i < 3; i++) seal(d, "FAILED"); console.log("unit FAILED x3 ->", show(L.knownVerdict(d, key())));
 d = repo("altered"); const ar = seal(d, "SPEC_CONFLICT"), rp = join(d, ".loki", "runs", ar, "receipt.json");
 fs.writeFileSync(rp, fs.readFileSync(rp, "utf8").replace("hosted service", "hosted servicf")); console.log("unit altered receipt ->", show(L.knownVerdict(d, key())));
@@ -389,7 +389,7 @@ has "unit: a changed loki_version does not replay" "$U" "unit SC x1 changed loki
 has "unit: a changed provider does not replay" "$U" "unit SC x1 changed provider -> full pipeline"
 has "unit: one ALREADY_SATISFIED does not replay" "$U" "unit AS x1 -> full pipeline"
 has "unit: two unanimous ALREADY_SATISFIED replay" "$U" "unit AS x2 -> ALREADY_SATISFIED x2"
-has "unit: PARTIAL never replays" "$U" "unit PARTIAL x3 -> full pipeline"
+has "unit: NOT_PROVEN never replays" "$U" "unit NOT_PROVEN x3 -> full pipeline"
 has "unit: FAILED never replays" "$U" "unit FAILED x3 -> full pipeline"
 has "unit: an altered receipt never replays" "$U" "unit altered receipt -> full pipeline"
 has "unit: ALREADY_SATISFIED replay exits 0, --fresh runs the pipeline" "$U" "unit replay AS x2 exit -> 0 | --fresh -> full pipeline"
@@ -446,12 +446,12 @@ lst="$(cd "$REPO" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" memory lessons 
 has "example: loki memory lessons shows the exemplar" "$lst" "worked example: "
 has "example: loki memory lessons shows the replay key" "$lst" "replay key: task "
 
-# weakened test: a run whose existing test lost an assertion is capped PARTIAL, writes the edited-existing-test lesson, and the next
+# weakened test: a run whose existing test lost an assertion is capped NOT PROVEN, writes the edited-existing-test lesson, and the next
 # related run carries that lesson in its brief and its use tag is marked recurred (a fixture with no failing check, so no check-failed lesson outranks it).
 new_repo "$T/repo-weak"
 TASK_W="add a divide(a, b) function to calc.ts"
 run_engine 30 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0
-[ "$(verdict)" = "PARTIAL" ] && ok "weakened: run 1 is capped PARTIAL" || { bad "weakened: run 1 verdict is '$(verdict)', not PARTIAL"; dump; }
+[ "$(verdict)" = "NOT_PROVEN" ] && ok "weakened: run 1 is capped NOT_PROVEN" || { bad "weakened: run 1 verdict is '$(verdict)', not NOT PROVEN"; dump; }
 has "weakened: run 1 wrote an edited-existing-test lesson naming calc.test.ts" "$(lq '[(l["category"], l["files"]) for l in L]')" "('edited-existing-test', ['calc.test.ts'])"
 RIDW1="$RID"
 run_engine 31 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0

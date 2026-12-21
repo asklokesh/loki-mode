@@ -13,7 +13,7 @@ export const effectiveVerdict = (r: { verdict: string | null; tampered: boolean;
   return r.verdict;
 };
 
-export type Verdict = "VERIFIED" | "PARTIAL" | "FAILED" | "SPEC_CONFLICT" | string;
+export type Verdict = "VERIFIED" | "NOT_PROVEN" | "FAILED" | "SPEC_CONFLICT" | string;
 
 export interface RunRow {
   source_id: string;
@@ -52,7 +52,7 @@ export interface RunRow {
   sig_checked?: boolean;
   integrity_reasons?: string[];
   effective_verdict?: string | null;
-  /** #760 F2: the display label of a finished run (READY FOR REVIEW for a PARTIAL receipt that only needs a person to check a few items) and its one-clause reason. Display only. */
+  /** #760 F2: the display label of a finished run (TESTED for a NOT PROVEN receipt that only needs a person to check a few items) and its one-clause reason. Display only. */
   display_label?: string | null;
   display_reason?: string | null;
   // Live view: status is "running" until run.completed arrives. Optional so older captures still type-check.
@@ -379,7 +379,7 @@ export interface WorkPr { url: string; state: "merged" | "open" | "closed" | nul
 export interface WorkItem {
   id: string; change_id?: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null;
   folder?: string; // as RunRow.folder
-  /** The items that hold a PARTIAL latest attempt's label (kind and raw line, the server's holdingItems); null on any other label or an older server. */
+  /** The items that hold a NOT PROVEN latest attempt's label (kind and raw line, the server's holdingItems); null on any other label or an older server. */
   holds?: HoldRef[] | null;
   /** The list it is on, decided by the server (routes/work.ts waitingOf); waiting says on what and why in one sentence, null when it waits on nobody; ack is who marked the newest attempt as seen. */
   bucket: Exclude<WorkBucket, "all">; waiting?: { on: string; why: string } | null; ack?: { by: string; at: string } | null; pr?: WorkPr | null; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
@@ -469,7 +469,7 @@ export async function forgetRunner(id: string): Promise<{ ok: true; forgotten: s
   return (await res.json()) as { ok: true; forgotten: string };
 }
 
-// ---- Decisions on a finished run (server routes/decisions.ts). A person decides each item that holds READY FOR REVIEW, then marks the pull request ready. ----
+// ---- Decisions on a finished run (server routes/decisions.ts). A person decides each item that holds TESTED, then marks the pull request ready. ----
 const runPath = (source: string, run: string, tail: string): string => `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/${tail}`;
 export type Decision = "fair" | "not_fair";
 /** One item that holds the label on the run's current receipt, with its latest decision on that receipt (null: not decided on this receipt). */
@@ -477,7 +477,7 @@ export interface DecisionItem { id: string; kind: string; plain: string; file: s
 /** One recorded decision, newest first. stale: it applied to an earlier receipt than the run's current one. */
 export interface DecisionRecord { id: number; item_id: string; item_kind: string; item_file: string | null; decision: Decision; note: string | null; by: string; at: string; receipt_sha256: string; stale: boolean }
 export interface ReadyRecord { by: string; at: string; pr_url: string; head_sha: string; comment_posted: boolean; status_set: boolean }
-/** GET /v1/runs/:source/:run/decisions. decidable: finished, labelled READY FOR REVIEW, with a sealed receipt. */
+/** GET /v1/runs/:source/:run/decisions. decidable: finished, labelled TESTED, with a sealed receipt. */
 export interface RunDecisions { source_id: string; run_id: string; display_label: string | null; decidable: boolean; receipt_sha256: string | null; pr_url: string | null; items: DecisionItem[]; all_fair: boolean; decisions: DecisionRecord[]; ready: ReadyRecord | null }
 export const getDecisions = (source: string, run: string): Promise<RunDecisions> => get<RunDecisions>(runPath(source, run, "decisions"));
 /** The retry route's request the server returns with a not_fair decision. note_carried is false: the retry starts the same issue or task again and reads no note. */
