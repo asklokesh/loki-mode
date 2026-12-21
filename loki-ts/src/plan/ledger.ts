@@ -221,6 +221,7 @@ export interface ProgramState {
   complete: boolean; // the planner answered complete
   uncovered?: readonly string[]; // inventoried old-system files no goal line names and none excluded with a reason
   stopped?: string | null; // why the program stopped early (no progress, the user's cap, cancelled), else null
+  joint_holds?: readonly string[]; // several repositories: what holds their composite statement (util/composite_seal.ts programHolds), so the goal never reads higher than it
   nothingToCompare?: boolean; // no existing code to keep (an empty inventory): the oracle rule does not apply and the account says so
 }
 /** The program's label, with exact labels only (never a prefix: "VERIFIED (not merged)" is not VERIFIED). VERIFIED needs all of: at least one
@@ -257,6 +258,7 @@ export function programOutcome(s: ProgramState, planUsd: readonly (number | null
   else if ((s.closing.outcome !== "VERIFIED" && s.closing.outcome !== "ALREADY_SATISFIED") || !s.closing.integrated) caps.push(`closing part ${s.closing.id}: ${labelWords(oneLine(s.closing.outcome))}${s.closing.integrated ? "" : ", not on one integrated tree"}`);
   if (!s.complete) caps.push("the planner has not answered complete");
   if (s.stopped) caps.push(`stopped: ${oneLine(s.stopped)}`);
+  if (caps.length === 0) caps.push(...(s.joint_holds ?? []).map(oneLine));
   const proven = s.parts.some(verified) || s.acceptance.some((l) => l.state === "proven" && !!l.proven_by);
   const outcome = caps.length === 0 ? "VERIFIED" : proven ? "NOT_PROVEN" : "FAILED";
   const account = s.parts.filter((p) => !p.closing && p.id !== s.closing?.id && !verified(p)).map((p) => `${p.id} (wave ${p.wave}): ${oneLine(p.outcome)}${p.superseded_by ? `, superseded by ${p.superseded_by}` : ""}, receipt ${p.receipt ?? "none"}`);

@@ -14,7 +14,7 @@ import { labelWords } from "../engine10/output.ts";
 import { currentLabel, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import * as co from "../knowledge/change_order.ts";
 import { ownersOf, type Edge } from "../knowledge/edges.ts";
-import { programCompositeLines, sealProgramComposite, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
+import { programCompositeLines, programHolds, sealProgramComposite, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { confirmRequested, issueAcceptance } from "../util/intent_card.ts";
 import { trustedKeys } from "../util/receipt_record.ts";
@@ -770,6 +770,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           for (const c of all) { const t = c.tipOf(); if (g(c.intWt, ["reset", "-q", "--hard", t]) === "" && g(c.intWt, ["rev-parse", "HEAD"]) !== t) throw new Error(`the integration worktree${c.name ? ` of ${c.name}` : ""} cannot be put at ${t.slice(0, 12)}`); }
           const tip = tipOf(), baseTip = bases.get(home) ?? "";
           wave = await closeOnFinal(o.repoDir, intWt, p, n, { reprove, runCheck, install: async (tree) => { await landDeps(tree, tree, [], `close-${n}`).catch(() => []); } }, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x: R.ProgramPart) => cOf(x).intWt, nameOf: (x: R.ProgramPart) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined);
+          if (all.length > 1) p.rec.calls = co.joinCalls(p.rec.calls ?? [], await co.programCalls(intWt, all.flatMap((c) => (c.name && co.contractOf(c.name) === null ? [{ name: c.name, path: c.intWt }] : [])), env).catch(() => []));
           const at = new Date().toISOString();
           for (const c of all) { const st = c.st(), b0 = bases.get(c) ?? ""; st.label_on = { base: b0 || null, tree: c.tipOf(), at }; }
           rg.writeProgram(p.path, p.rec);
@@ -940,7 +941,9 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   // The program reads complete on disk only after every pull request url was written: each push writes its url (complete still false), and complete
   // is written last, below. A crash between leaves a running program that a bare start continues; push-pr then finds the open pull requests.
   const { state, oracleNote } = await programStateOf(o.repoDir, progRef, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt, ...(a.where ? { where: a.where } : {}), ...(a.completing ? { complete: true } : {}) });
-  const res = programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec), rec = p.rec;
+  const rec = p.rec, others = Object.entries(rec.repos ?? {}), joint = others.length > 0 ? programStatement(o.repoDir, p, a.progId, o.goal, repoAccount(o.repoDir, rec, "")) : null;
+  if (joint) state.joint_holds = programHolds(joint.statement);
+  const res = programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec);
   const secsSince = rec.first_opened ? (Date.now() - Date.parse(rec.first_opened)) / 1000 : 0;
   const origin = readOriginUrl(o.repoDir), g = (a: string[]): string => { try { return safeGit(o.repoDir, a).trim(); } catch { return ""; } };
   const lb = rec.label_on ?? null, baseNow = rec.base_branch ? g(["rev-parse", "--verify", "-q", `refs/heads/${rec.base_branch}^{commit}`]) : "", tipNow = g(["rev-parse", "--verify", "-q", progRef]);
@@ -963,9 +966,8 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   ];
   // Fleet lane 10: several repositories. No merge across repositories is atomic, so the label is one line per repository (its own lines on its own final
   // tree) plus the overall Outcome above, and the account says in what order the pull requests should be merged (a repository another depends on first).
-  const others = Object.entries(rec.repos ?? {}), multi = others.length > 0 ? repoAccount(o.repoDir, rec, res.outcome) : null;
+  const multi = joint ? repoAccount(o.repoDir, rec, res.outcome) : null;
   if (multi) L.push(...multi.lines);
-  const joint = multi ? programStatement(o.repoDir, p, a.progId, o.goal, multi) : null;
   if (joint) L.push(...joint.lines, `  Signed: ${relPath(o.repoDir, joint.file)} (check it with: loki verify ${shq(relPath(o.repoDir, joint.file))})`);
   const inBody = joint ? ["### Composite statement", "", "One statement covers every pull request of this goal.", "", ...joint.lines.map((l) => `- ${l.trim()}`), "", "<details><summary>The signed statement</summary>", "", "```json", JSON.stringify(joint.statement, null, 2), "```", "", "</details>", ""].join("\n") : "";
   // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
@@ -1010,7 +1012,7 @@ function repoAccount(repoDir: string, rec: R.ProgramRecord, overall: string, pat
     const tip = (() => { try { return r.branch ? safeGit(r.path, ["rev-parse", "--verify", "-q", `refs/heads/${r.branch}`]).trim() : ""; } catch { return ""; } })(), lb = r.label_on;
     return `  ${show(n)}: ${r.branch ?? "(no branch)"}${tip ? ` at ${tip.slice(0, 12)}` : ""}${n === "." || !paths ? "" : ` in ${r.path}`}; ${lb ? `label on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${r.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}` : "not labelled"}: ${labels[n] = label(n, !!lb && !!tip && lb.tree === tip)}`;
   }), `Merge order: ${order.map(show).join(", then ")} (no merge across repositories is atomic; merge and deploy each pull request only after the ones before it; roll back in the other direction)`,
-    `Overall: ${overall}${overall === "VERIFIED" ? " (every repository's lines proven on its final tree, and every line that needs several repositories proven with them side by side)" : ""}`];
+    `Overall: ${labelWords(overall)}${overall === "VERIFIED" ? " (every repository's lines proven on its final tree, and every line that needs several repositories proven with them side by side)" : ""}`];
   return { lines, order, labels };
 }
 /** The signed composite statement of a program over several repositories (util/composite_seal.ts), in a folder of its own beside the record with a copy of

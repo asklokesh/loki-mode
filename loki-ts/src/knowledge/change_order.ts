@@ -3,7 +3,7 @@
 // leaves no repository broken while the others catch up. Deploys follow the same order and a rollback goes back through it.
 // Expanding and contracting one repository are two steps with the callers between them, so the contract part lands on a branch and a pull request of its
 // own, made from the first one: `<repository>~contract` in the program's record.
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename } from "node:path";
 import { edgesBetween, readTraces, type Edge, type RepoRef } from "./edges.ts";
 
@@ -37,14 +37,27 @@ export async function programCalls(home: string, others: readonly { name: string
     let name = basename(r.path);
     while (own.has(name)) name += "+";
     own.set(name, r.name);
-    refs.push({ name, dir: r.path });
+    refs.push({ name, dir: realpathSync(r.path) }); // as the knowledge layer keeps it
   }
   const { openLayer } = await import("./knowledge.ts");
   const layer = await openLayer(env, { create: false }).catch(() => null);
   const file = layer?.k.store.sources().find((s) => typeof s.config.traces === "string" && refs.some((r) => r.dir === s.location))?.config.traces as string | undefined;
   layer?.close();
-  const traces = file && existsSync(file) ? { calls: readTraces(file), file: basename(file) } : null;
-  return edgesBetween(refs, traces).map((e) => ({ ...e, from: own.get(e.from)!, to: own.get(e.to)! }));
+  return edgesBetween(refs, file ? tracesIn(file) : null).map((e) => ({ ...e, from: own.get(e.from)!, to: own.get(e.to)! }));
+}
+/** The calls of a traces file; none when it is gone or damaged, so the calls the manifests declare still count. */
+function tracesIn(file: string): { calls: ReturnType<typeof readTraces>; file: string } | null {
+  try {
+    return { calls: readTraces(file), file: basename(file) };
+  } catch {
+    return null;
+  }
+}
+/** The calls read before the work together with those the final trees declare: a dependency the program itself added counts too. */
+export function joinCalls(before: readonly Edge[], after: readonly Edge[]): Edge[] {
+  const key = (e: Edge): string => `${e.from}\0${e.to}\0${e.kind}\0${e.name}`;
+  const known = new Set(before.map(key));
+  return [...before, ...after.filter((e) => !known.has(key(e)))];
 }
 
 export interface OrderedPart {
@@ -107,6 +120,8 @@ export function orderParts(given: readonly OrderedPart[], calls: readonly Edge[]
   }
   const waits: Ordered["waits"] = [];
   for (const p of parts.filter((x) => x.phase === "contract")) {
+    const early = parts.filter((x) => (x.phase === "migrate" || (x.repo === p.repo && x.phase === "expand")) && !reaches(byId, p.id, x.id));
+    if (early.length > 0) waits.push({ id: p.id, why: `it removes the old interface, and the plan makes ${early.map((x) => x.id).join(" and ")} wait for it` });
     const callers = [...new Set(calls.filter((c) => c.to === p.repo && c.from !== p.repo).map((c) => c.from))];
     const left = callers.filter((r) => !parts.some((x) => x.repo === r && x.phase === "migrate") && !earlier.some((x) => x.repo === r && x.phase === "migrate" && x.landed));
     if (left.length === 0) continue;

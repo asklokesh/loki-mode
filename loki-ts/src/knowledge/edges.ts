@@ -256,7 +256,7 @@ const OWNER_FILES = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 const ownerRe = (pattern: string): RegExp => {
   const anchored = pattern.startsWith("/") || pattern.slice(0, -1).includes("/");
   const body = pattern.replace(/^\//, "").replace(/\/$/, "/**").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\0/g, ".*");
-  return new RegExp(`${anchored ? "^" : "(^|/)"}${body}(/.*)?$`);
+  return new RegExp(`${anchored ? "^" : "(^|/)"}${body}${pattern.endsWith("/*") ? "" : "(/.*)?"}$`); // docs/* is the files in docs, not those in its folders
 };
 /** Who owns a path (or the whole repository): the last CODEOWNERS line that matches, as the code host reads it, else the catalogue's owner. */
 export function ownersOf(dir: string, path: string | null = null, catalogueOwner: string | null = null): Owner[] {

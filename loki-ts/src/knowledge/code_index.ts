@@ -5,6 +5,7 @@ import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { redactSecrets, stripInvisible } from "../util/redact.ts";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
 import { declaredBy, type Declared } from "./edges.ts";
 import { parseSymbol, readScip } from "./scip.ts";
@@ -176,7 +177,7 @@ export class CodeIndex {
     return this.rows("select distinct source_id, path, line, pkg, name from occurrences where source_id in ($IDS) and name = ? and def = 1 order by source_id, path, line limit ?", ids, name, limit);
   }
 
-  /** Every place, in every repository given, that refers to a symbol of this name: the same package and the same declaration, wherever it is used. */
+  /** Every place, in every repository given, that refers to a symbol of this name. Two packages may each have one: a row says which it means. */
   references(ids: readonly string[], name: string, limit: number): Hit[] {
     return this.rows("select distinct source_id, path, line, pkg, name from occurrences where source_id in ($IDS) and name = ? and def = 0 order by pkg, source_id, path, line limit ?", ids, name, limit);
   }
@@ -205,15 +206,17 @@ function gitGrep(dir: string, args: string[]): string[] {
     return []; // git grep exits 1 when nothing matches
   }
 }
+/** One line of code as an answer shows it: a credential somebody committed is not passed on. */
+const shown = (line: string): string => redactSecrets(stripInvisible(line)).trim().slice(0, 200);
 function grepHit(sourceId: string, line: string, name: string, match: Hit["match"], pkg: string): Hit[] {
   const m = /^(.+?):(\d+):(.*)$/.exec(line);
-  return m ? [{ source_id: sourceId, path: m[1]!, line: Number(m[2]), pkg, name, match, snippet: m[3]!.trim().slice(0, 200) }] : [];
+  return m ? [{ source_id: sourceId, path: m[1]!, line: Number(m[2]), pkg, name, match, snippet: shown(m[3]!) }] : [];
 }
 function zoektHits(sourceId: string, out: string, query: string): Hit[] {
   return out.split("\n").filter(Boolean).flatMap((l) => {
     const f = JSON.parse(l) as { FileName: string; LineMatches?: { Line: string; LineNumber: number; FileName?: boolean }[] };
     return (f.LineMatches ?? []).filter((x) => !x.FileName).map((x): Hit => ({
-      source_id: sourceId, path: f.FileName, line: x.LineNumber, pkg: "", name: query, match: "text", snippet: Buffer.from(x.Line, "base64").toString("utf8").trim().slice(0, 200),
+      source_id: sourceId, path: f.FileName, line: x.LineNumber, pkg: "", name: query, match: "text", snippet: shown(Buffer.from(x.Line, "base64").toString("utf8")),
     }));
   });
 }

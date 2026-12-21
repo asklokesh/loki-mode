@@ -324,8 +324,9 @@ deploy the set for you: run `loki deploy` in each repository, in that order.
 
 ## What Loki knows across repositories
 
-Connect what your work touches, once. Nothing is read until you do, and
-everything stays on this machine.
+Connect what your work touches, once. Nothing is read until you do, and what is
+read is kept on this machine; the lines a run's brief needs go to the model with
+the rest of the brief.
 
 ```
 loki knowledge add ~/code/api                 a checkout: symbols, references, text, owners, decision records
@@ -349,14 +350,18 @@ and Confluence use the settings of the ticket intake (`JIRA_BASE_URL`,
 src/rate.ts#rate` ties a sentence to code. When that file changes the fact is
 stale, before it is used again; `loki knowledge sync` reads it again, and it is
 current only if the cited code is the same or you say so with `loki knowledge
-confirm`. A rule with `--check "<command>"` is retired when the command fails.
+confirm`. A rule with `--check "<command>"` is retired when the command fails; after a new
+commit it is not used until a sync has run the command there.
 `loki knowledge drift` lists documents that name code that is gone or newer
 than the document.
 
 **Rights come from the source.** Each source keeps a snapshot of who can read
 it, from the source's own permission calls, good for 24 hours (`--ttl`). A
 question is refused while a snapshot is older than that; `loki knowledge sync`
-takes a new one and `loki knowledge report` lists what changed. When a source
+takes a new one and `loki knowledge report` lists what changed. Nothing syncs by
+itself: until you sync, a run goes on without this block and its record says why.
+A later GitHub sync reads only what changed there; `--full` also drops what was
+deleted. When a source
 will not say who else can read something, only your own account can. Every
 question is in the Hub's audit log. `--as github:someone` shows what that
 account would be told.
@@ -373,7 +378,7 @@ claude mcp add loki-knowledge -- loki knowledge mcp
 
 `loki knowledge check` counts the two ways this could go wrong, on planted
 cases: a stale fact served as true, and an item served to someone who may not
-read it. On this release: 0 of 8 and 0 of 12.
+read it. On this release: 0 of 10 and 0 of 12.
 
 ## Small changes: loki edit
 

@@ -78,7 +78,7 @@ export function composeComposite(runDir: string, rh: RecHash, toolchain: Toolcha
 }
 /** Verify side for composite.json. Null problem means the composite body checks out against disk; `verdict` is the recomputed (capped) outcome. */
 export async function verifyComposite(receiptPath: string, receipt: Record<string, unknown>, rh: RecHash, verifyOne: VerifyOne, deps: VerifyDeps = {}): Promise<{ problem: { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null; verdict: string }> {
-  if (receipt["schema"] === PROGRAM_COMPOSITE_SCHEMA) return verifyProgramComposite(receiptPath, receipt);
+  if (receipt["schema"] === PROGRAM_COMPOSITE_SCHEMA) return verifyProgramComposite(receiptPath, receipt, rh);
   const runDir = dirname(receiptPath);
   const signed = isObj(receipt["verification"]) && typeof receipt["verification"]["jwt"] === "string";
   const bad = (reason: string): { problem: { verdict: "TAMPERED"; reason: string }; verdict: string } => ({ problem: { verdict: "TAMPERED", reason: `composite: ${reason}` }, verdict: "FAILED" });
@@ -181,6 +181,7 @@ export function programHolds(c: Pick<ProgramComposite, "steps" | "calls" | "inte
   const out = c.steps.filter((s) => s.label !== "VERIFIED").map((s) => `${s.title} is ${labelWords(s.label)}`);
   if (c.steps.length === 0) out.push("no repository was changed");
   for (const s of c.steps) if (s.proofs.length === 0) out.push(`${s.title} has no proof of its own`);
+  for (const s of c.steps) for (const p of s.proofs) if (p.verdict !== "VERIFIED") out.push(`the proof of part ${p.part} in ${s.title} is ${typeof p.verdict === "string" ? labelWords(p.verdict) : "not judged"}`);
   for (const t of c.interface_tests) if (!t.passed) out.push(`${t.line} did not pass with ${t.needs.join(" and ")} side by side`);
   const changed = new Set(c.steps.map((s) => s.name));
   const covered = (e: { from: string; to: string }): boolean => c.interface_tests.some((t) => t.needs.includes(e.from) && t.needs.includes(e.to));
@@ -198,10 +199,14 @@ export function sealProgramComposite(body: Omit<ProgramComposite, "schema" | "ve
   const sig = signReceipt(body.run_id, hash);
   return { ...full, composite_sha256: hash, verification: { jwt: sig.jwt, kid: sig.kid } };
 }
-function verifyProgramComposite(path: string, receipt: Record<string, unknown>): { problem: { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null; verdict: string } {
+const programShapeOk = (c: ProgramComposite): boolean =>
+  Array.isArray(c.steps) && Array.isArray(c.calls) && Array.isArray(c.interface_tests) && Array.isArray(c.rollback_order) &&
+  c.steps.every((s) => isObj(s) && Array.isArray(s.owners) && Array.isArray(s.proofs) && s.proofs.every((p) => isObj(p) && typeof p.receipt === "string" && relOk(p.receipt))) &&
+  c.calls.every((e) => isObj(e)) && c.interface_tests.every((t) => isObj(t) && Array.isArray(t.needs));
+function verifyProgramComposite(path: string, receipt: Record<string, unknown>, rh: RecHash): { problem: { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null; verdict: string } {
   const c = receipt as unknown as ProgramComposite;
   const bad = (reason: string) => ({ problem: { verdict: "TAMPERED" as const, reason: `composite: ${reason}` }, verdict: "FAILED" });
-  if (!Array.isArray(c.steps) || !Array.isArray(c.calls) || !Array.isArray(c.interface_tests) || !c.steps.every((s) => isObj(s) && Array.isArray(s.proofs))) return bad("body malformed");
+  if (!programShapeOk(c)) return bad("body malformed");
   const expect = programVerdict(c);
   if (c.verdict !== expect) return bad(`recorded verdict ${text(c.verdict, 20)} differs from its own rows (${expect})`);
   let missing = 0;
@@ -214,6 +219,9 @@ function verifyProgramComposite(path: string, receipt: Record<string, unknown>):
       continue;
     }
     if (sha(bytes) !== p.receipt_sha256) return bad(`the receipt of part ${text(p.part, 80)} does not match its recorded hash (swapped or edited)`);
+    const own = readJson(join(dirname(path), p.receipt));
+    if (!isObj(own) || own["verdict"] !== p.verdict) return bad(`the receipt of part ${text(p.part, 80)} does not say ${text(p.verdict, 20)}`);
+    if (jsonTooDeep(own) || (own["receipt_sha256"] !== undefined && rh(own) !== own["receipt_sha256"])) return bad(`the receipt of part ${text(p.part, 80)} does not recompute to its own hash`);
   }
   return { problem: missing > 0 ? { verdict: "UNCHECKED", reason: `composite: ${missing} of the receipts it names ${missing === 1 ? "is" : "are"} not on this machine` } : null, verdict: expect };
 }

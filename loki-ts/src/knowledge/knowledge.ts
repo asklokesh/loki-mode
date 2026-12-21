@@ -2,12 +2,13 @@
 // and routes (packages/control-plane routes/knowledge.ts) and a run's brief all go through this class, so the permission check, the audit row and the
 // stale marks happen in one place and cannot be skipped by one caller.
 import { accessSync, constants, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { knowledgeOn } from "../util/knowledge.ts";
 import { defaultGh } from "../util/pr_lessons.ts";
 import { taskKeywords } from "../util/relevance.ts";
 import { parseRemote } from "../util/repo_record.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
+import { safeGit } from "../util/safe_git.ts";
 import type { FetchFn } from "../features/tracker_intake.ts";
 import type { GhExec } from "../integrations/github.ts";
 import { allowedSources, KnowledgeRefusal, ME, type Allowed, type Who } from "./access.ts";
@@ -19,7 +20,7 @@ import { NoAccess, type Reading } from "./connectors.ts";
 import { driftReport, type Drift } from "./drift.ts";
 import { declaredBy, edgesBetween, ownersOf, readTraces, type Edge, type Owner } from "./edges.ts";
 import { CLOSE_TAG, factsBlock, headOf, importCommitted, importDecisions, markStale, OPEN_TAG, reread, runCheck, sourceWords, type CheckRunner, type Reread } from "./facts.ts";
-import { INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
+import { INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, SOURCE_KEY, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
 
 export const FIND = ["symbol", "references", "text", "facts"] as const;
 export type Find = (typeof FIND)[number];
@@ -134,7 +135,8 @@ export class Knowledge {
   private async syncRemote(source: SourceRow, full: boolean): Promise<SyncResult> {
     const ttl = typeof source.config.ttl_s === "number" ? { ttl_s: source.config.ttl_s } : {};
     const started = this.store.now().toISOString();
-    const since = full || !this.store.snapshot(source.id) ? null : source.synced_at;
+    const lost = !(this.store.snapshot(source.id)?.access[SOURCE_KEY] ?? []).some((l) => l.length > 0); // never read, or emptied when this account lost it
+    const since = full || lost ? null : source.synced_at;
     let reading: Reading;
     try {
       reading = await this.read(source, since);
@@ -310,7 +312,8 @@ export class Knowledge {
    *  "" when the repository is not connected, nothing matches, or the read was refused. */
   brief(repoDir: string, task: string, who: Who = ME): string {
     const dir = realpathSync(resolve(repoDir));
-    const here = this.store.sources().find((s) => s.kind === "code" && s.location === dir);
+    const main = mainCheckout(dir);
+    const here = this.store.sources().find((s) => s.kind === "code" && (s.location === dir || s.location === main));
     if (!here) return "";
     const lines = this.recorded(`brief: ${task.slice(0, 200)}`, who, undefined, (allowed) => {
       const code = allowed.filter((a) => a.source.kind === "code");
@@ -327,6 +330,16 @@ export class Knowledge {
       return { value: out, rows: out.length };
     });
     return factsBlock(lines, BRIEF_BYTES);
+  }
+}
+
+/** The checkout a linked worktree belongs to: a run on an issue, and each part of a larger goal, works in one of its own. */
+function mainCheckout(dir: string): string | null {
+  try {
+    const common = realpathSync(resolve(dir, safeGit(dir, ["rev-parse", "--git-common-dir"]).trim()));
+    return basename(common) === ".git" ? dirname(common) : null;
+  } catch {
+    return null;
   }
 }
 

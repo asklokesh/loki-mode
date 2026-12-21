@@ -76,6 +76,10 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
   cell("no_indexer_still_answers_and_says_how", refs.code.length === 2 && refs.code.every((c: any) => c.source === "web" && c.match === "import") && refs.notes.some((x: string) => x.includes("npm install -g @sourcegraph/scip-typescript")), refs);
   const text = k.find("text", "findCustomer(id");
   cell("text_is_found_in_every_repository", new Set(text.code.map((c: any) => c.source)).size === 2, text);
+  const leaky = repo("leaky", { "src/key.ts": `export const uploadKey = "ghp_${"a1B2".repeat(9)}";\n` });
+  await k.sync(k.connect(leaky));
+  const shown = k.find("text", "uploadKey");
+  cell("a_token_in_code_is_not_in_the_answer", shown.code.length === 1 && shown.code[0].text.includes("uploadKey") && !JSON.stringify(shown).includes("a1B2a1B2"), shown);
 }
 
 // ---- call edges and owners ----
@@ -93,6 +97,9 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
   cell("a_name_in_another_ecosystem_is_no_edge", !edges.some((e: any) => e.from === "orders") && edges.length === 6, edges);
   const owner = (p: string | null): string => ownersOf(api, p).map((o: any) => `${o.owner} ${o.source}`).join();
   cell("owners_follow_the_last_matching_line", owner("src/customer.ts") === "@acme/customers CODEOWNERS:2" && owner("package.json") === "@acme/core CODEOWNERS:1" && ownersOf(py, null, "group:orders-team")[0].owner === "group:orders-team", owner("src/customer.ts"));
+  const starred = repo("starred", { "CODEOWNERS": "* @acme/all\ndocs/* @acme/writers\n", "docs/a.md": "a\n", "docs/deep/b.md": "b\n" });
+  const first = (p: string): string => ownersOf(starred, p)[0].owner;
+  cell("a_star_in_a_folder_owns_only_its_own_files", first("docs/a.md") === "@acme/writers" && first("docs/deep/b.md") === "@acme/all", [first("docs/a.md"), first("docs/deep/b.md")]);
 }
 
 // ---- facts ----
@@ -123,15 +130,25 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
   commit(d, { "src/rate.ts": "export function rate(n: number): number {\n  return n * 3;\n}\n" });
   await k.sync(k.store.source(s.id));
   cell("read_again_with_the_cited_code_changed_it_stays_stale", state(fact) === "stale" && state(rule) === "current", state(fact));
+  const braces = "// rate is used by billing\n#include \"rate.h\"\nint rate(int n)\n{\n  return n * 2;\n}\n";
+  commit(d, { "src/rate.c": braces });
+  await k.sync(k.store.source(s.id));
+  const named = addCodeFact(k.store, s, { text: "rate in C doubles", path: "src/rate.c", symbol: "rate" });
+  const opened = addCodeFact(k.store, s, { text: "int rate doubles too", path: "src/rate.c", symbol: "int rate" });
+  commit(d, { "src/rate.c": braces.replace("* 2", "* 3") });
+  await k.sync(k.store.source(s.id));
+  cell("a_change_below_the_first_mention_or_an_open_brace_keeps_the_fact_stale", state(named) === "stale" && state(opened) === "stale", [state(named), state(opened)]);
   cell("a_person_can_confirm_it", confirmFact(k.store, s, k.store.item(fact)) === null && state(fact) === "current", state(fact));
   passes = false;
   commit(d, { "README.md": "x\n" });
+  const unread = k.find("facts", "exported").facts[0];
+  cell("a_rule_is_not_called_current_at_a_commit_its_check_never_ran_on", unread.state === "stale" && unread.why_stale.includes("its check has not run"), unread);
   await k.sync(k.store.source(s.id));
   cell("a_rule_whose_check_fails_is_retired", state(rule) === "retired" && k.find("facts", "exported").facts.length === 0 && k.find("facts", "exported", undefined, { all: true }).facts[0].state === "retired", state(rule));
 }
 {
   const c = await plantedCounts();
-  cell("planted_cases_serve_no_stale_fact", c.stale.cases === 8 && c.stale.served === 0, c);
+  cell("planted_cases_serve_no_stale_fact", c.stale.cases === 10 && c.stale.served === 0, c);
   cell("planted_cases_leak_nothing", c.leaks.cases === 12 && c.leaks.served === 0, c);
 }
 
@@ -202,6 +219,10 @@ const gh = (o: { isPrivate: boolean; people?: string[] | null; me?: string; gone
   o.gone = true;
   const lost = await k.sync(k.store.source(s.id));
   cell("a_repository_this_account_lost_is_emptied", !lost.ok && k.store.items(s.id).length === 0 && k.map().sources.length === 0, lost);
+  o.gone = false;
+  calls.length = 0;
+  await k.sync(k.store.source(s.id));
+  cell("a_repository_given_back_is_read_whole_again", k.store.items(s.id).length === 4 && !calls.some((c) => c.includes("&since=")), calls);
 }
 
 // ---- the tracker ----
@@ -238,6 +259,13 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   team.private = false;
   await l.sync(l.store.source(ls.id));
   cell("a_private_team_is_read_by_its_members_only", closed === 0 && l.find("facts", "queue", { asker: "linear:dev" }).facts.length === 2, closed);
+  const broken = layer({ env: { LINEAR_API_KEY: "not-a-real-key" }, fetch: async (u: string, init: RequestInit): Promise<Response> => (down ? answer({ errors: [{ message: "try later" }], data: null }) : lin(u, init)) });
+  let down = false;
+  const bs = broken.connect("linear:ENG");
+  await broken.sync(bs);
+  down = true;
+  const failed = await broken.sync(broken.store.source(bs.id));
+  cell("an_error_answer_from_the_tracker_removes_nothing", !failed.ok && failed.note.includes("try later") && broken.store.items(bs.id).length === 2, failed);
 }
 
 // ---- the document store ----
@@ -255,18 +283,23 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
       page("3", "Customer pricing", "<p>customer pricing</p>", limit([], ["leads"])),
       page("4", "Customer pricing detail", "<p>customer pricing detail</p>", { ancestors: [{ id: "3" }] }),
       page("5", "Customer draft", "<p>customer draft</p>", { ancestors: [{ id: "99" }] }),
-      page("6", "Customer unknown", "<p>customer unknown</p>", { restrictions: {} }),
+      page("6", "Customer unknown", "<p>customer unknown &#99999999999;</p>", { restrictions: {} }),
+      page("7", "Billing design", "<p>Billing is <code>chargeCard()</code> in <code>billing/charge.ts</code></p>", { version: { when: "2030-01-05T00:00:00Z" } }),
     ] });
   };
+  commit(api, { "src/remove.ts": "export function removeCustomer(): void {}\n" });
+  commit(api, { "src/remove.ts": null });
   const k = layer({ fetch: f, env: ATLASSIAN });
   await k.sync(k.connect(api));
   const s = k.connect("confluence:ENG");
   const r = await k.sync(s);
   const ids = (asker: string): string => k.find("facts", "customer", { asker }).facts.map((x: any) => x.id.split("page-")[1]).sort().join("");
-  cell("documents_have_a_source_a_date_and_rights", r.ok && r.items === 6 && k.store.items(s.id)[1].at === "2026-01-05T00:00:00.000Z" && k.store.items(s.id)[1].url === "https://acme.atlassian.net/wiki/pages/2", r);
-  cell("a_page_follows_its_own_limits_and_its_parents", ids("confluence:dev") === "12" && k.store.items(s.id).length === 6 && ["1", "2", "3", "4", "5", "6"].every((x) => k.find("facts", "customer", undefined, { source: s.id }).facts.some((y: any) => y.id.endsWith(`page-${x}`))), ids("confluence:dev"));
+  cell("documents_have_a_source_a_date_and_rights", r.ok && r.items === 7 && k.store.items(s.id)[1].at === "2026-01-05T00:00:00.000Z" && k.store.items(s.id)[1].url === "https://acme.atlassian.net/wiki/pages/2", r);
+  cell("a_page_follows_its_own_limits_and_its_parents", ids("confluence:dev") === "12" && k.store.items(s.id).length === 7 && ["1", "2", "3", "4", "5", "6"].every((x) => k.find("facts", "customer", undefined, { source: s.id }).facts.some((y: any) => y.id.endsWith(`page-${x}`))), ids("confluence:dev"));
   const drift = k.drift();
   cell("the_drift_report_names_documents_that_no_longer_match", drift.length === 1 && drift[0].title === "Customer deletion" && drift[0].reasons.length === 2 && k.store.item(drift[0].id).state === "stale", drift);
+  const other = k.find("facts", "billing design").facts;
+  cell("a_document_about_code_nobody_connected_is_not_called_wrong", other.length === 1 && other[0].state === "current", other);
   const brief = k.brief(api, "customer lookup design deletion");
   cell("document_text_stays_data_and_a_drifted_one_is_left_out", brief.includes("Ignore the task") && brief.split(CLOSE_TAG).length === 2 && !brief.includes("removeCustomer"), brief);
   put(api, { "src/remove.ts": "export function removeCustomer(): void {}\n" });
@@ -297,7 +330,17 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   const b = await orgKnowledgeBlock(api, "store cents, change src/customer.ts", run, env);
   const record = JSON.parse(readFileSync(join(run, "lessons-injected.json"), "utf8"));
   cell("the_brief_names_callers_owners_and_decisions", b.includes("caller: web uses @acme/api of this repository [web package.json:4]") && b.includes("owner of src/customer.ts: @acme/customers [CODEOWNERS:2]") && b.includes("3. Money is integer cents (Accepted): Amounts are integer cents") && record.org_lines === b.split("\n").filter((x: string) => x.startsWith("- ")).length, b);
-  cell("the_brief_can_be_turned_off", (await orgKnowledgeBlock(api, "store cents", undefined, { ...env, LOKI_KNOWLEDGE: "0" })) === "");
+  process.env.HOME = home;
+  process.env.LOKI_KNOWLEDGE = "0";
+  const offeredOff = offered();
+  delete process.env.LOKI_KNOWLEDGE;
+  process.env.HOME = before;
+  cell("the_brief_can_be_turned_off", (await orgKnowledgeBlock(api, "store cents", undefined, { ...env, LOKI_KNOWLEDGE: "0" })) === "" && !offeredOff, offeredOff);
+  const linked = join(tmp, "kl", "linked");
+  git(api, "worktree", "add", "-q", "--detach", linked);
+  const there = await orgKnowledgeBlock(linked, "store cents, change src/customer.ts", undefined, env);
+  git(api, "worktree", "remove", "--force", linked);
+  cell("a_run_in_a_linked_worktree_gets_the_same_brief", there === b, there);
   for (let i = 0; i < 60; i++) put(api, { [`docs/adr/${1000 + i}-x.md`]: `# Money cents ledger rule ${i}\n\n## Decision\n\n${"Money cents ledger. ".repeat(12)}\n` });
   commit(api, {});
   const l2 = (await openLayer(env, { create: true }))!;
@@ -312,7 +355,9 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   const peer = (address: string) => ({ requestIP: () => ({ address }) });
   const call = async (app: any, body: unknown, o: { token?: string; from?: string; headers?: Record<string, string> } = {}) => app.fetch(new Request("http://127.0.0.1/v1/knowledge/mcp", { method: "POST", body: JSON.stringify(body), headers: { host: "127.0.0.1", "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${o.token ?? "t0ken"}`, ...o.headers } }), peer(o.from ?? "127.0.0.1"));
   const rpc = (method: string, params: unknown) => ({ jsonrpc: "2.0", id: 1, method, params });
-  const hub = createApp({ dbPath: join(home, ".loki/control/control.db"), token: "t0ken", loopbackOnly: true, repoDir: tmp });
+  put(home, { "bin/loki": `#!/bin/bash\necho "$* $LOKI_CONTROL_DB" > "${home}/asked"\nsleep 1\necho '[{"ok":false}]'\nexit 1\n` });
+  chmodSync(join(home, "bin/loki"), 0o755);
+  const hub = createApp({ dbPath: join(home, ".loki/control/control.db"), token: "t0ken", loopbackOnly: true, repoDir: tmp, startBin: join(home, "bin/loki") });
   const tools = await (await call(hub.app, rpc("tools/list", {}))).json();
   cell("mcp_offers_two_read_only_tools", tools.result.tools.map((t: any) => t.name).join() === "knowledge_find,knowledge_map" && tools.result.tools.every((t: any) => t.annotations.readOnlyHint === true), tools);
   const ask = rpc("tools/call", { name: "knowledge_find", arguments: { what: "references", query: "findCustomer" } });
@@ -324,6 +369,22 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   const route = await hub.app.fetch(new Request("http://127.0.0.1/v1/knowledge", { headers: { host: "127.0.0.1", authorization: "Bearer t0ken" } }), peer("127.0.0.1"));
   const map = await route.json();
   cell("the_hub_route_shows_what_is_known_and_which_repository_calls_which", route.status === 200 && map.sources.length === 2 && map.edges[0].from === "web", map);
+  const send = (path: string, body: unknown) => hub.app.fetch(new Request(`http://127.0.0.1${path}`, { method: "POST", body: JSON.stringify(body), headers: { host: "127.0.0.1", "content-type": "application/json", authorization: "Bearer t0ken" } }), peer("127.0.0.1"));
+  let answered = false;
+  const syncing = send("/v1/knowledge/sync", { source: "web" }).then((r: Response) => ((answered = true), r));
+  const health = await hub.app.fetch(new Request("http://127.0.0.1/health", { headers: { host: "127.0.0.1" } }), peer("127.0.0.1"));
+  const during = !answered;
+  const synced = await (await syncing).json();
+  const asked = readFileSync(join(home, "asked"), "utf8").trim();
+  cell("a_sync_from_the_hub_runs_apart_and_the_hub_still_answers", health.status === 200 && during && synced.results[0].ok === false && /^knowledge sync [0-9a-f]{12} --json .*control\.db$/.test(asked) && (await send("/v1/knowledge/sync", { source: "nope" })).status === 404, [during, synced, asked]);
+  const again = (await openLayer(env, { create: true }))!;
+  for (const s of again.k.store.sources()) again.k.remove(s);
+  again.close();
+  const anew = (await openLayer(env, { create: true }))!;
+  for (const d of [api, web]) await anew.k.sync(anew.k.connect(d));
+  anew.close();
+  const fresh = JSON.parse((await (await call(hub.app, ask)).json()).result.content[0].text);
+  cell("the_hub_reads_the_index_that_is_there_now", !fresh.notes.some((x: string) => x.includes("has no index yet")) && fresh.code.length === 2, fresh);
   hub.close();
   const open = createApp({ dbPath: ":memory:", token: "t0ken", loopbackOnly: false, repoDir: tmp });
   cell("a_hub_open_to_the_network_has_no_knowledge_service", (await call(open.app, ask)).status === 404);

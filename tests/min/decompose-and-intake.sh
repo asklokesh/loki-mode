@@ -3754,6 +3754,7 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const run3 = async (n, lines, more = {}) => { const A = repo("app" + n), W2 = repo("web" + n), L = repo("lib" + n); pkg(L, "@acme/lib", []); pkg(W2, "@acme/web", ["@acme/lib"]); pkg(A, "@acme/app", ["@acme/lib", "@acme/web"]);
     const goal = "replace the old lookup " + n, web = "web" + n, lib = "lib" + n, r3 = mkRunner();
     const slices = [S("c", { repo: lib, phase: "contract", lines: ["L4"], needs: [web, ".", lib] }), S("m", { phase: "migrate", lines: ["L3"], needs: [".", lib, ...(more.noweb ? [] : [web])] }), ...(more.noweb ? [] : [S("w", { repo: web, phase: "migrate", lines: ["L2"], needs: [web, lib] })]), S("x", { repo: lib, phase: "expand", lines: ["L1"], depends_on: ["m"] })];
+    if (more.alone) for (const s of slices) delete s.needs;
     const plan = mkPlan([W(slices, { goal_lines: lines(lib) }), DONE, DONE, DONE, DONE]);
     const r = await go(A, goal, plan, r3, { repos: [W2, L] }), q = rec(A, goal), cdir = rg.programRecordPath(A, goal).replace(/\.json$/, ".composite"), st = JSON.parse(fs.readFileSync(cdir + "/composite.json", "utf8"));
     return { A, W2, L, r, q, r3, plan, st, cdir, web, lib }; };
@@ -3771,8 +3772,17 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   f.push("CHO4 " + [bad.r.rc, bad.st.verdict, bad.st.steps.map((s) => s.name + "=" + s.label).join(","), /^  Held: L2 did not pass with lib72 and web72 side by side$/m.test(bad.r.out), /^Outcome: +NOT PROVEN/m.test(bad.r.out)].join(" "));
   const left = await run3("73", (lib) => ["the new lookup is there", "nobody migrates web", "app uses it needs x.txt in " + lib, "the old lookup is gone"], { noweb: true });
   f.push("CHO5 " + [left.r3.calls.map((c) => c.id).join("+"), part(left.q, "c").state, /it removes an interface that web73 \(package\.json:1\) still uses; no part has migrated it$/.test(part(left.q, "c").note), left.st.verdict, left.q.repos["lib73~contract"] === undefined].join(" "));
-  const cs = await import(ROOT + "/loki-ts/src/util/composite_seal.ts"), step = (name) => ({ name, title: name, label: "VERIFIED", proofs: [{}] }), call = [{ from: "web", to: "lib", name: "@acme/lib" }];
-  f.push("CHO6 " + [cs.programVerdict({ steps: [step("lib"), step("web")], calls: call, interface_tests: [] }), cs.programVerdict({ steps: [step("lib"), step("web")], calls: call, interface_tests: [{ line: "L1", needs: ["web", "lib"], passed: true }] }), cs.programVerdict({ steps: [step("lib")], calls: call, interface_tests: [] })].join(" ")); }
+  const cs = await import(ROOT + "/loki-ts/src/util/composite_seal.ts"), step = (name) => ({ name, title: name, label: "VERIFIED", proofs: [{ part: "p", verdict: "VERIFIED" }] }), call = [{ from: "web", to: "lib", name: "@acme/lib" }];
+  f.push("CHO6 " + [cs.programVerdict({ steps: [step("lib"), step("web")], calls: call, interface_tests: [] }), cs.programVerdict({ steps: [step("lib"), step("web")], calls: call, interface_tests: [{ line: "L1", needs: ["web", "lib"], passed: true }] }), cs.programVerdict({ steps: [step("lib")], calls: call, interface_tests: [] }), cs.programVerdict({ steps: [{ ...step("lib"), proofs: [{ part: "p", verdict: "FAILED" }] }], calls: [], interface_tests: [] })].join(" "));
+  const alone = await run3("74", () => ["the new lookup is there", "web uses it", "app uses it", "the old lookup is gone"], { alone: true });
+  f.push("CHO7 " + [alone.r.rc, alone.st.verdict, /^Outcome: +NOT PROVEN/m.test(alone.r.out), /^Overall: NOT PROVEN/m.test(alone.r.out), /^Reason: +no check ran with \S+ and \S+ side by side/m.test(alone.r.out), (alone.r.out.match(/\(draft; pushed\)/g) || []).length].join(" "));
+  const co = await import(ROOT + "/loki-ts/src/knowledge/change_order.ts"), P = (id, repo, phase, depends_on = []) => ({ id, repo, phase, depends_on }), uses = [{ from: "web", to: "lib", kind: "package", name: "@acme/lib", path: "package.json", line: 1 }];
+  const turned = co.orderParts([P("c", "lib", "contract"), P("n", "lib", null, ["c"]), P("m", "web", "migrate", ["n"])], uses);
+  const kl = await import(ROOT + "/loki-ts/src/knowledge/knowledge.ts"), home = { ...process.env, HOME: D + "/khome" }, traces = D + "/traces.json"; fs.writeFileSync(traces, "[]");
+  const layer = await kl.openLayer(home, { create: true }); layer.k.connect(alone.L, { traces }); layer.close(); fs.writeFileSync(traces, "{ damaged");
+  const still = await co.programCalls(alone.A, [{ name: "web", path: alone.W2 }, { name: "lib", path: alone.L }], home).catch((e) => String(e));
+  const out = ok.cdir + "/outside.json", { composite_sha256: _h, verification: _v, ...body } = ok.st, moved = { ...body, steps: body.steps.map((s) => ({ ...s, proofs: s.proofs.map((q) => ({ ...q, receipt: "../" + q.receipt })) })) }; fs.writeFileSync(out, JSON.stringify({ ...moved, composite_sha256: cs.compositeHash(moved), verification: _v }));
+  f.push("CHO8 " + [turned.waits.map((w) => w.id + ":" + /makes m wait for it/.test(w.why)).join(","), Array.isArray(still) && still.some((e) => e.from === "web" && e.to === "lib"), co.joinCalls(uses, [...uses, { ...uses[0], to: "api" }]).length, (await vc.verifyReceipt(out)).reasons[0]].join(" ")); }
 
 for (const l of f) console.log(l);
 process.exit(0);
@@ -3826,13 +3836,16 @@ grep -qxF 'MPR9 true true lib [".","lib"] true' <<< "$MP2" \
 mp2is() { grep -qxF "$1" <<< "$MP2" && ok "$2" || bad "${1%% *}: $(grep "^${1%% *} " <<< "$MP2" || printf '%s' "$MP2" | tail -5)"; }
 # Plants, each seen red and put back: change_order.ts orderParts returns the parts as given (CHO1); plan/integrate.ts closeOnFinal checks a caller only with the
 # old interface still there (CHO2, CHO4); composite_seal.ts verifyProgramComposite skips the receipt hashes (CHO3); programHolds ignores the interface tests
-# (CHO4) or the calls no check covers (CHO6); orderParts never holds a contract part (CHO5).
+# (CHO4) or the calls no check covers (CHO6); orderParts never holds a contract part (CHO5); plan/driver.ts programAccount leaves joint_holds out (CHO7);
+# orderParts without the early check, tracesIn without its catch, programShapeOk without relOk (CHO8).
 mp2is 'CHO1 0 x+w+m+c true true lib71>web71>.>lib71~contract lib71~contract>.>web71>lib71' "change order CHO1: a library and two callers planned backwards run expand, migrate (the caller others call first), contract; the planner was told the calls and owners; the old interface goes on a branch of its own; the rollback order is the deploy order turned around"
 mp2is 'CHO2 VERIFIED true L2:true,L3:true,L4:true,L5:true,L6:true,L7:true true 4 true true' "change order CHO2: each step has its own proof and owner, each caller passed with and without the old interface, one pull request per repository and a draft for the contract step"
 mp2is 'CHO3 VERIFIED TAMPERED TAMPERED true' "change order CHO3: one signed statement covers every pull request and is in each body; a changed label or a swapped receipt is found"
 mp2is 'CHO4 6 NOT_PROVEN lib72=VERIFIED,web72=NOT_PROVEN,.=VERIFIED,lib72~contract=VERIFIED true true' "change order CHO4: one caller that breaks once the old interface is gone holds the statement"
 mp2is 'CHO5 x+m held true NOT_PROVEN true' "change order CHO5: the old interface is not removed while a repository that uses it has not migrated"
-mp2is 'CHO6 NOT_PROVEN VERIFIED VERIFIED' "change order CHO6: a call between two changed repositories that no check covers holds the statement"
+mp2is 'CHO6 NOT_PROVEN VERIFIED VERIFIED NOT_PROVEN' "change order CHO6: a call between two changed repositories that no check covers holds the statement, and so does a proof that is not VERIFIED"
+mp2is 'CHO7 6 NOT_PROVEN true true true 4' "change order CHO7: what holds the statement holds the outcome of the goal, its exit code and its pull requests"
+mp2is 'CHO8 c:true true 2 composite: body malformed' "change order CHO8: a plan that makes a caller wait for the removal holds the removal; a damaged traces file hides no manifest call; a receipt path outside the folder is refused"
 grep -q 'else if (a === "--repo" || a.startsWith("--repo="))' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q 'give it with --program' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
     && ok "program MPR8: --repo crosses the shell router (with its value), the registry (experimental) and the supervisor, which refuses it without --program" || bad "program MPR8: --repo wiring missing"
