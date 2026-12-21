@@ -150,12 +150,12 @@ export function endStopped(runDir: string, runId: string, stop: StopOrder): bool
 
 /** What an item's run was started with, less what a build has no use for: every secret-shaped name except the model's own sign-in, the GitHub token its
  *  pull request needs, the package registries' and the ones the person listed. A deploy credential given to the runner by mistake never reaches a run, its
- *  sessions or its checks. */
+ *  sessions or its checks. `auth` is where the switches of a cloud sign-in are read (Bedrock, Vertex, Foundry): the person's Claude settings can hold them.
+ *  Every provider's own sign-in stays, since the item, not this runner, says which one its run uses. */
 const DEPLOY_PLACE = /^(KUBECONFIG|KUBE_[A-Z0-9_]+|DOCKER_CONFIG|AWS_PROFILE|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE|GOOGLE_APPLICATION_CREDENTIALS|AZURE_CONFIG_DIR|CLOUDSDK_[A-Z0-9_]+)$/;
-export function runEnvOf(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function runEnvOf(env: NodeJS.ProcessEnv, auth: NodeJS.ProcessEnv = env): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
-  const provider = (env.LOKI_PROVIDER ?? "claude").trim() || "claude";
-  const needed = (name: string): boolean => name.startsWith("LOKI_") || providerAuthName(name, provider, env) || (MODEL_PROVIDER_KEY_VARS as readonly string[]).includes(name) || registryCredentialName(name) || userKeepsName(name);
+  const needed = (name: string): boolean => name.startsWith("LOKI_") || providerAuthName(name, "claude", auth) || (MODEL_PROVIDER_KEY_VARS as readonly string[]).includes(name) || registryCredentialName(name) || userKeepsName(name);
   for (const [name, value] of Object.entries(env)) {
     if (!needed(name) && (secretShapedName(name, value) || DEPLOY_PLACE.test(name))) continue;
     out[name] = value;

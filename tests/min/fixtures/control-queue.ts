@@ -754,6 +754,18 @@ await leg("C7 a lease lost while running (the item was cancelled) tells the run 
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "cancelled", "stays cancelled");
   a.close();
 });
+// Planted defects: util/runner_work.ts runEnvOf: read the switches from env again (auth unused): C7a loses the AWS sign-in; return env: C7a keeps the deploy token.
+await leg("C7a what a worker's run is started with (#955): the model sign-in stays, also a cloud one switched on in the person's Claude settings and that of a provider the item names; a deploy credential does not", async () => {
+  const a = mk({ queue: true }), d = checkout("c7a"), home = join(T, "c7a-home"), seen: NodeJS.ProcessEnv[] = [];
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } }));
+  const names = ["AWS_SECRET_ACCESS_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "GITHUB_TOKEN", "NPM_TOKEN", "VERCEL_TOKEN", "KUBECONFIG"];
+  const c = cli(a, d, { HOME: home, LOKI_PROVIDER: "opencode", ...Object.fromEntries(names.map((x) => [x, "/stub"])) });
+  await c.run(["add", "#1"]);
+  await c.run(["work", "--once"], { runner: async (_r: string, o: { env: NodeJS.ProcessEnv }) => { seen.push(o.env); return { rc: 0, output: "" }; } });
+  eq(names.filter((x) => seen[0]?.[x]), names.slice(0, 5), "what reaches the run");
+  a.close();
+});
 // Planted defect: commands/queue.ts takeBack: drop the closeStopped line: C7b (the run never ends).
 await leg("C7b a run stopped while its runner was down (#958): the next start writes its end with who stopped it and from where, once, and sends it", async () => {
   const a = mk({ queue: true }), d = checkout("c7b"), c = cli(a, d), work = await import(join(ROOT, "loki-ts/src/util/runner_work.ts")), id = "e10-20261221T000000Z-down", dir = join(d, ".loki", "runs", id);
