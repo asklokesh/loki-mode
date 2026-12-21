@@ -235,3 +235,6 @@ a80af46a4e5564dd28fe64418229bd37311922f0:tests/min/docker-and-zip-sources.sh:cur
 4fa3e5b92c7095e1109f26437a1ebb3a2d05a666:.gitleaksignore:curl-auth-user:232
 # the same made-up line, read again as part of the merge that brought it in
 826d801ee96851771038f4554f0c812bcdc4cf52:tests/min/engine10-e2e-stub.sh:curl-auth-user:6004
+# a made-up AWS-shaped test value that was already on main; the label rename changed another word on its line
+45058df1b11c170f259d13a781b6378795f2a828:tests/min/learn-from-runs.sh:aws-access-token:274
+c8c08bf8810e31daaada53f0d29279220e91c6da:tests/min/learn-from-runs.sh:aws-access-token:274
