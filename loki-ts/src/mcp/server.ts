@@ -156,5 +156,5 @@ export async function serveHttp(port: number, opts: ServerOptions = {}, env: Nod
   });
   await new Promise<void>((ok, bad) => { http.once("error", bad); http.listen(port, "127.0.0.1", () => ok()); });
   const addr = http.address();
-  return { port: typeof addr === "object" && addr ? addr.port : port, close: () => new Promise<void>((ok) => http.close(() => ok())) };
+  return { port: typeof addr === "object" && addr ? addr.port : port, close: () => new Promise<void>((ok) => { http.close(() => ok()); http.closeAllConnections(); }) };
 }

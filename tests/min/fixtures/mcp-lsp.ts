@@ -148,10 +148,11 @@ await leg("the proxy also serves loopback HTTP at /mcp, with the bearer token wh
   try {
     ok((await fetch(`http://127.0.0.1:${s.port}/mcp`, { method: "POST", body: "{}" })).status === 401, "no token was accepted");
     const c = new Client({ name: "lsp-http", version: "1" });
-    await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${s.port}/mcp`), { requestInit: { headers: { authorization: "Bearer lsp-token" } } }));
-    ok((await c.listTools()).tools.length === 7, "seven tools over http");
-    ok((await call(c, "lsp_check_exists", { symbol: "loadConfig" })).obj.exists === true, "a call over http");
-    await c.close();
+    try {
+      await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${s.port}/mcp`), { requestInit: { headers: { authorization: "Bearer lsp-token" } } }));
+      ok((await c.listTools()).tools.length === 7, "seven tools over http");
+      ok((await call(c, "lsp_check_exists", { symbol: "loadConfig" })).obj.exists === true, "a call over http");
+    } finally { await c.close(); }
   } finally { await s.close(); const { cleanupAllClients } = await import(join(ROOT, "loki-ts/src/mcp/lsp.ts")); await cleanupAllClients(); process.chdir(here); process.env.PATH = oldPath; }
 });
 

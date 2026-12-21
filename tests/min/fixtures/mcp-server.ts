@@ -438,10 +438,11 @@ await leg("--transport http binds loopback, serves /mcp, and refuses a request w
     const wrong = await fetch(`http://127.0.0.1:${s.port}/mcp`, { method: "POST", headers: { authorization: "Bearer nope", "content-type": "application/json" }, body: "{}" });
     ok(wrong.status === 401, `with a wrong token: ${wrong.status}`);
     const c = new Client({ name: "http-test", version: "1" });
-    await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${s.port}/mcp`), { requestInit: { headers: { authorization: "Bearer s3cret-token" } } }));
-    ok((await c.listTools()).tools.length === jsonTools.length, "the http server does not list the same tools");
-    ok((await call(c, "loki_task_queue_add", { title: "h", description: "d" })).obj.task_id === "task-0001", "a call over http");
-    await c.close();
+    try {
+      await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${s.port}/mcp`), { requestInit: { headers: { authorization: "Bearer s3cret-token" } } }));
+      ok((await c.listTools()).tools.length === jsonTools.length, "the http server does not list the same tools");
+      ok((await call(c, "loki_task_queue_add", { title: "h", description: "d" })).obj.task_id === "task-0001", "a call over http");
+    } finally { await c.close(); }
   } finally { await s.close(); process.chdir(here); }
 });
 
