@@ -18,6 +18,10 @@ npm install -g loki-mode
 
 Loki runs on Bun, and the npm package brings it. Other ways in: `bun install -g loki-mode`, `brew tap asklokesh/tap && brew install loki-mode` (brings Bun), or `docker pull asklokesh/loki-mode:latest` ([Docker guide](docs/DOCKER.md)). Then run `loki doctor --fix`. Upgrade with `loki self-update`.
 
+<!-- generated:adapters -->
+No agent is listed yet. An agent is named here only after it passes the conformance suite.
+<!-- /generated -->
+
 Want to see a result before you install or spend anything? `npx loki-mode start` in a folder that is not a repo shows a real receipt with no key and no spend (`npx` needs the network once to download the package).
 
 ## First run

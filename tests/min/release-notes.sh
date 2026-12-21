@@ -248,4 +248,24 @@ if [ -s "$T/ev6.sec" ] && ! grep -qE "$T|\.loki-dev|user-runs|release-evidence|t
 else bad "release evidence EV6: section: $(tr '\n' ' ' < "$T/ev6.sec" | cut -c1-400) / stderr: $(tr '\n' ' ' < "$T/ev6.err" | cut -c1-300)"; fi
 awk '/local-ci: FAILED:/{f=NR} /^if \[ -z "\$\{LOCAL_CI_ONLY:-\}" \] && \[ -n "\$ev_sha0" \]/{g=NR} /> "\$ev_dir\//{w=NR} END{exit !(f && g && w && f < g && g < w)}' "$ROOT/scripts/local-ci.sh" && ok "release evidence EV5: local-ci writes its suite record only after every test passed and only on a full run (LOCAL_CI_ONLY unset)" || bad "release evidence EV5: local-ci.sh does not gate the suite record on a full passing run"
 
+# #919: the Homebrew formula text and the README install block name only the agents with a "full" or "limited" conformance result file
+# (scripts/adapter_list.py). Fixtures in the temp dir; the real tree is read for the template, the README block and release.yml.
+# Plants: in adapter_list.py results() accept listed "none" (HB2 names the failed agent); in release.yml put a literal "for Claude Code and opencode" back
+# into the formula; edit the README block by hand.
+hb="$T/hb"; mkdir -p "$hb/conformance/results" "$hb/scripts"; cp "$ROOT/scripts/homebrew-formula.rb.tpl" "$hb/scripts/"
+printf '{"adapter":"Alpha","listed":"full"}\n' > "$hb/conformance/results/alpha.json"
+printf '{"adapter":"Beta","listed":"limited","missing":["continue"]}\n' > "$hb/conformance/results/beta.json"
+printf '{"adapter":"Gamma","listed":"none"}\n' > "$hb/conformance/results/gamma.json"
+printf 'not json' > "$hb/conformance/results/delta.json"
+hb_f="$(python3 "$ROOT/scripts/adapter_list.py" --root "$hb" formula 9.9.9 deadbeef)"; hb_r="$(python3 "$ROOT/scripts/adapter_list.py" --root "$hb" readme)"
+case "$hb_f" in *'desc "Autonomous coding agent platform CLI for Alpha and Beta"'*"Beta: limited (missing: continue)."*) ok "HB1 the formula description and caveats name the full and the limited adapter" ;; *) bad "HB1 formula: ${hb_f:0:200}" ;; esac
+case "$hb_f$hb_r" in *Gamma*|*Delta*) bad "HB2 an adapter with no passing result file is named" ;; *) ok "HB2 an adapter listed none, and a file that is not JSON, are never named" ;; esac
+case "$hb_f" in *'download/v9.9.9/loki-mode-9.9.9.tar.gz"'*'sha256 "deadbeef"'*) ok "HB3 the version and checksum are filled in" ;; *) bad "HB3 version or checksum not filled in" ;; esac
+[[ "$hb_f" != *PLACEHOLDER* ]] || bad "HB3b a placeholder is left in the formula"
+hb_0="$(python3 "$ROOT/scripts/adapter_list.py" --root "$T/none-here" formula 1.0.0 abc 2>&1)"
+[ ! -d "$T/none-here" ] && case "$hb_0" in *No\ such\ file*|*Traceback*) ok "HB4 a root with no template is an error, not an empty formula" ;; *) bad "HB4: $hb_0" ;; esac
+hb_real="$(python3 "$ROOT/scripts/adapter_list.py" readme)"
+hb_blk="$(sed -n '/<!-- generated:adapters -->/,/<!-- \/generated -->/p' "$ROOT/README.md" | sed '1d;$d')"
+[ "$hb_blk" = "$hb_real" ] && ok "HB5 the README install block is exactly what the result files give" || bad "HB5 README block '$hb_blk' vs '$hb_real'"
+grep -q 'adapter_list.py formula' "$ROOT/.github/workflows/release.yml" && ! grep -q 'Claude Code and opencode' "$ROOT/.github/workflows/release.yml" && ok "HB6 release.yml renders the formula from the result files and holds no fixed adapter text" || bad "HB6 release.yml still holds fixed adapter text or does not call adapter_list.py"
 finish

@@ -555,6 +555,9 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Checkout code (the formula template and the conformance result files)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Render and push the Homebrew formula
         env:
           VERSION: ${{ needs.release.outputs.version }}
@@ -565,29 +568,8 @@ jobs:
           gh release download "v${VERSION}" --repo asklokesh/loki-mode --pattern "${ASSET}" --dir "$RUNNER_TEMP" --clobber
           file "${RUNNER_TEMP}/${ASSET}" | grep -q 'gzip compressed' || { echo "ERROR: asset is not a gzip tarball"; exit 1; }
           SHA256=$(sha256sum "${RUNNER_TEMP}/${ASSET}" | cut -d' ' -f1)
-          cat > "${RUNNER_TEMP}/loki-mode.rb.tpl" << 'FORMULA_EOF'
-          class LokiMode < Formula
-            desc "Autonomous coding agent platform CLI for Claude Code and opencode"
-            homepage "https://github.com/asklokesh/loki-mode"
-            url "https://github.com/asklokesh/loki-mode/releases/download/vVERSION_PLACEHOLDER/loki-mode-VERSION_PLACEHOLDER.tar.gz"
-            sha256 "SHA256_PLACEHOLDER"
-            license "BUSL-1.1"
-
-            depends_on "node"
-            depends_on "oven-sh/bun/bun"
-
-            def install
-              libexec.install Dir["*"]
-              # bin/loki is the Bun-aware shim (v7.4.2 BUG-4); link it, not autonomy/loki.
-              bin.install_symlink libexec/"bin/loki" => "loki"
-            end
-
-            test do
-              system "#{bin}/loki", "--version"
-            end
-          end
-          FORMULA_EOF
-          sed "s/VERSION_PLACEHOLDER/${VERSION}/g; s/SHA256_PLACEHOLDER/${SHA256}/g" "${RUNNER_TEMP}/loki-mode.rb.tpl" > "${RUNNER_TEMP}/loki-mode.rb"
+          # The description and caveats name only the agents with a "full" or "limited" conformance result file (scripts/adapter_list.py).
+          python3 scripts/adapter_list.py formula "${VERSION}" "${SHA256}" > "${RUNNER_TEMP}/loki-mode.rb"
           grep -q "sha256 \"${SHA256}\"" "${RUNNER_TEMP}/loki-mode.rb" || { echo "FATAL: formula render failed"; exit 1; }
           CURRENT_SHA=$(gh api repos/asklokesh/homebrew-tap/contents/Formula/loki-mode.rb --jq '.sha')
           CONTENT=$(base64 < "${RUNNER_TEMP}/loki-mode.rb" | tr -d '\n')
