@@ -741,7 +741,7 @@ if vals["false_verified"][0] > vals["false_verified"][1] or vals["verifier_right
 }
 
 # FALSE VERIFIED SET (GitHub issue 771, exit 4). Runs tests/min/false-verified.sh on every --ship, never gated on a file list:
-# 10 known-wrong changes and 2 correct controls through the real verify and seal path on the stub provider. Refuses when a wrong
+# 10 known-wrong changes and 3 correct controls (and the same 10 with 2 controls on the default route) through the real verify and seal path on the stub provider. Refuses when a wrong
 # change Loki caught before now reads VERIFIED or ALREADY_SATISFIED (or is held by a different rule), when a control is not
 # VERIFIED, when a known gap starts being caught without the set being updated, when a row is invalid, or when the notes do not
 # carry the set's measured sentence as a '- ' bullet. The known gaps are printed on every path. LOKI_RELEASE_FV_CMD is a test-only

@@ -46,14 +46,14 @@ export function tone(r: RunRow): Tone {
   if (isRunning(r)) return "run";
   const v = up(r);
   if (v === "VERIFIED") return "ok";
-  if (/^(PARTIAL|SPEC_CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
+  if (/^(NOT_PROVEN|SPEC_CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
   if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
   return "idle";
 }
 
-/** #760 F2: the label a person reads: the server's display label when the verdict is PARTIAL (READY FOR REVIEW or PARTIAL), else the verdict. Buckets,
- *  filters and every count keep reading verdictOf, so a READY FOR REVIEW run stays in Needs you and under the "Not verified" filter. */
-export const labelOf = (r: RunRow): string | null => { const v = verdictOf(r); return String(v ?? "").toUpperCase() === "PARTIAL" && r.display_label ? r.display_label : v; };
+/** #760 F2: the label a person reads: the server's display label when the verdict is NOT PROVEN (TESTED or NOT PROVEN), else the verdict. Buckets,
+ *  filters and every count keep reading verdictOf, so a TESTED run stays in Needs you and under the "Not verified" filter. */
+export const labelOf = (r: RunRow): string | null => { const v = verdictOf(r); return String(v ?? "").toUpperCase() === "NOT_PROVEN" && r.display_label ? r.display_label : v; };
 export const chipText = (r: RunRow): string => (isRunning(r) ? (r.current_stage ?? "working") : String(labelOf(r) ?? "")).toUpperCase().replace(/_/g, " ");
 
 export const runKey = (r: Pick<RunRow, "source_id" | "run_id">): string => `${r.source_id}/${r.run_id}`;
@@ -140,7 +140,7 @@ export function weekly(rows: RunRow[], now = Date.now()): Week[] {
     w.runs++;
     if (!isRunning(r)) {
       const v = up(r);
-      if (v === "VERIFIED") w.verified++; else if (v.startsWith("PARTIAL")) w.partial++; else if (/^(FAILED|TAMPERED)/.test(v)) w.failed++;
+      if (v === "VERIFIED") w.verified++; else if (v.startsWith("NOT_PROVEN")) w.partial++; else if (/^(FAILED|TAMPERED)/.test(v)) w.failed++;
     }
     if (typeof r.cost_usd === "number") w.usd += r.cost_usd; else w.unpriced++;
   }
@@ -324,9 +324,9 @@ export function nextAction(o: { canPublish: boolean; canFix: boolean; findings: 
   if (o.canReady) return "ready";
   return null;
 }
-/** Whether a finished run has something to publish: a sealed result Loki stands behind (verified, ready for review, or partial) with a change.
+/** Whether a finished run has something to publish: a sealed result Loki stands behind (VERIFIED, TESTED or NOT PROVEN) with a change.
  *  files: the changed files counted, or 1 when the change was not measured (an unmeasured change is not called empty). */
-export const publishable = (label: string | null | undefined, files: number): boolean => files > 0 && ["VERIFIED", "READY FOR REVIEW", "PARTIAL"].includes(String(label ?? "").toUpperCase().replace(/_/g, " "));
+export const publishable = (label: string | null | undefined, files: number): boolean => files > 0 && ["VERIFIED", "TESTED", "NOT PROVEN"].includes(String(label ?? "").toUpperCase().replace(/_/g, " "));
 
 /** "17 of 17 promises proven": promises are the acceptance lines only, never the information lines. */
 export const promisedText = (proven: number, total: number): string => (total === 0 ? "No promise list" : `${proven} of ${total} promise${total === 1 ? "" : "s"} proven`);
@@ -413,24 +413,24 @@ export function pageOf<T>(list: readonly T[], page: number, size = 50): { rows: 
 
 // ---- Hub work list (GET /v1/work): one row per piece of work. The server buckets and labels; these only word and colour what it sent. ----
 export type WorkTone = Tone | "rev";
-/** The colour of a piece of work's label as the server wrote it (the latest attempt's display label, or RUNNING). Same rule as tone, plus READY FOR REVIEW. */
+/** The colour of a piece of work's label as the server wrote it (the latest attempt's display label, or RUNNING). Same rule as tone, plus TESTED. */
 export function workTone(label: string | null | undefined): WorkTone {
   const v = workLabelText(label);
   if (v === "RUNNING") return "run";
-  if (v === "READY FOR REVIEW") return "rev";
+  if (v === "TESTED") return "rev";
   if (v === "VERIFIED") return "ok";
-  if (/^(PARTIAL|SPEC CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
+  if (/^(NOT PROVEN|SPEC CONFLICT|UNVERIFIED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "warn";
   if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
   return "idle";
 }
 /** A work label in the one spelling the chip shows (upper case, spaces for underscores); "" when the server sent none. */
 export function workLabelText(label: string | null | undefined): string { return String(label ?? "").trim().toUpperCase().replace(/_/g, " "); }
-/** The chip class for a work label: ok, warn, bad, run and idle are the run chip's classes; READY FOR REVIEW uses the accent (c-rev). */
+/** The chip class for a work label: ok, warn, bad, run and idle are the run chip's classes; TESTED uses the accent (c-rev). */
 export const workChipClass = (label: string | null | undefined): string => { const t = workTone(label); return t === "rev" ? "chip c-rev" : `chip ${t}`; };
 
 /** The label pills over a list, as GET /v1/work takes them (label=). */
 export type WorkFilter = "all" | "review" | "work" | "verified";
-export const WORK_FILTERS: [WorkFilter, string][] = [["all", "All"], ["review", "Ready for review"], ["work", "Needs work"], ["verified", "Verified"]];
+export const WORK_FILTERS: [WorkFilter, string][] = [["all", "All"], ["review", "Tested"], ["work", "Needs work"], ["verified", "Verified"]];
 /** Total spend of a piece of work: the server's sum, or "unpriced" when it sent none (never $0 for an unpriced attempt). */
 export const workMoney = (usd: number | null | undefined): string => (typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(2)} in all` : "unpriced");
 /** A piece of work's title. Work whose run has read no task yet has none (the server sends the run's id then): that is said in words, the id stands in the line below. */
@@ -516,7 +516,7 @@ export const fixableItems = <T extends { kind: string; class?: string; raw?: str
 
 /** The one calm status sentence of a finished run, from its item groups (advisedGroups). Notes are never counted; every item decided fair (allFair)
  *  leaves nothing open. Null while the run is running, before its detail loads, when items are cut from the list, or on an earlier attempt
- *  (pinned). "Ready to merge" only when nothing is open, the label is VERIFIED or READY FOR REVIEW, and there is an open pull request whose branch is
+ *  (pinned). "Ready to merge" only when nothing is open, the label is VERIFIED or TESTED, and there is an open pull request whose branch is
  *  not known to conflict (mergeable); otherwise nothing is said rather than a sentence that could be false. */
 export function statusSentence<T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(o: { items: readonly T[]; running: boolean; loaded: boolean; label: string | null | undefined; cut?: number; allFair?: boolean; mergeable?: boolean; pinned?: boolean }): string | null {
   if (o.running || !o.loaded || o.pinned || (o.cut ?? 0) > 0) return null;
@@ -524,7 +524,7 @@ export function statusSentence<T extends { kind: string; class?: string; raw?: s
   if (fix > 0) return `${fix} thing${fix === 1 ? "" : "s"} Loki can still fix`;
   if (ask > 0) return `Ready for your review: ${ask} question${ask === 1 ? "" : "s"}`;
   const l = String(o.label ?? "").toUpperCase().replace(/_/g, " ");
-  return (l === "VERIFIED" || l === "READY FOR REVIEW") && o.mergeable === true ? "Ready to merge" : null;
+  return (l === "VERIFIED" || l === "TESTED") && o.mergeable === true ? "Ready to merge" : null;
 }
 
 /** The note under the fix button, worded from the real pull request state. */

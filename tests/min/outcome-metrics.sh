@@ -19,7 +19,7 @@
 #   r02 api   VERIFIED           3     0.10  1    1r   normal  120   100/300/100
 #   r03 api   VERIFIED           4     0.20  2    0    normal  240   100/300/100
 #   r04 api   FAILED             5     0.10  2    1+1r normal  300   100/300/100
-#   r05 api   PARTIAL            3     0.10  1    0    small   90    100/300/100
+#   r05 api   NOT PROVEN            3     0.10  1    0    small   90    100/300/100
 #   r06 api   ALREADY_SATISFIED  1     0.05  0    0    small   30    100/300/100
 #   r07 api   VERIFIED           2     none  0    0    small   45    none
 #   r08 api   SPEC_CONFLICT      1     0.05  0    1    large   20    100/300/100
@@ -30,7 +30,7 @@
 #   r13 web   VERIFIED           2     0.25  0    0    small   50    50/150/50
 #   r14 web   VERIFIED           3     0.25  1    1r   normal  200   50/150/50
 #   r15 web   FAILED             4     0.25  2    1    normal  400   50/150/50
-#   r16 web   PARTIAL            2     none  1    0    small   70    50/150/50
+#   r16 web   NOT PROVEN            2     none  1    0    small   70    50/150/50
 #   r17 web   ALREADY_SATISFIED  1     0.10  0    0    small   25    50/150/50
 #   r18 web   VERIFIED           2     0.25  0    0    large   500   50/150/50
 #   r19 web   FAILED             3     0.25  2    2r   large   600   50/150/50
@@ -84,7 +84,7 @@ const fixtures: F[] = [
   ["r02", A, "VERIFIED", 3, 0.10, 1, 0, 1, "normal", 120, TA],
   ["r03", A, "VERIFIED", 4, 0.20, 2, 0, 0, "normal", 240, TA],
   ["r04", A, "FAILED", 5, 0.10, 2, 1, 1, "normal", 300, TA],
-  ["r05", A, "PARTIAL", 3, 0.10, 1, 0, 0, "small", 90, TA],
+  ["r05", A, "NOT_PROVEN", 3, 0.10, 1, 0, 0, "small", 90, TA],
   ["r06", A, "ALREADY_SATISFIED", 1, 0.05, 0, 0, 0, "small", 30, TA],
   ["r07", A, "VERIFIED", 2, null, 0, 0, 0, "small", 45, null],
   ["r08", A, "SPEC_CONFLICT", 1, 0.05, 0, 1, 0, "large", 20, TA],
@@ -95,7 +95,7 @@ const fixtures: F[] = [
   ["r13", B, "VERIFIED", 2, 0.25, 0, 0, 0, "small", 50, TB],
   ["r14", B, "VERIFIED", 3, 0.25, 1, 0, 1, "normal", 200, TB],
   ["r15", B, "FAILED", 4, 0.25, 2, 1, 0, "normal", 400, TB],
-  ["r16", B, "PARTIAL", 2, null, 1, 0, 0, "small", 70, TB],
+  ["r16", B, "NOT_PROVEN", 2, null, 1, 0, 0, "small", 70, TB],
   ["r17", B, "ALREADY_SATISFIED", 1, 0.10, 0, 0, 0, "small", 25, TB],
   ["r18", B, "VERIFIED", 2, 0.25, 0, 0, 0, "large", 500, TB],
   ["r19", B, "FAILED", 3, 0.25, 2, 0, 2, "large", 600, TB],
@@ -313,14 +313,14 @@ const mk = (i: number, size: string, verdict: string, usd: (number | null)[], s:
 };
 const none = cp.estimateFor(repo);
 leg("Q5 no finished run: the line says there is no history here, names the flag that sets a limit, and quotes no dollars", cp.startText(none) === "estimate: no history here: no run has finished a build yet, so the cost is not known; --max-cost <usd> sets a limit" && !cp.startText(none, 5).includes("--max-cost") && cp.sizedQuoteLine(JSON.stringify(none), "large") === cp.startText(none), cp.startText(none));
-mk(1, "large", "VERIFIED", [2], 600); mk(2, "large", "FAILED", [40, 16], 7200); mk(3, "large", "FAILED", [0.6], 120, { receipt: false, child: 0.4 }); mk(4, "small", "PARTIAL", [0.5], 60);
+mk(1, "large", "VERIFIED", [2], 600); mk(2, "large", "FAILED", [40, 16], 7200); mk(3, "large", "FAILED", [0.6], 120, { receipt: false, child: 0.4 }); mk(4, "small", "NOT_PROVEN", [0.5], 60);
 const est = cp.estimateFor(repo), text = (size?: string, cap = 0) => cp.startText({ ...est, ...(size ? { size } : {}) }, cap);
 leg("Q1 a failed run is in the band, so the quote shows the worst case", text("large") === "estimate: large runs here cost $1.00 to $56.00, typically $2.00, in 2 to 120 min, typically 10 (3 finished runs, failed and stopped ones included)", text("large"));
 leg("Q2 a stopped run with no receipt counts by the cost its last event carries, the child calls in it, and its clock", est.ok && est.est.runs === 4 && est.est.usd[0] === 0.5 && est.by_size.large.runs === 3, est);
 leg("Q3 fewer than three runs of the size: every run is quoted and the line says how many are like this one", text("small") === "estimate: runs here cost $0.50 to $56.00, typically $1.50, in 1 to 120 min, typically 6 (4 finished runs, failed and stopped ones included; 1 of them small, like this one)", text("small"));
-mk(5, "large", "FAILED", [3, null], 50, { receipt: false }); mk(6, "large", "PARTIAL", [9], 50, { receipt: false, end: false }); mkdirSync(join(runs, "e10-broken"), { recursive: true }); writeFileSync(join(runs, "e10-broken", "events.jsonl"), "{not json\n");
+mk(5, "large", "FAILED", [3, null], 50, { receipt: false }); mk(6, "large", "NOT_PROVEN", [9], 50, { receipt: false, end: false }); mkdirSync(join(runs, "e10-broken"), { recursive: true }); writeFileSync(join(runs, "e10-broken", "events.jsonl"), "{not json\n");
 leg("Q4 a run with a session nobody priced, a run still going and a broken folder are left out, never counted low", cp.estimateFor(repo).est.runs === 4 && JSON.stringify(cp.estimateFor(repo)) === JSON.stringify(est), cp.finishedRuns(repo));
-mk(7, "small", "PARTIAL", [0.03], 60, { there: true });
+mk(7, "small", "NOT_PROVEN", [0.03], 60, { there: true });
 leg("Q9 a run that found the work already there built nothing, so it is in no band", JSON.stringify(cp.estimateFor(repo)) === JSON.stringify(est), cp.estimateFor(repo));
 const bare = join(repo, "unpriced"); mkdirSync(join(bare, ".loki", "runs"), { recursive: true }); cpSync(join(runs, "e10-20260101T000005Z-0005"), join(bare, ".loki", "runs", "e10-20260101T000005Z-0005"), { recursive: true });
 leg("Q10 runs finished and none has a measured cost: the line says that, not that no run finished", cp.startText(cp.estimateFor(bare)) === "estimate: no history here: no finished run here has a measured cost yet, so the cost is not known; --max-cost <usd> sets a limit" && cp.sizedQuoteLine(JSON.stringify(cp.estimateFor(bare)), "large") === cp.startText(cp.estimateFor(bare)), cp.startText(cp.estimateFor(bare)));
@@ -362,11 +362,11 @@ qa="$(cd "$ROOT/loki-ts" && bun -e "$QAJS" "$QA/.loki/runs" 2>&1)"
 (cd "$QA" && LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js" bash "$ROOT/bin/loki" stats --outcomes) >"$T/qa-cli.txt" 2>&1
 grep -q 'Quote accuracy  *5 of 6 in range, median error 34%' "$T/qa-cli.txt" && ok "loki stats --outcomes prints the Quote accuracy row" || bad "stats --outcomes text row: $(grep -i quote "$T/qa-cli.txt" | head -2)"
 
-# 11.182.0 run-says (#686). (b) outcomeFor writes a not_proven row for PARTIAL and none for SPEC_CONFLICT. (c) not_proven rows leave the
+# 11.182.0 run-says (#686). (b) outcomeFor writes a not_proven row for NOT PROVEN and none for SPEC_CONFLICT. (c) not_proven rows leave the
 # router unchanged (isCodeLoss, routeScore, haikuFloorExecutor). (d) A piped LiveLine prints a line per turn, proof run, acceptance
 # round and review, and repeats the status every 60 s; a terminal gets none of it. The LiveLine cell lives here, not in
 # engine10-e2e-stub.sh, because that file is owned by another lane this round.
-# Planted defects: (b) outcomeFor returns null for PARTIAL; (c) haikuFloorExecutor
+# Planted defects: (b) outcomeFor returns null for NOT PROVEN; (c) haikuFloorExecutor
 # stops skipping not_proven rows; (d) LiveLine.tick never repeats, and separately pipedEvent also runs on a terminal.
 RSJS="$T/run-says.ts"
 cat > "$RSJS" <<'TS'
@@ -377,7 +377,7 @@ const { LiveLine } = await import(`${SRC}/e10ext/liveline.ts`);
 const out: Record<string, unknown> = {};
 const shape = "ts-lib", W = cp.WALL_KIND;
 const row = (verdict: string, usd: number, executor = "sonnet", owner: string | null = null) => ({ shape, executor, verdict, owner, escalated: false, usd, wallS: 100, wallKind: W, pipeline: "P" });
-const partial = cp.outcomeFor(shape, "claude-sonnet-4", "PARTIAL", 5.42, 1972);
+const partial = cp.outcomeFor(shape, "claude-sonnet-4", "NOT_PROVEN", 5.42, 1972);
 out.partial = partial === null ? null : { verdict: partial.verdict, owner: partial.owner, escalated: partial.escalated, usd: partial.usd, wallS: partial.wallS, wallKind: partial.wallKind };
 out.spec_conflict = cp.outcomeFor(shape, "sonnet", "SPEC_CONFLICT", 1, 10);
 out.already = cp.outcomeFor(shape, "sonnet", "ALREADY_SATISFIED", 1, 10);
@@ -410,7 +410,7 @@ console.log(JSON.stringify(out));
 TS
 rs="$(cd "$ROOT/loki-ts" && bun "$RSJS" "$ROOT/loki-ts/src" "$T/rs-cache" 2>&1)"
 rsj() { printf '%s' "$rs" | jq -r "$1" 2>/dev/null; }
-[ "$(rsj '.partial|[.verdict,.owner,.escalated,.usd,.wallS,.wallKind]|@json')" = '["not_proven",null,false,5.42,1972,"total-v1"]' ] && [ "$(rsj .spec_conflict)" = "null" ] && [ "$(rsj .already)" = "null" ] && ok "outcomeFor: PARTIAL is a not_proven row; SPEC_CONFLICT and ALREADY_SATISFIED write none" || bad "outcomeFor: $rs"
+[ "$(rsj '.partial|[.verdict,.owner,.escalated,.usd,.wallS,.wallKind]|@json')" = '["not_proven",null,false,5.42,1972,"total-v1"]' ] && [ "$(rsj .spec_conflict)" = "null" ] && [ "$(rsj .already)" = "null" ] && ok "outcomeFor: NOT_PROVEN is a not_proven row; SPEC_CONFLICT and ALREADY_SATISFIED write none" || bad "outcomeFor: $rs"
 [ "$(rsj .router_same)" = "true" ] && [ "$(rsj .loss_same)" = "true" ] && [ "$(rsj .floor)" = "sonnet,sonnet" ] && ok "not_proven rows leave routeScore, isCodeLoss and haikuFloorExecutor unchanged" || bad "router with not_proven rows: $rs"
 [ "$(rsj '.pipe|length')" = "7" ] && [ "$(rsj '.pipe[0]')" = "[implement] implementing  0s  run 0s  spend not measured yet" ] && [ "$(rsj '.pipe[1]|startswith("[implement] turn 2 started  run 2s  spend not measured yet")')" = "true" ] && [ "$(rsj '.pipe[2]')" = "[implement] Loki ran the proof: 30 passed, 0 failed" ] && [ "$(rsj '.pipe[3]')" = "[implement] acceptance check, round 1: 6 of 8 lines met" ] && [ "$(rsj '.pipe[4]')" = "[implement] independent review: block, 12 findings" ] && [ "$(rsj '[.pipe[5],.pipe[6]]|map(startswith("[implement] implementing"))|all')" = "true" ] && ok "piped LiveLine: one stage line, a line per turn, proof, acceptance round and review, two repeats in 130 s of silence" || bad "piped LiveLine: $rs"
 [ "$(rsj '.tty_events|length')" = "0" ] && [ "$(rsj .tty_newline)" = "false" ] && ok "terminal LiveLine: the same events add no line" || bad "terminal LiveLine: $rs"
@@ -563,7 +563,7 @@ const fx = JSON.parse(require("node:fs").readFileSync(process.env.FX, "utf8"));
 console.log("spend=" + cb.stageShareText(fx.events, fx.run_usd).split(";").slice(0, 2).join(";"));
 console.log("stageonly=" + cb.stageShareText(fx.events.filter((e) => e.stage !== "prove" || e.type !== "cost")).split(";")[0]);
 const ev = (type, data, stage = null) => ({ v: 1, seq: 0, ts: "2026-12-09T15:51:06Z", run: "e10-x", type, stage, data });
-const rec = im.recordOf({ run_id: "e10-x", events: [ev("run.started", {}), ev("cost", { usd: 1.6 }, "implement"), ev("run.completed", { verdict: "PARTIAL", cost_usd: 2.05 })], receipt: null, applied: [], alive: false, discarded: false });
+const rec = im.recordOf({ run_id: "e10-x", events: [ev("run.started", {}), ev("cost", { usd: 1.6 }, "implement"), ev("run.completed", { verdict: "NOT_PROVEN", cost_usd: 2.05 })], receipt: null, applied: [], alive: false, discarded: false });
 console.log("improve=" + rec.cost_usd);
 ' 2>&1)"
 has "#760 (c): Spend names the proof session as inside implement and counts child sessions in the run total" "$F2M" "spend=intake 2%, implement 9%, prove 67% (inside implement), other sessions 22%; top: prove"

@@ -65,7 +65,7 @@ export function splitDisagreements(earlier: readonly string[], stillOpen: readon
   for (const k of stillOpen ?? []) { const f = earlier[k - 1]; if (f === undefined) continue; const a = answers.get(k) ?? null; if (a !== null || carried(f)) questions.push({ finding: f, answer: a, question: questionSentence(f, a, asked?.[String(k)] ?? null), lines: linesNamed(f, asks) }); else open.push(k); }
   return { questions, open };
 }
-/** REVIEW-CONVERGE: the hold line a question becomes on review_state.still_open (closure.ts reviewHolds keeps it, so the label stays PARTIAL; hold_labels.ts shows
+/** REVIEW-CONVERGE: the hold line a question becomes on review_state.still_open (closure.ts reviewHolds keeps it, so the label stays NOT PROVEN; hold_labels.ts shows
  *  it as a question for the person, never as work to rerun). */
 export const QUESTION_HOLD_LEAD = "QUESTION: ";
 /** COST-REPORT: the reviewer's dollars on its review.early event. A review runs as a child call (util/child_ledger.ts, counted in the run total through the
@@ -795,9 +795,9 @@ export const implementStage: Stage = {
     const scratchRec = scratch ? cleanupSessionScratch(scratch) : null; // RUN-SCRATCH: implement and its resumes have ended; stop what is left and remove the directory
     if (scratchRec && (scratchRec.stopped.length || scratchRec.left.length || !scratchRec.removed)) ctx.emit("scratch.cleanup", "implement", { when: "after the implement session", stopped: scratchRec.stopped, left: scratchRec.left, removed: scratchRec.removed, ...(scratchRec.kept ? { kept: scratchRec.kept } : {}) }); // Q1 SCRATCH-FINAL: the event on a normal run too; the receipt entry below
     let exit: ImplementExit | "error";
-    if (session.killed || session.exit === MAX_TURNS_EXIT) { // a turn-cap stop is harness-owned and ends like a limit stop: PARTIAL, never BLOCKED
+    if (session.killed || session.exit === MAX_TURNS_EXIT) { // a turn-cap stop is harness-owned and ends like a limit stop: NOT PROVEN, never BLOCKED
       exit = "killed";
-    } else if (incomplete && session.exit === 0) { // S1b: the final text still has no finish line after the resumes: kept and sealed PARTIAL (seal unfinishedNotes), unless every acceptance line is met on a proof an independent prover session wrote, when seal only discloses it (#841)
+    } else if (incomplete && session.exit === 0) { // S1b: the final text still has no finish line after the resumes: kept and sealed NOT PROVEN (seal unfinishedNotes), unless every acceptance line is met on a proof an independent prover session wrote, when seal only discloses it (#841)
       exit = "incomplete";
     } else if (session.markers.specConflict) {
       exit = "spec_conflict";

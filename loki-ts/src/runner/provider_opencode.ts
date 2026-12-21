@@ -7,7 +7,7 @@
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts";
-import { stripInvisible } from "../util/redact.ts";
+import { maskForModel, stripInvisible } from "../util/redact.ts";
 import { run as shellRun } from "../util/shell.ts";
 import { effortArgv } from "../providers/model_routes.ts";
 import { GUIDANCE_BASE_NOTE, GUIDANCE_FILE_CAP, GUIDANCE_LEAD, PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
@@ -23,7 +23,7 @@ export function buildOpencodeArgv(prompt: string, env: Record<string, string | u
   if (model.length > 0) argv.push("-m", model);
   argv.push(...effortArgv("opencode", model, "development", env)); // LOKI_EFFORT -> --variant (catalog-clamped)
   for (const tok of (env["LOKI_OPENCODE_FLAGS"] ?? "").split(/\s+/)) if (tok.length > 0) argv.push(tok);
-  argv.push(`${PROVIDER_COMMIT_HYGIENE}\n\n${prompt}`);
+  argv.push(maskForModel(`${PROVIDER_COMMIT_HYGIENE}\n\n${prompt}`)); // #741
   return argv;
 }
 

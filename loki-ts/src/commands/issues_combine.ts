@@ -26,7 +26,7 @@ import { rerunWalls, type WallResult, type WallSet } from "../util/group_integra
 import { loadSealedWall } from "../util/check_result.ts";
 import { DEP_DIRS } from "../util/mutation_proof.ts";
 import { composeGroupReceipt, compositeVerdict } from "../features/speed/seal_group.ts";
-import type { TestRef } from "../engine10/types.ts";
+import { currentLabel, type TestRef } from "../engine10/types.ts";
 import type { GhIssue } from "./issues_run.ts";
 
 /** LOKI_SPLIT_ONE_PR: on by default (a founder UX rule: improvements ship on); 0, off, false or no restores one PR per slice. */
@@ -231,7 +231,7 @@ function resetTo(wt: string, sha: string): void {
 export async function combineSlices(o: CombineInput): Promise<CombineResult> {
   const { io } = o, n = o.issue.number, branch = combinedBranch(n, n > 0 ? "" : rerunTag(o.runDir)), dir = join(o.runDir, "combined"), tag = n > 0 ? `#${n}` : "task"; // #815: a split text task (n 0) names its branch after its run, never loki/0-combined
   mkdirSync(dir, { recursive: true });
-  const res: CombineResult = { branch, pr: null, verdict: "PARTIAL", commits: [], fallback: [], notProven: [], receiptPath: null, resolveUsd: [] };
+  const res: CombineResult = { branch, pr: null, verdict: "NOT_PROVEN", commits: [], fallback: [], notProven: [], receiptPath: null, resolveUsd: [] };
   const byId = new Map(o.slices.map((s) => [s.id, s]));
   const filesOf = (s: CombineSlice): string[] => lines(out(o.repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", parentTipOf(s), s.branch, "--", ".", ":(exclude).loki"]));
   const parentTipOf = (s: CombineSlice): string => (s.parent && byId.has(s.parent) ? byId.get(s.parent)!.branch : out(o.repoDir, ["merge-base", s.branch, o.baseSha]) || o.baseSha);
@@ -324,10 +324,10 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
       writeFileSync(join(groupDir, "group", "manifest.json"), JSON.stringify({ group_id: `issue-${n}-combined`, units: ids.map((id) => ({ unit_id: id, goal: byId.get(id)!.title, files: filesOf(byId.get(id)!) })) }, null, 2) + "\n");
       const seal = io.seal ?? (await defaultSeal());
       const sealed = seal(groupDir, { baseRef: o.baseSha, head, notProven: res.notProven });
-      res.receiptPath = sealed.path; res.verdict = String(sealed.receipt["verdict"] ?? "PARTIAL");
+      res.receiptPath = sealed.path; res.verdict = currentLabel(String(sealed.receipt["verdict"] ?? "NOT_PROVEN"));
     } catch (e) {
       const v = compositeVerdict(ids.map((id) => byId.get(id)!.verdict));
-      res.verdict = v === "VERIFIED" || v === "ALREADY_SATISFIED" ? "PARTIAL" : v;
+      res.verdict = v === "VERIFIED" || v === "ALREADY_SATISFIED" ? "NOT_PROVEN" : v;
       res.notProven.push(`combined: receipt not sealed (${clip(one((e as Error).message), 200)})`);
     }
     if (res.verdict === "ALREADY_SATISFIED") res.verdict = "VERIFIED"; // the combined branch holds a change, so it is a delivered change
@@ -348,7 +348,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
       "",
       "## Slices",
       ...sections,
-      o.io.link(dropped.size > 0 || o.excluded.length > 0 ? "PARTIAL" : res.verdict).trim(), // "Closes" only when this PR holds every slice; otherwise "Refs", so merging it never closes a half-delivered issue
+      o.io.link(dropped.size > 0 || o.excluded.length > 0 ? "NOT_PROVEN" : res.verdict).trim(), // "Closes" only when this PR holds every slice; otherwise "Refs", so merging it never closes a half-delivered issue
     ].join("\n") + "\n";
     if (!o.pinnedOrigin) { res.reason = "no pinned origin: the combined branch was built but not pushed"; await publishFallback(o, dropped, res); return res; }
     const bodyFile = join(dir, "pr-body.md");
@@ -408,7 +408,7 @@ async function publishFallback(o: CombineInput, dropped: Map<string, string>, re
     const rec = readReceipt(s.receiptDir), dir = join(o.runDir, "combined"), bodyFile = join(dir, `pr-body-${s.id}.md`);
     const files = lines(out(o.repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", s.parent && o.slices.some((x) => x.id === s.parent) ? o.slices.find((x) => x.id === s.parent)!.branch : o.baseSha, s.branch, "--", ".", ":(exclude).loki"]));
     mkdirSync(dir, { recursive: true });
-    writeFileSync(bodyFile, [`${o.issue.number > 0 ? `Slice ${s.id} of ${o.slug}#${o.issue.number}` : `Part ${s.id} of a split task`}, opened as its own pull request because ${one(why)}.${s.parent && !base ? ` This branch also holds slice ${s.parent}${res.pr ? `, which is in ${res.pr}` : ""}; merge that first.` : ""}`, "", sliceSection(s, { files, notProven: receiptNotProven(rec), receiptSha: typeof rec?.["receipt_sha256"] === "string" ? rec["receipt_sha256"] as string : null }), o.io.link("PARTIAL").trim()].join("\n") + "\n");
+    writeFileSync(bodyFile, [`${o.issue.number > 0 ? `Slice ${s.id} of ${o.slug}#${o.issue.number}` : `Part ${s.id} of a split task`}, opened as its own pull request because ${one(why)}.${s.parent && !base ? ` This branch also holds slice ${s.parent}${res.pr ? `, which is in ${res.pr}` : ""}; merge that first.` : ""}`, "", sliceSection(s, { files, notProven: receiptNotProven(rec), receiptSha: typeof rec?.["receipt_sha256"] === "string" ? rec["receipt_sha256"] as string : null }), o.io.link("NOT_PROVEN").trim()].join("\n") + "\n");
     const p = s.pr ? { ok: true as const, url: s.pr } : await o.io.push({ repoDir: o.repoDir, branch: s.branch, title: o.io.title(s.verdict, s.task), bodyFile, draft: true, pinnedOrigin: o.pinnedOrigin, base, scanBase: o.baseSha });
     if (p.ok) pushedBranch.set(s.id, s.branch);
     res.fallback.push({ id: s.id, pr: p.ok ? p.url : null, reason: p.ok ? why : `${why}; its PR was not opened (${clip(one(p.reason), 160)})` });

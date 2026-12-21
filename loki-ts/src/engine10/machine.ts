@@ -441,10 +441,10 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     return { c, measured };
   };
   /** RW-03 closure rounds, and FIX IN RUN (on with the judges; LOKI_JUDGE=off turns it off): after commit and before seal, a run whose reading is FAILED or
-   *  PARTIAL keeps working. A model (fix_in_run.ts, the "open-items" judge) reads each open item and its evidence and puts it in one outcome: fix now (with
+   *  NOT PROVEN keeps working. A model (fix_in_run.ts, the "open-items" judge) reads each open item and its evidence and puts it in one outcome: fix now (with
    *  an instruction), not this change's fault, or cannot be done in this run. A round is one session on the fix-now items, a verify on the round's own scope
    *  (a pass there runs the rest, so VERIFIED rests on a complete verify), the proof re-check, a commit and a new reading. A round that changed nothing, or
-   *  whose reading did not move (closureMoved, or from FAILED: PARTIAL, or fewer items), is undone by a reset
+   *  whose reading did not move (closureMoved, or from FAILED: NOT PROVEN, or fewer items), is undone by a reset
    *  to the head before it, so the published head is the sealed one and the label can only improve. With the judge unavailable: --verified keeps its rule
    *  table (closure.ts closurePlan), the default seals its first reading as before. The kept reading is what the seal stage publishes (sealKept). */
   const closeOpenItems = async (): Promise<boolean> => { // true when a round was kept (the published reading is better than the first)
@@ -459,8 +459,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     for (let round = 1; ; round++) {
       if ("failed" in ev) { sealKept = null; return false; } // the seal stage evaluates and fails as it always did
       sealKept = ev; if (!firstVerdict) firstVerdict = ev.verdict;
-      if (ev.verdict !== "PARTIAL" && ev.verdict !== "FAILED") break;
-      if (!useJudge && !(verified && ev.verdict === "PARTIAL")) break;
+      if (ev.verdict !== "NOT_PROVEN" && ev.verdict !== "FAILED") break;
+      if (!useJudge && !(verified && ev.verdict === "NOT_PROVEN")) break;
       if (capReached() || fatal || limited) break;
       const open = fir.openItemsOf(ev.reasons), kinds = open.map((i) => i.kind);
       let work: { kind: string; why: string }[] = [], legacy: ReturnType<typeof closurePlan> | null = null;
@@ -469,7 +469,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         for (const j of js) judged.set(`${j.kind}\n${j.detail}`, j);
         work = js.filter((j) => j.outcome === "fix" && j.confidence >= ADJUDICATE_MIN_CONFIDENCE).map((j) => ({ kind: j.kind, why: `${j.detail}\nInstruction: ${j.instruction}` }));
         if (!work.length) { recordClosureRound({ round, open_before: kinds, session: false, open_after: kinds, verdict_after: ev.verdict, kept: false, seconds: 0, stop: "the model found nothing this run can fix" }); break; }
-      } else if (verified && ev.verdict === "PARTIAL") { // the rule table, as before the judge (also the fallback when the judge gives no usable answer)
+      } else if (verified && ev.verdict === "NOT_PROVEN") { // the rule table, as before the judge (also the fallback when the judge gives no usable answer)
         legacy = closurePlan(ev.reasons);
         if (legacy.blocked !== null) { if (round === 1) recordClosureRound({ round, open_before: legacy.items.map((i) => i.kind), session: false, open_after: legacy.items.map((i) => i.kind), verdict_after: ev.verdict, kept: false, seconds: 0, stop: `a hold only a person can close is open: ${legacy.blocked}` }); break; } // VERIFIED cannot be reached: no session is spent
         if (legacy.items.length === 0) break;
@@ -501,7 +501,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       outputs.commit = committed ? { ...outputs.commit, scope_notes: [...new Set([...((saved.commit?.scope_notes as string[] | undefined) ?? []), ...((outputs.commit?.scope_notes as string[] | undefined) ?? [])])] } : saved.commit;
       const next = measured && !commitFail ? await evaluateSeal(sctx, capCtl.signal, ev.review) : null, /* CLOSURE-FOLLOW (#842): the review reads only what this round changed since the kept reading */ read = next !== null && !("failed" in next) ? next : null;
       const afterOpen = read ? (legacy ? closurePlan(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
-      const moved = read !== null && (closureMoved(before.open, afterOpen, verdictAfter) || (!legacy && before.verdict === "FAILED" && (verdictAfter === "PARTIAL" || (verdictAfter === "FAILED" && afterOpen < before.open))));
+      const moved = read !== null && (closureMoved(before.open, afterOpen, verdictAfter) || (!legacy && before.verdict === "FAILED" && (verdictAfter === "NOT_PROVEN" || (verdictAfter === "FAILED" && afterOpen < before.open))));
       if (!moved) { // undo: back to the head and the measurements of the last kept reading, so what is published is exactly that reading's head
         // Only what the round committed is undone: its reverse diff is applied to the index and the tree, then HEAD moves back with a soft reset, so a
         // file the user had modified outside the change (the run may be in their own checkout) is never touched. A round that did not commit is left
@@ -642,7 +642,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
               break;
             }
           }
-          if (fx.status === "completed" && outputs.fix?.exit === "spec_conflict" && neverStopActive()) { // LOKI_E10_OPUS_CONSULT never-stop: never pinned as the run's conflict; a round left gets the never-stop brief (and the consult), the last round delivers the tree as it is to seal (capped at PARTIAL, FAILED while red)
+          if (fx.status === "completed" && outputs.fix?.exit === "spec_conflict" && neverStopActive()) { // LOKI_E10_OPUS_CONSULT never-stop: never pinned as the run's conflict; a round left gets the never-stop brief (and the consult), the last round delivers the tree as it is to seal (capped at NOT PROVEN, FAILED while red)
             const more = round < MAX_FIX_ROUNDS + extraRounds;
             outputs.implement = { ...outputs.implement, never_stop: [...((outputs.implement?.never_stop as unknown[] | undefined) ?? []), { stage: "fix", conflict: String(outputs.fix.spec_conflict_reason ?? "unspecified"), assumption: null, consulted: false, ...(more ? { pending: true } : {}) }] };
             if (more) continue;
@@ -693,7 +693,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         }
         if (!fatal && !capHit && (stopped === null || stopped === "stalled") && !attemptsRan && !cascadeV0On() && !isClean(attemptSignalOf(outputs, outputs.implement?.exit === "spec_conflict"))) { // EXP-0010: a first attempt that is not clean (red, a conflict, or NOT PROVEN lines) gets N-1 more in parallel (not again when the early switch already ran them)
           const x = await extraAttempts();
-          if (x.ran) stopped = null; // the fix rounds' stall was answered by fresh attempts: the best tree is delivered as PARTIAL when still red, never reported as a stall
+          if (x.ran) stopped = null; // the fix rounds' stall was answered by fresh attempts: the best tree is delivered as NOT PROVEN when still red, never reported as a stall
           if (x.changed) { scaffoldNow(); const v = await runStage("verify", true); sigs.push(sigOf(outputs.verify, v)); } // verify judges the winner's tree
         }
         const wasConflict = outputs.implement?.exit === "spec_conflict";

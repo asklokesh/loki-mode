@@ -148,6 +148,7 @@ run_engine() {
     git -C "$REPO" init -q -b main
     git -C "$REPO" config user.name e2e
     git -C "$REPO" config user.email e2e@example.invalid
+    [ -z "${ENGINE_TEST:-}" ] || cp "$ENGINE_TEST" "$REPO/calc.test.ts"
     git -C "$REPO" add calc.ts calc.test.ts bunfig.toml
     git -C "$REPO" commit -q -m base
     if [ -n "${SAVED_PROVIDER:-}" ]; then mkdir -p "$REPO/.loki/state"; printf '%s\n' "$SAVED_PROVIDER" > "$REPO/.loki/state/provider"; fi
@@ -162,7 +163,7 @@ run_engine() {
         -u OPENCODE_CONFIG -u OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME="$D/xdg-config" XDG_DATA_HOME="$D/xdg-data" \
         LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" E2E_STUB_MODE=done E2E_STUB_LOG="$D/stub.log" \
         LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" ${envs[@]+"${envs[@]}"} \
-        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" ${verb[@]+"${verb[@]}"} "add a multiply(a, b) function to calc.ts" --no-pr "$@" </dev/null 2>&1)"
+        ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" ${verb[@]+"${verb[@]}"} "${ENGINE_TASK:-add a multiply(a, b) function to calc.ts}" --no-pr "$@" </dev/null 2>&1)"
     RC=$?
     local rid
     rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
@@ -507,5 +508,40 @@ const p = await import("./src/runner/providers.ts");
 const f = ["--model", "x", "--effort", "high"];
 console.log([p.ultracodeArgv(f, true, "claude-haiku-5-5", {}), p.ultracodeArgv(f, true, "claude-haiku-5-5", { LOKI_E10_ULTRACODE: "1" }), p.ultracodeArgv(f, false, "claude-sonnet-5-5", { LOKI_E10_ULTRACODE: "1" }), p.ultracodeArgv(f, true, "claude-haiku-4-5", { LOKI_E10_ULTRACODE: "1" })].map((a) => a[3]).join(" "));' 2>&1)"
 [ "$UC" = "high ultracode high high" ] && ok "ULTRACODE: off by default; on, only the main session on an xhigh model gets --effort ultracode" || bad "ULTRACODE gave: $UC"
+
+# MASK ON THE WAY OUT (#741): a token in what a proof step printed, and one in the task itself, reach no model call on the Claude Code route or on the opencode
+# route. The session leaves a proof script whose steps print a made-up token (assembled here, so this file holds none) and fail at first, so the output travels
+# into the later prompts; every prompt each route's command line received is recorded. On the opencode route Loki asks for no proof script, so there the repository's
+# own test is the step: it prints the token and fails until the fix round. Planted faults (each seen red, then restored): redact.ts maskForModel
+# returning its input (the task's token is in the prompts); session.ts childEnv using opts.brief (the claude route; on the
+# opencode route buildOpencodeArgv masks the line again).
+MKTOK="gh""p_""Zq8Wv7Ut6Sr5Qp4On3Ml2Kj1Ih0Gf9Ed8Cb7"; MKTASK="gh""p_""Yq8Wv7Ut6Sr5Qp4On3Ml2Kj1Ih0Gf9Ed8Cb7"
+mkdir -p "$T/mask/bin"
+cat > "$T/mask/leave" <<EOF
+if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ]; then
+    printf '%s\n' '#!/bin/bash' '. "\$LOKI_SCRATCH/loki-check.sh"' "loki_cmd 1 'multiply works' bun -e 'import * as c from \"./calc\"; console.log(\"login used $MKTOK\"); process.exit(c.multiply(2, 3) === 7 ? 0 : 1)'" > "\$LOKI_SCRATCH/loki-proof.sh"
+fi
+EOF
+printf '#!/bin/bash\n. "%s"\nexec "%s" "$@"\n' "$T/mask/leave" "$FIX/bin/claude" > "$T/mask/bin/claude"
+printf '#!/bin/bash\n[ "${1:-}" = --version ] || . "%s"\nexec "%s" "$@"\n' "$T/mask/leave" "$OCBIN/opencode" > "$T/mask/bin/opencode"
+chmod +x "$T/mask/bin/claude" "$T/mask/bin/opencode"
+printf '# Add a multiply(a, b) function to calc.ts\n\n## Problem\n\nThe old build logged in with %s and calc.ts has no way to multiply two numbers. %s\n\n## Acceptance criteria\n\n- multiply(2, 3) returns 6\n' "$MKTASK" "$(printf 'The function lives beside add() in calc.ts and follows the same style. %.0s' 1 2 3 4 5 6 7 8 9)" > "$T/mask/task.md"
+cat > "$T/mask/calc.test.ts" <<EOF
+import { test } from "bun:test";
+import * as calc from "./calc";
+test("add", () => { if (calc.add(2, 3) !== 5) throw new Error("add"); });
+test("multiply", () => { const m = (calc as unknown as { multiply?: (a: number, b: number) => number }).multiply; if (m && m(3, 4) !== 12) throw new Error("login used $MKTOK"); });
+EOF
+for route in claude opencode; do
+    extra=(); MKENV=(); MKTEST=""; [ "$route" = claude ] || { MKTEST="$T/mask/calc.test.ts"; MKENV=(E2E_STUB_MODE=wrong E2E_STUB_FIX=fixit); extra=(--provider opencode --model openrouter/deepseek/deepseek-v3.2); }
+    ENGINE_TEST="$MKTEST" ENGINE_TASK="$T/mask/task.md" run_engine "mask-$route" PATH="$T/mask/bin:$FIX/bin:$PATH" LOKI_CLAUDE_CLI="$T/mask/bin/claude" OPENROUTER_API_KEY=sk-or-test-not-a-key LOKI_E10_THIN_WRAP=0 LOKI_E10_DEFAULT_BUDGETS=1 \
+        E2E_STUB_PROOF=0 E2E_STUB_PROMPT_LOG="$T/mask-$route/prompt" ${MKENV[@]+"${MKENV[@]}"} -- ${extra[@]+"${extra[@]}"}
+    MKN="$(ls "$T/mask-$route"/prompt.* 2>/dev/null | wc -l | tr -d ' ')"
+    grep -rqF "$MKTOK" "$REPO/.loki" "$REPO/calc.test.ts" 2>/dev/null && MKRAW=yes || MKRAW=no # the raw record (or the test that prints it) holds it, so the plant is real
+    MKSEEN="$(cat "$T/mask-$route"/prompt.* 2>/dev/null | grep -c "login used")"
+    [ "$MKN" -ge 2 ] && [ "$MKRAW" = yes ] && [ "$MKSEEN" -ge 1 ] && grep -qF "The old build logged in with [REDACTED:GITHUB_TOKEN]" "$T/mask-$route"/prompt.implement* && ! grep -qF -e "$MKTOK" -e "$MKTASK" "$T/mask-$route"/prompt.* \
+        && ok "mask ($route route): a token a proof step printed and one in the task reach none of the model calls ($MKN prompt files, $MKSEEN lines quote the step)" \
+        || { bad "mask ($route route): prompt files $MKN, raw record holds the token: $MKRAW, lines that quote the step: $MKSEEN, prompts that hold a token: $(grep -lF -e "$MKTOK" -e "$MKTASK" "$T/mask-$route"/prompt.* 2>/dev/null | sed 's|.*/||' | tr '\n' ' ')"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
+done
 
 finish

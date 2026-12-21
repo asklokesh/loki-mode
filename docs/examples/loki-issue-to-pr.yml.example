@@ -4,7 +4,7 @@
 #
 # Label an issue `loki` (or comment `/loki` on it as a repository owner, member or collaborator). Loki
 # opens ONE pull request for the issue and writes ONE comment on the issue with the result label
-# (VERIFIED, PARTIAL, ...), the proof in numbers, the cost and the link. Adding the label again runs
+# (VERIFIED, NOT PROVEN, ...), the proof in numbers, the cost and the link. Adding the label again runs
 # it again: the new run opens a new pull request on a new branch, links the earlier open one for you to
 # close (Loki never closes, edits or deletes a pull request or branch), and edits the comment in place.
 # A large issue that Loki splits into slices gets no pull request from this workflow; the comment lists

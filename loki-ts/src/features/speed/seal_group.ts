@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { jsonTooDeep, signReceipt } from "../../util/receipt_signer.ts";
-import type { Verdict } from "../../engine10/types.ts";
+import { currentLabel, LABEL_DEFINITION_VERSION, type Verdict } from "../../engine10/types.ts";
 import type { VerifyDeps } from "../../engine10/verify_cmd.ts";
 
 export interface GroupUnit {
@@ -81,10 +81,10 @@ export function sealGroup(runDir: string, rh: RecHash): GroupSeal {
   for (const n of extra) fail(`unit directory ${text(n, 64)} is not in the manifest`);
   return { section: problems === 0 ? { group_id: String((m as Record<string, unknown>)["group_id"]), units } : undefined, notProven, problems, allUnitsPass: allUnitsPass && problems === 0 };
 }
-/** Only ever lowers: a sub-receipt problem is FAILED, a non-passing unit caps VERIFIED at PARTIAL. Never raises anything to VERIFIED. */
+/** Only ever lowers: a sub-receipt problem is FAILED, a non-passing unit caps VERIFIED at NOT PROVEN. Never raises anything to VERIFIED. */
 export function capGroupVerdict(v: Verdict, g: GroupSeal): Verdict {
   if (g.problems > 0) return v === "SPEC_CONFLICT" ? v : "FAILED";
-  return !g.allUnitsPass && (v === "VERIFIED" || v === "ALREADY_SATISFIED") ? "PARTIAL" : v;
+  return !g.allUnitsPass && (v === "VERIFIED" || v === "ALREADY_SATISFIED") ? "NOT_PROVEN" : v;
 }
 /** Verify side. Null means the group section checks out (or the receipt is a single run with no group directory). */
 export async function verifyGroup(receiptPath: string, receipt: Record<string, unknown>, rh: RecHash, verifyOne: VerifyOne, deps: VerifyDeps = {}): Promise<{ verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null> {
@@ -125,10 +125,10 @@ export const GROUP_SCHEMA = "loki.v10.group/1";
 export function composeGroupReceipt(groupDir: string, rh: RecHash, o: { baseRef: string; head: string; notProven?: readonly string[] }): { path: string; receipt: Record<string, unknown> } {
   const seal = sealGroup(groupDir, rh);
   if (!seal.section) throw new Error(seal.notProven.length > 0 ? seal.notProven.join("; ") : "group/manifest.json missing");
-  const extra = (o.notProven ?? []).filter((r) => r.trim() !== ""); // ONE-PR (commands/issues_combine.ts): what the combined tree did not prove; only ever lowers VERIFIED to PARTIAL
-  const v0 = capGroupVerdict(compositeVerdict(seal.section.units.map((u) => u.verdict)), seal), verdict = extra.length > 0 && (v0 === "VERIFIED" || v0 === "ALREADY_SATISFIED") ? "PARTIAL" : v0;
+  const extra = (o.notProven ?? []).filter((r) => r.trim() !== ""); // ONE-PR (commands/issues_combine.ts): what the combined tree did not prove; only ever lowers VERIFIED to NOT PROVEN
+  const v0 = capGroupVerdict(compositeVerdict(seal.section.units.map((u) => u.verdict)), seal), verdict = extra.length > 0 && (v0 === "VERIFIED" || v0 === "ALREADY_SATISFIED") ? "NOT_PROVEN" : v0;
   const gid = seal.section.group_id;
-  const body = { schema: GROUP_SCHEMA, run_id: gid, verdict, base_sha: o.baseRef, head_sha: o.head, not_proven: [...seal.notProven, ...extra], group: seal.section };
+  const body = { schema: GROUP_SCHEMA, run_id: gid, verdict, label_definition_version: LABEL_DEFINITION_VERSION, base_sha: o.baseRef, head_sha: o.head, not_proven: [...seal.notProven, ...extra], group: seal.section };
   const hash = rh(body as unknown as Record<string, unknown>), sig = signReceipt(gid, hash);
   const receipt = { ...body, receipt_sha256: hash, verification: { jwt: sig.jwt, kid: sig.kid } };
   const path = join(groupDir, "receipt.json"), tmp = `${path}.${process.pid}.tmp`;
@@ -136,9 +136,10 @@ export function composeGroupReceipt(groupDir: string, rh: RecHash, o: { baseRef:
   writeFileSync(tmp, JSON.stringify(receipt, null, 2) + "\n"); renameSync(tmp, path);
   return { path, receipt };
 }
-/** Cap rule shared by seal and verify: FAILED child fails, SPEC_CONFLICT stays, any non-passing child caps at PARTIAL. */
-export function compositeVerdict(childVerdicts: string[]): Verdict {
+/** Cap rule shared by seal and verify: FAILED child fails, SPEC_CONFLICT stays, any non-passing child caps at NOT PROVEN. */
+export function compositeVerdict(recorded: string[]): Verdict {
+  const childVerdicts = recorded.map(currentLabel); // a child sealed before 12.1 reads in today's words
   const base: Verdict = childVerdicts.includes("SPEC_CONFLICT") ? "SPEC_CONFLICT" : childVerdicts.length > 0 && childVerdicts.every((v) => v === "ALREADY_SATISFIED") ? "ALREADY_SATISFIED" : "VERIFIED";
-  const failed = childVerdicts.filter((v) => v === "FAILED" || !["VERIFIED", "ALREADY_SATISFIED", "PARTIAL", "SPEC_CONFLICT"].includes(v)).length;
+  const failed = childVerdicts.filter((v) => v === "FAILED" || !["VERIFIED", "ALREADY_SATISFIED", "NOT_PROVEN", "SPEC_CONFLICT"].includes(v)).length;
   return capGroupVerdict(base, { section: undefined, notProven: [], problems: failed, allUnitsPass: childVerdicts.every((v) => PASSING.has(v)) });
 }

@@ -61,7 +61,7 @@ export function sealReceipt(r: Record<string, unknown>): Record<string, unknown>
 export function receipt(runId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const base: Record<string, unknown> = {
     schema: "loki.v10.receipt/1", run_id: runId, task: { source: "text", sha256: "a".repeat(64) }, repo: "/repo", base_sha: "b".repeat(40), head_sha: "c".repeat(40),
-    tree: "d".repeat(40), diff_sha256: "f".repeat(64), wall: { files: [], passed: null }, checks: [], not_proven: [], evidence: [], verdict: "PARTIAL",
+    tree: "d".repeat(40), diff_sha256: "f".repeat(64), wall: { files: [], passed: null }, checks: [], not_proven: [], evidence: [], verdict: "NOT_PROVEN",
     provider: "claude", model: "claude-sonnet-5-5", loki_version: "11.200.0", cost: { usd: null, input_tokens: 0, output_tokens: 0, measured_sessions: 0, total_sessions: 0 },
   };
   const merged: Record<string, unknown> = { ...base, ...overrides };
@@ -105,11 +105,11 @@ export function fixtureRuns(): FixtureRun[] {
   // A1: the blame table
   mk("intake dirty tree", (b) => { b.started({ downgrades: DEFAULT_PINS }); b.failed("intake", "dirty tracked tree: M calc.ts", { blocker: "dirty_tracked_tree" }); b.add("escalated", null, { stop: "intake failed" }); b.completed("FAILED"); b.logSealed(); return null; },
     { status: "blamed", layer: "environment", cause: "dirty_tracked_tree", rule: "B04", confidence: "recorded", step: "intake", subject: "dirty_tracked_tree" });
-  mk("verify at its limit, sealed PARTIAL", (b) => { b.started().intake(task(2)).stage("implement").failed("verify", "limit").sealed(["verify stopped at its time limit (600s)"], "PARTIAL").completed("PARTIAL"); return null; },
+  mk("verify at its limit, sealed NOT PROVEN", (b) => { b.started().intake(task(2)).stage("implement").failed("verify", "limit").sealed(["verify stopped at its time limit (600s)"], "NOT_PROVEN").completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "harness", cause: "verify reached its time limit", rule: "B10", confidence: "mapped", step: "verify" });
-  mk("verify limit, then verify completed, sealed with the time-limit line", (b) => { b.started().intake(task(3)).stage("implement").failed("verify", "limit").stage("verify", { checks: [], not_proven: ["verify stopped at its time limit (600s)"] }).sealed(["verify stopped at its time limit (600s)"], "PARTIAL").completed("PARTIAL"); return null; },
+  mk("verify limit, then verify completed, sealed with the time-limit line", (b) => { b.started().intake(task(3)).stage("implement").failed("verify", "limit").stage("verify", { checks: [], not_proven: ["verify stopped at its time limit (600s)"] }).sealed(["verify stopped at its time limit (600s)"], "NOT_PROVEN").completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "harness", cause: "verify stopped at its time limit", rule: "B12", confidence: "mapped", step: "run" });
-  mk("implement at its limit", (b, id) => { b.started().intake(task(4)).failed("implement", "limit").completed("PARTIAL"); return receipt(id, { verdict: "PARTIAL", implement_limit: { limit_s: 600, elapsed_s: 601, owner: "harness" } }); },
+  mk("implement at its limit", (b, id) => { b.started().intake(task(4)).failed("implement", "limit").completed("NOT_PROVEN"); return receipt(id, { verdict: "NOT_PROVEN", implement_limit: { limit_s: 600, elapsed_s: 601, owner: "harness" } }); },
     { status: "blamed", layer: "harness", cause: "implement reached its time limit", rule: "B10", confidence: "recorded", step: "implement" });
   mk("run cap before a receipt", (b) => { b.started().intake(task(5)); b.add("stage.started", "implement", {}); b.add("cap.hit", "implement", { elapsed_s: 900 }); b.completed("FAILED"); return null; },
     { status: "blamed", layer: "environment", cause: "the run's time or cost cap was reached", rule: "B09", confidence: "mapped", step: "implement", subject: "implement" });
@@ -121,13 +121,13 @@ export function fixtureRuns(): FixtureRun[] {
   }, { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "recorded", step: "verify", subject: "bun:calc.test.ts" });
   mk("held_by check fails", (b, id) => { b.started().intake(task(7)).stage("implement").completed("FAILED"); return receipt(id, { verdict: "FAILED", checks: [check("bun:calc.test.ts", "fail")], held_by: [{ kind: "check fails", detail: "bun:calc.test.ts" }], failure_classes: { introduced: ["bun:calc.test.ts"], pre_existing: [], unknown: [] } }); },
     { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "recorded", step: "seal", subject: "bun:calc.test.ts" });
-  mk("pre-existing failing check", (b) => { b.started().intake(task(8)).stage("implement").verify([failing("pytest:tests/test_old.py")], { exogenous_attribution: { "pytest:tests/test_old.py": { state: "compared", fresh: 0 } }, known_red_same_error: ["pytest:tests/test_old.py"] }).completed("PARTIAL"); return null; },
+  mk("pre-existing failing check", (b) => { b.started().intake(task(8)).stage("implement").verify([failing("pytest:tests/test_old.py")], { exogenous_attribution: { "pytest:tests/test_old.py": { state: "compared", fresh: 0 } }, known_red_same_error: ["pytest:tests/test_old.py"] }).completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "environment", cause: "a failing check also fails without the change", rule: "B07", confidence: "recorded", step: "verify", subject: "pytest:tests/test_old.py" });
-  mk("failing check whose error differs from base", (b) => { b.started().intake(task(9)).stage("implement").verify([failing("pytest:tests/test_old.py")], { exogenous_attribution: { "pytest:tests/test_old.py": { state: "compared", fresh: 0 } } }).completed("PARTIAL"); return null; },
+  mk("failing check whose error differs from base", (b) => { b.started().intake(task(9)).stage("implement").verify([failing("pytest:tests/test_old.py")], { exogenous_attribution: { "pytest:tests/test_old.py": { state: "compared", fresh: 0 } } }).completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "unknown", cause: "a failing check Loki could not compare with the base", rule: "B07", confidence: null, step: "verify", subject: "pytest:tests/test_old.py" });
   mk("failing check, FAILED, no base comparison", (b) => { b.started().intake(task(10)).stage("implement").verify([failing("pytest:tests/test_other.py")]).completed("FAILED"); return null; },
     { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "mapped", step: "verify", subject: "pytest:tests/test_other.py" });
-  mk("failing Wall check not in introduced_checks", (b) => { b.started().intake(task(11)).stage("wall", { files: [{ path: "loki_wall_multiply.test.ts" }] }).stage("implement").verify([failing("bun:loki_wall_multiply.test.ts")], { introduced_checks: [] }).completed("PARTIAL"); return null; },
+  mk("failing Wall check not in introduced_checks", (b) => { b.started().intake(task(11)).stage("wall", { files: [{ path: "loki_wall_multiply.test.ts" }] }).stage("implement").verify([failing("bun:loki_wall_multiply.test.ts")], { introduced_checks: [] }).completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "recorded", step: "verify", subject: "bun:loki_wall_multiply.test.ts" });
   mk("25 failing checks", (b) => { const names = Array.from({ length: 25 }, (_, i) => `bun:t${String(i).padStart(2, "0")}.test.ts`); b.started().intake(task(12)).stage("implement").verify(names.map((x) => failing(x)), { introduced_checks: names }).completed("FAILED"); return null; },
     { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "recorded", step: "verify", subject: "bun:t00.test.ts" });
@@ -135,25 +135,25 @@ export function fixtureRuns(): FixtureRun[] {
     { status: "blamed", layer: "task", cause: "needs a decision", rule: "B05", confidence: "recorded", step: "implement" });
   mk("empty spec_conflict_reason", (b) => { b.started().intake(task(14)).stage("implement", { spec_conflict_reason: "" }).verify([failing("bun:calc.test.ts")], { introduced_checks: ["bun:calc.test.ts"] }).completed("FAILED"); return null; },
     { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "recorded", step: "verify" });
-  mk("harness-owned check", (b) => { b.started().intake(task(15)).stage("implement").verify([check("holdout:store", "not_run", { owner: "harness", reason: "holdout store missing" }), check("bun:calc.test.ts", "pass")]).completed("PARTIAL"); return null; },
+  mk("harness-owned check", (b) => { b.started().intake(task(15)).stage("implement").verify([check("holdout:store", "not_run", { owner: "harness", reason: "holdout store missing" }), check("bun:calc.test.ts", "pass")]).completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "harness", cause: "a check Loki owns did not pass", rule: "B08", confidence: "recorded", step: "verify", subject: "holdout:store" });
-  mk("check that ran no tests", (b) => { b.started().intake(task(16)).stage("implement").verify([check("bun:calc.test.ts", "not_run", { reason: "no tests executed" })]).completed("PARTIAL"); return null; },
+  mk("check that ran no tests", (b) => { b.started().intake(task(16)).stage("implement").verify([check("bun:calc.test.ts", "not_run", { reason: "no tests executed" })]).completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "tool", cause: "a check did not run", rule: "B11", confidence: "mapped", step: "verify", subject: "bun:calc.test.ts" });
-  mk("not_proven line no tests executed", (b) => { b.started().intake(task(17)).stage("implement").sealed(["no tests executed"], "PARTIAL").completed("PARTIAL", { not_proven: ["no tests executed"] }); return null; },
+  mk("not_proven line no tests executed", (b) => { b.started().intake(task(17)).stage("implement").sealed(["no tests executed"], "NOT_PROVEN").completed("NOT_PROVEN", { not_proven: ["no tests executed"] }); return null; },
     { status: "blamed", layer: "model", cause: "no tests executed", rule: "B12", confidence: "mapped", step: "run" });
   mk("usage limit pause", (b) => { b.started().intake(task(18)); b.add("stage.started", "implement", {}); b.add("escalated", null, { stop: "usage_limit", usage_limit: { stage: "implement", line: "You have hit your usage limit", resets: "3pm" } }); b.completed("FAILED", { cancelled: true, paused: "usage_limit" }); return null; },
     { status: "blamed", layer: "environment", cause: "provider usage limit", rule: "B02", confidence: "recorded", step: "run", subject: "implement" });
   mk("implement cascade then a failing check", (b) => { b.started().intake(task(19)).stage("implement", { cascade: true }).verify([failing("bun:calc.test.ts")], { introduced_checks: ["bun:calc.test.ts"] }).completed("FAILED"); return null; },
     { status: "blamed", layer: "routing", cause: "started on a weaker model, then a check failed", rule: "B06", confidence: "mapped", step: "implement" });
-  mk("held_by open note a rule knows", (b, id) => { b.started().intake(task(20)).stage("implement").completed("PARTIAL"); return receipt(id, { verdict: "PARTIAL", not_proven: ["no tests executed"], held_by: [{ kind: "open note", detail: "time ran out before the last fix round" }] }); },
+  mk("held_by open note a rule knows", (b, id) => { b.started().intake(task(20)).stage("implement").completed("NOT_PROVEN"); return receipt(id, { verdict: "NOT_PROVEN", not_proven: ["no tests executed"], held_by: [{ kind: "open note", detail: "time ran out before the last fix round" }] }); },
     { status: "blamed", layer: "environment", cause: "time ran out", rule: "B12", confidence: "mapped", step: "seal" });
-  mk("held_by open note no rule knows", (b, id) => { b.started().intake(task(21)).stage("implement").completed("PARTIAL"); return receipt(id, { verdict: "PARTIAL", not_proven: ["no tests executed"], held_by: [{ kind: "open note", detail: "the session left a note nobody wrote a rule for" }] }); },
+  mk("held_by open note no rule knows", (b, id) => { b.started().intake(task(21)).stage("implement").completed("NOT_PROVEN"); return receipt(id, { verdict: "NOT_PROVEN", not_proven: ["no tests executed"], held_by: [{ kind: "open note", detail: "the session left a note nobody wrote a rule for" }] }); },
     { status: "blamed", layer: "unknown", cause: "open note", rule: "B12", confidence: null, step: "seal" });
-  mk("30 lines no rule knows", (b) => { const lines = Array.from({ length: 30 }, (_, i) => `council ${i + 1}: a line no rule knows`); b.started().intake(task(22)).stage("implement").sealed(lines, "PARTIAL").completed("PARTIAL"); return null; },
+  mk("30 lines no rule knows", (b) => { const lines = Array.from({ length: 30 }, (_, i) => `council ${i + 1}: a line no rule knows`); b.started().intake(task(22)).stage("implement").sealed(lines, "NOT_PROVEN").completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "unknown", cause: "lines no rule knows", rule: "B12", confidence: null, step: "run" });
   mk("tamper detected", (b) => { b.started().intake(task(23)); b.add("tamper.detected", null, { expected_sha256: "1".repeat(64), actual_sha256: "2".repeat(64) }); b.completed("FAILED"); return null; },
     { status: "blamed", layer: "environment", cause: "event log changed outside Loki", rule: "B01", confidence: "recorded", step: "run" });
-  mk("pre-red failing check only", (b) => { b.started().intake(task(24)).stage("implement").verify([failing("bun:old.test.ts")], { pre_red_checks: ["bun:old.test.ts"] }).sealed(["no test shown to fail on the base commit and pass on the change"], "PARTIAL").completed("PARTIAL"); return null; },
+  mk("pre-red failing check only", (b) => { b.started().intake(task(24)).stage("implement").verify([failing("bun:old.test.ts")], { pre_red_checks: ["bun:old.test.ts"] }).sealed(["no test shown to fail on the base commit and pass on the change"], "NOT_PROVEN").completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "model", cause: "no fail-then-pass test", rule: "B12", confidence: "mapped", step: "run" });
   // A12: default pins are not routing
   mk("default pins only, then a failing check", (b) => { b.started().intake(task(25)).stage("implement", { cascade: false }).verify([failing("bun:calc.test.ts")], { introduced_checks: ["bun:calc.test.ts"] }).completed("FAILED"); return null; },
@@ -165,7 +165,7 @@ export function fixtureRuns(): FixtureRun[] {
   // A13: no-step kinds
   mk("FAILED held only by deep-check lines", (b) => { const np = ["app boot", "full suite", "security scan", "one reviewer"]; b.started().intake(task(28)).stage("implement").sealed(np, "FAILED").completed("FAILED", { not_proven: np }); return null; },
     { status: "blamed", layer: "unknown", cause: "no record says why", rule: "B99", confidence: null });
-  mk("PARTIAL held only by deep-check lines", (b, id) => { const np = ["app boot", "full suite", "security scan", "one reviewer"]; b.started().intake(task(29)).stage("implement").completed("PARTIAL"); return receipt(id, { verdict: "PARTIAL", not_proven: np }); },
+  mk("NOT_PROVEN held only by deep-check lines", (b, id) => { const np = ["app boot", "full suite", "security scan", "one reviewer"]; b.started().intake(task(29)).stage("implement").completed("NOT_PROVEN"); return receipt(id, { verdict: "NOT_PROVEN", not_proven: np }); },
     { status: "blamed", layer: "unknown", cause: "no record says why", rule: "B99", confidence: null });
   // A10: not terminal
   mk("verify limit, then a completed verify with a failing introduced check", (b) => { b.started().intake(task(30)).stage("implement").failed("verify", "limit"); b.add("stage.started", "seal", {}); b.add("stage.completed", "verify", { checks: [failing("bun:calc.test.ts")], pre_red_checks: [], introduced_checks: ["bun:calc.test.ts"], changed_files: ["calc.ts"] }); b.completed("FAILED"); return null; },

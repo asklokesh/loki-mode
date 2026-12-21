@@ -2858,7 +2858,7 @@ try:
     e = json.loads(os.environ["_V_ENGINE"])
     ver = e.get("engine_version") or "?"
     # The authoritative verdict is the deterministic one (VERIFY_VERDICT); the
-    # hosted engine is a PARTIAL signal (Phase 2 observes diff+tests only, not
+    # hosted engine is a partial signal (Phase 2 observes diff+tests only, not
     # secrets/lint/deps). It must NEVER claim "verified" when the authoritative
     # verdict is not VERIFIED -- a tool named Verify printing "-> verified" next
     # to a BLOCKED result is a fake-green-shaped surface, and this product never

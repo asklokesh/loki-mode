@@ -84,14 +84,14 @@ export function receiptBlock(env: Env, usd: number | null, unmetered: boolean, w
 }
 
 /**
- * The history row for a sealed run, or null when none is recorded. VERIFIED is an accepted pass and PARTIAL a not_proven row (the estimator reads both, so the quote counts every finished run).
+ * The history row for a sealed run, or null when none is recorded. VERIFIED is an accepted pass and NOT PROVEN a not_proven row (the estimator reads both, so the quote counts every finished run).
  * FAILED is a code-owned loss (router evidence for expectedCost). A not_proven row never counts for the route (isCodeLoss, routeScore, haikuFloorExecutor skip it). SPEC_CONFLICT and ALREADY_SATISFIED get no history row.
  */
 export function outcomeFor(shape: string, model: string, verdict: string, usd: number, wallS: number): RunOutcome | null {
   const executor = /haiku/i.test(model) ? "haiku" : "sonnet";
   if (verdict === "VERIFIED") return { shape, executor, verdict: "pass", owner: null, escalated: false, usd, wallS, wallKind: WALL_KIND };
   if (verdict === "FAILED") return { shape, executor, verdict: "fail", owner: "code", escalated: false, usd, wallS, wallKind: WALL_KIND };
-  if (verdict === "PARTIAL") return { shape, executor, verdict: "not_proven", owner: null, escalated: false, usd, wallS, wallKind: WALL_KIND };
+  if (verdict === "NOT_PROVEN") return { shape, executor, verdict: "not_proven", owner: null, escalated: false, usd, wallS, wallKind: WALL_KIND };
   return null;
 }
 

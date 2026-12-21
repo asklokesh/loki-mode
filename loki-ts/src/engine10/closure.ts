@@ -48,8 +48,8 @@ export function closureStop(b: VerifiedBounds, s: { rounds: number; elapsedS: nu
   if (s.tokens >= b.tokens) return `token limit (${b.tokens})`;
   return null;
 }
-/** A round moved the run when the next reading is VERIFIED, or still PARTIAL with fewer closable items than before. Anything else is undone. */
-export const closureMoved = (before: number, after: number, verdictAfter: string): boolean => verdictAfter === "VERIFIED" || (verdictAfter === "PARTIAL" && after < before);
+/** A round moved the run when the next reading is VERIFIED, or still NOT PROVEN with fewer closable items than before. Anything else is undone. */
+export const closureMoved = (before: number, after: number, verdictAfter: string): boolean => verdictAfter === "VERIFIED" || (verdictAfter === "NOT_PROVEN" && after < before);
 /** The independent reviewer's findings on a receipt's NOT PROVEN list (flags and blocks), in receipt order. A first-time flag is still not read by the label rule; the review state of the implement loop is (reviewHolds). */
 export const reviewerFlags = (notProven: readonly unknown[]): string[] => notProven.filter((n): n is string => typeof n === "string" && /^cross-review (flag|block) \(/.test(n));
 /** The review state of the implement loop (implement output `review_state`) read as holds on the label: a change no review read, a last review that blocked, a follow-up that did not say which findings are closed, and each earlier finding the follow-up still lists. Anything that is not that shape gives []. Pure. */

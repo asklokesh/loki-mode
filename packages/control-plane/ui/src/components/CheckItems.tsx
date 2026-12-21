@@ -1,6 +1,6 @@
 // What holds the label, one item per file, each with its plain reading and the edit itself (GET /v1/runs/:source/:run/checks). New file: the To check
 // tab and the overview's lead card both draw these items, and WorkDetail.tsx stays the page that arranges them. The reading is factual only: lines
-// added and removed. Loki never judges whether an edit is fair here; that is the person's call. On a READY FOR REVIEW run the person records that call
+// added and removed. Loki never judges whether an edit is fair here; that is the person's call. On a TESTED run the person records that call
 // per item (GET and POST /v1/runs/:source/:run/decisions), marks the pull request ready once every item is fair (POST .../ready), or sends the work
 // back through the retry request the decisions route returns. Every button calls one of those routes; a refusal is shown in the server's words.
 import { useEffect, useState } from "react";
@@ -112,7 +112,7 @@ export interface FixAction { can: boolean; whyNot: string | null; busy: boolean;
 
 /** What holds the label, one numbered entry per item (the count the whole Hub shows), grouped by kind, each with its reading and its controls. full: the To check
  *  tab (edits, every finding whole, the decision buttons). Otherwise the short form for the Overview's lead card. */
-/** decideOff: the decisions route refuses this run (it takes decisions only on READY FOR REVIEW), so each item's decision buttons are drawn off with
+/** decideOff: the decisions route refuses this run (it takes decisions only on TESTED), so each item's decision buttons are drawn off with
  *  this reason. A run that takes decisions draws DecisionsView instead, whose buttons post. */
 export function HoldList({ items, full, fix = null, decideOff = null, primaryFix = false }: { items: readonly CheckItem[]; full: boolean; fix?: FixAction | null; decideOff?: string | null; primaryFix?: boolean }) {
   const groups: HoldKindGroup<CheckItem>[] = groupHolding(dedupeByFile(items));
@@ -293,7 +293,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
       ) : null}
       <div className="blk">
         {dec.ready ? <p className="plain"><b>Marked ready</b> by {whoWord(dec.ready.by)}, {when(dec.ready.at)}.{dec.ready.comment_posted ? " A comment on the pull request names who accepted which items." : " The comment on the pull request was not posted."}{dec.ready.status_set ? " The loki/receipt status says the items were accepted and it is ready to merge on your review." : ""}</p>
-          : !dec.decidable ? <p className="plain">Only a finished run labelled READY FOR REVIEW with a sealed receipt takes decisions. This one reads {dec.display_label ?? "no label"}.</p>
+          : !dec.decidable ? <p className="plain">Only a finished run labelled TESTED with a sealed receipt takes decisions. This one reads {dec.display_label?.replace(/_/g, " ") ?? "no label"}.</p>
           : <p className="plain">{fair} of {dec.items.length} decided fair.{canReady ? " Every item is fair, so the pull request can be marked ready." : " Mark the pull request ready once every item is fair."} The signed receipt and its verdict do not change.</p>}
         {canReady ? <div className="btns"><button className="btn pri" disabled={busy} onClick={onReady}>Mark the pull request ready</button></div> : null}
       </div>

@@ -1,4 +1,4 @@
-// FIX IN RUN (founder order 2026-12-10): a run that would end FAILED or PARTIAL does not seal yet. A model reads each open item with the run's evidence and
+// FIX IN RUN (founder order 2026-12-10): a run that would end FAILED or NOT PROVEN does not seal yet. A model reads each open item with the run's evidence and
 // puts it in one of three outcomes, each with its reason: fix now (with an instruction for the builder), not this change's fault (already failing on the
 // base, the environment), or cannot be done in this run (a person, a credential, a service that is not there). machine.ts closeOpenItems runs the "fix now"
 // items as closure rounds until the reading is VERIFIED or a round moves nothing. New file: closure.ts (the rule table) is a protected label file, and this

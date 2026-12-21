@@ -5,7 +5,7 @@
 // .loki/runs/<run_id>/receipt.json. No new run-time instrumentation; pure
 // read-and-aggregate.
 //
-// What a receipt holds and this module uses: verdict (VERIFIED, PARTIAL,
+// What a receipt holds and this module uses: verdict (VERIFIED, NOT PROVEN,
 // ALREADY_SATISFIED, SPEC_CONFLICT, FAILED), checks[].result (pass, fail,
 // not_run), cost.usd with its measured/total session counts, and time.total_s.
 // The run start time comes from the run id (e10-YYYYMMDDTHHMMSSZ-xxxx). A run
@@ -25,6 +25,7 @@
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { currentLabel } from "../engine10/types.ts";
 
 export const SCHEMA_VERSION = 2 as const;
 
@@ -150,7 +151,7 @@ function nonNegNumber(v: unknown): number | null {
 
 function runFromReceipt(name: string, r: Record<string, unknown>): TrustRun {
   const runId = typeof r["run_id"] === "string" && r["run_id"] ? (r["run_id"] as string) : name;
-  const v = String(r["verdict"] ?? "").trim().toUpperCase();
+  const v = currentLabel(String(r["verdict"] ?? "").trim().toUpperCase());
   let passed = 0;
   let failed = 0;
   let notRun = 0;

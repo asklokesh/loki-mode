@@ -45,19 +45,19 @@ rg.addProgramWave(p, ids.map((id) => ({ id, title: `part ${id}`, slice: "s" })))
 const run = (id: string): string => `e10-20261219T010000Z-${id}`;
 const end = (id: string, verdict: string, receipt: string | null): void => rg.finishPart(R, p, id, { run_id: run(id), verdict, rc: verdict === "VERIFIED" ? 0 : 1, head_sha: head, receipt }, "HEAD");
 end("ok", "VERIFIED", await sealed(R, run("ok"), "VERIFIED"));
-// held although its receipt says VERIFIED (it did not merge); the record says VERIFIED where the receipt says PARTIAL; done and then lost
+// held although its receipt says VERIFIED (it did not merge); the record says VERIFIED where the receipt says NOT PROVEN; done and then lost
 end("held", "VERIFIED", await sealed(R, run("held"), "VERIFIED")); rg.findPart(p.rec, "held").state = "held";
 end("lost", "VERIFIED", await sealed(R, run("lost"), "VERIFIED")); rg.findPart(p.rec, "lost").state = "lost";
-end("partial", "VERIFIED", await sealed(R, run("partial"), "PARTIAL"));
+end("partial", "VERIFIED", await sealed(R, run("partial"), "NOT_PROVEN"));
 // never signed; signed, then its verdict changed, its hash worked out again and its signature removed; signed by a key this machine does not know
 end("unsigned", "VERIFIED", await sealed(R, run("unsigned"), "VERIFIED", false));
-end("stripped", "VERIFIED", await sealed(R, run("stripped"), "PARTIAL")); edit(R, rg.findPart(p.rec, "stripped").result.receipt, (x) => { x.verdict = "VERIFIED"; x.receipt_sha256 = seal.receiptSha256(x); x.verification = { jwt: null, kid: null }; });
+end("stripped", "VERIFIED", await sealed(R, run("stripped"), "NOT_PROVEN")); edit(R, rg.findPart(p.rec, "stripped").result.receipt, (x) => { x.verdict = "VERIFIED"; x.receipt_sha256 = seal.receiptSha256(x); x.verification = { jwt: null, kid: null }; });
 const other = generateKeyPairSync("ed25519"); writeFileSync(join(D, "other.pem"), other.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
 process.env.LOKI_RECEIPT_SIGNING_KEY_FILE = join(D, "other.pem"); end("stranger", "VERIFIED", await sealed(R, run("stranger"), "VERIFIED")); delete process.env.LOKI_RECEIPT_SIGNING_KEY_FILE;
 rg.startPart(p, "running", { run_id: run("running"), worktree: null });
 // done in the record, but no receipt that can stand for it: edited after the seal, signed for another receipt, missing, not JSON, or another run's
-end("edited", "VERIFIED", await sealed(R, run("edited"), "PARTIAL")); edit(R, rg.findPart(p.rec, "edited").result.receipt, (x) => { x.verdict = "VERIFIED"; });
-end("resigned", "VERIFIED", await sealed(R, run("resigned"), "PARTIAL")); edit(R, rg.findPart(p.rec, "resigned").result.receipt, (x) => { x.verdict = "VERIFIED"; x.receipt_sha256 = seal.receiptSha256(x); });
+end("edited", "VERIFIED", await sealed(R, run("edited"), "NOT_PROVEN")); edit(R, rg.findPart(p.rec, "edited").result.receipt, (x) => { x.verdict = "VERIFIED"; });
+end("resigned", "VERIFIED", await sealed(R, run("resigned"), "NOT_PROVEN")); edit(R, rg.findPart(p.rec, "resigned").result.receipt, (x) => { x.verdict = "VERIFIED"; x.receipt_sha256 = seal.receiptSha256(x); });
 end("gone", "VERIFIED", ".loki/runs/gone/receipt.json");
 end("broken", "VERIFIED", await sealed(R, run("broken"), "VERIFIED")); writeFileSync(join(R, rg.findPart(p.rec, "broken").result.receipt), "{");
 end("again", "VERIFIED", await sealed(R, run("again"), "VERIFIED")); rg.startPart(p, "again", { run_id: `${run("again")}2`, worktree: null }); // a second attempt is running; the record still names the first one's receipt
@@ -68,7 +68,7 @@ rg.writeProgram(p.path, p.rec);
 
 const before = await print(R, []), s1 = JSON.parse(await print(R, ["--json"])).program;
 const at = (s: any, id: string): any => s.parts.find((x: any) => x.id === id), lab = (...xs: string[]): string => xs.map((id) => `${id}:${at(s1, id).state}:${at(s1, id).label}`).join(" ");
-check(lab("ok", "held", "lost", "partial") === "ok:done:VERIFIED held:held:VERIFIED lost:lost:VERIFIED partial:done:PARTIAL", "program status S2: a part's label is the verdict its signed receipt holds, not its state and not the record's own note of it (a held or lost part keeps VERIFIED, a PARTIAL receipt the record calls VERIFIED reads PARTIAL)", lab("ok", "held", "lost", "partial"));
+check(lab("ok", "held", "lost", "partial") === "ok:done:VERIFIED held:held:VERIFIED lost:lost:VERIFIED partial:done:NOT_PROVEN", "program status S2: a part's label is the verdict its signed receipt holds, not its state and not the record's own note of it (a held or lost part keeps VERIFIED, a NOT PROVEN receipt the record calls VERIFIED reads NOT PROVEN)", lab("ok", "held", "lost", "partial"));
 check(lab("running", "none", "gone", "broken", "close") === "running:running:null none:done:null gone:done:null broken:done:null close:done:null", "program status S2a: no receipt, a missing one, one that is not JSON and the closing check's plain file give no label, even for a part that is done", lab("running", "none", "gone", "broken", "close"));
 check(lab("edited", "resigned") === "edited:done:null resigned:done:null", "program status S2b: a receipt edited after its seal gives no label, also when its hash was worked out again but its signature was not", lab("edited", "resigned"));
 check(lab("again", "copied") === "again:running:null copied:done:null", "program status S2c: a receipt of another run gives no label (a second attempt does not show the first one's verdict)", lab("again", "copied"));

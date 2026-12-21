@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { runPrReady, runPushPr } from "../stages/pr.ts";
 import type { PushPrResult } from "../stages/pr.ts";
 import { cleanMarked } from "../pr_body.ts";
+import { maskOutbound } from "../../util/redact.ts";
 import type { ModernizeLog } from "./log.ts";
 import type { WaveVerdict } from "./wave.ts";
 
@@ -47,8 +48,8 @@ export function waveIsDraft(verdict: WaveVerdict | null, units: ShipUnit[]): boo
   return verdict === null || verdict.verified !== true || units.length === 0 || units.some((x) => x.verdict !== "PROVEN");
 }
 
-/** One table cell: single line, bounded, pipes escaped, so a value can never forge a row or header. */
-const cell = (v: string): string => cleanMarked(String(v)).replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
+/** One table cell: single line, bounded, pipes escaped, so a value can never forge a row or header; masked after the cut (#741), because a wave's reason quotes what its checks printed. */
+const cell = (v: string): string => maskOutbound(cleanMarked(String(v))).replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
 const num = (v: number | null, f: (n: number) => string): string => (typeof v === "number" && Number.isFinite(v) ? f(v) : "n/a");
 
 export function renderWaveBody(wave: number, verdict: WaveVerdict | null, units: ShipUnit[]): string {

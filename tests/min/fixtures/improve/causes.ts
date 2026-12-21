@@ -43,14 +43,14 @@ mk((b) => { b.started().intake(task(2)).cost(0.25).stage("implement").verify([fa
 mk((b) => { b.started().intake(task(3)).stage("implement").verify([failing(X)], introduced(X)).completed("FAILED"); return null; });
 const A4 = mk((b, id) => { b.started().intake(task(1)).cost(0.25).stage("implement").completed("FAILED"); return receipt(id, { verdict: "FAILED", task: { source: "text", sha256: task(1) }, checks: [check(Y, "fail")], held_by: [{ kind: "check fails", detail: Y }], failure_classes: { introduced: [Y], pre_existing: [], unknown: [] } }); });
 // harness | verify reached its time limit: 2 runs on 1 task, $3.00 over 2
-mk((b) => { b.started().intake(task(4)).cost(2).stage("implement").failed("verify", "limit").completed("PARTIAL"); return null; });
-mk((b) => { b.started().intake(task(4)).cost(1).stage("implement").failed("verify", "limit").completed("PARTIAL"); return null; });
+mk((b) => { b.started().intake(task(4)).cost(2).stage("implement").failed("verify", "limit").completed("NOT_PROVEN"); return null; });
+mk((b) => { b.started().intake(task(4)).cost(1).stage("implement").failed("verify", "limit").completed("NOT_PROVEN"); return null; });
 // environment | dirty_tracked_tree: 2 runs, no task hash (each its own task), no cost; the second has a corrupt receipt.json
 const intakeDirty = (b: RunBuilder) => { b.started(); b.failed("intake", "dirty tracked tree: M calc.ts", { blocker: "dirty_tracked_tree" }); b.add("escalated", null, { stop: "intake failed" }); b.completed("FAILED"); return null; };
 mk(intakeDirty);
 mk(intakeDirty, { receiptRaw: "{corrupt" });
 // tool | a check did not run: 1 run, every cost unmetered
-mk((b) => { b.started().intake(task(5)).cost(0, "claude-sonnet-5-5", "implement", "cli-invoker-unmetered").stage("implement").verify([check("bun:z.test.ts", "not_run", { reason: "no tests executed" })]).completed("PARTIAL"); return null; });
+mk((b) => { b.started().intake(task(5)).cost(0, "claude-sonnet-5-5", "implement", "cli-invoker-unmetered").stage("implement").verify([check("bun:z.test.ts", "not_run", { reason: "no tests executed" })]).completed("NOT_PROVEN"); return null; });
 // task | needs a decision: 1 run, $0.10
 mk((b) => { b.started().intake(task(6)).cost(0.1).stage("implement", { spec_conflict_reason: "calc.test.ts:7 expects multiply(3, 4) to be 12" }).completed("SPEC_CONFLICT"); return null; });
 // environment | provider usage limit: 1 run, no cost
@@ -58,7 +58,7 @@ mk((b) => { b.started().intake(task(7)); b.add("stage.started", "implement", {})
 // unknown | no record says why: 2 runs (no run.completed, no live owner); unknown | lines no rule knows: 1 run
 mk((b) => { b.started().intake(task(8)); b.add("stage.started", "implement", {}); return null; });
 mk((b) => { b.started().intake(task(9)); b.add("stage.started", "implement", {}); return null; });
-mk((b) => { const lines = Array.from({ length: 30 }, (_, i) => `council ${i + 1}: a line no rule knows`); b.started().intake(task(10)).stage("implement").sealed(lines, "PARTIAL").completed("PARTIAL"); return null; });
+mk((b) => { const lines = Array.from({ length: 30 }, (_, i) => `council ${i + 1}: a line no rule knows`); b.started().intake(task(10)).stage("implement").sealed(lines, "NOT_PROVEN").completed("NOT_PROVEN"); return null; });
 // ok and skipped: VERIFIED; cancelled; refused; discarded; running (a live run.pid: this process); no event log; unreadable
 mk((b, id) => { b.started().intake(task(11)).cost(0.4).stage("implement").verify([check(X, "pass")]).completed("VERIFIED"); return receipt(id, { verdict: "VERIFIED", checks: [check(X, "pass")] }); });
 const CANCELLED = mk((b) => { b.started().intake(task(12)).cost(0.3).stage("implement").verify([failing(X)], introduced(X)); b.completed("FAILED", { cancelled: true, signal: "SIGTERM", outcome: "CANCELLED" }); return null; });
@@ -253,8 +253,8 @@ mkdirSync(PLANT_DIR, { recursive: true });
 const O1 = runIdOf(1, "ot00");
 const o1 = new RunBuilder(O1, { start: "2026-12-04T00:00:00.000Z", started: { origin_repo: "acme/other" } });
 o1.started().intake(task(20)).stage("implement");
-o1.add("receipt.sealed", null, { path: PLANT, receipt_sha256: "0".repeat(64), signed: false, kid: null, verdict: "PARTIAL", not_proven: [] });
-o1.completed("PARTIAL");
+o1.add("receipt.sealed", null, { path: PLANT, receipt_sha256: "0".repeat(64), signed: false, kid: null, verdict: "NOT_PROVEN", not_proven: [] });
+o1.completed("NOT_PROVEN");
 writeFileSync(PLANT, JSON.stringify(receipt(O1, { verdict: "SPEC_CONFLICT", spec_conflict_reason: "planted: the route opened the path an event names" })));
 const O2 = runIdOf(2, "ot00");
 const o2 = new RunBuilder(O2, { start: "2026-12-04T01:00:00.000Z", started: { origin_repo: "acme/other" } });

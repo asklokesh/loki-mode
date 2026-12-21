@@ -116,7 +116,7 @@ export function nextOf(g: Goal): string {
 type Tone = "ok" | "warn" | "run" | "idle";
 /** The chip of a goal, and the icon beside it. The colours are the one chip rule's (labelClass). */
 export function chipOf(g: Goal): { word: string; cls: string; tone: Tone; icon: IconId } {
-  if (g.state === "finished") return g.acceptance.total > 0 && countOf(g).proven === g.acceptance.total ? { word: "Finished", cls: labelClass("VERIFIED"), tone: "ok", icon: "done" } : { word: "Finished", cls: labelClass("PARTIAL"), tone: "warn", icon: "why" };
+  if (g.state === "finished") return g.acceptance.total > 0 && countOf(g).proven === g.acceptance.total ? { word: "Finished", cls: labelClass("VERIFIED"), tone: "ok", icon: "done" } : { word: "Finished", cls: labelClass("NOT_PROVEN"), tone: "warn", icon: "why" };
   if (waitsFor(g)) return { word: "Needs you", cls: labelClass("BLOCKED"), tone: "warn", icon: "inbox" };
   if (stopping(g)) return { word: "Stopping", cls: labelClass(""), tone: "run", icon: "pause" };
   if (isStopped(g)) return { word: "Stopped", cls: labelClass(""), tone: "idle", icon: "pause" };

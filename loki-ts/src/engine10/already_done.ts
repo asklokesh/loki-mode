@@ -59,12 +59,12 @@ export async function checkAlreadyDone(ctx: RunContext, signal: AbortSignal, tas
 
 /** What the understand call adds to its question when a reader found the work in the code. Only then: every other run is asked the measured question unchanged. */
 export const ALREADY_ASK = `The evidence also holds what a reader found when it opened this repository's files for this task. Add one more key to the same JSON object, after "not_here":
-"already":{"missing":"nothing"|"little"|"much","evidence":["file:line and what it already does, one entry for each line the request states, in the order of those lines; an empty entry for a line no code does yet"],"left":["one thing the request asks for that the code does not do yet"]}
+"already":{"missing":"nothing"|"little"|"much","evidence":["file:line and what it already does, one entry for each line the request states, in the order of those lines; an empty entry for a line no code does yet; when one statement meets two lines, cite it for both and say for each what it does for that line"],"left":["one thing the request asks for that the code does not do yet"]}
 - nothing: every acceptance line you wrote is already met by code the evidence names. A pull request that says it does not close the request means something was left out, so find what; when you cannot name it, answer much.
 - little: most of it is there and you can name each thing that is left, one entry in left per thing. Only those things will be built, so leave none out.
 - much: anything else, and whenever you cannot tell.
 When already is nothing or little, size is the size of what is left, not of the whole request.`;
-export interface AlreadyThere { missing: "nothing" | "little" | "unknown"; evidence: string[]; left: string[] }
+export interface AlreadyThere { missing: "nothing" | "little" | "unknown"; evidence: string[]; left: string[]; shared?: { line: string; file: string }[] /* lines shown by a place that already shows another one, each for its own reason: only a passing test of the file settles them (sharedUnshown) */ }
 /** The understand answer's "already" part. Fails safe: no evidence, or little without naming what is left, is unknown, and the whole request is built; what the
  *  reader itself found missing (`readerMissing`) is never answered away. Pure. */
 export function alreadyThere(u: unknown, readerMissing: readonly string[] = []): AlreadyThere {
@@ -73,13 +73,31 @@ export function alreadyThere(u: unknown, readerMissing: readonly string[] = []):
   if (!evidence.length || (m !== "nothing" && m !== "little") || (m === "little" && !left.length)) return { missing: "unknown", evidence: [], left: [] };
   return { missing: left.length ? "little" : "nothing", evidence, left };
 }
-/** Each line the request states needs a citation of its own, in the order of the lines: code that is in this tree, and not the place another line was already shown by. A line
- *  without one is not there, whatever the answer says of the whole, and is built. With none shown, nothing is. `lines` empty: the request states none, so the answer stands. */
+/** What a citation says the code does, without the place it names. */
+const saidOf = (cited: string): string => cited.replace(/[\w@.+()[\]/-]*\.[A-Za-z]\w*(?::\d+(?:-\d+)?)?/g, " ").toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ") ?? "";
+/** Each line the request states needs a citation in the order of the lines: code that is in this tree. The place another line was already shown by counts again only when
+ *  the citation says something else of it, and then a passing test of that file has to settle it (`shared`, #874). A line without one is not there, whatever the answer
+ *  says of the whole, and is built. With none shown, nothing is. `lines` empty: the request states none, so the answer stands. */
 export function citedPerLine(there: AlreadyThere, said: unknown, lines: readonly string[], dir: string, files: readonly string[]): AlreadyThere {
   if (there.missing === "unknown" || !lines.length) return there;
-  const raw = (said as { already?: { evidence?: unknown } } | null)?.already?.evidence, cited = Array.isArray(raw) ? raw : [], used = new Set<string>();
-  const open = lines.filter((_, i) => { const c = typeof cited[i] === "string" ? citationOf(cited[i], dir, files) : null, at = c?.ok ? c.code!.split("\n\n")[0]!.split("\n")[0]! : null; if (!at || used.has(at)) return true; used.add(at); return false; });
-  return open.length === lines.length ? { missing: "unknown", evidence: [], left: [] } : open.length ? { ...there, missing: "little", left: [...new Set([...there.left, ...open])] } : there;
+  const raw = (said as { already?: { evidence?: unknown } } | null)?.already?.evidence, cited = Array.isArray(raw) ? raw : [], used = new Map<string, Set<string>>(), shared: { line: string; file: string }[] = [];
+  const open = lines.filter((line, i) => {
+    const c = typeof cited[i] === "string" ? citationOf(cited[i], dir, files) : null, at = c?.ok ? c.code!.split("\n\n")[0]!.split("\n")[0]! : null;
+    if (!c?.ok || !at) return true;
+    const what = saidOf(cited[i]), before = used.get(at);
+    if (!before) { used.set(at, new Set([what])); return false; }
+    if (!what || before.has(what) || before.has("")) return true;
+    before.add(what); shared.push({ line, file: c.files[0]! });
+    return false;
+  });
+  if (open.length === lines.length) return { missing: "unknown", evidence: [], left: [] };
+  if (there.missing === "nothing" && !open.length) return shared.length ? { ...there, shared } : there;
+  return { ...there, missing: "little", left: [...new Set([...there.left, ...open, ...shared.map((x) => x.line)])] }; // something is built anyway, and no test runs first to settle a shared place, so its line is built too
+}
+/** The lines `shared` holds that no test settles: no test of the file ran and passed here. They are built, so one place never makes half a request look done. Pure. */
+export function sharedUnshown(there: AlreadyThere, ran: readonly VerifyCheck[], testsOf: (file: string) => readonly string[]): string[] {
+  const pass = new Set(ran.filter((c) => c.result === "pass").map((c) => c.name.slice(c.name.indexOf(":") + 1)));
+  return (there.shared ?? []).filter((s) => !testsOf(s.file).some((t) => pass.has(t))).map((s) => s.line);
 }
 type Merged = { number: number; merged_at: string | null };
 /** Merged pull requests that name the issue, newest first, from intake's preflight report (features/issue_preflight.ts). Pure. */
@@ -124,6 +142,8 @@ export async function settleClaim(ctx: RunContext, o: { claim: string; map: Test
   const open = await o.open() ?? []; if (open.length && !o.last) return { missing: open };
   const there = cite.ok ? await o.read({ satisfied: true, evidence: [claim], missing: [], paths: cite.files, code: cite.code }) : null, agreed = there?.missing === "nothing"; if (!agreed && !o.last) return { missing: there?.left ?? [] };
   const ran = cite.ok ? await alreadyChecks(ctx, [...cite.files, ...(agreed ? there.evidence : [])], o.map, signal) : [], red = alreadyRefuted(ran); if (red && !o.last) return { missing: [red] };
+  const alike = agreed && there ? sharedUnshown(there, ran, (f) => (o.map ? ctx.tests.impacted(o.map, [f]).map((t) => t.path) : [])) : []; if (alike.length && !o.last) return { missing: alike };
+  open.push(...alike);
   const stop = alreadyStop(agreed ? there : { missing: "nothing", evidence: cite.ok ? cite.files : [], left: [] }, [], o.preflight, ran); if (agreed && !red && stop.tested && !open.length) return { stop, checks: ran };
   if (open.length) return { stop: { ...stop, shown: false, reason: notAllThere(open) }, checks: ran };
   const why = red ? `but ${red}` : !cite.ok ? "but named no line of code that shows it" : !stop.tested ? "; no test shows it" : "but a second reading did not confirm that all of it is there";

@@ -14,7 +14,7 @@ import { noteHarnessRestored, resultTree, safeGit, withTrackedRestored } from ".
 import { CONNECTION_ENV } from "./session.ts";
 import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, optionalAsk, readPromise } from "../util/intent_card.ts";
 import { neededServices } from "../util/stack_tools.ts";
-import { maskOutbound, redactSecrets } from "../util/redact.ts";
+import { maskForModel, maskOutbound, redactSecrets } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
 import { MANIFEST } from "../e10ext/commit_filter.ts";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
@@ -251,14 +251,14 @@ export function taskMemoryText(t: { title: string; asks: string[]; sites: { symb
 export function writeTaskMemory(scratchDir: string, text: string): string | null {
   const dir = join(scratchDir, TASK_MEMORY_SUBDIR);
   try {
-    mkdirSync(dir, { mode: 0o700 }); writeFileSync(join(dir, "MEMORY.md"), text, { mode: 0o600 });
+    mkdirSync(dir, { mode: 0o700 }); writeFileSync(join(dir, "MEMORY.md"), maskForModel(text), { mode: 0o600 }); // #741: the session loads it as context
     chmodSync(join(dir, "MEMORY.md"), 0o444); chmodSync(dir, 0o555);
     return dir;
   } catch { try { chmodSync(dir, 0o700); rmSync(dir, { recursive: true, force: true }); } catch { /* left for the scratch cleanup */ } return null; }
 }
 /** Writes the helper (and, for the session, the numbered acceptance lines) into a scratch directory. Never throws. */
 export function writeProofKit(dir: string, asks: string[] | null): void {
-  try { writeFileSync(join(dir, PROOF_HELPER), PROOF_HELPER_SH, { mode: 0o600 }); if (asks?.length) writeFileSync(join(dir, ACCEPTANCE_FILE), asks.map((a, i) => `${i + 1}. ${a}`).join("\n") + "\n", { mode: 0o600 }); } catch { /* the proof then has no helper; the re-run reports it */ }
+  try { writeFileSync(join(dir, PROOF_HELPER), PROOF_HELPER_SH, { mode: 0o600 }); if (asks?.length) writeFileSync(join(dir, ACCEPTANCE_FILE), maskForModel(asks.map((a, i) => `${i + 1}. ${a}`).join("\n") + "\n"), { mode: 0o600 }); } catch { /* the proof then has no helper; the re-run reports it */ }
 }
 /** One check line of a run: the acceptance item it names, what it says it proves (run-specific values removed, see checkKey) and whether it passed. */
 export interface ProofCheck { item: string; what: string; ok: boolean; real?: true /* OWN-PROOF: a passing step that ran repository code (realStep) */; cmd?: string /* that step's command, kept in memory only */; exit?: number; out?: string /* a failed step: its exit code, and its command with the last lines it printed */; printed?: string /* a failed step: the last lines it printed, alone */; kind?: StepKind /* a passing step: what it ran (stepKind) */
@@ -844,11 +844,11 @@ const hiddenStart = (c: ProofCheck, invented: readonly string[]): boolean => {
 export type StepCounts = (c: ProofCheck) => boolean;
 /** The three runs' predicate behind failsWithoutChange and withoutOutcomes: a step ran repository code, passed in the control and not there as a failure, failed
  *  without the change and never passed there, printed at least one line, and failed for a reason that is not a start failure (stepStartFailure, or HIDDEN-START
- *  about one of the `invented` symbols: a start failure only its wider output shows). `readers`: whether a step that only reads a file counts. */
+ *  about one of the `invented` symbols: a start failure only its wider output shows). `readers`: whether a step that only reads a file counts; it may fail silently. */
 function threeRuns(control: ProofCheck[], without: ProofCheck[], invented: readonly string[] = []): { k: (c: ProofCheck) => string; base: (c: ProofCheck, readers: boolean) => boolean; cOk: Set<string>; cBad: Set<string>; wOk: Set<string>; wBad: Set<string>; wStart: Set<string>; wSaid: Set<string> } {
   const k = (c: ProofCheck): string => `${c.item}\u0001${c.what}`, set = (cs: ProofCheck[], ok: boolean): Set<string> => new Set(cs.filter((c) => c.ok === ok).map(k));
   const cOk = set(control, true), cBad = set(control, false), wOk = set(without, true), wBad = set(without, false), wStart = new Set(without.filter((c) => stepStartFailure(c) || hiddenStart(c, invented)).map(k)), wSaid = new Set(without.filter((c) => !c.ok && (c.printed ?? "").trim() !== "").map(k));
-  return { k, cOk, cBad, wOk, wBad, wStart, wSaid, base: (c, readers) => c.real === true && cOk.has(k(c)) && !cBad.has(k(c)) && wBad.has(k(c)) && !wOk.has(k(c)) && !wStart.has(k(c)) && wSaid.has(k(c)) && (readers || c.kind !== "reader") };
+  return { k, cOk, cBad, wOk, wBad, wStart, wSaid, base: (c, readers) => c.real === true && cOk.has(k(c)) && !cBad.has(k(c)) && wBad.has(k(c)) && !wOk.has(k(c)) && !wStart.has(k(c)) && (c.kind === "reader" ? readers : wSaid.has(k(c))) }; // #826: a command that only reads a file (grep) finds nothing and says nothing, so its silence is its answer
 }
 /** The steps of the change's own proof: passing, repository-running steps on the change that also pass in an untouched copy of the checkout (the control: a
  *  step that fails there fails because of the copy, not because the change is gone) and that the copy without the change printed FAILED for, with a failure

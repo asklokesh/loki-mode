@@ -15,7 +15,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki receipt show` | Show a receipt |
 | `loki receipt open` | Open a receipt |
 | `loki receipt share` | Share a receipt |
-| `loki receipt badge` | Print the Verified by Loki badge |
+| `loki receipt badge` | Print a badge with the receipt's label |
 | `loki receipt md` | Print a Markdown summary of a receipt |
 | `loki receipt bundle` | Write a self-verifying receipt bundle |
 | `loki stop` | Stop execution immediately, or at the next stage boundary with --graceful |

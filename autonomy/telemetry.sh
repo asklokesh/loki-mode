@@ -488,7 +488,7 @@ loki_emit_run_started() {
 loki_emit_run_finished() {
     _loki_analytics_enabled || return 0
     local _verdict="${1:-}"; shift
-    case "$_verdict" in VERIFIED|PARTIAL|ALREADY_SATISFIED|SPEC_CONFLICT|FAILED|INTERRUPTED|BLOCKED) ;; *) return 0 ;; esac
+    case "$_verdict" in VERIFIED|NOT_PROVEN|ALREADY_SATISFIED|SPEC_CONFLICT|FAILED|INTERRUPTED|BLOCKED) ;; *) return 0 ;; esac
     local _args=("engine=engine10" "verdict=${_verdict}") _kv _k _v
     for _kv in "$@"; do
         _k="${_kv%%=*}"; _v="${_kv#*=}"

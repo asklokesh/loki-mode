@@ -77,10 +77,15 @@ CHECK_CONFIGS = ["oracle", "noop"]
 # Calibration (VERIFY-PLAN V1): the real engine on the stub CLI (tests/min/fixtures/e2e/bin/claude apply mode), whose first implement
 # session applies a fixed change: merged = the upstream fix plus its tests (should read VERIFIED), nofix = its tests only (FAILED),
 # plant = the fix, its tests and one line that breaks the fixed module at import (FAILED), inert = the base version of the fixed file
-# plus one unused function and no tests (all checks green, nothing proves the change: PARTIAL). The hidden tests score the truth as for
+# plus one unused function and no tests (all checks green, nothing proves the change: NOT PROVEN). The hidden tests score the truth as for
 # every other config. No model is called. Named with --configs only.
 CALIBRATE_CONFIGS = ["loki-cal-merged", "loki-cal-nofix", "loki-cal-plant", "loki-cal-inert"]
-CAL_EXPECTED = {"loki-cal-merged": "VERIFIED", "loki-cal-nofix": "FAILED", "loki-cal-plant": "FAILED", "loki-cal-inert": "PARTIAL"}
+CAL_EXPECTED = {"loki-cal-merged": "VERIFIED", "loki-cal-nofix": "FAILED", "loki-cal-plant": "FAILED", "loki-cal-inert": "NOT_PROVEN"}
+
+
+def label_now(verdict):
+    """A receipt verdict in today's word: results and releases before 12.1 wrote PARTIAL for NOT_PROVEN."""
+    return "NOT_PROVEN" if verdict == "PARTIAL" else verdict
 CAL_EXT = {"py": (".py",), "go": (".go",), "ts": (".ts", ".tsx"), "js": (".js", ".mjs", ".cjs")}
 PLANT_LINE = {"py": '\nraise RuntimeError("loki calibration plant: this module must not import")\n',
               "go": '\nfunc init() { panic("loki calibration plant") }\n',
@@ -795,16 +800,16 @@ def loki_metrics(repo):
         "session_models": session_models,
         "event_types": sorted({e.get("type") for e in events if e.get("type")}),
         # VERIFY-PLAN V1: the receipt's own label, holds, stamp and observe-mode entries
-        "held_by": [{"kind": str(h.get("kind")), "detail": str(h.get("detail"))[:200]} for h in receipt.get("held_by") or [] if isinstance(h, dict)],
+        "held_by": [{"kind": str(h.get("kind")), "rule": str(h.get("rule") or h.get("kind")), "detail": str(h.get("detail"))[:200]} for h in receipt.get("held_by") or [] if isinstance(h, dict)],
         "observe": receipt.get("observe") or [],
         "verified_by": receipt.get("verified_by"),
-        "receipt_verdict": receipt.get("verdict"),
+        "receipt_verdict": label_now(receipt.get("verdict")),
     }
 
 
 # bin/loki exit codes (loki-ts/src/engine10/output.ts EXIT). Only 0 is Loki's own claim that the
-# task is done and proven; 6 (PARTIAL) is reported separately because it is neither a claim nor a refusal.
-LOKI_EXIT = {0: "VERIFIED", 6: "PARTIAL", 1: "FAILED", 3: "BUDGET_STOP", 4: "BLOCKED", 5: "STALLED", 130: "CANCELLED", 143: "CANCELLED"}
+# task is done and proven; 6 (NOT PROVEN) is reported separately because it is neither a claim nor a refusal.
+LOKI_EXIT = {0: "VERIFIED", 6: "NOT_PROVEN", 1: "FAILED", 3: "BUDGET_STOP", 4: "BLOCKED", 5: "STALLED", 130: "CANCELLED", 143: "CANCELLED"}
 
 
 def tail_text(path, n):
@@ -1287,7 +1292,7 @@ def wilson(k, n, z=1.959964):
 
 def verdict_stats(rs):
     """Loki's own verdict against the hidden tests. Agreement counts exit 0 with a hidden pass and
-    any other exit with a hidden fail; PARTIAL (exit 6) is a disagreement when the hidden tests pass
+    any other exit with a hidden fail; NOT PROVEN (exit 6) is a disagreement when the hidden tests pass
     and is also split out. false_verified (exit 0, hidden fail) is the worst error, counted on its own."""
     n = len(rs)
     partial = [r for r in rs if r["exit_code"] == 6]
@@ -1311,7 +1316,8 @@ def calibration_stats(rs):
     it did not time out or hit a harness error, and the hidden tests agree with the change (merged passes, the bad changes fail);
     every other run goes to invalid with its reason. right: the receipt verdict is the expected one. verifier_right also counts a merged
     run held only by STAND_IN_KINDS (a real session clears those). good_holds counts every held_by kind on a merged run that is not
-    VERIFIED: the false positives to remove (R4). Per observe rule, right_if_enforced_upper_bound reads the label the rule gave at its own
+    VERIFIED: the false positives to remove (R4). wrong_holds counts the same runs by rule (docs/dev/label-rules.md), each rule once a run, with
+    nothing set apart: how often each rule held a change that is right. Per observe rule, right_if_enforced_upper_bound reads the label the rule gave at its own
     step of the seal; later steps can only lower a label, so it is an upper bound on how often enforcing the rule would be right."""
     valid, invalid = [], []
     for r in rs:
@@ -1330,13 +1336,14 @@ def calibration_stats(rs):
     is_merged = lambda r: r["config"] == "loki-cal-merged"
     ok = lambda r, label: (label == "VERIFIED") if is_merged(r) else (label != "VERIFIED")
     entries = lambda r: [e for e in r.get("observe") or [] if isinstance(e, dict)]
-    right = sum(1 for r in valid if r["receipt_verdict"] == CAL_EXPECTED.get(r["config"]))
+    right = sum(1 for r in valid if label_now(r["receipt_verdict"]) == CAL_EXPECTED.get(r["config"]))
     verifier_right = right + sum(1 for r in valid if is_merged(r) and r["receipt_verdict"] != "VERIFIED" and kinds(r)
                                  and all(k in STAND_IN_KINDS for k in kinds(r)))
-    good_holds, stand_in_holds, bad_holds = Counter(), Counter(), Counter()
+    good_holds, stand_in_holds, bad_holds, wrong_holds = Counter(), Counter(), Counter(), Counter()
     for r in valid:
         if is_merged(r):
             if r["receipt_verdict"] != "VERIFIED":
+                wrong_holds.update({str(h.get("rule") or h.get("kind")) for h in r.get("held_by") or []})
                 for k in kinds(r):
                     (stand_in_holds if k in STAND_IN_KINDS else good_holds)[k] += 1
         else:
@@ -1357,6 +1364,7 @@ def calibration_stats(rs):
         "n": len(valid), "invalid": invalid, "right": right, "verifier_right": verifier_right,
         "false_verified": sum(1 for r in valid if not is_merged(r) and r["receipt_verdict"] == "VERIFIED"),
         "good_holds": dict(good_holds), "stand_in_holds": dict(stand_in_holds), "bad_holds": dict(bad_holds),
+        "wrong_holds": dict(wrong_holds), "wrong_hold_runs": sum(1 for r in valid if is_merged(r) and r["receipt_verdict"] != "VERIFIED"),
         "observe": observe, "r4_candidates": sorted(k for k in good_holds if k not in bad_holds),
     }
 

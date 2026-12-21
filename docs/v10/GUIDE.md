@@ -104,7 +104,7 @@ produced itself: your repo's own tests all pass, a test exercises the changed
 code, no existing test was weakened, and nothing regressed. A test the run wrote
 or edited counts as that exercise only when the harness shows it fails on the
 base commit and passes on the change (the receipt's proof line names the file);
-otherwise the run reads PARTIAL and NOT PROVEN says "no test shown to fail on the
+otherwise the run reads NOT PROVEN and its open items say "no test shown to fail on the
 base commit and pass on the change".
 
 `loki quick "<task>"` is the small-task entry. It runs the same engine
@@ -198,7 +198,7 @@ Flags, from the engine's own `--help`:
   $0.12-$0.39), about 1 min (range 1-5 min), first run in this repo (benchmark
   prior, loki-default)`. Once priced cost reaches the cap no later stage
   starts and each session is limited to what is left; the closing stages seal
-  what exists (PARTIAL with the work on `loki/<runId>`, or BUDGET_STOP with exit
+  what exists (NOT PROVEN with the work on `loki/<runId>`, or BUDGET_STOP with exit
   code 3 when no receipt was sealed; see docs/cost-controls.md). Sessions with no
   provider price never count toward the cap.
 
@@ -269,7 +269,7 @@ open, or else the last one that finished or was stopped.
 
 **Reading it from a script.** `loki status --json` carries the goal under `program`. These fields say what was shown:
 
-- `parts[].label` is the verdict the part's own receipt holds, for example `VERIFIED` or `PARTIAL`, and only when the receipt's
+- `parts[].label` is the verdict the part's own receipt holds, for example `VERIFIED` or `NOT_PROVEN`, and only when the receipt's
   signature checks out with this machine's key or one that `loki.yaml` lists under `receipts.trusted_keys`. Otherwise it is
   `null`: the part has not finished, or its receipt is missing, was changed, is not signed, is signed by a key not known here, or
   belongs to another run. It can differ from `parts[].state`: a part can be `held` with a `VERIFIED` receipt when its work did
@@ -435,7 +435,7 @@ recorded", never a number:
 - Digest: sha256:ab12... (signed)
 - Verify: `loki verify run-1`
 ```
-- **Verdict**: one of VERIFIED, PARTIAL, ALREADY_SATISFIED, SPEC_CONFLICT or
+- **Verdict**: one of VERIFIED, NOT PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT or
   FAILED.
 - **NOT PROVEN**: everything the run did not check, comma-joined. Never
   empty by omission: a check that was skipped or deferred is always listed
@@ -484,7 +484,7 @@ jobs:
 
   Then, once per repository: add the `ANTHROPIC_API_KEY` secret (Settings > Secrets and variables > Actions), turn on "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General > Workflow permissions; it is off by default on a new repository), and create a label named `loki`. `loki github setup` in your checkout does these three and writes this caller as `.github/workflows/loki-issue-to-pr.yml` (it writes none when a workflow there already calls the Loki workflow; `--dry-run` prints each step and changes nothing); commit and push the file to the default branch. Put that label on an issue. Loki runs `loki owner/repo#N --no-pr` and you get:
   - one pull request for the issue, on a branch `loki/issue-<number>-<run id>-<run attempt>`, whose body is the evidence receipt. The title carries the result when it is not VERIFIED, and only a VERIFIED result says "Resolves #N". A large issue that Loki splits into slices gets no pull request from this workflow: the comment lists the slices and their results and says that no single pull request was opened.
-  - one comment on the issue: the result label (VERIFIED, PARTIAL, ...), how many checks passed outside the model and how many items are not proven, the cost, the receipt digest and the link to the pull request and the run log.
+  - one comment on the issue: the result label (VERIFIED, NOT PROVEN, ...), how many checks passed outside the model and how many items are not proven, the cost, the receipt digest and the link to the pull request and the run log.
   - if the secret or the setting is missing, the same comment says which one and where to set it. The job must grant the four permissions above: a called workflow cannot raise them.
   - the commit status `loki/receipt` on the pushed commit, set only when that commit's tree is the tree the receipt measured: success for VERIFIED, failure otherwise. A branch rule can require it (`loki github protect`). When the trees differ or the status is refused, the comment says so and the pull request still opens.
 
@@ -521,7 +521,7 @@ After the pull request is open, Loki answers what happens on it through `loki ad
 
 ## Verified mode
 
-`loki start <task> --verified` tells Loki to keep working when a run would stop at PARTIAL. After the first seal reading, each closure round re-checks, or runs one more session on exactly the items that held the label (for example "no test shown to fail on the base commit and pass on the change"), then verifies and reads the label again. A round that closes nothing is undone and ends the loop, so the result is never worse than the PARTIAL it started from. When something only a person can close is open (an open choice in the issue, a missing test runner), no round runs: it is disclosed, and the receipt says that is why. Rounds stop at your bounds when you set them: `LOKI_VERIFIED_ROUNDS`, `LOKI_VERIFIED_MAX_S`, `LOKI_VERIFIED_MAX_USD`, `LOKI_VERIFIED_MAX_TOKENS`. The receipt lists every round under `verified_mode.rounds`.
+`loki start <task> --verified` tells Loki to keep working when a run would stop at NOT PROVEN. After the first seal reading, each closure round re-checks, or runs one more session on exactly the items that held the label (for example "no test shown to fail on the base commit and pass on the change"), then verifies and reads the label again. A round that closes nothing is undone and ends the loop, so the result is never worse than the NOT PROVEN it started from. When something only a person can close is open (an open choice in the issue, a missing test runner), no round runs: it is disclosed, and the receipt says that is why. Rounds stop at your bounds when you set them: `LOKI_VERIFIED_ROUNDS`, `LOKI_VERIFIED_MAX_S`, `LOKI_VERIFIED_MAX_USD`, `LOKI_VERIFIED_MAX_TOKENS`. The receipt lists every round under `verified_mode.rounds`.
 
 ## NOT PROVEN
 

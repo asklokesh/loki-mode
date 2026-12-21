@@ -19,7 +19,7 @@ path (`/metrics` is gone) and give it the token as a bearer token. A directory w
 |---|---|---|---|---|
 | `loki_run_active` | gauge | - | `1` while the newest run is running, else `0` | the newest `.loki/runs/e10-*/events.jsonl` has no `run.completed` and the process in its `run.pid` is alive |
 | `loki_runs_total` | gauge | - | Runs with a sealed receipt | `.loki/runs/*/receipt.json` |
-| `loki_runs_by_verdict` | gauge | `verdict` | Sealed receipts by verdict (`verified`, `partial`, `failed`, `already_satisfied`, `spec_conflict`, ...; `unknown` when the field is unreadable) | the receipt's `verdict` |
+| `loki_runs_by_verdict` | gauge | `verdict` | Sealed receipts by verdict (`verified`, `not_proven`, `failed`, `already_satisfied`, `spec_conflict`, ...; `unknown` when the field is unreadable) | the receipt's `verdict` |
 | `loki_cost_usd` | gauge | - | Estimated total cost in USD | `.loki/metrics/efficiency/iteration-*.json`, one record per session (written by `engine10/session.ts`) |
 
 A gauge whose source is missing prints only its HELP and TYPE lines and a

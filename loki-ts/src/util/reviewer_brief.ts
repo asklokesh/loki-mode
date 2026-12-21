@@ -4,6 +4,8 @@ import { join, sep } from "node:path";
 import { safeGit } from "./safe_git.ts";
 import { redactSecrets } from "./redact.ts";
 
+// #741: no text here needs a mask of its own. The rules reach the reviewer through engine10/stages/xreview.ts reviewArgv, which masks the whole prompt (util/redact.ts
+// maskForModel), and what goes into a pull request leaves through hold_labels.ts noLocalPaths, which masks it with maskOutbound.
 /** RM10: the repository's REVIEW.md rules for the reviewers, always read when the base commit has them. Rules longer than one part are reviewed in parts (reviewRulesParts). */
 export const REVIEW_RULES_PART = 12_000;
 export interface ReviewRules { text: string; chars: number; files: string[]; bodies: { path: string; body: string }[] }

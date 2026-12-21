@@ -32,7 +32,7 @@ import { REPO_ROOT } from "./paths.ts";
 import { actorOf, policyWords, type Actor } from "./run_identity.ts"; import { runIsolation } from "../providers/claude_flags.ts";
 import { getVersion } from "../version.ts";
 import { resolveClaudeModel } from "./claude_model.ts";
-import type { EventEnvelope, PushRefusal, Verdict } from "../engine10/types.ts";
+import { currentLabel, LABEL_DEFINITION_VERSION, type EventEnvelope, type PushRefusal, type Verdict } from "../engine10/types.ts";
 
 /** Receipt field (A04): the operator intent revisions this run consumed. Omitted when none so other receipts stay byte-stable. */
 export function intentRevisionsBlock(revs: readonly IntentRevision[] | undefined): { intent_revisions?: { rev: number; source: string | null; actor: string | null; sha: string }[] } {
@@ -180,10 +180,10 @@ export function workItemId(events: readonly EventEnvelope[]): string | null {
 function stageState(events: readonly EventEnvelope[], nowMs?: number): WorkItemState {
   const done = events.findLast((e) => e.type === "run.completed");
   if (done) {
-    const v = done.data.verdict;
+    const v = currentLabel(String(done.data.verdict ?? ""));
     if (done.data.cancelled === true) return "cancelled";
     if (v === "SPEC_CONFLICT") return "waiting_for_input";
-    if (v === "FAILED" || v === "PARTIAL") return events.some((e) => e.type === "cap.hit") ? "budget_stopped" : v === "FAILED" ? "failed" : "completed";
+    if (v === "FAILED" || v === "NOT_PROVEN") return events.some((e) => e.type === "cap.hit") ? "budget_stopped" : v === "FAILED" ? "failed" : "completed";
     return "completed";
   }
   if (nowMs !== undefined && events.length > 0 && nowMs - Date.parse(events[events.length - 1]!.ts) > STALE_S * 1000) return "stalled";
@@ -443,8 +443,8 @@ async function signedReceiptFacts(runDir: string, runId: string, events: readonl
   if (cp.problem) return { problem: cp.problem };
   const lastCancel = events.findLastIndex((e) => isCancelDone(e));
   if (lastCancel >= 0 && (jwt !== null || r["log_seal"] === true) && events[lastCancel + 1]?.type !== "log.sealed") return { problem: "the cancel run.completed is not followed by its log.sealed line; the seal was removed" };
-  const v = r["verdict"], np = r["not_proven"];
-  return { receipt: r, trusted: (signed ? ck : sealedAt[0]!) + 1, verdict: v === "VERIFIED" || v === "PARTIAL" || v === "ALREADY_SATISFIED" || v === "SPEC_CONFLICT" ? v : "FAILED", seal: { receipt_sha256: hash, head_sha: r["head_sha"], signed: jwt !== null, path: file, not_proven: Array.isArray(np) ? np.filter((x): x is string => typeof x === "string") : [] } };
+  const v = currentLabel(String(r["verdict"] ?? "")), np = r["not_proven"];
+  return { receipt: r, trusted: (signed ? ck : sealedAt[0]!) + 1, verdict: v === "VERIFIED" || v === "NOT_PROVEN" || v === "ALREADY_SATISFIED" || v === "SPEC_CONFLICT" ? v : "FAILED", seal: { receipt_sha256: hash, head_sha: r["head_sha"], signed: jwt !== null, path: file, not_proven: Array.isArray(np) ? np.filter((x): x is string => typeof x === "string") : [] } };
 }
 
 /** The run branch must still sit on the sealed head_sha, or on commits that pass onlyWallPublish (this run's trailer, only sealed Wall files, byte-equal to the seal). Anything else was added after the seal.
@@ -803,7 +803,7 @@ export async function sealRefusal(o: RefusalSeal): Promise<{ runId: string; rece
     const notProven = [clean(o.reason), ...(o.detail ?? []).map(clean).filter(Boolean), "cost not measured (refusal receipt)"];
     const body: Omit<import("../engine10/types.ts").Receipt, "receipt_sha256" | "verification"> = {
       schema: "loki.v10.receipt/1", run_id: runId, task: { source: "text", sha256: seal.sha256(o.task) }, repo: repo ?? "", base_sha: head, head_sha: head, tree, diff_sha256: seal.sha256(""),
-      wall: { files: [], passed: null }, checks: [], not_proven: notProven, verdict: "FAILED", evidence: [],
+      wall: { files: [], passed: null }, checks: [], not_proven: notProven, verdict: "FAILED", label_definition_version: LABEL_DEFINITION_VERSION, evidence: [],
       cost: { usd: null, input_tokens: 0, output_tokens: 0, measured_sessions: 0, total_sessions: 0, partial_usd: 0 },
       time: { wall_s: 0, stages: {} }, provider, model: "", resumed: false,
       events_sha256: seal.sha256(readFileSync(log.path)), log_seal: true, toolchain: signer.collectToolchain(),

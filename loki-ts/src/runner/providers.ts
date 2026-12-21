@@ -62,7 +62,7 @@ import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthro
 import { opencodeProvider } from "./provider_opencode.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
-import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { stripInvisible } from "../util/redact.ts";
+import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { maskForModel, stripInvisible } from "../util/redact.ts";
 
 // Q18-04: the stage deny list (LOKI_E10_DISALLOWED_TOOLS) is added to the policy deny list, never replaces it.
 /** ULTRACODE: a session asks Claude Code for ultracode (xhigh effort, and the session may plan its own dynamic workflows of nested agents). An engine10
@@ -1030,7 +1030,7 @@ export function projectGuidanceRead(cwd: string, env: NodeJS.ProcessEnv = proces
   return { text: parts.length ? `${GUIDANCE_LEAD}\n${ref ? `${GUIDANCE_BASE_NOTE}\n` : ""}${parts.join("\n")}\n\n` : "", record };
 }
 export function projectGuidance(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
-  return projectGuidanceRead(cwd, env).text;
+  return maskForModel(projectGuidanceRead(cwd, env).text);
 }
 export function buildSdkLoopOptions(args: {
   tier: string | undefined;

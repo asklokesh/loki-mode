@@ -186,7 +186,7 @@ echo "NOISE from run $n"
 mkdir -p ".loki/runs/r$n" && echo '{"verdict":"x"}' > ".loki/runs/r$n/receipt.json"
 case "$n" in
   1) printf 'Outcome:    VERIFIED\nPR:         local:///o.git#loki/1\nCost:       $0.50 (claude)\n' ;;
-  2) printf 'Outcome:    PARTIAL\n'; for k in 1 2 3 4 5; do printf 'PR:         https://github.com/example/calc/pull/%s\n' "$k"; done
+  2) printf 'Outcome:    NOT PROVEN\n'; for k in 1 2 3 4 5; do printf 'PR:         https://github.com/example/calc/pull/%s\n' "$k"; done
      printf 'PR:         (+3 more, one per slice; listed in the epic tree above)\nCombined:   no combined PR: combined PR not opened (push refused); opened one PR per slice\nCost:       $1.00 (claude)\n'; exit 6 ;;
   3) printf 'Outcome:    FAILED\nReason:     boom\n'; exit 1 ;;
   *) printf 'Outcome:    VERIFIED\n' ;;
@@ -197,7 +197,7 @@ many="$(cd "$REPO" && LOKI_BACKLOG_LAUNCHER="$T/many-launcher" LAUNCH_LOG="$T/ma
 printf '%s\n' "$many" | sed -n '/^Summary:/,$p' | sed 's/^/    many: /'
 [ "$rc" -eq 1 ] && ok "many: exit 1 when one of four issues failed" || bad "many: exit $rc, want 1"
 grep -Eq '^#1 +\$0\.50 +[0-9]+s +PR local:///o\.git#loki/1$' <<< "$many" && ok "many: an issue that ended in one PR prints one row: cost, time and that PR" || bad "many: #1 row: $(printf '%s\n' "$many" | grep '^#1 ')"
-grep -Eq '^#2 +\$1\.00 +[0-9]+s +PARTIAL, 8 PRs \(no combined PR: combined PR not opened \(push refused\); opened one PR per slice\), first https://github.com/example/calc/pull/1$' <<< "$many" \
+grep -Eq '^#2 +\$1\.00 +[0-9]+s +NOT PROVEN, 8 PRs \(no combined PR: combined PR not opened \(push refused\); opened one PR per slice\), first https://github.com/example/calc/pull/1$' <<< "$many" \
     && ok "many: an issue that fell back to one PR per slice says 8 PRs and why, never one PR" || bad "many: #2 row: $(printf '%s\n' "$many" | grep '^#2 ')"
 grep -Eq '^#3 +unmeasured +[0-9]+s +FAILED: boom$' <<< "$many" && grep -Eq '^#6 +unmeasured +[0-9]+s +VERIFIED$' <<< "$many" && ok "many: a failed and a PR-less row each print their result" || bad "many: #3 or #6 row wrong"
 grep -Eq '^Total: 3 done, 1 not done; 9 PR\(s\); cost \$1\.50 \(2 run\(s\) unmeasured, not counted as \$0\); time [0-9]+s$' <<< "$many" \

@@ -16,14 +16,14 @@ import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline"; import { createHash } from "node:crypto";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
-import { partialCostText, publishableNote } from "../engine10/output.ts";
+import { labelWords, partialCostText, publishableNote } from "../engine10/output.ts";
 import { estimateFor, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
 import { clearOutcome, epicOutcome, epicTag, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
 import { combineSlices, defaultCombineIo, onePrEnabled, type CombineIo, type CombineResult } from "./issues_combine.ts"; import { readOriginUrl } from "../util/engine_origin.ts";
 import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../runner/budget.ts";
 import { safeGit } from "../util/safe_git.ts"; import { deepPid } from "../util/base_guard.ts"; import { envWithPwd, SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
 import { resolveRunProvider } from "../runner/state.ts";
-import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { cmdSilenceS, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
+import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { issueAcceptance } from "../util/intent_card.ts"; import { cmdSilenceS, currentLabel, defaultBudgetsOn, noProgressRounds, proveByRunningOn, RETIRED_LABELS } from "../engine10/types.ts";
 import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { asksPerson, causeOfLine, DISPLAY_READY, holdItemId, LABELS, plainHold } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
@@ -200,11 +200,16 @@ const forLoki = (line: string): boolean => causeOfLine(line) !== "person";
 /** CONTINUE-ANYWHERE: the newest receipt comment on the pull request (stages/pr.ts postReceiptComment, keyed by its run marker): its run id, and its
  *  receipt when the envelope is verified or unchecked (util/receipt_record.ts receiptOfComment); an unverified one carries no receipt. */
 interface CommentReceipt { runId: string; receipt: Record<string, unknown> | null; trust: string; reason: string; outcome: string | null }
+/** The outcome a receipt comment states, in today's words (an older Loki's comment holds a retired one). */
+const outcomeOfComment = (b: string): string | null => {
+  const said = /^- Outcome: ([A-Z_]+)\b/m.exec(b.replace(/\r\n?/g, "\n"))?.[1];
+  return said === undefined ? null : currentLabel(said);
+};
 function newestReceiptComment(repoDir: string, bodies: readonly string[]): CommentReceipt | null {
   for (const b of [...bodies].reverse()) {
     const id = runIdOfComment(b); if (!id || !ATTEMPT_ID.test(id)) continue;
     let keys: ReturnType<typeof trustedKeys>["keys"] = new Map(); try { keys = trustedKeys(repoDir).keys; } catch { /* no loki.yaml keys: unchecked at best */ }
-    const r = receiptOfComment(b, keys), outcome = /^- Outcome: ([A-Z_]+)\b/m.exec(b.replace(/\r\n?/g, "\n"))?.[1] ?? null;
+    const r = receiptOfComment(b, keys), outcome = outcomeOfComment(b);
     return { runId: id, receipt: r.receipt, trust: r.cls.trust, reason: r.cls.reason, outcome };
   }
   return null;
@@ -409,11 +414,11 @@ const OPEN_TASK = "finish what this pull request left open";
 const PR_CONTEXT_MAX = 8000;
 const UNREAD = "Loki could not read how its last run ended", DONE: ReadonlySet<string> = new Set(["VERIFIED", "ALREADY_SATISFIED"]);
 /** How a run ended as its pull request states it: the words of LABELS, which the title and the result at the top of the body are written with, and the two
- *  headings of a pull request an older Loki opened. READY FOR REVIEW is how a result is shown, not how a run ended, so it states nothing here. */
-const STATED: ReadonlyMap<string, string> = new Map([["safe to merge", "VERIFIED"], ["needs you", "PARTIAL"], ...Object.entries(LABELS).filter(([label]) => label !== DISPLAY_READY).map(([label, l]): [string, string] => [l.words, l.words === "NEEDS ANSWER" ? "SPEC_CONFLICT" : l.words === "STOPPED" ? "FAILED" : label === "STALLED" ? "FAILED" : label])]);
-const statedVerdict = (title: string, body: string): string | null => /^- Verdict: ([A-Z_]+)\b/m.exec(body)?.[1] ?? STATED.get(/^## Loki: (.+?)\s*$/m.exec(body)?.[1] ?? "") ?? STATED.get(/^\[([A-Z ]+)/.exec(title.trim())?.[1] ?? "") ?? null;
+ *  headings of a pull request an older Loki opened. TESTED is how a result is shown, not how a run ended, so it states nothing here. */
+const STATED: ReadonlyMap<string, string> = new Map([["safe to merge", "VERIFIED"], ["needs you", "NOT_PROVEN"], ...Object.entries(RETIRED_LABELS).filter(([, now]) => now !== DISPLAY_READY), ...Object.entries(LABELS).filter(([label]) => label !== DISPLAY_READY).map(([label, l]): [string, string] => [l.words, l.words === "NEEDS ANSWER" ? "SPEC_CONFLICT" : l.words === "STOPPED" ? "FAILED" : label === "STALLED" ? "FAILED" : label])]);
+const statedVerdict = (title: string, body: string): string | null => /^- Verdict: ([A-Z_]+)\b/m.exec(body)?.[1]?.replace(/^.+$/, currentLabel) ?? STATED.get(/^## Loki: (.+?)\s*$/m.exec(body)?.[1] ?? "") ?? STATED.get(/^\[([A-Z ]+)/.exec(title.trim())?.[1] ?? "") ?? null;
 function newestCommentRunId(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { const id = runIdOfComment(b); if (id && ATTEMPT_ID.test(id)) return id; } return null; }
-function newestOutcome(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { if (!runIdOfComment(b)) continue; return /^- Outcome: ([A-Z_]+)\b/m.exec(b.replace(/\r\n?/g, "\n"))?.[1] ?? null; } return null; }
+function newestOutcome(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { if (!runIdOfComment(b)) continue; return outcomeOfComment(b); } return null; }
 /** The Loki-Run trailer of the pull request's head commit, when that commit is in this checkout. */
 function tipRunId(repoDir: string, sha: string | null): string | null {
   if (!sha) return null;
@@ -724,7 +729,7 @@ export function digestSummary(rows: readonly Row[]): string {
 export function renderIssuesDigest(slug: string, started: Date, finished: Date, rows: readonly Row[]): string {
   const L = [`# Loki issues run: ${slug}`, "", `Started: ${started.toISOString()}  `, `Finished: ${finished.toISOString()}`, ""];
   L.push("| Issue | Triage | Outcome | PR | Cost | Time |", "| --- | --- | --- | --- | --- | --- |");
-  for (const r of rows) L.push(`| #${r.issue} ${clip(r.title, 60)} | ${r.triage} | ${r.outcome} | ${r.pr} | ${r.cost} | ${r.time} |`);
+  for (const r of rows) L.push(`| #${r.issue} ${clip(r.title, 60)} | ${r.triage} | ${labelWords(r.outcome)} | ${r.pr} | ${r.cost} | ${r.time} |`);
   if (rows.length === 0) L.push("| (none) | | | | | |");
   if (rows.length > 0) L.push("", digestSummary(rows));
   return L.join("\n") + "\n";
@@ -982,7 +987,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     d.err(`loki issues run: could not write digest: ${e instanceof Error ? e.message : String(e)}\n`);
   }
   d.out(`\n${text}\ndigest: ${join(runDir, "digest.md")}\n`);
-  // `loki start` on several issues: 0 only when every issue ended safe to merge, 6 (the PARTIAL code) when at least one pull request opened, else 1
+  // `loki start` on several issues: 0 only when every issue ended safe to merge, 6 (the NOT PROVEN code) when at least one pull request opened, else 1
   return !a.fromStart || notSafe === 0 ? 0 : opened > 0 ? 6 : 1;
 }
 
@@ -1020,7 +1025,7 @@ async function runWithRetry(d: Pick<IssuesRunDeps, "runner" | "sleep" | "out" | 
     const res = await d.runner(ref, { ...opts, ...(wt ? { cwd: wt } : {}) });
     if (wt && res.runId) keepReceipt(wt, res.runId, receiptsDir, d.err);
     // A run that sealed a receipt (any verdict) or opened a pull request is finished: its log holds the repository's own test and review text, where
-    // the words "rate limit" are ordinary (FireLater#17 sealed PARTIAL with a pull request, then FAILED, and was run three times in all).
+    // the words "rate limit" are ordinary (FireLater#17 sealed NOT PROVEN with a pull request, then FAILED, and was run three times in all).
     if (res.rc === 0 || attempt >= retries || !!res.verdict || PR_URL_RE.test(res.output) || !isRateLimited(res.output)) return res;
     const wait = calculateRateLimitBackoff(parseRetryAfter(res.output));
     d.out(`${label} provider rate limit, retrying in ${wait}s\n`);
@@ -1064,7 +1069,7 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
     d.out(`${tag} ${s.id} ${verdict}  pr ${prUrl ?? "none"}  cost ${r.cost}\n`);
     return r;
   };
-  const results = await runEpicSlices(e.plan, runSlice, (r) => d.out(`${tag} ${r.id} ${r.title}: ${r.outcome}\n`), parallel, (p) => d.out(`${progressLine(n, p)}\n`), pr);
+  const results = await runEpicSlices(e.plan, runSlice, (r) => d.out(`${tag} ${r.id} ${r.title}: ${labelWords(r.outcome)}\n`), parallel, (p) => d.out(`${progressLine(n, p)}\n`), pr);
   let combined: CombineResult | undefined;
   if (combine) {
     combined = await combine(results);
@@ -1083,11 +1088,11 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
  * `loki start owner/repo#N` (or a `loki backlog` child) on an issue that is large by features/decompose.ts deliverables (its structure, or an epic label;
  * the same rule engine10/sizing.ts and the backlog triage router use):
  * the issue goes down the existing MASS-2 path instead of one whole-issue run, so each slice runs as its own small run, in dependency order,
- * independent slices at the same time (epicParallel; LOKI_EPIC_PARALLEL=1 runs them one at a time); a slice that is not VERIFIED, PARTIAL or ALREADY_SATISFIED skips only its dependents. Engine Law L0 reconciliation, as in `loki issues run`: the size rule is deterministic and free (the E-45 cost path makes no model
+ * independent slices at the same time (epicParallel; LOKI_EPIC_PARALLEL=1 runs them one at a time); a slice that is not VERIFIED, NOT PROVEN or ALREADY_SATISFIED skips only its dependents. Engine Law L0 reconciliation, as in `loki issues run`: the size rule is deterministic and free (the E-45 cost path makes no model
  * call) and only decides whether to ask for a split; the split itself is the model's (one Opus planning session, schema-checked here). A refused split,
  * a non-GitHub issue, LOKI_SPEED=0 or a unit/slice child returns null and the caller runs the single path, which still sizes large (plan kept).
  * Slice receipts are copied to <runDir>/slices/ and the epic record to <runDir>/epic.json. The exit code and the Outcome, PR and Cost lines are the
- * whole split's (issues_epic.ts epicOutcome): FAILED 1, BUDGET_STOP 3, PARTIAL 6 (a slice stopped on its own SPEC_CONFLICT while another opened a PR counts), VERIFIED 0. A refused split prints the planning cost as a
+ * whole split's (issues_epic.ts epicOutcome): FAILED 1, BUDGET_STOP 3, NOT PROVEN 6 (a slice stopped on its own SPEC_CONFLICT while another opened a PR counts), VERIFIED 0. A refused split prints the planning cost as a
  * `Split planning:` line before the single run, so `loki backlog` still counts it.
  */
 export async function startIssueEpic(o: { repoDir: string; runDir: string; noPr: boolean; provider: string; capUsd?: number; env?: NodeJS.ProcessEnv; inject?: Partial<EpicDeps & { decompose: IssuesRunDeps["decompose"]; combineIo: Partial<CombineIo> }> }): Promise<number | null> {
@@ -1389,10 +1394,10 @@ async function programStateOf(repoDir: string, progRef: string, rec: import("../
     oracleNote = `${rec.oracle.files.map((f) => f.path).join(", ")} sealed at ${rec.oracle.commit.slice(0, 12)}; ${os.reason ?? "shown to test the old code"}; ${green ? `green on the final tree with the old files removed (${fc!.command})` : fc ? `exit ${fc.exit_code} on the final tree with the old files removed (${fc.command})` : "not run on the final tree"}`;
   }
   const state: import("./issues_epic.ts").ProgramState = {
-    parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: x.result?.verdict ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
+    parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: (x.result?.verdict ? currentLabel(x.result.verdict) : null) ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
       pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ landed: x.state === "done", superseded_by: x.superseded_by ?? null, lines: x.lines ?? [], receipt: x.result?.receipt ?? null, ...(x.closing ? { closing: true } : {}) })),
     acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: lineProven(l) ? "proven" : l.state === "proven" ? "open" : l.state, proven_by: lineProven(l) ? l.proven_by?.receipt ?? null : null, reason: l.reason })),
-    oracle, closing: closing ? { id: closing.id, outcome: closing.result?.verdict ?? "NOT RUN", integrated, receipt: closing.result?.receipt ?? null } : null,
+    oracle, closing: closing ? { id: closing.id, outcome: currentLabel(closing.result?.verdict ?? "NOT RUN"), integrated, receipt: closing.result?.receipt ?? null } : null,
     complete: o.complete ?? rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
   return { state, oracleNote, closingId: closing?.id ?? null };
 }
@@ -1473,7 +1478,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (!o.noPr && !p.rec.publish) { const og = readOriginUrl(o.repoDir); if (og) p.rec.publish = { origin: og }; } // pinned before any part runs: parts share this checkout's git config
     rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
     const progRef = `refs/heads/${br.branch}`, tipOf = (): string => g(o.repoDir, ["rev-parse", "--verify", "-q", `${progRef}^{commit}`]);
-    if (o.provider !== "claude" || !proveByRunningOn(env)) d.out(`loki: program ${progId}: provider ${o.provider}${o.provider === "claude" ? " with LOKI_E10_PROVE_BY_RUNNING off" : ""} has no proof road, so no part keeps a proof script Loki can re-run on the merged tree; the program still runs, and every goal line will end open (PARTIAL)\n`); // said at the start, not only in the account
+    if (o.provider !== "claude" || !proveByRunningOn(env)) d.out(`loki: program ${progId}: provider ${o.provider}${o.provider === "claude" ? " with LOKI_E10_PROVE_BY_RUNNING off" : ""} has no proof road, so no part keeps a proof script Loki can re-run on the merged tree; the program still runs, and every goal line will end open (NOT PROVEN)\n`); // said at the start, not only in the account
     // The managed worktrees: one integration worktree (its own scratch branch) and one per attempt, under the repo record's worktrees root.
     const mb = checkoutBase(o.repoDir, env), wts = makeWorktrees(o.repoDir, { managed: mb, say: d.out }), idn = managedIdentity(mb);
     if (!idn.ok) { d.out(`loki: program ${progId}: ${idn.error}\n`); return 1; }
@@ -1949,9 +1954,9 @@ async function closeOnFinal(repoDir: string, treeDir: string, p: import("../feat
   for (const m of made) { try { safeGit(m.from, ["worktree", "remove", "--force", m.wt]); } catch { /* removed with its folder below */ } }
   for (const r of spans) rmSync(r, { recursive: true, force: true });
   const all = rows.length > 0 && rows.every((r) => r["green"] === true), id = `close-${n}`, file = p.path.replace(/\.json$/, `.${id}.json`);
-  try { writeFileSync(file, JSON.stringify({ program: p.rec.spec_sha256.slice(0, 16), head, tree, at: new Date().toISOString(), verdict: all ? "VERIFIED" : "PARTIAL", lines: rows, ...(multi ? { repos: Object.fromEntries(Object.entries(multi.trees).map(([k, v]) => [k, { head: sha(v, "HEAD"), tree: sha(v, "HEAD^{tree}") }])) } : {}) }, null, 2) + "\n"); } catch (e) { throw new rg.ProgramWriteError(`the closing check could not be written (${(e as Error).message})`); }
+  try { writeFileSync(file, JSON.stringify({ program: p.rec.spec_sha256.slice(0, 16), head, tree, at: new Date().toISOString(), verdict: all ? "VERIFIED" : "NOT_PROVEN", lines: rows, ...(multi ? { repos: Object.fromEntries(Object.entries(multi.trees).map(([k, v]) => [k, { head: sha(v, "HEAD"), tree: sha(v, "HEAD^{tree}") }])) } : {}) }, null, 2) + "\n"); } catch (e) { throw new rg.ProgramWriteError(`the closing check could not be written (${(e as Error).message})`); }
   const wave = rg.addProgramWave(p, [{ id, title: "Re-prove every goal line on the final tree", slice: "Loki re-ran each proving part's kept proof script on the final tree." }]);
-  Object.assign(wave.parts[id]!, { closing: true, lines: lines.map((l) => l.id), state: all ? "done" : "held", started_at: new Date().toISOString(), usd: 0, result: { verdict: all ? "VERIFIED" : "PARTIAL", rc: all ? 0 : 6, head_sha: head || null, receipt: relPath(repoDir, file) } });
+  Object.assign(wave.parts[id]!, { closing: true, lines: lines.map((l) => l.id), state: all ? "done" : "held", started_at: new Date().toISOString(), usd: 0, result: { verdict: all ? "VERIFIED" : "NOT_PROVEN", rc: all ? 0 : 6, head_sha: head || null, receipt: relPath(repoDir, file) } });
   rg.writeProgram(p.path, p.rec);
   return wave;
 }
@@ -1971,7 +1976,7 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     `Branch: ${rec.branch ?? "(unknown)"}${tipNow ? ` at ${tipNow.slice(0, 12)}` : ""}; your checkout was not changed (it is on ${g(["symbolic-ref", "-q", "--short", "HEAD"]) || "a detached HEAD"})`,
     ...(lb ? [`Label computed on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${rec.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}${lb.base && baseNow && baseNow !== lb.base ? `; ${rec.base_branch} has moved to ${baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${rec.base_branch}` : ""}${tipNow && tipNow !== lb.tree ? `; the program branch has moved since` : ""}`] : []),
     "Parts:",
-    ...state.parts.map((x) => { const r = rg.findPart(rec, x.id); return `  ${x.id} (round ${x.wave})${r?.repo ? ` in ${r.repo}` : ""}: ${x.outcome}${x.landed ? ", landed" : ""}${r?.merge && r.merge.state !== "merged" ? `, not landed: ${r.merge.why ?? r.merge.state}` : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}, receipt ${x.receipt ?? "none"}, cost ${x.cost}`; }),
+    ...state.parts.map((x) => { const r = rg.findPart(rec, x.id); return `  ${x.id} (round ${x.wave})${r?.repo ? ` in ${r.repo}` : ""}: ${labelWords(x.outcome)}${x.landed ? ", landed" : ""}${r?.merge && r.merge.state !== "merged" ? `, not landed: ${r.merge.why ?? r.merge.state}` : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}, receipt ${x.receipt ?? "none"}, cost ${x.cost}`; }),
     "Goal lines:",
     ...rec.acceptance.map((l) => `  ${l.id} ${lineText(l, (r) => r)}${l.needs?.length ? ` (needs ${l.needs.join(", ")} together)` : ""}: ${l.text}`),
     `Inventory: ${!inv.measured ? "none taken" : `${rec.inventory!.files.length} file(s) for ${rec.inventory!.patterns.join(", ")}: ${inv.covered.length} covered by a goal line, ${inv.excluded.length} excluded, ${inv.uncovered.length} not covered`}`,
@@ -2020,7 +2025,7 @@ function repoAccount(repoDir: string, rec: import("../features/speed/run_group.t
   while (left.length) { const i = left.findIndex((n) => [...after.get(n)!].every((m) => order.includes(m) || !names.includes(m))); const k = i < 0 ? 0 : i; order.push(left[k]!); left.splice(k, 1); } // a cycle keeps the listed order
   const label = (n: string, onTip: boolean): string => {
     const ids = [...new Set(parts.filter((x) => repoOf(x) === n && !x.superseded_by).flatMap((x) => x.lines ?? []))], ls = rec.acceptance.filter((l) => ids.includes(l.id) && l.state !== "dropped"), proven = ls.filter(lineProven);
-    return !ls.length ? "no goal line of its own" : proven.length === ls.length && !onTip ? `PARTIAL (its lines were proven, but not on its current tip: ${rec.label_on || rec.repos?.[n]?.label_on ? "its branch moved after the label" : "no closing check ran"})` : proven.length === ls.length ? `VERIFIED (${ls.length} of its goal lines proven on its final tree)` : proven.length ? `PARTIAL (${proven.length} of ${ls.length} of its goal lines proven; open: ${ls.filter((l) => l.state !== "proven").map((l) => l.id).join(", ")})` : `FAILED (none of its ${ls.length} goal lines proven)`;
+    return !ls.length ? "no goal line of its own" : proven.length === ls.length && !onTip ? `NOT PROVEN (its lines were proven, but not on its current tip: ${rec.label_on || rec.repos?.[n]?.label_on ? "its branch moved after the label" : "no closing check ran"})` : proven.length === ls.length ? `VERIFIED (${ls.length} of its goal lines proven on its final tree)` : proven.length ? `NOT PROVEN (${proven.length} of ${ls.length} of its goal lines proven; open: ${ls.filter((l) => l.state !== "proven").map((l) => l.id).join(", ")})` : `FAILED (none of its ${ls.length} goal lines proven)`;
   };
   const show = (n: string): string => (n === "." ? `${basename(repoDir)} (this checkout)` : n);
   const lines = ["Repositories:", ...names.map((n) => {
@@ -2044,7 +2049,7 @@ function programPrBody(repoDir: string, progId: string, goal: string, rec: impor
   res: { outcome: string; caps: string[] }, w: { target: string; baseNow: string; tipNow: string; multi?: string[]; repoName?: string; st?: { branch?: string | null; base_branch?: string | null; label_on?: { base: string | null; tree: string } | null } }): string {
   const st = w.st ?? rec, lb = st.label_on ?? null, open = rec.acceptance.filter((l) => !lineProven(l));
   return [
-    `## Loki program ${progId}: ${res.outcome}${w.repoName ? ` (repository ${w.repoName})` : ""}`, "",
+    `## Loki program ${progId}: ${labelWords(res.outcome)}${w.repoName ? ` (repository ${w.repoName})` : ""}`, "",
     `Asked: ${oneLineText(goal).slice(0, 1000)}`, "",
     lb ? `The label was computed on tree ${lb.tree.slice(0, 12)} of ${st.branch}${lb.base ? `, with ${st.base_branch ?? w.target} at ${lb.base.slice(0, 12)} merged in` : ""}.${lb.base && w.baseNow && w.baseNow !== lb.base ? ` ${st.base_branch} has moved to ${w.baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${st.base_branch}.` : ""}${w.tipNow && w.tipNow !== lb.tree ? " The program branch has moved since, so this pull request is a draft." : ""}`
       : "No closing check ran, so no tree carries a label.", "",

@@ -30,7 +30,7 @@
 # E2E_STUB_WALL (Wall author, any mode): gopkg writes loki_wall_calc_test.go as "package calc" (the tests/ directory is
 #   "package tests"); rsnew writes loki_wall_calc.rs calling Calc::new() where the crate defines Calc::new(base); rsbase writes a
 #   correct test calling Calc::new(5) for a task that changes Calc::new() to Calc::new(base) (tests/min/scope-and-fix.sh); vitestred writes a vitest
-#   loki_wall_search.test.ts whose C3 never passes and whose C2 passes once the hook file says ts_rank (E2E_STUB_FIX=rank adds it) (tests/min/run-safety.sh: a Wall-only failure is delivered as PARTIAL)
+#   loki_wall_search.test.ts whose C3 never passes and whose C2 passes once the hook file says ts_rank (E2E_STUB_FIX=rank adds it) (tests/min/run-safety.sh: a Wall-only failure is delivered as NOT PROVEN)
 # E2E_STUB_TEST_EDIT=1: the implement session weakens calc.test.ts (adds a test.skip) and adds a new multiply.test.ts;
 # =update only appends a test case to calc.test.ts (assertions kept), plus the same new file; =mock adds a vi.mock call and =beforeeach a beforeEach hook (no case, no assertion lost); =delete only drops the add(2, 3) assertion (no case added back, which the count heuristic would offset).
 # E2E_STUB_SCOPE_EDIT=1: the implement session also edits util.ts (when the repo has one).
@@ -284,6 +284,10 @@ for raw in lines:
     m = re.match(r"^\s*(\d+)\.\s*(.*?)\s*$", raw)
     if not m or not src: continue
     n, text = m.group(1), m.group(2)
+    says = re.match(r'^(\S+) says "([^"]+)"$', text)
+    if says and says.group(1) in tracked: # a line that asks for words in a file: the only check it has reads the file
+        checks.append("loki_cmd %s %s grep -qF -- %s %s" % (n, shlex.quote(text), shlex.quote(says.group(2)), shlex.quote(says.group(1))))
+        continue
     c = re.match(r"^`?([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)`?\s+(?:returns|gives|is|equals)\s+`?(.+?)`?\.?$", text)
     if not c: continue
     name, argt, expt = c.group(1), c.group(2), c.group(3)

@@ -18,6 +18,7 @@ import { lokiDir } from "../util/paths.ts";
 import { run } from "../util/shell.ts";
 import { BOLD, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
 import { main as verifyRunMain, verifyReceipt } from "../engine10/verify_cmd.ts";
+import { currentLabel } from "../engine10/types.ts";
 import { runIdGuard } from "../features/receipt_dsse.ts";
 import { buildAuditBundle, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
 import { runSecureScan } from "../util/secure_scan.ts";
@@ -46,7 +47,7 @@ Subcommands:
   share <run-id>       Publish the receipt bundle (receipt, event log, public key,
                        VERIFY.md) as a GitHub Gist after a secret scan (opt-in)
   md <run-id>          Paste-able Markdown summary for a PR comment or Slack
-  badge <run-id>       Print a copy-paste "Verified by Loki" markdown badge
+  badge <run-id>       Print a copy-paste markdown badge with the receipt's label
   bundle <run-id>      Write a portable receipt bundle for offline verification
                        [--out <dir>] (default ./loki-bundle-<run-id>)
   bundle --audit <from>..<to>
@@ -112,7 +113,7 @@ function receiptRows(): ReceiptRow[] {
     let sealed: string | null = null;
     try { sealed = statSync(rp).mtime.toISOString(); } catch { /* none */ }
     const usd = obj(d["cost"])["usd"];
-    rows.push({ id, verdict: typeof d["verdict"] === "string" ? d["verdict"] : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
+    rows.push({ id, verdict: typeof d["verdict"] === "string" ? currentLabel(d["verdict"]) : null, sealed, cost_usd: typeof usd === "number" ? usd : null });
   }
   return rows.sort((x, y) => ((x.sealed ?? "") === (y.sealed ?? "") ? (x.id < y.id ? 1 : -1) : (x.sealed ?? "") < (y.sealed ?? "") ? 1 : -1));
 }
@@ -182,59 +183,31 @@ function confirm(question: string): Promise<boolean> {
   });
 }
 
-// renderProofBadge - HLW-5 shareable "Verified by Loki" Evidence Receipt badge.
+// renderProofBadge: the shareable badge of a receipt, copy-paste markdown.
 //
-// PURE + DISPLAY-ONLY. Given a proof's honesty.headline (read from the SAME
-// redacted proof.json the share path uses), returns a copy-paste markdown badge
-// whose color/text derive ONLY from the headline. This is NOT a trust-core or
-// evidence-gate change: it renders what the honest headline already decided.
-//
-// ANTI-FAKE-GREEN (mirrors the R-HON-1 discipline in proof-pr.sh:13): green is
-// produced ONLY when headline === "VERIFIED" exactly. Any other value -- amber,
-// red, absent/empty, or an UNKNOWN non-empty string -- never renders green. An
-// absent/empty or unrecognized headline returns null (no badge) rather than
-// fabricating a verdict.
+// Pure and display only. It reads the headline runBadgeMd worked out from the receipt and its signature check, and says the label and nothing more. Green is
+// reached ONLY from "VERIFIED"; "ALREADY SATISFIED" is blue; any other value (another label, empty, unknown) gives no badge at all.
 //
 // The badge uses a shields.io static-badge image URL (no infra, no dependency).
 // Note: shields.io is an EXTERNAL image host; rendering the badge fetches from
 // img.shields.io. The badge image links to linkUrl (the shared gist/hosted URL)
 // when one is supplied, so a click shows the receipt; with no link the badge is
 // image-only.
+const BADGES: Readonly<Record<string, readonly [message: string, color: string]>> = { VERIFIED: ["VERIFIED", "brightgreen"], "ALREADY SATISFIED": ["ALREADY DONE", "blue"] };
 export function renderProofBadge(
   headline: string | undefined | null,
   linkUrl?: string,
 ): string | null {
   const h = (headline ?? "").trim();
-  // Exact-match table. Green ("brightgreen") is reachable ONLY from "VERIFIED".
-  let message = "";
-  let color = "";
-  if (h === "VERIFIED") {
-    message = "Verified by Loki";
-    color = "brightgreen";
-  } else if (h === "VERIFIED WITH GAPS") {
-    message = "Verified with gaps";
-    color = "yellow";
-  } else if (h === "ALREADY SATISFIED") {
-    message = "Already satisfied";
-    color = "blue";
-  } else if (h === "NOT VERIFIED") {
-    message = "Not verified";
-    color = "red";
-  } else {
-    // Absent, empty, or an unknown non-empty headline: emit NO badge. Never
-    // default an unrecognized value to green (or any color) -- honesty over a
-    // pretty artifact.
-    return null;
-  }
+  if (!Object.hasOwn(BADGES, h)) return null;
+  const [message, color] = BADGES[h]!;
   // shields.io static badge: /badge/<label>-<message>-<color>. The color segment
-  // is the load-bearing honesty signal and is derived solely from the headline
-  // above. URL-encode the label/message so spaces render (%20); encode literal
-  // dashes as `--` per the shields path grammar (none of our three messages
-  // contain a dash, but keep the encoder correct if the strings ever change).
+  // comes from the table above only. URL-encode the label/message so spaces render
+  // (%20); encode literal dashes as `--` per the shields path grammar.
   const enc = (s: string): string => encodeURIComponent(s.replace(/-/g, "--"));
   const label = "Loki";
   const badgeUrl = `https://img.shields.io/badge/${enc(label)}-${enc(message)}-${color}`;
-  const alt = "Verified by Loki";
+  const alt = `Loki: ${message}`;
   const img = `![${alt}](${badgeUrl})`;
   return linkUrl ? `[${img}](${linkUrl})` : img;
 }

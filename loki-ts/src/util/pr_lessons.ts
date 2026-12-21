@@ -2,7 +2,7 @@
 // Stored in the existing per-repo memory tree (.loki/memory/semantic/pr-lessons.json). Lesson text is
 // the comment body verbatim; nothing is paraphrased. Each lesson carries its source (PR + comment URL)
 // and use tags (run id + that run's final verdict) so the list can show whether a lesson helps.
-import { redactSecrets } from "./redact.ts";
+import { maskOutbound, redactSecrets } from "./redact.ts";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { DEFAULT_PUSH_SH, pushScanNoteLine, scanBeforePush, toPushShellArgs } from "../engine10/stages/pr.ts";
 import { githubRepoFromUrl, readOriginUrl } from "./engine_origin.ts";
 import { conflictReasonOf } from "../engine10/events.ts";
-import type { EventEnvelope, Receipt } from "../engine10/types.ts";
+import { currentLabel, type EventEnvelope, type Receipt } from "../engine10/types.ts";
 import { canonicalJson } from "./receipt_signer.ts";
 import { getVersion } from "../version.ts";
 import { stopBlocksPath } from "../runner/stop_checks.ts";
@@ -427,12 +427,12 @@ export const RECUR_DEMOTE = 2;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const KINDS = new Set(["pr", "receipt", "ticket", "rejected", "run"]);
-const VERDICT_BASE: Record<string, number> = { VERIFIED: 0.9, ALREADY_SATISFIED: 0.8, PARTIAL: 0.6 };
+const VERDICT_BASE: Record<string, number> = { VERIFIED: 0.9, ALREADY_SATISFIED: 0.8, NOT_PROVEN: 0.6 };
 /** v11.7: 0..1 confidence. Base from the receipt that justifies the lesson (a hash-cited receipt scores by verdict; anything uncited, malformed-hash or unverified is 0.5),
  *  then a prior-weight-2 blend toward the observed VERIFIED rate of runs that used it. Computed, never stored. */
 export function lessonConfidence(l: Lesson): number {
   const j = l.justified_by;
-  const base = j && typeof j.receipt_sha256 === "string" && HEX64.test(j.receipt_sha256) ? (VERDICT_BASE[j.verdict] ?? 0.3) : 0.5;
+  const base = j && typeof j.receipt_sha256 === "string" && HEX64.test(j.receipt_sha256) ? (VERDICT_BASE[currentLabel(j.verdict)] ?? 0.3) : 0.5;
   const { decided, verified } = lessonStats(l);
   return Math.round(((base * 2 + verified) / (2 + decided)) * 100) / 100;
 }
@@ -572,7 +572,7 @@ export function appendReceiptFact(repoDir: string, f: ReceiptFact, now: () => Da
 
 // Reuse past runs, part 1 (L007): an identical rerun returns its known verdict at zero cost. The key is everything that decides
 // the outcome: task bytes, base commit, Loki version, provider and model. Only a unanimous history replays: SPEC_CONFLICT after one
-// run, ALREADY_SATISFIED after two (a wrong zero-session success is worse than a wrong stop), never PARTIAL or FAILED. Any prior
+// run, ALREADY_SATISFIED after two (a wrong zero-session success is worse than a wrong stop), never NOT PROVEN or FAILED. Any prior
 // run on the key with another verdict, an unreadable or altered receipt, a dirty tree or --fresh runs the full pipeline.
 export interface ReplayKey { task_sha256: string; base_sha: string; loki_version: string | null; provider: string; model: string }
 export interface Replay { verdict: "SPEC_CONFLICT" | "ALREADY_SATISFIED"; runId: string; receiptSha256: string; reason: string | null; runs: number }
@@ -740,9 +740,9 @@ export function formatLessonList(ls: Lesson[], onBase: () => Set<string> = () =>
   if (ls.length === 0) return "PR lessons: none (learn some with 'loki memory learn <owner/repo#PR>')\n";
   const out = [`PR lessons (${ls.length})`, ""];
   for (const l of ls) {
-    const c: Record<string, number> = { VERIFIED: 0, PARTIAL: 0, FAILED: 0 };
+    const c: Record<string, number> = { VERIFIED: 0, NOT_PROVEN: 0, FAILED: 0 };
     let pending = 0;
-    for (const u of l.uses) { if (u.verdict === null) pending++; else if (u.verdict in c) c[u.verdict]!++; }
+    for (const u of l.uses) { if (u.verdict === null) pending++; else if (currentLabel(u.verdict) in c) c[currentLabel(u.verdict)]!++; }
     out.push(`  ${l.id}  ${l.source.pr}  ${l.source.comment_url}`);
     if (l.kind === "rejected") out.push("    REJECTED (PR closed without merge)");
     out.push(`    ${l.text.replace(/\s+/g, " ").slice(0, 120)}`);
@@ -756,15 +756,15 @@ export function formatLessonList(ls: Lesson[], onBase: () => Set<string> = () =>
     if (l.kind === "run") { out.push(`    category ${l.category ?? "unknown"}, seen ${l.seen ?? (l.subs ?? []).length}x${l.files?.length ? `, files ${l.files.join(" ")}` : ""}`); for (const s of l.subs ?? []) out.push(`      - run ${s.run_id}: ${s.text.replace(/\s+/g, " ").slice(0, 140)}`); }
     if (l.replay) out.push(`    replay key: task ${l.replay.task_sha256.slice(0, 12)}, base ${l.replay.base_sha.slice(0, 12)}, Loki ${l.replay.loki_version ?? "unknown"}, ${l.replay.provider} ${l.replay.model}`);
     if (l.example) out.push(`    worked example: ${l.example.files.map((f) => `${f.path} (+${f.added} -${f.removed})`).join(", ")}; ${l.example.tests.length} passing checks`);
-    out.push(`    ${l.justified_by ? `receipt ${l.justified_by.run_id} ${l.justified_by.receipt_sha256 ?? ""} ${l.justified_by.verdict}`.replace(/ {2,}/g, " ") : "no receipt"}`);
-    out.push(`    uses ${l.uses.length}: VERIFIED ${c.VERIFIED}, PARTIAL ${c.PARTIAL}, FAILED ${c.FAILED}${pending ? `, in-flight ${pending}` : ""}`);
+    out.push(`    ${l.justified_by ? `receipt ${l.justified_by.run_id} ${l.justified_by.receipt_sha256 ?? ""} ${currentLabel(l.justified_by.verdict)}`.replace(/ {2,}/g, " ") : "no receipt"}`);
+    out.push(`    uses ${l.uses.length}: VERIFIED ${c.VERIFIED}, NOT PROVEN ${c.NOT_PROVEN}, FAILED ${c.FAILED}${pending ? `, in-flight ${pending}` : ""}`);
     const st = lessonStats(l);
     if (st.decided > 0) out.push(`    VERIFIED ${st.verified}/${st.decided}${isDemoted(l) ? " (demoted: no longer injected into briefs)" : ""}`);
   }
   return out.join("\n") + "\n";
 }
 
-// Learn from runs: at run end, every run (failed, PARTIAL, STALLED, SPEC_CONFLICT or fixed) leaves categorized lessons read
+// Learn from runs: at run end, every run (failed, NOT PROVEN, STALLED, SPEC_CONFLICT or fixed) leaves categorized lessons read
 // deterministically from its own events, with no model call. One lesson per mistake class (category + key); a repeat of the
 // class adds a sub-lesson, never a duplicate. Same store, same retrieval, same use tags as the PR lessons above.
 export interface RunEvent { type: string; stage: string | null; data: Record<string, unknown> }
@@ -895,7 +895,7 @@ export function formatRunLessons(ls: Lesson[], cap = RUN_LESSON_CAP): string {
 // R1 PR review loop (`loki address <o/r#N>`, also `loki verify-pr respond`): Loki answers review comments on a pull request it
 // opened. Each open item from a user with write access gets one Loki 10 run on the PR branch tip; its change lands on the branch only
 // when that run's own receipt is VERIFIED and measures from the tip. Replies go to the address dir; --post pushes and posts them.
-export interface OpenComment { id: number; body: string; path: string; line: number | null; url: string; author: string; kind: "thread" | "review" | "comment" | "check" | "conflict"; hunk: string; key?: string; title?: string; read?: number /* a thread: the newest comment of it this reading holds */ }
+export interface OpenComment { id: number; body: string; path: string; line: number | null; url: string; author: string; kind: "thread" | "review" | "comment" | "check" | "conflict"; hunk: string; key?: string; title?: string; read?: number /* a thread: the newest comment of it this reading holds */; again?: { key: string; words: string } /* a thread Loki tried and could not settle, opened again by these later words */ }
 /** One fix run as its `--json` result line reports it (engine10/supervisor.ts main). */
 export interface FixRun { runId: string; outcome: string; receiptSha256: string | null }
 export interface RespondDeps {
@@ -913,7 +913,7 @@ export interface RespondDeps {
   /** Push the branch and post the replies. Off by default: nothing leaves the machine and the replies are written to the address dir only. */
   post?: boolean;
   max?: number;
-  /** One model call per plain comment: does it ask for a change to this pull request? null: the call failed, the comment waits for the next pass. Absent: every plain comment is an item. */
+  /** One model call per plain comment, and per reply that opens a thread again: does it ask for a change to this pull request? null: the call failed, the comment waits for the next pass. Absent: every one is an item. */
   wants?: (c: OpenComment) => Promise<"change" | "none" | null>;
   /** Where the keys of comments judged "none" are kept, so they are not judged again. Default: <address dir>/seen.json. */
   seenFile?: string;
@@ -931,6 +931,8 @@ export const RESPOND_MARK = "<!-- loki-respond -->";
 export const reviewMark = (id: number): string => `<!-- loki-respond-review:${id} -->`;
 /** A held reply settles its item for the PR head it was tried at (so no event can make Loki retry it at that head, its own reply included);
  *  once the branch moves, the item is open again. */
+/** What the answer to "does this reply ask for a change" is remembered under: the thread and its newest reply, so a later one is asked about anew. */
+export const againKey = (root: number, reply: number): string => `thread:${root}:${reply}`;
 /** In a held reply to a thread: the newest comment the attempt had read, so words written while it worked open the thread again. */
 export const readMark = (id: number): string => `<!-- loki-respond-read:${id} -->`;
 export const heldMark = (head: string, reviewId?: number): string => reviewId === undefined ? `<!-- loki-respond-held:${head} -->` : `<!-- loki-respond-held-review:${reviewId}:${head} -->`;
@@ -996,25 +998,36 @@ async function resolvedRoots(gh: GhClient, repo: string, num: number): Promise<S
 /** Open items of a PR, in order: top-level comments of unresolved threads with no Loki answer, then (with issueComments) review summaries
  *  (CHANGES_REQUESTED or COMMENTED, non-empty) with no Loki answer. A held reply at `head` counts as an answer. Text holding a Loki marker
  *  is never an item. With canWrite, an item whose author lacks write access is left out and counted in `denied`. */
-export async function openReviewComments(gh: GhClient, repo: string, num: number, o: { issueComments?: ReadonlyArray<Record<string, any>>; canWrite?: (login: string) => Promise<boolean>; head?: string } = {}): Promise<{ open: OpenComment[]; held: OpenComment[]; skipped: number; denied: number }> {
+export async function openReviewComments(gh: GhClient, repo: string, num: number, o: { issueComments?: ReadonlyArray<Record<string, any>>; canWrite?: (login: string) => Promise<boolean>; head?: string; seen?: ReadonlySet<string> } = {}): Promise<{ open: OpenComment[]; held: OpenComment[]; skipped: number; denied: number }> {
   const all = parsePages(await ghText(gh, ["api", "--paginate", `repos/${repo}/pulls/${num}/comments`]));
   const resolved = await resolvedRoots(gh, repo, num);
   const addressed = (b: string, reviewId?: number): boolean => b.includes(RESPOND_MARK) && (reviewId === undefined || b.includes(reviewMark(reviewId)));
   const heldAt = (b: string, reviewId?: number): boolean => o.head !== undefined && b.includes(heldMark(o.head, reviewId));
   const settles = (b: string, reviewId?: number): boolean => addressed(b, reviewId) || heldAt(b, reviewId); // an addressed reply, or a held reply at this head
   const repliesTo = (test: (b: string) => boolean) => new Set(all.filter((c) => c.in_reply_to_id && test(String(c.body ?? ""))).map((c) => Number(c.in_reply_to_id)));
-  const fixed = repliesTo((b) => addressed(b)), answered = repliesTo((b) => settles(b)), words = new Map<number, string[]>(), newest = new Map<number, number>();
-  // What people with write access said later in a thread is always read with its comment. Words the last attempt had not read open a held thread again; a bot's never do.
+  const fixed = repliesTo((b) => addressed(b)), answered = repliesTo((b) => settles(b)), words = new Map<number, string[]>(), newest = new Map<number, number>(), again = new Map<number, { key: string; words: string }>();
+  // What people with write access said later in a thread is always read with its comment. Words the last attempt had not read open a held thread again, unless they were judged to ask for nothing (`seen`, #875); a bot's never do.
+  // That holds for an attempt at an earlier head too: a person who says "I will do this myself" pushes next, and neither the words nor the push may start a run.
   for (const root of new Set(all.filter((c) => c.in_reply_to_id).map((c) => Number(c.in_reply_to_id)))) {
     const thread = all.filter((c) => Number(c.in_reply_to_id) === root); newest.set(root, Math.max(...thread.map((c) => Number(c.id))));
-    const read = Math.max(0, ...thread.filter((c) => heldAt(String(c.body ?? ""))).map((c) => Number(/<!-- loki-respond-read:(\d+) -->/.exec(String(c.body))?.[1] ?? c.id)));
+    const tried = o.head === undefined ? [] : thread.filter((c) => String(c.body ?? "").includes("<!-- loki-respond-held:"));
+    const read = Math.max(0, ...tried.map((c) => Number(/<!-- loki-respond-read:(\d+) -->/.exec(String(c.body))?.[1] ?? c.id)));
+    const unread: { id: number; body: string }[] = [];
     for (const c of thread) {
       const b = String(c.body ?? ""), login = String(c.user?.login ?? ""); if (b.trim() === "" || b.includes(LOKI_TEXT) || c.user?.type === "Bot" || (o.canWrite && !(await o.canWrite(login)))) continue;
-      words.set(root, [...(words.get(root) ?? []), b]); if (!fixed.has(root) && Number(c.id) > read) answered.delete(root);
+      words.set(root, [...(words.get(root) ?? []), b]); if (Number(c.id) > read) unread.push({ id: Number(c.id), body: b });
     }
+    const key = againKey(root, Math.max(0, ...unread.map((u) => u.id)));
+    if (!unread.length || fixed.has(root) || !tried.length) continue;
+    if (o.seen?.has(key)) {
+      answered.add(root); // still undone, and the person's to do
+      continue;
+    }
+    answered.delete(root);
+    again.set(root, { key, words: unread.map((u) => u.body).join("\n\n") });
   }
   const roots = all.filter((c) => !c.in_reply_to_id && Number.isInteger(c.id));
-  const asItem = (c: Record<string, any>) => ({ id: c.id as number, body: [String(c.body), ...(words.get(c.id as number) ?? []).map((b) => `Later in the same thread: ${b}`)].join("\n\n"), path: String(c.path ?? ""), line: Number.isInteger(c.line) ? (c.line as number) : null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "thread" as const, hunk: String(c.diff_hunk ?? "").slice(-1500), read: newest.get(c.id as number) ?? (c.id as number) });
+  const asItem = (c: Record<string, any>) => ({ id: c.id as number, body: [String(c.body), ...(words.get(c.id as number) ?? []).map((b) => `Later in the same thread: ${b}`)].join("\n\n"), path: String(c.path ?? ""), line: Number.isInteger(c.line) ? (c.line as number) : null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "thread" as const, hunk: String(c.diff_hunk ?? "").slice(-1500), read: newest.get(c.id as number) ?? (c.id as number), ...(again.has(c.id as number) ? { again: again.get(c.id as number)! } : {}) });
   const live = roots.filter((c) => { const b = String(c.body ?? ""); return b.trim() !== "" && !b.includes(LOKI_TEXT) && !resolved.has(c.id); });
   const items: OpenComment[] = live.filter((c) => !answered.has(c.id)).map(asItem);
   const held: OpenComment[] = live.filter((c) => answered.has(c.id) && !fixed.has(c.id)).map(asItem); // Loki tried and the request is still undone at this head
@@ -1134,7 +1147,7 @@ export function parseFixRun(stdout: string): FixRun | null {
 const NO_FAIL_FIRST: ReadonlySet<string> = new Set(["no fail-then-pass test", "no agent-independent proof"]);
 export function testsOnly(rec: Record<string, unknown>, kind: string, changed: readonly string[] | null): boolean {
   const rows = (k: string): Record<string, unknown>[] => (Array.isArray(rec[k]) ? (rec[k] as Record<string, unknown>[]) : []), held = rows("held_by"), asks = rows("issue_acceptance"), checks = rows("checks");
-  return (kind === "thread" || kind === "review" || kind === "comment") && rec["verdict"] === "PARTIAL" && held.length > 0 && held.every((h) => NO_FAIL_FIRST.has(String(h["kind"]))) && asks.length > 0 && asks.every((a) => a["status"] === "met" && a["disputed"] !== true)
+  return (kind === "thread" || kind === "review" || kind === "comment") && rec["verdict"] === "NOT_PROVEN" && held.length > 0 && held.every((h) => NO_FAIL_FIRST.has(String(h["kind"]))) && asks.length > 0 && asks.every((a) => a["status"] === "met" && a["disputed"] !== true)
     && checks.length > 0 && checks.every((c) => c["result"] === "pass") && (changed === null || changed.length > 0 && changed.every((f) => isTestFile(f) && checks.some((c) => String(c["name"]).endsWith(`:${f}`) && Number(c["n"]) > 0)));
 }
 /** The names of the tests a diff adds, in the order they stand there. */
@@ -1149,7 +1162,7 @@ export const addedTests = (diff: string): string[] => [...new Set(diff.split("\n
 export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre: string, vcs: (a: string[]) => string, verify: NonNullable<RespondDeps["verify"]>, item: Pick<OpenComment, "kind" | "body" | "path"> & { baseRef?: string }): Promise<{ ok: true; head: string; tests?: { before: boolean } } | { ok: false; reason: string }> {
   if (!run) return { ok: false, reason: "the fix run did not start or printed no result" };
   if (!/^e10-[A-Za-z0-9-]+$/.test(run.runId)) return { ok: false, reason: "the fix run printed no valid run id" };
-  const ended = `the fix run ended ${run.outcome.replace(/[^A-Z_]/g, "").slice(0, 30) || "without an outcome"}`, soft = run.outcome === "PARTIAL";
+  const ended = `the fix run ended ${run.outcome.replace(/[^A-Z_]/g, "").slice(0, 30) || "without an outcome"}`, soft = run.outcome === "NOT_PROVEN";
   if (run.outcome !== "VERIFIED" && !soft) return { ok: false, reason: ended };
   const path = join(repoDir, ".loki", "runs", run.runId, "receipt.json"), v = await verify(path);
   if (v.verdict !== "VERIFIED") return { ok: false, reason: `its receipt reads ${v.verdict}${v.reasons?.[0] ? ` (${v.reasons[0].slice(0, 160)})` : ""}` };
@@ -1221,8 +1234,10 @@ function notDone(reason: string, res: RunResult | null): string {
   const open = `${fence(noLocalPaths(clipWords(res.left[0]!.what, 180))).replace(/\.$/, "")}${res.left.length > 1 ? ` (and ${res.left.length - 1} more)` : ""}`;
   return res.ended === "finished" ? `Loki made a change for this and did not push it${res.done ? `: ${res.done}` : ""}. Still open: ${open}. ${again}` : `Loki did not finish this: ${open}. Nothing was pushed. ${again}`;
 }
+/** A reply as it is posted: its sentences masked (#741: they name files, tests and what a run printed), its marks, which later passes read, as they are. */
+export const renderAddressReply = (...a: Parameters<typeof addressReply>): string => addressReply(...a).split(/(<!--[\s\S]*?-->)/).map((x, i) => (i % 2 ? x : maskOutbound(x))).join("");
 /** One reply, at most three short sentences in the reviewer's terms: what was done and whether it passes, or why not yet. No folder, run id or label. */
-export function renderAddressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: string; title?: string; read?: number }, r: { ok: true; head: string; stat: string; files: string[]; tests?: { before: boolean; added: { file: string; names: string[] }[] } } | { ok: false; reason: string; result?: RunResult | null; at: string }): string {
+function addressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: string; title?: string; read?: number }, r: { ok: true; head: string; stat: string; files: string[]; tests?: { before: boolean; added: { file: string; names: string[] }[] } } | { ok: false; reason: string; result?: RunResult | null; at: string }): string {
   const keyed = c.key !== undefined;
   const lead = keyed ? (/^https:\/\/github\.com\//.test(c.url) ? `Re: ${c.url}\n\n` : `${fence(c.title ?? "")}\n\n`) : c.kind === "review" ? `Re: ${/^https:\/\/github\.com\//.test(c.url) ? c.url : "your review"}\n\n` : "";
   if (!r.ok) return `${lead}${notDone(r.reason, r.result ?? null)}\n${keyed ? heldItemMark(c.key!, r.at) : heldMark(r.at, c.kind === "review" ? c.id : undefined)}${c.read ? readMark(c.read) : ""}\n`;
@@ -1293,11 +1308,23 @@ async function fetchHeadOid(gh: GhClient, repo: string, num: number): Promise<st
   try { return String(JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${num}`]))?.head?.sha ?? ""); } catch (e) { if (e instanceof GhError) throw e; return ""; }
 }
 
+/** The keys of comments and replies judged to ask for nothing, as respondToReview wrote them. An unreadable file holds none. */
+function readSeen(file: string): Set<string> {
+  try {
+    const j = JSON.parse(readFileSync(file, "utf-8")) as { none?: unknown };
+    return new Set(Array.isArray(j?.none) ? j.none.filter((k): k is string => typeof k === "string") : []);
+  } catch { return new Set(); }
+}
+/** Where the clones that answer a review live, with what was judged beside them: the repository service's, and the one-PR watch's (`onePr`, also a start's). */
+export const watchDir = (env: NodeJS.ProcessEnv = process.env): string => env["LOKI_WATCH_DIR"] || join(homedir(), ".loki", "watch");
+export const addressRoot = (slug: string, dir: string, onePr: boolean): string => join(dir, `${slug.replace("/", "__")}.address${onePr ? "-watch" : ""}`);
+export const seenFileIn = (root: string, n: number): string => join(root, `pr-${n}.seen.json`);
+const seenOnThisMachine = (slug: string, n: number): Set<string> => new Set([true, false].flatMap((onePr) => [...readSeen(seenFileIn(addressRoot(slug, watchDir(), onePr), n))]));
 /** Everything open on a pull request now: review threads and summaries (found), plain comments, failing checks and the conflict (more). One reader for
  *  `loki address` and for the work record, so the two never disagree about what is left. */
 async function openItemsOf(gh: GhClient, pr: { repo: string; num: number }, prJson: Record<string, any>, issueComments: ReadonlyArray<Record<string, any>>, head: string, seen: ReadonlySet<string>) {
   const cache = new Map<string, boolean>(), can = (l: string) => canWrite(gh, pr.repo, l, cache);
-  const found = await openReviewComments(gh, pr.repo, pr.num, { issueComments, canWrite: can, head });
+  const found = await openReviewComments(gh, pr.repo, pr.num, { issueComments, canWrite: can, head, seen });
   const more = await openPrItems(gh, pr.repo, pr.num, { pr: prJson, issueComments, canWrite: can, head, seen });
   return { found, more };
 }
@@ -1343,18 +1370,19 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
     entries = saved.entries.map((e) => ({ ...e })); // a reply already posted is never posted twice
     stateBase = saved.base;
   } else {
-    const seenFile = deps.seenFile ?? join(dir, "seen.json"), seen = new Set<string>((() => { try { const j = JSON.parse(readFileSync(seenFile, "utf-8")) as { none?: unknown }; return Array.isArray(j?.none) ? j.none.filter((k): k is string => typeof k === "string") : []; } catch { return []; } })());
+    const seenFile = deps.seenFile ?? join(dir, "seen.json"), seen = readSeen(seenFile);
     const { found, more } = await openItemsOf(gh, pr, prJson, issueComments, proofHead, seen);
     skipped = found.skipped + more.skipped; denied = found.denied + more.denied;
     const wanted: OpenComment[] = [];
-    for (const c of more.open) {
-      if (c.kind !== "comment" || !deps.wants) { wanted.push(c); continue; }
-      const w = await deps.wants(c);
+    for (const c of [...found.open, ...more.open]) {
+      const ask = c.again ? { ...c, key: c.again.key, body: `The thread asked: ${clipWords(c.body.replace(/\s+/g, " "), 1000)}\n\nThe new reply, which is what you judge: ${c.again.words}` } : c;
+      if ((c.kind !== "comment" && !c.again) || !deps.wants) { wanted.push(c); continue; }
+      const w = await deps.wants(ask);
       if (w === "change") wanted.push(c);
       else if (w === null) unjudged++; // the call failed: no run, no reply, not remembered; the caller is told so it looks again
-      else { skipped++; if (c.key) { seen.add(c.key); try { mkdirSync(dirname(seenFile), { recursive: true }); atomicWriteJson(seenFile, { none: [...seen] }); } catch { /* judged again next pass */ } } }
+      else { skipped++; if (ask.key) { seen.add(ask.key); try { mkdirSync(dirname(seenFile), { recursive: true }); atomicWriteJson(seenFile, { none: [...seen] }); } catch { /* judged again next pass */ } } }
     }
-    const items = [...found.open, ...wanted];
+    const items = wanted;
     const tipOf = (): string => vcs(["rev-parse", "--verify", "-q", `refs/heads/${headRef}^{commit}`]).trim();
     // A held reply marks the tip --post pushes (N3), so Loki's own push never reopens it.
     const { resultOfRun } = await import("./run_outputs.ts"), save = (): void => {
@@ -1452,7 +1480,7 @@ export async function refreshPr(w: WorkRecord, gh: GhClient = defaultGh): Promis
     const repo = ref.repo, look = async (): Promise<Record<string, any>> => JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${ref.number}`])); let prJson = await look();
     if (prJson["mergeable"] === null) { await new Promise((r) => setTimeout(r, 1500)); prJson = await look(); } // GitHub works the merge state out when it is first asked
     const issueComments = parsePages(await ghText(gh, ["api", "--paginate", `repos/${repo}/issues/${ref.number}/comments`]));
-    const { found, more } = await openItemsOf(gh, { repo, num: ref.number }, prJson, issueComments, out.final_head ?? "", new Set());
+    const { found, more } = await openItemsOf(gh, { repo, num: ref.number }, prJson, issueComments, out.final_head ?? "", seenOnThisMachine(repo, ref.number));
     const item = (c: OpenComment, cause: "change" | "person") => ({
       id: `pr:${c.kind}:${c.key ?? c.id}`, kind: c.kind === "check" ? "check_failed" : c.kind === "conflict" ? "merge_conflict" : "review_comment", cause, run_id,
       what: (c.kind === "thread" ? `${c.author} asked on ${c.path || "the pull request"}: ${c.body.slice(0, 160)}` : c.kind === "review" ? `${c.author} reviewed the pull request: ${c.body.slice(0, 160)}` : c.title ?? c.kind) + (cause === "person" ? " (Loki tried and could not fix it)" : ""), raw: c.url || c.title || c.kind,

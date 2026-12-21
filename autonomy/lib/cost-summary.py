@@ -198,7 +198,7 @@ def summarize(workspace="."):
             % (measured - len(cost_points), measured))
     elif measured < exists:
         n.append(
-            "PARTIAL: %d of %d iterations measured. The total covers only the "
+            "INCOMPLETE: %d of %d iterations measured. The total covers only the "
             "measured ones; unmeasured iterations are excluded, not counted as "
             "zero, so the real cost is HIGHER than shown."
             % (measured, exists))
@@ -262,7 +262,7 @@ def render(s):
     L = ["Cost summary", "============", "", "Workspace: " + s["workspace"], ""]
     L.append("Iterations:  %d found, %d measured%s" % (
         s["iterations_found"], s["iterations_measured"],
-        "" if s["fully_measured"] else "  <- PARTIAL" if s["iterations_found"]
+        "" if s["fully_measured"] else "  <- INCOMPLETE" if s["iterations_found"]
         else ""))
     L.append("Total cost:  " + _usd(s["total_cost_usd"])
              + ("  <- LOWER BOUND" if s.get("cost_partial") else ""))

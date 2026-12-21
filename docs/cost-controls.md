@@ -128,7 +128,7 @@ cap:
 
 - The edits are committed on `loki/<runId>` and your checkout returns to the branch you
   started on, untouched. The run prints where the work is.
-- If the cap is crossed while implement is running or after it, the outcome is `PARTIAL`
+- If the cap is crossed while implement is running or after it, the outcome is `NOT_PROVEN`
   (exit 6) with `Reason: cost/time cap reached`. If it is crossed before any change exists,
   the outcome is `FAILED` (exit 1) with the same reason and there is nothing to keep.
   `tests/min/engine10-e2e-stub.sh` pins the first case.

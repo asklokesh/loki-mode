@@ -1,4 +1,4 @@
-// B4: opt-in cross-lab review between verify and seal. A second provider reads the committed diff read-only and may only DOWNGRADE the verdict (flag adds NOT PROVEN, block caps at PARTIAL). Off
+// B4: opt-in cross-lab review between verify and seal. A second provider reads the committed diff read-only and may only DOWNGRADE the verdict (flag adds NOT PROVEN, block caps at NOT PROVEN). Off
 // unless loki.yaml `review:`, LOKI_REVIEW_PROVIDER or LOKI_XVENDOR_DEFAULT is set; with none of these, a high-tier run on the claude provider reviews with its own CLI, a medium-tier one only with LOKI_REVIEW_DEFAULT=1 (reviewDefaultOn; LOKI_REVIEW_PROVIDER=off|none opts out). L003: this is the run's only review session.
 import { defaultBudgetsOn } from "../types.ts";
 import { MAX_NOTES } from "../closure.ts";
@@ -15,7 +15,7 @@ import { writeReviewerCost } from "../../providers/provider_cost.ts"; import { c
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { capToSessionPin } from "../../runner/model_rank.ts";
 import { isClaudeModel, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel } from "../../util/claude_model.ts";
-import { cleanQuoted } from "../../util/redact.ts";
+import { cleanQuoted, maskForModel } from "../../util/redact.ts";
 import { backstopS, type RunContext, type Verdict } from "../types.ts";
 export type ReviewLevel = "pass" | "flag" | "block" | "not_run";
 /** E10 label trust (#717): the kind a reviewer gives each reason. Only DEFECT and UNMET hold the label; LIMIT (a coverage limit, something it could not check) and INFO (an observation that states no defect) are recorded as notes. A reason with no kind, or one this build does not know, holds (fail-safe). */
@@ -55,11 +55,11 @@ export const modelReviewRan = (xr: CrossReview | null | undefined): xr is CrossR
 const COMPILED_PATHS: RegExp[] = [/(^|\/)__pycache__\//, /\.py[co]$/, /\.class$/, /\.(o|obj)$/];
 /** Deterministic hygiene check over paths ADDED by the run (so artifacts already tracked never count). `ignored` = the subset the repo's ignore rules ignore. No model call. */
 export const hygieneFindings = (paths: string[], ignored: ReadonlySet<string> = new Set()): string[] => paths.filter((f) => !f.startsWith(".loki/") && (COMPILED_PATHS.some((re) => re.test(f)) || ignored.has(f)));
-const RANK: Record<Verdict, number> = { FAILED: 0, SPEC_CONFLICT: 0, PARTIAL: 1, ALREADY_SATISFIED: 2, VERIFIED: 2 };
+const RANK: Record<Verdict, number> = { FAILED: 0, SPEC_CONFLICT: 0, NOT_PROVEN: 1, ALREADY_SATISFIED: 2, VERIFIED: 2 };
 export { MAX_NOTES }; // closure.ts owns the number (a leaf: importing this file there is an import cycle through util/run_summary.ts that breaks hold_labels.ts at load); the review reads the same diff the acceptance check does (lineCheckDiff, LINE_CHECK_DIFF_MAX): cut at 60,000 characters it never saw the frontend half of a 99,370-character change and reported "no frontend component or page is in the diff" for a UI that was there
 /** The never-upgrade rule: returns the lower of the verdict and the review's ceiling. A review can only lower a verdict. */
 export function minVerdict(verdict: Verdict, review: CrossReview | null): Verdict {
-  const ceiling: Verdict = review?.level === "block" ? "PARTIAL" : verdict;
+  const ceiling: Verdict = review?.level === "block" ? "NOT_PROVEN" : verdict;
   return RANK[ceiling] < RANK[verdict] ? ceiling : verdict;
 }
 /** Exactly what review ran, for the receipt: a model verdict (fast-tier when pinned), the deterministic check alone, or none. */
@@ -111,7 +111,7 @@ export function reviewReceipt(builder: string, xr: CrossReview | null, env: Node
 /** Read-only argv: claude gets the shared read-only inspect allowlist and mutation denylist (FC-XREVIEW-BLIND-TOOLS: a blanket Bash deny left it reviewing blind). */
 export function reviewArgv(p: ReviewProvider, prompt: string, env: NodeJS.ProcessEnv = process.env, model?: string, flagSupported: (f: string) => boolean = (f) => claudeFlagSupported(f)): string[] {
   const cli = reviewCli(p, env);
-  return [cli, "-p", prompt, ...(model ? ["--model", model] : []), "--allowedTools", REVIEW_ALLOWLIST_NO_GIT, "--disallowedTools", REVIEW_GUARD_DENYLIST, "--permission-mode", "dontAsk", ...leanReviewerFlags({ env, flagSupported, settingSources: "", tools: "Read,Grep,Glob,Bash" }), "--output-format", "json"];
+  return [cli, "-p", maskForModel(prompt), ...(model ? ["--model", model] : []), "--allowedTools", REVIEW_ALLOWLIST_NO_GIT, "--disallowedTools", REVIEW_GUARD_DENYLIST, "--permission-mode", "dontAsk", ...leanReviewerFlags({ env, flagSupported, settingSources: "", tools: "Read,Grep,Glob,Bash" }), "--output-format", "json"];
 }
 /** OC-AGENTS: a configured reviewer or council agent (see council/role_agents.ts) supplies the reviewer persona, its provider and, for a claude judge, its model. None configured: null, behavior unchanged. */
 /** FC-XREVIEW-BLIND-TOOLS: tell the reviewer its limits so a sandbox limit is never raised as a concern about the work. */
@@ -122,7 +122,7 @@ export function configuredReviewer(repoDir: string, env: NodeJS.ProcessEnv = pro
 }
 const clean = (s: string): string => capWhole(s.replace(/[\x00-\x1f\x7f`]+/g, " "), 600); // FC-PR-BODY-PUBLIC-HYGIENE: whole up to 600 characters, then a word-boundary cut and an ellipsis
 /** F3 UNMET cap: a reviewer reason that says an asked-for line is unmet (intent_card.ts asks for `- UNMET: <line>`; markdown bold allowed), and the note it becomes.
- *  seal.ts adds every such note to its open notes, which caps VERIFIED at PARTIAL. Levels, when the review runs and its prompt are unchanged. */
+ *  seal.ts adds every such note to its open notes, which caps VERIFIED at NOT PROVEN. Levels, when the review runs and its prompt are unchanged. */
 const UNMET_REASON_RE = /^\s*\**UNMET\b/;
 export const isUnmetNote = (note: string): boolean => /^cross-review \w+ \([^)]*\):\s*\**UNMET\b/.test(note);
 /** The reviewer's text grouped by indentation: a top-level line starts an item and every more-indented line under it is folded into that item ("<parent> Details: <sub>; <sub>", or "UNMET: <line>. Why: <sub>; <sub>" for an UNMET parent). Items that are not UNMET first, then the UNMET items; each is whole up to REVIEW_ITEM_CAP characters. A header ending in ":" with nothing under it is dropped (as reviewFlagLines does). */

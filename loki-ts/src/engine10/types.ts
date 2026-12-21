@@ -192,7 +192,18 @@ export interface EventEnvelope<D extends Record<string, unknown> = Record<string
   stage: StageName | (string & {}) | null;
   data: D;
 }
-export type Verdict = "VERIFIED" | "PARTIAL" | "ALREADY_SATISFIED" | "SPEC_CONFLICT" | "FAILED";
+export type Verdict = "VERIFIED" | "NOT_PROVEN" | "ALREADY_SATISFIED" | "SPEC_CONFLICT" | "FAILED";
+/** The definition of the labels a record was written under (docs/PROOF-PASSPORT.md, "What the labels mean"). Every receipt and statement carries it, and a
+ *  count of labels is never carried from one version to another. */
+export const LABEL_DEFINITION_VERSION = 1;
+/** The label words Loki no longer writes, each with the word that took its place. A record sealed under an old word keeps it: these are for reading only. */
+export const RETIRED_LABELS: Readonly<Record<string, string>> = { PARTIAL: "NOT_PROVEN", "READY FOR REVIEW": "TESTED" };
+/** THE one reader of a retired label word: a verdict, an outcome or a label from an older record in today's word, any other text as it is. The word may be
+ *  followed by a note ("PARTIAL (reason)"). Nothing that hashes or checks a record calls it on what it hashes. */
+export const currentLabel = (text: string): string => {
+  const old = Object.keys(RETIRED_LABELS).find((w) => text === w || (text.startsWith(w) && /^[\s(,:]/.test(text.slice(w.length))));
+  return old === undefined ? text : `${RETIRED_LABELS[old]!}${text.slice(old.length)}`;
+};
 export type ImplementExit = "done" | "already_done" | "spec_conflict" | "killed" | "external" | "incomplete"; // incomplete: S1b, the final text had no finish line after the resumes
 export interface StageResult {
   status: "completed" | "failed" | "skipped";
@@ -336,7 +347,7 @@ export interface Receipt {
   models_by_role?: Partial<Record<import("../util/claude_model.ts").Role, string[]>>; tool_calls_skipped?: { call: string; reason: string }[]; fable_raw_api?: string; // ROLE-MODELS: present only when a role is set: the model each role started, in call order
   implement?: { exit: "external"; patch_sha256: string }; // CW-12 B3: present only when no Loki session wrote the code; the receipt names no implementing model
   push_refused?: PushRefusal; // SECRET-PUSH: the security scan matched a secret in an added line, so the run's work must not leave the machine unreviewed
-  not_proven: string[]; not_applicable?: string[]; held_by?: { kind: string; detail: string; cause: import("./hold_labels.ts").Cause }[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict
+  not_proven: string[]; not_applicable?: string[]; held_by?: ({ kind: string; detail: string; cause: import("./hold_labels.ts").Cause } & Partial<{ rule: string; check: string; question: string }>)[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict
   verified_by?: import("./closure.ts").VerificationStamp; // VERIFY-PLAN V7: always written by seal; optional so older receipts still type
   failure_classes?: { introduced: string[]; pre_existing: string[]; unknown: { name: string; why: string }[] }; // VERIFY-PLAN V2: absent with LOKI_E10_INTRODUCED=0 or no failing check
   unit_spec?: { sha256: string }; // #317b: present only for a unit run; the sha256 of its canonical spec (id, items, acceptance, writeSet, base)
@@ -356,7 +367,7 @@ export interface Receipt {
   attempts?: string[]; // LOKI_E10_ATTEMPTS: one line per implement attempt and the selection reason; omitted (hash unchanged) when no extra attempt ran
   verified_mode?: { bounds: { rounds: number; wall_s: number; usd: number; tokens: number }; closure_rounds_built: boolean; rounds: unknown[] }; // RW-03: present only on a `--verified` / LOKI_VERIFIED=1 run
   cost_preview?: Record<string, unknown>; // 11.3.0 T1: absent under LOKI_COST_PREVIEW=0
-  verdict: Verdict;
+  verdict: Verdict; label_definition_version?: number; // the definition `verdict` was decided under (LABEL_DEFINITION_VERSION); absent on a receipt sealed before 12.1
   toolchain?: import("../util/receipt_signer.ts").Toolchain; loki_version?: string; // TEN-GATES-22: absent on receipts sealed before it existed, which still verify; loki_version (VERSION at seal) likewise
   /** T2: "test fails without the fix: yes | no | inconclusive (reason)"; omitted when the verdict was not VERIFIED. */
   mutation_proof?: string;

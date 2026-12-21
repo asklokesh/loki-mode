@@ -52,7 +52,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | undo | loki-ts/src/cli.ts | KEEP | code only | UNDO-1/2: --plan is read-only, apply behind LOKI_UNDO=1 |  |
 | verify-pr | loki-ts/src/cli.ts | FOLD | real run | VPR-2: fail-to-pass check (VERIFIED from the issue, TESTED from the PR's own tests) | loki verify <PR url> |
 | address | loki-ts/src/cli.ts | HIDE | code only | R1 PR review loop: one verified run per comment; --post pushes and replies |  |
-| answer | loki-ts/src/cli.ts | FOLD | code only | v10 blocked-run flow; review questions on PARTIAL runs | loki start --answer "<text>" |
+| answer | loki-ts/src/cli.ts | FOLD | code only | v10 blocked-run flow; review questions on NOT PROVEN runs | loki start --answer "<text>" |
 | engine10 | loki-ts/src/cli.ts | HIDE | code only | The v10 engine |  |
 | internal | loki-ts/src/cli.ts | HIDE | code only | Hidden plumbing |  |
 | completion | loki-ts/src/cli.ts | HIDE | code only | Hidden plumbing; completions install themselves |  |

@@ -310,7 +310,7 @@ def advise(workspace=".", pricing_path=None):
             "not a distribution")
     if priced < found:
         n.append(
-            "PARTIAL: %d of %d record(s) did not inform this comparison "
+            "INCOMPLETE: %d of %d record(s) did not inform this comparison "
             "(unmeasured or unpriced), and were excluded rather than counted "
             "as zero" % (found - priced, found))
     if mixed:

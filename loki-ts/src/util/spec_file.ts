@@ -128,7 +128,7 @@ export function clauseBriefBlock(set: ClauseSet | null | undefined): string[] {
   if (!set || set.clauses.length === 0) return [];
   return [
     `Acceptance clauses extracted from the spec, each with its source line (each must be covered by a test):\n${set.clauses.map((c) => `Acceptance: ${clauseLine(c)}`).join("\n")}`,
-    "At every assertion block put a marker comment `clause: C3` (the clause id it proves) in the test language's own comment syntax, within a few lines of a real assertion. Every listed clause needs its own marker and assertion; a clause with none is reported NOT PROVEN and caps the run at PARTIAL.",
+    "At every assertion block put a marker comment `clause: C3` (the clause id it proves) in the test language's own comment syntax, within a few lines of a real assertion. Every listed clause needs its own marker and assertion; a clause with none is reported NOT PROVEN and caps the run at NOT PROVEN.",
   ];
 }
 

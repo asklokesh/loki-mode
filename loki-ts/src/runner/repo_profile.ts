@@ -942,7 +942,7 @@ export function sameUnattributableRed(repoDir: string, baseSha: string, full: Fu
 }
 /** EXOGENOUS-RED (LOKI_E10_EXOGENOUS_RED, default on; =0/off/false/no opts out, which leaves only the stopped-verify rule of 11.162.0). A failing test or suite
  *  the run did not write (exogenous) makes the run FAILED only when it is attributed to the change. Otherwise Loki could not tell a failure the change caused
- *  from the ones already there, and the check holds the label at PARTIAL; it is never excused by this. One state per failing check, decided in this order, with
+ *  from the ones already there, and the check holds the label at NOT PROVEN; it is never excused by this. One state per failing check, decided in this order, with
  *  the evidence the receipt line prints:
  *    not started      no base record for this commit and command, or it never ran ("deferred", "not measured on base")
  *    cut              the base run was stopped (timed out, or the baseline budget ran out)
@@ -1007,11 +1007,11 @@ export function baseRedIds(repoDir: string, baseSha: string, cmd: string): Set<s
 /** True when the attribution blames the change: only then may an exogenous red make the run FAILED. A compared check that is still failing was not
  *  excused by the base comparison, so the comparison itself found against the change: a failing id not red on base (`fresh`), or, with every id red on
  *  base (`fresh` 0), an error that differs from base, an id that names a changed file, or an id that also fails in a targeted check that was not excused
- *  (whyFullSuiteNotExcused prints which). Only a base run that could not be compared holds PARTIAL. */
+ *  (whyFullSuiteNotExcused prints which). Only a base run that could not be compared holds NOT PROVEN. */
 export const attributedToChange = (a: Pick<ExogenousAttribution, "state" | "fresh" | "names_changed"> | undefined): boolean => !!a && (a.state === "compared" || a.names_changed);
 /** LOKI_E10_BASE_UNATTRIBUTED=0 (the opt-out 11.163.0 documented) keeps its meaning: it turns off the "unattributable" state alone, so such a check is FAILED again. */
 export const baseUnattributedOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_BASE_UNATTRIBUTED"] ?? "").trim());
-/** True when the record holds the label at PARTIAL: not attributed to the change, and not an unattributable check with that state turned off. The one predicate verify (the receipt line) and seal (the verdict) both read. */
+/** True when the record holds the label at NOT PROVEN: not attributed to the change, and not an unattributable check with that state turned off. The one predicate verify (the receipt line) and seal (the verdict) both read. */
 export const holdsPartial = (a: Pick<ExogenousAttribution, "state" | "fresh" | "names_changed">): boolean => !attributedToChange(a) && !(a.state === "unattributable" && !baseUnattributedOn());
 /** UNRUNNABLE-CHECK (LOKI_E10_UNRUNNABLE_CHECK, default on; =0/off/false/no opts out). Founder decision 2026-11-20: a check that cannot run on the base commit
  *  or on the change, for the same reason, gives no evidence either way and does not block VERIFIED, when the change's own test fails before the change and
@@ -1071,7 +1071,7 @@ export function missingTool(reason: string, cmd: string, which: (tool: string) =
   if (!cmd.split(/[\s;&|()]+/).includes(tool)) return null;
   try { return which(tool) === null ? tool : null; } catch { return null; }
 }
-export const exogenousHeldLine = (name: string, a: Pick<ExogenousAttribution, "state" | "evidence">): string => `not attributed to this change, so it holds the label at PARTIAL and is not excused: ${name}: base run ${a.state} (${a.evidence})`;
+export const exogenousHeldLine = (name: string, a: Pick<ExogenousAttribution, "state" | "evidence">): string => `not attributed to this change, so it holds the label at NOT PROVEN and is not excused: ${name}: base run ${a.state} (${a.evidence})`;
 export const SAME_RED_NOTE = "excused as red on base in the identical kind (same command, same exit code, the same unparseable output shape; no failing id could be compared)";
 export function attributeFullSuite(repoDir: string, baseSha: string, full: FullCheck[], blocked: string[], changed: string[], symbols: readonly string[] = [], shownIds: ReadonlySet<string> = new Set()): Attribution {
   const same = sameUnattributableRed(repoDir, baseSha, full);
@@ -1315,17 +1315,19 @@ export function repoReadiness(p: CommandProfile, host?: ReadinessHost, verify: r
   return { score, grade: score >= 90 ? "A" : score >= 80 ? "B" : score >= 70 ? "C" : score >= 50 ? "D" : "F", findings };
 }
 
-/** The one-line Readiness notice for a run, or null when this repo already showed the same score (marker under .loki/state); a first run or a changed score returns it. */
+/** The one line a run prints about the repository's own setup, or null when nothing is to fix or this repo already showed the same score (marker under
+ *  .loki/state). It carries no score and no grade: beside a run that was stopped or failed, a grade reads as the run's (#852). `loki doctor --repo` has both. */
 export function readinessNotice(repoDir: string, r: Readiness): string | null {
   const marker = join(repoDir, ".loki", "state", "readiness-shown");
   let shown: string | null = null;
   try { shown = readFileSync(marker, "utf8").trim(); } catch { /* no marker: first run */ }
   if (shown === String(r.score)) return null;
   try { mkdirSync(join(marker, ".."), { recursive: true }); atomicWriteFileSync(marker, `${r.score}\n`); } catch { /* an unwritable marker only repeats the line */ }
-  return `Readiness: ${r.score}/100 (${r.grade})${r.findings.length ? ` - run \`loki doctor --repo\` for ${r.findings.length} fix(es)` : ""}`;
+  const n = r.findings.length;
+  return n === 0 ? null : `loki: ${n === 1 ? "one thing" : `${n} things`} in this repository's own setup can keep a run from VERIFIED; loki doctor --repo lists ${n === 1 ? "it" : "them"}`;
 }
 
-export const readinessLines = (r: Readiness): string[] => [`  Readiness: ${r.score}/100 (${r.grade})`, ...(r.findings.length ? ["  Fix:", ...r.findings.map((f) => `    - ${f.fix}`)] : [])];
+export const readinessLines = (r: Readiness): string[] => [`  Repository readiness: ${r.score}/100 (${r.grade})`, ...(r.findings.length ? ["  Fix:", ...r.findings.map((f) => `    - ${f.fix}`)] : [])];
 
 export function renderProfile(p: CommandProfile | null, host?: ReadinessHost, verify: readonly ProfileCommand[] = []): string {
   if (!p) return "repo profile: none yet (run `loki doctor --repo` to build it; LOKI_REPO_BASELINE=0 disables building)\n";

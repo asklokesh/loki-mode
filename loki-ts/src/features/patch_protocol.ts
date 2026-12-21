@@ -4,6 +4,7 @@
 // applies the rest all-or-nothing, runs the targeted check itself and allows at most one compact repair call. Anything
 // short of a green check restores every file it wrote, and the caller runs today's agentic session: the outcome floor is unchanged.
 // New file because no module owns model-written edit blocks; implement.ts only wires it (see the stage).
+import { maskForModel } from "../util/redact.ts";
 import { noteRoleModel } from "../util/claude_model.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, normalize, sep } from "node:path";
@@ -261,7 +262,7 @@ export const PATCH_MAX_TOKENS = 8000;
 export function patchCallFor(model: string, lokiDir: string, timeoutMs = 180_000, env: NodeJS.ProcessEnv = process.env): PatchCall {
   if (env.LOKI_E10_INVOKER === "cli") return async ({ system, messages, signal }) => { // the CLI invoker (tests/min e2e stub, legacy installs): `claude -p` with no tools, priced by withChildLedger
     try {
-      const r = await withChildLedger(run, lokiDir, "implement-patch", model)([env.LOKI_CLAUDE_CLI || "claude", "-p", flattenMessages(messages), "--output-format", "json", "--tools", "", "--model", model, "--system-prompt", system, "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'], { timeoutMs, group: true, signal, env: await claudeCallOverlay() }); // SESSION-KEEP (#827): the inherited environment (as before) minus every secret a tool-less call has no use for
+      const r = await withChildLedger(run, lokiDir, "implement-patch", model)([env.LOKI_CLAUDE_CLI || "claude", "-p", maskForModel(flattenMessages(messages)), "--output-format", "json", "--tools", "", "--model", model, "--system-prompt", maskForModel(system), "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'], { timeoutMs, group: true, signal, env: await claudeCallOverlay() }); // SESSION-KEEP (#827): the inherited environment (as before) minus every secret a tool-less call has no use for
       const j = JSON.parse(r.stdout) as { result?: unknown; is_error?: boolean; total_cost_usd?: number };
       return { text: r.exitCode === 0 && !j.is_error && typeof j.result === "string" ? j.result : null, usd: typeof j.total_cost_usd === "number" ? j.total_cost_usd : null };
     } catch { return { text: null, usd: null }; }

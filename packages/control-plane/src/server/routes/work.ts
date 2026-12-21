@@ -63,8 +63,8 @@ export function hiddenRun(r: { issueRef: string | null; prUrl: string | null; ta
 // ---- GET /v1/work ----
 /** The label pills over a list: a piece of work by the label of its newest attempt. */
 const LABELS: Record<string, (label: string) => boolean> = {
-  review: (l) => l === "READY FOR REVIEW", verified: (l) => l === "VERIFIED",
-  work: (l) => /^(PARTIAL|SPEC CONFLICT|UNVERIFIED|FAILED|TAMPERED)/.test(l) || l.includes("NOT CHECKED") || l.includes("UNATTESTED"),
+  review: (l) => l === "TESTED", verified: (l) => l === "VERIFIED",
+  work: (l) => /^(NOT PROVEN|SPEC CONFLICT|UNVERIFIED|FAILED|TAMPERED)/.test(l) || l.includes("NOT CHECKED") || l.includes("UNATTESTED"),
 };
 /** change: only the piece of work one of whose attempts carries this change id (or whose item id is this), for GET /v1/work/:id.
  *  limit and cursor page the list (newest first); the counts, the results and the facets always cover every run in scope.
@@ -108,7 +108,7 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
     return { bucket: "needs", waiting: { on: "review", why: "Its pull request is open. Review it, then merge it or close it on GitHub." } };
   }
   if (OK_VERDICT.test(v)) return { bucket: "delivered", waiting: null };
-  if (v.startsWith("PARTIAL")) return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
+  if (v.startsWith("NOT_PROVEN")) return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
   if (STOPPED_VERDICT.test(v) || a.outcome?.ended === "stopped") return { bucket: "history", waiting: null };
   if (typeof a.outcome?.command === "string" && a.outcome.command) return { bucket: "needs", waiting: { on: "next_step", why: typeof a.outcome.next === "string" && a.outcome.next ? a.outcome.next : "The run ended with a step Loki can take." } };
   return { bucket: "history", waiting: null };
@@ -166,7 +166,7 @@ export function listWork(db: Db, q: WorkQuery) {
   for (const urls of chunk([...new Set([...groups.values()].map((l) => prOf(l)?.prUrl).filter((u): u is string => !!u))])) for (const x of db.select().from(prState).where(inArray(prState.prUrl, urls)).all()) prs.set(x.prUrl, { state: x.state, draft: x.draft === null ? null : x.draft === 1, checked_at: x.checkedAt });
   const acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
   // The outcome event is read only for a failure that has no pull request: the one place a next step decides whether anyone is waiting.
-  const failedNoPr = latests.filter((r) => r.endedAt && !prOf(groups.get(groupOf(r))!) && !OK_VERDICT.test(verdictOf(r)) && !INTEGRITY_VERDICT.test(verdictOf(r)) && !/^(SPEC_CONFLICT|PARTIAL|STOPPED|CANCELLED)/.test(verdictOf(r)));
+  const failedNoPr = latests.filter((r) => r.endedAt && !prOf(groups.get(groupOf(r))!) && !OK_VERDICT.test(verdictOf(r)) && !INTEGRITY_VERDICT.test(verdictOf(r)) && !/^(SPEC_CONFLICT|NOT_PROVEN|STOPPED|CANCELLED)/.test(verdictOf(r)));
   const outcomes = failedNoPr.length ? eventsOf(db, failedNoPr, eq(events.type, "outcome")) : new Map<string, EventEnvelope[]>();
 
   interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; hidden: boolean }
@@ -209,17 +209,17 @@ export function listWork(db: Db, q: WorkQuery) {
     .filter((w) => !needle || [titleFor(w), w.latest.issueRef ?? "", w.latest.originRepo ?? "", w.latest.runId].some((s) => s.toLowerCase().includes(needle)));
   const labelled = q.label ? LABELS[q.label] : undefined;
   if (labelled) {
-    const ends = matched.map((w) => w.latest).filter((r) => r.endedAt), evs = eventsOf(db, ends.filter((r) => verdictOf(r) === "PARTIAL"), inArray(events.type, DISPLAY_TYPES));
-    matched = matched.filter((w) => w.latest.endedAt && labelled(String(verdictOf(w.latest) === "PARTIAL" ? displayFor(db, w.latest.sourceId, w.latest.runId, "PARTIAL", evs.get(keyOf(w.latest)) ?? []).display_label || "PARTIAL" : verdictOf(w.latest)).toUpperCase().replace(/_/g, " ")));
+    const ends = matched.map((w) => w.latest).filter((r) => r.endedAt), evs = eventsOf(db, ends.filter((r) => verdictOf(r) === "NOT_PROVEN"), inArray(events.type, DISPLAY_TYPES));
+    matched = matched.filter((w) => w.latest.endedAt && labelled(String(verdictOf(w.latest) === "NOT_PROVEN" ? displayFor(db, w.latest.sourceId, w.latest.runId, "NOT_PROVEN", evs.get(keyOf(w.latest)) ?? []).display_label || "NOT_PROVEN" : verdictOf(w.latest)).toUpperCase().replace(/_/g, " ")));
   }
   const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.floor(q.limit!) : WORK_PAGE, 1), WORK_PAGE_MAX);
   const from = q.cursor ? matched.findIndex((w) => afterCursor(w.latest, q.cursor!)) : 0;
   const page = from < 0 ? [] : matched.slice(from, from + limit), more = from >= 0 && from + limit < matched.length;
 
-  // The page's own reads: titles, the display events of PARTIAL attempts, the stage of running ones.
+  // The page's own reads: titles, the display events of NOT PROVEN attempts, the stage of running ones.
   const pageRows = page.flatMap((w) => w.list);
   readTitles(pageRows);
-  const partial = page.flatMap((w) => w.list.slice(0, WORK_MAX_ATTEMPTS)).filter((r) => r.endedAt && verdictOf(r) === "PARTIAL");
+  const partial = page.flatMap((w) => w.list.slice(0, WORK_MAX_ATTEMPTS)).filter((r) => r.endedAt && verdictOf(r) === "NOT_PROVEN");
   const displayEvs = partial.length ? eventsOf(db, partial, inArray(events.type, DISPLAY_TYPES)) : new Map<string, EventEnvelope[]>();
   const running = page.map((w) => w.latest).filter((r) => !r.endedAt);
   const stageEvs = running.length ? eventsOf(db, running, like(events.type, "stage.%")) : new Map<string, EventEnvelope[]>();
@@ -302,7 +302,7 @@ export function runChecks(db: Db, source: string, run: string, withDiff: boolean
   // The same holding items the decisions route and GET /v1/work read (runs.ts holdingItems): what the run's own label counts, nothing else.
   let dlItems: ReturnType<typeof displayLabel>["items"] = [];
   const evs = loadEvents(db, source, run);
-  if (d.effective_verdict === "PARTIAL") { try { dlItems = displayLabel(displayFacts(evs)).items; } catch { dlItems = []; } }
+  if (d.effective_verdict === "NOT_PROVEN") { try { dlItems = displayLabel(displayFacts(evs)).items; } catch { dlItems = []; } }
   const hold = holdingItems(d.not_proven_plain, dlItems), held = new Set(hold.map((h) => h.raw));
   const results = new Map<string, Record<string, unknown>>();
   for (const e of evs) if (e.type === "test.result" && typeof e.data?.["name"] === "string") results.set(e.data["name"] as string, e.data as Record<string, unknown>);

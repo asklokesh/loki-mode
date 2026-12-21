@@ -106,6 +106,21 @@ export const maskOutbound = (s: string): string => {
   }
   return cur;
 };
+/** The rules that know a secret by its own shape. The name rules (password=, token:) are left out: in code they match the code (`token = next()`). */
+const SHAPE_RULES = RULES.filter(([, to]) => typeof to === "string" && to.includes("[REDACTED:"));
+/** A whole prompt on its way to a model endpoint, whatever built it (#741): each token known by its shape is masked, and a web token a cut ended early; every other byte, the
+ *  code in it included, stays. The gates call it: engine10/session.ts childEnv (every session, on every provider route), runner/sdk_invoker.ts runJudge and toolLessCall,
+ *  the read-only CLI calls (reviewArgv, consultCallFor, patchCallFor), runner/providers.ts projectGuidance, buildOpencodeArgv, the texts a hook adds to a session (runner/stop_checks.ts, runner/compact_card.ts), its memory file and the Hub's Ask. It is the last net, not the only one: a builder that quotes what a command of
+ *  the run printed masks that text with maskOutbound itself. tests/min/fixtures/model-gates.ts lists the gates and fails when a call reaches a provider past them. */
+export const maskForModel = (s: string): string => {
+  let cur = s;
+  for (let i = 0; i < MAX_PASSES; i++) {
+    const next = [...SHAPE_RULES, CUT_RULES[0]!].reduce((a, [re, to]) => a.replace(re, to as string), cur);
+    if (next === cur) return cur;
+    cur = next;
+  }
+  return cur;
+};
 /** Redacts every string value and object key (arrays and objects recursed); non-strings pass through. Idempotent (redactSecrets is a fixpoint), so redacting at source and again at ship or ingest is a no-op. */
 export const redactDeep = (x: unknown): unknown =>
   typeof x === "string" ? redactSecrets(x)

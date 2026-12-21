@@ -27,7 +27,7 @@
 #              0 sessions and no new run, prints the prior run id, its reason, `loki answer` and --fresh, and records a
 #              run.replayed event; --fresh, a changed task and a changed base sha each run the full pipeline.
 #   unit:      split history (SC, SC, AS, SC) never replays; ALREADY_SATISFIED replays (exit 0) only after 2 unanimous
-#              runs; PARTIAL, FAILED, an altered receipt and a changed task, base, loki_version or provider never replay;
+#              runs; NOT PROVEN, FAILED, an altered receipt and a changed task, base, loki_version or provider never replay;
 #              a 40-file VERIFIED run's exemplar stays within 2048 bytes.
 #   example:   a near-duplicate task (>= 3 shared identifier keywords AND Jaccard >= 0.5) gets exactly one worked-example
 #              block within 1200 bytes and the exemplar's files in Relevant files (brief bytes with and without printed);
@@ -38,7 +38,7 @@
 #              unrelated task gets no decision; the cap, the fence (one closing tag, secrets redacted) and a corrupt or
 #              unwritable store (empty block, exit 0) hold; `graph ask` works with the switch off; with it off (default) the
 #              brief has no block and no graph.json is written.
-#   weakened:  a run whose existing test lost an assertion is PARTIAL and writes the edited-existing-test lesson; the next
+#   weakened:  a run whose existing test lost an assertion is NOT PROVEN and writes the edited-existing-test lesson; the next
 #              related run carries it in its brief and its use tag is marked recurred.
 #   setup:     (repo card, e10ext/repomemory.ts) a setup stored from a run whose change fixed something the setup needs: on the
 #              clean base Loki's own run of it stops; the one small edit that gets it through is found by trying each stored
@@ -77,7 +77,7 @@
 #   9. pr_lessons.ts runScore: return the shared-word score without a file overlap (the other-file lesson is injected).
 #  10. pr_lessons.ts retrieveLessons: drop `l.kind !== "receipt"` (the receipt fact reaches the brief).
 #  11. pr_lessons.ts RUN_LESSON_CAP: 1200 (the 400-byte cap check fails).
-#  12. runner/stop_checks.ts createStopChecksHook: drop the recordStopBlock call (no stop lesson).
+#  12. runner/stop_checks.ts createStopChecksHook: drop the recordStopBlock call (no stop lesson); drop its maskOutbound (told false).
 #  13. pr_lessons.ts workedExampleFor: drop the EXAMPLE_MIN_JACCARD test (the low-Jaccard task gets an example).
 #  14. pr_lessons.ts runScore: score a spec conflict on its fixed text plus its reasons (the boilerplate probe gets it).
 #  15. pr_lessons.ts takeStopBlocks: take every line, not only this run's (another run's line is consumed).
@@ -151,8 +151,8 @@ run_engine() {
     RC=$?
     RID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
 }
-outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
-# The signed verdict: a PARTIAL whose only holds are items for a person prints READY FOR REVIEW on the console (hold_labels.ts).
+outcome() { printf '%s\n' "$OUT" | outcome_of; }
+# The signed verdict: a NOT PROVEN whose only holds are items for a person prints TESTED on the console (hold_labels.ts).
 verdict() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$REPO/.loki/runs/$RID/receipt.json" 2>/dev/null; }
 dump() { printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
 # lq <python expression over L (the run lessons list)>
@@ -204,7 +204,7 @@ injb="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d[
 [ "${injb%% *}" = "$(block "$PROMPTS.implement0" | wc -c | tr -d ' ')" ] && [ "${injb#* }" -ge 2 ] && ok "related: lessons-injected.json records $injb (run-lesson bytes, ids) matching the brief" || bad "related: lessons-injected.json '$injb' vs block $(block "$PROMPTS.implement0" | wc -c | tr -d ' ') bytes"
 echo "    run 2 ($RID2): implement brief $(impl_bytes) bytes (same task with no history: $BEFORE bytes), run-lessons block $(block "$PROMPTS.implement0" | wc -c | tr -d ' ') bytes"
 [ "$(block "$PROMPTS.implement0" | wc -c)" -le 400 ] && ok "cap: run 2's injected run-lessons block is within 400 bytes" || bad "cap: run 2's run-lessons block is over 400 bytes"
-[ "$(outcome)" = "PARTIAL" ] && ok "merge: run 2 ends PARTIAL after its fix round (its weakened test caps it)" || { bad "merge: run 2 outcome is '$(outcome)', not PARTIAL"; dump; }
+[ "$(outcome)" = "NOT_PROVEN" ] && ok "merge: run 2 ends NOT PROVEN after its fix round (its weakened test caps it)" || { bad "merge: run 2 outcome is '$(outcome)', not NOT PROVEN"; dump; }
 [ "$(lq 'sum(1 for l in L if l["category"]=="edited-existing-test")')" = "1" ] && ok "merge: one edited-existing-test lesson, not a duplicate" || bad "merge: edited-existing-test lessons: $(lq 'sum(1 for l in L if l["category"]=="edited-existing-test")')"
 [ "$(lq '[len(l["subs"]) for l in L if l["category"]=="edited-existing-test"]')" = "[2]" ] && ok "merge: it holds two sub-lessons (runs 1 and 2)" || bad "merge: sub-lessons: $(lq '[len(l["subs"]) for l in L if l["category"]=="edited-existing-test"]')"
 CF='[l for l in L if l["category"]=="check-failed" and "calc.test.ts" in l["text"]]'
@@ -271,7 +271,7 @@ fs.writeFileSync(p, [{ at: "2000-01-01T00:00:00.000Z", run_id: "e10-dead", name:
 process.env.LOKI_E10_RUN_ID = "e10-stop-1";
 const hook = SC.createStopChecksHook({ checks: [{ cwd: d, cmd: "sh", args: ["-c", "echo FAILED tests/test_conventions.py::test_registered - AssertionError: key AKIAABCDEFGHIJKLMNOP; exit 1"], name: "pytest:tests/test_conventions.py" }], rounds: 1, budgetS: 20, repoDir: d, baseSha: "HEAD" });
 const r = await hook({}, undefined, {});
-console.log("stop decision", r.decision ?? "none", "| file lines", lines().length, "| redacted", !fs.readFileSync(p, "utf8").includes("AKIAABCDEFGHIJKLMNOP"));
+console.log("stop decision", r.decision ?? "none", "| file lines", lines().length, "| redacted", !fs.readFileSync(p, "utf8").includes("AKIAABCDEFGHIJKLMNOP"), "| told", String(r.reason).includes("key [REDACTED:AWS_KEY]") && !String(r.reason).includes("AKIAABCDEFGHIJKLMNOP"));
 L.learnFromRun(d, "e10-stop-1", [{ type: "run.started", stage: null, data: {}, ts: new Date().toISOString() }], "VERIFIED");
 const ls = L.loadLessons(d).filter((l) => l.kind === "run");
 console.log("stop lessons", JSON.stringify(ls.map((l) => [l.category, l.text, l.subs.map((s) => s.text), l.files])));
@@ -285,7 +285,7 @@ for (let i = 0; i < 400; i++) SC.recordStopBlock(d, "pytest:tests/a_test.py", "y
 console.log("stop capped", fs.statSync(p).size <= SC.STOP_BLOCKS_MAX_BYTES + 512, "| recording off wrote", lines().some((x) => x.includes("e10-noisy")));
 ' 2>&1)"
 printf '%s\n' "$S" | sed 's/^/    /' | cut -c1-260
-has "stop: a failing stop check blocks the stop and is recorded next to the other runs' lines" "$S" "stop decision block | file lines 3 | redacted true"
+has "stop: a failing stop check blocks the stop and is recorded next to the other runs' lines; the session is told what the check printed without the key in it (#741)" "$S" "stop decision block | file lines 3 | redacted true | told true"
 has "stop: the blocked check becomes a check-failed lesson named by its verify check name" "$S" '"check-failed","Check pytest:tests/test_conventions.py failed'
 has "stop: its sub-lesson says it blocked the session stop" "$S" "blocked the session stop: "
 has "stop: only this run's lines are taken; another run's recent line stays, a stale one is dropped" "$S" 'stop left ["e10-other"] | learned other or stale false'
@@ -359,7 +359,7 @@ console.log("unit SC x1 changed loki_version ->", show(L.knownVerdict(d, key({ v
 console.log("unit SC x1 changed provider ->", show(L.knownVerdict(d, key({ provider: "opencode" }))));
 d = repo("as"); seal(d, "ALREADY_SATISFIED"); console.log("unit AS x1 ->", show(L.knownVerdict(d, key())));
 seal(d, "ALREADY_SATISFIED"); console.log("unit AS x2 ->", show(L.knownVerdict(d, key())));
-d = repo("partial"); for (let i = 0; i < 3; i++) seal(d, "PARTIAL"); console.log("unit PARTIAL x3 ->", show(L.knownVerdict(d, key())));
+d = repo("partial"); for (let i = 0; i < 3; i++) seal(d, "NOT_PROVEN"); console.log("unit NOT_PROVEN x3 ->", show(L.knownVerdict(d, key())));
 d = repo("failed"); for (let i = 0; i < 3; i++) seal(d, "FAILED"); console.log("unit FAILED x3 ->", show(L.knownVerdict(d, key())));
 d = repo("altered"); const ar = seal(d, "SPEC_CONFLICT"), rp = join(d, ".loki", "runs", ar, "receipt.json");
 fs.writeFileSync(rp, fs.readFileSync(rp, "utf8").replace("hosted service", "hosted servicf")); console.log("unit altered receipt ->", show(L.knownVerdict(d, key())));
@@ -389,7 +389,7 @@ has "unit: a changed loki_version does not replay" "$U" "unit SC x1 changed loki
 has "unit: a changed provider does not replay" "$U" "unit SC x1 changed provider -> full pipeline"
 has "unit: one ALREADY_SATISFIED does not replay" "$U" "unit AS x1 -> full pipeline"
 has "unit: two unanimous ALREADY_SATISFIED replay" "$U" "unit AS x2 -> ALREADY_SATISFIED x2"
-has "unit: PARTIAL never replays" "$U" "unit PARTIAL x3 -> full pipeline"
+has "unit: NOT_PROVEN never replays" "$U" "unit NOT_PROVEN x3 -> full pipeline"
 has "unit: FAILED never replays" "$U" "unit FAILED x3 -> full pipeline"
 has "unit: an altered receipt never replays" "$U" "unit altered receipt -> full pipeline"
 has "unit: ALREADY_SATISFIED replay exits 0, --fresh runs the pipeline" "$U" "unit replay AS x2 exit -> 0 | --fresh -> full pipeline"
@@ -446,12 +446,12 @@ lst="$(cd "$REPO" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" memory lessons 
 has "example: loki memory lessons shows the exemplar" "$lst" "worked example: "
 has "example: loki memory lessons shows the replay key" "$lst" "replay key: task "
 
-# weakened test: a run whose existing test lost an assertion is capped PARTIAL, writes the edited-existing-test lesson, and the next
+# weakened test: a run whose existing test lost an assertion is capped NOT PROVEN, writes the edited-existing-test lesson, and the next
 # related run carries that lesson in its brief and its use tag is marked recurred (a fixture with no failing check, so no check-failed lesson outranks it).
 new_repo "$T/repo-weak"
 TASK_W="add a divide(a, b) function to calc.ts"
 run_engine 30 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0
-[ "$(verdict)" = "PARTIAL" ] && ok "weakened: run 1 is capped PARTIAL" || { bad "weakened: run 1 verdict is '$(verdict)', not PARTIAL"; dump; }
+[ "$(verdict)" = "NOT_PROVEN" ] && ok "weakened: run 1 is capped NOT_PROVEN" || { bad "weakened: run 1 verdict is '$(verdict)', not NOT PROVEN"; dump; }
 has "weakened: run 1 wrote an edited-existing-test lesson naming calc.test.ts" "$(lq '[(l["category"], l["files"]) for l in L]')" "('edited-existing-test', ['calc.test.ts'])"
 RIDW1="$RID"
 run_engine 31 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0
@@ -800,5 +800,53 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "knowledge ${l#PASS }" ;; FAIL\ *) bad "knowledge ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "knowledge driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+# REVIEW THREAD OPENED AGAIN (#875): a person's reply in a thread Loki could not settle is judged like a plain comment before any run starts, and the answer
+# "asks for nothing" is remembered until someone writes again; a reply that asks for something runs, a call that failed waits. No model call, no network. Planted
+# faults (each seen red, then restored): pr_lessons.ts respondToReview asks for kind "comment" only (r1 runs a fix); openReviewComments ignores `seen` (r2 asks again), or reads only
+# replies held at the current head (r4 and r5 run a fix for work the person has done).
+cat > "$T/again.ts" <<'EOF'
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+const root = process.env.T_AGAIN!, m = await import(`${process.env.ROOT}/loki-ts/src/util/pr_lessons.ts`);
+const dir = `${root}/repo`, env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+mkdirSync(dir, { recursive: true });
+const g = (...a: string[]): string => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", env }).trim();
+g("init", "-q", "-b", "main"); writeFileSync(`${dir}/a.ts`, "export const a = 1;\n"); g("add", "a.ts"); g("commit", "-q", "-m", "base"); g("checkout", "-q", "-b", "loki/e10-orig"); g("remote", "add", "origin", "https://github.com/acme/calc.git");
+let head = g("rev-parse", "HEAD"); const tried = head, seenFile = `${root}/seen.json`;
+type C = { id: number; body: string; user: { login: string }; in_reply_to_id?: number; path?: string; html_url?: string };
+let later: C[] = [];
+const gh = async (args: string[]) => {
+  const a = args.join(" "), J = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+  if (a === "api repos/acme/calc/pulls/5") return J({ head: { ref: "loki/e10-orig", sha: head }, state: "open", user: { login: "lokibot" }, mergeable: true });
+  if (a === "api --paginate repos/acme/calc/issues/5/comments") return J([{ id: 1, user: { login: "lokibot" }, body: "<!-- loki-receipt -->\n- Verify: `loki verify e10-orig`\n" }]);
+  if (a === "api --paginate repos/acme/calc/pulls/5/comments") return J([{ id: 11, body: "rename x to y", path: "a.ts", user: { login: "alice" } }, { id: 12, in_reply_to_id: 11, body: `Loki could not finish.\n${m.heldMark(tried)}${m.readMark(11)}`, user: { login: "lokibot" } }, ...later]);
+  if (a.startsWith("api graphql")) return J({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+  if (a === "api --paginate repos/acme/calc/pulls/5/reviews") return J([]);
+  if (a === "api repos/acme/calc/collaborators/alice/permission") return J({ permission: "write" });
+  return { code: 1, stdout: "", stderr: `unexpected: ${a}` };
+};
+const go = async (answer: "change" | "none" | null): Promise<string> => {
+  const asked: string[] = []; let fixes = 0;
+  const r = await m.respondToReview(dir, "acme/calc#5", { gh, seenFile, originUrl: () => "https://github.com/acme/calc.git", fix: async () => { fixes++; return null; }, wants: async (c: { body: string }) => { asked.push(c.body); return answer; } });
+  return [`asked=${asked.length}`, `fixes=${fixes}`, `unjudged=${r.unjudged}`, asked.length ? `reads=${asked[0]!.includes("The thread asked: rename x to y") && asked[0]!.endsWith(later[later.length - 1]!.body)}` : "reads=-"].join(" ");
+};
+const out: Record<string, string> = {};
+out.r0 = await go("change"); // nothing new in the thread: it stays held at this head
+later = [{ id: 13, in_reply_to_id: 11, body: "never mind, I will do this myself", user: { login: "alice" } }];
+out.rx = await go(null); // the call failed: no run, asked again next time
+out.r1 = await go("none"); out.r2 = await go("change"); // remembered: not asked again
+const all = await m.openReviewComments(gh, "acme/calc", 5, { head, canWrite: async () => true, seen: new Set(JSON.parse(readFileSync(seenFile, "utf8")).none) });
+out.left = `open=${all.open.length} held=${all.held.map((c: { id: number }) => c.id).join()}`; // still undone, and a person's to do
+const push = (n: number): void => { writeFileSync(`${dir}/b.ts`, `export const b = ${n};\n`); g("add", "b.ts"); g("commit", "-q", "-m", `by hand ${n}`); head = g("rev-parse", "HEAD"); };
+push(1); out.r4 = await go("change"); // the person pushed what they said they would do: the answer still stands
+writeFileSync(seenFile, "{}"); push(2); out.r5 = await go("none"); // pushed before Loki looked: the reply is judged first, no run
+later.push({ id: 14, in_reply_to_id: 11, body: "actually, please rename it to total", user: { login: "alice" } });
+out.r3 = await go("change");
+console.log(JSON.stringify(out));
+EOF
+mkdir -p "$T/again"; r="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" T_AGAIN="$T/again" bun "$T/again.ts" 2>&1 | tail -1)"
+want='{"r0":"asked=0 fixes=0 unjudged=0 reads=-","rx":"asked=1 fixes=0 unjudged=1 reads=true","r1":"asked=1 fixes=0 unjudged=0 reads=true","r2":"asked=0 fixes=0 unjudged=0 reads=-","left":"open=0 held=11","r4":"asked=0 fixes=0 unjudged=0 reads=-","r5":"asked=1 fixes=0 unjudged=0 reads=true","r3":"asked=1 fixes=1 unjudged=0 reads=true"}'
+[ "$r" = "$want" ] && ok "review thread opened again: a reply that asks for nothing starts no run and is remembered, also after the person pushes, one that asks runs, a failed judgment waits" || bad "review thread opened again gave: $r"
 
 finish

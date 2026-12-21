@@ -592,7 +592,7 @@ r = await run("leg6", "Fix src/a.ts", `if [ -n "$LOKI_E10_FENCE_ALLOW" ] && [ "$
 await r.call("it6a"); say("leg6-conflict-session-restored", readFileSync(join(r.d, "vitest.config.ts"), "utf8").trim()); const rec1 = readFenceRecord(join(r.d, ".loki/runs/r1")); say("leg6-allowlisted", rec1.allowlisted.map((x: { path: string }) => x.path));
 await r.call("it6b"); say("leg6-resume-edit-kept", readFileSync(join(r.d, "vitest.config.ts"), "utf8").trim());
 await r.call("it6c"); say("leg6-once", readFileSync(join(r.d, "vitest.config.ts"), "utf8").trim());
-const n = fenceNotes(readFenceRecord(join(r.d, ".loki/runs/r1"))); say("leg6-capped", n.capped); say("leg6-cap-fn", [capFenceVerdict("VERIFIED", n), capFenceVerdict("PARTIAL", n), capFenceVerdict("VERIFIED", { capped: false })]); say("leg6-note", n.notProven.some((l: string) => l.includes("allowlisted") && l.includes("vitest.config.ts")));
+const n = fenceNotes(readFenceRecord(join(r.d, ".loki/runs/r1"))); say("leg6-capped", n.capped); say("leg6-cap-fn", [capFenceVerdict("VERIFIED", n), capFenceVerdict("NOT_PROVEN", n), capFenceVerdict("VERIFIED", { capped: false })]); say("leg6-note", n.notProven.some((l: string) => l.includes("allowlisted") && l.includes("vitest.config.ts")));
 // 4. fence off by default
 on = "0"; r = await run("leg7", "Fix src/a.ts", EDIT); await r.call("it7"); say("leg7-opt-out-edit-kept", readFileSync(join(r.d, "vitest.config.ts"), "utf8").includes("setupFiles")); on = "";
 r = await run("leg12", "Fix src/a.ts", `mkdir -p tests test __tests__/x; printf '{}' > tests/tsconfig.json; printf '{}' > test/jest.config.json; printf '[pytest]' > __tests__/x/pytest.ini; echo LOKI_DONE`); await r.call("it12");
@@ -689,7 +689,7 @@ fchk "a denial the hook logged is merged into the record" "leg14-denial-merged t
 fchk "the model deleting the run file does not lose restore or denial lines" "leg14-deleted-file-healed true"
 fchk "the ledger holds one restore and one denial and caps" "leg14-ledger [1,1,true]"
 fchk "a hook denial is recorded with its session (a non-fenced edit is not)" 'denial-recorded ["tsconfig.json@itD"]'
-fchk "a denial with no passing executed check caps VERIFIED" 'denial-capped [true,"PARTIAL","Config fence denied an edit to tsconfig.json: a fenced config edit was denied and the run has no passing executed check, so it is not VERIFIED"]'
+fchk "a denial with no passing executed check caps VERIFIED" 'denial-capped [true,"NOT_PROVEN","Config fence denied an edit to tsconfig.json: a fenced config edit was denied and the run has no passing executed check, so it is not VERIFIED"]'
 fchk "a denial with a passing executed check is disclosed, not capped" 'denial-with-passing-check [false,"VERIFIED","Config fence denied an edit to tsconfig.json: a fenced config edit was denied; the run has a passing executed check without it (disclosed only)"]'
 fchk "an allowlist caps even with a passing check" "allowlist-caps-even-with-passing-check true"
 fchk "a new config-named file under tests, test or __tests__ is not denied" 'hook-new-file-under-tests ["none","none","none"]'
@@ -724,7 +724,7 @@ fchk "the conflict session's own edit is restored" "leg6-conflict-session-restor
 fchk "allowlisted edit kept in the resume session" "leg6-resume-edit-kept export default { resumed: \"it6b\" };"
 fchk "allowlist is once: the session after it is fenced again" "leg6-once export default { resumed: \"it6b\" };"
 fchk "allowlist caps VERIFIED" "leg6-capped true"
-fchk "cap function: VERIFIED drops, PARTIAL and uncapped stay" 'leg6-cap-fn ["PARTIAL","PARTIAL","VERIFIED"]'
+fchk "cap function: VERIFIED drops, NOT_PROVEN and uncapped stay" 'leg6-cap-fn ["NOT_PROVEN","NOT_PROVEN","VERIFIED"]'
 fchk "allowlist is named on the receipt" "leg6-note true"
 
 fchk "LOKI_CONFIG_FENCE=0: a session keeps its config edit" "leg7-opt-out-edit-kept true"
@@ -751,7 +751,7 @@ const c = fencedInCommit(rec(["frontend/tsconfig.json"]), ["frontend/tsconfig.js
 const d = fencedInCommit(rec(["frontend/tsconfig.json"], ["frontend/tsconfig.json"]), ["frontend/tsconfig.json"], "Fix ranking");
 const n = fenceNotes(rec(["frontend/tsconfig.json", "jest.config.js"]), true, a);
 console.log([a.join(","), b.length, c.length, d.length, n.capped, capFenceVerdict("VERIFIED", n), n.notProven.length, n.notProven[0], n.notProven[1], fenceNotes(rec(["jest.config.js"]), true, []).capped].join(" | "));' 2>&1)"
-[ "$FIC" = 'frontend/tsconfig.json | 0 | 0 | 0 | true | PARTIAL | 2 | Config fence restored changes to test, build, lint or type config or a lockfile the task did not ask for: jest.config.js | Config fence did not keep a config or lockfile edit the task did not ask for out of the commit: frontend/tsconfig.json; the run is not VERIFIED | false' ] && ok "FENCE-IN-COMMIT: a restored config that is in the commit holds the label; named, allowlisted, lockfile-with-manifest and not-committed paths do not" || bad "FENCE-IN-COMMIT gave: $FIC"
+[ "$FIC" = 'frontend/tsconfig.json | 0 | 0 | 0 | true | NOT_PROVEN | 2 | Config fence restored changes to test, build, lint or type config or a lockfile the task did not ask for: jest.config.js | Config fence did not keep a config or lockfile edit the task did not ask for out of the commit: frontend/tsconfig.json; the run is not VERIFIED | false' ] && ok "FENCE-IN-COMMIT: a restored config that is in the commit holds the label; named, allowlisted, lockfile-with-manifest and not-committed paths do not" || bad "FENCE-IN-COMMIT gave: $FIC"
 grep -q 'LOCKFILE_PATH\|MANIFEST_PATH' "$ROOT/loki-ts/src/util/config_paths.ts" "$ROOT/loki-ts/src/util/config_fence.ts" && bad "fence keeps its own lockfile or manifest regex" || ok "fence imports the commit filter's lockfile and manifest lists"
 grep -q 'createConfigFenceHook(call.cwd)' "$ROOT/loki-ts/src/runner/providers.ts" && ok "SDK route wires createConfigFenceHook for Edit, Write and MultiEdit" || bad "SDK route does not wire the config fence hook"
 grep -q 'stateDenyRules(cwd, harnessOutputs(cwd' "$ROOT/loki-ts/src/runner/providers.ts" && ok "CLI route .loki deny rules leave the stage's declared outputs writable" || bad "CLI route .loki deny ignores the declared outputs"

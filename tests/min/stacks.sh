@@ -101,7 +101,7 @@ run_loki() {
     RECEIPT="$(ls "$REPO"/.loki/runs/*/receipt.json 2>/dev/null | head -1)"
 }
 
-outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
+outcome() { printf '%s\n' "$OUT" | outcome_of; }
 # diag: everything needed to read a failed leg from a CI log (engine stdout and stderr, NOT PROVEN, receipt checks, verify events)
 diag() {
     echo "    ---- diagnostics (rc ${RC:-?}) ----"
@@ -341,7 +341,7 @@ P_JS="$T/prof-js/repo"; mkdir -p "$P_JS"; printf '{"name":"x","version":"1.0.0"}
 git -C "$P_JS" init -q -b main; git -C "$P_JS" config user.name stacks; git -C "$P_JS" config user.email stacks@example.invalid; git -C "$P_JS" add -A .; git -C "$P_JS" commit -q -m base
 PROFILE="$(P_MAVEN="$P_MAVEN" P_MVNW="$P_MVNW" P_CFG="$P_CFG" P_DOTNET="$P_DOTNET" P_RUBY="$P_RUBY" P_JS="$P_JS" CLEANP="$CLEAN" DOTP="$T/fakedotnet-pass:$CLEAN" BUNP="$CLEAN" bun -e '
 import { verifyCommandRows } from "./loki-ts/src/project_model/package_suite.ts";
-import { repoReadiness, renderProfile, type CommandProfile } from "./loki-ts/src/runner/repo_profile.ts";
+import { readinessNotice, repoReadiness, renderProfile, type CommandProfile } from "./loki-ts/src/runner/repo_profile.ts";
 import { buildTestMap, untestableReason } from "./loki-ts/src/engine10/testmap.ts";
 import { listProjectFiles } from "./loki-ts/src/util/safe_git.ts";
 const E = process.env as Record<string, string>;
@@ -358,6 +358,7 @@ const out = {
   ids: withRows.findings.map((f) => f.id), noneIds: none.findings.map((f) => f.id),
   fix: withRows.findings.find((f) => f.id === "test-tool-missing")?.fix ?? "",
   sameScore: withRows.score === none.score,
+  notice: [readinessNotice(`${E.P_JS}/n1`, { score: 100, grade: "A", findings: [] }), readinessNotice(`${E.P_JS}/n2`, withRows), readinessNotice(`${E.P_JS}/n2`, withRows)],
   render: renderProfile(prof, undefined, mm),
   whyMaven: why(E.P_MAVEN!, clean), whyMvnw: why(E.P_MVNW!, clean), whyCfg: why(E.P_CFG!, clean), whyRuby: why(E.P_RUBY!, clean), whyJs: why(E.P_JS!, { PATH: E.BUNP }),
 };
@@ -372,6 +373,7 @@ pj_eq "a committed mvnw makes the row runnable" 'd["mavenWrapper"]' '[{"cmd": ".
 pj_eq "a dotnet repo with dotnet on PATH gets a runnable dotnet test row" '[[r["cmd"].startswith("dotnet test"), r["validated"]] for r in d["dotnet"]]' '[[true, null]]'
 pj_eq "the missing-tool finding replaces no-test-command" '["test-tool-missing" in d["ids"], "no-test-command" in d["ids"], "no-test-command" in d["noneIds"]]' '[true, false, true]'
 pj_eq "the finding costs the same 30 points and says how to install Maven" '[d["sameScore"], "Apache Maven" in d["fix"]]' '[true, true]'
+pj_eq "a run says nothing when nothing is to fix, else what is, once, with no score or grade (#852)" '[d["notice"][0], "loki doctor --repo lists" in d["notice"][1], "/100" in d["notice"][1], d["notice"][2]]' '[null, true, false, null]'
 pj_eq "the rendered profile lists the command and why it is not runnable" '["mvn -B test" in d["render"], "not runnable: mvn is not installed" in d["render"]]' '[true, true]'
 case "$(printf '%s' "$PROFILE" | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read().strip().splitlines()[-1]); print(d["whyMaven"])' 2>/dev/null)" in *"mvn is not installed (install Apache Maven"*) ok "untestable: maven with no tool names mvn and the install hint" ;; *) bad "untestable: maven reason wrong"; printf '%s\n' "$PROFILE" | tail -3 | cut -c1-300 ;; esac
 pj_eq "untestable: null with mvnw committed, null with a committed verify.test_command" '[d["whyMvnw"], d["whyCfg"]]' '[null, null]'

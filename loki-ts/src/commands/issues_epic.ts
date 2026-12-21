@@ -3,10 +3,10 @@
 //      checks the schema, refuses cycles and refuses a slice whose dependencies are not on one stack);
 //   2. a split has at most maxSlices() slices (LOKI_SPLIT_MAX_SLICES, default 8); slices run in dependency order, those with satisfied dependencies concurrently up to --parallel, each as a normal engine10 run in its own worktree started on its stack parent's
 //      run branch (roots on HEAD), with the PR base set to that parent branch. The PR itself is the run's own PR stage;
-//   3. a slice that is not VERIFIED or PARTIAL with a PR stops its dependents and only its dependents (independent slices still run), which are recorded SKIPPED with the reason;
+//   3. a slice that is not VERIFIED or NOT PROVEN with a PR stops its dependents and only its dependents (independent slices still run), which are recorded SKIPPED with the reason;
 //   4. renderEpicTree prints the epic as a tree of slice, outcome, PR and cost.
 import type { GhIssue } from "./issues_run.ts";
-import { exitCodeOf, labelCol, partialCostText } from "../engine10/output.ts";
+import { exitCodeOf, labelCol, labelWords, partialCostText } from "../engine10/output.ts";
 import { sliceHeadLine } from "../util/run_outputs.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { defaultBudgetsOn, hangSilenceS, type SessionRunner } from "../engine10/types.ts";
@@ -246,7 +246,7 @@ function programBrief(slug: string, i: GhIssue, outPath: string, p: ProgramWave,
     `Use at most ${max} parts in this wave; one part is fine. Each part is a whole run with its own review and proof, so it costs minutes and money: use as few as the goal allows, put points that change the same files in one part, and never plan a part that only writes tests for code another part writes. Prefer parts that can be built at the same time over a chain.`,
     'List in "files" every path the part will write: that list is its write scope. Parts whose lists share no path and that do not depend on each other are built at the same time; a part with an empty list runs alone. A part that writes outside its list is not merged and is built again alone.',
     ...(p.repos?.length ? [`This program changes several repositories. You are in the home repository, named "."; the others are ${p.repos.map((r) => `"${r.name}" (${r.path})`).join(", ")}. A part changes exactly one repository: give "repo": "<name>" on a part that changes another one, and leave it out for the home repository. Its "files" are paths in that repository. A part may depend on a part in another repository; the dependency lands first. A part whose acceptance can only be checked with several repositories built together (for example a client here and its server there) lists them in "needs": ["<name>", "."]; its lines count only when a check passes with those repositories' final trees side by side. Naming a repository not listed here makes the program ask the person where it is before that part runs.`] : []),
-    'Name in "lines" the goal line ids from the record that each part proves. A part that ended FAILED or PARTIAL may be re-scoped as a new part with a new id and "supersedes": "<old id>"; the new part carries every goal line the old one held. Never drop a goal line silently: a line you drop goes in "dropped" with a written reason.',
+    'Name in "lines" the goal line ids from the record that each part proves. A part that ended FAILED or NOT PROVEN may be re-scoped as a new part with a new id and "supersedes": "<old id>"; the new part carries every goal line the old one held. Never drop a goal line silently: a line you drop goes in "dropped" with a written reason.',
     "When every goal line is proven, or dropped with a reason, and nothing is left to build, answer complete instead of planning a wave.",
     ...PLAN_RULES,
     `Write exactly one JSON object to the file ${outPath} and nothing else to that file, in one of these forms:`,
@@ -305,8 +305,8 @@ export function planComment(triageReason: string, slices: readonly Slice[]): str
   ].join("\n");
 }
 
-/** A slice may carry dependents only when it produced a pushed branch with a PR (a kept run branch when the epic runs without PRs) and its outcome is VERIFIED, PARTIAL, ALREADY_SATISFIED or COMPLETED. A SPEC_CONFLICT, FAILED, BLOCKED, BUDGET_STOP or SKIPPED slice never carries dependents, even with a kept branch (--no-pr). */
-export const stacksOn = (r: SliceResult | undefined, needPr = true): boolean => !!r && (!needPr || !!r.pr) && !!r.branch && /^(VERIFIED|PARTIAL|ALREADY_SATISFIED|COMPLETED)\b/.test(r.outcome);
+/** A slice may carry dependents only when it produced a pushed branch with a PR (a kept run branch when the epic runs without PRs) and its outcome is VERIFIED, NOT PROVEN, ALREADY_SATISFIED or COMPLETED. A SPEC_CONFLICT, FAILED, BLOCKED, BUDGET_STOP or SKIPPED slice never carries dependents, even with a kept branch (--no-pr). */
+export const stacksOn = (r: SliceResult | undefined, needPr = true): boolean => !!r && (!needPr || !!r.pr) && !!r.branch && /^(VERIFIED|NOT_PROVEN|ALREADY_SATISFIED|COMPLETED)\b/.test(r.outcome);
 
 /** Run one epic's slices: every slice whose dependencies are satisfied starts at once, up to `parallel` at a time, so independent roots never wait on each other. runSlice gets the parent's run branch (null for a root). */
 export async function runEpicSlices(
@@ -357,7 +357,7 @@ export function renderEpicTree(n: number, title: string, rows: readonly SliceRes
   for (const r of rows) kids.set(r.parent, [...(kids.get(r.parent) ?? []), r]);
   const walk = (p: string | null, lvl: number): void => {
     for (const r of kids.get(p) ?? []) {
-      L.push(`${"  ".repeat(lvl)}- ${r.id} ${r.title}: ${r.outcome}, ${r.pr ?? "no PR"}, ${r.cost}`);
+      L.push(`${"  ".repeat(lvl)}- ${r.id} ${r.title}: ${labelWords(r.outcome)}, ${r.pr ?? "no PR"}, ${r.cost}`);
       walk(r.id, lvl + 1);
     }
   };
@@ -485,27 +485,27 @@ export function splitCostText(c: ReturnType<typeof splitCost>): string {
   const what = `${c.slices} slice run${c.slices === 1 ? "" : "s"}${c.planning ? ` + ${c.planning} planning session${c.planning === 1 ? "" : "s"}` : ""}`;
   return c.usd === null ? `not measured (${what})` : c.measured < c.parts ? `partial: $${c.usd.toFixed(2)} for ${c.measured} of ${c.parts} (${what})` : `$${c.usd.toFixed(2)} (${what})`;
 }
-/** The whole split issue as one run. FAILED (exit 1) when a slice really failed (not VERIFIED, PARTIAL, SKIPPED or SPEC_CONFLICT, and not a budget stop),
- *  else BUDGET_STOP (exit 3) when a slice hit its budget, else PARTIAL (exit 6) when any slice is PARTIAL, or when a slice stopped on its own
+/** The whole split issue as one run. FAILED (exit 1) when a slice really failed (not VERIFIED, NOT PROVEN, SKIPPED or SPEC_CONFLICT, and not a budget stop),
+ *  else BUDGET_STOP (exit 3) when a slice hit its budget, else NOT PROVEN (exit 6) when any slice is NOT PROVEN, or when a slice stopped on its own
  *  SPEC_CONFLICT (a human answer is awaited, nothing crashed) while at least one other slice opened a PR; a SPEC_CONFLICT split with no PR at all
  *  stays FAILED; else VERIFIED (0). Exit codes go through exitCodeOf, so LOKI_DURABLE_STATE applies as on any run. One PR line per slice PR, one
- *  Cost line (splitCost). Printed in the engine's summary wording, so `loki backlog` parses it like any run: it counts a PARTIAL with a PR as done
+ *  Cost line (splitCost). Printed in the engine's summary wording, so `loki backlog` parses it like any run: it counts a NOT PROVEN with a PR as done
  *  and adds the cost to its day ledger. */
-export function epicOutcome(rows: readonly SliceResult[], planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env, combined?: CombinedSummary): { outcome: "VERIFIED" | "PARTIAL" | "FAILED" | "BUDGET_STOP"; rc: number; lines: string } {
+export function epicOutcome(rows: readonly SliceResult[], planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env, combined?: CombinedSummary): { outcome: "VERIFIED" | "NOT_PROVEN" | "FAILED" | "BUDGET_STOP"; rc: number; lines: string } {
   const isBudget = (r: SliceResult): boolean => r.budget === true || /^BUDGET_STOP/.test(r.outcome), isConflict = (r: SliceResult): boolean => /^SPEC_CONFLICT\b/.test(r.outcome);
-  const prs = rows.filter((r) => r.pr).length, failed = rows.find((r) => !isBudget(r) && !isConflict(r) && !/^(VERIFIED|PARTIAL|SKIPPED)/.test(r.outcome)), budget = rows.find(isBudget), stopped = rows.find(isConflict);
-  // FireLater#24: a slice that stopped on its own SPEC_CONFLICT is waiting for an answer, not a crash; with a PR already open the split is PARTIAL. No PR at all keeps FAILED.
-  const v0 = failed ? "FAILED" : budget ? "BUDGET_STOP" : stopped ? (prs > 0 ? "PARTIAL" : "FAILED") : rows.some((r) => /^PARTIAL/.test(r.outcome)) ? "PARTIAL" : "VERIFIED";
+  const prs = rows.filter((r) => r.pr).length, failed = rows.find((r) => !isBudget(r) && !isConflict(r) && !/^(VERIFIED|NOT_PROVEN|SKIPPED)/.test(r.outcome)), budget = rows.find(isBudget), stopped = rows.find(isConflict);
+  // FireLater#24: a slice that stopped on its own SPEC_CONFLICT is waiting for an answer, not a crash; with a PR already open the split is NOT PROVEN. No PR at all keeps FAILED.
+  const v0 = failed ? "FAILED" : budget ? "BUDGET_STOP" : stopped ? (prs > 0 ? "NOT_PROVEN" : "FAILED") : rows.some((r) => /^NOT_PROVEN/.test(r.outcome)) ? "NOT_PROVEN" : "VERIFIED";
   // ONE-PR: the combined tree can only lower the verdict (a sealed Wall red on the combined tree, or no combined receipt)
-  const lowered = v0 === "VERIFIED" && !!combined?.pr && combined.verdict !== "VERIFIED", outcome = lowered ? "PARTIAL" : v0;
-  const why = failed ?? budget ?? stopped ?? rows.find((r) => /^PARTIAL/.test(r.outcome));
+  const lowered = v0 === "VERIFIED" && !!combined?.pr && combined.verdict !== "VERIFIED", outcome = lowered ? "NOT_PROVEN" : v0;
+  const why = failed ?? budget ?? stopped ?? rows.find((r) => /^NOT_PROVEN/.test(r.outcome));
   // FireLater#21: a FAILED or budget-stopped split still says what it delivered, and where the stopped slice's change is, so 3 open PRs never read as nothing done.
-  const kept = why && !why.pr && why.branch ? `; ${why.id}'s change is on branch ${why.branch}` : "", got = (outcome === "FAILED" || outcome === "BUDGET_STOP" || (outcome === "PARTIAL" && why === stopped)) && prs > 0 ? ` (${prs} of ${rows.length} slices opened a PR${kept})` : "";
-  const answer = outcome === "PARTIAL" && why === stopped && why?.reason ? ` (needs an answer: ${oneLine(why.reason.replace(/^spec conflict:\s*/i, "")).slice(0, 160)})` : "";
+  const kept = why && !why.pr && why.branch ? `; ${why.id}'s change is on branch ${why.branch}` : "", got = (outcome === "FAILED" || outcome === "BUDGET_STOP" || (outcome === "NOT_PROVEN" && why === stopped)) && prs > 0 ? ` (${prs} of ${rows.length} slices opened a PR${kept})` : "";
+  const answer = outcome === "NOT_PROVEN" && why === stopped && why?.reason ? ` (needs an answer: ${oneLine(why.reason.replace(/^spec conflict:\s*/i, "")).slice(0, 160)})` : "";
   // ONE-PR: one PR line per distinct PR (the combined one first), so a combined split prints one PR line for the issue, plus one per fallback slice
   const urls = [...new Set([...(combined?.pr ? [combined.pr] : []), ...rows.filter((r) => r.pr).map((r) => r.pr!)])];
-  const reason = why && outcome !== "VERIFIED" ? `slice ${why.id}: ${oneLine(why.outcome)}${answer}${got}` : lowered ? oneLine(combined!.notProven[0] ?? `combined: verdict ${combined!.verdict}`) : null;
-  const lines = [`${labelCol("Outcome")}${outcome}`, ...(reason ? [`${labelCol("Reason")}${reason}`] : []),
+  const reason = why && outcome !== "VERIFIED" ? `slice ${why.id}: ${labelWords(oneLine(why.outcome))}${answer}${got}` : lowered ? oneLine(combined!.notProven[0] ?? `combined: verdict ${combined!.verdict}`) : null;
+  const lines = [`${labelCol("Outcome")}${labelWords(outcome)}`, ...(reason ? [`${labelCol("Reason")}${reason}`] : []),
     ...prLines(urls, 8 - 2 - (reason ? 1 : 0) - (combined ? 1 : 0)), ...(combined ? [`${labelCol("Combined")}${combinedText(combined)}`] : []), `${labelCol("Cost")}${splitCostText(splitCost(rows, planUsd))}`];
   return { outcome, rc: exitCodeOf(outcome, env), lines: `${lines.join("\n")}\n` };
 }
@@ -534,9 +534,9 @@ export interface ProgramState {
  *  line proven by a receipt and none open or dropped, no uncovered inventory file, the oracle sealed, run and green on the final tree (unless
  *  nothingToCompare: no existing code to keep), the closing part exactly VERIFIED or ALREADY_SATISFIED (a re-prove that changes nothing seals the
  *  latter) on one integrated tree, the planner's complete, and no early stop. The closing part's own row is judged only as the closing part. FAILED: nothing was proven (no VERIFIED landed part and no
- *  proven line). PARTIAL: the rest. `caps` lists every reason it is not VERIFIED; `account` lists every part that is not VERIFIED and landed, with its
+ *  proven line). NOT PROVEN: the rest. `caps` lists every reason it is not VERIFIED; `account` lists every part that is not VERIFIED and landed, with its
  *  receipt path. Cost uses splitCost over every part (superseded ones ran too). */
-export function programOutcome(s: ProgramState, planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env): { outcome: "VERIFIED" | "PARTIAL" | "FAILED"; rc: number; caps: string[]; account: string[]; lines: string } {
+export function programOutcome(s: ProgramState, planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env): { outcome: "VERIFIED" | "NOT_PROVEN" | "FAILED"; rc: number; caps: string[]; account: string[]; lines: string } {
   const byId = new Map(s.parts.map((p) => [p.id, p]));
   const verified = (p: ProgramPart): boolean => p.outcome === "VERIFIED" && p.landed === true;
   const satisfied = (p: ProgramPart, seen: Set<string> = new Set()): boolean => {
@@ -564,11 +564,11 @@ export function programOutcome(s: ProgramState, planUsd: readonly (number | null
   if (!s.complete) caps.push("the planner has not answered complete");
   if (s.stopped) caps.push(`stopped: ${oneLine(s.stopped)}`);
   const proven = s.parts.some(verified) || s.acceptance.some((l) => l.state === "proven" && !!l.proven_by);
-  const outcome = caps.length === 0 ? "VERIFIED" : proven ? "PARTIAL" : "FAILED";
+  const outcome = caps.length === 0 ? "VERIFIED" : proven ? "NOT_PROVEN" : "FAILED";
   const account = s.parts.filter((p) => !p.closing && p.id !== s.closing?.id && !verified(p)).map((p) => `${p.id} (wave ${p.wave}): ${oneLine(p.outcome)}${p.superseded_by ? `, superseded by ${p.superseded_by}` : ""}, receipt ${p.receipt ?? "none"}`);
   const urls = [...new Set(s.parts.filter((p) => p.pr).map((p) => p.pr!))];
   const reason = caps.length ? `${caps[0]}${caps.length > 1 ? ` (+${caps.length - 1} more)` : ""}` : null;
-  const lines = [`${labelCol("Outcome")}${outcome}`, ...(reason ? [`${labelCol("Reason")}${reason}`] : []), ...prLines(urls, 8 - 2 - (reason ? 1 : 0)), `${labelCol("Cost")}${splitCostText(splitCost(s.parts, planUsd))}`];
+  const lines = [`${labelCol("Outcome")}${labelWords(outcome)}`, ...(reason ? [`${labelCol("Reason")}${reason}`] : []), ...prLines(urls, 8 - 2 - (reason ? 1 : 0)), `${labelCol("Cost")}${splitCostText(splitCost(s.parts, planUsd))}`];
   return { outcome, rc: exitCodeOf(outcome, env), caps, account, lines: `${lines.join("\n")}\n` };
 }
 /** ONE-PR: the one Combined line: how many slices the issue's PR holds, and why any slice fell back to its own PR. */

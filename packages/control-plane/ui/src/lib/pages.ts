@@ -18,14 +18,14 @@ export interface CheckLike { kind: string | null; conclusion: string | null; tit
  *  kinds were written is read from its title, because Loki 11.247 and 11.248 wrote "failure" for every Not proven. */
 export const isRedCheck = (c: CheckLike | null): boolean => !!c && (c.kind ? c.kind === "FAILED" : /^Not proven: a test fails/.test(c.title?.trim() ?? ""));
 
-/** The one chip rule: the class for a run's display label (VERIFIED, READY FOR REVIEW, PARTIAL, FAILED, TAMPERED, RUNNING, ...) and for a check's kind,
+/** The one chip rule: the class for a run's display label (VERIFIED, TESTED, NOT PROVEN, FAILED, TAMPERED, RUNNING, ...) and for a check's kind,
  *  so a colour means the same on every page. Colour only: nothing gates on it. */
 export function labelClass(label: string | null | undefined): string {
   const v = String(label ?? "").toUpperCase().replace(/_/g, " ").trim();
   if (v === "RUNNING") return "chip run";
   if (v === "VERIFIED" || v.startsWith("ALREADY")) return "chip ok";
-  if (v.startsWith("READY FOR REVIEW") || v === "TESTED") return "chip c-rev";
-  if (/^(PARTIAL|SPEC CONFLICT|UNVERIFIED|NOT PROVEN|BLOCKED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "chip warn";
+  if (v.startsWith("TESTED")) return "chip c-rev";
+  if (/^(NOT PROVEN|SPEC CONFLICT|UNVERIFIED|BLOCKED)/.test(v) || v.includes("NOT CHECKED") || v.includes("UNATTESTED")) return "chip warn";
   if (/^(FAILED|TAMPERED)/.test(v)) return "chip bad";
   return "chip idle";
 }
@@ -64,8 +64,8 @@ export function stepStates(f: StepFacts): StepState {
 /** What each label means, in the order a person meets them. */
 export const GLOSSARY: [string, string][] = [
   ["VERIFIED", "Every promise is proven and nothing is open. The only label that says ready to merge."],
-  ["READY FOR REVIEW", "The work is done and proven. A short list of things needs a person, such as an edited test."],
-  ["PARTIAL", "Work is unfinished or unproven. The reason says what, for example how many acceptance lines are not met."],
+  ["TESTED", "Every line asked for has a check that passed. A short list of things still needs a person, such as an edited test."],
+  ["NOT PROVEN", "Work is unfinished or unproven. The reason says what, for example how many acceptance lines are not met."],
   ["FAILED", "The change broke something, or Loki could not produce one."],
   ["SPEC_CONFLICT", "Loki stopped on a question about the request. Answer it to let the run go on."],
   ["ALREADY_SATISFIED", "What was asked is already true on the target branch, so nothing was built."],

@@ -61,7 +61,7 @@ export interface DecisionDeps {
   publish?: (argv: string[], cwd: string) => Promise<{ exit: number | null; stdout: string; stderr: string }>;
 }
 /** The labels whose run the publish route will publish: a sealed result Loki stands behind. FAILED, TAMPERED and the rest are never published. */
-export const PUBLISHABLE: readonly string[] = ["VERIFIED", DISPLAY_READY, "PARTIAL"];
+export const PUBLISHABLE: readonly string[] = ["VERIFIED", DISPLAY_READY, "NOT_PROVEN"];
 /** A pull request link in what the publish command printed: the last github.com pull request URL on its own, else null. */
 export function prUrlIn(text: string): string | null {
   const all = [...text.matchAll(/https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,9}(?![0-9A-Za-z/])/g)].map((m) => m[0]);
@@ -135,7 +135,7 @@ export function acceptedComment(who: string, receipt: string, items: readonly { 
   const line = (i: { kind: string; file: string | null; plain: string }) => `- ${quiet(i.plain, 200)}${i.file ? ` (${quiet(i.file, 160)})` : ""}: decided fair`;
   who = quiet(who, 200);
   return [`Loki Hub: ${who} checked ${items.length === 1 ? "the item" : `the ${items.length} items`} that held this pull request and accepted ${items.length === 1 ? "it" : "them"} on ${at.slice(0, 10)}, for receipt sha256:${receipt.slice(0, 12)}.`, "", ...items.map(line), "",
-    "The signed receipt is unchanged (its verdict stays PARTIAL). The loki/receipt status stays pending: it is ready to merge on your review."].join("\n");
+    "The signed receipt is unchanged (its verdict stays NOT PROVEN). The loki/receipt status stays pending: it is ready to merge on your review."].join("\n");
 }
 
 export type SealedHead = { head: string; wallFiles: { path: string; sha256: string }[] };
@@ -261,7 +261,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const v = runView(db, k.source, k.run);
     if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });
     if (!v.ended) return done(409, "refused", { error: "the run has not finished", code: "run_not_finished" });
-    if (v.label !== DISPLAY_READY) return done(409, "refused", { error: `only a run labelled ${DISPLAY_READY} takes decisions; this one reads ${v.label ?? "no label"}`, code: "not_ready_for_review", display_label: v.label });
+    if (v.label !== DISPLAY_READY) return done(409, "refused", { error: `only a run labelled ${DISPLAY_READY} takes decisions; this one reads ${v.label?.replace(/_/g, " ") ?? "no label"}`, code: "not_ready_for_review", display_label: v.label });
     if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt", code: "no_receipt" });
     const r = resolveItem(v.items, want);
     if ("error" in r) return done(r.error === "item_ambiguous" ? 409 : 422, "refused", { error: r.error === "item_ambiguous" ? "more than one holding item matches; send its id" : "no item that holds this run's label matches", code: r.error, ...(r.candidates ? { candidates: r.candidates } : {}), items: v.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file })) });
@@ -304,7 +304,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     // A pull request an earlier publish opened (published-pr.json; the signed log is never appended, so v.prUrl stays null) is answered as success.
     const already = runDetail(db, k.source, k.run)?.delivery.published?.url ?? null;
     if (already) return done(200, "unchanged", { ok: true, existing: true, pr_url: already, command: PUBLISH_ARGV("loki", k.run).slice(1).join(" ") }, `already published ${already}`);
-    if (!PUBLISHABLE.includes(String(v.label ?? ""))) return done(409, "refused", { error: `only a run labelled VERIFIED, ${DISPLAY_READY} or PARTIAL is published; this one reads ${v.label ?? "no label"}`, code: "not_publishable", display_label: v.label });
+    if (!PUBLISHABLE.includes(String(v.label ?? ""))) return done(409, "refused", { error: `only a run labelled VERIFIED, ${DISPLAY_READY} or NOT PROVEN is published; this one reads ${v.label?.replace(/_/g, " ") ?? "no label"}`, code: "not_publishable", display_label: v.label });
     const repo = runFolderOf(db, k.source, k.run) ?? ""; // local_repos, else the record index (a run in a Loki-managed worktree)
     if (!repo) return done(404, "refused", { error: notLocalSentence("publish"), code: "repo_not_local" });
     const key = `publish:${k.source}/${k.run}`;

@@ -90,7 +90,7 @@ export async function verifyReceipt(source: string, run: string): Promise<Verify
   await failIfNotOk(res);
   return (await res.json()) as VerifyResult;
 }
-/** The verify answer in plain words, from integrity and outcome (verdict folds the two together: an intact PARTIAL receipt reads NOT_VERIFIED there). */
+/** The verify answer in plain words, from integrity and outcome (verdict folds the two together: an intact NOT PROVEN receipt reads NOT_VERIFIED there). */
 export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "reasons">): { t: string; bad: boolean } {
   const outcome = v.outcome && v.outcome !== "UNREADABLE" ? ` It records the run as ${v.outcome.replace(/_/g, " ")}.` : "";
   if (v.integrity === "VERIFIED") return { t: `The signature checks out: the receipt is exactly what Loki signed.${outcome}`, bad: false };
@@ -269,12 +269,12 @@ export function diffReading(d: { added: number; removed: number; truncated: bool
   const a = `${d.added} line${d.added === 1 ? "" : "s"} added`, r = d.removed === 0 ? "none removed" : `${d.removed} removed`;
   return `${a}, ${r}${d.truncated ? " (the edit is long; the first part is shown)" : ""}.`;
 }
-/** The tone of a display label from the work list (READY FOR REVIEW and PARTIAL need a person, FAILED and TAMPERED are bad). */
+/** The tone of a display label from the work list (TESTED and NOT PROVEN need a person, FAILED and TAMPERED are bad). */
 export function labelTone(label: string): "ok" | "warn" | "bad" | "run" | "idle" {
   const v = label.toUpperCase();
   if (v === "RUNNING") return "run";
   if (v === "VERIFIED" || v === "ALREADY_SATISFIED" || v === "ALREADY SATISFIED") return "ok";
   if (/^(FAILED|TAMPERED)/.test(v)) return "bad";
-  if (/^(PARTIAL|READY FOR REVIEW|SPEC_CONFLICT|UNVERIFIED|BLOCKED)/.test(v) || v.includes("NOT CHECKED")) return "warn";
+  if (/^(NOT[ _]PROVEN|TESTED|SPEC_CONFLICT|UNVERIFIED|BLOCKED)/.test(v) || v.includes("NOT CHECKED")) return "warn";
   return "idle";
 }

@@ -84,3 +84,6 @@ need() {
 }
 
 VERSION_NOW="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+
+# outcome_of: the outcome a run printed (its text on stdin), as the one word docs/exit-codes.md lists: NOT PROVEN reads NOT_PROVEN.
+outcome_of() { sed -nE 's/^Outcome:[[:space:]]*(NOT PROVEN|[A-Z_]+).*/\1/p' | head -1 | tr ' ' '_'; }

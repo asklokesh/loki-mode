@@ -255,7 +255,7 @@ OLC o22 '[["require", "stripe"], ["don", "t", "call", "sendgrid"], ["log"], ["st
 # never counts, so the already-done path (no commit, seal.ts alreadyRealLines) keeps the line unmet. A failed step names its check, exit and output file.
 # Plants (each shown red, then restored, in direct runs from source): treeChanged always true (O23 reads met?); an untracked leg added back (O24 untracked
 # reads met?); the .loki or loki_wall_ exclusion dropped (O24 reads met?); the split misses "no result after" (O25 check 3 carries the command); the exit regex
-# loosened or the fields added when the proof did not finish (O25); notAddressedNotes drops the question branch (O26 notes and label read PARTIAL, work);
+# loosened or the fields added when the proof did not finish (O25); notAddressedNotes drops the question branch (O26 notes and label read NOT PROVEN, work);
 # pr.ts without the question status (O26 cell reads met).
 echo "TEST: outside question on a met line, failed check fields (#770)"
 own_fixture "$T/oq-o23" src/errors.ts 'const sentry = 1;'; git -C "$T/oq-o23" reset -q --hard # nothing changed after the base: the already-done shape
@@ -275,9 +275,9 @@ r.o25b = [Object.keys(m.ruleStatus(["a"], { exit: null, seconds: 1, proved: 0, f
 const notes = ic.notAddressedNotes([{ line: "a", status: "met", question: "q" }, { line: "b", status: "unmet" }, { line: "c", status: "met" }]), plain = [{ line: "a", status: "met" }, { line: "b", status: "unmet" }, { line: "c", status: "not_checked" }, { line: "d", status: "unmet", optional: true }];
 r.o26 = [notes, JSON.stringify(ic.notAddressedNotes(plain)) === JSON.stringify(plain.filter((s) => s.status !== "met" && !s.optional).map((s) => "not addressed: " + s.line))];
 const real = ic.notAddressedNotes([b])[0] ?? ""; // the real hold sentence, so no closure rule or NO_CAP word may claim it
-const dl = hl.displayLabel({ verdict: "PARTIAL", outcome: "PARTIAL", heldBy: [{ kind: "open note", detail: real }], notProven: [], acceptance: [{ line: "a", status: "met" }, { line: "c", status: "met" }], failingChecks: [], proofExit: 0 });
+const dl = hl.displayLabel({ verdict: "NOT_PROVEN", outcome: "NOT_PROVEN", heldBy: [{ kind: "open note", detail: real }], notProven: [], acceptance: [{ line: "a", status: "met" }, { line: "c", status: "met" }], failingChecks: [], proofExit: 0 });
 r.o26label = [dl.label, dl.items.map((i) => i.class)];
-r.o26cell = pr.acceptanceHead("PARTIAL", { issue_acceptance: [{ line: "Integrate Sentry", status: "met", evidence: "ev", question: b.question }] }).split("\n").filter((l) => l.startsWith("| Integrate")).map((l) => [l.includes("| met by the checks, with a question for you |"), l.includes("| question: the line names sentry")]);
+r.o26cell = pr.acceptanceHead("NOT_PROVEN", { issue_acceptance: [{ line: "Integrate Sentry", status: "met", evidence: "ev", question: b.question }] }).split("\n").filter((l) => l.startsWith("| Integrate")).map((l) => [l.includes("| met by the checks, with a question for you |"), l.includes("| question: the line names sentry")]);
 console.log(JSON.stringify(r));' 2>&1)"
 echo "    $OQ"
 OQC() { python3 -I -c 'import json, sys
@@ -285,7 +285,7 @@ o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv
 OQC o23 '["unmet", true]' && ok "O23 already-done shape: passing checks, a line naming sentry, nothing changed after the base: still unmet with the reason (#770)" || bad "O23: $OQ"
 OQC o24 '["unmet", true, "met?", true, "unmet", "unmet"]' && ok "O24 an untracked new file alone is not a change (unmet, as before); the same file in the index is (met with a question on sentry); .loki or a loki_wall_ file alone is not (#770)" || bad "O24: $OQ"
 OQC o25 '[["unmet", "rejects bad id", 3, "proof-rerun.json"], ["unmet", "signs in", null, "proof-rerun.json"], ["unmet", "boots", null, "proof-rerun.json"]]' && OQC o25b '[["line", "reason", "status"], ["line", "reason", "status"]]' && ok "O25 a failed step names its check, the exit of a cmd step and proof-rerun.json; a run that did not finish or had no script adds no fields (#770)" || bad "O25: $OQ"
-OQC o26 '[["acceptance line 1 names an outside product: q", "not addressed: b"], true]' && OQC o26label '["READY FOR REVIEW", ["decision"]]' && OQC o26cell '[[true, true]]' && ok "O26 a question row gives an open note that displays READY FOR REVIEW as a decision and a pull request cell with the question; with no question the notes are the old ones (#770)" || bad "O26: $OQ"
+OQC o26 '[["acceptance line 1 names an outside product: q", "not addressed: b"], true]' && OQC o26label '["TESTED", ["decision"]]' && OQC o26cell '[[true, true]]' && ok "O26 a question row gives an open note that displays TESTED as a decision and a pull request cell with the question; with no question the notes are the old ones (#770)" || bad "O26: $OQ"
 # ---- Outside listener (#713): a daemon that left the process group, lost the nonce and sits in a temp directory the script made outside the scratch. ----
 # L1: a script run through util/shell.ts run wrapped in withScratchMarker (the marker on descriptor 3) makes a directory directly under /tmp and starts a python
 # listener that double-forks, setsids and runs under env -i, then exits. After cleanupSessionScratch it is stopped (why: the marker), its directory is gone, and

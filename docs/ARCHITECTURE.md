@@ -62,14 +62,14 @@ A build proceeds through these stages:
    rounds make progress. Then the change is committed.
 4. **Review.** Where the risk tier or settings call for it, one reviewer reads
    the committed diff read-only (`stages/xreview.ts`). A BLOCK caps the label at
-   PARTIAL; a review can only lower the label.
+   NOT PROVEN; a review can only lower the label.
 5. **Close (the "C").** Before seal, open items are judged and the ones marked
    fix get a fix round (`machine.ts` closeOpenItems, when `LOKI_VERIFIED=1` or
    the judge is on). What still holds the label is listed in
    `.loki/review/HANDOFF.md`.
 6. **Seal.** `stages/seal.ts` labels the run VERIFIED only when every check
    passed, an agent-independent check ran and passed, and nothing is open;
-   otherwise PARTIAL or FAILED. It writes and signs the receipt.
+   otherwise NOT PROVEN or FAILED. It writes and signs the receipt.
 7. **Deliver.** The output is a Git repository with source, tests and configs,
    the run's event log (`.loki/runs/<id>/events.jsonl`), and a re-checkable
    Evidence Receipt.
@@ -249,7 +249,7 @@ docker/                            Container distribution (Dockerfiles, compose)
   opt-out escape hatches.
 
 - **Review can only lower the label.** The cross-review reads the committed
-  diff read-only; a BLOCK caps the label at PARTIAL and a FLAG's reasons go on
+  diff read-only; a BLOCK caps the label at NOT PROVEN and a FLAG's reasons go on
   the receipt's NOT PROVEN list. No review can raise a label, so a
   confident-but-wrong reviewer cannot ship a change.
 

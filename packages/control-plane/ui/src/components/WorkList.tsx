@@ -16,11 +16,11 @@ import { Icon, type IconId } from "./Icon";
 
 const GLYPH: Record<Tone, IconId | null> = { ok: "done", bad: "x", warn: "pause", idle: "done", run: null };
 export const Dot = ({ t }: { t: Tone }) => <span className={`st ${t}`}>{GLYPH[t] ? <Icon id={GLYPH[t]!} /> : null}</span>;
-export const Chip = ({ r }: { r: RunRow }) => <span className={chipText(r) === "READY FOR REVIEW" ? "chip c-rev" : `chip ${tone(r)}`}>{chipText(r)}</span>; // the same violet as WorkChip
+export const Chip = ({ r }: { r: RunRow }) => <span className={chipText(r) === "TESTED" ? "chip c-rev" : `chip ${tone(r)}`}>{chipText(r)}</span>; // the same violet as WorkChip
 /** A piece of work's label as the server wrote it. */
 export const WorkChip = ({ label }: { label: string }) => <span className={workChipClass(label)}>{workLabelText(label) || "NO LABEL"}</span>;
 
-/** The status dot for a work label: READY FOR REVIEW waits on a person, so it takes the neutral dot, never the warning one (the chip carries its colour). */
+/** The status dot for a work label: TESTED waits on a person, so it takes the neutral dot, never the warning one (the chip carries its colour). */
 const dotTone = (label: string): Tone => { const t = workTone(label); return t === "rev" ? "idle" : t; };
 const EMPTY: Record<ListView, string> = {
   needs: "Nothing is waiting on you.",

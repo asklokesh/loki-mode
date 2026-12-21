@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { canonicalJson, collectToolchain, jsonTooDeep, TOOLCHAIN_KEYS, type Toolchain } from "./receipt_signer.ts";
 import { compositeVerdict, dirNames, ID_RE, isObj, readJson, sha, text, type RecHash, type VerifyOne } from "../features/speed/seal_group.ts";
+import { currentLabel, LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import type { VerifyDeps } from "../engine10/verify_cmd.ts";
 
 // Composite receipt: one signed artifact over every child repo receipt of a workspace run.
@@ -15,7 +16,7 @@ import type { VerifyDeps } from "../engine10/verify_cmd.ts";
 export const COMPOSITE_SCHEMA = "loki.v10.composite/1";
 export interface CompositeChild { repo: string; run_id: string; receipt_path: string; receipt_file_sha256: string; receipt_sha256: string; head_sha: string; verdict: string }
 export interface CompositeIntegration { status: string; exit_code: number | null; log_sha256: string | null; heads: Record<string, string | null> }
-export interface CompositeBody { schema: string; workspace: string; run_id: string; integration_sha256: string; integration: CompositeIntegration; children: CompositeChild[]; verdict: string; toolchain?: Toolchain }
+export interface CompositeBody { schema: string; workspace: string; run_id: string; integration_sha256: string; integration: CompositeIntegration; children: CompositeChild[]; verdict: string; label_definition_version?: number; toolchain?: Toolchain }
 export { collectToolchain, TOOLCHAIN_KEYS, type Toolchain }; // moved to receipt_signer.ts so the per-run receipt records it too
 /** Problem with a stated toolchain field (wrong shape), or null. */
 const toolchainProblem = (t: unknown): string | null =>
@@ -72,7 +73,7 @@ export function composeComposite(runDir: string, rh: RecHash, toolchain: Toolcha
   if (children.length === 0) throw new Error("workspace has no repos");
   return { schema: COMPOSITE_SCHEMA, workspace: basename(dirname(runDir)), run_id: basename(runDir), integration_sha256: sha(ibytes),
     integration: { status: String(integ["status"]), exit_code: typeof integ["exit_code"] === "number" ? integ["exit_code"] : null, log_sha256: typeof integ["log_sha256"] === "string" ? integ["log_sha256"] : null, heads: heads as Record<string, string | null> },
-    children, verdict: compositeVerdict(children.map((c) => c.verdict)), toolchain };
+    children, verdict: compositeVerdict(children.map((c) => c.verdict)), label_definition_version: LABEL_DEFINITION_VERSION, toolchain };
 }
 /** Verify side for composite.json. Null problem means the composite body checks out against disk; `verdict` is the recomputed (capped) outcome. */
 export async function verifyComposite(receiptPath: string, receipt: Record<string, unknown>, rh: RecHash, verifyOne: VerifyOne, deps: VerifyDeps = {}): Promise<{ problem: { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null; verdict: string }> {
@@ -127,7 +128,7 @@ export async function verifyComposite(receiptPath: string, receipt: Record<strin
     if (r.verdict === "UNCHECKED") unchecked ??= `child ${repo} not checked: ${r.reasons.join("; ")}`;
   }
   const expect = compositeVerdict(verdicts);
-  if (receipt["verdict"] !== expect) return bad(`recorded verdict ${String(receipt["verdict"])} differs from the children (${expect})`);
+  if (currentLabel(String(receipt["verdict"] ?? "")) !== expect) return bad(`recorded verdict ${String(receipt["verdict"])} differs from the children (${expect})`);
   return { problem: unchecked ? { verdict: "UNCHECKED", reason: `composite: ${unchecked}` } : null, verdict: expect };
 }
 /** composite_sha256: sha256 of canonicalJson over the body, i.e. the file minus composite_sha256 and verification. */

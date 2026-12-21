@@ -525,7 +525,7 @@ run_engine() {
         [ -n "$rid" ] && RUNDIR="$REPO/.loki/runs/$rid"
     fi
 }
-outcome() { printf '%s\n' "$OUT" | sed -n 's/^Outcome:[[:space:]]*\([A-Z_]*\).*/\1/p' | head -1; }
+outcome() { printf '%s\n' "$OUT" | outcome_of; }
 dump() { printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; sed 's/^/    route | /' "$ROUTES"; }
 fam() { sed 's/^claude-\([a-z]*\)-.*/\1/'; }
 # The SR pre-delivery review (LOKI_E10_SELF_REVIEW, iteration suffix -rv) resumes the implement session it reviews, so it is left out of a stage's
@@ -684,7 +684,7 @@ has "roles typo on a real run: --dev-model sonet exits before any session, namin
 # reader that finds nothing all build the whole request. Real git repo, real planStage, startAlreadyCheck and runMachine; fake sessions and judge, no model call.
 # Planted defects, each turns its leg red: plan.ts drops the `if (check && und.already)` stop (A1, A5: implement starts); alreadyThere ignores readerMissing (A6); alreadyThere returns "nothing" without
 # evidence (A3); alreadyBlock returns "", or implement.ts leaves it out of the brief (A2, A7); readerAnswer reads the marker line only (A6); alreadyDoneCheckOn ignores
-# the judge (A7); already_done.ts citedPerLine returns `there` (A9); plan.ts passes no alreadyRefuted, or alreadyChecks runs nothing (A8); plan.ts asks ALREADY_ASK on every run (A4); settleAlreadyCheck never waits for the reader (A1).
+# the judge (A7); already_done.ts citedPerLine returns `there` (A9); sharedUnshown returns [] (A10: half the request reads as done); citedPerLine leaves the shared lines out of left when something else is open (A10: they read as there with no test); plan.ts passes no alreadyRefuted, or alreadyChecks runs nothing (A8); plan.ts asks ALREADY_ASK on every run (A4); settleAlreadyCheck never waits for the reader (A1).
 cat > "$T/there.ts" <<'TS'
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -741,6 +741,14 @@ const testOf = (n: number) => `import { expect, test } from "bun:test";\ntest("o
 const a8 = await run("green", { test: testOf(1) }), r8 = await a8.plan(), said8 = said, a8b = await run("red", { test: testOf(2) }), { p: r8b, brief: b8b } = await a8b.build(); delete testMapHere.sourceRefs;
 leg("A8 the tests that use the files the evidence names are run first: green is said and kept with the finding, red means the whole request is built and the build session is told why", r8.data["already_satisfied"] === true && (r8.data["checks"] as { result: string; n: number }[]).map((c) => `${c.result} ${c.n}`).join() === "pass 1" && (r8.data["stop"] as { reason?: string }).reason === "the code this run starts from does what was asked (pull request #7 was merged for it on 2026-01-02); its tests pass on this code: tests/frobnicate.test.ts"
   && r8b.data["already_satisfied"] === undefined && a8b.intake["already_satisfied"] === undefined && said.includes("loki: this reads as already there, but tests/frobnicate.test.ts fails on the code this run starts from, so the whole request is built.") && b8b.includes("Missing, by that report:\n- tests/frobnicate.test.ts fails on the code this run starts from"), { r8: r8.data["checks"], said: said.slice(-700), b8b: b8b.slice(-500) });
+const G9 = "src/f.ts:1 it also frees the handle", bothSaid = (l2: string) => ({ ...answer({ missing: "nothing", evidence: ["src/f.ts:1 exports frobnicate", "src/f.ts:1 it returns 1 at once"], left: [] }), acceptance: [{ line: "frobnicate() exists", source: "stated" }, { line: l2, source: "stated" }] });
+testMapHere.sourceRefs = { f: ["tests/frobnicate.test.ts"] }; said = "";
+const a10 = await run("shared-green", { judge: bothSaid("frobnicate() returns 1"), test: testOf(1) }), r10 = await a10.plan(); delete testMapHere.sourceRefs;
+const a10b = await run("shared-untested", { judge: bothSaid("frobnicate() returns 1") }), { p: r10b, brief: b10b } = await a10b.build(), s10 = { already: { missing: "nothing", evidence: [F9, G9], left: [] } }, t10 = ad.citedPerLine(ad.alreadyThere(s10), s10, ["one", "two"], a9.ctx.repoDir, repoMap.files);
+const un = (rs: string[]) => ad.sharedUnshown(t10, rs.map((x) => ({ name: x.split("=")[0], result: x.split("=")[1] })) as never, (f: string) => (f === "src/f.ts" ? ["tests/frobnicate.test.ts"] : [])).join("+");
+leg("A10 one place that meets two lines counts for both when each citation says its own thing and a test of that file passes here; with no such test the second line is what is left to build, the same words twice still are one, and when something else is built the shared line is built too", r10.data["already_satisfied"] === true
+  && r10b.data["already_satisfied"] === undefined && b10b.includes("Build only what is missing") && b10b.includes("Missing:\n- frobnicate() returns 1") && said.includes('no test shows it for "frobnicate() returns 1", so that is built')
+  && t10.missing === "nothing" && [un(["bun:tests/frobnicate.test.ts=pass"]), un(["bun:tests/frobnicate.test.ts=not_run"]), un(["bun:tests/other.test.ts=pass"]), un([])].join() === ",two,two,two" && per([F9, F9]) === "little:two" && per([F9, G9, ""], ["one", "two", "three"]) === "little:three+two" && per([F9, G9], undefined, "little") === "little:x+two", { r10: r10.data, b10b: b10b.slice(-500), t10, said: said.slice(-400) });
 const a4 = await run("nohit", { reader: null }); await a4.plan(); const plainAsk = asked; const a4b = await run("target", { usable: false }); const r4b = await a4b.plan(); const offTarget = asked; const a4c = await run("hit"); await a4c.plan();
 leg("A4 the question is added only when a reader found the work on the pull request's target; every other run is asked the measured question unchanged", !plainAsk.includes('\\"already\\"') && plainAsk.includes(JSON.stringify(ic.UNDERSTAND_QUESTION).slice(1, 400)) && !offTarget.includes("What a reader found") && r4b.data["already_satisfied"] === undefined && asked.includes("What a reader found") && asked.includes("#7, merged 2026-01-02, and it says it does not close this request") && !asked.includes("#9"), { plain: plainAsk.slice(-300) });
 const through = async (n: string, judge?: Record<string, unknown>) => { const x = await run(n, judge ? { judge } : {}), ran: string[] = [], st = (name: string, f: () => Promise<unknown>) => ({ name, targetS: 1, limitS: 60, run: f });
@@ -752,7 +760,7 @@ process.stderr.write = w0 as never; process.exit(0);
 TS
 res="$(mkdir -p "$T/there" && cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/there.ts" "$ROOT" "$T/there" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "already there ${l#PASS }" ;; *) bad "already there ${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 10 ] || bad "already there driver: expected 10 legs, got $(grep -c '^PASS ' <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 11 ] || bad "already there driver: expected 11 legs, got $(grep -c '^PASS ' <<< "$res")"
 
 # RM7 begin
 # #668: no claude session Loki starts inside a repository loads the repository's own Claude Code settings (permissions, hooks, tools); each loads the user

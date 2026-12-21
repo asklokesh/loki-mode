@@ -3,7 +3,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { dirname } from "node:path";
 import { costUsdOf, runCost, noModelUsed } from "../util/child_ledger.ts";
 import { createHash } from "node:crypto";
-import { CHANGE_EVENT_REQUIRED, CHANGE_ID_RE, CHANGE_STREAM_PREFIX, STANDARDS_EVENT_REQUIRED, STANDARDS_RESULTS } from "./types.ts";
+import { CHANGE_EVENT_REQUIRED, CHANGE_ID_RE, CHANGE_STREAM_PREFIX, currentLabel, STANDARDS_EVENT_REQUIRED, STANDARDS_RESULTS } from "./types.ts";
 import type { ChangeEventDataOf, ChangeLinkedData, ChangeEventType, EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { clipWords, firstSentence } from "../util/term_width.ts";
@@ -205,7 +205,7 @@ export function fold(events: EventEnvelope[]): Folded {
     else if (e.type === "run.started") f.run.started = e;
     else if (e.type === "run.completed") {
       f.run.completed = e;
-      f.run.verdict = typeof e.data.verdict === "string" ? (e.data.verdict as Verdict) : null;
+      f.run.verdict = typeof e.data.verdict === "string" ? (currentLabel(e.data.verdict) as Verdict) : null; // a log an older Loki wrote reads in today's words
     } else if (e.type === "escalated") f.run.escalated = e;
     else if (e.type === "tamper.detected") f.run.tampered = true;
     else if (e.type === "cost") {

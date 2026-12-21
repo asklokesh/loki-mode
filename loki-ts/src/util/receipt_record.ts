@@ -6,6 +6,8 @@ import { execFile, spawnSync } from "node:child_process";
 import { createPublicKey, type KeyObject } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { labelWords } from "../engine10/output.ts";
+import { currentLabel } from "../engine10/types.ts";
 import { verifyEnvelopeWith } from "../engine10/verify_cmd.ts";
 import { isEnvelope, type DsseEnvelope } from "../features/receipt_dsse.ts";
 import { kidOf } from "./receipt_signer.ts";
@@ -161,7 +163,7 @@ export async function runRemoteRuns(json: boolean, o: { repoDir?: string; env?: 
   const added = await refreshRecordCache(repoDir, res.runs, env);
   if (json) { out(`${JSON.stringify({ repo, runs: res.runs, cache_added: added, bad_trusted_keys: bad })}\n`); return 0; }
   if (res.runs.length === 0) { out(`No Loki pull requests in ${repo}.\n`); return 0; }
-  for (const r of res.runs) out(`${r.runId ?? "-"}  #${r.pr}  ${r.state}  ${r.verdict ?? "-"}  ${r.trust}${r.reason ? ` (${r.reason})` : ""}\n`);
+  for (const r of res.runs) out(`${r.runId ?? "-"}  #${r.pr}  ${r.state}  ${labelWords(currentLabel(r.verdict ?? "-"))}  ${r.trust}${r.reason ? ` (${r.reason})` : ""}\n`);
   if (keys.size === 0) out("No receipts.trusted_keys in loki.yaml, so no receipt can be verified; add the keys from loki keys export.\n");
   if (bad.length) out(`Skipped ${bad.length} receipts.trusted_keys item${bad.length === 1 ? "" : "s"} that ${bad.length === 1 ? "is" : "are"} not a public Ed25519 key.\n`);
   if (added) out(`Added ${added} run${added === 1 ? "" : "s"} to this machine's run record.\n`);
@@ -324,7 +326,7 @@ export function outcomesByLabel(rows: readonly OutcomeRow[]): { labels: Record<s
   let unread = 0;
   for (const r of rows) {
     if (!r.outcome) { unread++; continue; }
-    const l = labels[r.outcome.verdict ?? "no label"] ??= { prs: 0, merged: 0, closed: 0, open: 0, reverted: 0 }, o = r.outcome;
+    const l = labels[currentLabel(r.outcome.verdict ?? "no label")] ??= { prs: 0, merged: 0, closed: 0, open: 0, reverted: 0 }, o = r.outcome;
     l.prs++;
     if (o.state === "merged") l.merged++; else if (o.state === "closed") l.closed++; else l.open++;
     if (o.reverted) l.reverted++;
@@ -357,7 +359,7 @@ export async function runOutcomes(json: boolean, refresh: boolean, o: { repoDir?
     out(`${row.run_id}  #${row.pr}  ${w.state}  edits: ${w.edit}  reverted: ${w.reverted}  checks: ${w.checks}  (read ${row.outcome.read_at.slice(0, 16).replace("T", " ")})\n`);
   }
   const by = outcomesByLabel(rec.rows);
-  for (const [label, c] of Object.entries(by.labels)) out(`${label}: ${c.prs} pull request${c.prs === 1 ? "" : "s"}, ${c.merged} merged, ${c.closed} closed unmerged, ${c.open} open, ${c.reverted} reverted\n`);
+  for (const [label, c] of Object.entries(by.labels)) out(`${labelWords(label)}: ${c.prs} pull request${c.prs === 1 ? "" : "s"}, ${c.merged} merged, ${c.closed} closed unmerged, ${c.open} open, ${c.reverted} reverted\n`);
   return 0;
 }
 
@@ -373,7 +375,7 @@ export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runI
     const rec = await outcomeRows(ctx.repoDir, env), rows = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && r.outcome).slice(0, 8);
     const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ comparison_id: cmp, ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
     if (!rows.length) { const unread = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && !r.outcome).length; note({ rows: [], relevant: null, advice: null, bytes: 0, ...(unread ? { unread, why: `${unread} earlier pull request${unread === 1 ? " is" : "s are"} recorded but nothing was read from them: no outcome is stored yet` } : {}) }); return null; }
-    const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${r.outcome!.verdict ?? "unknown"}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}`; });
+    const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${labelWords(currentLabel(r.outcome!.verdict ?? "unknown"))}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}`; });
     const { judge } = await import("../features/opus_consult.ts");
     const ans = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement" }, {
       key: "outcomes", maxTokens: 600, timeoutMs: 45_000,
