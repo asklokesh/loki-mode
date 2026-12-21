@@ -1,6 +1,7 @@
 // Facts about code: each cites a file and a symbol at a commit, and holds only as long as that code is what it was read from.
 //   the file changed                      stale, before anything else is answered (markStale runs on every query)
 //   read again, the cited block is the same   current again, at the new commit
+//   a rule at a commit its check has not run on   stale until the next sync runs it
 //   a rule whose check command fails      retired, and never given to a run again
 //   the block changed and nothing can check it   it stays stale until a person confirms it (loki knowledge confirm)
 // A fact reaches a brief only while it is current, fenced as data with its source (factsBlock).
@@ -38,19 +39,24 @@ function blobs(dir: string, paths: readonly string[]): Map<string, string> {
   return out;
 }
 
-/** The block a symbol opens: its line and every line under it, up to the next line that starts at the same depth or further out. Null: not in the file. */
+/** Every block that names a symbol, one after the other: its line and every line under it, up to the next line that starts at the same depth or further out.
+ *  All of them, because the first line that names it is often a comment or an import and not the code the fact is about. Null: not in the file. */
 export function citedBlock(content: string, symbol: string): string | null {
   const lines = content.split("\n");
-  const start = lines.findIndex((l) => l.includes(symbol));
-  if (start < 0) return null;
   const depth = (l: string): number => l.length - l.trimStart().length;
-  let end = start + 1;
-  while (end < lines.length) {
-    const l = lines[end]!;
-    if (l.trim() !== "" && depth(l) <= depth(lines[start]!) && !/^\s*[)\]}]/.test(l)) break;
-    end += 1;
-  }
-  return lines.slice(start, end).join("\n").trimEnd();
+  const blocks: string[] = [];
+  let end = 0;
+  lines.forEach((first, start) => {
+    if (start < end || !first.includes(symbol)) return;
+    end = start + 1;
+    while (end < lines.length) {
+      const l = lines[end]!;
+      if (l.trim() !== "" && depth(l) <= depth(first) && !/^\s*[()[\]{}]/.test(l)) break;
+      end += 1;
+    }
+    blocks.push(lines.slice(start, end).join("\n").trimEnd());
+  });
+  return blocks.length === 0 ? null : blocks.join("\n");
 }
 /** The blob and the cited block, in one value: the first tells that the file changed, the second whether what the fact is about did. */
 function anchorAt(dir: string, path: string, symbol: string | null): string | null {
@@ -63,13 +69,17 @@ function anchorAt(dir: string, path: string, symbol: string | null): string | nu
 const blobOf = (anchor: string | null): string => (anchor ?? "").split(":")[0]!;
 const blockOf = (anchor: string | null): string => (anchor ?? "").split(":")[1] ?? "";
 
-/** Marks every current fact whose cited file is not the one it was read from. Cheap enough to run before each answer: one git call per repository. */
+/** Marks every current fact whose cited file is not the one it was read from, and every rule whose check has not run at this commit: its check may read
+ *  any file, so nothing else says it still holds. Cheap enough to run before each answer: two git calls per repository. */
 export function markStale(store: KnowledgeStore, source: SourceRow): string[] {
   const facts = store.items(source.id).filter((i) => i.state === "current" && i.path !== null);
   const now = blobs(source.location, [...new Set(facts.map((f) => f.path!))]);
   const changed = facts.filter((f) => now.get(f.path!) !== blobOf(f.anchor_sha));
   for (const f of changed) store.setState(f.id, "stale", now.has(f.path!) ? `${f.path} changed after this was read` : `${f.path} is gone`);
-  return changed.map((f) => f.id);
+  const head = headOf(source.location);
+  const unchecked = facts.filter((f) => f.check_cmd !== null && f.commit_sha !== head && !changed.includes(f));
+  for (const f of unchecked) store.setState(f.id, "stale", `its check has not run at ${(head ?? "this commit").slice(0, 12)}; run loki knowledge sync`);
+  return [...changed, ...unchecked].map((f) => f.id);
 }
 
 /** `ran` is false when the command did not finish: that says nothing about the rule, so it is stale, not retired. */

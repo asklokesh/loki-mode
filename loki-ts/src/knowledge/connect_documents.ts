@@ -6,6 +6,10 @@ import { PUBLIC, type ItemIn } from "./store.ts";
 
 export const CONFLUENCE = /^confluence:(~?[A-Za-z0-9][\w.-]*)$/;
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
+const character = (e: string): string => {
+  const n = Number(e[1]?.toLowerCase() === "x" ? `0${e.slice(1)}` : e.slice(1));
+  return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : " ";
+};
 /** A page's stored form as text. Inline code keeps its backticks, so the drift report can tell code from prose. */
 export function storageToText(html: string): string {
   return html
@@ -13,7 +17,7 @@ export function storageToText(html: string): string {
     .replace(/<\/?code>/g, "`")
     .replace(/<(br|\/p|\/li|\/h\d|\/tr|\/ac:plain-text-body)\b[^>]*>/g, "\n")
     .replace(/<[^>]*>/g, "")
-    .replace(/&(#x?[0-9a-f]+|\w+);/gi, (m, e: string) => (e.startsWith("#") ? String.fromCodePoint(Number(e[1]?.toLowerCase() === "x" ? `0${e.slice(1)}` : e.slice(1)) || 32) : ENTITIES[e.toLowerCase()] ?? m))
+    .replace(/&(#x?[0-9a-f]+|\w+);/gi, (m, e: string) => (e.startsWith("#") ? character(e) : ENTITIES[e.toLowerCase()] ?? m))
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

@@ -56,7 +56,10 @@ async function readLinear(p: NonNullable<ReturnType<typeof parseTrackerProject>>
     const r = await f("https://api.linear.app/graphql", { method: "POST", headers: { Authorization: key, "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) });
     if (r.status === 401 || r.status === 403) throw new NoAccess(`Linear refused this key (HTTP ${r.status})`);
     if (!r.ok) throw new Error(`Linear did not answer (HTTP ${r.status})`);
-    return obj(obj(await r.json()).data);
+    const body = obj(await r.json());
+    const wrong = list(body.errors)[0];
+    if (wrong) throw new Error(`Linear did not answer: ${text(wrong.message).slice(0, 200)}`); // it answers HTTP 200 with errors; read as empty, the team's tickets would be removed
+    return obj(body.data);
   };
   const about = await ask("query($team: String!) { viewer { id } organization { users(first: 250) { nodes { id active guest } } } teams(filter: { key: { eq: $team } }) { nodes { id private members(first: 250) { nodes { id } } } } }", { team: p.project });
   const me = `linear:${text(obj(about.viewer).id)}`;

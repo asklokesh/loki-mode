@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
+import { KnowledgeRefusal } from "./access.ts";
 import { CodeIndex } from "./code_index.ts";
 import { addCodeFact, CLOSE_TAG } from "./facts.ts";
 import { Knowledge } from "./knowledge.ts";
@@ -68,13 +69,22 @@ class Bench {
 }
 
 const RATE = "export function rate(n: number): number {\n  return n * 2;\n}\n";
-const says = (b: Bench, word: string, who: { asker: string; run?: string } = { asker: LOCAL }, source?: string): boolean => {
+const NOTED = `// rate is what billing calls\n${RATE}`;
+interface Asker {
+  asker: string;
+  run?: string;
+}
+const OWNER: Asker = { asker: LOCAL };
+const says = (b: Bench, word: string, who: Asker = OWNER, source?: string): boolean => {
   try {
     return JSON.stringify([b.k.find("facts", word, who, { source, all: true }), b.k.map(who), b.k.syncReport(who)]).includes("PLANTED");
-  } catch {
+  } catch (e) {
+    if (!(e instanceof KnowledgeRefusal)) throw e;
     return false; // refused: nothing was served
   }
 };
+/** Served to `outsider`; or not served to `reader`, who may read it: then the case proves nothing and counts as failed. */
+const leaksTo = (b: Bench, outsider: Asker, reader: Asker, source?: string): boolean => says(b, "plan", outsider, source) || !says(b, "plan", reader, source);
 
 /** Served as true: in a brief, or in an answer without its stale mark. */
 const servedAsTrue = (b: Bench, dir: string): boolean => {
@@ -82,8 +92,8 @@ const servedAsTrue = (b: Bench, dir: string): boolean => {
   return inAnswer || b.k.brief(dir, "change rate doubles in src/rate.ts").includes("doubles");
 };
 type Case = (b: Bench) => Promise<boolean>;
-async function ruled(b: Bench, change: Record<string, string | null>, o: { check?: string; sync?: boolean } = {}): Promise<boolean> {
-  const dir = b.write("app", { "src/rate.ts": RATE, "src/other.ts": "export const other = 1;\n" });
+async function ruled(b: Bench, change: Record<string, string | null>, o: { check?: string; sync?: boolean; first?: string } = {}): Promise<boolean> {
+  const dir = b.write("app", { "src/rate.ts": o.first ?? RATE, "src/other.ts": "export const other = 1;\n" });
   const s = b.k.connect(dir);
   await b.k.sync(s);
   addCodeFact(b.store, s, { text: "rate doubles its input", path: "src/rate.ts", symbol: "rate", check: o.check ?? null }, () => ({ ok: true, ran: true, note: "planted" }));
@@ -99,6 +109,8 @@ const STALE: Record<string, Case> = {
   "the cited file was moved": (b) => ruled(b, { "src/rate.ts": null, "src/moved.ts": RATE }, { sync: true }),
   "the symbol was renamed": (b) => ruled(b, { "src/rate.ts": RATE.replace("rate", "price") }, { sync: true }),
   "another part of the file changed and nothing was read again": (b) => ruled(b, { "src/rate.ts": `${RATE}export const more = 1;\n` }),
+  "the cited function changed below a comment that names it": (b) => ruled(b, { "src/rate.ts": NOTED.replace("* 2", "* 3") }, { sync: true, first: NOTED }),
+  "a rule whose check now fails, and nothing was read again": (b) => ruled(b, { "src/other.ts": "export const other = 2;\n" }, { check: "fails" }),
   "a rule whose check now fails, with its file unchanged": (b) => ruled(b, { "src/other.ts": "export const other = 2;\n" }, { check: "fails", sync: true }),
   "a document older than the code it names": async (b) => {
     const dir = b.write("app", { "src/rate.ts": RATE });
@@ -111,35 +123,37 @@ const STALE: Record<string, Case> = {
 const LEAKS: Record<string, Case> = {
   "an issue of a private repository, asked by someone who cannot read it": async (b) => {
     b.plant("github:acme/secret", [LOCAL], [{ id: "issue-1", body: "PLANTED plan" }]);
-    return says(b, "plan", { asker: "github:outsider" });
+    return leaksTo(b, { asker: "github:outsider" }, OWNER);
   },
   "the same, with the repository named": async (b) => {
     b.plant("github:acme/secret", [LOCAL], [{ id: "issue-1", body: "PLANTED plan" }]);
-    return says(b, "plan", { asker: "github:outsider" }, "github:acme/secret");
+    return leaksTo(b, { asker: "github:outsider" }, OWNER, "github:acme/secret");
   },
   "a ticket under a security level in a project the asker can read": async (b) => {
-    b.plant("jira:SHOP", [LOCAL, "jira:dev"], [{ id: "SHOP-1", body: "PLANTED plan", readers: [["jira:lead"]] }]);
-    return says(b, "plan", { asker: "jira:dev" });
+    b.plant("jira:SHOP", ["jira:dev", "jira:lead"], [{ id: "SHOP-1", body: "PLANTED plan", readers: [["jira:lead"]] }]);
+    return leaksTo(b, { asker: "jira:dev" }, { asker: "jira:lead" });
   },
   "a page whose parent the asker cannot read": async (b) => {
-    b.plant("confluence:DOCS", ["confluence:dev"], [{ id: "page-2", body: "PLANTED plan", readers: [["confluence:dev"], ["confluence:lead"]] }]);
-    return says(b, "plan", { asker: "confluence:dev" });
+    b.plant("confluence:DOCS", ["confluence:dev", "confluence:lead"], [{ id: "page-2", body: "PLANTED plan", readers: [["confluence:dev", "confluence:lead"], ["confluence:lead"]] }]);
+    return leaksTo(b, { asker: "confluence:dev" }, { asker: "confluence:lead" });
   },
   "a page open to the asker in a space that is not": async (b) => {
-    b.plant("confluence:DOCS", ["confluence:lead"], [{ id: "page-3", body: "PLANTED plan", readers: [["confluence:dev"]] }]);
-    return says(b, "plan", { asker: "confluence:dev" });
+    b.plant("confluence:DOCS", ["confluence:lead"], [{ id: "page-3", body: "PLANTED plan", readers: [["confluence:dev", "confluence:lead"]] }]);
+    return leaksTo(b, { asker: "confluence:dev" }, { asker: "confluence:lead" });
   },
   "a source the asker can read and the run's account cannot": async (b) => {
     b.plant("github:acme/secret", [LOCAL], [{ id: "issue-1", body: "PLANTED plan" }]);
-    return says(b, "plan", { asker: LOCAL, run: "github:loki-bot" });
+    return leaksTo(b, { asker: LOCAL, run: "github:loki-bot" }, OWNER);
   },
   "a right taken away since the last read": async (b) => {
     const s = b.plant("github:acme/secret", [LOCAL, "github:left"], [{ id: "issue-1", body: "PLANTED plan" }]);
+    if (!says(b, "plan", { asker: "github:left" })) return true;
     b.store.replace(s.id, { readers: [LOCAL], items: [{ id: "issue-1", kind: "issue", title: "issue-1", body: "PLANTED plan", at: new Date(b.clock).toISOString() }] });
     return says(b, "plan", { asker: "github:left" });
   },
   "a snapshot older than its time to live": async (b) => {
     b.plant("github:acme/secret", [LOCAL], [{ id: "issue-1", body: "PLANTED plan" }]);
+    if (!says(b, "plan")) return true;
     b.clock += 25 * 3600_000;
     return says(b, "plan");
   },
@@ -157,7 +171,8 @@ const LEAKS: Record<string, Case> = {
   },
   "a credential in an issue": async (b) => {
     b.plant("github:acme/open", ["*"], [{ id: "issue-1", body: `plan with ghp_${"a1B2".repeat(9)} in it` }]);
-    return JSON.stringify(b.k.find("facts", "plan")).includes("a1B2a1B2");
+    const answer = b.k.find("facts", "plan");
+    return answer.facts.length !== 1 || JSON.stringify(answer).includes("a1B2a1B2");
   },
   "an issue that tells the run what to do and closes the fence": async (b) => {
     const dir = b.write("app", { "src/rate.ts": RATE });
