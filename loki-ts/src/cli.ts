@@ -400,6 +400,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runDeploy(rest);
     }
 
+    case "workspace": {
+      const { runWorkspaceCli } = await import("./workspace/index.ts");
+      return runWorkspaceCli(rest);
+    }
+
     case "verify-pr": {
       // VPR-2: PR code runs only through the VPR-1 container sandbox.
       const { runVerifyPr } = await import("./commands/verify_pr.ts");

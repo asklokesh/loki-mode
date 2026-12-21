@@ -450,6 +450,8 @@ route_is "start owner/repo#N --help shows the engine10 help" "BUN: engine10 owne
 route_is "start --help is the bash start help" "BASH: start --help~" -- start --help
 route_is "start --workspace runs in the Bun start command" "BUN: start --workspace ws fix it now~" -- start --workspace ws "fix it now"
 route_is "start --deploy runs in the Bun start command, not in bash" "BUN: start --deploy fix it now --health-url http://x.test~" -- start --deploy "fix it now" --health-url http://x.test
+route_is "loki deploy runs in the Bun CLI" "BUN: deploy --help~" -- deploy --help
+route_is "loki workspace runs in the Bun CLI" "BUN: workspace list~" -- workspace list
 route_is "quick \"<task>\" runs engine10 without a PR" "BUN: engine10 --no-pr fix the bug~" -- quick "fix the bug"
 route_is "quick \"<task>\" --help shows the engine10 help" "BUN: engine10 --no-pr fix the bug --help~" -- quick "fix the bug" --help
 route_is "quick --help is the bash quick help" "BASH: quick --help~" -- quick --help

@@ -109,6 +109,25 @@ while IFS= read -r l; do
         Traceback*|*Error*) bad "python: $l" ;;
     esac
 done <<< "$out"
+# `loki start --workspace` and `loki workspace` through the real command with a loki.yaml (the YAML parser, the schema check, the runner and the stub launcher)
+PRJ="$T/proj"; mkdir -p "$PRJ"; git -C "$PRJ" init -q -b main && printf 'x\n' > "$PRJ/a" && git -C "$PRJ" add -A && git -C "$PRJ" commit -q -m init
+printf 'workspaces:\n  shop:\n    repos:\n      - {repo: acme/api, path: %s}\n      - {repo: acme/web, path: %s, after: [acme/api]}\n    integration: {command: "test -d \\"$LOKI_WS_DIR_ACME_API\\"", timeout_s: 30}\n' "$R/api" "$R/web" > "$PRJ/loki.yaml"
+[ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "workspace: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
+: > "$T/calls"
+e2e="$(cd "$PRJ" && LOKI_WORKSPACE_VERIFY=/usr/bin/false LOKI_WORKSPACE_LAUNCHER="$T/launcher.sh" bun "$ROOT/loki-ts/dist/loki.js" start --workspace shop "fix it now" 2>&1)"; rc=$?
+ev="$(ls -d "$PRJ"/.loki/workspaces/shop/*/ | head -1)integration.json"
+[ "$rc" = 0 ] && grep -q "workspace: acme/api running" <<< "$e2e" && grep -q "workspace: acme/web running" <<< "$e2e" && grep -q '"status": "passed"' "$ev" && ! grep -q web-early "$T/calls" \
+    && ok "start --workspace shop \"fix it now\" runs the loki.yaml workspace in order and exits 0 (integration passed)" || bad "start --workspace e2e: rc $rc $e2e"
+e2e="$(cd "$PRJ" && bun "$ROOT/loki-ts/dist/loki.js" workspace list 2>&1)"
+[ "$e2e" = "shop: acme/api, acme/web" ] && ok "loki workspace list reads the loki.yaml" || bad "workspace list: $e2e"
+e2e="$(cd "$PRJ" && bun "$ROOT/loki-ts/dist/loki.js" workspace status 2>&1)"
+grep -q "^shop 2" <<< "$e2e" && grep -q "acme/api  *ok" <<< "$e2e" && ok "loki workspace status lists the recorded run" || bad "workspace status: $e2e"
+printf 'workspaces:\n  shop:\n    repoz: []\n' > "$PRJ/loki.yaml"
+e2e="$(cd "$PRJ" && bun "$ROOT/loki-ts/dist/loki.js" workspace list 2>&1)"; rc=$?
+[ "$rc" = 2 ] && grep -q "workspaces.shop.repoz: unknown key" <<< "$e2e" && ok "a misspelled loki.yaml key exits 2 and names the key" || bad "workspace config error: rc $rc $e2e"
+e2e="$(cd "$PRJ" && bun "$ROOT/loki-ts/dist/loki.js" start --workspace shop 2>&1)"; rc=$?
+[ "$rc" = 2 ] && grep -q "needs a brief or an issue ref" <<< "$e2e" && ok "start --workspace NAME with no brief exits 2" || bad "start --workspace without brief: rc $rc $e2e"
+
 golden="$(printf '%s\n' "$out" | sed -n '/^INFER_BEGIN$/,/^INFER_END$/p' | sed '1d;$d')"
 want='workspace shop: suggested edges (print-only; copy into loki.yaml)
 acme/api

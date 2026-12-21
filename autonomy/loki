@@ -5099,16 +5099,6 @@ cmd_config_schema() {
     loki_config_generate_schema
 }
 
-# multi-repo workspaces (D51 Phase B). On by default; LOKI_WORKSPACES=0 disables.
-cmd_workspace() {
-    if [ "${LOKI_WORKSPACES:-}" = "0" ]; then
-        echo -e "${RED}loki workspace is disabled.${NC} Unset LOKI_WORKSPACES (it is set to 0)." >&2
-        return 2
-    fi
-    command -v python3 >/dev/null 2>&1 || { echo -e "${RED}loki workspace: python3 is required${NC}" >&2; return 2; }
-    python3 "$_LOKI_SCRIPT_DIR/lib/workspace.py" "$@"
-}
-
 # headless backlog runner. One v10 issue-mode run per open issue, each in
 # its own worktree and branch, at most N in parallel (loki.yaml concurrency).
 cmd_backlog() {
@@ -11887,7 +11877,7 @@ main() {
             cmd_backlog "$@"
             ;;
         workspace)
-            cmd_workspace "$@"
+            _loki_bun_delegate workspace "$@" || { echo -e "${RED}loki workspace needs the Bun runtime: ${_LOKI_DELEGATE_WHY:-unavailable}${NC}" >&2; exit 1; }
             ;;
         config)
             cmd_config "$@"
