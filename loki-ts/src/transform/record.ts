@@ -1,8 +1,9 @@
 // transform/record.ts: where one transformation keeps its state, and what its event log says about each slice.
-// Everything is under <repo>/.loki/transform/<id>/: inventory.json, plan.json, events.jsonl, slices/<slice>/cases.jsonl,
-// and tree/ (a git worktree on the branch the work lands on). The log is append-only and is the only state: status is read from it.
+// Under <repo>/.loki/transform/<id>/: inventory.json, plan.json, events.jsonl and tree/ (a git worktree on the branch the work lands on).
+// The recorded tests are in ~/.loki/transform/<id>/, outside the folder the new code's author works in: some of them are held out. The log is append-only and is the only state: status is read from it.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { EventLog, readEvents } from "../engine10/events.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
@@ -22,7 +23,7 @@ export function makeTransformId(now: Date = new Date()): string {
 export const transformsDir = (repoDir: string): string => join(repoDir, ".loki", "transform");
 export const transformDir = (repoDir: string, id: string): string => join(transformsDir(repoDir), id);
 export const treeDir = (repoDir: string, id: string): string => join(transformDir(repoDir, id), "tree");
-export const casesPath = (repoDir: string, id: string, slice: string): string => join(transformDir(repoDir, id), "slices", slice, "cases.jsonl");
+export const casesPath = (id: string, slice: string): string => join(process.env["LOKI_DATA_DIR"] || join(homedir(), ".loki"), "transform", id, `${slice}.jsonl`);
 /** Beside the run records of the tree, so `loki verify` finds the receipt a statement names. */
 export const statementPath = (repoDir: string, id: string, slice: string): string => join(treeDir(repoDir, id), ".loki", "transform", `${slice}.json`);
 export const branchName = (id: string): string => `loki/transform-${id}`;

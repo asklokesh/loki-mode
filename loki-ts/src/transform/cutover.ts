@@ -82,7 +82,7 @@ export function switchSlice(o: CutoverInput): CutoverResult {
     const diffs = withCheckout(o.repoDir, commit, (dir) => switched.flatMap((name) => {
       const slice = o.plan.slices.find((s) => s.id === name)!;
       const captured = o.status.slices.find((s) => s.slice === name)!.captured!;
-      return sideDifferences(dir, slice, sealedTests(o.repoDir, o.id, captured), after, captured).diffs.map((d) => `${name}: ${d}`);
+      return sideDifferences(dir, slice, sealedTests(o.id, captured), after, captured).diffs.map((d) => `${name}: ${d}`);
     }));
     if (diffs.length > 0) return { ok: false, reasons: [`${diffs.length} recorded test(s) differ with the slices set as they would be on ${o.target}`, ...diffs.slice(0, 5)] };
   }

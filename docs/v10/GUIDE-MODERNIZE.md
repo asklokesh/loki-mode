@@ -51,7 +51,8 @@ loki modernize ./shop --to "Python 3.12 with type hints"
    your file (`--cases`), and from a session that sees only the old code of that
    slice and writes no code. The results always come from running the old system.
    Every input is run twice; one that does not give the same result twice is
-   dropped. The tests are hashed, and one in five is kept out of the repository.
+   dropped. The tests are hashed and kept in `~/.loki/transform/<id>/`. One in five
+   is held out: the repository and the run that writes the new code never get it.
 2. **Prepare.** One commit on the branch `loki/transform-<id>` puts a switch at
    the old file's place. The old code moves beside it (`tax__old.py`), and the
    recorded tests go to `loki_transform/<slice>/`. Loki writes this commit

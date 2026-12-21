@@ -442,7 +442,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Single sign-on", "none", "not built", NOT_BUILT),
   hub("A database other than the local file", "none", "not built", NOT_BUILT),
   // ---- Moving an existing system ----
-  feat("An inventory of an old system at one commit: units, entry points, data stores, dependencies, and what was not read", "loki modernize <repo> --to \"<target>\" --dry-run", codeOnly("made-up systems and one public Python package; not tried on a customer's system")),
+  feat("An inventory of an old system at one commit: units, entry points, data stores, dependencies, and what was not read", "loki modernize <repo> --to \"<target>\" --dry-run", codeOnly("made-up systems and two public Python packages (docutils 0.22.4, python-dateutil 2.8.2); not tried on a customer's system")),
   feat("What the old code does is recorded as tests, hashed and passing on the old system, before any new code exists", "loki modernize, loki modernize capture", codeOnly("Python functions, and Python, Perl, Ruby, shell and Node programs, on made-up systems; no session has chosen the inputs on a real model yet")),
   feat("A slice reads proven equal only when every recorded test passes on the new code with the old code deleted", "loki modernize, loki modernize prove", codeOnly("stand-in builders and one stub engine run; no real model has written a slice yet")),
   feat("A proven slice is switched to its new code on one deploy target with a yes for that target, and switched back the same way", "loki modernize cutover, loki modernize rollback", codeOnly("a stub deploy program; no real target has been switched yet")),

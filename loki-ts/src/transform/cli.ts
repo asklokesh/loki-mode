@@ -131,16 +131,24 @@ function onRecord(p: Parsed, command: string): number {
 }
 
 export async function main(args: readonly string[], deps: Deps = {}): Promise<number> {
+  try {
+    return await command(args, deps);
+  } catch (e) {
+    return fail((e as Error).message, 1);
+  }
+}
+
+async function command(args: readonly string[], deps: Deps): Promise<number> {
   if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
     process.stdout.write(USAGE);
     return args.length === 0 ? 2 : 0;
   }
-  const command = ["capture", "status", "prove", "cutover", "rollback", "unit"].find((c) => c === args[0]) ?? null;
-  const p = parse(command ? args.slice(1) : args);
+  const word = ["capture", "status", "prove", "cutover", "rollback", "unit"].find((c) => c === args[0]) ?? null;
+  const p = parse(word ? args.slice(1) : args);
   if (typeof p === "string") return fail(`${p}\n${USAGE}`);
-  if (command === "unit") return unit(p, deps);
-  if (command !== null && command !== "capture") return onRecord(p, command);
-  const o = runOptions(p, p.words[0], command === "capture" ? "capture" : p.on.has("--dry-run") ? "plan" : "build");
+  if (word === "unit") return unit(p, deps);
+  if (word !== null && word !== "capture") return onRecord(p, word);
+  const o = runOptions(p, p.words[0], word === "capture" ? "capture" : p.on.has("--dry-run") ? "plan" : "build");
   if (typeof o === "string") return fail(`${o}\n${USAGE}`);
   if (p.words.length > 1) return fail(`unexpected: ${p.words[1]}\n${USAGE}`);
   return runTransform(o, deps);

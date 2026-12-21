@@ -191,10 +191,10 @@ export function sealTests(o: { repoDir: string; id: string; slice: Slice; log: T
   if (had) throw new Error(`the tests of ${slice.id} were already recorded and are never replaced`);
   const early = slice.switched.map((f) => newPath(slice, f)).find((f) => existsSync(join(o.tree, f)));
   if (early) throw new Error(`${early} exists already: the tests have to be recorded before the new code`);
-  const path = casesPath(repoDir, id, slice.id);
+  const path = casesPath(id, slice.id);
   const text = recording.cases.map((c) => `${canonicalJson(c)}\n`).join("");
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, text, { flag: "wx", mode: 0o444 });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, text, { flag: "wx", mode: 0o400 });
   const captured = {
     slice: slice.id, tests: recording.cases.length, held_out: holdoutSplit(slice.id, recording.cases.map((c) => c.case), { ratio: HELD_OUT_SHARE, min: MIN_CASES.call }),
     sha256: sha256(text), old_commit: o.oldCommit, runtime: recording.runtime, python: o.runtime.python, python2: o.runtime.python2, branch_pct: recording.branch_pct, inputs_from: o.inputsFrom, dropped: recording.dropped.length,
@@ -204,8 +204,10 @@ export function sealTests(o: { repoDir: string; id: string; slice: Slice; log: T
 }
 
 /** The slice's tests as they were sealed. Throws when the file is not the one the log records. */
-export function sealedTests(repoDir: string, id: string, captured: Captured): CapturedCase[] {
-  const text = readFileSync(casesPath(repoDir, id, captured.slice), "utf8");
+export function sealedTests(id: string, captured: Captured): CapturedCase[] {
+  const path = casesPath(id, captured.slice);
+  if (!existsSync(path)) throw new Error(`the recorded tests of ${captured.slice} are not on this machine (${path}): go on where they were recorded, or start again`);
+  const text = readFileSync(path, "utf8");
   if (sha256(text) !== captured.sha256) throw new Error(`the recorded tests of ${captured.slice} were changed after they were sealed`);
   return text.split("\n").filter(Boolean).map((l) => JSON.parse(l) as CapturedCase);
 }

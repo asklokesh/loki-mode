@@ -134,7 +134,7 @@ async function capture(w: Work, slices: readonly Slice[]): Promise<string | null
 function prepared(w: Work, tree: string, slice: Slice): string | null {
   const s = statusOf(w, slice);
   if (s.prepared) return s.prepared;
-  const r = prepareSlice({ repoDir: w.o.repoDir, tree, slice, captured: s.captured!, tests: sealedTests(w.o.repoDir, w.id, s.captured!) });
+  const r = prepareSlice({ repoDir: w.o.repoDir, tree, slice, captured: s.captured!, tests: sealedTests(w.id, s.captured!) });
   if ("why" in r) {
     hold(w, slice, "the switch", r.why);
     return null;
@@ -146,7 +146,7 @@ function prepared(w: Work, tree: string, slice: Slice): string | null {
 function check(w: Work, slice: Slice, preparedAt: string, commit: string): Proof {
   const captured = statusOf(w, slice).captured!;
   return proveSlice({
-    repoDir: w.o.repoDir, slices: w.plan.slices, slice, captured, tests: sealedTests(w.o.repoDir, w.id, captured), prepared: preparedAt, head: headCommit(w.o.repoDir, w.id)!, commit,
+    repoDir: w.o.repoDir, slices: w.plan.slices, slice, captured, tests: sealedTests(w.id, captured), prepared: preparedAt, head: headCommit(w.o.repoDir, w.id)!, commit,
   });
 }
 
