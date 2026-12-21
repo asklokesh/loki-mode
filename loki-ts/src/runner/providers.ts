@@ -43,7 +43,7 @@ import { BARE_SYSTEM_PROMPT, LEAN_PREFIX } from "../features/lean_prefix.ts";
 import { adapterEventsOf, consumeSdkStream, createTurnMeter, meterOn, type StopRules, type StreamMsg } from "./sdk_stream_parser.ts";
 import { writeSessionId } from "./session_resume.ts";
 import { createTrimHook } from "./trim.ts";
-import { createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds, hostGuardConfig, type HostGuardConfig } from "./host_guard.ts";
+import { CHILD_TOOLS, childSessionCap, createChildCapHook, createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds, hostGuardConfig, type HostGuardConfig } from "./host_guard.ts";
 import { credentialStorePaths, untrackedSecretFiles } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { getVersion } from "../version.ts";
@@ -358,12 +358,14 @@ export function hostGuardSettingsJson(config?: HostGuardConfig): string {
   const hookPath = HOST_GUARD_SCRIPT;
   if (!existsSync(hookPath)) throw new Error(`host command guard hook is missing: ${hookPath}`);
   const command = config ? config.argv.map((a) => shellQuote(a)).join(" ") : `bash ${shellQuote(hookPath)}`;
+  const cap = config ? childSessionCap() : null; // the count is kept in the guard's own folder, which the session cannot write
+  const children = cap === null ? [] : [{ matcher: CHILD_TOOLS, hooks: [{ type: "command", command: ["/bin/sh", join(REPO_ROOT, "autonomy", "hooks", "child-cap.sh"), String(cap), join(config!.dir, "children")].map((a) => shellQuote(a)).join(" "), timeout: hookTimeoutSeconds() }] }];
   return JSON.stringify({
     hooks: {
       PreToolUse: [{
         matcher: "Bash",
         hooks: [{ type: "command", command, timeout: hookTimeoutSeconds() }],
-      }],
+      }, ...children],
     },
   });
 }
@@ -1291,6 +1293,7 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     // (FC-19) and empty-done (FC-43) resumes on claude, and the CH-03 chain (plan -> implement default on, fix rounds opt-in via LOKI_E10_FIX_RESUME=1). It is read from process.env here, before the LOKI_E10_* strip above applies to the child's env.
     const resumeId = call.resumeId ?? (process.env["LOKI_E10_RESUME_SESSION"] || undefined);
     const permissionOpts = sdkPermissionOptions(call.cwd);
+    const childCap = childSessionCap();
     const sdkGuardConfig = hostGuardRequired(call.cwd) ? hostGuardConfig(call.cwd, process.env["LOKI_SCRATCH"]) ?? undefined : undefined; // GUARD-CONFIG: written before the session starts
     if (hostGuardRequired(call.cwd) && !sdkGuardConfig) throw new Error("host command guard could not write its configuration file");
     const stopSpec = process.env["LOKI_E10_STAGE"] ? parseStopChecks(process.env["LOKI_E10_STOP_CHECKS"]) : null; // read here, before the LOKI_E10_* strip applies to the child's env
@@ -1333,6 +1336,7 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
                           hooks: [createHostGuardHook(call.cwd, process.env, undefined, process.env["LOKI_SCRATCH"], sdkGuardConfig)], // GUARD-CONFIG: the script reads its settings and credential list from the config file; // in-process; the session's own scratch ($LOKI_SCRATCH, the child env copies it) is a working directory too; validate-bash.sh runs only for a command one of its rules could deny
                           onFailure: "block", // SDK 0.3.317: a guard that throws or returns invalid output blocks the call (SDK default lets it run)
                         }] : []),
+                        ...(childCap !== null ? [{ matcher: CHILD_TOOLS, hooks: [createChildCapHook(childCap)], onFailure: "block" as const }] : []),
                         ...(process.env["LOKI_E10_STAGE"] ? [{
                           matcher: "Edit|Write|MultiEdit", // .loki/ run state (every engine10 stage) and the E1 config and lockfile fence (when on); session.ts restores whatever else a session changes
                           hooks: [createConfigFenceHook(call.cwd)],

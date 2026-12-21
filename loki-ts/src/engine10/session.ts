@@ -1,4 +1,5 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
+import { REPO_ROOT } from "../util/paths.ts";
 import { maskForModel } from "../util/redact.ts";
 import { readRunning, RUNNING_STALE_S, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
@@ -17,13 +18,13 @@ import { passedTwice, recordSessionCost, resultCostPath, spendNow, tokensUnmeasu
 import { hooks } from "./hooks.ts";
 import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
 import type { AdapterEvent, AdapterSandbox } from "../runner/types.ts";
-import { egressDown, egressPlan, egressUp, modelAddress, registryEnv } from "../runner/container_network.ts";
+import { egressDown, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
 import { dockerClientEnv, runLabel } from "../runner/container_check.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
 import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
-import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { BOUNDED_SHELL, BOUNDS_LOG_ENV, boundsHit, commandBoundsEnv, bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
@@ -200,6 +201,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
     if (forced) for (const t of ["PLANNING", "DEVELOPMENT", "FAST"]) env[`LOKI_CLAUDE_MODEL_${t}`] = forced;
   }
   if (cfg.provider === "claude" && (!opts.model || opts.model === PROVIDER_DEFAULT_MODEL) && resolveModel("claude") === PROVIDER_DEFAULT_MODEL) env["LOKI_E10_MODEL_DEFAULT"] = "1"; // providers.ts then omits --model
+  commandBoundsEnv(env, { provider: cfg.provider, limitS: opts.limitS, root: REPO_ROOT, log: join(opts.cwd ?? process.cwd(), ".loki", `bounds-${opts.iterationId}.jsonl`) }); // after pinBashShellEnv above: the bounded shell runs /bin/bash itself
   const { effort, escalated } = sessionEffortFor(opts); // ER-01: a user LOKI_E10_EFFORT (already in env) wins over opts and the policy; ER-05: a resumed session keeps its effort
   if (escalated) cfg.emit?.("effort_escalation_cache_reset", opts.stage, { session_id: opts.iterationId, resume_session_id: opts.resumeSessionId, ...escalated });
   const lim = childBudgetLimit(cfg.remaining?.() ?? null); if (lim !== null) env["LOKI_BUDGET_LIMIT"] = lim; if (effort) env["LOKI_E10_EFFORT"] = effort; // lim: the SDK maxBudgetUsd (claude_flags.ts) then caps this one call at what is left
@@ -251,7 +253,7 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
         const masks = ownedTempDir("loki-mask-", o.env);
         if (!masks) throw new Error("container session refused: no private folder for the files it must not see");
         const run = containerRunArgv({ image, name, cwd, uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, hardening: flags, mounts: [...containerMounts(cwd, o.env), ...containerMasks(cwd, masks), ...(o.extra ?? [])], env: { ...gitIdentity(cwd, o.env), ...o.env }, provider,
-          given: { ...access.env, ...model, ...registryEnv(logins, egress.proxy), LOKI_ISOLATION: "container" }, network: egress.args, ...(o.entry ? { entry: o.entry } : {}) });
+          given: { ...access.env, ...model, ...registryEnv(logins, egress.proxy), LOKI_ISOLATION: "container", ...(o.env[BOUNDS_LOG_ENV] ? { SHELL: `${IMAGE_ROOT}/${BOUNDED_SHELL}` } : {}) }, network: egress.args, ...(o.entry ? { entry: o.entry } : {}) });
         child = spawn("docker", run.argv, { env: run.clientEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] });
         if (run.dropped.length > 0) containerDropped.set(child, run.dropped);
         // killGroupWithGrace signals the docker client, which passes the signal on; a client killed outright would leave the container, so every end removes
@@ -281,7 +283,7 @@ function gitIdentity(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const n = get("user.name"), e = get("user.email");
   return n && e ? { GIT_AUTHOR_NAME: n, GIT_AUTHOR_EMAIL: e, GIT_COMMITTER_NAME: n, GIT_COMMITTER_EMAIL: e } : {};
 }
-export const CONTAINER_LOKI = "/opt/loki-mode/loki-ts/dist/loki.js"; // docker/Dockerfile.sandbox: COPY loki-ts/dist to /opt/loki-mode/loki-ts/dist
+export const CONTAINER_LOKI = `${IMAGE_ROOT}/loki-ts/dist/loki.js`; // docker/Dockerfile.sandbox: COPY loki-ts/dist to /opt/loki-mode/loki-ts/dist
 const CONTAINER_TMP = "/tmp"; // a tmpfs in the container: HOME and TMPDIR (Claude Code's own state, caches); gone with the container
 /** The names a container session receives (a strict allowlist at this tier, on top of childEnv's secret filter): Loki's own settings, Claude Code's
  *  settings and login, git identity, locale and terminal. Never PATH, HOME or TMPDIR from this machine, never a toolchain variable that names a host
@@ -536,7 +538,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
           }
           const durationS = (Date.now() - start) / 1000, authCause = code === 0 ? null : sdkAuthCause(logText); // FC-AUTH-CAUSE-ONLY-IN-IMPL-LOG: the provider text rides the event so the Reason line can name it
           cfg.emit?.("session.ended", opts.stage, {
-            session_id: sessionId, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(containerRefused.get(child)?.length ? { network_refused: containerRefused.get(child) } : {}), ...(authCause !== null ? { provider_error: authCause } : {}), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
+            session_id: sessionId, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(containerRefused.get(child)?.length ? { network_refused: containerRefused.get(child) } : {}), ...((hit) => (hit.length > 0 ? { bounds_hit: hit } : {}))(boundsHit(env[BOUNDS_LOG_ENV])), ...(authCause !== null ? { provider_error: authCause } : {}), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
           });
           const longest = longestCommands(ranNow, readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands); if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest });
           const psid = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId), ran = sessionEffortFor(opts).effort; if (psid && ran) rememberSessionEffort(psid, ran); // ER-05: what the next resume of this session must keep

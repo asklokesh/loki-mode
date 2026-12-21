@@ -104,6 +104,7 @@ def run_session(opts, command):
             val = home if val == "/tmp" else val.replace("http://%s-egress:3128" % name, "http://127.0.0.1:%s" % proxy)
             env[n] = val + ":" + os.environ["PATH"] if n == "PATH" else val  # the image's own folders hold nothing here
     env["NO_PROXY"] = ""  # the proxy itself is on 127.0.0.1 here
+    env.setdefault("CLAUDE_CODE_TMPDIR", home)  # Claude Code keeps its command output under /tmp, which is the container's own there and this machine's here
     env["BUN_OPTIONS"] = "--no-env-file"  # a file laid over with an empty one is unreadable here, and bun stops at a .env it may not read
     for n in filter(None, os.environ.get("DOCKER_STAND_IN_KEEP", "").split(",")):
         if n in os.environ:
@@ -111,7 +112,7 @@ def run_session(opts, command):
     cwd = dict(opts)["--workdir"]
     laid = {dst: src for src, dst, _ in mounts if src != dst}
     command = [laid.get(c, c).replace(IMAGE_LOKI + "/loki-ts", root + "/loki-ts") for c in command]
-    env = {n: laid.get(v, v) for n, v in env.items()}
+    env = {n: laid.get(v, v).replace(IMAGE_LOKI + "/autonomy/", root + "/autonomy/") for n, v in env.items()}  # the image's own scripts are this checkout's here
     if "timeout" in command and not shutil.which("timeout"):  # GNU timeout is in the image, not on every machine
         at = command.index("timeout")
         command = command[:at] + command[at + 4:]

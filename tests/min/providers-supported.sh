@@ -421,6 +421,36 @@ sid="$(sed -n 's/^--session-id //p' "$AD/claude-cli.log" 2>/dev/null | head -1)"
 [ -n "$sid" ] && grep -qx -- "--resume $sid" "$AD/claude-cli.log" && grep -q -- '--session ses_1 .*BLUE' "$AD/opencode.log" \
     && ok "adapters: the second message resumed the first turn's own session on both agents" || bad "adapters: resume ids: $(head -3 "$AD/claude-cli.log" 2>/dev/null | tr '\n' ' ') / $(grep BLUE "$AD/opencode.log" 2>/dev/null)"
 
+# --- bounds: the limits of one command and of child sessions (#265) -------------------------------------------------------
+# With nothing set a Claude Code session is as it was: /bin/bash, no limit of Loki's, no hook for child sessions. Any other agent gets the defaults, a person's
+# own value wins, and a value that is not a number refuses the session. The shell itself stops a command for its time, its output and its processes, passes
+# everything else through, and writes which limit it was. Plants: worker_proc.ts commandBoundsEnv: drop the provider test (the claude cell), drop the ??= (the
+# own cell); bounded/bash: never call stop (the shell cells); host_guard.ts createChildCapHook: return {} (the hook cell); child-cap.sh: exit 0 at the top.
+bnd="$(cd "$ROOT/loki-ts" && mkdir -p "$T/bnd/.loki" && env -u LOKI_MAX_CHILD_SESSIONS -u LOKI_CMD_MAX_S -u LOKI_CMD_MAX_OUTPUT_BYTES -u LOKI_CMD_MAX_PROCS -u BASH_MAX_TIMEOUT_MS BD="$T/bnd" SHELL=/bin/zsh bun -e '
+const s = await import("./src/engine10/session.ts"), p = await import("./src/runner/providers.ts"), g = await import("./src/runner/host_guard.ts"), cwd = process.env.BD;
+const env = (provider) => s.childEnv({ stage: "implement", brief: "b", tier: "development", limitS: 600, iterationId: "b1", cwd, signal: new AbortController().signal }, { provider });
+const say = (e) => [e.SHELL.replace(/^.*\/autonomy\//, "autonomy/"), e.LOKI_CMD_MAX_S ?? "-", e.LOKI_CMD_MAX_OUTPUT_BYTES ?? "-", e.LOKI_CMD_MAX_PROCS ?? "-", e.LOKI_CMD_BOUNDS_LOG ? "log" : "-"].join(" ");
+const hooks = () => { const c = g.hostGuardConfig(cwd, undefined); return JSON.parse(p.hostGuardSettingsJson(c)).hooks.PreToolUse.map((h) => h.matcher).join(","); };
+console.log("claude", say(env("claude")), hooks()); console.log("opencode", say(env("opencode")));
+process.env.LOKI_CMD_MAX_OUTPUT_BYTES = "5"; process.env.LOKI_MAX_CHILD_SESSIONS = "2"; console.log("own", say(env("claude")), hooks()); console.log("own", say(env("opencode")));
+process.env.LOKI_CMD_MAX_OUTPUT_BYTES = "lots"; try { env("claude"); console.log("bad accepted"); } catch (e) { console.log(e.message); }
+const h = g.createChildCapHook(1); console.log(JSON.stringify(await h({})), (await h({})).hookSpecificOutput.permissionDecisionReason === g.childCapRefusal(1));' 2>&1)"
+[ "$bnd" = 'claude /bin/bash - - - - Bash
+opencode autonomy/lib/bounded/bash 590 100000000 192 log
+own autonomy/lib/bounded/bash - 5 - log Bash,Task|Agent
+own autonomy/lib/bounded/bash 590 5 192 log
+LOKI_CMD_MAX_OUTPUT_BYTES must be a positive whole number, got "lots"
+{} true' ] && ok "bounds: nothing changes for Claude Code with nothing set; any other agent gets the defaults; a person's value wins, and one that is not a number is refused" || { bad "bounds: session settings"; sed 's/^/    | /' <<< "$bnd"; }
+bsh() { env -u LOKI_CMD_MAX_S -u LOKI_CMD_MAX_OUTPUT_BYTES -u LOKI_CMD_MAX_PROCS LOKI_CMD_BOUNDS_LOG="$T/bnd/log" "$@"; }
+B="$ROOT/autonomy/lib/bounded/bash"
+b1="$(bsh LOKI_CMD_MAX_S=9 "$B" -c 'echo out; echo err >&2; exit 3' 2>&1; echo "rc=$?")"; b2="$(bsh LOKI_CMD_MAX_OUTPUT_BYTES=1000 "$B" -c 'yes' 2>/dev/null | wc -c | tr -d ' ')"
+bsh LOKI_CMD_MAX_S=1 "$B" -c 'sleep 60' >/dev/null 2>&1; b3=$?; bsh LOKI_CMD_MAX_PROCS=15 LOKI_CMD_MAX_S=30 "$B" -c 'i=0; while [ $i -lt 120 ]; do sleep 61 & i=$((i+1)); sleep 0.03; done; wait' >/dev/null 2>&1; b4=$?
+[ "$b1" = "$(printf 'out\nerr\nrc=3')" ] || [ "$b1" = "$(printf 'err\nout\nrc=3')" ] && [ "$b2" = 1000 ] && [ "$b3 $b4" = "137 137" ] && [ "$(sed -E 's/.*"bound":"([a-z]+)".*/\1/' "$T/bnd/log" | tr '\n' ' ')" = "output time processes " ] \
+    && ok "bounds: the shell passes output and the exit code through, and stops a command for its output, its time and its processes, saying which" || bad "bounds, shell: $b1 / $b2 / $b3 $b4 / $(cat "$T/bnd/log" 2>/dev/null | tr '\n' ' ')"
+cc="$(for i in 1 2 3; do printf '{}' | sh "$ROOT/autonomy/hooks/child-cap.sh" 2 "$T/bnd/children"; echo "$i"; done | tr '\n' ' ')"
+[[ "$cc" == "1 2 "*'"permissionDecision":"deny"'*'LOKI_MAX_CHILD_SESSIONS: this session may start 2 child session(s), and it has. Do the rest here.'*" 3 " ]] && [ "$(grep -c 'child session(s), and it has. Do the rest here.' "$ROOT/autonomy/lib/bounded/opencode-child-cap.js")" = 1 ] \
+    && ok "bounds: the hook of the CLI route lets the allowed child sessions start and refuses the next, naming the cap" || bad "bounds, child sessions: $cc"
+
 # --- conform: the conformance suite on a stand-in model (#895) ----------------------------------------------------------
 pins="$(cd "$ROOT/loki-ts" && bun -e '
 import { existsSync, readFileSync } from "node:fs";

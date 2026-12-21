@@ -16,7 +16,8 @@ import { run as shellRun } from "../util/shell.ts";
 import { effortArgv } from "../providers/model_routes.ts";
 import { GUIDANCE_BASE_NOTE, GUIDANCE_FILE_CAP, GUIDANCE_LEAD, PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
 import { createAdapter } from "./agent_adapter.ts";
-import { LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
+import { childSessionCap } from "./host_guard.ts";
+import { IMAGE_ROOT, LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import { neutralizeEngineMarkers, usageLimitOf } from "./retry_class.ts";
 import type { AdapterEvent, AdapterTurn, AdapterTurnResult, AgentAdapter } from "./types.ts";
 
@@ -117,7 +118,8 @@ export function opencodeAccess(env: NodeJS.ProcessEnv = process.env): OpencodeAc
   const keyInside = key ? outside(key) : "";
   if (keyInside && known) given[known.keys[0]!] = keyInside; // opencode offers a provider whose key it finds in the environment
   const inside = { ...options, ...(key ? { apiKey: keyInside } : {}), ...(headers ? { headers } : {}) };
-  const config = (baseURL: string): string => JSON.stringify({ autoupdate: false, share: "disabled", provider: { [id]: { ...own, options: { ...inside, baseURL } } } });
+  const plugin = childSessionCap(env) === null ? {} : { plugin: [`file://${IMAGE_ROOT}/autonomy/lib/bounded/opencode-child-cap.js`] };
+  const config = (baseURL: string): string => JSON.stringify({ ...plugin, autoupdate: false, share: "disabled", provider: { [id]: { ...own, options: { ...inside, baseURL } } } });
   given["OPENCODE_DISABLE_AUTOUPDATE"] = "1";
   given["OPENCODE_DISABLE_MODELS_FETCH"] = "1";
   given["OPENCODE_DISABLE_LSP_DOWNLOAD"] = "1"; // it comes from a host the session cannot reach

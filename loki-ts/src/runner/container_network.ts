@@ -44,6 +44,8 @@ export interface ModelAccess {
   /** Where the login is, in the words of the statement. */
   login: string;
 }
+/** Where the session image holds its own Loki (docker/Dockerfile.sandbox). */
+export const IMAGE_ROOT = "/opt/loki-mode";
 export const LOGIN_OUTSIDE = "held outside the session by the proxy";
 /** The stand-in a session holds in place of its n-th login. It is worth nothing anywhere but at the session's own proxy. */
 export const standInLogin = (n: number): string => ["loki", "login", "held", "outside", "the", "session", String(n)].join("-");
