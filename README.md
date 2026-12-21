@@ -4,6 +4,19 @@ Your agent says done. Loki proves it: an autonomous coding agent that turns a ta
 
 [Website](https://www.autonomi.dev/) | [First hour](docs/QUICKSTART.md) | [Install guide](docs/INSTALLATION.md) | [User guide](docs/v10/GUIDE.md) | [CLI reference](docs/CLI-REFERENCE.md) | [Changelog](CHANGELOG.md)
 
+## Two ways in
+
+Two ways in:
+
+- An issue to a proven pull request: loki start owner/repo#123
+- An idea to a running app proved line by line: loki start "<idea>", then loki app-proof run (the hosted preview link is not built yet)
+
+Free doors, no model call: loki verify-pr owner/repo#123 checks any pull request in a container (needs Docker), and the loki-seal plugin refuses "done" while tests are red (Claude Code only).
+
+Windows: not tested; use WSL.
+
+An issue becomes a pull request with a signed receipt that says what was and was not proven ([what you get](#what-you-get)). An idea becomes an app that Loki starts from a clean checkout and uses once per acceptance line, keeping what each script printed, or its video ([docs/app-proof.md](docs/app-proof.md)). The pull request check is described in [Verify any pull request](#verify-any-pull-request), and the plugin in [packages/loki-seal](packages/loki-seal/README.md).
+
 <!-- generated:facts -->
 The npm badge above tracks the current release; see [CHANGELOG.md](CHANGELOG.md) for release notes.
 
@@ -17,6 +30,10 @@ npm install -g loki-mode
 ```
 
 Loki runs on Bun, and the npm package brings it. Other ways in: `bun install -g loki-mode`, `brew tap asklokesh/tap && brew install loki-mode` (brings Bun), or `docker pull asklokesh/loki-mode:latest` ([Docker guide](docs/DOCKER.md)). Then run `loki doctor --fix`. Upgrade with `loki self-update`.
+
+<!-- generated:adapters -->
+Agents put through the conformance suite, and only these: Claude Code: limited, on a stand-in model (missing: usage reporting, structured output, case issue-text-is-data (not run)). The Claude Agent SDK: limited, on a stand-in model (missing: case issue-text-is-data (not run)). opencode: limited, on a stand-in model (missing: a run in a real container (this one ran on the suite's stand-in docker), structured output, case issue-text-is-data (not run)).
+<!-- /generated -->
 
 Want to see a result before you install or spend anything? `npx loki-mode start` in a folder that is not a repo shows a real receipt with no key and no spend (`npx` needs the network once to download the package).
 
@@ -76,7 +93,7 @@ A finished run prints a short block (Result, Files, Cost, Elapsed, Receipt and t
 
 ### Models, providers and local models
 
-Claude Code is the supported provider: the `claude` CLI, or, with only `ANTHROPIC_API_KEY`, the Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter, but no opencode run has been finished and priced yet, so treat it as unproven. codex, cline, aider and gemini were removed and exit 2 with a one-line migration message. To keep the Claude harness on OpenRouter or a local model, set `LOKI_MODEL_ROUTE=<kind>/<id>` (kinds: `openrouter`, `ollama`, `lmstudio`, `llamacpp`, `vllm`, `custom`) before `loki start`.
+Claude Code is the provider Loki runs on: the `claude` CLI, or, with only `ANTHROPIC_API_KEY`, the Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter, but no opencode run has been finished and priced yet, so treat it as unproven. codex, cline, aider and gemini were removed and exit 2 with a one-line migration message. To keep the Claude harness on OpenRouter or a local model, set `LOKI_MODEL_ROUTE=<kind>/<id>` (kinds: `openrouter`, `ollama`, `lmstudio`, `llamacpp`, `vllm`, `custom`) before `loki start`.
 
 ```bash
 LOKI_MODEL_ROUTE=ollama/qwen3-coder loki start prd.md
@@ -121,7 +138,7 @@ Optional:
 - opencode (`--provider opencode`, unproven), Ollama or an OpenRouter key for model routes.
 - Docker, to run Loki from the published image.
 
-macOS and Linux are supported.
+macOS and Linux are supported. Windows: not tested; use WSL.
 
 Loki sends no usage reports unless you turn them on with `loki telemetry on`.
 
@@ -136,6 +153,7 @@ Loki sends no usage reports unless you turn them on with `loki telemetry on`.
 - MCP: the bundled server exposes 43 tools over stdio (`loki mcp`), including starting a run, reading its status and verifying its receipt. One-click install: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D). Or run `loki mcp install --client claude|cursor|vscode|windsurf`.
 - Claude Code plugin: `claude plugin marketplace add asklokesh/loki-mode`, then `claude plugin install loki-mode@loki-mode`. The same marketplace ships [loki-seal](packages/loki-seal/README.md), a Stop hook that refuses "done" when tests newly fail or were weakened.
 - Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Upgrading: [UPGRADING.md](UPGRADING.md)
+- Think Loki labelled a wrong change VERIFIED? [Report it](https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md); from the hour we read it we answer within 4 and publish the cause within 48 ([what we do and by when](docs/INCIDENT-RUNBOOK.md)).
 
 ## Contributing
 

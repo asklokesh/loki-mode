@@ -1,5 +1,6 @@
 // E-10: commit and Seal (docs/v10/ENGINE.md sections 4, 9). Writes receipt.json and receipt.md, computes receipt_sha256, and signs natively with node:crypto Ed25519 (A-121; no python, no
 // `cryptography`). The key is the A-120 local key, created on first use. An empty token means UNSIGNED, never presented as attested.
+import { statementBlocks, statementLines } from "../../util/statement_blocks.ts";
 import { labelWords, NO_MODEL_COST, pushByHand } from "../output.ts"; import { REVIEWER_ITEM } from "../../util/check_result.ts"; import { noModelUsed } from "../../util/child_ledger.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { isOff } from "../../council/role_agents.ts";
@@ -621,6 +622,7 @@ export function renderReceiptMd(r: Receipt): string {
     ...(r.could_not_run?.length ? [`- Could not run here, on the original code either: ${r.could_not_run.join(", ")} (the change is proved by its own test, which fails before the change and passes after it)`] : []),
     ...(r.verdict === "SPEC_CONFLICT" && r.spec_conflict_reason ? [`- Reason: \`${r.spec_conflict_reason}\``] : []),
     `- Run: ${r.run_id}`,
+    ...statementLines(r),
     ...(r.verified_by ? [`- Verified by: ${r.verified_by.proved_by}; ran: ${r.verified_by.ran.join(", ")}`] : []),
     `- Base: ${r.base_sha}  Head: ${r.head_sha}`,
     `- receipt_sha256: ${r.receipt_sha256}`,
@@ -976,6 +978,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...(ownP ? { own_proof: ((m) => ({ ok: m.ok, steps: m.steps.slice(0, 20), seconds: ownP.seconds, checks_control: ownP.checks_control, checks_without: ownP.checks_without, ...(ownP.built ? { built: true as const } : {}), ...(m.why ? { why: m.why } : {}), ...(ownP.by_item ? { by_item: ownP.by_item } : {}), ...(m.without_checks?.length ? { without_checks: m.without_checks } : {}), ...(m.before?.length ? { before: m.before } : {}),
         ...(ownP.hidden_start ? { hidden_start: ownP.hidden_start } : {}) /* HIDDEN-START (#742): how many steps it took out of the count; the step text it was read from is never on the receipt */ }))(maskOwnProof(ownP)) } : {}), ...(sealSteps.some((s) => s.seconds >= 1 || s.reused) ? { seal_steps: sealSteps.filter((s) => s.seconds >= 1 || s.reused) } : {}), // OWN-PROOF: Loki's run of the proof script in a copy of the checkout without the change
       run_id: ctx.runId, ran_under: { ...ranUnder(ctx.repoDir, ctx.provider, process.env, ctx.model), ...((by) => (by.length > 0 ? { answered_by: by } : {}))([...new Set(readEvents(eventsPath).flatMap((e) => (e.type === "cost" && Array.isArray(e.data["answered_by"]) ? (e.data["answered_by"] as string[]) : [])))]) },
+      ...statementBlocks({ provider: ctx.provider, model: ctx.model, external: externalRun(o), events: readEvents(eventsPath), wallRan: wallFiles.length > 0, lineMappingModel: lineCheck?.model ?? null }), // #337: adapter, model and endpoint, isolation tier, checker models
       task: { source: source === "issue" ? "issue" : "text", sha256: str(o.intake?.task_sha256) ?? "" },
       repo: repo ?? "",
       base_sha: ctx.baseSha,

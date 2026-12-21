@@ -14,11 +14,13 @@ import { appendRunOutcome, shapeKeyForRepo, WALL_KIND, type RunOutcome } from ".
 /** A band of one size is quoted from at least this many finished runs of that size; with fewer, every finished run is. */
 export const SIZE_RUNS = 3;
 const WINDOW = 50;
+/** #795: a quote built from fewer finished runs than this, or one whose recent quotes mostly missed, says it is a guess (three of three real quotes missed the real cost on 2026-12-10). */
+export const GUESS_RUNS = 5, TRACK_LAST = 5, TRACK_MIN = 3;
 export const NOT_RECORDED = "NOT RECORDED";
 export type Env = Record<string, string | undefined>;
 export interface Estimate { runs: number; usd: [number, number]; usd_mid: number; wall_s: [number, number] | null; wall_mid_s: number | null } // wall_s null: no run carries a time that can be trusted
 /** by_size and size travel with the estimate from the start to the plan stage and the seal, so every surface quotes the same runs. */
-export type EstimateResult = { by_size?: Record<string, Estimate>; size?: string } & ({ ok: true; est: Estimate } | { ok: false; reason: string });
+export type EstimateResult = { by_size?: Record<string, Estimate>; size?: string; track?: { n: number; within: number } /* #795: how many of the last quotes in this repository held */ } & ({ ok: true; est: Estimate } | { ok: false; reason: string });
 export const previewOn = (env: Env): boolean => env["LOKI_COST_PREVIEW"] !== "0";
 
 export interface FinishedRun { run: string; usd: number | null /* not measured */; wallS: number | null; size?: string }
@@ -52,17 +54,26 @@ export function estimateFrom(runs: readonly FinishedRun[]): EstimateResult {
   const by_size: Record<string, Estimate> = {}; for (const size of new Set(runs.flatMap((r) => r.size ?? []))) { const b = bandOf(runs.filter((r) => r.size === size)); if (b) by_size[size] = b; }
   return { ok: true, est, by_size };
 }
-export const estimateFor = (repoDir: string): EstimateResult => estimateFrom(finishedRuns(repoDir));
+export function estimateFor(repoDir: string): EstimateResult {
+  const r = estimateFrom(finishedRuns(repoDir)), t = quoteAccuracy(join(repoDir, ".loki", "runs"), TRACK_LAST);
+  return r.ok && t.n >= TRACK_MIN ? { ...r, track: { n: t.n, within: t.within_range } } : r;
+}
+/** Why a quote is a guess, or null when it is not: too few finished runs behind it, or the last quotes here mostly missed the real cost. */
+export function guessReason(b: Estimate, track?: { n: number; within: number }): string | null {
+  if (b.runs < GUESS_RUNS) return `only ${b.runs} finished run${b.runs === 1 ? "" : "s"} behind it, and the next run can cost more than the highest`;
+  return track && track.n >= TRACK_MIN && track.within * 5 < track.n * 4 ? `the last ${track.n} quotes here held for ${track.within}` : null;
+}
 
 const fmtUsd = (v: number): string => (v < 0.005 ? "<$0.01" : `$${v.toFixed(2)}`), minutes = (s: number): number => Math.max(1, Math.round(s / 60));
 /** The band in force: the run's size's when SIZE_RUNS of it finished, else every run's; null with no history. */
 const bandFor = (r: EstimateResult): { band: Estimate; size: string | null } | null => { if (!r.ok) return null; const s = r.size ? r.by_size?.[r.size] : undefined; return s && s.runs >= SIZE_RUNS ? { band: s, size: r.size! } : { band: r.est, size: null }; };
+const guessNote = (b: Estimate, track?: { n: number; within: number }): string => { const g = guessReason(b, track); return g ? `; this is a guess: ${g}` : ""; };
 export function startText(r: EstimateResult, capUsd = 0): string {
   const f = bandFor(r); if (!r.ok || !f) return `estimate: no history here${r.ok ? "" : `: ${r.reason}`}, so the cost is not known${capUsd > 0 ? "" : "; --max-cost <usd> sets a limit"}`;
   const { band: b, size } = f, few = r.size && !size ? `; ${r.by_size?.[r.size]?.runs ?? 0} of them ${r.size}, like this one` : "", w = b.wall_s;
   const span = (lo: string, hi: string, mid: string, unit = ""): string => (lo === hi ? `${lo}${unit}` : `${lo} to ${hi}${unit}, typically ${mid}`);
   const time = w ? `, in ${span(String(minutes(w[0])), String(minutes(w[1])), String(minutes(b.wall_mid_s ?? w[0])), " min")}` : "";
-  return `estimate: ${size ? `${size} ` : ""}runs here cost ${span(fmtUsd(b.usd[0]), fmtUsd(b.usd[1]), fmtUsd(b.usd_mid))}${time} (${b.runs} finished run${b.runs === 1 ? "" : "s"}, failed and stopped ones included${few})${capUsd > 0 && b.usd[1] > capUsd ? `; WARNING the highest is above your cap of $${capUsd.toFixed(2)}` : ""}`;
+  return `estimate: ${size ? `${size} ` : ""}runs here cost ${span(fmtUsd(b.usd[0]), fmtUsd(b.usd[1]), fmtUsd(b.usd_mid))}${time} (${b.runs} finished run${b.runs === 1 ? "" : "s"}, failed and stopped ones included${few})${guessNote(b, r.track)}${capUsd > 0 && b.usd[1] > capUsd ? `; WARNING the highest is above your cap of $${capUsd.toFixed(2)}` : ""}`;
 }
 
 /** The estimate as carried from the supervisor to the worker (LOKI_E10_COST_ESTIMATE), or null when the preview is off. */
@@ -78,7 +89,7 @@ export function receiptBlock(env: Env, usd: number | null, unmetered: boolean, w
   if (!previewOn(env)) return {};
   const r = carriedEstimate(env["LOKI_E10_COST_ESTIMATE"]) ?? { ok: false as const, reason: "no estimate carried from the run start" }, f = bandFor(r);
   return { cost_preview: {
-    estimate: f ? { runs: f.band.runs, ...(f.size ? { size: f.size } : {}), usd_low: f.band.usd[0], usd_high: f.band.usd[1], usd_mid: f.band.usd_mid, wall_low_s: f.band.wall_s?.[0] ?? NOT_RECORDED, wall_high_s: f.band.wall_s?.[1] ?? NOT_RECORDED, wall_mid_s: f.band.wall_mid_s ?? NOT_RECORDED } : `NOT AVAILABLE (${r.ok ? "" : r.reason})`,
+    estimate: f ? { runs: f.band.runs, ...(f.size ? { size: f.size } : {}), usd_low: f.band.usd[0], usd_high: f.band.usd[1], usd_mid: f.band.usd_mid, wall_low_s: f.band.wall_s?.[0] ?? NOT_RECORDED, wall_high_s: f.band.wall_s?.[1] ?? NOT_RECORDED, wall_mid_s: f.band.wall_mid_s ?? NOT_RECORDED, ...(guessReason(f.band, r.ok ? r.track : undefined) ? { guess: guessReason(f.band, r.ok ? r.track : undefined) } : {}) } : `NOT AVAILABLE (${r.ok ? "" : r.reason})`,
     actual: { usd: usd === null || unmetered ? NOT_RECORDED : usd, wall_s: wallS === null || wallS <= 0 ? NOT_RECORDED : wallS },
   } };
 }

@@ -52,6 +52,7 @@ SKILL.md                                 # Header (line ~6) AND footer (last lin
 Dockerfile                               # LABEL version= AND org.opencontainers.image.version (both, or it drifts)
 docker/Dockerfile.sandbox                # Same two labels
 plugins/loki-mode/.claude-plugin/plugin.json  # "version": "X.Y.Z" (marketplace.json carries no version)
+packages/loki-seal/.claude-plugin/plugin.json   # "version": "X.Y.Z" (the publish-plugin job fails the release when it is not the release version)
 server.json                              # "version" AND packages[loki-mode].version (MCP registry manifest; enforced by tests/test-server-json-current.sh and tests/min/version-consistency.sh)
 CLAUDE.md                                # Version pointer, if present
 dashboard/__init__.py                    # __version__ = "X.Y.Z"

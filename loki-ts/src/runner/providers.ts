@@ -1381,10 +1381,12 @@ export function claudeSdkAdapter(): AgentAdapter {
   return createAdapter({ name: "claude-sdk", provider: "claude", turn: sdkTurn, capabilities: () => claudeCapabilities({ resume: true, usage: "reported", structuredOutput: true }) });
 }
 
+/** The adapter a run uses, by name; nothing is probed. */
+export const adapterNameOf = (provider: string, env: NodeJS.ProcessEnv): string => (provider !== "claude" ? provider : env["LOKI_E10_INVOKER"] === "cli" ? "claude-cli" : "claude-sdk");
 /** What builds a run and where its code is sent (#898): the adapter, the version of the agent behind it, and the host of the model endpoint. "unknown" is
  *  said, never left out. In a container the agent is the one the image installs, at the pinned version. */
 export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; endpoint: string } {
-  const adapter = provider !== "claude" ? provider : env["LOKI_E10_INVOKER"] === "cli" ? "claude-cli" : "claude-sdk";
+  const adapter = adapterNameOf(provider, env);
   const version = containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
   return { adapter, adapter_version: version || "unknown", endpoint: (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown" };
 }

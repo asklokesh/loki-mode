@@ -21441,7 +21441,7 @@ cmd_proof() {
             echo "Subcommands:"
             echo "  key                  Print the public key that signs receipts (same as loki keys export)"
             echo "  list [--json]        List the sealed receipts in .loki/runs/"
-            echo "  show <run-id>        Check the receipt as 'loki verify <run-id>' does; --json prints it"
+            echo "  show [<run-id>]      Check the receipt as 'loki verify <run-id>' does; --json prints it; no id: the newest"
             echo "  verify <run-id>      'loki verify <run-id>' (options: --pubkey <file>, --explain, --json,"
             echo "                       --max-age, --allow-unsigned). Exit 0 verified, 1 tampered,"
             echo "                       2 could not check, 3 unsigned, 4 the run did not verify,"

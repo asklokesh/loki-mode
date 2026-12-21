@@ -71,6 +71,8 @@ to be run, so it is not done here.
 | `claim` | HIDE | bun | List the issue claims on origin (loki/issue-N branches) or take a stopped holder's issue over | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `verify-pr` | FOLD | bun | Run a PR's checks on base and head in a container | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `address` | HIDE | bun | Answer review comments on a Loki pull request | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `runner` | HIDE | bun | Run Loki on a machine that is always on: it takes work from the Hub and goes on after a restart | kept: new in 13.0 |
+| `app-proof` | HIDE | bun | Show that an app does what its acceptance lines say, by using the running app; the safety list before a publish | kept: new in 13.0 |
 | `answer` | FOLD | bun | Answer a BLOCKED run (it continues under the same run id), or a review question on a NOT_PROVEN run | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `engine10` | HIDE | bun | v10 engine router | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `internal` | HIDE | bun | Internal plumbing for the bash CLI | kept: infrastructure, not a command a person runs |

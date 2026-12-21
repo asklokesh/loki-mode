@@ -236,6 +236,10 @@ function checkBodySignature(doc: Obj, deps: DeployDeps, noun: string, edited: st
   if (!verify(null, Buffer.from(canonicalJson(deployBody(doc))), pub, Buffer.from(sig.sig, "base64url"))) return { verdict: "TAMPERED", reasons: [`${w} signature does not verify (${edited} was edited)`] };
   return null;
 }
+/** Why a record signed by signDeployRecord cannot be relied on (edited, unsigned, or signed with a key this machine does not know), or null when its signature holds. */
+export function signedRecordProblem(rec: Obj, noun: string): string | null {
+  return checkBodySignature(rec, { pubFor } as DeployDeps, noun, "record")?.reasons.join("; ") ?? null;
+}
 /** Offline re-check of a signed deploy record. Fails closed: unsigned, unknown key, missing or non-VERIFIED cited receipt is UNCHECKED, never VERIFIED. */
 export async function verifyDeployRecord(recPath: string, rec: Obj, deps: DeployDeps, receiptFile: string | null = null): Promise<DeployResult> {
   const bad = checkBodySignature(rec, deps, "deploy record", "record"); if (bad) return bad;

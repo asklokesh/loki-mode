@@ -854,6 +854,7 @@ export async function sealRefusal(o: RefusalSeal): Promise<{ runId: string; rece
       wall: { files: [], passed: null }, checks: [], not_proven: notProven, verdict: "FAILED", label_definition_version: LABEL_DEFINITION_VERSION, evidence: [],
       cost: { usd: null, input_tokens: 0, output_tokens: 0, measured_sessions: 0, total_sessions: 0, partial_usd: 0 },
       time: { wall_s: 0, stages: {} }, provider, model: "", resumed: false,
+      ...(await import("./statement_blocks.ts")).statementBlocks({ provider, model: "", external: false, refused: true, events: [], wallRan: false, lineMappingModel: null }), // #916: every receipt this release writes carries the blocks
       events_sha256: seal.sha256(readFileSync(log.path)), log_seal: true, toolchain: signer.collectToolchain(),
     };
     let hash = seal.receiptSha256(body);

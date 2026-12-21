@@ -111,7 +111,9 @@ It carries no test output and no reason text: read those in the check on the pul
 ## Fields of a receipt
 
 The predicate is the run's `receipt.json` unchanged. "Optional" means the field is left out when there is nothing to say;
-a receipt never holds an empty stand-in for it.
+a receipt never holds an empty stand-in for it. In `adapter`, `model_used` and `checker_roles` a value Loki could not fill is
+`{"unknown": "<reason>"}`. [statement.schema.json](../schemas/statement.schema.json) is the same format as a JSON schema, for
+receipts sealed by Loki 13.0 or later.
 
 | Field | Meaning |
 | --- | --- |
@@ -159,6 +161,10 @@ a receipt never holds an empty stand-in for it.
 | `pre_existing_dirty` | Optional. Lock files that setup had changed before the work, never counted as the run's. |
 | `verdict` | The outcome, from the label table. |
 | `label_definition_version` | The version of the definition the outcome was decided under. Left out of a receipt sealed before Loki 12.1.0. |
+| `adapter` | Optional. The agent that built the change: `name`, the agent's `version` and the `checksum` of Loki's file for it. |
+| `model_used` | Optional. The models the sessions that wrote the code were started with (`id`), and the host their requests went to (`endpoint_host`). |
+| `isolation` | Optional. What confined the sessions (`tier`), and what was asked for (`asked`). |
+| `checker_roles` | Optional. The models of Loki's own checking sessions: `proof_session`, `blind_test_writer` and `line_mapping`, and each setting that changed one (`override`). |
 | `provider` | The coding provider. |
 | `model` | The model the work was given to. |
 | `model_source` | Optional. Who chose it: `explicit`, `default` or `provider`. |

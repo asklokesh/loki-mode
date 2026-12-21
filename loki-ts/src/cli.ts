@@ -391,6 +391,10 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       const { runAddress } = await import("./commands/verify_pr.ts");
       return runAddress(rest);
     }
+    case "app-proof": { // #910: the per-line proof of an app, the safety list before a publish, the rerun on a live link
+      const { runAppProof } = await import("./commands/app_proof.ts");
+      return runAppProof(rest);
+    }
     case "answer": {
       const { runAnswerCli } = await import("./features/blocked_answer.ts");
       return runAnswerCli(rest);

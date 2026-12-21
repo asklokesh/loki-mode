@@ -2,10 +2,10 @@
 # generate-stale-zero.sh - regenerate hand-maintained facts from their source of truth
 # (STALE-ZERO SZ-01). Called by scripts/release.sh on every bump; safe to run any time.
 #
-# Sources: VERSION, loki-ts/src/cli/registry.ts.
+# Sources: VERSION, loki-ts/src/cli/registry.ts, providers/conformance/*.json.
 # Targets:
 #   SKILL.md                     block  generated:commands
-#   README.md                    block  generated:facts
+#   README.md                    block  generated:facts, generated:adapters (scripts/adapter_list.py, from providers/conformance/)
 #   deploy/helm/*/Chart.yaml     appVersion
 #   wiki/*.md                    'still ships in X.Y.Z' version stamp
 #   docs/CLI-REFERENCE.md        whole file
@@ -66,6 +66,9 @@ replace_block SKILL.md commands "$WORK/inline.md"
     printf '\nCLI reference: [docs/CLI-REFERENCE.md](docs/CLI-REFERENCE.md) (generated from the command registry).\n'
 } >"$WORK/facts.md"
 replace_block README.md facts "$WORK/facts.md"
+
+python3 scripts/adapter_list.py readme >"$WORK/adapters.md"
+replace_block README.md adapters "$WORK/adapters.md"
 
 for chart in deploy/helm/*/Chart.yaml; do
     [ -f "$chart" ] || continue

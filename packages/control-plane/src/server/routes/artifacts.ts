@@ -14,13 +14,16 @@ export const EVENTS_DEFAULT = 500;
 export const EVENTS_MAX = 1000;
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-export const NAME = /^(?:issue\.json|plan\.json|receipt\.json|receipt\.md|report\.md|task\.md|diff\.patch|evidence\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.png)$/;
+export const NAME = /^(?:issue\.json|plan\.json|receipt\.json|receipt\.md|report\.md|task\.md|diff\.patch|app-proof\.json|app-proof\/line-\d{1,3}\.(?:mjs|(?:local|stub|live)\.(?:log|webm))|evidence\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.png)$/; // app-proof: the app proof record, each line's script and its recordings (#910)
 
 const TYPES: Record<string, string> = {
   json: "application/json; charset=utf-8",
   md: "text/plain; charset=utf-8",
   patch: "text/plain; charset=utf-8",
   png: "image/png",
+  log: "text/plain; charset=utf-8",
+  mjs: "text/plain; charset=utf-8",
+  webm: "video/webm",
 };
 
 export const safeId = (s: string) => ID.test(s) && !s.includes("..");

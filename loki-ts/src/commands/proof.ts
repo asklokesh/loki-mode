@@ -35,8 +35,9 @@ Subcommands:
                        same output as 'loki keys export'; check a receipt with it:
                        loki verify --pubkey <file> <run-id>
   list [--json]        List the sealed receipts in .loki/runs/ (run id, sealed time, verdict, cost)
-  show <run-id> [--json]
-                       Check the receipt as 'loki verify <run-id>' does; --json prints it
+  show [<run-id>] [--json]
+                       Check the receipt as 'loki verify <run-id>' does; --json prints it;
+                       with no run id, the newest sealed receipt in this folder
   verify <run-id> [options]
                        'loki verify <run-id>': the signature, the event log and the
                        run's own verdict. Options are loki verify's (--pubkey <file>,
@@ -133,7 +134,7 @@ function listProofs(asJson = false): number {
 /** `loki receipt show <run id>`: the sealed receipt through the same check `loki verify` runs; --json prints the receipt as stored. */
 async function showProof(args: readonly string[]): Promise<number> {
   const asJson = args.includes("--json");
-  const rp = receiptOr(args.find((a) => a !== "--json"), 2, 1);
+  const rp = receiptOr(args.find((a) => a !== "--json") ?? receiptRows()[0]?.id, 2, 1); // no run id: the newest sealed receipt, in the order 'loki receipt list' prints
   if (typeof rp === "number") return rp;
   if (asJson) {
     process.stdout.write(readFileSync(rp, "utf8"));

@@ -7,6 +7,7 @@ name: Release
 #   pack-npm -> publish-npm      npm loki-mode under latest AND next
 #   release                      git tag vX.Y.Z + GitHub Release (CHANGELOG notes, skill zips, brew tarball)
 #   update-homebrew              asklokesh/homebrew-tap formula (needs the release asset)
+#   publish-plugin               loki-seal plugin tarball on the release, then a marketplace install smoke at the release version (fails the release)
 #   notify-slack                 release announcement
 #   publish-ts-sdk               npm loki-mode-sdk under latest AND next
 #   verify-sdk-registry          converges loki-mode-sdk dist-tags once the version resolves
@@ -570,6 +571,9 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Checkout code (the formula template and the conformance result files)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Render and push the Homebrew formula
         env:
           VERSION: ${{ needs.release.outputs.version }}
@@ -580,29 +584,8 @@ jobs:
           gh release download "v${VERSION}" --repo asklokesh/loki-mode --pattern "${ASSET}" --dir "$RUNNER_TEMP" --clobber
           file "${RUNNER_TEMP}/${ASSET}" | grep -q 'gzip compressed' || { echo "ERROR: asset is not a gzip tarball"; exit 1; }
           SHA256=$(sha256sum "${RUNNER_TEMP}/${ASSET}" | cut -d' ' -f1)
-          cat > "${RUNNER_TEMP}/loki-mode.rb.tpl" << 'FORMULA_EOF'
-          class LokiMode < Formula
-            desc "Autonomous coding agent platform CLI for Claude Code and opencode"
-            homepage "https://github.com/asklokesh/loki-mode"
-            url "https://github.com/asklokesh/loki-mode/releases/download/vVERSION_PLACEHOLDER/loki-mode-VERSION_PLACEHOLDER.tar.gz"
-            sha256 "SHA256_PLACEHOLDER"
-            license "BUSL-1.1"
-
-            depends_on "node"
-            depends_on "oven-sh/bun/bun"
-
-            def install
-              libexec.install Dir["*"]
-              # bin/loki is the Bun-aware shim (v7.4.2 BUG-4); link it, not autonomy/loki.
-              bin.install_symlink libexec/"bin/loki" => "loki"
-            end
-
-            test do
-              system "#{bin}/loki", "--version"
-            end
-          end
-          FORMULA_EOF
-          sed "s/VERSION_PLACEHOLDER/${VERSION}/g; s/SHA256_PLACEHOLDER/${SHA256}/g" "${RUNNER_TEMP}/loki-mode.rb.tpl" > "${RUNNER_TEMP}/loki-mode.rb"
+          # The description and caveats name only the agents with a "full" or "limited" conformance result file (scripts/adapter_list.py).
+          python3 scripts/adapter_list.py formula "${VERSION}" "${SHA256}" > "${RUNNER_TEMP}/loki-mode.rb"
           grep -q "sha256 \"${SHA256}\"" "${RUNNER_TEMP}/loki-mode.rb" || { echo "FATAL: formula render failed"; exit 1; }
           CURRENT_SHA=$(gh api repos/asklokesh/homebrew-tap/contents/Formula/loki-mode.rb --jq '.sha')
           CONTENT=$(base64 < "${RUNNER_TEMP}/loki-mode.rb" | tr -d '\n')
@@ -612,6 +595,63 @@ jobs:
             -f content="$CONTENT" \
             -f sha="$CURRENT_SHA"
           echo "Homebrew formula updated to v${VERSION}"
+
+  # The loki-seal plugin is published as the marketplace entry at packages/loki-seal (the root .claude-plugin/marketplace.json) and as a tarball on the GitHub
+  # release. A release whose plugin manifest is not at the release version, whose tarball cannot be attached or whose marketplace install does not
+  # land at the release version fails here (no continue-on-error): the plugin a person installs must be the one the release notes describe.
+  publish-plugin:
+    needs: release
+    if: needs.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          package-manager-cache: false
+          node-version: '22'
+
+      - name: The plugin manifest is at the release version
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          PLUGIN_VERSION="$(node -p "require('./packages/loki-seal/.claude-plugin/plugin.json').version")"
+          [ "$PLUGIN_VERSION" = "$VERSION" ] || { echo "FATAL: packages/loki-seal plugin.json is $PLUGIN_VERSION, the release is $VERSION"; exit 1; }
+
+      - name: Attach the plugin tarball to the GitHub release
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tar -czf "${RUNNER_TEMP}/loki-seal-${VERSION}.tgz" -C packages loki-seal
+          gh release upload "v${VERSION}" "${RUNNER_TEMP}/loki-seal-${VERSION}.tgz" --clobber
+
+      - name: Smoke - install the plugin from the marketplace and run it once
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          export CLAUDE_CONFIG_DIR="${RUNNER_TEMP}/claude-smoke"
+          mkdir -p "$CLAUDE_CONFIG_DIR"
+          npm install -g @anthropic-ai/claude-code
+          claude plugin marketplace add "${GITHUB_REPOSITORY}"
+          claude plugin install loki-seal@loki-mode
+          BIN="${CLAUDE_CONFIG_DIR}/plugins/cache/loki-mode/loki-seal/${VERSION}/bin/loki-seal.js"
+          [ -f "$BIN" ] || { echo "FATAL: the marketplace did not install loki-seal at ${VERSION}"; ls -R "${CLAUDE_CONFIG_DIR}/plugins/cache" || true; exit 1; }
+          REPO="${RUNNER_TEMP}/smoke-repo"
+          mkdir -p "$REPO"
+          git -C "$REPO" init -q
+          git -C "$REPO" -c user.name=smoke -c user.email=smoke@example.invalid commit -q --allow-empty -m init
+          printf '{"session_id":"smoke","cwd":"%s"}' "$REPO" | node "$BIN" start
+          printf '{"session_id":"smoke","cwd":"%s","stop_hook_active":false}' "$REPO" | node "$BIN" stop | grep -q 'loki-seal:'
 
   notify-slack:
     needs: release
