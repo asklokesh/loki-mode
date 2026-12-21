@@ -1,23 +1,34 @@
 #!/usr/bin/env bash
-# Workspaces: goal-driven repo selection (autonomy/lib/workspace.py affected), inferred ordering,
-# read-only checkouts for unselected repos, the selection recorded in integration.json, linked PR comments and the
-# summary line, the infer refactor, the loki.yaml schema key, and the CLI. Offline: three throwaway git repos
-# (acme/api, acme/web, acme/docs, plus acme/crm in the boundary case), a stub launcher and a fake gh on PATH.
-# Python drives the workspace functions with cfg dicts, so no YAML parser is needed.
+# Workspaces in TypeScript (loki-ts/src/workspace): goal-driven repo selection, inferred ordering, read-only checkouts for unselected repos, the
+# selection recorded in integration.json, linked PR comments and the summary line, the infer output, the loki.yaml schema key and the CLI. Offline:
+# throwaway git repos (acme/api, acme/web, acme/docs, plus acme/crm in the boundary case), a stub launcher and a fake gh on PATH. The legs are in
+# tests/min/fixtures/workspace.ts, which drives the workspace functions with config objects, so no YAML parser is involved.
+#
+# Capability list of the workspace path (from docs/WORKSPACES.md); every item has a leg here or a run, none is left to "it still works":
+#   a. config: the `workspaces:` block is validated against the schema and fails closed (a misspelled key names itself)      schema legs
+#   b. list, show, status, infer, affected, run: the CLI, usage and exit 2 for a missing goal or an unknown workspace        CLI legs
+#   c. `after` order, parallel start up to the concurrency, dependents of a failed repo SKIPPED, continue and report         run legs 1 to 3 below
+#   d. the repo that owns the issue ref gets the ref, the others a task text naming the ref and the sibling worktrees         task_for legs
+#   e. integration command once after all repos, LOKI_WS_DIR_* for every repo, timeout is a failure, per_stage gates layers  integration legs
+#   f. evidence in integration.json (heads, exit code, log hash, timing, selection) and a signed composite or the reason      evidence and seal legs
+#   g. exit codes: 0 all ok, 3 only budget stops, 1 otherwise, 2 usage                                                      exit-code legs
+#   h. `affected`: terms, word boundaries, fallback to every repo, issue owner, unscanned repos; pruning off by default       selection legs
+#   i. PR comments, linked PRs section, summary line; LOKI_WORKSPACE_COMMENT=0 turns it off                                    comment legs
+#   j. `plan: true` writes plan.json, an invalid plan falls back to the generic text and says why                              plan legs
+#   k. `loki start --workspace NAME <brief>` is the same runner from the primary command, combinable with --deploy            ship-front legs in delivery.sh
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
-#   1. goal_terms: drop the camel variant (words[0] + "".join(cap[1:]) in _variants): the terms, the selection and
-#      the ordering assertions fail.
-#   2. _term_regex: drop the trailing (?![a-z0-9]) lookahead: acme/crm is selected through customerIdentity.
-#   3. select_affected: return the empty selection instead of the fallback: the "add dark mode" assertion fails.
-#   4. select_affected: drop the issue owner inclusion: the issue-ref assertion fails.
-#   5. compose: skip merging infer_edges: web starts concurrently with api (web-early) and the order assertion fails.
-#   6. run_workspace: default `on` to True: the default-off run misses docs and gains a selection key.
-#   7. run_workspace: do not pass extra_dirs: the integration command cannot see LOKI_WS_DIR_ACME_DOCS (failed).
-#   8. workspace_comment.render: ignore links: the Linked PRs section is gone from every comment.
-#   9. infer_edges: drop the manifest branch: the infer golden assertion fails.
-#  10. schema: remove the affected key: the schema assertion fails.
-#  11. main: the affected subcommand writes under base_dir (or exits 0 for an unknown workspace): the CLI assertion fails.
+#   1. select.ts variants: drop the camel variant (words[0] + caps.slice(1)): the terms, the selection and the ordering assertions fail.
+#   2. select.ts termRegex: drop the trailing (?![a-z0-9]) lookahead: acme/crm is selected through customerIdentity.
+#   3. select.ts selectAffected: return the empty selection instead of the fallback: the "add dark mode" assertion fails.
+#   4. select.ts selectAffected: drop the issue owner inclusion: the issue-ref assertion fails.
+#   5. select.ts compose: skip merging the inferred edges: web starts concurrently with api (web-early) and the order assertion fails.
+#   6. run.ts runWorkspace: default `on` to true: the default-off run misses docs and gains a selection key.
+#   7. run.ts runWorkspace: do not pass extraDirs: the integration command cannot see LOKI_WS_DIR_ACME_DOCS (failed).
+#   8. comment.ts render: ignore links: the Linked PRs section is gone from every comment.
+#   9. select.ts inferEdges: drop the manifest branch: the infer golden assertion fails.
+#  10. config.ts validate: ignore additionalProperties false: the schema assertion fails.
+#  11. index.ts runWorkspaceCli: the affected subcommand writes under base_dir (or exits 0 for an unknown workspace): the CLI assertion fails.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 command -v git >/dev/null 2>&1 || { echo "workspace: git missing, skipped"; exit 0; }
@@ -46,11 +57,15 @@ mk crm 'src/id.ts:export const customerIdentity = 3'
 # stub launcher: records start order; api finishes slowly; web notes whether api was done when it started
 cat > "$T/launcher.sh" <<LEOF
 #!/usr/bin/env bash
+if [ -n "\${LOKI_WORKSPACE_PLAN_OUT:-}" ]; then [ -n "\${WS_PLAN:-}" ] && printf '%s' "\$WS_PLAN" > "\$LOKI_WORKSPACE_PLAN_OUT"; exit 0; fi
 n="\$(basename "\$PWD")"
 echo "start \$n" >> "$T/calls"
+printf '%s\n' "task \$n: \$1" >> "$T/tasks"
+[ -n "\${WS_RECEIPT:-}" ] && { mkdir -p .loki/runs/r1; printf '{"run_id":"r1"}' > .loki/runs/r1/receipt.json; }
 case "\$n" in
-    *api) sleep 0.3; touch "$T/api.done" ;;
+    *api) sleep "\${WS_API_SLEEP:-0.3}"; touch "$T/api.done"; [ -n "\${WS_API_RC:-}" ] && exit "\$WS_API_RC" ;;
     *web) [ -f "$T/api.done" ] || echo "web-early" >> "$T/calls" ;;
+    *docs) [ -f "$T/api.done" ] && echo "docs-late" >> "$T/calls" ;;
 esac
 exit 0
 LEOF
@@ -79,145 +94,13 @@ chmod +x "$T/bin/gh"
 export PATH="$T/bin:$PATH"
 
 export T ROOT
-out="$(LOKI_WORKSPACE_VERIFY=/usr/bin/false LOKI_WORKSPACE_LAUNCHER="$T/launcher.sh" LOKI_WORKSPACE_COMMENT=1 \
-    python3 -I - <<'PYEOF' 2>&1
-import json, os, sys, io, contextlib
-T, ROOT = os.environ["T"], os.environ["ROOT"]
-sys.path.insert(0, os.path.join(ROOT, "autonomy", "lib"))
-import workspace
-
-R = os.path.join(T, "repos")
-def repo(n): return {"repo": "acme/" + n, "path": os.path.join(R, n)}
-def cfg(names, **extra):
-    d = {"repos": [repo(n) for n in names]}
-    d.update(extra)
-    return {"workspaces": {"shop": d}}
-def chk(desc, cond, detail=""):
-    print(("PASS: " if cond else "FAIL: ") + desc + ("" if cond else " (%s)" % (detail,)))
-def capture(fn, *a, **k):
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        rv = fn(*a, **k)
-    return rv, buf.getvalue()
-
-G = "rename customer id everywhere"
-t = workspace.goal_terms(G)
-need = ["customer_id", "customerId", "CustomerId", "customer-id", "CUSTOMER_ID", "customerID", "customerid"]
-chk("goal_terms yields the customer id variants and no single word", all(x in t for x in need) and "customer" not in t, t)
-chk("goal_terms ignores a goal of plain single words", workspace.goal_terms("add dark mode") == [] or "dark" not in workspace.goal_terms("add dark mode"), workspace.goal_terms("add dark mode"))
-chk("goal_terms takes explicit identifiers verbatim", "fooBar" in workspace.goal_terms("use fooBar here") and "tax_rate" in workspace.goal_terms("fix tax_rate"))
-chk("goal_terms is capped", len(workspace.goal_terms(" ".join("alpha%dx beta%dy gamma%dz" % (i, i, i) for i in range(30)))) <= 40)
-
-ws, _ = workspace.load_workspaces(cfg(["api", "web", "docs"]))
-w = ws["shop"]
-s = workspace.select_affected(w, G)
-chk("select_affected picks api and web, not docs", s["selected"] == ["acme/api", "acme/web"] and "acme/docs" in s["not_selected"] and s["not_selected"]["acme/docs"] == "no match", s)
-chk("api evidence starts at src/customer.ts:1", s["evidence"].get("acme/api", "").startswith("src/customer.ts:1"), s["evidence"])
-rc, js = capture(workspace.affected, "shop", ws, G, as_json=True)
-j = json.loads(js)
-truth = {"acme/api", "acme/web"}
-sel = set(j["selected"])
-chk("affected --json recall 1.0 precision 1.0 with an order key", rc == 0 and len(sel & truth) / len(truth) == 1.0 and len(sel & truth) / len(sel) == 1.0 and j["order"] == ["acme/api", "acme/web"], j)
-print("INFO: recall=%.1f precision=%.1f" % (len(sel & truth) / len(truth), len(sel & truth) / len(sel)))
-rc, txt = capture(workspace.affected, "shop", ws, G)
-chk("affected prints rows and the order line", rc == 0 and "acme/docs" in txt and "not selected (no match)" in txt and "order: acme/api -> acme/web" in txt, txt)
-
-ws4, _ = workspace.load_workspaces(cfg(["api", "web", "docs", "crm"]))
-s4 = workspace.select_affected(ws4["shop"], G)
-chk("customerIdentity does not match customerId (boundary)", "acme/crm" not in s4["selected"], s4)
-
-s5 = workspace.select_affected(w, "add dark mode")
-chk("no match falls back to every repo", s5["selected"] == ["acme/api", "acme/web", "acme/docs"] and s5["fallback"] == "no repo matched the goal; running every repo", s5)
-
-s6 = workspace.select_affected(w, "acme/docs#7")
-chk("issue-ref goal selects the owner plus the repos the issue text hits", s6["selected"] == ["acme/api", "acme/web", "acme/docs"] and s6["evidence"]["acme/docs"] == "issue owner", s6)
-os.environ["GH_ISSUE_FAIL"] = "1"
-s7, o7 = capture(workspace.select_affected, w, "acme/docs#7")
-chk("issue fetch failure still selects the owner and says so", "acme/docs" in s7["selected"] and "issue text unavailable" in o7, o7)
-del os.environ["GH_ISSUE_FAIL"]
-
-ws8, _ = workspace.load_workspaces(cfg(["api", "web"]))
-ws8["shop"]["repos"].append({"repo": "acme/ghost", "path": os.path.join(T, "nope")})
-s8 = workspace.select_affected(ws8["shop"], G)
-chk("a repo with no checkout is included unscanned", s8["selected"] == ["acme/api", "acme/web", "acme/ghost"] and "unscanned" in s8["evidence"]["acme/ghost"], s8)
-
-# golden: infer output unchanged by the refactor
-rc, inf = capture(workspace.infer, "shop", ws)
-chk("infer prints web after api with manifest evidence", rc == 0 and "acme/web" in inf and "acme/api" in inf and "manifest dependency" in inf, inf)
-print("INFER_BEGIN\n" + inf + "INFER_END")
-
-base = os.path.join(T, "base")
-def calls():
-    try: return open(os.path.join(T, "calls")).read().split("\n")
-    except OSError: return []
-def reset():
-    for f in ("calls", "api.done"):
-        try: os.unlink(os.path.join(T, f))
-        except OSError: pass
-def ev_of(path): return json.load(open(path))
-
-os.environ["LOKI_WORKSPACE_AFFECTED"] = "1"
-reset()
-(rc, evp), out = capture(workspace.run_workspace, "shop", G, ws, base_dir=base)
-c = calls()
-ev = ev_of(evp)
-chk("affected run starts api before web, no docs, no web-early", "start acme__api" in c and "start acme__web" in c and c.index("start acme__api") < c.index("start acme__web") and "web-early" not in c and not any("docs" in x for x in c), (c, out))
-chk("integration.json records the selection", ev.get("selection", {}).get("selected") == ["acme/api", "acme/web"], ev.get("selection"))
-del os.environ["LOKI_WORKSPACE_AFFECTED"]
-
-reset()
-(rc, evp), out = capture(workspace.run_workspace, "shop", G, ws, base_dir=base)
-c = calls()
-chk("default off: every repo starts and no selection key", any("docs" in x for x in c) and "selection" not in ev_of(evp), c)
-
-# integration sees unselected repos read-only
-wsi, _ = workspace.load_workspaces(cfg(["api", "web", "docs"], integration={"command": 'test -d "$LOKI_WS_DIR_ACME_DOCS"', "timeout_s": 30}))
-reset()
-(rc, evp), out = capture(workspace.run_workspace, "shop", G, wsi, base_dir=base, affected=True)
-chk("integration sees LOKI_WS_DIR for an unselected repo", ev_of(evp).get("status") == "passed", ev_of(evp))
-
-# linked PRs
-os.environ["GH_PRS"] = "1"
-reset()
-wsp, _ = workspace.load_workspaces(cfg(["api", "web", "docs"]))
-(rc, evp), out = capture(workspace.run_workspace, "shop", G, wsp, base_dir=base, affected=True)
-cm = {}
-for n in ("acme_api", "acme_web"):
-    try: cm[n] = open(os.path.join(T, "comments", n + ".md")).read()
-    except OSError: cm[n] = ""
-both = all("Linked PRs:" in v and "https://github.com/acme/api/pull/1" in v and "https://github.com/acme/web/pull/1" in v for v in cm.values())
-chk("each comment links both sibling PRs", both, cm)
-def line_of(body, r):
-    return next((l for l in body.split("\n") if l.startswith("- " + r + ": ")), "")
-chk("this PR marker sits on the commenting repo's own line", "(this PR)" in line_of(cm["acme_api"], "acme/api") and "(this PR)" not in line_of(cm["acme_api"], "acme/web"), cm["acme_api"])
-chk("draft marker on web", "(draft)" in line_of(cm["acme_api"], "acme/web"), cm["acme_api"])
-chk("summary line counts linked PRs", "linked PRs: 2 of 2 repos have an open PR (1 ready, 1 draft)" in out, out)
-del os.environ["GH_PRS"]
-
-# schema
-import loki_yaml
-sch = loki_yaml.load_schema()
-chk("schema accepts affected: true", not loki_yaml.validate({"workspaces": {"shop": {"repos": [], "affected": True}}}, sch))
-errs = loki_yaml.validate({"workspaces": {"shop": {"repos": [], "afected": True}}}, sch)
-chk("schema rejects a misspelled key and names it", errs and "afected" in str(errs), errs)
-
-# CLI
-workspace.load_workspaces = lambda cfg_=None: (ws, [])
-cwd = os.path.join(T, "cliwd"); os.makedirs(cwd); os.chdir(cwd)
-rc, js = capture(workspace.main, ["affected", "shop", "--json", G])
-chk("CLI affected --json exits 0 with an order key and writes no files", rc == 0 and "order" in json.loads(js) and os.listdir(cwd) == [], (rc, js, os.listdir(cwd)))
-rc, _ = capture(workspace.main, ["affected", "nope", "x"])
-chk("CLI affected on an unknown workspace exits 2", rc == 2, rc)
-rc, _ = capture(workspace.main, ["run", "shop"])
-chk("CLI run without a goal exits 2", rc == 2, rc)
-seen = {}
-_orig_run = workspace.run_workspace
-workspace.run_workspace = lambda name, ref, wss, **kw: (seen.update(kw, ref=ref) or (0, None))
-capture(workspace.main, ["run", "shop", "--affected", "x"])
-workspace.run_workspace = _orig_run
-chk("run has no --affected flag (selection is yaml or env only)", seen.get("affected") is None and seen.get("ref") == "--affected x", seen)
-PYEOF
-)"
+cat > "$T/argslauncher.sh" <<LEOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$T/args"
+exit 0
+LEOF
+chmod +x "$T/argslauncher.sh"
+out="$(LOKI_WORKSPACE_VERIFY=/usr/bin/false LOKI_WORKSPACE_LAUNCHER="$T/launcher.sh" LOKI_WORKSPACE_COMMENT=1 bun "$ROOT/tests/min/fixtures/workspace.ts" 2>&1)"
 while IFS= read -r l; do
     case "$l" in
         "PASS: "*) ok "${l#PASS: }" ;;
@@ -226,6 +109,25 @@ while IFS= read -r l; do
         Traceback*|*Error*) bad "python: $l" ;;
     esac
 done <<< "$out"
+# `loki start --workspace` and `loki workspace` through the real command with a loki.yaml (the YAML parser, the schema check, the runner and the stub launcher)
+PRJ="$T/proj"; mkdir -p "$PRJ"; git -C "$PRJ" init -q -b main && printf 'x\n' > "$PRJ/a" && git -C "$PRJ" add -A && git -C "$PRJ" commit -q -m init
+printf 'workspaces:\n  shop:\n    repos:\n      - {repo: acme/api, path: %s}\n      - {repo: acme/web, path: %s, after: [acme/api]}\n    integration: {command: "test -d \\"$LOKI_WS_DIR_ACME_API\\"", timeout_s: 30}\n' "$R/api" "$R/web" > "$PRJ/loki.yaml"
+[ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "workspace: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
+: > "$T/calls"
+e2e="$(cd "$PRJ" && LOKI_WORKSPACE_VERIFY=/usr/bin/false LOKI_WORKSPACE_LAUNCHER="$T/launcher.sh" bun "$ROOT/loki-ts/dist/loki.js" start --workspace shop "fix it now" 2>&1)"; rc=$?
+ev="$(ls -d "$PRJ"/.loki/workspaces/shop/*/ | head -1)integration.json"
+[ "$rc" = 0 ] && grep -q "workspace: acme/api running" <<< "$e2e" && grep -q "workspace: acme/web running" <<< "$e2e" && grep -q '"status": "passed"' "$ev" && ! grep -q web-early "$T/calls" \
+    && ok "start --workspace shop \"fix it now\" runs the loki.yaml workspace in order and exits 0 (integration passed)" || bad "start --workspace e2e: rc $rc $e2e"
+e2e="$(cd "$PRJ" && bun "$ROOT/loki-ts/dist/loki.js" workspace list 2>&1)"
+[ "$e2e" = "shop: acme/api, acme/web" ] && ok "loki workspace list reads the loki.yaml" || bad "workspace list: $e2e"
+e2e="$(cd "$PRJ" && bun "$ROOT/loki-ts/dist/loki.js" workspace status 2>&1)"
+grep -q "^shop 2" <<< "$e2e" && grep -q "acme/api  *ok" <<< "$e2e" && ok "loki workspace status lists the recorded run" || bad "workspace status: $e2e"
+printf 'workspaces:\n  shop:\n    repoz: []\n' > "$PRJ/loki.yaml"
+e2e="$(cd "$PRJ" && bun "$ROOT/loki-ts/dist/loki.js" workspace list 2>&1)"; rc=$?
+[ "$rc" = 2 ] && grep -q "workspaces.shop.repoz: unknown key" <<< "$e2e" && ok "a misspelled loki.yaml key exits 2 and names the key" || bad "workspace config error: rc $rc $e2e"
+e2e="$(cd "$PRJ" && bun "$ROOT/loki-ts/dist/loki.js" start --workspace shop 2>&1)"; rc=$?
+[ "$rc" = 2 ] && grep -q "needs a brief or an issue ref" <<< "$e2e" && ok "start --workspace NAME with no brief exits 2" || bad "start --workspace without brief: rc $rc $e2e"
+
 golden="$(printf '%s\n' "$out" | sed -n '/^INFER_BEGIN$/,/^INFER_END$/p' | sed '1d;$d')"
 want='workspace shop: suggested edges (print-only; copy into loki.yaml)
 acme/api

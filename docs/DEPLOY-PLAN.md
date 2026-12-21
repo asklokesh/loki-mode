@@ -1,5 +1,7 @@
 # DEPLOY-PLAN.md -- `loki deploy` (original design: advisory print-only; `--execute` now exists)
 
+**Where it runs (12.1).** `loki deploy` and the deploy step of `loki start --deploy` are TypeScript (`loki-ts/src/ship`); the bash deploy block and its `LOCK 7` (bash only) are gone. The text below describes behaviour, which was ported unchanged.
+
 **Current behavior (v11.7.0).** `loki deploy` still prints the deploy command by default and
 runs nothing. Loki deploys only behind `--execute` plus a VERIFIED, HEAD-anchored receipt, a
 clean tree, a destructive-op refusal and a policy permission (`.loki/policies.json`

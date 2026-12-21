@@ -2,8 +2,8 @@
 // one engine10 run, N attempts (--attempts), a spec run (--spec / --spec-first) or a preview
 // (--dry-run). bin/loki sends a start here only for --attempts 2..5, --spec, --dry-run, and the
 // calls autonomy/route.sh leaves to this command (--help, the --workspace/--deploy front end);
-// every other start is routed straight to engine10 by route.sh. --workspace and --deploy are
-// handed to the bash front end (autonomy/loki) unchanged.
+// every other start is routed straight to engine10 by route.sh. --workspace and --deploy run in
+// ship/front.ts: the build first, the workspace run, and the deploy as its own step after both.
 
 import { parseDurationS, TIME_FLAGS } from "../util/run_cap.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
@@ -14,7 +14,7 @@ import { basename, join, resolve } from "node:path";
 import type { ProviderName, SessionTier } from "../runner/types.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { tokenFreeEnv, safeGitRun } from "../util/safe_git.ts";
-import { REPO_ROOT } from "../util/paths.ts";
+import { hasFrontFlag } from "../ship/front.ts";
 import { SPEC_INLINE_MAX, specTaskText } from "../util/spec_file.ts";
 import { GENERIC_TIERS, ROLE_FLAG_ENV, rolePreview, roleSettings, VALID_TIERS } from "../util/claude_model.ts";
 import { applyCostProfile, COST_PROFILES, routerKeptNote } from "../util/cost_profile.ts";
@@ -146,7 +146,7 @@ export const START_USAGE =
   "                        [--workspace NAME | --deploy [--health-url URL [--health-match STR]] [--auto-rollback]\n" +
   "                                  [--destination preview|staging|production] [--canary] [--env-file FILE] [--domain HOST] [--github]]\n" +
   "  <spec> = a PRD path, an issue ref, or a one-line brief. Every spec runs on the Loki 10\n" +
-  "  engine; --workspace and --deploy go through the bash front end (autonomy/loki start).\n" +
+  "  engine; --workspace and --deploy can be combined: the deploy runs as its own step after the build, with its credentials held back from it.\n" +
   "  --workspace NAME  run the loki.yaml workspace NAME for the brief; --deploy deploys after the run through the gated loki deploy --execute\n" +
   "  --cost lean|off   opt-in cost profile (also LOKI_COST_PROFILE=lean): sets LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1 and LOKI_E10_SMALL_MAX_CHARS=1200 unless already set; recorded in .loki/cost-profile.json\n" +
   "  --haiku          opt in to Haiku for implement and fix (LOKI_ROUTER=auto, the lean levers, plus LOKI_COST_FIRST=1). A failed check climbs to Sonnet. Without it the model is the provider default, same as a raw session\n" +
@@ -500,17 +500,6 @@ export function textSpecPath(spec: string, cwd: string, env: NodeJS.ProcessEnv =
   return { path: resolve(out) };
 }
 
-/** FC-BINARY-SPEC-READ-AS-UTF8: the bash-diverted start (--workspace/--deploy) takes its spec as a positional arg; every .pdf/.docx arg is swapped for its extracted text path, so the bash front end (autonomy/loki start) never reads binary bytes. */
-export function textifyBashArgs(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv = process.env): { args: string[] } | { error: string } {
-  const out: string[] = [];
-  for (const a of args) {
-    const t = a.startsWith("-") ? null : textSpecPath(a, cwd, env);
-    if (t && "error" in t) return t;
-    out.push(t ? t.path : a);
-  }
-  return { args: out };
-}
-
 /** `loki internal spec-text <path>`: prints the text path for a .pdf/.docx (or the path itself for any other file), so non-TS readers (the MCP server) share this one extractor. Exit 2 with the error on stderr when it cannot be read as text. */
 export function runInternalSpecText(args: readonly string[], cwd: string = process.cwd(), env: NodeJS.ProcessEnv = process.env): number {
   const spec = args[0];
@@ -568,12 +557,6 @@ async function spawnEngine(cwd: string, argv: string[], env: NodeJS.ProcessEnv):
   });
 }
 
-/** PATH slice: --workspace / --deploy (and their --health-url / --auto-rollback modifiers) are bash-route orchestration. Alone they divert to autonomy/loki; with --attempts or --spec they fall through and are refused loudly. */
-export function isBashOnlyStart(args: readonly string[]): boolean {
-  if (hasAttemptsFlag(args) || hasSpecFlag(args)) return false;
-  return args.some((a) => a === "--workspace" || a.startsWith("--workspace=") || a === "--deploy");
-}
-
 /** TEN-DEPLOY-19: --health-url must be http(s) with a host and --domain a bare hostname; null when valid or absent (a missing value is left to the bash parser). */
 export function deployFlagError(args: readonly string[]): string | null {
   const val = (name: string): string | undefined => {
@@ -625,17 +608,6 @@ export function deployFlagError(args: readonly string[]): string | null {
   if (val("--health-match") !== undefined && health === undefined) return "start: --health-match requires --health-url\n";
   if (args.includes("--canary") && dest !== undefined && dest !== "production") return "start: --canary only applies to --destination production\n";
   return null;
-}
-
-const START_ENV_NAMES = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ", "CI", "NO_COLOR", "SSH_AUTH_SOCK", "LOKI_RUN_TMP"]);
-const START_ENV_PREFIXES = ["LOKI_", "LC_", "XDG_", "NODE_", "BUN_", "ANTHROPIC_", "CLAUDE_", "OPENAI_", "GEMINI_", "GOOGLE_", "OPENROUTER_", "OLLAMA_", "AWS_", "AZURE_", "GH_", "GITHUB_"];
-/** Scoped child env for the bash divert: an explicit allowlist (plan section 3), never the whole env plus unrelated secrets. */
-export function scopedStartEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (v !== undefined && (START_ENV_NAMES.has(k) || START_ENV_PREFIXES.some((p) => k.startsWith(p)))) out[k] = v;
-  }
-  return out;
 }
 
 /** TEN-UX-45: what `loki start --dry-run` prints; runs the real preflight (read-only: an uninitialised folder is reported, never git-initialised) and spends nothing. Returns the exit code. */
@@ -715,7 +687,8 @@ export async function runStart(args: readonly string[]): Promise<number> {
       return runVerifyPr(pr.argv);
     }
   }
-  if (isBashOnlyStart(args)) {
+  if (hasFrontFlag(args) && !hasAttemptsFlag(args) && !hasSpecFlag(args) && !args.includes("--help") && !args.includes("-h")) {
+    // --workspace and --deploy: the build, the workspace run and the deploy as its own step (ship/front.ts)
     if (args.includes("--dry-run")) {
       process.stderr.write("start: --dry-run is not supported with --workspace or --deploy\n");
       return 2;
@@ -725,14 +698,7 @@ export async function runStart(args: readonly string[]): Promise<number> {
       process.stderr.write(deployErr);
       return 2;
     }
-    const textual = textifyBashArgs(args, process.cwd(), process.env);
-    if ("error" in textual) { process.stderr.write(textual.error); return 2; }
-    const { spawn } = await import("node:child_process");
-    return await new Promise<number>((resolveExit) => {
-      const child = spawn("bash", [`${REPO_ROOT}/autonomy/loki`, "start", ...textual.args], { env: scopedStartEnv(process.env), stdio: "inherit" });
-      child.on("error", () => resolveExit(1));
-      child.on("close", (code) => resolveExit(code ?? 1));
-    });
+    return (await import("../ship/front.ts")).runFront(args);
   }
   { // a bare `loki start` (no spec) goes on with the newest stopped run before it asks for a spec
     const errs: string[] = [], probe = parseStartArgs(args, (e) => { errs.push(e); }, () => {}, () => {});

@@ -448,7 +448,10 @@ route_is "start <prd> runs engine10" "BUN: engine10 -- Add x.~" -- start prd.md
 route_is "start \"<task>\" --help shows the engine10 help" "BUN: engine10 fix the login bug --help~" -- start "fix the login bug" --help
 route_is "start owner/repo#N --help shows the engine10 help" "BUN: engine10 owner/repo#12 --help~" -- start owner/repo#12 --help
 route_is "start --help is the bash start help" "BASH: start --help~" -- start --help
-route_is "start --workspace stays with the front end" "BASH: start --workspace ws fix it now~" -- start --workspace ws "fix it now"
+route_is "start --workspace runs in the Bun start command" "BUN: start --workspace ws fix it now~" -- start --workspace ws "fix it now"
+route_is "start --deploy runs in the Bun start command, not in bash" "BUN: start --deploy fix it now --health-url http://x.test~" -- start --deploy "fix it now" --health-url http://x.test
+route_is "loki deploy runs in the Bun CLI" "BUN: deploy --help~" -- deploy --help
+route_is "loki workspace runs in the Bun CLI" "BUN: workspace list~" -- workspace list
 route_is "quick \"<task>\" runs engine10 without a PR" "BUN: engine10 --no-pr fix the bug~" -- quick "fix the bug"
 route_is "quick \"<task>\" --help shows the engine10 help" "BUN: engine10 --no-pr fix the bug --help~" -- quick "fix the bug" --help
 route_is "quick --help is the bash quick help" "BASH: quick --help~" -- quick --help
@@ -456,7 +459,7 @@ route_is "quick \"<task>\" --workspace goes to engine10 as given" "BUN: engine10
 SDKN="loki: LOKI_SDK_LOOP no longer selects a separate loop; the default engine is Loki 10 (engine10)."
 route_is "LOKI_SDK_LOOP=1 start <prd>: one-line notice, then engine10" "$SDKN~BUN: engine10 -- Add x.~" LOKI_SDK_LOOP=1 -- start prd.md
 route_is "LOKI_SDK_LOOP=true start --help: notice, then the bash start help" "$SDKN~BASH: start --help~" LOKI_SDK_LOOP=true -- start --help
-route_is "LOKI_SDK_LOOP=1 start --workspace: notice, then the front end" "$SDKN~BASH: start --workspace ws fix x~" LOKI_SDK_LOOP=1 -- start --workspace ws "fix x"
+route_is "LOKI_SDK_LOOP=1 start --workspace: notice, then the Bun start command" "$SDKN~BUN: start --workspace ws fix x~" LOKI_SDK_LOOP=1 -- start --workspace ws "fix x"
 route_is "LOKI_SDK_MODE=full start <prd>: no notice, engine10" "BUN: engine10 -- Add x.~" LOKI_SDK_MODE=full -- start prd.md
 route_is "LOKI_SDK_LOOP=1 quick: no notice (quick never had a separate loop)" "BUN: engine10 --no-pr fix the bug~" LOKI_SDK_LOOP=1 -- quick "fix the bug"
 head -c 100000 /dev/zero | tr '\0' 'a' > "$RR/cap.md"; head -c 100001 /dev/zero | tr '\0' 'a' > "$RR/big.md"

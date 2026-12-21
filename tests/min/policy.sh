@@ -709,27 +709,29 @@ has "S2: the wiki says run, spend and incident are evaluated on request only" "$
 grep -q 'token-budget' "$ROOT/wiki/Enterprise-Setup.md" && bad "nit: wiki/Enterprise-Setup.md still shows a token-budget entry no caller evaluates" || ok "nit: no token-budget example that nothing evaluates"
 
 # ---- 7. deploy refusal ----
+# The refusal is now the TypeScript gate (loki-ts/src/ship/gate.ts policyRefusal, `loki internal deploy-policy`); the base's bash function is the reference.
 fnx() { awk '/^_policy_root\(\) \{/,/^}/; /^_policy_files_present\(\) \{/,/^}/; /^_policy_checkjs\(\) \{/,/^}/; /^_policy_out_field\(\) \{/,/^}/; /^_policy_ctx\(\) \{/,/^}/; /^_deploy_policy_refusal\(\) \{/,/^}/' "$1"; }
-fnx "$ROOT/autonomy/loki" > "$T/deploy-new.sh"; fnx "$OLD/autonomy/loki" > "$T/deploy-old.sh"
-dep() { bash -c '. "$1"; SKILL_DIR="$2"; _deploy_policy_refusal "$3"' _ "$1" "${3:-$ROOT}" "$2" 2>/dev/null; } # dep <functions> <repo> [skill dir]
+fnx "$OLD/autonomy/loki" > "$T/deploy-old.sh"
+depts() { bun "$ROOT/loki-ts/src/cli.ts" internal deploy-policy "$1" 2>/dev/null; }
+dep() { if [ "$1" = ts ]; then depts "$2"; else bash -c '. "$1"; SKILL_DIR="$2"; _deploy_policy_refusal "$3"' _ "$1" "${3:-$ROOT}" "$2" 2>/dev/null; fi; } # dep <ts | old functions file> <repo> [skill dir]
 same=0; total=0
 for name in none propose execute operate prdeny prappr depallow badval badlevel broken yaml preexec mergename; do
     d="$T/fx/$name"; git -C "$d" init -q 2>/dev/null
-    n="$(dep "$T/deploy-new.sh" "$d")"; o="$(dep "$T/deploy-old.sh" "$d" "$OLD")"; total=$((total + 1))
+    n="$(dep ts "$d")"; o="$(dep "$T/deploy-old.sh" "$d" "$OLD")"; total=$((total + 1))
     # review S5: an approval refusal now ends with the decision id and the approve command; everything before it is unchanged
     case "$o" in "policy requires approval for deploy:"*) n="$(printf '%s' "$n" | sed -E 's/; decision [0-9a-f]{12}; record it with: loki policy approve [0-9a-f]{64}( \(a local approval .*\))?$//')" ;; esac
     if [ "$n" = "$o" ]; then same=$((same + 1)); else bad "deploy refusal for $name differs: new '$n' old '$o'"; fi
 done
 [ "$same" = "$total" ] && ok "deploy refusal text equals $BASE_SHA for all $total policy file shapes (an approval refusal adds only the decision id and approve command)"
-has "S5: a deploy that needs approval prints the decision id and the approve command" "$(dep "$T/deploy-new.sh" "$T/fx/yaml")" "; record it with: loki policy approve "
-has "G4: the deploy refusal says it too" "$(dep "$T/deploy-new.sh" "$T/fx/yaml")" "same-machine evidence"
+has "S5: a deploy that needs approval prints the decision id and the approve command" "$(dep ts "$T/fx/yaml")" "; record it with: loki policy approve "
+has "G4: the deploy refusal says it too" "$(dep ts "$T/fx/yaml")" "same-machine evidence"
 grep -q '"action":"deploy"' "$T/fx/depallow/.loki/policy/events.jsonl" 2>/dev/null && ! [ -e "$T/fx/none/.loki/policy" ] \
     && ok "deploy records its named decision; with no file nothing is recorded" || bad "deploy decision recording"
 DR="$(mkfx deployrule policies.json '{"rules":[{"name":"pay-deploys","action":"deploy","repo":"acme/*","result":"allow"}]}')"
 git -C "$DR" init -q; git -C "$DR" remote add origin https://github.com/acme/pay.git
-[ -z "$(dep "$T/deploy-new.sh" "$DR")" ] && ok "a matching scoped allow rule is explicit deploy permission" || bad "deploy rule: '$(dep "$T/deploy-new.sh" "$DR")'"
+[ -z "$(dep ts "$DR")" ] && ok "a matching scoped allow rule is explicit deploy permission" || bad "deploy rule: '$(dep ts "$DR")'"
 git -C "$DR" remote set-url origin https://github.com/other/pay.git
-has "a scoped deploy rule that does not match still needs explicit permission" "$(dep "$T/deploy-new.sh" "$DR")" "policy file sets no autonomy/actions.deploy for deploy"
+has "a scoped deploy rule that does not match still needs explicit permission" "$(dep ts "$DR")" "policy file sets no autonomy/actions.deploy for deploy"
 
 # ---- 8. engine10 PR gate ----
 cat > "$T/gate.ts" <<'EOF'
@@ -867,7 +869,7 @@ for where in "$WT" "$WT/sub/deeper"; do
     [ "$MRC" = 1 ] && [ "$(merges "$M")" = 0 ] && has "item 3: loki merge pr from $lab is refused by the main checkout's actions.merge deny" "$MOUT" "gate: policy (denied by actions.merge" || bad "item 3 merge from $lab: rc $MRC '$MOUT'"
     o="$(cd "$where" && SKILL_DIR="$ROOT" bash "$ROOT/autonomy/loki" policy check merge 2>&1)"; rc=$?
     [ "$rc" = 1 ] && has "item 3: loki policy check merge from $lab reads the main checkout's policy" "$o" "rule: actions.merge" || bad "item 3 policy check from $lab: rc $rc $o"
-    o="$(cd "$where" && dep "$T/deploy-new.sh" "$WT")" # deploy and the PR gate take the worktree top as their directory, as they do in a main checkout
+    o="$(cd "$where" && dep ts "$WT")" # deploy and the PR gate take the worktree top as their directory, as they do in a main checkout
     has "item 3: the deploy refusal run from $lab reads the main checkout's policy" "$o" "policy denied deploy: actions.deploy is deny"
     o="$(cd "$where" && bun "$T/gate.ts" "$ROOT" "$WT" run-wt 2>/dev/null)"
     has "item 3: the pull request gate from $lab is denied by the main checkout's actions.pr deny" "$o" '"deny":"PR not opened: policy denied (actions.pr is deny)"'
@@ -885,7 +887,7 @@ MOUT="$(cd "$WT" && PATH="$GHB:$PATH" GH_HEAD="$HEADA" GH_LOG="$M/gh.log" LOKI_M
 rm -f "$WT/.loki/policies.json"
 SP="$T/merge/subproj"; mkdir -p "$SP/app/.loki"; git -C "$SP" init -q; printf '%s' '{"actions":{"deploy":"deny","merge":"deny"}}' > "$SP/app/.loki/policies.json"
 chk "$SP/app" pre_deployment '{"action":"deploy"}'
-[ "$RC" = 1 ] && has "item 3: a subproject's own policies file (main worktree, not linked) is still read as before" "$(dep "$T/deploy-new.sh" "$SP/app")" "policy denied deploy: actions.deploy is deny" || bad "item 3 subproject: rc $RC $(field "$OUT" reason)"
+[ "$RC" = 1 ] && has "item 3: a subproject's own policies file (main worktree, not linked) is still read as before" "$(dep ts "$SP/app")" "policy denied deploy: actions.deploy is deny" || bad "item 3 subproject: rc $RC $(field "$OUT" reason)"
 
 
 # ---- 9. dead modules gone ----

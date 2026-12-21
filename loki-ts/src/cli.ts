@@ -273,6 +273,12 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  (exit 2 on a bad value). Driven by the issue dry-run.",
           "  delivery-record Put an executed deploy on its Change (deploy.recorded).",
           "                  Driven by loki deploy --execute when delivery.json is set.",
+          "  deploy-receipt  The receipt that authorizes deploying HEAD of a folder (exit 0),",
+          "                  the refusal reason (1) or nothing (2). Driven by loki github publish.",
+          "  deploy-tree-clean  Empty when the folder's working tree is clean, else why not.",
+          "                  Driven by loki github publish.",
+          "  deploy-policy   Empty when the policy file permits a deploy from the folder, else",
+          "                  the refusal. Driven by the policy test.",
           "  delivery-status The deploys of a Change or pull request. Driven by",
           "                  loki deploy status when delivery.json is set.",
           "",
@@ -336,6 +342,16 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         if (rest[1]) await recordPerformedDeploy(process.env.LOKI_E10_REPO_DIR ?? process.cwd(), rest[1]);
         return 0;
       }
+      if (subcmd === "deploy-receipt" || subcmd === "deploy-tree-clean" || subcmd === "deploy-policy") {
+        const g = await import("./ship/gate.ts");
+        const dir = rest[1] ?? ".";
+        if (subcmd === "deploy-tree-clean") { process.stdout.write(g.treeDirty(dir)); return 0; }
+        if (subcmd === "deploy-policy") { process.stdout.write(g.policyRefusal(dir)); return 0; }
+        const a = g.authorizingReceipt(dir);
+        if (a.kind === "ok") { process.stdout.write(a.path); return 0; }
+        if (a.kind === "refused") { process.stdout.write(a.reason); return 1; }
+        return 2;
+      }
       if (subcmd === "delivery-status") {
         const { runDeliveryStatus } = await import("./integrations/delivery.ts");
         return runDeliveryStatus(rest.slice(1));
@@ -377,6 +393,16 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     case "claim": { // ADR-0007: the issue claims on origin (list) and an explicit takeover
       const { runClaim } = await import("./commands/issues_run.ts");
       return runClaim(rest);
+    }
+
+    case "deploy": {
+      const { runDeploy } = await import("./ship/deploy.ts");
+      return runDeploy(rest);
+    }
+
+    case "workspace": {
+      const { runWorkspaceCli } = await import("./workspace/index.ts");
+      return runWorkspaceCli(rest);
     }
 
     case "verify-pr": {
