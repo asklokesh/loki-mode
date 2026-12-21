@@ -19,7 +19,7 @@ export type ControlAction = (typeof ACTIONS)[number];
 export const isAction = (v: string): v is ControlAction => (ACTIONS as readonly string[]).includes(v);
 
 /** A browser Origin, when present, must be this server's own host; a cross-site fetch is refused. Absent Origin (curl, the CLI, the extension host) is allowed. */
-export function sameOrigin(c: Context): boolean {
+export function sameOrigin(c: { req: { header: (n: string) => string | undefined } }): boolean {
   if (c.req.header("sec-fetch-site") === "cross-site") return false;
   const origin = c.req.header("origin");
   if (origin === undefined) return true;

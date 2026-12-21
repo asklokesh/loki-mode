@@ -35,7 +35,9 @@ function changeRunsMatch(q: ChangeQuery) {
 export function listChanges(db: Db, q: ChangeQuery) {
   const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.floor(q.limit!) : 50, 1), 200); // review N1: a fraction or junk never reaches SQL
   const offset = Math.min(Math.max(Number.parseInt(q.cursor ?? "0", 10) || 0, 0), 1_000_000_000); // opaque offset, as GET /v1/runs; clamped so SQLite never sees an out-of-range integer
-  const where = and(q.org !== undefined ? eq(changes.orgId, q.org) : undefined, q.repo ? eq(changes.repo, q.repo) : undefined, q.status ? eq(changes.status, q.status) : undefined,
+  // a Change with a run of another organisation (two forks, one issue) adds up both, so neither is shown it, as changeDetail
+  const own = q.org === undefined ? undefined : and(eq(changes.orgId, q.org), sql`not exists (select 1 from runs r where r.change_id = "changes"."change_id" and coalesce(r.org_id, '') != ${q.org})`);
+  const where = and(own, q.repo ? eq(changes.repo, q.repo) : undefined, q.status ? eq(changes.status, q.status) : undefined,
     q.since ? gte(changes.lastSeen, q.since) : undefined, q.until ? lt(changes.lastSeen, q.until) : undefined, changeRunsMatch(q));
   const total = db.select({ n: sql<number>`count(*)` }).from(changes).where(where).get()?.n ?? 0;
   const rows = db.select().from(changes).where(where).orderBy(desc(changes.lastSeen), asc(changes.changeId)).limit(limit).offset(offset).all();

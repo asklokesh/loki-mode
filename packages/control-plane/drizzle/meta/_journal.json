@@ -183,6 +183,13 @@
       "when": 1797893128165,
       "tag": "0025_spend_caps",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1797895633571,
+      "tag": "0026_identity_names",
+      "breakpoints": true
     }
   ]
 }

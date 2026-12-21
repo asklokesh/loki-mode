@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { and, eq, inArray, isNotNull, isNull, like, lt } from "drizzle-orm";
+import { secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts";
 import type { Db } from "./migrate.ts";
 import { apiTokens, identities, memberships, ssoProviders, teamMembers, teams, users } from "./schema.ts";
 import { createToken, removeMembership, setMembership, TenancyError, USER_ID, type CreatedToken } from "./tenancy.ts";
@@ -54,7 +55,7 @@ export function setProvider(db: Db, orgId: string, b: ProviderIn, at = new Date(
     row.issuer = address("issuer", text(b.issuer));
     row.clientId = text(b.client_id) || refuse("client_id is required");
     row.secretRef = text(b.client_secret) || null;
-    if (row.secretRef && !/^(env:[A-Za-z_][A-Za-z0-9_]*|file:\/.+)$/.test(row.secretRef)) refuse("client_secret names where the secret is, env:NAME or file:/path, never the secret itself");
+    const no = row.secretRef && secretPlaceRefusal(row.secretRef); if (no) refuse(`client_secret: ${no}`);
   } else {
     row.issuer = text(b.issuer) || refuse("issuer (the identity provider's entity id) is required");
     row.ssoUrl = address("sso_url", text(b.sso_url));
@@ -64,6 +65,12 @@ export function setProvider(db: Db, orgId: string, b: ProviderIn, at = new Date(
   }
   db.insert(ssoProviders).values(row).onConflictDoUpdate({ target: ssoProviders.orgId, set: row }).run();
   return getProvider(db, orgId)!;
+}
+/** Why a setting may not name this place for a secret, or null. A variable must read as a secret by its name: that is how Loki keeps it from the model
+ *  sessions of runs this Hub starts, which inherit its environment (credential_env.ts). */
+export function secretPlaceRefusal(ref: string): string | null {
+  if (!/^(env:[A-Za-z_][A-Za-z0-9_]*|file:\/.+)$/.test(ref)) return "name where the secret is, env:NAME or file:/path, never the secret itself";
+  return ref.startsWith("env:") && !secretShapedName(ref.slice(4), undefined) ? `${ref.slice(4)} does not read as a secret, so Loki would pass it on to model sessions; give the variable a name that ends in _SECRET, _TOKEN or _KEY` : null;
 }
 /** The client secret itself, read where the settings say it is, at the moment it is needed. */
 export function readSecret(ref: string | null, env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -101,10 +108,32 @@ function endMembership(db: Db, orgId: string, userId: string, at: Date): void {
 /** True once the organisation has given its provider a token to keep people with: then only people the provider added may sign in. */
 export const isProvisioned = (db: Db, orgId: string): boolean => !!db.select({ i: apiTokens.id }).from(apiTokens).where(and(eq(apiTokens.orgId, orgId), eq(apiTokens.role, "provisioner"), isNull(apiTokens.revokedAt))).limit(1).get();
 
-/** Adds or renames a person, without touching what they are allowed to do. */
-export function saveUser(db: Db, u: { id: string; email?: string | null; name?: string | null }, at: Date): void {
-  const row = { id: u.id, email: u.email?.slice(0, 200) ?? null, name: u.name?.slice(0, 120) ?? null };
-  db.insert(users).values({ ...row, createdAt: at.toISOString() }).onConflictDoUpdate({ target: users.id, set: { ...(row.email ? { email: row.email } : {}), ...(row.name ? { name: row.name } : { id: row.id }) } }).run();
+/** Makes sure the person exists. What a provider calls them is that organisation's own (identities), so no organisation reads or renames another's people. */
+function knowUser(db: Db, id: string, at: Date): void {
+  db.insert(users).values({ id, email: null, name: null, createdAt: at.toISOString() }).onConflictDoNothing().run();
+}
+const calledBy = (u: { email?: string | null; name?: string | null }) => ({ ...(u.email ? { email: u.email.slice(0, 200) } : {}), ...(u.name ? { name: u.name.slice(0, 120) } : {}) });
+
+// ---- Members an admin or the Hub's owner keeps ----
+/** Gives a role, and lets back in a person who was removed. */
+export function giveRole(db: Db, o: { orgId: string; userId: string; role: string; at?: Date }): void {
+  setMembership(db, o);
+  db.update(identities).set({ active: 1 }).where(and(eq(identities.orgId, o.orgId), eq(identities.userId, o.userId))).run();
+}
+/** Removes a member and keeps them out: signing in again gives no access until somebody gives a role, or the provider adds them again. */
+export function dropMember(db: Db, o: { orgId: string; userId: string; at?: Date }): boolean {
+  return db.transaction((t) => {
+    const tx = t as unknown as Db, stamp = (o.at ?? new Date()).toISOString();
+    if (!removeMembership(tx, o)) return false;
+    const out = { orgId: o.orgId, userId: o.userId, active: 0, updatedAt: stamp };
+    tx.insert(identities).values({ ...out, subject: null, externalId: null, createdAt: stamp }).onConflictDoUpdate({ target: [identities.orgId, identities.userId], set: out }).run();
+    return true;
+  });
+}
+/** True when the person is this organisation's already, or nobody's: an admin gives a role to no other organisation's person. */
+export function mayTakeIn(db: Db, orgId: string, userId: string): boolean {
+  const held = [...db.select({ o: memberships.orgId }).from(memberships).where(eq(memberships.userId, userId)).all(), ...db.select({ o: identities.orgId }).from(identities).where(eq(identities.userId, userId)).all()];
+  return held.length === 0 || held.some((h) => h.o === orgId);
 }
 
 export interface Assertion { subject: string; email: string; name: string | null; groups: string[] }
@@ -119,12 +148,12 @@ export function signIn(db: Db, orgId: string, who: Assertion, at = new Date()): 
     if (!USER_ID.test(userId)) refuse("the identity provider sent no usable email address");
     const row = known ?? tx.select().from(identities).where(and(eq(identities.orgId, orgId), eq(identities.userId, userId))).get();
     if (!row && isProvisioned(tx, orgId)) refuse(`${userId} has not been given access by the identity provider`);
-    if (row && row.active !== 1) refuse(`${userId} has been deactivated by the identity provider`);
+    if (row && row.active !== 1) refuse(`${userId} no longer has access to this organisation`);
     if (row?.subject && row.subject !== subject) refuse(`${userId} already signs in with another account of the identity provider`);
     if (!row && roleNow(tx, orgId, userId) === "owner") refuse(`${userId} is an owner of this organisation; an owner's sign-in is linked by the Hub's owner`);
-    saveUser(tx, { id: userId, email: who.email, name: who.name }, at);
-    if (row) tx.update(identities).set({ subject, updatedAt: stamp }).where(and(eq(identities.orgId, orgId), eq(identities.userId, userId))).run();
-    else tx.insert(identities).values({ orgId, userId, subject, externalId: null, active: 1, createdAt: stamp, updatedAt: stamp }).run();
+    knowUser(tx, userId, at);
+    if (row) tx.update(identities).set({ subject, updatedAt: stamp, ...calledBy(who) }).where(and(eq(identities.orgId, orgId), eq(identities.userId, userId))).run();
+    else tx.insert(identities).values({ orgId, userId, subject, externalId: null, active: 1, createdAt: stamp, updatedAt: stamp, ...calledBy(who) }).run();
     const role = settleRole(tx, orgId, userId, [...new Set([...who.groups, ...groupsOf(tx, orgId, userId)])]);
     if (!role) return { userId, role, session: null }; // kept: a person whose groups give nothing any more has just lost the access they had
     tx.delete(apiTokens).where(and(eq(apiTokens.orgId, orgId), eq(apiTokens.userId, userId), like(apiTokens.name, "signin-%"), isNotNull(apiTokens.expiresAt), lt(apiTokens.expiresAt, stamp))).run();
@@ -137,8 +166,8 @@ export function signIn(db: Db, orgId: string, who: Assertion, at = new Date()): 
 // ---- Members the provider keeps (SCIM) ----
 export interface Person { userId: string; externalId: string | null; active: boolean; email: string | null; name: string | null; createdAt: string; updatedAt: string }
 export function listPeople(db: Db, orgId: string): Person[] {
-  return db.select().from(identities).leftJoin(users, eq(users.id, identities.userId)).where(eq(identities.orgId, orgId)).orderBy(identities.userId).all()
-    .map((r) => ({ userId: r.identities.userId, externalId: r.identities.externalId, active: r.identities.active === 1, email: r.users?.email ?? null, name: r.users?.name ?? null, createdAt: r.identities.createdAt, updatedAt: r.identities.updatedAt }));
+  return db.select().from(identities).where(eq(identities.orgId, orgId)).orderBy(identities.userId).all()
+    .map((r) => ({ userId: r.userId, externalId: r.externalId, active: r.active === 1, email: r.email, name: r.name, createdAt: r.createdAt, updatedAt: r.updatedAt }));
 }
 export const getPerson = (db: Db, orgId: string, userId: string): Person | null => listPeople(db, orgId).find((p) => p.userId === userId) ?? null;
 /** Adds or changes one member. active false ends their access at once (membership and every token); true gives it back with the role of their groups. */
@@ -147,8 +176,8 @@ export function putPerson(db: Db, orgId: string, p: { userId: string; externalId
   db.transaction((t) => {
     const tx = t as unknown as Db, stamp = at.toISOString(), was = tx.select().from(identities).where(and(eq(identities.orgId, orgId), eq(identities.userId, p.userId))).get();
     if (!was && roleNow(tx, orgId, p.userId) === "owner") refuse(`${p.userId} is an owner of this organisation and is not the identity provider's to keep`);
-    saveUser(tx, { id: p.userId, email: p.email ?? null, name: p.name ?? null }, at);
-    const row = { orgId, userId: p.userId, externalId: p.externalId === undefined ? was?.externalId ?? null : p.externalId, active: p.active ? 1 : 0, updatedAt: stamp };
+    knowUser(tx, p.userId, at);
+    const row = { orgId, userId: p.userId, externalId: p.externalId === undefined ? was?.externalId ?? null : p.externalId, active: p.active ? 1 : 0, updatedAt: stamp, ...calledBy(p) };
     if (was) tx.update(identities).set(row).where(and(eq(identities.orgId, orgId), eq(identities.userId, p.userId))).run();
     else tx.insert(identities).values({ ...row, subject: null, createdAt: stamp }).run();
     if (p.active) settleRole(tx, orgId, p.userId);

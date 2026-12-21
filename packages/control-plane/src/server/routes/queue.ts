@@ -21,6 +21,7 @@ import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import type { RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
+import { sameOrigin } from "./session_control.ts";
 import { checkMany, runFlags, type RunOpts } from "../spawn.ts";
 import { resolveRepo } from "../repos.ts";
 import { loadEvents } from "../runs.ts";
@@ -180,8 +181,11 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
   if (o.org && (!repo || tenantOf(dbOf(sqlite), repo) !== o.org)) return { status: 403, body: { error: `this token may start work only for organisation ${o.org}'s repositories`, code: "repo_not_in_org" } };
   if (repo === undefined) return bad("repo must be owner/repo or null");
-  const request = b.request === undefined ? {} : b.request;
-  if (request === null || typeof request !== "object" || Array.isArray(request)) return bad("request must be a JSON object");
+  if (b.request !== undefined && (b.request === null || typeof b.request !== "object" || Array.isArray(b.request))) return bad("request must be a JSON object");
+  const request: Record<string, unknown> = { ...(b.request as Record<string, unknown> | undefined) }, asking = currentActor();
+  // #862: the signed-in person who asked, said by the Hub and never by the request; the worker's run is theirs, so it counts toward their spend cap
+  delete request.by;
+  if (asking?.kind === "user" && asking.userId) request.by = asking.userId;
   const sk = secretKey(request);
   if (sk) return bad(`request field '${sk}' looks like a credential or a reply address; the queue never stores one`, "secret_refused");
   const requestText = JSON.stringify(request);
@@ -251,11 +255,11 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     // review M3: the dedupe key is the caller's idempotency key for one item. It is remembered for finished items too, for as long as the row is
     // kept (LOKI_QUEUE_RETENTION_DAYS), so a replayed enqueue of an item that already ran answers with that item and creates nothing.
     if (key) {
-      const have = sqlite.query("select * from queue_items where dedupe_key = ? order by rowid desc limit 1").get(key) as Row | null;
+      const have = sqlite.query("select * from queue_items where dedupe_key = ? order by rowid desc limit 1").get(key) as (Row & { org_id: string | null }) | null;
       if (have) {
         out = have.kind === kind && have.ref === ref && have.repo === repo
           ? { status: 200, body: { item: itemOut(have), deduped: true } }
-          : { status: 409, body: { error: "an item already holds this dedupe_key with a different kind, ref or repo", code: "dedupe_conflict", item: itemOut(have) } };
+          : { status: 409, body: { error: "an item already holds this dedupe_key with a different kind, ref or repo", code: "dedupe_conflict", ...(o.org && have.org_id !== o.org ? {} : { item: itemOut(have) }) } }; // another organisation's item is not shown
         return;
       }
     }
@@ -486,14 +490,14 @@ export function queueGuard(ctx: RouteCtx, what: string) {
   if (!ctx.queue || !ctx.sqlite) return null;
   // Mounted as /v1/start is (review M1): on a loopback bind only loopback requests (the socket peer and the Host) from a loopback page or a
   // non-browser client, and a JSON body on every POST, so no web page open on this machine can queue work. On any other bind only with the owner
-  // token (the bearer guard enforces it) and never from a browser (an Origin header is refused); with no token the queue is not mounted at all.
+  // token or a scoped one (the bearer guard enforces it), from no page but this Hub's own; with no token the queue is not mounted at all.
   const loopback = ctx.act === ctx.app;
   if (!loopback && !ctx.token) { process.stderr.write(`loki-control: the ${what} ${what === "work queue" ? "is" : "routes are"} not mounted: a non-loopback bind needs LOKI_CONTROL_TOKEN\n`); return null; }
   const app = loopback ? ctx.act : ctx.app;
   const refusal = (c: GuardC): string | null => {
     if (loopback && (!ctx.peerIsLoopback(c as never) || !isLoopbackHost(c.req.header("host")))) return "loopback requests only";
     const origin = c.req.header("origin");
-    if (loopback ? !originOk(origin) : origin !== undefined) return "origin not allowed";
+    if (loopback ? !originOk(origin) : !sameOrigin(c)) return "origin not allowed";
     if (c.req.method === "POST" && !(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return "content-type must be application/json";
     return null;
   };

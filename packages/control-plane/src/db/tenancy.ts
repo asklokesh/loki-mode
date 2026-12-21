@@ -8,10 +8,10 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { getProvider, removeProvider, setProvider } from "./people.ts";
+import { dropMember, getProvider, giveRole, removeProvider, setProvider } from "./people.ts";
 import { listCaps, setCap } from "./caps.ts";
 import { getRetention, RETENTION_KINDS, setRetention } from "./prune.ts";
-import { actions, apiTokens, askThreads, audit, campaigns, changes, memberships, orgs, projectRepos, projects, queueItems, runs, teamMembers, teamRepos, teams, users } from "./schema.ts";
+import { actions, apiTokens, askThreads, audit, campaigns, changes, identities, memberships, orgs, projectRepos, projects, queueItems, runs, teamMembers, teamRepos, teams, users } from "./schema.ts";
 
 /** Tenancy is on unless LOKI_TENANCY turns it off (server and CLI). Off: only the owner token is answered and `loki control tenancy` refuses to write. */
 // Exactly the values autonomy/loki _loki_tenancy_on reads as off, so the two never disagree.
@@ -110,8 +110,8 @@ export function removeMembership(db: Db, o: { orgId: string; userId: string; at?
   return db.delete(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, o.userId))).returning().all().length > 0;
 }
 export const listMembers = (db: Db, orgId: string) =>
-  db.select({ user_id: memberships.userId, role: memberships.role, email: users.email, name: users.name }).from(memberships)
-    .leftJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.orgId, orgId)).orderBy(memberships.userId).all();
+  db.select({ user_id: memberships.userId, role: memberships.role, email: sql<string | null>`coalesce(${identities.email}, ${users.email})`, name: sql<string | null>`coalesce(${identities.name}, ${users.name})` }).from(memberships)
+    .leftJoin(users, eq(users.id, memberships.userId)).leftJoin(identities, and(eq(identities.orgId, memberships.orgId), eq(identities.userId, memberships.userId))).where(eq(memberships.orgId, orgId)).orderBy(memberships.userId).all();
 
 /** Puts repositories (owner/repo) into a project of an organisation, creating the project when needed. */
 export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; projectName?: string; repos: string[]; at?: Date }): void {
@@ -316,12 +316,12 @@ export function tokenScopesNow(db: Db, tokenId: string, at: Date = new Date()): 
   return stored.filter((s): s is Scope => isScope(s) && ROLE_SCOPES[role].includes(s));
 }
 
-/** Organisations and projects from the store, in the workspace.json shape, or null when the store holds none. The owner's tenant is not listed: it
- *  has no repositories of its own, it holds what no other organisation does. */
+/** Organisations and projects from the store, in the workspace.json shape, or null when the store holds none beside the owner's. The owner's tenant is
+ *  listed only once it has projects of its own; without them it just holds what no other organisation does. */
 export function storeWorkspaceOrgs(db: Db): { id: string; name: string; projects: { id: string; name: string; repos: string[] }[] }[] | null {
-  const os = db.select().from(orgs).where(eq(orgs.owner, 0)).orderBy(orgs.id).all();
-  if (os.length === 0) return null;
-  const ps = db.select().from(projects).orderBy(projects.orgId, projects.id).all(), rs = db.select().from(projectRepos).orderBy(projectRepos.repo).all();
+  const all = db.select().from(orgs).orderBy(orgs.id).all();
+  if (!all.some((o) => o.owner === 0)) return null;
+  const ps = db.select().from(projects).orderBy(projects.orgId, projects.id).all(), os = all.filter((o) => o.owner === 0 || ps.some((p) => p.orgId === o.id)), rs = db.select().from(projectRepos).orderBy(projectRepos.repo).all();
   return os.map((o) => ({ id: o.id, name: o.name, projects: ps.filter((p) => p.orgId === o.id).map((p) => ({ id: p.id, name: p.name, repos: rs.filter((r) => r.orgId === o.id && r.projectId === p.id).map((r) => r.repo) })) }));
 }
 /** The organisation whose projects hold this owner/repo (case-insensitive), or null. */
@@ -481,7 +481,7 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
     switch (`${group ?? ""} ${verb ?? ""}`) {
       case "org create": if (!pos[0]) break; createOrg(db, { id: pos[0], name: opt(rest, "--name"), at }); io.out(`Created organisation ${pos[0]}\n`); return 0;
       case "org list": {
-        const ws = storeWorkspaceOrgs(db) ?? [], own = db.select().from(orgs).where(eq(orgs.owner, 1)).get();
+        const own = db.select().from(orgs).where(eq(orgs.owner, 1)).get(), ws = (storeWorkspaceOrgs(db) ?? []).filter((o) => o.id !== own?.id);
         if (own) io.out(`${own.id}  ${own.name}  yours: every record no other organisation holds\n`);
         io.out(ws.length ? ws.map((o) => `${o.id}  ${o.name}  ${o.projects.length} project(s)\n`).join("") : own ? "" : "(no organisations)\n");
         return 0;
@@ -519,8 +519,8 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
       }
       case "user create": if (!pos[0]) break; createUser(db, { id: pos[0], email: opt(rest, "--email"), name: opt(rest, "--name"), at }); io.out(`Created user ${pos[0]}\n`); return 0;
       case "user list": { const us = db.select().from(users).orderBy(users.id).all(); io.out(us.length ? us.map((u) => `${u.id}${u.email ? `  ${u.email}` : ""}\n`).join("") : "(no users)\n"); return 0; }
-      case "member add": { const role = opt(rest, "--role"); if (!pos[0] || !pos[1] || !role) break; setMembership(db, { orgId: pos[0], userId: pos[1], role, at }); io.out(`${pos[1]} is ${role} of ${pos[0]}\n`); return 0; }
-      case "member remove": if (!pos[0] || !pos[1]) break; if (!removeMembership(db, { orgId: pos[0], userId: pos[1] })) { io.err(`loki tenancy: ${pos[1]} is not a member of ${pos[0]}\n`); return 1; } io.out(`Removed ${pos[1]} from ${pos[0]}\n`); return 0;
+      case "member add": { const role = opt(rest, "--role"); if (!pos[0] || !pos[1] || !role) break; giveRole(db, { orgId: pos[0], userId: pos[1], role, at }); io.out(`${pos[1]} is ${role} of ${pos[0]}\n`); return 0; }
+      case "member remove": if (!pos[0] || !pos[1]) break; if (!dropMember(db, { orgId: pos[0], userId: pos[1], at })) { io.err(`loki tenancy: ${pos[1]} is not a member of ${pos[0]}\n`); return 1; } io.out(`Removed ${pos[1]} from ${pos[0]}\n`); return 0;
       case "member list": { if (!pos[0]) break; const ms = listMembers(db, pos[0]); io.out(ms.length ? ms.map((m) => `${m.user_id}  ${m.role}\n`).join("") : "(no members)\n"); return 0; }
       case "sign-in set": {
         const [org, kind] = pos, cert = opt(rest, "--idp-cert"); if (!org || !kind) break;

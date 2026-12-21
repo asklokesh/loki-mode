@@ -23,7 +23,7 @@ How the stream delivers: at least once and in order within each kind of record. 
 any answer but a 2xx is tried again after 5 seconds, then after growing pauses of at most an hour, and nothing later of that kind is sent before it. A batch sent
 again has the same `x-loki-delivery` header. `x-loki-signature` is `sha256=` and the HMAC-SHA256 of the body with your key; with `--auth-header` the key goes in that
 header instead. Syslog is RFC 5424 over TCP or TLS, facility 13, one message per record with its length before it; a collector never answers, so what it
-drops after taking it is not sent again. Every text passes the redactor, and the key is read from where you say at each send, never stored. The Hub sends every
+drops after taking it is not sent again. Every text passes the redactor, and the key is read from where you say at each send, never stored; a variable that holds it needs a name that reads as a secret (`_SECRET`, `_TOKEN` or `_KEY`). The Hub sends every
 few seconds while it runs; `loki audit stream list` says when the last batch was taken and why one was not.
 
 The records themselves are described in [audit-logging.md](audit-logging.md).

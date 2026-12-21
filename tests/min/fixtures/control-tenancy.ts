@@ -669,6 +669,18 @@ await leg("workspace: switch off reads only workspace.json; on, the store's orga
   ok(ten.storeWorkspaceOrgs(t.db)!.some((o: { id: string }) => o.id === "beta"), "an org the save does not list is kept");
   off.close(); onEmpty.close();
 });
+await leg("workspace: a grouping saved under the owner's own organisation is still shown once other organisations exist, and is listed once", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), own = ten.ownerOrg(u.db), file = readFileSync(join(T, "workspace.json"), "utf8"); ten.createOrg(u.db, { id: "acme" });
+  const orgs = [{ id: "acme", name: "Acme", projects: [] }, { id: own, name: "Mine", projects: [{ id: "p", name: "P", repos: ["me/x"] }] }], put = await call(u, "PUT", "/v1/workspace", { tok: OWNER, body: { account: { name: "me" }, orgs } });
+  eq([put.status, (put.json.orgs as { id: string; projects: { repos: string[] }[] }[]).map((o) => [o.id, o.projects.flatMap((p) => p.repos)])], [200, [["acme", []], [own, ["me/x"]]]], "saved and shown");
+  let said = ""; ten.runTenancyCommand(u.db, ["org", "list"], { out: (x: string) => { said += x; }, err: () => {} }); eq(said.split("\n").filter((l) => l.startsWith(`${own} `)).length, 1, said); writeFileSync(join(T, "workspace.json"), file); u.close();
+});
+await leg("two organisations with a fork of one repository work on one issue: neither is shown the Change that adds up both", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), tk2 = tenants(u.db);
+  for (const [s, r, repo] of [["fa", "f1", "acme/api"], ["fb", "f2", "beta/web"], ["fb", "f3", "beta/web"]] as const) await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: s, run_id: r, events: [{ ...started(r, repo), data: { origin_repo: repo, issue_ref: r === "f3" ? "up/api#6" : "up/api#5", provider: "claude", model: "haiku" } }] } });
+  const list = async (tok: string) => ((await call(u, "GET", "/v1/changes", { tok })).json.changes as { request_ref: string; run_count: number }[]).map((c) => [c.request_ref, c.run_count]);
+  eq([await list(tk2.alice.token), await list(tk2.bob.token), (await list(OWNER)).length], [[], [["up/api#6", 1]], 2], "changes"); u.close();
+});
 await leg("fail open: with the switch on, a store whose tenancy tables cannot be read or written leaves the owner's workspace working from the file", async () => {
   const u = mk({ token: OWNER, tenancy: true }); tenants(u.db);
   u.db.$client.exec("drop table project_repos");

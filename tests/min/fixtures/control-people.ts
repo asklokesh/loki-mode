@@ -6,7 +6,9 @@
 // Plants (each alone, its leg red, then restored): sso.ts take() without the cookie check (another browser); sso.ts take() leaving the row (used
 // twice); sso.ts expectedNonce dropped (a token of another sign-in); sso.ts validateInResponseTo never (an answer nobody asked for); people.ts signIn
 // without the active check, and without the provisioned check; people.ts settleRole ignoring owner; auth.ts org:provision on viewer; queue.ts enqueue
-// without the organisation check.
+// without the organisation check. Second reading: people.ts listPeople reading users again (unknown to another); sso.ts without mayTakeIn; people.ts dropMember
+// without the identities row (stays out); queue.ts refusal without sameOrigin, without request.by, with the other organisation's item shown; sso.ts
+// email_verified compared with === false; people.ts secretPlaceRefusal without the name rule.
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -22,7 +24,7 @@ const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JS
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const OWNER = "people-suite-owner", b64 = (v: unknown): string => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
 const SECRET = randomBytes(16).toString("hex"); // made for this run
-process.env.PEOPLE_SUITE_CLIENT = SECRET;
+process.env.PEOPLE_SUITE_SECRET = SECRET;
 
 // ---- the Hub, served for real so redirects and cookies are a browser's ----
 let n = 0;
@@ -70,7 +72,7 @@ const idpServer = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
   return new Response("no", { status: 404 });
 } });
 idp.url = `http://127.0.0.1:${idpServer.port}`;
-const oidcOn = (h: Hub, org: string, more: Record<string, unknown> = {}) => api(h, "PUT", `/v1/org/sign-in?org=${org}`, OWNER, { kind: "oidc", issuer: idp.url, client_id: "hub", client_secret: "env:PEOPLE_SUITE_CLIENT", base_url: h.url, default_role: "viewer", ...more });
+const oidcOn = (h: Hub, org: string, more: Record<string, unknown> = {}) => api(h, "PUT", `/v1/org/sign-in?org=${org}`, OWNER, { kind: "oidc", issuer: idp.url, client_id: "hub", client_secret: "env:PEOPLE_SUITE_SECRET", base_url: h.url, default_role: "viewer", ...more });
 /** One whole sign-in: the Hub, the provider, the Hub. */
 async function oidcIn(h: Hub, claims: Record<string, unknown>, o: { org?: string; to?: string; browser?: Browser } = {}) {
   idp.claims = claims;
@@ -104,10 +106,10 @@ await leg("OIDC: an answer is refused when it was used before, comes to another 
   const b = new Browser(), at = await fetch((await b.go(`${h.url}/auth/login`)).headers.get("location")!, { redirect: "manual" }), back = at.headers.get("location")!, calls = idp.tokenCalls;
   eq([(await new Browser().go(back)).status, (await s.browser.go(back)).status, idp.tokenCalls], [400, 400, calls], "another browser, with no cookie and with its own: the provider is not even asked"); eq((await b.go(back)).status, 200, "the browser that started it");
   const refused = async (claims: Record<string, unknown>, w: string) => { const r = await oidcIn(h, claims); eq([r.status, r.token], [401, ""], w); };
-  await refused({ ...good, nonce: "of-another-sign-in" }, "nonce"); await refused({ ...good, aud: "another-client" }, "audience"); await refused({ ...good, iss: "https://elsewhere.example" }, "issuer"); await refused({ ...good, email_verified: false }, "unverified address"); await refused({ sub: "u-2" }, "no address");
+  await refused({ ...good, nonce: "of-another-sign-in" }, "nonce"); await refused({ ...good, aud: "another-client" }, "audience"); await refused({ ...good, iss: "https://elsewhere.example" }, "issuer"); await refused({ ...good, email_verified: false }, "unverified address"); await refused({ ...good, email_verified: "false" }, "unverified address, said as a word"); await refused({ sub: "u-2" }, "no address");
   idp.signWith = other.privateKey; try { await refused(good, "another key"); } finally { idp.signWith = key.privateKey; }
   await refused({ sub: "u-9", email: "mia@acme.example" }, "the address of someone who signs in with another account");
-  eq(audits(h, "sign_in").filter((x) => x.result === "refused").length, 7, "each refusal is in the audit list"); h.stop();
+  eq(audits(h, "sign_in").filter((x) => x.result === "refused").length, 8, "each refusal is in the audit list"); h.stop();
 });
 await leg("the sign-in reaches only its own organisation: an admin there reads and changes nothing of another, and cannot touch the provider's settings or an owner", async () => {
   const h = hub(); ORG(h); await oidcOn(h, "acme", { default_role: "admin" });
@@ -120,6 +122,34 @@ await leg("the sign-in reaches only its own organisation: an admin there reads a
   eq([(await api(h, "PUT", "/v1/org/members/bo", a.token, { role: "viewer" })).status, (await api(h, "DELETE", "/v1/org/members/bo", a.token)).status, (await api(h, "PUT", "/v1/org/members/root@acme.example", a.token, { role: "owner" })).status], [400, 400, 400], "owners");
   ten.createUser(h.db, { id: "cy" }); eq((await api(h, "PUT", "/v1/org/members/cy", a.token, { role: "operator" })).json, { ok: true, org: "acme", user: "cy", role: "operator" }, "gives a role");
   eq(audits(h, "member.set").map((x) => [x.actor, x.target, x.result]), [["user:root@acme.example@acme", "bo", "refused"], ["user:root@acme.example@acme", "root@acme.example", "refused"], ["user:root@acme.example@acme", "cy", "ok"]], "each under the person who did it"); h.stop();
+});
+await leg("a person of one organisation is unknown to another: its provider neither reads nor renames them, and its admin cannot take them in", async () => {
+  const h = hub(); ORG(h); const mk = (org: string, name: string, role: string) => ten.createToken(h.db, { orgId: org, name, role }).token as string, a = mk("acme", "okta", "provisioner"), b = mk("beta", "okta", "provisioner"), adm = mk("acme", "adm", "admin");
+  await api(h, "POST", "/scim/v2/Users", b, { userName: "bob@beta.example", displayName: "Bob Private", emails: [{ value: "bob@home.example", primary: true }] });
+  const own = async () => { const x = (await api(h, "GET", "/scim/v2/Users/bob@beta.example", b)).json; return [x.displayName, x.emails[0].value]; };
+  eq([(await api(h, "PUT", "/v1/org/members/bob@beta.example", adm, { role: "viewer" })).json.error, (await api(h, "PUT", "/v1/org/members/nobody@x.example", adm, { role: "viewer" })).json.error], ["no user bob@beta.example", "no user nobody@x.example"], "the same answer as for a name nobody has");
+  const seen = await api(h, "POST", "/scim/v2/Users", a, { userName: "bob@beta.example" }); eq([seen.status, seen.text.includes("Bob Private"), seen.text.includes("home.example")], [201, false, false], "acme's provider adds the same address and learns nothing");
+  await api(h, "PATCH", "/scim/v2/Users/bob@beta.example", a, { Operations: [{ op: "replace", path: "displayName", value: "Renamed" }] }); eq(await own(), ["Bob Private", "bob@home.example"], "beta's person keeps their name");
+  eq([ten.listMembers(h.db, "acme"), ten.listMembers(h.db, "beta")].map((ms: { user_id: string; name: string }[]) => ms.find((m) => m.user_id === "bob@beta.example")?.name), ["Renamed", "Bob Private"], "each member list has its own"); h.stop();
+});
+await leg("a person an admin removes stays out: signing in again gives nothing until somebody gives a role", async () => {
+  const h = hub(); ORG(h); await oidcOn(h, "acme"); const adm = ten.createToken(h.db, { orgId: "acme", name: "adm", role: "admin" }).token as string, mia = { sub: "u-1", email: "mia@acme.example" };
+  const s = await oidcIn(h, mia); ok(s.token, "in"); eq((await api(h, "DELETE", "/v1/org/members/mia@acme.example", adm)).status, 200, "removed");
+  eq([(await api(h, "GET", "/v1/whoami", s.token)).status, (await oidcIn(h, mia)).status, ten.listMembers(h.db, "acme").length], [401, 401, 0], "out, and still out after a new sign-in");
+  eq((await api(h, "PUT", "/v1/org/members/mia@acme.example", adm, { role: "member" })).status, 200, "given back"); const again = await oidcIn(h, mia); eq((await api(h, "GET", "/v1/whoami", again.token)).json.role, "member", "with the role the admin gave");
+  let said = ""; const io = { out: (x: string) => { said += x; }, err: (x: string) => { said += x; } }; eq([ten.runTenancyCommand(h.db, ["member", "remove", "acme", "mia@acme.example"], io), (await oidcIn(h, mia)).status], [0, 401], `the command does the same: ${said}`); h.stop();
+});
+await leg("the Hub's own page starts and cancels work for an operator, another site's page does not; the work is theirs, whoever's machine runs it, and nobody can say it is somebody else's", async () => {
+  const h = hub({ queue: true }); ORG(h); await oidcOn(h, "acme", { group_roles: { devs: "operator" } }); const op = (await oidcIn(h, { sub: "o", email: "op@acme.example", groups: ["devs"] })).token;
+  const from = async (origin: string, path: string, body: unknown) => { const r = await fetch(`${h.url}${path}`, { method: "POST", headers: { authorization: `Bearer ${op}`, "content-type": "application/json", origin }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json() as any }; };
+  const mine = await from(h.url, "/v1/start", { target: "acme/api#7" }); eq([mine.status, (await from("https://evil.example", "/v1/start", { target: "acme/api#8" })).status], [200, 403], "start");
+  const { itemStartFlags } = await import(join(ROOT, "loki-ts/src/commands/queue.ts")), item = (await api(h, "GET", `/v1/queue/items/${mine.json.item_id}`, op)).json.item;
+  eq([item.request.by, (await itemStartFlags(item.request)).env.LOKI_ACTOR, (await itemStartFlags({ ...item.request, budget: "5" })).env.LOKI_ACTOR], ["op@acme.example", "op@acme.example", "op@acme.example"], "the worker's run is recorded, and held to a cap, under the person who asked");
+  const intake = (org: string) => ten.createToken(h.db, { orgId: org, name: "in", role: "intake" }).token as string, ia = intake("acme"), ib = intake("beta"), add = (tok: string, ref: string, key: string) => api(h, "POST", "/v1/queue/items", tok, { kind: "start", ref, repo: ref.split("#")[0], dedupe_key: key, request: { by: "op@acme.example" } });
+  eq((await add(ib, "beta/web#1", "k1")).json.item.request, {}, "a request cannot name a person");
+  const clash = await add(ia, "acme/api#1", "k1"); eq([clash.status, clash.text.includes("beta/web")], [409, false], "a key another organisation used: refused without showing its item");
+  await add(ia, "acme/api#2", "k2"); eq((await add(ia, "acme/api#3", "k2")).json.item.ref, "acme/api#2", "its own item is shown");
+  eq([(await from("https://evil.example", `/v1/queue/items/${mine.json.item_id}/cancel`, {})).status, (await from(h.url, `/v1/queue/items/${mine.json.item_id}/cancel`, {})).status], [403, 200], "cancel"); h.stop();
 });
 await leg("operators start and cancel work of their organisation's repositories on a Hub that hands work out; viewers cannot, and nobody can on a loopback Hub, where a start is a process of its machine", async () => {
   const h = hub({ queue: true }); ORG(h); await oidcOn(h, "acme", { group_roles: { devs: "operator" } });
@@ -202,7 +232,7 @@ await leg("SCIM: its token opens nothing else, no other token opens it, it reach
 });
 await leg("the settings refuse a secret, a plain-http address of another machine, a role nobody may be given, and settings that would let nobody in; loki control tenancy sign-in does the same", async () => {
   const h = hub(); ORG(h);
-  for (const [bad, why] of [[{ client_secret: "s3cr3t-itself" }, /never the secret itself/], [{ issuer: "http://idp.example" }, /must be https/], [{ base_url: "http://hub.example" }, /must be https/], [{ default_role: "owner" }, /must be one of/], [{ group_roles: { g: "worker" } }, /group_roles/], [{ default_role: "none" }, /nobody could sign in/], [{ client_id: "" }, /client_id is required/]] as const) { const r = await oidcOn(h, "acme", bad); ok(r.status === 400 && why.test(r.json.error), `${JSON.stringify(bad)}: ${r.status} ${r.text}`); }
+  for (const [bad, why] of [[{ client_secret: "s3cr3t-itself" }, /never the secret itself/], [{ client_secret: "env:HUB_OIDC_CLIENT" }, /does not read as a secret/], [{ issuer: "http://idp.example" }, /must be https/], [{ base_url: "http://hub.example" }, /must be https/], [{ default_role: "owner" }, /must be one of/], [{ group_roles: { g: "worker" } }, /group_roles/], [{ default_role: "none" }, /nobody could sign in/], [{ client_id: "" }, /client_id is required/]] as const) { const r = await oidcOn(h, "acme", bad); ok(r.status === 400 && why.test(r.json.error), `${JSON.stringify(bad)}: ${r.status} ${r.text}`); }
   eq((await api(h, "GET", "/v1/org/sign-in?org=acme", OWNER)).json.provider, null, "nothing was saved"); eq((await fetch(`${h.url}/auth/login`)).status, 404, "no sign-in page");
   let said = ""; const run = (...a: string[]) => { said = ""; return ten.runTenancyCommand(h.db, a, { out: (x: string) => { said += x; }, err: (x: string) => { said += x; } }); };
   eq(run("sign-in", "set", "acme", "saml", "--issuer", "https://idp.example/entity", "--sso-url", "https://idp.example/sso", "--idp-cert", crt, "--base-url", "https://hub.example.com/", "--default-role", "none", "--group-role", "Hub Admins=admin", "--group-role", "Devs=operator"), 0, `set: ${said}`);

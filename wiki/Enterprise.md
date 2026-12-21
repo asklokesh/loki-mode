@@ -27,7 +27,7 @@ Loki Mode includes an enterprise layer (since v5.51.0) for organizations that ne
 
 ### Security
 
-**[Authentication](../docs/authentication.md)** and **[Authorization](../docs/authorization.md)** -- The owner token (`LOKI_CONTROL_TOKEN`), sign-in through an identity provider, organisations, roles (owner, admin, operator, member, viewer) and scoped API tokens on the Control Plane. OIDC login, SCIM and per-team permissions are not implemented. Hash-chained audit logging detects corruption and truncation; it is NOT tamper-proof against an adversary with write access to the log (see `docs/AUDIT-CHAIN-THREAT-MODEL.md`).
+**[Authentication](../docs/authentication.md)** and **[Authorization](../docs/authorization.md)** -- The owner token (`LOKI_CONTROL_TOKEN`), sign-in through an identity provider, organisations, roles (owner, admin, operator, member, viewer) and scoped API tokens on the Control Plane. Per-team permissions are not implemented. Hash-chained audit logging detects corruption and truncation; it is NOT tamper-proof against an adversary with write access to the log (see `docs/AUDIT-CHAIN-THREAT-MODEL.md`).
 
 ## Feature Overview
 

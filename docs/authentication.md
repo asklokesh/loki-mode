@@ -116,10 +116,13 @@ loki enterprise sign-in show main
 ```
 
 - The client secret is never stored. The settings hold where it is, `env:NAME` (in the Hub's own environment) or `file:/path`, and it is read at each
-  sign-in.
+  sign-in. The variable's name must read as a secret (end it in `_SECRET`, `_TOKEN` or `_KEY`): Loki keeps such variables from model sessions.
 - The role comes from the person's groups (`--group-role`, the strongest one counts), else from `--default-role`. `--default-role none` refuses everyone who
   is in none of those groups. The groups are read from the `groups` claim or attribute; `--group-claim` names another. With no `--group-role` the
   role an admin gave stays. An owner is made only by the Hub's owner and is never changed by a provider.
+- A person an admin removes stays out: signing in again gives nothing until somebody gives them a role, or the provider adds them again over SCIM. An admin
+  can give a role to people of their own organisation and to people of none; someone of another organisation is added by the Hub's owner.
+- Behind a proxy, pass the browser's `Host` header on: the Hub takes a start or a cancel only from its own page.
 - A person is known by the provider's own id for them from their first sign-in on. An email address the provider says is not verified is refused.
 - Every sign-in and every refusal, with its reason, is in the audit list. Signing out (`DELETE /v1/session`) ends that session at once.
 - `--base-url` must be https, except on this machine.
@@ -132,11 +135,12 @@ groups, and someone it deactivates or removes is out at once. Users and groups a
 
 - `loki enterprise retention <org> --runs 90 --events 30 --audit 365`: for how many days each kind of record is kept, counted from a run's last event.
   Everything is kept until this is set. A finished run's log (`events`) goes whole while its row stays. The Hub applies it once an hour and writes one
-  audit row for each prune.
+  audit row for each prune. A run with no recorded end is never removed this way, however old; `loki control prune` removes it.
 - `loki enterprise cap <org> --person mia --usd 200` and `--project owner/repo --usd 1000`: what may be spent in a calendar month (UTC). `*` holds each
   person or project without a cap of its own. A run asks before it spends: it is told when it is near (80 percent, `--warn` changes that) and may spend what
   is left; at the cap it does not start and one line says why. Loki sets no limit of its own. The figure is what the runs' sessions cost at API prices; a run
-  without a price is named, not guessed. A Hub that does not answer never stops a run.
+  without a price is named, not guessed. A Hub that does not answer never stops a run. A person is held under the name their runs record: `LOKI_ACTOR`, else
+  the GitHub login, else the git name; work a signed-in person starts from the Hub is recorded under the name they sign in with.
 
 The same settings are at `/v1/org/retention`, `/v1/org/caps`, `/v1/org/sign-in` and `/v1/org/members/<person>`.
 

@@ -11,9 +11,9 @@ import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
-import { getProvider, providerOrgs, readSecret, removeProvider, setProvider, signIn, type Assertion, type Provider, type ProviderIn } from "../../db/people.ts";
+import { dropMember, getProvider, giveRole, mayTakeIn, providerOrgs, readSecret, removeProvider, setProvider, signIn, type Assertion, type Provider, type ProviderIn } from "../../db/people.ts";
 import { ssoRequests } from "../../db/schema.ts";
-import { ownerOrg, removeMembership, setMembership, TenancyError } from "../../db/tenancy.ts";
+import { ownerOrg, TenancyError } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
 import { checkCaps, listCaps, setCap } from "../../db/caps.ts";
@@ -54,7 +54,8 @@ async function oidcAnswer(p: Provider, url: URL, started: Started, state: string
   const claims = tokens.claims()!;
   // some providers put the address in the user info only
   const info: Record<string, unknown> = claims.email === undefined ? { ...await oidc.fetchUserInfo(config, tokens.access_token, claims.sub), ...claims } : claims;
-  if (info.email_verified === false) throw new TenancyError("the identity provider says this email address is not verified");
+  // some providers send the word, not the value
+  if (String(info.email_verified) === "false") throw new TenancyError("the identity provider says this email address is not verified");
   return { subject: claims.sub, email: textOf(info.email) ?? "", name: textOf(info.name), groups: listOf(info[p.groupClaim]) };
 }
 
@@ -124,14 +125,15 @@ export function mount(ctx: RouteCtx): void {
   const ownersOnly = (org: string, user: string, role: string | null): void => {
     const a = currentActor(), now = ctx.sqlite!.query("select role from memberships where org_id = ? and user_id = ?").get(org, user) as { role: string } | null;
     if (a && a.kind !== "owner" && (role === "owner" || now?.role === "owner")) throw new TenancyError("only the Hub's owner makes or changes an owner");
+    if (a && a.kind !== "owner" && !mayTakeIn(db, org, user)) throw new TenancyError(`no user ${user}`); // another organisation's person, answered as one nobody knows
   };
   app.put("/v1/org/members/:user", async (c) => {
     const b = await json(c), org = orgAsked(c), user = c.req.param("user"), role = typeof b?.role === "string" ? b.role : "";
-    return change(c, "member.set", org, user, () => { ownersOnly(org, user, role); setMembership(db, { orgId: org, userId: user, role }); return { user, role }; });
+    return change(c, "member.set", org, user, () => { ownersOnly(org, user, role); giveRole(db, { orgId: org, userId: user, role }); return { user, role }; });
   });
   app.delete("/v1/org/members/:user", (c) => {
     const org = orgAsked(c), user = c.req.param("user");
-    return change(c, "member.remove", org, user, () => { ownersOnly(org, user, null); if (!removeMembership(db, { orgId: org, userId: user })) throw new TenancyError(`${user} is not a member of ${org}`); });
+    return change(c, "member.remove", org, user, () => { ownersOnly(org, user, null); if (!dropMember(db, { orgId: org, userId: user })) throw new TenancyError(`${user} is not a member of ${org}`); });
   });
   // ---- spend caps (#862) ----
   app.get("/v1/org/caps", (c) => { const org = orgAsked(c); return c.json({ org, ...listCaps(db, org) }); });

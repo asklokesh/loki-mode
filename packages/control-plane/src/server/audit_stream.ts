@@ -9,7 +9,7 @@ import { connect as tcp, type Socket } from "node:net";
 import { hostname } from "node:os";
 import { connect as tls } from "node:tls";
 import type { Database } from "bun:sqlite";
-import { readSecret } from "../db/people.ts";
+import { readSecret, secretPlaceRefusal } from "../db/people.ts";
 import { TenancyError } from "../db/tenancy.ts";
 import { SOURCES, type AuditRecord, type Mark } from "./audit_export.ts";
 
@@ -32,7 +32,7 @@ export function putSink(sqlite: Database, id: string, b: SinkIn, now = new Date(
   if (u.protocol.startsWith("syslog") && !u.port) refuse("a syslog address needs its port, for example syslog+tls://logs.example.com:6514");
   if (org && !sqlite.query("select 1 x from orgs where id = ?").get(org)) refuse(`no organisation ${org}`);
   const secret = typeof b.secret === "string" && b.secret ? b.secret : null, header = typeof b.auth_header === "string" && b.auth_header ? b.auth_header : null;
-  if (secret && !/^(env:[A-Za-z_][A-Za-z0-9_]*|file:\/.+)$/.test(secret)) refuse("the secret is named, env:NAME or file:/path, never given itself");
+  const no = secret && secretPlaceRefusal(secret); if (no) refuse(`secret: ${no}`);
   if (header && (!secret || !/^[A-Za-z0-9-]{1,64}$/.test(header))) refuse("an auth header needs a header name and a secret");
   const since = b.since === undefined ? now.toISOString() : typeof b.since === "string" && !Number.isNaN(Date.parse(b.since)) ? new Date(Date.parse(b.since)).toISOString() : refuse("since must be an ISO date");
   const had = sqlite.query("select marks from audit_sinks where id = ?").get(id) as { marks: string } | null; // changed settings go on from where the stream was, unless a time is given

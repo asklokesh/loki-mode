@@ -92,7 +92,7 @@ it. The pod runs non-root with a read-only root filesystem
 and no Kubernetes API token. Organisations are on by default; `queue=true`
 sets `LOKI_QUEUE=control`. Model provider keys (`ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, and the rest) are refused in `secretKeys`
-and `extraEnv`: the Hub pod holds none. Keep `replicas: 1`.
+and `extraEnv`: the Hub pod holds none. Keep `replicas: 1` on the file store.
 
 The `deploy/helm/autonomi` chart is the other option: it runs the Control Plane
 together with workers from the full `loki-mode` image.

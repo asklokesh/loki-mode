@@ -362,7 +362,7 @@ export const ssoRequests = sqliteTable("sso_requests", {
   data: text("data").notNull(),
   expiresAt: text("expires_at").notNull(),
 });
-// What the identity provider calls a member: subject (issuer and its own id, set at the first sign-in), external_id (SCIM), active (SCIM; 0: may not sign in).
+// What the identity provider calls a member: subject (issuer and its own id, set at the first sign-in), external_id (SCIM), active (SCIM, or an admin who removed them; 0: may not sign in).
 export const identities = sqliteTable("identities", {
   orgId: text("org_id").notNull(),
   userId: text("user_id").notNull(),
@@ -371,6 +371,8 @@ export const identities = sqliteTable("identities", {
   active: integer("active").notNull().default(1),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
+  email: text("email"), // what this organisation's provider calls the person: kept here, never in users, which every organisation shares
+  name: text("name"),
 }, (t) => [primaryKey({ columns: [t.orgId, t.userId] }), uniqueIndex("identities_subject").on(t.orgId, t.subject)]);
 
 // A user token (user_id set: its scopes are capped by that user's role in the org) or a service token (user_id null: role set, capped by it).
