@@ -32,7 +32,7 @@ import { REPO_ROOT } from "./paths.ts";
 import { actorOf, policyWords, type Actor } from "./run_identity.ts"; import { runIsolation } from "../providers/claude_flags.ts";
 import { getVersion } from "../version.ts";
 import { resolveClaudeModel } from "./claude_model.ts";
-import type { EventEnvelope, PushRefusal, Verdict } from "../engine10/types.ts";
+import { LABEL_DEFINITION_VERSION, type EventEnvelope, type PushRefusal, type Verdict } from "../engine10/types.ts"; import { adapterIdentity } from "../runner/providers.ts";
 
 /** Receipt field (A04): the operator intent revisions this run consumed. Omitted when none so other receipts stay byte-stable. */
 export function intentRevisionsBlock(revs: readonly IntentRevision[] | undefined): { intent_revisions?: { rev: number; source: string | null; actor: string | null; sha: string }[] } {
@@ -638,14 +638,20 @@ export function policyFile(repoDir: string, env: NodeJS.ProcessEnv = process.env
 /** Who a run acts for and what it runs under, as it really is, on run.started, run.resumed and the receipt: the person and how they are known, the policy
  *  file in force (its sha256, or that none was set), and what confines its sessions (claude_flags.ts runIsolation, read from the environment they are
  *  started with). `loki answer` resumes the blocked run itself, and its run.resumed event carries the answer and answer_sha256. */
-export interface RanUnder { actor: string | null; actor_proof: Actor["proof"]; policy_revision: string | null; policy: string; isolation: string; network: string; push: string; budget?: "unmetered" /* only budget_cap.ts budgetStart sets it (LOKI_BUDGET_OFFLINE=1) */ }
-export function ranUnder(repoDir: string, provider: string, env: NodeJS.ProcessEnv = process.env): RanUnder {
+export interface RanUnder { actor: string | null; actor_proof: Actor["proof"]; policy_revision: string | null; policy: string; isolation: string; network: string; push: string;
+  /** #898: what built the run and where its code was sent. isolation_tier is `isolation` under the name the statement uses; endpoint is a host, or "unknown". */
+  adapter: string; adapter_version: string; model: string; endpoint: string; isolation_tier: string; label_definition_version: number;
+  budget?: "unmetered" /* only budget_cap.ts budgetStart sets it (LOKI_BUDGET_OFFLINE=1) */ }
+export function ranUnder(repoDir: string, provider: string, env: NodeJS.ProcessEnv = process.env, model = "unknown"): RanUnder {
   const pf = policyFile(repoDir, env);
   let policy: string | null = null;
   if (pf) { try { policy = createHash("sha256").update(readFileSync(pf)).digest("hex"); } catch { /* unreadable: leave null */ } }
   const a = actorOf(repoDir, policy, env), i = runIsolation({ ...env, LOKI_PROVIDER: provider });
-  return { actor: a.who, actor_proof: a.proof, policy_revision: policy, policy: policyWords(policy), isolation: i.isolation, network: i.network, push: i.push, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" as const } : {}) };
+  return { actor: a.who, actor_proof: a.proof, policy_revision: policy, policy: policyWords(policy), isolation: i.isolation, network: i.network, push: i.push, ...adapterIdentity(provider, env), model, isolation_tier: i.isolation, label_definition_version: LABEL_DEFINITION_VERSION, ...(env.LOKI_E10_BUDGET_UNMETERED === "1" ? { budget: "unmetered" as const } : {}) };
 }
+/** The same facts as the line a run prints when it starts. */
+export const identityLine = (r: Pick<RanUnder, "adapter" | "adapter_version" | "model" | "endpoint" | "label_definition_version">): string =>
+  `adapter: ${r.adapter} ${r.adapter_version}; model: ${r.model}; endpoint: ${r.endpoint}; label definition: version ${r.label_definition_version}`;
 export const STATUS_MARKER = "<!-- loki-status -->";
 /** P12-19 (D06): the Control Plane page for one run, `<base>/#/runs/<sourceId>/<runId>`. null unless base is an http(s) url. */
 export function controlRunLink(base: string | null | undefined, repoDir: string, runId: string): string | null {

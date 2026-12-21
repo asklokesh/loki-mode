@@ -192,6 +192,9 @@ export interface EventEnvelope<D extends Record<string, unknown> = Record<string
   stage: StageName | (string & {}) | null;
   data: D;
 }
+/** The definition of the labels a record was written under (docs/PROOF-PASSPORT.md, "What the labels mean"). Every receipt and statement carries it, and a
+ *  count of labels is never carried from one version to another. */
+export const LABEL_DEFINITION_VERSION = 1;
 export type Verdict = "VERIFIED" | "PARTIAL" | "ALREADY_SATISFIED" | "SPEC_CONFLICT" | "FAILED";
 export type ImplementExit = "done" | "already_done" | "spec_conflict" | "killed" | "external" | "incomplete"; // incomplete: S1b, the final text had no finish line after the resumes
 export interface StageResult {

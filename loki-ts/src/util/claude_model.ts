@@ -89,6 +89,16 @@ export function claudeEffortLevels(model: string): string[] | null {
  * Context window (tokens) the catalog records for a Claude model (providers.claude.models[].context_window), looked up by id or alias.
  * Null when the model is unknown, the catalog is unreadable, or the entry records no window, so a caller never acts on a guess.
  */
+/** The agent version each adapter last passed the conformance suite on (agent_pins), by adapter name; the sandbox image installs the same versions. */
+export function agentPins(): Record<string, string> {
+  try {
+    const path = process.env["LOKI_MODEL_CATALOG"] || resolve(REPO_ROOT, "providers/model_catalog.json");
+    const providers = JSON.parse(readFileSync(path, "utf8")).providers as Record<string, { agent_pins?: Record<string, string> }>;
+    return Object.assign({}, ...Object.values(providers).map((p) => p.agent_pins ?? {}));
+  } catch {
+    return {};
+  }
+}
 /** The model ids one provider's catalog entry lists, in catalog order; [] when it cannot be read. */
 export function catalogModelIds(provider: string): string[] {
   try {

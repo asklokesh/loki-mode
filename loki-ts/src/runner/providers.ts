@@ -47,6 +47,7 @@ import { createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTime
 import { credentialStorePaths, untrackedSecretFiles } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { getVersion } from "../version.ts";
+import { sessionBinaryVersion } from "../commands/doctor.ts";
 import { fenceEnabled, fencedDenyRules, harnessOutputs, stateDenyRules } from "../util/config_fence.ts";
 import { createStopChecksHook, parseStopChecks, STOP_HOOK_MARGIN_S } from "./stop_checks.ts";
 import { compactCardOn, createCompactCardHook, createPostCompactRecordHook, TASK_CARD_ENV } from "./compact_card.ts";
@@ -61,7 +62,7 @@ import type {
   SessionTier,
 } from "./types.ts";
 import { createAdapter } from "./agent_adapter.ts";
-import { PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
+import { agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
 import { opencodeAccess, opencodeAdapter } from "./provider_opencode.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
@@ -1378,6 +1379,28 @@ export function claudeCliAdapter(): AgentAdapter {
 /** Claude Code through the Claude Agent SDK, on the binary the SDK carries. */
 export function claudeSdkAdapter(): AgentAdapter {
   return createAdapter({ name: "claude-sdk", provider: "claude", turn: sdkTurn, capabilities: () => claudeCapabilities({ resume: true, usage: "reported", structuredOutput: true }) });
+}
+
+/** What builds a run and where its code is sent (#898): the adapter, the version of the agent behind it, and the host of the model endpoint. "unknown" is
+ *  said, never left out. In a container the agent is the one the image installs, at the pinned version. */
+export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; endpoint: string } {
+  const adapter = provider !== "claude" ? provider : env["LOKI_E10_INVOKER"] === "cli" ? "claude-cli" : "claude-sdk";
+  const version = containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
+  return { adapter, adapter_version: version || "unknown", endpoint: (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown" };
+}
+const hostOf = (url: string | undefined): string => { try { return new URL(url ?? "").hostname; } catch { return ""; } };
+function opencodeEndpoint(env: NodeJS.ProcessEnv): string {
+  const access = opencodeAccess(env);
+  return "endpoint" in access ? access.endpoint.replace(/:\d+$/, "") : "";
+}
+/** The host Claude Code sends the session to: a model route or base URL when one is set, the cloud it was told to use, else Anthropic's API. */
+function claudeEndpoint(env: NodeJS.ProcessEnv): string {
+  const all: Record<string, string | undefined> = { ...userAuthSettings(env).env, ...env, ...modelRouteEnv(env) };
+  if (all["ANTHROPIC_BASE_URL"]) return hostOf(all["ANTHROPIC_BASE_URL"]);
+  if (truthy(all["CLAUDE_CODE_USE_BEDROCK"])) return hostOf(all["ANTHROPIC_BEDROCK_BASE_URL"]) || (all["AWS_REGION"] ? `bedrock-runtime.${all["AWS_REGION"]}.amazonaws.com` : "");
+  if (truthy(all["CLAUDE_CODE_USE_VERTEX"])) return hostOf(all["ANTHROPIC_VERTEX_BASE_URL"]) || (all["CLOUD_ML_REGION"] ? `${all["CLOUD_ML_REGION"]}-aiplatform.googleapis.com` : "");
+  if (truthy(all["CLAUDE_CODE_USE_FOUNDRY"])) return hostOf(all["ANTHROPIC_FOUNDRY_BASE_URL"]) || (all["ANTHROPIC_FOUNDRY_RESOURCE"] ? `${all["ANTHROPIC_FOUNDRY_RESOURCE"]}.services.ai.azure.com` : "");
+  return "api.anthropic.com";
 }
 
 // Commit hygiene for opencode, which takes no system prompt. Byte-identical to
