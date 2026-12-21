@@ -130,7 +130,7 @@ export function treeDirty(dir: string): string {
 const PERM_PROBE = 'var E=require(process.argv[1].replace(/check\\.js$/,"engine.js")).PolicyEngine;var e=new E(process.env.LOKI_PROJECT_DIR);var p=e._policies;p=p&&(p.policies||p);var a=p&&p.actions&&typeof p.actions==="object"?p.actions.deploy:undefined;process.stdout.write(p&&(p.autonomy!==undefined||a!==undefined)?"yes":"");try{e.destroy()}catch(x){}process.exit(0)';
 
 /** "" when the policy file permits a deploy (or there is none), else the refusal reason. Fail closed; scoped env, no secrets forwarded. */
-export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env): string {
+export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env, to?: { target: string; environment: string }): string {
   if (policyFile(dir, env) === null) return "";
   const checkJs = join(REPO_ROOT, "src", "policies", "check.js");
   const scoped = (record: boolean): NodeJS.ProcessEnv => ({
@@ -143,7 +143,7 @@ export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env)
   if (spawnSync("node", ["--version"], { env: { PATH: env["PATH"] }, encoding: "utf8" }).status !== 0) return "policy file present but node is unavailable: cannot evaluate policy (fail-closed)";
   if (!existsSync(checkJs)) return "policy file present but check.js is missing (fail-closed)";
   const head = (git(dir, ["rev-parse", "HEAD"]) ?? "").trim();
-  const ctx = JSON.stringify(head ? { action: "deploy", subject: head } : { action: "deploy" });
+  const ctx = JSON.stringify({ action: "deploy", ...(head ? { subject: head } : {}), ...(to ? { target: to.target, environment: to.environment } : {}) });
   const r = spawnSync("node", [checkJs, "pre_deployment", ctx], { env: scoped(true), encoding: "utf8", timeout: 30000 });
   const out = r.stdout ?? "";
   let j: Json = {};
@@ -155,7 +155,7 @@ export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env)
   };
   if (r.status === 0) {
     const probe = spawnSync("node", ["-e", PERM_PROBE, checkJs], { env: scoped(false), encoding: "utf8", timeout: 30000 });
-    const sets = probe.stdout === "yes" || field("record.rule") !== "";
+    const sets = to !== undefined || probe.stdout === "yes" || field("record.rule") !== ""; // a target on the allow list is the permission
     return sets ? "" : "policy file sets no autonomy/actions.deploy for deploy (no policy permission)";
   }
   const why = field("reason");
@@ -182,7 +182,7 @@ export function stagingReceiptOk(dir: string, sha: string, env: NodeJS.ProcessEn
 }
 
 /** All refusal reasons for deploying `command`, one per entry; empty means the gate passed. Every check is evaluated so a refusal names everything at once. */
-export function gate(dir: string, command: string, destination: string, env: NodeJS.ProcessEnv = process.env): string[] {
+export function gate(dir: string, command: string, destination: string, env: NodeJS.ProcessEnv = process.env, to?: { target: string; environment: string }): string[] {
   const reasons: string[] = [];
   if (isDestructive(command)) reasons.push("destructive operation refused: no receipt authorizes delete/destroy/teardown/drop");
   if (/<.*>/.test(command)) reasons.push(`deploy command contains an unfilled placeholder -- run it yourself with the real value: ${command}`);
@@ -192,7 +192,7 @@ export function gate(dir: string, command: string, destination: string, env: Nod
   if (destination === "production" && !stagingReceiptOk(dir, (git(dir, ["rev-parse", "HEAD"]) ?? "").trim(), env)) reasons.push("no VERIFIED staging deploy receipt for this SHA (deploy with --destination staging first)");
   const dirty = treeDirty(dir);
   if (dirty) reasons.push(dirty);
-  const pol = policyRefusal(dir, env);
+  const pol = policyRefusal(dir, env, to);
   if (pol) reasons.push(pol);
   return reasons;
 }

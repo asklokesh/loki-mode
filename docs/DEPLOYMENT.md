@@ -15,6 +15,7 @@ set up at least one of them deliberately.
 - [Kubernetes (Helm)](#kubernetes-helm)
 - [Single node (Docker Compose)](#single-node-docker-compose)
 - [Things that will bite you](#things-that-will-bite-you)
+- [Moving a proven build to production](#moving-a-proven-build-to-production)
 
 ---
 
@@ -475,6 +476,151 @@ loki verify --url https://todo.example.com
 - `loki verify --url` fetches `/.well-known/loki-provenance.json` from the live host and is VERIFIED only when its signature and cited receipt both check out.
 
 In `loki chat`, `/deploy` takes the same deploy flags, prints the full argv and waits for a y before running.
+
+---
+
+## Moving a proven build to production
+
+No engineering team needed, with these exceptions: changes to production data, sign-in, payments, personal data, infrastructure, who may do what. A
+change that touches one of them waits for a person you name.
+
+A build moves through three environments, one at a time. Loki keeps what is in each of them, who said yes, and every check and rollback, signed.
+
+| Environment | What it needs |
+|---|---|
+| preview | A target on your allow list. Any build may go there; one with no VERIFIED receipt is labelled "preview of an unproven build". |
+| staging | The same build, live and answering on preview. |
+| production | A VERIFIED build, live and answering on staging; a yes for that target and that build from a named person; an answer from the named approver for every exception it touches. |
+
+A build that changes the database schema also needs the change proven first, in every environment: see [Schema changes](#schema-changes).
+
+### Set it up
+
+Everything is in `.loki/policies.json`, under `production`. A target or an environment that is not listed is refused, also for `loki deploy --execute`.
+
+```json
+{
+  "scope": { "team": "shop" },
+  "production": {
+    "targets": [
+      {
+        "name": "web",
+        "environments": ["preview", "staging", "production"],
+        "provider": "pipeline",
+        "pipeline": { "workflow": "deploy.yml" },
+        "url": { "preview": "https://preview.example.com", "staging": "https://staging.example.com", "production": "https://www.example.com" },
+        "health_path": "/health",
+        "database": { "provider": "neon", "project": "PROJECT", "database": "shop", "role": "shop_owner" },
+        "read_only_checks": ["checks/orders.sh"],
+        "errors": { "url": "https://monitor.example.com/api/errors", "field": "data.count", "window_s": 300, "max_new": 0 }
+      }
+    ],
+    "approvers": [
+      { "name": "Dana" },
+      { "name": "Lee", "team": "shop", "classes": ["payments", "personal-data"] }
+    ],
+    "merge_without_review": ["docs", "tests"]
+  }
+}
+```
+
+`provider` is one of three. `pipeline` starts and watches a workflow of your own. `cli` runs your host's own command line tool on this machine, the way
+`loki deploy --execute` does ([below](#your-hosts-own-tool)). `rehearsal` writes files on this machine only, so you can try every step first. Every rehearsal says so in its record, and once a target has a real provider its rehearsals count for nothing.
+
+```bash
+loki deploy environments                                   # what is where
+loki deploy to preview --target web                        # then staging
+loki deploy holds                                          # what a named person must answer for
+loki deploy approve payments --by Lee
+loki deploy yes --target web --environment production --commit HEAD --by Dana
+loki deploy to production --target web
+loki deploy history
+```
+
+A yes and an answer are signed by this machine's key and bound to one build. They show who said it on this machine; they do not show that a second
+person looked. An agent session is refused both commands. That holds for a session that keeps to its rules; a program that runs as you, outside a
+container, could still use your key.
+
+### Your own pipeline
+
+With `pipeline` Loki never runs the deploy itself. It starts the workflow you name with four inputs, `environment`, `commit`, `action` (`deploy` or
+`rollback`) and `loki_id`, and waits for that run to end. The workflow must show the id, so Loki can tell its run from others:
+
+```yaml
+name: deploy
+run-name: deploy ${{ inputs.commit }} ${{ inputs.loki_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      environment: { required: true }
+      commit: { required: true }
+      action: { required: true }
+      loki_id: { required: true }
+```
+
+A run that fails, or that cannot be found, is never read as deployed.
+
+### Your host's own tool
+
+With `"provider": "cli"`, `loki deploy to staging --target web` runs the tool of your host (Vercel, Fly.io, Netlify or Cloudflare) in this folder, and
+`loki deploy --execute --target web --destination staging` is the same move with that command's flags (`--env-file`, `--canary`, `--domain`,
+`--health-url`). `loki start --deploy --target web` passes the name on. The checks of `loki deploy --execute` stay in front of it as well: a VERIFIED
+receipt for exactly this commit in every environment, a clean folder, no unfilled placeholder. The folder has to be at the build you name. Only Vercel
+documents a command for something that is not production, so with the other hosts use your pipeline.
+
+Loki cannot tell a host's tool to go back to one named build. When a deploy has to be taken back, the build is held and you are told so; use the host's
+own rollback, or check the earlier build out and deploy it again.
+
+When no targets are listed, `loki deploy --execute` works as before: it asks for no yes and no approver.
+
+### Secrets
+
+A value is typed into a form on this machine, encrypted, and given only to the steps you name, in the environment of the one program that step starts.
+Output of that program is masked before Loki prints or keeps it. Every agent session is refused the folder the values are in.
+
+```bash
+loki deploy secrets form --target web --environment production --name PIPELINE_TOKEN --step deploy --expires 1h --by Dana
+loki deploy secrets list --target web --environment production
+loki deploy secrets run --target web --environment preview -- npm test     # tests that need a service
+```
+
+A production secret must have an end, at most 24 hours away, and is never given to tests. `PIPELINE_TOKEN` starts your pipeline, `NEON_API_KEY` manages
+the database, `MONITOR_TOKEN` (step `checks`) reads your error count. Your own `gh` sign-in is not used.
+
+The values are safe from a session that keeps to its rules and from the records. A program that runs as you, outside a container, could still read what
+you can read.
+
+### Schema changes
+
+Write each change as SQL with its reversal: `name.up.sql` and `name.down.sql`, or one file with `-- migrate:up` and `-- migrate:down`. Before it touches
+an environment's database, Loki takes a snapshot, runs the change, its reversal and the change again on a copy, and compares every table. It is refused
+when the reversal does not bring back every table, column and row. In production it also waits for the named approver.
+
+```bash
+loki deploy yes --target web --environment staging --by Dana
+loki deploy database create --target web --environment staging --by Dana
+```
+
+Changes that are not SQL are refused, because Loki cannot prove them. The address of a production database leaves the store after 24 hours, as every
+production secret does, so give your pipeline its own copy.
+
+### After a deploy
+
+Loki asks the health address, runs your read-only scripts against the live address, and reads your error count before and after a watch window. A script
+gets the address in `LOKI_LIVE_URL`; only reads pass through it, so a script that writes is refused and does not pass. A model then says accept, hold or
+roll back from those findings, and may not accept when the app does not answer, a script failed or errors passed your limit. With no model, a fixed rule
+decides. What was not connected is recorded as not known, never as good.
+
+A rollback puts the earlier build back, then every schema change made since that build: the proven reversal, which keeps rows written since, or the
+snapshot, which does not. The record says which. `loki deploy rollback --target web --environment production --by Dana --reason "slow"` does the same when you ask.
+`loki deploy incident --commit C --link URL --by Dana` links an incident to a build, and the [scorecard](metrics.md#scorecard) counts it for the changes that build was the first to carry. For a build Loki did
+not deploy, it counts only for the change that is that commit.
+
+### Merging without a reviewer
+
+`loki merge policy allow docs tests` names the kinds of change that may merge without a reviewer when they are VERIFIED and touch none of the exceptions.
+Loki does not merge. `loki merge policy check --pr 12 --post` puts the answer on the commit, and the branch rule that `loki merge policy rule` prints
+makes your code host require it.
 
 ---
 

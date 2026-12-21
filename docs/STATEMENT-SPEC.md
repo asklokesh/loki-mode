@@ -67,8 +67,9 @@ A label is only as good as its definition, so a statement names the version of t
 | `NOT PROVEN` | pull request check | Neither. |
 
 On a pull request check `label_definition_version` is 1. A verifier MUST refuse a version it does not know: the same word
-could mean something else. A receipt sealed before Loki 12.1.0 has no `label_definition_version` and can hold an earlier word
-for `NOT_PROVEN`. An outcome that is not in the table never passes. A change to what a word means needs a new version of the definition, and this table then has a part for each version.
+could mean something else. A receipt sealed before Loki 12.1.0 has no `label_definition_version` and can hold an earlier
+word for `NOT_PROVEN`. An outcome that is not in the table never passes. A change to what a word means needs a new version
+of the definition, and this table then has a part for each version.
 
 Only `VERIFIED` and, on a receipt, `ALREADY_SATISFIED` pass. A pull request check whose `limit` is not null does not pass
 either, whatever its label.

@@ -36,7 +36,7 @@
 #   Q26 delivery.ts verified: trust any receipt: the D11 hand and badsig legs.
 #   Q27 run_status.ts and backfill.ts: read and ship the stream without the settings check: the D12 legs.
 #   Q28 delivery.ts appendDeliveryEvent: next seq is the largest seq plus one: the D13 leg.
-#   Q30 ship/deploy.ts tryExecute: put the Change record back before the deploy's result lines: the D4 order leg.
+#   Q30 ship/deploy.ts execute: put the Change record back before the deploy's result lines: the D4 order leg.
 #   Q14 shipper/backfill.ts: return early when .loki/runs is missing (the stream is never shipped): the D2 shipper leg.
 #   Fold and watch plants (Q5, Q6, Q8, Q9, Q12, Q13) are in tests/min/fixtures/change-graph.ts, run by outcome-metrics.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -330,6 +330,50 @@ has "D7 a deploy whose signed data was edited (the change id) reads UNSIGNED" "$
 stream "$T/repo-d2" | sed 's/"change_id":"chg-d2"/"change_id":"chg-d7"/' > /dev/null
 cp "$T/repo-d2/.loki/delivery/events.jsonl" "$RS/.loki/delivery/events.jsonl"; sed -i.bak "s/\"change_id\":\"chg-d7\"/\"change_id\":\"chg-d2\"/" "$RS/.loki/runs/$RID/events.jsonl"
 has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "performed by Loki, signed"
+
+# ---- the production release (loki-ts/src/ship; #1006 to #1014, #772, #1011): environments, secrets, holds, migrations, rollback, pipeline, checks ----
+# The driver is tests/min/fixtures/ship.ts: the rehearsal provider, a loopback app, a stub gh. Planted defects (each alone, the named leg red, restored):
+#   S1 environments.ts prepare: skip the environment step (NEEDS all null)                    -> E2, E3
+#   S2 ledger.ts parsed: trusted always true                                                  -> E6
+#   S3 secrets.ts secretsFor: give every value to every step                                  -> X1
+#   S4 credential_env.ts: .loki/secrets off the refused list                                  -> X5
+#   S5 holds.ts holdStates: accept an approval by anybody                                     -> H7
+#   S6 migrations.ts proveOnCopy: do not compare the tables after the reversal                -> M2
+#   S7 migrations.ts reverseData: never restore the snapshot                                  -> R3
+#   S8 after_deploy.ts readOnlyDoor: let every method through                                 -> D1
+#   S9 pipeline.ts: read a run it cannot find as success                                      -> P2
+#   S10 database.ts createDatabase: drop the yes                                              -> B1
+#   S11 merge_policy.ts: drop the holds                                                       -> G1
+#   S12 after_ship.ts: drop the build before                                                  -> O1
+#   V1 change.ts changeOf: without --text                                                     -> H8
+#   V2 holds.ts fromFile: read added lines only                                               -> H8
+#   V3 environments.ts linesFor: return every line                                            -> P3
+#   V4 environments.ts layersOf: a rollback takes nothing off                                 -> R5
+#   V5 environments.ts takeBack: only the newest deploy's schema change                       -> R6
+#   V6 migrations.ts applyMigrations: restore the snapshot at once                            -> M6
+#   V7 after_deploy.ts decideAfter: only a dead app stops an accept                           -> D4
+#   V8 after_ship.ts: count rehearsals                                                        -> O2
+#   V9 merge_policy.ts: without the model's reading                                           -> G4
+#   V10 change.ts DOC: every file under docs/ is a document                                   -> G3
+#   V11 secrets.ts maskValues: whole values only                                              -> X7
+#   V12 environments.ts moveTo: do not read the record again                                  -> E11
+# Not yet planted (the join of 13.0 with deploy.ts): deploy.ts executeForTarget: call execute() directly -> P4; providerIo: mask never -> P4
+mkdir -p "$T/ship/home"
+res="$(HOME="$T/ship/home" bun "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T/ship" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "ship ${l#PASS }" ;; FAIL\ *) bad "ship ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "ship driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+# the words reach it through the real command, and the rest of loki deploy is unchanged
+R="$(mkrepo ship-cli)"; mkdir -p "$R/.loki"
+printf '{"production":{"targets":[{"name":"web","environments":["preview"],"provider":"rehearsal"}]}}' > "$R/.loki/policies.json"
+out="$(cd "$R" && bash "$ROOT/bin/loki" deploy environments 2>&1)"; rc=$?
+[ "$rc" = 0 ] && has "loki deploy environments names an environment with nothing in it" "$out" "web preview: nothing (rehearsal" || bad "loki deploy environments: rc $rc $out"
+out="$(cd "$R" && bash "$ROOT/bin/loki" deploy to production --target web 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "loki deploy to refuses an environment that is not on the allow list, with exit 1" "$out" "target web is not allowed in production (allowed: preview)" || bad "loki deploy to production: rc $rc $out"
+out="$(cd "$R" && bash "$ROOT/bin/loki" merge policy check --base HEAD 2>&1)"; rc=$?
+[ "$rc" = 1 ] && has "loki merge policy check says why a change needs a reviewer, with exit 1" "$out" "Needs a reviewer" || bad "loki merge policy check: rc $rc $out"
 
 # ---- D12 (S1): with no settings file every reader and the shipper ignore a stream, even a hand-written one ----
 rm -f "$HOME/.loki/delivery.json"

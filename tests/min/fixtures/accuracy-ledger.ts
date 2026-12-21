@@ -607,7 +607,7 @@ await leg("D8 CLI: with the switch unset no command reads the Control Plane; wit
     const d = await sh(a, { LOKI_CONTROL_URL: dead, LOKI_OUTCOMES_SOURCE: "control" }, i);
     eq([norm(d.o), d.rc], [norm(off[k]!.o), off[k]!.rc], `${k} with the switch and no Control Plane`);
     if (k === "trust --check") eq(d.e, off[k]!.e, "--check stderr is the unset one (it reads no Control Plane)");
-    else ok(/no accuracy ledger|printing the local ledger/.test(d.e), `${k} names the fallback on stderr: ${d.e}`);
+    else ok(/no accuracy ledger|nothing was read/.test(d.e), `${k} names the fallback on stderr: ${d.e}`);
   }
 });
 await leg("D13 switch on: loki trust appends the ledger, --json adds accuracy_ledger, loki outcomes prints the Control Plane ledger", async () => {
@@ -622,7 +622,7 @@ await leg("D13 switch on: loki trust appends the ledger, --json adds accuracy_le
   const ot = await sh(["outcomes"], on);
   ok(ot.rc === 0 && ot.o.startsWith("Accuracy ledger") && ot.o.includes("  lk/big:"), `outcomes text: ${ot.o}`);
   const oe = await sh(["outcomes", "--run-id", "x"], on), ol = await sh(["outcomes", "--run-id", "x"], {});
-  eq([oe.o, oe.rc], [ol.o, ol.rc], "outcomes --run-id keeps the local ledger");
+  eq([oe.o, oe.rc], [ol.o, ol.rc], "outcomes --run-id reads no Control Plane");
 });
 await leg("D14 switch on: loki trust --check keeps its stdout, exit code and stderr byte for byte and reads no Control Plane (a server that never answers costs nothing)", async () => {
   let hits = 0;
@@ -647,7 +647,7 @@ await leg("R3c loki outcomes override records an owner correction through the CL
   eq((await sh(["outcomes", "override", PR("lk/svc", 2), "--reverted", "--not-reverted", "--reason", "x"], on)).rc, 2, "two outcomes: usage");
   eq((await sh(["outcomes", "override", PR("lk/svc", 2), "--reverted", "--reason", "x"], { ...on, LOKI_CONTROL_URL: dead })).rc, 1, "no Control Plane: exit 1, never the local ledger");
   const u = await sh(["outcomes", "override", PR("lk/svc", 2), "--reverted", "--reason", "x"], { LOKI_CONTROL_URL: url });
-  eq([u.o, u.rc], [off["outcomes"]!.o, off["outcomes"]!.rc], "switch unset: the local ledger as before");
+  eq([u.o, u.rc], [off["outcomes"]!.o, off["outcomes"]!.rc], "switch unset: the pointer to the scorecard, as for any other outcomes call");
   eq((await rowsOf())["chg-b"]?.override?.outcome, "not_reverted", "the unset call recorded nothing");
   eq((await sh(["outcomes", "override", PR("lk/svc", 2), "--clear", "--reason", "done"], on)).rc, 0, "clear");
   eq((await rowsOf())["chg-b"]?.source, "pr_outcomes", "cleared");

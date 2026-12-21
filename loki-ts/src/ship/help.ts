@@ -1,4 +1,4 @@
-// The text of `loki deploy --help`, moved unchanged from cmd_deploy in autonomy/loki.
+// The text of `loki deploy --help`.
 
 import { BOLD, NC } from "./record.ts";
 
@@ -6,6 +6,8 @@ export const DEPLOY_HELP: readonly string[] = [
   BOLD + "Loki Mode -- deploy command advisory (print-only by default)" + NC,
   "",
   "Usage: loki deploy [--dir <path>] [--no-clip] [--execute [--canary] [--env-file FILE] [--domain HOST]] [--destination preview|staging|production] [--health-url URL [--health-match STR] [--auto-rollback]]",
+  "",
+  "Environments, secrets, approvals, migrations and rollback: loki deploy environments --help",
   "",
   "Detects your project type and your installed cloud CLI (and any",
   "CI/CD pipeline), then PRINTS the exact deploy command for YOU to run.",
@@ -92,6 +94,10 @@ export const DEPLOY_HELP: readonly string[] = [
   "                 With --execute: preview/staging run a non-production deploy",
   "                 (Vercel only); production is refused unless a VERIFIED staging",
   "                 deploy record exists for the same SHA. Unset keeps today's behavior.",
+  "  --target NAME  With --execute: the target in .loki/policies.json this deploy is for.",
+  "                 Needed once production.targets is set. Then its environments, a named",
+  "                 person's yes and every hold are checked first (loki deploy to does",
+  "                 the same). The environment is --destination, or production.",
   "  --env-file FILE",
   "                 With --execute: push KEY=VALUE lines from FILE to the provider",
   "                 (parsed, never shell-evaluated). Refuses when a key listed in",

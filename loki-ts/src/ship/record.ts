@@ -18,19 +18,20 @@ const nowZ = (): string => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const posInt = (v: string | undefined, dflt: number): number => (v !== undefined && /^[0-9]+$/.test(v) ? Number(v) : dflt);
 
 /** Bounded poll of a URL: the last HTTP status and whether any attempt was 2xx (and, with `match`, held the string). Tunables: LOKI_DEPLOY_HEALTH_ATTEMPTS / _INTERVAL. */
-export async function probeHealth(url: string, match = "", env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; code: string }> {
-  const attempts = posInt(env["LOKI_DEPLOY_HEALTH_ATTEMPTS"], 5), interval = posInt(env["LOKI_DEPLOY_HEALTH_INTERVAL"], 3);
+export async function probeHealth(url: string, match = "", env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; code: string; attempts: number }> {
+  const attempts = Math.max(1, posInt(env["LOKI_DEPLOY_HEALTH_ATTEMPTS"], 5)), interval = posInt(env["LOKI_DEPLOY_HEALTH_INTERVAL"], 3);
   let code = "000";
   for (let i = 1; i <= attempts; i++) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(10000), redirect: "manual" });
       code = String(res.status).padStart(3, "0");
       const body = match ? await res.text() : "";
-      if (res.status >= 200 && res.status < 300 && (!match || body.includes(match))) return { ok: true, code };
+      if (res.status >= 200 && res.status < 300 && (!match || body.includes(match))) return { ok: true, code, attempts: i };
+      if (!match) await res.body?.cancel();
     } catch { code = "000"; }
     if (i < attempts && interval > 0) await sleep(interval * 1000);
   }
-  return { ok: false, code };
+  return { ok: false, code, attempts };
 }
 
 /** 0 VERIFIED (a signed doc names the anchor), 1 MISMATCH (a doc was served but is forged or names another sha, still so on the last try), 2 UNCHECKED. */

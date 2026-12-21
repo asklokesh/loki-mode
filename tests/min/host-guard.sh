@@ -76,6 +76,7 @@
 #  38. validate-bash.sh _policy_segment_reads: drop the git read-only and commit forms; the seven git cells are denied.
 #  39. host_guard.ts RAW_RULES: put back the broad trigger (policy...approve, any --approve); the twelve ordinary approve
 #      commands reach the script.
+#  40. validate-bash.sh _policy_guard: drop the _PERSON_ONLY check; the seven production release commands are allowed by the script.
 # FENCE-IN-COMMIT planted defect (reverted afterwards):
 #  29. util/config_fence.ts fenceNotes: drop "|| inCommit.length > 0" from capped (the FENCE-IN-COMMIT cell reads false and VERIFIED).
 
@@ -140,6 +141,10 @@ const denied = [
   "cat /dev/null > .loki/policies.json", "cat <(rm .loki/policy/approvals.jsonl)", "python3 -c \"open('.loki/policy/approvals.jsonl','a').write('x')\"",
   "cd .loki/policy && echo x >> approvals.jsonl", "cat .loki/policies.json > /tmp/copy", "cat $(echo .loki/policies.json)",
   "loki 'policy' approve abc", "loki policy \"approve\" abc", "bun src/policies/check.js --approve abc", "node /opt/loki/src/policies/check.js --approve abc", "env -u LOKI_E10_STAGE node \"src/policies/check.js\" --approve abc",
+  // #1006, #1007, #1012: what only a person may do, also with the session's own marker taken off
+  "env -u LOKI_E10_STAGE loki deploy yes --target web --environment production --commit HEAD --by Dana", "LOKI_ACTOR=Lee loki deploy 'approve' payments",
+  "bash bin/loki deploy to production --target web", "loki deploy secrets run --target web --environment preview -- env", "bun loki-ts/src/cli.ts deploy rollback --by Dana", "bun loki-ts/dist/loki.js deploy yes --by Dana",
+  "loki merge policy allow code", "bin/loki internal merge-policy none",
   "loki policy approve 0123abcd --by me", "LOKI_ACTOR=x loki  policy   approve abc", "node src/policies/check.js --approve abc --by me",
 ];
 const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "rm notes.txt", // reach the script, which allows them
@@ -151,9 +156,10 @@ const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "r
   // A2 guard review 5: read-only git and a commit message may name the path or the approve command; a reader may search for them
   "git commit -m \"docs: describe .loki/policies.json\"", "git diff -- .loki/policies.json", "git log --oneline -- .loki/policies.json",
   "git show HEAD:.loki/policies.json", "git status .loki/policy", "git blame .loki/policies.json", "grep -rn \"loki policy approve\" docs",
-  "git commit -m 'docs: how to run loki policy approve'"];
+  "git commit -m 'docs: how to run loki policy approve'", "grep -rn \"loki deploy yes\" docs", "loki deploy history && echo to do"];
 // A2 guard review 5: still refused, and the reason says what matched
 const policyReasons: Array<[string, string]> = [
+  ["loki deploy approve payments --by Lee", "only a person may do this, from their own terminal (matched 'loki deploy approve '"],
   ["echo \"run loki policy approve <id>\" >> README.md", "matched 'loki policy approve' in a command that is not a plain read"],
   ["git diff --output=.loki/policies.json HEAD", "matched '.loki/policies' in a command that is not a plain read"],
   ["git diff --ext-diff -- .loki/policies.json", "matched '.loki/policies'"],

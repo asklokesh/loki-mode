@@ -571,6 +571,17 @@ has "#760 (c): with no run total and no nested session the Spend line is as befo
 has "#760 (d): loki improve reads a finished run's recorded total, not the stage events alone" "$F2M" "improve=2.05"
 
 
+# SCORECARD (#1015, #772): the driver (tests/min/fixtures/scorecard.ts) holds SC1 to SC12 on one made-up history and record. Planted defects (each alone,
+# the named leg red, restored): scorecard.ts upperBound returns k/n (SC1, SC2); compared drops HUMAN_MIN (SC2); stayedOf ignores after_deploy (SC3);
+# cardLine counts edited changes as wrong holds (SC4); humanChanges keeps the pull requests Loki opened (SC7); cardRows drops the unread ones (SC8);
+# scorecard counts young reverted changes of people (SC7); humanChanges counts a revert however late it came (SC12).
+mkdir -p "$T/scorecard/home"
+res="$(HOME="$T/scorecard/home" bun "$ROOT/tests/min/fixtures/scorecard.ts" "$ROOT" "$T/scorecard" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "scorecard ${l#PASS }" ;; FAIL\ *) bad "scorecard ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "scorecard driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # IMPLEMENT-COST (written 2026-12-10, not run: suites deferred to the final pass): the implement stage's cost split by why each session ran. Iteration ids map
 # to phases by a tag set at the hand-back (review findings, unmet lines, judged fix) else by suffix; each phase sums a field only when every session has it, a
 # CLI-invoker placeholder (unmetered) and a missing record read null, never 0; the SDK parser counts Read calls on an already-read path, each call once.

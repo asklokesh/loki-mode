@@ -1,0 +1,61 @@
+// Production through the company's own pipeline (#1013). Loki starts the workflow the target names, finds the one run it started by the id it passed, and
+// watches it to its end. It never runs the deploy itself. The credential is a short-lived token from the broker, given to these gh calls only: the
+// person's own gh sign-in is not read. New file: integrations/github.ts observes runs of a merged pull request; nothing started one.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { originRepo } from "../integrations/delivery.ts";
+import type { DeployProvider, DeployRequest, DeployResult } from "./providers.ts";
+import { runStep } from "./secrets.ts";
+
+export const PIPELINE_TOKEN = "PIPELINE_TOKEN";
+interface Run { databaseId: number; status: string; conclusion: string | null; displayTitle: string; url: string }
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const failed = (note: string, run?: Run): DeployResult => ({ ok: false, ref: run ? String(run.databaseId) : null, url: null, note });
+
+async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"): Promise<DeployResult> {
+  const spec = r.target.pipeline;
+  const repo = spec?.repo ?? originRepo(r.repoDir);
+  if (!spec || !repo) return failed("the target names no pipeline workflow, or this repository has no GitHub remote");
+  const token = r.secrets[PIPELINE_TOKEN];
+  if (!token) return failed(`no ${PIPELINE_TOKEN} is stored for ${r.environment}: loki deploy secrets form --target ${r.target.name} --environment ${r.environment} --name ${PIPELINE_TOKEN} --step deploy --expires 1h`);
+  const emptyConfig = mkdtempSync(join(tmpdir(), "loki-gh-"));
+  const gh = async (args: string[]) => runStep(["gh", ...args], { cwd: r.repoDir, secrets: { GH_TOKEN: token }, extra: { GH_CONFIG_DIR: emptyConfig, GH_PROMPT_DISABLED: "1" }, timeoutMs: 60_000 });
+  try {
+    const inputs = { environment: r.environment, commit: r.commit, action, loki_id: r.id };
+    const start = await gh(["workflow", "run", spec.workflow, "--repo", repo, ...(spec.ref ? ["--ref", spec.ref] : []), ...Object.entries(inputs).flatMap(([k, v]) => ["-f", `${k}=${v}`])]);
+    if (start.code !== 0) return failed(`the pipeline did not start: ${(start.stderr || start.stdout).trim().split("\n")[0]!.slice(0, 200)}`);
+    const every = (spec.poll_s ?? 10) * 1000;
+    const watch = (spec.watch_s ?? 1800) * 1000;
+    const until = Date.now() + watch;
+    const findBy = Date.now() + Math.min(180_000, watch);
+    let run: Run | undefined;
+    for (;;) {
+      const list = await gh(["run", "list", "--repo", repo, "--workflow", spec.workflow, "--event", "workflow_dispatch", "--limit", "30", "--json", "databaseId,status,conclusion,displayTitle,url"]);
+      const mine = (() => {
+        try {
+          return (JSON.parse(list.stdout) as Run[]).find((x) => String(x.displayTitle).includes(r.id));
+        } catch {
+          return undefined;
+        }
+      })();
+      run = mine ?? run;
+      if (run?.status === "completed") break;
+      if (!run && Date.now() >= findBy) return failed(`the pipeline was started, but none of its runs names ${r.id}: put \${{ inputs.loki_id }} in the workflow's run-name. What it did is not known`);
+      if (Date.now() >= until) return failed("the pipeline was still running when the watch ended: what it did is not known", run);
+      await sleep(every);
+    }
+    const ok = run.conclusion === "success";
+    return { ok, ref: String(run.databaseId), url: r.target.url?.[r.environment] ?? null, note: `the pipeline ${spec.workflow} ended ${run.conclusion ?? "with no result"} (${run.url})` };
+  } finally {
+    rmSync(emptyConfig, { recursive: true, force: true });
+  }
+}
+
+export const pipelineDeploy: DeployProvider = {
+  name: "pipeline",
+  rehearsal: false,
+  deploy: (r) => throughPipeline(r, "deploy"),
+  rollback: (r) => throughPipeline(r, "rollback"),
+};

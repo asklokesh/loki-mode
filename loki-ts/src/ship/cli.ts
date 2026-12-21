@@ -1,0 +1,377 @@
+// The commands of the production release: `loki deploy environments | to | yes | approve | holds | secrets | database | rollback | history | incident` and
+// `loki merge policy`. runDeploy in deploy.ts hands the deploy words here; autonomy/loki hands over `merge policy` (loki internal merge-policy).
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { originRepo } from "../integrations/delivery.ts";
+import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
+import { openBrowser } from "../commands/control.ts";
+import type { AfterDeploy } from "./after_deploy.ts";
+import { CATEGORIES, changeOf, commitOf } from "./change.ts";
+import { createDatabase } from "./database.ts";
+import { linesFor, moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, type MoveResult, type Place } from "./environments.ts";
+import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
+import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
+import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
+import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, STEPS, type Step } from "./secrets.ts";
+
+const HELP = `loki deploy: moving a proven build to production
+
+  loki deploy environments [--json]                       What is in preview, staging and production of each target
+  loki deploy to <environment> --target T [--commit C]    Move a build there. Preview takes any build; staging needs it healthy on
+                                                          preview; production needs VERIFIED, healthy on staging, a yes, and every hold answered
+  loki deploy yes --target T --environment E [--commit C] --by NAME     Say yes to a target (production: to one build)
+  loki deploy holds [--target T | --base B] [--commit C]  What a named person must answer for in a change
+  loki deploy approve <class> [--commit C] --by NAME      Answer a hold, as the approver named for it
+  loki deploy secrets form|set|list|remove|run            Values a step needs, kept outside every agent session
+  loki deploy database create --target T --environment E --by NAME
+  loki deploy rollback --target T --environment E --by NAME --reason TEXT     Take the last deploy back, code and data
+  loki deploy incident --commit C --link URL --by NAME    Link an incident to the build that caused it
+  loki deploy history [--target T] [--json]               Every deploy, check and rollback
+
+Targets, approvers and the allow list are in .loki/policies.json under "production" (docs/DEPLOYMENT.md).
+${NO_ENGINEERS}
+`;
+const SECRETS_HELP = `loki deploy secrets: values kept outside every agent session
+
+  form   --target T --environment E --name NAME... --step STEP... [--expires 8h] --by NAME    Opens a form on this machine
+  set    --target T --environment E --name NAME --step STEP... [--expires 8h] --by NAME       Reads the value from standard input
+  list   --target T --environment E [--json]                                                 Names, steps and end times; never a value
+  remove --target T --environment E --name NAME
+  run    --target T --environment E -- COMMAND...    Runs a command with the values stored for tests; its output is masked
+
+Steps: ${STEPS.join(", ")}. A production secret needs --expires, at most 24h, and is never given to tests.
+`;
+const MERGE_HELP = `loki merge policy: which VERIFIED changes may merge without a reviewer
+
+  loki merge policy [--json]                  The kinds you allow, each with its record from the scorecard
+  loki merge policy allow KIND... | none      Set them (${CATEGORIES.join(", ")})
+  loki merge policy check [--base B] [--head H | --pr N] [--post]    Exit 0: may merge without a reviewer; 1: needs one, and why. --post reports it on the commit
+  loki merge policy rule [--branch main]      The GitHub branch rule that makes the code host enforce it
+
+Loki does not merge: your branch rule does. ${NO_ENGINEERS}
+`;
+
+interface Args { words: string[]; get(name: string): string | null; all(name: string): string[]; has(name: string): boolean; rest: string[]; bad: string | null }
+const SWITCHES = new Set(["--json", "--post", "--no-open", "--help", "-h"]);
+function argsOf(argv: readonly string[], known: readonly string[]): Args {
+  const words: string[] = [];
+  const flags = new Map<string, string[]>();
+  let rest: string[] = [];
+  let bad: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--") {
+      rest = argv.slice(i + 1);
+      break;
+    }
+    if (!a.startsWith("-")) {
+      words.push(a);
+      continue;
+    }
+    const [name, inline] = a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, null];
+    if (SWITCHES.has(name)) flags.set(name, ["1"]);
+    else if (!known.includes(name)) bad ??= `unknown option ${name}`;
+    else {
+      const v = inline ?? argv[++i];
+      if (v === undefined || v === "") bad ??= `${name} needs a value`;
+      else flags.set(name, [...(flags.get(name) ?? []), v]);
+    }
+  }
+  return { words, rest, bad, get: (n) => flags.get(n)?.at(-1) ?? null, all: (n) => flags.get(n) ?? [], has: (n) => flags.has(n) };
+}
+
+const out = (s: string): void => void process.stdout.write(`${s.replace(UNSAFE_TERMINAL_CHARS_RE, (c) => (c === "\n" ? c : "?"))}\n`);
+const err = (s: string): void => void process.stderr.write(`${s.replace(UNSAFE_TERMINAL_CHARS_RE, (c) => (c === "\n" ? c : "?"))}\n`);
+const usage = (why: string): number => {
+  err(`loki deploy: ${why}`);
+  return 2;
+};
+
+class Usage extends Error {}
+const need = (v: string | null, what: string): string => {
+  if (v === null) throw new Usage(`${what} is needed`);
+  return v;
+};
+const environment = (v: string | null): Environment => {
+  if (!isEnvironment(v)) throw new Usage(`the environment is one of ${ENVIRONMENTS.join(", ")}`);
+  return v;
+};
+const commit = (p: Place, v: string | null): string => {
+  const c = commitOf(p.repoDir, v ?? "HEAD");
+  if (!c) throw new Usage(`${v ?? "HEAD"} is not a commit of this repository`);
+  return c;
+};
+const person = (a: Args, env: NodeJS.ProcessEnv): string => {
+  const who = personOf(a.get("--by"), env);
+  if (who.startsWith("error:")) throw new Usage(who.slice(7));
+  return who;
+};
+const byPerson = (env: NodeJS.ProcessEnv): void => {
+  const why = sessionProblem(env);
+  if (why) throw new Error(why);
+};
+
+export function printMove(what: string, r: MoveResult): number {
+  if (r.refused.length) {
+    err(`Not done: ${what}.`);
+    for (const w of r.refused) err(`  - ${w}`);
+    return 1;
+  }
+  out(`${what}: ${r.end}`);
+  for (const s of r.say) out(`  ${s}`);
+  out(`  statement: ${r.statement}`);
+  return r.ok ? 0 : r.end === "rolled back" ? 4 : 1;
+}
+
+const short = (c: string | null): string => (c ? c.slice(0, 12) : "nothing");
+
+function environmentsCmd(p: Place, a: Args): number {
+  const now = standings(p.lines);
+  const rows = p.policy.targets.flatMap((t) => t.environments.map((e) => now.find((s) => s.target === t.name && s.environment === e) ?? { target: t.name, environment: e, commit: null, state: "empty", healthy: false, url: null, deploy: null, at: null, verified: false, rehearsal: t.provider === "rehearsal", database: null }));
+  if (a.has("--json")) {
+    out(JSON.stringify({ targets: rows, team: p.policy.team }));
+    return 0;
+  }
+  if (!rows.length) out("No target is set up. List one under production.targets in .loki/policies.json (docs/DEPLOYMENT.md).");
+  for (const r of rows) {
+    const label = r.commit === null ? "" : r.verified ? ", VERIFIED build" : `, ${r.environment === "preview" ? UNPROVEN : "unproven build"}`;
+    out(`${r.target} ${r.environment}: ${short(r.commit)}${r.commit ? ` ${r.state}${r.healthy ? ", answers" : ", not seen to answer"}${label} since ${r.at}` : ""}${r.rehearsal ? " (rehearsal: nothing leaves this machine)" : ""}${r.database ? `, database ${r.database}` : ""}${r.url ? ` ${r.url}` : ""}`);
+  }
+  return 0;
+}
+
+function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
+  byPerson(env);
+  const target = need(a.get("--target"), "--target");
+  const where = environment(a.get("--environment"));
+  const by = person(a, env);
+  if (!p.policy.targets.some((t) => t.name === target && t.environments.includes(where))) throw new Error(`${target} in ${where} is not on the allow list in .loki/policies.json`);
+  const c = a.get("--commit") ? commit(p, a.get("--commit")) : null;
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: {} });
+  out(`Recorded: ${by} says yes to ${target} in ${where}${c ? ` for build ${short(c)}` : ""}.`);
+  if (where === "production" && !c) out("This covers the target (for example its database). A production deploy also needs a yes for the build: add --commit.");
+  return 0;
+}
+
+async function holdsCmd(p: Place, a: Args): Promise<number> {
+  const head = commit(p, a.get("--commit"));
+  const target = p.policy.targets.find((t) => t.name === a.get("--target"));
+  const live = target ? standings(linesFor(p.lines, target)).find((s) => s.target === target.name && s.environment === "production")?.commit ?? null : null;
+  const base = a.get("--base") ? commit(p, a.get("--base")) : live;
+  const r = await verifiedReceipt(p.repoDir, p.recordDir, head);
+  const states = holdStates(holdsOf(changeOf(p.repoDir, base, head), "why" in r ? "" : r.asked), head, p.policy, p.lines);
+  if (a.has("--json")) {
+    out(JSON.stringify({ commit: head, base, holds: states }));
+    return states.every((s) => s.approved_by) ? 0 : 1;
+  }
+  out(NO_ENGINEERS);
+  if (!states.length) out(`Build ${short(head)} touches none of them.`);
+  for (const s of states.filter((x) => x.approved_by)) out(`${s.class}: ${s.approved_by} answered at ${s.approved_at}`);
+  const waiting = waitingFor(states, head, p.policy);
+  for (const w of waiting) out(`Waits: ${w}`);
+  return waiting.length ? 1 : 0;
+}
+
+function approveCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
+  byPerson(env);
+  const c = a.words[1] as HoldClass;
+  if (!HOLD_CLASSES.includes(c)) throw new Usage(`the class is one of ${HOLD_CLASSES.join(", ")}`);
+  const by = person(a, env);
+  const may = approversOf(p.policy, c);
+  if (!may.includes(by)) throw new Error(may.length ? `${by} is not named for ${c}; ${may.join(" or ")} is` : `nobody is named for ${c}: add a person under production.approvers in .loki/policies.json`);
+  const head = commit(p, a.get("--commit"));
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "approval", at: p.now().toISOString(), target: null, environment: null, commit: head, by, data: { class: c, note: (a.get("--note") ?? "").slice(0, 300) } });
+  out(`Recorded: ${by} answers for ${c} in build ${short(head)}. It is signed by this machine's key; it shows who said it here, not that a second person looked.`);
+  return 0;
+}
+
+async function secretsCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+  const verb = a.words[1] ?? "help";
+  if (verb === "help" || a.has("--help") || a.has("-h")) {
+    out(SECRETS_HELP);
+    return 0;
+  }
+  byPerson(env);
+  const place = { recordDir: p.recordDir, target: need(a.get("--target"), "--target"), environment: environment(a.get("--environment")) };
+  if (!p.policy.targets.some((t) => t.name === place.target)) throw new Error(`no target ${place.target} is set up in .loki/policies.json`);
+  if (verb === "list") {
+    const all = listSecrets(place, env, p.now());
+    if (a.has("--json")) out(JSON.stringify(all));
+    else if (!all.length) out(`Nothing is stored for ${place.target} in ${place.environment}.`);
+    else for (const s of all) out(`${s.name}  for ${s.steps.join(", ")}  set by ${s.by} ${s.set_at}${s.expires_at ? `, removed at ${s.expires_at}` : ""}`);
+    return 0;
+  }
+  if (verb === "remove") {
+    const name = need(a.get("--name"), "--name");
+    out(removeSecret(place, name, env, p.now()) ? `Removed ${name}.` : `${name} was not stored.`);
+    return 0;
+  }
+  if (verb === "run") {
+    if (!a.rest.length) throw new Usage("give the command after --");
+    const r = await runStep(a.rest, { cwd: p.repoDir, secrets: secretsFor(place, "tests", env, p.now()), timeoutMs: 3_600_000, env });
+    process.stdout.write(r.stdout);
+    process.stderr.write(r.stderr);
+    return r.code;
+  }
+  if (verb !== "form" && verb !== "set") throw new Usage(`unknown: secrets ${verb}`);
+  const names = a.all("--name");
+  const steps = a.all("--step").flatMap((s) => s.split(","));
+  const wrong = steps.find((s) => !isStep(s));
+  if (!names.length) throw new Usage("--name is needed");
+  if (wrong !== undefined) throw new Usage(`the steps are ${STEPS.join(", ")}`);
+  const life = a.get("--expires");
+  const lifetime_s = life === null ? null : lifetimeS(life);
+  if (life !== null && lifetime_s === null) throw new Usage("--expires is a number and s, m, h or d, such as 8h");
+  const by = person(a, env);
+  if (verb === "set") {
+    if (names.length !== 1) throw new Usage("set takes one --name");
+    if (process.stdin.isTTY) throw new Error("the value is read from standard input, so it is never on a command line; to type it, use: loki deploy secrets form");
+    putSecret(place, { name: names[0]!, value: readFileSync(0, "utf8").replace(/\r?\n$/, ""), steps: steps as Step[], by, lifetime_s }, env, p.now());
+    out(`Stored ${names[0]} for ${steps.join(", ")}.`);
+    return 0;
+  }
+  const form = openForm({ place, names, steps: steps as Step[], by, lifetime_s }, { env });
+  out(`Open this page and fill it in (it works once, for ten minutes):\n${form.url}`);
+  if (!a.has("--no-open")) openBrowser(form.url, env);
+  const stored = await form.done;
+  out(stored ? `Stored ${stored.join(", ")}.` : "Nobody filled the form in, so nothing was stored.");
+  form.close();
+  return stored ? 0 : 1;
+}
+
+/** What each check after a deploy found, in one line. */
+const checksSay = (c: AfterDeploy): string => `health: ${c.health.note}; scripts: ${c.scripts.length ? c.scripts.map((s) => `${s.script} ${s.ok ? "passed" : s.note}`).join(", ") : "none listed"}; errors: ${c.errors.note}`;
+
+function historyCmd(p: Place, a: Args): number {
+  const only = a.get("--target");
+  const lines = settled(p.lines).filter((l) => !only || l.target === only);
+  if (a.has("--json")) {
+    out(JSON.stringify(lines));
+    return 0;
+  }
+  if (!lines.length) out("Nothing has been deployed through Loki here.");
+  for (const l of lines) {
+    const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; link?: string; id?: string };
+    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, d.rolled_back && `went back to ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null].filter(Boolean).join("; ");
+    out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${said ? `  ${said}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
+  }
+  return 0;
+}
+
+function incidentCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
+  byPerson(env);
+  const link = need(a.get("--link"), "--link");
+  if (!/^https?:\/\/[^\s@]{3,300}$/.test(link)) throw new Usage("--link is the address of the incident");
+  const c = commit(p, a.get("--commit"));
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "incident", at: p.now().toISOString(), target: a.get("--target"), environment: "production", commit: c, by: person(a, env), data: { link } });
+  out(`Recorded: ${link} is linked to build ${short(c)}. The outcome reader counts it.`);
+  return 0;
+}
+
+const FLAGS = ["--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--dir"];
+export const DEPLOY_WORDS = ["environments", "to", "yes", "holds", "approve", "secrets", "database", "rollback", "incident", "history"] as const;
+
+export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  const a = argsOf(argv, FLAGS);
+  const verb = a.words[0];
+  if (a.bad) return usage(a.bad);
+  if (!verb || (a.has("--help") && verb !== "secrets")) {
+    out(HELP);
+    return 0;
+  }
+  try {
+    const p: Place = { ...placeOf(a.get("--dir") ?? process.cwd(), env), tell: (line) => err(`  ${line}`) };
+    switch (verb) {
+      case "environments": return environmentsCmd(p, a);
+      case "history": return historyCmd(p, a);
+      case "yes": return yesCmd(p, a, env);
+      case "holds": return await holdsCmd(p, a);
+      case "approve": return approveCmd(p, a, env);
+      case "secrets": return await secretsCmd(p, a, env);
+      case "incident": return incidentCmd(p, a, env);
+      case "to": {
+        byPerson(env);
+        const where = environment(a.words[1] ?? null);
+        const c = commit(p, a.get("--commit"));
+        return printMove(`${short(c)} to ${where}`, await moveTo(p, { target: need(a.get("--target"), "--target"), environment: where, commit: c }));
+      }
+      case "rollback": {
+        byPerson(env);
+        const where = environment(a.get("--environment"));
+        return printMove(`rollback of ${where}`, await rollBack(p, { target: need(a.get("--target"), "--target"), environment: where, by: person(a, env), reason: need(a.get("--reason"), "--reason").slice(0, 300) }));
+      }
+      case "database": {
+        byPerson(env);
+        if (a.words[1] !== "create") throw new Usage("use: loki deploy database create");
+        const r = await createDatabase(p, { target: need(a.get("--target"), "--target"), environment: environment(a.get("--environment")), by: person(a, env) });
+        if ("refused" in r) return printMove("the database", { ok: false, refused: r.refused, id: null, end: null, statement: null, say: [] });
+        out(`Created ${r.id}. Its address is stored for the deploy as ${r.names.join(", ")}; no session and no record holds it.`);
+        return 0;
+      }
+      default: return usage(`unknown: ${verb}`);
+    }
+  } catch (e) {
+    if (e instanceof Usage) return usage(e.message);
+    err(`loki deploy ${verb}: ${(e as Error).message}`);
+    return 1;
+  }
+}
+
+function gh(args: string[], env: NodeJS.ProcessEnv): string {
+  const r = spawnSync("gh", args, { encoding: "utf8", timeout: 30_000, env });
+  if (r.status !== 0) throw new Error(`gh could not do it: ${(r.stderr || r.error?.message || "").trim().split("\n")[0]}`);
+  return r.stdout;
+}
+
+export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  const a = argsOf(argv, ["--base", "--head", "--pr", "--branch", "--dir"]);
+  const verb = a.words[0] ?? "show";
+  if (a.bad) return usage(a.bad);
+  if (a.has("--help") || verb === "help") {
+    out(MERGE_HELP);
+    return 0;
+  }
+  try {
+    const dir = a.get("--dir") ?? process.cwd();
+    if (verb === "allow" || verb === "none") {
+      byPerson(env);
+      const set = setCategories(dir, verb === "none" ? [] : a.words.slice(1));
+      out(set.length ? `VERIFIED ${set.join(", ")} changes may merge without a reviewer. Nothing merges until your branch rule asks for it: loki merge policy rule` : "Every change needs a reviewer.");
+      return 0;
+    }
+    if (verb === "rule") {
+      out(JSON.stringify(branchRule(a.get("--branch") ?? "main"), null, 2));
+      err("Save it to a file and add it with: gh api --method POST repos/OWNER/NAME/rulesets --input FILE. Then turn on auto-merge in the repository.");
+      return 0;
+    }
+    const p = placeOf(dir, env);
+    if (verb === "show") {
+      const allowed = p.policy.merge_without_review;
+      const { scorecard } = await import("../metrics/scorecard.ts");
+      const lines = (await scorecard(dir, env))?.lines ?? [];
+      const record = (c: string): string => {
+        const l = lines.find((x) => x.category === c);
+        return l ? `${l.closed} closed, ${l.stayed.n} of ${l.stayed.of} stayed, ${l.revert.loki.reverted} reverted; ${l.revert.say}` : "no record yet";
+      };
+      if (a.has("--json")) out(JSON.stringify({ merge_without_review: allowed, categories: CATEGORIES.map((c) => ({ category: c, allowed: allowed.includes(c), record: lines.find((x) => x.category === c) ?? null })) }));
+      else for (const c of CATEGORIES) out(`${c.padEnd(15)} ${allowed.includes(c) ? "may merge without a reviewer when VERIFIED and not held" : "needs a reviewer"}\n${" ".repeat(16)}record: ${record(c)}`);
+      return 0;
+    }
+    if (verb !== "check") return usage(`unknown: merge policy ${verb}`);
+    const pr = a.get("--pr") ? (JSON.parse(gh(["pr", "view", a.get("--pr")!, "--json", "headRefOid,baseRefOid"], env)) as { headRefOid: string; baseRefOid: string }) : null;
+    const answer = await mergeAnswer(p, commit(p, pr?.baseRefOid ?? a.get("--base") ?? "origin/HEAD"), commit(p, pr?.headRefOid ?? a.get("--head")));
+    if (a.has("--json")) out(JSON.stringify(answer));
+    else out(answer.may ? `May merge without a reviewer: a VERIFIED ${answer.category} change, and your policy allows it.` : `Needs a reviewer:\n${answer.reasons.map((r) => `  - ${r}`).join("\n")}`);
+    if (a.has("--post")) {
+      const repo = originRepo(p.repoDir);
+      if (!repo) throw new Error("this repository has no GitHub remote to report to");
+      gh(statusArgs(repo, answer), env);
+      out(`Reported on ${repo} at ${short(answer.head)}.`);
+    }
+    return answer.may ? 0 : 1;
+  } catch (e) {
+    if (e instanceof Usage) return usage(e.message);
+    err(`loki merge policy: ${(e as Error).message}`);
+    return 1;
+  }
+}

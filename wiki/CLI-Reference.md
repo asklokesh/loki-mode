@@ -1278,7 +1278,7 @@ loki grill --apply prd.md
 
 ### `loki trust-metrics` (removed)
 
-`loki trust-metrics` read the event log the legacy loop wrote (`.loki/metrics/trust-events.jsonl`). Nothing writes it since that loop was removed, so the command was removed too and exits 2 with a pointer to `loki status --json`. `loki trust detail` was its grouped form and is gone with it: `loki trust` now prints the trust trajectory from the receipts Loki 10 seals, and `detail` is an unknown argument there (exit 1).
+`loki trust-metrics` read the event log the legacy loop wrote (`.loki/metrics/trust-events.jsonl`). Nothing writes it since that loop was removed, so the command was removed too and exits 2 with a pointer to `loki status --json`. `loki trust detail` was its grouped form and is gone with it: `loki trust` prints the per-path record behind an earned merge, and `detail` is an unknown argument there (exit 1).
 
 ---
 
@@ -1290,7 +1290,7 @@ top-level command; the old names still work (see [Deprecated Command
 Aliases](#deprecated-command-aliases)).
 
 ```bash
-loki report session          # session statistics      (was: loki stats)
+loki report scorecard        # what became of the changes Loki labelled, by kind
 loki report metrics prometheus  # Prometheus text from the Control Plane (was: loki metrics)
 loki report cost             # token cost breakdown     (was: loki cost)
 loki report export json      # export session data      (was: loki export)
@@ -1306,22 +1306,16 @@ machine stream.
 
 ---
 
-## report kpis (Bun route only)
+## report scorecard
 
-`loki report kpis` reports single-run accuracy and efficiency KPIs. (`loki kpis`
-is the deprecated alias; both reach the same handler.) It is implemented in the
-Bun runtime and is NOT ported to bash: it reuses the canonical cost arithmetic
-in the Bun runner (the pricing map plus `calculateCostFromRecords`, the cost
-single-source-of-truth), so a bash re-implementation would duplicate that
-arithmetic and risk drift. Under `LOKI_LEGACY_BASH=1` (or on a machine without
-Bun installed), both `loki report kpis` and `loki kpis` print an honest
-requirement message (and `{"available": false, ...}` for `--json`) and exit 1
-rather than the generic "Unknown command".
+`loki report scorecard` shows, for each kind of change, what became of the pull requests Loki opened and labelled, beside the changes people merged in
+the same repository over the same time. `--all` covers every repository on this machine, `--sample N` lists closed changes to check by hand. What it
+counts and which four reports it replaces: `docs/metrics.md`. `loki kpis`, `loki report kpis` and `loki report session` were removed and exit 2 with a
+pointer here.
 
 ```bash
-loki report kpis     # Bun route: accuracy + efficiency KPI snapshot (canonical)
-loki report kpis --json
-loki kpis            # deprecated alias of `report kpis` (prints a stderr pointer)
+loki report scorecard
+loki report scorecard --all --json
 ```
 
 ---
@@ -1338,12 +1332,10 @@ the live table.
 
 | Deprecated form | Canonical form |
 |---|---|
-| `loki stats` | `loki report session` |
 | `loki metrics` | `loki report metrics` |
 | `loki cost` | `loki report cost` |
 | `loki export` | `loki report export` |
 | `loki share` | `loki receipt share <run id>` (the session report it shared was removed) |
-| `loki kpis` | `loki report kpis` |
 | `loki run` | `loki start <issue-ref>` |
 | `loki serve` | `loki api start` |
 | `loki cp` | `loki checkpoint` |
@@ -1380,7 +1372,7 @@ loki audit test                                                                #
 `loki metrics prometheus` prints the Control Plane's Prometheus text
 (`/v1/metrics`). The session productivity report `loki metrics` used to print
 read the removed legacy loop's state files and is gone; run figures are
-`loki report kpis` and `loki runs`.
+`loki report scorecard` and `loki runs`.
 
 **Examples:**
 

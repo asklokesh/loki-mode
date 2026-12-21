@@ -7,9 +7,9 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 ## Counts
 
 - KEEP: 12
-- HIDE: 51
+- HIDE: 50
 - FOLD: 53
-- REMOVED: 34
+- REMOVED: 35
 - Total rows: 150
 - Registry paths (commands and nested subcommands): 256
 
@@ -21,7 +21,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | --- | --- | --- | --- | --- | --- |
 | version | loki-ts/src/cli.ts | HIDE | code only | Bun-native, no legacy dependency |  |
 | status | bun route, bash fallthrough | KEEP | test suite | Reads both engines; fold legacy fields into the v10 view |  |
-| stats | loki-ts/src/cli.ts | HIDE | code only | Deprecated alias; use report session |  |
+| stats | loki-ts/src/cli.ts | HIDE | code only | Numbers per run; what became of changes is report scorecard |  |
 | doctor | bun route, bash fallthrough | KEEP | test suite | Core onboarding gate |  |
 | provider | bun route, bash fallthrough | FOLD | code only | Provider-agnostic core | loki config set provider NAME |
 | memory | bun route, bash fallthrough | HIDE | code only | Memory still carries legacy store paths |  |
@@ -37,10 +37,10 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | control | bun route, bash fallthrough | KEEP | test suite | D56 control plane, on by default |  |
 | runs | loki-ts/src/cli.ts | FOLD | code only | R100-008: one list over the loki projects registry | loki status |
 | intent | loki-ts/src/cli.ts | FOLD | code only | Read-only intent view | loki status <run> |
-| kpis | loki-ts/src/cli.ts | HIDE | code only | Bun-native KPI report |  |
+| kpis | autonomy/loki | REMOVED |  | It read council and iteration files nothing writes; one of the four reports the scorecard replaces | Use: loki report scorecard |
 | improve | loki-ts/src/cli.ts | HIDE | test suite | New: no command owns cross-run failure causes; stats --outcomes owns numbers per run, lessons owns PR lessons |  |
-| report | bun route, bash fallthrough | HIDE | code only | Mixed route; only kpis is Bun |  |
-| trust | bun route, bash fallthrough | FOLD | code only | Trust trajectory surface | loki status --json |
+| report | bun route, bash fallthrough | HIDE | code only | Mixed route; only scorecard is Bun |  |
+| trust | bun route, bash fallthrough | FOLD | code only | The merge gate asks trust --check | loki report scorecard |
 | crash | bun route, bash fallthrough | HIDE | code only | Local-only crash plumbing |  |
 | contract | loki-ts/src/cli.ts | HIDE | code only | v10 delivery contract |  |
 | start | bun route, bash fallthrough | KEEP | real run | One engine (engine10); flags still legacy-shaped |  |
@@ -158,7 +158,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | migrate | autonomy/loki | FOLD | code only | Superseded by modernize | loki "modernize <what> to <target>" |
 | dogfood | autonomy/loki | REMOVED |  | Legacy engine | It drove the removed legacy loop; use: loki start "<goal>" |
 | steer | autonomy/loki | FOLD | code only | Session control | loki chat --attach |
-| outcomes | autonomy/loki | HIDE | code only | Live: lib/outcome_ledger.py via cmd_outcomes; documented for self-hosted operators |  |
+| outcomes | autonomy/loki | HIDE | code only | The local ledger is replaced by report scorecard |  |
 | worktree | autonomy/loki | REMOVED |  | Legacy parallel mode | It drove the removed legacy loop; use: loki start "<goal>" |
 | wt | autonomy/loki | REMOVED |  | Alias of worktree |  |
 | checkpoint | autonomy/loki | FOLD | code only | Legacy engine | loki undo |

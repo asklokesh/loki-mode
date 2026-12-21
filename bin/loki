@@ -131,7 +131,7 @@ elif [ -f "$REPO_ROOT/loki-ts/dist/loki.js" ]; then
     # released channels (npm/Docker/brew) src/cli.ts is absent and this guard is
     # a no-op -- dist is always current there. On a DEV machine / worktree the
     # gitignored dist can predate the current dispatcher: e.g. a new shim->Bun
-    # route (`report kpis`) added in src that the old dist bundle does not know,
+    # route (`report scorecard`) added in src that the old dist bundle does not know,
     # which would make the canonical form fail with "Unknown command" while a
     # deprecated alias the old dist still knows silently works -- the exact
     # deprecation inversion the report-kpis route exists to prevent. So when src
@@ -601,6 +601,7 @@ _loki_removed_suffix() {
         worktree) printf '%s' 'It drove the removed legacy loop; use: loki start "<goal>"' ;;
         wt) printf '%s' 'It drove the removed legacy loop; use: loki start "<goal>"' ;;
         trust-metrics) printf '%s' 'Use: loki status --json' ;;
+        kpis) printf '%s' 'Use: loki report scorecard' ;;
         open) printf '%s' 'Use: loki control serve' ;;
         web) printf '%s' 'Use: loki control serve' ;;
         cockpit) printf '%s' 'Use: loki control serve' ;;
@@ -978,36 +979,9 @@ if [ "${1:-}" = "doctor" ]; then
     fi
 fi
 
-# CLI consolidation (Phase B): `report kpis` is the canonical form of the
-# Bun-only KPI snapshot. The `report` noun is otherwise bash-owned (every other
-# subcommand -- session/metrics/cost/export/share/dogfood -- routes to bash
-# cmd_report), so it is NOT in the Bun allowlist below. But kpis has no bash
-# implementation (it reuses the canonical cost arithmetic in runner/budget.ts),
-# so the canonical `report kpis` must reach the Bun handler -- otherwise the
-# canonical form would print the honest "requires Bun" message on a Bun machine
-# while the deprecated `kpis` alias actually worked, inverting the deprecation.
-# Route `report kpis` to Bun when `kpis` is the report SUBCOMMAND, i.e. the FIRST
-# non-flag token after `report`. This satisfies `report kpis`, `report kpis
-# --json`, and `report --json kpis` (every flag-anywhere ordering), while NOT hijacking `kpis` when it appears as a
-# positional VALUE of a different report subcommand. `report export json kpis`
-# (kpis = the export output filename) must keep working exactly as on main
-# (v7.31.0): exit 0, file `kpis` created. So we scan past leading flags, take the
-# first real token, and only route to Bun if it is literally `kpis`. Fire the
-# same cli_command telemetry the Bun case-arm below fires (command=report), so a
-# Bun-routed `report kpis` is not invisible to usage analytics (the v7.8.2 parity
-# the case-arm comment documents). Backgrounded, FD-detached, opt-out honored by
-# loki_telemetry itself.
+# `report scorecard` is Bun-only; `report` stays bash for every other form. Exactly the first two tokens, so an export file with that name is never hijacked.
 _bun_two_token=0
-if [ "${1:-}" = "report" ]; then
-    _report_first_sub=""
-    for _report_arg in "${@:2}"; do
-        case "$_report_arg" in
-            -*) continue ;;
-            *) _report_first_sub="$_report_arg"; break ;;
-        esac
-    done
-    [ "$_report_first_sub" = "kpis" ] && _bun_two_token=1
-fi
+[ "${1:-}" = "report" ] && [ "${2:-}" = "scorecard" ] && _bun_two_token=1
 # `review queue` (open Loki PRs ranked by risk) and `review eval` (the reviewer measured on known changes) are Bun-only; `review` stays bash for every other form.
 # Exactly `review queue` or `review eval` as the first two tokens, so a path or flag value with that name is never hijacked.
 [ "${1:-}" = "review" ] && { [ "${2:-}" = "queue" ] || [ "${2:-}" = "eval" ]; } && _bun_two_token=1
@@ -1035,11 +1009,10 @@ fi
 # Two-token routes (provider show/list, memory list/index) match on the first
 # token only; the Bun dispatcher handles subcommand routing internally.
 case "${1:-}" in
-    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|kpis|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|outbox|issues|claim|answer|address|undo|runs|verify-pr|improve|completion|__complete|onboard|deploy|workspace|mcp)
+    version|--version|-v|status|stats|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|outbox|issues|claim|answer|address|undo|runs|verify-pr|improve|completion|__complete|onboard|deploy|workspace|mcp)
         # v7.5.2: rollback added (wires loki-ts/src/commands/rollback.ts).
         # v7.5.3: internal added (hidden runtime hooks for Loki's own bash commands).
-        # v7.5.28: kpis added (Phase K MVP: read-only KPI snapshot).
-        # R4: trust added (visible trust trajectory; Bun route, bash fallback).
+        # R4: trust added (the per-path record behind an earned merge; Bun route, bash fallback).
         # crash added (Crash Reporting Phase 0: inspect/manually submit local
         # scrubbed crash reports; Bun route, bash fallback).
         #

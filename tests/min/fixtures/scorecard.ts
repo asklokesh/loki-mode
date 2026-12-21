@@ -1,0 +1,191 @@
+// Driver for the scorecard (loki-ts/src/metrics/scorecard.ts, #1015 and #772), run by tests/min/outcome-metrics.sh. Hermetic: a throwaway HOME, one
+// throwaway repository with a made-up history and record, no gh call. Prints "PASS <leg>" or "FAIL <leg>: <why>".
+// Usage: HOME=<tmp>/home bun scorecard.ts <repo root> <tmp dir>
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const [ROOT, T] = process.argv.slice(2) as [string, string];
+if (!process.env["HOME"]!.startsWith(T)) {
+  console.log("FAIL home guard");
+  process.exit(1);
+}
+process.env["LOKI_RECORD_LOOKUP"] = "0";
+const src = (p: string): string => join(ROOT, "loki-ts/src", p);
+const sc = await import(src("metrics/scorecard.ts"));
+const rr = await import(src("util/repo_record.ts"));
+const lines: string[] = [];
+const leg = async (name: string, f: () => void | Promise<void>): Promise<void> => {
+  try {
+    await f();
+    lines.push(`PASS ${name}`);
+  } catch (e) {
+    lines.push(`FAIL ${name}: ${(e as Error).message.slice(0, 600)}`);
+  }
+};
+const eq = (a: unknown, b: unknown, what: string): void => {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);
+};
+const yes = (c: unknown, what: string): void => {
+  if (!c) throw new Error(what);
+};
+
+await leg("SC1 the upper bound is the exact one-sided 95% bound: 0 of 150 is 1.98%, 0 of 30 is 9.50%, 3 of 300 is 2.56% and 0 of 60 is 4.87%", () => {
+  const pct = (k: number, n: number): string => (sc.upperBound(k, n) * 100).toFixed(2);
+  eq([pct(0, 150), pct(0, 30), pct(3, 300), pct(0, 60), sc.upperBound(0, 0), sc.upperBound(5, 5)], ["1.98", "9.50", "2.56", "4.87", 1, 1], "bounds");
+});
+await leg("SC2 'not shown worse' is said only when the bound is at or below the human rate and that rate comes from enough changes", () => {
+  const say = (k: number, n: number, hk: number, hn: number) => sc.compared({ reverted: k, merged: n }, { reverted: hk, merged: hn });
+  eq([say(0, 150, 4, 200).not_shown_worse, say(0, 150, 4, 200).say], [true, "not shown worse than the human baseline"], "0 of 150 beside 2%");
+  eq([say(0, 140, 4, 200).not_shown_worse, say(0, 30, 4, 200).not_shown_worse, say(1, 150, 4, 200).not_shown_worse], [false, false, false], "the bound is above 2%");
+  eq(say(0, 150, 2, 99).not_shown_worse, false, "99 changes by people");
+  eq(say(0, 0, 4, 200).say, "nothing is shown yet: no merged change is old enough to count", "none");
+  yes(!say(0, 30, 4, 200).say.includes("not shown worse"), "the sentence is never written before the bound supports it");
+});
+
+// ---------- one repository with history ----------
+const NOW = new Date("2026-12-21T00:00:00Z");
+const dir = join(T, "score");
+mkdirSync(dir, { recursive: true });
+let day = 1;
+const git = (when: string, ...args: string[]): string => {
+  const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const commit = (path: string, message: string, when = `2026-11-${String(day++).padStart(2, "0")}T10:00:00Z`): string => {
+  mkdirSync(join(dir, path, ".."), { recursive: true });
+  writeFileSync(join(dir, path), `${message} ${when}\n`);
+  git(when, "add", path);
+  git(when, "commit", "-qm", message);
+  return git(when, "rev-parse", "HEAD");
+};
+git("2026-10-01T00:00:00Z", "init", "-q", "-b", "main");
+git("2026-10-01T00:00:00Z", "remote", "add", "origin", "https://github.com/acme/score.git");
+commit("README.md", "start", "2026-10-01T00:00:00Z");
+const record = rr.repoRecord(dir).dir as string;
+
+interface Seed { id: string; path: string; label: string; state?: string; edit?: string; reverted?: boolean; usd?: number | null; asks?: number[]; merged?: string; after?: boolean; unread?: boolean; failedAfter?: boolean }
+let pr = 0;
+/** One change Loki made: its commit, its run, its copied log and receipt, and what became of its pull request. */
+const seed = (s: Seed): string => {
+  const base = git("2026-10-01T00:00:00Z", "rev-parse", "HEAD");
+  const sha = commit(s.path, `loki ${s.id}`);
+  const url = `https://github.com/acme/score/pull/${++pr}`;
+  const copy = join(record, "runs", s.id);
+  mkdirSync(copy, { recursive: true });
+  writeFileSync(join(copy, "receipt.json"), JSON.stringify({ base_sha: base, head_sha: sha }));
+  const ev: string[] = [];
+  const add = (type: string, ts: string, data: object): void => void ev.push(JSON.stringify({ v: 1, seq: ev.length, ts, run: s.id, type, stage: null, data }));
+  add("run.started", "2026-11-01T10:00:00.000Z", {});
+  let t = Date.parse("2026-11-01T10:10:00Z");
+  for (const minutes of s.asks ?? []) {
+    add("run.completed", new Date(t).toISOString(), { verdict: "SPEC_CONFLICT" });
+    t += minutes * 60_000;
+    add("run.resumed", new Date(t).toISOString(), { answered: true });
+  }
+  add("run.completed", new Date(t + 60_000).toISOString(), { verdict: s.label, ...(s.usd === null ? {} : { cost_usd: s.usd ?? 1 }) });
+  writeFileSync(join(copy, "events.jsonl"), `${ev.join("\n")}\n`);
+  rr.appendRun(record, { ev: "start", run_id: s.id, host_id: "h", source_id: "0123456789abcdef", path: dir, kind: "user", issue: null, branch: "b", started_at: "2026-11-01T10:00:00Z" });
+  rr.appendRun(record, { ev: "end", run_id: s.id, host_id: "h", ended_at: "2026-11-01T11:00:00Z", verdict: s.label, pr_url: url, pushed: true, worktree: "none", kept_reason: null, copy: `runs/${s.id}` });
+  if (s.unread) return sha;
+  const state = s.state ?? "merged";
+  const merged_at = state === "merged" ? s.merged ?? "2026-11-02T00:00:00Z" : null;
+  rr.appendOutcome(record, {
+    v: 1, run_id: s.id, pr_url: url, read_at: NOW.toISOString(), verdict: s.label, state, merged_at, delivered_head: sha, final_head: sha,
+    edit: { kind: s.edit ?? "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: state === "merged" ? (s.reverted ? { sha: "f".repeat(40) } : false) : null, checks: null,
+    merge_sha: state === "merged" ? sha : null, merge_checks: state === "merged" ? { sha, passed: 1, failed: s.failedAfter ? 1 : 0, pending: 0, other: 0 } : null,
+    after_deploy: s.after ? [{ kind: "rollback", at: "2026-11-20T00:00:00Z", id: "ship-x", environment: "production", commit: sha, link: null }] : [],
+  });
+  return sha;
+};
+seed({ id: "r01", path: "src/a.js", label: "VERIFIED", usd: 2, asks: [10] });
+seed({ id: "r02", path: "src/b.js", label: "VERIFIED", usd: 2, reverted: true });
+seed({ id: "r03", path: "src/c.js", label: "VERIFIED", usd: 2, after: true, failedAfter: true });
+seed({ id: "r04", path: "src/d.js", label: "PARTIAL", usd: 2, asks: [30, 50] }); // sealed before 12.1.0: counted with r05
+seed({ id: "r05", path: "src/e.js", label: "NOT_PROVEN", usd: 2, edit: "edited" });
+seed({ id: "r06", path: "docs/f.md", label: "VERIFIED", usd: 1 });
+seed({ id: "r07", path: "docs/g.md", label: "VERIFIED", usd: 1, merged: "2026-12-15T00:00:00Z" });
+seed({ id: "r08", path: "docs/h.md", label: "VERIFIED", usd: null, state: "closed" });
+seed({ id: "r09", path: "src/i.js", label: "VERIFIED", state: "open" });
+seed({ id: "r10", path: "src/j.js", label: "VERIFIED", unread: true });
+commit("src/squashed.js", "Loki's change, squashed by the host (#10)");
+const human = commit("src/person.js", "a person's change (#90)");
+commit("docs/person.md", "a person's document");
+commit("src/person.js", `Revert "a person's change (#90)"\n\nThis reverts commit ${human}.`);
+commit("src/young.js", "too young to judge", "2026-12-18T00:00:00Z");
+const young = commit("src/young2.js", "young and taken back", "2026-12-18T01:00:00Z");
+commit("src/young2.js", `Revert "young and taken back"\n\nThis reverts commit ${young}.`, "2026-12-18T02:00:00Z");
+const card = await sc.scorecard(dir, process.env, NOW);
+const line = (c: string) => card.lines.find((l: { category: string }) => l.category === c);
+
+await leg("SC3 per kind and label: merged as delivered, edited, not merged, reverted, failed after the merge, rolled back, stayed and too early are each counted once", () => {
+  eq(card.lines.map((l: { category: string; closed: number }) => [l.category, l.closed]), [["all", 8], ["code", 5], ["docs", 3]], "kinds");
+  eq(line("code").labels.VERIFIED, { closed: 3, as_delivered: 3, edited: 0, closed_unmerged: 0, reverted: 1, failed_after_merge: 1, after_deploy: 1, stayed: 1, too_early: 0 }, "code VERIFIED");
+  eq(line("docs").labels.VERIFIED, { closed: 3, as_delivered: 2, edited: 0, closed_unmerged: 1, reverted: 0, failed_after_merge: 0, after_deploy: 0, stayed: 1, too_early: 1 }, "docs VERIFIED");
+  eq([line("code").stayed, line("docs").stayed], [{ n: 3, of: 5, rate: 0.6 }, { n: 1, of: 2, rate: 0.5 }], "stayed");
+});
+await leg("SC4 a wrong hold is a held change people merged as delivered and that stayed; one they edited first is not", () => {
+  eq(line("code").wrong_holds, { n: 1, of: 2 }, "wrong holds");
+});
+await leg("SC5 cost per change that stayed is all the money over the ones that stayed, and is not measured when any change has no cost", () => {
+  eq([line("code").cost_per_stayed_usd, line("docs").cost_per_stayed_usd, line("docs").unpriced], [3.33, null, 1], "cost");
+});
+await leg("SC6 questions per change and the median minutes to an answer come from the runs' own logs", () => {
+  eq([line("code").asks_per_change, line("code").minutes_to_answer, line("docs").minutes_to_answer], [0.6, 30, null], "asks");
+});
+await leg("SC7 the human baseline leaves out Loki's changes, the reverts themselves and changes too young to judge", () => {
+  eq([line("all").revert.human, line("code").revert.human], [{ reverted: 1, merged: 2, rate: 0.5 }, { reverted: 1, merged: 1, rate: 1 }], "people");
+  eq(line("code").revert.loki.reverted, 1, "Loki's");
+  eq(line("code").revert.not_shown_worse, false, "one change by a person supports nothing");
+});
+await leg("SC8 what was not read is shown: open and unread pull requests are counted apart, never as good", () => {
+  eq([card.closed, card.open, card.outcomes_read], [8, 1, { n: 8, of: 9, rate: 0.8889 }], "coverage");
+});
+await leg("SC12 a revert counts against people only as it would against Loki: within the same days, for the one change it names, and young changes are left out whole", () => {
+  const at2 = join(T, "people");
+  mkdirSync(at2, { recursive: true });
+  const g = (when: string, message: string): string => {
+    const env = { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when };
+    const run = (...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: at2, encoding: "utf8", env }).stdout.trim();
+    if (message === "init") return run("init", "-q", "-b", "main");
+    writeFileSync(join(at2, "a.js"), `${message} ${when}\n`);
+    run("add", "a.js");
+    run("commit", "-qm", message);
+    return run("rev-parse", "HEAD");
+  };
+  g("2026-09-01T00:00:00Z", "init");
+  for (const d of ["01", "02", "03"]) g(`2026-09-${d}T00:00:00Z`, "Bump the packages");
+  g("2026-09-04T00:00:00Z", 'Revert "Bump the packages"');
+  const late = g("2026-09-05T00:00:00Z", "reverted long after");
+  g("2026-10-20T00:00:00Z", `Revert "reverted long after"\n\nThis reverts commit ${late}.`);
+  const got = sc.humanChanges(at2, "2026-08-01T00:00:00Z", { shas: new Set(), prs: new Set() });
+  eq(got.map((h: { at: string; reverted: boolean }) => [h.at.slice(5, 10), h.reverted]), [["09-05", false], ["09-03", true], ["09-02", false], ["09-01", false]], "which were reverted");
+});
+const cli = (...argv: string[]) => spawnSync("bash", [join(ROOT, "bin/loki"), ...argv], { cwd: dir, encoding: "utf8", env: process.env });
+await leg("SC9 loki report scorecard prints it, --json holds the same numbers, --sample lists closed changes with their links", () => {
+  const j = cli("report", "scorecard", "--no-refresh", "--json");
+  eq([j.status, JSON.parse(j.stdout)[0].closed], [0, 8], j.stderr);
+  const text = cli("report", "scorecard", "--no-refresh").stdout;
+  yes(text.includes("Outcomes read: 8 of 9 (89%)") && text.includes("wrong holds: 1 of 2") && !text.includes("not shown worse"), text);
+  const rows = cli("report", "scorecard", "--no-refresh", "--sample", "3").stdout.trim().split("\n");
+  yes(rows.length === 3 && rows.every((r) => r.startsWith("https://github.com/acme/score/pull/")), rows.join(" | "));
+});
+await leg("SC10 the four reports it replaces are gone and each names the scorecard", () => {
+  for (const argv of [["kpis"], ["report", "kpis"], ["report", "session"], ["stats"], ["outcomes"]]) {
+    const r = cli(...argv);
+    eq([r.status, r.stdout, r.stderr.includes("loki report scorecard")], [2, "", true], argv.join(" "));
+  }
+  const t = cli("trust");
+  yes(t.status === 0 && t.stdout.includes("loki report scorecard") && !/VERIFIED rate|trajectory/i.test(t.stdout), t.stdout + t.stderr);
+});
+await leg("SC11 the merge policy shows each kind's record from the scorecard beside what the team allows", () => {
+  mkdirSync(join(dir, ".loki"), { recursive: true });
+  writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { merge_without_review: ["docs"] } }));
+  const r = cli("merge", "policy");
+  yes(r.status === 0 && /docs +may merge without a reviewer.*\n +record: 3 closed, 1 of 2 stayed, 0 reverted/.test(r.stdout) && /schema +needs a reviewer\n +record: no record yet/.test(r.stdout), r.stdout + r.stderr);
+  yes(cli("report", "scorecard", "--no-refresh").stdout.includes("docs (your policy lets these merge without a reviewer)"), "the scorecard names the policy");
+});
+
+console.log(lines.join("\n"));
+process.exit(lines.some((l) => l.startsWith("FAIL")) ? 1 : 0);

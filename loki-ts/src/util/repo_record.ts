@@ -321,7 +321,7 @@ export function appendRun(dir: string, line: RunStart | RunEnd): void {
   if (!(line.ev === "start" ? isStart(line) : isEnd(line))) throw new Error("repo_record: appendRun: malformed line");
   appendLine(join(dir, "runs.jsonl"), line);
 }
-function appendLine(file: string, line: unknown): void {
+export function appendLine(file: string, line: unknown): void {
   const buf = Buffer.from(JSON.stringify(line) + "\n", "utf8");
   const fd = openSync(file, "a", 0o600);
   try {
@@ -358,7 +358,13 @@ export interface RunOutcome {
   edit: { kind: "as-delivered" | "edited" | "unknown"; commits: number | null; base_merges: number | null; files: number | null; added: number | null; deleted: number | null; names: string[] };
   reverted: { sha: string } | false | null;
   checks: { sha: string; passed: number; failed: number; pending: number; other: number } | null;
+  // since the production release; an older line has none of these. merge_checks: the check runs on the merge commit. after_deploy: a rollback of, or an
+  // incident linked to, a build that first carried this change (ship/after_ship.ts); an empty list means none is linked, not that none happened.
+  merge_sha?: string | null;
+  merge_checks?: RunOutcome["checks"];
+  after_deploy?: AfterDeployEvent[];
 }
+export interface AfterDeployEvent { kind: "rollback" | "incident"; at: string; id: string; environment: string | null; commit: string; link: string | null }
 const STATES = ["open", "draft", "merged", "closed"], EDITS = ["as-delivered", "edited", "unknown"];
 const numOrNull = (v: unknown): boolean => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0);
 export const isOutcome = (j: unknown): j is RunOutcome => isObj(j) && j["v"] === 1 && typeof j["run_id"] === "string" && typeof j["pr_url"] === "string" && typeof j["read_at"] === "string"

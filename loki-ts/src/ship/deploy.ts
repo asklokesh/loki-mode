@@ -1,4 +1,7 @@
-// `loki deploy`: print the deploy command for a project, or, with --execute, run it as its own step once the evidence gate passes.
+// `loki deploy`: print the deploy command for a project, or, with --execute, run it as its own step once the evidence gate passes. It is the one way a
+// build leaves this machine: `loki deploy to`, `loki deploy --execute --target` and a cut-over of loki modernize all reach a host's tool through
+// execute() below. Once .loki/policies.json lists targets, the front is moveTo in environments.ts (allow list, order of environments, a named
+// person's yes, every hold answered) and hostTool here is the provider it calls.
 // This step starts after every build and check session has ended. Deploy credentials are taken out of the process environment first
 // (credentials.ts) and handed only to the provider commands spawned here. Ported from cmd_deploy and _deploy_try_execute in autonomy/loki.
 
@@ -10,12 +13,16 @@ import { holdDeployCredentials, providerEnv } from "./credentials.ts";
 import { authorizingReceipt, gate } from "./gate.ts";
 import { DEPLOY_HELP } from "./help.ts";
 import { commandOnPath, detectCicd, detectType, firstInstalledCommand, isDestructive, optionsForType, provenanceRoot, rollbackFor } from "./providers.ts";
+import type { DeployProvider, DeployResult } from "./providers.ts";
+import { maskValues } from "./secrets.ts";
+import { sessionProblem, type Environment } from "./ledger.ts";
 import { BOLD, clearProvenance, domainStep, GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, recordOnChange, RED, writeDeployRecord, writeProvenance, YELLOW } from "./record.ts";
 
 export interface DeployOpts {
   dir: string; clip: boolean; execute: boolean; healthUrl: string; healthMatch: string; autoRollback: boolean;
-  canary: boolean; destination: string; envFile: string; domain: string;
+  canary: boolean; destination: string; envFile: string; domain: string; target: string;
 }
+const NO_FLAGS: DeployOpts = { dir: ".", clip: true, execute: false, healthUrl: "", healthMatch: "", autoRollback: false, canary: false, destination: "", envFile: "", domain: "", target: "" };
 
 const out = (s: string): void => { process.stdout.write(`${s}\n`); };
 const err = (s: string): void => { process.stderr.write(`${s}\n`); };
@@ -24,7 +31,7 @@ const git = (dir: string, args: readonly string[]): string => { const r = safeGi
 
 /** Parses the loki deploy flags. A refusal carries its message and exit code (the order of checks is the bash one). */
 export function parseDeployArgs(args: readonly string[], env: NodeJS.ProcessEnv = process.env): DeployOpts | { done: number } | { error: string; code: number } {
-  const o: DeployOpts = { dir: env["TARGET_DIR"] || ".", clip: true, execute: false, healthUrl: "", healthMatch: "", autoRollback: false, canary: false, destination: "", envFile: "", domain: "" };
+  const o: DeployOpts = { ...NO_FLAGS, dir: env["TARGET_DIR"] || "." };
   const bad = (m: string, code = 1): { error: string; code: number } => ({ error: m, code });
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? "";
@@ -56,9 +63,13 @@ export function parseDeployArgs(args: readonly string[], env: NodeJS.ProcessEnv 
       case "--domain":
         if (!next || next.startsWith("-")) return bad("loki deploy --domain requires a hostname");
         o.domain = next; i++; break;
+      case "--target":
+        if (!next || next.startsWith("-")) return bad("loki deploy --target requires the name of a target in .loki/policies.json");
+        o.target = next; i++; break;
       default:
         if (a.startsWith("--env-file=")) { o.envFile = a.slice(11); if (!o.envFile) return bad("loki deploy --env-file requires a file path"); }
         else if (a.startsWith("--domain=")) { o.domain = a.slice(9); if (!o.domain) return bad("loki deploy --domain requires a hostname"); }
+        else if (a.startsWith("--target=")) { o.target = a.slice(9); if (!o.target) return bad("loki deploy --target requires the name of a target in .loki/policies.json"); }
     }
   }
   if (o.envFile) {
@@ -73,6 +84,7 @@ export function parseDeployArgs(args: readonly string[], env: NodeJS.ProcessEnv 
     o.domain = o.domain.toLowerCase();
     if (!/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(o.domain)) return bad(`loki deploy --domain: not a valid hostname: ${o.domain}`);
   }
+  if (o.target && !o.execute) return bad("loki deploy --target requires --execute (or use: loki deploy to <environment> --target NAME)");
   if (o.autoRollback && !o.healthUrl) return bad("loki deploy --auto-rollback requires --health-url (no health signal, no rollback)");
   if (o.healthMatch && !o.healthUrl) return bad("loki deploy --health-match requires --health-url");
   if (o.canary && !o.execute) return bad("loki deploy --canary requires --execute");
@@ -140,46 +152,68 @@ function printPrAdvice(base: string, head: string, dir: string, env: NodeJS.Proc
   if (n) out("  (push command copied to clipboard)");
 }
 
-/** Runs a provider command in `dir` with the deploy credentials in its environment (and only there). Returns its exit code. */
-function runProvider(dir: string, argv: readonly string[]): number {
-  const r = spawnSync(argv[0]!, argv.slice(1), { cwd: dir, env: providerEnv(), stdio: "inherit" });
-  return r.status ?? 1;
-}
-
 const lastUrl = (text: string): string => [...text.matchAll(/https?:\/\/[^\s]+/g)].map((m) => m[0]).pop() ?? "";
 
-async function streamProvider(dir: string, argv: readonly string[]): Promise<{ rc: number; text: string }> {
-  return await new Promise((res) => {
-    let text = "";
-    const child = spawn(argv[0]!, argv.slice(1), { cwd: dir, env: providerEnv(), stdio: ["inherit", "pipe", "pipe"] });
-    const take = (b: Buffer): void => { text += b.toString("utf8"); process.stdout.write(b); };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
-    child.on("error", () => res({ rc: 127, text }));
-    child.on("close", (code) => res({ rc: code ?? 1, text }));
-  });
+/** The provider commands of one deploy, run in `dir` with the deploy credentials and `secrets` in their environment, and only there. With values from the
+ *  secrets store, everything a command prints is masked before it is shown or kept. */
+function providerIo(dir: string, secrets: Record<string, string>) {
+  const env = (): NodeJS.ProcessEnv => ({ ...providerEnv(), ...secrets });
+  const masks = Object.keys(secrets).length > 0;
+  const mask = (t: string): string => (masks ? maskValues(t, secrets) : t);
+  return {
+    /** Returns its exit code. */
+    run(argv: readonly string[]): number {
+      const r = spawnSync(argv[0]!, argv.slice(1), { cwd: dir, env: env(), encoding: "utf8", stdio: masks ? ["inherit", "pipe", "pipe"] : "inherit" });
+      if (masks) { process.stdout.write(mask(r.stdout ?? "")); process.stderr.write(mask(r.stderr ?? "")); }
+      return r.status ?? 1;
+    },
+    async stream(argv: readonly string[]): Promise<{ rc: number; text: string }> {
+      return await new Promise((res) => {
+        let text = "", part = "";
+        const show = (t: string): void => { const m = mask(t); text += m; process.stdout.write(m); };
+        const child = spawn(argv[0]!, argv.slice(1), { cwd: dir, env: env(), stdio: ["inherit", "pipe", "pipe"] });
+        const take = (b: Buffer): void => {
+          if (!masks) { text += b.toString("utf8"); process.stdout.write(b); return; }
+          part += b.toString("utf8"); // whole lines only: a value cut in two by a chunk would not be found
+          const at = part.lastIndexOf("\n") + 1;
+          if (at > 0) { show(part.slice(0, at)); part = part.slice(at); }
+        };
+        const end = (rc: number): void => { if (part) show(part); part = ""; res({ rc, text }); };
+        child.stdout.on("data", take);
+        child.stderr.on("data", take);
+        child.on("error", () => end(127));
+        child.on("close", (code) => end(code ?? 1));
+      });
+    },
+    capture(argv: readonly string[]): { rc: number; text: string } {
+      const r = spawnSync(argv[0]!, argv.slice(1), { cwd: dir, env: env(), stdio: ["inherit", "pipe", masks ? "pipe" : "inherit"], encoding: "utf8" });
+      if (masks) process.stderr.write(mask(r.stderr ?? ""));
+      return { rc: r.status ?? 1, text: mask(r.stdout ?? "") };
+    },
+    flyVersion(): string {
+      const r = spawnSync("fly", ["releases", "--json"], { cwd: dir, env: env(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      if (r.status !== 0) return "";
+      try { const rel = JSON.parse(r.stdout) as Array<{ Version?: unknown }>; const v = rel[0]?.Version; return v === undefined || v === null ? "" : String(Math.trunc(Number(v))); } catch { return ""; }
+    },
+  };
 }
 
-function captureProvider(dir: string, argv: readonly string[]): { rc: number; text: string } {
-  const r = spawnSync(argv[0]!, argv.slice(1), { cwd: dir, env: providerEnv(), stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" });
-  return { rc: r.status ?? 1, text: r.stdout ?? "" };
-}
-
-function flyVersion(dir: string): string {
-  const r = spawnSync("fly", ["releases", "--json"], { cwd: dir, env: providerEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  if (r.status !== 0) return "";
-  try { const rel = JSON.parse(r.stdout) as Array<{ Version?: unknown }>; const v = rel[0]?.Version; return v === undefined || v === null ? "" : String(Math.trunc(Number(v))); } catch { return ""; }
-}
+/** How one deploy ended. ran: the provider's deploy command was started; at false nothing left this machine. tookBack: its own rollback exited 0. */
+interface Executed { rc: number; ran: boolean; url: string; unhealthy: boolean; tookBack: boolean }
+const refusedExecute = (rc = 1): Executed => ({ rc, ran: false, url: "", unhealthy: false, tookBack: false });
+/** The target this deploy is for and what its deploy step may read; absent when .loki/policies.json lists no targets. */
+interface ForTarget { target: string; environment: Environment; secrets: Record<string, string> }
 
 /** The one place a deploy command is run. Evaluates the gate, then executes and records, or refuses naming every failed check. Returns the deploy's exit code (1 on refusal). */
-export async function tryExecute(dir: string, type: string, o: DeployOpts, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.ProcessEnv = process.env, to?: ForTarget): Promise<Executed> {
+  const io = providerIo(dir, to?.secrets ?? {});
   let healthUrl = o.healthUrl;
   const command = firstInstalledCommand(type, env);
   if (!command) {
     err("");
     err(`${RED}REFUSED: --execute found no installed deploy CLI for this ${type} project.${NC}`);
     err("  Nothing was run. Install one of the CLIs listed above and re-run.");
-    return 1;
+    return refusedExecute();
   }
   let execCmd = command;
   let canaryKind = "";
@@ -189,7 +223,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
     else {
       err(`${RED}REFUSED: --canary is not supported for: ${command}${NC}`);
       err("  This provider documents no staged rollout verb (Vercel: deploy then 'vercel promote'; Fly: 'fly deploy --strategy canary'). Nothing was run.");
-      return 1;
+      return refusedExecute();
     }
   }
   if (o.destination === "preview" || o.destination === "staging") {
@@ -197,7 +231,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
     else {
       err(`${RED}REFUSED: --destination ${o.destination} is not supported for: ${command}${NC}`);
       err("  No non-production verb is documented for this provider (Vercel: 'vercel' without --prod). Nothing was run.");
-      return 1;
+      return refusedExecute();
     }
   }
   // --env-file: values live only in envPairs and the provider argv. Output, the 'Running:' line and the record carry names (K=***).
@@ -210,13 +244,13 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
     if (!envKind) {
       err(`${RED}REFUSED: --env-file is not supported for: ${command}${NC}`);
       err("  No documented env verb is wired for this provider. Nothing was run.");
-      return 1;
+      return refusedExecute();
     }
     const loaded = loadEnvFile(o.envFile, join(dir, ".env.example"));
     if ("error" in loaded) {
       err(`${RED}REFUSED: --env-file: ${loaded.error || "the env file could not be parsed"}${NC}`);
       err("  Nothing was run.");
-      return 1;
+      return refusedExecute();
     }
     envPairs = loaded.pairs;
     if (envKind === "fly") { envPreArgv = ["fly", "secrets", "set", "--stage"]; envPreDisp = "fly secrets set --stage"; }
@@ -227,7 +261,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
       else if (envKind === "fly") { envPreArgv.push(`${k}=${v}`); envPreDisp += ` ${k}=***`; }
     }
   }
-  const reasons = gate(dir, command, o.destination, env);
+  const reasons = gate(dir, command, o.destination, env, to);
   if (reasons.length) {
     out("");
     err(`${RED}REFUSED: not deploying. The evidence gate did not pass.${NC}`);
@@ -237,7 +271,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
     err("");
     err("  A check that could not be EVALUATED is a refusal, not a pass.");
     err("  Nothing was executed. The advisory command above is unchanged.");
-    return 1;
+    return refusedExecute();
   }
   const auth = authorizingReceipt(dir, env);
   const rp = auth.kind === "ok" ? auth.path : "";
@@ -248,7 +282,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
   out("");
   out(`${GREEN}Evidence gate PASSED.${NC} Receipt ${runId || "unknown"} VERIFIED this tree (${anchor.slice(0, 12)}).`);
   if (envPreDisp) out(`Running (env): ${envPreDisp}`);
-  out(o.canary ? `Running (canary): ${execCmd}${envDisp}` : `Running: ${command}${envDisp}`);
+  out(o.canary ? `Running (canary): ${execCmd}${envDisp}` : `Running: ${execCmd}${envDisp}`);
   out("");
   // The rollback target is resolved before deploying: afterwards the previous Fly release is no longer the newest.
   let rbCmd = "", rbNote = "";
@@ -256,7 +290,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
     const raw = rollbackFor(type, command);
     if (raw.startsWith("manual:")) rbNote = raw.slice(7);
     else if (raw.includes("<captured-version>")) {
-      const fv = flyVersion(dir);
+      const fv = io.flyVersion();
       if (fv) rbCmd = raw.replace("<captured-version>", fv);
       else rbNote = "could not read the current Fly release before deploying, so no rollback target is known";
     } else if (raw === "") rbNote = "no rollback verb is documented for this command";
@@ -280,11 +314,11 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
   if (envKind === "vercel") for (const [k, v] of envPairs) deployArgv.push("-e", `${k}=${v}`);
   let execDisp = `${envPreDisp ? `${envPreDisp}; ` : ""}${execCmd}${envDisp}`;
   if (envPreArgv.length) {
-    const erc = runProvider(dir, envPreArgv);
+    const erc = io.run(envPreArgv);
     if (erc !== 0) {
       err(`${RED}REFUSED: the env step exited ${erc}: ${envPreDisp}${NC}`);
       err("  The deploy was NOT run.");
-      return erc;
+      return refusedExecute(erc);
     }
   }
   const startedAt = nowZ();
@@ -294,7 +328,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
   if (canaryKind === "vercel") {
     // Staged: a preview deploy, probe the preview URL, promote only when healthy. Nothing reaches production before the probe.
     rbCmd = ""; autoRollback = false;
-    const cap = captureProvider(dir, deployArgv);
+    const cap = io.capture(deployArgv);
     rc = cap.rc;
     process.stdout.write(`${cap.text}${cap.text.endsWith("\n") || cap.text === "" ? "" : "\n"}`);
     const purl = lastUrl(cap.text);
@@ -307,7 +341,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
         healthStatus = "healthy";
         out(`Promoting: vercel promote ${purl}`);
         execDisp = `${execDisp}; vercel promote ${purl}`;
-        const prc = runProvider(dir, ["vercel", "promote", purl]);
+        const prc = io.run(["vercel", "promote", purl]);
         if (prc !== 0) rc = prc;
       } else {
         healthStatus = "FAILED_HEALTH";
@@ -318,7 +352,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
       rc = 4;
     }
   } else {
-    const r = await streamProvider(dir, deployArgv);
+    const r = await io.stream(deployArgv);
     rc = r.rc;
     if (rc === 0) {
       deployedUrl = lastUrl(r.text);
@@ -351,7 +385,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
     if (autoRollback && rbCmd && !isDestructive(rbCmd)) {
       err(`Rolling back: ${rbCmd}`);
       rbAttempted = true;
-      rbExit = runProvider(dir, rbCmd.split(" "));
+      rbExit = io.run(rbCmd.split(" "));
       if (rbExit === 0) {
         err(`Rollback command exited 0. Re-checking health: ${healthUrl}`);
         const h = await probeHealth(healthUrl, "", env);
@@ -364,7 +398,7 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
   // --domain: only after a deploy that exited 0 and did not fail its health probe.
   let dom = { status: "", tls: "unchecked", notAfter: "", provenance: "", rc: 0 } as { status: string; tls: string; notAfter: string; provenance: string; rc: number };
   if (o.domain && rc === 0 && healthStatus !== "FAILED_HEALTH") {
-    dom = await domainStep(dir, command, o.domain, deployedUrl, anchor, (argv) => runProvider(dir, argv), env);
+    dom = await domainStep(dir, command, o.domain, deployedUrl, anchor, (argv) => io.run(argv), env);
     if (dom.status === "attached") execDisp = `${execDisp}; domain ${o.domain}`;
   }
   const rec = writeDeployRecord(dir, {
@@ -385,11 +419,54 @@ export async function tryExecute(dir: string, type: string, o: DeployOpts, env: 
     err(`  Authorizing receipt run_id: ${runId || "unknown"}; anchor: ${anchor || "unknown"}`);
     err("  Record this yourself: a deploy with no record of itself is unevidenced.");
   }
-  if (rec) await recordOnChange(dir, rec, env);
-  if (rc === 0 && healthStatus === "FAILED_HEALTH") return postRb === "FAILED_HEALTH" ? 5 : 4;
-  if (rc === 0 && dom.rc !== 0) return 6;
-  return rc;
+  if (rec && !to) await recordOnChange(dir, rec, env); // a target's deploy is put on its Change by moveTo, with its own statement
+  const ended = rc !== 0 ? rc : healthStatus === "FAILED_HEALTH" ? (postRb === "FAILED_HEALTH" ? 5 : 4) : dom.rc !== 0 ? 6 : 0;
+  return { rc: ended, ran: true, url: deployedUrl, unhealthy: healthStatus === "FAILED_HEALTH", tookBack: rbAttempted && rbExit === 0 };
 }
+
+/** The provider `cli` of a target: a host's own command line tool, run by execute() in the folder that holds the build. */
+export const hostTool: DeployProvider = {
+  name: "cli",
+  rehearsal: false,
+  async deploy(r): Promise<DeployResult> {
+    const no = (note: string, exit?: number): DeployResult => ({ ok: false, ref: null, url: null, note, ...(exit === undefined ? {} : { exit }) });
+    const at = git(r.repoDir, ["rev-parse", "HEAD"]);
+    if (at !== r.commit) return no(`the host's tool ships the folder it runs in, and that is at ${at.slice(0, 12) || "no commit"}, not at ${r.commit.slice(0, 12)}: check the build out first`);
+    const type = detectType(r.repoDir);
+    if (!type) return no("this folder is no project a host's tool can deploy: name it with --dir");
+    const o: DeployOpts = { ...NO_FLAGS, ...r.options, dir: r.repoDir, execute: true, destination: r.environment, target: r.target.name };
+    const d = await execute(r.repoDir, type, o, r.env, { target: r.target.name, environment: r.environment, secrets: r.secrets });
+    if (!d.ran) return no("the deploy step refused it, and the reasons are above: nothing was deployed", d.rc);
+    if (d.tookBack) return no("it was not healthy, and the host's own rollback put its previous release back", d.rc);
+    if (d.unhealthy && o.canary) return no("the canary was not healthy", d.rc);
+    if (d.rc !== 0 && ![4, 5, 6].includes(d.rc)) return no(`the host's tool ended with exit ${d.rc}`, d.rc);
+    return { ok: true, ref: null, url: d.url || null, note: d.unhealthy ? "it was deployed and is not healthy" : d.rc === 6 ? "it was deployed, and its domain or certificate is not right" : "it was deployed", exit: d.rc, ...(d.rc !== 0 ? { unhealthy: true as const } : {}) };
+  },
+  // No host documents a verb that puts one named commit back, so Loki does not claim one: the build stays, held, and a person is told what to do.
+  rollback: async (r) => ({ ok: false, ref: null, url: null, note: `the host's tool cannot be told to go back to ${r.commit.slice(0, 12)}: use its own rollback or dashboard, or check that build out and deploy it again` }),
+};
+
+/** `loki deploy --execute --target NAME`: the same move as `loki deploy to`, with the flags of this command. */
+async function executeForTarget(o: DeployOpts, env: NodeJS.ProcessEnv): Promise<number> {
+  const session = sessionProblem(env);
+  if (session) { err(`loki deploy --execute --target: ${session}`); return 1; }
+  const { moveTo, placeOf } = await import("./environments.ts");
+  const { printMove } = await import("./cli.ts");
+  const environment = (o.destination || "production") as Environment;
+  const commit = git(o.dir, ["rev-parse", "HEAD"]);
+  try {
+    const place = { ...placeOf(o.dir, env), tell: (line: string) => err(`  ${line}`) };
+    const target = place.policy.targets.find((t) => t.name === o.target);
+    if (target && target.provider !== "cli") { err(`REFUSED: target ${o.target} deploys through its ${target.provider}: loki deploy to ${environment} --target ${o.target}`); return 1; }
+    const r = await moveTo(place, { target: o.target, environment, commit, options: o });
+    const code = printMove(`${commit.slice(0, 12)} to ${environment}`, r);
+    return r.exit ? r.exit : code === 0 ? 0 : r.end === "held" || r.end === "rolled back" ? 4 : 1;
+  } catch (e) {
+    err(`loki deploy --execute --target ${o.target}: ${(e as Error).message}`);
+    return 1;
+  }
+}
+
 
 /** `loki deploy [flags]`. Takes the deploy credentials out of the process environment before anything else runs. */
 export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -400,6 +477,8 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
     const { runDeliveryStatus } = await import("../integrations/delivery.ts");
     return runDeliveryStatus(args.slice(1));
   }
+  const { DEPLOY_WORDS, runDeployCli } = await import("./cli.ts");
+  if ((DEPLOY_WORDS as readonly string[]).includes(args[0] ?? "")) return runDeployCli(args, env);
   const o = parseDeployArgs(args, env);
   if ("done" in o) return o.done;
   if ("error" in o) { err(o.error); return o.code; }
@@ -423,7 +502,7 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
     out("");
     if (type) printCloudOptions(type, false, false, o.execute, env);
     if (o.execute) {
-      if (type) return tryExecute(o.dir, type, o, env);
+      if (type) return o.target ? executeForTarget(o, env) : (await execute(o.dir, type, o, env)).rc;
       err("");
       err(`${RED}REFUSED: --execute has nothing to run here.${NC}`);
       err("  No deployable project type detected, and Loki never runs 'git push'");
@@ -440,6 +519,6 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
     return 1;
   }
   const printed = printCloudOptions(type, o.clip, true, o.execute, env);
-  if (o.execute && printed) return tryExecute(o.dir, type, o, env);
+  if (o.execute && printed) return o.target ? executeForTarget(o, env) : (await execute(o.dir, type, o, env)).rc;
   return printed ? 0 : 1;
 }

@@ -264,13 +264,16 @@ export async function readPrOutcome(a: { prUrl: string; runId: string; verdict: 
         reverted = hit ? { sha: hit.s } : list.length >= 100 ? null : false; // a full page may hide an older revert: not read, never "no"
       }
     }
-    const on = delivered ?? head, runs = await getJson(a.gh, host, `${base}/commits/${on}/check-runs?per_page=100`, "[.check_runs[]? | (.conclusion // \"pending\")]");
-    let checks: import("./repo_record.ts").RunOutcome["checks"] = null;
-    if (Array.isArray(runs)) {
-      checks = { sha: on, passed: 0, failed: 0, pending: 0, other: 0 };
-      for (const x of runs) { if (x === "success") checks.passed++; else if (["failure", "timed_out", "cancelled", "action_required", "startup_failure"].includes(String(x))) checks.failed++; else if (x === "pending") checks.pending++; else checks.other++; }
-    }
-    return { v: 1, run_id: a.runId, pr_url: a.prUrl, read_at: (a.now ?? new Date()).toISOString(), verdict: a.verdict, state, merged_at: merged ? String(pr.m) : null, delivered_head: delivered, final_head: head, edit, reverted, checks };
+    const checksOn = async (sha: string): Promise<import("./repo_record.ts").RunOutcome["checks"]> => {
+      const runs = await getJson(a.gh, host, `${base}/commits/${sha}/check-runs?per_page=100`, "[.check_runs[]? | (.conclusion // \"pending\")]");
+      if (!Array.isArray(runs)) return null;
+      const got = { sha, passed: 0, failed: 0, pending: 0, other: 0 };
+      for (const x of runs) { if (x === "success") got.passed++; else if (["failure", "timed_out", "cancelled", "action_required", "startup_failure"].includes(String(x))) got.failed++; else if (x === "pending") got.pending++; else got.other++; }
+      return got;
+    };
+    const checks = await checksOn(delivered ?? head), merge_sha = merged && typeof pr.c === "string" && SHA_RE.test(pr.c) ? pr.c : null;
+    const merge_checks = merge_sha ? await checksOn(merge_sha) : null;
+    return { v: 1, run_id: a.runId, pr_url: a.prUrl, read_at: (a.now ?? new Date()).toISOString(), verdict: a.verdict, state, merged_at: merged ? String(pr.m) : null, delivered_head: delivered, final_head: head, edit, reverted, checks, merge_sha, merge_checks };
   } catch { return null; }
 }
 
@@ -310,10 +313,15 @@ export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?
   if (!rec) return { read: 0, skipped: "this folder's repository has no Loki run record yet" };
   const rr = await import("./repo_record.ts"), gh = o.gh ?? realOutcomeGh(env), now = o.now ?? new Date();
   let read = 0;
+  const { afterDeployOf } = await import("../ship/after_ship.ts"), later = (s: NonNullable<OutcomeRow["outcome"]>) => afterDeployOf(repoDir, rec.dir, s); // what happened to it in production
+  for (const row of rec.rows) { // a rollback or an incident linked after the pull request was last read is recorded too, with no call to the forge
+    const s = row.outcome, now_ = s ? later(s) : []; if (!s || now_.length <= (s.after_deploy?.length ?? 0)) continue;
+    row.outcome = { ...s, after_deploy: now_ }; try { rr.appendOutcome(rec.dir, row.outcome); } catch { /* an unwritable record: shown, not kept */ }
+  }
   const failed: number[] = [], due = rec.rows.slice(0, o.max ?? 8).filter(({ outcome: s }) => !(s && (s.state === "closed" || (s.state === "merged" && s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS))));
   const look = async (rows: OutcomeRow[]): Promise<void> => {
     const outs = await Promise.all(rows.map((row) => { const run = rec.runs.find((p) => p.start.run_id === row.run_id)!; return readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now }); }));
-    outs.forEach((out, i) => { const row = rows[i]!; if (!out) { failed.push(row.pr); return; } try { rr.appendOutcome(rec.dir, out); read++; row.outcome = out; } catch { /* an unwritable record: the run goes on without it */ } });
+    outs.forEach((out, i) => { const row = rows[i]!; if (!out) { failed.push(row.pr); return; } out.after_deploy = later(out); try { rr.appendOutcome(rec.dir, out); read++; row.outcome = out; } catch { /* an unwritable record: the run goes on without it */ } });
   };
   await look(due.slice(0, 2)); const dead = failed.length === 2; if (!dead) await look(due.slice(2)); // the first two show whether gh answers at all; the rest are read at the same time
   if (!failed.length) return { read };
@@ -335,12 +343,14 @@ export function outcomesByLabel(rows: readonly OutcomeRow[]): { labels: Record<s
 }
 
 /** One plain line per outcome, for the table and the brief. */
-export function outcomeWords(o: import("./repo_record.ts").RunOutcome): { state: string; edit: string; reverted: string; checks: string } {
+export function outcomeWords(o: import("./repo_record.ts").RunOutcome): { state: string; edit: string; reverted: string; checks: string; after: string } {
   const e = o.edit, edit = e.kind === "as-delivered" ? "as delivered" : e.kind === "unknown" ? "unknown (delivered commit not known)"
     : `${e.commits ?? "?"} commit${e.commits === 1 ? "" : "s"} after delivery${e.base_merges ? ` (${e.base_merges} merging the base)` : ""}, ${e.files ?? "?"} file${e.files === 1 ? "" : "s"}, +${e.added ?? "?"} -${e.deleted ?? "?"}${e.names.length ? ` (${e.names.slice(0, 5).join(", ")}${e.names.length > 5 ? ", ..." : ""})` : ""}`;
   const reverted = o.reverted === null ? (o.state === "merged" ? "not read" : "-") : o.reverted === false ? "no" : `yes (${o.reverted.sha.slice(0, 12)})`;
-  const checks = o.checks === null ? "not read" : o.checks.passed + o.checks.failed + o.checks.pending + o.checks.other === 0 ? "none" : `${o.checks.passed} passed, ${o.checks.failed} failed${o.checks.pending ? `, ${o.checks.pending} pending` : ""}${o.checks.other ? `, ${o.checks.other} other` : ""}`;
-  return { state: o.state === "closed" ? "closed unmerged" : o.state, edit, reverted, checks };
+  const said = (c: typeof o.checks): string => (c === null ? "not read" : c.passed + c.failed + c.pending + c.other === 0 ? "none" : `${c.passed} passed, ${c.failed} failed${c.pending ? `, ${c.pending} pending` : ""}${c.other ? `, ${c.other} other` : ""}`);
+  const checks = `${said(o.checks)}${o.merge_checks === undefined || o.state !== "merged" ? "" : `; after the merge: ${said(o.merge_checks)}`}`;
+  const after = o.after_deploy?.length ? o.after_deploy.map((e) => `${e.kind} ${e.at.slice(0, 10)}${e.link ? ` ${e.link}` : ""}`).join(", ") : "none linked";
+  return { after, state: o.state === "closed" ? "closed unmerged" : o.state, edit, reverted, checks };
 }
 
 /** `loki runs --outcomes [--json] [--no-refresh]`: what happened to this repository's Loki pull requests. Reads the forge first unless --no-refresh
@@ -356,7 +366,7 @@ export async function runOutcomes(json: boolean, refresh: boolean, o: { repoDir?
   for (const row of rec.rows) {
     if (!row.outcome) { out(`${row.run_id}  #${row.pr}  not read yet\n`); continue; }
     const w = outcomeWords(row.outcome);
-    out(`${row.run_id}  #${row.pr}  ${w.state}  edits: ${w.edit}  reverted: ${w.reverted}  checks: ${w.checks}  (read ${row.outcome.read_at.slice(0, 16).replace("T", " ")})\n`);
+    out(`${row.run_id}  #${row.pr}  ${w.state}  edits: ${w.edit}  reverted: ${w.reverted}  checks: ${w.checks}  after deploy: ${w.after}  (read ${row.outcome.read_at.slice(0, 16).replace("T", " ")})\n`);
   }
   const by = outcomesByLabel(rec.rows);
   for (const [label, c] of Object.entries(by.labels)) out(`${labelWords(label)}: ${c.prs} pull request${c.prs === 1 ? "" : "s"}, ${c.merged} merged, ${c.closed} closed unmerged, ${c.open} open, ${c.reverted} reverted\n`);
@@ -375,14 +385,15 @@ export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runI
     const rec = await outcomeRows(ctx.repoDir, env), rows = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && r.outcome).slice(0, 8);
     const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ comparison_id: cmp, ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
     if (!rows.length) { const unread = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && !r.outcome).length; note({ rows: [], relevant: null, advice: null, bytes: 0, ...(unread ? { unread, why: `${unread} earlier pull request${unread === 1 ? " is" : "s are"} recorded but nothing was read from them: no outcome is stored yet` } : {}) }); return null; }
-    const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${labelWords(currentLabel(r.outcome!.verdict ?? "unknown"))}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}`; });
+    const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${labelWords(currentLabel(r.outcome!.verdict ?? "unknown"))}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}; after deploy: ${w.after}`; });
+    const { renderScorecard, scorecard } = await import("../metrics/scorecard.ts"), card = await scorecard(ctx.repoDir, env).catch(() => null); // the rates per label and kind, with their baseline
     const { judge } = await import("../features/opus_consult.ts");
     const ans = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement" }, {
       key: "outcomes", maxTokens: 600, timeoutMs: 45_000,
       question: "These are what happened to earlier changes an autonomous coding run delivered in this repository, read from their pull requests. Say in at most three plain sentences what " +
         "the builder of the new task below should do differently because of them (for example: people edited the tests Loki wrote, CI failed on lint, a change was reverted). " +
         "Use only the evidence. If nothing in them bears on the new task, set relevant to false. Reply with one JSON object: {\"relevant\": true|false, \"advice\": \"...\"}",
-      evidence: [`New task (cut to 1500 characters):\n${task.slice(0, 1500)}`, `Earlier pull requests:\n${lines.join("\n")}`],
+      evidence: [`New task (cut to 1500 characters):\n${task.slice(0, 1500)}`, `Earlier pull requests:\n${lines.join("\n")}`, ...(card?.lines.length ? [`The record of all of them:\n${renderScorecard(card).slice(0, 4000)}`] : [])],
       schema: (v) => { const j = v as { relevant?: unknown; advice?: unknown } | null; return j && typeof j.relevant === "boolean" && typeof j.advice === "string" && j.advice.trim().length <= 800 ? { relevant: j.relevant, advice: j.advice.trim() } : null; },
     }, env);
     const block = ans && ans.relevant && ans.advice ? ["What happened to earlier Loki changes in this repository (read from their pull requests; advice from a model, it changes no label):", ans.advice, "The evidence:", ...lines].join("\n") : null;

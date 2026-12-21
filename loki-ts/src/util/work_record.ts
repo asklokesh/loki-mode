@@ -9,6 +9,7 @@ import { canonicalIssueRef, changeIdFor, fold, questionOf, readEvents } from "..
 import { FIX_RUN_HEAD } from "../engine10/sizing.ts"; import { ISSUE_CONTEXT_HEAD } from "../engine10/fetch_issue.ts";
 import { readReceiptJson, readRunResult, RESULT_FILE, runEndedOf, runResultOf, type LeftItem, type RunEnded } from "../engine10/hold_labels.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
+import { readShip, standings, type Standing } from "../ship/ledger.ts";
 import { redactEventData } from "./redact.ts";
 import { PUBLISHED_FILE, readPublished } from "./run_outputs.ts";
 import { ensureSub, listRuns, readLease, readOutcomes, withGate, writeAtomic, type RunOutcome } from "./repo_record.ts";
@@ -49,6 +50,7 @@ export interface WorkRecord extends WorkRef {
   cost: { usd: number; unmeasured: number /* attempts whose cost is not known */ };
   outcome: RunOutcome | null; // what became of the pull request
   claim: WorkClaim | null; updated_at: string;
+  environments?: (Standing & { of_this_work: boolean })[]; // what is in preview, staging and production of each target now, read live from the ship record and never stored
 }
 export const emptyWork = (ref: WorkRef): WorkRecord => ({ v: 1, ...ref, title: "", attempts: [], branch: null, pr: null, items: [], question: null, asked_sha256: null, cost: { usd: 0, unmeasured: 0 }, outcome: null, claim: null, updated_at: "" });
 
@@ -166,10 +168,12 @@ export function loadWorkRecord(dir: string, ref: WorkRef, now: Date = new Date()
     const { start: s, end } = r, folder = folderOf(r);
     return folder ? [{ folder, run_id: s.run_id, checkout: s.path, branch: s.branch, started_at: s.started_at, ended_at: end?.ended_at ?? null }] : [];
   }), readOutcomes(dir));
-  return { ...w, claim: issue ? leaseClaim(dir, issue, now) : null };
+  const mine = new Set([w.pr?.head, w.outcome?.delivered_head, w.outcome?.merge_sha].filter(Boolean));
+  const environments = standings(readShip(dir)).map((s) => ({ ...s, of_this_work: mine.has(s.commit) }));
+  return { ...w, claim: issue ? leaseClaim(dir, issue, now) : null, ...(environments.length ? { environments } : {}) };
 }
 /** Changes the record: reads it, applies f and writes it, one process at a time, so a start and a pull request watcher never overwrite each other. */
 export function saveWorkRecord(dir: string, ref: WorkRef, f: (w: WorkRecord) => WorkRecord, now: Date = new Date()): WorkRecord {
   ensureSub(dir, "work"); const path = workPath(dir, ref.id);
-  return withGate(`${path}.gate`, () => { const w: WorkRecord = { ...f(loadWorkRecord(dir, ref, now)), ...ref, v: 1, updated_at: now.toISOString() }; writeAtomic(path, `${JSON.stringify({ ...w, claim: null }, null, 2)}\n`); return w; });
+  return withGate(`${path}.gate`, () => { const w: WorkRecord = { ...f(loadWorkRecord(dir, ref, now)), ...ref, v: 1, updated_at: now.toISOString() }; writeAtomic(path, `${JSON.stringify({ ...w, claim: null, environments: undefined }, null, 2)}\n`); return w; });
 }

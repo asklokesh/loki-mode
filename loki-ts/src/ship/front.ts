@@ -14,7 +14,7 @@ import { NC, RED } from "./record.ts";
 
 export interface FrontArgs {
   workspace: string; deploy: boolean; healthUrl: string; healthMatch: string; autoRollback: boolean; destination: string; canary: boolean;
-  envFile: string; domain: string; github: boolean; rest: string[];
+  envFile: string; domain: string; target: string; github: boolean; rest: string[];
 }
 export interface FrontDeps {
   /** The start without the front flags. Gets the environment the build and its check sessions run in. */
@@ -34,9 +34,9 @@ const BOOL_FLAGS = new Set(["--parallel", "--allow-haiku", "--haiku", "--regen-p
 
 const fail = (msg: string, code = 2): { error: string; code: number } => ({ error: `${RED}${msg}${NC}\n`, code });
 
-/** Splits the front-end flags out of a start line. A flag value that starts with `-` is refused. --env-file and --github are deploy flags only when --deploy is on the line. */
+/** Splits the front-end flags out of a start line. A flag value that starts with `-` is refused. --env-file, --target and --github are deploy flags only when --deploy is on the line. */
 export function parseFront(args: readonly string[]): FrontArgs | { error: string; code: number } {
-  const f: FrontArgs = { workspace: "", deploy: false, healthUrl: "", healthMatch: "", autoRollback: false, destination: "", canary: false, envFile: "", domain: "", github: false, rest: [] };
+  const f: FrontArgs = { workspace: "", deploy: false, healthUrl: "", healthMatch: "", autoRollback: false, destination: "", canary: false, envFile: "", domain: "", target: "", github: false, rest: [] };
   const depIn = args.includes("--deploy");
   const takes = (a: string, i: number, what: string): string | { error: string; code: number } => {
     const n = args[i + 1];
@@ -57,6 +57,7 @@ export function parseFront(args: readonly string[]): FrontArgs | { error: string
     if (a === "--destination" || eq === "--destination") r = set("destination", "--destination", "preview, staging or production");
     else if (a === "--domain" || eq === "--domain") r = set("domain", "--domain", "a hostname");
     else if (a === "--env-file" || eq === "--env-file") { if (!depIn) { f.rest.push(a); continue; } r = set("envFile", "--env-file", "a file path"); }
+    else if (a === "--target" || eq === "--target") { if (!depIn) { f.rest.push(a); continue; } r = set("target", "--target", "the name of a target in .loki/policies.json"); }
     else if (a === "--canary") f.canary = true;
     else if (a === "--github") { if (depIn) f.github = true; else f.rest.push(a); }
     else if (a === "--workspace" || eq === "--workspace") r = set("workspace", "--workspace", "a workspace name");
@@ -106,6 +107,7 @@ function deployArgs(f: FrontArgs): string[] {
   if (f.canary) a.push("--canary");
   if (f.envFile) a.push("--env-file", f.envFile);
   if (f.domain) a.push("--domain", f.domain);
+  if (f.target) a.push("--target", f.target);
   return a;
 }
 

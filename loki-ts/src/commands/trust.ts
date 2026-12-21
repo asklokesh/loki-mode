@@ -1,73 +1,12 @@
-// loki-ts/src/commands/trust.ts -- `loki trust` subcommand.
-//
-// Shows whether the agent is EARNING autonomy on THIS repo over time, read
-// from the signed receipts Loki 10 seals at .loki/runs/<run id>/receipt.json:
-// run labels over time (all and recent), the VERIFIED rate and check pass rate
-// trend, checks passed, and recorded cost. Read-only; no new instrumentation.
-//
-// Usage:
-//   loki trust            -- pretty-print the trajectory
-//   loki trust --json     -- machine-readable JSON
-//   loki trust --check    -- earned-merge decision per stdin path (merge gate)
-//   loki trust --help     -- usage
-//
-// Exit codes: 0 on success (including insufficient/empty history), 1 only on a
-// flag parse error.
+// `loki trust`: the per-path Seal record behind an earned merge, and `--check`, the merge gate's own decision for each path on stdin. The trust
+// trajectory it also printed (labels over time, VERIFIED rate) is replaced by `loki report scorecard`, which counts changes and what became of them.
+// Exit codes: 0 on success, 1 only on a flag parse error.
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
-import {
-  computeTrajectory,
-  formatTrajectoryHuman,
-  formatTrajectoryJson,
-  writeTrajectoryCache,
-} from "../metrics/trust.ts";
-import type { AutonomyLevel } from "../metrics/trust.ts";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { renderProofBadge } from "./proof.ts";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { lokiDir as defaultLokiDir } from "../util/paths.ts";
 import { readOutcomes, recordDir, repoId } from "../util/repo_record.ts";
-
-// Read-only: the current autonomy level from .loki/policies.json (JSON only).
-// Missing, unparseable or unknown level is null (no level set), never a guess.
-function currentAutonomy(lokiDir: string): AutonomyLevel | null {
-  const f = join(lokiDir, "policies.json");
-  if (!existsSync(f)) return null;
-  try {
-    const v = (JSON.parse(readFileSync(f, "utf8")) as { autonomy?: unknown }).autonomy;
-    return v === "propose" || v === "execute" || v === "operate" ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-// README badge for the newest sealed receipt (.loki/runs/<id>/receipt.json
-// verdict; same renderer as `loki proof badge`, so green is VERIFIED only).
-// Run ids start with their UTC start time, so the reverse sort is newest first.
-// Null when no receipt carries a verdict the renderer recognizes.
-function lastSealedBadge(lokiDir: string): string | null {
-  const dir = join(lokiDir, "runs");
-  let ids: string[] = [];
-  try {
-    ids = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => e.name)
-      .sort()
-      .reverse();
-  } catch {
-    return null;
-  }
-  for (const id of ids) {
-    try {
-      const v = (JSON.parse(readFileSync(join(dir, id, "receipt.json"), "utf8")) as { verdict?: unknown }).verdict;
-      const md = renderProofBadge(typeof v === "string" ? v : null);
-      if (md) return md;
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
 
 export interface PathSeal {
   path: string;
@@ -320,29 +259,16 @@ function formatChecks(paths: string[], seals: PathSeal[], policy: EarnedPolicy):
     .join("");
 }
 
-const HELP = `loki trust -- trust trajectory from your run receipts
+const HELP = `loki trust -- the per-path Seal record behind an earned merge
 
 Usage:
-  loki trust             Pretty-print the per-project trust trajectory
-  loki trust --json      Emit the trajectory as JSON
+  loki trust             Print the record of each path a run changed
+  loki trust --json      The same as JSON
   loki trust --check     Read paths (one per line) from stdin and print the
                          earned-merge decision for each (used by the merge gate)
   loki trust --help      Show this help
 
-Reads the signed receipt each Loki 10 run seals at
-.loki/runs/<run id>/receipt.json (runs that stopped before seal have none and
-are not counted) and shows:
-  - Labels (VERIFIED, NOT PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED) over
-    all receipts and over the last 10
-  - VERIFIED rate and check pass rate, earlier half against later half
-  - Checks passed, failed and not run; recorded cost and cost per VERIFIED run
-    (n/a when any cost is unmeasured)
-
-With fewer than 2 receipts it reports "not enough history yet" rather than a
-fabricated trend. Also prints advisory earned-autonomy advice (eligible for the
-next level after 10+ VERIFIED receipts, no receipt with another verdict and no
-regressing trend); it never writes the policy file. Prints a copyable README
-badge for the newest sealed run (or the next step when there is none).
+How often Loki's changes held, by label and kind: loki report scorecard
 
 The "Per-path Seal record" block and --check count, per changed path, the
 receipts whose run changed it (git diff of the receipt's base and head
@@ -392,26 +318,9 @@ export function runTrust(args: readonly string[], stdin?: string, extra?: { json
     process.stdout.write(formatChecks(paths, computePathSeals(lokiDir), policy));
     return 0;
   }
-  const traj = computeTrajectory(lokiDir, currentAutonomy(lokiDir));
-  // Best-effort cache so the CLI, dashboard, and bash fallback share one
-  // source of truth (parity with the bash route + dashboard endpoint).
-  writeTrajectoryCache(lokiDir, traj);
   const seals = computePathSeals(lokiDir);
-  if (asJson) {
-    const base = JSON.parse(formatTrajectoryJson(traj)) as Record<string, unknown>;
-    process.stdout.write(JSON.stringify({ ...base, path_seals: seals, ...(extra?.json ?? {}) }, null, 2) + "\n");
-  } else {
-    process.stdout.write(formatTrajectoryHuman(traj) + "\n" + formatPathSeals(seals, policy));
-  }
-  if (!asJson) {
-    const badge = lastSealedBadge(lokiDir);
-    process.stdout.write(
-      badge
-        ? `\nREADME badge for the last sealed run (copy-paste markdown):\n${badge}\n`
-        : "\nNo README badge yet: no sealed run. Next step: run 'loki start' to completion, then 'loki trust'.\n",
-    );
-    if (extra?.text) process.stdout.write(extra.text);
-  }
+  if (asJson) process.stdout.write(`${JSON.stringify({ path_seals: seals, ...(extra?.json ?? {}) }, null, 2)}\n`);
+  else process.stdout.write(`${formatPathSeals(seals, policy) || "No path has a Seal record yet: no sealed run changed a file here.\n"}How often Loki's changes held: loki report scorecard\n${extra?.text ?? ""}`);
   return 0;
 }
 
@@ -492,13 +401,12 @@ export async function runTrustControl(args: readonly string[], stdin?: string, f
 }
 
 /** `loki outcomes [--json]` with LOKI_OUTCOMES_SOURCE=control (autonomy/loki cmd_outcomes hands it here). Prints the Control Plane ledger and exits 0,
- *  or 3 when it holds no Change (as the local ledger exits 3 with nothing to measure). No ledger: one stderr line and exit 69, and cmd_outcomes
- *  then prints the local ledger exactly as without the switch. */
+ *  or 3 when it holds no Change. No ledger: one stderr line and exit 69, and cmd_outcomes then says what replaced the local ledger. */
 export async function runOutcomesControl(args: readonly string[], fetchImpl: typeof fetch = fetch): Promise<number> {
   if (args[0] === "override") return runOutcomesOverride(args.slice(1), fetchImpl);
   if (args.some((a) => a !== "--json")) { process.stderr.write("loki outcomes: with LOKI_OUTCOMES_SOURCE=control only --json is read from the Control Plane\n"); return 69; }
   const l = await fetchLedger(process.env, fetchImpl);
-  if (typeof l === "string") { process.stderr.write(`loki outcomes: LOKI_OUTCOMES_SOURCE=control, but ${l}; printing the local ledger\n`); return 69; }
+  if (typeof l === "string") { process.stderr.write(`loki outcomes: LOKI_OUTCOMES_SOURCE=control, but ${l}; nothing was read\n`); return 69; }
   process.stdout.write(args.includes("--json") ? JSON.stringify({ source: "control", control_url: l.url, ...l.accuracy }, null, 2) + "\n" : formatLedger(l));
   return l.accuracy.changes > 0 ? 0 : 3;
 }
@@ -506,7 +414,7 @@ export async function runOutcomesControl(args: readonly string[], fetchImpl: typ
 const OVERRIDE_USAGE = "Usage: loki outcomes override <pull request URL> --reverted|--not-reverted|--clear --reason TEXT   (needs LOKI_OUTCOMES_SOURCE=control)\n";
 /** `loki outcomes override`: an owner correction of one pull request's revert outcome in the Control Plane ledger (POST
  *  /v1/stats/accuracy/override, owner token). Recorded with who ($USER when it is a plain name), when and why; shown as an override; audited.
- *  Exit 0 recorded, 1 refused or unreachable (never the local ledger in its place), 2 usage. */
+ *  Exit 0 recorded, 1 refused or unreachable, 2 usage. */
 export async function runOutcomesOverride(args: readonly string[], fetchImpl: typeof fetch = fetch): Promise<number> {
   const url = args[0];
   const kinds = args.filter((a) => a === "--reverted" || a === "--not-reverted" || a === "--clear");

@@ -1586,6 +1586,9 @@ done <<< "$_flat_for_temp_root"
 # defeat it can (it runs as the same OS user and can read the signing key); see `loki policy help`.
 _POLICY_PATH='\.loki/polic(y|ies)'
 _POLICY_APPROVE="loki[[:space:]]+[\"']?policy[\"']?[[:space:]]+[\"']?approve|check\\.js[\"']?[[:space:]]+[\"']?--approve"
+# What only a person may do in the production release (loki-ts/src/ship/cli.ts): the command itself refuses inside a session, and that refusal reads a
+# variable a session could unset, so the command is refused here too. Looking (environments, holds, history) stays allowed.
+_PERSON_ONLY="((loki|cli\\.ts|loki\\.js)[\"']?[[:space:]]+[\"']?deploy|internal[\"']?[[:space:]]+[\"']?ship)[\"']?[[:space:]]+[\"']?(to|yes|approve|secrets|database|rollback|incident)([\"'[:space:]]|$)|(policy|internal[\"']?[[:space:]]+[\"']?merge-policy)[\"']?[[:space:]]+[\"']?(allow|none)([\"'[:space:]]|$)"
 _POLICY_READER='^[[:space:]]*(cat|ls|head|tail|wc|grep|egrep|fgrep|jq|stat|cmp|shasum|sha256sum)([[:space:]]|$)'
 _POLICY_GIT_READ='^[[:space:]]*git[[:space:]]+(diff|log|show|status|blame|commit)([[:space:]]|$)'
 _policy_segment_reads() { # $1: one segment; 0 when it can only read (or commit a message)
@@ -1602,6 +1605,12 @@ _policy_guard() { # 0 with _POLICY_WHY set when a segment would approve or chang
         if [ -n "$m" ]; then
             _policy_segment_reads "$seg" && continue
             _POLICY_WHY="a build session must not approve a policy decision (matched '$m' in a command that is not a plain read: ${seg:0:160})"
+            return 0
+        fi
+        m=$(printf '%s' "$seg" | grep -E "loki|internal" | grep -oE "$_PERSON_ONLY" | head -n 1)
+        if [ -n "$m" ]; then
+            _policy_segment_reads "$seg" && continue
+            _POLICY_WHY="only a person may do this, from their own terminal (matched '$m' in a command that is not a plain read: ${seg:0:160})"
             return 0
         fi
         m=$(printf '%s' "$seg" | grep -oE "$_POLICY_PATH" | head -n 1)
