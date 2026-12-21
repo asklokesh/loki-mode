@@ -9,11 +9,10 @@
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
-import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { followPr, isLokiPrBranch, type GhClient } from "../util/pr_lessons.ts";
+import { addressRoot, followPr, isLokiPrBranch, type GhClient, seenFileIn, watchDir } from "../util/pr_lessons.ts";
 import { listRuns, recordDir, withMirrorLock } from "../util/repo_record.ts";
 import { readEvents } from "../engine10/events.ts"; import { EXIT } from "../engine10/output.ts";
 import { workRefOfRun } from "../util/work_record.ts";
@@ -24,7 +23,7 @@ export interface WatchArgs { slug: string; label: string; intervalS: number; par
 
 /** Parsed arguments, or the reason they are refused. Defaults: label "loki", every 300 seconds, checkouts under LOKI_WATCH_DIR or ~/.loki/watch. */
 export function parseWatchArgs(args: readonly string[], env: NodeJS.ProcessEnv = process.env): WatchArgs | string {
-  const a: WatchArgs = { slug: "", label: env["LOKI_WATCH_LABEL"] || "loki", intervalS: 300, parallel: null, limit: null, dir: env["LOKI_WATCH_DIR"] || join(homedir(), ".loki", "watch"), draft: false, once: false, followUp: true };
+  const a: WatchArgs = { slug: "", label: env["LOKI_WATCH_LABEL"] || "loki", intervalS: 300, parallel: null, limit: null, dir: watchDir(env), draft: false, once: false, followUp: true };
   const int = (v: string | undefined, min: number, max: number): number | null => { const n = Number(v); return v !== undefined && Number.isInteger(n) && n >= min && n <= max ? n : null; };
   for (let i = 0; i < args.length; i++) {
     const t = args[i]!, val = (): string | undefined => args[++i];
@@ -208,7 +207,7 @@ const stopPass = (c: ReturnType<typeof spawn> | null): void => { if (!c?.pid) re
 /** cli.ts ends the process at once on a signal unless the command says that it ends itself; returns what was set before. */
 const ownStop = (on: boolean): boolean => { const g = globalThis as Record<symbol, unknown>, k = Symbol.for("loki.ownsStopSignals"), was = g[k] === true; g[k] = on; return was; };
 const groupGone = async (pid: number, ms = 20_000): Promise<void> => { for (let t = 0; t < ms; t += 100) { try { process.kill(-pid, 0); } catch { return; } await new Promise((r) => setTimeout(r, 100)); } };
-export async function followUpPass(a: Pick<WatchArgs, "slug" | "dir">, work: readonly FollowPr[], st: FollowState, post: boolean, root: string = join(a.dir, `${a.slug.replace("/", "__")}.address`)): Promise<number | null> {
+export async function followUpPass(a: Pick<WatchArgs, "slug" | "dir">, work: readonly FollowPr[], st: FollowState, post: boolean, root: string = addressRoot(a.slug, a.dir, false)): Promise<number | null> {
   const { lastPrint, tries, say, ctl } = st;
   let worst: number | null = null; // the first non-zero address exit of the pass (a clone that could not be made counts as 1), 0 when all answered, null when none ran
   for (const p of work) {
@@ -222,7 +221,7 @@ export async function followUpPass(a: Pick<WatchArgs, "slug" | "dir">, work: rea
     let at = ""; try { at = c.code === 0 ? safeGit(clone, ["rev-parse", "HEAD"]).trim() : ""; } catch { at = ""; }
     if (at !== p.oid) { say(`follow-up #${p.number} skipped: ${c.code !== 0 ? `could not clone ${p.head}: ${c.out.slice(-200)}` : "the pull request head moved"}`); rmSync(clone, { recursive: true, force: true }); worst ||= 1; continue; }
     const code = await new Promise<number>((done) => {
-      const child = ctl.child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, ...addressArgv(a, p.number, join(root, `pr-${p.number}.seen.json`), post), ...(st.follows ? ["--check-follows"] : [])], { cwd: clone, detached: true, stdio: ["ignore", st.out ?? 1, 2], env: { ...process.env, LOKI_NONINTERACTIVE: "1" } });
+      const child = ctl.child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, ...addressArgv(a, p.number, seenFileIn(root, p.number), post), ...(st.follows ? ["--check-follows"] : [])], { cwd: clone, detached: true, stdio: ["ignore", st.out ?? 1, 2], env: { ...process.env, LOKI_NONINTERACTIVE: "1" } });
       child.on("error", () => done(1)); child.on("exit", (x) => { const end = (): void => done(x ?? 1); if (ctl.stopping && child.pid) void groupGone(child.pid).then(end); else end(); });
     });
     ctl.child = null;
@@ -291,7 +290,7 @@ export async function runIssuesWatch(args: readonly string[]): Promise<number> {
 export interface PrWatchArgs { slug: string; number: number; post: boolean; intervalS: number; once: boolean; dir: string }
 export const PR_WATCH_DAYS = 7;
 export function parsePrWatchArgs(args: readonly string[], env: NodeJS.ProcessEnv = process.env): PrWatchArgs | string {
-  const a: PrWatchArgs = { slug: "", number: 0, post: false, intervalS: 300, once: false, dir: env["LOKI_WATCH_DIR"] || join(homedir(), ".loki", "watch") };
+  const a: PrWatchArgs = { slug: "", number: 0, post: false, intervalS: 300, once: false, dir: watchDir(env) };
   for (let i = 0; i < args.length; i++) {
     const t = args[i]!;
     if (t === "--watch") continue;
@@ -327,7 +326,7 @@ export interface PrWatchDeps { view: typeof prWatchView; pass: typeof followUpPa
 /** --once was stopped before its pass ended: what the start of an issue says and ends with. */
 export const PASS_STOPPED = EXIT.CANCELLED;
 /** The one-PR watch's own clone root, apart from the service's (`<slug>.address`), so neither ever deletes a clone the other is running in. */
-export const prWatchRoot = (a: Pick<PrWatchArgs, "slug" | "dir">): string => join(a.dir, `${a.slug.replace("/", "__")}.address-watch`);
+export const prWatchRoot = (a: Pick<PrWatchArgs, "slug" | "dir">): string => addressRoot(a.slug, a.dir, true);
 /** One watch per pull request: a pid file in the watch root. Returns a release function, or the pid of a live watch that holds it. */
 export function lockPrWatch(root: string, n: number, pid: number = process.pid): (() => void) | number {
   mkdirSync(root, { recursive: true, mode: 0o700 });

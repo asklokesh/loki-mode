@@ -895,7 +895,7 @@ export function formatRunLessons(ls: Lesson[], cap = RUN_LESSON_CAP): string {
 // R1 PR review loop (`loki address <o/r#N>`, also `loki verify-pr respond`): Loki answers review comments on a pull request it
 // opened. Each open item from a user with write access gets one Loki 10 run on the PR branch tip; its change lands on the branch only
 // when that run's own receipt is VERIFIED and measures from the tip. Replies go to the address dir; --post pushes and posts them.
-export interface OpenComment { id: number; body: string; path: string; line: number | null; url: string; author: string; kind: "thread" | "review" | "comment" | "check" | "conflict"; hunk: string; key?: string; title?: string; read?: number /* a thread: the newest comment of it this reading holds */ }
+export interface OpenComment { id: number; body: string; path: string; line: number | null; url: string; author: string; kind: "thread" | "review" | "comment" | "check" | "conflict"; hunk: string; key?: string; title?: string; read?: number /* a thread: the newest comment of it this reading holds */; again?: { key: string; words: string } /* a thread Loki tried and could not settle, opened again by these later words */ }
 /** One fix run as its `--json` result line reports it (engine10/supervisor.ts main). */
 export interface FixRun { runId: string; outcome: string; receiptSha256: string | null }
 export interface RespondDeps {
@@ -913,7 +913,7 @@ export interface RespondDeps {
   /** Push the branch and post the replies. Off by default: nothing leaves the machine and the replies are written to the address dir only. */
   post?: boolean;
   max?: number;
-  /** One model call per plain comment: does it ask for a change to this pull request? null: the call failed, the comment waits for the next pass. Absent: every plain comment is an item. */
+  /** One model call per plain comment, and per reply that opens a thread again: does it ask for a change to this pull request? null: the call failed, the comment waits for the next pass. Absent: every one is an item. */
   wants?: (c: OpenComment) => Promise<"change" | "none" | null>;
   /** Where the keys of comments judged "none" are kept, so they are not judged again. Default: <address dir>/seen.json. */
   seenFile?: string;
@@ -932,6 +932,8 @@ export const reviewMark = (id: number): string => `<!-- loki-respond-review:${id
 /** A held reply settles its item for the PR head it was tried at (so no event can make Loki retry it at that head, its own reply included);
  *  once the branch moves, the item is open again. */
 /** In a held reply to a thread: the newest comment the attempt had read, so words written while it worked open the thread again. */
+/** What the answer to "does this reply ask for a change" is remembered under: the thread and its newest reply, so a later one is asked about anew. */
+export const againKey = (root: number, reply: number): string => `thread:${root}:${reply}`;
 export const readMark = (id: number): string => `<!-- loki-respond-read:${id} -->`;
 export const heldMark = (head: string, reviewId?: number): string => reviewId === undefined ? `<!-- loki-respond-held:${head} -->` : `<!-- loki-respond-held-review:${reviewId}:${head} -->`;
 /** The three item kinds that are answered in the pull request conversation carry their settle key in the reply. */
@@ -996,25 +998,30 @@ async function resolvedRoots(gh: GhClient, repo: string, num: number): Promise<S
 /** Open items of a PR, in order: top-level comments of unresolved threads with no Loki answer, then (with issueComments) review summaries
  *  (CHANGES_REQUESTED or COMMENTED, non-empty) with no Loki answer. A held reply at `head` counts as an answer. Text holding a Loki marker
  *  is never an item. With canWrite, an item whose author lacks write access is left out and counted in `denied`. */
-export async function openReviewComments(gh: GhClient, repo: string, num: number, o: { issueComments?: ReadonlyArray<Record<string, any>>; canWrite?: (login: string) => Promise<boolean>; head?: string } = {}): Promise<{ open: OpenComment[]; held: OpenComment[]; skipped: number; denied: number }> {
+export async function openReviewComments(gh: GhClient, repo: string, num: number, o: { issueComments?: ReadonlyArray<Record<string, any>>; canWrite?: (login: string) => Promise<boolean>; head?: string; seen?: ReadonlySet<string> } = {}): Promise<{ open: OpenComment[]; held: OpenComment[]; skipped: number; denied: number }> {
   const all = parsePages(await ghText(gh, ["api", "--paginate", `repos/${repo}/pulls/${num}/comments`]));
   const resolved = await resolvedRoots(gh, repo, num);
   const addressed = (b: string, reviewId?: number): boolean => b.includes(RESPOND_MARK) && (reviewId === undefined || b.includes(reviewMark(reviewId)));
   const heldAt = (b: string, reviewId?: number): boolean => o.head !== undefined && b.includes(heldMark(o.head, reviewId));
   const settles = (b: string, reviewId?: number): boolean => addressed(b, reviewId) || heldAt(b, reviewId); // an addressed reply, or a held reply at this head
   const repliesTo = (test: (b: string) => boolean) => new Set(all.filter((c) => c.in_reply_to_id && test(String(c.body ?? ""))).map((c) => Number(c.in_reply_to_id)));
-  const fixed = repliesTo((b) => addressed(b)), answered = repliesTo((b) => settles(b)), words = new Map<number, string[]>(), newest = new Map<number, number>();
-  // What people with write access said later in a thread is always read with its comment. Words the last attempt had not read open a held thread again; a bot's never do.
+  const fixed = repliesTo((b) => addressed(b)), answered = repliesTo((b) => settles(b)), words = new Map<number, string[]>(), newest = new Map<number, number>(), again = new Map<number, { key: string; words: string }>();
+  // What people with write access said later in a thread is always read with its comment. Words the last attempt had not read open a held thread again, unless they were judged to ask for nothing (`seen`, #875); a bot's never do.
   for (const root of new Set(all.filter((c) => c.in_reply_to_id).map((c) => Number(c.in_reply_to_id)))) {
     const thread = all.filter((c) => Number(c.in_reply_to_id) === root); newest.set(root, Math.max(...thread.map((c) => Number(c.id))));
     const read = Math.max(0, ...thread.filter((c) => heldAt(String(c.body ?? ""))).map((c) => Number(/<!-- loki-respond-read:(\d+) -->/.exec(String(c.body))?.[1] ?? c.id)));
+    const unread: { id: number; body: string }[] = [];
     for (const c of thread) {
       const b = String(c.body ?? ""), login = String(c.user?.login ?? ""); if (b.trim() === "" || b.includes(LOKI_TEXT) || c.user?.type === "Bot" || (o.canWrite && !(await o.canWrite(login)))) continue;
-      words.set(root, [...(words.get(root) ?? []), b]); if (!fixed.has(root) && Number(c.id) > read) answered.delete(root);
+      words.set(root, [...(words.get(root) ?? []), b]); if (Number(c.id) > read) unread.push({ id: Number(c.id), body: b });
     }
+    const key = againKey(root, Math.max(0, ...unread.map((u) => u.id)));
+    if (!unread.length || fixed.has(root) || !answered.has(root) || o.seen?.has(key)) continue;
+    answered.delete(root);
+    again.set(root, { key, words: unread.map((u) => u.body).join("\n\n") });
   }
   const roots = all.filter((c) => !c.in_reply_to_id && Number.isInteger(c.id));
-  const asItem = (c: Record<string, any>) => ({ id: c.id as number, body: [String(c.body), ...(words.get(c.id as number) ?? []).map((b) => `Later in the same thread: ${b}`)].join("\n\n"), path: String(c.path ?? ""), line: Number.isInteger(c.line) ? (c.line as number) : null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "thread" as const, hunk: String(c.diff_hunk ?? "").slice(-1500), read: newest.get(c.id as number) ?? (c.id as number) });
+  const asItem = (c: Record<string, any>) => ({ id: c.id as number, body: [String(c.body), ...(words.get(c.id as number) ?? []).map((b) => `Later in the same thread: ${b}`)].join("\n\n"), path: String(c.path ?? ""), line: Number.isInteger(c.line) ? (c.line as number) : null, url: String(c.html_url ?? ""), author: String(c.user?.login ?? ""), kind: "thread" as const, hunk: String(c.diff_hunk ?? "").slice(-1500), read: newest.get(c.id as number) ?? (c.id as number), ...(again.has(c.id as number) ? { again: again.get(c.id as number)! } : {}) });
   const live = roots.filter((c) => { const b = String(c.body ?? ""); return b.trim() !== "" && !b.includes(LOKI_TEXT) && !resolved.has(c.id); });
   const items: OpenComment[] = live.filter((c) => !answered.has(c.id)).map(asItem);
   const held: OpenComment[] = live.filter((c) => answered.has(c.id) && !fixed.has(c.id)).map(asItem); // Loki tried and the request is still undone at this head
@@ -1293,11 +1300,23 @@ async function fetchHeadOid(gh: GhClient, repo: string, num: number): Promise<st
   try { return String(JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${num}`]))?.head?.sha ?? ""); } catch (e) { if (e instanceof GhError) throw e; return ""; }
 }
 
+/** The keys of comments and replies judged to ask for nothing, as respondToReview wrote them. An unreadable file holds none. */
+function readSeen(file: string): Set<string> {
+  try {
+    const j = JSON.parse(readFileSync(file, "utf-8")) as { none?: unknown };
+    return new Set(Array.isArray(j?.none) ? j.none.filter((k): k is string => typeof k === "string") : []);
+  } catch { return new Set(); }
+}
+/** Where the clones that answer a review live, with what was judged beside them: the repository service's, and the one-PR watch's (`onePr`, also a start's). */
+export const watchDir = (env: NodeJS.ProcessEnv = process.env): string => env["LOKI_WATCH_DIR"] || join(homedir(), ".loki", "watch");
+export const addressRoot = (slug: string, dir: string, onePr: boolean): string => join(dir, `${slug.replace("/", "__")}.address${onePr ? "-watch" : ""}`);
+export const seenFileIn = (root: string, n: number): string => join(root, `pr-${n}.seen.json`);
+const seenOnThisMachine = (slug: string, n: number): Set<string> => new Set([true, false].flatMap((onePr) => [...readSeen(seenFileIn(addressRoot(slug, watchDir(), onePr), n))]));
 /** Everything open on a pull request now: review threads and summaries (found), plain comments, failing checks and the conflict (more). One reader for
  *  `loki address` and for the work record, so the two never disagree about what is left. */
 async function openItemsOf(gh: GhClient, pr: { repo: string; num: number }, prJson: Record<string, any>, issueComments: ReadonlyArray<Record<string, any>>, head: string, seen: ReadonlySet<string>) {
   const cache = new Map<string, boolean>(), can = (l: string) => canWrite(gh, pr.repo, l, cache);
-  const found = await openReviewComments(gh, pr.repo, pr.num, { issueComments, canWrite: can, head });
+  const found = await openReviewComments(gh, pr.repo, pr.num, { issueComments, canWrite: can, head, seen });
   const more = await openPrItems(gh, pr.repo, pr.num, { pr: prJson, issueComments, canWrite: can, head, seen });
   return { found, more };
 }
@@ -1343,18 +1362,19 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
     entries = saved.entries.map((e) => ({ ...e })); // a reply already posted is never posted twice
     stateBase = saved.base;
   } else {
-    const seenFile = deps.seenFile ?? join(dir, "seen.json"), seen = new Set<string>((() => { try { const j = JSON.parse(readFileSync(seenFile, "utf-8")) as { none?: unknown }; return Array.isArray(j?.none) ? j.none.filter((k): k is string => typeof k === "string") : []; } catch { return []; } })());
+    const seenFile = deps.seenFile ?? join(dir, "seen.json"), seen = readSeen(seenFile);
     const { found, more } = await openItemsOf(gh, pr, prJson, issueComments, proofHead, seen);
     skipped = found.skipped + more.skipped; denied = found.denied + more.denied;
     const wanted: OpenComment[] = [];
-    for (const c of more.open) {
-      if (c.kind !== "comment" || !deps.wants) { wanted.push(c); continue; }
-      const w = await deps.wants(c);
+    for (const c of [...found.open, ...more.open]) {
+      const ask = c.again ? { ...c, key: c.again.key, body: `The thread asked: ${clipWords(c.body.replace(/\s+/g, " "), 1000)}\n\nThe new reply, which is what you judge: ${c.again.words}` } : c;
+      if ((c.kind !== "comment" && !c.again) || !deps.wants) { wanted.push(c); continue; }
+      const w = await deps.wants(ask);
       if (w === "change") wanted.push(c);
       else if (w === null) unjudged++; // the call failed: no run, no reply, not remembered; the caller is told so it looks again
-      else { skipped++; if (c.key) { seen.add(c.key); try { mkdirSync(dirname(seenFile), { recursive: true }); atomicWriteJson(seenFile, { none: [...seen] }); } catch { /* judged again next pass */ } } }
+      else { skipped++; if (ask.key) { seen.add(ask.key); try { mkdirSync(dirname(seenFile), { recursive: true }); atomicWriteJson(seenFile, { none: [...seen] }); } catch { /* judged again next pass */ } } }
     }
-    const items = [...found.open, ...wanted];
+    const items = wanted;
     const tipOf = (): string => vcs(["rev-parse", "--verify", "-q", `refs/heads/${headRef}^{commit}`]).trim();
     // A held reply marks the tip --post pushes (N3), so Loki's own push never reopens it.
     const { resultOfRun } = await import("./run_outputs.ts"), save = (): void => {
@@ -1452,7 +1472,7 @@ export async function refreshPr(w: WorkRecord, gh: GhClient = defaultGh): Promis
     const repo = ref.repo, look = async (): Promise<Record<string, any>> => JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${ref.number}`])); let prJson = await look();
     if (prJson["mergeable"] === null) { await new Promise((r) => setTimeout(r, 1500)); prJson = await look(); } // GitHub works the merge state out when it is first asked
     const issueComments = parsePages(await ghText(gh, ["api", "--paginate", `repos/${repo}/issues/${ref.number}/comments`]));
-    const { found, more } = await openItemsOf(gh, { repo, num: ref.number }, prJson, issueComments, out.final_head ?? "", new Set());
+    const { found, more } = await openItemsOf(gh, { repo, num: ref.number }, prJson, issueComments, out.final_head ?? "", seenOnThisMachine(repo, ref.number));
     const item = (c: OpenComment, cause: "change" | "person") => ({
       id: `pr:${c.kind}:${c.key ?? c.id}`, kind: c.kind === "check" ? "check_failed" : c.kind === "conflict" ? "merge_conflict" : "review_comment", cause, run_id,
       what: (c.kind === "thread" ? `${c.author} asked on ${c.path || "the pull request"}: ${c.body.slice(0, 160)}` : c.kind === "review" ? `${c.author} reviewed the pull request: ${c.body.slice(0, 160)}` : c.title ?? c.kind) + (cause === "person" ? " (Loki tried and could not fix it)" : ""), raw: c.url || c.title || c.kind,
