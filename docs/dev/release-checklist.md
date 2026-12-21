@@ -126,12 +126,13 @@ Before pushing the release commit, run `bash scripts/release.sh --check-clean`: 
 
 ```bash
 gh run list --limit 1 && gh run watch <run-id>
-npm view loki-mode version
+bash scripts/smoke-channels.sh X.Y.Z   # npm, the npm SDK, PyPI, the container image, Homebrew, the MCP registry
 npm pack loki-mode --dry-run 2>&1 | grep packages/control-plane
-docker pull asklokesh/loki-mode:X.Y.Z && docker run --rm asklokesh/loki-mode:X.Y.Z loki version
-brew update && brew info loki-mode
 gh release view vX.Y.Z
 ```
+
+The Release workflow runs `scripts/smoke-channels.sh` itself as its last job (`smoke-channels`), after every publish job: each channel must serve the
+version and what it serves must start. A red one names the channel. Nothing waits on it.
 
 ### Publish check
 Wait for the Release workflow publish-npm job to land (seconds after the push). `latest` and `next` are set together by that job; do not move them by hand, and never unpublish (npm deprecate is allowed).

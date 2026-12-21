@@ -29,6 +29,8 @@ for r in client.list_runs():
 ## API Reference
 
 The SDK talks to the Loki Control Plane (`loki dashboard`, default port 47821).
+The routes it calls are frozen: a field they answer with keeps its name and type, and a change that cannot keep that gets a new path beside the old one
+([docs/api-runs-v1.md](https://github.com/asklokesh/loki-mode/blob/main/docs/api-runs-v1.md)).
 The classic dashboard server on port 57374 was removed.
 
 ### Client Methods
