@@ -410,7 +410,7 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
     out("Your pipeline deploys on push/merge, so the primary deploy path is");
     out("commit + push + pull request:");
     out("");
-    let head = git(o.dir, ["rev-parse", "--abbrev-ref", "HEAD"]) || "HEAD";
+    const head = git(o.dir, ["rev-parse", "--abbrev-ref", "HEAD"]) || "HEAD";
     let base = "";
     if (head.startsWith("loki/")) { try { base = readFileSync(join(o.dir, ".loki", "state", "base-branch.txt"), "utf8").split("\n")[0]!.trim(); } catch { base = ""; } }
     if (!base) { const oh = git(o.dir, ["symbolic-ref", "refs/remotes/origin/HEAD"]); if (oh) base = oh.split("/").pop()!; }
@@ -420,7 +420,6 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
       out(`  Set your PR base manually when opening the pull request for: ${head}`);
       printPrAdvice("manually-set-base", head, o.dir, env);
     }
-    head = "";
     out("");
     if (type) printCloudOptions(type, false, false, o.execute, env);
     if (o.execute) {

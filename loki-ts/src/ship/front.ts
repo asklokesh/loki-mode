@@ -134,7 +134,7 @@ export async function runFront(args: readonly string[], deps: FrontDeps = produc
   const f = parseFront(args);
   if ("error" in f) { process.stderr.write(f.error); return f.code; }
   // Before any build or check session starts: the deploy credentials leave this environment and wait for the deploy step.
-  holdDeployCredentials(env);
+  if (f.deploy) holdDeployCredentials(env);
   let rc = 0;
   let worktrees: Record<string, string> = {};
   let ordered: string[] = [];
