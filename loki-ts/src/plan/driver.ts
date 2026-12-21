@@ -1,0 +1,977 @@
+// The goal driver: one goal delivered as round after round of ordinary runs (`loki start --program`). New file: it was the program part of
+// commands/issues_run.ts; plan/ owns a goal from its frozen lines to its ledger (record.ts the file on disk, planner.ts the plans, orders.ts the graph of work
+// orders and its checks, pack.ts what each order starts with, ledger.ts what is shown and the label).
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { checkoutBase, copyRun, EXIT_WAIT, finishManaged, freshRunId, ISOLATED, makeWorktrees, managedIdentity, oneLineText, PRESET_RUN_ENV, RECORD_END_ENV, secs } from "../commands/issues_run.ts";
+import { makeDefaultRunner, type QueueDeps, type RunResult } from "../commands/queue.ts";
+import { groupEnv } from "../e10ext/budget_cap.ts";
+import { SPLIT_PART_ENV } from "../engine10/sizing.ts";
+import { defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
+import { readOriginUrl } from "../util/engine_origin.ts";
+import { confirmRequested, issueAcceptance } from "../util/intent_card.ts";
+import { trustedKeys } from "../util/receipt_record.ts";
+import { escapeRegex } from "../util/regex_escape.ts";
+import { RUN_OWNER_ENV } from "../util/run_pid.ts";
+import { safeGit } from "../util/safe_git.ts";
+import { run } from "../util/shell.ts";
+import { saveWorkRecord, workRefOf } from "../util/work_record.ts";
+import { testCommand } from "../features/speed/run_group.ts";
+import { applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
+import { inScope, scopesOverlap, workspaceOf, withWorkspaceOrder, type Workspace, type WorkOrder } from "./orders.ts";
+import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
+import { closeOnFinal, commandsOf, judgeFault, redLine, runCommand, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
+import { planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
+import * as rg from "./record.ts";
+import type * as R from "./record.ts";
+
+const sha256 = (t: string): string => createHash("sha256").update(t).digest("hex");
+// The record is features/speed/run_group.ts's (.loki/milestones/<goal sha>.json); the planner is issues_epic.ts planWave. Fleet lane 1: the person's
+// checkout is never touched. The program branch loki/prog-<key> is created without being checked out anywhere and moves only by compare-and-swap
+// (util/group_integrate.ts mergeOnePart). Every part runs as an ordinary run in its own managed worktree (makeWorktrees with a ManagedBase: the
+// repo-record worktrees root and its cleanup checks), on its own branch cut from the program branch tip when it starts. Parts whose write scopes are
+// disjoint and that do not depend on each other run side by side, up to the user's parallel number (epicParallel); an empty scope runs alone, so with no
+// or overlapping scopes the program is serial, as before. The scope is a fence: an attempt that wrote outside it is not merged and runs again alone. One
+// integrator in this process merges VERIFIED attempts one at a time (merge --no-ff in the integration worktree), then re-runs the part's passing test
+// checks and its kept proof on the merged tree; only then does the program branch move and do its goal lines count as proven (bound to that tree). A
+// conflict or a red check never lands: the part is held and a fix part rebuilds it next round. One process per folder (claimFolder with the program id).
+// Every change is written before the driver goes on: a write it could not make stops it (ProgramWriteError), resumable. The record's wanted, stop_reason,
+// no_progress_rounds and resumes_without_progress say whether a start may continue it (lanes F2 and the login helper read them).
+/** Why a part's run stopped the driver instead of ending as a result: a wait the person must clear, a cancel, or the user's cap. */
+interface ProgramStopNote { part: string; kind: "wait" | "cancel" | "cap"; line: string; held: boolean }
+export interface ProgramDeps {
+  plan: (o: PlanRoundOpts) => Promise<RoundPlan>;
+  /** How the goal's lines are read before the first plan (plan/planner.ts readGoal), and how deep a model wants the plan. */
+  read?: (o: { repoDir: string; runDir: string; runId: string; goal: string }) => Promise<GoalRead>;
+  /** Asks the person at the terminal; null when nobody is there. */
+  askPerson?: ((text: string) => Promise<string>) | null;
+  runner: QueueDeps["runner"];
+  out: (s: string) => void;
+  verifyReceipt?: (path: string, deps?: { trustedKids?: ReadonlyMap<string, import("node:crypto").KeyObject> }) => Promise<{ verdict: string; reasons: string[] }>; // deps: a remote part's registered keys (fleet lane 5)
+  /** The repository's test command run in a folder (the oracle's red-with-the-old-code-removed measurement); returns its exit code. */
+  runTests?: (cwd: string, argv: string[]) => number;
+  /** Loki's own re-run of a part's kept proof script on a tree (engine10/proof_rerun.ts rerunProof): after each merge, and the closing check. */
+  reprove?: (repoDir: string, runDir: string) => Promise<import("../engine10/proof_rerun.ts").ProofRerun | null>;
+  /** One recorded check command run on the merged tree (sh -c in the integration worktree): its exit code and whether it was stopped for silence. */
+  runCheck?: (cwd: string, cmd: string) => Promise<{ exitCode: number; silent?: boolean; stdout?: string; stderr?: string }>;
+  /** Installs the dependencies of the integration worktree before a part's checks run there. */
+  landDeps?: (iwt: string, modelDir: string, changed: readonly string[], runId: string) => Promise<{ cmd: string; result: string; reason?: string }[]>;
+  /** Fleet lane 5: how the driver reaches the Hub (tests pass the in-process app's fetch); default the global fetch. */
+  hubFetch?: typeof fetch;
+}
+/** The goal lines a planner names in round 1 by its own labels ("A3" for the line it wrote as "A3: ..."), as the ids the record gave them. An id of the record stands for itself. */
+export function goalLineIds(named: readonly string[], known: ReadonlySet<string>, written: readonly { id: string; text: string }[]): { ids: string[]; unknown: string[] } {
+  const label = new Map(written.flatMap((w) => { const m = /^\s*(?:\[([A-Za-z]{1,4}-?\d+(?:\.\d+)?)\]|([A-Za-z]{1,4}-?\d+(?:\.\d+)?)\s*[:.)-])/.exec(w.text); return m ? [[(m[1] ?? m[2]!).toUpperCase(), w.id] as const] : []; })), ids: string[] = [], unknown: string[] = [];
+  for (const n of named) { const id = label.get(n.trim().toUpperCase()) ?? (known.has(n) ? n : written.find((w) => w.text === n.trim())?.id); if (id) ids.push(id); else unknown.push(n); }
+  return { ids: [...new Set(ids)], unknown };
+}
+/** The tag a goal line carries in a part's acceptance list, so the part's receipt row names the line id it proved. */
+const lineTag = (id: string, text: string): string => `[${id}] ${text}`;
+/** Inventoried files a line names: its text holds the file's path, or its file name as a whole word when no other inventoried file shares that name. Measured, not judged. */
+function coversOf(files: readonly string[], text: string): string[] {
+  const t = text.toLowerCase(), names = new Map<string, number>();
+  for (const f of files) names.set(basename(f).toLowerCase(), (names.get(basename(f).toLowerCase()) ?? 0) + 1);
+  return files.filter((f) => { const lf = f.toLowerCase(), b = basename(lf); return t.includes(lf) || (names.get(b) === 1 && new RegExp(`(?<![\\w./-])${escapeRegex(b)}(?![\\w-])`).test(t)); });
+}
+/** What stopped a part's run, read from its own event log (<cwd>/.loki/runs/<id>/events.jsonl), never from words in its output: an expired login, spent
+ *  credit, a usage-limit pause, a cancel, or the user's cap. null: the run ended with a result. */
+export async function partStop(cwd: string, r: RunResult, since: number): Promise<{ kind: "wait" | "cancel" | "cap"; line: string; held: boolean } | null> {
+  const runs = join(cwd, ".loki", "runs"), mt = (id: string): number => { try { return statSync(join(runs, id, "events.jsonl")).mtimeMs; } catch { return -1; } };
+  const id = r.runId && /^[A-Za-z0-9_.-]+$/.test(r.runId) ? r.runId : (() => { try { return readdirSync(runs).filter((x) => /^e10-[A-Za-z0-9-]+$/.test(x) && mt(x) >= since).sort((a, b) => mt(b) - mt(a))[0] ?? null; } catch { return null; } })(); // a stopped run may seal no receipt, so its id comes from its own log, written after the spawn
+  const ev = id ? (await import("../engine10/events.ts")).readEvents(join(runs, id, "events.jsonl")) : [];
+  const stop = ev.findLast((e) => e.type === "escalated")?.data?.["stop"], done = ev.findLast((e) => e.type === "run.completed")?.data ?? {};
+  if (stop === "fatal:auth") return { kind: "wait", held: true, line: "waiting for login: the provider login failed or expired. Log in again, then run loki start to continue" };
+  if (stop === "fatal:quota_exhausted") return { kind: "wait", held: true, line: "waiting for provider credit: the account's credit is spent. Add credit, then run loki start to continue" };
+  if (stop === "usage_limit" || done["paused"] === "usage_limit") return { kind: "wait", held: false, line: "waiting for the provider usage limit to reset; run loki start to continue after it resets" };
+  if (done["cancelled"] || r.rc === 130) return { kind: "cancel", held: false, line: "cancelled; run loki start to continue" };
+  if (r.rc === 3 || r.verdict === "BUDGET_STOP") return { kind: "cap", held: true, line: "the user's cap was reached; raise the cap, then run loki start to continue" };
+  return null;
+}
+/** The program's branch, loki/prog-<key>: created at the person's HEAD commit WITHOUT being checked out (git refuses one branch in two worktrees, and the
+ *  person's checkout is never touched), by compare-and-swap from nothing. A checkout that an earlier Loki left on a program branch is refused, never moved. */
+function programBranch(repoDir: string, rec: { branch?: string | null; base_branch?: string | null }, progId: string): { branch: string; line: string } | { error: string } {
+  const g = (a: string[]): string => { try { return safeGit(repoDir, a).trim(); } catch { return ""; } };
+  const cur = g(["symbolic-ref", "-q", "--short", "HEAD"]), name = `loki/${progId}`;
+  if (cur.startsWith("loki/prog-")) return { error: `your checkout is on the program branch ${cur} (an earlier Loki checked it out); switch to another branch (for example git switch ${rec.base_branch ?? "main"}), then run loki start again` };
+  const have = g(["rev-parse", "--verify", "-q", `refs/heads/${name}`]);
+  if (!have) {
+    const from = rec.branch && rec.branch !== name ? g(["rev-parse", "--verify", "-q", `refs/heads/${rec.branch}^{commit}`]) : ""; // a v11.234 program that landed on the person's own branch goes on from its tip
+    const start = from || g(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+    if (!start) return { error: "this checkout has no commit to start the program from" };
+    try { safeGit(repoDir, ["update-ref", `refs/heads/${name}`, start, "0".repeat(start.length)]); } catch (e) { return { error: `cannot create the program branch ${name} (${(e as Error).message.split("\n")[0]})` }; }
+    rec.base_branch ??= (from ? rec.branch : cur) || null;
+    return { branch: name, line: `loki: program ${progId} works on branch ${name}, made from ${(from ? rec.branch : cur) || "the detached HEAD"} at ${start.slice(0, 12)}; your checkout is not changed` };
+  }
+  return { branch: name, line: `loki: program ${progId} works on branch ${name}; your checkout stays on ${cur || "its detached HEAD"}` };
+}
+/** Fleet lane 10: a folder that is a checkout of its own: the top of a git working tree whose .git is a directory (a linked worktree, which Loki's managed
+ *  worktrees are, is refused), named by its real path. */
+function ownCheckout(dir: string): { dir: string } | { error: string } {
+  let real = ""; try { real = realpathSync(dir); } catch { return { error: `${dir} does not exist` }; }
+  try { if (!statSync(join(real, ".git")).isDirectory()) return { error: `${real} is a linked worktree, not a checkout of its own` }; } catch { return { error: `${real} is not a git checkout` }; }
+  let top = ""; try { top = realpathSync(safeGit(real, ["rev-parse", "--show-toplevel"]).trim()); } catch { /* not a working tree */ }
+  return top === real ? { dir: real } : { error: `${real} is not the top folder of a git checkout` };
+}
+/** Fleet lane 10: the names a repository answers to: its folder name, and its origin's repository name and owner/name when the origin is on GitHub. */
+function repoNames(dir: string): string[] {
+  const out = [basename(dir).toLowerCase()], o = readOriginUrl(dir), m = o ? /[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(o) : null;
+  if (m) out.push(m[2]!.toLowerCase(), `${m[1]}/${m[2]}`.toLowerCase());
+  return [...new Set(out)];
+}
+/** The env every part attempt runs under, on the driver's machine or on a Hub worker (fleet lane 5, commands/queue.ts): a part never splits, re-decomposes
+ *  into a group (LOKI_MILESTONE, as the milestone runner set it) or starts a program and never replays an earlier verdict; it runs on the program's
+ *  provider; the Hub groups the parts as one change; the run is its worktree's own. The caller adds the preset run id and the issue file. */
+export function partRunEnv(base: NodeJS.ProcessEnv, o: { progId: string; key: string; provider: string }): NodeJS.ProcessEnv {
+  return { ...base, [RUN_OWNER_ENV]: o.progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${o.key}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${o.key}`, LOKI_PROVIDER: o.provider };
+}
+/** The kid a receipt was signed with: its attestation's header kid (the signed truth; verification.kid is display only), or a DSSE envelope's first signature keyid. */
+export function receiptKid(rj: Record<string, unknown>): string | null {
+  try {
+    const jwt = (rj["verification"] as { jwt?: unknown } | undefined)?.jwt;
+    if (typeof jwt === "string") { const k = (JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid; return typeof k === "string" ? k : null; }
+    const sig = (rj["signatures"] as { keyid?: unknown }[] | undefined)?.[0]?.keyid; return typeof sig === "string" ? sig : null;
+  } catch { return null; }
+}
+/** Fleet lane 5: what a remote program needs before anything runs: a Hub whose work queue answers (the one `loki queue` uses: LOKI_CONTROL_URL or the
+ *  recorded instance, with LOKI_CONTROL_TOKEN), and an origin a worker on another machine can fetch from and push to. The queue's repository for the
+ *  part items is the GitHub owner/repo of origin, else origin.local/<16 hex of the origin URL> (a worker leases those with --any-repo). */
+async function remoteSetup(repoDir: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<{ hub: import("../commands/queue.ts").Cp; origin: string; repo: string } | { error: string }> {
+  const origin = (() => { try { return safeGit(repoDir, ["remote", "get-url", "origin"]).trim(); } catch { return ""; } })();
+  if (!origin) return { error: "this checkout has no origin remote, so a worker on another machine has nothing to fetch a part from" };
+  const { partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts"), { redactSecrets } = await import("../util/redact.ts");
+  if (!partOriginOk(origin)) return { error: `origin ${redactSecrets(origin).replace(/\/\/[^/@]*@/, "//")} is not a URL a worker can fetch (https, ssh or an absolute path, with no credential in it)` };
+  const hub = await (await import("../commands/queue.ts")).controlPlane(env, fetchImpl);
+  if (typeof hub === "string") return { error: `no Hub work queue answers (${hub})` };
+  const gh = (await import("../util/engine_origin.ts")).githubRepoFromUrl(origin)?.toLowerCase().replace(/\.git$/, "");
+  return { hub, origin, repo: gh ?? `origin.local/${createHash("sha256").update(origin).digest("hex").slice(0, 16)}` };
+}
+const lineText = (l: R.AcceptanceLine, ref: (r: string) => string): string => lineProven(l) ? `proven by ${l.proven_by!.part} (${ref(l.proven_by!.receipt)})${l.proven_on ? ` on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? ` with ${Object.entries(l.proven_across).map(([k, t]) => `${k} at tree ${t.slice(0, 12)}`).join(", ")} side by side` : ""}`
+  : l.state === "proven" ? `open (shown green by ${l.proven_by!.part} on its own repository's tree only; it counts once it passes with ${(l.needs ?? []).join(", ")} side by side)` : l.state === "dropped" ? `dropped: ${l.reason}` : "open";
+/** The account's inputs from the record (issues_epic.ts programOutcome reads ProgramState). `progRef` is the program branch every landing is measured against. */
+async function programStateOf(repoDir: string, progRef: string, rec: R.ProgramRecord, o: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; where?: (x: R.ProgramPart) => { repoDir: string; target: string }; complete?: boolean }): Promise<{ state: ProgramState; oracleNote: string; closingId: string | null }> {
+  const parts = rec.waves.flatMap((w) => Object.values(w.parts).map((x) => ({ w: w.n, x })));
+  const closing = parts.filter((p) => p.x.closing).at(-1)?.x ?? null;
+  const integrated = parts.every((p) => { const w = o.where ? o.where(p.x) : { repoDir, target: progRef }; return p.x.state !== "done" || rg.partLanded(w.repoDir, p.x.result?.head_sha ?? null, w.target); });
+  const nothing = !rec.inventory || rec.inventory.files.length === 0;
+  let oracle: OracleState | null = null, oracleNote = nothing ? (rec.inventory ? `the inventory patterns (${rec.inventory.patterns.join(", ")}) matched no tracked file` : "no old behaviour to compare (no existing code to keep)") : "old behaviour was not sealed";
+  if (rec.oracle) {
+    const os = await rg.oracleState(repoDir, rec, o.verifyReceipt as never), fc = rec.final_check ?? null;
+    const green = !!fc && fc.exit_code === 0 && fc.head === (() => { try { return safeGit(repoDir, ["rev-parse", progRef]).trim(); } catch { return ""; } })();
+    oracle = { files: rec.oracle.files, sealed_commit: rec.oracle.commit, ran: os.available && os.ran, green_on_final: green };
+    oracleNote = `${rec.oracle.files.map((f) => f.path).join(", ")} sealed at ${rec.oracle.commit.slice(0, 12)}; ${os.reason ?? "shown to test the old code"}; ${green ? `green on the final tree with the old files removed (${fc!.command})` : fc ? `exit ${fc.exit_code} on the final tree with the old files removed (${fc.command})` : "not run on the final tree"}`;
+  }
+  const state: ProgramState = {
+    parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: x.result?.verdict ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
+      pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ ...partialSpend(x), landed: x.state === "done", superseded_by: x.superseded_by ?? null, lines: x.lines ?? [], receipt: x.result?.receipt ?? null, ...(x.closing ? { closing: true } : {}) })),
+    acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: lineProven(l) ? "proven" : l.state === "proven" ? "open" : l.state, proven_by: lineProven(l) ? l.proven_by?.receipt ?? null : null, reason: l.reason })),
+    oracle, closing: closing ? { id: closing.id, outcome: closing.result?.verdict ?? "NOT RUN", integrated, receipt: closing.result?.receipt ?? null } : null,
+    complete: o.complete ?? rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
+  return { state, oracleNote, closingId: closing?.id ?? null };
+}
+
+/** #827 the program driver. Exit: the program label's code (programOutcome) when it ends; 130 when it waits or was cancelled (the record stays open and
+ *  a bare `loki start` continues it); 1 when the record could not be written (the previous record stays whole); 2 when another live process holds this
+ *  folder. `explicit`: started with `loki start --program` (a stopped program is restarted only then, and says so). `remote` (fleet lane 5): every part
+ *  attempt runs on a Hub worker; kept in the record, so a start that continues the program stays remote. Refused (exit 2, nothing enqueued) when no
+ *  Hub work queue answers or the checkout has no origin a worker can fetch: never a silent fallback to running the parts here. */
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
+  const env = o.env ?? process.env, goal = o.goal.trim(), rg = await import("./record.ts"), pid = await import("../util/run_pid.ts");
+  const gi = await import("../util/group_integrate.ts"), fu = await import("../features/speed/fix_units.ts");
+  const lokiDir = join(o.repoDir, ".loki"), key = rg.programKey(goal).slice(0, 16), progId = `prog-${key}`;
+  const d: ProgramDeps = { plan: planRound, runner: makeDefaultRunner(lokiDir), out: (s) => void process.stdout.write(s), ...o.inject };
+  // Fleet lane 10: each --repo folder must be a checkout of its own (not a linked worktree, not this one); refused before anything is written.
+  const named: string[] = [];
+  for (const r of o.repos ?? []) { const c = ownCheckout(resolve(o.repoDir, r)); if ("error" in c) { d.out(`loki: --repo ${r}: ${c.error}; nothing was run\n`); return 2; } const hc = ownCheckout(o.repoDir); if ("dir" in hc && c.dir === hc.dir) { d.out(`loki: --repo ${r} is this checkout itself; nothing was run\n`); return 2; } named.push(c.dir); }
+  const verifyReceipt = d.verifyReceipt ?? (await import("../engine10/verify_cmd.ts")).verifyReceipt;
+  const reprove = d.reprove ?? (async (repo: string, runDir: string) => (await import("../engine10/proof_rerun.ts")).rerunProof(repo, runDir, undefined, env));
+  const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => run(["sh", "-c", cmd], { cwd, group: true, timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
+  const landDeps = d.landDeps ?? (async (iwt: string, modelDir: string, changed: readonly string[], rid: string) => (await import("../project_model/install.ts")).landingDeps(iwt, modelDir, changed, `land-${rid}`, new AbortController().signal));
+  // B1: one driver per folder, taken before the record is opened (openProgram stamps the opener); a part run passes as the owner's child.
+  const fc = pid.claimFolder(o.repoDir, progId, { env });
+  if (!fc.ok) { d.out(`loki: ${pid.folderBusyLine(o.repoDir, fc.owner, (await import("../util/base_guard.ts")).worktreeCommand(o.repoDir))}\n`); return 2; }
+  let p: R.Program | null = null;
+  const g = (dir: string, a: string[]): string => { try { return safeGit(dir, a).trim(); } catch { return ""; } };
+  const wantedNow = (w: "running" | "stopped" | "held", reason: string | null): void => { if (!p) return; p.rec.wanted = w; p.rec.stop_reason = reason; rg.writeProgram(p.path, p.rec); };
+  try {
+    if (o.fresh) { // --fresh: the open record for this goal is set aside (kept, renamed, never offered again) and a new program starts
+      const old = rg.readProgram(o.repoDir, goal);
+      if (old && !old.rec.complete) {
+        const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z"), base = old.path.replace(/\.json$/, "");
+        for (const ext of [".json", ".parts", ".ledger", ".account.txt"]) { try { if (existsSync(base + ext)) renameSync(base + ext, `${base}.set-aside-${stamp}${ext}`); } catch (e) { throw new Error(`--fresh could not set the open program record aside (${(e as Error).message})`); } }
+        const ob = `loki/${progId}`, cur = g(o.repoDir, ["symbolic-ref", "-q", "--short", "HEAD"]);
+        const moved = cur !== ob && g(o.repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${ob}`]) !== "" && (() => { try { safeGit(o.repoDir, ["branch", "-m", ob, `${ob}-set-aside-${stamp}`]); return true; } catch { return false; } })();
+        for (const [nm, rp] of Object.entries(old.rec.repos ?? {})) if (g(rp.path, ["rev-parse", "--verify", "-q", `refs/heads/${ob}`]) !== "") { try { safeGit(rp.path, ["branch", "-m", ob, `${ob}-set-aside-${stamp}`]); } catch (e) { throw new Error(`--fresh could not set the program branch in repository ${nm} aside (${(e as Error).message.split("\n")[0]})`); } } // fleet lane 10: a new program never inherits the set-aside one's commits in another repository
+        d.out(`loki: --fresh: the open program for this goal was set aside as ${relPath(o.repoDir, `${base}.set-aside-${stamp}.json`)}${moved ? `, its branch kept as ${ob}-set-aside-${stamp}` : ""}; starting a new program\n`);
+      }
+    }
+    p = rg.openProgram(o.repoDir, goal);
+    if (named.length) p.rec.repo_folders = [...new Set([...(p.rec.repo_folders ?? []), ...named])]; // fleet lane 10: kept, so a bare start that continues the program finds them
+    for (const f0 of p.rec.repo_folders ?? []) { const c0 = ownCheckout(f0); if ("dir" in c0 && !named.includes(c0.dir)) named.push(c0.dir); }
+    p.rec.first_opened ??= p.rec.opened_by.at;
+    if (p.rec.wanted === "stopped" && !p.rec.complete) { // a stopped program is restarted only by an explicit `loki start --program`
+      if (!o.explicit) { d.out(`loki: program ${progId} is stopped (${p.rec.stop_reason ?? "no reason recorded"}); start it again with: loki start --program ${shq(goal)}\n`); return 0; }
+      d.out(`loki: program ${progId} was stopped (${p.rec.stop_reason ?? "no reason recorded"}); --program restarts it with the no-progress counts at zero\n`);
+      Object.assign(p.rec, { no_progress_rounds: 0, resumes_without_progress: 0 });
+    }
+    // Fleet lane 10: a complete program whose pull request was never recorded (a crash between the push and the record) publishes it again from the
+    // account, without a planner session or a part: push-pr finds the open pull request for the branch before it would create one.
+    if (p.rec.complete && !o.noPr && p.rec.branch && [p.rec.publish, ...Object.values(p.rec.repos ?? {}).map((r) => r.publish)].some((x) => x && !x.url)) {
+      const rec0 = p.rec, hb = `refs/heads/${p.rec.branch}`;
+      return await programAccount(o, hb, p, { stopped: null, verifyReceipt, out: d.out, progId, where: (x) => { const r = x.repo ? rec0.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: hb }; } });
+    }
+    let hub: import("../commands/queue.ts").Cp | null = null;
+    if (o.remote || p.rec.remote) { // checked before the record says running, so a refused start changes nothing
+      const rs = await remoteSetup(o.repoDir, env, d.hubFetch ?? fetch);
+      if ("error" in rs) { d.out(`loki: program ${progId}: remote parts refused: ${rs.error}. Nothing was enqueued and no part ran on this machine.\n`); return 2; }
+      hub = rs.hub; p.rec.remote = { hub: rs.hub.url, origin: rs.origin, repo: rs.repo }; rg.writeProgram(p.path, p.rec);
+      d.out(`loki: program ${progId}: parts run on Hub workers (${rs.hub.url}), fetched from and pushed to ${rs.origin}; this machine merges, checks and labels them\n`);
+    }
+    const pollMs = (await import("../commands/queue.ts")).itemPollMs(env["LOKI_QUEUE_POLL_SEC"]);
+    // Fleet lane 5: a remote part's receipt counts only under a registered key: loki.yaml receipts.trusted_keys (loki verify's list) plus the Hub's trusted
+    // runner keys, read with this driver's own token at each landing (a key revoked since stops counting from that landing on). Neither list: the
+    // verifier as before. The Hub's other keys (claimed, revoked) only name the runner behind a kid that is not registered.
+    const verifyRemote = d.verifyReceipt ?? (async (path: string, deps?: { trustedKids?: ReadonlyMap<string, import("node:crypto").KeyObject> }) => (await import("../engine10/verify_cmd.ts")).verifyReceipt(path, deps ?? {}));
+    const registeredKeys = async (): Promise<{ keys: Map<string, import("node:crypto").KeyObject> | null; hub: { id: string; name: string; kid: string; state: string; jwk: { x?: unknown } }[] }> => {
+      const t = trustedKeys(o.repoDir), keys = new Map(t.keys), { createPublicKey } = await import("node:crypto");
+      const r = hub ? await hub.call("GET", "/v1/runners/keys").catch(() => null) : null, list = r?.status === 200 && Array.isArray(r.body.keys) ? r.body.keys as { id: string; name: string; kid: string; state: string; jwk: { x?: unknown } }[] : [];
+      for (const k of list) if (k.state === "trusted" && typeof k.jwk?.x === "string") { try { keys.set(k.kid, createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: k.jwk.x }, format: "jwk" })); } catch { /* not a key */ } }
+      return { keys: keys.size || t.bad.length ? keys : null, hub: list };
+    };
+    if (hub) { const k0 = await registeredKeys(); d.out(`loki: program ${progId}: remote receipts count under ${k0.keys ? `${k0.keys.size} registered key${k0.keys.size === 1 ? "" : "s"} (loki.yaml and the Hub's trusted runners)` : "this machine's own keys only (no key is registered in loki.yaml or trusted on the Hub)"}\n`); }
+    if (p.rec.wanted !== "running") wantedNow("running", null); // the one writer of "running": a new program, an explicit restart, or a person's own start of a held one (the helper resumes only a record that already says running)
+    const br = programBranch(o.repoDir, p.rec, progId);
+    if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
+    p.rec.branch = br.branch;
+    if (!o.noPr && !p.rec.publish) { const og = readOriginUrl(o.repoDir); if (og) p.rec.publish = { origin: og }; } // pinned before any part runs: parts share this checkout's git config
+    rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
+    const progRef = `refs/heads/${br.branch}`, tipOf = (): string => g(o.repoDir, ["rev-parse", "--verify", "-q", `${progRef}^{commit}`]);
+    if (o.provider !== "claude" || !proveByRunningOn(env)) d.out(`loki: program ${progId}: provider ${o.provider}${o.provider === "claude" ? " with LOKI_E10_PROVE_BY_RUNNING off" : ""} has no proof road, so no part keeps a proof script Loki can re-run on the merged tree; the program still runs, and every goal line will end open (PARTIAL)\n`); // said at the start, not only in the account
+    // The managed worktrees: one integration worktree (its own scratch branch) and one per attempt, under the repo record's worktrees root.
+    const mb = checkoutBase(o.repoDir, env), wts = makeWorktrees(o.repoDir, { managed: mb, say: d.out }), idn = managedIdentity(mb);
+    if (!idn.ok) { d.out(`loki: program ${progId}: ${idn.error}\n`); return 1; }
+    const identArgs = ["-c", `user.name=${idn.name}`, "-c", `user.email=${idn.email}`];
+    const intWt = ((): string => {
+      const cur = p!.rec.integration;
+      if (cur && existsSync(join(cur.worktree, ".git")) && g(cur.worktree, ["rev-parse", "--is-inside-work-tree"]) === "true") return cur.worktree;
+      const id = freshRunId(), wt = wts.create(id, tipOf()); p!.rec.integration = { id, worktree: wt }; rg.writeProgram(p!.path, p!.rec); return wt;
+    })();
+    const ledger = p.path.replace(/\.json$/, ".ledger"), cap = o.capUsd ?? 0; // one cap across every round, kept beside the record so a restart does not reset it
+    const userEnv = cap > 0 ? groupEnv({ ...env, LOKI_BUDGET_LEDGER: env["LOKI_BUDGET_LEDGER"] || ledger }, cap, o.repoDir) : env;
+    const childEnv = partRunEnv({ ...userEnv, ...idn.env }, { progId, key, provider: o.provider });
+    const capReached = async (): Promise<boolean> => cap > 0 && ((await import("../runner/budget.ts")).ledgerSum(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger) ?? 0) >= cap;
+    // Fleet lane 10: one context per repository the program changes. The home repository is this checkout (the record's own fields); another one has its
+    // own program branch (same name, made there without being checked out, moved only by compare-and-swap), managed worktrees, identity, integration
+    // worktree and pull request, kept under record.repos[name]. A part runs and lands only in its own repository's context; the integrator stays one.
+    type Ctx = { name: string | null; dir: string; ref: string; branch: string; tipOf: () => string; mb: typeof mb; wts: typeof wts; identArgs: string[]; childEnv: NodeJS.ProcessEnv; intWt: string;
+      st: () => { base_branch?: string | null; label_on?: { base: string | null; tree: string; at: string } | null; integration?: { id: string; worktree: string } | null; publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } } };
+    const home: Ctx = { name: null, dir: o.repoDir, ref: progRef, branch: br.branch, tipOf, mb, wts, identArgs, childEnv, intWt, st: () => p!.rec };
+    const ctxs = new Map<string, Ctx>();
+    /** Where a repository name points: one the program joined, a person's answer ("repo <name>: <folder>"), a --repo folder, else a registered checkout
+     *  of its own whose folder or origin name matches exactly once. Anything else is a question for the person. */
+    const findRepo = async (name: string): Promise<{ dir: string } | { question: string }> => {
+      const joined = p!.rec.repos?.[name]; if (joined) return { dir: joined.path };
+      const member = ws?.repos.find((r) => r.name === name);
+      if (member) { const c = ownCheckout(member.dir); if ("dir" in c) return c; }
+      const ask = (why: string): { question: string } => ({ question: `a part names the repository "${name}", ${why}. Tell Loki where its checkout is: loki answer --text "repo ${name}: <checkout folder>", then run loki start` });
+      for (const a of [...p!.rec.answers].reverse()) { const m = /^\s*repo\s+(\S+)\s*:\s*(.+?)\s*$/im.exec(a.text); if (m && m[1] === name) { const c = ownCheckout(resolve(o.repoDir, m[2]!)); return "error" in c ? ask(`and the answer names ${m[2]}, which ${c.error.replace(/^\S+ /, "")}`) : c.dir === home.dir ? ask("and the answer names this checkout itself") : c; } }
+      const homeReal = ownCheckout(o.repoDir), want = name.toLowerCase(), pick = (dirs: string[]): string[] => [...new Set(dirs.filter((x) => !("dir" in homeReal) || x !== homeReal.dir).filter((x) => repoNames(x).includes(want)))];
+      const own = pick(named); if (own.length === 1) return { dir: own[0]! }; if (own.length > 1) return ask(`which matches ${own.length} --repo folders (${own.join(", ")})`);
+      const reg = pick((await import("../util/repo_record.ts")).registeredCheckouts(env).flatMap((x) => { const c = ownCheckout(x); return "dir" in c ? [c.dir] : []; }));
+      return reg.length === 1 ? { dir: reg[0]! } : ask(reg.length ? `which matches ${reg.length} registered checkouts (${reg.join(", ")})` : "which is not a checkout you named with --repo or registered on this machine");
+    };
+    /** The context of a repository by name, joining it to the program on first use: its program branch, its managed worktrees and identity, its integration
+     *  worktree, its pinned origin. A failure is a question for the person (the program is held), never a silent fallback to another repository. */
+    const ctxOf = async (name: string | null | undefined): Promise<Ctx | { question: string }> => {
+      if (!name || name === ".") return home;
+      const have = ctxs.get(name); if (have) return have;
+      const f = await findRepo(name); if ("question" in f) return f;
+      const st0: R.ProgramRepo = p!.rec.repos?.[name] ?? { path: f.dir, branch: null, base_branch: null, integration: null, label_on: null };
+      const b2 = programBranch(f.dir, st0, progId); if ("error" in b2) return { question: `repository ${name} (${f.dir}): ${b2.error}` };
+      st0.branch = b2.branch;
+      if (!o.noPr && !st0.publish) { const og = readOriginUrl(f.dir); if (og) st0.publish = { origin: og }; }
+      p!.rec.repos = { ...(p!.rec.repos ?? {}), [name]: st0 }; rg.writeProgram(p!.path, p!.rec);
+      const rmb = checkoutBase(f.dir, env), rwts = makeWorktrees(f.dir, { managed: rmb, say: d.out }), ridn = managedIdentity(rmb);
+      if (!ridn.ok) return { question: `repository ${name} (${f.dir}): ${ridn.error}` };
+      const ref = `refs/heads/${b2.branch}`, tip = (): string => g(f.dir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+      const cur = st0.integration, iwt = cur && existsSync(join(cur.worktree, ".git")) && g(cur.worktree, ["rev-parse", "--is-inside-work-tree"]) === "true" ? cur.worktree : (() => { const id = freshRunId(), wt = rwts.create(id, tip()); st0.integration = { id, worktree: wt }; rg.writeProgram(p!.path, p!.rec); return wt; })();
+      const c: Ctx = { name, dir: f.dir, ref, branch: b2.branch, tipOf: tip, mb: rmb, wts: rwts, identArgs: ["-c", `user.name=${ridn.name}`, "-c", `user.email=${ridn.email}`], childEnv: partRunEnv({ ...userEnv, ...ridn.env }, { progId, key, provider: o.provider }), intWt: iwt, st: () => p!.rec.repos![name]! };
+      ctxs.set(name, c); d.out(`loki: program ${progId}: repository ${name}: ${b2.line.replace(/^loki: program \S+ /, "")} (${f.dir})\n`);
+      return c;
+    };
+    /** Where a part's landing is measured without joining anything: its repository's program branch, or the home one. */
+    const landWhere = (x: R.ProgramPart): { repoDir: string; target: string } => { const r = x.repo ? p!.rec.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: progRef }; };
+    const known = (): { name: string; path: string; after?: string[] }[] => { const m = new Map<string, string>(Object.entries(p!.rec.repos ?? {}).map(([k, v]) => [k, v.path])); for (const r of ws?.repos ?? []) if (!m.has(r.name)) m.set(r.name, r.dir); for (const x of named) { const nm = basename(x); if (![...m.values()].includes(x) && !m.has(nm)) m.set(nm, x); } return [...m].map(([name, path]) => ({ name, path, ...(ws?.repos.find((r) => r.name === name)?.after.length ? { after: ws.repos.find((r) => r.name === name)!.after } : {}) })); };
+    const partsDir = p.path.replace(/\.json$/, ".parts"); // each part's issue file (its goal lines, word for word), named by part id, beside the record
+    const par = o.parallel ?? (((n) => (Number.isInteger(n) && n >= 1 ? n : 1))(Number(env["LOKI_EPIC_PARALLEL"]))); // one part at a time unless --parallel N or LOKI_EPIC_PARALLEL asks for more (side by side has not been measured through the real engine yet)
+    // Stop ends the program's work, not only its driver: the driver's own run.pid (so `loki stop` here finds it), a SIGTERM handler that stops every live
+    // part run through its verified run.pid (never by name or process group) and records the stop, and the same on a "stopped" read at a boundary.
+    const liveParts = new Map<string, { wt: string; runId: string }>();
+    const remoteLive = new Map<string, string>(); // fleet lane 5: part id -> Hub item id while the driver waits on it; a stop cancels these
+    const stopParts = async (): Promise<void> => {
+      const rc = await import("../util/run_control.ts"), sent: number[] = [], alive = (n: number): boolean => { try { process.kill(n, 0); return true; } catch { return false; } };
+      for (const [id, item] of remoteLive) { const r = await hub!.call("POST", `/v1/queue/items/${encodeURIComponent(item)}/cancel`, {}).catch(() => ({ status: 0, body: {} })); d.out(`loki: program ${progId}: part ${id}: ${r.status === 200 ? `its Hub item ${item} was cancelled (its worker stops at its next heartbeat)` : `its Hub item ${item} could not be cancelled (${r.status === 0 ? "no answer" : `HTTP ${r.status}`})`}\n`); }
+      for (const [id, x] of liveParts) { const dir = join(x.wt, ".loki", "runs", x.runId), r = rc.stopRunNow(dir, x.runId); if (r.ok) sent.push(r.pid); d.out(`loki: program ${progId}: part ${id}: ${r.ok ? `stopped (SIGTERM to pid ${r.pid})` : `not signalled (${r.reason})`}\n`); }
+      for (let t = 0; t < 600 && sent.some(alive); t++) await new Promise((r) => setTimeout(r, 100)); // the part supervisors end their workers gracefully; the driver waits for them (safety bound: 60 s) so no part run outlives the stop
+    };
+    const ownDir = join(o.repoDir, ".loki", "runs", progId); mkdirSync(ownDir, { recursive: true }); const dropPid = pid.writeRunPid(ownDir, progId);
+    process.once("exit", () => { try { dropPid(); rmSync(ownDir, { recursive: true, force: true }); } catch { /* gone */ } });
+    (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true;
+    process.once("SIGTERM", () => { void (async () => { try { await stopParts(); const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk?.wanted !== "stopped") wantedNow("stopped", "stopped by a signal"); } catch { /* exiting anyway */ } process.exit(143); })(); });
+    let noProg = p.rec.no_progress_rounds ?? 0, stopped: string | null = null, peak = 0, landedSince = false, completing = false; // landedSince: an order landed since the last closing check or base merge round
+    // #964: the goal is read, its lines get their ids and are frozen, and only then is anything planned.
+    const jdir = rg.judgeDir(p.path), say = (t: string): void => d.out(`loki: program ${progId}: ${t}\n`);
+    const ws: Workspace | null = /^(0|off|false|no)$/i.test((env["LOKI_WORKSPACES"] ?? "").trim()) ? null : workspaceOf(o.repoDir); // #965: the repositories loki.yaml says belong with this one
+    const askPerson = d.askPerson !== undefined ? d.askPerson : terminal(env);
+    const saveLedger = (): void => { // #966: the ledger is part of the work record, so it is read back after any restart; the goal record stays the truth it is built from
+      const ref = workRefOf({ goal });
+      if (ref) try { saveWorkRecord(mb.record, ref, (w) => ({ ...w, title: w.title || oneLineText(goal), ledger: goalLedger(o.repoDir, p!.rec, judgedCosts(p!.path)) })); } catch { /* the goal record holds it all */ }
+    };
+    const hold = (why: string): number => { wantedNow("held", why); saveLedger(); d.out(`loki: program ${progId} is held: ${why}. The record ${relPath(o.repoDir, p!.path)} is kept.\n`); return EXIT_WAIT; };
+    if (ws?.repos.length) say(`workspace ${ws.name}: it may change ${ws.repos.map((r) => `${r.name} (${r.dir})`).join(", ")}${ws.missing.length ? `; not on this machine: ${ws.missing.join(", ")}` : ""}`);
+    if (!p.rec.frozen) {
+      const early = p.rec.waves.length > 0;
+      if (!early) {
+        say("reading the goal: its lines are written down and frozen before anything is planned");
+        const got = await (d.read ?? readGoal)({ repoDir: o.repoDir, runDir: jdir, runId: progId, goal });
+        rg.addAcceptance(p, 0, got.lines.map((text) => ({ text })));
+        p.rec.reading = { at: rg.nowIso(), ...got.reading };
+        for (const q of got.questions) ask(p, { kind: "question", text: `${q.question} (${q.choices.map((c, i) => `${i + 1}. ${c}`).join("; ")}; with no answer Loki takes: ${q.default || q.choices[0]})` });
+      }
+      freezeLines(p, early ? "a record from before lines were frozen" : "the goal as given");
+      say(`${goalLines(p.rec).length} goal lines frozen (sha256 ${p.rec.frozen!.sha256.slice(0, 12)}): ${goalLines(p.rec).map((l) => `${l.id} ${oneLineText(l.text)}`).join("; ")}`);
+      saveLedger();
+      const open = (p.rec.asks ?? []).filter((q) => q.kind === "question" && !q.answered);
+      if (open.length && askPerson) {
+        for (const q of open) q.answered = { at: rg.nowIso(), text: (await askPerson(`${q.text}\nYour answer: `)).trim() || "no answer; Loki goes on with its own choice" };
+        for (const q of open) p.rec.answers.push({ wave: 1, at: q.answered!.at, source: "the terminal", text: `${q.text} -> ${q.answered!.text}`, applied: true });
+        rg.writeProgram(p.path, p.rec);
+      } else if (open.length) return hold(`it waits for your answer before it plans: ${open.map((q) => q.text).join(" | ")}. Answer with: loki answer --text "<your answer>", then run loki start; a start without an answer goes on with Loki's own choice`);
+    } else for (const q of p.rec.asks ?? []) if (q.kind === "question" && !q.answered && !p.rec.waves.length && !p.rec.answers.some((a) => a.at >= q.at)) q.answered = { at: rg.nowIso(), text: "started again without an answer; Loki goes on with its own choice" };
+    /** The person changed the goal's lines: a plan nothing was built from yet is thrown away and made again; else the orders still waiting are cut again. */
+    const planAgain = (): void => {
+      const rec = p!.rec, all = rec.waves.flatMap((w) => Object.values(w.parts));
+      if (rec.waves.length === 1 && all.every((x) => x.state === "planned" && !x.attempt)) {
+        const ids = new Set(all.map((x) => x.id));
+        rec.acceptance = rec.acceptance.filter((l) => !l.part || !ids.has(l.part));
+        rec.waves.pop();
+      } else for (const x of all) if (x.state === "planned") Object.assign(x, { state: "held", note: "the goal's lines were changed by a person; it is planned again" });
+      rg.writeProgram(p!.path, rec);
+    };
+    /** #964: the person sees the plan once, before the build. At a terminal they can change lines there; else the plan is in the output and the record, and
+     *  LOKI_CONFIRM=1 makes the build wait for their next start. Null: build it. A number: the driver ends with it. "again": lines changed, so plan again. */
+    const showPlan = async (seen: R.GoalPlan["shown"]): Promise<number | null | "again"> => {
+      const rec = p!.rec, plan = rec.plan;
+      const text = planText(rec), md = p!.path.replace(/\.json$/, ".plan.md");
+      try { writeFileSync(md, `${text}\n`); } catch { /* it is printed below */ }
+      d.out(`\n${text}\n\n`);
+      if (seen) { if (plan) plan.shown = seen; rg.writeProgram(p!.path, rec); return null; }
+      const waits = confirmRequested(env);
+      if (plan) plan.shown = { at: rg.nowIso(), on: askPerson ? "terminal" : "record", waits: waits && !askPerson };
+      rg.writeProgram(p!.path, rec);
+      const how = 'change L1: <new words> | drop L1: <why> | add line: <words>';
+      if (!askPerson) {
+        if (!waits) { say(`the build starts now. To change a line of the goal: loki answer --text "<one of: ${how}>"; the next round reads it`); return null; }
+        ask(p!, { kind: "plan", text: "Look at the plan before the build starts" });
+        return hold(`the plan waits for you (LOKI_CONFIRM=1). Read ${relPath(o.repoDir, md)}. To change a line: loki answer --text "<one of: ${how}>". Run loki start to build it`);
+      }
+      const changes: ReturnType<typeof lineChanges> = [];
+      for (;;) {
+        const reply = (await askPerson(`${changes.length ? "Another change, or Enter" : "Enter"} to build this plan. To change a line: ${how}. Type stop to stop.\n> `)).trim();
+        if (!reply) break;
+        if (/^(stop|no)$/i.test(reply)) { wantedNow("stopped", "stopped by the person at the plan"); say("stopped before the build; nothing was built"); return EXIT_WAIT; }
+        const got = lineChanges(reply);
+        if (!got.length) { d.out(`Loki did not read a change in that. Write one of: ${how}\n`); continue; }
+        if (got.every((c) => c.kind === "go")) break;
+        changes.push(...got);
+      }
+      if (!changes.length) return null;
+      const r = applyChanges(p!, changes, "the person at the terminal");
+      for (const t of r.said) say(t);
+      return r.changed ? "again" : null;
+    };
+    /** A closing check or a base-merge round that follows no landed part is a round without progress: a planner that keeps answering complete on lines
+     *  nothing proves, or a base that never merges, ends with the no-progress stop instead of paying for planner sessions without end. */
+    const idleRound = (): boolean => { if (landedSince) { landedSince = false; return false; } ++noProg; p!.rec.no_progress_rounds = noProg; rg.writeProgram(p!.path, p!.rec); if (noProg < noProgressRounds(env)) return false; stopped = `${noProg} rounds in a row closed no goal line that was open before the round`; wantedNow("stopped", stopped); return true; };
+    const keep = (wt: string | null, runId: string, b = mb): void => { if (wt) try { finishManaged(b, wt, runId); } catch { /* the worktree simply stays */ } }; // the run's end line in the repo record; a worktree that did not land is kept with its reason
+    const history = (x: R.ProgramPart, line: string): void => { x.note = line; d.out(`loki: program ${progId}: part ${x.id}: ${line}\n`); };
+    // The one integrator: merges run one at a time, in the order attempts finish (a dependent starts only after its dependencies landed).
+    let gate: Promise<unknown> = Promise.resolve();
+    const serial = <T>(f: () => Promise<T>): Promise<T> => { const r = gate.then(f, f); gate = r.catch(() => undefined); return r; };
+    const cOf = (x: R.ProgramPart): Ctx => { if (!x.repo || x.repo === ".") return home; const c = ctxs.get(x.repo); if (!c) throw new Error(`part ${x.id} changes repository ${x.repo}, which this driver has not joined; nothing of it runs or lands in another repository`); return c; }; // runRound joins first
+    const rowsOf = (receipt: string | null): { line?: unknown; status?: unknown }[] => { try { const j = JSON.parse(readFileSync(resolve(o.repoDir, receipt ?? ""), "utf8")) as { issue_acceptance?: unknown }; return Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown; status?: unknown }[] : []; } catch { return []; } };
+    const integrate = (x: R.ProgramPart, head: string, receipt: string, runId: string, wt: string | null): Promise<ProgramStopNote | null> => serial(async () => {
+      const bn = boundary(x.id);
+      const c = cOf(x);
+      if (bn) { Object.assign(x, { state: "planned", started_at: null }); x.result = { verdict: "VERIFIED", rc: 0, head_sha: head, receipt }; history(x, `VERIFIED on its own base, not merged: the program was ${bn.kind === "cancel" ? "stopped" : "held"} before its merge; it runs again when the program continues`); rg.writeProgram(p!.path, p!.rec); keep(wt, runId, c.mb); return bn; }
+      const tip = c.tipOf(), proofDir = dirname(resolve(o.repoDir, receipt)), rows = rowsOf(receipt);
+      const met = rows.map((r, i) => ({ k: i + 1, id: r.status === "met" && typeof r.line === "string" ? /^\[(L\d+)\] /.exec(r.line)?.[1] ?? null : null })).filter((r): r is { k: number; id: string } => !!r.id && (x.lines ?? []).includes(r.id));
+      let green: string[] = [];
+      const spans = (lid: string): boolean => (p!.rec.acceptance.find((l) => l.id === lid)?.needs ?? []).some((n) => n !== (c.name ?? ".")); // fleet lane 10: not judged on one repository's tree
+      const recorded = commandsOf(resolve(o.repoDir, receipt));
+      let red: CommandRun | null = null, cmds: OrderCommand[] = recorded;
+      const checks = async (iwt: string): Promise<{ ok: boolean; why?: string }> => {
+        red = null;
+        if (!recorded.length) { const tc = testCommand(iwt, env); cmds = tc.length ? [{ cmd: tc.join(" "), cwd: "." }] : []; } // the suite the order's receipt names, else the repo profile's test command
+        const failedInstall = (await landDeps(iwt, wt ?? iwt, x.touched ?? [], runId).catch(() => [])).filter((i) => i.result !== "pass").map((i) => `${i.cmd}${i.reason ? ` (${i.reason})` : ""}`);
+        const also = failedInstall.length ? `; its dependencies could not be installed there: ${failedInstall.join(", ")}` : "";
+        for (const c1 of cmds) { const r = await runCommand(iwt, c1, runCheck); if (r.exitCode !== 0) { red = r; return { ok: false, why: `${redLine(r)} on the merged tree${also}` }; } }
+        if (existsSync(join(proofDir, "loki-proof.sh"))) {
+          const rr = await reprove(iwt, proofDir), bad = met.filter((m) => !spans(m.id)).filter((m) => { const e = rr && !rr.refused ? rr.lines[String(m.k)] : undefined; return !(e && e.proved > 0 && e.failed === 0); });
+          if (!rr || rr.refused) return { ok: false, why: `its kept proof could not run on the merged tree${rr?.refused ? `: ${rr.refused}` : ""}` };
+          if (bad.length) return { ok: false, why: `its proof no longer passes on the merged tree for ${bad.map((b) => b.id).join(", ")}` };
+          green = met.map((m) => m.id);
+        }
+        return { ok: true };
+      };
+      const merge = () => gi.mergeOnePart({ wt: c.intWt, ref: c.ref, expectOld: tip, commit: head, message: `loki program ${key}: land part ${x.id}`, ident: c.identArgs, checks });
+      let m = await merge(), fault: Fault | null = null;
+      if (m.kind === "red" || m.kind === "conflict") { // #967: whose fault it is is a judgment; the merge and the rerun are code
+        const landed = p!.rec.waves.flatMap((w) => Object.values(w.parts)).filter((q) => q !== x && !q.closing && q.state === "done" && (q.repo ?? ".") === (x.repo ?? "."));
+        fault = await judgeFault({ judgeDir: jdir, repoDir: o.repoDir, order: x, landed, why: m.kind === "conflict" ? `merge conflict in ${m.files.join(", ") || "unknown files"}` : m.why, output: (red as CommandRun | null)?.tail ?? "", env });
+        if (fault.by === "model") say(`part ${x.id} does not fit beside what landed: ${fault.reason}`);
+        if (fault.cause === "environment" && m.kind === "red") { say(`part ${x.id}: the same checks run once more on the merged tree`); m = await merge(); }
+      }
+      const at = new Date().toISOString();
+      if (m.kind === "lost_race") throw new Error(`the program branch moved under this driver (it is now ${m.tip.slice(0, 12)}); another driver changed it`);
+      if (m.kind !== "merged") {
+        x.merge = { state: m.kind === "conflict" ? "conflict" : "red", at, why: m.kind === "conflict" ? `merge conflict in ${m.files.join(", ") || "unknown files"}` : m.why, ...(m.kind === "conflict" ? { files: m.files } : {}), ...(fault ? { fault } : {}) };
+        rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, c.ref); // VERIFIED on its own base, not landed: held
+        history(x, `VERIFIED on its own base but not landed: ${x.merge.why}; a fix part rebuilds it next round`); keep(wt, runId, c.mb);
+        return null;
+      }
+      x.merge = { state: "merged", at, tree: m.tree }; landedSince = true;
+      Object.assign(x, { commands: cmds, checked_on: m.tree });
+      rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, c.ref);
+      for (const lid of green) { const l = p!.rec.acceptance.find((a) => a.id === lid); if (l && l.state !== "dropped") { rg.proveLine(p!, lid, { part: x.id, receipt }); l.proven_on = spans(lid) ? null : { tree: m.tree, base: null }; } } // a line that needs other repositories is shown green only by the closing check, with them side by side // proven only by its check on the merged tree
+      if (met.length && !green.length) d.out(`loki: program ${progId}: part ${x.id} landed but kept no proof script, so ${met.map((r) => r.id).join(", ")} ${met.length === 1 ? "is" : "are"} not proven on the merged tree and will end open\n`);
+      rg.writeProgram(p!.path, p!.rec);
+      history(x, `landed on ${c.branch}${c.name ? ` in ${c.name}` : ""} at ${m.head.slice(0, 12)} (checks green on the merged tree)`);
+      const f = wt ? finishManaged(c.mb, wt, runId, { landed: c.ref }) : null; if (f && f.worktree !== "removed") d.out(`loki: program ${progId}: part ${x.id}: ${f.line}\n`);
+      if (x.seals?.length && !p!.rec.oracle && !c.name) { try { rg.sealProgramOracle(o.repoDir, p!, { commit: head, files: x.seals, sealed_by: { part: x.id, receipt } }); d.out(`loki: program ${progId}: old-behaviour tests sealed by ${x.id}: ${x.seals.join(", ")}\n`); await oracleStrength(o.repoDir, p!, env, d); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the tests ${x.id} names could not be sealed (${(e as Error).message})\n`); } }
+      return null;
+    });
+    /** #968: the order's text with its context pack after it. The pack is written beside the record, its hash is in the order's record and in the text the run gets.
+     *  A pack that cannot be built, or that would change what the order's acceptance list reads as, is left out and said: it never stops an order. */
+    const withPack = async (x: R.ProgramPart, lines: R.AcceptanceLine[], title: string, base: string, tree: string): Promise<string> => {
+      try {
+        const needs = [...new Set(lines.flatMap((l) => l.needs ?? []))];
+        const sources: PackSource[] = [{ name: ".", dir: home.intWt }, ...[...ctxs.values()].map((c) => ({ name: c.name!, dir: c.intWt }))].map((s) => (s.name === (x.repo ?? ".") ? { ...s, dir: tree } : s));
+        const from = [...(x.inputs ?? []), ...x.depends_on.filter((dd) => !(x.inputs ?? []).some((i) => i.from === dd)).map((dd) => ({ from: dd, what: "what it built" }))];
+        const inputs = from.map((i): PackInput => { const q = rg.findPart(p!.rec, i.from); return { ...i, contract: contractOf(p!.rec.plan?.technical, (i as R.OrderInput).interface), landed: q?.state === "done" ? q.result?.head_sha ?? null : null, files: q?.touched ?? [], hands_over: q?.hands_over ?? [], statement: q?.result?.receipt ?? null }; });
+        const file = join(partsDir, `${x.id}.pack.json`);
+        const made = await buildPack({ order: x, lines, inputs, sources: allowedSources({ ...x, inputs: from }, needs, (id) => rg.findPart(p!.rec, id)?.repo ?? ".", sources), judgeDir: jdir, repoDir: o.repoDir, file, env });
+        x.pack = { sha256: made.sha256, file: relPath(o.repoDir, file) };
+        rg.writeProgram(p!.path, p!.rec);
+        const text = packText(made.pack, made.sha256), whole = text ? `${base}\n\n${text}` : base, same = JSON.stringify(issueAcceptance(`${title}\n\n${whole}`)) === JSON.stringify(issueAcceptance(`${title}\n\n${base}`));
+        if (!same) say(`part ${x.id}: its context pack would change how its acceptance list reads, so the order starts without it`);
+        else if (text) say(`part ${x.id} starts with a context pack (sha256 ${made.sha256.slice(0, 12)}: ${made.pack.inputs.length} hand-over${made.pack.inputs.length === 1 ? "" : "s"}, ${made.pack.code.reduce((n, c) => n + c.files.length, 0)} files, ${made.pack.facts.length} facts; chosen by ${made.pack.chosen_by === "model" ? "a model" : "the fallback rule"})`);
+        return same ? whole : base;
+      } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; say(`part ${x.id} starts without a context pack (${(e as Error).message.split("\n")[0]})`); return base; }
+    };
+    /** One attempt of one part: its own worktree and branch cut from the program tip, an ordinary run, the scope fence, then the integrator. */
+    const attempt = async (x: R.ProgramPart): Promise<ProgramStopNote | null> => {
+      const lines = (x.lines ?? []).map((l) => p!.rec.acceptance.find((a) => a.id === l)!).filter((l) => !!l && l.state !== "dropped");
+      const title = `Part ${x.id}: ${x.title}`, base = lines.length ? `${x.slice}\n\nAcceptance criteria:\n${lines.map((l) => `- ${lineTag(l.id, l.text)}`).join("\n")}` : x.slice;
+      const want = lines.map((l) => lineTag(l.id, l.text)), got = issueAcceptance(`${title}\n\n${base}`);
+      if (lines.length && JSON.stringify(got) !== JSON.stringify(want)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: null, verdict: `NOT RUN (its ${want.length} goal lines would reach the run as ${got.length}${got.length < want.length ? ": intake cut the list" : ""})`, rc: 1, head_sha: null, receipt: null }, progRef); return null; } // B3: word for word, or the part does not run
+      if (hub) return x.repo && x.repo !== "." ? notRun(x, x.run_id ?? freshRunId(), `remote parts run only in the home repository; part ${x.id} changes ${x.repo}`) : remoteAttempt(x, title, await withPack(x, lines, title, base, home.intWt)); // fleet lane 5: where the attempt runs changes; nothing after it does. Lane 10: never run here instead
+      const c = cOf(x), tip = c.tipOf(), runId = freshRunId(), wtPath = join(c.mb.record, "worktrees", runId);
+      Object.assign(x, { attempt: (x.attempt ?? 0) + 1, branch: `loki/${runId}`, base_sha: tip, merge: null, touched: [] });
+      rg.startPart(p!, x.id, { run_id: runId, worktree: wtPath }); // before the spawn, so a kill finds the attempt again
+      let wt: string;
+      try { wt = c.wts.create(runId, tip); } catch (e) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: `NOT RUN (its worktree could not be made: ${(e as Error).message.split("\n")[0]})`, rc: 1, head_sha: null, receipt: null }, c.ref); return null; }
+      mkdirSync(partsDir, { recursive: true }); const body = await withPack(x, lines, title, base, wt), file = join(partsDir, `${x.id}.json`); writeFileSync(file, JSON.stringify({ title, body }, null, 2) + "\n"); liveParts.set(x.id, { wt, runId });
+      d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) starts on ${tip.slice(0, 12)} in ${wt}\n`);
+      let r: RunResult; const since = Date.now() - 1000;
+      try { r = await d.runner(x.slice, { pr: false, cwd: wt, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...c.childEnv, [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
+      liveParts.delete(x.id);
+      const st = await partStop(wt, r, since);
+      if (st) { spend(x, r); Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); keep(wt, runId, c.mb); return { part: x.id, ...st }; } // B2: not a result, not handed to the planner; its worktree is kept
+      const runDir = join(wt, ".loki", "runs", runId), copy = copyRun(c.mb.record, runDir, runId);
+      const receipt = copy ? join(c.mb.record, copy, "receipt.json") : existsSync(join(runDir, "receipt.json")) ? join(runDir, "receipt.json") : null;
+      return settle(x, r, { runId, receipt, head: g(wt, ["rev-parse", "HEAD"]), tip, wt });
+    };
+    /** A finished attempt, local or remote, from here on the same: its verdict, the scope fence, then the one integrator. `wt` null: a remote attempt (no
+     *  worktree here; its commits were fetched into this checkout). */
+    const settle = (x: R.ProgramPart, r: RunResult, a: { runId: string; receipt: string | null; head: string; tip: string; wt: string | null }): Promise<ProgramStopNote | null> | null => {
+      const { runId, receipt, head, tip, wt } = a, c = cOf(x);
+      spend(x, r);
+      d.out(`loki: program ${progId}: part ${x.id}: ${r.verdict ?? `exit ${r.rc}`}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
+      if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, c.ref); if (wt) keep(wt, runId, c.mb); return null; } // held; its worktree stays for a look
+      x.touched = g(wt ?? o.repoDir, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
+      const outside = (x.write_scope ?? []).length ? x.touched.filter((t) => !inScope(t, x.write_scope!)) : [];
+      if (outside.length) { // the scope is a fence, not a promise: never merged; it runs again alone, behind the parts it could overlap
+        x.merge = { state: "outside_scope", at: new Date().toISOString(), files: outside, why: `wrote outside its scope (${outside.slice(0, 5).join(", ")}${outside.length > 5 ? ", ..." : ""})` };
+        x.result = { verdict: r.verdict, rc: r.rc, head_sha: head, receipt };
+        Object.assign(x, { state: "planned", write_scope: [], started_at: null }); history(x, `${x.merge.why}; not merged, it runs again alone`); rg.writeProgram(p!.path, p!.rec); if (wt) keep(wt, runId, c.mb);
+        return null;
+      }
+      return integrate(x, head, receipt, runId, wt);
+    };
+    // Fleet lane 5: the attempt runs on a Hub worker. Intent is written first (attempt, key, branch, base, run id), then the base is pushed as the attempt
+    // branch, then the item is enqueued under the deterministic key and its id written. A restart finds the item by that key (the Hub's enqueue is
+    // idempotent on it too) instead of sending the part twice. The worker's completion message is never read for the label: the driver fetches the work
+    // and its run folder from origin, verifies the receipt, and hands it to settle above, the same road a local part takes.
+    const hubWait = (x: R.ProgramPart, line: string): ProgramStopNote => { history(x, line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, kind: "wait", held: false, line }; }; // the part stays started: the next start adopts the same attempt
+    const notRun = (x: R.ProgramPart, runId: string, why: string): null => { rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: `NOT RUN (${why})`, rc: 1, head_sha: null, receipt: null }, progRef); history(x, `not run: ${why}`); return null; };
+    const remoteAttempt = async (x: R.ProgramPart, title: string, body: string): Promise<ProgramStopNote | null> => {
+      const rm = p!.rec.remote!, call = hub!.call;
+      type Item = { id: string; state: string; last_error: string | null; result: { cost_usd?: unknown } | null };
+      let item: Item | null = null, adopt = x.state === "started" && !!x.remote && x.remote.attempt === x.attempt && !!x.run_id && !!x.base_sha && !!x.branch;
+      if (adopt) {
+        const l = await call("GET", `/v1/queue/items?${new URLSearchParams({ dedupe_key: x.remote!.key, limit: "1" })}`).catch(() => ({ status: 0, body: {} as Record<string, unknown> }));
+        if (l.status !== 200) return hubWait(x, `waiting for the Hub, which did not answer (${l.status === 0 ? "no answer" : `HTTP ${l.status}`}); run loki start to continue`);
+        item = ((l.body.items as Item[] | undefined) ?? [])[0] ?? null;
+        if (item && (item.state === "cancelled" || item.state === "failed")) { history(x, `remote attempt ${x.attempt} ended ${item.state} on the Hub${item.last_error ? ` (${item.last_error})` : ""}; a new attempt is sent`); adopt = false; item = null; }
+      }
+      if (!adopt) {
+        const n = (x.attempt ?? 0) + 1, nm = gi.attemptNames(key, x.id, n);
+        Object.assign(x, { attempt: n, branch: nm.branch, base_sha: tipOf(), merge: null, touched: [], remote: { key: nm.key, attempt: n, item: null, at: new Date().toISOString() } });
+        rg.startPart(p!, x.id, { run_id: freshRunId(), worktree: null }); // intent on disk before anything is pushed or enqueued
+      }
+      const names = gi.attemptNames(key, x.id, x.attempt!), runId = x.run_id!, tip = x.base_sha!;
+      if (!item) {
+        const hs = await call("GET", "/v1/queue/settings").catch(() => ({ status: 0, body: {} as Record<string, unknown> })), halt = (hs.body.settings as { halted?: boolean; reason?: string | null } | undefined);
+        if (hs.status === 200 && halt?.halted) return hubWait(x, `waiting: the Hub is halted${halt.reason ? ` (${halt.reason})` : ""}, so no part is sent to it; run loki start to continue after it resumes`);
+        if (!(await gi.remoteTip(o.repoDir, rm.origin, `refs/heads/${names.branch}`, env))) { // PUSH-SCAN: the tip can hold parts that ran on this machine and were never pushed. An attempt branch already on origin (the push by hand the line below asks for) sends nothing, so it is not scanned again
+          const pr = await import("../engine10/stages/pr.ts"), inTip = (from: string, to: string): boolean => { try { safeGit(o.repoDir, ["merge-base", "--is-ancestor", from, to]); return true; } catch { return false; } };
+          let from = ((): string => { try { return safeGit(o.repoDir, ["merge-base", `refs/heads/${baseOf(o.repoDir, p!.rec.base_branch)}`, tip]).trim(); } catch { return ""; } })();
+          for (const q of p!.rec.waves.flatMap((w) => Object.values(w.parts))) if (q !== x && q.remote?.item && q.base_sha && (!from || inTip(from, q.base_sha)) && inTip(q.base_sha, tip)) from = q.base_sha; // a part the Hub took was cut from a commit that is on origin: only what came after it is new
+          const scan = await pr.scanBeforePush({ repoDir: o.repoDir, base: from, ref: tip, branch: names.branch });
+          if (scan.refusal) return hubWait(x, `waiting: ${(await import("../engine10/stages/seal.ts")).secretPushLine({ ...scan.refusal, command: `git push origin ${tip}:refs/heads/${names.branch}` })}; then run loki start to continue`);
+          if (scan.note) process.stderr.write(pr.pushScanNoteLine(scan.note, names.branch));
+        }
+        const pushed = await gi.pushAttemptBase(o.repoDir, rm.origin, tip, names.branch, env);
+        if (!pushed.ok) return hubWait(x, `waiting: ${pushed.why}; run loki start to continue`);
+        const e = await call("POST", "/v1/queue/items", { kind: "part", ref: names.key, dedupe_key: names.key, repo: rm.repo, request: { origin: rm.origin, branch: names.branch, base_sha: tip, run_id: runId, program: progId, part: x.id, attempt: x.attempt, change_id: `program-${key}`, provider: o.provider, slice: x.slice, issue: { title, body } } }).catch((er: unknown) => ({ status: 0, body: { error: er instanceof Error ? er.message : String(er) } as Record<string, unknown> }));
+        if (e.status === 400 || e.status === 403 || e.status === 409) return notRun(x, runId, `the Hub refused the part (${String(e.body.error ?? `HTTP ${e.status}`)})`);
+        if (e.status !== 200 && e.status !== 201) return hubWait(x, `waiting: the Hub did not take the part (${e.status === 0 ? String(e.body.error ?? "no answer") : `HTTP ${e.status}${e.body.error ? `: ${String(e.body.error)}` : ""}`}); run loki start to continue`);
+        item = e.body.item as Item;
+      }
+      if (x.remote!.item !== item.id) { x.remote!.item = item.id; rg.writeProgram(p!.path, p!.rec); }
+      d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) is on the Hub as ${item.id}, branch ${names.branch} from ${tip.slice(0, 12)}\n`);
+      remoteLive.set(x.id, item.id);
+      try {
+        while (item.state === "queued" || item.state === "leased") {
+          const bn = boundary(x.id);
+          if (bn) { if (bn.kind === "cancel") await call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/cancel`, {}).catch(() => null); history(x, bn.kind === "cancel" ? `its Hub item ${item.id} was cancelled: the program was stopped` : `its Hub item ${item.id} stays on the Hub while the program is held`); rg.writeProgram(p!.path, p!.rec); return bn; }
+          await new Promise((res) => setTimeout(res, pollMs));
+          const r = await call("GET", `/v1/queue/items/${encodeURIComponent(item.id)}`).catch(() => null);
+          if (r?.status === 200) item = r.body.item as Item; else if (r?.status === 404) item = { ...item, state: "failed", last_error: "the item is gone from the Hub" };
+        }
+      } finally { remoteLive.delete(x.id); }
+      if (item.state !== "done") return notRun(x, runId, `the remote attempt ended ${item.state} on the Hub${item.last_error ? `: ${item.last_error}` : ""}`);
+      const fa = await gi.fetchAttempt(o.repoDir, rm.origin, names, runId, join(mb.record, "remote", runId), env);
+      if ("why" in fa) return notRun(x, runId, fa.why);
+      const receipt = join(fa.runDir, "receipt.json"), reg = await registeredKeys(), v = await verifyRemote(receipt, reg.keys ? { trustedKids: reg.keys } : {});
+      let rj: Record<string, unknown> = {}; try { rj = JSON.parse(readFileSync(receipt, "utf8")) as Record<string, unknown>; } catch { /* no readable receipt: not VERIFIED below */ }
+      const said = (await import("../features/receipt_dsse.ts")).outcomeOf(rj), wrongRun = typeof rj["run_id"] === "string" && rj["run_id"] !== runId;
+      const kid = receiptKid(rj), who = reg.hub.find((k) => k.kid === kid) ?? null, runnerLine = who ? `runner ${who.name} (${who.id}), its key ${who.state} on the Hub` : "no runner on the Hub reported this key";
+      if (v.verdict === "UNCHECKED" && /signed by a key that is not registered|^no key for kid /.test(v.reasons[0] ?? "")) { // a person must vouch for the key; the attempt is kept and lands on the next start once it is trusted
+        const line = `held: part ${x.id} was signed by a key that is not registered (kid ${kid ?? "unknown"}; ${runnerLine}). Trust it with: loki control runners trust ${who?.id ?? "<runner id>"} ${kid ?? "<kid>"} (or list it in loki.yaml receipts.trusted_keys), then run loki start to land it`;
+        history(x, line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, kind: "wait", held: true, line };
+      }
+      if (v.verdict === "VERIFIED" && kid) x.signed_by = { kid, runner: who?.id ?? null }; // the key that vouched for this landing, kept after any later revocation
+      const verdict = v.verdict !== "VERIFIED" ? `${said} (receipt ${v.verdict}${v.reasons[0] ? `: ${v.reasons[0]}` : ""}; not counted)` : wrongRun ? `${said} (the receipt names run ${String(rj["run_id"])}, not ${runId}; not counted)` : said;
+      const cost = typeof item.result?.cost_usd === "number" ? item.result.cost_usd : undefined; // the worker's measure of what it spent; never part of the label
+      const rr: RunResult = { rc: verdict === "VERIFIED" ? 0 : 1, output: "", verdict, runId, ...(cost !== undefined ? { costUsd: cost } : {}) };
+      const st = await partStop(join(mb.record, "remote", runId), rr, 0);
+      if (st) { spend(x, rr); Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, ...st }; }
+      return settle(x, rr, { runId, receipt: existsSync(receipt) ? receipt : null, head: fa.head, tip, wt: null });
+    };
+    /** One round: every unfinished part, side by side where scopes are disjoint and no dependency joins them, up to `par` at a time. */
+    const runRound = async (wave: R.RecordWave): Promise<ProgramStopNote | null> => {
+      const running = new Map<string, Promise<ProgramStopNote | null>>(); let stopNote: ProgramStopNote | null = null;
+      const live = (): R.ProgramPart[] => [...running.keys()].map((id) => wave.parts[id]!);
+      for (;;) {
+        const todo = Object.values(wave.parts).filter((x) => !x.closing && (x.state === "planned" || x.state === "started") && !running.has(x.id));
+        for (const x of todo) {
+          if (stopNote || running.size >= Math.max(1, par)) break;
+          const waits = x.depends_on.filter((dd) => rg.findPart(p!.rec, dd)?.state !== "done");
+          if (waits.some((dd) => { const y = rg.findPart(p!.rec, dd); return !y || y.state === "held" || y.state === "lost" || !wave.parts[dd]; })) { Object.assign(x, { state: "held", note: `waits on ${waits.join(", ")}, which did not land` }); rg.writeProgram(p!.path, p!.rec); continue; }
+          if (waits.length) continue; // a dependency is still running or planned
+          if (live().some((y) => scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue; // overlapping scopes stay serial
+          const bn = boundary(x.id); if (bn) { stopNote = bn; if (bn.kind === "cancel") await stopParts(); break; }
+          if (x.repo && x.repo !== "." && !hub) { const cx = await ctxOf(x.repo); if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; } } // fleet lane 10
+          running.set(x.id, attempt(x).finally(() => running.delete(x.id)));
+          peak = Math.max(peak, running.size);
+        }
+        if (!running.size) break;
+        const r = await Promise.race(running.values()); if (r && !stopNote) stopNote = r;
+      }
+      return stopNote;
+    };
+    const wanted = (): string | undefined => { const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk) Object.assign(p!.rec, { wanted: disk.wanted, stop_reason: disk.stop_reason, resumes_without_progress: disk.resumes_without_progress }); return p!.rec.wanted; }; // `loki control stop --all` or the helper may have written these on disk: the disk copy wins
+    const boundary = (id: string): ProgramStopNote | null => { const w = wanted(); return w === "stopped" ? { part: id, kind: "cancel", held: false, line: p!.rec.stop_reason ?? "stopped" } : w === "held" ? { part: id, kind: "wait", held: true, line: `held: ${p!.rec.stop_reason ?? "it waits for a person"}` } : null; }; // re-read at each part boundary and before each merge
+    let shownBefore: R.GoalPlan["shown"] = null; // the plan is put before a person once, also when their change made Loki plan again
+    for (;;) {
+      p = rg.readProgram(o.repoDir, goal) ?? p; // answers `loki answer` wrote to the record on disk reach this round
+      if (p.rec.wanted === "stopped") { stopped = p.rec.stop_reason ?? "stopped by loki control stop"; break; }
+      const heard = applyAnswers(p); // #966: what a person said about the lines since the last round
+      for (const t of heard.said) say(t);
+      const touched = frozenProblem(p.rec);
+      if (touched) throw new Error(touched);
+      if (heard.changed) planAgain();
+      if (p.rec.wanted === "held") { d.out(`loki: program ${progId} is held: ${p.rec.stop_reason ?? "it waits for a person"}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start there yourself to continue.\n`); return EXIT_WAIT; }
+      rg.recoverProgram(o.repoDir, p, progRef, p.rec.repos ? landWhere : undefined); // a part whose commit left its program branch is lost and its lines reopen
+      if (await capReached()) { stopped = "the user's cap was reached"; break; }
+      const last = p.rec.waves.at(-1);
+      for (const x of Object.values(last?.parts ?? {})) if (x.closing && (x.state === "planned" || x.state === "started")) Object.assign(x, { state: "held", note: "the closing check was interrupted; the planner is asked again" }); // never run as a part
+      const resume = last ? Object.values(last.parts).filter((x) => x.state === "planned" || x.state === "started") : [];
+      const unlanded = p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => x.state === "held" && !x.superseded_by && (x.merge?.state === "conflict" || x.merge?.state === "red"));
+      let wave: R.RecordWave, before: R.ProgramRecord;
+      if (last && resume.length) { wave = last; before = structuredClone(p.rec); d.out(`loki: program ${progId}: continuing round ${wave.n} (${resume.map((x) => x.id).join(", ")})\n`); }
+      else if (unlanded.length) { // a part VERIFIED on its own base that could not land: a fix part rebuilds it on the program tip, carrying its lines (no planner call)
+        const n = p.rec.waves.length + 1, used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts)));
+        before = structuredClone(p.rec);
+        const atFault = (u: R.ProgramPart): R.ProgramPart | null => (u.merge?.fault?.order ? rg.findPart(p!.rec, u.merge.fault.order) : null);
+        const blame = (u: R.ProgramPart): string => { const f = u.merge?.fault, q = atFault(u); return !f || f.by === "rule" ? "" : f.cause === "other" && q ? `\nThe cause was judged to be part ${q.id} (${q.title}), which already landed: ${f.reason} Repair it here, in the files it changed (${(q.touched ?? []).join(", ") || "see its commit"}), together with this part.` : f.cause === "together" && q ? `\nThe cause was judged to be between this part and part ${q.id} (${q.title}), which already landed: ${f.reason} Make both sides of that interface agree.` : `\nThe cause was judged to be in this part: ${f.reason}`; };
+        const specs = unlanded.map((u) => {
+          let id = `fix-${u.id}`; for (let k = 2; used.has(id); k++) id = `fix-${u.id}-${k}`; used.add(id);
+          const lw = landWhere(u), c = u.merge?.state === "conflict" && u.branch ? fu.conflictInfo(lw.repoDir, lw.target, `refs/heads/${u.branch}`) : null;
+          return { u, id, slice: `${u.slice}\n\nAn earlier attempt of part ${u.id} was VERIFIED on its own base but could not land on the program branch: ${u.merge?.why ?? "unknown"}.${c && c.files.length ? `\nConflicted files: ${c.files.join(", ")}\n${c.hunks}` : ""}${blame(u)}\nBuild this part again on the current program branch, keeping what the other parts already landed, so that it lands.`, files: [...(c?.files ?? []), ...(atFault(u)?.touched ?? [])] };
+        });
+        wave = rg.addProgramWave(p, specs.map((s) => ({ id: s.id, title: `Rebuild ${s.u.title}`, slice: s.slice, depends_on: [] })));
+        for (const s of specs) { Object.assign(wave.parts[s.id]!, { lines: [...(s.u.lines ?? [])], write_scope: (s.u.write_scope ?? []).length ? [...new Set([...s.u.write_scope!, ...s.files])] : [], fix_of: s.u.id, inputs: (s.u.inputs ?? []).filter((i) => rg.findPart(p!.rec, i.from)), hands_over: s.u.hands_over ?? [], ...(s.u.repo ? { repo: s.u.repo } : {}) }); s.u.superseded_by = s.id; }
+        rg.writeProgram(p.path, p.rec);
+        d.out(`loki: program ${progId}: round ${n}: fix parts ${specs.map((s) => s.id).join(", ")} (parts that did not land)\n`);
+      } else {
+        const n = p.rec.waves.length + 1;
+        if (rg.takeSteer(o.repoDir, p, n, env) !== null) d.out(`loki: program ${progId}: operator direction recorded for round ${n}\n`);
+        const first = n === 1, open = goalLines(p.rec).filter((l) => l.state === "open" && !l.drop);
+        let depth = p.rec.plan?.depth ?? null;
+        if (first && !depth) { depth = await planDepth({ repoDir: o.repoDir, runDir: jdir, goal, lines: goalLines(p.rec), job: p.rec.reading?.job ?? null, repos: known().map((r) => r.name), files: g(o.repoDir, ["ls-files"]).split("\n").filter(Boolean).length }, env); say(`plan depth: ${depth.level} (${depth.reason})`); }
+        say(`planning round ${n}; a model reads the repository${first ? " and writes the product plan, the technical plan and the work orders" : " and what the last round left open"}, which can take several minutes`);
+        const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
+          program: { wave: n, recordPath: p.path, first, ...(depth ? { depth: depth.level } : {}), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
+            earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing).map((x) => ({ id: x.id, repo: x.repo ?? "." })), technical: p.rec.plan?.technical ?? null,
+            ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(known().length ? { repos: known() } : {}) },
+          onCost: (usd) => { p!.rec.plan_usd = [...(p!.rec.plan_usd ?? []), usd]; if (cap > 0 && typeof usd === "number" && usd > 0) { try { writeFileSync(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger, JSON.stringify({ pid: process.pid, usd }) + "\n", { flag: "a" }); } catch { /* the parts' own ledger lines still count */ } } } });
+        rg.writeProgram(p.path, p.rec);
+        if (plan.kind === "not_now") { // never a whole-goal run, and not a round without progress
+          wantedNow(plan.cause === "auth" ? "held" : plan.cause === "stopped" ? "stopped" : "running", plan.cause === "auth" ? "waiting for login" : plan.cause === "stopped" ? "cancelled" : null);
+          d.out(`loki: program ${progId} is ${plan.cause === "auth" ? "waiting for login" : plan.cause === "stopped" ? "stopped" : "waiting"}: ${plan.line}${plan.resets ? ` (resets ${plan.resets})` : ""}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start to continue.\n`);
+          return EXIT_WAIT;
+        }
+        if (n === 1 && plan.inventory?.length && !p.rec.inventory) {
+          try { const inv = rg.measureInventory(o.repoDir, p, plan.inventory); rg.addAcceptance(p, 0, p.rec.acceptance.map((l) => ({ text: l.text, covers: coversOf(inv.files, l.text) }))); }
+          catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the inventory could not be measured (${(e as Error).message})\n`); }
+        }
+        const files = p.rec.inventory?.files ?? [];
+        const seen = p.rec.plan?.shown ?? shownBefore;
+        if (first && plan.product && plan.technical && depth) p.rec.plan = { at: rg.nowIso(), depth, product: plan.product, technical: plan.technical, sha256: sha256(JSON.stringify([plan.product, plan.technical])), shown: null };
+        else if (plan.technical && p.rec.plan) p.rec.plan = { ...p.rec.plan, technical: plan.technical, sha256: sha256(JSON.stringify([p.rec.plan.product, plan.technical])) }; // an interface changed in a later round
+        for (const x of plan.exclude ?? []) { try { rg.excludeFromInventory(p, x.file, x.reason); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: exclude ${x.file} not applied (${(e as Error).message})\n`); } }
+        for (const x of plan.dropped) { const l = p.rec.acceptance.find((a) => a.id === x.line); if (l && l.state === "open") { rg.proposeDrop(p, x.line, x.reason, n); say(`Loki proposes to drop ${l.id} (${oneLineText(l.text)}): ${x.reason}. It stays open until you agree`); ask(p, { kind: "drop", lines: [l.id], text: `drop ${l.id} (${oneLineText(l.text)})? ${x.reason}. To agree: loki answer --text "accept drop ${l.id}". To keep it: loki answer --text "keep ${l.id}"` }); } else if (!l) d.out(`loki: program ${progId}: the planner dropped ${x.line}, which is not a goal line\n`); }
+        before = structuredClone(p.rec); // the progress snapshot: goal lines are in it; lines a part adds below count from the next round
+        if (plan.kind === "complete" && waitingDrops(p.rec).length) { // #966: nothing is left to build but a line only a person can let go
+          const wait = waitingDrops(p.rec);
+          if (!askPerson) return hold(`it waits for your word on ${wait.map((l) => `${l.id} (${oneLineText(l.text)}): Loki proposes to drop it, because ${l.drop!.reason}`).join("; ")}. To agree: loki answer --text "accept drop ${wait[0]!.id}"; to keep it: loki answer --text "keep ${wait[0]!.id}"; then run loki start`);
+          for (const l of wait) {
+            const yes = /^y(es)?$/i.test((await askPerson(`Loki proposes to drop ${l.id} (${l.text}): ${l.drop!.reason}\nDo you agree? [y/N] `)).trim());
+            for (const t of applyChanges(p, [{ kind: yes ? "accept" : "keep", id: l.id }], "the person at the terminal").said) say(t);
+          }
+          applyAnswers(p);
+          if (goalLines(p.rec).some((l) => l.state === "open")) continue; // a line that stays needs an order
+        }
+        if (plan.kind === "complete") {
+          // Item 6: the current target base is merged into the program branch first, then the closing check runs on that exact tree. Fleet lane 10: in
+          // every repository the program changes, each on its own branch; a base that does not merge in any of them is a fix part in that repository.
+          const all: Ctx[] = [home];
+          for (const nm of Object.keys(p.rec.repos ?? {})) { const cx0 = await ctxOf(nm); if ("question" in cx0) { const r0 = await stopFor({ part: nm, kind: "wait", held: true, line: `held: ${cx0.question}` }); if (r0 !== null) return r0; } else all.push(cx0); }
+          { const bn = boundary("base"); if (bn) { const r0 = await stopFor(bn); if (r0 !== null) return r0; if (stopped) break; } } // re-read before merging the target base
+          const bases = new Map<Ctx, string>(), fixes: { c: Ctx; id: string; base: string; tip: string; why: string; files: string[] }[] = [];
+          for (const c of all) {
+            const bb = c.st().base_branch ?? null, baseTip = bb ? g(c.dir, ["rev-parse", "--verify", "-q", `refs/heads/${bb}^{commit}`]) : ""; bases.set(c, baseTip);
+            if (!baseTip || safeGitSpawnOk(c.dir, ["merge-base", "--is-ancestor", baseTip, c.ref])) continue;
+            const m = await serial(() => gi.mergeOnePart({ wt: c.intWt, ref: c.ref, expectOld: c.tipOf(), commit: baseTip, message: `loki program ${key}: merge ${bb} (${baseTip.slice(0, 12)})`, ident: c.identArgs, checks: async () => ({ ok: true }) }));
+            if (m.kind === "lost_race") throw new Error(`the program branch${c.name ? ` in ${c.name}` : ""} moved under this driver (it is now ${m.tip.slice(0, 12)}); another driver changed it`);
+            if (m.kind !== "merged") fixes.push({ c, id: c.name ? `base-${n}-${c.name.replace(/[^A-Za-z0-9_.-]/g, "-")}` : `base-${n}`, base: bb!, tip: baseTip, why: m.kind === "conflict" ? "" : m.why, files: m.kind === "conflict" ? m.files : [] });
+            else d.out(`loki: program ${progId}: merged ${bb} (${baseTip.slice(0, 12)}) into the program branch${c.name ? ` in ${c.name}` : ""}\n`);
+          }
+          if (fixes.length) { // the target base does not merge: a fix part merges it next round; nothing is labelled on a tree that lacks it
+            wave = rg.addProgramWave(p, fixes.map((f) => ({ id: f.id, title: `Merge ${f.base} into the program${f.c.name ? ` in ${f.c.name}` : ""}`, depends_on: [], slice: `Merge the branch ${f.base} (commit ${f.tip}) into this branch with git merge, resolve every conflict keeping the intent of both sides, and commit the merge. ${f.why ? f.why : `Conflicted files: ${f.files.join(", ")}.`}\n\nWhole goal: ${oneLineText(goal).slice(0, 2000)}` })));
+            for (const f of fixes) { Object.assign(wave.parts[f.id]!, { write_scope: [], ...(f.c.name ? { repo: f.c.name } : {}) }); d.out(`loki: program ${progId}: the target ${f.base} does not merge into the program branch${f.c.name ? ` in ${f.c.name}` : ""} (${f.why ? f.why : `conflict in ${f.files.join(", ")}`}); part ${f.id} merges it\n`); }
+            rg.writeProgram(p.path, p.rec);
+            const sn = await runRound(wave); if (sn) { const r0 = await stopFor(sn); if (r0 !== null) return r0; if (stopped) break; }
+            if (idleRound()) break;
+            continue;
+          }
+          for (const c of all) { const t = c.tipOf(); if (g(c.intWt, ["reset", "-q", "--hard", t]) === "" && g(c.intWt, ["rev-parse", "HEAD"]) !== t) throw new Error(`the integration worktree${c.name ? ` of ${c.name}` : ""} cannot be put at ${t.slice(0, 12)}`); }
+          const tip = tipOf(), baseTip = bases.get(home) ?? "";
+          wave = await closeOnFinal(o.repoDir, intWt, p, n, { reprove, runCheck, install: async (tree) => { await landDeps(tree, tree, [], `close-${n}`).catch(() => []); } }, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x: R.ProgramPart) => cOf(x).intWt, nameOf: (x: R.ProgramPart) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined);
+          const at = new Date().toISOString();
+          for (const c of all) { const st = c.st(), b0 = bases.get(c) ?? ""; st.label_on = { base: b0 || null, tree: c.tipOf(), at }; }
+          rg.writeProgram(p.path, p.rec);
+          const cx = Object.values(wave.parts)[0]!, rows = (cx.lines ?? []).length;
+          d.out(`loki: program ${progId}: the planner answers complete; the closing check re-ran each proving part's proof on the final tree ${tip.slice(0, 12)}${baseTip ? ` (with ${p.rec.base_branch} at ${baseTip.slice(0, 12)})` : ""}${all.length > 1 ? ` and on ${all.slice(1).map((c) => `${c.name}'s at ${c.tipOf().slice(0, 12)}`).join(", ")}` : ""}: ${p.rec.acceptance.filter((l) => l.state === "proven").length} of ${rows} goal line${rows === 1 ? "" : "s"} green (${cx.result?.receipt})\n`);
+        } else {
+          const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
+          const orders: WorkOrder[] = ws ? withWorkspaceOrder(plan.orders, ws.repos, ws.after) : plan.orders;
+          for (const s of orders) { let id = /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`; for (let k = 1; used.has(id); k++) id = `w${n}-${s.id}${k > 1 ? `-${k}` : ""}`; used.add(id); ids.set(s.id, id); }
+          wave = rg.addProgramWave(p, orders.map((s) => ({ id: ids.get(s.id)!, title: s.title, depends_on: s.depends_on.map((x) => ids.get(x) ?? x),
+            slice: [`This is part ${ids.get(s.id)} of round ${n} of a larger goal delivered in parts; earlier parts are already built in this folder. Implement only this part.`, `Part: ${s.title}`, s.files.length ? `Write only these files (the part's scope; other parts are built at the same time): ${s.files.join(", ")}` : "", `Whole goal: ${oneLineText(goal).slice(0, 2000)}`].filter(Boolean).join("\n\n") })));
+          for (const s of orders) {
+            const id = ids.get(s.id)!, x = wave.parts[id]!, { ids: known, unknown } = goalLineIds(s.lines ?? [], new Set(p.rec.acceptance.map((a) => a.id)), goalLines(p.rec));
+            for (const l of unknown) d.out(`loki: program ${progId}: part ${id} names ${l}, which is not a goal line; ignored\n`);
+            const own2 = rg.addAcceptance(p, n, s.acceptance.map((text) => ({ text, covers: coversOf(files, text), part: id })));
+            const old = s.supersedes ? rg.findPart(p.rec, s.supersedes) : null;
+            if (s.supersedes && (!old || old.id === id)) d.out(`loki: program ${progId}: part ${id} supersedes ${s.supersedes}, which is not an earlier part; ignored\n`);
+            if (old && old.id !== id) old.superseded_by = id; // B7: the re-scoped part stays in the account, linked to its successor, which carries its lines
+            x.lines = [...new Set([...known, ...own2, ...(old && old.id !== id ? old.lines ?? [] : [])])];
+            x.write_scope = s.files.length && !s.files_dropped ? [...s.files] : []; // a part with no (or a cut) file list overlaps everything: it runs alone
+            x.inputs = (s.inputs ?? []).map((i) => ({ ...i, from: ids.get(i.from) ?? i.from }));
+            x.hands_over = s.hands_over ?? [];
+            if (s.seals?.length) x.seals = s.seals;
+            if (s.repo && s.repo !== ".") x.repo = s.repo; // fleet lane 10: the repository this part changes
+            if (s.needs?.length) { const nd = [...new Set([...s.needs, x.repo ?? "."])].sort(); if (nd.length > 1) for (const lid of x.lines) { const l = p.rec.acceptance.find((a) => a.id === lid); if (l) l.needs = [...new Set([...(l.needs ?? []), ...nd])].sort(); } } // lines that need several repositories together
+          }
+          rg.writeProgram(p.path, p.rec);
+          d.out(`loki: program ${progId}: round ${n}: ${Object.keys(wave.parts).join(", ")}\n`);
+          saveLedger();
+          if (first) {
+            const shown = await showPlan(seen);
+            shownBefore = p.rec.plan?.shown ?? { at: rg.nowIso(), on: askPerson ? "terminal" : "record", waits: false };
+            if (typeof shown === "number") return shown;
+            if (shown === "again") { planAgain(); continue; }
+          }
+        }
+      }
+      const sn = await runRound(wave);
+      if (sn) { const r0 = await stopFor(sn); if (r0 !== null) return r0; if (stopped) break; }
+      const closed = Object.values(wave.parts).find((x) => x.closing);
+      if (closed) {
+        if (p.rec.oracle) await oracleOnFinal(o.repoDir, progRef, p, env, d); // the sealed tests on the final tree, old files removed (measured, not a goal line)
+        const allProven = p.rec.acceptance.every((l) => l.state !== "open");
+        if (allProven && goalFinished(p.rec) && closed.result?.verdict === "VERIFIED") { rg.closeWave(p, before); Object.assign(p.rec, { no_progress_rounds: 0, resumes_without_progress: 0 }); for (const c of [home, ...ctxs.values()]) { try { const i = c.st().integration; if (i && ["removed", "unused"].includes(finishManaged(c.mb, i.worktree, i.id).worktree)) c.st().integration = null; } catch { /* the integration worktree simply stays */ } } completing = true; break; } // complete is written by the account, with the pull request url, in one write
+        if (idleRound()) break; // a closing check right after another one, with no part landed between, is a round without progress
+        continue; // a line not green on the final tree reopens and the planner plans again
+      }
+      if (rg.closeWave(p, before)) { noProg = 0; p.rec.resumes_without_progress = 0; } else ++noProg;
+      p.rec.no_progress_rounds = noProg; rg.writeProgram(p.path, p.rec); saveLedger();
+      if (noProg >= noProgressRounds(env)) { stopped = `${noProg} rounds in a row closed no goal line that was open before the round`; wantedNow("stopped", stopped); break; }
+    }
+    if (stopped && p.rec.wanted === "running") wantedNow(stopped.startsWith("the user's cap") ? "held" : "stopped", stopped);
+    if (peak > 1) d.out(`loki: program ${progId}: up to ${peak} parts ran side by side\n`);
+    const code = await programAccount(o, progRef, p, { stopped, verifyReceipt, out: d.out, progId, completing, where: landWhere });
+    saveLedger();
+    return code;
+
+    /** A part stopped the driver: the cap ends with the account; a wait or a cancel exits with the record open and wanted set. Null: go on to the account. */
+    async function stopFor(sn: ProgramStopNote): Promise<number | null> {
+      if (sn.kind === "cap") { stopped = sn.line; wantedNow("held", sn.line); return null; }
+      if (!(sn.kind === "cancel" && p!.rec.wanted === "stopped") && !(sn.held && p!.rec.wanted === "held")) wantedNow(sn.kind === "cancel" ? "stopped" : sn.held ? "held" : "running", sn.kind === "cancel" ? p!.rec.stop_reason ?? "cancelled" : sn.line); // a stop or hold written by someone else keeps its own reason
+      d.out(`loki: program ${progId} ${sn.kind === "cancel" ? "was" : "is"} ${sn.line}. The record ${relPath(o.repoDir, p!.path)} is kept.\n`);
+      return EXIT_WAIT;
+    }
+  } catch (e) {
+    const where = p ? ` The record ${relPath(o.repoDir, p.path)} is kept; run loki start to continue.` : "";
+    d.out(`loki: program ${progId} stopped: ${e instanceof Error ? e.message : String(e)}.${where}\n`); // B8: a write it could not make (or a record it could not read) stops it, resumable
+    return 1;
+  }
+}
+/** A terminal with a person at it, asked one line at a time; null for a start with nobody there, or one that said not to ask. */
+function terminal(env: NodeJS.ProcessEnv): ((text: string) => Promise<string>) | null {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || env["LOKI_NONINTERACTIVE"] || env["LOKI_E10_INTAKE_ASK"] === "0" || env["LOKI_E10_ASSUME"] === "1") return null;
+  return async (text) => {
+    const { createInterface } = await import("node:readline");
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    return new Promise((res) => { rl.once("close", () => res("")); rl.question(text, (a) => { res(a); rl.close(); }); });
+  };
+}
+/** What one attempt cost, added to what the order's earlier attempts cost: `usd` stays unknown while one of them was not measured. */
+function spend(x: R.ProgramPart, r: RunResult): void {
+  x.spent = [...(x.spent ?? []), typeof r.costUsd === "number" ? r.costUsd : null];
+  x.usd = x.spent.every((v) => v !== null) ? x.spent.reduce<number>((a, b) => a + b!, 0) : null;
+}
+/** The known dollars of an order with an attempt that was not measured, for the one cost sum (commands/issues_epic.ts splitCost). */
+const partialSpend = (x: R.ProgramPart): { partial?: { usd: number; measured: number; total: number } } => {
+  const known = (x.spent ?? []).filter((v): v is number => v !== null);
+  return x.closing || typeof x.usd === "number" || !known.length ? {} : { partial: { usd: known.reduce((a, b) => a + b, 0), measured: known.length, total: x.spent!.length } };
+};
+/** Both plans and the first orders, as a person reads them before the build. Written to <record>.plan.md and printed. */
+export function planText(rec: R.ProgramRecord): string {
+  const plan = rec.plan, orders = Object.values(rec.waves.at(-1)?.parts ?? {});
+  return [
+    `# Plan for: ${oneLineText(rec.goal)}`, "",
+    "## The goal's lines", ...goalLines(rec).map((l) => `- ${l.id} ${l.text}${l.drop ? ` (Loki proposes to drop it: ${l.drop.reason})` : ""}`), "",
+    ...(rec.reading?.assumptions.length ? ["## Taken as true, because the goal does not say", ...rec.reading.assumptions.map((a) => `- ${a}`), ""] : []),
+    ...(plan ? [
+      "## Product plan", `For: ${plan.product.for_whom}`, ...plan.product.parts.map((x) => `- ${x.name} (${x.lines.join(", ") || "no line"}): ${x.must_do.join("; ")}`), ...(plan.product.not_included.length ? [`Left out on purpose: ${plan.product.not_included.join("; ")}`] : []), "",
+      "## Technical plan", `Structure: ${plan.technical.structure}`, ...plan.technical.interfaces.map((i) => `- Interface ${i.name}, between ${i.between.join(" and ")}: ${i.contract}`), `Data: ${plan.technical.data}`, ...plan.technical.risks.map((r) => `- Risk: ${r.risk}. ${r.answer}`), `Depth: ${plan.depth.level} (${plan.depth.reason})`, "",
+    ] : []),
+    "## Work orders", ...orders.map((x) => `- ${x.id}${x.repo ? ` in ${x.repo}` : ""}: ${x.title} (shows ${(x.lines ?? []).filter((id) => goalLines(rec).some((l) => l.id === id)).join(", ") || "no goal line"}${x.depends_on.length ? `; after ${x.depends_on.join(", ")}` : ""})${x.hands_over?.length ? `. Hands over: ${x.hands_over.join("; ")}` : ""}`),
+  ].join("\n");
+}
+/** True when `git <args>` exits 0 in `dir` (an ancestry test); false otherwise. */
+const safeGitSpawnOk = (dir: string, args: string[]): boolean => { try { safeGit(dir, args); return true; } catch { return false; } };
+/** One shell word: single-quoted, with any single quote closed, escaped and reopened. */
+const shq = (v: string): string => /^[A-Za-z0-9_./:=@+-]+$/.test(v) ? v : `'${v.replace(/'/g, "'\\''")}'`;
+/** The branch a program's pull request targets: the branch it was made from, else the origin's HEAD branch, else main or master when it exists, else main. */
+const baseOf = (repoDir: string, made?: string | null): string => { const g = (a: string[]): string => { try { return safeGit(repoDir, a).trim(); } catch { return ""; } }; return [made ?? "", g(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).replace(/^origin\//, ""), "main", "master"].find((b) => b && g(["rev-parse", "--verify", "-q", `refs/heads/${b}`]) !== "") ?? "main"; };
+const relPath = (repoDir: string, p: string): string => (p.startsWith(`${repoDir}${sep}`) ? p.slice(repoDir.length + 1) : p);
+/** Runs the repository's test command in a throwaway worktree beside the record (never the OS temp folder) at `at`, with the sealed tests restored from the
+ *  sealed commit and, when `removeOld`, every inventoried file that is not excluded removed. null: there is no test command or nothing to remove. */
+async function sealedTestsRun(repoDir: string, p: R.Program, env: NodeJS.ProcessEnv, d: ProgramDeps, at: string, removeOld: boolean): Promise<{ command: string; exit_code: number; removed: string[] } | { why: string }> {
+  const or = p.rec.oracle!, inv = p.rec.inventory;
+  const cmd = testCommand(repoDir, env), removed = removeOld ? (inv?.files ?? []).filter((f) => !inv!.excluded[f]) : [];
+  if (!cmd.length) return { why: "no test command found" };
+  if (removeOld && !removed.length) return { why: "nothing inventoried to remove" };
+  const wt = join(rg.programWorktreeRoot(p), "oracle-check");
+  try {
+    rmSync(wt, { recursive: true, force: true }); mkdirSync(rg.programWorktreeRoot(p), { recursive: true });
+    safeGit(repoDir, ["worktree", "add", "-q", "--detach", wt, at]);
+    for (const f of removed) rmSync(join(wt, f), { force: true });
+    safeGit(wt, ["checkout", or.commit, "--", ...or.files.map((f) => f.path)]);
+    const code = (d.runTests ?? ((cwd, argv) => spawnSync(argv[0]!, argv.slice(1), { cwd, env, stdio: "ignore" }).status ?? 128))(wt, cmd);
+    return { command: cmd.join(" "), exit_code: code, removed };
+  } catch (e) { return { why: (e as Error).message.split("\n")[0] ?? "the check could not run" }; }
+  finally { try { safeGit(repoDir, ["worktree", "remove", "--force", wt]); } catch { rmSync(wt, { recursive: true, force: true }); } }
+}
+/** B6: the oracle's strength, measured on the OLD tree right after the seal: the sealed tests must pass at the sealed commit (the control), then go red there
+ *  with the inventoried old files removed. A control that is not green records nothing ("not available" is never passed). */
+async function oracleStrength(repoDir: string, p: R.Program, env: NodeJS.ProcessEnv, d: ProgramDeps): Promise<void> {
+  const or = p.rec.oracle;
+  if (!or || or.evidence) return;
+  const ctl = await sealedTestsRun(repoDir, p, env, d, or.commit, false);
+  if ("why" in ctl || ctl.exit_code !== 0) { d.out(`loki: the old-behaviour tests' strength was not measured (${"why" in ctl ? ctl.why : `they exit ${ctl.exit_code} on the old tree itself`})\n`); return; }
+  const red = await sealedTestsRun(repoDir, p, env, d, or.commit, true);
+  if ("why" in red) { d.out(`loki: the old-behaviour tests' strength was not measured (${red.why})\n`); return; }
+  rg.recordOracleEvidence(p, { kind: "red_without_old", command: red.command, exit_code: red.exit_code, removed: red.removed });
+}
+/** B5/B6: the sealed tests, as sealed, on the one final tree (the program branch) with the inventoried old files removed; the result and the tree are kept. */
+async function oracleOnFinal(repoDir: string, progRef: string, p: R.Program, env: NodeJS.ProcessEnv, d: ProgramDeps): Promise<void> {
+  const head = (() => { try { return safeGit(repoDir, ["rev-parse", progRef]).trim(); } catch { return ""; } })();
+  const r = await sealedTestsRun(repoDir, p, env, d, progRef, true);
+  if ("why" in r) { d.out(`loki: the old-behaviour tests were not run on the final tree (${r.why})\n`); p.rec.final_check = null; }
+  else p.rec.final_check = { command: r.command, exit_code: r.exit_code, head };
+  rg.writeProgram(p.path, p.rec);
+}
+/** E: the end-of-program account, printed and written beside the record (<record>.account.txt). */
+async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: R.Program, a: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string; completing?: boolean; where?: (x: R.ProgramPart) => { repoDir: string; target: string } }): Promise<number> {
+  const env = o.env ?? process.env;
+  // The program reads complete on disk only after every pull request url was written: each push writes its url (complete still false), and complete
+  // is written last, below. A crash between leaves a running program that a bare start continues; push-pr then finds the open pull requests.
+  const { state, oracleNote } = await programStateOf(o.repoDir, progRef, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt, ...(a.where ? { where: a.where } : {}), ...(a.completing ? { complete: true } : {}) });
+  const res = programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec), rec = p.rec;
+  const secsSince = rec.first_opened ? (Date.now() - Date.parse(rec.first_opened)) / 1000 : 0;
+  const origin = readOriginUrl(o.repoDir), g = (a: string[]): string => { try { return safeGit(o.repoDir, a).trim(); } catch { return ""; } };
+  const lb = rec.label_on ?? null, baseNow = rec.base_branch ? g(["rev-parse", "--verify", "-q", `refs/heads/${rec.base_branch}^{commit}`]) : "", tipNow = g(["rev-parse", "--verify", "-q", progRef]);
+  const L = [
+    `Program ${a.progId}`,
+    `Asked: ${oneLineText(o.goal).slice(0, 300)}`,
+    `Branch: ${rec.branch ?? "(unknown)"}${tipNow ? ` at ${tipNow.slice(0, 12)}` : ""}; your checkout was not changed (it is on ${g(["symbolic-ref", "-q", "--short", "HEAD"]) || "a detached HEAD"})`,
+    ...(lb ? [`Label computed on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${rec.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}${lb.base && baseNow && baseNow !== lb.base ? `; ${rec.base_branch} has moved to ${baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${rec.base_branch}` : ""}${tipNow && tipNow !== lb.tree ? `; the program branch has moved since` : ""}`] : []),
+    "Parts:",
+    ...state.parts.map((x) => { const r = rg.findPart(rec, x.id); return `  ${x.id} (round ${x.wave})${r?.repo ? ` in ${r.repo}` : ""}: ${x.outcome}${x.landed ? ", landed" : ""}${r?.merge && r.merge.state !== "merged" ? `, not landed: ${r.merge.why ?? r.merge.state}` : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}, receipt ${x.receipt ?? "none"}, cost ${x.cost}`; }),
+    "Goal lines:",
+    ...rec.acceptance.map((l) => `  ${l.id} ${lineText(l, (r) => r)}${l.needs?.length ? ` (needs ${l.needs.join(", ")} together)` : ""}: ${l.text}`),
+    `Inventory: ${!inv.measured ? "none taken" : `${rec.inventory!.files.length} file(s) for ${rec.inventory!.patterns.join(", ")}: ${inv.covered.length} covered by a goal line, ${inv.excluded.length} excluded, ${inv.uncovered.length} not covered`}`,
+    ...inv.excluded.map((f) => `  excluded ${f}: ${rec.inventory!.excluded[f]}`), ...inv.uncovered.slice(0, 50).map((f) => `  not covered ${f}`),
+    `Old behaviour: ${oracleNote}`,
+    `Time: ${secs(secsSince)} since the program was opened`,
+    ...ledgerText(goalLedger(o.repoDir, a.completing ? { ...rec, complete: true } : rec, judgedCosts(p.path)), false),
+    ...res.lines.trimEnd().split("\n"),
+    ...(res.outcome === "VERIFIED" ? [] : [`Not higher because: ${res.caps[0] ?? "see the reasons above"}${res.caps.length > 1 ? ` (and ${res.caps.length - 1} more: ${res.caps.slice(1, 6).join("; ")})` : ""}`]),
+  ];
+  // Fleet lane 10: several repositories. No merge across repositories is atomic, so the label is one line per repository (its own lines on its own final
+  // tree) plus the overall Outcome above, and the account says in what order the pull requests should be merged (a repository another depends on first).
+  const others = Object.entries(rec.repos ?? {}), multi = others.length > 0 ? repoAccount(o.repoDir, rec, res.outcome) : null;
+  if (multi) L.push(...multi.lines);
+  // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
+  const target = baseOf(o.repoDir, rec.base_branch), commands = `git push -u origin ${shq(rec.branch ?? "<branch>")} && gh pr create --head ${shq(rec.branch ?? "<branch>")} --base ${shq(target)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".pr-body.md")))}`;
+  const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow, ...(multi ? { multi: repoAccount(o.repoDir, rec, res.outcome, false).lines } : {}) });
+  try { writeFileSync(p.path.replace(/\.json$/, ".pr-body.md"), body); } catch { /* the push below says it has no body file */ }
+  if (rec.publish && !o.noPr) {
+    const pub = await programPublish(o.repoDir, p, { target, tipNow, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile: p.path.replace(/\.json$/, ".pr-body.md") });
+    L.push(pub.ok ? `Pull request: ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request: not opened: ${pub.why}; push the branch and open one yourself: ${commands}`);
+  } else if (origin && !o.noPr) L.push(`Pull request: not opened: the checkout had no origin when the program started; push the branch and open one: ${commands}`);
+  for (const [nm, rp] of others) { // each repository's own pull request, from its own program branch into its own target
+    if (o.noPr) break;
+    const gr = (x: string[]): string => { try { return safeGit(rp.path, x).trim(); } catch { return ""; } }, tgt = baseOf(rp.path, rp.base_branch), tip2 = rp.branch ? gr(["rev-parse", "--verify", "-q", `refs/heads/${rp.branch}`]) : "";
+    const bodyFile = p.path.replace(/\.json$/, `.pr-body-${nm.replace(/[^A-Za-z0-9_.-]/g, "-")}.md`), base2 = rp.base_branch ? gr(["rev-parse", "--verify", "-q", `refs/heads/${rp.base_branch}^{commit}`]) : "";
+    try { writeFileSync(bodyFile, programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target: tgt, baseNow: base2, tipNow: tip2, multi: repoAccount(o.repoDir, rec, res.outcome, false).lines, repoName: nm, st: rp })); } catch { /* the push says it has no body file */ }
+    const cmd2 = `git -C ${shq(rp.path)} push -u origin ${shq(rp.branch ?? "<branch>")} && gh pr create --head ${shq(rp.branch ?? "<branch>")} --base ${shq(tgt)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, bodyFile))}`;
+    if (!rp.publish) { L.push(`Pull request (${nm}): not opened: that checkout had no origin when it joined the program; push the branch and open one: ${cmd2}`); continue; }
+    const pub = await programPublish(rp.path, p, { target: tgt, tipNow: tip2, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile, st: rp });
+    L.push(pub.ok ? `Pull request (${nm}): ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request (${nm}): not opened: ${pub.why}; push the branch and open one yourself: ${cmd2}`);
+  }
+  if (a.completing) { Object.assign(p.rec, { complete: true, finished_at: rg.nowIso(), wanted: "stopped", stop_reason: `complete: every goal line was ${goalLines(p.rec).some((l) => l.state === "dropped") ? "proven on the final tree, or dropped with a person's agreement" : "proven on the final tree"}` }); rg.writeProgram(p.path, p.rec); } // last: after every url above
+  const text = `${L.join("\n")}\n`;
+  try { writeFileSync(p.path.replace(/\.json$/, ".account.txt"), text); } catch { /* printed below */ }
+  a.out(`\n${text}`);
+  return res.rc;
+}
+/** Fleet lane 10: one line per repository of a program (its branch and tip, the (base, tree) its label was computed on, and its own label: the goal lines
+ *  its parts carry, proven on its own final tree), the order to merge them in (a repository a part depends on before the repository of that part), and
+ *  the overall line. Never one label for all: a repository's VERIFIED says nothing about the others, and no cross-repository merge is atomic. */
+function repoAccount(repoDir: string, rec: R.ProgramRecord, overall: string, paths = true): { lines: string[]; order: string[] } {
+  const parts = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing), repoOf = (x: { repo?: string }): string => (x.repo && x.repo !== "." ? x.repo : ".");
+  const names = [".", ...Object.keys(rec.repos ?? {})], after = new Map<string, Set<string>>(names.map((n) => [n, new Set<string>()]));
+  for (const x of parts) for (const dd of x.depends_on) { const y = parts.find((z) => z.id === dd); if (y && repoOf(y) !== repoOf(x)) after.get(repoOf(x))?.add(repoOf(y)); }
+  const order: string[] = [], left = [...names];
+  while (left.length) { const i = left.findIndex((n) => [...after.get(n)!].every((m) => order.includes(m) || !names.includes(m))); const k = i < 0 ? 0 : i; order.push(left[k]!); left.splice(k, 1); } // a cycle keeps the listed order
+  const label = (n: string, onTip: boolean): string => {
+    const ids = [...new Set(parts.filter((x) => repoOf(x) === n && !x.superseded_by).flatMap((x) => x.lines ?? []))], ls = rec.acceptance.filter((l) => ids.includes(l.id) && l.state !== "dropped"), proven = ls.filter(lineProven);
+    return !ls.length ? "no goal line of its own" : proven.length === ls.length && !onTip ? `PARTIAL (its lines were proven, but not on its current tip: ${rec.label_on || rec.repos?.[n]?.label_on ? "its branch moved after the label" : "no closing check ran"})` : proven.length === ls.length ? `VERIFIED (${ls.length} of its goal lines proven on its final tree)` : proven.length ? `PARTIAL (${proven.length} of ${ls.length} of its goal lines proven; open: ${ls.filter((l) => l.state !== "proven").map((l) => l.id).join(", ")})` : `FAILED (none of its ${ls.length} goal lines proven)`;
+  };
+  const show = (n: string): string => (n === "." ? `${basename(repoDir)} (this checkout)` : n);
+  const lines = ["Repositories:", ...names.map((n) => {
+    const r = n === "." ? { path: repoDir, branch: rec.branch ?? null, base_branch: rec.base_branch ?? null, label_on: rec.label_on ?? null } : rec.repos![n]!;
+    const tip = (() => { try { return r.branch ? safeGit(r.path, ["rev-parse", "--verify", "-q", `refs/heads/${r.branch}`]).trim() : ""; } catch { return ""; } })(), lb = r.label_on;
+    return `  ${show(n)}: ${r.branch ?? "(no branch)"}${tip ? ` at ${tip.slice(0, 12)}` : ""}${n === "." || !paths ? "" : ` in ${r.path}`}; ${lb ? `label on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${r.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}` : "not labelled"}: ${label(n, !!lb && !!tip && lb.tree === tip)}`;
+  }), `Merge order: ${order.map(show).join(", then ")} (no merge across repositories is atomic; merge each pull request only after the ones before it)`,
+    `Overall: ${overall}${overall === "VERIFIED" ? " (every repository's lines proven on its final tree, and every line that needs several repositories proven with them side by side)" : ""}`];
+  return { lines, order };
+}
+/** A receipt named without this machine's paths: its run folder name and the sha256 of its bytes (a repository-relative path is kept as it is). */
+function receiptRef(repoDir: string, path: string | null | undefined): string {
+  if (!path) return "none";
+  const abs = resolve(repoDir, path); let sha = ""; try { sha = createHash("sha256").update(readFileSync(abs)).digest("hex").slice(0, 16); } catch { /* unreadable: named only */ }
+  const name = abs.startsWith(`${repoDir}${sep}`) ? relPath(repoDir, abs) : `run ${basename(dirname(abs))}`;
+  return `${name}${sha ? ` (receipt sha256:${sha})` : ""}`;
+}
+/** Fleet lane 10: the pull request body of a program, from the same state the account reads: the goal, the label and the (base, tree) it was computed
+ *  on, every part with its outcome and receipt, every goal line with the receipt that proved it on which tree, and what is not proven. No local paths. */
+function programPrBody(repoDir: string, progId: string, goal: string, rec: R.ProgramRecord, state: ProgramState,
+  res: { outcome: string; caps: string[] }, w: { target: string; baseNow: string; tipNow: string; multi?: string[]; repoName?: string; st?: { branch?: string | null; base_branch?: string | null; label_on?: { base: string | null; tree: string } | null } }): string {
+  const st = w.st ?? rec, lb = st.label_on ?? null, open = rec.acceptance.filter((l) => !lineProven(l));
+  return [
+    `## Loki program ${progId}: ${res.outcome}${w.repoName ? ` (repository ${w.repoName})` : ""}`, "",
+    `Asked: ${oneLineText(goal).slice(0, 1000)}`, "",
+    lb ? `The label was computed on tree ${lb.tree.slice(0, 12)} of ${st.branch}${lb.base ? `, with ${st.base_branch ?? w.target} at ${lb.base.slice(0, 12)} merged in` : ""}.${lb.base && w.baseNow && w.baseNow !== lb.base ? ` ${st.base_branch} has moved to ${w.baseNow.slice(0, 12)} since, so the label describes that tree, not the newest ${st.base_branch}.` : ""}${w.tipNow && w.tipNow !== lb.tree ? " The program branch has moved since, so this pull request is a draft." : ""}`
+      : "No closing check ran, so no tree carries a label.", "",
+    ...(w.multi ? ["### Repositories", ...w.multi.map((x) => `- ${x.trim()}`), ""] : []),
+    "### Parts",
+    ...state.parts.map((x) => `- ${x.id} (round ${x.wave}): ${oneLineText(x.outcome)}${x.landed ? ", landed" : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}; ${receiptRef(repoDir, x.receipt)}`), "",
+    "### Goal lines",
+    ...rec.acceptance.map((l) => `- ${l.id} ${lineProven(l) && l.proven_by ? `proven by part ${l.proven_by.part}, ${receiptRef(repoDir, l.proven_by.receipt)}${l.proven_on ? `, on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? `, with ${Object.keys(l.proven_across).join(" and ")} side by side` : ""}` : l.state === "dropped" ? `dropped: ${oneLineText(l.reason ?? "no reason")}` : l.state === "proven" ? `open (it needs ${(l.needs ?? []).join(", ")} side by side and was not proven so)` : "open"}: ${oneLineText(l.text)}`), "",
+    ...(res.outcome === "VERIFIED" ? [] : ["### Not proven", ...open.map((l) => `- ${l.id} ${l.state}: ${oneLineText(l.text)}`), ...res.caps.slice(0, 20).map((c) => `- ${oneLineText(c)}`), ""]),
+    `Merge into ${w.target}. Written by Loki from the program record; every line above is read from it.`, "",
+  ].join("\n");
+}
+/** Fleet lane 10: push the program branch and open (or find and update) its one pull request into the target, through the same push script and helpers a
+ *  run's own pull request uses (engine10/stages/pr.ts runPushPr, runPrReady): the pinned origin, the default-branch refusal, the open-pull-request lookup
+ *  before a create (safe to repeat after a crash). A draft unless the label is VERIFIED and was computed on the tip being pushed. Never pushes a branch
+ *  that changes nothing against the target. The result is written to the record. */
+async function programPublish(repoDir: string, p: R.Program, a: { target: string; tipNow: string; outcome: string; title: string; bodyFile: string; st?: { branch?: string | null; label_on?: { tree: string } | null; publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } } }):
+  Promise<{ ok: true; url: string; draft: boolean; existing: boolean | null; note: string | null } | { ok: false; why: string }> {
+  const rec = a.st ?? p.rec, pub = rec.publish!, branch = rec.branch ?? "", g = (x: string[]): string => { try { return safeGit(repoDir, x).trim(); } catch { return ""; } };
+  if (!branch.startsWith("loki/prog-") || branch === a.target) return { ok: false, why: `the program branch ${branch || "(none)"} is not a Loki program branch, and Loki never pushes to the target ${a.target}` };
+  if (!a.tipNow) return { ok: false, why: `the program branch ${branch} does not exist in this checkout` };
+  const baseSha = g(["rev-parse", "--verify", "-q", `refs/heads/${a.target}^{commit}`]);
+  if (baseSha && g(["diff", "--name-only", baseSha, a.tipNow, "--", ".", ":(exclude).loki"]) === "") return { ok: false, why: `${branch} has no change against ${a.target}, so there is nothing to review` };
+  if (!existsSync(a.bodyFile)) return { ok: false, why: "the pull request body could not be written" };
+  const pr = await import("../engine10/stages/pr.ts");
+  const onOrigin = g(["rev-parse", "--verify", "-q", `refs/remotes/origin/${a.target}`]) !== "" && !pr.isGitlabOrigin(pub.origin); // --base only for a target the origin is known to have (fork mode and GitLab refuse it); else the origin's default
+  const r = await pr.runScannedPushPr({ repoDir, branch, title: a.title, bodyFile: a.bodyFile, draft: a.outcome !== "VERIFIED" || !rec.label_on || rec.label_on.tree !== a.tipNow, pinnedOrigin: pub.origin, ...(onOrigin ? { base: a.target } : {}), scanBase: g(["merge-base", `refs/heads/${a.target}`, a.tipNow]) });
+  if (!r.ok) return { ok: false, why: r.reason };
+  const draft = r.draft !== false;
+  let note: string | null = null;
+  if (r.existing === true) { const u = pr.runPrReady({ repoDir, branch, bodyFile: a.bodyFile, url: r.url, pinnedOrigin: pub.origin, keepDraft: draft, title: a.title }); if (!u.ok) note = `its body was not updated: ${u.reason}`; }
+  rec.publish = { origin: pub.origin, url: r.url, draft, head: a.tipNow, at: new Date().toISOString() };
+  try { rg.writeProgram(p.path, p.rec); } catch (e) { note = `${note ? `${note}; ` : ""}the record could not be written (${(e as Error).message}); a later start finds the same pull request`; }
+  return { ok: true, url: r.url, draft, existing: r.existing, note };
+}

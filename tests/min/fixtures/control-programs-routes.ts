@@ -1,7 +1,7 @@
 // Driver for tests/min/control-ui.sh: the Hub's goal routes (packages/control-plane/src/server/routes/programs.ts) and program: true on POST /v1/start.
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: control-steer.ts owns a direction to one run and control-hub.ts the run starts; none owns a goal.
 // In-process (P11 alone binds a free loopback port), no model, no network. `loki status` is a stand-in script, except in P8, P12 and P13, which ask the real one. Goal records are made by
-// the program's own functions (features/speed/run_group.ts). Its HOME is <temp dir>/home. Usage: bun control-programs-routes.ts <repo root> <temp dir>
+// the program's own functions (plan/record.ts). Its HOME is <temp dir>/home. Usage: bun control-programs-routes.ts <repo root> <temp dir>
 //
 // Planted defects (each applied to one file after this driver was written, seen red, then restored; run 2026-12-19):
 //   G1 programs.ts partRuns: the runs joined by the part's title instead of its run id: P3 red.
@@ -30,7 +30,7 @@ const { createApp } = await import(join(CP, "server/app.ts"));
 const auth = await import(join(CP, "server/auth.ts"));
 const spawnLib = await import(join(CP, "server/spawn.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
-const rg = await import(join(LK, "features/speed/run_group.ts"));
+const rg = await import(join(LK, "plan/record.ts"));
 const steerLib = await import(join(LK, "util/steer.ts"));
 const runPid = await import(join(LK, "util/run_pid.ts"));
 for (const k of ["log", "warn", "error", "info", "debug"] as const) (console as unknown as Record<string, () => void>)[k] = () => {};

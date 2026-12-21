@@ -515,7 +515,7 @@ grep -q "^loki: this folder is not a checkout of acme/fixture; the run works in 
 # sealProgramOracle skips the receipt check (6); inventoryAccount counts a dropped line (7); addAcceptance drops covers on the same text (7);
 # openProgramFor returns a complete record (10); runMilestonesLocal no longer stops a plain milestone record (11).
 PG="$(cd "$ROOT/loki-ts" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE PG_DIR="$T/pg" GIT_CONFIG_GLOBAL=/dev/null bun -e '
-const rg = await import("./src/features/speed/run_group.ts");
+const rg = await import("./src/plan/record.ts");
 const fs = require("node:fs"), cp = require("node:child_process"), D = process.env.PG_DIR, f = [];
 const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const R = D + "/repo"; fs.mkdirSync(R, { recursive: true }); g(R, "init", "-q", "-b", "main"); g(R, "config", "user.name", "t"); g(R, "config", "user.email", "t@example.invalid");
@@ -563,7 +563,7 @@ const tam = structuredClone(P4.rec); tam.oracle.files[0].sha256 = "0".repeat(64)
 g(R, "update-ref", "-d", P4.rec.oracle.ref); const o7 = await os(P4.rec);
 f.push([o0, o1, o2, o3, o4, o5, o6, o7].join(":"));
 const i1 = rg.inventoryAccount(P4.rec), [La] = rg.addAcceptance(P4, 1, [{ text: "a behaves the same" }]), [La2] = rg.addAcceptance(P4, 1, [{ text: "a behaves the same", covers: ["a.cbl"] }]); rg.excludeFromInventory(P4, "b.cbl", "generated at build time, not shipped");
-const i2 = rg.inventoryAccount(rg.readProgram(R, "goal oracle").rec); rg.dropLine(P4, La, "out of scope"); const i3 = rg.inventoryAccount(P4.rec);
+const i2 = rg.inventoryAccount(rg.readProgram(R, "goal oracle").rec); rg.acceptDrop(P4, La, "a person", "out of scope"); const i3 = rg.inventoryAccount(P4.rec);
 f.push([P4.rec.inventory.files.join("+"), i1.ok, i1.uncovered.join("+"), La === La2, i2.ok, i3.uncovered.join("+")].join(":"));
 fs.writeFileSync(R + "/.loki/HUMAN_INPUT.md", "use python 3.12\n"); const tx = rg.takeSteer(R, P4, 2, {});
 f.push([tx, rg.readProgram(R, "goal oracle").rec.answers.map((a) => a.wave + "=" + a.text).join("|"), fs.existsSync(R + "/.loki/HUMAN_INPUT.md")].join(":"));
@@ -593,7 +593,7 @@ console.log(f.join(","));' 2>&1)"
 # with no run id that would reach a part run is refused (never a hand resume of a part).
 # Planted defect, run and turned the leg red (2026-12-11): writeProgram without the answers merge (3).
 P6="$(cd "$ROOT/loki-ts" && env -u LOKI_DIR -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE P6_DIR="$T/p6" GIT_CONFIG_GLOBAL=/dev/null bun -e '
-const rg = await import("./src/features/speed/run_group.ts"), st = await import("./src/commands/status.ts"), rs = await import("./src/commands/run_status.ts"), ba = await import("./src/features/blocked_answer.ts");
+const rg = await import("./src/plan/record.ts"), st = await import("./src/commands/status.ts"), rs = await import("./src/commands/run_status.ts"), ba = await import("./src/features/blocked_answer.ts");
 const fs = require("node:fs"), cp = require("node:child_process"), D = process.env.P6_DIR, f = []; fs.mkdirSync(D + "/home", { recursive: true });
 const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const repo = (n) => { const r = D + "/" + n; fs.mkdirSync(r, { recursive: true }); g(r, "init", "-q", "-b", "main"); g(r, "config", "user.name", "t"); g(r, "config", "user.email", "t@example.invalid"); g(r, "commit", "-q", "--allow-empty", "-m", "base"); return r; };
@@ -616,7 +616,7 @@ rg.startPart(p, "p3", { run_id: RUN3, worktree: null }); ev(R, RUN3, "run.starte
 rg.finishPart(R, p, "p4", { run_id: RUN4, verdict: "SPEC_CONFLICT", rc: 5, head_sha: null, receipt: null }, "HEAD"); ev(R, RUN4, "run.started", {}); ev(R, RUN4, "stage.completed", { task: "port refunds" }, "intake"); ev(R, RUN4, "run.completed", { verdict: "SPEC_CONFLICT" });
 p.rec.waves[0].parts.p5.state = "lost"; rg.writeProgram(p.path, p.rec);
 rg.addProgramWave(p, [{ id: "p2", title: "port invoices, smaller", slice: "s" }]);
-const [L1, L2] = rg.addAcceptance(p, 1, [{ text: "invoices match" }, { text: "taxes match" }, { text: "fax export works" }]); rg.proveLine(p, L1, { part: "p1", receipt: ".loki/runs/e10-p1/receipt.json" }); rg.dropLine(p, "L3", "no customer uses fax");
+const [L1, L2] = rg.addAcceptance(p, 1, [{ text: "invoices match" }, { text: "taxes match" }, { text: "fax export works" }]); rg.proveLine(p, L1, { part: "p1", receipt: ".loki/runs/e10-p1/receipt.json" }); rg.acceptDrop(p, "L3", "a person", "no customer uses fax");
 const s1 = await st.programStatus(R), c = s1.status.counts, t1 = await cap(R, []), jj = JSON.parse(await cap(R, ["--json"]));
 f.push([c.done, c.running, c.held, c.lost, c.superseded, c["not started"], s1.status.state, s1.status.waiting_for.reason, s1.status.waiting_for.resets_at, s1.status.wave, s1.status.acceptance.proven + "/" + s1.status.acceptance.total, s1.status.acceptance.dropped[0].reason,
   s1.status.questions.map((q) => q.part + "@" + q.run_id).join("+"), s1.status.opened_by.pid === process.pid, s1.status.opened_by.alive,

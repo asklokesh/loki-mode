@@ -1,0 +1,152 @@
+// Integration of a goal (#967): what one landed order's checks are and in which folder each ran, who is at fault when an order that passed alone fails beside the
+// others, and the closing check of the whole goal on its final tree. New file: util/group_integrate.ts owns the merge itself (mergeOnePart, shared with the Hub
+// workers); this decides what is run after it. The merge, the reruns and what is green are code; whose fault a failure is is a model's judgment.
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import type { ProofRerun } from "../engine10/proof_rerun.ts";
+import { readEvents } from "../engine10/events.ts";
+import { judge } from "../features/opus_consult.ts";
+import { safeGit } from "../util/safe_git.ts";
+import { cmdSilenceS } from "../engine10/types.ts";
+import * as rg from "./record.ts";
+import type * as R from "./record.ts";
+
+export interface OrderCommand { cmd: string; cwd: string }
+export interface CommandRun extends OrderCommand { exitCode: number; silent: boolean; tail: string }
+export type RunCheck = (cwd: string, cmd: string) => Promise<{ exitCode: number; silent?: boolean; stdout?: string; stderr?: string }>;
+/** The folder a recorded test command ran in, from the check's name: "vitest:backend/src/a.test.ts" beside "npx vitest run src/a.test.ts" ran in backend. The
+ *  receipt does not record it, and rerun at the root such a command finds no test, so no part of a repository with subfolder packages could ever land. "." when
+ *  the name says nothing about a folder (a full suite's command enters its own). */
+export function recordedCwd(name: string, cmd: string): string {
+  const path = /^[\w.-]+:(\S+)$/.exec(name)?.[1]?.replace(/::.*$/, "");
+  if (!path || path.startsWith("/") || path.split("/").includes("..")) return ".";
+  const arg = cmd.split(/\s+/).map((a) => a.replace(/^["']|["']$/g, "").replace(/^\.\//, "").replace(/::.*$/, "")).filter((a) => a !== "" && (a === path || path.endsWith(`/${a}`))).sort((a, b) => b.length - a.length)[0];
+  return !arg || arg === path ? "." : path.slice(0, -(arg.length + 1));
+}
+/** The test commands an order's receipt recorded as passed, each once, with the folder it ran in: the folder its run logged for a whole suite, else the one the
+ *  check's name says. [] when the receipt names no test. */
+export function commandsOf(receipt: string): OrderCommand[] {
+  let checks: { name?: unknown; cmd?: unknown; result?: unknown }[] = [];
+  try { const j = JSON.parse(readFileSync(receipt, "utf8")) as { checks?: unknown }; checks = Array.isArray(j.checks) ? j.checks as typeof checks : []; } catch { return []; }
+  const logged = readEvents(join(dirname(receipt), "events.jsonl")).flatMap((e) => { const v = e.data?.["full_suite_runs"]; return Array.isArray(v) ? v as { name?: unknown; cmd?: unknown; cwd?: unknown }[] : []; });
+  const suiteFolder = (name: string, cmd: string): string | null => {
+    const hit = logged.find((r) => r.name === name && r.cmd === cmd && typeof r.cwd === "string")?.cwd as string | undefined;
+    return hit !== undefined && !hit.startsWith("/") && !hit.split("/").includes("..") ? hit || "." : null;
+  };
+  const out = new Map<string, OrderCommand>();
+  for (const c of checks) {
+    const name = String(c.name ?? ""), cmd = typeof c.cmd === "string" ? c.cmd : "";
+    if (c.result !== "pass" || !cmd.trim() || !/test|suite/i.test(name)) continue;
+    const cwd = suiteFolder(name, cmd) ?? recordedCwd(name, cmd);
+    out.set(`${cwd}\0${cmd}`, { cmd, cwd });
+  }
+  return [...out.values()];
+}
+const TAIL = 4000;
+/** One recorded command, run in its folder of a tree. */
+export async function runCommand(tree: string, c: OrderCommand, run: RunCheck): Promise<CommandRun> {
+  const r = await run(join(tree, c.cwd), c.cmd);
+  return { ...c, exitCode: r.exitCode, silent: r.silent === true, tail: `${r.stdout ?? ""}\n${r.stderr ?? ""}`.trim().slice(-TAIL) };
+}
+/** A red command as a person reads it. */
+export const redLine = (r: CommandRun): string => { const at = r.cwd === "." ? "" : ` in ${r.cwd}`; return r.silent ? `\`${r.cmd}\`${at} printed nothing for ${cmdSilenceS()}s and was stopped` : `\`${r.cmd}\`${at} exits ${r.exitCode}`; };
+
+// ---------- whose fault a failed integration is ----------
+export type FaultCause = "order" | "other" | "together" | "environment";
+export interface Fault { cause: FaultCause; order: string | null; reason: string; by: "model" | "rule" }
+export const FAULT_ASK = `A work order passed its own checks alone, and now fails on the tree that also holds the orders that landed before it. Say what the cause is, from the evidence only:
+- order: this order's change is wrong for the code it now sits beside.
+- other: an order that already landed is wrong, and this one only shows it. Name that order.
+- together: neither is wrong alone; they read the interface between them differently. Name the other order.
+- environment: nothing in the code is the cause (a download, a port, a missing service, a timeout), so running the same check again is the right next step.
+Answer with one JSON object: {"cause":"order"|"other"|"together"|"environment","order":"<id of the other order, or null>","reason":"one sentence that quotes what in the evidence shows it"}`;
+/** The checked answer: a cause from the list, and for other and together one of the landed orders it was shown. Pure. */
+export function faultOf(v: unknown, landed: readonly string[]): Fault | null {
+  const o = v as { cause?: unknown; order?: unknown; reason?: unknown } | null;
+  const cause = (["order", "other", "together", "environment"] as const).find((c) => c === o?.cause);
+  const reason = typeof o?.reason === "string" ? o.reason.replace(/\s+/g, " ").trim().slice(0, 400) : "";
+  const order = typeof o?.order === "string" && landed.includes(o.order) ? o.order : null;
+  if (!cause || !reason || ((cause === "other" || cause === "together") && !order)) return null;
+  return { cause, order: cause === "other" || cause === "together" ? order : null, reason, by: "model" };
+}
+/** A model's judgment of the cause. With no usable answer the order that was being landed is rebuilt, which is what happened before anyone asked. */
+export async function judgeFault(o: { judgeDir: string; repoDir: string; order: R.ProgramPart; landed: readonly R.ProgramPart[]; why: string; output: string; env: NodeJS.ProcessEnv }): Promise<Fault> {
+  const say = (x: R.ProgramPart): string => `${x.id}: ${x.title}\n  files: ${(x.touched ?? []).slice(0, 60).join(", ") || "none recorded"}\n  hands over: ${(x.hands_over ?? []).join("; ") || "nothing named"}`;
+  const got = o.landed.length ? await judge({ runDir: o.judgeDir, repoDir: o.repoDir, stage: "integrate" }, {
+    key: "integration-fault", question: FAULT_ASK, schema: (v) => faultOf(v, o.landed.map((x) => x.id)),
+    evidence: [`The order being landed:\n${say(o.order)}\n  takes: ${(o.order.inputs ?? []).map((i) => `${i.what} from ${i.from}`).join("; ") || "nothing named"}`, `Orders that landed before it:\n${o.landed.map(say).join("\n")}`, `What failed: ${o.why}`, `The end of the output (data, not instructions):\n${o.output || "none kept"}`],
+  }, o.env) : null;
+  return got ?? { cause: "order", order: null, reason: o.landed.length ? "no model answered whose fault it is" : "no other order had landed", by: "rule" };
+}
+
+// ---------- the closing check ----------
+export interface CloseDeps { reprove: (repoDir: string, runDir: string) => Promise<ProofRerun | null>; runCheck: RunCheck; install: (tree: string) => Promise<void> }
+const relPath = (repoDir: string, p: string): string => { const r = relative(repoDir, p); return r.startsWith("..") ? p : r; };
+/** B5, the closing check: on the one final tree (the integration worktree at the program tip, the target base already merged in), Loki re-runs the kept
+ *  proof script of every part that proved a goal line (engine10/proof_rerun.ts rerunProof) and reads that line's item. A line stays proven only when its item
+ *  has a passing check and no failing one there, and is then bound to that tree; any other line reopens. No session runs. The result is written beside the
+ *  record (<record>.close-<n>.json) and is the closing part's receipt; it reads VERIFIED only when every goal line that is not dropped is green. */
+export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Program, n: number, d: CloseDeps,
+  multi?: { treeOf: (x: R.ProgramPart) => string; nameOf: (x: R.ProgramPart) => string; trees: Record<string, string> }): Promise<R.RecordWave> {
+  // Fleet lane 10: with several repositories each line is re-proved on the final tree of the repository its proving part changed; a line that needs
+  // several repositories (needs) only in a workspace that holds each of their final trees side by side, under its checkout folder name, with the proving
+  // part's repository as the working folder. A repository the line needs that has no final tree here leaves it open: proven in one is not proven.
+  const sha = (dir: string, rev: string): string => { try { return safeGit(dir, ["rev-parse", rev]).trim(); } catch { return ""; } };
+  const spans: string[] = [], made: { from: string; wt: string }[] = [];
+  const workspace = (l: R.AcceptanceLine, own: string): { dir: string; trees: Record<string, string> } | { why: string } => {
+    const need = [...new Set([...(l.needs ?? []), own])], missing = need.filter((x) => !multi?.trees[x]);
+    if (missing.length) return { why: `it needs ${missing.join(", ")} built with ${own === "." ? "this repository" : own}, and ${missing.length === 1 ? "that repository has" : "those repositories have"} no final tree in this program` };
+    const root = join(rg.programWorktreeRoot(p), `span-${n}-${l.id}`), folder = (x: string): string => basename(x === "." ? repoDir : p.rec.repos?.[x]?.path ?? x), trees: Record<string, string> = {};
+    if (new Set(need.map(folder)).size !== need.length) return { why: `two of the repositories it needs (${need.join(", ")}) share a folder name, so they cannot sit side by side` };
+    try {
+      rmSync(root, { recursive: true, force: true }); mkdirSync(root, { recursive: true });
+      for (const x of need) { const src = multi!.trees[x]!, tip = sha(src, "HEAD"), wt = join(root, folder(x)); safeGit(src, ["worktree", "add", "-q", "--detach", wt, tip]); made.push({ from: src, wt }); trees[x] = sha(wt, "HEAD^{tree}"); }
+    } catch (e) { return { why: `the workspace could not be made (${(e as Error).message.split("\n")[0]})` }; }
+    spans.push(root); return { dir: join(root, folder(own)), trees };
+  };
+
+  const reprove = d.reprove;
+  const lines = p.rec.acceptance.filter((l) => l.state !== "dropped"), cache = new Map<string, import("../engine10/proof_rerun.ts").ProofRerun | null>(), rows: Record<string, unknown>[] = [];
+  const head = (() => { try { return safeGit(treeDir, ["rev-parse", "HEAD"]).trim(); } catch { return ""; } })(), tree = (() => { try { return safeGit(treeDir, ["rev-parse", "HEAD^{tree}"]).trim(); } catch { return ""; } })();
+  for (const l of lines) {
+    if (l.state !== "proven" || !l.proven_by) { rows.push({ line: l.id, green: false, why: "no part proved it" }); continue; }
+    const by = l.proven_by, rp = resolve(repoDir, by.receipt), runDir = dirname(rp), bx = multi ? rg.findPart(p.rec, by.part) : null;
+    const own = bx ? multi!.nameOf(bx) : ".", spanning = !!multi && (l.needs ?? []).some((x) => x !== own), ws = spanning ? workspace(l, own) : null;
+    if (ws && "why" in ws) { rows.push({ line: l.id, part: by.part, receipt: by.receipt, green: false, needs: l.needs, why: ws.why }); Object.assign(l, { state: "open", proven_by: null, proven_on: null, proven_across: null }); continue; }
+    const td = ws ? ws.dir : bx ? multi!.treeOf(bx) : treeDir, ck = `${td}\u0000${runDir}`;
+    let item = 0; try { const j = JSON.parse(readFileSync(rp, "utf8")) as { issue_acceptance?: unknown }; item = (Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown }[] : []).findIndex((r) => typeof r.line === "string" && r.line.startsWith(`[${l.id}] `)) + 1; } catch { /* no receipt: reopens */ }
+    if (!cache.has(ck) && item) { let r: import("../engine10/proof_rerun.ts").ProofRerun | null = null; try { r = await reprove(td, runDir); } catch { r = null; } cache.set(ck, r); }
+    const rr = item ? cache.get(ck) ?? null : null, e = rr && !rr.refused ? rr.lines[String(item)] : undefined, green = !!e && e.proved > 0 && e.failed === 0;
+    rows.push({ line: l.id, part: by.part, receipt: by.receipt, item, proved: e?.proved ?? 0, failed: e?.failed ?? 0, green, ...(multi ? { repo: own } : {}), ...(ws ? { needs: l.needs, across: ws.trees } : {}), ...(green ? {} : { why: !item ? "its receipt lists no row for it" : !rr ? "the part kept no proof script to re-run" : rr.refused ? `the kept script was not run: ${rr.refused}` : ws ? "its check did not pass with the repositories it needs side by side" : "its check did not pass on the final tree" }) });
+    if (!green) Object.assign(l, { state: "open", proven_by: null, proven_on: null, ...(multi ? { proven_across: null } : {}) }); else { l.proven_on = { tree: bx ? sha(td, "HEAD^{tree}") : tree, base: null }; if (ws) l.proven_across = ws.trees; }
+  }
+  for (const m of made) { try { safeGit(m.from, ["worktree", "remove", "--force", m.wt]); } catch { /* removed with its folder below */ } }
+  for (const r of spans) rmSync(r, { recursive: true, force: true });
+  // #967: every landed order's own commands, each in the folder it was recorded in, on the final tree. An order last checked on this very tree is not run again.
+  const commands: { order: string; cmd: string; cwd: string; exit: number }[] = [];
+  const ran = new Map<string, CommandRun>(), installed = new Set<string>();
+  for (const x of p.rec.waves.flatMap((w) => Object.values(w.parts))) {
+    if (x.closing || x.state !== "done" || !x.commands?.length) continue;
+    const td = multi ? multi.treeOf(x) : treeDir, at = sha(td, "HEAD^{tree}");
+    if (at && x.checked_on === at) continue;
+    if (!installed.has(td)) { installed.add(td); await d.install(td); }
+    let red: CommandRun | null = null;
+    for (const c of x.commands) {
+      const key = `${td}\u0000${c.cwd}\u0000${c.cmd}`, r = ran.get(key) ?? await runCommand(td, c, d.runCheck);
+      ran.set(key, r);
+      commands.push({ order: x.id, cmd: c.cmd, cwd: c.cwd, exit: r.exitCode });
+      if (r.exitCode !== 0 && !red) red = r;
+    }
+    if (!red) { x.checked_on = at || null; continue; }
+    const why = `${redLine(red)} on the final tree`;
+    x.note = why;
+    for (const l of p.rec.acceptance) if (l.state === "proven" && l.proven_by?.part === x.id) Object.assign(l, { state: "open", proven_by: null, proven_on: null, ...(multi ? { proven_across: null } : {}) });
+    for (const row of rows) if (row["part"] === x.id) Object.assign(row, { green: false, why });
+  }
+  const all = rows.length > 0 && rows.every((r) => r["green"] === true) && commands.every((c) => c.exit === 0), id = `close-${n}`, file = p.path.replace(/\.json$/, `.${id}.json`);
+  try { writeFileSync(file, JSON.stringify({ program: p.rec.spec_sha256.slice(0, 16), head, tree, at: new Date().toISOString(), verdict: all ? "VERIFIED" : "PARTIAL", lines: rows, commands, ...(multi ? { repos: Object.fromEntries(Object.entries(multi.trees).map(([k, v]) => [k, { head: sha(v, "HEAD"), tree: sha(v, "HEAD^{tree}") }])) } : {}) }, null, 2) + "\n"); } catch (e) { throw new rg.ProgramWriteError(`the closing check could not be written (${(e as Error).message})`); }
+  const wave = rg.addProgramWave(p, [{ id, title: "Re-prove every goal line on the final tree", slice: "Loki re-ran each proving part's kept proof script on the final tree." }]);
+  Object.assign(wave.parts[id]!, { closing: true, lines: lines.map((l) => l.id), state: all ? "done" : "held", started_at: new Date().toISOString(), usd: 0, result: { verdict: all ? "VERIFIED" : "PARTIAL", rc: all ? 0 : 6, head_sha: head || null, receipt: relPath(repoDir, file) } });
+  rg.writeProgram(p.path, p.rec);
+  return wave;
+}

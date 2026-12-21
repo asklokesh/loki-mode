@@ -20,24 +20,8 @@ export interface Slice {
   files: string[];
   /** Paths the model listed that were dropped (past the 50-path cap, or too long to be a path); the slice task says how many. */
   files_dropped?: number;
-  /** Program mode: the goal line ids (from the program record) this part proves, and the earlier part it re-scopes. */
-  lines?: string[];
-  supersedes?: string;
-  /** Program mode: the old-behaviour test files this (characterization) part writes; sealed once the part is done and landed. */
-  seals?: string[];
-  /** Program mode, several repositories (fleet lane 10): the repository this part changes (a name; absent: the home repository), and the repositories
-   *  its acceptance needs built together (its lines are proven only with their final trees side by side). */
-  repo?: string;
-  needs?: string[];
 }
-/** Program mode: a goal line the planner dropped, with its written reason. */
-export interface DroppedLine { line: string; reason: string }
-
-/** Program mode: an inventoried file left out of the account, with its written reason. */
-export interface ExcludedFile { file: string; reason: string }
-/** Program mode extras (wave 1 may carry inventory and goal_lines; any wave may carry exclude). */
-export interface ProgramExtras { inventory?: string[]; goal_lines?: string[]; exclude?: ExcludedFile[] }
-export type Decomposition = ({ ok: true; slices: Slice[]; parent: Record<string, string | null>; complete?: true; account?: string; dropped?: DroppedLine[] } & ProgramExtras) | { ok: false; reason: string; over?: number; blocked?: string };
+export type Decomposition = { ok: true; slices: Slice[]; parent: Record<string, string | null> } | { ok: false; reason: string; over?: number; blocked?: string };
 
 export interface SliceResult {
   id: string;
@@ -59,9 +43,9 @@ export interface SliceResult {
 /** ONE-PR: what the combine step reports to epicOutcome (issues_combine.ts CombineResult, the fields read here). */
 export interface CombinedSummary { pr: string | null; branch: string; verdict: string; commits: { id: string }[]; fallback: { id: string; pr: string | null; reason: string }[]; notProven: string[]; reason?: string }
 
-const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+export const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const MIN_SLICES = 2;
-/** LOKI_SPLIT_MAX_SLICES: the most slices one split (or one program wave) may have (default 8; real issues span many services). An invalid or
+/** LOKI_SPLIT_MAX_SLICES: the most slices one split may have (default 8; real issues span many services). An invalid or
  *  sub-minimum value keeps the default; a user value is used as given. */
 export const DEFAULT_MAX_SLICES = 8;
 export function maxSlices(env: NodeJS.ProcessEnv = process.env): number {
@@ -69,10 +53,10 @@ export function maxSlices(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isInteger(n) && n >= MIN_SLICES ? n : DEFAULT_MAX_SLICES;
 }
 
-const oneLine = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
+export const oneLine = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
 
 /** The JSON object in the reply: the whole text, else each fenced block from the last one back (a reply log can repeat the split, fl24), else first "{" to last "}". */
-function extractJson(text: string): unknown {
+export function extractJson(text: string): unknown {
   const tries = [text.trim()];
   const fences = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)];
   for (const f of fences.reverse()) tries.push(f[1]!.trim());
@@ -93,7 +77,7 @@ const PATH_MAX = 500;
  *  line; empty, non-string and duplicate entries are dropped. With `merge` (criteria) nothing the model wrote is lost: no entry is shortened, and
  *  entries past `max` are joined into the last one kept. Without it (paths, ids) an entry over PATH_MAX characters cannot be a path and is dropped,
  *  as are entries past `max`. Null only for a non-list. */
-const strList = (v: unknown, max: number, merge = false): string[] | null => {
+export const strList = (v: unknown, max: number, merge = false): string[] | null => {
   if (!Array.isArray(v)) return null;
   const items = [...new Set(v.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "" && (merge || x.length <= PATH_MAX)))];
   if (merge && items.length > max) items.splice(max - 1, items.length, items.slice(max - 1).join("; "));
@@ -101,93 +85,60 @@ const strList = (v: unknown, max: number, merge = false): string[] | null => {
 };
 
 export const NO_JSON_REASON = "no JSON object in the reply";
-/** Validate the model's split and order it. List fields are repaired (strList); a slice is never invented, merged or renamed. Program mode
- *  (`opt.program`): a wave may hold one part; {complete:true, slices:[], account} is the planner's answer that nothing is left to build; a part
- *  may name the goal lines it proves (lines) and the earlier part it re-scopes (supersedes); a dropped goal line needs a written reason. */
-export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = process.env, opt: { program?: boolean } = {}): Decomposition {
-  const MAX_SLICES = maxSlices(env), program = opt.program === true, MIN = program ? 1 : MIN_SLICES;
-  const j = extractJson(text);
-  if (j === undefined || j === null || typeof j !== "object" || Array.isArray(j)) return { ok: false, reason: NO_JSON_REASON };
-  const raw = (j as { slices?: unknown }).slices;
-  const dropped: DroppedLine[] = [];
-  let extras: ProgramExtras = {};
-  if (program) {
-    const dr = (j as { dropped?: unknown }).dropped;
-    if (dr !== undefined && !Array.isArray(dr)) return { ok: false, reason: '"dropped" must be a list of {"line","reason"}' };
-    for (const x of (dr ?? []) as unknown[]) {
-      const d = x as { line?: unknown; reason?: unknown } | null;
-      if (!d || typeof d.line !== "string" || !d.line.trim()) return { ok: false, reason: 'each "dropped" entry names a goal line id in "line"' };
-      if (typeof d.reason !== "string" || !d.reason.trim()) return { ok: false, reason: `dropping goal line ${oneLine(d.line)} needs a written reason` };
-      dropped.push({ line: oneLine(d.line), reason: oneLine(d.reason) });
-    }
-    const inv = (j as { inventory?: unknown }).inventory, gl = (j as { goal_lines?: unknown }).goal_lines, ex = (j as { exclude?: unknown }).exclude;
-    if (inv !== undefined && strList(inv, Infinity) === null) return { ok: false, reason: '"inventory" must be a list of path patterns' };
-    if (gl !== undefined && strList(gl, Infinity, true) === null) return { ok: false, reason: '"goal_lines" must be a list of goal lines' };
-    if (ex !== undefined && !Array.isArray(ex)) return { ok: false, reason: '"exclude" must be a list of {"file","reason"}' };
-    const exclude: ExcludedFile[] = [];
-    for (const x of (ex ?? []) as unknown[]) {
-      const e = x as { file?: unknown; reason?: unknown } | null;
-      if (!e || typeof e.file !== "string" || !e.file.trim()) return { ok: false, reason: 'each "exclude" entry names an inventoried file in "file"' };
-      if (typeof e.reason !== "string" || !e.reason.trim()) return { ok: false, reason: `excluding ${oneLine(e.file)} needs a written reason` };
-      exclude.push({ file: oneLine(e.file), reason: oneLine(e.reason) });
-    }
-    extras = { ...(inv !== undefined && strList(inv, Infinity)!.length ? { inventory: strList(inv, Infinity)! } : {}), ...(gl !== undefined && strList(gl, Infinity, true)!.length ? { goal_lines: strList(gl, Infinity, true)! } : {}), ...(exclude.length ? { exclude } : {}) };
-    if ((j as { complete?: unknown }).complete === true) {
-      if (raw !== undefined && !(Array.isArray(raw) && raw.length === 0)) return { ok: false, reason: 'a complete answer has "slices": []' };
-      const account = (j as { account?: unknown }).account;
-      if (typeof account !== "string" || !account.trim()) return { ok: false, reason: 'a complete answer needs an "account" of what was delivered and what was not' };
-      return { ok: true, slices: [], parent: {}, complete: true, account: account.trim(), dropped, ...extras };
-    }
-  }
-  if (!Array.isArray(raw)) return { ok: false, reason: 'the JSON has no "slices" array' };
-  if (raw.length < MIN) return { ok: false, reason: program ? 'a wave needs at least 1 part, or {"complete":true,"slices":[],"account":"..."}' : `a split needs at least ${MIN_SLICES} slices, got ${raw.length}` };
-  if (raw.length > MAX_SLICES) return { ok: false, reason: `a split may have at most ${MAX_SLICES} slices, got ${raw.length}`, over: raw.length };
-  const slices: Slice[] = [];
-  const seen = new Set<string>();
-  for (const [k, r] of raw.entries()) {
-    const at = `slice ${k + 1}`;
-    if (!r || typeof r !== "object" || Array.isArray(r)) return { ok: false, reason: `${at} is not an object` };
-    const o = r as Record<string, unknown>;
-    if (typeof o.id !== "string" || !ID_RE.test(o.id)) return { ok: false, reason: `${at}: id must match ${ID_RE.source}` };
-    if (seen.has(o.id)) return { ok: false, reason: `duplicate slice id ${o.id}` };
-    seen.add(o.id);
-    if (typeof o.title !== "string" || !o.title.trim() || o.title.length > 200) return { ok: false, reason: `${o.id}: title must be a non-empty string of at most 200 characters` };
-    const acceptance = strList(o.acceptance, 20, true);
-    if (!acceptance || acceptance.length === 0) return { ok: false, reason: `${o.id}: acceptance must be a list holding at least one non-empty string` };
-    const deps = o.depends_on === undefined ? [] : strList(o.depends_on, Infinity); // every id is checked below: an unknown one is refused, never dropped
-    if (!deps) return { ok: false, reason: `${o.id}: depends_on must be a list of slice ids` };
-    const files = o.files === undefined ? [] : strList(o.files, 50);
-    if (!files) return { ok: false, reason: `${o.id}: files must be a list of paths` };
-    const listed = Array.isArray(o.files) ? new Set(o.files.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "")).size : 0, dropped = listed - files.length;
-    let prog: Pick<Slice, "lines" | "supersedes" | "seals" | "repo" | "needs"> = {};
-    if (program) {
-      const lines = o.lines === undefined ? [] : strList(o.lines, Infinity);
-      if (!lines) return { ok: false, reason: `${o.id}: lines must be a list of goal line ids` };
-      if (o.supersedes !== undefined && o.supersedes !== null && (typeof o.supersedes !== "string" || !ID_RE.test(o.supersedes))) return { ok: false, reason: `${o.id}: supersedes must be the id of an earlier part` };
-      const seals = o.seals === undefined || o.seals === null ? [] : strList(o.seals, Infinity);
-      if (!seals) return { ok: false, reason: `${o.id}: seals must be a list of test file paths` };
-      if (o.repo !== undefined && o.repo !== null && (typeof o.repo !== "string" || !REPO_NAME_RE.test(o.repo.trim()))) return { ok: false, reason: `${o.id}: repo must be the name of one repository` };
-      const needs = o.needs === undefined || o.needs === null ? [] : strList(o.needs, Infinity);
-      if (!needs || needs.some((n) => !REPO_NAME_RE.test(n))) return { ok: false, reason: `${o.id}: needs must be a list of repository names` };
-      const repo = typeof o.repo === "string" && o.repo.trim() !== "" ? o.repo.trim() : null;
-      prog = { ...(lines.length ? { lines } : {}), ...(typeof o.supersedes === "string" ? { supersedes: o.supersedes } : {}), ...(seals.length ? { seals } : {}), ...(repo ? { repo } : {}), ...(needs.length ? { needs: [...new Set(needs)] } : {}) };
-    }
-    slices.push({ id: o.id, title: oneLine(o.title), acceptance, depends_on: [...new Set(deps)], files, ...(dropped > 0 ? { files_dropped: dropped } : {}), ...prog });
-  }
-  for (const s of slices) for (const d of s.depends_on) if (!seen.has(d)) return { ok: false, reason: `${s.id} depends on unknown slice ${d}` };
-
-  // Topological order that keeps the model's own order wherever it is valid: each step takes the first slice whose
-  // dependencies are done, so a stack runs bottom to top before the next root. Whatever is left is on a cycle.
-  const order: Slice[] = [];
+/** One slice, or one work order's shared fields (plan/orders.ts): the checked object, or why it is refused. */
+export function readSlice(r: unknown, at: string, seen: Set<string>): Slice | string {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return `${at} is not an object`;
+  const o = r as Record<string, unknown>;
+  if (typeof o.id !== "string" || !ID_RE.test(o.id)) return `${at}: id must match ${ID_RE.source}`;
+  if (seen.has(o.id)) return `duplicate slice id ${o.id}`;
+  seen.add(o.id);
+  if (typeof o.title !== "string" || !o.title.trim() || o.title.length > 200) return `${o.id}: title must be a non-empty string of at most 200 characters`;
+  const acceptance = strList(o.acceptance, 20, true);
+  if (!acceptance || acceptance.length === 0) return `${o.id}: acceptance must be a list holding at least one non-empty string`;
+  const deps = o.depends_on === undefined ? [] : strList(o.depends_on, Infinity); // every id is checked by the caller: an unknown one is refused, never dropped
+  if (!deps) return `${o.id}: depends_on must be a list of slice ids`;
+  const files = o.files === undefined ? [] : strList(o.files, 50);
+  if (!files) return `${o.id}: files must be a list of paths`;
+  const listed = Array.isArray(o.files) ? new Set(o.files.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "")).size : 0;
+  const dropped = listed - files.length;
+  return { id: o.id, title: oneLine(o.title), acceptance, depends_on: [...new Set(deps)], files, ...(dropped > 0 ? { files_dropped: dropped } : {}) };
+}
+/** The dependency order that keeps the model's own order wherever it is valid: each step takes the first item whose dependencies are done, so a stack runs
+ *  bottom to top before the next root. Whatever is left is on a cycle. Pure. */
+export function graphOrder<T extends { id: string; depends_on: readonly string[] }>(items: readonly T[]): { ok: true; order: T[] } | { ok: false; cycle: string[] } {
+  const order: T[] = [];
   const done = new Set<string>();
-  let rest = [...slices];
+  let rest = [...items];
   while (rest.length) {
     const next = rest.find((s) => s.depends_on.every((d) => done.has(d)));
-    if (!next) return { ok: false, reason: `dependency cycle among ${rest.map((s) => s.id).join(", ")}` };
+    if (!next) return { ok: false, cycle: rest.map((s) => s.id) };
     order.push(next);
     done.add(next.id);
     rest = rest.filter((s) => s !== next);
   }
+  return { ok: true, order };
+}
+/** Validate the model's split and order it. List fields are repaired (strList); a slice is never invented, merged or renamed. */
+export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = process.env): Decomposition {
+  const MAX_SLICES = maxSlices(env);
+  const j = extractJson(text);
+  if (j === undefined || j === null || typeof j !== "object" || Array.isArray(j)) return { ok: false, reason: NO_JSON_REASON };
+  const raw = (j as { slices?: unknown }).slices;
+  if (!Array.isArray(raw)) return { ok: false, reason: 'the JSON has no "slices" array' };
+  if (raw.length < MIN_SLICES) return { ok: false, reason: `a split needs at least ${MIN_SLICES} slices, got ${raw.length}` };
+  if (raw.length > MAX_SLICES) return { ok: false, reason: `a split may have at most ${MAX_SLICES} slices, got ${raw.length}`, over: raw.length };
+  const slices: Slice[] = [];
+  const seen = new Set<string>();
+  for (const [k, r] of raw.entries()) {
+    const one = readSlice(r, `slice ${k + 1}`, seen);
+    if (typeof one === "string") return { ok: false, reason: one };
+    slices.push(one);
+  }
+  for (const s of slices) for (const d of s.depends_on) if (!seen.has(d)) return { ok: false, reason: `${s.id} depends on unknown slice ${d}` };
+
+  const g = graphOrder(slices);
+  if (!g.ok) return { ok: false, reason: `dependency cycle among ${g.cycle.join(", ")}` };
+  const order = g.order;
 
   // A stacked PR has one base: the dependency that already contains every other dependency.
   const ancestors = new Map<string, Set<string>>();
@@ -209,7 +160,7 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
     if (!top) return { ok: false, reason: `${s.id} depends on ${s.depends_on.join(" and ")}, which are not on one stack; a stacked PR has one base` };
     parent[s.id] = top;
   }
-  return { ok: true, slices: order, parent, ...(program && dropped.length ? { dropped } : {}), ...(program ? extras : {}) };
+  return { ok: true, slices: order, parent };
 }
 
 /** The re-ask sent once when a split came back over the cap: names the cap and the count it got. */
@@ -220,50 +171,13 @@ export const invalidSplitNote = (reason: string): string =>
   `Your previous split was refused: ${oneLine(reason)}. Fix that and write the corrected JSON object to the file, in the same form.`;
 
 export const epicTag = (n: number): string => (n > 0 ? `#${n}` : "task");
-/** Program mode (a goal delivered as waves of parts): the wave being planned, the program record the planner reads, and the sealed old-behaviour
- *  tests every part must keep green. The record is written by the program driver; the planner only reads it. */
-export interface ProgramWave { wave: number; recordPath: string; mustKeepGreen?: readonly string[];
-  /** Fleet lane 10: the repositories the program knows besides this one ("." names this one). Absent or empty: one repository, and the brief is unchanged. */
-  repos?: readonly { name: string; path: string }[] }
-/** A repository name a planner may give: a folder or repository name, or owner/name. */
-export const REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99})?$|^\.$/;
-const PLAN_RULES = [
+export const PLAN_RULES = [
   "When a criterion changes behavior an existing test asserts (for example replacing ILIKE search with full-text search), search the repository's tests for it, put that test file in the slice's files, and say in the criterion that the test is updated to the new behavior. Never write \"existing tests still pass\" for behavior the slice replaces: the implementer treats an unnamed existing test as read-only and stops on the contradiction.",
   "Never write a criterion that requires a whole test suite, lint or build to pass (for example \"npm run test passes\"): the repository may already have failures the slice did not cause. Write the slice's own checks (named test files, typecheck of its files) and \"no new failures\", because the harness excuses failures already present on the base commit.",
   "Do not edit, create or delete any repository file. You may read the repository to judge scope.",
 ];
-/** The planner brief for one program wave: plan the next wave from the record, or answer that nothing is left. */
-function programBrief(slug: string, i: GhIssue, outPath: string, p: ProgramWave, note: string, max: number): string {
-  const k = p.wave, keep = p.mustKeepGreen ?? [];
-  return [
-    "You are planning the next wave of a program: a goal too large for one run, delivered as waves of parts. Each part becomes one autonomous run that is built, proved and landed on its own before the next wave is planned.",
-    `This is wave ${k}. The program record is ${p.recordPath}. Read it first with your own tools: the goal's acceptance lines (each with an id, and whether it is proven, open or dropped), every earlier wave's parts with their outcomes and receipt paths, the sealed old-behaviour tests, and the operator's answers. Read the receipts it names for any part that did not pass.`,
-    k === 1 ? "Wave 1: inventory the repository first (its languages, entry points, build and tests). Only when the goal rewrites or replaces existing behaviour that the repository's own tests do not pin, plan characterization parts that pin the current behaviour in tests kept in the repository and leave the code unchanged, before the parts that change it; every later part keeps those tests green. A goal that adds behaviour or changes a few functions needs none." : "",
-    k === 1 ? 'Wave 1 also fixes the goal: in "goal_lines" write every checkable line the whole goal must meet (not only this wave\'s), naming the files each line is about by path. When the goal changes or replaces existing code, put in "inventory" the git path patterns of that existing code (for example "src/**/*.cbl"); leave it out for a new build with nothing to keep. A characterization part names in "seals" the old-behaviour test files it writes. Keep one goal line for each thing the person asked for, in their order; do not add lines of your own for how it is built. The record numbers your goal lines in the order you write them, after the ones it already holds: in an empty record the first is L1, the second L2. Use those ids in "lines", and name every goal line in at least one part of this wave unless it has to wait for one.' : "",
-    'An inventoried file that no goal line needs goes in "exclude" with a written reason.',
-    keep.length ? `These sealed old-behaviour tests must stay green; no part may edit, move or delete them: ${keep.join(", ")}.` : "",
-    "Earlier waves are already in the tree: depends_on names only parts of this wave. Give each part ids unique across the program, for example w" + k + "-1.",
-    `Use at most ${max} parts in this wave; one part is fine. Each part is a whole run with its own review and proof, so it costs minutes and money: use as few as the goal allows, put points that change the same files in one part, and never plan a part that only writes tests for code another part writes. Prefer parts that can be built at the same time over a chain.`,
-    'List in "files" every path the part will write: that list is its write scope. Parts whose lists share no path and that do not depend on each other are built at the same time; a part with an empty list runs alone. A part that writes outside its list is not merged and is built again alone.',
-    ...(p.repos?.length ? [`This program changes several repositories. You are in the home repository, named "."; the others are ${p.repos.map((r) => `"${r.name}" (${r.path})`).join(", ")}. A part changes exactly one repository: give "repo": "<name>" on a part that changes another one, and leave it out for the home repository. Its "files" are paths in that repository. A part may depend on a part in another repository; the dependency lands first. A part whose acceptance can only be checked with several repositories built together (for example a client here and its server there) lists them in "needs": ["<name>", "."]; its lines count only when a check passes with those repositories' final trees side by side. Naming a repository not listed here makes the program ask the person where it is before that part runs.`] : []),
-    'Name in "lines" the goal line ids from the record that each part proves. A part that ended FAILED or PARTIAL may be re-scoped as a new part with a new id and "supersedes": "<old id>"; the new part carries every goal line the old one held. Never drop a goal line silently: a line you drop goes in "dropped" with a written reason.',
-    "When every goal line is proven, or dropped with a reason, and nothing is left to build, answer complete instead of planning a wave.",
-    ...PLAN_RULES,
-    `Write exactly one JSON object to the file ${outPath} and nothing else to that file, in one of these forms:`,
-    `{"slices":[{"id":"w${k}-1","title":"<short title>","acceptance":["<checkable criterion>"],"lines":["<goal line id>"],"depends_on":[],"files":["<every path this part writes>"],"supersedes":null${k === 1 ? ',"seals":[]' : ""}}],"dropped":[{"line":"<goal line id>","reason":"<why>"}]${k === 1 ? ',"goal_lines":["<checkable goal line>"],"inventory":["<path pattern>"]' : ""},"exclude":[{"file":"<inventoried path>","reason":"<why>"}]}`,
-    '{"complete":true,"slices":[],"account":"<what was delivered, and what was not and why>"}',
-    `Rules: 1-${max} parts, or complete; id matches ${ID_RE.source}; depends_on lists part ids of this wave; no cycles; files may be empty; dropped and exclude may be empty${k === 1 ? "; inventory and seals may be empty" : ""}.`,
-    "",
-    i.number > 0 ? `Issue ${slug}#${i.number}: ${i.title}` : `Goal: ${i.title}`,
-    i.labels.length ? `Labels: ${i.labels.join(", ")}` : "",
-    "",
-    i.body.slice(0, 12000),
-    ...(note ? ["", note] : []),
-  ].filter((l, n, a) => l !== "" || (n > 0 && a[n - 1] !== "")).join("\n");
-}
-export function decomposeBrief(slug: string, i: GhIssue, triageReason: string, outPath: string, note = "", env: NodeJS.ProcessEnv = process.env, program?: ProgramWave): string {
+export function decomposeBrief(slug: string, i: GhIssue, triageReason: string, outPath: string, note = "", env: NodeJS.ProcessEnv = process.env): string {
   const MAX_SLICES = maxSlices(env);
-  if (program) return programBrief(slug, i, outPath, program, note, MAX_SLICES);
   return [
     i.number > 0 ? "You are planning how an autonomous coding agent should deliver one GitHub issue that is too large for a single pull request." : "You are planning how an autonomous coding agent should deliver one task that holds several independent deliverables, too large for a single build session.",
     `A triage pass judged it too large: ${oneLine(triageReason)}`,
@@ -383,13 +297,13 @@ export const lastOutcome = (): DecomposeOutcome | null => lastDecompose;
 export const clearOutcome = (): void => { lastDecompose = null; };
 
 /** A planning session that could not answer for a reason outside the plan: a usage limit, exhausted credit or a failed login. */
-const BLOCKED_KINDS = new Set(["usage_limit", "quota_exhausted", "auth"]);
-interface PlanAsk { repoDir: string; lokiDir: string; provider: string; issue: GhIssue; brief: (outPath: string) => string; signal: AbortSignal; untilMs: number; env: NodeJS.ProcessEnv; onCost?: ((usd: number | null) => void) | undefined; sessions?: SessionRunner | undefined; clock?: WaitClock | undefined }
+export const BLOCKED_KINDS = new Set(["usage_limit", "quota_exhausted", "auth"]);
+export interface PlanAsk { repoDir: string; lokiDir: string; provider: string; issue: GhIssue; brief: (outPath: string) => string; signal: AbortSignal; untilMs: number; env: NodeJS.ProcessEnv; onCost?: ((usd: number | null) => void) | undefined; sessions?: SessionRunner | undefined; clock?: WaitClock | undefined }
 /** One Opus planning session through the engine's own session runner and the engine's own quota wait (rerunOnQuota, the same call machine.ts
  *  makes for every session): exhausted credit is waited out up to `untilMs`, and the session's failure class is kept, so a caller can tell
  *  "the planner could not answer now" from "the planner answered badly". The session has no time limit unless budgets are on
  *  (defaultBudgetsOn restores the old 600 s). */
-async function planSession(a: PlanAsk): Promise<{ text: string; kind: string | null; limit: { line: string; resets: string | null } | null }> {
+export async function planSession(a: PlanAsk): Promise<{ text: string; kind: string | null; limit: { line: string; resets: string | null } | null }> {
   const { mkdirSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { envOverride } = await import("../runner/router/decision.ts");
@@ -428,50 +342,6 @@ export function makeSessionDecompose(repoDir: string, lokiDir: string, provider:
     (await planSession({ repoDir, lokiDir, provider, issue, brief: (out) => decomposeBrief(slug, issue, triageReason, out, note), signal: new AbortController().signal, untilMs: Date.now() + hangSilenceS() * 1000, env: process.env, onCost })).text;
 }
 
-/** What the program planner answered for one wave. Never a bare failure: "not_now" means the planner could not answer now (a usage limit or
- *  exhausted credit that outlasted the wait, a failed login, no reply, a reply refused twice, or the caller's signal), and the program driver keeps
- *  its record open and resumable. It is never a reason to run the whole goal as one run. */
-export type WavePlan =
-  | ({ kind: "wave"; wave: number; slices: Slice[]; parent: Record<string, string | null>; dropped: DroppedLine[] } & ProgramExtras)
-  | ({ kind: "complete"; wave: number; account: string; dropped: DroppedLine[] } & ProgramExtras)
-  | { kind: "not_now"; wave: number; cause: "usage_limit" | "quota_exhausted" | "auth" | "no_reply" | "refused" | "stopped"; line: string; resets: string | null };
-export interface PlanWaveOpts {
-  repoDir: string; lokiDir: string; provider: string; slug: string;
-  goal: GhIssue; // the program's goal (number 0 for a text goal)
-  program: ProgramWave;
-  signal?: AbortSignal; // the driver's cancel
-  untilMs?: number; // the user's cap as a deadline; default Infinity (no Loki limit: exhausted credit is waited out)
-  env?: NodeJS.ProcessEnv;
-  onCost?: (usd: number | null) => void;
-  sessions?: SessionRunner; clock?: WaitClock; // test seams
-}
-/** Program mode: ask the planner for wave `program.wave` (re-asked once with the exact refusal, as splitWithReask does for a split). */
-export async function planWave(o: PlanWaveOpts): Promise<WavePlan> {
-  const env = o.env ?? process.env, wave = o.program.wave, signal = o.signal ?? new AbortController().signal;
-  const ask = (note: string) => planSession({ repoDir: o.repoDir, lokiDir: o.lokiDir, provider: o.provider, issue: o.goal, brief: (out) => decomposeBrief(o.slug, o.goal, "", out, note, env, o.program), signal, untilMs: o.untilMs ?? Infinity, env, onCost: o.onCost, sessions: o.sessions, clock: o.clock });
-  const blocked = (r: Awaited<ReturnType<typeof planSession>>): WavePlan | null => {
-    if (signal.aborted) return { kind: "not_now", wave, cause: "stopped", line: "the program was stopped while the planner ran", resets: null };
-    if (r.kind && BLOCKED_KINDS.has(r.kind)) return { kind: "not_now", wave, cause: r.kind as "usage_limit" | "quota_exhausted" | "auth", line: r.limit?.line ?? `the planner session ended: ${r.kind}`, resets: r.limit?.resets ?? null };
-    if (!r.text.trim()) return { kind: "not_now", wave, cause: "no_reply", line: `the planner wrote no answer${r.kind ? ` (${r.kind})` : ""}`, resets: null };
-    return null;
-  };
-  try {
-    let r = await ask(""), b = blocked(r);
-    if (b) return b;
-    let p = parseDecomposition(r.text, env, { program: true });
-    if (!p.ok) {
-      r = await ask(p.over !== undefined ? overCapNote(p.over, env) : invalidSplitNote(p.reason)); b = blocked(r);
-      if (b) return b;
-      p = parseDecomposition(r.text, env, { program: true });
-    }
-    if (!p.ok) return { kind: "not_now", wave, cause: "refused", line: `the planner's wave was refused twice: ${oneLine(p.reason)}`, resets: null };
-    const ex: ProgramExtras = { ...(p.inventory ? { inventory: p.inventory } : {}), ...(p.goal_lines ? { goal_lines: p.goal_lines } : {}), ...(p.exclude ? { exclude: p.exclude } : {}) };
-    return p.complete ? { kind: "complete", wave, account: p.account ?? "", dropped: p.dropped ?? [], ...ex } : { kind: "wave", wave, slices: p.slices, parent: p.parent, dropped: p.dropped ?? [], ...ex };
-  } catch (e) {
-    return { kind: "not_now", wave, cause: "no_reply", line: `the planner call failed: ${oneLine(e instanceof Error ? e.message : String(e))}`, resets: null };
-  }
-}
-
 /** The one cost sum of a split: slices that ran (a SKIPPED slice never did) plus the planning sessions, from unrounded figures. `parts` counts
  *  every figure that should exist, `measured` those that do; a slice priced for some sessions only adds its known dollars to usd but stays unmeasured; usd is null when none does, never $0.00 for an unknown. */
 export function splitCost(rows: readonly SliceResult[], planUsd: readonly (number | null)[] = []): { usd: number | null; measured: number; parts: number; slices: number; planning: number } {
@@ -508,68 +378,6 @@ export function epicOutcome(rows: readonly SliceResult[], planUsd: readonly (num
   const lines = [`${labelCol("Outcome")}${outcome}`, ...(reason ? [`${labelCol("Reason")}${reason}`] : []),
     ...prLines(urls, 8 - 2 - (reason ? 1 : 0) - (combined ? 1 : 0)), ...(combined ? [`${labelCol("Combined")}${combinedText(combined)}`] : []), `${labelCol("Cost")}${splitCostText(splitCost(rows, planUsd))}`];
   return { outcome, rc: exitCodeOf(outcome, env), lines: `${lines.join("\n")}\n` };
-}
-/** Program mode: one part's row in the program record (a SliceResult plus where it sits in the program). `landed` is true only when the part's
- *  commit is in the program's target tip; a missing value is not landed. A re-scoped part stays in the account with `superseded_by`. */
-export interface ProgramPart extends SliceResult { wave: number; landed?: boolean; superseded_by?: string | null; lines?: string[]; receipt?: string | null; closing?: boolean /* a closing part (re-proves on the final tree): judged only through ProgramState.closing */ }
-/** One goal line: proven only with the receipt that proved it (proven_by); dropped only with a written reason. */
-export interface ProgramLine { id: string; text: string; state: "proven" | "open" | "dropped"; proven_by?: string | null; reason?: string | null }
-/** The sealed old-behaviour tests: their hashes, the commit they were sealed at, whether the old system could be run here, and whether the sealed
- *  versions are green on the final tree. */
-export interface ProgramOracle { files: { path: string; sha256: string }[]; sealed_commit: string | null; ran: boolean; green_on_final: boolean }
-/** The closing part: every goal line re-proved on one integrated final tree. */
-export interface ProgramClosing { id: string; outcome: string; integrated: boolean; receipt?: string | null }
-export interface ProgramState {
-  parts: readonly ProgramPart[]; // every part of every wave, the closing part's row included, superseded parts included
-  acceptance: readonly ProgramLine[];
-  oracle: ProgramOracle | null;
-  closing: ProgramClosing | null;
-  complete: boolean; // the planner answered complete
-  uncovered?: readonly string[]; // inventoried old-system files no goal line names and none excluded with a reason
-  stopped?: string | null; // why the program stopped early (no progress, the user's cap, cancelled), else null
-  nothingToCompare?: boolean; // no existing code to keep (an empty inventory): the oracle rule does not apply and the account says so
-}
-/** The program's label, with exact labels only (never a prefix: "VERIFIED (not merged)" is not VERIFIED). VERIFIED needs all of: at least one
- *  part, every part VERIFIED and landed or superseded by a VERIFIED landed successor holding every goal line it held, at least one goal line, every
- *  line proven by a receipt and none open or dropped, no uncovered inventory file, the oracle sealed, run and green on the final tree (unless
- *  nothingToCompare: no existing code to keep), the closing part exactly VERIFIED or ALREADY_SATISFIED (a re-prove that changes nothing seals the
- *  latter) on one integrated tree, the planner's complete, and no early stop. The closing part's own row is judged only as the closing part. FAILED: nothing was proven (no VERIFIED landed part and no
- *  proven line). PARTIAL: the rest. `caps` lists every reason it is not VERIFIED; `account` lists every part that is not VERIFIED and landed, with its
- *  receipt path. Cost uses splitCost over every part (superseded ones ran too). */
-export function programOutcome(s: ProgramState, planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env): { outcome: "VERIFIED" | "PARTIAL" | "FAILED"; rc: number; caps: string[]; account: string[]; lines: string } {
-  const byId = new Map(s.parts.map((p) => [p.id, p]));
-  const verified = (p: ProgramPart): boolean => p.outcome === "VERIFIED" && p.landed === true;
-  const satisfied = (p: ProgramPart, seen: Set<string> = new Set()): boolean => {
-    if (verified(p)) return true;
-    if (!p.superseded_by || seen.has(p.id)) return false;
-    seen.add(p.id);
-    const next = byId.get(p.superseded_by);
-    return !!next && satisfied(next, seen) && (p.lines ?? []).every((l) => (next.lines ?? []).includes(l));
-  };
-  const caps: string[] = [];
-  if (s.parts.length === 0) caps.push("no part ran");
-  for (const p of s.parts) if (!p.closing && p.id !== s.closing?.id && !satisfied(p)) caps.push(`part ${p.id}: ${oneLine(p.outcome)}${p.outcome === "VERIFIED" ? " but not landed" : ""}${p.superseded_by ? `, superseded by ${p.superseded_by} without a VERIFIED successor holding its lines` : ""}`);
-  if (s.acceptance.length === 0) caps.push("no goal line was recorded");
-  for (const l of s.acceptance) {
-    if (l.state === "dropped") caps.push(`goal line ${l.id} dropped${l.reason ? `: ${oneLine(l.reason)}` : " with no reason"}`);
-    else if (l.state !== "proven" || !l.proven_by) caps.push(`goal line ${l.id} is open`);
-  }
-  if ((s.uncovered ?? []).length) caps.push(`${s.uncovered!.length} inventoried file${s.uncovered!.length === 1 ? " is" : "s are"} named by no goal line`);
-  if (s.nothingToCompare === true) { /* a new build with nothing to preserve: judged on its goal lines on the final tree */ }
-  else if (!s.oracle || s.oracle.files.length === 0 || !s.oracle.sealed_commit) caps.push("old behaviour was not sealed");
-  else if (!s.oracle.ran) caps.push("behaviour not compared (the old system could not be run here)");
-  else if (!s.oracle.green_on_final) caps.push("the sealed old-behaviour tests are not green on the final tree");
-  if (!s.closing) caps.push("no closing part re-proved the goal on one integrated tree");
-  else if ((s.closing.outcome !== "VERIFIED" && s.closing.outcome !== "ALREADY_SATISFIED") || !s.closing.integrated) caps.push(`closing part ${s.closing.id}: ${oneLine(s.closing.outcome)}${s.closing.integrated ? "" : ", not on one integrated tree"}`);
-  if (!s.complete) caps.push("the planner has not answered complete");
-  if (s.stopped) caps.push(`stopped: ${oneLine(s.stopped)}`);
-  const proven = s.parts.some(verified) || s.acceptance.some((l) => l.state === "proven" && !!l.proven_by);
-  const outcome = caps.length === 0 ? "VERIFIED" : proven ? "PARTIAL" : "FAILED";
-  const account = s.parts.filter((p) => !p.closing && p.id !== s.closing?.id && !verified(p)).map((p) => `${p.id} (wave ${p.wave}): ${oneLine(p.outcome)}${p.superseded_by ? `, superseded by ${p.superseded_by}` : ""}, receipt ${p.receipt ?? "none"}`);
-  const urls = [...new Set(s.parts.filter((p) => p.pr).map((p) => p.pr!))];
-  const reason = caps.length ? `${caps[0]}${caps.length > 1 ? ` (+${caps.length - 1} more)` : ""}` : null;
-  const lines = [`${labelCol("Outcome")}${outcome}`, ...(reason ? [`${labelCol("Reason")}${reason}`] : []), ...prLines(urls, 8 - 2 - (reason ? 1 : 0)), `${labelCol("Cost")}${splitCostText(splitCost(s.parts, planUsd))}`];
-  return { outcome, rc: exitCodeOf(outcome, env), caps, account, lines: `${lines.join("\n")}\n` };
 }
 /** ONE-PR: the one Combined line: how many slices the issue's PR holds, and why any slice fell back to its own PR. */
 export function combinedText(c: CombinedSummary): string {
