@@ -7,6 +7,7 @@ import { CHANGE_EVENT_REQUIRED, CHANGE_ID_RE, CHANGE_STREAM_PREFIX, STANDARDS_EV
 import type { ChangeEventDataOf, ChangeLinkedData, ChangeEventType, EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { clipWords, firstSentence } from "../util/term_width.ts";
+import { withStoppedEdits } from "../e10ext/preexisting_dirty.ts";
 
 const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null && !Array.isArray(x);
 const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
@@ -216,6 +217,8 @@ export function fold(events: EventEnvelope[]): Folded {
     }
   }
   f.cost.usd = costUsdOf(events);
+  const intake = f.stages["intake"];
+  if (intake?.type === "stage.completed") f.stages["intake"] = { ...intake, data: withStoppedEdits(intake.data, events) }; // #353: a person's edits made while the run was stopped are theirs
   return f;
 }
 
