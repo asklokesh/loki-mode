@@ -55,7 +55,7 @@ These 38 are the settings Loki supports. The code reads 1227 `LOKI_` names in al
 | --- | --- | --- | --- |
 | `LOKI_CONTROL` | - | on | Set to 0 to turn the Control Plane off: runs are not shipped to it and loki control starts nothing. |
 | `LOKI_CONTROL_TOKEN` | - | the Hub makes one and keeps it in ~/.loki/control/token | The token every call to the Hub carries, and the one a Hub that is not on loopback requires. Never printed. |
-| `LOKI_ACTOR` | - | the account whose token file it is, or owner under LOKI_CONTROL_TOKEN | The name your actions in the Hub are recorded under. Set it where the Hub starts (docs/authentication.md). |
+| `LOKI_ACTOR` | - | the account whose token file it is, or service:hub-token under LOKI_CONTROL_TOKEN | The name your actions in the Hub are recorded under. Set it where the Hub starts (docs/authentication.md). |
 | `LOKI_CONTROL_DB` | `--db` | ~/.loki/control/control.db | Where the Hub keeps its data: a SQLite file for one person, or postgres://user@host/database for a team, which several Hubs and runners write to at once (the password can stay in PGPASSWORD or ~/.pgpass). |
 | `LOKI_TENANCY` | - | on | Set to 0 to turn organisations, roles and scoped tokens off: only the owner token is then answered (docs/authentication.md). |
 
