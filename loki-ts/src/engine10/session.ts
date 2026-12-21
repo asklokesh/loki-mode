@@ -363,6 +363,16 @@ function parseMarkers(stdout: string): SessionMarkers {
   const conflictMatch = /^\W*LOKI_SPEC_CONFLICT:\s*(.+)$/m.exec(stdout);
   return routerMarkers(stdout, { done: !doneMatch && !conflictMatch, alreadyDone: doneMatch ? doneMatch[1]!.trim() : null, specConflict: conflictMatch ? conflictMatch[1]!.trim() : null, finishLine: finishLineOf(stdout) });
 }
+/** The models that answered a session, as its result-cost file has them (the stream's own messages); [] when the agent does not say. model on the same
+ *  event is the one that was asked for: the provider can answer with another (a refusal or a safeguard moves a request to an older model). */
+export function answeredBy(costFile: string): string[] {
+  try {
+    const by = (JSON.parse(readFileSync(costFile, "utf8")) as { answered_by?: unknown }).answered_by;
+    return Array.isArray(by) ? by.filter((m): m is string => typeof m === "string") : [];
+  } catch {
+    return [];
+  }
+}
 const lastStageEnd = new WeakMap<SessionRunnerConfig, Map<string, number>>(); // per run: runner config -> stage -> last session end (epoch ms)
 /** Efficiency record plus cost event for one session; a run in another cwd (wall's temp dir) has its result-cost file copied into lokiRoot first, so seal can price it after that dir is gone. */
 export function recordCost(cfg: SessionRunnerConfig, opts: SessionRunOptions, status: string, durationS: number, outText = ""): void {
@@ -391,7 +401,7 @@ export function recordCost(cfg: SessionRunnerConfig, opts: SessionRunOptions, st
   const ambiguous = c.records?.resume === "ambiguous"; // FIX-RESUME: this resumed session's total may include its predecessor, so its figures are not emitted (NOT RECORDED), never summed on trust
   const unmeasured = tokensUnmeasured(c); // the predicate writeEfficiencyRecord shares: a session without usage emits no token keys, so the control plane never reads a missing session as 0
   cfg.emit?.("cost", opts.stage, {
-    session_id: opts.iterationId, model, usd: c.usd, duration_ms: Math.round(durationS * 1000), ...(ambiguous ? { resume: "ambiguous" } : {}), ...(unmeasured ? {} : { input_tokens: c.input_tokens, output_tokens: c.output_tokens,
+    session_id: opts.iterationId, model, ...(answeredBy(dest).length > 0 ? { answered_by: answeredBy(dest) } : {}), usd: c.usd, duration_ms: Math.round(durationS * 1000), ...(ambiguous ? { resume: "ambiguous" } : {}), ...(unmeasured ? {} : { input_tokens: c.input_tokens, output_tokens: c.output_tokens,
     cache_read_tokens: c.cache_read_tokens, cache_creation_tokens: c.cache_creation_tokens }), ...(pparts ? { prefix_sha: prefixSha(pparts), prefix_parts: pparts } : {}), source: c.unmetered ? UNMETERED : c.source || "not measured", ...(pcost?.estimated ? { estimated: true, cost_basis: pcost.cost_basis } : {}), ...(pcost?.unmeasured_reason ? { unmeasured_reason: pcost.unmeasured_reason, cost_basis: pcost.cost_basis } : {}), ...(effort ? { effort } : {}), ...routedCostFields(dest),
   });
 }

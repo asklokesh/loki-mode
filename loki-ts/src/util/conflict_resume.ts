@@ -1,7 +1,7 @@
 // FC-19: a LOKI_SPEC_CONFLICT from implement gets exactly one resume with a correction before it is believed. No wording of the model's reason is
 // inspected (L0): the model itself says whether its conflict was only about Loki's own rules or about the task.
 import { defaultBudgetsOn, noProgressRounds } from "../engine10/types.ts";
-import { roleModel, specificPin } from "./claude_model.ts";
+import { resolveClaudeModel, roleModel, specificPin } from "./claude_model.ts";
 import { isOff } from "../council/role_agents.ts";
 import { consultCallFor, neverStopBrief } from "../features/opus_consult.ts";
 import { createHash } from "node:crypto";
@@ -121,7 +121,7 @@ export async function questionCard(ctx: RunContext, task: string, reason: string
   if (signal?.aborted) return null;
   if (!questionCallOverride && ctx.provider !== "claude") return null; // opencode on any model: the first-sentence fallback (this call runs on the Claude route only)
   try {
-    const call = questionCallOverride ?? ((sys: string, p: string) => consultCallFor(roleModel("helper") || "claude-haiku-5-5", join(ctx.repoDir, ".loki"), process.env, 30_000, { maxTokens: 400, thinking: "off", role: "helper" })(sys, p, "question-card"));
+    const call = questionCallOverride ?? ((sys: string, p: string) => consultCallFor(roleModel("helper") || resolveClaudeModel("haiku"), join(ctx.repoDir, ".loki"), process.env, 30_000, { maxTokens: 400, thinking: "off", role: "helper" })(sys, p, "question-card"));
     const prompt = [QUESTION_HEAD, `The task:\n${task.slice(0, 3000)}`, `The agent stopped and asked:\n${reason.slice(0, 2000)}`, `The end of its last message:\n${reply.slice(-1500)}`].join("\n\n");
     const r = await Promise.race([call(QUESTION_SYSTEM, prompt), new Promise<{ text: null }>((res) => setTimeout(() => res({ text: null }), 30_000).unref?.())]);
     return parseQuestionCard(r.text);
@@ -768,7 +768,7 @@ export function __setRemedyCheckForTests(c: typeof remedyCallOverride): void { r
 /** check: "unparsed" when an answer arrived without a verdict, "failed" when no answer arrived (call: the call outcome, retries already done by the shared tool-less path). */
 export interface RemedyRecord { check: "implemented" | "missing" | "unparsed" | "failed"; usd: number | null; resumed: boolean; call?: string }
 export async function resumeForRemedy(ctx: RunContext, first: SessionRunOptions, firstSession: SessionResult, remedy: string, diff: string, env: NodeJS.ProcessEnv = process.env): Promise<{ session: SessionResult; iterationIds: string[]; record: RemedyRecord }> {
-  const call = remedyCallOverride ?? ((s: string, p: string) => consultCallFor(env.LOKI_E10_RANKED_REMEDY_MODEL || roleModel("helper", env) || "claude-haiku-5-5", join(ctx.repoDir, ".loki"), env, 60_000, { maxTokens: REMEDY_MAX_TOKENS, thinking: "off", role: "helper" })(s, p, "ranked-remedy-check"));
+  const call = remedyCallOverride ?? ((s: string, p: string) => consultCallFor(env.LOKI_E10_RANKED_REMEDY_MODEL || roleModel("helper", env) || resolveClaudeModel("haiku"), join(ctx.repoDir, ".loki"), env, 60_000, { maxTokens: REMEDY_MAX_TOKENS, thinking: "off", role: "helper" })(s, p, "ranked-remedy-check"));
   // T201: the shared tool-less path (runner/sdk_invoker.ts) retries only transient failures, with backoff; a reply over the output cap comes back truncated (no text).
   let r: { text: string | null; usd: number | null; outcome: string };
   try { r = await call(REMEDY_CHECK_SYSTEM, remedyCheckPrompt(remedy, diff)); } catch { r = { text: null, usd: null, outcome: "transport" }; }

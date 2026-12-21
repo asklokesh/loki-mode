@@ -21,6 +21,10 @@ bun loki-ts/scripts/conformance.ts --adapter all --write          # stand-in mod
 bun loki-ts/scripts/conformance.ts --adapter all --real --write   # release only: spends a few dollars a model
 ```
 
+When a new model ships, add its row to `providers/model_catalog.json` and its price to `loki-ts/data/model-pricing.json`, then move
+`cli_aliases` to it. Helpers follow. `label_models` in the same catalog names the models the label calls run on (line check, judge,
+reviewer, test writer, proof writer). It does not move with the aliases: change it only after a calibration run on the new model.
+
 An adapter reads "full" only when every case passed, the real-model ones included; otherwise "limited",
 with the missing capabilities and cases named.
 

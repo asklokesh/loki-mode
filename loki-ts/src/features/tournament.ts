@@ -11,7 +11,7 @@
 //   - Incumbent-safe selection: the agent's check-passing tree is displaced only by a challenger that regresses no spec case the
 //     agent passes, wins at least `margin` anchored (or margin + 1) consistent verdicts and loses none.
 //   - Calls go through sdk_invoker toolLessCall (no tools, thinking off, priced into the run ledger and the dollar cap).
-import { noteRoleModel, roleModel } from "../util/claude_model.ts";
+import { noteRoleModel, resolveClaudeModel, roleModel } from "../util/claude_model.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { plainTestEnv, spawnGroupSync, stripAnsi } from "../util/check_result.ts";
@@ -33,7 +33,7 @@ export const TOURNAMENT_INPUT_FILE = "tournament-input.json"; // <runDir>/, writ
 const posInt = (v: string | undefined, d: number): number => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : d; };
 export const tournamentMaxLines = (env: NodeJS.ProcessEnv = process.env): number => posInt(env.LOKI_E10_TOURNAMENT_MAX_LINES, 60);
 export const tournamentMargin = (env: NodeJS.ProcessEnv = process.env): number => posInt(env.LOKI_E10_TOURNAMENT_MARGIN, 1);
-export const tournamentModel = (env: NodeJS.ProcessEnv = process.env): string => env.LOKI_E10_TOURNAMENT_MODEL || "claude-haiku-5-5";
+export const tournamentModel = (env: NodeJS.ProcessEnv = process.env): string => env.LOKI_E10_TOURNAMENT_MODEL || resolveClaudeModel("haiku");
 
 export interface Usage { costUsd: number }
 /** One tool-less single-turn completion. `tag` names the call (candidates, diffprobe, judge) for the ledger phase and for stubs. */

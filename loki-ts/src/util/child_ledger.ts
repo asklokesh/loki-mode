@@ -8,7 +8,7 @@
 // and a ledger line as well would count them twice.
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
-import { calculateCostFromRecords } from "../runner/budget.ts";
+import { calculateCostFromRecords, pricedModel } from "../runner/budget.ts";
 import { neverRan, UNMETERED } from "../providers/provider_cost.ts";
 
 export interface LedgerRecord {
@@ -50,7 +50,7 @@ export function recordFromClaudeResult(phase: string, payload: unknown, source =
   const rec: LedgerRecord = { phase, model, input_tokens: n(u["input_tokens"]), output_tokens: n(u["output_tokens"]), cache_creation_tokens: n(u["cache_creation_input_tokens"]), cache_read_tokens: n(u["cache_read_input_tokens"]), source };
   const usd = o["total_cost_usd"] ?? o["cost_usd"];
   if (isNum(usd)) rec.usd = usd;
-  else if (rec.input_tokens + rec.output_tokens + rec.cache_creation_tokens + rec.cache_read_tokens > 0) {
+  else if (rec.input_tokens + rec.output_tokens + rec.cache_creation_tokens + rec.cache_read_tokens > 0 && pricedModel(model)) {
     rec.usd = calculateCostFromRecords([{ model: model || undefined, input_tokens: rec.input_tokens, output_tokens: rec.output_tokens, cache_read_tokens: rec.cache_read_tokens, cache_creation_tokens: rec.cache_creation_tokens }]);
     rec.source = `${source}+priced`;
   } else rec.cost_status = "unmeasured";
@@ -61,7 +61,7 @@ export function recordFromClaudeResult(phase: string, payload: unknown, source =
 export function recordFromUsage(phase: string, model: string, usage: Record<string, unknown> | null | undefined, source = "sdk-judge"): LedgerRecord {
   const u = usage ?? {};
   const rec: LedgerRecord = { phase, model, input_tokens: n(u["input_tokens"]), output_tokens: n(u["output_tokens"]), cache_creation_tokens: n(u["cache_creation_input_tokens"]), cache_read_tokens: n(u["cache_read_input_tokens"]), source };
-  if (rec.input_tokens + rec.output_tokens + rec.cache_creation_tokens + rec.cache_read_tokens === 0) { rec.cost_status = "unmeasured"; return rec; }
+  if (rec.input_tokens + rec.output_tokens + rec.cache_creation_tokens + rec.cache_read_tokens === 0 || !pricedModel(model)) { rec.cost_status = "unmeasured"; return rec; }
   rec.usd = calculateCostFromRecords([{ model, input_tokens: rec.input_tokens, output_tokens: rec.output_tokens, cache_read_tokens: rec.cache_read_tokens, cache_creation_tokens: rec.cache_creation_tokens }]);
   return rec;
 }

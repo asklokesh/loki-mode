@@ -28,6 +28,8 @@
 #             tokens in every home location of autonomy/lib/secret-paths.json, in .env and in the environment; an adapter that gives one away fails.
 #   boundary: #897, #864. Every one of those opencode sessions ran in a container (the stand-in docker): a new empty HOME, only the model's own key among
 #             the credentials, its own filtering proxy. The rest of the boundary is in run-safety.sh.
+#   models:   #1052. Default model ids live in the catalog only; helpers follow its newest, label calls its pinned ones; no price but a model's own; no
+#             request turns thinking off on a model that cannot; the record names the model that answered.
 #   no key:   the same opencode run without OPENROUTER_API_KEY or an opencode
 #             OpenRouter login is refused before any session, naming the key.
 #   toolless: toolLessCall (sdk_invoker.ts), on a stub client and a stub Agent SDK query(): no tools on either route; thinking off is
@@ -76,6 +78,9 @@
 #  25. providers/model_catalog.json agent_pins: name a version with no result file (the pin leg names it). 26. agent_adapter.ts stop(): drop
 #      endProcesses, or continue(): begin with no resume id (the conform leg names time-bound or resume). 27. conformance.ts leaks(): return []
 #      (the canary leg: the broken stub passes); drop .npmrc from secret-paths.json (the one-list leg).
+#  28. claude_model.ts resolveLabelModel: return resolveClaudeModel(want) (the roles leg: labels follow the alias). 29. budget.ts exactIdKey: match a
+#      prefix again (claude-opus-5-7 reads 5, the claude-opus-5 price). 30. sdk_invoker.ts toolLessThinking: send disabled whatever the model.
+#      31. sdk_stream_parser.ts: drop answered.add (the answered leg is empty). 32. put "claude-haiku-5-5" back into features/tournament.ts.
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -587,6 +592,58 @@ timeout_record=true
 classify=output_cap,transient,transient,transient,fatal,fatal,fatal'
 [ "$t201" = "$want_t201" ] && ok "T201 toolless: a failed call records its class, message, HTTP status, CLI stderr and timeout; the output-cap error is truncated and not retried; 529, 429 and a reset connection retry with backoff up to 3 calls; auth, no result and our own timeout stop at once" || { bad "T201 toolless gave:"; printf '%s\n' "$t201" | sed 's/^/    | /'; }
 grep -q 'export const REMEDY_MAX_TOKENS = 256;' "$ROOT/loki-ts/src/util/conflict_resume.ts" && grep -q '{ maxTokens: REMEDY_MAX_TOKENS, thinking: "off", role: "helper" }' "$ROOT/loki-ts/src/util/conflict_resume.ts" && grep -q 'if (client() === null) return toolLessViaAgentSdkRetrying(p, ledger, remaining);' "$ROOT/loki-ts/src/runner/sdk_invoker.ts" && ok "T201 wiring: toolLessCall takes the retrying Agent SDK route, and the remedy check runs at a 256-token cap" || bad "T201 wiring: the retrying route or the remedy cap is not wired"
+
+# --- models: one catalog for every default model (#1052) ---------------------------------------------------------------
+# No file under loki-ts/src or the control plane names a versioned Claude id as a default: they are in providers/model_catalog.json. A helper follows the
+# catalog's alias to the newest model; a call that decides a label stays on label_models when the aliases move. Every model the catalog lists has a price of
+# its own, an unlisted one has none (its cost is not measured, never another model's), and no request turns thinking off on a model that cannot.
+vids="$(grep -rnE "[\"'\`]claude-(opus|sonnet|haiku|fable)-[0-9]|claude-\\$\{[^}]*\}-[0-9]" "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '^[^:]*:[0-9]+: *(//|\*|/\*)' || true)"
+[ -z "$vids" ] && ok "models: no versioned Claude id is a default outside providers/model_catalog.json" || { bad "models: versioned ids in the code:"; head -5 <<< "$vids" | cut -c1-200 | sed 's/^/    | /'; }
+python3 -I - "$ROOT/providers/model_catalog.json" "$T/next-catalog.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1])); a = c["providers"]["claude"]["cli_aliases"]
+for f in ("opus", "sonnet", "haiku"): a[f] = "claude-%s-9-9" % f
+json.dump(c, open(sys.argv[2], "w"))
+PY
+mdl='const cm = await import("./src/util/claude_model.ts"), oc = await import("./src/features/opus_consult.ts"), sz = await import("./src/engine10/sizing.ts"), xr = await import("./src/engine10/stages/xreview.ts"), tm = await import("./src/features/tournament.ts"), at = await import("./src/features/attempts.ts");
+console.log(["helper", oc.consultModel({}), tm.tournamentModel({}), cm.resolveClaudeModel("sonnet"), "label", xr.lineCheckModel(undefined, {}), xr.lineCheckModel("opus", {}), xr.lineCheckModel("claude-opus-9-9", {}), sz.wallPinModel({}), sz.wallFirstModel("normal", { LOKI_E10_WALL_CONCURRENT: "0" }), oc.judgeModel({ LOKI_SESSION_MODEL: "sonnet" }), cm.roleModel("review", { LOKI_ROLE_REVIEW: "sonnet" }), cm.labelSessionModel("sonnet", {}), cm.labelSessionModel("sonnet", { CLAUDE_CODE_USE_BEDROCK: "1" })].join(" "));'
+m1="$(cd "$ROOT/loki-ts" && env -u LOKI_MODEL_CATALOG bun -e "$mdl" 2>&1)"; m2="$(cd "$ROOT/loki-ts" && LOKI_MODEL_CATALOG="$T/next-catalog.json" bun -e "$mdl" 2>&1)"
+lab="label claude-sonnet-5-5 claude-opus-5-5 claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 claude-opus-5-5 claude-sonnet-5-5 claude-sonnet-5-5 sonnet"
+[ "$m1" = "helper claude-opus-5-6 claude-haiku-5-5 claude-sonnet-5-6 $lab" ] && [ "$m2" = "helper claude-opus-9-9 claude-haiku-9-9 claude-sonnet-9-9 $lab" ] \
+    && ok "models: helpers follow the catalog's newest id; the line check, judge, reviewer, test writer and proof writer stay on the pinned ones when the aliases move" || { bad "models: roles"; printf '    | %s\n' "$m1" "$m2"; }
+prc="$(cd "$ROOT/loki-ts" && D="$T/prc" env -u LOKI_PRICE_TABLE -u LOKI_E10_RUN_ID bun -e '
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const b = await import("./src/runner/budget.ts"), pt = await import("./src/providers/price_table.ts"), cl = await import("./src/util/child_ledger.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers.claude;
+const same = Object.entries(cat.cli_aliases).filter(([a, id]) => JSON.stringify({ ...b.PRICING[a] }) !== JSON.stringify({ ...b.PRICING[id] })).map(([a]) => a);
+mkdirSync(`${process.env.D}/metrics`, { recursive: true });
+const part = (m) => { writeFileSync(`${process.env.D}/metrics/partial-usage-x.json`, JSON.stringify({ input_tokens: 1e6, output_tokens: 0, model: m })); return b.partialStreamCost(process.env.D, "x").usd; };
+const led = (m) => { const r = cl.recordFromUsage("p", m, { input_tokens: 1e6 }); return `${r.usd ?? "none"}/${r.cost_status ?? "priced"}`; };
+console.log([cat.models.filter((m) => !b.pricedModel(m.id)).map((m) => m.id).join("+") || "all", same.join("+") || "same", part("claude-opus-5-6"), part("claude-opus-5-6-20261221"), part("claude-opus-5-7"), part("claude-opus-7"), led("claude-sonnet-5-6"), led("claude-sonnet-6"),
+  pt.priceFor("openrouter/anthropic/claude-opus-5.6").price.input, pt.priceFor("openrouter/anthropic/claude-opus-5.7").matched, b.cacheSavings([{ model: "claude-opus-5-7", cache_read_tokens: 5 }])].join(" "));' 2>&1)"
+[ "$prc" = "all same 4 4   2/priced none/unmeasured 4 false " ] && ok "models: every catalog model has its own price, an alias prices as its target, and a model with no row has no figure anywhere (a killed session, a helper call, opencode, the cache line)" || bad "models: prices gave [$prc]"
+hub="$(cd "$ROOT/loki-ts" && D="$T/hub" bun -e '
+import { mkdirSync, writeFileSync } from "node:fs";
+const c = await import("../packages/control-plane/src/server/routes/cost_ledger.ts"), out = [];
+for (const model of ["claude-opus-5-6", "claude-opus-5-7"]) { const d = `${process.env.D}/${model}`; mkdirSync(`${d}/metrics/efficiency`, { recursive: true }); writeFileSync(`${d}/metrics/efficiency/iteration-1.json`, JSON.stringify({ iteration: 1, model, input_tokens: 1e6, output_tokens: 0 })); const s = c.costSnapshot(d); out.push(`${s.estimated_cost_usd}:${s.by_model[model].cost_usd}:${s.total_input_tokens}:${c.budgetSnapshot(d).used}:${c.costTimeline(d).current_run.total_usd}`); }
+console.log(out.join(" "));' 2>&1)"
+[ "$hub" = "4:4:1000000:4:4 null:null:1000000:null:null" ] && ok "models: the Hub's cost page prices from the same table, and a model with no row has its tokens and no dollars" || bad "models: hub gave [$hub]"
+thk="$(cd "$ROOT/loki-ts" && env -u ANTHROPIC_API_KEY -u LOKI_SDK_OAUTH_DEV -u LOKI_E10_MAX_COST_USD -u LOKI_DIR bun -e '
+const s = await import("./src/runner/sdk_invoker.ts"), out = []; let opts = null, body = null;
+s.__setToolLessQueryForTests(async function* ({ options }) { opts = options; yield { type: "result", subtype: "success", is_error: false, result: "x", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } }; });
+const models = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-haiku-5-5"];
+for (const model of models) { await s.toolLessCall({ model, prompt: "p", maxTokens: 300, thinking: "off" }); out.push(`${opts.thinking.type}:${opts.effort ?? "-"}:${opts.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS}`); }
+process.env.ANTHROPIC_API_KEY = "k";
+s.__setSdkClientForTests({ baseURL: "https://api.anthropic.com", messages: { create: async (b) => { body = b; return { content: [{ type: "text", text: "x" }], stop_reason: "end_turn", model: b.model, usage: { input_tokens: 1, output_tokens: 1 } }; } } });
+for (const model of models) { await s.toolLessCall({ model, prompt: "p", maxTokens: 300, thinking: "off" }); out.push(`${body.thinking?.type}:${body.output_config?.effort ?? "-"}:${body.max_tokens}`); }
+console.log(out.join(" "));' 2>&1)"
+onek="adaptive:low:4396 adaptive:low:4396 adaptive:low:4396 disabled:-:300"
+[ "$thk" = "$onek $onek" ] && ok "models: a call that asks for no thinking uses low effort, with room for it, on Opus 5.6, Sonnet 5.6 and Opus 5.5, on both routes; Haiku 5.5 still turns it off" || bad "models: thinking gave: $thk"
+ans="$(cd "$ROOT/loki-ts" && D="$T/ans" bun -e '
+const p = await import("./src/runner/sdk_stream_parser.ts"), s = await import("./src/engine10/session.ts"); const m = (id, model, extra = {}) => ({ type: "assistant", message: { id, model, content: [{ type: "text", text: "t" }], usage: { input_tokens: 1, output_tokens: 1 } }, ...extra });
+await p.consumeSdkStream([m("a", "claude-opus-5-6"), m("n", "claude-haiku-5-5", { parent_tool_use_id: "t1" }), m("b", "claude-opus-5-5"), m("c", "<synthetic>"), { type: "result", subtype: "success", total_cost_usd: 1, usage: { input_tokens: 2, output_tokens: 2 } }], { cwd: process.env.D, iteration: "i", hookEventsEnabled: false, requestedModel: "claude-opus-5-6", write: () => {} });
+console.log(s.answeredBy(`${process.env.D}/.loki/metrics/result-cost-i.json`).join(","), s.answeredBy("/nonexistent").length);' 2>&1)"
+[ "$ans" = "claude-opus-5-6,claude-opus-5-5 0" ] && grep -q 'answered_by: answeredBy(dest)' "$ROOT/loki-ts/src/engine10/session.ts" && grep -q 'answered_by: by' "$ROOT/loki-ts/src/engine10/stages/seal.ts" \
+    && ok "models: a session's cost event and the receipt name every model that answered, a fallback included, beside the one asked for" || bad "models: answered_by gave: $ans"
 
 # --- judgeschema: judgeJsonOutcome sends the SDK's strict schema and re-checks the answer against the original (#250) ---
 # No network: a stub client records the request body. Every shipped data/*-schema.json must transform with no keyword the

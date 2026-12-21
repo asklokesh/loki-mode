@@ -931,7 +931,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...(vLift.length > 0 ? { could_not_run: vLift } : {}),
       ...(ownP ? { own_proof: ((m) => ({ ok: m.ok, steps: m.steps.slice(0, 20), seconds: ownP.seconds, checks_control: ownP.checks_control, checks_without: ownP.checks_without, ...(ownP.built ? { built: true as const } : {}), ...(m.why ? { why: m.why } : {}), ...(ownP.by_item ? { by_item: ownP.by_item } : {}), ...(m.without_checks?.length ? { without_checks: m.without_checks } : {}), ...(m.before?.length ? { before: m.before } : {}),
         ...(ownP.hidden_start ? { hidden_start: ownP.hidden_start } : {}) /* HIDDEN-START (#742): how many steps it took out of the count; the step text it was read from is never on the receipt */ }))(maskOwnProof(ownP)) } : {}), ...(sealSteps.some((s) => s.seconds >= 1 || s.reused) ? { seal_steps: sealSteps.filter((s) => s.seconds >= 1 || s.reused) } : {}), // OWN-PROOF: Loki's run of the proof script in a copy of the checkout without the change
-      run_id: ctx.runId, ran_under: ranUnder(ctx.repoDir, ctx.provider, process.env, ctx.model),
+      run_id: ctx.runId, ran_under: { ...ranUnder(ctx.repoDir, ctx.provider, process.env, ctx.model), ...((by) => (by.length > 0 ? { answered_by: by } : {}))([...new Set(readEvents(eventsPath).flatMap((e) => (e.type === "cost" && Array.isArray(e.data["answered_by"]) ? (e.data["answered_by"] as string[]) : [])))]) },
       task: { source: source === "issue" ? "issue" : "text", sha256: str(o.intake?.task_sha256) ?? "" },
       repo: repo ?? "",
       base_sha: ctx.baseSha,

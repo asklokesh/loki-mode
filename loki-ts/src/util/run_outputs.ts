@@ -641,6 +641,8 @@ export function policyFile(repoDir: string, env: NodeJS.ProcessEnv = process.env
 export interface RanUnder { actor: string | null; actor_proof: Actor["proof"]; policy_revision: string | null; policy: string; isolation: string; network: string; push: string;
   /** #898: what built the run and where its code was sent. isolation_tier is `isolation` under the name the statement uses; endpoint is a host, or "unknown". */
   adapter: string; adapter_version: string; model: string; endpoint: string; isolation_tier: string; label_definition_version: number;
+  /** The models that answered the run's sessions (their cost events' answered_by); on the receipt only, and absent when no agent said. */
+  answered_by?: string[];
   budget?: "unmetered" /* only budget_cap.ts budgetStart sets it (LOKI_BUDGET_OFFLINE=1) */ }
 export function ranUnder(repoDir: string, provider: string, env: NodeJS.ProcessEnv = process.env, model = "unknown"): RanUnder {
   const pf = policyFile(repoDir, env);
