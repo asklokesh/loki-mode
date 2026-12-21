@@ -118,8 +118,8 @@ export function unenforceableNote(provider: string, capUsd: number): string | nu
 }
 
 // B3 BUDGETS AS POLICY. budgetStart is called once, at the one place engine10 starts a run and resolves the per-run cap (engine10/supervisor.ts
-// main, on the resolveCap line), before any build session exists. With no policies file that mentions budgets it returns null having read only
-// those files (no node process, no request, no output). Otherwise: src/policies/check.js --budget-plan lists the budgets that may apply, the
+// main, on the resolveCap line), before any build session exists. With no policies file that mentions budgets nothing is read but those files
+// (no node process, no output) and only the admin's cap is asked for (adminCapStart). Otherwise: src/policies/check.js --budget-plan lists the budgets that may apply, the
 // period usage of each is read from the Control Plane (GET /v1/cost/usage, owner token LOKI_CONTROL_TOKEN), and check.js decides the spend
 // action with that usage and records the decision (LOKI_POLICY_RECORD=1, .loki/policy/events.jsonl). A deny stops the start with the reason
 // (exit 3). An allow lowers the per-run cap to the smallest dollar headroom left (cents, floored, at least 0.01); running work is never killed.
