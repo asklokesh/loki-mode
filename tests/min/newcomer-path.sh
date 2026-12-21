@@ -25,6 +25,7 @@
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. skills/fixtures/demo-receipt/pubkey.jwk replaced with {}: the tour stops printing VERIFIED.
+#   26. loki-ts/src/runner/agent_fetch.ts: drop --ignore-scripts from the npm ci argv, or leave a failed fetch's .part folder, or fetch again when a copy is there: the L901 checks fail.
 #   2. loki-ts/src/commands/doctor.ts claudeSdkReady returns false: the key-only preflight, doctor
 #      and run checks fail (no_provider).
 #   3. loki-ts/src/engine10/preflight.ts keeps only the first blocker: the L035 list checks fail.
@@ -176,6 +177,40 @@ grep -q 'gh auth login' "$ROOT/README.md" && grep -q 'gh auth login' "$ROOT/docs
 out="$(cd "$T" && "${doc_env[@]}" bash "$ROOT/bin/loki" doctor 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "L050 loki doctor exits 0 with only a key, no python3, no jq" || { bad "loki doctor exited $rc on a key-only host"; printf '%s\n' "$out" | grep -E 'FAIL|^  - ' | sed 's/^/    | /'; }
 has "L034 loki doctor names loki \"<goal>\" on the bundled SDK" "$out" 'loki "<goal>" needs no separate CLI'
+
+# #901: the agent binary is not in the install; the API-key path fetches it once on first use. The network is a stub npm on PATH (it writes the platform binary where
+# `npm ci --prefix` would), so nothing is downloaded; the real npm call is the same argv. A key-only host with no binary installed and npm on PATH is ready, one with no npm is not.
+FB="$T/fetch-bin"; mkdir -p "$FB"
+cat > "$FB/npm" <<'NPM'
+#!/bin/sh
+[ "$1" = "--version" ] && { echo 10.0.0; exit 0; }
+echo "$@" >> "$FETCH_LOG"
+[ -n "$FETCH_OFFLINE" ] && exit 1
+prefix=""; while [ $# -gt 0 ]; do [ "$1" = "--prefix" ] && prefix="$2"; shift; done
+d="$prefix/node_modules/@anthropic-ai/claude-agent-sdk-stubplat"; mkdir -p "$d"; printf '#!/bin/sh\nexit 0\n' > "$d/claude"; chmod +x "$d/claude"
+exit 0
+NPM
+chmod +x "$FB/npm"
+FH="$T/fetch-home"; mkdir -p "$FH"; FLOG="$T/fetch.log"; : > "$FLOG"
+fe=(env -i HOME="$FH" PATH="$FB:$BARE" TERM=dumb CI=true LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 FETCH_LOG="$FLOG")
+fo="$(cd "$T" && "${fe[@]}" bun "$ROOT/loki-ts/src/cli.ts" doctor --fetch-agent 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && ok "L901 doctor --fetch-agent fetches the binary and exits 0" || bad "L901 doctor --fetch-agent exited $rc: $fo"
+has "L901 the fetch says what it fetched and its size" "$fo" "Fetched the Claude Agent SDK binary"
+has "L901 the fetch names the pinned version" "$fo" "$(python3 -c 'import json; print(list(json.load(open("'"$ROOT"'/loki-ts/data/agent-sdk/package.json"))["optionalDependencies"].values())[0])')"
+[ "$(grep -c '^ci --prefix' "$FLOG")" = 1 ] && has "L901 npm ci ran once, with scripts off" "$(cat "$FLOG")" "--ignore-scripts" || bad "L901 npm ci did not run exactly once: $(cat "$FLOG")"
+ls "$FH"/.loki/agent-sdk/*/node_modules/@anthropic-ai/claude-agent-sdk-stubplat/claude >/dev/null 2>&1 && ok "L901 the binary is kept under ~/.loki/agent-sdk/<version>" || bad "L901 no fetched binary under $FH/.loki/agent-sdk"
+: > "$FLOG"
+fo="$(cd "$T" && "${fe[@]}" bun "$ROOT/loki-ts/src/cli.ts" doctor --fetch-agent 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && [ ! -s "$FLOG" ] && ok "L901 a second fetch finds the copy and downloads nothing" || bad "L901 the second fetch ran npm again (rc $rc): $(cat "$FLOG")"
+FH2="$T/fetch-home2"; mkdir -p "$FH2"; : > "$FLOG"
+fo="$(cd "$T" && env -i HOME="$FH2" PATH="$FB:$BARE" TERM=dumb CI=true FETCH_OFFLINE=1 FETCH_LOG="$FLOG" bun "$ROOT/loki-ts/src/cli.ts" doctor --fetch-agent 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ "$(printf '%s\n' "$fo" | grep -c 'could not reach the network')" = 1 ] && has "L901 with no network it refuses in one line that says how to fetch" "$(printf '%s\n' "$fo" | tail -1)" 'run `loki doctor --fetch-agent`' || bad "L901 the offline refusal is not one line (rc $rc): $fo"
+ls "$FH2"/.loki/agent-sdk/ 2>/dev/null | grep -q . && bad "L901 a failed fetch left a folder behind: $(ls "$FH2"/.loki/agent-sdk)" || ok "L901 a failed fetch leaves nothing behind"
+# The same machine, key only, no claude CLI: ready while npm can fetch, not ready with no npm; the Claude Code CLI invoker never asks for the binary.
+rdy="$(cd "$T" && env -i HOME="$FH2" PATH="$FB:$BARE" ANTHROPIC_API_KEY="$FAKEKEY" bun -e 'const d = await import(process.argv[1]); console.log(JSON.stringify([d.claudeSdkReady(process.env), d.claudeSdkReady({ ...process.env, LOKI_E10_INVOKER: "cli" })]))' "$ROOT/loki-ts/src/commands/doctor.ts" 2>&1)"
+[ "$rdy" = "[true,false]" ] && ok "L901 key only, no binary installed, npm on PATH: the API-key path is ready; the CLI invoker does not use it" || bad "L901 readiness is $rdy, want [true,false]"
+rdy="$(cd "$T" && env -i HOME="$FH2" PATH="$BARE" ANTHROPIC_API_KEY="$FAKEKEY" bun -e 'const d = await import(process.argv[1]); console.log(JSON.stringify(d.claudeSdkReady({ ...process.env, LOKI_SDK_NODE_MODULES: process.argv[2] })))' "$ROOT/loki-ts/src/commands/doctor.ts" "$T/no-such-node-modules" 2>&1)"
+[ "$rdy" = "false" ] && ok "L901 a seam that names a folder with no binary is not ready, whatever npm can fetch" || bad "L901 the seam folder with no binary read as $rdy"
 # First hour: a setup that never asked for an integration is not warned about it, Bun is a required tool, and the one next step is the one command.
 case "$out" in *"WARN"*"ChromaDB"*|*"WARN"*"OTEL"*|*"WARN"*"sentrux"*|*"WARN"*"LSP servers"*|*"WARN"*"MCP SDK"*|*"WARN"*"LOKI_MODEL_OVERRIDE"*|*"newer than the qualified"*) bad "doctor warns about an integration the default path does not use" ;; *) ok "doctor shows no warning row for an integration nobody turned on" ;; esac
 has "doctor lists Bun under Required" "$(printf '%s\n' "$out" | sed -n '/^Required:/,/^AI Providers:/p')" "Bun (>= 1.3)"

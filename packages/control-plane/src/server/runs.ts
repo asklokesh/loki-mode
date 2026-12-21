@@ -72,6 +72,25 @@ export function runnerColumns(sd: Record<string, unknown>): { runnerId: string |
     lokiVersion: typeof r.version === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(r.version) ? r.version : null, actor: capText(sd.actor, 80), startedBy: capText(sd.started_by, 80) };
 }
 
+/** What built a run, as its statement names it: adapter, adapter version, model, endpoint, isolation tier and label version. Read from the run's own
+ *  run.started and run.completed data (the later line wins), tolerantly: a field may be a string, a number, or (adapter) an object with name and version; any
+ *  field an older Loki did not write is null, never guessed. Display only. */
+export interface StatementFacts { adapter: string | null; adapter_version: string | null; model: string | null; endpoint: string | null; isolation_tier: string | null; label_version: string | null }
+const fact = (x: unknown): string | null => {
+  const v = typeof x === "number" && Number.isFinite(x) ? String(x) : typeof x === "string" ? x : null;
+  return v === null ? null : capText(v, 120);
+};
+export function statementOf(evs: readonly { type: string; data: Record<string, unknown> }[], model: string | null = null): StatementFacts {
+  const rec = (e: { data: Record<string, unknown> } | undefined): Record<string, unknown> => { const s = e?.data?.["statement"]; return s && typeof s === "object" && !Array.isArray(s) ? { ...e!.data, ...(s as Record<string, unknown>) } : e?.data ?? {}; };
+  const a = rec(evs.find((e) => e.type === "run.started")), b = rec(evs.findLast((e) => e.type === "run.completed"));
+  const pick = (k: string): unknown => b[k] ?? a[k];
+  const ad = pick("adapter"), obj = ad && typeof ad === "object" && !Array.isArray(ad) ? (ad as Record<string, unknown>) : null;
+  return {
+    adapter: fact(obj ? obj["name"] : ad), adapter_version: fact(obj ? obj["version"] ?? pick("adapter_version") : pick("adapter_version")),
+    model: fact(pick("model")) ?? model, endpoint: fact(pick("endpoint")), isolation_tier: fact(pick("isolation_tier")), label_version: fact(pick("label_version") ?? pick("label_definition_version")),
+  };
+}
+
 /** Upserts one run's projection row from its stored events; false when it has none. Returns the change ids its events touch (A1). */
 function upsertRun(db: Db, sourceId: string, runId: string, evs: EventEnvelope[] = loadEvents(db, sourceId, runId)): string[] | null {
   if (evs.length === 0) return null;
@@ -375,6 +394,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     ...withLive(db, r),
     blocked_question: card?.summary ?? null, question: card, // #746: blocked_question (the plain summary) stays for an older UI bundle
     stop_reason: stop.reason,
+    ...statementOf(evs, r.model), // adapter, adapter_version, model, endpoint, isolation_tier, label_version as the run's statement names them (null when not recorded)
     own_rules_block: stop.ownRules,
     stages,
     stages_completed: f.completed,

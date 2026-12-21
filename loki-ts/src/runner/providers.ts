@@ -1223,8 +1223,8 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     const stopSpec = process.env["LOKI_E10_STAGE"] ? parseStopChecks(process.env["LOKI_E10_STOP_CHECKS"]) : null; // read here, before the LOKI_E10_* strip applies to the child's env
     const bareCall = bareSessionCall(process.env), meter = bareCall && meterOn(process.env) ? createTurnMeter(Date.now()) : null, postHooks = postToolUseHooks({ bare: bareCall, trim: process.env["LOKI_E10_TRIM"] === "1", meter }); // BARE-SESSION: read before the strip, as stopSpec
     // L034: LOKI_SDK_NODE_MODULES (test seam, also read by doctor's sdkBinaryPresent) names the node_modules whose platform binary
-    // the SDK runs, so preflight, doctor and this invoker agree on one binary. Unset (production): the SDK resolves its own.
-    const sdkExe = process.env["LOKI_SDK_NODE_MODULES"] ? (await import("../commands/doctor.ts")).sdkBinaryPath(process.env) : null;
+    // the SDK runs, so preflight, doctor and this invoker agree on one binary. Unset (production): one installed beside Loki, else the fetched copy (agent_fetch.ts).
+    const sdkExe = await (await import("./agent_fetch.ts")).agentBinary(process.env); // #901: the seam's binary, one installed beside Loki, else the copy fetched once on first use
     const abort = call.signal ? new AbortController() : null;
     call.signal?.addEventListener("abort", () => abort?.abort(), { once: true });
     if (call.signal?.aborted) abort?.abort();

@@ -71,7 +71,7 @@ export interface RunsResponse { runs: RunRow[]; total: number; next_cursor: stri
 export interface TimelineStage { stage: string; started_at: string | null; ended_at: string | null; status: string; reason?: string | null }
 
 /** GET /v1/runs/:source/:run: the summary row, flat, plus the folded detail. */
-export interface RunDetailResponse extends RunRow {
+export interface RunDetailResponse extends RunRow, Omit<RunStatement, "model"> {
   stages: TimelineStage[];
   stages_completed: string[];
   receipt: { sha256: string | null; signed: boolean; verdict: string | null; path: string | null } | null;
@@ -371,8 +371,10 @@ export const listAudit = (cursor: string | null, limit = 50, f: ViewFilter = {})
 // Loki Hub contract (fixed API; the Server lane implements the routes). Every call rejects with HttpError, and a view reads status 404 as
 // "this control service does not serve this yet": an older server answers 404 for all four, and the page says so instead of crashing.
 export type WorkBucket = "needs" | "running" | "delivered" | "history" | "all";
-export interface WorkAttempt { source_id: string; run_id: string; change_id?: string; started_at: string | null; label: string; cost_usd: number | null; elapsed_s: number | null }
-export interface WorkLatest { source_id: string; run_id: string; status: string; current_stage: string | null; started_at: string | null; ended_at: string | null; cost_usd: number | null; elapsed_s: number | null; pr_url: string | null }
+/** What built a run, as its statement names it (server runs.ts statementOf). Every field is null or absent when the run's Loki did not record it. */
+export interface RunStatement { adapter?: string | null; adapter_version?: string | null; model?: string | null; endpoint?: string | null; isolation_tier?: string | null; label_version?: string | null }
+export interface WorkAttempt extends RunStatement { source_id: string; run_id: string; change_id?: string; started_at: string | null; label: string; cost_usd: number | null; elapsed_s: number | null }
+export interface WorkLatest extends RunStatement { source_id: string; run_id: string; status: string; current_stage: string | null; started_at: string | null; ended_at: string | null; cost_usd: number | null; elapsed_s: number | null; pr_url: string | null }
 /** The pull request of a piece of work: the newest attempt's that has one. state null: GitHub has not been read yet. */
 export interface WorkPr { url: string; state: "merged" | "open" | "closed" | null; draft: boolean | null; checked_at: string | null }
 /** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first, at most 50. */

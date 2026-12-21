@@ -14,6 +14,8 @@
 #   4. mkdir web-app (nothing tracked in it): the Purple Lab removal check must fail, naming web-app/ as an untracked local folder.
 #   4b. track a file under web-app/: the same check must fail as a product fault (the folder is part of the checkout).
 #   5. touch dashboard/server.py: the classic dashboard removal check must fail.
+#   6. add "@anthropic-ai/claude-agent-sdk": "0.3.336" under optionalDependencies in package.json: the agent binary check must fail (#901).
+#   7. blank one "integrity" in loki-ts/data/agent-sdk/package-lock.json: the fetch pin check must fail (#901).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need npm
@@ -112,6 +114,19 @@ res("no test code, bytecode, cache or stale doc tree is packed", not forbidden, 
 internal = [e for e in entries if e.startswith("internal/")
             or re.search(r"(ROADMAP|BACKLOG|STRATEGY|MOAT|COMPETITIVE|SCORECARD)[^/]*\.(md|html|txt|json)$", e.split("/")[-1], re.I)]
 res("no internal roadmap, moat, strategy or competitor doc is packed", not internal, " ".join(internal[:8]))
+
+# #901: the agent binary (391 MB) is fetched on first use, so no package that carries it is in the install's dependency set, and the pin that fetches it is packed.
+dep_set = {}
+for kind in ("dependencies", "optionalDependencies", "peerDependencies"):
+    dep_set.update(pkg.get(kind) or {})
+carriers = sorted(d for d in dep_set if d.startswith("@anthropic-ai/claude-agent-sdk"))
+locked = sorted(k for k in json.load(open("package-lock.json"))["packages"] if "claude-agent-sdk" in k)
+res("the agent binary is not in the packed install's dependency set or its lock", not carriers and not locked, " ".join(carriers + locked))
+pin_lock = json.load(open("loki-ts/data/agent-sdk/package-lock.json"))["packages"]
+pins = [k for k in pin_lock if "claude-agent-sdk-" in k]
+res("the fetch pin is packed, and every platform package in it has a version and a sha512",
+    "loki-ts/data/agent-sdk/package-lock.json" in have and "loki-ts/data/agent-sdk/package.json" in have and len(pins) >= 6
+    and all(str(pin_lock[k].get("integrity", "")).startswith("sha512-") and pin_lock[k].get("version") for k in pins), " ".join(pins))
 
 size = json.load(open(pack))[0]["size"]
 res("tarball is under 12 MB (%d bytes)" % size, size < 12 * 1024 * 1024)

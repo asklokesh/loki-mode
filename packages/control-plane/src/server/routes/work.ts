@@ -16,7 +16,7 @@ import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts
 import { displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { effectiveVerdict } from "../integrity.ts";
 import { runFolderOf } from "../repos.ts";
-import { DISPLAY_TYPES, displayFacts, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
+import { DISPLAY_TYPES, displayFacts, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
 import { costPerVerified, outcomeClass } from "./stats.ts";
 import { unnamedFolders } from "./workspace.ts";
@@ -223,6 +223,8 @@ export function listWork(db: Db, q: WorkQuery) {
   const displayEvs = partial.length ? eventsOf(db, partial, inArray(events.type, DISPLAY_TYPES)) : new Map<string, EventEnvelope[]>();
   const running = page.map((w) => w.latest).filter((r) => !r.endedAt);
   const stageEvs = running.length ? eventsOf(db, running, like(events.type, "stage.%")) : new Map<string, EventEnvelope[]>();
+  const statements = eventsOf(db, pageRows, inArray(events.type, ["run.started", "run.completed"]));
+  const statementFor = (r: Row) => statementOf(statements.get(keyOf(r)) ?? [], r.model);
   const label = (r: Row): { label: string; reason: string | null; holds: { kind: string; raw: string }[] | null } => {
     if (!r.endedAt) return { label: "RUNNING", reason: null, holds: null };
     const d = displayFor(db, r.sourceId, r.runId, verdictOf(r), displayEvs.get(keyOf(r)) ?? []);
@@ -237,9 +239,9 @@ export function listWork(db: Db, q: WorkQuery) {
       pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
-        started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl,
+        started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl, ...statementFor(latest),
       },
-      runs: w.list.slice(0, WORK_MAX_ATTEMPTS).map((r) => { const x = parseRun(r); return { source_id: r.sourceId, run_id: r.runId, change_id: changeOf(r), started_at: r.startedAt, label: label(r).label, cost_usd: x.cost_usd, elapsed_s: x.elapsed_s }; }),
+      runs: w.list.slice(0, WORK_MAX_ATTEMPTS).map((r) => { const x = parseRun(r); return { source_id: r.sourceId, run_id: r.runId, change_id: changeOf(r), started_at: r.startedAt, label: label(r).label, cost_usd: x.cost_usd, elapsed_s: x.elapsed_s, ...statementFor(r) }; }),
     };
   });
   return {

@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { inFolder, readGoals, useWork, WORK_PAGE, type GoalsState } from "../lib/data";
 import { NOT_HERE } from "./Goals";
 import {
-  ago, attemptsText, workHref, chipText, hiddenText, prWords, tone, workChipClass, untitled, workLabelText, workMoney, workReason, workSub, workTitle, workTone, WORK_FILTERS, type Tone, type WorkFilter,
+  ago, attemptsText, workHref, builtBy, chipText, hiddenText, holdCause, prWords, tone, workChipClass, untitled, workLabelText, workMoney, workReason, workSub, workTitle, workTone, WORK_FILTERS, type Tone, type WorkFilter,
 } from "../lib/model";
 import { Icon, type IconId } from "./Icon";
 
@@ -113,7 +113,7 @@ export function Work({ title, sub, selected, selectedWork = null, selectedGoal =
   const row = (i: WorkItem) => {
     const lk = key(i.latest), earlier = i.runs.filter((r) => key(r) !== lk);
     const open = openId === i.id || earlier.some((r) => key(r) === selected);
-    const t = workTone(i.label), pr = prWords(i.pr), why = workReason(i) ?? (bucket === "needs" ? i.waiting?.why : null) ?? null;
+    const t = workTone(i.label), pr = prWords(i.pr), why = workReason(i) ?? (bucket === "needs" ? i.waiting?.why : null) ?? (holdCause(i.label, null) || null);
     const where = i.issue_ref ?? (i.origin_repo ?? i.folder ? `${i.origin_repo ?? i.folder} · brief` : "brief");
     return (
       <div key={i.id} className="wg">
@@ -122,7 +122,7 @@ export function Work({ title, sub, selected, selectedWork = null, selectedGoal =
           <span className="t">{workTitle(i)}</span>
           <span className="r"><WorkChip label={i.label} /><small>{workMoney(i.cost_usd_total)}</small></span>
           <span className="m">
-            {where} · {attemptsText(i.attempts)}{t === "run" && i.latest.current_stage ? ` · ${i.latest.current_stage.replace(/_/g, " ")}` : ""} · {ago(i.latest.started_at)}
+            {where} · {attemptsText(i.attempts)}{t === "run" && i.latest.current_stage ? ` · ${i.latest.current_stage.replace(/_/g, " ")}` : ""} · {ago(i.latest.started_at)} · {builtBy(i.latest)}
             {pr ? <> · <span className={`prmark ${i.pr?.state ?? "unknown"}`}>{pr}</span></> : null}{i.ack ? ` · marked as seen by ${i.ack.by}` : ""}{untitled(i) ? ` · ${i.latest.run_id}` : ""}
           </span>
           {why ? <span className="m" style={{ gridColumn: "2/-1", whiteSpace: "normal", color: "var(--fg2)", fontSize: 13, marginTop: 4 }}>{why}</span> : null}
@@ -133,7 +133,7 @@ export function Work({ title, sub, selected, selectedWork = null, selectedGoal =
             <span className="ic"><Dot t={dotTone(r.label)} /></span>
             <span className="t">Attempt from {ago(r.started_at) || "an unknown time"}</span>
             <span className="r"><WorkChip label={r.label} /><small>{typeof r.cost_usd === "number" ? `$${r.cost_usd.toFixed(2)}` : "unpriced"}</small></span>
-            <span className="m">{r.run_id}</span>
+            <span className="m">{r.run_id} · {builtBy(r)}</span>
           </a>
         )) : null}
       </div>
