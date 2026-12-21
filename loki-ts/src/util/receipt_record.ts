@@ -383,14 +383,15 @@ export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runI
     const rec = await outcomeRows(ctx.repoDir, env), rows = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && r.outcome).slice(0, 8);
     const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ comparison_id: cmp, ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
     if (!rows.length) { const unread = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && !r.outcome).length; note({ rows: [], relevant: null, advice: null, bytes: 0, ...(unread ? { unread, why: `${unread} earlier pull request${unread === 1 ? " is" : "s are"} recorded but nothing was read from them: no outcome is stored yet` } : {}) }); return null; }
-    const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${r.outcome!.verdict ?? "unknown"}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}`; });
+    const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${r.outcome!.verdict ?? "unknown"}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}; after deploy: ${w.after}`; });
+    const { renderScorecard, scorecard } = await import("../metrics/scorecard.ts"), card = await scorecard(ctx.repoDir, env).catch(() => null); // the rates per label and kind, with their baseline
     const { judge } = await import("../features/opus_consult.ts");
     const ans = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement" }, {
       key: "outcomes", maxTokens: 600, timeoutMs: 45_000,
       question: "These are what happened to earlier changes an autonomous coding run delivered in this repository, read from their pull requests. Say in at most three plain sentences what " +
         "the builder of the new task below should do differently because of them (for example: people edited the tests Loki wrote, CI failed on lint, a change was reverted). " +
         "Use only the evidence. If nothing in them bears on the new task, set relevant to false. Reply with one JSON object: {\"relevant\": true|false, \"advice\": \"...\"}",
-      evidence: [`New task (cut to 1500 characters):\n${task.slice(0, 1500)}`, `Earlier pull requests:\n${lines.join("\n")}`],
+      evidence: [`New task (cut to 1500 characters):\n${task.slice(0, 1500)}`, `Earlier pull requests:\n${lines.join("\n")}`, ...(card?.lines.length ? [`The record of all of them:\n${renderScorecard(card).slice(0, 4000)}`] : [])],
       schema: (v) => { const j = v as { relevant?: unknown; advice?: unknown } | null; return j && typeof j.relevant === "boolean" && typeof j.advice === "string" && j.advice.trim().length <= 800 ? { relevant: j.relevant, advice: j.advice.trim() } : null; },
     }, env);
     const block = ans && ans.relevant && ans.advice ? ["What happened to earlier Loki changes in this repository (read from their pull requests; advice from a model, it changes no label):", ans.advice, "The evidence:", ...lines].join("\n") : null;

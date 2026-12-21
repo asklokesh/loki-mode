@@ -688,7 +688,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const off = await rc.outcomesBrief({ runDir: offDir, repoDir: d, runId: "e10-new" }, "Fix the parser", { env: { ...env, LOKI_OUTCOMES: "off", LOKI_COMPARE_ID: "pair-1" } });
     oc.__setJudgeCallForTests(null);
     eq(JSON.parse(readFileSync(join(offDir, "outcomes-brief.json"), "utf8")), { off: true, bytes: 0, comparison_id: "pair-1" }, "an off run records that it was off, with its pair id");
-    eq([block?.split("\n")[0], block?.includes("keep test names stable"), block?.includes("- #2 (run e10-o8, label VERIFIED): merged; edits after delivery: 2 commits after delivery, 1 file, +5 -5 (test/x.test.ts)"), prompts[0]?.includes("Fix the parser"), irrelevant, failed, off, rec.rows],
+    eq([block?.split("\n")[0], block?.includes("keep test names stable"), block?.includes("- #2 (run e10-o8, label VERIFIED): merged; edits after delivery: 2 commits after delivery, 1 file, +5 -5 (test/x.test.ts)"), prompts[0]?.includes("Fix the parser") && prompts[0].includes("Scorecard for github.com/acme/o8: 1 closed changes with a label"), irrelevant, failed, off, rec.rows],
       ["What happened to earlier Loki changes in this repository (read from their pull requests; advice from a model, it changes no label):", true, true, true, null, null, null, ["e10-o8"]], `block: ${block}`);
   });
   // ---- the pull request after it opens: refreshPr and followPr (util/pr_lessons.ts) read what became of it into the work record; baseMoved (util/base_guard.ts) ----

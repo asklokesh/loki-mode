@@ -571,6 +571,7 @@ await leg("D2 a failed script holds the deploy, new errors over the limit roll i
   const ok = await move(dir, "preview");
   const good = JSON.parse(readFileSync(ok.statement, "utf8"));
   eq([ok.end, good.read_only_checks[0].ok, good.errors_after.state, good.errors_after.new_errors, good.decision], ["accepted", true, "watched", 0, { action: "accept", reason: "the app answers and every check that ran passed", by: "rule" }], "all three");
+  yes((await said(() => runDeployCli(["history", "--dir", dir]))).out.includes("health: answered 200; scripts: line.sh passed; errors: 0 new errors in 1 seconds (2 allowed)"), "and in the history");
   put(dir, { "line.sh": "echo the total is wrong; exit 1\n" });
   const held = await move(dir, "preview");
   eq([held.end, now(dir, "preview").state], ["held", "held"], JSON.stringify(held.say));

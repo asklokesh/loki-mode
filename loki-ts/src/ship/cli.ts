@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { originRepo } from "../integrations/delivery.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { openBrowser } from "../commands/control.ts";
+import type { AfterDeploy } from "./after_deploy.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
 import { moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, type MoveResult, type Place } from "./environments.ts";
@@ -237,6 +238,9 @@ async function secretsCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<nu
   return stored ? 0 : 1;
 }
 
+/** What each check after a deploy found, in one line. */
+const checksSay = (c: AfterDeploy): string => `health: ${c.health.note}; scripts: ${c.scripts.length ? c.scripts.map((s) => `${s.script} ${s.ok ? "passed" : s.note}`).join(", ") : "none listed"}; errors: ${c.errors.note}`;
+
 function historyCmd(p: Place, a: Args): number {
   const only = a.get("--target");
   const lines = settled(p.lines).filter((l) => !only || l.target === only);
@@ -246,8 +250,8 @@ function historyCmd(p: Place, a: Args): number {
   }
   if (!lines.length) out("Nothing has been deployed through Loki here.");
   for (const l of lines) {
-    const d = l.data as { end?: string; decision?: { reason?: string } | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; link?: string; id?: string };
-    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.data?.note && `data: ${d.data.note}`, d.rolled_back && `went back to ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null].filter(Boolean).join("; ");
+    const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; link?: string; id?: string };
+    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, d.rolled_back && `went back to ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null].filter(Boolean).join("; ");
     out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${said ? `  ${said}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
   }
   return 0;
