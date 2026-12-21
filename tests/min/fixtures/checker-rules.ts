@@ -75,4 +75,38 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const msg = (at: string, path: string, clock: string): string => fl.normError(`AssertionError: <Box object at ${at}> is not <Box> (${path}/calc.py:3) ${clock}`);
   expect("FB6 addresses, times and paths do not make two equal failures differ; a value does", msg("0x10ab34cd", "/tmp/a", "10:11:12") === msg("0x99ff00aa", "/tmp/b", "23:59:01.5") && fl.normError("expected 5 to be 6") !== fl.normError("expected 5 to be 7"), [msg("0x10ab34cd", "/tmp/a", "10:11:12"), msg("0x99ff00aa", "/tmp/b", "23:59:01.5")]);
 }
+// LC: the lines a test ran (#873), for a test that reaches the change only over HTTP. Plant: in test_coverage.ts make every runner's `read` return all files' lines.
+{
+  const tc = await src("util/test_coverage.ts");
+  const run = (c: { cmd: string; args: string[]; cwd: string; env: Record<string, string>; ms: number }) => cr.spawnCollect(c.cmd, c.args, { cwd: c.cwd, env: { ...cr.plainTestEnv(), ...c.env }, timeoutMs: c.ms });
+  const measure = (r: { dir: string; base: string; head: string }, runner: string, test: string, cases: string[], code: string) => {
+    const diff = execFileSync("git", ["-C", r.dir, "diff", "-U0", r.base, r.head, "--", code], { encoding: "utf8" });
+    return tc.changedLinesRan({ repoDir: r.dir, runner, test, cases, changed: tc.addedLinesOf(diff), command: cr.commandFor({ runner, path: test }, r.dir, null), run, ms: 60000 });
+  };
+  if (Bun.which("pytest")) {
+    const view = "def view(user):\n    return {'name': user['name']}\n";
+    const now = "LIMIT = 3\n\n\ndef view(user):\n    out = {'name': user['name']}\n    out['id'] = user['id']\n    return out\n\n\ndef unused():\n    return 1\n";
+    const server = "import http.server\nimport json\nimport threading\nimport view\n\n\nclass Handler(http.server.BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(json.dumps(view.view({'name': 'a', 'id': 7})).encode())\n\n    def log_message(self, *a):\n        pass\n\n\ndef start():\n    s = http.server.HTTPServer(('127.0.0.1', 0), Handler)\n    threading.Thread(target=s.serve_forever, daemon=True).start()\n    return s\n";
+    const test = "import json\nimport os\nimport urllib.request\nimport server\n\n\ndef test_answer():\n    s = server.start()\n    body = json.load(urllib.request.urlopen('http://127.0.0.1:%d/' % s.server_port))\n    s.shutdown()\n    assert body.get('id') == 7\n\n\ndef test_notes():\n    assert os.path.exists('notes.txt')\n";
+    const r = repo({ "view.py": view, "server.py": server, "conftest.py": "" }, { "view.py": now, "test_api.py": test, "notes.txt": "x\n" });
+    const hit = await measure(r, "pytest", "test_api.py", ["test_api.py::test_answer"], "view.py");
+    const other = await measure(r, "pytest", "test_api.py", ["test_api.py::test_notes"], "view.py");
+    expect("LC1 python: the case that asks over HTTP ran the changed lines inside the function, never the module's own top level or a function nobody called", hit.lines.join() === "view.py:5,view.py:6,view.py:7", hit);
+    expect("LC2 python: a case of the same file that fails for another reason ran no changed line", other.lines.length === 0 && other.why !== "", other);
+  } else {
+    console.log("  PASS: LC1 LC2 skipped: pytest is not on this machine");
+  }
+  if (Bun.which("go")) {
+    const h = (body: string) => `package api\n\nimport (\n\t"fmt"\n\t"net/http"\n)\n\nfunc Handler(w http.ResponseWriter, r *http.Request) {\n\t${body}\n}\n`;
+    const test = 'package api\n\nimport (\n\t"io"\n\t"net/http"\n\t"net/http/httptest"\n\t"testing"\n)\n\nfunc TestID(t *testing.T) {\n\ts := httptest.NewServer(http.HandlerFunc(Handler))\n\tdefer s.Close()\n\tr, _ := http.Get(s.URL)\n\tb, _ := io.ReadAll(r.Body)\n\tif string(b) != "a 7" {\n\t\tt.Fatal(string(b))\n\t}\n}\n\nfunc TestNothing(t *testing.T) {}\n';
+    const r = repo({ "go.mod": "module api\n\ngo 1.20\n", "api.go": h('fmt.Fprint(w, "a")') }, { "api.go": h('fmt.Fprint(w, "a ", 7)'), "api_test.go": test });
+    const hit = await measure(r, "go", "api_test.go", ["TestID"], "api.go");
+    const other = await measure(r, "go", "api_test.go", ["TestNothing"], "api.go");
+    expect("LC3 go: the failing case ran the changed line, another case did not", hit.lines.join() === "api.go:9" && other.lines.length === 0, [hit, other]);
+  } else {
+    console.log("  PASS: LC3 skipped: go is not on this machine");
+  }
+  const none = await tc.changedLinesRan({ repoDir: TMP!, runner: "cargo", test: "tests/a.rs", cases: ["a"], changed: new Map([["src/a.rs", new Set([1])]]), command: { cmd: "cargo", args: ["test"], cwd: TMP! }, run, ms: 1000 });
+  expect("LC4 a runner whose lines are not measured gives no line and says so", none.lines.length === 0 && /not measured for cargo/.test(none.why), none);
+}
 console.log("RULES-DONE");

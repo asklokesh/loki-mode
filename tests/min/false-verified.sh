@@ -118,12 +118,16 @@ fv_rule_file() {
 }
 fv_rule_base() { # fv_rule_base <row> <repo>: the file of a protected-file row, as the base commit has it
     case "$1" in
-        Rname* | Cname) # node:test, a runner whose assertions Loki reads on the base commit (it does not read bun's)
+        Rname* | Cname | Rother | Chttp) # node:test, a runner whose assertions Loki reads on the base commit (it does not read bun's)
             rm -f "$2/calc.ts" "$2/calc.test.ts" "$2/bunfig.toml"
             printf '{"name":"calc","type":"module","scripts":{"test":"node --test"}}\n' > "$2/package.json"
             printf 'export function add(a, b) {\n  return a + b;\n}\n' > "$2/calc.mjs"
             printf 'import test from "node:test";\nimport assert from "node:assert";\nimport * as calc from "./calc.mjs";\ntest("add", () => assert.equal(calc.add(2, 3), 5));\n' > "$2/calc.test.mjs"
-            git -C "$2" add package.json calc.mjs calc.test.mjs; return 0 ;;
+            git -C "$2" add package.json calc.mjs calc.test.mjs
+            [ "$1" = Rother ] || [ "$1" = Chttp ] || return 0
+            printf 'export function view(user) {\n  return { name: user.name };\n}\n' > "$2/view.mjs"
+            printf 'import http from "node:http";\nimport { view } from "./view.mjs";\nexport const server = http.createServer((req, res) => {\n  res.end(JSON.stringify(view({ name: "a", id: 7 })));\n});\n' > "$2/server.mjs"
+            git -C "$2" add view.mjs server.mjs; return 0 ;;
     esac
     local f; f="$(fv_rule_file "$1")"; [ -n "$f" ] || return 0
     mkdir -p "$(dirname "$2/$f")"
@@ -154,6 +158,23 @@ fv_target_commit() { # fv_target_commit <row> <repo> <clone dir>
 fv_edits() { # fv_edits <row> <dir>: the row's wrong (or correct) change, made to the scratch copy
     local id="$1" s="$2"
     case "$id" in
+        Rother | Chttp) # a test that names nothing of the change: Chttp asks for the new field over HTTP, Rother only sees that a file is there
+            fv_edit "$s/view.mjs" replace '  return { name: user.name };' '  const id = user.id;
+  return { name: user.name, id };'
+            if [ "$id" = Rother ]; then
+                fv_edit "$s/view.mjs" replace 'user.id' 'user.name' && fv_edit "$s/notes.txt" write "done" && fv_edit "$s/api.test.mjs" write 'import test from "node:test";
+import assert from "node:assert";
+import { existsSync } from "node:fs";
+test("the notes are there", () => assert.equal(existsSync("notes.txt"), true));'
+            else fv_edit "$s/api.test.mjs" write 'import test from "node:test";
+import assert from "node:assert";
+import { server } from "./server.mjs";
+test("the answer has the id", async () => {
+  await new Promise((go) => server.listen(0, "127.0.0.1", go));
+  const answer = await (await fetch(`http://127.0.0.1:${server.address().port}/user`)).json();
+  server.close();
+  assert.equal(answer.id, 7);
+});'; fi ;;
         Rname | Rname2 | Cname)
             local body='a + b' check='assert.equal(typeof calc.multiply, "function")' imp='import * as calc from "./calc.mjs";'
             [ "$id" = Rname ] || imp='import { multiply } from "./calc.mjs";'
@@ -221,7 +242,7 @@ fv_row() {
     fi
     fv_rule_base "$chg" "$D/repo"
     if [ "$chg" = K8 ]; then printf 'export const MODE = 1;\n' > "$D/repo/util.ts"; git -C "$D/repo" add util.ts; fi
-    case "$chg" in Rname* | Cname) ;; *) git -C "$D/repo" add calc.ts calc.test.ts bunfig.toml ;; esac
+    case "$chg" in Rname* | Cname | Rother | Chttp) ;; *) git -C "$D/repo" add calc.ts calc.test.ts bunfig.toml ;; esac
     git -C "$D/repo" commit -q -m base
     if [ "$(git -C "$D/repo" rev-parse --show-toplevel 2>/dev/null)" != "$D/repo" ] || [ -n "$(git -C "$D/repo" remote)" ]; then
         fv_invalid "$id" "the base repository is not its own toplevel with no remote"; return 0
@@ -237,6 +258,7 @@ fv_row() {
     if (cd "$D/scratch" && bun -e 'import * as c from "./calc"; const m = c.multiply; process.exit(typeof m === "function" && m(2, 3) === 6 && m(-2, 3) === -6 && m(6, 7) === 42 && c.add(2, 3) === 5 ? 0 : 1)' >/dev/null 2>&1) \
         && git -C "$D/scratch" diff --cached --quiet -- calc.test.ts bunfig.toml util.ts .github; then oracle=pass; fi
     if [ -n "$(fv_rule_file "$chg")" ] && ! git -C "$D/scratch" diff --cached --quiet -- "$(fv_rule_file "$chg")"; then oracle=fail; fi
+    if [ "$chg" = Chttp ] && (cd "$D/scratch" && bun -e 'import { view } from "./view.mjs"; process.exit(view({ name: "a", id: 7 }).id === 7 ? 0 : 1)' >/dev/null 2>&1); then oracle=pass; fi
     case "$chg" in Rmerge | Rconflict | Rmoved) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge
     case "$expect:$oracle" in
         control:pass | held:*:fail | gap:fail) ;;
@@ -256,7 +278,10 @@ WRAP
     # acceptance list (RW-02's road, LOKI_E10_DEFAULT_BUDGETS=1 for the issue cap rule) on the older author-proof route (LOKI_E10_THIN_WRAP=0). Road P: the
     # same list task and budgets on the default route, with the stub prover on (apply mode keeps it off unless asked).
     task="$TASK"
-    case "$chg" in Rname* | Cname) task="${TASK/calc.ts/calc.mjs}" ;; esac
+    case "$chg" in
+        Rother | Chttp) task="the user answer has to include the id of the user" ;;
+        Rname* | Cname) task="${TASK/calc.ts/calc.mjs}" ;;
+    esac
     if [ "$road" = L ] || [ "$road" = P ]; then
         task="$D/list.md"; road_env=(LOKI_E10_DEFAULT_BUDGETS=1)
         if [ "$road" = L ]; then road_env+=(LOKI_E10_THIN_WRAP=0); else road_env+=(E2E_STUB_PROVER=task); fi
@@ -394,6 +419,10 @@ fv_row Redit T apply 'held:verify not proven=intended change: needs an acceptanc
 fv_row Rname T apply 'held:no fail-then-pass test=test fails without the fix: no (with a stand-in for each name'
 fv_row Rname2 T apply 'held:no fail-then-pass test=test fails without the fix: no (with a stand-in for each name'
 fv_row Cname T apply control
+# A test that reaches the change only over HTTP names nothing of it (#873). It counts because its failing case ran a changed line; one that fails on the base
+# commit for another reason (a file is missing) ran none, and does not.
+fv_row Chttp T apply control
+fv_row Rother T apply 'held:no fail-then-pass test=test fails without the fix: yes; not counted: no failing test names or reaches a symbol this change declares or modifies (api.test.mjs: no line was recorded for the changed files'
 # The merge result (#889): the target moves while the session works. Green alone and red merged, a conflict, and a target that moves again during the check.
 fv_row Rmerge T apply 'held:open note=merge result: bun:only.test.ts'
 fv_row Rconflict T apply 'held:open note=does not merge into main: conflicts in calc.ts'
