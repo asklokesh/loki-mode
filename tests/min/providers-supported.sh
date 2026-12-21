@@ -539,7 +539,7 @@ for route in claude opencode; do
     MKN="$(ls "$T/mask-$route"/prompt.* 2>/dev/null | wc -l | tr -d ' ')"
     grep -rqF "$MKTOK" "$REPO/.loki" "$REPO/calc.test.ts" 2>/dev/null && MKRAW=yes || MKRAW=no # the raw record (or the test that prints it) holds it, so the plant is real
     MKSEEN="$(cat "$T/mask-$route"/prompt.* 2>/dev/null | grep -c "login used")"
-    [ "$MKN" -ge 2 ] && [ "$MKRAW" = yes ] && [ "$MKSEEN" -ge 1 ] && grep -qF "The old build logged in with [REDACTED:GITHUB_TOKEN]" "$T/mask-$route"/prompt.implement* && ! cat "$T/mask-$route"/prompt.* | grep -qF -e "$MKTOK" -e "$MKTASK" \
+    [ "$MKN" -ge 2 ] && [ "$MKRAW" = yes ] && [ "$MKSEEN" -ge 1 ] && grep -qF "The old build logged in with [REDACTED:GITHUB_TOKEN]" "$T/mask-$route"/prompt.implement* && ! grep -qF -e "$MKTOK" -e "$MKTASK" "$T/mask-$route"/prompt.* \
         && ok "mask ($route route): a token a proof step printed and one in the task reach none of the model calls ($MKN prompt files, $MKSEEN lines quote the step)" \
         || { bad "mask ($route route): prompt files $MKN, raw record holds the token: $MKRAW, lines that quote the step: $MKSEEN, prompts that hold a token: $(grep -lF -e "$MKTOK" -e "$MKTASK" "$T/mask-$route"/prompt.* 2>/dev/null | sed 's|.*/||' | tr '\n' ' ')"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 done
