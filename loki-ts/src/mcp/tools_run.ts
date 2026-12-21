@@ -18,19 +18,58 @@ const RUNS_REL = join(".loki", "runs");
 const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const RUN_ID_WAIT_MS = 2000;
 const VERIFY_TIMEOUT_MS = 120000;
-const DROPPED_ENV = ["LOKI_CONTROL_TOKEN", "SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "SLACK_WEBHOOK_URL"];
+const DROPPED_ENV = ["LOKI_CONTROL_TOKEN", "LOKI_MCP_AUTH_TOKEN", "SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "SLACK_WEBHOOK_URL"];
+const TAIL_BYTES = 256 * 1024;
+const KILL_AFTER_MS = 10000;
 const TERMINAL = new Set(["stage.completed", "stage.failed", "stage.skipped"]);
 const inProject = (p: string): string => validatePath(p, ["."]);
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** The environment a started run sees: this server's, without tokens that belong to the Hub or Slack, with the browser off. */
-function runEnv(): NodeJS.ProcessEnv {
+/** The environment a started run sees: this server's, without tokens that belong to the Hub, this server or Slack, with the browser off. */
+export function runEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env))
     if (!DROPPED_ENV.includes(k))
       env[k] = v;
   env["LOKI_NO_BROWSER"] = "1";
   return env;
+}
+
+export interface LokiExit {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: string;
+  timedOut?: boolean;
+}
+
+/** Run bin/loki to its end without blocking the server: a seal takes minutes, and the client's other calls (and its pings) must still be answered. Only
+ *  the last bytes of each stream are kept, so a run that prints a lot is never stopped for it. */
+export function runLokiBin(args: readonly string[], o: { cwd?: string; timeoutMs: number }): Promise<LokiExit> {
+  return new Promise((done) => {
+    const proc = spawn(LOKI_BIN(), [...args], { cwd: o.cwd, env: runEnv(), stdio: ["ignore", "pipe", "pipe"] });
+    const kept: Record<"stdout" | "stderr", Buffer> = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    for (const name of ["stdout", "stderr"] as const) {
+      proc[name].on("data", (chunk: Buffer) => {
+        const all = Buffer.concat([kept[name], chunk]);
+        kept[name] = all.subarray(Math.max(0, all.length - TAIL_BYTES));
+      });
+    }
+    let timedOut = false;
+    let killer: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill("SIGTERM");
+      killer = setTimeout(() => proc.kill("SIGKILL"), KILL_AFTER_MS);
+    }, o.timeoutMs);
+    const finish = (status: number | null, error?: string): void => {
+      clearTimeout(timer);
+      clearTimeout(killer);
+      done({ status, stdout: kept.stdout.toString("utf8"), stderr: kept.stderr.toString("utf8"), timedOut, ...(error ? { error } : {}) });
+    };
+    proc.once("error", (e) => finish(null, e.message));
+    proc.once("close", (code) => finish(code));
+  });
 }
 
 const runIds = (repo: string): string[] => {
@@ -181,7 +220,7 @@ export function v10Status(runId: string, repoPath: string): Rec {
 }
 
 // ---- loki_v10_verify ----
-export function v10Verify(receiptPath: string, repoPath: string): Rec {
+export async function v10Verify(receiptPath: string, repoPath: string): Promise<Rec> {
   const args: string[] = ["verify"];
   let cwd: string;
   try {
@@ -203,21 +242,23 @@ export function v10Verify(receiptPath: string, repoPath: string): Rec {
   catch (e) {
     return { error: (e as Error).message };
   }
-  const p = spawnSync(LOKI_BIN(), args, { cwd, env: runEnv(), stdio: ["ignore", "pipe", "pipe"], timeout: VERIFY_TIMEOUT_MS, encoding: "utf8" });
+  const p = await runLokiBin(args, { cwd, timeoutMs: VERIFY_TIMEOUT_MS });
+  if (p.timedOut)
+    return { error: `loki verify timed out after ${VERIFY_TIMEOUT_MS / 1000}s` };
   if (p.error)
-    return { error: (p.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? `loki verify timed out after ${VERIFY_TIMEOUT_MS / 1000}s` : `could not run loki verify: ${p.error.message}` };
-  const out = `${p.stdout ?? ""}${p.stderr ?? ""}`.trim();
+    return { error: `could not run loki verify: ${p.error}` };
+  const out = `${p.stdout}${p.stderr}`.trim();
   return { exit_code: p.status, verified: p.status === 0, output: out.slice(-2000) };
 }
 
 // ---- loki_seal_diff ----
-const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv): SpawnSyncReturns<Buffer> => spawnSync("git", args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env }, stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv): SpawnSyncReturns<Buffer> => spawnSync("git", args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env }, stdio: ["ignore", "pipe", "pipe"], timeout: 120000, maxBuffer: Infinity });
 const tail = (b: Buffer | null | undefined, n: number): string => (b ? b.toString("utf8").trim().slice(-n) : "");
 
 /** Seal changes already made in repo_path (CW-12): the engine runs on a scratch clone of HEAD with the working-tree diff handed to --seal-existing, so the
  *  Wall is written from the intent alone and the diff reaches the tree only at implement. The user's tree, index and branch are never touched; only the run
  *  directory is copied back. */
-export function sealDiff(repoPath: string, intent: string): Rec {
+export async function sealDiff(repoPath: string, intent: string): Promise<Rec> {
   if (typeof intent !== "string" || !intent.trim() || intent.startsWith("-") || intent.includes("\0"))
     return { error: "invalid intent: must be a non-empty description that does not start with '-'" };
   let repo: string;
@@ -242,7 +283,9 @@ export function sealDiff(repoPath: string, intent: string): Rec {
         return { error: `could not snapshot the working tree: ${tail(r.stderr, 300)}` };
     }
     const d = git(repo, ["diff", "--cached", "--binary", "HEAD"], idx);
-    if (d.status !== 0 || !d.stdout.toString("utf8").trim())
+    if (d.status !== 0)
+      return { error: `could not read the working-tree diff: ${tail(d.stderr, 300) || d.error?.message || "git diff failed"}` };
+    if (!d.stdout.length)
       return { error: "no changes to seal: the working tree matches HEAD" };
     const patch = join(work, "external.patch");
     writeFileSync(patch, d.stdout);
@@ -250,12 +293,12 @@ export function sealDiff(repoPath: string, intent: string): Rec {
     const c = git(work, ["clone", "--quiet", "--no-hardlinks", repo, clone]);
     if (c.status !== 0)
       return { error: `could not clone the repository: ${tail(c.stderr, 300)}` };
-    const p = spawnSync(LOKI_BIN(), [intent, "--seal-existing", patch], { cwd: clone, env: runEnv(), stdio: ["ignore", "pipe", "pipe"], timeout: sealTimeoutMs, encoding: "utf8" });
-    if (p.error && (p.error as NodeJS.ErrnoException).code === "ETIMEDOUT")
+    const p = await runLokiBin([intent, "--seal-existing", patch], { cwd: clone, timeoutMs: sealTimeoutMs });
+    if (p.timedOut)
       return { error: `seal timed out after ${sealTimeoutMs / 1000}s` };
     if (p.error)
-      return { error: `could not run loki: ${p.error.message}` };
-    const out = `${p.stdout ?? ""}${p.stderr ?? ""}`.trim();
+      return { error: `could not run loki: ${p.error}` };
+    const out = `${p.stdout}${p.stderr}`.trim();
     let runId: unknown;
     let receipt: Rec;
     try {

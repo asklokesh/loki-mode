@@ -189,6 +189,8 @@ function parseServe(args: readonly string[]): ServeArgs {
     const a = args[i]!;
     if (a === "--help" || a === "-h" || a === "help")
       o.help = true;
+    else if (a === "--yes" || a === "--")
+      continue; // the retired Python launcher took both (install consent, end of its own flags): a client config that has them keeps starting
     else if (a === "--read-only")
       o.readOnly = true;
     else if (a === "--write-diagnostics")

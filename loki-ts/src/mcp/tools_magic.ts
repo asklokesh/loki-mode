@@ -1,11 +1,10 @@
 // The Magic Modules tools. list, get, stats and tokens-extract read the project's own files (.loki/magic/registry.json and the project's style and component
 // files); generate, update and debate run the `loki magic` command with the flags that command takes. Every tool answers with {ok: true, ...} or
 // {ok: false, error, ...} and never throws, so a client always gets a well-formed result.
-import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { REPO_ROOT } from "../util/paths.ts";
 import { type ToolDef } from "./contract.ts";
+import { runLokiBin, type LokiExit } from "./tools_run.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Rec = Record<string, any>;
@@ -24,26 +23,17 @@ const checkPlacement = (p: unknown): string | null => {
   return !PLACEMENT_RE.test(p) || p.split("/").includes("..") ? "placement must be a project-relative path of letters, digits and _ . @ / - (at most 255 characters, not starting with - or /, no .. segment)" : null;
 };
 
-export type LokiRunner = (args: string[], timeoutMs: number) => {
-  status: number | null;
-  stdout: string;
-  stderr: string;
-  error?: string;
-  timedOut?: boolean;
-};
+export type LokiRunner = (args: string[], timeoutMs: number) => LokiExit | Promise<LokiExit>;
 
-let runner: LokiRunner = (args, timeoutMs) => {
-  const p = spawnSync(join(REPO_ROOT, "bin", "loki"), args, { encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
-  return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? "", ...(p.error ? { error: p.error.message, timedOut: (p.error as NodeJS.ErrnoException).code === "ETIMEDOUT" } : {}) };
-};
+let runner: LokiRunner = (args, timeoutMs) => runLokiBin(args, { timeoutMs });
 
 /** A test hands the tools a stand-in for the loki command. */
 export const setLokiRunner = (r: LokiRunner): void => { runner = r; };
 
 /** Run `loki <args>`: JSON on stdout is the answer; anything else is returned as text. */
-function runLoki(args: string[], timeoutMs = CLI_TIMEOUT_MS): Rec {
+async function runLoki(args: string[], timeoutMs = CLI_TIMEOUT_MS): Promise<Rec> {
   const cmd = ["loki", ...args];
-  const r = runner(args, timeoutMs);
+  const r = await runner(args, timeoutMs);
   if (r.timedOut)
     return fail("loki CLI timed out", { command: cmd, timeout_seconds: timeoutMs / 1000 });
   if (r.error)
@@ -81,7 +71,7 @@ const ENTRY_DEFAULTS: Rec = { version: "1.0.0", spec_path: "", react_path: "", w
 const entry = (c: Rec): Rec => ({ ...ENTRY_DEFAULTS, ...Object.fromEntries(Object.entries(c).filter(([k]) => k in ENTRY_DEFAULTS || k === "name")) });
 
 // ---- Tools ----
-const generate = (a: Rec): Rec => {
+const generate = async (a: Rec): Promise<Rec> => {
   const e = checkName(a["name"]);
   if (e)
     return fail(e, { name: a["name"] });
@@ -123,7 +113,7 @@ const get = (a: Rec): Rec => {
   return c ? ok({ component: entry(c) }) : fail(`component not found: ${a["name"]}`, { name: a["name"] });
 };
 
-const update = (a: Rec): Rec => {
+const update = async (a: Rec): Promise<Rec> => {
   const e = checkName(a["name"]);
   if (e)
     return fail(e, { name: a["name"] });
@@ -133,7 +123,7 @@ const update = (a: Rec): Rec => {
   return runLoki(["magic", "update", "--name", a["name"], ...(a["force"] ? ["--force"] : [])]);
 };
 
-const debate = (a: Rec): Rec => {
+const debate = async (a: Rec): Promise<Rec> => {
   const e = checkName(a["name"]);
   if (e)
     return fail(e, { name: a["name"] });

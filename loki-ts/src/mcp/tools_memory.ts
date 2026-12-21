@@ -1,6 +1,6 @@
 // The memory tools: retrieve, store a pattern, capture a session summary, consolidate, search, timeline, fetch by id, and redact managed memory.
 // The store is memory_store.ts (the files under .loki/memory).
-import { LokiToolError, safePathJoin, type ToolDef } from "./contract.ts";
+import { LokiToolError, type ToolDef } from "./contract.ts";
 import * as store from "./memory_store.ts";
 import { contextRetrieved } from "./telemetry.ts";
 
@@ -23,7 +23,7 @@ const memoryRetrieve: ToolDef = {
   readOnly: true,
   log: ["query", "task_type", "top_k"],
   run: (a) => {
-    const base = safePathJoin(".loki", "memory");
+    const base = store.memoryRoot();
     if (!store.memoryExists())
       return { memories: [], message: "Memory system not initialized" };
     const topK = clampK(a["top_k"], 5);
@@ -72,8 +72,8 @@ const captureSummary: ToolDef = {
   ],
   trusted: true,
   run: (a) => {
-    const base = safePathJoin(".loki", "memory");
-    if (store.captureDisabled(base))
+    const base = store.memoryRoot();
+    if (store.captureDisabled())
       throw new LokiToolError("disabled", "memory capture disabled (LOKI_MEMORY_CAPTURE_DISABLED or .loki/config.json memory.disabled)", "Unset LOKI_MEMORY_CAPTURE_DISABLED or clear memory.disabled in .loki/config.json to enable capture.");
     let path: string;
     try {
@@ -114,7 +114,7 @@ const memSearch: ToolDef = {
   readOnly: true,
   log: ["query", "collection", "limit"],
   run: (a) => {
-    const base = safePathJoin(".loki", "memory");
+    const base = store.memoryRoot();
     if (!store.memoryExists())
       return { results: [], message: "Memory system not initialized" };
     const results = store.retrieveTaskAware(base, { goal: a["query"], task_type: "exploration" }, clampK(a["limit"], 10));
@@ -149,7 +149,7 @@ const memTimeline: ToolDef = {
   readOnly: true,
   log: ["around_id", "limit", "since_hours"],
   run: (a) => {
-    const base = safePathJoin(".loki", "memory");
+    const base = store.memoryRoot();
     if (!store.memoryExists())
       return { timeline: [], message: "Memory system not initialized" };
     const limit = clampK(a["limit"], 20);
@@ -175,7 +175,7 @@ const memGet: ToolDef = {
   readOnly: true,
   log: ["ids"],
   run: (a) => {
-    const base = safePathJoin(".loki", "memory");
+    const base = store.memoryRoot();
     if (!store.memoryExists())
       return { entries: {}, message: "Memory system not initialized" };
     const ids = String(a["ids"]).split(",").map((s) => s.trim()).filter(Boolean);
@@ -234,6 +234,8 @@ export async function redactMemoryVersions(pattern: string, scope: string, env: 
     return fail(`invalid scope '${scope}'; expected one of ${VALID_SCOPES.join("|")}`);
   if (typeof pattern !== "string" || pattern.length > 512)
     return fail("pattern must be a string of <=512 characters (ReDoS guard)");
+  if (/\\[AZ]/.test(pattern))
+    return fail("invalid regex: \\A and \\Z are Python syntax and match nothing here; use ^ and $");
   let re: RegExp;
   try {
     re = new RegExp(pattern);

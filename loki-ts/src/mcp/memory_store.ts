@@ -2,7 +2,7 @@
 // (episodic/<date>/task-<id>.json, semantic/patterns.json, skills/*.json, index.json, timeline.json), so a store written by either side is read by the other.
 // What it keeps from memory/: the file layout, task-type detection and weights, keyword retrieval with the importance, confidence, outcome and recency
 // factors, the lightweight index and timeline updates, capture scrubbing, and consolidation by task type with merge and links. What it does not carry:
-// the optional embedding and vector-index retrieval path (the MCP tools never turned it on), per-namespace stores and cross-project memory.
+// the optional embedding and vector-index retrieval path (the MCP tools never turned it on), per-namespace stores and the cross-project index.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -17,7 +17,8 @@ let readOnly = false;
 export const setMemoryReadOnly = (on: boolean): void => { readOnly = on; };
 const writable = (): void => { if (readOnly)
   throw new LokiToolError("forbidden", "read-only mode: memory is not writable", "Start the server without --read-only to write memory."); };
-export const memoryRoot = (): string => safePathJoin(".loki", "memory");
+/** The store folder: the project's .loki/memory, or the folder LOKI_MEMORY_BASE_PATH names (repositories of one app share it), as memory/storage.py does. */
+export const memoryRoot = (): string => process.env["LOKI_MEMORY_BASE_PATH"] || safePathJoin(".loki", "memory");
 export const memoryExists = (): boolean => existsSync(memoryRoot());
 const nowIso = (): string => new Date().toISOString();
 const uid8 = (): string => randomBytes(4).toString("hex");
@@ -513,10 +514,10 @@ export function scrubPath(path: string): string {
 }
 
 /** True when capture is switched off by LOKI_MEMORY_CAPTURE_DISABLED or the project's .loki/config.json (an unreadable config suppresses capture). */
-export function captureDisabled(base: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export function captureDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (/^(true|1|yes)$/i.test(env["LOKI_MEMORY_CAPTURE_DISABLED"] ?? ""))
     return true;
-  const cfg = join(dirname(base), "config.json");
+  const cfg = safePathJoin(".loki", "config.json");
   if (existsSync(cfg)) {
     let parsed: unknown;
     try {

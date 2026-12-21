@@ -71,15 +71,19 @@ These tools are ported, so the count stays 43, but what stands behind them is th
 
 ## Where the TypeScript tool differs from the Python one
 
-- Memory retrieval is the keyword path, as the Python tools always ran it (they never turned embeddings on). Per-namespace stores and cross-project memory are not carried.
+- Memory retrieval is the keyword path, as the Python tools always ran it (they never turned embeddings on). Per-namespace stores and the cross-project index are not carried.
+  `LOKI_MEMORY_BASE_PATH` (one store for the repositories of an app) is honored, as `memory/storage.py` does.
   The files written are the same ones (`episodic/<date>/task-<id>.json`, `semantic/patterns.json`, `skills/*.json`, `index.json`, `timeline.json`), so either side reads the other's store.
 - `mem_timeline` reads `phase` and `goal` from the episode's `context` when the top level has none (the Python tool returned null for both).
 - `loki_magic_list` and `loki_magic_get` return the entries as objects (the Python tool returned the dataclass repr as a string).
   `loki_magic_update` and `loki_magic_debate` call `loki magic update --name N [--force]` and `loki magic debate N --rounds R`, the flags the command takes; `spec_update` and `personas` are refused with a plain error because the command has no such flag.
-- `loki_memory_redact` takes a JavaScript regular expression (Python took `re` syntax).
+- `loki_memory_redact` takes a JavaScript regular expression (Python took `re` syntax); `\A` and `\Z`, which would match nothing, are refused.
+- `loki_code_search` runs the `python3` on PATH. The Python server's own virtualenv (`.loki/mcp-venv`) and the Docker images had the `chromadb` client; neither has it now, so a user of code
+  search installs it (`python3 -m pip install 'chromadb>=1.5.9,<2.0.0'`), and the tool says so when it is missing.
+- `loki mcp --yes` and `--` (flags of the Python launcher) are accepted and do nothing, so an older client config still starts the server.
 - `loki_start_project` extracts a PDF or DOCX spec in-process with the same extractor `loki start` uses (the Python tool ran `loki internal spec-text`).
 - `loki_verify_fast` still runs `python3 autonomy/lib/fast_verify.py` (488 lines, also called by `autonomy/verify.sh`); it leaves with the 13.0 diet line.
-- The HTTP transport is stateless: a server and transport per request, loopback only, `/mcp`, bearer token from `LOKI_MCP_AUTH_TOKEN`.
+- The HTTP transport is stateless: a server and transport per request, loopback only, `/mcp`, bearer token from `LOKI_MCP_AUTH_TOKEN`. A request whose Host or Origin is not a loopback name is refused with 403, so a web page cannot reach it.
 
 ## Language-server proxy (`loki mcp lsp`)
 

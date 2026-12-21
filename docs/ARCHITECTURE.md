@@ -267,7 +267,7 @@ docker/                            Container distribution (Dockerfiles, compose)
 - **Bun + TypeScript** for the default runtime (`loki-ts/`). Fast startup, a
   single bundled binary path, and strong typing for the orchestration core.
 - **Bash** for the CLI (`autonomy/loki`, `bin/loki`) and shared shell helpers.
-- **Python** for the memory system, the MCP server, the dashboard backend, and
+- **Python** for the memory system, the dashboard backend, and
   numerous lib helpers (proof generation/verification, crash capture/redaction,
   secure scanning, wiki generation). Chosen for its data and ML ecosystem
   (Pydantic schemas, optional sentence-transformers embeddings, FastAPI).

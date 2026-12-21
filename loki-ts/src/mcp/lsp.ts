@@ -128,7 +128,6 @@ export class LSPClient {
   pendingDiagnostics = new Map<string, Rec[]>();
   private initialized = false;
   private deframer = new Deframer();
-  private lock: Promise<void> = Promise.resolve();
   constructor(readonly language: string, readonly binaryPath: string, readonly extraArgs: readonly string[]) { }
   get alive(): boolean { return this.proc !== null && this.proc.exitCode === null && this.proc.signalCode === null; }
   private write(msg: Rec): void { this.proc!.stdin!.write(frame(msg)); }
@@ -147,6 +146,7 @@ export class LSPClient {
     const proc = spawn(this.binaryPath, [...this.extraArgs], { stdio: ["pipe", "pipe", "ignore"], cwd: process.cwd() });
     this.proc = proc;
     proc.stdin!.on("error", () => { });
+    proc.on("error", (e) => this.drain(`the language server could not start: ${e.message}`));
     const initId = this.nextId++;
     const ready = new Promise<void>((res) => this.waiters.set(initId, () => res()));
     proc.stdout!.on("data", (chunk: Buffer) => this.onData(chunk));
@@ -181,8 +181,9 @@ export class LSPClient {
     this.waiters.clear();
   }
   /** Make the server hold the CURRENT content of `file`: didOpen at version 1 the first time; didChange (full sync, next version) when the file's mtime moved,
-     *  which also drops the stale diagnostics so the next poll waits for a fresh publish; nothing when unchanged. An unreadable file is silently skipped. */
-  async didOpen(file: string): Promise<void> {
+     *  which also drops the stale diagnostics so the next poll waits for a fresh publish; nothing when unchanged. An unreadable file is silently skipped.
+     *  Synchronous, so it is on the wire before the request that needs it, and requests of many callers may wait for their answers side by side. */
+  didOpen(file: string): void {
     const uri = pathToUri(file);
     let mtime: number;
     let text: string;
@@ -231,12 +232,6 @@ export class LSPClient {
         resolveReq({ error: { message: `LSP I/O failure on write: ${(e as Error).message}` } });
       }
     });
-  }
-  /** Serialize work on one client so a didOpen is always on the wire before the request that needs it. */
-  exclusive<T>(f: () => Promise<T>): Promise<T> {
-    const run = this.lock.then(f, f);
-    this.lock = run.then(() => undefined, () => undefined);
-    return run;
   }
   /** shutdown + exit, SIGTERM after 2 s, SIGKILL after 1 s more. */
   async shutdown(): Promise<void> {
@@ -339,11 +334,9 @@ export async function dispatchLsp(file: string, line: number, character: number,
   const client = await getOrSpawnClient(language);
   if (client === null)
     return { error: `No LSP detected for language: ${language}` };
-  return client.exclusive(async () => {
-    await client.didOpen(file);
-    const resp = await client.request(method, { textDocument: { uri: pathToUri(file) }, position: { line: Math.trunc(line), character: Math.trunc(character) }, ...(extra ?? {}) });
-    return resp["error"] !== undefined ? { error: errMsg(resp["error"]), language } : { result: resp["result"] ?? null, language };
-  });
+  client.didOpen(file);
+  const resp = await client.request(method, { textDocument: { uri: pathToUri(file) }, position: { line: Math.trunc(line), character: Math.trunc(character) }, ...(extra ?? {}) });
+  return resp["error"] !== undefined ? { error: errMsg(resp["error"]), language } : { result: resp["result"] ?? null, language };
 }
 
 // ---- Workspace-scoped questions ----
@@ -379,7 +372,7 @@ async function workspaceSymbols(language: string, query: string, limit: number):
   const client = await getOrSpawnClient(language);
   if (client === null)
     return { error: `No LSP detected for language: ${language}` };
-  const resp = await client.exclusive(() => client.request("workspace/symbol", { query }));
+  const resp = await client.request("workspace/symbol", { query });
   if (resp["error"] !== undefined)
     return { error: errMsg(resp["error"]), language };
   const result = resp["result"];
@@ -420,7 +413,7 @@ export async function getDiagnostics(file: string): Promise<Rec> {
   if (client === null)
     return { error: `No LSP detected for language: ${language}`, hint: `Install the language server for ${language}` };
   const uri = pathToUri(abs);
-  await client.exclusive(() => client.didOpen(abs));
+  client.didOpen(abs);
   // Servers publish asynchronously: poll up to 1 s for this file's set; an empty buffer returns no diagnostics, never an invented error.
   let diagnostics: Rec[] = [];
   for (let i = 0; i < 20; i++) {

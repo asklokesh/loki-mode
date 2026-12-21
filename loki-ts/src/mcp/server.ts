@@ -91,6 +91,16 @@ export async function callTool(def: ToolDef, rawArgs: unknown, contract = true):
   return { isError: false, text: capResult(text, maxResultBytes()) };
 }
 
+/** Calls that are still running, so a server whose client closed stdin finishes them (a seal copies its receipt back at the end) before it exits. */
+const inFlight = new Set<Promise<unknown>>();
+
+function tracked<T>(p: Promise<T>): Promise<T> {
+  inFlight.add(p);
+  const drop = (): void => { inFlight.delete(p); };
+  p.then(drop, drop);
+  return p;
+}
+
 const safeParse = (s: string): unknown => { try {
   return JSON.parse(s);
 }
@@ -136,7 +146,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<import("@mo
       const text = errorPayload("invalid_argument", `Unknown tool: ${req.params.name}`);
       return { isError: true, content: [{ type: "text" as const, text }], structuredContent: { result: text } };
     }
-    const { isError, text } = await callTool(def, req.params.arguments, contract);
+    const { isError, text } = await tracked(callTool(def, req.params.arguments, contract));
     return { isError, content: [{ type: "text" as const, text }], structuredContent: { result: text } };
   });
   if (resources.length) {
@@ -171,13 +181,34 @@ export async function serveStdio(opts: ServerOptions = {}): Promise<number> {
   });
   await server.connect(new StdioServerTransport());
   await done;
+  while (inFlight.size)
+    await Promise.allSettled([...inFlight]);
+  await new Promise<void>((ok) => setTimeout(ok, 0)); // the last answer is written after its call settles
   await server.close().catch(() => { });
   return 0;
 }
 
+const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** True when a request names this server by a loopback name, and comes from no web page or from a page served by this machine. A page on another site can
+ *  point its own name at 127.0.0.1 and then post to this port; its Host and Origin still carry that name. */
+export function loopbackRequest(headers: IncomingMessage["headers"]): boolean {
+  const named = (url: string): boolean => {
+    try {
+      return LOOPBACK_NAMES.has(new URL(url).hostname);
+    }
+    catch {
+      return false;
+    }
+  };
+  if (!named(`http://${headers.host ?? ""}`))
+    return false;
+  return headers.origin === undefined || named(headers.origin);
+}
+
 const digest = (s: string): Buffer => createHash("sha256").update(s).digest();
 
-/** Serve over Streamable HTTP on loopback only. With LOKI_MCP_AUTH_TOKEN set, every request must carry `Authorization: Bearer <token>` or it is refused 401;
+/** Serve over Streamable HTTP on loopback only, and only for requests that name this machine (loopbackRequest). With LOKI_MCP_AUTH_TOKEN set, every request must carry `Authorization: Bearer <token>` or it is refused 401;
  *  unset, the server is loopback-only and unauthenticated. */
 export async function serveHttp(port: number, opts: ServerOptions = {}, env: NodeJS.ProcessEnv = process.env): Promise<{
   close: () => Promise<void>;
@@ -188,6 +219,11 @@ export async function serveHttp(port: number, opts: ServerOptions = {}, env: Nod
   const expected = digest(`Bearer ${token}`);
   const http = createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
     try {
+      if (!loopbackRequest(req.headers)) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "forbidden: the Host or Origin of this request is not this machine" }));
+        return;
+      }
       if (token && !timingSafeEqual(digest(String(req.headers["authorization"] ?? "")), expected)) {
         res.writeHead(401, { "content-type": "application/json", "www-authenticate": "Bearer" });
         res.end(JSON.stringify({ error: "unauthorized" }));

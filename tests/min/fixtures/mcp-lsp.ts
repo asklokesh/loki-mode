@@ -149,6 +149,12 @@ await leg("many requests at once each get their own answer", async () => {
   try {
     const rs = await Promise.all(Array.from({ length: 8 }, (_, i) => call(c, "lsp_symbol_at_position", { file: good, line: i, character: i + 1 })));
     ok(rs.every((r, i) => r.obj.result?.contents?.value === `hover at ${i}:${i + 1}`), `answers crossed: ${rs.map((r) => r.obj.result?.contents?.value).join(" | ")}`);
+    // The stand-in takes 1.5 s over the query "slow"; a question asked after it is answered first.
+    let slowDone = false;
+    const slow = call(c, "lsp_workspace_symbols", { query: "slow" }).then(() => { slowDone = true; });
+    await call(c, "lsp_symbol_at_position", { file: good, line: 1, character: 1 });
+    ok(!slowDone, "one slow request held up every other request");
+    await slow;
   }
   finally {
     await c.close();
@@ -169,6 +175,20 @@ await leg("the language server is recorded in .loki/lsp/pids.json and is gone, w
     await sleep(100);
   ok(p !== null && !alive(p), "the language server outlived the proxy");
   ok(!existsSync(join(project, ".loki/lsp/pids.json")), "the pid file was left behind");
+});
+await leg("a language server that cannot start is an answer, not the end of the proxy", async () => {
+  const broken = join(W, "broken-bin");
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(join(broken, "typescript-language-server"), "#!/no/such/interpreter\n");
+  chmodSync(join(broken, "typescript-language-server"), 0o755);
+  const c = await open(`${broken}:${base}`);
+  try {
+    ok((await call(c, "lsp_go_to_definition", { file: good, line: 0, character: 0 })).obj.error, "a server that cannot start gave no error");
+    ok((await c.listTools()).tools.length === 7, "the proxy died with the server");
+  }
+  finally {
+    await c.close();
+  }
 });
 await leg("with no language server on PATH the proxy stays up and says so", async () => {
   const c = await open(PATH_WITHOUT);

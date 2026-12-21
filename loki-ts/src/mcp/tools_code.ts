@@ -2,10 +2,10 @@
 // search over a ChromaDB index of the loki-mode code). Graph query shells out to `graphify`, which parses the code deterministically (no model, no network).
 // Code search needs a running ChromaDB and the chromadb Python client, because the query text is embedded by that client; a small inline script does the
 // call (arguments go in as JSON on stdin, never into the script text).
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
+import { run, type ShellResult } from "../util/shell.ts";
 import { LokiToolError, type ToolDef } from "./contract.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,21 +51,27 @@ export function codeIndexStaleness(): {
   return { stale: stale > 0, stale_files: stale };
 }
 
-function maybeAutoreindex(): void {
+async function maybeAutoreindex(): Promise<void> {
   if (readOnlyMode || process.env["LOKI_CODE_INDEX_AUTOREINDEX"] !== "1" || !codeIndexStaleness().stale)
     return;
   try {
-    spawnSync("python3", [join(REPO_ROOT, "tools", "index-codebase.py"), "--changed"], { cwd: REPO_ROOT, stdio: "ignore", timeout: 300000 });
+    await run(["python3", join(REPO_ROOT, "tools", "index-codebase.py"), "--changed"], { cwd: REPO_ROOT, timeoutMs: 300000 });
   }
   catch { /* best effort, never reaches the call */ }
 }
 
 // ---- The ChromaDB call ----
+// The first line drops the current folder from the module path: it is the user's project, and a json.py or chromadb.py in it must not run here.
 const CHROMA_PY = `
-import json, sys
+import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import json
 a = json.load(sys.stdin)
 try:
     import chromadb
+except ImportError:
+    print(json.dumps({"no_client": True}))
+    sys.exit(0)
+try:
     from chromadb.config import Settings
     client = chromadb.HttpClient(host=a["host"], port=a["port"], settings=Settings(chroma_client_auth_provider=None, anonymized_telemetry=False))
     client.heartbeat()
@@ -84,21 +90,29 @@ try:
 except Exception as e:
     print(json.dumps({"failed": str(e)}))
 `;
-export type ChromaCall = (req: Rec) => Rec;
-let chromaCall: ChromaCall = (req) => {
-  const p = spawnSync("python3", ["-c", CHROMA_PY], { env: process.env, input: JSON.stringify(req), encoding: "utf8", timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
-  if (p.error || p.status !== 0)
-    return { unavailable: p.error ? p.error.message : (p.stderr || "").trim().slice(0, 200) || `python3 exited ${p.status}` };
+async function chromaCall(req: Rec): Promise<Rec> {
+  let p: ShellResult;
+  try {
+    p = await run(["python3", "-c", CHROMA_PY], { input: JSON.stringify(req), timeoutMs: 60000 });
+  }
+  catch (e) {
+    return { unavailable: (e as Error).message };
+  }
+  if (p.exitCode !== 0)
+    return { unavailable: p.stderr.trim().slice(0, 200) || `python3 exited ${p.exitCode}` };
   try {
     return JSON.parse(p.stdout) as Rec;
   }
   catch {
     return { unavailable: "no answer from the ChromaDB client" };
   }
-};
+}
 
-/** A test hands the tools a stand-in for the ChromaDB call. */
-export const setChromaCall = (f: ChromaCall): void => { chromaCall = f; };
+/** A missing Python client is not a stopped container: say which of the two it is. */
+function needClient(r: Rec): void {
+  if (r["no_client"])
+    throw new LokiToolError("unavailable", "The chromadb Python client is not installed for the python3 on PATH", "Install it: python3 -m pip install 'chromadb>=1.5.9,<2.0.0'");
+}
 const REINDEX = "python3 tools/index-codebase.py --reset";
 const startHint = "docker start loki-chroma";
 const codeSearch: ToolDef = {
@@ -114,8 +128,8 @@ const codeSearch: ToolDef = {
   untrusted: ["results"],
   readOnly: true,
   log: ["query", "n_results", "language", "file_filter", "type_filter"],
-  run: (a) => {
-    maybeAutoreindex();
+  run: async (a) => {
+    await maybeAutoreindex();
     const staleness = codeIndexStaleness();
     if (readOnlyMode && !hostIsLoopback())
       throw new LokiToolError("forbidden", "read-only mode: code search refuses a non-loopback LOKI_CHROMA_HOST", "Set LOKI_CHROMA_HOST to localhost or unset it.");
@@ -126,7 +140,8 @@ const codeSearch: ToolDef = {
     if (a["type_filter"])
       clauses.push({ type: a["type_filter"] });
     const where = clauses.length === 1 ? clauses[0] : clauses.length > 1 ? { $and: clauses } : null;
-    const r = chromaCall({ op: "search", ...chroma(), query: a["query"], n, where });
+    const r = await chromaCall({ op: "search", ...chroma(), query: a["query"], n, where });
+    needClient(r);
     if (r["unavailable"] !== undefined)
       throw new LokiToolError("unavailable", `ChromaDB not available. Start it with: ${startHint}`, `Re-index with: ${REINDEX}`);
     if (r["failed"] !== undefined)
@@ -149,9 +164,10 @@ const codeSearchStats: ToolDef = {
   description: "Get statistics about the code search index.\nUse it to confirm the code search index exists and is up to date before trusting results. Do not use it to search code (use loki_code_search); it returns counts only: total chunks, files indexed, breakdown by language and type.",
   params: [],
   trusted: true,
-  run: () => {
+  run: async () => {
     const staleness = codeIndexStaleness();
-    const r = chromaCall({ op: "stats", ...chroma() });
+    const r = await chromaCall({ op: "stats", ...chroma() });
+    needClient(r);
     if (r["unavailable"] !== undefined)
       throw new LokiToolError("unavailable", "ChromaDB not available", `Start it with: ${startHint}`);
     if (r["failed"] !== undefined)
@@ -180,17 +196,19 @@ const graphQuery: ToolDef = {
   ],
   untrusted: ["answer"],
   log: ["question", "budget"],
-  run: (a) => {
+  run: async (a) => {
     const path = String(a["path"] || ".");
     const graph = join(path, "graphify-out", "graph.json");
     if (!existsSync(graph))
       return { ok: false, hint: `no knowledge graph found at ${graph}. Build one first: \`graphify ${path}\` (deterministic AST parse, no LLM, no network).` };
-    const p = spawnSync("graphify", ["query", String(a["question"]), "--budget", String(a["budget"])], { cwd: resolve(path), env: process.env, encoding: "utf8", timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
-    if (p.error)
-      return (p.error as NodeJS.ErrnoException).code === "ENOENT" ? { ok: false, hint: "graphify is not installed on PATH" } : { ok: false, error: p.error.message };
-    const out = (p.stdout ?? "").trim();
-    if (p.status !== 0 || !out)
-      return { ok: false, hint: ((p.stderr ?? "").trim() || "graphify query returned nothing").slice(0, 400) };
+    if (!Bun.which("graphify"))
+      return { ok: false, hint: "graphify is not installed on PATH" };
+    const p = await run(["graphify", "query", String(a["question"]), "--budget", String(a["budget"])], { cwd: resolve(path), timeoutMs: 120000 });
+    if (p.timedOut)
+      return { ok: false, error: "graphify query timed out after 120s" };
+    const out = p.stdout.trim();
+    if (p.exitCode !== 0 || !out)
+      return { ok: false, hint: (p.stderr.trim() || "graphify query returned nothing").slice(0, 400) };
     // An ESTIMATE, labelled as one: bytes over 4, not a tokenizer count.
     return { ok: true, answer: out, tokens_estimate: Math.floor(Buffer.byteLength(out, "utf8") / 4), budget: a["budget"], source: "graphify knowledge graph (deterministic AST, no LLM)" };
   },

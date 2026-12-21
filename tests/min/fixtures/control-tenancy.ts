@@ -476,14 +476,15 @@ await leg("the Hub written as localhost works for loki control runners, loki out
   const arrived = async () => (await asks("/v1/runs/ship0", { headers: { authorization: `Bearer ${tok}` } })) === 200;
   for (let i = 0; i < 100 && !(await arrived()); i++) await new Promise((r) => setTimeout(r, 50));
   eq(await arrived(), true, "a run's events");
-  // plants: cp_tools.py _own_hub, auth.py own_hub or client.ts ownHub gives no token; each without its pid check sends the token to a stranger
-  const py = `import sys, json\nsys.path[:0] = [${JSON.stringify(ROOT)}, ${JSON.stringify(join(ROOT, "sdk/python"))}]\nfrom mcp.cp_tools import CpClient\nimport loki_mode_sdk as m\nc, a = CpClient(), m.AutonomiClient()\nif sys.argv[1:]: print(json.dumps([c.token, a._auth]))\nelse: print(json.dumps(["runs_total" in c.get("/v1/stats"), a.get_status()["status"], c.base_url, a.base_url]))`;
+  // plants: util/credential_env.ts hubToken (the MCP tools use it), auth.py own_hub or client.ts ownHub gives no token; each without its pid check sends the token to a stranger
+  const py = `import sys, json\nsys.path[:0] = [${JSON.stringify(join(ROOT, "sdk/python"))}]\nimport loki_mode_sdk as m\na = m.AutonomiClient()\nif sys.argv[1:]: print(json.dumps(a._auth))\nelse: print(json.dumps([a.get_status()["status"], a.base_url]))`;
+  const { CpClient } = await import(join(ROOT, "loki-ts/src/mcp/tools_cp.ts")), mcp = new CpClient({ env });
   const js = `const { AutonomiClient } = await import(${JSON.stringify(join(ROOT, "sdk/typescript/dist/index.js"))}); const c = new AutonomiClient(); try { const s = await c.getStatus(); console.log(JSON.stringify([s.status, c.baseUrl])); } catch (e) { console.log(JSON.stringify([e.name, c.token ?? null])); }`;
   const runs = (cmd: string, args: string[]) => JSON.parse(execFileSync(cmd, args, { env, cwd: T, encoding: "utf8" }));
   const PY = (...a: string[]) => runs("python3", ["-B", "-c", py, ...a]), JS = () => runs("node", ["--input-type=module", "-e", js]);
-  eq([PY(), JS()], [[true, "running", bound.url, bound.url], ["running", bound.url]], "mcp, python, typescript");
+  eq(["runs_total" in (await mcp.get("/v1/stats")), mcp.baseUrl, PY(), JS()], [true, bound.url, ["running", bound.url], ["running", bound.url]], "mcp, python, typescript");
   writeFileSync(inst, JSON.stringify({ pid: 2147483646, url: bound.url }));
-  try { eq([PY("stranger"), JS()[1]], [["", null], null], "a record whose process is gone"); eq(heard.filter((h) => h.includes(tok)), [], "what the program on [::1] heard"); } finally { other?.stop(true); writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: bound.url })); }
+  try { eq([new CpClient({ env }).token, PY("stranger"), JS()[1]], ["", null, null], "a record whose process is gone"); eq(heard.filter((h) => h.includes(tok)), [], "what the program on [::1] heard"); } finally { other?.stop(true); writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: bound.url })); }
 });
 await leg("a running run, loki outcomes and loki stats reach the Hub with the file's token; a session is given neither it nor a way to read it", async () => {
   const ship = await import(join(ROOT, "loki-ts/src/e10ext/ship_hook.ts")), trust = await import(join(ROOT, "loki-ts/src/commands/trust.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), ses = await import(join(ROOT, "loki-ts/src/engine10/session.ts"));

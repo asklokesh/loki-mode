@@ -65,7 +65,7 @@ function handle(msg) {
     return out({ jsonrpc: "2.0", id, result: { contents: { kind: "markdown", value: `hover at ${params.position.line}:${params.position.character}` } } });
   if (method === "workspace/symbol") {
     const q = String(params.query).toLowerCase();
-    return setTimeout(() => out({ jsonrpc: "2.0", id, result: SYMBOLS.filter((s) => s.name.toLowerCase().includes(q)) }), q === "slow" ? 50 : 0);
+    return setTimeout(() => out({ jsonrpc: "2.0", id, result: SYMBOLS.filter((s) => s.name.toLowerCase().includes(q)) }), q === "slow" ? 1500 : 0);
   }
   out({ jsonrpc: "2.0", id, error: { code: -32601, message: `no ${method}` } });
 }

@@ -545,7 +545,6 @@ const integrationImpl: IntegrationProbeFns = {
 };
 
 export interface IntegrationProbes {
-  mcpOk: boolean;
   numpyOk: boolean;
   stOk: boolean;
   chromaOk: boolean;
@@ -558,8 +557,7 @@ export interface IntegrationProbes {
 // section takes the slowest probe, not the sum. Callers render in their own
 // fixed order, so output is byte-identical to the sequential version.
 export async function probeIntegrations(mfUrl: string | undefined): Promise<IntegrationProbes> {
-  const [mcpOk, numpyOk, stOk, chromaOk, lspHits, mirofishOk, sentruxVersion] = await Promise.all([
-    pyImpl.fn("mcp"),
+  const [numpyOk, stOk, chromaOk, lspHits, mirofishOk, sentruxVersion] = await Promise.all([
     pyImpl.fn("numpy", true),
     pyImpl.fn("sentence_transformers", true),
     integrationImpl.http("http://localhost:8100/api/v2/heartbeat"),
@@ -569,7 +567,6 @@ export async function probeIntegrations(mfUrl: string | undefined): Promise<Inte
       (await integrationImpl.command("sentrux")) ? integrationImpl.sentruxVersion() : null)(),
   ]);
   return {
-    mcpOk,
     numpyOk,
     stOk,
     chromaOk,
@@ -1804,14 +1801,13 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   // is rendered below in the original fixed order.
   const mfUrl = process.env["LOKI_MIROFISH_URL"];
   const integ = await probeIntegrations(mfUrl);
-  const { mcpOk, numpyOk, stOk } = integ;
+  const { numpyOk, stOk } = integ;
   // Only what is on is shown: an integration that is absent is not a warning on a setup that never asked for it.
   const on = (ok: boolean, line: string): void => {
     if (!ok) return;
     process.stdout.write(`  ${badge("pass")}  ${line}\n`);
     bump(tally, "pass");
   };
-  on(mcpOk, "MCP SDK (Python)");
   on(numpyOk, "numpy (vector search)");
   on(stOk, "sentence-transformers (embeddings)");
   on(integ.chromaOk, "ChromaDB server (port 8100)");

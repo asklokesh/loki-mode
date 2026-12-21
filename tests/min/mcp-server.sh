@@ -20,6 +20,13 @@
 #  12. loki-ts/src/mcp/lsp.ts (framing): wrong Content-Length: every lsp leg fails.
 #  13. .mcp.json: command python3, args -m mcp.server (#970): the entry-point leg fails.
 #  14. loki-ts/src/providers/mcp_config.ts buildBundle: command python3 again: the bundle leg fails (the bash helper's bundle is checked the same way).
+#  16. loki-ts/src/mcp/tools_run.ts runLokiBin: spawnSync again (the server stands still and 1 MB of output stops the run): the run leg fails.
+#  17. tools_run.ts git helper: drop maxBuffer (a diff over 1 MB is not read): the run leg fails. 18. DROPPED_ENV without LOKI_MCP_AUTH_TOKEN: the run leg fails.
+#  19. server.ts serveHttp: skip loopbackRequest: the http leg fails (a page of another site is served).
+#  20. tools_code.ts CHROMA_PY: drop its first line: the code leg fails (the project's json.py runs). 21. drop the ImportError branch: the code leg fails.
+#  22. memory_store.ts memoryRoot: ignore LOKI_MEMORY_BASE_PATH: the memory leg fails.
+#  23. server.ts serveStdio: do not wait for inFlight: the upgrade leg fails. 24. commands/mcp.ts: refuse --yes: the upgrade leg fails.
+#  25. lsp.ts dispatchLsp: wait for the request before it: the lsp concurrency leg fails.
 #  15. docker/Dockerfile: add back `COPY --chown=loki:loki mcp/ ./mcp/`: the entry-point leg fails.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -69,6 +76,7 @@ for cfg in "$ts_cfg" "$sh_cfg"; do
     python3 -I -c 'import json,sys,os; d=json.load(open(sys.argv[1]))["mcpServers"]; r=sys.argv[2]; b=os.path.join(r,"bin","loki"); assert d["loki-mode"]=={"command":b,"args":["mcp"]}, d; assert all(v["command"]==b and v["args"][0]=="mcp" for v in d.values()), d' "$cfg" "$ROOT" 2>/dev/null \
         && ok "the per-run MCP bundle ($(basename "$(dirname "$(dirname "$cfg")")")) starts bin/loki mcp" || bad "the per-run MCP bundle does not start bin/loki mcp: $cfg"
 done
+! grep -q 'MCP SDK' "$ROOT/loki-ts/src/commands/doctor.ts" && ok "loki doctor does not look for a Python MCP SDK" || bad "loki doctor still reports the Python MCP SDK"
 no_py="$(cd "$ROOT" && git ls-files 'mcp/*' autonomy/mcp-launch.sh | head -3 | tr '\n' ' ')"
 [ -z "$no_py" ] && ok "no Python MCP server file is tracked (mcp/, autonomy/mcp-launch.sh)" || bad "tracked Python MCP files remain: $no_py"
 bun_less="$(PATH=/usr/bin:/bin "$ROOT/autonomy/loki" mcp 2>&1 </dev/null)"; bun_rc=$?
