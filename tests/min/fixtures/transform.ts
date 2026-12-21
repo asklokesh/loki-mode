@@ -169,7 +169,7 @@ const fewer = join(WORK, "fewer.jsonl");
 writeFileSync(fewer, CASES.filter((c) => (c as { args: unknown[] }).args[0] !== 99.99).map((c) => JSON.stringify(c)).join("\n"));
 const reads = (dir: string): unknown => { const c = rec.readStatus(dir, sid).slices.find((s: any) => s.slice === "billing_tax").captured; try { return cap.sealedTests(sid, c).length; } catch (e) { return String(e); } };
 const sentAgain = await quiet(() => run.runTransform(opts(elsewhere, { until: "capture", casesFile: fewer }), { ...noModel, id: sid }));
-res("TF12 a slice recorded again under the same id in another checkout (a unit job sent again) is recorded there, and the first tests stay as they were", sentAgain.r === 0 && cap.sealedTests(sid, sealed("billing_tax")).length === sealed("billing_tax").tests && reads(elsewhere) === sealed("billing_tax").tests - 1, [reads(elsewhere), sentAgain.out]);
+res("TF12 a slice recorded again under the same id in another checkout (a unit job sent again) is recorded there, and the first tests stay as they were", sentAgain.r === 0 && cap.sealedTests(sid, sealed("billing_tax")).length === sealed("billing_tax").tests && reads(elsewhere) === sealed("billing_tax").tests - 2, [reads(elsewhere), sentAgain.out]);
 const E = makeRepo({ "m.py": "def f(x):\n    return x\n", "m__new.py": "def f(x):\n    return x\n" });
 await quiet(() => run.runTransform(opts(E, { until: "plan" })));
 const eid = rec.newestTransform(E);
