@@ -224,6 +224,44 @@ VERSION / package.json     Single source of version truth
 docker/                            Container distribution (Dockerfiles, compose)
 ```
 
+## Organisation Knowledge
+
+`loki-ts/src/knowledge/` answers one kind of question across every repository a
+person connects: where a symbol is defined, who refers to it, where a text
+occurs, and what issues, tickets, documents and rules say about it. Loki does
+not build a retrieval engine. It adopts two open parts and keeps only the
+joins, the facts and the permissions.
+
+**The engine.** Code symbols and references come from SCIP indexers, one per
+language, each writing the same open index format. Text search comes from
+zoekt, a trigram index for source code. Documents, tickets and facts use
+full-text search in the Hub's own SQLite database. Measured on 2026-12-21, on
+this repository (2,374 tracked files; 129,231 lines of TypeScript, 82,915 of
+Python), on one Apple laptop, one process at a time:
+
+| Part | Licence, read in its own repository | Languages | Index time, peak memory, index size | How it is queried | On one modest server |
+|---|---|---|---|---|---|
+| zoekt (`sourcegraph/zoekt`) | Apache-2.0 | Any text | 1.7 s, 342 MB, 102 MB for all 2,374 files | A command that prints JSON lines; 0.03 s once the index is in the file cache | Three static Go binaries; no server process is needed, a web server is optional |
+| scip-typescript 0.6.2 | Apache-2.0 | TypeScript, JavaScript | 8.3 s, 1.07 GB, 41 MB for `loki-ts/` | An index file, read by Loki | A Node command; needs the repository's own dependencies installed |
+| scip-python 0.6.8 | MIT | Python | 6.1 s, 376 MB, 0.7 MB for `mcp/` | The same index file | A Node command |
+| scip-go | Apache-2.0 | Go | Not measured (no Go repository at hand) | The same index file | A Go binary |
+| scip-java, scip-clang, scip-ruby, scip-dotnet | Apache-2.0 | Java, Kotlin and Scala; C and C++; Ruby; C# and Visual Basic | Not measured | The same index file | Run in the project's own build; give Loki the file with `--scip` |
+
+**Why these.** Every licence above allows shipping, changing and selling. The
+index format is one file with one schema, so a language is added by naming its
+indexer, never by writing a parser. zoekt needs no service and answered faster
+than Loki could notice. The indexers are not bundled: they run when they are on
+the PATH, and `loki knowledge sources` prints the one install command for each
+that is missing. Without them the answer still comes, from `git grep`, and says
+that it is a text match and not a symbol index. The weak point is memory: the
+TypeScript indexer holds a whole project, so a server that indexes large
+TypeScript projects needs 2 GB free for it.
+
+**A company that already runs a context product over MCP** does not need this
+layer. Its server goes in `~/.claude/mcp.json`, which Loki already hands to every
+Claude Code session of a run (`loki-ts/src/providers/mcp_config.ts`
+`userMcpConfigPath`), with that product's own permissions.
+
 ## Key Design Decisions
 
 - **Verified completion as the product, not a feature.** The Evidence Receipt
