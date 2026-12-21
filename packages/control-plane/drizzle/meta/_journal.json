@@ -141,6 +141,13 @@
       "when": 1797740516146,
       "tag": "0019_work_truth",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797888420174,
+      "tag": "0020_knowledge",
+      "breakpoints": true
     }
   ]
 }
