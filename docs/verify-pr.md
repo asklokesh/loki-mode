@@ -235,7 +235,7 @@ loki verify-pr init --runs-on ubuntu-latest
 
 writes one longer file that calls no action and no reusable workflow: the same two jobs and the merge queue job, with the labels you give.
 
-Both files run on `pull_request` and `merge_group`, and also when a pull request is edited, because that is how its
+Both files run on `pull_request` and `merge_group`, never `pull_request_target` (only the signed form below does), and also when a pull request is edited, because that is how its
 target branch changes. A check belongs to a commit, not to a target branch, so a result against another branch than the
 default one is never a success: the pull request could be pointed at the default branch afterwards. A file written by an
 older version has no `types:` line: run `loki verify-pr init --force` to get it. That replaces the file and keeps two things

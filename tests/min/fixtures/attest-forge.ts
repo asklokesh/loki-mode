@@ -241,7 +241,8 @@ for (const c of cases) {
 if (WRITE !== null) {
   mkdirSync(WRITE, { recursive: true });
   writeFileSync(join(WRITE, "trusted-root.json"), `${JSON.stringify(sigstore.root, null, 2)}\n`);
-  for (const c of cases) writeFileSync(join(WRITE, `${c.name}.json`), c.bytes);
+  const ascii = (t: string): string => t.replace(/[\u0080-\uffff]/g, (x) => `\\u${x.charCodeAt(0).toString(16).padStart(4, "0")}`); // a log signs its checkpoint with a dash this repository does not allow in a file
+  for (const c of cases) writeFileSync(join(WRITE, `${c.name}.json`), ascii(c.bytes));
   const list = cases.map((c) => ({ file: `pull-request/${c.name}.json`, statement: "pull-request", valid: c.valid, exit: c.exit, shows: c.shows, verify: { ...pinsOf(c), trusted_root: "pull-request/trusted-root.json" } }));
   writeFileSync(join(WRITE, "cases.json"), `${JSON.stringify(list, null, 2)}\n`);
 }
