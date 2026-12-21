@@ -3,7 +3,7 @@
   "name": "loki-seal",
   "displayName": "Loki Seal",
   "version": "0.1.0",
-  "description": "Stop hook that refuses 'done' while the repo's real tests are red or were deleted, skipped, xfailed or weakened. Runs locally, no model calls, prints a 5-line receipt.",
+  "description": "For Claude Code: checks the suite in your session and refuses done when tests newly fail or were weakened. Runs locally, no model calls, prints a 6-line receipt.",
   "author": { "name": "Autonomi", "url": "https://www.autonomi.dev/" },
   "homepage": "https://github.com/asklokesh/loki-mode",
   "repository": "https://github.com/asklokesh/loki-mode",

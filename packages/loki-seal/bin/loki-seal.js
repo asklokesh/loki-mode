@@ -12,6 +12,10 @@ const { deriveContract, mapContract, ASSERT } = require('./contract.js');
 const mode = process.argv[2];
 let ctx = { input: {}, root: process.cwd() };
 const REPO = 'https://github.com/asklokesh/loki-mode';
+// The label of every result, as label definition version 1 has it (docs/PROOF-PASSPORT.md in the Loki Mode repository). This hook runs inside the session that
+// writes the code, so its grade is always "local" and VERIFIED, which needs proof from other hands, is not a label it can give.
+const label = (word, note) => `loki-seal: ${word}, grade local${note ? ` (${note})` : ''}`;
+const LABEL_LINE = `labels: definition version 1, ${REPO}/blob/main/docs/PROOF-PASSPORT.md`;
 const MAX_BLOCKS = 5; // safety valve: never trap a session in an endless stop loop
 const SKIP_DIRS = new Set(['node_modules', '.git', 'target', 'venv', '.venv', 'dist', 'build', '__pycache__', '.loki']);
 const CODE = /\.(js|mjs|cjs|ts|tsx|jsx|py|go|rs)$/;
@@ -183,13 +187,13 @@ function counts(out) {
 // the SAME records, so a printed line that is excluded from one is excluded from both.
 //  - TAP: an ok line is a record unless its YAML block says type: 'suite' (a describe() suite, which the
 //    runner's pass count leaves out) or it carries a SKIP or TODO marker. t.test() parents are records.
-//    More passing lines than the summary counts is a contradiction (BLOCKED).
+//    More passing lines than the summary counts is a contradiction (the stop is refused).
 //  - Node spec (the default reporter in a terminal): a describe() suite prints a check-mark line that is not
 //    in the runner's pass count, and the shapes around it (todo, cancelled, failing, empty names, directives
 //    after the duration, skipped suites) are too ambiguous to reconcile by arithmetic. So the spec path fails
 //    closed: unless the output is free of every ambiguous shape AND check lines minus attributable suites
 //    (suites - (dash lines - skipped tests)) equal the summary pass exactly, NO coverage is granted from it
-//    (specUnverified), which gives NOT VERIFIED and never BLOCKED. TAP is sound; use --test-reporter=tap.
+//    (specUnverified), which gives NOT PROVEN and never a refusal of its own. TAP is sound; use --test-reporter=tap.
 //  - Everything else (PASSED, --- PASS, cargo) is a record.
 // Detect a result mark first (any line separator can sit inside a name), then parse the body with [^] so no
 // character can hide a line. A pass-mark line that does not parse, or whose name has a control character, is odd.
@@ -274,7 +278,7 @@ function passRecords(out, truncated) {
 
 // Runner output whose pass lines contradict its own summary counts (a test printing forged lines).
 // With no summary line there is nothing to cross-check and this returns null. Spec output is never
-// BLOCKED here: ambiguity withholds coverage instead (see passRecords).
+// a refusal here: ambiguity withholds coverage instead (see passRecords).
 function inconsistency(r) {
   if (r.error) return null;
   const clash = (r.rawPassIds || r.passIds || []).filter((i) => (r.ids || []).includes(i));
@@ -475,22 +479,24 @@ async function main() {
 
   const problems = [...findings];
   let already = 0;
+  let red = false; // a test fails now and did not fail at session start
   if (runner) {
     const total = c.pass + c.fail;
     const baseTotal = suite0 ? suite0.pass + suite0.fail : 0;
     const clash = r.error ? null : inconsistency(r);
-    if (clash) problems.push(`NOT VERIFIED: runner output inconsistent: ${clash}`);
+    if (clash) problems.push(`NOT PROVEN: runner output inconsistent: ${clash}`);
     if (r.error) problems.push(`test run did not complete: ${r.error.code || r.error.message}`);
     else if (r.status !== 0 && total === 0) problems.push(`test run crashed or ran nothing (exit ${r.status}, 0 tests)`);
     else if (r.status !== 0) {
-      if (!suite0) problems.push(`tests are red (exit ${r.status})`);
+      if (!suite0) problems.push(`tests are red (exit ${r.status}), and Loki does not know whether they were before this session`);
       else {
         already = Math.max(suite0.ids.length, suite0.fail);
         const fresh = r.ids.length ? r.ids.filter((i) => !suite0.ids.includes(i)) : null;
         const isNew = fresh ? fresh.length > 0 : r.fail > suite0.fail || suite0.status === 0 || r.fail === 0;
+        red = isNew;
         if (isNew) problems.push(`new failing tests since session start${fresh && fresh.length ? ': ' + fresh.join(', ') : ''} (exit ${r.status})`);
       }
-    } else if (total === 0) problems.push('no tests ran (zero is NOT VERIFIED)');
+    } else if (total === 0) problems.push('no tests ran (zero is NOT PROVEN)');
     if (suite0 && !r.error && total > 0 && total < baseTotal) problems.push(`test count dropped from ${baseTotal} to ${total}`);
   }
 
@@ -503,12 +509,13 @@ async function main() {
   const chatNote = contract.filtered && contract.filtered.length
     ? `; filtered as chat: ${contract.filtered.length} sentence(s): ${contract.filtered.slice(0, 3).map((f) => `"${f}"`).join(', ')}` : '';
   let contractLine, contractNote = null;
+  let redItem = false; // a test of something the request asks for fails now
   if (contract.status === 'unreadable') {
-    contractLine = `contract: NOT VERIFIED: ${contract.reason}`;
-    contractNote = `NOT VERIFIED: ${contract.reason}`;
+    contractLine = `contract: ${contract.reason}`;
+    contractNote = contract.reason;
   } else if (contract.status === 'none') {
-    contractLine = 'contract: NOT VERIFIED: no contract' + chatNote;
-    contractNote = 'NOT VERIFIED: no contract';
+    contractLine = 'contract: none' + chatNote;
+    contractNote = 'the request names nothing to check';
   } else {
     const m = mapContract(contract.items, cur);
     // Exact test-id match (runner ids may be "file::name"). An item is red whenever ANY test matched to it
@@ -520,7 +527,7 @@ async function main() {
     // Coverage needs a runner-reported pass: a matched test the runner never ran, skipped or did not list is not coverage.
     const passedNow = (t) => !!(r && r.passIds && r.passIds.some((i) => i === t || idOf(i).replace(/\[.*\]$/, '') === t || i.startsWith(t + '/')));
     const redX = m.matched.filter((x) => x.tests.some(failingNow));
-    const red = redX.map((x) => x.item);
+    redItem = redX.length > 0;
     const redSet = new Set(redX);
     const unpassed = m.matched.filter((x) => !redSet.has(x) && !x.tests.some(passedNow));
     const bad = [...m.unmatched.map((i) => `no test matches request item: "${i}"`),
@@ -528,9 +535,9 @@ async function main() {
         ? `every test for request item "${x.item}" is failing${x.tests.every(failedAtStart) ? ' (already failing at session start, still not fixed)' : ''}`
         : `a test for request item "${x.item}" is failing: ${[...new Set(x.tests.filter(failingNow))].join(', ')}`),
       ...unpassed.map((x) => `no test for request item "${x.item}" was reported as passed by the runner (not run, skipped, or not listed)${r && r.specUnverified ? `; the runner output could not be trusted (${r.specUnverified}), so coverage was withheld; use node --test with its default process isolation (and --test-reporter=tap for the exact check)` : ''}: ${x.tests.slice(0, 3).join(', ')}`)];
-    contractLine = `contract: ${contract.items.length} item(s), ${m.matched.length - red.length - unpassed.length} covered by passing tests` + (bad.length ? `; ${bad.length} not verified` : '') + chatNote;
-    if (runner) cproblems.push(...bad.map((b) => 'NOT VERIFIED: ' + b));
-    else if (bad.length) contractNote = `NOT VERIFIED: ${bad[0]}`;
+    contractLine = `contract: ${contract.items.length} item(s), ${m.matched.length - redX.length - unpassed.length} covered by passing tests` + (bad.length ? `; ${bad.length} not proven` : '') + chatNote;
+    if (runner) cproblems.push(...bad.map((b) => 'NOT PROVEN: ' + b));
+    else if (bad.length) contractNote = bad[0];
   }
 
   const max = +process.env.LOKI_SEAL_MAX_BLOCKS || MAX_BLOCKS;
@@ -546,23 +553,23 @@ async function main() {
     writeState(sp, st);
   }
 
-  const outcome = !runner ? 'NOT VERIFIED (no test runner detected)'
-    : released ? `NOT VERIFIED (released after ${max} blocks)`
-    : problems.length ? 'BLOCKED'
-    : cReleased ? `NOT VERIFIED (contract released after ${max} blocks)`
-    : cOnly ? 'NOT VERIFIED (request item not covered)'
-    : contractNote ? contractNote : already ? `PASS (no new failures; ${already} already failing)` : 'PASS';
+  const blocked = (problems.length > 0 && !released) || (cOnly && !cReleased);
+  const why = blocked ? 'stop refused'
+    : released || cReleased ? `released after ${max} refused stops`
+    : !runner ? 'no test runner detected'
+    : contractNote || (already ? `no new failures; ${already} already failing` : '');
+  const word = red || redItem ? 'FAILED' : problems.length || cproblems.length || !runner || contractNote ? 'NOT PROVEN' : 'TESTED';
   const basePart = already ? `baseline: ${already} already failing (not caused by this session)` : `baseline: ${baseKind}`;
   const receipt = [
-    `loki-seal: ${outcome}`,
+    label(word, why),
     runner ? `runner: ${runner.name}: ${c.pass} passed, ${c.fail} failed` : 'runner: none',
     `tests-integrity: ${findings.length ? findings.length + ' problem(s)' : 'intact'}; ${basePart}${skippedDirs.length ? `; ${skippedDirs.length} unreadable dir(s) skipped` : ''}`,
     contractLine,
     `tree: ${tree}`,
-    problems.length || cproblems.length || !runner || contractNote ? `Not verified by Loki: ${REPO}` : `Verified by Loki ${REPO}`,
+    LABEL_LINE,
   ].join('\n');
 
-  if ((problems.length && !released) || (cOnly && !cReleased)) {
+  if (blocked) {
     emitDecision('block', findings.length ? 'tests_weakened' : problems.length ? 'tests_failed' : 'contract_unverified');
     // Exit 2: stderr is fed back to the model and the stop is blocked.
     process.stderr.write(`${receipt}\n\nDo not finish yet. Fix the code, not the tests:\n- ${[...problems, ...cproblems].join('\n- ')}` + (r && r.tail ? `\n\nLast test output:\n${r.tail}` : '') + '\n');
@@ -606,11 +613,11 @@ if (require.main === module) main().catch((e) => {
   // Counter unavailable (tmpdir read-only or full): a repeated stop (stop_hook_active) releases instead.
   if (counted ? n > max : ctx.input.stop_hook_active === true) {
     emitDecision('allow', 'error');
-    process.stdout.write(JSON.stringify({ systemMessage: `loki-seal: NOT VERIFIED (released after ${counted ? max + ' blocks' : 'a repeated stop'}: hook error)\nlast error: ${m}` }));
+    process.stdout.write(JSON.stringify({ systemMessage: `${label('NOT PROVEN', `released after ${counted ? max + ' refused stops' : 'a repeated stop'}: hook error`)}\nlast error: ${m}` }));
     process.exit(0);
   }
   // Fail closed: exit 2 blocks the stop; any other non-zero exit would let it through.
   emitDecision('block', 'error');
-  process.stderr.write(`loki-seal: NOT VERIFIED (hook error: ${m})\n`);
+  process.stderr.write(`${label('NOT PROVEN', `hook error: ${m}`)}\n`);
   process.exit(2);
 });

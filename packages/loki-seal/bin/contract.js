@@ -24,9 +24,9 @@
 //    tokenised the same way. An item is covered by a test sharing at least min(n, 2) and at least
 //    ceil(n/2) of its n keywords, and the test body must contain an assertion. An item with no
 //    covering test is UNMATCHED.
-// 5. Verdicts (decided by the caller): no items = "NOT VERIFIED: no contract"; unreadable or missing
-//    transcript = NOT VERIFIED with the reason (never throws); any UNMATCHED item or a covering test
-//    that is failing = NOT VERIFIED naming the item.
+// 5. Verdicts (decided by the caller): no items = "NOT PROVEN: no contract"; unreadable or missing
+//    transcript = NOT PROVEN with the reason (never throws); any UNMATCHED item or a covering test
+//    that is failing = NOT PROVEN naming the item.
 const fs = require('fs');
 const path = require('path');
 

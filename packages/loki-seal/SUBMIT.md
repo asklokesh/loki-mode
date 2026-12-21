@@ -8,7 +8,7 @@ Manifest: `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` in 
 
 Entry text:
 
-> **Loki Seal** - A Stop hook that refuses "done" while tests newly fail, or were deleted, skipped, xfailed or weakened. Detects your runner (npm test, pytest, go test, cargo test), runs the real suite, scans the diff and CI config against a session-start baseline, and prints a 5-line receipt. Runs locally: no model calls, no global CLI, no dangerous flags.
+> **Loki Seal** - A Stop hook that refuses "done" while tests newly fail, or were deleted, skipped, xfailed or weakened. Detects your runner (npm test, pytest, go test, cargo test), runs the real suite, scans the diff and CI config against a session-start baseline, and prints a 6-line receipt. Runs locally: no model calls, no global CLI, no dangerous flags.
 
 Category: testing. Install: `claude plugin marketplace add REPO_URL`, then install `loki-seal` from the `/plugin` UI.
 
@@ -30,7 +30,7 @@ Section: Hooks (or Tooling, per maintainers).
 
 ## 5. GitHub About
 
-Description: `Claude Code Stop hook: your agent says done, Loki proves it. Blocks finishing on new test failures or weakened tests. No model calls.`
+Description: `Claude Code Stop hook: checks the suite in your session and refuses done when tests newly fail or were weakened. No model calls.`
 
 Topics: `claude-code`, `claude-code-plugin`, `agent-skills`, `claude-skills`
 
@@ -44,7 +44,7 @@ Body (lead with demo/loki-seal.gif):
 >
 > Coding agents under pressure to finish sometimes make red tests disappear: delete the test, add a skip, loosen an assertion, edit the CI step. loki-seal is a Stop hook that runs when the agent says it is done. It runs your real test suite and compares test files and CI config to a snapshot taken at session start. If tests newly fail since session start (tests already red before the session are reported, not blamed), or any of those weakening moves happened, the stop is blocked with the reason, and the agent has to fix the code.
 >
-> It is a small node script with no dependencies and makes no model calls. It prints a 5-line receipt including a hash of the test tree.
+> It is a small node script with no dependencies and makes no model calls. It prints a 6-line receipt including a hash of the test tree.
 >
 > Known limits: it is a text-scanning design. Line-based heuristics; replacing real assertions with `assert.ok(true)` is not caught; a model with shell access can forge the baseline state file or edit the hook. The receipt's tree hash and your own diff review are the audit trail.
 >
