@@ -43,7 +43,8 @@ export function mount(ctx: RouteCtx): void {
   if (!ctx.sqlite) return;
   const store = new KnowledgeStore(ctx.sqlite, knowledgeDir());
   let index: CodeIndex | null = null;
-  const layer = (): Knowledge => new Knowledge(store, (index ??= new CodeIndex(store.dir)));
+  /** With nothing connected the index stays in memory, so looking at an empty page does not make the file that says something is. */
+  const layer = (): Knowledge => new Knowledge(store, store.sources().length === 0 ? new CodeIndex(":memory:") : (index ??= new CodeIndex(store.dir)));
   /** The owner of this Hub, as themselves; for a run, only what the account the run acts as can read too. */
   const who = (c: Context): Who => ({ asker: LOCAL, run: c.req.header(RUN_HEADER)?.slice(0, 200) || null });
   const read = (path: string, answer: (k: Knowledge, c: Context) => unknown): void => {

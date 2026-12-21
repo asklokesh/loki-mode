@@ -26,7 +26,7 @@
 import { existsSync, readFileSync, mkdirSync, statSync, renameSync } from "node:fs";
 import { sweepStaleTmp, writeExclusiveTmp } from "../util/atomic.ts";
 import { resolve as resolvePath, join, delimiter } from "node:path";
-import { knowledgeDir } from "../knowledge/store.ts";
+import { knowledgeConnected } from "../knowledge/store.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 
 // Phase G: supported LSP binaries. Match autonomy/lib/mcp-config.sh exactly so
@@ -69,7 +69,7 @@ function buildBundle(lspDetected: boolean): Record<string, unknown> {
     };
   }
   // Organisation knowledge (loki-ts/src/knowledge/): only when this person connected a source, so nobody else's session pays for its tools.
-  if (existsSync(knowledgeDir())) servers["loki-knowledge"] = { command: join(REPO_ROOT, "bin", "loki"), args: ["knowledge", "mcp"] };
+  if (knowledgeConnected()) servers["loki-knowledge"] = { command: join(REPO_ROOT, "bin", "loki"), args: ["knowledge", "mcp"] };
   return { mcpServers: servers };
 }
 

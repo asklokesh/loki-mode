@@ -281,9 +281,17 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   const env = { HOME: home, PATH: "/usr/bin:/bin" };
   const none = await orgKnowledgeBlock(api, "change src/customer.ts", undefined, env);
   cell("nothing_connected_adds_nothing_and_writes_nothing", none === "" && !existsSync(join(home, ".loki")), none);
+  put(join(home, ".loki/knowledge"), { "patterns.jsonl": "{}\n" }); // what an older version left in the same folder
+  const { mcpConfigPath } = await at("providers/mcp_config.ts");
+  const offered = (): boolean => readFileSync(mcpConfigPath(join(tmp, "kl", "mcp")), "utf8").includes("loki-knowledge");
+  const before = process.env.HOME;
+  process.env.HOME = home;
+  const old = (await orgKnowledgeBlock(api, "change src/customer.ts", undefined, env)) === "" && !offered();
   const l = (await openLayer(env, { create: true }))!;
   for (const d of [api, web]) await l.k.sync(l.k.connect(d));
   l.close();
+  cell("an_older_version's_folder_is_not_a_connected_source", old && offered(), [old, offered()]);
+  process.env.HOME = before;
   const run = join(tmp, "kl", "run");
   mkdirSync(run, { recursive: true });
   const b = await orgKnowledgeBlock(api, "store cents, change src/customer.ts", run, env);

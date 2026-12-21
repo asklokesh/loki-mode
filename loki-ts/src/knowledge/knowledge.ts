@@ -1,7 +1,7 @@
 // The one interface to the organisation knowledge layer: connect a source, sync it, ask. `loki knowledge` (commands/knowledge.ts), the Hub's MCP service
 // and routes (packages/control-plane routes/knowledge.ts) and a run's brief all go through this class, so the permission check, the audit row and the
 // stale marks happen in one place and cannot be skipped by one caller.
-import { accessSync, constants, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { knowledgeOn } from "../util/knowledge.ts";
 import { defaultGh } from "../util/pr_lessons.ts";
@@ -19,7 +19,7 @@ import { NoAccess, type Reading } from "./connectors.ts";
 import { driftReport, type Drift } from "./drift.ts";
 import { declaredBy, edgesBetween, ownersOf, readTraces, type Edge, type Owner } from "./edges.ts";
 import { CLOSE_TAG, factsBlock, headOf, importCommitted, importDecisions, markStale, OPEN_TAG, reread, runCheck, sourceWords, type CheckRunner, type Reread } from "./facts.ts";
-import { LOCAL, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
+import { INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
 
 export const FIND = ["symbol", "references", "text", "facts"] as const;
 export type Find = (typeof FIND)[number];
@@ -332,16 +332,17 @@ export class Knowledge {
 
 /** The knowledge layer of this machine. With `create` false, null when nothing is connected, so a plain run opens and writes nothing. */
 export async function openLayer(env: NodeJS.ProcessEnv = process.env, o: { create: boolean } & Deps = { create: true }): Promise<{ k: Knowledge; close: () => void } | null> {
-  const { knowledgeDir, openKnowledge } = await import("./store.ts");
-  if (!o.create && !existsSync(knowledgeDir(env))) return null;
+  if (!o.create && !knowledgeConnected(env)) return null;
   const opened = await openKnowledge(env, o.create);
   if (!opened) return null;
   const index = new CodeIndex(knowledgeDir(env), env);
   return {
     k: new Knowledge(opened.store, index, { env, ...o }),
     close: () => {
+      const empty = opened.store.sources().length === 0;
       index.close();
       opened.close();
+      if (empty) for (const end of ["", "-wal", "-shm"]) rmSync(join(knowledgeDir(env), `${INDEX_FILE}${end}`), { force: true }); // nothing is connected any more
     },
   };
 }

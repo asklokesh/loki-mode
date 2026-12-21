@@ -290,6 +290,10 @@ export class KnowledgeStore {
 /** The folder of the code index: beside the Hub's database for this user. */
 export const knowledgeDir = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "knowledge");
 
+export const INDEX_FILE = "code.db";
+/** Whether a person connected anything. The index file says so, never the folder: older versions kept other files in it. */
+export const knowledgeConnected = (env: NodeJS.ProcessEnv = process.env): boolean => existsSync(join(knowledgeDir(env), INDEX_FILE));
+
 /** The store of this machine: the Hub's database. With `create` false, null when there is no Hub database yet, so a plain run makes no file. */
 export async function openKnowledge(env: NodeJS.ProcessEnv = process.env, create = true): Promise<{ store: KnowledgeStore; close: () => void } | null> {
   const { controlDb } = await import("../commands/control.ts");

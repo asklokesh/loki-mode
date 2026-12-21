@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
 import { declaredBy, type Declared } from "./edges.ts";
 import { parseSymbol, readScip } from "./scip.ts";
+import { INDEX_FILE } from "./store.ts";
 
 export interface Hit {
   source_id: string;
@@ -67,7 +68,7 @@ export class CodeIndex {
   readonly db: Database;
   constructor(readonly dir: string, readonly env: NodeJS.ProcessEnv = process.env) {
     if (dir !== ":memory:") mkdirSync(dir, { recursive: true, mode: 0o700 });
-    this.db = new Database(dir === ":memory:" ? dir : join(dir, "code.db"), { create: true });
+    this.db = new Database(dir === ":memory:" ? dir : join(dir, INDEX_FILE), { create: true });
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
     this.db.exec(`create table if not exists occurrences (source_id text not null, pkg text not null, name text not null, tail text not null, path text not null, line integer not null, def integer not null);
       create index if not exists occurrences_name on occurrences (name, def);
