@@ -296,6 +296,7 @@ run_case() { # run_case <name> <stub mode> <signal or ""> -> sets R, OUT, RC
 check_case() { # check_case <name> <expected outcome regex>
     local name="$1" want="$2" b bundle reach=""
     grep -Eq "^Outcome:[[:space:]]+($want)" <<< "$OUT" && ok "$name: outcome is $want (rc $RC)" || { bad "$name: outcome is not $want (rc $RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
+    ! grep -qE '[0-9]+/100|\([A-F]\)$' <<< "$OUT" && ok "$name: no score or grade is printed beside the outcome (#852)" || bad "$name: the run prints a grade: $(grep -E '[0-9]+/100|\([A-F]\)$' <<< "$OUT" | head -2)"
     [ "$(git -C "$R" branch --show-current)" = feature ] && ok "$name: checkout is back on its start branch" || bad "$name: checkout is on '$(git -C "$R" branch --show-current)', not feature"
     [ "$(git -C "$R" status --porcelain)" = "$BEFORE" ] && ok "$name: git status --porcelain is unchanged" || bad "$name: porcelain was [$BEFORE], now [$(git -C "$R" status --porcelain)]"
     [ "$(cat "$R/notes.txt" 2>/dev/null)" = 'my own notes, not part of the run' ] && ok "$name: the user's untracked file is untouched" || bad "$name: notes.txt changed or vanished"

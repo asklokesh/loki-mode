@@ -1315,17 +1315,19 @@ export function repoReadiness(p: CommandProfile, host?: ReadinessHost, verify: r
   return { score, grade: score >= 90 ? "A" : score >= 80 ? "B" : score >= 70 ? "C" : score >= 50 ? "D" : "F", findings };
 }
 
-/** The one-line Readiness notice for a run, or null when this repo already showed the same score (marker under .loki/state); a first run or a changed score returns it. */
+/** The one line a run prints about the repository's own setup, or null when nothing is to fix or this repo already showed the same score (marker under
+ *  .loki/state). It carries no score and no grade: beside a run that was stopped or failed, a grade reads as the run's (#852). `loki doctor --repo` has both. */
 export function readinessNotice(repoDir: string, r: Readiness): string | null {
   const marker = join(repoDir, ".loki", "state", "readiness-shown");
   let shown: string | null = null;
   try { shown = readFileSync(marker, "utf8").trim(); } catch { /* no marker: first run */ }
   if (shown === String(r.score)) return null;
   try { mkdirSync(join(marker, ".."), { recursive: true }); atomicWriteFileSync(marker, `${r.score}\n`); } catch { /* an unwritable marker only repeats the line */ }
-  return `Readiness: ${r.score}/100 (${r.grade})${r.findings.length ? ` - run \`loki doctor --repo\` for ${r.findings.length} fix(es)` : ""}`;
+  const n = r.findings.length;
+  return n === 0 ? null : `loki: ${n === 1 ? "one thing" : `${n} things`} in this repository's own setup can keep a run from VERIFIED; loki doctor --repo lists ${n === 1 ? "it" : "them"}`;
 }
 
-export const readinessLines = (r: Readiness): string[] => [`  Readiness: ${r.score}/100 (${r.grade})`, ...(r.findings.length ? ["  Fix:", ...r.findings.map((f) => `    - ${f.fix}`)] : [])];
+export const readinessLines = (r: Readiness): string[] => [`  Repository readiness: ${r.score}/100 (${r.grade})`, ...(r.findings.length ? ["  Fix:", ...r.findings.map((f) => `    - ${f.fix}`)] : [])];
 
 export function renderProfile(p: CommandProfile | null, host?: ReadinessHost, verify: readonly ProfileCommand[] = []): string {
   if (!p) return "repo profile: none yet (run `loki doctor --repo` to build it; LOKI_REPO_BASELINE=0 disables building)\n";
