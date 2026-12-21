@@ -2600,6 +2600,8 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   // What became of the pull request of earlier runs (its state, review comments, checks, a conflict) is read into the record before anything is decided.
   let w = withLocalRuns(!o.record ? emptyWork(ref) : forge?.slug && o.isIssue ? await (await import("../util/pr_lessons.ts")).followPr(o.record, ref, ghc) : loadWorkRecord(o.record, ref), ref, o.repoDir), open: OpenPrRead | null = null; const readNow = (p: WorkPr): boolean => Date.parse(p.read_at ?? "") >= askedAt;
   if (forge?.slug && w.pr && !readNow(w.pr)) w = { ...w, ...(await (await import("../util/pr_lessons.ts")).refreshPr(w, ghc)) }; // a pull request only this folder knows of
+  const away = o.fresh ? null : await (await import("./runner.ts")).onRunner(w.attempts.map((a) => a.folder)); // #955
+  if (away) { say(`this is being worked on by the runner since ${away.at.slice(0, 16).replace("T", " ")}: ${away.run_link}. To ${again}`); return 2; }
   const only = (keep: (a: WorkAttempt) => boolean): void => { w = { ...w, attempts: w.attempts.map((a) => (a.ended === "finished" || keep(a) ? a : { ...a, settled: [] })) }; };
   only((a) => process.env["LOKI_NO_RESUME"] !== "1" && canGoOn(a));
   if (!o.isIssue) w = { ...w, pr: null, items: [], question: null };

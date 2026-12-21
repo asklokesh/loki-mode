@@ -292,7 +292,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       if (subcmd === "stop-run") {
         // `loki stop` (autonomy/loki cmd_stop) on a Loki 10 run: SIGTERM to this folder's live run after the run.pid checks.
         const { runStopVerb } = await import("./commands/run_status.ts");
-        return runStopVerb(process.env);
+        return runStopVerb(process.env, undefined, rest[1]);
       }
       if (subcmd === "sdk-judge") {
         // v8: bash->raw-SDK judge bridge. Reads a prompt + JSON schema, runs the
@@ -360,6 +360,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     case "queue": {
       const { runQueue } = await import("./commands/queue.ts");
       return runQueue(rest);
+    }
+
+    case "runner": {
+      const { runRunner } = await import("./commands/runner.ts");
+      return runRunner(rest);
     }
 
     case "outbox": { // A3: inspect and drain the outbound spool

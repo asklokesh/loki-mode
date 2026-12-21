@@ -18,7 +18,7 @@ import { clipWords } from "../util/term_width.ts";
 import { asksPerson, causeOfKind, DISPLAY_READY, displayFactsOf, displayLabel, holdItemId, type LeftItem } from "../engine10/hold_labels.ts";
 import { eventsPath, latestRunId, listRunIds, runsRoot } from "../commands/run_status.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { tenancyOn } from "../../../packages/control-plane/src/db/tenancy.ts";
+import { RUN_TOKEN_PREFIX, tenancyOn } from "../../../packages/control-plane/src/db/tenancy.ts";
 
 export interface AnswerDeps {
   repoDir: string; env: NodeJS.ProcessEnv; answerDir: string;
@@ -31,7 +31,7 @@ const clean = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
 /** Child env: caller env minus chat/control secrets, headless. */
 export function answerEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const e: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(env)) if (!k.startsWith("SLACK_") && k !== "LOKI_CONTROL_TOKEN") e[k] = v;
+  for (const [k, v] of Object.entries(env)) if (!k.startsWith("SLACK_") && (k !== "LOKI_CONTROL_TOKEN" || (v ?? "").startsWith(RUN_TOKEN_PREFIX))) e[k] = v; // a run token only ships this run's events: without it an answered run on a runner would leave the Hub's record (#956)
   e.LOKI_NO_BROWSER = "1";
   return e;
 }

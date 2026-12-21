@@ -1,7 +1,7 @@
 // P12-10: pause / resume / cancel requests for a Loki 10 run. `loki pause|resume|cancel` write one small request file in the
 // run dir; the engine reads it at stage boundaries only (never mid-stage). A cancel records cancel_requested then
 // cancel_effective. An unknown or malformed request is ignored. No existing module owns run-control requests (grepped src/).
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultBudgetsOn, hangSilenceS } from "../engine10/types.ts";
 import { runOwnerAlive, verifyRunPid } from "./run_pid.ts";
@@ -10,11 +10,49 @@ export const RUN_CONTROL_FILE = "control-request.json";
 export type RunControlAction = "pause" | "resume" | "cancel";
 const ACTIONS: ReadonlySet<string> = new Set(["pause", "resume", "cancel"]);
 
+/** #958: who stopped a run, and from where. It travels with the cancel request, so the run's own record says it. */
+export const STOP_FROM = ["cli", "hub", "chat", "tracker"] as const;
+export interface StopOrder { by: string; from: (typeof STOP_FROM)[number] }
+/** A stop order from untrusted JSON: a known place and a short printable name, else null. */
+export function stopOrderOf(v: unknown): StopOrder | null {
+  const o = v as { by?: unknown; from?: unknown } | null;
+  if (!o || typeof o !== "object" || typeof o.by !== "string" || !(STOP_FROM as readonly unknown[]).includes(o.from)) return null;
+  const by = o.by.replace(/[^\p{L}\p{N} ._:@+-]/gu, "").trim().slice(0, 80);
+  return by === "" ? null : { by, from: o.from as StopOrder["from"] };
+}
+export const stopWords = (s: StopOrder): string => `run stopped by ${s.by} from ${s.from === "cli" ? "the command line" : s.from === "hub" ? "the Hub" : s.from === "chat" ? "team chat" : "the tracker"}`;
+
+/** How long a runner may take to end a run it is told to stop: it asks the Hub every STOP_HEAR_S, gives the run STOP_STEP_S to reach the end of its current
+ *  step, then ends it (commands/queue.ts). STOP_BOUND_S is what a person is told, with the time the run's own processes need to close. */
+export const STOP_HEAR_S = 10;
+export const STOP_STEP_S = 30;
+export const STOP_BOUND_S = 60;
+
+/** A second place for the same request, named by whoever started the run: a queue worker does not know the folder a run it started works in. */
+export const RUN_CONTROL_ENV = "LOKI_RUN_CONTROL_FILE";
+const controlFiles = (runDir: string, env: NodeJS.ProcessEnv): string[] => [join(runDir, RUN_CONTROL_FILE), ...(env[RUN_CONTROL_ENV] ? [env[RUN_CONTROL_ENV]!] : [])];
+const readRequest = (file: string): Record<string, unknown> | null => {
+  try {
+    const v = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch { return null; }
+};
+
 /** Atomic write (tmp + rename) so the engine never reads a half-written request. */
-export function writeRunControl(runDir: string, action: RunControlAction, ts: number = Date.now()): void {
-  const p = join(runDir, RUN_CONTROL_FILE), tmp = `${p}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ action, ts }));
-  renameSync(tmp, p);
+export function writeControlFile(file: string, action: RunControlAction, stop?: StopOrder, ts: number = Date.now()): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ action, ts, ...(stop ?? {}) }));
+  renameSync(tmp, file);
+}
+export const writeRunControl = (runDir: string, action: RunControlAction, stop?: StopOrder): void => writeControlFile(join(runDir, RUN_CONTROL_FILE), action, stop);
+/** Who stopped this run, from the request that asked for it; null when nobody is named (a signal, a plain cancel). */
+export function readStopOrder(runDir: string, env: NodeJS.ProcessEnv = process.env): StopOrder | null {
+  for (const f of controlFiles(runDir, env)) {
+    const r = readRequest(f);
+    const order = r?.["action"] === "cancel" ? stopOrderOf(r) : null;
+    if (order) return order;
+  }
+  return null;
 }
 
 /** A stopped run that goes on is not stopped again by the request that stopped it. */
@@ -37,21 +75,18 @@ export function liveRuns(runsRoot: string): { id: string; dir: string }[] {
 }
 
 /** Stops a run now: SIGTERM to the supervisor recorded in its run.pid, after verifyRunPid's checks (the Hub's per-run stop route does the same). The
- *  supervisor forwards the signal to its worker and the run ends. Never signals by name or pattern. */
-export function stopRunNow(dir: string, id: string): { ok: true; pid: number } | { ok: false; reason: string } {
+ *  supervisor forwards the signal to its worker and the run ends. Never signals by name or pattern. `stop` is written first, so the run's end says who. */
+export function stopRunNow(dir: string, id: string, stop?: StopOrder): { ok: true; pid: number } | { ok: false; reason: string } {
   const v = verifyRunPid(dir, id);
   if (!v.ok) return v;
+  if (stop) try { writeRunControl(dir, "cancel", stop); } catch { /* the signal below still stops it; its end then names no one */ }
   try { process.kill(v.pid, "SIGTERM"); return { ok: true, pid: v.pid }; } catch (e) { return { ok: false, reason: `could not signal the run: ${(e as Error).message}` }; }
 }
 
-/** The pending request, or null when absent, unreadable or not a known action. */
-export function readRunControl(runDir: string): RunControlAction | null {
-  const p = join(runDir, RUN_CONTROL_FILE);
-  if (!existsSync(p)) return null;
-  try {
-    const a = (JSON.parse(readFileSync(p, "utf8")) as { action?: unknown }).action;
-    return typeof a === "string" && ACTIONS.has(a) ? (a as RunControlAction) : null;
-  } catch { return null; }
+/** The pending request, or null when absent, unreadable or not a known action. A cancel in either place wins. */
+export function readRunControl(runDir: string, env: NodeJS.ProcessEnv = process.env): RunControlAction | null {
+  const asked = controlFiles(runDir, env).map((f) => readRequest(f)?.["action"]).filter((a): a is RunControlAction => typeof a === "string" && ACTIONS.has(a));
+  return asked.includes("cancel") ? "cancel" : asked[0] ?? null;
 }
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -96,7 +131,8 @@ export async function runControlBoundary(runDir: string, emit: (type: string, da
     await sleep(); a = readRunControl(runDir);
   }
   if (a !== "cancel" && !abandoned) return false;
-  const data = abandoned ? { reason: abandoned } : undefined; // abandoned pause is distinct from a user cancel
+  const order = abandoned ? { reason: abandoned } : { ...readStopOrder(runDir) }; // abandoned pause is distinct from a user cancel
+  const data = Object.keys(order).length > 0 ? order : undefined;
   emit("cancel_requested", data); emit("cancel_effective", data);
   return true;
 }

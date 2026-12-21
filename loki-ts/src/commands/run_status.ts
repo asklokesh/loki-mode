@@ -339,14 +339,21 @@ export function runStopAllVerb(env: NodeJS.ProcessEnv = process.env, cwd: string
 }
 
 /** `loki stop` (no --graceful) on a Loki 10 run: stops this folder's live run now (run_control.ts stopRunNow). 1 when no run is live or the signal failed. */
-export async function runStopVerb(env: NodeJS.ProcessEnv = process.env, repoDir: string = env.LOKI_E10_REPO_DIR ?? process.cwd()): Promise<number> {
+export async function runStopVerb(env: NodeJS.ProcessEnv = process.env, repoDir: string = env.LOKI_E10_REPO_DIR ?? process.cwd(), named?: string): Promise<number> {
+  const rn = await import("./runner.ts"), order = await rn.commandLinePerson(repoDir, env);
+  if (named !== undefined) { // #958: `loki stop <run id>`: this folder's run by name, else the same run on the runner it is on
+    const dir = join(runsRoot(env, repoDir), named), here = isRunId(named) && runOwnerAlive(dir) ? stopRunNow(dir, named, order) : null;
+    const r = here?.ok ? { ok: true, say: `Stopped run ${named} (SIGTERM to pid ${here.pid})` } : await rn.stopElsewhere(named, order, env);
+    (r.ok ? process.stdout : process.stderr).write(`${r.ok ? "" : "loki stop: "}${r.say}\n`);
+    return r.ok ? 0 : 1;
+  }
   try { // #827: an open program here is marked stopped first, so the unattended helper never resumes it; its driver then stops its own part runs
     const rg = await import("../features/speed/run_group.ts"), p = rg.openProgramFor(repoDir);
     if (p && (await import("./control.ts")).setProgramFields(p.path, p.rec.spec_sha256, { wanted: "stopped", stop_reason: "stopped by loki stop" })) process.stdout.write(`Program ${p.rec.spec_sha256.slice(0, 16)} marked stopped\n`);
   } catch { /* an unreadable record never blocks a stop */ }
   const live = liveRun(runsRoot(env, repoDir));
   if (live === null) { process.stderr.write("loki stop: no live Loki 10 run in this folder\n"); return 1; }
-  const r = stopRunNow(live.dir, live.id);
+  const r = stopRunNow(live.dir, live.id, order);
   if (!r.ok) { process.stderr.write(`loki stop: run ${live.id}: ${r.reason}\n`); return 1; }
   const pr = /^answer-(\d+)$/.exec(live.id)?.[1]; process.stdout.write(pr ? `Stopped the work on pull request #${pr}. Next: start again; it goes on with what is open there\n` : `Stopped run ${live.id} (SIGTERM to pid ${r.pid})\n`);
   return 0;

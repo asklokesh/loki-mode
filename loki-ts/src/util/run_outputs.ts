@@ -17,6 +17,7 @@ import { conflictReasonOf, partialCost, readEvents, recordChangeEvent, type Fold
 import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
 import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
+import { stopOrderOf, type StopOrder } from "./run_control.ts";
 import { ALIVE_BEAT_MS, readAliveBeat, runOwnerAlive } from "./run_pid.ts";
 import { editsWhileStopped, withStoppedEdits, type StoppedEdits } from "../e10ext/preexisting_dirty.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
@@ -223,7 +224,8 @@ export interface Interrupted { runId: string; phase: Phase; events: EventEnvelop
 
 /** SB-12: the harness-owned marker `Discard old run` writes; a marked run is never offered or resumed again. Nothing is deleted. */
 const DISCARD_MARK = "discarded";
-export const isDiscarded = (runsDir: string, runId: string): boolean => existsSync(join(runsDir, runId, DISCARD_MARK));
+/** Also true of a run handed to a runner (commands/runner.ts giveRun): it goes on there, so nothing in this folder goes on with it. */
+export const isDiscarded = (runsDir: string, runId: string): boolean => existsSync(join(runsDir, runId, DISCARD_MARK)) || existsSync(join(runsDir, runId, "given.json"));
 
 function taskOf(events: readonly EventEnvelope[]): string | null {
   const t = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["task"];
@@ -344,6 +346,13 @@ export function resumeMachineOpts<F extends string>(ctx: Parameters<typeof seedR
   return { ok: true, flow: kept as (F | readonly F[])[], restored };
 }
 
+/** #956: who answered a blocked run and from where, when the answer came through a runner (its queue item names the person). */
+export const ANSWERED_BY_ENV = "LOKI_ANSWERED_BY";
+function answeredBy(env: NodeJS.ProcessEnv): { answered_by?: string; answered_from?: string } {
+  let who: StopOrder | null = null;
+  try { who = stopOrderOf(JSON.parse(env[ANSWERED_BY_ENV] ?? "null")); } catch { /* not set by a runner */ }
+  return who ? { answered_by: who.by, answered_from: who.from } : {};
+}
 /** #353: what someone changed here since a killed run last gave a sign of life (its beat, or its last event when it left none). Nothing to look for when
  *  the run was stopped in order: the folder then went back to the person's branch (`onRunBranch` false), and a resume refuses a changed one. */
 function outsideEdits(repoDir: string, runId: string, events: readonly EventEnvelope[], onRunBranch: boolean): StoppedEdits | null {
@@ -424,7 +433,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   };
   const supervise = deps.supervise ?? (async (o) => (await import("../engine10/supervisor.ts")).runSupervisor(o));
   const { exitCodeOf } = await import("../engine10/output.ts");
-  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(outside ? { stopped_edits: outside } : {}), ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}) } : {}) }, pr });
+  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(outside ? { stopped_edits: outside } : {}), ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}), ...answeredBy(env) } : {}) }, pr });
   return exitCodeOf(res.outcome);
 }
 
