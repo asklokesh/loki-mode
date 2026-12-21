@@ -6511,7 +6511,7 @@ L4ST="$(cd "$L4D/repo" && bash "$ROOT/bin/loki" status 2>&1)"
 # E4 a line with no route named is never seen to fail; L1, L2, L3 the live link: a line that holds here and not there is not shown on the live link and holds
 # the label (#914); S0 to S5 the safety list, one planted case per item and a clean app (#912); H1 the Hub's artifact allowlist serves the record and each
 # line's script and recording; C1 to C3 the real command.
-# Plants: app_proof.ts stubbedApp hit() always false (E1 reads PARTIAL and every stub column "passes"); lineState ignores a stub that passes (E2 reads VERIFIED);
+# Plants: app_proof.ts scriptEnv passes every variable (E5 reads PARTIAL); stubbedApp hit() always false (E1 reads PARTIAL and every stub column "passes"); lineState ignores a stub that passes (E2 reads VERIFIED);
 # labelOf counts not_runnable as shown (E3 reads VERIFIED); rerunLive passes null for live (L1 reads VERIFIED); app_safety.ts rlsOff returns no findings (S3);
 # openRoutes returns no findings (S2); devDbProd drops the prodHosts comparison (S4 loses .env.development); clientSecrets skips the scan (S1 loses dist/app.js).
 mkdir -p "$T/ap"; cat > "$T/ap.ts" <<'TSEOF'
@@ -6577,6 +6577,13 @@ const run4 = base("run4");
 const p4 = await ap.proveLines({ runDir: run4, brief: "x", lines: [LINES[0]], url: app.url, call: answer([{ ...rowsGood[0], routes: [] }]), start });
 say("E4", [p4.label, states(p4), p4.lines[0].reason.slice(0, 40)].join("|"));
 
+// E5 a line script is given no variable that looks like a credential, whatever the process that runs Loki holds
+process.env.AP_TEST_API_KEY = "leak-canary"; process.env.AP_TEST_NAME = "plain";
+const run6 = base("run6");
+const p6 = await ap.proveLines({ runDir: run6, brief: "x", lines: [LINES[0]], url: app.url, start, call: answer([{ n: 1, kind: "http", routes: ["GET /api/todos"], script: `if (process.env.AP_TEST_API_KEY) { console.log("saw a credential variable"); process.exit(1); } if (process.env.AP_TEST_NAME !== "plain") { console.log("lost a plain variable"); process.exit(1); } const r = await fetch(process.env.APP_URL + "/api/todos"); process.exit(r.status === 200 ? 0 : 1);` }]) });
+delete process.env.AP_TEST_API_KEY; delete process.env.AP_TEST_NAME;
+say("E5", [p6.label, states(p6)].join("|"));
+
 // L1 the same scripts on a stand-in for the live link: a line that holds here and not there is not shown on the live link and holds the label
 const live = await mkApp(false), run5 = base("run5");
 const p5 = await ap.proveLines({ runDir: run5, brief: "a todo app", lines: LINES, url: app.url, call: answer(rowsGood), start });
@@ -6639,6 +6646,7 @@ apeq E1b 'loki.app_proof/1|true|3|string' "app proof E1: the record is written b
 apeq E2 'PARTIAL|1:shown/fails,2:not_shown/passes,3:shown/fails|the script does not detect the missing behaviour|line 2 is not shown: the script does not detect the missing behaviour' "app proof E2 (#911): a script that asserts nothing still passes with its routes stubbed out, so its line is not shown with that reason and the label follows"
 apeq E3 'PARTIAL|1:shown/fails,2:not_shown/not_run,3:not_runnable/not_run|POST /api/todos 404|the checker wrote no script for this line' "app proof E3: a line the app cannot do is not shown with what the app answered, and a line with no script is not runnable"
 apeq E4 'PARTIAL|1:not_shown/not_run|the checker named no route for this line' "app proof E4: a line with no route named is never seen to fail, so it is not shown"
+apeq E5 'VERIFIED|1:shown/fails' "app proof E5: a line script is given no variable that looks like a credential, and keeps the plain ones"
 apeq L1 'VERIFIED|PARTIAL|1:shown/fails,2:not_shown/fails,3:shown/fails|not shown on the live link: POST /api/todos 404|not_shown|true|true' "app proof L1 (#914): a line that holds locally and fails on the live link is not shown on the live link and the label goes from VERIFIED to PARTIAL; each live run has its recording and the link is recorded"
 apeq L2 'VERIFIED|1:shown/fails,2:shown/fails,3:shown/fails|GET /api/todos 200, a list (also on the live link)' "app proof L2: the same scripts on a live link that does everything leave every line shown, and the record says so"
 apeq L3 'null' "app proof L3: a run with no record cannot be run on a live link"

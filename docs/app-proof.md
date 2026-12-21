@@ -21,7 +21,7 @@ The record is `app-proof.json`, signed with the receipt key when there is one an
 
 ## What runs on your machine
 
-The scripts are written by a model. Loki runs each one with node, in the run's `app-proof/` folder, with no token in its environment, a 30 second limit and its output kept (secret-shaped text is masked). Read them there before you trust the result: `line-N.mjs` is the script, `line-N.local.log` what it printed against your app, `line-N.stub.log` the run with the routes stubbed out. A script is not sandboxed beyond that, so run `loki app-proof` only on an app you are willing to run.
+The scripts are written by a model. Loki runs each one with node, in the run's `app-proof/` folder, with no variable whose name looks like a credential in its environment (a name with KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL, AUTH or SESSION), a 30 second limit and its output kept (secret-shaped text is masked). Read them there before you trust the result: `line-N.mjs` is the script, `line-N.local.log` what it printed against your app, `line-N.stub.log` the run with the routes stubbed out. A script is not sandboxed beyond that, so run `loki app-proof` only on an app you are willing to run.
 
 ## The safety list
 
