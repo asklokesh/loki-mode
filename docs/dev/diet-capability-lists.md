@@ -9,8 +9,8 @@ New file because no existing doc holds a capability list; the fates and target r
 ## 12.1 Base: the 391 MB bundled agent binary (from the default install)
 
 What it is. `package.json` lists `@anthropic-ai/claude-agent-sdk` (0.3.336) as an optional dependency. npm installs its platform package, which holds the
-`claude` native binary. Measured on this checkout: `loki-ts/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64` is 392 MB on disk (`du -sh`), the
-SDK's own folder 5.1 MB.
+`claude` native binary. Measured on this checkout with `du -sh` on the two installed folders: the platform package `claude-agent-sdk-darwin-arm64` is 392 MB on disk, the
+SDK's own package folder 5.1 MB.
 
 What a user can do through it today (all read in code, none run for this list):
 
