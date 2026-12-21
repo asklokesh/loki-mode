@@ -18,14 +18,11 @@ const FROM_PRICING_JSON: Record<string, Price> = Object.fromEntries(
   ]),
 );
 // Only versioned ids (claude-haiku-5-5, gpt-5.6-luna) are substring keys. The bare family aliases (haiku, opus, sonnet,
-// fable) would also match older ids such as claude-3-5-haiku-20241022 ($0.80/$4) at the current rate; the
-// current-generation claude-<family> prefixes below carry the alias rows instead, and an older id stays unpriced.
+// fable) would also match other ids such as claude-3-5-haiku-20241022 ($0.80/$4) at the current rate, so they are no keys here:
+// a Claude id with no row of its own has no price.
 const VERSIONED_IDS = Object.fromEntries(Object.entries(FROM_PRICING_JSON).filter(([k]) => k.includes("-")));
 export const PRICE_TABLE: Readonly<Record<string, Price>> = Object.freeze({
   ...VERSIONED_IDS,
-  "claude-opus": FROM_PRICING_JSON["opus"]!,
-  "claude-sonnet": FROM_PRICING_JSON["sonnet"]!,
-  "claude-haiku": FROM_PRICING_JSON["haiku"]!,
   // Mini and nano tiers: OpenAI API pricing page https://openai.com/api/pricing/ (per 1M tokens).
   // Longest-substring match means these must exist or "gpt-5-mini" resolves to the full "gpt-5" entry.
   "gpt-5-mini": { input: 0.25, output: 2.0, cachedInput: 0.025 },
@@ -81,11 +78,16 @@ function effectiveTable(): Readonly<Record<string, Price>> {
   }
 }
 
+/** Whether `model` names the row `key`: a substring, except that a Claude id is its own version only (claude-opus-5 is not claude-opus-5-7). */
+const names = (model: string, key: string): boolean => {
+  const at = model.indexOf(key);
+  return at >= 0 && !(key.startsWith("claude-") && /^-\d(?!\d{7})/.test(model.slice(at + key.length)));
+};
 export function priceFor(model: string | null | undefined): { price: Price; matched: boolean } {
-  const m = (model ?? "").toLowerCase();
+  const m = (model ?? "").toLowerCase().replace(/(claude-[a-z]+-\d+)\.(\d)/, "$1-$2"); // openrouter writes claude-opus-5.6
   const table = effectiveTable();
   let best = "";
-  for (const k of Object.keys(table)) if (m.includes(k) && k.length > best.length) best = k;
+  for (const k of Object.keys(table)) if (names(m, k) && k.length > best.length) best = k;
   return best ? { price: table[best]!, matched: true } : { price: DEFAULT_PRICE, matched: false };
 }
 

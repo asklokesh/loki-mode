@@ -12,6 +12,7 @@
 !schemas/
 !VERSION
 !autonomy/lib/setup-requirements.json
+!autonomy/lib/secret-paths.json
 **/node_modules
 **/dist
 **/.env

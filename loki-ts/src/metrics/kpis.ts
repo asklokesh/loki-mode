@@ -21,7 +21,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { type EfficiencyRecord, readEfficiencyDir, calculateCostFromRecords, cacheSavings } from "../runner/budget.ts";
+import { type EfficiencyRecord, readEfficiencyDir, calculateCostFromRecords, cacheSavings, pricedModel } from "../runner/budget.ts";
 
 export type CouncilRound = {
   iteration?: number;
@@ -237,11 +237,12 @@ function deriveEfficiency(records: readonly EfficiencyRecord[]): KpiSnapshot["ef
   // FC-44: a record flagged tokens_measured:false (an ambiguous resumed session) is an unmeasured session. One of them makes the
   // aggregate unmeasured, never a partial sum presented as the total.
   const unmeasuredIterations = records.filter((r) => (r as { tokens_measured?: unknown }).tokens_measured === false).length;
+  const unpriced = records.some((r) => typeof r.cost_usd !== "number" && ((r.input_tokens ?? 0) + (r.output_tokens ?? 0) + (r.cache_read_tokens ?? 0) + (r.cache_creation_tokens ?? 0)) > 0 && !pricedModel(r.model)); // tokens of a model with no price row
   const measured = unmeasuredIterations === 0 && recordsMeasured(records);
   if (unmeasuredIterations > 0) out.unmeasured_iterations = unmeasuredIterations;
   // Unmeasured stays null. A genuine measured 0.0 (records carried non-zero
   // tokens but priced to nothing) is preserved as 0, not blanked.
-  out.total_cost_usd = measured
+  out.total_cost_usd = measured && !unpriced
     ? Math.round(calculateCostFromRecords(records) * 10000) / 10000
     : null;
   // Summed into locals, not into out.*: those fields admit null now, and

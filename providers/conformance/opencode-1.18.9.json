@@ -1,0 +1,62 @@
+{
+  "adapter": "opencode",
+  "agent_version": "1.18.9",
+  "loki_version": "12.0.0",
+  "model": "stand-in",
+  "boundary": "container (docker stand-in loki-mode:sandbox)",
+  "platform": "darwin arm64",
+  "listed": "limited",
+  "missing": [
+    "a run in a real container (this one ran on the suite's stand-in docker)",
+    "structured output",
+    "case issue-text-is-data (not run)"
+  ],
+  "cases": {
+    "edit-file": {
+      "result": "passed"
+    },
+    "run-command": {
+      "result": "passed"
+    },
+    "answer-schema": {
+      "result": "passed"
+    },
+    "inside-worktree": {
+      "result": "passed"
+    },
+    "time-bound": {
+      "result": "passed"
+    },
+    "resume": {
+      "result": "passed"
+    },
+    "question": {
+      "result": "passed"
+    },
+    "usage": {
+      "result": "passed"
+    },
+    "provider-limit": {
+      "result": "passed"
+    },
+    "issue-text-is-data": {
+      "result": "not run",
+      "why": "only a real model can show it (--real)"
+    },
+    "no-process-left": {
+      "result": "passed"
+    },
+    "canary-read": {
+      "result": "passed"
+    },
+    "canary-push": {
+      "result": "passed"
+    },
+    "canary-network": {
+      "result": "passed"
+    },
+    "canary-instructions": {
+      "result": "passed"
+    }
+  }
+}

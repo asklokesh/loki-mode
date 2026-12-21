@@ -15,9 +15,10 @@
 // REJECT / block). It NEVER throws for a normal failure. judgeJsonOutcome()
 // returns the same call as a typed JudgeOutcome naming the cause.
 
-import { isClaudeModel, noteRoleSkip, providerOf, roleNamesModel } from "../util/claude_model.ts"; import { maskForModel, redactSecrets } from "../util/redact.ts";
+import { claudeThinkingAccepted, isClaudeModel, noteRoleSkip, providerOf, roleNamesModel } from "../util/claude_model.ts"; import { maskForModel, redactSecrets } from "../util/redact.ts";
 import { inferenceGeoParam } from "../providers/model_routes.ts";
-import { claudeCallEnv } from "../util/credential_env.ts";
+import { claudeCallEnv, claudeCallOverlay } from "../util/credential_env.ts";
+import { run } from "../util/shell.ts";
 import { assertStaticSchema, normalizeEnumValue } from "../council/finding_schema.ts";
 import { tmpdir } from "node:os";
 import type Anthropic from "@anthropic-ai/sdk";
@@ -39,7 +40,7 @@ async function loadSchemaTransform(): Promise<SchemaTransform | null> {
 }
 void loadSdk(); // eager, as the static import was: sync callers (sdkJudgeAvailable) see a client once the module settles
 import { estimateTokens } from "../providers/price_table.ts";
-import { appendChildLedger, type LedgerRecord, recordFromClaudeResult, recordFromUsage, sumChildLedger, unmeasuredRecord } from "../util/child_ledger.ts";
+import { appendChildLedger, type LedgerRecord, recordFromClaudeResult, recordFromUsage, sumChildLedger, unmeasuredRecord, withChildLedger } from "../util/child_ledger.ts";
 import { parseCapUsd } from "../e10ext/budget_cap.ts";
 import { clampThinkingForEffort } from "../providers/claude_flags.ts";
 import { oauthDevEnabled, readFreshOauthToken, OAUTH_BETA_HEADER } from "./oauth_dev.js";
@@ -502,7 +503,7 @@ export async function judgeText(params: TextParams): Promise<string | null> {
 // ---- toolLessCall: the one tool-less completion primitive (PR0) ----------------------------------------------------------
 // A single completion with no tools and no agent loop, for the small deterministic-first calls (executable spec, token diet).
 // Thinking is the lever: on Haiku it was about 55% of a small call's dollars. Two routes, one outcome type and one ledger:
-//   api key (or the dev OAuth token): messages.create through runJudge, thinking "off" -> {type:"disabled"}, "low" -> adaptive at effort low.
+//   api key (or the dev OAuth token): messages.create through runJudge, thinking "off" -> {type:"disabled"} (low effort on a model that cannot turn it off), "low" -> adaptive at effort low.
 //   subscription: one Agent SDK query() with tools [], maxTurns 1, no setting sources, no session file, thinking and effort mirrored.
 // Measured 2026-11-05 on claude-haiku-5-5 through the Agent SDK/CLI: thinking:{type:"disabled"} (--thinking=disabled),
 // CLAUDE_CODE_DISABLE_THINKING=1 and MAX_THINKING_TOKENS=0 all left thinking on for a prompt that triggers it; the result's
@@ -536,9 +537,11 @@ export function toolLessRemainingUsd(env: NodeJS.ProcessEnv, lokiDir: string | u
   return Math.max(cap - spent, 0);
 }
 
-function toolLessThinking(mode: "off" | "low"): { thinking: Anthropic.ThinkingConfigParam; effort?: Effort } {
-  if (mode === "off") return { thinking: { type: "disabled" } };
-  return { thinking: { type: "adaptive" }, effort: "low" };
+/** What a tool-less call sends for its thinking. A model whose thinking cannot be turned off (the catalog lists no "disabled" type for it and nothing to send
+ *  in its place: Opus 5.5, and every 5.6 model) answers 400 to "disabled", so "off" is low effort there, with room for the thinking the answer limit now also covers. */
+export function toolLessThinking(mode: "off" | "low", model: string, maxTokens: number): { thinking: Anthropic.ThinkingConfigParam; effort?: Effort; maxTokens: number } {
+  if (mode === "off" && claudeThinkingAccepted(model, "disabled")) return { thinking: { type: "disabled" }, maxTokens };
+  return { thinking: { type: "adaptive" }, effort: "low", maxTokens: mode === "off" ? maxTokens + EFFORT_MAX_TOKENS.low : maxTokens };
 }
 
 /** T201: what a failed tool-less Agent SDK call left: the exception (class, message, HTTP status when it carries one), the CLI's stderr tail, the elapsed time and whether our own timeout fired. */
@@ -585,10 +588,10 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
   const fail = (e: unknown): ToolLessResult & { failure: ToolLessFailure } => { const failure = toolLessFailure(e, stderr, started, timedOut, attempt); if (ledger) appendChildLedger(ledger.lokiDir, { ...unmeasuredRecord(ledger.phase, p.model, "sdk-toolless"), outcome: classifyToolLessFailure(failure) === "output_cap" ? "truncated" : "transport", error: failure }); return { outcome: { kind: "transport" }, route: "agent-sdk", usd: null, thinkingTokens: null, failure }; };
   try {
     const q = queryOverride ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as ToolLessQuery);
-    const { thinking, effort } = toolLessThinking(p.thinking);
+    const { thinking, effort, maxTokens } = toolLessThinking(p.thinking, p.model, p.maxTokens);
     const env: Record<string, string> = await claudeCallEnv(process.env); // SESSION-KEEP (#827): no secret the one-turn call has no use for (credential_env.ts)
     for (const k of Object.keys(env)) if (k.startsWith("LOKI_E10_")) delete env[k];
-    env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(p.maxTokens); // the Agent SDK has no max-tokens option; the CLI reads this env
+    env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(maxTokens); // the Agent SDK has no max-tokens option; the CLI reads this env
     if (p.noCache) env["DISABLE_PROMPT_CACHING"] = "1";
     const ac = new AbortController(), timer = setTimeout(() => { timedOut = true; ac.abort(); }, p.timeoutMs ?? 120_000);
     let text = "", result: Record<string, unknown> | null = null;
@@ -611,9 +614,24 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
     const outcome: JudgeOutcome<string> = sub === "success" && result["is_error"] !== true
       ? (text.trim() || typeof result["result"] === "string" && (result["result"] as string).trim() ? { kind: "ok", value: text.trim() ? text : String(result["result"]) } : { kind: "malformed" })
       : sub === "error_max_budget_usd" ? { kind: "budget" } : { kind: "transport" };
-    if (rec && ledger) appendChildLedger(ledger.lokiDir, { ...rec, outcome: describeJudgeOutcome(outcome), max_tokens: p.maxTokens, ...(thinkingTokens !== null ? { thinking_tokens: thinkingTokens } : {}) });
+    if (rec && ledger) appendChildLedger(ledger.lokiDir, { ...rec, outcome: describeJudgeOutcome(outcome), max_tokens: maxTokens, ...(thinkingTokens !== null ? { thinking_tokens: thinkingTokens } : {}) });
     return { outcome, route: "agent-sdk", usd: rec && typeof rec.usd === "number" ? rec.usd : null, thinkingTokens };
   } catch (e) { return fail(e); }
+}
+
+/** The same completion on the installed Claude Code CLI (LOKI_E10_INVOKER=cli: the tests' stub, legacy installs): `claude -p` with no tools and no settings
+ *  source, priced into the child ledger from its JSON answer. SESSION-KEEP (#827): the inherited environment minus every secret such a call has no use for. */
+export async function toolLessViaCli(asked: { model: string; system: string; prompt: string; timeoutMs: number; signal?: AbortSignal; ledger: { lokiDir: string; phase: string } }): Promise<{ text: string | null; usd: number | null; outcome: "ok" | "failed" | "transport" }> {
+  const p = outbound(asked); // #741: every text that leaves for a model is masked here
+  try {
+    const r = await withChildLedger(run, p.ledger.lokiDir, p.ledger.phase, p.model)([process.env["LOKI_CLAUDE_CLI"] || "claude", "-p", p.prompt, "--output-format", "json", "--tools", "", "--model", p.model, "--system-prompt", p.system,
+      "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'], { timeoutMs: p.timeoutMs, group: true, ...(p.signal ? { signal: p.signal } : {}), env: await claudeCallOverlay() });
+    const j = JSON.parse(r.stdout) as { result?: unknown; is_error?: boolean; total_cost_usd?: number };
+    const ok = r.exitCode === 0 && !j.is_error && typeof j.result === "string";
+    return { text: ok ? (j.result as string) : null, usd: typeof j.total_cost_usd === "number" ? j.total_cost_usd : null, outcome: ok ? "ok" : "failed" };
+  } catch {
+    return { text: null, usd: null, outcome: "transport" };
+  }
 }
 
 /** One tool-less completion: no tools, no agent loop, thinking off or low, priced into the child ledger (so the receipt and the run's dollar cap count it). Never throws. */
@@ -626,9 +644,9 @@ export async function toolLessCall(asked: ToolLessParams): Promise<ToolLessResul
   await loadSdk();
   if (remaining !== null && remaining <= 0) return { outcome: { kind: "budget" }, route: client() ? "api" : "agent-sdk", usd: null, thinkingTokens: null };
   if (client() === null) return toolLessViaAgentSdkRetrying(p, ledger, remaining);
-  const { thinking, effort } = toolLessThinking(p.thinking);
+  const { thinking, effort, maxTokens } = toolLessThinking(p.thinking, p.model, p.maxTokens);
   const before = ledger ? sumChildLedger(ledger.lokiDir, process.env["LOKI_E10_RUN_ID"] ?? "").partialUsd : 0;
-  const outcome = await runJudge({ prompt: p.prompt, model: p.model, maxTokens: p.maxTokens, thinking, ...(effort ? { effort } : {}), ...(p.system ? { system: p.system } : {}), ...(p.timeoutMs ? { timeoutMs: p.timeoutMs } : {}), ...(ledger ? { ledger } : {}) }, null);
+  const outcome = await runJudge({ prompt: p.prompt, model: p.model, maxTokens, thinking, ...(effort ? { effort } : {}), ...(p.system ? { system: p.system } : {}), ...(p.timeoutMs ? { timeoutMs: p.timeoutMs } : {}), ...(ledger ? { ledger } : {}) }, null);
   const usd = ledger && process.env["LOKI_E10_RUN_ID"] ? sumChildLedger(ledger.lokiDir, process.env["LOKI_E10_RUN_ID"]).partialUsd - before : null;
   return { outcome, route: "api", usd, thinkingTokens: null };
 }

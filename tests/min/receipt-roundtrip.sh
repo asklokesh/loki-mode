@@ -1244,5 +1244,34 @@ seal_first() { head -1 <<< "$1" | sed 's/ (.*//'; }
 SEAL_CLAIM="checks the suite in your session and refuses done when tests newly fail or were weakened"
 SC=1; for f in README.md skills/loki-seal/SKILL.md; do grep -qF "$SEAL_CLAIM" "$ROOT/packages/loki-seal/$f" && grep -qiF "for Claude Code only" "$ROOT/packages/loki-seal/$f" || SC=0; done
 [ "$SC" = 1 ] && ok "loki-seal: README and SKILL.md state the plugin's claim in those words and say it is for Claude Code only" || bad "loki-seal: README or SKILL.md does not state the plugin's claim, or not that it is for Claude Code only"
+# WHAT BUILT IT (#898): the statement (the signed receipt), run.started and the start lines name the adapter, its agent's version, the model, the endpoint's
+# host, the isolation tier and the label definition, on a Claude Code stub run and on an opencode stub run (its session on the stand-in docker); an endpoint
+# Loki cannot tell is said as unknown, never left out. Plants: run_outputs.ts ranUnder: drop adapterIdentity (both runs lose adapter, version and endpoint);
+# providers.ts adapterIdentity: return no endpoint when it is unknown (the unknown leg reads None).
+WB="$T/built-by"; mkdir -p "$WB/bin"; FIXE="$ROOT/tests/min/fixtures/e2e"
+printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$ROOT/tests/min/fixtures/opencode/bin/opencode" > "$WB/bin/opencode"
+printf '#!/usr/bin/env bash\nexport DOCKER_STAND_IN_OPEN=1 E2E_STUB_MODE=done DOCKER_STAND_IN_KEEP=E2E_STUB_MODE\nexec "%s" "$@"\n' "$ROOT/tests/min/fixtures/docker/bin/docker" > "$WB/bin/docker"
+chmod +x "$WB/bin/opencode" "$WB/bin/docker"
+built_by() { # built_by <name> <env...> -- <args...>: one run; prints the six fields of the receipt, whether run.started has the same, and whether the start lines do
+    local n="$1" r e=(); shift; r="$WB/$n"; cp -R "$FIXE/repo" "$r"
+    git -C "$r" init -q -b main; git -C "$r" config user.name e2e; git -C "$r" config user.email e2e@example.invalid; git -C "$r" add calc.ts calc.test.ts bunfig.toml; git -C "$r" commit -q -m base
+    while [ "$1" != "--" ]; do e+=("$1"); shift; done; shift
+    (cd "$r" && env -u LOKI_PROVIDER -u LOKI_MODEL_OVERRIDE -u ANTHROPIC_BASE_URL LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIXE/bin/claude" E2E_STUB_MODE=done LOKI_RECEIPT_SIGNING_KEY_FILE="$WB/k.pem" PATH="$WB/bin:$FIXE/bin:$PATH" "${e[@]}" \
+        bash "$ROOT/bin/loki" start "add a multiply(a, b) function to calc.ts" --no-pr "$@" </dev/null > "$WB/$n.out" 2>&1)
+    python3 -I - "$r" "$WB/$n.out" <<'PY' 2>&1
+import glob, json, sys
+r = json.load(open(glob.glob(sys.argv[1] + "/.loki/runs/*/receipt.json")[0])); ru = r.get("ran_under") or {}
+st = next(json.loads(l)["data"] for l in open(glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl")[0]) if '"run.started"' in l)
+keys = ["adapter", "adapter_version", "model", "endpoint", "isolation_tier", "label_definition_version"]
+line = "adapter: %s %s; model: %s; endpoint: %s; label definition: version %s" % tuple(ru.get(k) for k in keys if k != "isolation_tier")
+print("|".join(str(ru.get(k)) for k in keys), [k for k in keys if st.get(k) != ru.get(k)] or "same", line in open(sys.argv[2]).read().split("\n"), r["model"] == ru.get("model"))
+PY
+}
+b1="$(built_by claude LOKI_SESSION_MODEL=sonnet --)"
+[ "$b1" = "claude-cli|2.1.316|sonnet|api.anthropic.com|process, no OS sandbox|1 same True True" ] && ok "built by: a Claude Code run's receipt, run.started and start lines name adapter, version, model, endpoint, isolation tier and label definition" || bad "built by, claude: $b1 / $(tail -3 "$WB/claude.out" | tr '\n' '|')"
+b2="$(built_by opencode OPENROUTER_API_KEY=sk-or-test-not-a-key -- --provider opencode --model openrouter/deepseek/deepseek-v3.2)"
+[ "$b2" = "opencode|1.18.9|openrouter/deepseek/deepseek-v3.2|openrouter.ai|container (docker stand-in loki-mode:sandbox)|1 same True True" ] && ok "built by: an opencode run's receipt, run.started and start lines name the same six facts" || bad "built by, opencode: $b2 / $(tail -3 "$WB/opencode.out" | tr '\n' '|')"
+b3="$(built_by unknown LOKI_SESSION_MODEL=sonnet ANTHROPIC_BASE_URL=not-a-url --)"
+[[ "$b3" == "claude-cli|2.1.316|sonnet|unknown|"* ]] && grep -q 'endpoint: unknown;' "$WB/unknown.out" && ok "built by: an endpoint Loki cannot tell is said as unknown" || bad "built by, unknown endpoint: $b3"
 
 finish

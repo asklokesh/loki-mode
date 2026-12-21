@@ -89,7 +89,8 @@ function round4(n: number): number {
   return Math.round((n + Number.EPSILON) * 10000) / 10000;
 }
 
-// Resolve pricing for a model name, defaulting to sonnet (as the former run.sh check_budget_limit() did).
+// Resolve pricing for a model name, defaulting to sonnet (as the former run.sh check_budget_limit() did). The default serves
+// the spend limit only, which must not read an unknown model as free; a figure that is shown is for a pricedModel.
 function pricingFor(model: string | undefined): {
   input: number;
   output: number;
@@ -100,19 +101,16 @@ function pricingFor(model: string | undefined): {
   return PRICING[key] ?? PRICING[exactIdKey(key) ?? ""] ?? PRICING[DEFAULT_PRICING_KEY]!;
 }
 
-// Exact model-id key lookup: the key itself, or the longest versioned id key
-// (a claude-* key containing a digit, e.g. claude-haiku-5-5) that prefixes a
-// dated id like claude-haiku-5-5-20261006. Family aliases (haiku, sonnet) are
-// not matched here; they keep the existing substring path.
+// The row of a model: its own key (a bare family alias has one), or the versioned id a
+// dated id like claude-haiku-5-5-20261006 carries. Nothing else: claude-opus-5-7 is not
+// claude-opus-5, and an id with no row has no price.
 function exactIdKey(m: string): string | undefined {
-  if (m in PRICING) return m;
-  let best: string | undefined;
-  for (const k of Object.keys(PRICING)) {
-    if (!/\d/.test(k) || !k.startsWith("claude-")) continue;
-    if (m.startsWith(k + "-") && (!best || k.length > best.length)) best = k;
-  }
-  return best;
+  if (Object.hasOwn(PRICING, m)) return m;
+  const undated = m.replace(/-20\d{6}$/, "");
+  return undated !== m && Object.hasOwn(PRICING, undated) ? undated : undefined;
 }
+/** True when the price table has a row for this model. A caller that shows a figure asks first: without one the cost is not measured. */
+export const pricedModel = (model: string | null | undefined): boolean => exactIdKey((model ?? "").toLowerCase()) !== undefined;
 
 // Calculate total cost from a list of efficiency records.
 // Ported from the former run.sh check_budget_limit() Python block.
@@ -149,7 +147,7 @@ export function calculateCostFromRecords(records: readonly EfficiencyRecord[], e
 /**
  * Cache read tokens and the dollars they saved versus billing them at the plain input rate
  * (tokens times the model's input minus cache_read price, from model-pricing.json). Returns null
- * unless EVERY record carries a numeric cache_read_tokens: a missing key is unmeasured, never 0,
+ * unless EVERY record carries a numeric cache_read_tokens and names a model with a price: a missing key is unmeasured, never 0,
  * and a partial sum is not the run total. A measured 0 returns {0, 0}.
  */
 export function cacheSavings(records: readonly Pick<EfficiencyRecord, "model" | "cache_read_tokens">[]): { readTokens: number; savedUsd: number } | null {
@@ -158,7 +156,7 @@ export function cacheSavings(records: readonly Pick<EfficiencyRecord, "model" | 
   let saved = 0;
   for (const d of records) {
     const t = d.cache_read_tokens;
-    if (typeof t !== "number" || !Number.isFinite(t)) return null;
+    if (typeof t !== "number" || !Number.isFinite(t) || (t > 0 && !pricedModel(d.model))) return null;
     const p = pricingFor(d.model);
     readTokens += t;
     saved += (t / 1_000_000) * (p.input - (p.cache_read ?? p.input));
@@ -253,8 +251,6 @@ export function partialUsagePath(lokiRoot: string, iteration: string): string {
   return join(lokiRoot, "metrics", `partial-usage-${iteration}.json`);
 }
 
-const PRICING_FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
-
 // E-98e: prices a running or killed session's streamed usage, same table a normal record uses; an unmatched model id leaves usd null, never a guess.
 export function partialStreamCost(lokiRoot: string, iterationId: string): CostResult {
   const out: CostResult = { usd: null, partialUsd: 0, measuredCount: 0, totalCount: 1, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, model: null, source: "", missing: [iterationId] };
@@ -266,7 +262,7 @@ export function partialStreamCost(lokiRoot: string, iterationId: string): CostRe
     out.model = typeof u["model"] === "string" ? u["model"] : null;
     out.source = p; out.missing = [];
     const m = out.model?.toLowerCase() ?? "";
-    const key = exactIdKey(m) ?? PRICING_FAMILIES.find((f) => m.includes(f));
+    const key = exactIdKey(m);
     if (key) {
       out.usd = calculateCostFromRecords([{ model: key, input_tokens: out.input_tokens, output_tokens: out.output_tokens, cache_read_tokens: out.cache_read_tokens, cache_creation_tokens: out.cache_creation_tokens }]);
       out.partialUsd = out.usd; out.measuredCount = 1;

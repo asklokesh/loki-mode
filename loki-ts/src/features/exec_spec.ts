@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describeJudgeOutcome, toolLessCall } from "../runner/sdk_invoker.ts";
-import { noteRoleModel, resolveClaudeModel, roleModel } from "../util/claude_model.ts";
+import { noteRoleModel, resolveLabelModel, roleModel } from "../util/claude_model.ts";
 import { assertionFailure, commandFor, plainTestEnv, pytestKindsAreAssertion, spawnGroupSync, stripAnsi, vitestErrorsAreAssertion } from "../util/check_result.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { keptUnderLean } from "../util/cost_profile.ts";
@@ -458,8 +458,8 @@ export const EXEC_SPEC_LEDGER_PHASE = "exec_spec";
 export function toolLessGenerator(repoDir: string): SpecGenerator {
   return async (brief, o) => {
     if (o.signal.aborted) return null;
-    noteRoleModel("test", resolveClaudeModel(o.model));
-    const r = await toolLessCall({ model: resolveClaudeModel(o.model), prompt: brief, maxTokens: o.maxTokens ?? 4096, thinking: "low", timeoutMs: 120_000, ledger: { lokiDir: join(repoDir, ".loki"), phase: EXEC_SPEC_LEDGER_PHASE } });
+    noteRoleModel("test", resolveLabelModel(o.model));
+    const r = await toolLessCall({ model: resolveLabelModel(o.model), prompt: brief, maxTokens: o.maxTokens ?? 4096, thinking: "low", timeoutMs: 120_000, ledger: { lokiDir: join(repoDir, ".loki"), phase: EXEC_SPEC_LEDGER_PHASE } });
     if (o.meter) o.meter.usd = r.usd;
     if (r.outcome.kind === "ok") return r.outcome.value;
     return r.outcome.kind === "budget" ? { none: "the run dollar cap is reached, no generator call was made" } : { none: `the generator call ended ${describeJudgeOutcome(r.outcome)}` };

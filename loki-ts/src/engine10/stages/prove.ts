@@ -6,6 +6,8 @@
 // Static imports stay off seal.ts, machine.ts and implement.ts (seal and pr import this file; implement imports seal): machine.ts loads lazily.
 // THIN-WRAP (#712): runProofAuthor below is the independent proof session of the implement stage's thin route; implement imports it, so the same rule
 // keeps this file from importing implement.ts back.
+import { labelSessionModel } from "../../util/claude_model.ts";
+import { sessionPinModel } from "../../runner/providers.ts";
 import { cmdSilenceS, defaultBudgetsOn, MAX_TIMER_MS, noProgressRounds } from "../types.ts";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -469,6 +471,8 @@ export function putBackTree(repoDir: string, baseSha: string, pre: ReturnType<ty
   } catch { return { restored: [], created: [] }; }
 }
 const scriptLeft = (dir: string): boolean => { try { const st = statSync(join(dir, PROOF_SCRIPT)); return st.isFile() && st.size > 0; } catch { return false; } };
+/** The proof writer's model decides a label, so a family alias is the catalog's pinned model of that family (util/claude_model.ts label_models), not the newest. */
+const proverModel = (provider: string, model: string | undefined): string | undefined => provider === "claude" ? labelSessionModel(model ?? sessionPinModel(process.env)) : model;
 /** One prover round: a fresh session (`${runId}-prv`, stage "prove") in the repository with the author's scratch as LOKI_SCRATCH and TMPDIR, or, with
  *  o.prior, one resume of that session. Afterwards every repository path it changed is put back. `script`: the scratch holds a non-empty loki-proof.sh. */
 export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promise<ProofAuthorRun> {
@@ -479,7 +483,7 @@ export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promi
     const r = o.signal.aborted ? null : await resumeForProve(ctx, o.prior.opts, o.prior.session, brief, "-r");
     if (r) { iterationId = r.iterationId; session = r.reply; } else { ran = false; iterationId = o.prior.opts.iterationId; session = o.prior.session; }
   } else {
-    opts = { stage: "prove", brief, tier: "development", iterationId: `${ctx.runId}-prv`, limitS: o.limitS, signal: o.signal, cwd: ctx.repoDir, ...(o.model ? { model: o.model } : {}), ...(o.pathAppend?.length ? { pathAppend: o.pathAppend } : {}), sessionEnv: scratchSessionEnv(o.scratch) };
+    opts = { stage: "prove", brief, tier: "development", iterationId: `${ctx.runId}-prv`, limitS: o.limitS, signal: o.signal, cwd: ctx.repoDir, ...(proverModel(ctx.provider, o.model) ? { model: proverModel(ctx.provider, o.model) } : {}), ...(o.pathAppend?.length ? { pathAppend: o.pathAppend } : {}), sessionEnv: scratchSessionEnv(o.scratch) };
     iterationId = opts.iterationId; session = await ctx.sessions.run(opts);
   }
   const back = putBackTree(ctx.repoDir, ctx.baseSha, pre);

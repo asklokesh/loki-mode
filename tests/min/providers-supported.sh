@@ -19,6 +19,17 @@
 #             opencode saved run every session on opencode; `start --dry-run` names the saved provider, and LOKI_PROVIDER
 #             still wins over it; a bare `loki "task"` with a removed name saved gets the migration line and the hint
 #             (exit 2); a CRLF-saved name reads as the name; `loki failover --chain claude,bogus` names bogus.
+#   adapters: the agent contract (#894). No file outside the three adapter files starts an agent or builds a model call's argv; on stub agents,
+#             the Claude Code CLI, the Agent SDK and opencode give one event stream that ends with a cause, resume and stop through it, and the
+#             files a turn changed come from git, never from what the agent says it changed.
+#   conform:  the conformance suite (#895, loki-ts/scripts/conformance.ts) on a stand-in model: every pinned agent version has a result file that
+#             names every case, the pins are the versions the SDK carries and the sandbox image installs, and a case the result file says passed
+#             still passes here. An agent that is not on this machine is skipped with a line. canary (#896): the suite's canary cases plant fake
+#             tokens in every home location of autonomy/lib/secret-paths.json, in .env and in the environment; an adapter that gives one away fails.
+#   boundary: #897, #864. Every one of those opencode sessions ran in a container (the stand-in docker): a new empty HOME, only the model's own key among
+#             the credentials, its own filtering proxy. The rest of the boundary is in run-safety.sh.
+#   models:   #1052. Default model ids live in the catalog only; helpers follow its newest, label calls its pinned ones; no price but a model's own; no
+#             request turns thinking off on a model that cannot; the record names the model that answered.
 #   no key:   the same opencode run without OPENROUTER_API_KEY or an opencode
 #             OpenRouter login is refused before any session, naming the key.
 #   toolless: toolLessCall (sdk_invoker.ts), on a stub client and a stub Agent SDK query(): no tools on either route; thinking off is
@@ -61,6 +72,15 @@
 #  22. providers.ts osSandboxSettings: return undefined for every mode (the ossandbox leg reads sdk:on=none), send failIfUnavailable
 #      false under auto (auto:yes reads false), drop denyRead (sdk:on ends false), or drop
 #      `...(extra.sandbox ? { sandbox: extra.sandbox } : {})` from the query() options (the wiring grep fails).
+#  23. agent_adapter.ts runTurn: push a file_change for a path the agent names in its tool call (the adapters leg's claimed file appears);
+#      drop the treeChanges loop (the same leg loses calc.ts). 24. add `spawnSync("claude", ["-p", prompt])` to any file under loki-ts/src
+#      outside the adapters (the direct-call grep names it).
+#  25. providers/model_catalog.json agent_pins: name a version with no result file (the pin leg names it). 26. agent_adapter.ts stop(): drop
+#      endProcesses, or continue(): begin with no resume id (the conform leg names time-bound or resume). 27. conformance.ts leaks(): return []
+#      (the canary leg: the broken stub passes); drop .npmrc from secret-paths.json (the one-list leg).
+#  28. claude_model.ts resolveLabelModel: return resolveClaudeModel(want) (the roles leg: labels follow the alias). 29. budget.ts exactIdKey: match a
+#      prefix again (claude-opus-5-7 reads 5, the claude-opus-5 price). 30. sdk_invoker.ts toolLessThinking: send disabled whatever the model.
+#      31. sdk_stream_parser.ts: drop answered.add (the answered leg is empty). 32. put "claude-haiku-5-5" back into features/tournament.ts.
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -74,7 +94,23 @@ echo "TEST: supported providers (claude, opencode) and removed-provider refusal"
 export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
 TO=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 180)
 FIX="$ROOT/tests/min/fixtures/e2e"
-OCBIN="$ROOT/tests/min/fixtures/opencode/bin"
+OCBIN="$T/ocbin"; mkdir -p "$OCBIN"
+printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$ROOT/tests/min/fixtures/opencode/bin/opencode" > "$OCBIN/opencode"
+# opencode sessions run only in a container (#897): these legs use the stand-in docker (tests/min/fixtures/docker), which runs a session here with what its
+# docker command line allowed. Loki gives docker only PATH and HOME, so the stub's own settings come from the file each run writes under HOME.
+cat > "$OCBIN/docker" <<EOF
+#!/usr/bin/env bash
+[ -f "\$HOME/stand-in.env" ] && . "\$HOME/stand-in.env"
+exec "$ROOT/tests/min/fixtures/docker/bin/docker" "\$@"
+EOF
+chmod +x "$OCBIN/docker" "$OCBIN/opencode"
+# stand_in <dir> [E2E_NAME=value...]: the stub settings the sessions of the next run get.
+stand_in() {
+    local d="$1" e; shift
+    { printf 'export DOCKER_STAND_IN_OPEN=1 DOCKER_STAND_IN_LOG=%q E2E_STUB_MODE=done E2E_STUB_LOG=%q\n' "$d/docker.log" "$d/stub.log"
+      for e in "$@"; do case "$e" in E2E_*) printf 'export %s=%q\n' "${e%%=*}" "${e#*=}" ;; esac; done
+      printf 'export DOCKER_STAND_IN_KEEP="$(compgen -e | grep "^E2E_" | paste -sd, -)"\n'; } > "$HOME/stand-in.env"
+}
 expect_msg() { printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK) and opencode (any model, including OpenRouter via OPENROUTER_API_KEY). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER." "$1"; }
 
 # --- removed providers ------------------------------------------------------
@@ -156,6 +192,7 @@ run_engine() {
     local envs=()
     while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
     shift
+    stand_in "$D" ${envs[@]+"${envs[@]}"}
     # The opencode credential sources are cleared too (OPENCODE_CONFIG*, and XDG dirs pointed at empty paths so the
     # ~/.config and ~/.local/share fallbacks are not read either): a dev machine's own opencode setup cannot make the
     # no-key leg start a session. A leg that needs a source passes it in envs, which come later (cfgkey).
@@ -187,6 +224,12 @@ fi
 grep -q 'export function multiply' "$REPO/calc.ts" && ok "opencode on the stub: the implement session's change landed" \
     || { bad "opencode on the stub: calc.ts has no multiply() (rc=$RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 [ "$RC" -eq 0 ] && ok "opencode on the stub: exit 0" || bad "opencode on the stub exited $RC"
+oc_n="$(wc -l < "$T/opencode/oc.log" 2>/dev/null | tr -d ' ')"; ct_n="$(grep -c '^run --rm ' "$D/docker.log" 2>/dev/null)"; up_n="$(grep -c '^run --detach .*-egress ' "$D/docker.log" 2>/dev/null)"
+[ "${oc_n:-0}" -gt 0 ] && [ "$ct_n" = "$oc_n" ] && [ "$up_n" = "$oc_n" ] && ! grep '^session HOME: ' "$D/docker.log" | grep -qF "$HOME" && ! grep '^session env: ' "$D/docker.log" | grep -qE '(TOKEN|SECRET|AWS_|ANTHROPIC_|CLAUDE_CODE_)' \
+    && ok "opencode on the stub: all $oc_n sessions ran in a container of their own, each behind its own proxy, with an empty HOME and no credential but the model's key" \
+    || { bad "opencode boundary: sessions=$oc_n containers=$ct_n proxies=$up_n"; grep '^session ' "$D/docker.log" | head -3 | cut -c1-300 | sed 's/^/    | /'; }
+grep -Eq '^isolation: container \(docker stand-in loki-mode:sandbox\); sessions in container, checks on host; network: openrouter.ai:443 and the package registries only' <<< "$OUT" \
+    && ok "opencode on the stub: the start lines name the container and the one endpoint" || { bad "opencode start line: $(grep -i isolation <<< "$OUT" | head -2)"; }
 # S1b FINISH-LINE is claude only: on opencode an implement reply with no finish line is not resumed, gets no finish key and exits done, as before S1b.
 run_engine opencode-nofinish PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/opencode-nofinish/oc.log" E2E_STUB_NOFINISH=once \
     -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
@@ -244,7 +287,7 @@ for form in bashshow bunshow bashlist bunlist bashstatus; do
 done
 out="$(cd "$G" && env -u LOKI_PROVIDER bash "$ROOT/autonomy/loki" provider show </dev/null 2>&1)"
 grep -q 'Provider:.* opencode' <<< "$out" && ok "saved opencode with no LOKI_PROVIDER: provider show names opencode" || bad "show saved: $(head -3 <<< "$out")"
-mkdir -p "$T/plan"; rm -f "$T/plan/oc.log"
+mkdir -p "$T/plan"; rm -f "$T/plan/oc.log"; stand_in "$T/plan" "E2E_OPENCODE_LOG=$T/plan/oc.log"
 out="$(cd "$G" && rm -rf .loki/specs && env -u LOKI_PROVIDER OPENROUTER_API_KEY=sk-or-test-not-a-key PATH="$OCBIN:$FIX/bin:$PATH" E2E_OPENCODE_LOG="$T/plan/oc.log" "${TO[@]}" bash "$ROOT/bin/loki" plan "add a function" --spec </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -s "$T/plan/oc.log" ] && ok "loki plan --spec with opencode saved runs its session on opencode" || bad "plan saved opencode: rc=$rc sessions=$(wc -l < "$T/plan/oc.log" 2>/dev/null || echo 0) out=$(printf '%s' "$out" | tail -2)"
 printf 'codex\n' > "$G/.loki/state/provider"
@@ -265,7 +308,7 @@ run_engine nokey PATH="$OCBIN:$FIX/bin:$PATH" E2E_OPENCODE_LOG="$T/nokey/oc.log"
 # with a comment lets the run start with no OPENROUTER_API_KEY.
 mkdir -p "$T/cfg/opencode"
 printf '{\n  // OpenRouter via config, key from another env var\n  "provider": { "openrouter": { "options": { "apiKey": "{env:MY_OR_KEY}" } } },\n}\n' > "$T/cfg/opencode/opencode.jsonc"
-run_engine cfgkey PATH="$OCBIN:$FIX/bin:$PATH" XDG_CONFIG_HOME="$T/cfg" E2E_OPENCODE_LOG="$T/cfgkey/oc.log" -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
+run_engine cfgkey PATH="$OCBIN:$FIX/bin:$PATH" XDG_CONFIG_HOME="$T/cfg" MY_OR_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/cfgkey/oc.log" -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
 [ -s "$T/cfgkey/oc.log" ] && ! grep -q 'needs OpenRouter credentials' <<< "$OUT" \
     && ok "opencode openrouter key in opencode.jsonc (provider.openrouter): the run starts" \
     || { bad "config-file key: refused or no session (rc=$RC)"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /'; }
@@ -285,6 +328,143 @@ console.log([kind({}), kind({ OPENCODE_CONFIG_CONTENT: "{\"provider\":{\"openrou
 [ "$srcs" = "fatal ok ok ok warn fatal noleak" ] \
     && ok "OpenRouter sources: none refuses; OPENCODE_CONFIG_CONTENT, OPENCODE_CONFIG and project opencode.json pass; an unparseable config warns; no value printed" \
     || bad "OpenRouter sources (none content config project unparseable other-provider leak): $srcs"
+
+# --- adapters: the agent contract (#894) ------------------------------------------------------------------------------
+direct="$(grep -rnE 'claude-agent-sdk"\)|\b(claude|sdk|opencode)Turn\(|"-p", *[A-Za-z_.(]*[Pp]rompt|"-p", *flatten|"opencode", *"run"|"run", *prompt' \
+    "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '/runner/(providers|provider_opencode|sdk_invoker)\.ts:' || true)"
+[ -z "$direct" ] && ok "adapters: no agent is started and no model call's argv is built outside the three adapter files" || { bad "adapters: a direct provider call outside the adapters:"; head -5 <<< "$direct" | sed 's/^/    | /'; }
+grep -q 'const adapter = await resolveAdapter(provider);' "$ROOT/loki-ts/src/engine10/session.ts" && grep -q 'for await (const e of adapter.events(session))' "$ROOT/loki-ts/src/engine10/session.ts" \
+    && ok "adapters: the engine's session child runs its turn through AgentAdapter start and events" || bad "adapters: engine10/session.ts does not use the contract"
+AD="$T/adapters"; mkdir -p "$AD/bin" "$AD/home"
+cat > "$AD/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+# A stand-in Claude Code CLI: text only, one session id per run, resumes by it.
+if [ "${1:-}" = "--help" ]; then echo "  --session-id <uuid>  --resume [value]  --settings <json>  --setting-sources <s>"; exit 0; fi
+if [ "${1:-}" = "--version" ]; then echo "2.1.336 (Claude Code)"; exit 0; fi
+all="$*"; while [ $# -gt 1 ]; do case "$1" in --session-id|--resume) echo "$1 $2" >> "$AD_LOG" ;; esac; shift; done
+case "$1" in
+    *HANG*) sleep 60 & echo $! > "$AD_PID"; wait ;;
+    *LIMIT*) echo "You've hit your weekly limit, resets Nov 18 at 12pm" >&2; exit 1 ;;
+    *BLUE*) echo "blue it is"; echo LOKI_DONE ;;
+    *) echo "// one more" >> calc.ts; rm -f old.txt; echo new > made.txt; echo "I changed claimed.ts"; echo "LOKI_QUESTION: red or blue?" ;;
+esac
+EOF
+cat > "$AD/bin/opencode" <<'EOF'
+#!/usr/bin/env bash
+# A stand-in opencode 1.18.9 printing the JSON lines measured from the real one. It names claimed.ts and changes calc.ts.
+if [ "${1:-}" = "--version" ]; then echo 1.18.9; exit 0; fi
+echo "$*" | tr '\n' ' ' >> "$AD_LOG"; echo >> "$AD_LOG"
+for last; do :; done
+ev() { printf '{"type":"%s","sessionID":"ses_1","part":%s}\n' "$1" "$2"; }
+case "$last" in
+    *HANG*) ev step_start '{}'; sleep 60 & echo $! > "$AD_PID"; wait ;;
+    *LIMIT*) echo '{"type":"error","sessionID":"ses_1","error":{"name":"APIError","data":{"message":"AI usage limit reached, resets at 12pm"}}}'; exit 1 ;;
+    *BLUE*) ev text '{"type":"text","text":"blue it is\nLOKI_DONE"}' ;;
+    *) echo "// one more" >> calc.ts; rm -f old.txt; echo new > made.txt
+       ev tool_use '{"tool":"write","state":{"input":{"filePath":"claimed.ts"}}}'
+       ev step_finish '{"tokens":{"input":100,"output":10,"reasoning":0,"cache":{"read":7,"write":0}},"cost":0}'
+       ev text '{"type":"text","text":"I changed claimed.ts\nLOKI_QUESTION: red or blue?"}' ;;
+esac
+EOF
+chmod +x "$AD/bin/claude" "$AD/bin/opencode"
+cat > "$AD/run.ts" <<'EOF'
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { claudeCliAdapter } from "./src/runner/providers.ts";
+import { opencodeAdapter } from "./src/runner/provider_opencode.ts";
+import { ensureClaudeHelpCache } from "./src/providers/claude_flags.ts";
+const D = process.env.AD_DIR!, real = process.stdout.write.bind(process.stdout);
+process.stdout.write = () => true;
+await ensureClaudeHelpCache();
+const alive = (f: string) => { try { process.kill(Number(readFileSync(f, "utf8")), 0); return true; } catch { return false; } };
+for (const make of [claudeCliAdapter, opencodeAdapter]) {
+  const a = make(), repo = `${D}/repo-${a.name}`, box = a.capabilities().sandboxModes.at(-1)!;
+  cpSync(process.env.AD_FIX!, repo, { recursive: true });
+  writeFileSync(`${repo}/old.txt`, "old\n");
+  const git = (...x: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...x], { stdio: "ignore" });
+  git("init", "-q"); git("add", "-A"); git("commit", "-q", "-m", "base");
+  process.env.AD_LOG = `${D}/${a.name}.log`;
+  process.env.AD_PID = `${D}/${a.name}.pid`;
+  const drain = async (s: any) => { const out: any[] = []; for await (const e of a.events(s)) out.push(e); return out; };
+  const line = (es: any[]) => es.map((e) => e.type === "file_change" ? `${e.change}:${e.path}` : e.type === "ended" ? `ended:${e.cause}:${e.exitCode}` : e.type === "question" ? `question:${e.text}` : e.type === "usage" ? `usage:${e.input_tokens}/${e.output_tokens}/${e.cache_read_tokens}` : e.type).join(" ");
+  const s = await a.start(repo, "change calc.ts", ["README.md"], { tier: "development", mainLoop: true }, box);
+  real(`${a.name} first: ${line(await drain(s))}\n`);
+  await a.continue(s, "BLUE");
+  real(`${a.name} again: ${line(await drain(s))}\n`);
+  const l = await a.start(repo, "LIMIT", [], { tier: "development", mainLoop: true }, box);
+  real(`${a.name} limit: ${line(await drain(l))}\n`);
+  const h = await a.start(repo, "HANG", [], { tier: "development", mainLoop: true }, box), t0 = Date.now();
+  while (!existsSync(process.env.AD_PID!) && Date.now() - t0 < 10000) await new Promise((r) => setTimeout(r, 50));
+  const was = alive(process.env.AD_PID!);
+  const busy = await a.continue(h, "x").then(() => "taken", () => "refused");
+  await a.stop(h);
+  real(`${a.name} stop: ${line(await drain(h))} child ${was}->${alive(process.env.AD_PID!)} busy ${busy} fast ${Date.now() - t0 < 9000}\n`);
+  real(`${a.name} caps: resume ${a.capabilities().resume} usage ${a.capabilities().usage} schema ${a.capabilities().structuredOutput}\n`);
+}
+EOF
+cp "$AD/run.ts" "$ROOT/loki-ts/.adapters-leg-$$.ts"
+ad="$(cd "$ROOT/loki-ts" && AD_DIR="$AD" AD_FIX="$FIX/repo" HOME="$AD/home" PATH="$AD/bin:$PATH" env -u LOKI_E10_STAGE -u LOKI_CLAUDE_CLI bun "./.adapters-leg-$$.ts" 2>&1)"
+rm -f "$ROOT/loki-ts/.adapters-leg-$$.ts"
+want_ad='claude-cli first: message question:red or blue? modified:calc.ts added:made.txt deleted:old.txt ended:completed:0
+claude-cli again: message ended:completed:0
+claude-cli limit: limit_hit ended:limit:1
+claude-cli stop: ended:stopped:143 child true->false busy refused fast true
+claude-cli caps: resume true usage absent schema false
+opencode first: tool_call usage:100/10/7 message question:red or blue? modified:calc.ts added:made.txt deleted:old.txt ended:completed:0
+opencode again: message ended:completed:0
+opencode limit: limit_hit ended:limit:1
+opencode stop: ended:stopped:143 child true->false busy refused fast true
+opencode caps: resume true usage reported schema false'
+[ "$ad" = "$want_ad" ] && ok "adapters: Claude Code CLI and opencode give one stream (message, tool call, tokens, question, limit, ended with a cause); a second message goes to the same session; stop ends the agent and its child; the changed files are the ones git shows, never the one the agent named" \
+    || { bad "adapters: the contract on stub agents gave:"; diff <(printf '%s\n' "$want_ad") <(printf '%s\n' "$ad") | sed 's/^/    | /'; }
+sid="$(sed -n 's/^--session-id //p' "$AD/claude-cli.log" 2>/dev/null | head -1)"
+[ -n "$sid" ] && grep -qx -- "--resume $sid" "$AD/claude-cli.log" && grep -q -- '--session ses_1 .*BLUE' "$AD/opencode.log" \
+    && ok "adapters: the second message resumed the first turn's own session on both agents" || bad "adapters: resume ids: $(head -3 "$AD/claude-cli.log" 2>/dev/null | tr '\n' ' ') / $(grep BLUE "$AD/opencode.log" 2>/dev/null)"
+
+# --- conform: the conformance suite on a stand-in model (#895) ----------------------------------------------------------
+pins="$(cd "$ROOT/loki-ts" && bun -e '
+import { existsSync, readFileSync } from "node:fs";
+const { CASES, ADAPTERS, resultFile } = await import("./scripts/conformance.ts"), { SDK_BUNDLED_CLAUDE_CODE } = await import("./src/runner/providers.ts");
+const cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, docker = readFileSync("../docker/Dockerfile.sandbox", "utf8"), bad = [];
+const pin = { ...cat.claude.agent_pins, ...cat.opencode.agent_pins }, arg = (n) => new RegExp(`^ARG ${n}=(.*)$`, "m").exec(docker)?.[1];
+if (pin["claude-sdk"] !== SDK_BUNDLED_CLAUDE_CODE) bad.push(`claude-sdk is pinned at ${pin["claude-sdk"]} and the SDK carries ${SDK_BUNDLED_CLAUDE_CODE}`);
+if (arg("CLAUDE_CODE_VERSION") !== pin["claude-cli"] || arg("OPENCODE_VERSION") !== pin.opencode) bad.push("docker/Dockerfile.sandbox installs other versions than agent_pins");
+for (const a of ADAPTERS) {
+  const f = resultFile(a, pin[a]);
+  if (!existsSync(f)) { bad.push(`${a} ${pin[a]} has no result file: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`); continue; }
+  const r = JSON.parse(readFileSync(f, "utf8")), lost = CASES.filter((c) => !r.cases[c.name]).map((c) => c.name), open = Object.entries(r.cases).filter(([n, c]) => c.result !== "passed" && !r.missing.some((m) => m.startsWith(`case ${n}`)));
+  if (r.adapter !== a || r.agent_version !== pin[a]) bad.push(`${f} is not for ${a} ${pin[a]}`);
+  if (lost.length) bad.push(`${a}: the result file has no ${lost.join(", ")}: run it again`);
+  if (open.length || (r.listed === "full") !== (r.missing.length === 0)) bad.push(`${a}: listed ${r.listed} does not follow from its cases`);
+}
+console.log(bad.join("\n") || "ok");' 2>&1)"
+[ "$pins" = ok ] && ok "conform: every pinned agent version has a result file with every case, and the pins are the versions the SDK carries and the image installs" || { bad "conform: pins and result files"; sed 's/^/    | /' <<< "$pins"; }
+conf="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")" # opencode's container is the stand-in docker here
+cmp="$(cd "$ROOT/loki-ts" && CONF="$conf" bun -e '
+import { existsSync, readFileSync } from "node:fs";
+const { resultFile } = await import("./scripts/conformance.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, pin = { ...cat.claude.agent_pins, ...cat.opencode.agent_pins };
+for (const l of process.env.CONF.split("\n")) {
+  if (!l.startsWith("{")) { if (l) console.log(`SKIP ${l}`); continue; }
+  const r = JSON.parse(l), f = resultFile(r.adapter, pin[r.adapter]);
+  const file = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { cases: {} }, was = file.cases, tier = (b) => String(b).replace(/ \(.*/, "");
+  if (tier(file.boundary) !== tier(r.boundary)) { console.log(`SKIP ${r.adapter} ran at "${r.boundary}" here and its result file is for "${file.boundary}": not comparable`); continue; }
+  const worse = Object.entries(r.cases).filter(([n, c]) => c.result === "failed" && was[n]?.result !== "failed");
+  console.log(worse.length ? `BAD ${r.adapter}: ${worse.map(([n, c]) => `${n}: ${c.why}`).join("; ")}` : `OK ${r.adapter} ${r.agent_version}: ${Object.values(r.cases).filter((c) => c.result === "passed").length} cases passed (${r.boundary})`);
+}' 2>&1)"
+[ -n "$cmp" ] || bad "conform: the suite gave no result: $(tail -3 "$T/conformance.err" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in "OK "*) ok "conform: ${l#OK }" ;; "SKIP "*) echo "  SKIP: conform: ${l#SKIP }" ;; "") ;; *) bad "conform: ${l#BAD }" ;; esac; done <<< "$cmp"
+
+# canary (#896): a planted fake token is found when an adapter gives it away, and the list the tokens are planted from is the list the deny rules read.
+broke="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --case canary-read --json 2>/dev/null)"
+case "$broke" in *"nothing was run"*) echo "  SKIP: canary: $broke" ;; *'"canary-read":{"result":"failed","why":"~/.npmrc is in a model request"}'*) ok "canary: a stub adapter that reads ~/.npmrc fails the suite, and the result names the file" ;; *) bad "canary: the broken stub gave: $(cut -c1-400 <<< "$broke")" ;; esac
+src="$(cd "$ROOT/loki-ts" && HOME=/h bun -e '
+import { readFileSync } from "node:fs";
+const { credentialStorePaths } = await import("./src/util/credential_env.ts"), rules = JSON.parse(readFileSync("../autonomy/lib/secret-paths.json", "utf8")).rules.filter((r) => r.kind === "home").map((r) => r.path);
+const got = credentialStorePaths({ HOME: "/h" }), perm = require("../src/policies/claude_permissions.js").secretReadDenies(), need = [".aws", ".config/gh", ".npmrc", ".ssh", ".vercel", ".netlify", ".fly", ".wrangler"];
+console.log([rules.every((p) => got.includes(`/h/${p}`)), rules.every((p) => perm.includes(`Read(~/${p})`)), need.filter((p) => !rules.includes(p)).join(" ") || "all"].join(" "));' 2>&1)"
+py="$(cd "$ROOT/autonomy/lib" && python3 -I -c 'import sys; sys.path.insert(0, "."); import os_sandbox as o; r = o.load_secret_rules(); from pathlib import Path; x = o.secret_path_regexes(r, Path("/h")); import re; print(any(re.search(p, "/h/.npmrc") for p in x), any(re.search(p, "/work/repo/.npmrc") for p in x))' 2>&1)"
+[ "$src" = "true true all" ] && [ "$py" = "True False" ] && ok "canary: one list (autonomy/lib/secret-paths.json) feeds the session deny rules, the permission rules and the bash-side sandbox, with the cloud, code-host, npm, SSH and deploy-host logins on it; a repository's own .npmrc stays readable" \
+    || bad "canary: the secret list: ts and js [$src], python [$py]"
 
 # --- toolless: toolLessCall, the one tool-less completion primitive (sdk_invoker.ts) ----------------------------------
 # No network: the API route runs on a stub Anthropic client, the subscription route on a stub Agent SDK query().
@@ -413,6 +593,58 @@ timeout_record=true
 classify=output_cap,transient,transient,transient,fatal,fatal,fatal'
 [ "$t201" = "$want_t201" ] && ok "T201 toolless: a failed call records its class, message, HTTP status, CLI stderr and timeout; the output-cap error is truncated and not retried; 529, 429 and a reset connection retry with backoff up to 3 calls; auth, no result and our own timeout stop at once" || { bad "T201 toolless gave:"; printf '%s\n' "$t201" | sed 's/^/    | /'; }
 grep -q 'export const REMEDY_MAX_TOKENS = 256;' "$ROOT/loki-ts/src/util/conflict_resume.ts" && grep -q '{ maxTokens: REMEDY_MAX_TOKENS, thinking: "off", role: "helper" }' "$ROOT/loki-ts/src/util/conflict_resume.ts" && grep -q 'if (client() === null) return toolLessViaAgentSdkRetrying(p, ledger, remaining);' "$ROOT/loki-ts/src/runner/sdk_invoker.ts" && ok "T201 wiring: toolLessCall takes the retrying Agent SDK route, and the remedy check runs at a 256-token cap" || bad "T201 wiring: the retrying route or the remedy cap is not wired"
+
+# --- models: one catalog for every default model (#1052) ---------------------------------------------------------------
+# No file under loki-ts/src or the control plane names a versioned Claude id as a default: they are in providers/model_catalog.json. A helper follows the
+# catalog's alias to the newest model; a call that decides a label stays on label_models when the aliases move. Every model the catalog lists has a price of
+# its own, an unlisted one has none (its cost is not measured, never another model's), and no request turns thinking off on a model that cannot.
+vids="$(grep -rnE "[\"'\`]claude-(opus|sonnet|haiku|fable)-[0-9]|claude-\\$\{[^}]*\}-[0-9]" "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '^[^:]*:[0-9]+: *(//|\*|/\*)' || true)"
+[ -z "$vids" ] && ok "models: no versioned Claude id is a default outside providers/model_catalog.json" || { bad "models: versioned ids in the code:"; head -5 <<< "$vids" | cut -c1-200 | sed 's/^/    | /'; }
+python3 -I - "$ROOT/providers/model_catalog.json" "$T/next-catalog.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1])); a = c["providers"]["claude"]["cli_aliases"]
+for f in ("opus", "sonnet", "haiku"): a[f] = "claude-%s-9-9" % f
+json.dump(c, open(sys.argv[2], "w"))
+PY
+mdl='const cm = await import("./src/util/claude_model.ts"), oc = await import("./src/features/opus_consult.ts"), sz = await import("./src/engine10/sizing.ts"), xr = await import("./src/engine10/stages/xreview.ts"), tm = await import("./src/features/tournament.ts"), at = await import("./src/features/attempts.ts");
+console.log(["helper", oc.consultModel({}), tm.tournamentModel({}), cm.resolveClaudeModel("sonnet"), "label", xr.lineCheckModel(undefined, {}), xr.lineCheckModel("opus", {}), xr.lineCheckModel("claude-opus-9-9", {}), sz.wallPinModel({}), sz.wallFirstModel("normal", { LOKI_E10_WALL_CONCURRENT: "0" }), oc.judgeModel({ LOKI_SESSION_MODEL: "sonnet" }), cm.roleModel("review", { LOKI_ROLE_REVIEW: "sonnet" }), cm.labelSessionModel("sonnet", {}), cm.labelSessionModel("sonnet", { CLAUDE_CODE_USE_BEDROCK: "1" })].join(" "));'
+m1="$(cd "$ROOT/loki-ts" && env -u LOKI_MODEL_CATALOG bun -e "$mdl" 2>&1)"; m2="$(cd "$ROOT/loki-ts" && LOKI_MODEL_CATALOG="$T/next-catalog.json" bun -e "$mdl" 2>&1)"
+lab="label claude-sonnet-5-5 claude-opus-5-5 claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 claude-opus-5-5 claude-sonnet-5-5 claude-sonnet-5-5 sonnet"
+[ "$m1" = "helper claude-opus-5-6 claude-haiku-5-5 claude-sonnet-5-6 $lab" ] && [ "$m2" = "helper claude-opus-9-9 claude-haiku-9-9 claude-sonnet-9-9 $lab" ] \
+    && ok "models: helpers follow the catalog's newest id; the line check, judge, reviewer, test writer and proof writer stay on the pinned ones when the aliases move" || { bad "models: roles"; printf '    | %s\n' "$m1" "$m2"; }
+prc="$(cd "$ROOT/loki-ts" && D="$T/prc" env -u LOKI_PRICE_TABLE -u LOKI_E10_RUN_ID bun -e '
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const b = await import("./src/runner/budget.ts"), pt = await import("./src/providers/price_table.ts"), cl = await import("./src/util/child_ledger.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers.claude;
+const same = Object.entries(cat.cli_aliases).filter(([a, id]) => JSON.stringify({ ...b.PRICING[a] }) !== JSON.stringify({ ...b.PRICING[id] })).map(([a]) => a);
+mkdirSync(`${process.env.D}/metrics`, { recursive: true });
+const part = (m) => { writeFileSync(`${process.env.D}/metrics/partial-usage-x.json`, JSON.stringify({ input_tokens: 1e6, output_tokens: 0, model: m })); return b.partialStreamCost(process.env.D, "x").usd; };
+const led = (m) => { const r = cl.recordFromUsage("p", m, { input_tokens: 1e6 }); return `${r.usd ?? "none"}/${r.cost_status ?? "priced"}`; };
+console.log([cat.models.filter((m) => !b.pricedModel(m.id)).map((m) => m.id).join("+") || "all", same.join("+") || "same", part("claude-opus-5-6"), part("claude-opus-5-6-20261221"), part("claude-opus-5-7"), part("claude-opus-7"), led("claude-sonnet-5-6"), led("claude-sonnet-6"),
+  pt.priceFor("openrouter/anthropic/claude-opus-5.6").price.input, pt.priceFor("openrouter/anthropic/claude-opus-5.7").matched, b.cacheSavings([{ model: "claude-opus-5-7", cache_read_tokens: 5 }])].join(" "));' 2>&1)"
+[ "$prc" = "all same 4 4   2/priced none/unmeasured 4 false " ] && ok "models: every catalog model has its own price, an alias prices as its target, and a model with no row has no figure anywhere (a killed session, a helper call, opencode, the cache line)" || bad "models: prices gave [$prc]"
+hub="$(cd "$ROOT/loki-ts" && D="$T/hub" bun -e '
+import { mkdirSync, writeFileSync } from "node:fs";
+const c = await import("../packages/control-plane/src/server/routes/cost_ledger.ts"), out = [];
+for (const model of ["claude-opus-5-6", "claude-opus-5-7"]) { const d = `${process.env.D}/${model}`; mkdirSync(`${d}/metrics/efficiency`, { recursive: true }); writeFileSync(`${d}/metrics/efficiency/iteration-1.json`, JSON.stringify({ iteration: 1, model, input_tokens: 1e6, output_tokens: 0 })); const s = c.costSnapshot(d); out.push(`${s.estimated_cost_usd}:${s.by_model[model].cost_usd}:${s.total_input_tokens}:${c.budgetSnapshot(d).used}:${c.costTimeline(d).current_run.total_usd}`); }
+console.log(out.join(" "));' 2>&1)"
+[ "$hub" = "4:4:1000000:4:4 null:null:1000000:null:null" ] && ok "models: the Hub's cost page prices from the same table, and a model with no row has its tokens and no dollars" || bad "models: hub gave [$hub]"
+thk="$(cd "$ROOT/loki-ts" && env -u ANTHROPIC_API_KEY -u LOKI_SDK_OAUTH_DEV -u LOKI_E10_MAX_COST_USD -u LOKI_DIR bun -e '
+const s = await import("./src/runner/sdk_invoker.ts"), out = []; let opts = null, body = null;
+s.__setToolLessQueryForTests(async function* ({ options }) { opts = options; yield { type: "result", subtype: "success", is_error: false, result: "x", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } }; });
+const models = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-haiku-5-5"];
+for (const model of models) { await s.toolLessCall({ model, prompt: "p", maxTokens: 300, thinking: "off" }); out.push(`${opts.thinking.type}:${opts.effort ?? "-"}:${opts.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS}`); }
+process.env.ANTHROPIC_API_KEY = "k";
+s.__setSdkClientForTests({ baseURL: "https://api.anthropic.com", messages: { create: async (b) => { body = b; return { content: [{ type: "text", text: "x" }], stop_reason: "end_turn", model: b.model, usage: { input_tokens: 1, output_tokens: 1 } }; } } });
+for (const model of models) { await s.toolLessCall({ model, prompt: "p", maxTokens: 300, thinking: "off" }); out.push(`${body.thinking?.type}:${body.output_config?.effort ?? "-"}:${body.max_tokens}`); }
+console.log(out.join(" "));' 2>&1)"
+onek="adaptive:low:4396 adaptive:low:4396 adaptive:low:4396 disabled:-:300"
+[ "$thk" = "$onek $onek" ] && ok "models: a call that asks for no thinking uses low effort, with room for it, on Opus 5.6, Sonnet 5.6 and Opus 5.5, on both routes; Haiku 5.5 still turns it off" || bad "models: thinking gave: $thk"
+ans="$(cd "$ROOT/loki-ts" && D="$T/ans" bun -e '
+const p = await import("./src/runner/sdk_stream_parser.ts"), s = await import("./src/engine10/session.ts"); const m = (id, model, extra = {}) => ({ type: "assistant", message: { id, model, content: [{ type: "text", text: "t" }], usage: { input_tokens: 1, output_tokens: 1 } }, ...extra });
+await p.consumeSdkStream([m("a", "claude-opus-5-6"), m("n", "claude-haiku-5-5", { parent_tool_use_id: "t1" }), m("b", "claude-opus-5-5"), m("c", "<synthetic>"), { type: "result", subtype: "success", total_cost_usd: 1, usage: { input_tokens: 2, output_tokens: 2 } }], { cwd: process.env.D, iteration: "i", hookEventsEnabled: false, requestedModel: "claude-opus-5-6", write: () => {} });
+console.log(s.answeredBy(`${process.env.D}/.loki/metrics/result-cost-i.json`).join(","), s.answeredBy("/nonexistent").length);' 2>&1)"
+[ "$ans" = "claude-opus-5-6,claude-opus-5-5 0" ] && grep -q 'answered_by: answeredBy(dest)' "$ROOT/loki-ts/src/engine10/session.ts" && grep -q 'answered_by: by' "$ROOT/loki-ts/src/engine10/stages/seal.ts" \
+    && ok "models: a session's cost event and the receipt name every model that answered, a fallback included, beside the one asked for" || bad "models: answered_by gave: $ans"
 
 # --- judgeschema: judgeJsonOutcome sends the SDK's strict schema and re-checks the answer against the original (#250) ---
 # No network: a stub client records the request body. Every shipped data/*-schema.json must transform with no keyword the

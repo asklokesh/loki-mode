@@ -119,6 +119,14 @@ provider_get_tier_param() {
 # (BACKLOG 74: an agent's own `git add -A` commits the user's files).
 PROVIDER_COMMIT_HYGIENE='Commit hygiene still applies: git checkpoints are LOCAL only. Never push or force-push. Stage files by explicit path, never `git add -A` or `git add .`, and never commit secrets, credentials, .env files, or untracked files you did not author this session.'
 
+# opencode has no sandbox of its own, so it never runs on the person's machine directly: `loki start` puts each session in its own container, and the bash
+# commands that call the functions below run it only when Loki itself is in one (`loki sandbox start`). One line, and nothing is run.
+loki_opencode_boundary() {
+    [ "${LOKI_IN_CONTAINER:-0}" = "1" ] && return 0
+    printf '%s\n' "loki: opencode sessions run only in a container, and this command would run one directly on this machine. Nothing was run. Use --provider claude here, or run Loki in its sandbox: loki sandbox start" >&2
+    return 1
+}
+
 # provider_invoke <prompt> -- run one non-interactive turn.
 provider_invoke() {
     # CONTRACT: prompt is $1, and EXTRA ARGS MUST PASS THROUGH. The first cut of
@@ -132,6 +140,7 @@ provider_invoke() {
     local prompt="$1"
     shift
     [ -n "$prompt" ] || return 1
+    loki_opencode_boundary || return 2
     prompt="$PROVIDER_COMMIT_HYGIENE"$'\n\n'"$prompt"
     command -v opencode >/dev/null 2>&1 || return 127
     _LOKI_EFFORT_ARGV=()
@@ -148,6 +157,7 @@ provider_invoke_with_tier() {
     shift 2
     [ -n "$tier" ] || tier="development"
     [ -n "$prompt" ] || return 1
+    loki_opencode_boundary || return 2
     prompt="$PROVIDER_COMMIT_HYGIENE"$'\n\n'"$prompt"
     command -v opencode >/dev/null 2>&1 || return 127
     local model
@@ -161,6 +171,7 @@ provider_invoke_with_tier() {
 provider_invoke_argv() {
     local tier="${1:-development}"
     local prompt="${2:-}"
+    loki_opencode_boundary || { _LOKI_INVOKE_ARGV=(false); return 2; }
     prompt="$PROVIDER_COMMIT_HYGIENE"$'\n\n'"$prompt"
     local model
     model="$(provider_get_tier_param "$tier")"

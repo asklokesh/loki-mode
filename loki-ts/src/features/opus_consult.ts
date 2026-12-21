@@ -13,17 +13,13 @@
 // Never-stop (same knob): a headless run that would end SPEC_CONFLICT instead infers the most likely intent, implements it, names
 // the choice on an ASSUMPTION line, and is capped at NOT PROVEN by seal (neverStopNotes). LOKI_E10_INTAKE_ASK=1 is the explicit
 // interactive opt-in that keeps the old stop (a person is there to answer `loki answer`).
-import { maskForModel } from "../util/redact.ts";
-import { noteRoleModel, providerOf, resolveClaudeModel, roleModel, type Role } from "../util/claude_model.ts";
+import { noteRoleModel, providerOf, resolveClaudeModel, resolveLabelModel, roleModel, roleValue, type Role } from "../util/claude_model.ts";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
 import { keptUnderLean } from "../util/cost_profile.ts";
-import { toolLessCall } from "../runner/sdk_invoker.ts";
-import { withChildLedger } from "../util/child_ledger.ts";
-import { run } from "../util/shell.ts";
-import { claudeCallOverlay } from "../util/credential_env.ts";
+import { toolLessCall, toolLessViaCli } from "../runner/sdk_invoker.ts";
 import { createHash } from "node:crypto";
 import { treeFingerprint } from "../util/anti_loop.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -31,8 +27,8 @@ import { defaultBudgetsOn } from "../engine10/types.ts";
 
 export type ConsultTrigger = "stop" | "red-verify" | "open-choice";
 export const CONSULT_FILE = "opus-consult.json";
-/** claude-opus-5-5: Claude Opus 5.5, $4 / $20 per MTok, cache read $0.20 (claude-api skill, 2026-10-06; loki-ts/data/model-pricing.json "opus"). */
-export const CONSULT_MODEL_DEFAULT = "claude-opus-5-5";
+/** The consult runs on the newest Opus the catalog names. */
+export const CONSULT_FAMILY_DEFAULT = "opus";
 const MAX_TOKENS = 1200; // a diagnosis and an intended behavior, not code; thinking cannot be disabled on Opus 5.5, so "low" effort bounds it
 const CAP = { task: 5000, evidence: 2500, diff: 5000, code: 6000 }; // about 5k input tokens: measured on cli-2418 (bench, 2026-11-06), 23k chars with a 1h cache write cost $0.077 per consult
 
@@ -43,7 +39,7 @@ const CAP = { task: 5000, evidence: 2500, diff: 5000, code: 6000 }; // about 5k 
 export const consultEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => keptUnderLean(env.LOKI_E10_OPUS_CONSULT, env);
 /** Never-stop is on with the knob unless the run explicitly asks a person (LOKI_E10_INTAKE_ASK=1). */
 export const neverStopActive = (env: NodeJS.ProcessEnv = process.env): boolean => consultEnabled(env) && env.LOKI_E10_INTAKE_ASK !== "1";
-export const consultModel = (env: NodeJS.ProcessEnv = process.env): string => env.LOKI_E10_CONSULT_MODEL || roleModel("advisor", env) || CONSULT_MODEL_DEFAULT; // ROLE-MODELS: the advisor role after the older name (it picks the model; the consult stays off or on as before)
+export const consultModel = (env: NodeJS.ProcessEnv = process.env): string => env.LOKI_E10_CONSULT_MODEL || roleModel("advisor", env) || resolveClaudeModel(CONSULT_FAMILY_DEFAULT); // ROLE-MODELS: the advisor role after the older name (it picks the model; the consult stays off or on as before)
 /** A count of judge or consult calls: the user's value when set, else `dflt` with LOKI_E10_DEFAULT_BUDGETS=1, else no count (NO-DEFAULT-BUDGET: the loop around the call bounds it). */
 const countOf = (raw: string | undefined, dflt: number, env: NodeJS.ProcessEnv): number => { const v = (raw ?? "").trim(), n = Number(v); return v !== "" && Number.isInteger(n) && n >= 0 ? n : defaultBudgetsOn(env) ? dflt : Infinity; };
 const consultMax = (env: NodeJS.ProcessEnv): number => countOf(env.LOKI_E10_CONSULT_MAX, 1, env);
@@ -61,12 +57,9 @@ export type ConsultCall = (system: string, prompt: string, phase: string) => Pro
 export function consultCallFor(model: string, lokiDir: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 180_000, opts: { maxTokens?: number; thinking?: "off" | "low"; role?: Role } = {}): ConsultCall { // opts: the ranked-remedy check (conflict_resume.ts) runs Haiku at 50 tokens with thinking off
   if (env.LOKI_E10_INVOKER === "cli") return async (system, prompt, phase) => {
     noteRoleModel(opts.role ?? "advisor", model); // ROLE-MODELS: the receipt's models_by_role
-    try {
-      const r = await withChildLedger(run, lokiDir, phase, model)([env.LOKI_CLAUDE_CLI || "claude", "-p", maskForModel(prompt), "--output-format", "json", "--tools", "", "--model", model, "--system-prompt", maskForModel(system), "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'], { timeoutMs, group: true, env: await claudeCallOverlay() }); // SESSION-KEEP (#827): the inherited environment (as before) minus every secret a tool-less call has no use for
-      const j = JSON.parse(r.stdout) as { result?: unknown; is_error?: boolean; total_cost_usd?: number };
-      const ok = r.exitCode === 0 && !j.is_error && typeof j.result === "string" && j.result.trim() !== "";
-      return { text: ok ? (j.result as string) : null, usd: typeof j.total_cost_usd === "number" ? j.total_cost_usd : null, outcome: ok ? "ok" : "failed" };
-    } catch { return { text: null, usd: null, outcome: "transport" }; }
+    const r = await toolLessViaCli({ model, system, prompt, timeoutMs, ledger: { lokiDir, phase } });
+    if (r.outcome === "ok" && r.text?.trim() === "") return { text: null, usd: r.usd, outcome: "failed" };
+    return r;
   };
   return async (system, prompt, phase) => {
     noteRoleModel(opts.role ?? "advisor", model);
@@ -157,15 +150,15 @@ export function builderModel(env: NodeJS.ProcessEnv = process.env): string {
  *  held at LOKI_MAX_TIER when that is set and at or above the builder (a ceiling below the builder keeps the builder's family: never below it). A tier the
  *  caller names is a floor the same way. null when the builder is not a Claude model (an opencode model id): a tool-less call runs on the Anthropic API only. */
 export function judgeModel(env: NodeJS.ProcessEnv = process.env, floor?: string): string | null {
-  const pin = roleModel("advisor", env);
-  if (pin) return resolveClaudeModel(pin);
+  const pin = roleValue("advisor", env);
+  if (pin) return resolveLabelModel(pin); // the judge's answer can hold a label, so an alias is the pinned model of its family
   const b = familyOf(providerOf(env) === "opencode" ? roleModel("dev", env) || env.LOKI_OPENCODE_MODEL : builderModel(env)); // an opencode run on a non-Claude model has no API path for a tool-less call
   if (b < 0) return null;
   const cap = FAMILIES.indexOf((env.LOKI_MAX_TIER ?? "").trim().toLowerCase() as (typeof FAMILIES)[number]);
   let r = Math.min(b + 1, FAMILIES.length - 1);
   if (cap >= 0) r = Math.max(b, Math.min(r, cap));
   r = Math.max(r, familyOf(floor));
-  return resolveClaudeModel(FAMILIES[r]!);
+  return resolveLabelModel(FAMILIES[r]!);
 }
 export interface JudgeCtx { runDir: string; repoDir: string; stage?: string; emit?(type: string, stage: string | null, data: Record<string, unknown>): void }
 export interface JudgeAsk<T> { question: string; evidence: string[]; schema: (v: unknown) => T | null; tier?: string; key: string; maxTokens?: number; timeoutMs?: number; eventData?: (v: T) => Record<string, unknown> }

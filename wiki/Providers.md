@@ -154,8 +154,14 @@ loki start ./prd.md --provider opencode --model openrouter/deepseek/deepseek-v3.
 ### Invocation
 
 ```bash
-opencode run --auto -m <provider/model> "<prompt>"
+opencode run --auto -m <provider/model> --format json "<prompt>"
 ```
+
+opencode has no sandbox of its own, so each session runs in a container and
+Docker must be running (`loki sandbox build` makes the image). The session sees
+the repository, not your home folder or your deploy, registry or GitHub logins,
+and reaches only its model's endpoint and the public package registries. Without
+Docker the run is refused with one line and nothing is run.
 
 ### Configuration
 

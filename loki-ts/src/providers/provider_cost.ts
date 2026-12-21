@@ -2,10 +2,12 @@
 // Claude writes result-cost-<iter>.json itself. These providers do not, so cost.ts read them as "not measured" (usd null),
 // which meant the per-run dollar cap (e10ext/budget_cap.ts) never applied. This module writes the SAME result-cost file
 // shape (see cost.ts header) so the existing cost event, efficiency record and cap path work unchanged:
-// opencode prints no usage line, so its sessions are priced from prompt/response sizes and the table: estimated=true.
+// opencode reports tokens per step in its JSON events, so a session is priced from those (writeReportedCost); one that reported none is priced from
+// prompt/response sizes and the table: estimated=true.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CostResult } from "../engine10/cost.ts";
+import type { AdapterEvent } from "../runner/types.ts";
 import { partialUsagePath } from "../runner/budget.ts";
 import { median } from "../util/cost_breakdown.ts";
 import { estimateTokens, priceFor, usdFor } from "../providers/price_table.ts";
@@ -31,6 +33,35 @@ export function buildProviderCost(provider: string, model: string, prompt: strin
   if (i + o === 0) return null; // nothing ran: stays unmeasured, never a fake zero
   if (!known) return unpriced(model, i, o, 0, false);
   return { total_cost_usd: usdFor(model, i, o), input_tokens: i, output_tokens: o, cache_read_tokens: 0, cache_creation_tokens: 0, model, estimated: true, cost_basis: "size-estimate" };
+}
+
+export type UsageEvent = Extract<AdapterEvent, { type: "usage" }>;
+/** Writes result-cost-<iter>.json from the token counts an adapter reported (runner/types.ts usage events), unless the agent's own turn already wrote one.
+ *  Dollars: the agent's own figure when every step gave one, else the tokens at the price table's rate (estimated), else unmeasured with the reason. */
+export function writeReportedCost(dest: string, provider: string, model: string, used: readonly UsageEvent[]): ProviderCostRecord | null {
+  if (existsSync(dest)) return null;
+  const sum = (k: "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_creation_tokens"): number => used.reduce((n, u) => n + u[k], 0);
+  const input = sum("input_tokens"), output = sum("output_tokens"), read = sum("cache_read_tokens"), written = sum("cache_creation_tokens");
+  if (input + output + read + written === 0) return null;
+  const tokens = { input_tokens: input, output_tokens: output, cache_read_tokens: read, cache_creation_tokens: written };
+  const dollars = used.every((u) => u.usd !== undefined) ? used.reduce((n, u) => n + u.usd!, 0) : null;
+  let rec: ProviderCostRecord;
+  if (dollars !== null) rec = { total_cost_usd: dollars, ...tokens, model, estimated: false, cost_basis: "provider-dollars" };
+  else if (priceFor(model).matched) rec = { total_cost_usd: usdFor(model, input + read + written, output, read), ...tokens, model, estimated: true, cost_basis: "provider-tokens" };
+  else rec = { ...unpriced(model, input, output, read, false), cache_creation_tokens: written };
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, JSON.stringify(rec));
+  return rec;
+}
+
+/** The record writeReportedCost left at dest, or null for a file the agent itself wrote (it names no cost_basis). */
+export function readProviderCost(dest: string): ProviderCostRecord | null {
+  try {
+    const rec = JSON.parse(readFileSync(dest, "utf8")) as ProviderCostRecord;
+    return typeof rec.cost_basis === "string" ? rec : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Writes result-cost-<iter>.json at dest unless the provider already produced one. Returns the record written, or null. */

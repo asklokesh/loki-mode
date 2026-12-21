@@ -34,6 +34,7 @@ import { recordAdvisorError } from "./router/advisor_probe.ts";
 import { lokiDirFor } from "../util/paths.ts";
 import { CONTINUED_AFTER_LIMIT_MARKER, neutralizeEngineMarkers } from "./retry_class.ts";
 import { redactSecrets } from "../util/redact.ts";
+import type { AdapterEvent } from "./types.ts";
 
 // A structural subset of the Agent SDK's SDKMessage union -- only the fields the
 // parser reads. Kept local (not imported from the SDK) so the parser is pure and
@@ -44,6 +45,7 @@ export interface StreamMsg {
   // assistant / user carry a nested message with content blocks
   message?: {
     content?: Array<Record<string, unknown>>;
+    model?: string; // the model that wrote this message (a fallback can answer in place of the one asked for)
     // E-98e: per-message usage, present on real assistant turns. A streamed
     // snapshot can repeat one id with growing usage as it fills in.
     id?: string;
@@ -64,6 +66,7 @@ export interface StreamMsg {
   usage?: Record<string, unknown>;
   session_id?: string;
   result?: string; // SDKResultMessage.result (final assistant text summary)
+  structured_output?: unknown; // SDKResultSuccess.structured_output: the answer to Options.outputFormat
   permission_denials?: unknown; // SDKResultMessage.permission_denials: [{ tool_name, tool_use_id, tool_input }] refused by the permission layer
   // SDKAssistantMessage.error: 'rate_limit' | 'overloaded' | ... (structural
   // rate-limit signal). SDKRateLimitEvent carries rate_limit_info.
@@ -77,6 +80,7 @@ export interface StreamMsg {
   // E-59: system/init reports the provider's actual model ({"type":"system","subtype":"init",...,"model":"opus"});
   // a result message may also carry it. Never the caller's "sonnet" guess -- writeResultCost records it verbatim.
   model?: string;
+  parent_tool_use_id?: string | null; // set on a message of a nested agent
   // Refusal / retry system frames (SDKModelRefusalFallbackMessage, SDKModelRefusalNoFallbackMessage, SDKAPIRetryMessage)
   // and the assistant-frame supersede list (SDKAssistantMessage.supersedes).
   uuid?: string;
@@ -132,7 +136,7 @@ export interface ParserContext {
   hookEventsEnabled: boolean; // LOKI_HOOK_EVENTS != "off"
   requestedModel?: string; // the model the runner resolved for this call (P12-23); absent = no requested/downgrade fields
   // Live-output sink. The caller tees the same text to the terminal +
-  // iterationOutputPath + captured log (mirroring the bash `tee`). Default: stdout.
+  // the captured log (mirroring the bash `tee`). Default: stdout.
   write?: (s: string) => void;
   /** Called once, at the first frame carrying a session id, so a SIGKILL before stream end still leaves a resumable id (FC-IMPLEMENT-RESUME-STARTS-OVER). */
   onSessionId?: (id: string) => void;
@@ -314,6 +318,7 @@ export async function consumeSdkStream(
   const suiteCmds = parseSuiteCmds(process.env["LOKI_E10_SUITE_CMDS"]); let suiteRuns = 0; // L026: in-session runs of the repo's full-suite command, recorded only when the commands are known
   let productEditSeen = false, stopped: StopFired | undefined; // E5: an edit is any edit tool call (a fix round may repair its own test), or a Bash that writes (sed -i, redirect, tee, patch, git apply)
   let readsBeforeEdit = 0, firstEditSeen = false; // L022: Read/Grep/Glob/LS calls before the first file edit (how much exploring the brief left to do)
+  const answered = new Set<string>(); // every model that wrote a message of the session's own loop, in order
   let compactions = 0; // S1b: system/compact_boundary messages seen in this session
   const readsByPath = new Map<string, Set<string>>(); // IMPLEMENT-COST: Read calls per file path, each call once (a tool_use can arrive in more than one frame)
   const toolTelemetry = (): Record<string, unknown> => {
@@ -410,6 +415,8 @@ export async function consumeSdkStream(
         const said = neutralizeEngineMarkers((data.message?.content ?? []).map((c) => (c["type"] === "text" ? String(c["text"] ?? "") : "")).join(" ")).replace(/\s+/g, " ").trim().slice(0, 200);
         captured += `\n[sdk-loop error: Failed to authenticate (authentication_failed)${said ? `: ${said}` : ""}]\n`;
       }
+      const by = data.message?.model;
+      if (!err && by && !by.startsWith("<") && !data.parent_tool_use_id) answered.add(by); // "<synthetic>" is Claude Code's own note, not a model
       const u = data.message?.usage;
       if (u) {
         const id = data.message?.id ?? `#${anonUsageId++}`;
@@ -635,7 +642,7 @@ export async function consumeSdkStream(
       totalCostUsd = data.total_cost_usd ?? null;
       sessionId = data.session_id;
       if (advisorById.size === 0) recordRouterUsage(new Map(), advisorById, "#result", data.usage ?? {}); // advisor seen only on the result
-      writeResultCost(lokiRoot, ctx.iteration, data, data.model ?? sessionModel, firstTurnPromptTokens, { ...routerTelemetry(reqById, advisorById, advisorFaults), ...toolTelemetry(), ...(compactions > 0 ? { compactions } : {}) }, ctx.requestedModel);
+      writeResultCost(lokiRoot, ctx.iteration, data, data.model ?? sessionModel, firstTurnPromptTokens, { ...(answered.size > 0 ? { answered_by: [...answered] } : {}), ...routerTelemetry(reqById, advisorById, advisorFaults), ...toolTelemetry(), ...(compactions > 0 ? { compactions } : {}) }, ctx.requestedModel);
 
       maxTurns = data.subtype === "error_max_turns";
       exitCode = data.is_error || maxTurns ? 1 : 0;
@@ -644,6 +651,35 @@ export async function consumeSdkStream(
   }
 
   return { exitCode, sessionId: sessionId ?? seenSessionId, totalCostUsd, capturedText: captured, rateLimit, sawResult, truncated: guard.truncated || !sawResult, refused, refusedNoFallback, maxTurns, ...(stopped ? { stopped } : {}) };
+}
+/** One stream frame as the events of the agent contract (runner/types.ts AdapterEvent): the assistant's text, its tool calls, a question it asks through
+ *  AskUserQuestion, and the session's token totals from the result frame. Limits, file changes and the end of the turn come from agent_adapter.ts. Pure. */
+export function adapterEventsOf(m: StreamMsg): AdapterEvent[] {
+  const out: AdapterEvent[] = [];
+  if (m.type === "assistant") {
+    for (const b of m.message?.content ?? []) {
+      if (b["type"] === "text" && typeof b["text"] === "string" && b["text"].trim() !== "") out.push({ type: "message", text: b["text"] });
+      if (b["type"] !== "tool_use") continue;
+      const tool = String(b["name"] ?? ""), input = (b["input"] ?? {}) as Record<string, unknown>;
+      const what = redactSecrets(toolDesc(tool, input)).slice(0, 200);
+      out.push({ type: "tool_call", tool, ...(what ? { what } : {}) });
+      const asked = tool === "AskUserQuestion" ? (input["questions"] as Array<{ question?: unknown }> | undefined)?.[0]?.question : undefined;
+      if (typeof asked === "string") out.push({ type: "question", text: asked });
+    }
+  }
+  if (m.type === "result" && m.usage) {
+    const u = m.usage, model = Object.entries(m.modelUsage ?? {}).sort((a, b) => num(b[1]["outputTokens"]) - num(a[1]["outputTokens"]))[0]?.[0];
+    out.push({
+      type: "usage",
+      input_tokens: num(u["input_tokens"]),
+      output_tokens: num(u["output_tokens"]),
+      cache_read_tokens: num(u["cache_read_input_tokens"]),
+      cache_creation_tokens: num(u["cache_creation_input_tokens"]),
+      ...(model ? { model } : {}),
+      ...(typeof m.total_cost_usd === "number" ? { usd: m.total_cost_usd } : {}),
+    });
+  }
+  return out;
 }
 const BASH_WRITES = /\bsed\s+(?:-[A-Za-z]*i|--in-place)|(?:^|[^>&0-9])>>?\s*(?!\/dev\/null)[^\s&|]|\btee\b|\bpatch\b|\bgit\s+apply\b|\bperl\s+-[A-Za-z]*i/;
 

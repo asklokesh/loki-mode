@@ -20,6 +20,7 @@ COPY loki-ts/src/ /src/loki-ts/src/
 COPY loki-ts/data/ /src/loki-ts/data/
 COPY packages/control-plane/src/ /src/packages/control-plane/src/
 COPY schemas/ /src/schemas/
+COPY autonomy/lib/secret-paths.json /src/autonomy/lib/secret-paths.json
 COPY VERSION /src/VERSION
 COPY packages/github-app/src/ ./src/
 RUN bun build src/server.ts --target=bun --outfile dist/server.js

@@ -2,7 +2,7 @@
   "_comment": "Canonical model catalog. Update this single file when a provider ships a new model. Providers/docs read from here.",
   "_source_of_truth": "models[] is authoritative. Each entry's `tier` decides what that tier resolves to, first match wins, so order within models[] is load-bearing. The top-level latest_<tier> keys are DERIVED mirrors kept only for existing readers (dashboard/server.py, tools/probe-model-catalog.py, tests); never hand-edit them out of step with models[]. A provider whose models[] has no entry for a tier must declare `tier_fallback` saying which tier substitutes; there is no implicit fallback.",
   "schema_version": 1,
-  "updated": "2026-09-26",
+  "updated": "2026-12-21",
   "providers": {
     "claude": {
       "cli": {
@@ -11,11 +11,22 @@
         "capabilities": ["stream-json", "permission-mode", "model-alias", "advisor"],
         "_comment": "Qualified CLI range for doctor. min_version is a hard floor (doctor fails below it). qualified_version is the newest release the compat probe has passed; a newer CLI warns as unqualified. Bump qualified_version only after the compat probe passes on the new release."
       },
-      "latest_planning": "claude-opus-5-5",
-      "latest_development": "claude-sonnet-5-5",
+      "agent_pins": {
+        "_comment": "The agent version each adapter was last put through the conformance suite on (loki-ts/scripts/conformance.ts); providers/conformance/<adapter>-<version>.json holds the result. tests/min/providers-supported.sh fails when a pin has no result file, so a bump here means a rerun. claude-sdk is the Claude Code the pinned Agent SDK carries; claude-cli is what docker/Dockerfile.sandbox installs.",
+        "claude-cli": "2.1.336",
+        "claude-sdk": "2.1.336"
+      },
+      "latest_planning": "claude-opus-5-6",
+      "latest_development": "claude-sonnet-5-6",
       "latest_fast": "claude-haiku-5-5",
       "cli_aliases": {
         "fable": "claude-fable-5-2",
+        "opus": "claude-opus-5-6",
+        "sonnet": "claude-sonnet-5-6",
+        "haiku": "claude-haiku-5-5"
+      },
+      "label_models": {
+        "_comment": "The model a call that decides a label runs on, by family: the acceptance line check, the judge, the reviewer, the blind test writer and the proof writer. They do not follow cli_aliases. Changing one needs a calibration run first, because the published counts were measured on these.",
         "opus": "claude-opus-5-5",
         "sonnet": "claude-sonnet-5-5",
         "haiku": "claude-haiku-5-5"
@@ -29,7 +40,7 @@
           "max_output": 128000,
           "thinking": {"types": ["adaptive"]},
           "effort": {"levels": ["low", "medium", "high", "xhigh", "max"], "default": "high"},
-          "notes": "Current Fable. Id confirmed 2026-11-19 by a real call (claude -p --model claude-fable-5-2 and --model fable, no tools, modelUsage key claude-fable-5-2); the CLI fable alias resolves to it. Not yet confirmed on a direct /v1/messages call with an API key. Prices by the fable family row of model-pricing.json (the Fable 5.1 rate, $10/$50); its own rate is not verified. Opt-in only (cost). Refuses cyber content, so NOT used for security review."
+          "notes": "Current Fable. Id confirmed 2026-11-19 by a real call (claude -p --model claude-fable-5-2 and --model fable, no tools, modelUsage key claude-fable-5-2); the CLI fable alias resolves to it. Not yet confirmed on a direct /v1/messages call with an API key. Priced at its own rate, $8/$40 per MTok (pricing page, read 2026-12-21). Opt-in only (cost). Refuses cyber content, so NOT used for security review."
         },
         {
           "id": "claude-fable-5-1",
@@ -41,14 +52,23 @@
           "notes": "Superseded by claude-fable-5-2 (2026-11-19; still answers on the CLI). Catalog-only, not an alias target. Released 2026-09-01. Pricing $10/$50 per MTok. Cache reads are 0.025x base input ($0.25/MTok), not the usual 0.1x. Doc-supported for architecture/root-cause; opt-in only (cost). Refuses cyber content, so NOT used for security review."
         },
         {
-          "id": "claude-opus-5-5",
+          "id": "claude-opus-5-6",
           "alias": "opus",
           "tier": "planning",
           "context_window": 1000000,
           "max_output": 128000,
           "thinking": {"types": ["adaptive"]},
           "effort": {"levels": ["low", "medium", "high", "xhigh", "max"], "default": "medium"},
-          "notes": "Top model. Id confirmed 2026-09-26 by a real call (claude -p --model claude-opus-5-5, Claude Code 2.1.283, canonicalModel claude-opus-5-5); the CLI opus alias resolves to it."
+          "notes": "Released 2026-12-21. Id, window, output limit, thinking (always on: disabled is a 400) and default effort from its page on platform.claude.com, read 2026-12-21. Not yet confirmed by a call Loki made. Needs 30-day data retention unless the organization is cleared for it with none."
+        },
+        {
+          "id": "claude-opus-5-5",
+          "tier": "planning",
+          "context_window": 1000000,
+          "max_output": 128000,
+          "thinking": {"types": ["adaptive"]},
+          "effort": {"levels": ["low", "medium", "high", "xhigh", "max"], "default": "medium"},
+          "notes": "Superseded by claude-opus-5-6; still the opus of label_models. Id confirmed 2026-09-26 by a real call (claude -p --model claude-opus-5-5, Claude Code 2.1.283, canonicalModel claude-opus-5-5)."
         },
         {
           "id": "claude-opus-5",
@@ -57,17 +77,26 @@
           "max_output": 128000,
           "thinking": {"types": ["adaptive", "disabled"], "max_effort": {"disabled": "high"}},
           "effort": {"levels": ["low", "medium", "high", "xhigh", "max"], "default": "high"},
-          "notes": "Superseded by claude-opus-5-5. Listed after it, so it is never the planning default (first match wins); not an alias target."
+          "notes": "Superseded by claude-opus-5-5 and claude-opus-5-6. Listed after them, so it is never the planning default (first match wins); not an alias target."
+        },
+        {
+          "id": "claude-sonnet-5-6",
+          "alias": "sonnet",
+          "tier": "development",
+          "context_window": 1000000,
+          "max_output": 128000,
+          "thinking": {"types": ["adaptive"]},
+          "effort": {"levels": ["low", "medium", "high", "xhigh", "max"], "default": "medium"},
+          "notes": "Released 2026-12-21. Id, window, output limit, thinking (always on: disabled and between_tools are a 400) and default effort from its page on platform.claude.com, read 2026-12-21. Not yet confirmed by a call Loki made."
         },
         {
           "id": "claude-sonnet-5-5",
-          "alias": "sonnet",
           "tier": "development",
           "context_window": 1000000,
           "max_output": 128000,
           "thinking": {"types": ["adaptive", "between_tools"], "max_effort": {"between_tools": "high"}, "substitute": {"disabled": "between_tools"}},
           "effort": {"levels": ["low", "medium", "high", "xhigh", "max"], "default": "high"},
-          "notes": "Id confirmed 2026-10-07 by a real call (claude -p --model sonnet, Claude Code 2.1.293, modelUsage key claude-sonnet-5-5); the CLI sonnet alias resolves to it. ROUTER-1 R1-03."
+          "notes": "Superseded by claude-sonnet-5-6; still the sonnet of label_models. Id confirmed 2026-10-07 by a real call (claude -p --model sonnet, Claude Code 2.1.293, modelUsage key claude-sonnet-5-5). ROUTER-1 R1-03."
         },
         {
           "id": "claude-sonnet-5",
@@ -109,6 +138,9 @@
       ]
     },
     "opencode": {
+      "agent_pins": {
+        "opencode": "1.18.9"
+      },
       "effort": {"flag": "--variant", "levels": ["low", "medium", "high"], "default": "medium", "cli": "opencode 1.18.9", "_comment": "Verified from opencode run --help (--variant: provider-specific reasoning effort). A model entry may carry its own effort block, which wins over this provider default."},
       "latest_planning": "openrouter/deepseek/deepseek-v3.2",
       "latest_development": "openrouter/deepseek/deepseek-v3.2",

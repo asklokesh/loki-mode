@@ -4,6 +4,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { probeAllowed, type RouteCtx } from "./index.ts";
+import { PRICING } from "../../../../../loki-ts/src/runner/budget.ts";
 
 type Rec = Record<string, unknown>;
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -24,26 +25,21 @@ export function recordIsMeasured(rec: unknown, skip?: string): boolean {
   return MEASURED_FIELDS.some((k) => k !== skip && isNum(rec[k]) && rec[k] !== 0);
 }
 
-const DEFAULT_PRICING: Record<string, Rec> = {
-  fable: { input: 10, output: 50 }, "claude-fable-5": { input: 10, output: 50 },
-  opus: { input: 5, output: 25 }, sonnet: { input: 2, output: 10 }, haiku: { input: 1, output: 5 },
-  "gpt-5.6-sol": { input: 2.5, output: 20 }, "gpt-5.6-terra": { input: 1.5, output: 12 }, "gpt-5.6-luna": { input: 0.5, output: 4 },
-};
-
+/** The engine's one price table (loki-ts/data/model-pricing.json), under the run folder's own pricing.json when it has one. */
 function pricing(lokiDir: string): Record<string, Rec> {
   const d = readJson(join(lokiDir, "pricing.json"));
   const models = isObj(d) && isObj(d.models) ? (d.models as Record<string, Rec>) : {};
-  return { ...DEFAULT_PRICING, ...models };
+  return { ...(PRICING as unknown as Record<string, Rec>), ...models };
 }
 
-/** Token-priced USD with cache tiers; an unpriced cache tier falls back to the input rate (over-state, never under-count). */
-export function modelCost(table: Record<string, Rec>, model: string, inp: number, out: number, cr = 0, cw = 0): number {
-  const p = table[model.toLowerCase()] ?? table.sonnet ?? {};
-  const ir = isNum(p.input) ? p.input : 3;
-  const or = isNum(p.output) ? p.output : 15;
-  const crr = isNum(p.cache_read) ? p.cache_read : ir * 0.1;
-  const cwr = isNum(p.cache_write) ? p.cache_write : ir * 1.25;
-  return r6((inp * ir + out * or + cr * crr + cw * cwr) / 1e6);
+/** Token-priced USD with cache tiers, or null for a model the table has no row for (never another model's price). A row with no cache rate uses the input
+ *  rate's usual share. */
+export function modelCost(table: Record<string, Rec>, model: string, inp: number, out: number, cr = 0, cw = 0): number | null {
+  const m = model.toLowerCase(), p = table[m] ?? table[m.replace(/-20\d{6}$/, "")];
+  if (!p || !isNum(p.input) || !isNum(p.output)) return null;
+  const crr = isNum(p.cache_read) ? p.cache_read : p.input * 0.1;
+  const cwr = isNum(p.cache_write) ? p.cache_write : p.input * 1.25;
+  return r6((inp * p.input + out * p.output + cr * crr + cw * cwr) / 1e6);
 }
 
 /** Parsed iteration-*.json records in filename order (the file set the budget breaker reads). */
@@ -57,12 +53,13 @@ export function iterationRecords(lokiDir: string): Rec[] {
 }
 
 const num0 = (v: unknown) => (isNum(v) ? v : 0);
-const priced = (table: Record<string, Rec>, d: Rec) =>
+/** One record's dollars: its own figure, else its tokens at its model's price, else null (not measured). A record with no tokens cost nothing. */
+const priced = (table: Record<string, Rec>, d: Rec): number | null =>
   d.cost_usd === null || d.cost_usd === undefined
-    ? modelCost(table, String(d.model ?? "sonnet").toLowerCase(), num0(d.input_tokens), num0(d.output_tokens), num0(d.cache_read_tokens), num0(d.cache_creation_tokens))
+    ? !recordIsMeasured(d) ? 0 : modelCost(table, String(d.model ?? "unknown"), num0(d.input_tokens), num0(d.output_tokens), num0(d.cache_read_tokens), num0(d.cache_creation_tokens))
     : num0(d.cost_usd);
 
-interface Bucket { input_tokens: number; output_tokens: number; cost_usd: number; measured: boolean; tokens_measured: boolean }
+interface Bucket { input_tokens: number; output_tokens: number; cost_usd: number; measured: boolean; tokens_measured: boolean; unpriced?: boolean }
 
 export function costSnapshot(lokiDir: string) {
   const table = pricing(lokiDir);
@@ -74,15 +71,16 @@ export function costSnapshot(lokiDir: string) {
     if (measured) recorded = true;
     const tokMeasured = recordIsMeasured(d, "cost_usd");
     const inp = num0(d.input_tokens), out = num0(d.output_tokens), cr = num0(d.cache_read_tokens), cw = num0(d.cache_creation_tokens);
-    const model = String(d.model ?? "sonnet").toLowerCase();
+    const model = String(d.model ?? "unknown").toLowerCase();
     const phase = String(d.phase ?? "unknown");
     tIn += inp; tOut += out; tCr += cr; tCw += cw;
     const cost = priced(table, d);
-    est += cost;
+    if (cost === null) unknownUsd = true;
+    est += cost ?? 0;
     for (const [bucket, name] of [[byPhase, phase], [byModel, model]] as const) {
       const b = (bucket[name] ??= { input_tokens: 0, output_tokens: 0, cost_usd: 0, measured: false, tokens_measured: false });
-      b.input_tokens += inp; b.output_tokens += out; b.cost_usd += cost;
-      b.measured ||= measured; b.tokens_measured ||= tokMeasured;
+      b.input_tokens += inp; b.output_tokens += out; b.cost_usd += cost ?? 0;
+      b.measured ||= measured; b.tokens_measured ||= tokMeasured; b.unpriced ||= cost === null;
     }
   }
   if (tIn === 0 && tOut === 0) {
@@ -111,7 +109,7 @@ export function costSnapshot(lokiDir: string) {
   const readIn = tIn + tCr;
   const fmt = (m: Record<string, Bucket>) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, {
     input_tokens: v.tokens_measured ? v.input_tokens : null, output_tokens: v.tokens_measured ? v.output_tokens : null,
-    cost_usd: v.measured ? r6(v.cost_usd) : null,
+    cost_usd: v.measured && !v.unpriced ? r6(v.cost_usd) : null,
   }]));
   return {
     total_input_tokens: recorded ? tIn : null, total_output_tokens: recorded ? tOut : null,
@@ -137,8 +135,9 @@ export function budgetSnapshot(lokiDir: string) {
   const table = pricing(lokiDir);
   let total = 0, recorded = false, unmeasured = 0;
   for (const d of iterationRecords(lokiDir)) {
-    if (recordIsMeasured(d)) recorded = true; else unmeasured++;
-    total += priced(table, d);
+    const usd = priced(table, d);
+    if (recordIsMeasured(d) && usd !== null) recorded = true; else unmeasured++;
+    total += usd ?? 0;
   }
   let limit: number | null = null;
   const bd = readJson(join(lokiDir, "metrics", "budget.json"));
@@ -160,14 +159,14 @@ export function costTimeline(lokiDir: string) {
   const iterations: Rec[] = [];
   let cum = 0, recorded = false, unmeasured = 0;
   for (const d of recs) {
-    const measured = recordIsMeasured(d);
-    if (measured) recorded = true; else unmeasured++;
-    const model = String(d.model ?? "sonnet").toLowerCase();
-    cum += priced(table, d);
+    const measured = recordIsMeasured(d), usd = priced(table, d), dollars = measured && usd !== null;
+    if (dollars) recorded = true; else unmeasured++;
+    const model = String(d.model ?? "unknown").toLowerCase();
+    cum += usd ?? 0;
     iterations.push({
       iteration: d.iteration ?? null, timestamp: d.timestamp ?? null, model: d.model ? model : null, phase: d.phase ?? "unknown", provider: d.provider ?? null,
       input_tokens: measured ? num0(d.input_tokens) : null, output_tokens: measured ? num0(d.output_tokens) : null,
-      cost_usd: measured ? r6(priced(table, d)) : null, cumulative_usd: measured ? r6(cum) : null,
+      cost_usd: dollars ? r6(usd) : null, cumulative_usd: dollars ? r6(cum) : null,
     });
   }
   const runs: Rec[] = [];

@@ -76,6 +76,8 @@ def load_secret_rules(path: Path = SECRET_PATHS_FILE) -> list[dict[str, str]]:
             continue
         if rule["kind"] == "dir" and rule.get("name"):
             continue
+        if rule["kind"] == "home" and rule.get("path"):
+            continue
         raise ValueError(f"invalid secret-paths rule: {rule!r}")
     return rules
 
@@ -84,11 +86,14 @@ def _glob_to_regex(glob: str) -> str:
     return "".join("[^/]*" if ch == "*" else re.escape(ch) for ch in glob)
 
 
-def secret_path_regexes(rules: Iterable[dict[str, str]]) -> list[str]:
-    """Regexes (POSIX ERE subset) matching a secret path anywhere on disk."""
+def secret_path_regexes(rules: Iterable[dict[str, str]], home: Path | None = None) -> list[str]:
+    """Regexes (POSIX ERE subset) matching a secret path: file and dir rules anywhere on disk, home rules under the home folder."""
     out = []
     for rule in rules:
-        if rule["kind"] == "file":
+        if rule["kind"] == "home":
+            base = home or Path(os.path.expanduser("~"))
+            out.append(f"^{re.escape(str(base / rule['path']))}(/|$)")
+        elif rule["kind"] == "file":
             out.append(f"(^|/){_glob_to_regex(rule['glob'])}$")
         else:
             out.append(f"(^|/){_glob_to_regex(rule['name'])}(/|$)")
@@ -525,8 +530,8 @@ def build_confinement(
         return none("LOKI_OS_SANDBOX=off")
     workspace = workspace.resolve(strict=True)
     run_dir = run_dir.resolve(strict=True)
-    rules = load_secret_rules()
-    regexes = secret_path_regexes(rules)
+    rules = [r for r in load_secret_rules() if r.get("login_of") != provider]  # the provider reads its own login
+    regexes = secret_path_regexes(rules, home)
     limitations = ["unrestricted-outbound-network",
                    "reads-outside-workspace-allowed-except-secret-paths"]
 

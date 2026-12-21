@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { parseReview, reviewArgv, reviewKindOf, reviewLead } from "../engine10/stages/xreview.ts";
+import { parseReview, reviewKindOf, reviewLead } from "../engine10/stages/xreview.ts";
+import { reviewArgv } from "../runner/providers.ts";
 import { ensureClaudeHelpCache } from "../providers/claude_flags.ts";
 import { claudeCallOverlay } from "../util/credential_env.ts";
 import { roleModel } from "../util/claude_model.ts";
@@ -161,7 +162,7 @@ export async function reviewCase(repo: string, c: EvalCase, arm: Arm, runNo: num
     if (arc.status !== 0) return rec({ reason: "the head tree could not be read" });
     const tar = spawnSync("tar", ["-x", "-C", dir], { input: arc.stdout }); if (tar.status !== 0) return rec({ reason: "the head tree could not be extracted" });
     await ensureClaudeHelpCache();
-    const r = await run(reviewArgv("claude", promptFor(arm, diff), process.env, model ?? undefined), { cwd: dir, group: true, timeoutMs: Infinity, env: await claudeCallOverlay() }); // no wall clock: the silence watchdog stops a reviewer that goes quiet
+    const r = await run(reviewArgv(promptFor(arm, diff), process.env, model ?? undefined), { cwd: dir, group: true, timeoutMs: Infinity, env: await claudeCallOverlay() }); // no wall clock: the silence watchdog stops a reviewer that goes quiet
     if (r.exitCode !== 0) return rec({ reason: `the reviewer exited ${r.exitCode}` });
     let usd: number | null = null; try { const j = JSON.parse(r.stdout) as { total_cost_usd?: unknown }; usd = typeof j.total_cost_usd === "number" && Number.isFinite(j.total_cost_usd) ? j.total_cost_usd : null; } catch { /* no cost */ }
     const fs = findingsOf(arm, r.stdout, changed); if (!fs) return rec({ reason: "the reply held no review", usd });

@@ -11,7 +11,7 @@
 # outside src/ (v11.118.0's image build broke on ../../data/model-pricing.json).
 #
 # Also: the control-plane server bundles the way deploy/hub/Dockerfile builds it: a tree holding only
-# packages/control-plane (with its own dependencies), loki-ts/src, loki-ts/data and schemas, and NO loki-ts node_modules.
+# packages/control-plane (with its own dependencies), loki-ts/src, loki-ts/data, schemas and autonomy/lib/secret-paths.json, and NO loki-ts node_modules.
 # Any loki-ts file the server reaches must not need a loki-ts dependency at build time (v11.135.0's image broke on a
 # static "@anthropic-ai/sdk" import reached through engine10/stages/implement.ts). Skipped when bun or the install is unavailable.
 #
@@ -269,6 +269,7 @@ if command -v bun >/dev/null 2>&1; then
     CP="$T/cp-build"; mkdir -p "$CP/packages" "$CP/loki-ts"
     cp -R "$ROOT/packages/control-plane" "$CP/packages/control-plane"; rm -rf "$CP/packages/control-plane/node_modules" "$CP/packages/control-plane/dist"
     cp -R "$ROOT/loki-ts/src" "$ROOT/loki-ts/data" "$CP/loki-ts/"; cp -R "$ROOT/schemas" "$CP/schemas"
+    mkdir -p "$CP/autonomy/lib"; cp "$ROOT/autonomy/lib/secret-paths.json" "$CP/autonomy/lib/"
     if (cd "$CP/packages/control-plane" && timeout 300 bun install --frozen-lockfile >"$T/cp-install.log" 2>&1); then
         if (cd "$CP/packages/control-plane" && timeout 300 bun run build:server >"$T/cp-build.log" 2>&1); then
             ok "control-plane server bundles with only its own dependencies, as the Docker build stage does"
@@ -814,7 +815,7 @@ esac
 
 # CONTAINER TIER (#828, fleet lane 7): selection and honesty. --isolation container (alone or with worktree) is parsed into two separate choices,
 # kept by a nested run, and the run refuses at start, never a weaker tier, when no runtime answers, the image is missing or from another Loki
-# version, no login can reach a container, the provider is not claude, or the OS sandbox is also forced on. Probes are replaced; nothing runs docker.
+# version, no login can reach a container, or the OS sandbox is also forced on. An opencode run needs the tier without asking for it (#897). Probes are replaced; nothing runs docker.
 if command -v bun >/dev/null 2>&1 && [ -d "$ROOT/loki-ts/node_modules" ]; then
     mkdir -p "$T/ctrhome"
     ctr="$(cd "$ROOT/loki-ts" && HOME="$T/ctrhome" env -u LOKI_ISOLATION -u LOKI_OS_SANDBOX -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CONFIG_DIR -u LOKI_SANDBOX_IMAGE bun -e '
@@ -837,7 +838,10 @@ console.log([
   `old=${(r(key, old).refuse ?? "").includes("built for Loki 1.0.0")}`,
   `nologin=${(r({ LOKI_ISOLATION: "container" }, up).refuse ?? "").includes("claude setup-token")}`,
   `oauth=${r({ LOKI_ISOLATION: "container", CLAUDE_CODE_OAUTH_TOKEN: "x" }, up).refuse === undefined}`,
-  `opencode=${(r(key, up, "opencode").refuse ?? "").includes("claude sessions only")}`,
+  `opencode=${r({ HOME: process.env.HOME, OPENROUTER_API_KEY: "x", LOKI_OPENCODE_MODEL: "openrouter/a/b" }, up, "opencode").line}`,
+  `opencode:down=${r({ HOME: process.env.HOME, OPENROUTER_API_KEY: "x", LOKI_OPENCODE_MODEL: "openrouter/a/b" }, down, "opencode").refuse}`,
+  `opencode:nomodel=${(r({ HOME: process.env.HOME }, up, "opencode").refuse ?? "").includes("no model is named")}`,
+  `opencode:nokey=${(r({ HOME: process.env.HOME, LOKI_OPENCODE_MODEL: "openrouter/a/b" }, up, "opencode").refuse ?? "").includes("export OPENROUTER_API_KEY")}`,
   `ossb:on=${(r({ ...key, LOKI_OS_SANDBOX: "on" }, up).refuse ?? "").includes("LOKI_OS_SANDBOX=off")}`,
   `ossb:auto=${r({ ...key, LOKI_OS_SANDBOX: "auto" }, up).refuse === undefined}`,
   `nosandbox=${p.osSandboxSettings({ ...key, LOKI_OS_SANDBOX: "on" }, undefined, undefined, () => ({ ok: true })) === undefined}`,
@@ -856,12 +860,15 @@ gone=true
 old=true
 nologin=true
 oauth=true
-opencode=true
+opencode=isolation: container (docker 29.1.0 loki-mode:sandbox); sessions in container, checks on host; network: openrouter.ai:443 and the package registries only
+opencode:down=opencode sessions run only in a container, but Docker is installed but its daemon is not running (docker info failed); start Docker and run again, or use --provider claude. Nothing was run.
+opencode:nomodel=true
+opencode:nokey=true
 ossb:on=true
 ossb:auto=true
 nosandbox=true
 process=isolation: process, no OS sandbox'
-    [ "$ctr" = "$want_ctr" ] && ok "container tier: --isolation container parses alone or with worktree, survives nesting, prints 'container (<runtime> <image>); sessions in container, checks on host', and refuses (never a weaker tier) on no runtime, a missing or stale image, no login, opencode or a forced OS sandbox" \
+    [ "$ctr" = "$want_ctr" ] && ok "container tier: --isolation container parses alone or with worktree, survives nesting, prints 'container (<runtime> <image>); sessions in container, checks on host', and refuses (never a weaker tier) on no runtime, a missing or stale image, no login or a forced OS sandbox; opencode needs it unasked and refuses without a runtime, a model or a key" \
         || { bad "container tier selection or refusal"; diff <(printf '%s\n' "$want_ctr") <(printf '%s\n' "$ctr") | sed 's/^/    | /'; }
 else
     echo "  SKIP: container tier legs: need bun and loki-ts/node_modules"

@@ -22,6 +22,7 @@ COPY loki-ts/src/ /src/loki-ts/src/
 COPY loki-ts/data/ /src/loki-ts/data/
 # routes/config.ts imports schemas/loki-yaml.schema.json (resolves to /src/schemas).
 COPY schemas/ /src/schemas/
+COPY autonomy/lib/secret-paths.json /src/autonomy/lib/secret-paths.json
 RUN bun run build:all
 
 FROM oven/bun:${BUN_VERSION}-slim AS runtime
