@@ -238,6 +238,36 @@ PY
 echo "  store race: $hv"
 case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased once each, never two at once" ;; *) bad "store race: $hv" ;; esac
 
+# ---- The store on Postgres (#1000): control-store.ts, then the drivers above again with every store a Postgres database (fixtures/on-postgres.ts). A server
+# of this suite's own under $T on a free port, stopped by its PID. Skipped by name when this machine has no initdb.
+echo "TEST: the Hub's store on Postgres (two servers on one database, and the route drivers again)"
+PGBIN=""; for d in /opt/homebrew/opt/postgresql@*/bin /usr/local/opt/postgresql@*/bin /usr/lib/postgresql/*/bin; do [ -x "$d/pg_ctl" ] && [ -x "$d/initdb" ] && PGBIN="$d"; done
+if [ -z "$PGBIN" ]; then
+    echo "  SKIP: postgres (no pg_ctl and initdb on this machine)"
+else
+    PGPORT_="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    "$PGBIN/initdb" -D "$T/pgdata" -A trust -U loki --locale=C -E UTF8 >"$T/pg-init.log" 2>&1
+    "$PGBIN/pg_ctl" -D "$T/pgdata" -l "$T/pg.log" -o "-p $PGPORT_ -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c max_connections=200" -w start >/dev/null 2>&1 </dev/null
+    trap '"$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1; _min_cleanup' EXIT
+    PGU="postgres://loki@127.0.0.1:$PGPORT_"; mkdir -p "$T/pg"
+    # Legs about the SQLite file itself: its catalogue, its query plan, its older schemas, its tables dropped by hand, a second process that opens the file.
+    PG_FILE_ONLY='review 3 decision: no scoped token may ingest|#991 upgrade|fail open \(review 2, item 2\)|migration order with lane A1|Q10 cost|K10 cost|R4 rule 2|tenancy_status|loki control status says tenancy'
+    bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/pg/store" "$PGU" >"$T/pg/store.log" 2>&1 & pgpids=("$!")
+    for fx in tenancy decisions runners queue; do
+        mkdir -p "$T/pg/$fx/home"
+        HOME="$T/pg/$fx/home" LOKI_CONTROL=0 LOKI_TEST_PG="$PGU" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/control-$fx.ts" "$ROOT" "$T/pg/$fx" >"$T/pg/$fx.log" 2>&1 & pgpids+=("$!")
+    done
+    for p in "${pgpids[@]}"; do wait "$p"; done
+    for fx in store tenancy decisions runners queue; do
+        while IFS= read -r l; do
+            case "$l" in PASS\ *) ok "postgres, $fx: ${l#PASS }" ;; FAIL\ *) grep -qE "$PG_FILE_ONLY" <<< "$l" || bad "postgres, $fx: ${l#FAIL }" ;; esac
+        done < "$T/pg/$fx.log"
+        grep -q '^PASS' "$T/pg/$fx.log" || bad "postgres, $fx: the driver printed no legs: $(head -c 400 "$T/pg/$fx.log" | tr '\n' ' ')"
+    done
+    "$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1
+    trap _min_cleanup EXIT
+fi
+
 # ---- B2 campaigns across processes: one real server, the real `loki queue campaign` CLI and real worker processes (stub runner) ----
 # 1. kill -9 of the client half way through a create (its batches go through a proxy that holds each items POST 0.3 s, so the kill lands after
 #    two or more of 15 batches); 2. two clients then run the same create, and then the same start, at once; 3. a campaign run by three workers is

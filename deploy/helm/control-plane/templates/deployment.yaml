@@ -8,7 +8,7 @@ metadata:
 spec:
   replicas: {{ .Values.replicas }}
   strategy:
-    type: Recreate
+    type: {{ if .Values.database.existingSecret }}RollingUpdate{{ else }}Recreate{{ end }}
   selector:
     matchLabels:
       {{- include "lcp.selector" . | nindent 6 }}
@@ -38,7 +38,15 @@ spec:
             - name: LOKI_CONTROL_HOST
               value: "0.0.0.0"
             - name: LOKI_CONTROL_DB
+              {{- if .Values.database.existingSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.key }}
+              {{- else }}
+              {{- if gt (int .Values.replicas) 1 }}{{ fail "replicas above 1 needs a Postgres store: set database.existingSecret (a SQLite file is for one Hub)" }}{{ end }}
               value: /data/control.db
+              {{- end }}
             - name: LOKI_CONTROL_TOKEN
               valueFrom:
                 secretKeyRef:

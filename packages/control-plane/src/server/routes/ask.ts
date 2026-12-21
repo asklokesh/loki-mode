@@ -1,6 +1,7 @@
 // CP-ASK slice 10: Ask Loki HTTP surface, behind LOKI_CP_ASK=1 (flag off: every /v1/ask* route is 404).
 // Free text goes ONLY to the read-only Ask worker; it never reaches the run-start path (this file has no import from the run-start module).
 // Gate: a bearer token (enforced by tokenGuard on /v1/*) or, without one, a loopback peer and Host. POST needs JSON, a same-host Origin and questions up to 4000 chars.
+import { Database } from "bun:sqlite";
 import { basename } from "node:path";
 import type { Context } from "hono";
 import { localRepos } from "../../db/schema.ts";
@@ -22,7 +23,9 @@ export const askEnabled = (): boolean => process.env.LOKI_CP_ASK === "1";
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   // A restart leaves running rows with dead worker pids; flip them so the UI offers a retry.
-  markInterrupted(db, pidAlive);
+  // Ask's worker and its read-only tools open the SQLite file themselves, and a job is this machine's process: on the shared store Ask is not offered.
+  const shared = !(db.$client instanceof Database);
+  if (!shared) markInterrupted(db, pidAlive);
   const sse = createSse({ pollMs: num(process.env.LOKI_ASK_STREAM_POLL_MS, 300), heartbeatMs: num(process.env.LOKI_CONTROL_STREAM_HEARTBEAT_MS, 15000), maxStreams: num(process.env.LOKI_CONTROL_STREAM_MAX, 32) });
   const off = (c: Context) => c.json({ error: "not found" }, 404);
   const allowed = (c: Context) => !!ctx.token || (ctx.peerIsLoopback(c) && isLoopbackHost(c.req.header("host")));
@@ -39,7 +42,7 @@ export function mount(ctx: RouteCtx): void {
     name === basename(ctx.repoDir) || db.select({ n: localRepos.name }).from(localRepos).all().some((r) => r.n === name);
 
   // Every route: flag first (404), then the access gate (403).
-  const guard = (c: Context): Response | null => (!askEnabled() ? off(c) : !allowed(c) ? c.json({ error: "loopback or bearer token required" }, 403) : null);
+  const guard = (c: Context): Response | null => (!askEnabled() ? off(c) : shared ? c.json({ error: "Ask Loki works on the local file store only", code: "ask_local_store_only" }, 501) : !allowed(c) ? c.json({ error: "loopback or bearer token required" }, 403) : null);
 
   app.post("/v1/ask", async (c) => {
     const g = guard(c);

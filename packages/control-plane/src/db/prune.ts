@@ -1,8 +1,7 @@
 // Removal of runs from the control DB: shared by `loki control prune` (direct DB) and DELETE /v1/runs/:source/:run (server).
 // One transaction deletes the runs, their events, and any source left with neither. An audit row is written first, inside the same transaction.
-import { Database } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
-import * as schema from "./schema.ts";
+import type { Database } from "bun:sqlite";
+import { dbOf } from "./migrate.ts";
 import { CHANGE_TYPES, refoldSafely } from "../server/changes.ts";
 
 export interface PruneFilter { repo?: string; before?: string }
@@ -56,10 +55,10 @@ const dropOrphanSources = (sqlite: Database, ids: Iterable<string>): void => {
 };
 
 /** Hub rows keyed by one run (decisions and the ready record of migration 0015, the runner claim of 0016) go with the run, so a run ingested
- *  again under the same ids starts with no decision. A table an older store does not have yet is skipped. The audit log keeps who decided what. */
+ *  again under the same ids starts with no decision. The audit log keeps who decided what. */
 const RUN_SIDE_TABLES = ["run_decisions", "run_ready", "runner_runs"] as const;
 const dropRunSide = (sqlite: Database, k: Key): void => {
-  for (const t of RUN_SIDE_TABLES) if (sqlite.query("select 1 x from sqlite_master where type = 'table' and name = ?").get(t)) sqlite.query(`delete from ${t} where source_id = ? and run_id = ?`).run(k.source_id, k.run_id);
+  for (const t of RUN_SIDE_TABLES) sqlite.query(`delete from ${t} where source_id = ? and run_id = ?`).run(k.source_id, k.run_id);
 };
 
 /** A1: the Changes of these runs and every Change their change events name (review S1), read before they are deleted. */
@@ -72,10 +71,7 @@ const changeIdsOf = (sqlite: Database, keys: Key[]): Set<string> => {
   return ids;
 };
 /** A1: re-folds those Changes after the delete, inside the same transaction: a Change left with no run disappears, a smaller one is re-summed. */
-const refoldChanges = (sqlite: Database, ids: Set<string>): void => { const db = drizzle(sqlite, { schema }); for (const id of ids) refoldSafely(db, id); };
-
-/** Read-only handle for dry runs: no migrations, no journal-mode change, no writes. */
-export const openReadOnly = (path: string): Database => new Database(path, { readonly: true });
+const refoldChanges = (sqlite: Database, ids: Set<string>): void => { const db = dbOf(sqlite); for (const id of ids) refoldSafely(db, id); };
 
 /** Removes the matching runs. dryRun counts only and writes nothing. At least one filter is required. */
 export function pruneRuns(sqlite: Database, f: PruneFilter, opts: { dryRun?: boolean; actor?: string } = {}): PruneCounts {

@@ -5,7 +5,7 @@
 // checked by tenancyGuard through runInOrg). /v1/work counts every run in scope and pages the list by cursor, with a fixed number of queries per request, never one per run.
 import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
-import { events, localRepos, prState, runs, workAcks } from "../../db/schema.ts";
+import { events, prState, runs, workAcks } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
@@ -21,7 +21,7 @@ import { costPerVerified, outcomeClass } from "./stats.ts";
 import { unnamedFolders } from "./workspace.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
-export const WORK_MAX_ATTEMPTS = 50, RUNNERS_MAX = 200, HIDDEN_EXAMPLES = 5;
+export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
 /** The checks route lists at most CHECKS_MAX_ITEMS items and reads a diff (one git spawn, at most 20 kB) for the first CHECKS_MAX_DIFFS named files only. */
 export const CHECKS_MAX_ITEMS = 200, CHECKS_MAX_DIFFS = 20;
 const BUCKETS = new Set(["needs", "running", "delivered", "history", "all"]);
@@ -131,7 +131,7 @@ function inRepo(db: Db, repo: string) {
   const r = repo.toLowerCase(), named = sql`(${runs.originRepo} is null and substr(lower(${runs.issueRef}), 1, ${r.length + 1}) = ${`${r}#`})`;
   if (r.includes("/")) return sql`(lower(${runs.originRepo}) = ${r} or ${named})`;
   const folders = Object.entries(unnamedFolders(db)).filter(([, n]) => n.toLowerCase() === r).map(([s]) => s);
-  return sql`(lower(${runs.originRepo}) = ${r} or substr(lower(${runs.originRepo}), ${-(r.length + 1)}) = ${`/${r}`} or ${folders.length ? sql`(${runs.originRepo} is null and ${inArray(runs.sourceId, folders)})` : sql`1 = 0`})`;
+  return sql`(lower(${runs.originRepo}) = ${r} or substr(lower(${runs.originRepo}), length(${runs.originRepo}) - ${r.length}) = ${`/${r}`} or ${folders.length ? sql`(${runs.originRepo} is null and ${inArray(runs.sourceId, folders)})` : sql`1 = 0`})`;
 }
 
 export function listWork(db: Db, q: WorkQuery) {
@@ -257,28 +257,6 @@ export function workFacets(db: Db, org: string | undefined) {
   const cut = <T,>(xs: T[]): { values: T[]; more: boolean } => ({ values: xs.slice(0, FACET_MAX), more: xs.length > FACET_MAX });
   const runners = db.select({ value: runs.runnerId, name: sql<string | null>`max(${runs.runnerName})`, n }).from(runs).where(and(scope, sql`${runs.runnerId} is not null`)).groupBy(runs.runnerId).orderBy(desc(n), asc(runs.runnerId)).limit(FACET_MAX + 1).all() as { value: string; name: string | null; n: number }[];
   return { actors: cut(by(runs.actor)), models: cut(by(runs.model)), runners: cut(runners), repos: cut(by(runs.originRepo)) };
-}
-
-// ---- GET /v1/runners ----
-const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$/;
-export function listRunners(db: Db, o: { org?: string; owner: boolean }) {
-  const where = o.org !== undefined ? eq(runs.orgId, o.org) : undefined;
-  const lastAt = sql<string | null>`max(${runs.lastEventAt})`;
-  const rows = db.select({ id: runs.sourceId, total: sql<number>`count(*)`, running: sql<number>`sum(case when ${runs.endedAt} is null then 1 else 0 end)`, last: lastAt })
-    .from(runs).where(where).groupBy(runs.sourceId).orderBy(desc(lastAt), asc(runs.sourceId)).limit(RUNNERS_MAX).all();
-  const ids = rows.map((r) => r.id);
-  const names = new Map<string, string>();
-  if (o.owner && ids.length) for (const x of db.select({ s: localRepos.sourceId, n: localRepos.name }).from(localRepos).where(inArray(localRepos.sourceId, ids)).all()) names.set(x.s, x.n);
-  // the version a runner last reported: the loki_version its newest finished run sealed into receipt.json (read from the contained run directory)
-  const newest = ids.length ? db.select({ s: runs.sourceId, r: runs.runId, at: sql<string>`max(${runs.startedAt})` }).from(runs)
-    .where(and(where, inArray(runs.sourceId, ids), sql`${runs.endedAt} is not null`)).groupBy(runs.sourceId).all() : [];
-  const versions = new Map<string, string>();
-  for (const n of newest) {
-    const loc = runDirFor(db, n.s, n.r);
-    const v = loc ? readRunJson(loc.runDir, "receipt.json")?.["loki_version"] : null;
-    if (typeof v === "string" && VERSION_RE.test(v)) versions.set(n.s, v);
-  }
-  return { runners: rows.map((r) => ({ id: r.id, name: names.get(r.id) ?? r.id, version: versions.get(r.id) ?? null, running: Number(r.running ?? 0), last_event_at: r.last ?? null, runs_total: Number(r.total) })) };
 }
 
 // ---- GET /v1/runs/:source/:run/checks ----

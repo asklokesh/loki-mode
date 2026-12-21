@@ -11,8 +11,9 @@ import { pathToFileURL } from "node:url";
 import { discoveryRefusal, gitOrigin, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watch.ts";
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
-import { openDb, SERVER_DB_REFUSAL, serverDbRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
-import { openReadOnly, parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
+import { isPgUrl, openDb, openReadOnly, storeLabel, storeRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
+import { copyStore } from "../../../packages/control-plane/src/db/pg.ts";
+import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
 import { ensureOwnerTenant, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
@@ -25,7 +26,7 @@ import { hubHeaders, hubToken, hubTokenFile, hubUrl, keptToken } from "../util/c
 import { hubOwner } from "../util/run_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "stop", "status", "unattended", "runners", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "stop", "status", "unattended", "runners", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -38,12 +39,14 @@ export const OFF_LINE = "loki control is off (LOKI_CONTROL=0). Unset it to turn 
 const HELP = `Usage: loki control <command> [options]   (on by default; LOKI_CONTROL=0 turns it off)
 
 Commands:
-  serve [--port N] [--db PATH]   Run the control plane + UI on 127.0.0.1 (default port ${DEFAULT_PORT}, 0 = any free port). One per
+  serve [--port N] [--db STORE]  Run the control plane + UI on 127.0.0.1 (default port ${DEFAULT_PORT}, 0 = any free port). One per
                                  database: when it already runs, its URL is printed. It never moves to another port by itself
   open [--no-open]               Open the dashboard in your browser and print its URL; starts it first when needed (also: loki dashboard)
   backfill [DIR]                 Ship DIR/.loki/runs (default: current directory) to the control plane
   prune --repo OWNER/NAME | --before ISO_DATE [--dry-run] [--db PATH]
                                  Delete matching runs, their events and orphaned sources (works with the server up or down)
+  copy --to postgres://USER@HOST/DB [--db PATH]
+                                 Copy this Hub's file store into an empty Postgres database, for a team (every row, in one step)
   stop                           Stop the running control plane (PID from ~/.loki/control/instance.json, verified via /health); it stays
                                  down until the next \`loki start\` or \`loki dashboard\` (also: loki dashboard stop)
   status [--json]                Show whether the control plane is reachable, how many runs it holds, a stop or a give-up, and recent
@@ -278,16 +281,20 @@ export async function liveControlPlane(env: NodeJS.ProcessEnv, o: StaleOpts & { 
   return staleReason(h, null, current, o) ? null : url;
 }
 
-/** --db, else LOKI_CONTROL_DB, else ~/.loki/control/control.db, as an absolute path; null, after one line on stderr, when the value is a
- *  server database URL (never resolved into a file path named after it). */
-function dbPathOrRefuse(args: string[], env: NodeJS.ProcessEnv, who: string): string | null {
-  const raw = flag(args, "--db") ?? env.LOKI_CONTROL_DB;
-  if (serverDbRefusal(raw)) { process.stderr.write(`loki control ${who}: ${SERVER_DB_REFUSAL}\n`); return null; }
-  return resolve(raw ?? join(env.HOME || homedir(), ".loki", "control", "control.db"));
+/** The Hub's store: --db, else LOKI_CONTROL_DB, else ~/.loki/control/control.db. A file as an absolute path, a postgres:// URL as given. */
+const storeAt = (env: NodeJS.ProcessEnv, dbFlag?: string): string => { const raw = dbFlag ?? env.LOKI_CONTROL_DB; return raw !== undefined && /:\/\//.test(raw) ? raw.trim() : resolve(raw ?? join(env.HOME || homedir(), ".loki", "control", "control.db")); };
+/** storeAt for one command, its folder made when it is a file; null, after one line on stderr, when the value is a URL the Hub has no store for or a
+ *  database that does not open (#835: never a file named after a URL, never a password in the line). */
+function storeOrRefuse(args: string[], env: NodeJS.ProcessEnv, who: string): string | null {
+  const store = storeAt(env, flag(args, "--db"));
+  let why = storeRefusal(store);
+  if (!why && isPgUrl(store)) { try { openReadOnly(store).close(); } catch (e) { why = (e as Error).message; } }
+  if (why) { process.stderr.write(`loki control ${who}: ${why}\n`); return null; }
+  return store;
 }
-/** The database a `loki control serve` here uses: --db, else LOKI_CONTROL_DB, else ~/.loki/control/control.db. */
-export const controlDb = (env: NodeJS.ProcessEnv, dbFlag?: string): string => { const raw = dbFlag ?? env.LOKI_CONTROL_DB; return raw !== undefined && serverDbRefusal(raw) ? raw : resolve(raw ?? join(env.HOME || homedir(), ".loki", "control", "control.db")); }; // a URL stays as typed: openDb refuses it
-const realOf = (p: string): string => { try { return realpathSync(p); } catch { try { return join(realpathSync(dirname(p)), basename(p)); } catch { return resolve(p); } } };
+/** The name of the store a `loki control serve` here uses, as a Hub reports it (migrate.ts storeLabel). */
+export const controlDb = (env: NodeJS.ProcessEnv, dbFlag?: string): string => storeLabel(storeAt(env, dbFlag));
+const realOf = (p: string): string => { if (isPgUrl(p)) return p; try { return realpathSync(p); } catch { try { return join(realpathSync(dirname(p)), basename(p)); } catch { return resolve(p); } } };
 const installRootOf = (h: Health, rec: { install_path?: unknown } | null): string | null => {
   if (typeof rec?.install_path === "string" && rec.install_path) return rec.install_path;
   if (typeof h.install_path !== "string" || !h.install_path) return null;
@@ -676,7 +683,7 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const explicit = flag(args, "--port") ?? env.LOKI_CONTROL_PORT;
   const port = explicit ?? String(defaultPort(env));
   if (!/^\d+$/.test(port) || Number(port) > 65535) { process.stderr.write(`loki control: invalid --port ${port}\n`); return 2; }
-  const db = dbPathOrRefuse(args, env, "serve");
+  const db = storeOrRefuse(args, env, "serve");
   if (db === null) return 2;
   const cmd = serverCmd();
   if (!cmd) { process.stderr.write("loki control: server not found (packages/control-plane is missing from this install)\n"); return 1; }
@@ -696,13 +703,13 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     childEnv = { ...env, LOKI_CONTROL_HOST: plan.host, LOKI_CONTROL_TOKEN: token };
     published = { host: plan.host, port: Number(port), token_file: env.LOKI_CONTROL_TOKEN ? null : plan.tokenFile, public_url: plan.publicUrl };
   }
-  mkdirSync(dirname(db), { recursive: true, mode: 0o700 }); // other users of this machine cannot list or open the store
+  if (!isPgUrl(db)) mkdirSync(dirname(db), { recursive: true, mode: 0o700 }); // other users of this machine cannot list or open the store
   // The default port (no --port, no LOKI_CONTROL_PORT, not a container publish): one Hub per database. The running one is used, an out-of-date
   // one of this person's is retired first, and a port held by anything else is one plain sentence; it never moves to another port by itself.
   const byDefault = explicit === undefined && !published;
   const already = (url: string, pid: number | null): number => { process.stdout.write(`loki control: the Hub is already running at ${url}/${pid ? ` (pid ${pid})` : ""}; open it with: loki dashboard\n`); return 0; };
   if (byDefault) {
-    const plan = await claimHubPort(env, db);
+    const plan = await claimHubPort(env, storeLabel(db));
     if (plan.kind === "use") return already(plan.url, plan.pid);
     if (plan.kind === "blocked") { process.stderr.write(`loki control: ${plan.reason}\n`); return 1; }
   } else await restartStaleControlPlane(env);
@@ -740,7 +747,7 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
         // A wildcard bind is reached on loopback here: the record holds that address, as every reader of it accepts only loopback.
         const url = m[1]!.replace(/^http:\/\/0\.0\.0\.0:/, "http://127.0.0.1:").replace(/^http:\/\/\[::\]:/, "http://[::1]:");
         mkdirSync(dirname(inst), { recursive: true, mode: 0o700 });
-        writeFileSync(inst, `${JSON.stringify({ pid: process.pid, port: Number(m[2]), url, version: installedVersion(), install_path: REPO_ROOT, db, supervised: true, state_file: svc, ...(published ? { published: { ...published, port: Number(m[2]) } } : {}) })}\n`, { mode: 0o600 });
+        writeFileSync(inst, `${JSON.stringify({ pid: process.pid, port: Number(m[2]), url, version: installedVersion(), install_path: REPO_ROOT, db: storeLabel(db), supervised: true, state_file: svc, ...(published ? { published: { ...published, port: Number(m[2]) } } : {}) })}\n`, { mode: 0o600 });
         chmodSync(inst, 0o600); // an existing file keeps its old mode through writeFileSync
         writeService(svc, { pending: null });
         buf = "";
@@ -765,7 +772,7 @@ async function serve(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   rmInst();
   if (code === PORT_IN_USE_EXIT) {
     // Another start took the port between the check and the bind (two serves at once): the winner is used, as if it had been running.
-    const again = byDefault ? await claimHubPort(env, db) : null;
+    const again = byDefault ? await claimHubPort(env, storeLabel(db)) : null;
     if (again?.kind === "use") return already(again.url, again.pid);
     process.stderr.write(`loki control: ${again?.kind === "blocked" ? again.reason : `port ${port} is in use by ${portHolder(Number(port)) ?? "another program"}; choose another port: loki control serve --port N (or set LOKI_CONTROL_PORT=N)`}\n`);
     return 1;
@@ -1250,8 +1257,8 @@ export function unattended(args: string[], env: NodeJS.ProcessEnv, d: Unattended
   }
 }
 
-// prune opens the SQLite file directly (WAL, 5 s busy timeout, one BEGIN IMMEDIATE transaction) instead of calling the server:
-// it works with the server stopped, and a running server only ever waits on this short write lock, never sees a half-delete.
+// prune opens the store directly (one transaction that holds the write lock) instead of calling the server:
+// it works with the server stopped, and a running server only ever waits on this short lock, never sees a half-delete.
 function prune(args: string[], env: NodeJS.ProcessEnv): number {
   const err = (m: string): number => { process.stderr.write(`loki control prune: ${m}\n`); return 2; };
   const known = new Set(["--repo", "--before", "--db", "--dry-run"]);
@@ -1270,9 +1277,9 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
   }
   if (f.repo === undefined && f.before === undefined) return err("a filter is required: --repo OWNER/NAME and/or --before ISO_DATE");
   const dry = args.includes("--dry-run");
-  const db = dbPathOrRefuse(args, env, "prune");
+  const db = storeOrRefuse(args, env, "prune");
   if (db === null) return 2;
-  if (!existsSync(db)) { process.stdout.write(`loki control: no control database at ${db}, nothing to ${dry ? "remove" : "prune"}\n`); return 0; }
+  if (!isPgUrl(db) && !existsSync(db)) { process.stdout.write(`loki control: no control database at ${db}, nothing to ${dry ? "remove" : "prune"}\n`); return 0; }
   let sqlite: ReturnType<typeof openDb>["sqlite"] | undefined;
   try {
     // a dry run is strictly read-only: no migrations, no WAL change, no audit row
@@ -1287,15 +1294,35 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
   } finally { sqlite?.close(); }
 }
 
+/** `loki control copy --to URL`: this machine's file store into an empty Postgres database. The file is only read. */
+function copy(args: string[], env: NodeJS.ProcessEnv): number {
+  const err = (m: string): number => { process.stderr.write(`loki control copy: ${m}\n`); return 2; };
+  const to = flag(args, "--to"), from = storeAt(env, flag(args, "--db"));
+  if (!to || !isPgUrl(to)) return err("--to needs a postgres:// URL (the password can stay in PGPASSWORD or ~/.pgpass)");
+  if (isPgUrl(from) || !existsSync(from)) return err(isPgUrl(from) ? "the store to copy is a file: name it with --db PATH" : `no store at ${from}`);
+  let source: ReturnType<typeof openReadOnly> | undefined, target: ReturnType<typeof openDb> | undefined;
+  try {
+    openDb(from).sqlite.close(); // brings an older file up to this version first, as starting the Hub would
+    source = openReadOnly(from);
+    target = openDb(to);
+    const rows = copyStore(source, target.sqlite), n = (t: string): number => rows[t] ?? 0;
+    process.stdout.write(`loki control: copied ${n("runs")} runs, ${n("events")} events, ${n("actions")} actions and ${Object.values(rows).reduce((a, b) => a + b, 0)} rows in all to ${storeLabel(to)}. The file was not changed.\nStart the Hub on it with: LOKI_CONTROL_DB=postgres://... loki control serve\n`);
+    return 0;
+  } catch (e) {
+    process.stderr.write(`loki control copy: nothing was copied: ${(e as Error).message.split("\n")[0]}\n`);
+    return 1;
+  } finally { source?.close(); target?.sqlite.close(); }
+}
+
 // `loki control tenancy ...` (lane A4): the store path is the one serve and prune use. Exit 0 ok, 1 refused (with the reason), 2 usage.
 function tenancy(args: string[], env: NodeJS.ProcessEnv): number {
   if (args.length === 0) { process.stderr.write(TENANCY_USAGE); return 2; } // no command is a usage error, never a quiet success
   if (["help", "--help", "-h"].includes(args[0]!)) { process.stdout.write(TENANCY_USAGE); return 0; }
   if (!tenancyOn(env)) { process.stderr.write("loki control tenancy: organisations are turned off (LOKI_TENANCY=0). Unset it, here and where the Hub starts, to manage organisations, users and tokens.\n"); return 2; }
   if (missingValue(args, "--db")) { process.stderr.write("loki control tenancy: --db needs a value\n"); return 2; }
-  const db = dbPathOrRefuse(args, env, "tenancy");
+  const db = storeOrRefuse(args, env, "tenancy");
   if (db === null) return 2;
-  mkdirSync(dirname(db), { recursive: true, mode: 0o700 });
+  if (!isPgUrl(db)) mkdirSync(dirname(db), { recursive: true, mode: 0o700 });
   let opened: ReturnType<typeof openDb> | undefined;
   try {
     opened = openDb(db);
@@ -1359,6 +1386,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "stop": return rejectExtra("stop", rest) ? 2 : stopControlPlane(env);
     case "status": return rejectExtra("status", rest) ? 2 : status(rest, env);
     case "prune": return prune(rest, env);
+    case "copy": return copy(rest, env);
     case "runners": return runnersCmd(rest, env);
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }

@@ -1,10 +1,9 @@
-// Entry for `loki control serve` (bundled to dist/server.js). Config comes from env: PORT, LOKI_CONTROL_DB.
+// Entry for `loki control serve` (bundled to dist/server.js). Config comes from env: PORT, LOKI_CONTROL_DB (a SQLite file, or a postgres:// URL).
 // Binds loopback unless LOKI_CONTROL_HOST is set (the container image sets 0.0.0.0). It binds PORT or nothing: a taken port is never swapped for a
 // random one. It exits 3 then (the wrapper decides: the Hub already running there is used, or one plain sentence says who holds the port).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createApp } from "./app.ts";
-import { SERVER_DB_REFUSAL, serverDbRefusal } from "../db/migrate.ts";
 import { queueOn } from "./routes/queue.ts";
 import { bindRefusal, isLoopbackHost, tenancyOn } from "./auth.ts";
 import { hubTokenFile, keptToken } from "../../../../loki-ts/src/util/credential_env.ts";
@@ -38,14 +37,17 @@ if (keeper !== null) {
 const service = { keeperPid: keeper, stateFile: process.env.LOKI_CONTROL_STATE_FILE || undefined, startedAt: Date.now(), exit: (code: number): void => { if (leaving) return; leaving = true; setTimeout(() => process.exit(code), 250); }, leaving: () => leaving };
 const latestVersion = latestReader(); // E3: one cache read at boot, which starts the day's registry read when the cache is stale
 latestVersion();
-if (serverDbRefusal(process.env.LOKI_CONTROL_DB)) { process.stderr.write(`loki control: ${SERVER_DB_REFUSAL}\n`); process.exit(2); }
 let token = process.env.LOKI_CONTROL_TOKEN ?? "";
 if (!token) {
   try { token = keptToken(hubTokenFile(process.env)); } catch (e) { console.error(`loki-control: refusing to start: the sign-in token cannot be kept in ${hubTokenFile(process.env)} (${(e as Error).message.split("\n")[0]}). Set LOKI_CONTROL_TOKEN and start it again.`); process.exit(2); }
 }
 // The Hub starts the Loki it was installed with (dist/ and src/server/ lie at two depths), so a second install that comes first on the PATH never does its work.
 const startBin = ["../../../bin/loki", "../../../../bin/loki"].map((p) => join(import.meta.dir, p)).find((p) => existsSync(p));
-const { app } = createApp({ startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
+const start = (o: Parameters<typeof createApp>[0]): ReturnType<typeof createApp> => {
+  // #835: a database URL connects, or the Hub says why in one line and does not start
+  try { return createApp(o); } catch (e) { if (!/:\/\//.test(o.dbPath)) throw e; process.stderr.write(`loki control: ${(e as Error).message.split("\n")[0]}\n`); process.exit(2); }
+};
+const { app } = start({ startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: isLoopbackHost(bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost) });
 const serve = (port: number) => Bun.serve({ port, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch });
 let s: ReturnType<typeof serve>;
 try {

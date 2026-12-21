@@ -3,7 +3,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { and, desc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
-import { openDb } from "../db/migrate.ts";
+import { isPgUrl, openDb, storeLabel } from "../db/migrate.ts";
 import { runs } from "../db/schema.ts";
 import { ingest } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
@@ -28,7 +28,7 @@ const defaultUiDir = () => [join(import.meta.dir, "../../ui/dist"), join(import.
 /** dbPath ":memory:" for tests. Migrations run here, so /ready is true as soon as this returns. uiDir overrides the built-UI location. */
 export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; /** the owner token; serve.ts always gives one, only an app bound to no port (a test) has none */ token?: string; /** the name the token holder's actions are recorded under */ owner?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl; /** LOKI_TENANCY=1 (serve.ts): scoped API tokens from the store, beside the owner token */ tenancy?: boolean; /** B1 LOKI_QUEUE=control (serve.ts): the work queue routes under /v1/queue; off = not mounted */ queue?: boolean; /** D3 LOKI_CP_ACCURACY=1 (serve.ts): the accuracy ledger refresh pass on the reconcile timer (loopback-bound servers only); off = no GitHub call */ accuracy?: boolean; /** HUB-ACTIONS: where each Hub-spawned start's output goes (0600 logs); default: requests/ beside the database file, none for ":memory:" */ requestsDir?: string | null; /** how long a start click waits for the CLI's first answer (spawn.ts START_WATCH_MS; 0 when spawnImpl is a stub) */ startWatchMs?: number; /** E3: the newest published release, from the update-check cache (serve.ts passes loki-ts latestReader; tests an injected source; absent: null, no registry read) */ latestVersion?: () => string | null }) {
   const uiDir = opts.uiDir ?? defaultUiDir();
-  const { db, sqlite } = openDb(opts.dbPath); // refuses a server database URL (db/migrate.ts serverDbRefusal), so no file is named after one
+  const { db, sqlite } = openDb(opts.dbPath); // a SQLite file, or a postgres:// URL that connects or throws one sentence
   if (opts.tenancy) { // #991: before anything below writes a row, so every row lands in a tenant
     const moved = tenantMoveLine(ensureOwnerTenant(db, opts.owner ?? "owner"));
     if (moved) process.stdout.write(`loki-control: ${moved}\n`);
@@ -46,7 +46,6 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     void accTick();
   }, 60_000);
   reconciler.unref();
-  let ready = true;
   const answerDir = opts.answerDir ?? defaultAnswerDir();
   const app = new Hono();
   if (opts.loopbackOnly) app.use("*", hostGuard()); // a non-loopback Host is refused (DNS rebinding)
@@ -65,12 +64,12 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   // keeper_pid: the `loki control serve` wrapper that owns this server (null when not started by loki); a stop checks it equals the recorded PID.
   // tenancy: install_path is this machine's layout (and part of a checkout's source id), so once the store holds an API token only the owner gets it.
   const healthOwner = (c: Context): boolean => !opts.tenancy || !anyToken(db) || (!!opts.token && tokenMatches(c.req.header("authorization"), opts.token));
-  // db: the database file this server uses (owner only, as install_path), so a second start on the same database finds this one and uses it.
-  const dbFile = opts.dbPath === ":memory:" ? null : resolve(opts.dbPath);
-  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir, db: dbFile } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number", act: !!opts.loopbackOnly, queue: !!opts.queue, hub_work: opts.queue && (!opts.loopbackOnly || hubWorkQueue()) ? "queue" : "local" }));
+  // db: the store this server uses (owner only, as install_path; never a password), so a second start on the same store finds this one and uses it.
+  const dbFile = opts.dbPath === ":memory:" || isPgUrl(opts.dbPath) ? null : resolve(opts.dbPath), store = opts.dbPath === ":memory:" ? null : storeLabel(opts.dbPath);
+  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir, db: store } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number", act: !!opts.loopbackOnly, queue: !!opts.queue, hub_work: opts.queue && (!opts.loopbackOnly || hubWorkQueue()) ? "queue" : "local" }));
   app.get("/ready", (c) => {
-    try { sqlite.query("select 1").get(); } catch { ready = false; }
-    return ready ? c.json({ ready: true }) : c.json({ ready: false }, 503);
+    try { sqlite.query("select 1").get(); } catch { return c.json({ ready: false }, 503); } // asked each time: a database that comes back is ready again
+    return c.json({ ready: true });
   });
 
   app.post("/v1/ingest", async (c) => {

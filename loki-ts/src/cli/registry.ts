@@ -429,7 +429,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("A note carried by Send back", "none", "not built; the retry route starts the same issue or task and reads no note", NOT_BUILT),
   hub("Repository rules edited from the Hub", "none", "not built", NOT_BUILT),
   hub("Single sign-on", "none", "not built", NOT_BUILT),
-  hub("A database other than the local file", "none", "not built", NOT_BUILT),
+  hub("A Postgres store for a team: several Hubs and runners write to one database at once", "live", "LOKI_CONTROL_DB=postgres://user@host/database; loki control copy moves a local file there", codeOnly("Tested on a Postgres 15 of the test's own: two Hubs written to at once lost no event. No team runs on it yet.")),
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----
   feat("The Loki verify check says the first error the test runner printed, and carries its result for programs", "loki verify-pr", realRun("11.250.0 candidate: 22 public pull requests whose tests failed in the container, each with its first error")),
   feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),
@@ -502,7 +502,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_CONTROL", type: "bool", unset: "on", desc: "Set to 0 to turn the Control Plane off: runs are not shipped to it and loki control starts nothing.", group: "hub" },
   { name: "LOKI_CONTROL_TOKEN", type: "string", unset: "the Hub makes one and keeps it in ~/.loki/control/token", desc: "The token every call to the Hub carries, and the one a Hub that is not on loopback requires. Never printed.", group: "hub" },
   { name: "LOKI_ACTOR", type: "string", unset: "the account whose token file it is, or owner under LOKI_CONTROL_TOKEN", desc: "The name your actions in the Hub are recorded under. Set it where the Hub starts (docs/authentication.md).", group: "hub" },
-  { name: "LOKI_CONTROL_DB", flag: "--db", type: "path", unset: "~/.loki/control/control.db", desc: "The Hub's SQLite file.", group: "hub" },
+  { name: "LOKI_CONTROL_DB", flag: "--db", type: "path", unset: "~/.loki/control/control.db", desc: "Where the Hub keeps its data: a SQLite file for one person, or postgres://user@host/database for a team, which several Hubs and runners write to at once (the password can stay in PGPASSWORD or ~/.pgpass).", group: "hub" },
   { name: "LOKI_TENANCY", type: "bool", unset: "on", desc: "Set to 0 to turn organisations, roles and scoped tokens off: only the owner token is then answered (docs/authentication.md).", group: "hub" },
   { name: "LOKI_VPR_MEMORY", type: "string", unset: "2g, or 4g for an install", desc: "Memory for the container the verify check runs tests in, for example 2g or 1536m (docs/verify-pr.md).", group: "support" },
   { name: "LOKI_VPR_CPUS", type: "int", unset: "2", desc: "CPUs for that container.", group: "support" },

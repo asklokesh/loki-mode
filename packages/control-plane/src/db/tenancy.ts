@@ -156,7 +156,7 @@ export function ensureOwnerTenant(db: Db, owner: string, at?: Date): TenantMove 
     if (!org) {
       const taken = new Set(tx.select({ id: orgs.id }).from(orgs).all().map((o) => o.id));
       org = ["main", "owner"].find((id) => !taken.has(id)) ?? `owner-${randomBytes(4).toString("hex")}`;
-      tx.insert(orgs).values({ id: org, name: `${owner} (this Hub)`.slice(0, 120), createdAt: now(at), owner: 1 }).run();
+      tx.insert(orgs).values({ id: org, name: USER_ID.test(owner) ? `${owner} (this Hub)`.slice(0, 120) : "This Hub", createdAt: now(at), owner: 1 }).run();
     }
     if (USER_ID.test(owner)) {
       tx.insert(users).values({ id: owner, email: null, name: null, createdAt: now(at) }).onConflictDoNothing().run();

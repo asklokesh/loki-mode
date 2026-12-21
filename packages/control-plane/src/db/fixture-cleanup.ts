@@ -1,6 +1,6 @@
 // One-time cleanup of fixture runs that earlier test suites leaked into real control DBs (FC-07b).
 // Runs at CP start. A marker audit row makes it run once per DB; every removal is audited first, in the same transaction.
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";

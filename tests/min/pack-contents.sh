@@ -38,6 +38,7 @@ os.chdir(root)
 BUILT_AT_PUBLISH = {
     "packages/control-plane/dist/server.js",
     "packages/control-plane/dist/ask-tools-server.js",
+    "packages/control-plane/dist/pg-worker.js",
     "packages/control-plane/ui/dist/",
 }
 
