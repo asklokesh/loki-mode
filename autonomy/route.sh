@@ -514,7 +514,12 @@ _route_adapter_and_diffs() {
         opencode)
             R_CAPDIFF+=("provider $R_PROVIDER has no Claude Code Task-tool subagents (providers/$R_PROVIDER.sh)") ;;
         *)
-            R_CAPDIFF+=("provider $R_PROVIDER has no engine10 invoker") ;;
+            if loki_is_protocol_provider "$R_PROVIDER"; then
+                R_CAPDIFF+=("provider $R_PROVIDER runs in a container, through the Agent Client Protocol, with no Claude Code Task-tool subagents (docs/coding-agents.md)")
+            else
+                R_CAPDIFF+=("provider $R_PROVIDER has no engine10 invoker")
+            fi
+            ;;
     esac
 }
 

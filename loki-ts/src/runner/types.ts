@@ -10,6 +10,11 @@ export const PROTOCOL_PROVIDERS = ["codex", "gemini"] as const;
 export type ProtocolProvider = (typeof PROTOCOL_PROVIDERS)[number];
 export type ProviderName = (typeof PROVIDERS)[number] | ProtocolProvider;
 export const isProtocolProvider = (name: string): name is ProtocolProvider => (PROTOCOL_PROVIDERS as readonly string[]).includes(name);
+/** The variables that may hold the person's API key for each of them, best first. The session gets the first name only. A login of the agent's own is never
+ *  read: only an API key may be used by another program under the terms Loki read (docs/coding-agents.md). */
+export const PROTOCOL_KEYS: Readonly<Record<ProtocolProvider, readonly [string, ...string[]]>> = { codex: ["OPENAI_API_KEY", "CODEX_API_KEY"], gemini: ["GEMINI_API_KEY"] };
+/** The variable that holds the key a run on this agent uses; undefined when none is set, and for any other provider. */
+export const protocolKeyName = (provider: string, env: Readonly<Record<string, string | undefined>>): string | undefined => isProtocolProvider(provider) ? PROTOCOL_KEYS[provider].find((k) => env[k]?.trim()) : undefined;
 /** Every name --provider and LOKI_PROVIDER take. */
 export const VALID_PROVIDERS: ReadonlySet<string> = new Set([...PROVIDERS, ...PROTOCOL_PROVIDERS]);
 /** The variable that carries the model id of a provider that is not Claude Code, passed to its agent as given; null for claude and an unknown name. */

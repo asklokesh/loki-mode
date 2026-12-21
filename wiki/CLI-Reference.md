@@ -83,7 +83,7 @@ loki start [SPEC_FILE] [OPTIONS]
 
 | Option | Description |
 |--------|-------------|
-| `--provider {claude\|opencode}` | Select AI provider (default: claude). cline and aider were removed and exit 2 |
+| `--provider {claude\|opencode\|codex\|gemini}` | Select AI provider (default: claude). codex and gemini run in a container and are limited. cline and aider were removed and exit 2 |
 | `--parallel K` | With `--label` or several issue refs: K issues at once (a bare `--parallel` is refused) |
 | `--bg, --background` | Run in background (same as `--detach`) |
 | `--github` | With `--deploy`: run `loki github publish` after a good deploy (refused without `--deploy`) |

@@ -28,7 +28,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Spec-driven development** - Any spec (PRD, GitHub issue, OpenAPI/YAML doc, or one-line brief) drives the build end to end
 - **Executes complete SDLC phases** - From requirements to deployment
 - **Manages multiple AI agents** - Parallel execution across git worktrees
-- **Two providers** - Claude Code (Tier 1, CLI or Anthropic Agent SDK) and opencode (model-agnostic, OpenRouter). cline and aider were removed.
+- **Providers** - Claude Code (Tier 1, CLI or Anthropic Agent SDK), opencode (model-agnostic, OpenRouter), and Codex and Gemini CLI (in a container, limited: no case has been run on either yet). cline and aider were removed.
 - **MCP server** - 43 tools (42 always available; `loki_memory_redact` is gated on `LOKI_MANAGED_AGENTS`/`LOKI_MANAGED_MEMORY`) plus 3 resources and 2 prompts for integration with MCP-aware clients. Launch with `loki mcp`.
 - **Learns across projects** - Cross-project memory improves over time
 - **Provides enterprise controls** - Authentication, audit logging, sandboxing

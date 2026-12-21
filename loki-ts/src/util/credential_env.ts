@@ -13,6 +13,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { protocolKeyName } from "../runner/types.ts";
 import secretPaths from "../../../autonomy/lib/secret-paths.json" with { type: "json" };
 
 export const GITHUB_TOKEN_VARS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
@@ -134,11 +135,11 @@ const truthy = (v: string | undefined): boolean => /^(1|true|yes|on)$/i.test((v 
 /** The provider's own auth names, the one exception to secretShapedName: what the session needs to reach its model. claude: the Anthropic and
  *  Claude Code login names, AWS_* only on Bedrock (CLAUDE_CODE_USE_BEDROCK), AZURE_* only on Foundry (CLAUDE_CODE_USE_FOUNDRY), GOOGLE_* only on
  *  Vertex (CLAUDE_CODE_USE_VERTEX), and routeVars (the configured model route's token, providers/model_routes.ts). opencode: the model-provider keys
- *  above. env is where the switches are read: the caller passes the user's Claude settings env (providers.ts userAuthSettings) under the process env. */
+ *  above. An agent reached through the Agent Client Protocol: the one variable its key is read from. env is where the switches are read: the caller passes the user's Claude settings env (providers.ts userAuthSettings) under the process env. */
 export function providerAuthName(name: string, provider: string, env: NodeJS.ProcessEnv, routeVars: readonly string[] = []): boolean {
   if (routeVars.includes(name)) return true;
   if (provider === "opencode") return (MODEL_PROVIDER_KEY_VARS as readonly string[]).includes(name);
-  if (provider !== "claude") return false;
+  if (provider !== "claude") return name === protocolKeyName(provider, env);
   if (CLAUDE_AUTH.test(name)) return true;
   if (truthy(env["CLAUDE_CODE_USE_BEDROCK"]) && /^AWS_[A-Z0-9_]+$/.test(name)) return true;
   if (truthy(env["CLAUDE_CODE_USE_FOUNDRY"]) && /^AZURE_[A-Z0-9_]+$/.test(name)) return true;

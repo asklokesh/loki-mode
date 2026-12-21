@@ -376,6 +376,40 @@ grep -Eq '^isolation: container .*sessions in container.*network: host.docker.in
 no="$(bash -c '. "$1/providers/loader.sh"; load_provider codex' _ "$ROOT" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'codex runs only through loki start, in a container' <<< "$no" && ok "codex: a bash command that would call it directly runs nothing and says why" || bad "codex load_provider: rc=$rc $no"
 
+# What a person and the record read about a run on it: the doctor asks for the key and not for a program on PATH, the route names the container, and the
+# session record names the variable the key came from and no other key. An agent that dies at its start leaves its last words as the reason.
+for k in "" stand-in; do
+    dr="$(cd "$T/empty" && env -u CODEX_API_KEY LOKI_PROVIDER=codex OPENAI_API_KEY="$k" bash "$ROOT/bin/loki" doctor --json </dev/null 2>/dev/null | bun -e 'const p = JSON.parse(await Bun.stdin.text()).ai_provider; console.log(p.status, p.detail);' 2>&1)"
+    dt="$(cd "$T/empty" && env -u CODEX_API_KEY LOKI_PROVIDER=codex OPENAI_API_KEY="$k" bash "$ROOT/bin/loki" doctor </dev/null 2>&1)"
+    if [ -n "$k" ]; then want="pass codex runs in Loki's sandbox image, with the key in OPENAI_API_KEY"; else want="fail No API key for codex. Fix: export OPENAI_API_KEY"; fi
+    [ "$dr" = "$want" ] && grep -qF "${want#* }" <<< "$dt" && ! grep -q "Selected provider 'codex' CLI not found" <<< "$dt" && ok "doctor with LOKI_PROVIDER=codex: $want" || bad "doctor codex (key '$k'): json=[$dr] text=$(grep -i codex <<< "$dt" | head -3)"
+done
+rt="$(cd "$T/empty" && bash "$ROOT/bin/loki" route start "do a thing" --provider codex </dev/null 2>&1)"
+grep -q 'differs:.*provider codex runs in a container, through the Agent Client Protocol' <<< "$rt" && ! grep -q 'no engine10 invoker' <<< "$rt" && ok "route: codex runs in a container; nothing says the engine cannot run it" || bad "route codex: $(grep differs <<< "$rt")"
+cat > "$ROOT/loki-ts/.record-leg-$$.ts" <<'EOF'
+import { providerAuthPath } from "./src/commands/doctor.ts";
+import { childEnv } from "./src/engine10/session.ts";
+import { runIsolation } from "./src/providers/claude_flags.ts";
+import { PROTOCOL_AGENTS, protocolTurn } from "./src/runner/provider_acp.ts";
+const say = process.stdout.write.bind(process.stdout), keys = { OPENAI_API_KEY: "a", CODEX_API_KEY: "b", GEMINI_API_KEY: "c", ANTHROPIC_API_KEY: "d" };
+Object.assign(process.env, keys, { LOKI_PROVIDER: "codex" });
+const names = (e: string[]): string => e.filter((k) => k in keys).join("+");
+const given = (provider: string): string => names(runIsolation({ ...childEnv({ stage: "implement", tier: "development", brief: "b", iterationId: "i1" } as never, { provider } as never), LOKI_PROVIDER: provider }).given);
+say(`given codex ${given("codex")} gemini ${given("gemini")}\n`);
+delete process.env.OPENAI_API_KEY;
+say(`second name ${given("codex")}\n`);
+say(`auth ${providerAuthPath("codex", keys)} ${providerAuthPath("gemini", keys)} ${providerAuthPath("codex", { ANTHROPIC_API_KEY: "d" })}\n`);
+const dead = await protocolTurn({ ...PROTOCOL_AGENTS.codex, command: () => ["sh", "-c", "echo the key was refused >&2; exit 3"] }, { prompt: "p", cwd: process.cwd() } as never);
+say(`dead ${dead.exitCode} ${/the key was refused/.test(dead.stderr ?? "")}\n`);
+process.exit(0);
+EOF
+rec="$(cd "$ROOT/loki-ts" && bun "./.record-leg-$$.ts" 2>/dev/null)"; rm -f "$ROOT/loki-ts/.record-leg-$$.ts"
+want='given codex OPENAI_API_KEY gemini GEMINI_API_KEY
+second name CODEX_API_KEY
+auth api_key:OPENAI_API_KEY api_key:GEMINI_API_KEY none
+dead 1 true'
+[ "$rec" = "$want" ] && ok "codex and gemini: the record names the one key a session got; an agent that dies at its start says why" || { bad "codex and gemini record:"; diff <(printf '%s\n' "$want") <(printf '%s\n' "$rec") | sed 's/^/    | /'; }
+
 # --- adapters: the agent contract (#894) ------------------------------------------------------------------------------
 direct="$(grep -rnE 'claude-agent-sdk"\)|\b(claude|sdk|opencode|protocol)Turn\(|request\(methods\.agent\.session\.prompt|"-p", *[A-Za-z_.(]*[Pp]rompt|"-p", *flatten|"opencode", *"run"|"run", *prompt' \
     "$ROOT/loki-ts/src" "$ROOT/packages/control-plane/src" --include='*.ts' | grep -vE '/runner/(providers|provider_opencode|provider_acp|sdk_invoker)\.ts:' || true)"

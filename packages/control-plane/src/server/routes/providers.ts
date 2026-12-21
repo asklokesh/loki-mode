@@ -4,14 +4,13 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { probeAllowed, ttlCache, type RouteCtx } from "./index.ts";
-import { PROTOCOL_PROVIDERS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
+import { PROTOCOL_KEYS, PROTOCOL_PROVIDERS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 
 const ORDER = PROVIDERS; // the CLI's one list (loki-ts/src/runner/types.ts)
-const AUTH_ENV: Record<string, string[]> = {
+const AUTH_ENV: Record<string, readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"],
   opencode: ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
-  codex: ["OPENAI_API_KEY", "CODEX_API_KEY"],
-  gemini: ["GEMINI_API_KEY"],
+  ...PROTOCOL_KEYS,
 };
 const DEFAULT_TIMEOUT_MS = 3000;
 

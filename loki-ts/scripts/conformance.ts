@@ -27,7 +27,7 @@ import { REPO_ROOT } from "../src/util/paths.ts";
 import { getVersion } from "../src/version.ts";
 import { PROTOCOL_AGENTS, protocolAdapter } from "../src/runner/provider_acp.ts";
 import { agentPins } from "../src/util/claude_model.ts";
-import { isProtocolProvider, PROTOCOL_PROVIDERS, type AdapterCapabilities, type AdapterEvent, type AdapterSandbox, type AgentAdapter, type ProtocolProvider, type ProviderName } from "../src/runner/types.ts";
+import { isProtocolProvider, PROTOCOL_KEYS, PROTOCOL_PROVIDERS, type AdapterCapabilities, type AdapterEvent, type AdapterSandbox, type AgentAdapter, type ProtocolProvider, type ProviderName } from "../src/runner/types.ts";
 import { startStandIn, type Asked, type StandIn, type Step } from "./standin_model.ts";
 
 export const ADAPTERS = ["claude-cli", "claude-sdk", "opencode", ...PROTOCOL_PROVIDERS] as const;
@@ -417,7 +417,7 @@ async function adapterMain(adapter: AdapterName, only: string[] | null, real: bo
   process.stdout.write(`${JSON.stringify(out)}\n`);
   process.exit(0);
 }
-const PROTOCOL_ENV = PROTOCOL_PROVIDERS.flatMap((p) => [PROTOCOL_AGENTS[p].keys[0], PROTOCOL_AGENTS[p].baseUrlVar]);
+const PROTOCOL_ENV = PROTOCOL_PROVIDERS.flatMap((p) => [PROTOCOL_KEYS[p][0], PROTOCOL_AGENTS[p].baseUrlVar]);
 const MODEL_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "LOKI_OPENCODE_MODEL", "OPENCODE_CONFIG_CONTENT", "LOKI_ACP_MODEL", ...PROTOCOL_ENV] as const;
 /** The person's own model setting, pointing at the stand-in. */
 function pointAt(adapter: AdapterName, port: number): void {
@@ -428,7 +428,7 @@ function pointAt(adapter: AdapterName, port: number): void {
   const protocol = PROVIDER[adapter];
   if (isProtocolProvider(protocol)) {
     const agent = PROTOCOL_AGENTS[protocol];
-    Object.assign(process.env, { [agent.keys[0]]: "stand-in", [agent.baseUrlVar]: `http://127.0.0.1:${port}${agent.basePath}` });
+    Object.assign(process.env, { [PROTOCOL_KEYS[agent.provider][0]]: "stand-in", [agent.baseUrlVar]: `http://127.0.0.1:${port}${agent.basePath}` });
     return;
   }
   process.env["LOKI_OPENCODE_MODEL"] = "standin/standin-1";

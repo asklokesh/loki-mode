@@ -17,7 +17,7 @@ import { PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
 import { opencodeAccess, opencodeBaseGuidance, opencodeModel, seenFromContainer, type AgentAccess } from "./provider_opencode.ts";
 import { neutralizeEngineMarkers } from "./retry_class.ts";
 import { MAX_TURNS_EXIT } from "./worker_proc.ts";
-import { isProtocolProvider, type AdapterEvent, type AdapterTurn, type AdapterTurnResult, type AgentAdapter, type ProtocolProvider } from "./types.ts";
+import { isProtocolProvider, PROTOCOL_KEYS, protocolKeyName, type AdapterEvent, type AdapterTurn, type AdapterTurnResult, type AgentAdapter, type ProtocolProvider } from "./types.ts";
 
 /** The one protocol version Loki speaks, as a client here and as an agent in commands/acp.ts. Version 2 is a preview: it is tracked, never negotiated. */
 export const ACP_VERSION = 1;
@@ -31,9 +31,6 @@ export interface ProtocolAgent {
   command(model: string): string[];
   /** Settings the program reads from its environment. */
   settings(model: string, env: NodeJS.ProcessEnv): Record<string, string>;
-  /** The variables that may hold the person's API key, best first. The session gets the first name only. A login of the agent's own is never read: only an
-   *  API key may be used by another program under the terms Loki read (docs/coding-agents.md). */
-  keys: readonly [string, ...string[]];
   /** The variable that moves the model's endpoint, the path an address in it ends in, and the host without it. */
   baseUrlVar: string;
   basePath: string;
@@ -186,6 +183,7 @@ export async function protocolTurn(def: ProtocolAgent, call: AdapterTurn): Promi
     return { exitCode: end.exitCode, output: end.why ? `${reply.text}\n${end.why}` : reply.text, ...(end.why ? { stderr: end.why } : {}), sessionId };
   } catch (e) {
     reply.close();
+    await Promise.race([exited, new Promise((done) => setTimeout(done, 500))]); // a closed connection is seen before the exit that caused it: its last words say why
     const died = child.exitCode !== null || child.signalCode !== null || startError !== "";
     const said = e instanceof Error ? e.message : String(e), detail = died && !call.signal?.aborted ? startError || stderr.trim().split("\n").slice(-5).join("\n") : "";
     const why = neutralizeEngineMarkers(redactSecrets([said, detail].filter(Boolean).join("\n"))).slice(0, 2000);
@@ -207,7 +205,6 @@ export const PROTOCOL_AGENTS: Readonly<Record<ProtocolProvider, ProtocolAgent>> 
     provider: "codex",
     command: () => ["codex-acp"],
     settings: (model, env) => ({ NO_BROWSER: "1", INITIAL_AGENT_MODE: "agent-full-access", CODEX_CONFIG: JSON.stringify(codexConfig(model, env)) }),
-    keys: ["OPENAI_API_KEY", "CODEX_API_KEY"],
     baseUrlVar: "OPENAI_BASE_URL",
     basePath: "/v1",
     host: "api.openai.com",
@@ -226,7 +223,6 @@ export const PROTOCOL_AGENTS: Readonly<Record<ProtocolProvider, ProtocolAgent>> 
     provider: "gemini",
     command: (model) => ["gemini", "--acp", ...(model ? ["--model", model] : [])],
     settings: () => ({ GEMINI_CLI_TRUST_WORKSPACE: "false" }),
-    keys: ["GEMINI_API_KEY"],
     baseUrlVar: "GOOGLE_GEMINI_BASE_URL",
     basePath: "",
     host: "generativelanguage.googleapis.com",
@@ -255,11 +251,11 @@ export function agentModel(provider: string, env: NodeJS.ProcessEnv = process.en
 export function agentAccess(provider: string, env: NodeJS.ProcessEnv = process.env): AgentAccess | { why: string } {
   if (!isProtocolProvider(provider)) return opencodeAccess(env);
   const def = PROTOCOL_AGENTS[provider], model = agentModel(provider, env);
-  const key = def.keys.map((k) => env[k]?.trim()).find(Boolean);
-  if (!key) return { why: `no API key for ${provider} is here; export ${def.keys[0]}. Loki does not use ${provider}'s own login` };
+  const from = protocolKeyName(provider, env), key = from && env[from]?.trim(), as = PROTOCOL_KEYS[provider][0];
+  if (!key) return { why: `no API key for ${provider} is here; export ${as}. Loki does not use ${provider}'s own login` };
   const address = env[def.baseUrlVar]?.trim(), seen = address ? seenFromContainer(address) : null;
   if (address && !seen) return { why: `${def.baseUrlVar} is not a URL` };
-  return { model, endpoint: seen?.endpoint ?? `${def.host}:443`, env: { [def.keys[0]]: key, LOKI_ACP_MODEL: model, ...(seen ? { [def.baseUrlVar]: seen.url } : {}) } };
+  return { model, endpoint: seen?.endpoint ?? `${def.host}:443`, env: { [as]: key, LOKI_ACP_MODEL: model, ...(seen ? { [def.baseUrlVar]: seen.url } : {}) } };
 }
 
 export function protocolAdapter(def: ProtocolAgent): AgentAdapter {
