@@ -647,30 +647,24 @@ _loki_start_needs_bash() {
             |--mirofish|--mirofish-docker|--mirofish-rounds|--mirofish-timeout|--mirofish-bg \
             |--issue|--no-start|--output|--worktree|-w|--pr|--ship|--detach|-d)
                 return 0 ;;
-            --isolation)
-                # value follows; only worktree/docker/sandbox divert (none stays Bun).
-                _loki_iso_next=1 ;;
-            worktree|wt|docker|sandbox)
-                [ "${_loki_iso_next:-0}" = "1" ] && { unset _loki_iso_next; return 0; }
-                _loki_iso_next=0 ;;
+            --isolation|--isolation=*) # every value reaches the engine, none included: the default is a worktree and containers
+                return 0 ;;
             *)
                 # issue-ref positional: owner/repo#N, a tracker URL, or *#<digits>.
                 case "$a" in
                     */*\#[0-9]*|http*://*/issues/*|http*://*/browse/*) return 0 ;;
-                esac
-                _loki_iso_next=0 ;;
+                esac ;;
         esac
     done
-    unset _loki_iso_next
     return 1
 }
 _loki_attempts_refuse() {
     local _a _iso=0
     for _a in "$@"; do
         case "$_a" in
-            --worktree|-w|--isolation=worktree|--isolation=wt) _iso=2 ;;
+            --worktree|-w|--isolation=*worktree*|--isolation=wt) _iso=2 ;;
             --isolation) _iso=1 ;;
-            worktree|wt) [ "$_iso" = "1" ] && _iso=2 ;;
+            *worktree*|wt) [ "$_iso" = "1" ] && _iso=2 ;;
             *) [ "$_iso" = "1" ] && _iso=0 ;;
         esac
         if [ "$_iso" = "2" ]; then
