@@ -14,7 +14,6 @@ import { MODEL_PROVIDER_KEY_VARS, providerAuthName, registryCredentialName, secr
 import { rawHostId } from "./outbox.ts";
 import { kidOf } from "./receipt_signer.ts";
 import { processStartTime } from "./run_pid.ts";
-import type { StopOrder } from "./run_control.ts";
 
 const RUN_ID = /^e10-[A-Za-z0-9-]{1,80}$/;
 const fileOf = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120);
@@ -221,9 +220,11 @@ function keyFile(dir: string, signer: Resume["signer"]): string | null {
   } catch { return null; }
 }
 
-/** A run's own end, for the item that ran it: its label and pull request when the output did not name them (a run in Loki's own copy of a repository). */
-export function endOfRun(runDir: string): { verdict: string | null; pr: string | null } {
-  const evs = readEvents(join(runDir, "events.jsonl")), done = evs.findLast((e) => e.type === "run.completed")?.data;
-  return { verdict: typeof done?.["outcome"] === "string" ? done["outcome"] : typeof done?.["verdict"] === "string" ? done["verdict"] : null, pr: typeof done?.["pr_url"] === "string" ? done["pr_url"] : null };
+/** A run's own end, for the item that ran it: its label and pull request when the output did not name them (a run in Loki's own copy of a repository). null
+ *  when the run wrote nothing since `since`: it refused to go on, and an earlier end is not the end of this work. */
+export function endOfRun(runDir: string, since: number): { verdict: string | null; pr: string | null } | null {
+  const log = join(runDir, "events.jsonl");
+  try { if (statSync(log).mtimeMs < since) return null; } catch { return null; }
+  const done = readEvents(log).findLast((e) => e.type === "run.completed")?.data, text = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+  return { verdict: text(done?.["outcome"]) ?? text(done?.["verdict"]), pr: text(done?.["pr_url"]) };
 }
-export type { StopOrder };

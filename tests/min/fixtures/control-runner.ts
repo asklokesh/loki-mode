@@ -96,10 +96,10 @@ async function hub(dir: string, env: Record<string, string> = {}): Promise<Hub> 
   } };
 }
 /** A leg's own world: a Hub, a runner folder, and the environment of a runner beside it. */
-async function world(name: string, extra: Record<string, string> = {}): Promise<{ h: Hub; dir: string; env: Record<string, string>; log: string; mark: string; start: () => ChildProcess }> {
+async function world(name: string, extra: Record<string, string> = {}, hubEnv: Record<string, string> = {}): Promise<{ h: Hub; dir: string; env: Record<string, string>; log: string; mark: string; start: () => ChildProcess }> {
   const dir = join(T, name), work = join(dir, "work"), mark = join(dir, "mark"), log = join(dir, "runner.log");
   mkdirSync(work, { recursive: true });
-  const h = await hub(join(dir, "hub"));
+  const h = await hub(join(dir, "hub"), hubEnv);
   const env = { LOKI_CONTROL_URL: h.url, LOKI_CONTROL_TOKEN: TOKEN, LOKI_E10_INVOKER: "cli", LOKI_CLAUDE_CLI: join(BIN, "claude"), PATH: `${BIN}:${FIX}/bin:${process.env.PATH}`, LOKI_E10_NO_FETCH: "1", LOKI_NONINTERACTIVE: "1", LOKI_QUEUE_POLL_SEC: "0.3", LOKI_CONTROL: "1", RW_MARK: mark, RW_ENV_LOG: join(dir, "env.log"), LOKI_RUNNER_NAME: `runner-${name}`, VERCEL_TOKEN: "deploy-canary", KUBECONFIG: "/deploy/canary", ...extra };
   return { h, dir, env, log, mark, start: () => loki(["runner", "start", "--no-pr"], work, env, log) };
 }
@@ -136,6 +136,62 @@ const legs: Record<string, () => Promise<void>> = {
     eq(seen.map((e) => e.seq), log, "the Hub's events are the run's");
     eq([seen.some((e) => e.type === "run.resumed"), readFileSync(w.log, "utf8").includes("going on with")], [true, true], "it went on");
     eq([...new Set(readFileSync(w.env.RW_ENV_LOG!, "utf8").split("\n").filter(Boolean))], ["vercel=none kube=none"], "deploy credentials in a session");
+  },
+  // Only the runner's own process dies and the run it started lives on: the next start ends that run in order and goes on with it, so one item is never
+  // worked on by two.
+  async survivor() {
+    const w = await world("survivor"), first = w.start(), q = await w.h.api("POST", "/v1/start", brief(GOAL));
+    await working(w);
+    process.kill(first.pid!, "SIGKILL");
+    writeFileSync(`${w.mark}.go`, ""); await wait(200);
+    w.start();
+    const item = await until("finished item", async () => { const i = (await w.h.api("GET", `/v1/queue/items/${q.body.item_id}`)).body.item; return ["done", "failed"].includes(i.state) ? i : null; }, 90);
+    const all = await runs(w.h);
+    eq([item.state, all.length, all[0].verdict], ["done", 1, "VERIFIED"], "one run, finished");
+  },
+  // A run started on the laptop is handed over while it works: it stops there, goes on on the runner under the same id and change, and the Hub holds one
+  // record of it with every event in order. The laptop's own start of the same goal says where it is instead of starting it twice.
+  async give() {
+    const w = await world("give"), laptop = join(w.dir, "laptop"), log = join(w.dir, "laptop.log"), env = { ...w.env, LOKI_RUNNER_ID: "laptop-of-the-suite", LOKI_RECEIPT_SIGNING_KEY_FILE: join(w.dir, "laptop.pem") };
+    spawnSync("git", ["clone", "-q", "https://github.com/acme/calc.git", laptop]);
+    loki(["start", GOAL, "--no-pr"], laptop, env, log);
+    await working(w);
+    const give = loki(["runner", "give", "--no-pr"], laptop, env, log);
+    const rc = await new Promise((r) => give.on("exit", r));
+    eq([rc, /goes on on the runner/.test(readFileSync(log, "utf8")), git(laptop, "branch", "--show-current")], [0, true, "main"], "handed over");
+    const again = loki(["start", GOAL, "--no-pr"], laptop, env, log);
+    eq([await new Promise((r) => again.on("exit", r)), /being worked on by the runner/.test(readFileSync(log, "utf8"))], [2, true], "a second start on the laptop");
+    writeFileSync(`${w.mark}.go`, "");
+    w.start();
+    const r = await until("finished run", async () => { const all = await runs(w.h); return all.find((x) => x.verdict === "VERIFIED") ?? null; }, 90);
+    const all = await runs(w.h), ev = await until("every event on the Hub", async () => { const e = await events(w.h, r); return e.length === logOf(join(w.dir, "work"), r.run_id).length ? e : null; }, 20);
+    eq([all.length, ev.map((e: any) => e.seq).join() === ev.map((_: unknown, i: number) => i).join(), ev.filter((e: any) => e.type === "run.started").length], [1, true, 1], "one record, in order");
+    const stop = ev.find((e: any) => e.type === "run.completed" && e.data.cancelled);
+    eq([stop?.data.stopped_from, ev.at(-2)?.data.verdict], ["cli", "VERIFIED"], "the stop on the laptop and the end on the runner");
+  },
+  // #958: a stop from the Hub and one from `loki stop <run>` on another machine each end the run on the runner within the stated time, and its record says
+  // who stopped it and from where.
+  async stop() {
+    const w = await world("stop", {}, { HOME: join(T, "stop-hub-home") }); w.start(); // the Hub is another machine: it finds no folder of the run here
+    for (const from of ["hub", "cli"]) {
+      const q = await w.h.api("POST", "/v1/start", brief(`${GOAL} (${from})`));
+      const run = await until("run at work", async () => (existsSync(w.mark) ? (await runs(w.h)).find((x) => !x.ended_at && !x.verdict) ?? null : null));
+      const t0 = Date.now();
+      if (from === "hub") eq((await w.h.api("POST", `/v1/runs/${run.source_id}/${run.run_id}/stop`)).status, 200, "stop from the Hub");
+      else {
+        const elsewhere = join(w.dir, "elsewhere"); mkdirSync(elsewhere, { recursive: true });
+        const s = loki(["stop", run.run_id], elsewhere, { ...w.env, LOKI_ACTOR: "ada" }, join(w.dir, "stop.log"));
+        eq(await new Promise((r) => s.on("exit", r)), 0, `loki stop: ${readFileSync(join(w.dir, "stop.log"), "utf8")}`);
+      }
+      const end = await until("end of the run", async () => (await events(w.h, run)).find((e) => e.type === "run.completed") ?? null, 60);
+      const item = (await w.h.api("GET", `/v1/queue/items/${q.body.item_id}`)).body.item;
+      eq([end.data.outcome, end.data.stopped_from, item.state, item.result.from], ["CANCELLED", from, "cancelled", from], `the record of a stop from ${from}`);
+      if (from === "cli") eq([end.data.stopped_by, item.result.by], ["ada", "ada"], "who");
+      if (!end.data.not_proven.some((n: string) => n.startsWith("run stopped by "))) throw new Error(`the end names no one: ${JSON.stringify(end.data.not_proven)}`);
+      if (Date.now() - t0 > 60_000) throw new Error(`stopped after ${Math.round((Date.now() - t0) / 1000)} s`);
+      console.log(`    stop from ${from}: ended after ${Math.round((Date.now() - t0) / 1000)} s`);
+      spawnSync("rm", ["-f", w.mark]);
+    }
   },
 };
 

@@ -45,13 +45,14 @@ export async function onRunner(runDirs: readonly (string | null | undefined)[], 
 
 /** Stops this folder's live run and waits until its process is gone, so its record is closed before it moves. */
 async function settle(runDir: string, runId: string, order: StopOrder, waitMs: number): Promise<string | null> {
-  const { stopRunNow } = await import("../util/run_control.ts"), { runOwnerAlive } = await import("../util/run_pid.ts");
+  const { stopRunNow } = await import("../util/run_control.ts"), { processStartTime, runOwnerAlive } = await import("../util/run_pid.ts");
   if (!runOwnerAlive(runDir)) return null;
   const r = stopRunNow(runDir, runId, order);
   if (!r.ok) return r.reason;
   const until = Date.now() + waitMs;
-  while (runOwnerAlive(runDir) && Date.now() < until) await new Promise((x) => setTimeout(x, 200));
-  return runOwnerAlive(runDir) ? `run ${runId} did not stop within ${Math.round(waitMs / 1000)} seconds` : null;
+  const alive = (): boolean => processStartTime(r.pid) !== null; // the process, not its run.pid: it puts the checkout back on its branch after it removes that
+  while (alive() && Date.now() < until) await new Promise((x) => setTimeout(x, 200));
+  return alive() ? `run ${runId} did not stop within ${Math.round(waitMs / 1000)} seconds` : null;
 }
 
 export async function giveRun(args: readonly string[], env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd(), fetchImpl: typeof fetch = fetch): Promise<number> {
@@ -76,6 +77,7 @@ export async function giveRun(args: readonly string[], env: NodeJS.ProcessEnv = 
   const why: { reason?: string } = {}, it = ro.findInterrupted(repoDir, runId, true, why);
   if (!it) { warn(`run ${runId} has nothing left to go on with${why.reason ? ` (${why.reason})` : ""}`); return 3; }
   if (it.phase === "publish") { warn(`run ${runId} is finished and only its pull request is left: loki start --resume ${runId} opens it from here`); return 3; }
+  await sealFirst(runDir, runId, it.events);
   const sent = await sendRun({ repoDir, runId, runDir, events: it.events, cp, env, noPr });
   if ("fail" in sent) { warn(`${sent.fail}. The run stays here: loki start --resume ${runId}`); return 1; }
   writeFileSync(join(runDir, GIVEN_FILE), `${JSON.stringify(sent.given)}\n`);
@@ -86,6 +88,15 @@ export async function giveRun(args: readonly string[], env: NodeJS.ProcessEnv = 
 }
 
 type Events = import("../engine10/types.ts").EventEnvelope[];
+/** A run stopped before this machine ever signed a receipt has an end nobody sealed. A runner that has a key would read that as a removed seal and refuse the
+ *  run, so the key is made now and the log sealed as this machine left it. A log that was sealed, or should have been, is left alone. */
+async function sealFirst(runDir: string, runId: string, events: Events): Promise<void> {
+  const { loadSigningKey } = await import("../util/receipt_signer.ts");
+  if (events.at(-1)?.type !== "run.completed" || events.some((e) => e.type === "log.sealed") || loadSigningKey(false) !== null) return;
+  if (loadSigningKey(true) === null) return;
+  const { SupervisorLog } = await import("../engine10/supervisor.ts");
+  new SupervisorLog(join(runDir, "events.jsonl"), runId).sealLog();
+}
 /** Puts the run's branch and its record on origin and one item in the queue that names them. */
 async function sendRun(o: { repoDir: string; runId: string; runDir: string; events: Events; cp: Cp; env: NodeJS.ProcessEnv; noPr: boolean }): Promise<{ given: Given } | { fail: string }> {
   const { readOriginUrl, githubRepoFromUrl } = await import("../util/engine_origin.ts"), { partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts");
@@ -95,7 +106,8 @@ async function sendRun(o: { repoDir: string; runId: string; runDir: string; even
   const { safeGit } = await import("../util/safe_git.ts"), gi = await import("../util/group_integrate.ts"), ir = await import("./issues_run.ts"), cf = await import("../e10ext/commit_filter.ts");
   const { fold } = await import("../engine10/events.ts");
   const branch = `loki/${o.runId}`, folded = fold(o.events), intake = folded.stages["intake"]?.data as Record<string, unknown> | undefined;
-  cf.commitUnsealedWork(true, o.repoDir, { ...o.env }, o.runId, intake); // a run that was killed left its work uncommitted; one that was stopped has it on its branch
+  const { currentBranch } = await import("../e10ext/stop_restore.ts");
+  if (currentBranch(o.repoDir) === branch) cf.commitUnsealedWork(true, o.repoDir, { ...o.env }, o.runId, intake); // a run that was killed left its work uncommitted here; one that was stopped has it on its branch
   let head: string;
   try { head = safeGit(o.repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]).trim(); } catch { return { fail: `its branch ${branch} is gone` }; }
   const idn = ir.managedIdentity(ir.checkoutBase(o.repoDir, o.env));
@@ -145,7 +157,10 @@ export async function runRunner(args: readonly string[], inject: ControlInject =
   const env = { ...(inject.env ?? process.env), LOKI_QUEUE: "control" };
   process.env.LOKI_QUEUE = "control";
   mkdirSync(join(inject.cwd ?? process.cwd(), ".loki"), { recursive: true });
-  const { runQueue } = await import("./queue.ts");
+  const { controlPlane, runQueue } = await import("./queue.ts");
+  const cp = await controlPlane(env, inject.fetchImpl ?? fetch);
+  if (typeof cp === "string") { warn(`${cp}. Set LOKI_CONTROL_URL to your Hub and LOKI_CONTROL_TOKEN to its token (docs/runner.md)`); return 1; }
+  say(`Taking work from the Hub at ${cp.url}. Stop this runner at any time: it goes on with what it held when it starts again.`);
   if (!existsSync(join(inject.cwd ?? process.cwd(), ".loki", "runner"))) warn("first start here: keep this folder and ~/.loki on a volume, so a restart goes on with what was running");
   return runQueue(["work", "--any-repo", ...rest], { control: { ...inject, env } });
 }

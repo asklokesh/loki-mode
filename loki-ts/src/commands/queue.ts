@@ -1246,11 +1246,11 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       if (!o.task && !part) { // the run's last events go to the Hub from here: its own live shipping ended with its process
         const ran = given ? { runId: given.run_id, repoDir: taskRun!.cwd } : answerIn !== null || item.kind === "answer" ? { runId: item.ref.slice("answer:".length), repoDir: answerIn ?? join(d.lokiDir, "..") } : await work.runOfItem(d.lokiDir, item.id, o.ci.env ?? process.env).catch(() => null);
         if (ran) {
-          const runDir = join(ran.repoDir, ".loki", "runs", ran.runId), end = work.endOfRun(runDir);
+          const runDir = join(ran.repoDir, ".loki", "runs", ran.runId), end = work.endOfRun(runDir, t0);
           work.noteToShip(d.lokiDir, ran.runId, runDir, ran.repoDir);
           await ship();
-          res = { ...res, runId: res.runId ?? ran.runId, verdict: res.verdict ?? end.verdict };
-          if (end.pr && !PR_RE.test(res.output)) res = { ...res, output: `${res.output}\n${end.pr}\n` };
+          res = { ...res, runId: res.runId ?? ran.runId, verdict: res.verdict ?? end?.verdict ?? null };
+          if (end?.pr && !PR_RE.test(res.output)) res = { ...res, output: `${res.output}\n${end.pr}\n` };
         }
       }
       taskLoki = null;
@@ -1317,7 +1317,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       const result = { rc: res.rc, verdict, pr: prUrl, cost_usd: typeof res.costUsd === "number" ? res.costUsd : null, run_id: res.runId ?? null };
       let fin = { status: 0, body: {} as Record<string, unknown> };
       for (let k = 0; k < 3 && fin.status !== 200 && fin.status !== 409; k++) {
-        try { fin = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/${res.rc === 0 ? "complete" : "fail"}`, { lease_token: token, result, ...(res.rc === 0 ? {} : { error: verdict }) }); }
+        try { fin = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/${res.rc === 0 ? "complete" : "fail"}`, { lease_token: token, result, ...(res.rc === 0 ? {} : { error: res.verdict ? verdict : `${verdict}: ${res.output.replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").pop() ?? ""}` }) }); }
         catch { await sleep(1000); }
       }
       if (fin.status !== 200) d.err(`loki queue ${name}: could not record the end of ${item.ref} (${item.id}): ${fin.status === 0 ? "no answer" : `HTTP ${fin.status}`}; its lease will expire and the item may run again\n`);
