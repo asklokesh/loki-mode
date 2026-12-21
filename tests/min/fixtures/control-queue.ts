@@ -737,20 +737,20 @@ await leg("C6 a stop signal mid-run aborts the stub's run and leaves the item le
   eq([(l.body.item as { id: string }).id, (l.body.item as { attempts: number }).attempts], [it.id, 1], "re-leased after expiry");
   a.close();
 });
-await leg("C7 a lease lost while running (the item was cancelled) aborts the run at the next heartbeat; the worker records nothing for it", async () => {
+await leg("C7 a lease lost while running (the item was cancelled) tells the run who stopped it at the next heartbeat and ends it once its step time is over (#958); the worker records nothing for it", async () => {
   const a = mk({ queue: true }), d = checkout("c7"), c = cli(a, d);
   await c.run(["add", "#1"]);
-  const stop = new AbortController(); let aborted = false;
-  const runner = (_r: string, o: { signal?: AbortSignal }) => new Promise((res) => {
-    o.signal?.addEventListener("abort", () => { aborted = true; res({ rc: 1, output: "" }); setTimeout(() => stop.abort(), 10); });
+  const stop = new AbortController(); let aborted = false, asked = "";
+  const runner = (_r: string, o: { signal?: AbortSignal; env?: NodeJS.ProcessEnv }) => new Promise((res) => {
+    o.signal?.addEventListener("abort", () => { aborted = true; asked = readFileSync(o.env!.LOKI_RUN_CONTROL_FILE!, "utf8"); res({ rc: 1, output: "" }); setTimeout(() => stop.abort(), 10); });
     setTimeout(() => { res({ rc: 0, output: "" }); stop.abort(); }, 9000); // a run that is never stopped still ends, so the leg fails instead of hanging
-    setTimeout(async () => { const it = ((await call(a, "GET", "/v1/queue/items")).body.items as { id: string }[])[0]!; await call(a, "POST", `/v1/queue/items/${it.id}/cancel`, { body: {} }); }, 50);
+    setTimeout(async () => { const it = ((await call(a, "GET", "/v1/queue/items")).body.items as { id: string }[])[0]!; await call(a, "POST", `/v1/queue/items/${it.id}/cancel`, { body: { by: "ada", from: "cli" } }); }, 50);
   });
   const t0 = Date.now();
   const rc = await queueCmd.runQueue(["work"], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: (s: string) => c.errs.push(s), runner: runner as never,
-    control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "10" }, fetchImpl: ((u: string, i: RequestInit) => a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch, cwd: d, stop: stop.signal, owner: "w", sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) } });
+    control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "10" }, fetchImpl: ((u: string, i: RequestInit) => a.app.fetch(new Request(u, { ...i, headers: { ...(i?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch, cwd: d, stop: stop.signal, stopStepMs: 200, owner: "w", sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) } });
   ok(aborted && Date.now() - t0 < 8000, `aborted ${aborted} after ${Date.now() - t0} ms`);
-  eq(rc, 0, "stopped while idle"); ok(c.errs.join("").includes("was lost"), c.errs.join(""));
+  eq(rc, 0, "stopped while idle"); ok(c.errs.join("").includes("run stopped by ada from the command line"), c.errs.join("")); const said = JSON.parse(asked) as Record<string, unknown>; eq([said.action, said.by, said.from], ["cancel", "ada", "cli"], "what the run was told");
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "cancelled", "stays cancelled");
   a.close();
 });
