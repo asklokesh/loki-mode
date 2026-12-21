@@ -960,13 +960,14 @@ async function baseTestsOnChange(ctx: RunContext, signal: AbortSignal, o: { chan
   };
   const now = await runOnTree(ctx, signal, { rev, tests: run, deps: "checkout", prepare });
   const red = (now ?? []).filter((r) => r.result === "fail");
-  if (now !== null && red.length === 0) return [];
-  const before = new Map((await runOnTree(ctx, signal, { rev: ctx.baseSha, tests: run.filter((t) => now === null || red.some((r) => r.path === t.path)), deps: "guarded" }) ?? []).map((r) => [r.path, r] as const));
-  const notes: string[] = [];
+  const silent = run.filter((t) => o.changed.includes(t.path) && (now ?? []).find((r) => r.path === t.path && r.result !== "not_run") === undefined);
+  const notes = silent.length > 0 ? [`${INTENDED_CHANGE}: the base commit's copy of ${silent.map((t) => t.path).slice(0, 5).join(", ")} did not run on the change`] : [];
+  if (red.length === 0) return notes;
+  const before = new Map((await runOnTree(ctx, signal, { rev: ctx.baseSha, tests: run.filter((t) => red.some((r) => r.path === t.path)), deps: "guarded" }) ?? []).map((r) => [r.path, r] as const));
   for (const r of red) {
     const b = before.get(r.path);
     const fresh = b?.result === "fail" ? r.ids.filter((i) => !b.ids.includes(i)) : r.ids;
-    if (b?.result === "fail" && (fresh.length === 0 || b.ids.length === 0)) continue;
+    if (b?.result === "fail" && b.ids.length > 0 && fresh.length === 0) continue; // it already failed the same tests before the change
     const which = `${r.path}${fresh.length ? ` (${fresh.slice(0, 3).join(", ")}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ""})` : ""}`;
     if (!o.changed.includes(r.path)) notes.push(`${INTENDED_CHANGE}: ${which} fails on the change when the files that decide how the tests run are the base commit's`);
     else if (taskAsksFor(ctx, r.path, o.task, o.accept)) notes.push(`the base commit's copy of ${which} fails on the change, and the task asks for the new behavior (disclosed, does not cap)`);

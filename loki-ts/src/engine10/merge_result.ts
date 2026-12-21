@@ -21,9 +21,13 @@ export interface MergeCheck {
   /** What the checks said on the merged tree. void: the target moved while they ran. */
   result: "pass" | "fail" | "not_run" | "void";
   checks: string[];
+  /** The target could not be fetched, so this is the target as this repository last saw it. */
+  not_refreshed?: true;
   /** What this answer is good for, in words. */
   valid_for: string;
 }
+/** The target's own new and changed test files run one by one; past this many only a full suite covers them. */
+const THEIRS_MAX = 50;
 const short = (sha: string | null): string => (sha ?? "unknown").slice(0, 12);
 const nameOf = (ref: string): string => ref.replace(/^origin\//, "");
 const tipOf = (repoDir: string, ref: string): string | null => {
@@ -43,10 +47,10 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   const target = mergeTargetOf(intake);
   if (target === null) return null;
   const shown = nameOf(target).replace(/^refs\/heads\//, "");
-  if (run) fetchTarget(ctx.repoDir, target);
+  const refreshed = run && target.startsWith("origin/") ? fetchTarget(ctx.repoDir, target) : null;
   const ms = mergeState(ctx.repoDir, head, target);
   const valid_for = `head ${short(head)} merged with ${shown} at ${short(ms.target_sha)}: a later commit on the head, or a moved ${shown}, voids it`;
-  const check: MergeCheck = { head, target: shown, target_sha: ms.target_sha, state: ms.state === false ? "conflict" : ms.state === "unknown" ? "unknown" : ms.behind === 0 ? "same" : "clean", result: "not_run", checks: [], valid_for };
+  const check: MergeCheck = { head, target: shown, target_sha: ms.target_sha, state: ms.state === false ? "conflict" : ms.state === "unknown" ? "unknown" : ms.behind === 0 ? "same" : "clean", result: "not_run", checks: [], valid_for, ...(refreshed === false ? { not_refreshed: true as const } : {}) };
   if (check.state === "conflict") {
     check.conflicts = ms.conflicts;
     return { check, notes: intake?.["pr_base"] ? [] : [mergeHoldNote({ ...ms, target: shown })] }; // with a recorded target sealPrScope says it
@@ -70,7 +74,8 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
     return runner ? [{ runner, path }] : [];
   });
   const suites = fullSuiteSpecs(ctx.repoDir, map.runners).filter((s) => own.includes(s.name));
-  const got = await runOnTree(ctx, signal, { rev: commit, tests: [...tests, ...theirs], suites, deps: "guarded", changed: moved });
+  const left = suites.length > 0 ? 0 : Math.max(0, theirs.length - THEIRS_MAX); // a full suite runs them all
+  const got = await runOnTree(ctx, signal, { rev: commit, tests: [...tests, ...theirs.slice(0, THEIRS_MAX)], suites, deps: "guarded", changed: moved });
   check.checks = (got ?? []).map((r) => r.name);
   const at = `the merge of this change (${short(head)}) with ${shown} at ${short(ms.target_sha)}`;
   const red = (got ?? []).filter((r) => r.result === "fail");
@@ -80,5 +85,6 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   if (now !== ms.target_sha) return { check: { ...check, result: "void" }, notes: [`merge result: ${shown} moved from ${short(ms.target_sha)} to ${short(now)} while Loki checked the merge, so this label is void: run it again`] };
   if (red.length > 0) return { check: { ...check, result: "fail" }, notes: red.map((r) => `merge result: ${r.name}${r.ids.length ? ` (${r.ids.slice(0, 3).join(", ")}${r.ids.length > 3 ? ` and ${r.ids.length - 3} more` : ""})` : ""} fails on ${at}, and the change passes by itself`) };
   if (got === null || got.length === 0 || silent.length > 0) return { check, notes: [`merge result: ${silent.length ? `${silent.slice(0, 5).map((r) => r.name).join(", ")} did not run` : "no check ran"} on ${at}, so nothing shows that it holds there`] };
+  if (left > 0) return { check, notes: [`merge result: ${left} test file(s) that ${shown} gained or changed since the run started were not run on ${at}, so nothing shows that it holds there`] };
   return { check: { ...check, result: "pass" }, notes: [] };
 }

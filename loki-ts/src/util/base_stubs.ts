@@ -116,7 +116,9 @@ function jsStub(f: ChangedSource): Stub | null {
   }
   const again = head.again.filter((s) => !base.again.includes(s));
   if (names.length + again.length === 0) return null;
-  const text = `// @ts-nocheck\n${f.base ?? ""}\nconst ${JS_VALUE} = Object.freeze({ lokiStub: true });\n${[...again, ...lines].join("\n")}\n`;
+  const own = f.base ?? "";
+  const start = own.startsWith("#!") ? own.indexOf("\n") + 1 : 0; // a program's first line stays first
+  const text = `${own.slice(0, start)}// @ts-nocheck\n${own.slice(start)}\nconst ${JS_VALUE} = Object.freeze({ lokiStub: true });\n${[...again, ...lines].join("\n")}\n`;
   return { path: f.path, text, names };
 }
 

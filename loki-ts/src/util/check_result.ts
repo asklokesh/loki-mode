@@ -2151,12 +2151,12 @@ export function assertionFailure(runner: string, output: string, reported: Repor
 /** Why a test failed on the base commit (#890). assertion: it compared a value and the value was wrong. missing name: something it calls, imports or reads is not
  *  there. timeout: it did not end. crash: anything else (an error the code threw, a process that died, a build that failed). */
 export type FailureClass = "assertion" | "missing name" | "crash" | "timeout";
-const MISSING_NAME_RE = /\bis not a (?:function|constructor)\b|\bis not defined\b|does not provide an export named|[Ee]xport named '[^']+' not found|is not exported (?:by|from)|Cannot find (?:module|package)|Failed to resolve import|Failed to load url|cannot import name|No module named|has no attribute '|\bundefined: \w|cannot find (?:function|value|type|symbol|method)|\bundefined \(type .* has no field or method|cannot read propert(?:y|ies) of undefined/i;
+const MISSING_NAME_RE = /\bis not a (?:function|constructor)\b|\bis not defined\b|does not provide an export named|[Ee]xport named '[^']+' not found|is not exported (?:by|from)|Cannot find (?:module|package)|Failed to resolve import|Failed to load url|cannot import name|No module named|has no attribute '|\bundefined: \w|cannot find (?:function|value|type|symbol|method)|\bundefined \(type .* has no field or method/i;
 /** The class of one failure's text: a report's message, or a whole run whose runner is not read by assertionFailure. */
 export function failureClassOf(text: string): FailureClass {
   const t = stripAnsi(text);
   if (MISSING_NAME_RE.test(t)) return "missing name";
-  if (/\btimed out\b|\btimeout\b(?! must)|exceeded timeout/i.test(t)) return "timeout";
+  if (/\btest timed out\b|exceeded timeout of|\bTimeoutError\b|^E?\s*Failed: Timeout/im.test(t)) return "timeout";
   return /\bAssertionError\b|\bERR_ASSERTION\b|^E?\s*assert\b|\bexpect(?:ed)?\b|_test\.go:\d+: |DID NOT RAISE|assertion .* failed/im.test(t) ? "assertion" : "crash";
 }
 /** The class of one test file's run on the base commit. `status` null: the run was stopped by its time limit or never started. */
