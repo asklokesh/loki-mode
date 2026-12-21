@@ -891,6 +891,8 @@ fg_set() { # fg_set <file> <languages json> <problem path>
 fg_set "$FG/set/s.json" '["typescript"]' problem.md
 fg_set "$FG/set/nolang.json" '[]' problem.md
 fg_set "$FG/set/hidprob.json" '["typescript"]' hidden/calc.hidden.test.ts
+sed -i.bak 's|"hidden_dir":"hidden",||' "$FG/set/hidprob.json"; rm -f "$FG/set/hidprob.json.bak"
+fg_set "$FG/set/hiddir.json" '["typescript"]' hidden/extra.md
 fg_run() { # fg_run <name> [args...]: the foreign command with the stub, results under $FG/out/<name>
     local n="$1"; shift
     TMPDIR="$T" H2H_NO_AUTH_LINK=1 FAKE_DOCKER_LOG="$FG/docker.log" FAKE_DOCKER_TESTBED="$FG/testbed" FAKE_DOCKER_HOME="$FG/home" \
@@ -921,7 +923,9 @@ check "foreign: a set file that does not state its languages is refused" grep -q
 fg_run hidpatch --set "$FG/set/s.json" --task t1 --patch "$FG/hidden-touch.patch" --repo "$FG/repo" --sessions stub
 check "foreign: a patch that touches a hidden test path is refused" grep -q 'touches hidden test path' "$FG/hidpatch.log"
 fg_run hidprob --set "$FG/set/hidprob.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions stub
-check "foreign: a problem statement that is a hidden test is refused" grep -q 'hidden test' "$FG/hidprob.log"
+check "foreign: a problem statement that is a hidden test is refused" grep -q 'is a hidden test path' "$FG/hidprob.log"
+fg_run hiddir --set "$FG/set/hiddir.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a problem statement inside the hidden test directory is refused" grep -q 'inside the hidden test directory' "$FG/hiddir.log"
 # Every open the harness makes is audited: none may be a hidden path (the set's own hidden directory included).
 H2H_NO_AUTH_LINK=1 python3 -I - "$ROOT" "$FG" <<'AUDITPY' > "$FG/audit.out" 2>&1
 import os, sys
