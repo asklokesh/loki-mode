@@ -737,7 +737,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const sv3 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", firstError: "boom", firstErrorTest: "a`b](http://y)\n# c" })), sv4 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", firstErrorTest: "t", removedName: "x" }));
   expect("E8 a saved result's first error is cleaned again and a name that is not one is dropped; a result that is not NOT PROVEN never shows one; explain prints it", sv?.firstError === "ab # c" && sv?.notInstalled === undefined && sv2?.notInstalled === undefined && !vp.checkRunFor(sv2!).output.summary.includes("boom") && vp.explainLines(sv!).includes("from the end of the output: ab # c") && sv3?.firstErrorTest === "ab](http://y) # c" && vp.explainLines(sv3!).includes("first error, in ab](http://y) # c: boom") && sv4?.firstErrorTest === undefined && sv4?.removedName === undefined, JSON.stringify([sv, sv2]));
 }
-// LABEL VERSION 2 (#939): the base-test route. A report beside the result: the verdict and the exit code are the ones the same pull request gets without it.
+// LABEL VERSION 2 (#939): the base commit's own tests. A report beside the result: the verdict and the exit code are the ones the same pull request gets without it.
 // Planted fault: in verify_pr.ts later.baseTests, `const steady = turned;`: the V2c leg fails.
 {
   const base = { ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' };

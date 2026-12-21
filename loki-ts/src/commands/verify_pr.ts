@@ -1056,7 +1056,7 @@ export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): Verify
   return { ...r, durations: { ...r.durations, total_s: Math.round((Date.now() - t0) / 100) / 10 } };
 }
 
-/** The base-test route, set by judgePrSteps once both trees can be run. */
+/** The route through the base commit's tests, set by judgePrSteps once both trees can be run. */
 interface Later {
   baseTests?: (v1: VerifyPrResult) => LabelV2Reading;
 }
@@ -1343,7 +1343,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     return { ...res, verdict: "TESTED", reasons: [first, TESTED_TEXT, ...look], ...(unjudged.length ? { suiteUnjudged: true as const } : {}) };
   };
 
-  /** The base-test route (#939): a test the base commit already has and the pull request leaves alone is proof its author did not write. Its own rules are the
+  /** The route through the base commit's own tests (#939): a test the base commit already has and the pull request leaves alone is proof its author did not write. Its own rules are the
    *  issue's check's: base test files, base dependencies, no protected file, no link, green suites and a green merge. */
   later.baseTests = (v1) => {
     const said = res.notes.length;
