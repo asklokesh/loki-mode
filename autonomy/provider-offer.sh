@@ -81,7 +81,7 @@ detect_any_provider() {
 }
 
 # sdk_binary_present: true (0) when an executable Claude Agent SDK platform binary exists
-# in an installed node_modules. Shared by detect_bundled_sdk_provider and
+# in an installed node_modules, or when it is fetched on first use and npm is there to fetch it. Shared by detect_bundled_sdk_provider and
 # loki_requirements_json.
 sdk_binary_present() {
     # Search the node_modules trees Loki is actually installed into. The root is
@@ -119,6 +119,10 @@ sdk_binary_present() {
             "$_po_root/.."
             "$_po_root/../.."
         )
+        # The copy fetched on first use (loki-ts/src/runner/agent_fetch.ts agentSdkHome): one folder per pinned version under the user's home.
+        local _po_ver
+        _po_ver="$(sed -n 's/.*"@anthropic-ai\/claude-agent-sdk": *"\([^"]*\)".*/\1/p' "$_po_root/loki-ts/data/agent-sdk/package.json" 2>/dev/null | head -n 1)"
+        _po_search+=("${HOME:-$(cd ~ 2>/dev/null && pwd)}/.loki/agent-sdk/${_po_ver:-unpinned}/node_modules")
     fi
     local _nm
     for _nm in ${_po_search+"${_po_search[@]}"}; do
@@ -130,6 +134,8 @@ sdk_binary_present() {
             shift
         done
     done
+    # Not installed: the API-key path fetches it on first use when npm is there to fetch it (agent_fetch.ts). The test seam stays authoritative.
+    [ -z "${LOKI_SDK_NODE_MODULES:-}" ] && command -v npm >/dev/null 2>&1 && return 0
     return 1
 }
 

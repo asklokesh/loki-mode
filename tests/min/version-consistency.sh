@@ -46,9 +46,9 @@ n="$(grep -c -F "\"$VERSION_NOW\"" loki-ts/dist/loki.js)"
 
 # The Agent SDK pin: both package.json files name one version, and SDK_BUNDLED_CLAUDE_CODE (advisor probing on the
 # SDK route, runner/providers.ts) equals that SDK's claudeCodeVersion, so a bump that forgets the constant fails here.
-sdk_root="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["optionalDependencies"]["@anthropic-ai/claude-agent-sdk"])' package.json)"
+sdk_root="$(python3 -c 'import json,sys; o=json.load(open(sys.argv[1]))["optionalDependencies"]; print(" ".join(sorted(set(o.values()))))' loki-ts/data/agent-sdk/package.json)" # the fetch pin (#901): the root package.json no longer carries the SDK
 sdk_ts="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["dependencies"]["@anthropic-ai/claude-agent-sdk"])' loki-ts/package.json)"
-[ -n "$sdk_root" ] && [ "$sdk_root" = "$sdk_ts" ] && ok "both package.json files pin claude-agent-sdk $sdk_root" || bad "claude-agent-sdk pins differ: package.json $sdk_root, loki-ts/package.json $sdk_ts"
+[ -n "$sdk_root" ] && [ "$sdk_root" = "$sdk_ts" ] && ok "the fetch pin and loki-ts/package.json pin claude-agent-sdk $sdk_root" || bad "claude-agent-sdk pins differ: loki-ts/data/agent-sdk/package.json '$sdk_root', loki-ts/package.json $sdk_ts"
 sdk_meta="loki-ts/node_modules/@anthropic-ai/claude-agent-sdk/package.json"
 if [ -f "$sdk_meta" ]; then
     sdk_inst="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["version"], d["claudeCodeVersion"])' "$sdk_meta")"
@@ -64,8 +64,10 @@ expect docker/Dockerfile "@anthropic-ai/claude-agent-sdk@$sdk_ts " 1
 expect docker/Dockerfile "@anthropic-ai/sdk@$sdk_api " 1
 expect loki-ts/bun.lock "\"@anthropic-ai/claude-agent-sdk@$sdk_ts\"" 1
 expect loki-ts/bun.lock "\"@anthropic-ai/sdk@$sdk_api\"" 1
-lock_pair="$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["packages"]; print(p["node_modules/@anthropic-ai/claude-agent-sdk"]["version"], p["node_modules/@anthropic-ai/sdk"]["version"])' package-lock.json)"
-[ "$lock_pair" = "$sdk_ts $sdk_api" ] && ok "package-lock.json resolves claude-agent-sdk $sdk_ts and sdk $sdk_api" || bad "package-lock.json resolves '$lock_pair', want '$sdk_ts $sdk_api'"
+lock_pair="$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["packages"]; print(" ".join(sorted(set(v["version"] for k,v in p.items() if "claude-agent-sdk-" in k))))' loki-ts/data/agent-sdk/package-lock.json)"
+[ "$lock_pair" = "$sdk_ts" ] && ok "the fetch lock resolves every platform binary at claude-agent-sdk $sdk_ts" || bad "the fetch lock resolves '$lock_pair', want '$sdk_ts'"
+root_sdk="$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["packages"]; print(" ".join(k for k in p if "claude-agent-sdk" in k))' package-lock.json)"
+[ -z "$root_sdk" ] && ok "package-lock.json carries no claude-agent-sdk package (the binary is fetched on first use)" || bad "package-lock.json carries $root_sdk"
 
 # The freshness guard (scripts/dep-inventory.py --sdk-freshness, run it locally; no workflow runs it) is offline-testable:
 # its self-test covers the grace, the dist-tag latest bound and the bundled Claude Code pin.
@@ -80,14 +82,14 @@ bash tests/test-plugin-json-current.sh >"$T/pj.out" 2>&1 && ok "tests/test-plugi
 # cells fail); set one pin to 0.3.330 (the agreement cell fails).
 rm8_pins="$(python3 -c '
 import json,re,sys
-a=json.load(open("package.json"))["optionalDependencies"]["@anthropic-ai/claude-agent-sdk"]
+a=json.load(open("loki-ts/data/agent-sdk/package.json"))["optionalDependencies"]["@anthropic-ai/claude-agent-sdk-darwin-arm64"]
 b=json.load(open("loki-ts/package.json"))["dependencies"]["@anthropic-ai/claude-agent-sdk"]
-c=json.load(open("package-lock.json"))["packages"]["node_modules/@anthropic-ai/claude-agent-sdk"]["version"]
+c=json.load(open("loki-ts/data/agent-sdk/package-lock.json"))["packages"]["node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64"]["version"]
 d=re.search(r"\"@anthropic-ai/claude-agent-sdk@([0-9.]+)\"", open("loki-ts/bun.lock").read()).group(1)
 print(a,b,c,d)')"
 rm8_floor="$(printf '%s\n%s\n' 0.3.336 "${rm8_pins%% *}" | sort -V | head -1)"
 set -- $rm8_pins
-[ "$#" = 4 ] && [ "$1" = "$2" ] && [ "$2" = "$3" ] && [ "$3" = "$4" ] && [ "$rm8_floor" = "0.3.336" ] && ok "RM8 both package.json pins and both lockfiles agree on claude-agent-sdk $1 (at least 0.3.336)" || bad "RM8 pins and lockfiles disagree or sit below 0.3.336: '$rm8_pins'"
+[ "$#" = 4 ] && [ "$1" = "$2" ] && [ "$2" = "$3" ] && [ "$3" = "$4" ] && [ "$rm8_floor" = "0.3.336" ] && ok "RM8 the fetch pin, loki-ts/package.json and both lockfiles agree on claude-agent-sdk $1 (at least 0.3.336)" || bad "RM8 pins and lockfiles disagree or sit below 0.3.336: '$rm8_pins'"
 cat >"$T/rm8-catalog.json" <<'JSON'
 {"providers":{"claude":{"cli_aliases":{"small":"claude-test-small"},"models":[{"id":"claude-test-small","alias":"small","tier":"development","context_window":200000}]}}}
 JSON

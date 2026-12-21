@@ -17,6 +17,7 @@ import { spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from "node:ch
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
+import { agentSdkHome, fetchAgentSdk, fetchedNodeModules, npmOnPath } from "../runner/agent_fetch.ts";
 import { commandExists, run } from "../util/shell.ts";
 import { findPython3, runInline } from "../util/python.ts";
 import { BOLD, CYAN, DIM, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
@@ -126,7 +127,7 @@ async function defaultVersion(cmd: string): Promise<string | null> {
 export function sdkSearchRoots(env: Record<string, string | undefined>, root: string = REPO_ROOT): string[] {
   const seam = env["LOKI_SDK_NODE_MODULES"];
   if (seam) return [seam];
-  return [resolve(root, "node_modules"), resolve(root, "loki-ts/node_modules"), resolve(root, ".."), resolve(root, "../..")];
+  return [resolve(root, "node_modules"), resolve(root, "loki-ts/node_modules"), resolve(root, ".."), resolve(root, "../.."), fetchedNodeModules(env, root)]; // the last: the copy fetched on first use (#901)
 }
 
 /** The first executable Agent SDK platform binary under the search roots, or null. */
@@ -164,13 +165,18 @@ export function sessionBinaryVersion(env: Record<string, string | undefined> = p
 export function sdkBinaryPresent(env: Record<string, string | undefined>, root: string = REPO_ROOT): boolean {
   return sdkBinaryPath(env, root) !== null;
 }
+/** The API-key path can run: its binary is installed, or it is fetched on first use and npm is there to fetch it (#901). A test seam that names the node_modules folder is
+ *  authoritative, so a fixture that holds no binary reads as not ready whatever the machine has. */
+export function sdkPathUsable(env: Record<string, string | undefined>, root: string = REPO_ROOT): boolean {
+  return sdkBinaryPresent(env, root) || (!env["LOKI_SDK_NODE_MODULES"] && npmOnPath(env));
+}
 
 /**
  * L034: `loki "<goal>"` can run claude on the bundled Agent SDK with no claude CLI: the engine10 invoker
  * is the SDK unless LOKI_E10_INVOKER=cli (engine10/session.ts), so this needs only the credentials and the
  * platform binary of the api-key-sdk path in the requirements table. Preflight and doctor share it.
  */
-export function claudeSdkReady(env: Record<string, string | undefined>, sdkBinary: () => boolean = () => sdkBinaryPresent(env)): boolean {
+export function claudeSdkReady(env: Record<string, string | undefined>, sdkBinary: () => boolean = () => sdkPathUsable(env)): boolean {
   if (env["LOKI_E10_INVOKER"] === "cli") return false;
   const creds = requirementById("sdk-credentials")?.target ?? [];
   return (Array.isArray(creds) ? creds : [creds]).some((k) => (env[k] ?? "").trim() !== "") && sdkBinary();
@@ -206,7 +212,7 @@ export async function evaluateRequirement(r: Requirement, d: EvalDeps = {}): Pro
     case "env_value":
       return targets.some((n) => (r.values ?? []).includes((env[n] ?? "").trim().toLowerCase())) ? ok : missing(`${targets.join(", ")} is not set to ${(r.values ?? []).join(" or ")}`);
     case "sdk_binary":
-      return (d.sdkBinary ? d.sdkBinary() : sdkBinaryPresent(env)) ? ok : missing("no runnable SDK platform binary found");
+      return (d.sdkBinary ? d.sdkBinary() : sdkPathUsable(env)) ? ok : missing("no SDK platform binary is installed and npm is not there to fetch it");
   }
 }
 
@@ -613,7 +619,7 @@ const claudeVersionImpl: { fn: ClaudeVersionProbe | null } = { fn: null };
 // manifest records it; there is no other source in the tree.
 export function bundledClaudeCodeVersion(): string | null {
   const rel = "node_modules/@anthropic-ai/claude-agent-sdk/manifest.json";
-  for (const base of [resolve(REPO_ROOT, "loki-ts"), REPO_ROOT]) {
+  for (const base of [resolve(REPO_ROOT, "loki-ts"), REPO_ROOT, agentSdkHome(process.env)]) {
     try {
       const v = JSON.parse(readFileSync(resolve(base, rel), "utf8"))?.version;
       if (typeof v === "string" && v !== "") return v;
@@ -1527,11 +1533,12 @@ export function bump(t: Tally, s: Status): void {
 
 function printHelp(): void {
   process.stdout.write(`${BOLD}loki doctor${NC} - Check system prerequisites\n\n`);
-  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--airgap] [--repo [--round-trip]]\n\n`);
+  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--fetch-agent] [--airgap] [--repo [--round-trip]]\n\n`);
   process.stdout.write(`Options:\n`);
   process.stdout.write(`  --json    Output machine-readable JSON (includes requirements grouped by execution path)\n`);
   process.stdout.write(`  --quiet   Text mode: print only FAIL and WARN rows plus the Summary footer (also -q); exit code and --json unchanged\n`);
   process.stdout.write(`  --requirements  Print requirements per execution path (required or optional, present or missing, one-line fix)\n`);
+  process.stdout.write(`  --fetch-agent  Download the Claude Agent SDK and its platform binary now (about 400 MB, once; the API-key path otherwise does it on first use)\n`);
   process.stdout.write(`  --fix     Apply safe fixes (dirs, config defaults); on a TTY offer the claude install and login (y/N); print commands for the rest\n`);
   process.stdout.write(`  --yes     With --fix: run the claude install and login without asking (also -y)\n`);
   // --airgap never reaches this handler: bin/loki routes it to the bash audit.
@@ -2239,12 +2246,14 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
       quiet = true;
     } else if (arg === "--requirements") {
       reqs = true;
+    } else if (arg === "--fetch-agent") {
+      try { await fetchAgentSdk(process.env); return 0; } catch (e) { process.stderr.write(`${(e as Error).message}\n`); return 1; }
     } else if (arg === "--help" || arg === "-h") {
       printHelp();
       return 0;
     } else {
       process.stderr.write(`${RED}Unknown option: ${arg}${NC}\n`);
-      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--airgap] [--repo [--round-trip]]\n`);
+      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--fetch-agent] [--airgap] [--repo [--round-trip]]\n`);
       return 1;
     }
   }

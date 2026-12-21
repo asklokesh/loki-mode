@@ -1212,8 +1212,8 @@ export function sdkQueryProvider(): ProviderInvoker {
         const stopSpec = process.env["LOKI_E10_STAGE"] ? parseStopChecks(process.env["LOKI_E10_STOP_CHECKS"]) : null; // read here, before the LOKI_E10_* strip applies to the child's env
         const bareCall = bareSessionCall(process.env), meter = bareCall && meterOn(process.env) ? createTurnMeter(Date.now()) : null, postHooks = postToolUseHooks({ bare: bareCall, trim: process.env["LOKI_E10_TRIM"] === "1", meter }); // BARE-SESSION: read before the strip, as stopSpec
         // L034: LOKI_SDK_NODE_MODULES (test seam, also read by doctor's sdkBinaryPresent) names the node_modules whose platform binary
-        // the SDK runs, so preflight, doctor and this invoker agree on one binary. Unset (production): the SDK resolves its own.
-        const sdkExe = process.env["LOKI_SDK_NODE_MODULES"] ? (await import("../commands/doctor.ts")).sdkBinaryPath(process.env) : null;
+        // the SDK runs, so preflight, doctor and this invoker agree on one binary. Unset (production): one installed beside Loki, else the fetched copy (agent_fetch.ts).
+        const sdkExe = await (await import("./agent_fetch.ts")).agentBinary(process.env); // #901: the seam's binary, one installed beside Loki, else the copy fetched once on first use
         const q = query({
           prompt: (process.env["LOKI_E10_STAGE"] || process.env["LOKI_PROJECT_SETTINGS"] !== "1") && !resumeId ? projectGuidance(call.cwd) + call.prompt : call.prompt, // #665, #668: the repository's instruction files, once, at the front of a fresh session's first prompt (a resumed session already holds them)
           options: {

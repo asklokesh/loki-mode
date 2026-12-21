@@ -81,9 +81,23 @@ A first task is ready when every required "All paths" item is present and at lea
 ### Execution paths
 
 - Claude Code CLI path: the default. `loki start` runs the `claude` binary you installed and logged in with `claude auth login`. `loki chat` (with the claude provider) and `loki edit` call the `claude` CLI directly.
-- Anthropic API-key path (Agent SDK, no `claude` CLI): `loki "<goal>"` needs only Anthropic credentials (for example `ANTHROPIC_API_KEY`), the bundled `@anthropic-ai/claude-agent-sdk` platform binary, and Bun. No `claude` CLI and no extra setting: the engine runs every session on the bundled SDK unless `LOKI_E10_INVOKER=cli`. `loki start ./prd.md` runs the same engine for a PRD of any size (one over 100000 bytes is handed over as its file, and the sessions read it from there). A provider CLI on PATH is still needed by `loki demo` and `loki quickstart` (their provider check runs before the run starts), and by the `--workspace` / `--deploy` front end. `--engine legacy` is refused in one line: the bash loop was removed.
+- Anthropic API-key path (Agent SDK, no `claude` CLI): `loki "<goal>"` needs only Anthropic credentials (for example `ANTHROPIC_API_KEY`), the `@anthropic-ai/claude-agent-sdk` package with its platform binary (not installed with Loki: fetched once on first use, see [The Agent SDK is fetched on first use](#the-agent-sdk-is-fetched-on-first-use)), and Bun. No `claude` CLI and no extra setting: the engine runs every session on the bundled SDK unless `LOKI_E10_INVOKER=cli`. `loki start ./prd.md` runs the same engine for a PRD of any size (one over 100000 bytes is handed over as its file, and the sessions read it from there). A provider CLI on PATH is still needed by `loki demo` and `loki quickstart` (their provider check runs before the run starts), and by the `--workspace` / `--deploy` front end. `--engine legacy` is refused in one line: the bash loop was removed.
 - opencode CLI path: `opencode` replaces the `claude` CLI for `loki start --provider opencode` and reaches any model, including OpenRouter (see [opencode with OpenRouter](#opencode-with-openrouter)). Loki never silently substitutes a different provider than the one requested.
 - Removed: codex, cline, aider and gemini. Selecting one exits 2 with one line naming claude and opencode.
+
+### The Agent SDK is fetched on first use
+
+Loki's default install carries neither the Claude Agent SDK nor its 391 MB platform binary; a packed global install is under 200 MB. The first time the API-key path needs the SDK, Loki runs `npm ci` over a pinned lock (`loki-ts/data/agent-sdk/package-lock.json`, every package by version and sha512, so npm refuses a tarball that does not match) into `~/.loki/agent-sdk/<version>/`, prints what it fetched and the binary's size, and uses that copy from then on. `loki doctor --fetch-agent` does the same on demand. With no network the path refuses with one line that says to run it again when connected; the Claude Code CLI path never needs the download. A source checkout, or an image that installed the SDK itself, uses that copy and fetches nothing.
+
+What the bundled SDK path does today, written before it stopped being bundled and unchanged by it (read from `loki-ts/src/runner/providers.ts` and `loki-ts/src/runner/sdk_invoker.ts`):
+
+- Runs every engine10 session of `loki "<goal>"` and `loki start` through the SDK's `query()` instead of the `claude` binary, unless `LOKI_E10_INVOKER=cli`.
+- Streams partial messages and hook events into the run's events, and resumes a session by its id.
+- Applies the permission policy, the disallowed tool list, the host command guard, the config fence and the OS sandbox settings the run asks for.
+- Sends the project's instruction files at the front of the prompt, a session title (so the SDK makes no title call), effort, a dollar budget, a fallback model and the model route environment.
+- Passes the OpenTelemetry and cache-lifetime settings through to the child session and keeps the Hub owner token out of it.
+- Answers the one-turn judge calls with no tools, no saved session, one turn, the thinking and effort the call names, and a dollar cap, and records their usage in the run's child ledger.
+- Takes credentials from `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` or an `ANTHROPIC_BASE_URL` gateway.
 
 ### Install methods
 
@@ -126,12 +140,12 @@ Loki drives the claude binary you installed and logged in.
 
 ### Anthropic API-key path (Agent SDK, no claude CLI)
 
-loki "<goal>" runs on the bundled Agent SDK over HTTPS with only a key; no claude CLI and no extra setting.
+loki "<goal>" runs on the Agent SDK over HTTPS with only a key; no claude CLI and no extra setting. The SDK is fetched once on first use.
 
 | Requirement | Level | Check | Fix |
 | --- | --- | --- | --- |
 | Anthropic credentials (API key, OAuth token, auth token or gateway URL) | required | one of `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` is set | export ANTHROPIC_API_KEY=<your key> |
-| Claude Agent SDK platform binary (optional npm dependency) | required | executable `@anthropic-ai/claude-agent-sdk-<platform>/claude` in an installed node_modules | reinstall without --no-optional: npm install -g loki-mode (the SDK is an optionalDependency) |
+| Claude Agent SDK and its platform binary (fetched once on first use, about 400 MB; needs npm and a network that first time) | required | executable `@anthropic-ai/claude-agent-sdk-<platform>/claude` in an installed node_modules or in `~/.loki/agent-sdk/<version>/node_modules`, or npm on PATH to fetch it | install npm, then run: loki doctor --fetch-agent |
 | Bun runtime (the SDK loop runs only on the Bun route) | required | `bun` on PATH, version 1.3 or newer | reinstall without --no-optional (npm bundles @oven/bun-*) or install from https://bun.sh |
 
 ### Other provider CLIs
@@ -146,7 +160,7 @@ opencode: replaces the claude CLI and reaches any model, including OpenRouter.
 
 | Missing | Effect |
 | --- | --- |
-| @anthropic-ai/claude-agent-sdk (or its platform binary) | The api-key-sdk path is unavailable and doctor reports it not ready. The claude-cli path and all other providers are unaffected. |
+| @anthropic-ai/claude-agent-sdk and its platform binary (fetched on first use, not installed with Loki) | The api-key-sdk path is unavailable until it is fetched: with no network it refuses in one line that says to run loki doctor --fetch-agent. The claude-cli path and all other providers are unaffected. |
 | @oven/bun-* (Bun) | bin/loki falls back to the bash CLI (slower). The api-key-sdk path is unavailable because the SDK loop runs only on Bun. |
 
 <!-- END GENERATED REQUIREMENTS -->
