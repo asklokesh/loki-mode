@@ -605,7 +605,7 @@ function jsonDuplicateKey(text) {
 }
 
 /** Top-level keys of a policies file: what engine.js, types.js and claude_permissions.js read, and the documented legacy sections. */
-const TOP_LEVEL_KEYS = ['autonomy', 'actions', 'rules', 'scope', 'approval_ttl_hours', 'pre_execution', 'pre_deployment', 'resource', 'data', 'approval_gates', 'claude_permissions', 'budgets'];
+const TOP_LEVEL_KEYS = ['autonomy', 'actions', 'rules', 'scope', 'approval_ttl_hours', 'pre_execution', 'pre_deployment', 'resource', 'data', 'approval_gates', 'claude_permissions', 'budgets', 'production'];
 
 /**
  * Lower-case (and trim) what names an action or a result, so "Merge" and
@@ -669,6 +669,72 @@ function structuralErrors(parsed) {
   if (p.scope !== undefined && (!p.scope || typeof p.scope !== 'object' || Array.isArray(p.scope))) errors.push('scope must be a map');
   if (p.approval_ttl_hours !== undefined && !(typeof p.approval_ttl_hours === 'number' && p.approval_ttl_hours > 0)) errors.push('approval_ttl_hours must be a positive number');
   if (p.budgets !== undefined) budgetErrors(p.budgets).forEach(function (e) { errors.push(e); });
+  if (p.production !== undefined) productionErrors(p.production).forEach(function (e) { errors.push(e); });
+  return errors;
+}
+
+// PRODUCTION (#1013, #1012, #1011). `production` names the deploy targets that are allowed (the allow list: a target or an environment that is not
+// listed is refused), the people who answer a held change, and the kinds of change that may merge without a reviewer. The deploy step
+// (loki-ts/src/ship) reads the block through production(). A block the engine cannot read is a structural error, so it denies every action.
+const PRODUCTION_KEYS = ['targets', 'approvers', 'merge_without_review'];
+const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'url', 'health_path', 'database', 'read_only_checks', 'errors'];
+const ENVIRONMENTS = ['preview', 'staging', 'production'];
+const TARGET_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const HOLD_CLASSES = ['production-data', 'sign-in', 'payments', 'personal-data', 'infrastructure', 'permissions'];
+const isMap = function (v) { return !!v && typeof v === 'object' && !Array.isArray(v); };
+const isText = function (v) { return typeof v === 'string' && v.trim() !== '' && v.length <= 300 && !/[\u0000-\u001f\u007f]/.test(v); };
+const isTextList = function (v) { return Array.isArray(v) && v.every(isText); };
+
+function unknownKeys(map, allowed, at) {
+  return Object.keys(map).filter(function (k) { return allowed.indexOf(k) === -1; }).map(function (k) { return at + '.' + k + ': unknown key (expected ' + allowed.join(', ') + ')'; });
+}
+
+/** One map of plain text values under a target: every key in `allowed`, every key of `needed` present. */
+function textMapErrors(map, allowed, needed, at) {
+  if (!isMap(map)) return [at + ' must be a map'];
+  const errors = unknownKeys(map, allowed, at);
+  needed.forEach(function (k) { if (map[k] === undefined) errors.push(at + '.' + k + ' is required'); });
+  allowed.forEach(function (k) { if (map[k] !== undefined && !isText(map[k]) && !(typeof map[k] === 'number' && map[k] >= 0)) errors.push(at + '.' + k + ' must be one line of text or a number'); });
+  return errors;
+}
+
+function targetErrors(t, at) {
+  if (!isMap(t)) return [at + ' must be a map'];
+  const errors = unknownKeys(t, TARGET_KEYS, at);
+  if (typeof t.name !== 'string' || !TARGET_NAME.test(t.name)) errors.push(at + '.name must be 1 to 40 of a-z 0-9 -');
+  if (!Array.isArray(t.environments) || t.environments.length === 0 || !t.environments.every(function (e) { return ENVIRONMENTS.indexOf(e) !== -1; })) errors.push(at + '.environments must list one or more of ' + ENVIRONMENTS.join(', '));
+  if (t.provider !== 'pipeline' && t.provider !== 'rehearsal') errors.push(at + '.provider must be pipeline or rehearsal');
+  if (t.pipeline !== undefined) textMapErrors(t.pipeline, ['workflow', 'ref', 'repo', 'watch_s', 'poll_s'], ['workflow'], at + '.pipeline').forEach(function (e) { errors.push(e); });
+  else if (t.provider === 'pipeline') errors.push(at + '.pipeline is required: it names the workflow file of your own pipeline');
+  if (t.url !== undefined) textMapErrors(t.url, ENVIRONMENTS, [], at + '.url').forEach(function (e) { errors.push(e); });
+  if (isMap(t.url)) ENVIRONMENTS.forEach(function (e) { if (t.url[e] !== undefined && !/^https?:\/\/[^\s/@]+(\/[^\s]*)?$/.test(t.url[e])) errors.push(at + '.url.' + e + ' must be an http or https address with no user name in it'); });
+  if (t.health_path !== undefined && !(isText(t.health_path) && t.health_path[0] === '/')) errors.push(at + '.health_path must start with /');
+  if (t.database !== undefined) textMapErrors(t.database, ['provider', 'project', 'database', 'role'], ['provider'], at + '.database').forEach(function (e) { errors.push(e); });
+  if (t.read_only_checks !== undefined && !isTextList(t.read_only_checks)) errors.push(at + '.read_only_checks must be a list of script paths');
+  if (t.errors !== undefined) textMapErrors(t.errors, ['url', 'field', 'window_s', 'max_new'], ['url', 'field'], at + '.errors').forEach(function (e) { errors.push(e); });
+  return errors;
+}
+
+function productionErrors(p) {
+  if (!isMap(p)) return ['production must be a map'];
+  const errors = unknownKeys(p, PRODUCTION_KEYS, 'production');
+  const names = {};
+  if (p.targets !== undefined && !Array.isArray(p.targets)) errors.push('production.targets must be a list');
+  (Array.isArray(p.targets) ? p.targets : []).forEach(function (t, i) {
+    targetErrors(t, 'production.targets[' + i + ']').forEach(function (e) { errors.push(e); });
+    if (t && names[t.name]) errors.push('production.targets[' + i + ']: the name ' + t.name + ' is used twice');
+    if (t) names[t.name] = true;
+  });
+  if (p.approvers !== undefined && !Array.isArray(p.approvers)) errors.push('production.approvers must be a list');
+  (Array.isArray(p.approvers) ? p.approvers : []).forEach(function (a, i) {
+    const at = 'production.approvers[' + i + ']';
+    if (!isMap(a)) { errors.push(at + ' must be a map'); return; }
+    unknownKeys(a, ['name', 'team', 'classes'], at).forEach(function (e) { errors.push(e); });
+    if (!isText(a.name)) errors.push(at + '.name must name one person');
+    if (a.team !== undefined && !isText(a.team)) errors.push(at + '.team must be one team name');
+    if (a.classes !== undefined && !(Array.isArray(a.classes) && a.classes.length > 0 && a.classes.every(function (c) { return HOLD_CLASSES.indexOf(c) !== -1; }))) errors.push(at + '.classes must list one or more of ' + HOLD_CLASSES.join(', '));
+  });
+  if (p.merge_without_review !== undefined && !isTextList(p.merge_without_review)) errors.push('production.merge_without_review must be a list of change categories');
   return errors;
 }
 
@@ -1136,6 +1202,15 @@ class PolicyEngine {
     const actions = policies.actions && typeof policies.actions === 'object' && !Array.isArray(policies.actions) ? policies.actions : {};
     const override = actions[action];
     const rules = (Array.isArray(policies.rules) ? policies.rules : []).concat(this._inheritedRules());
+    const unlisted = action === 'deploy' ? this._unlistedTarget(policies, context) : null;
+    if (unlisted) {
+      meta.named = true;
+      meta.rule = 'production.targets';
+      meta.scope = null;
+      meta.inputScope = this._resolveScope(policies, context, rules);
+      meta.requirements = [];
+      return { allowed: false, decision: Decision.DENY, reason: unlisted, requiresApproval: false, violations: [{ name: 'production.targets', action: 'deny', reason: unlisted }] };
+    }
     meta.named = override !== undefined || rules.some(function (r) { return r && r.action === action; })
       || (!namedOnly && policies.autonomy !== undefined);
     meta.inputScope = this._resolveScope(policies, context, rules);
@@ -1164,6 +1239,32 @@ class PolicyEngine {
     else if (!namedOnly && policies.autonomy !== undefined) meta.rule = 'autonomy';
     else if (meta.budgets) meta.rule = 'budgets';
     return null;
+  }
+
+  /** Why a deploy is not to a target on the allow list (production.targets), or null when it is or when no list is set. */
+  _unlistedTarget(policies, context) {
+    const list = policies.production && Array.isArray(policies.production.targets) ? policies.production.targets : null;
+    if (!list) return null;
+    const names = list.map(function (t) { return t.name; }).join(', ') || 'none';
+    if (typeof context.target !== 'string' || !context.target) return 'this deploy names no target, and .loki/policies.json lists the allowed ones (' + names + '); use: loki deploy to <environment> --target <name>';
+    const t = list.filter(function (x) { return x.name === context.target; })[0];
+    if (!t) return 'target ' + context.target + ' is not on the allow list in .loki/policies.json (allowed: ' + names + ')';
+    if (t.environments.indexOf(context.environment) === -1) return 'target ' + t.name + ' is not allowed in ' + String(context.environment || 'an unnamed environment') + ' (allowed: ' + t.environments.join(', ') + ')';
+    return null;
+  }
+
+  /**
+   * The production block and the team this repository belongs to, for the deploy step: { targets, approvers, merge_without_review, team }, or null when
+   * the policy file has none. Throws when the policy file cannot be read whole, so a broken file never reads as "nothing is set".
+   */
+  production() {
+    if (this.hasLoadErrors()) throw new Error(this._validationErrors.join('; '));
+    if (this._structuralErrors.length) throw new Error(this._structuralErrors.join('; '));
+    const p = this._policies ? (this._policies.policies || this._policies) : null;
+    if (!p || p.production === undefined) return null;
+    const list = function (v) { return Array.isArray(v) ? v : []; };
+    const team = p.scope && typeof p.scope.team === 'string' && p.scope.team.trim() ? p.scope.team.trim() : null;
+    return { targets: list(p.production.targets), approvers: list(p.production.approvers), merge_without_review: list(p.production.merge_without_review), team: team };
   }
 
   /**
