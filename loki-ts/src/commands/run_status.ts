@@ -1,5 +1,6 @@
 // CLI-MODERN-2: `loki status` on the Loki 10 engine. Reads only .loki/runs/<id>/events.jsonl (the
 // engine's own record), never STATUS.txt or any legacy state.
+import { decisionLine } from "../engine10/fix_in_run.ts";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/discover.ts";
@@ -118,7 +119,7 @@ export function pickRun(root: string, _nowMs: number): { id: string; events: Eve
   return null;
 }
 
-export function render(s: ModernStatus, r: RunResult | null = null, toProve: readonly { line: string; status?: string }[] = []): string {
+export function render(s: ModernStatus, r: RunResult | null = null, toProve: readonly { line: string; status?: string }[] = [], decided: readonly string[] = []): string {
   const cost = s.cost_usd === null ? "cost not measured" : `$${s.cost_usd.toFixed(2)}`;
   const lines = [
     r ? `Loki 10 run ${s.run_id}: ${labelOf(r.label).words}` : `Loki 10 run ${s.run_id}: ${s.state}${s.outcome !== null && s.outcome !== s.state && /^[A-Z_]+$/.test(s.outcome) ? ` (${s.outcome})` : ""}${s.stage ? `, ${s.stage}` : ""}`,
@@ -129,6 +130,7 @@ export function render(s: ModernStatus, r: RunResult | null = null, toProve: rea
   if (!r && s.last_event_seq !== null && s.last_event_ago_s !== null) lines.push(`  last event ${s.last_event_ago_s}s ago (seq ${s.last_event_seq})`);
   if (!r && s.blockers.length) lines.push(`  Blockers: ${s.blockers.join("; ")}`);
   if (toProve.length) lines.push("  To prove:", ...toProve.map((l) => `    ${l.status === "met" ? "proven" : l.status === "unmet" ? "not met" : "open"}  ${plainLine(l.line, 300)}`));
+  if (decided.length) lines.push("  Decisions:", ...decided.map((l) => `    ${plainLine(l, 300)}`));
   if (s.control_plane_url) lines.push(`  Control Plane: ${s.control_plane_url}`);
   if (s.control_plane_run_url) lines.push(`  Control Plane run: ${s.control_plane_run_url}`);
   return lines.join("\n");
@@ -139,6 +141,8 @@ export function toProveOf(events: readonly EventEnvelope[]): { line: string; sta
   const at = (st: string): Record<string, unknown> | undefined => events.findLast((e) => e.type === "stage.completed" && e.stage === st)?.data, rows = at("seal")?.["issue_acceptance"];
   return Array.isArray(rows) && rows.length ? (rows as { line?: unknown; status?: unknown }[]).map((x) => ({ line: String(x.line ?? ""), status: String(x.status ?? "") })) : issueAcceptanceOf(at("intake")).map((line) => ({ line }));
 }
+/** What the run did after each check that did not pass, and each move to a stronger model, one line each: the newest ones. */
+export const decisionsOf = (events: readonly EventEnvelope[], max = 12): string[] => events.flatMap((e) => decisionLine(e) ?? []).slice(-max);
 const CONTROL_DEFAULT_PORT = 47821; // mirrors commands/control.ts DEFAULT_PORT (and its LOKI_CONTROL_DEFAULT_PORT test knob, below)
 
 /** Fallback when instance.json is missing or stale (a CP started outside `loki control serve`): probe the configured loopback port and accept it only if /health says loki-control. */
@@ -153,7 +157,7 @@ async function probeConfiguredControl(env: NodeJS.ProcessEnv): Promise<string | 
   } catch { return null; }
 }
 
-export interface FollowLine { type: "stage" | "test" | "cost" | "run"; seq: number; ts: string; text: string; json: Record<string, unknown> }
+export interface FollowLine { type: "stage" | "test" | "cost" | "next" | "run"; seq: number; ts: string; text: string; json: Record<string, unknown> }
 
 /** Pure: the follow line for one event, or null for event types follow does not show. cost carries usd_so_far, the sum of measured cost events up to and including this one. */
 export function followLine(e: EventEnvelope, usdSoFar: number): FollowLine | null {
@@ -170,6 +174,8 @@ export function followLine(e: EventEnvelope, usdSoFar: number): FollowLine | nul
     const usd = typeof e.data.usd === "number" ? e.data.usd : null;
     return { type: "cost", ...base, text: usd === null ? `cost not measured, $${usdSoFar.toFixed(2)} so far` : `cost +$${usd.toFixed(2)}, $${usdSoFar.toFixed(2)} so far`, json: { type: "cost", ...base, usd, usd_so_far: usdSoFar } };
   }
+  const next = decisionLine(e);
+  if (next) return { type: "next", ...base, text: next, json: { type: "next", ...base, event: e.type, ...e.data } };
   if (e.type === "run.completed") {
     const verdict = typeof e.data.verdict === "string" ? e.data.verdict : "completed";
     return { type: "run", ...base, text: `run completed: ${verdict}`, json: { type: "run", ...base, verdict } };
@@ -217,7 +223,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     else if (a === "--follow") follow = true;
     else if (!a.startsWith("-") && wanted === null) wanted = a;
     else if (!a.startsWith("-")) { process.stderr.write(`loki status: too many arguments: expected one run id\n${usage}`); return 1; }
-    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Shows the current or latest Loki 10 run.\n  --follow  Print one line per event (stage, test, cost) until the run ends; Ctrl-C detaches and never stops the run.\n`); return 0; }
+    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Shows the current or latest Loki 10 run.\n  --follow  Print one line per event (stage, test, cost, what next) until the run ends; Ctrl-C detaches and never stops the run.\n`); return 0; }
     else { process.stderr.write(`loki status: unknown flag ${a}\n${usage}`); return 1; }
   }
   const repoDir = env.LOKI_E10_REPO_DIR ?? process.cwd();
@@ -260,7 +266,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     } catch { return []; }
   })();
   const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
-  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result, toProveOf(hit.events))}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${await otherFolders(repoDir)}`);
+  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result, toProveOf(hit.events), decisionsOf(hit.events))}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${await otherFolders(repoDir)}`);
   return 0;
 }
 

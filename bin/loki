@@ -288,14 +288,16 @@ esac
 
 # Optional cheaper-model preference. Stripped for every command so the engine
 # never sees an unknown flag, including a bare `loki "<task>" --cost-first`.
-# Off unless the flag or --haiku is passed. The hard cap (--max-cost,
+# It starts the build on Haiku and moves up when work stalls (LOKI_ROUTER=auto). An explicit
+# LOKI_ROUTER wins. The hard cap (--max-cost,
 # budgets.per_run) is unchanged.
 _cf_has=0
 for _cf_a in "$@"; do
     case "$_cf_a" in --cost-first) _cf_has=1 ;; esac
 done
 if [ "$_cf_has" = "1" ]; then
-    export LOKI_COST_FIRST=1
+    : "${LOKI_ROUTER:=auto}"
+    export LOKI_ROUTER
     _cf_out=()
     for _cf_a in "$@"; do
         [ "$_cf_a" = "--cost-first" ] || _cf_out+=("$_cf_a")
@@ -323,7 +325,7 @@ esac
 
 # --haiku opts implement and fix onto haiku (LOKI_ROUTER=auto plus the lean levers).
 # The default model stays the provider default, the same one a raw claude
-# session uses. A failed check climbs to sonnet (the router ladder, runner/router/unit_model.ts).
+# session uses. Work that stalls moves to sonnet, then opus (the model policy, runner/router/policy.ts).
 # Explicit env wins. Stripped so neither engine treats it as an unknown flag.
 _hk_has=0
 for _hk_a in "$@"; do
@@ -331,15 +333,14 @@ for _hk_a in "$@"; do
 done
 if [ "$_hk_has" = "1" ]; then
     case "${LOKI_ROUTER:-auto}" in
-        auto|AUTO|Auto) ;;
+        auto|AUTO|Auto|1|on|ON|true|TRUE) ;;
         *) echo "--haiku: LOKI_ROUTER=${LOKI_ROUTER} is already set and wins; the auto preset is not applied" >&2 ;;
     esac
     : "${LOKI_ROUTER:=auto}"
     : "${LOKI_E10_TRIM:=1}"
     : "${LOKI_E10_SMALL_NO_RUNNER:=1}"
     : "${LOKI_E10_SMALL_MAX_CHARS:=1200}"
-    : "${LOKI_COST_FIRST:=1}"
-    export LOKI_ROUTER LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS LOKI_COST_FIRST
+    export LOKI_ROUTER LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS
     _hk_out=()
     for _hk_a in "$@"; do
         [ "$_hk_a" = "--haiku" ] || _hk_out+=("$_hk_a")
@@ -795,7 +796,7 @@ if [ -f "$REPO_ROOT/autonomy/route.sh" ]; then
         if [ "$R_E10" = "1" ] && [ -n "${R_E10_CAP_S:-}" ]; then export LOKI_E10_CAP_S="$R_E10_CAP_S"; fi
         if [ "$R_E10" = "1" ] && [ -n "${R_DEADLINE_S:-}" ]; then export LOKI_RUN_DEADLINE_S="$R_DEADLINE_S"; fi # --max-time
         if [ "$R_E10" = "1" ] && [ -n "${R_VERIFY_MAX_S:-}" ]; then export LOKI_E10_VERIFY_MAX_S="$R_VERIFY_MAX_S"; fi # --verify-max-time
-        if [ "$R_E10" = "1" ] && [ "${R_COST:-}" = "lean" ]; then # --cost lean: the --haiku levers without LOKI_COST_FIRST; an explicit env value wins
+        if [ "$R_E10" = "1" ] && [ "${R_COST:-}" = "lean" ]; then # --cost lean: the --haiku levers; an explicit env value wins
             : "${LOKI_ROUTER:=auto}"; : "${LOKI_E10_TRIM:=1}"; : "${LOKI_E10_SMALL_NO_RUNNER:=1}"; : "${LOKI_E10_SMALL_MAX_CHARS:=1200}"
             export LOKI_ROUTER LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS LOKI_COST_PROFILE=lean
         fi

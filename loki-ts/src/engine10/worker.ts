@@ -9,6 +9,7 @@ import { capMeter, type BudgetCrossing } from "../e10ext/budget_cap.ts";
 import { resizeCap } from "../util/run_cap.ts"; import { loadProjectApi } from "../project_model/resolve.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 import { FLOW, runMachine } from "./machine.ts";
 import { withFailover, type FailoverRecord } from "../runner/provider_failover.ts";
+import { MODEL_POLICY_ENV } from "../runner/router/policy.ts";
 import { cancelSessions, createSessionRunner, resolveModel, type EmitFn } from "./session.ts";
 import { RealTestMapProvider } from "./testmap.ts";
 import { budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, type EventType, type RunContext, type StageName } from "./types.ts";
@@ -82,6 +83,11 @@ export async function main(args: string[]): Promise<number> {
       clock: { now: () => Date.now() },
       outputs: () => ({}), // replaced by the machine
     };
+    if (process.env.LOKI_E10_RESUME === "1") { // a run that goes on keeps the model policy it started under
+      const policy = readEvents(join(repoDir, eventsRelPath(runId))).find((e) => e.type === "run.started")?.data["model_policy"];
+      if (policy) process.env[MODEL_POLICY_ENV] = JSON.stringify(policy);
+      else delete process.env[MODEL_POLICY_ENV];
+    }
     // Rule of Two: pr is never loaded here; the supervisor runs it after this process exits.
     const resize = deep || !Number.isFinite(ctx.capS) ? undefined : (): number => resizeCap(ctx.runDir, loadProjectApi(repoDir), !(Number(parseCapUsd(process.env.LOKI_E10_MAX_COST_USD)) > 0), Number(process.env.LOKI_E10_CAP_FIXED_S) || undefined); // FC-21b: one resize after plan||wall; the machine never shrinks the cap
     let flow = FLOW.filter((s) => s !== "pr"), restored: Partial<Record<StageName, Record<string, unknown>>> | undefined;

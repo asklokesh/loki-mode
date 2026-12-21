@@ -161,7 +161,7 @@ export function judgeModel(env: NodeJS.ProcessEnv = process.env, floor?: string)
   return resolveLabelModel(FAMILIES[r]!);
 }
 export interface JudgeCtx { runDir: string; repoDir: string; stage?: string; emit?(type: string, stage: string | null, data: Record<string, unknown>): void }
-export interface JudgeAsk<T> { question: string; evidence: string[]; schema: (v: unknown) => T | null; tier?: string; key: string; maxTokens?: number; timeoutMs?: number; eventData?: (v: T) => Record<string, unknown> }
+export interface JudgeAsk<T> { question: string; evidence: string[]; schema: (v: unknown) => T | null; tier?: string; model?: string /* the model policy's own pick for this question, in place of judgeModel's */; key: string; maxTokens?: number; timeoutMs?: number; eventData?: (v: T) => Record<string, unknown> }
 export interface JudgeRecord { key: string; model: string; outcome: string; usd: number | null; tokens: number | null; used: "model" | "rule"; ask?: string; answer?: unknown } // ask: sha256 of the model, the prompt and the tree (null tree: absent); answer: the parsed JSON a model answer was checked from
 /** The tree a judge question is asked over: HEAD and every working-tree change against it (anti_loop.ts treeFingerprint), or null (no git tree, or unreadable). */
 function judgeTree(repoDir: string): string | null {
@@ -195,7 +195,7 @@ function ledgerTokens(lokiDir: string, phase: string, from: number): number | nu
 export async function judge<T>(ctx: JudgeCtx, ask: JudgeAsk<T>, env: NodeJS.ProcessEnv = process.env): Promise<T | null> {
   try {
     if (judgeOff(env)) return null;
-    const model = judgeModel(env, ask.tier);
+    const model = ask.model ?? judgeModel(env, ask.tier);
     if (!model) return null;
     const prior = readJudgments(ctx.runDir);
     const file = join(ctx.runDir, JUDGE_FILE), slot = (r: JudgeRecord): void => { try { mkdirSync(ctx.runDir, { recursive: true }); appendFileSync(file, `${JSON.stringify(r)}\n`, "utf8"); } catch { /* best effort */ } };

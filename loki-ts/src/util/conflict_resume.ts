@@ -196,7 +196,7 @@ export const EMPTY_DONE_CORRECTION = EMPTY_DONE_HEAD + FINISH_LINE;
 const CHALLENGE_STEP =
   "A task's example code can encode the current, wrong behaviour (expected lines commented out, or asserting today's output), so passing it is not evidence. Reproduce the problem the task's prose describes with a check of the behaviour it asks for. If that check fails on the current code, make the change and finish with LOKI_DONE. Only if the described behaviour already holds, finish with LOKI_ALREADY_DONE: <file:line evidence of that behaviour>. ";
 export const ALREADY_DONE_CHALLENGE = "You finished with LOKI_ALREADY_DONE without changing anything. " + CHALLENGE_STEP + FINISH_LINE;
-// The router's redo of a no-diff already-done claim (runner/router/implement_route.ts) carries the challenge, so it costs no extra session; so does an
+// The redo of a no-diff already-done claim on a stronger model (runner/router/policy.ts redoOnNext) carries the challenge, so it costs no extra session; so does an
 // empty-done correction after that redo. Either way the claim that follows is believed without a further "-a" session.
 export const REDO_CHALLENGE = "An earlier session claimed LOKI_ALREADY_DONE without changing anything. Before you claim it too: " + CHALLENGE_STEP + FINISH_LINE;
 const EMPTY_DONE_CHALLENGED = EMPTY_DONE_HEAD + "Before you claim LOKI_ALREADY_DONE: " + CHALLENGE_STEP + FINISH_LINE;

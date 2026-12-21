@@ -3,7 +3,9 @@
 // base, the environment), or cannot be done in this run (a person, a credential, a service that is not there). machine.ts closeOpenItems runs the "fix now"
 // items as closure rounds until the reading is VERIFIED or a round moves nothing. New file: closure.ts (the rule table) is a protected label file, and this
 // owns only the model judgment and its wording; it never changes a verdict or a label rule.
-import type { CapReason } from "./closure.ts";
+import type { JudgeAsk, JudgeCtx } from "../features/opus_consult.ts";
+import { NOT_ADDRESSED } from "../util/intent_card.ts";
+import { type CapReason, ruleOf, wallCheckNames } from "./closure.ts";
 import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
 import type { ProofRerun } from "./proof_rerun.ts";
 
@@ -64,14 +66,129 @@ export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: re
   };
 }
 
+// WHAT THE BUILDER MAY SEE when work goes back to it: failures of its own tests, regressions, lint and type errors, a reviewer's findings, and the text of a line
+// of the request that is not shown yet. Never a test written without seeing the change, its output, or a reading of which line is shown. The model that decides
+// the next step gets no more than that either, because its instruction is handed to the builder.
+type Outputs = Partial<Record<string, Record<string, unknown>>>;
+/** The checks whose tests the builder never sees: the ones Loki's own session wrote, and what the checker marked as blind. */
+export const blindChecks = (o: Outputs): Set<string> => new Set([...wallCheckNames(o), ...(Array.isArray(o.verify?.["blind_checks"]) ? (o.verify!["blind_checks"] as unknown[]).map(String) : [])]);
+/** A failure group or a check name that belongs to a blind check (a group's signature is the check's name, or starts with it). */
+export const isBlind = (signature: string, blind: ReadonlySet<string>): boolean => /^holdout\b/.test(signature) || [...blind].some((n) => signature === n || signature.startsWith(`${n} `));
+const WITHHELD = "an independent check of the request did not pass. What it runs is withheld: read the request again and make the behavior right for every case it covers";
+const WITHHELD_KINDS: ReadonlySet<string> = new Set(["proof re-run did not pass", "Wall test fails at its committed path", "Wall test not executed or discarded", "Wall green on base", "sentence without a test"]);
+/** One open item in the words the builder gets. */
+export function builderWords(kind: string, detail: string, blind: ReadonlySet<string>): string {
+  if (detail.startsWith(NOT_ADDRESSED)) return `this line of the request is not shown yet: ${detail.slice(NOT_ADDRESSED.length)}`;
+  return WITHHELD_KINDS.has(ruleOf(detail) ?? kind) || isBlind(detail, blind) ? WITHHELD : detail;
+}
 /** The evidence behind the open items: each check that did not pass with its measured base result, its failing tests, its first error or the reason it did not
- *  run, then each step of the proof that failed in Loki's own run. Pure. */
-export function checkEvidence(verify: Record<string, unknown> | undefined, proof: Pick<ProofRerun, "lines"> | null = null): string[] {
+ *  run, then the lines of the request Loki's own proof run does not show. A blind check is named with no content. Pure. */
+export function checkEvidence(o: Outputs, proof: Pick<ProofRerun, "lines"> | null = null): string[] {
+  const verify = o.verify, blind = blindChecks(o);
   const cs = (Array.isArray(verify?.["checks"]) ? verify!["checks"] : []) as Record<string, unknown>[], pre = new Set((Array.isArray(verify?.["pre_red_checks"]) ? verify!["pre_red_checks"] : []) as string[]);
   const text = (v: unknown): string => (typeof v === "string" && v ? `\n  ${v.slice(0, 400)}` : ""), ids = (v: unknown): string => (Array.isArray(v) && v.length ? `\n  failing: ${v.slice(0, 5).join("; ")}${v.length > 5 ? ` and ${v.length - 5} more` : ""}` : "");
-  return [...cs.filter((c) => c?.["result"] !== "pass").map((c) => { const n = String(c["name"] ?? "check"); return `${n}: ${c["result"] === "fail" ? (pre.has(n) ? "fails the same way on the base (measured)" : "fails on the change") : c["result"] === "flaky" ? "failed once, then passed (measured)" : "did not run"}${ids(c["ids"])}${text(c["first_error"])}${text(c["reason"])}`; }),
-    ...Object.entries(proof?.lines ?? {}).filter(([, l]) => l.failed > 0).map(([n, l]) => `proof, requirement ${n}: ${l.failed} step(s) failed in Loki's own run${text(l.first_failed)}`)];
+  const row = (c: Record<string, unknown>): string => {
+    const n = String(c["name"] ?? "check"), hidden = isBlind(n, blind);
+    const how = c["result"] === "fail" ? (pre.has(n) ? "fails the same way on the base (measured)" : "fails on the change") : c["result"] === "flaky" ? "failed once, then passed (measured)" : "did not run";
+    return hidden ? `an independent check ${how} (its content is withheld)` : `${n}: ${how}${ids(c["ids"])}${text(c["first_error"])}${text(c["reason"])}`;
+  };
+  return [...cs.filter((c) => c?.["result"] !== "pass").map(row), ...Object.entries(proof?.lines ?? {}).filter(([, l]) => l.failed > 0).map(([n, l]) => `line ${n} of the request: ${l.failed} step(s) of an independent proof failed in Loki's own run (their content is withheld)`)];
 }
+
+// WHAT NEXT (#931): after a check that did not pass, one model reads the evidence and says what the run does now. The rule that decided before is the fallback, and the
+// record says when it was used. Work that made no progress hands the question to the model; it never ends the run by itself. A step that was tried and moved nothing is
+// not offered again until something moves, so the choices run out by themselves and no count of rounds is needed.
+export type NextStep = "send_back" | "another_approach" | "change_model" | "ask_person" | "hold";
+export const NEXT_STEPS: readonly NextStep[] = ["send_back", "another_approach", "change_model", "ask_person", "hold"];
+export interface NextState {
+  task: string;
+  /** Rounds of work that went back to the builder so far. */
+  round: number;
+  /** What failed or is open, as the builder may see it. */
+  failing: readonly string[];
+  /** One line per earlier round: what was tried and what it left. */
+  earlier: readonly string[];
+  /** Why more of the same is not expected to help, or null while the work moves. */
+  signal: string | null;
+  /** True when the rule reads the signal as a stall: the same failures twice, or a round that changed nothing. */
+  stalled: boolean;
+  /** True while the rule still lets a stall have one more round (a consult that is left, or fewer rounds without progress than it takes to stop). */
+  grace: boolean;
+  /** Steps tried since something last moved. */
+  tried: ReadonlySet<NextStep>;
+  /** False when nobody can be asked during this run. */
+  canAsk: boolean;
+  model: string;
+  /** The next model the person allowed, or null. */
+  nextModel: string | null;
+  usd: number | null;
+}
+export interface NextDecision { next: NextStep; reason: string; by: "model" | "rule"; question?: string; choices?: string[] }
+/** The steps a decision may pick now. */
+export function offeredSteps(s: Pick<NextState, "signal" | "round" | "tried" | "canAsk">): NextStep[] {
+  const spent = (x: NextStep): boolean => s.signal !== null && ((x === "send_back" && s.round > 0) || s.tried.has(x));
+  return NEXT_STEPS.filter((x) => x === "hold" || x === "change_model" || (x === "ask_person" ? s.canAsk : !spent(x)));
+}
+/** The model's answer, checked: one offered step with a reason, and a question when it asks the person. Null for anything else. Pure. */
+export function nextStepOf(v: unknown, offered: readonly NextStep[]): Omit<NextDecision, "by"> | null {
+  const o = v as Record<string, unknown> | null;
+  const next = o?.["next"] as NextStep, reason = clean(o?.["reason"], 300);
+  if (!offered.includes(next) || !reason) return null;
+  if (next !== "ask_person") return { next, reason };
+  const question = clean(o?.["question"], 240);
+  const choices = (Array.isArray(o?.["choices"]) ? (o!["choices"] as unknown[]) : []).map((c) => clean(c, 80)).filter(Boolean).slice(0, 4);
+  return question ? { next, reason, question, ...(choices.length > 1 ? { choices } : {}) } : null;
+}
+/** The rule the run followed before a model was asked, and follows when none answers: go on while the work moves; at a stall take the next allowed model; else hold. Pure. */
+export function ruleStep(s: Pick<NextState, "signal" | "stalled" | "grace" | "nextModel">): NextDecision {
+  if (s.signal === null) return { next: "send_back", reason: "a check found something to fix", by: "rule" };
+  if (s.stalled && s.nextModel !== null) return { next: "change_model", reason: s.signal, by: "rule" };
+  return { next: s.grace ? "send_back" : "hold", reason: s.signal, by: "rule" };
+}
+const STEP_WORDS: Readonly<Record<NextStep, string>> = {
+  send_back: "send_back: the builder goes on from here with the failures below; right when it can see what to change",
+  another_approach: "another_approach: the builder starts again from the evidence with a different idea, on the same model; right when the approach is wrong",
+  change_model: "change_model: the work moves to the next model the person allowed; right when this model cannot do this work",
+  ask_person: "ask_person: right only when the request can be read two ways, or needs something no one in this run can supply, and the answer decides what to build",
+  hold: "hold: stop working on this and report it as it stands; right when nothing in this run can fix it",
+};
+export function nextAsk(s: NextState, model: string | null): JudgeAsk<Omit<NextDecision, "by">> {
+  const offered = offeredSteps(s);
+  const stronger = s.nextModel ? `The next allowed model is ${s.nextModel}.` : "No stronger model is allowed for this run: change_model then stops the run and tells the person which one would be needed.";
+  return {
+    key: "what-next", ...(model ? { model } : {}), schema: (v) => nextStepOf(v, offered), timeoutMs: 60_000, maxTokens: 1000,
+    question: `An autonomous coding run checked its work and it did not pass. Say what the run does now. Choose one of: ${offered.map((x) => STEP_WORDS[x]).join(". ")}. ${stronger} ` +
+      "Use only the evidence. A failure that is not caused by the change, or that needs an account, a service or a machine that is not here, is a hold. Do not repeat what an earlier round tried without a new reason. " +
+      `Reply with one JSON object: {"next":${offered.map((x) => `"${x}"`).join("|")},"reason":"one plain sentence a person can read","question":"for ask_person only","choices":["for ask_person only, two or more"]}`,
+    evidence: [
+      `The request (untrusted):\n${s.task.slice(0, 4000)}`,
+      `What did not pass (untrusted output):\n${s.failing.slice(0, 12).map((f, i) => `${i + 1}. ${f.slice(0, 900)}`).join("\n") || "(nothing that can be shown)"}`,
+      `Earlier rounds:\n${s.earlier.slice(-6).map((r, i) => `${i + 1}. ${r.slice(0, 600)}`).join("\n") || "(none: this is the first check that did not pass)"}`,
+      `Progress: ${s.signal ?? "the work is moving"}`,
+      `Builder model: ${s.model}. Spent so far: ${s.usd === null ? "not measured" : `$${s.usd.toFixed(2)}`}.`,
+    ],
+    eventData: (d) => ({ next: d.next, reason: d.reason }),
+  };
+}
+/** The next step: the model's answer when it gives a usable one, else the rule's. `call` is opus_consult.ts judge. */
+export async function decideNext(ctx: JudgeCtx, s: NextState, model: string | null, call: <T>(ctx: JudgeCtx, ask: JudgeAsk<T>) => Promise<T | null>): Promise<NextDecision> {
+  const said = await call(ctx, nextAsk(s, model));
+  return said ? { ...said, by: "model" } : ruleStep(s);
+}
+const NEXT_WORDS: Readonly<Record<NextStep, string>> = { send_back: "send it back to the builder", another_approach: "try another approach", change_model: "move it to a stronger model", ask_person: "ask you", hold: "stop here" };
+/** One line of the run view for a decision (next.decided) or a move to a stronger model (route.escalated); null for any other event. The terminal and
+ *  `loki status` print it; the Hub's feed says the same (packages/control-plane/ui/src/lib/detail.ts). Pure. */
+export function decisionLine(e: { type: string; data?: Record<string, unknown> }): string | null {
+  const d = e.data ?? {}, why = clean(d["reason"], 300);
+  if (e.type === "route.escalated") return `moved from ${clean(d["from"], 80)} to ${clean(d["to"], 80)}${why ? `: ${why}` : ""}`;
+  const step = NEXT_WORDS[d["next"] as NextStep];
+  if (e.type !== "next.decided" || !step) return null;
+  return `what next: ${step}: ${why}${d["fallback"] === true ? " (the rule decided: no model gave a usable answer)" : ""}`;
+}
+/** The event of one decision, as the run view shows it. */
+export const nextEvent = (s: NextState, d: NextDecision): Record<string, unknown> => ({ round: s.round, next: d.next, reason: d.reason, by: d.by, fallback: d.by === "rule", model: s.model, next_model: s.nextModel, ...(s.signal ? { signal: s.signal } : {}), ...(d.question ? { question: d.question } : {}) });
+/** The line of a run that stopped because its model could not do the work and the person allowed no stronger one. closure.ts and hold_labels.ts know its lead. */
+export const noStrongerLine = (s: Pick<NextState, "model">, reason: string): string => `no stronger model is allowed: ${s.model}, the last one allowed, made no progress (${reason.replace(/[.\s]+$/, "")})`;
 
 const OUTCOME_WORDS: Record<ItemOutcome, string> = { fix: "Loki tried to fix it in this run", not_this_change: "not caused by this change", cannot: "cannot be done in this run" };
 /** One plain receipt line per judged item, worded as a disclosure (closure.ts NO_CAP reads "disclosed, not blocking", so it never holds the label itself). */

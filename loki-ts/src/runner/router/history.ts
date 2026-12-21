@@ -1,28 +1,18 @@
-// R1-16 (H4): the router's shape key, the per-repo history floor and the shipped shape defaults.
+// R1-16 (H4): the shape key of a repository and what its own finished runs say about the model a cheap-first run starts on (policy.ts).
 // The shape is read from the Project Model (workspaceKind and each package's runner label), never
 // from file names or regexes (Engine Law L0). Missing or corrupt inputs degrade to "no evidence",
 // never a throw.
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { validateAnswer } from "../../project_model/schema.ts";
-import { fileURLToPath } from "node:url";
 import { type RunExecutor, type RunOutcome, readRunHistory } from "./history_store.ts";
 import { type ProjectModel } from "../../project_model/schema.ts";
 import { loadCached, loadCommitted } from "../../project_model/discover.ts";
 import { computeKey, shallowDirs } from "../../project_model/gather.ts";
-import { resolveExecutor } from "./decision.ts";
 import { repoKey } from "../../engine10/cache.ts";
 import { readOriginUrl } from "../../util/engine_origin.ts";
 
 export { HISTORY_FILE, WALL_KIND, appendRunOutcome, readRunHistory, receiptSealIntact, sealedOutcomesByTier, tierOfModel, type SealedTierRecord, type ShapedReceipt, type TierOutcomeCount, type RunExecutor, type RunOutcome, type RunOwner, type RunVerdict } from "./history_store.ts";
 
-/** A shipped shape default. "prior-default" means the LOKI_ROUTER=0 model for the stage; R1-11 resolves it to an id. */
-export type ShapeDefault = "haiku" | "sonnet" | "prior-default";
-const SHAPE_DEFAULT_VALUES: readonly string[] = ["haiku", "sonnet", "prior-default"];
-
 const FLOOR_WINDOW = 3;
 const FLOOR_LOSSES = 2;
-const SHAPE_DEFAULTS_FILE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "data", "router-shape-defaults.json");
 
 /** `<workspaceKind>:<runner>+<runner>`; runners lowercased, de-duplicated, sorted; no runner = "none". Null when unknown. */
 export function shapeKey(model: ProjectModel | null): string | null {
@@ -47,21 +37,6 @@ export function shapeKeyForRepo(repoDir: string): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * FC-35: shape key for a run. The run's own Project Model answer (<runDir>/project-model.answer.json, schema-checked
- * by validateAnswer) wins; else the repo's cached/committed model. Null when neither is usable.
- */
-export function shapeKeyForRun(repoDir: string, runDir: string, ownOnly = false): string | null {
-  try {
-    const p = join(runDir, "project-model.answer.json");
-    if (existsSync(p)) {
-      const v = validateAnswer(repoDir, JSON.parse(readFileSync(p, "utf8")));
-      if (v.ok) return shapeKey({ ...v.model, key: "" });
-    }
-  } catch { /* fall through to the repo model */ }
-  return ownOnly ? null : shapeKeyForRepo(repoDir); // ownOnly: a run without its own answer has no recoverable shape
 }
 
 /**
@@ -124,42 +99,13 @@ export function haikuFloorExecutor(repoKey: string, shape: string | null, cacheR
 
 /**
  * P12-32b: the live caller of the cost objective. "sonnet" only when this repo's history for the shape proves it
- * (haikuFloorExecutor); "haiku" means no raise, i.e. today's routing. An error, no shape or no history is "haiku"
- * (fail-safe: history only moves a route up, never to a cheaper unproven model). `shape` is injectable for tests.
+ * (haikuFloorExecutor); "haiku" means no raise. An error, no shape or no history is "haiku"
+ * (history only moves the start up, never to a cheaper unproven model). `shape` is injectable for tests.
  */
 export function repoHistoryFloor(repoDir: string, cacheRoot?: string, shape?: string | null): RunExecutor {
   try {
     return haikuFloorExecutor(repoKey(readOriginUrl(repoDir), repoDir), shape === undefined ? shapeKeyForRepo(repoDir) : shape, cacheRoot);
   } catch {
     return "haiku";
-  }
-}
-
-/**
- * P12-32b: applies a "sonnet" history floor to an already-valid cheapest-tier route through resolveExecutor, so history can only
- * raise it. Null (keep today's route) for any other floor. The pure decision lives here, outside the L1-guarded stage files.
- */
-export function historyRaisedRoute(reason: string, floor: RunExecutor): { model: string; reason: string } | null {
-  if (floor !== "sonnet") return null;
-  const r = resolveExecutor({ route: { executor: "haiku", source: "opus-plan", risk: "low", reason }, advisorAvailable: true, shapeDefault: "haiku", historyFloor: floor, priorDefaultModel: "sonnet", env: {} });
-  return rankOfModel(r.model) > 0 ? { model: r.model, reason: "history: sonnet has the lower expected accepted-outcome cost on this shape (or haiku lost 2 of its last 3 runs)" } : null;
-}
-const rankOfModel = (m: string): number => (m.toLowerCase().includes("haiku") ? 0 : 1);
-
-/**
- * The shipped per-shape default. "haiku" (the shape earned Haiku), "sonnet" and "prior-default" are the
- * only legal values; any other value, a shape absent from the file, or a missing or corrupt file
- * returns null (Sonnet default, no evidence).
- */
-export function shapeDefault(key: string | null, file: string = SHAPE_DEFAULTS_FILE): ShapeDefault | null {
-  if (key === null || !existsSync(file)) return null;
-  try {
-    const shapes = (JSON.parse(readFileSync(file, "utf8")) as { shapes?: unknown } | null)?.shapes;
-    if (typeof shapes !== "object" || shapes === null || Array.isArray(shapes)) return null;
-    const entry = (shapes as Record<string, unknown>)[key];
-    const executor = (entry as { executor?: unknown } | null | undefined)?.executor;
-    return typeof executor === "string" && SHAPE_DEFAULT_VALUES.includes(executor) ? (executor as ShapeDefault) : null;
-  } catch {
-    return null;
   }
 }

@@ -239,7 +239,7 @@ loki_route_resolve() {
                         esac ;;
                     --worktree|-w) passthru+=(--isolation worktree); continue ;; # the short form: --isolation worktree
                     --answer) answer_set=1; answer_text="$val"; continue ;; # answers a BLOCKED run through loki answer (features/blocked_answer.ts)
-                    --cost) # cost profile: lean sets the router levers bin/loki exports for engine10 (the --haiku levers without cost-first); off sets none
+                    --cost) # cost profile: lean sets the router levers bin/loki exports for engine10 (the --haiku levers); off sets none
                         case "$val" in lean|off) R_COST="$val" ;; *) [ -n "$cap_err" ] || cap_err="loki: --cost takes lean or off, got '$val'" ;; esac
                         continue ;;
                     --max-duration)

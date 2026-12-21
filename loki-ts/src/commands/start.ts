@@ -16,6 +16,7 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { tokenFreeEnv, safeGitRun } from "../util/safe_git.ts";
 import { hasFrontFlag } from "../ship/front.ts";
 import { SPEC_INLINE_MAX, specTaskText } from "../util/spec_file.ts";
+import { policyPreview } from "../runner/router/policy.ts";
 import { GENERIC_TIERS, ROLE_FLAG_ENV, rolePreview, roleSettings, VALID_TIERS } from "../util/claude_model.ts";
 import { applyCostProfile, COST_PROFILES, routerKeptNote } from "../util/cost_profile.ts";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
@@ -149,14 +150,15 @@ export const START_USAGE =
   "  engine; --workspace and --deploy can be combined: the deploy runs as its own step after the build, with its credentials held back from it.\n" +
   "  --workspace NAME  run the loki.yaml workspace NAME for the brief; --deploy deploys after the run through the gated loki deploy --execute\n" +
   "  --cost lean|off   opt-in cost profile (also LOKI_COST_PROFILE=lean): sets LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1 and LOKI_E10_SMALL_MAX_CHARS=1200 unless already set; recorded in .loki/cost-profile.json\n" +
-  "  --haiku          opt in to Haiku for implement and fix (LOKI_ROUTER=auto, the lean levers, plus LOKI_COST_FIRST=1). A failed check climbs to Sonnet. Without it the model is the provider default, same as a raw session\n" +
+  "  --haiku          opt in to Haiku for implement and fix (LOKI_ROUTER=auto and the lean levers). Work that stalls moves to Sonnet, then Opus. Without it the model is the provider default, same as a raw session\n" +
   "  Proof            A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn; LOKI_E10_TRIM=0 turns that off\n" +
   "  --plan-model M ... --models plan=M,dev=M,test=M,review=M,advisor=M,helper=M,escalate=M\n" +
   "                pick the model per role (M = haiku|sonnet|opus|fable or a model id; an opencode id on opencode). Roles: plan (the plan session),\n" +
-  "                dev (implement, fix, extra attempts), test (Wall tests, exec spec, prove), review (cross-review, acceptance check, attempt pick,\n" +
-  "                referee), advisor (consult and the router advisor), helper (intake checks), escalate (a fix round after a repeated failure).\n" +
-  "                Also LOKI_ROLE_<ROLE> or LOKI_MODELS. A set role is exact: never capped, downgraded or climbed; a dev pin escalates only to\n" +
-  "                --escalate-model. Unset roles keep Loki's choice. Older per-call variables (LOKI_E10_WALL_TIER, LOKI_E10_CONSULT_MODEL, ...) still win\n" +
+  "                dev (implement, fix, extra attempts), test (the proof and the tests written without seeing the change), review (cross-review, acceptance check, attempt pick,\n" +
+  "                referee), advisor (consult and the router advisor), helper (intake checks), escalate (where work that stalls moves).\n" +
+  "                Also LOKI_ROLE_<ROLE> or LOKI_MODELS. A set role is exact: never capped, downgraded or climbed; a dev pin moves only to\n" +
+  "                --escalate-model. Unset roles keep Loki's choice; loki.yaml model_policy names the allowed models for good. The model that proves the change does\n" +
+  "                not follow the one that builds it: --test-model and --review-model set it, and the statement then says so. Older per-call variables (LOKI_E10_WALL_TIER, LOKI_E10_CONSULT_MODEL, ...) still win\n" +
   "                --advisor-model picks the advisor's model only; it does not turn the advisor on. Turn it on with LOKI_E10_OPUS_CONSULT=1 (the consult)\n" +
   "                or LOKI_ADVISOR=1 (the advisor tool alone; LOKI_ROUTER=1 or auto also attaches it)\n" +
   "  --fresh       skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); without it, loki start offers to resume or start fresh itself; on an issue whose open Loki draft a rerun would continue, it starts over and the new pull request names the one it replaces\n" +
@@ -244,9 +246,9 @@ export function parseStartArgs(
         seenValueFlags.add(name);
       }
       const boolEnv = BOOL_ENV_FLAGS.get(name);
-      if (name === "--haiku") { // the lean profile's levers plus LOKI_COST_FIRST; explicit env wins
+      if (name === "--haiku") { // the lean profile's levers; explicit env wins
         const kept = routerKeptNote("--haiku", process.env); if (kept) err(kept + "\n");
-        for (const [k, v] of Object.entries({ ...COST_PROFILES.lean, LOKI_COST_FIRST: "1" })) {
+        for (const [k, v] of Object.entries(COST_PROFILES.lean!)) {
           if (process.env[k] === undefined || process.env[k] === "") applyEnv(k, v);
         }
         continue;
@@ -632,7 +634,9 @@ export async function dryRunStart(o: ParsedStartOpts, repoDir: string, env: Node
   // one line per role; rolePreview is also what `loki internal role-preview` prints for an issue reference (autonomy/route.sh), so both forms agree.
   const rp2 = rolePreview(env as NodeJS.ProcessEnv, provider);
   if ("error" in rp2) { err(`start: ${rp2.error}\n`); return 2; }
-  for (const l of rp2.lines) out(`${l}\n`);
+  const pp = policyPreview({ ...env, ...(o.sessionModel ? { LOKI_SESSION_MODEL: o.sessionModel } : {}) }, provider, repoDir);
+  if ("error" in pp) { err(`start: ${pp.error}\n`); return 2; }
+  for (const l of [...rp2.lines, ...pp.lines]) out(`${l}\n`);
   out("dry-run: flags valid, preflight passed, nothing was run and no tokens were spent\n");
   return 0;
 }

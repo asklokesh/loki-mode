@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { ruleMode, type RuleMode } from "../engine10/closure.ts";
 import { listRunIds, runsRoot } from "../commands/run_status.ts";
-import { escalationModel, modelRank } from "../runner/model_rank.ts";
+import { modelRank } from "../runner/model_rank.ts";
+import { policyInForce } from "../runner/router/policy.ts";
 import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
 import { cleanQuoted } from "../util/redact.ts";
 import { homeLokiDir } from "../util/paths.ts";
@@ -187,8 +188,8 @@ function transitions(l: LoopLedger, ctx: Ctx, moves: Move[]): void {
 }
 
 interface Proposal { c: Candidate; tasks: number; runs: number }
-/** The rank of the model a run could be moved to (runner/model_rank.ts escalationModel reads the environment, so it is computed here). */
-const topRankOf = (models: readonly (string | null)[]): number => modelRank(escalationModel(models.find((m): m is string => !!m) ?? "opus"));
+/** The rank of the model a run could be moved to (the last one the model policy allows; it reads the environment, so it is computed here). */
+const topRankOf = (models: readonly (string | null)[]): number => modelRank(policyInForce("claude", models.find((m): m is string => !!m) ?? "opus").build.at(-1)!);
 
 /** New candidates from the runs already tallied: one target shared by 2 or more blamed runs on 2 or more distinct tasks. */
 function proposals(l: LoopLedger, ctx: Ctx): { fresh: Proposal[] } {

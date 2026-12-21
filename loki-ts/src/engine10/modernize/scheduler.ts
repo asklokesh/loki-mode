@@ -9,7 +9,9 @@ import type { ClusterResult, Unit } from "./cluster.ts";
 import { budgetExceeded } from "./estimate.ts";
 import type { ModernizeLog } from "./log.ts";
 import { safeGit } from "../../util/safe_git.ts";
-import { unitModel } from "../../runner/router/unit_model.ts";
+import { modelRank } from "../../runner/model_rank.ts";
+import { PROVIDER_DEFAULT_MODEL, resolveModel } from "../session.ts";
+import { resolveModelAlias } from "../sizing.ts";
 import { encodeUnitId, isModernizeId, isSafeUnitId, modernizeRoot } from "./types.ts";
 import { defaultBudgetsOn } from "../types.ts";
 import type { UnitRunResult } from "./unit.ts";
@@ -176,6 +178,15 @@ export interface ScheduleReport {
 /** The worker count: the user's value as given (at least 1), DEFAULT_WORKERS when none is usable. No maximum of Loki's own. */
 export function clampWorkers(n: number): number {
   return Number.isFinite(n) ? Math.max(1, Math.floor(n)) : DEFAULT_WORKERS;
+}
+
+/** NBR-G3: a unit attempt never runs below the run model, and that floor never ranks above the user's LOKI_MAX_TIER. */
+function unitModel(cascade: string, runModel?: string): string {
+  const run = runModel ?? resolveModel("claude");
+  const own = run === PROVIDER_DEFAULT_MODEL ? resolveModelAlias("sonnet") : run;
+  const cap = (process.env["LOKI_MAX_TIER"] ?? "").trim().toLowerCase();
+  const floor = modelRank(cap) < modelRank("opus") && modelRank(own) > modelRank(cap) ? cap : own;
+  return modelRank(cascade) >= modelRank(floor) ? cascade : floor;
 }
 
 /** First attempt's model: top legacy-risk units go straight to opus, everything else sonnet. */

@@ -13,7 +13,7 @@ const runPath = (source: string, run: string): string => `/v1/runs/${encodeURICo
 export interface RunEvent { seq: number; ts: string; type: string; stage: string | null; data: Record<string, unknown> }
 
 /** Only the event types the detail reads are kept, so a long run's heartbeats and check results do not fill memory. */
-const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", "heartbeat", "cost", "spend.now", "blocked"]);
+const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", "heartbeat", "cost", "spend.now", "blocked", "next.decided", "route.escalated"]);
 export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type);
 const MAX_KEPT = 2000;
 export const PAGE = 1000, MAX_PAGES = 5;
@@ -217,6 +217,8 @@ const clip = (raw: string, max = 160): string => {
   return `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:]+$/, "")}...`;
 };
 
+/** What the run did after a check that did not pass. */
+const NEXT_WORD: Record<string, string> = { send_back: "Sent it back to the builder", another_approach: "Trying another approach", change_model: "Moving it to a stronger model", ask_person: "Asking you", hold: "Stopped working on it" };
 /** One event in a plain sentence for the "what it is doing now" feed, or null when the type is not one the feed knows (unknown types are not shown). */
 export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string | null {
   const d = e.data ?? {};
@@ -232,6 +234,11 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     case "session.started": return `${e.stage === "prove" ? "Proof" : e.stage === "intake" ? "Preflight" : stageWord(e.stage)} session started${str(d.model) ? ` on ${str(d.model)}` : ""}.`;
     case "session.stalled": return "The session has gone quiet. Loki is watching it.";
     case "proof.rerun": { const p = n(d.proved), f = n(d.failed); return p !== null ? `Proof ran: ${p} passed, ${f ?? 0} failed.` : "Proof ran."; }
+    case "next.decided": { // the same words as loki status (loki-ts/src/engine10/fix_in_run.ts decisionLine)
+      const step = NEXT_WORD[String(d.next)], r = str(d.reason);
+      return step ? `${step}${r ? `: ${clip(r)}` : ""}${d.fallback === true ? ". The rule decided this" : ""}.` : null;
+    }
+    case "route.escalated": { const r = str(d.reason); return `Moved the work from ${str(d.from) ?? "its model"} to ${str(d.to) ?? "a stronger one"}${r ? `: ${clip(r)}` : ""}.`; }
     case "receipt.sealed": return d.signed === true ? "Receipt sealed and signed." : "Receipt sealed.";
     case "pr.opened": return d.draft === true ? "Draft pull request opened." : "Pull request opened.";
     case "blocked": return "Stopped to ask you a question.";

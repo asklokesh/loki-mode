@@ -431,6 +431,10 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Single sign-on", "none", "not built", NOT_BUILT),
   hub("A database other than the local file", "none", "not built", NOT_BUILT),
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----
+  feat("After a check that did not pass, a model picks the next step and says why; the old rule decides when it gives no usable answer", "loki start; loki status", codeOnly("New in 13.0. Seen on stubbed runs only")),
+  feat("Work that stalls moves to the next model you allowed, and the receipt names each move with its cost", "loki start; model_policy in loki.yaml", codeOnly("New in 13.0. Seen on stubbed runs only; how much more it solves is not measured")),
+  feat("The models allowed per role and adapter, from loki.yaml, printed at the start and on the receipt", "model_policy in loki.yaml; loki start --dry-run", codeOnly("New in 13.0. Seen on stubbed runs only")),
+  feat("The proof, the tests written without seeing the change and the reading of the lines run on one fixed model, named on the receipt", "loki start; checker_models in providers/model_catalog.json", codeOnly("New in 13.0. Seen on stubbed runs only; that model has no held-out count on record")),
   feat("The Loki verify check says the first error the test runner printed, and carries its result for programs", "loki verify-pr", realRun("11.250.0 candidate: 22 public pull requests whose tests failed in the container, each with its first error")),
   feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),
   feat("A start outside a checkout runs in a worktree based on the remote default branch, never on local commits", "loki start owner/repo#N", realRun("each real run named the origin commit it started from")),

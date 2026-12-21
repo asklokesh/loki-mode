@@ -111,23 +111,15 @@ base commit and pass on the change".
 without opening a pull request (the legacy quick never opened one), and the
 engine's own sizing picks the lean path for a small task: Plan and Wall are
 skipped and implement runs on your run's own model, like a raw session.
-`LOKI_E10_CASCADE=1` opts in to the cheaper sonnet start (it prints and
-records the downgrade); a repeated test failure always escalates up, never
-down (Engine Law L1).
-`LOKI_ROUTER=auto` (also set by `--haiku` and `--cost lean`) is the router's
-auto preset (Engine Law L1, as amended 2026-11-01, allows Haiku as the
-executor when asked for): Haiku runs implement and fix, Opus writes the plan
-of a hard task (judged from the task, never the repo size: sized large, or
-a task naming more than 4 distinct non-test files), the Opus advisor tool is
-attached to a fix round on Haiku or Sonnet (never to an Opus session), a
-Haiku implement that claims the work is already done with no diff climbs one
-rung, the Wall test author (with its re-author, the already-done check and the
-Wall referee) runs on the executor unless `LOKI_E10_WALL_TIER` or a model pin is
-set, and a code-owned
-failure, a stall or a spec conflict climbs the router's ladder (Sonnet, then
-Opus). The start line names the downgrade and the route; the receipt's route
-block records the executor and every climb. `LOKI_ROUTER_EXECUTOR` picks
-another executor; `LOKI_ALLOW_HAIKU=false` makes it Sonnet.
+Work that stalls moves up to a stronger model you allow, never down (see
+"Which model does what").
+`LOKI_ROUTER=auto` (also set by `--haiku` and `--cost lean`) starts the build on
+Haiku. Opus writes the plan of a hard task (judged from the task, never the repo
+size: sized large, or a task naming more than 4 distinct non-test files), and the
+Opus advisor tool is attached to a fix round on Haiku or Sonnet (never to an Opus
+session). A first session that is stopped, reports a conflict, or claims the work is
+already done with no diff is done once more on the next model. `LOKI_ROUTER_EXECUTOR`
+picks another first model; `LOKI_ALLOW_HAIKU=false` makes it Sonnet.
 Every Haiku session (router on or off) carries a 100K `autoCompactWindow`, which keeps requests under Haiku's 100K price cliff. This overrides a user's or project's own `autoCompactWindow` on Haiku sessions; a `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set in the environment wins over it. Sonnet and Opus sessions are not touched.
 `loki quick --help` prints the help; `loki quick -v "<task>"` runs on Loki 10 with
 `--verbose`.
@@ -654,70 +646,76 @@ your shell, put on a command line, or logged. Plain Claude ids (`opus`,
 Studio, llama.cpp and vLLM on their default ports (1s timeout each) and prints
 ready-to-paste values. Both accept `--json`.
 
-## Model routing
+## Which model does what
 
-Model routing picks which Claude model does each stage of a run. It is OFF
-by default in 11.2.0. Set `LOKI_ROUTER=1` to opt in. `LOKI_ROUTER=0` is the
-explicit opt-out and keeps the exact pre-router model behavior, pins
-included. Explicit `LOKI_MODEL_OVERRIDE`, `LOKI_CLAUDE_MODEL_DEVELOPMENT`,
-`LOKI_MODEL_DEVELOPMENT` and `LOKI_SESSION_MODEL` (set by `--model`) still
-win and bypass the router. `LOKI_SESSION_MODEL` and `LOKI_MODEL_DEVELOPMENT`
-joined this list in the auto-preset change, so a `LOKI_ROUTER=1` run with
-`--model` set now runs every session on that model instead of routing. The other knobs are `LOKI_ROUTER_EXECUTOR` (post-flip
-default sonnet; haiku only by earned evidence) and `LOKI_ROUTER_ADVISOR`
-(default opus; `off` disables the advisor). The router engine itself lands in
-11.2.0; the pieces below marked "shipped in 11.1.0" are already in the code.
+A run prints its model policy when it starts, and the receipt carries it: the
+models the build may use, weakest first, the model that decides what happens after
+a failed check, and the checker's own models. Without a policy of yours the build
+starts on Sonnet and may move to Opus. Solving with such a move is not measured yet.
 
-### Executor and advisor
+Set your own in `loki.yaml`, per adapter:
 
-When the router is on, the post-flip default executor is Sonnet 5.5;
-Haiku 5.5 per work unit when Opus assigns it. Opus 5.5 is the architect,
-router and advisor: it plans, assigns each work unit and is consulted on
-hard calls. Sonnet is the senior engineer and the default for
-implementation and fixes. Haiku does tests, docs and small low-risk changes
-only when Opus assigns them in the plan, and is never the blanket default.
-The harness never routes by task type or path regex; it only executes,
-verifies and escalates. Per-repo history is an input to Opus, not a harness
-rule. The per-unit route (`units: [{id, kind, executor, reason}]` plus a run
-default of sonnet) lands in 11.2.0 or 11.2.1 depending on what is merged. A
-missing or invalid unit route goes to Sonnet and is reported as NOT PROVEN.
-The receipt lists the executor, assigner and reason per unit.
-The advisor needs Claude Code 2.1.293 or later,
-which the Agent SDK 0.3.293 bundles (shipped in 11.1.0). If the advisor is
-unavailable, the executor is Sonnet 5.5 and the run is never failed for it.
-The advisor is unavailable when the provider is not
-claude, when `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or
-`CLAUDE_CODE_USE_FOUNDRY` is set, when `ANTHROPIC_BASE_URL` points at a
-non-Anthropic host, when Claude Code is older than 2.1.293, when
+```yaml
+model_policy:
+  claude:
+    build: [haiku, sonnet, opus]   # starts on haiku, moves up when work stalls
+    what-next: [opus]
+  opencode:
+    build: [openrouter/z-ai/glm-4.6, openrouter/deepseek/deepseek-v3.2]
+```
+
+The roles are `build`, `what-next`, `proof-session`, `blind-writer` and
+`line-mapping`. A role runs on the first model of its list; only the build moves
+along it. List the weakest model first. An empty list, a model Loki does not know or
+an unknown role stops the run before it starts, and so does a model on the command
+line that the list does not allow. `LOKI_MAX_TIER` still bounds the list. The policy
+is read once, at the start: a run that edits `loki.yaml` does not change its own.
+`loki start --dry-run` prints it without starting anything.
+
+### After a failed check
+
+A model reads the evidence and picks the next step: send the work back, try another
+approach, move to the next allowed model, ask you, or stop. When it gives no usable
+answer the rule decides: go on while the work moves, move to the next allowed model
+when the same checks fail the same way or a round changes nothing, else stop. The
+record says when the rule decided. A round without progress never ends the run by
+itself, but a step that moved nothing is not tried again until something moves.
+`loki status` lists each decision with its reason, and so does the run page of the Hub.
+
+When the build moves to a stronger model, the receipt lists the move, its reason and
+what the build cost on each side. When no stronger model is allowed, the run stops
+and says which model stalled.
+
+The builder gets the failures of its own tests, regressions, lint and type errors,
+reviewer findings, and the text of a line that is not shown yet. It never gets the
+tests an independent session wrote, or their output.
+
+### The checker's own models
+
+The session that writes the proof, the session that writes tests without seeing the
+change, and the reading that says which line is shown run on one fixed model
+(`checker_models` in `providers/model_catalog.json`), whatever model builds. You can
+name another with `--test-model`, `--review-model` or `loki.yaml`; the receipt then
+says so. On a gateway, a cloud or another adapter the site's own model is used, and
+the receipt says "checker model not calibrated". The reading of the lines is made up
+to three times with the lines in another order each time, and the majority decides.
+
+### Advisor
+
+The advisor tool needs `LOKI_ROUTER` or `LOKI_ADVISOR=1`, and Claude Code 2.1.293 or
+later. It is unavailable when the provider is not claude, when
+`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` is
+set, when `ANTHROPIC_BASE_URL` points at a non-Anthropic host, when
 `LOKI_ROUTER_ADVISOR=off`, or after a session reports an advisor tool error
-(remembered for the rest of the run). The probe is
-`loki-ts/src/runner/router/advisor_probe.ts` (shipped in 11.1.0). The
-default-on flip happens after the CTO gate; 11.1.0 and 11.2.0 still ship the
-router off.
+(remembered for the rest of the run). A run never fails for it, and it never changes
+the model that builds.
 
-### Escalation
+### What this repository's own runs say
 
-Escalation is gated on evidence and only moves up: haiku to sonnet to opus,
-and sonnet to opus. A haiku unit that fails a code-owned check is redone on
-Sonnet, then escalates to Opus. A Wall assigned to Haiku gets an Opus review
-before implement. A repeated failure on Sonnet gets a fix round on Opus
-before the run can stall. A failure owned by the harness, the environment or
-the provider causes no transition and is reported as NOT PROVEN.
-
-### Per-repo-shape outcome memory
-
-Loki remembers how each kind of repo went. The shape key is the Project
-Model `workspaceKind` plus the sorted runners, for example
-`multi-root:pytest+vitest`; a package with no runner contributes `none`.
-Outcomes are stored in the per-repo cache. The haiku floor moves a shape to
-Sonnet after 2 code-owned losses in the last 3 Haiku runs. Only code-owned
-FAILs and escalations count; harness, environment and provider errors and
-NOT PROVEN outcomes never do. A missing or corrupt history file is a cold
-read, never a crash (shipped in 11.1.0, `loki-ts/src/runner/router/history.ts`).
-The shipped `loki-ts/data/router-shape-defaults.json` is empty in 11.1.0.
-After the flip a shape is listed as `haiku` once it has earned it with a B9
-row, and an absent listing means Sonnet. Shape history and the defaults file
-are inputs to Opus, not harness routing rules.
+A cheap-first start reads the finished runs of this repository
+(`loki-ts/src/runner/router/history.ts`): when Haiku lost 2 of its last 3 here by a
+fault of the change, the build starts on Sonnet. Only failures the change caused
+count. A missing or corrupt history file reads as no evidence.
 
 ### Pricing
 

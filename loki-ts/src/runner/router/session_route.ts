@@ -1,21 +1,7 @@
-// ROUTER-1 R1-09: session-runner routing helpers, kept outside the engine10 line budget. Every function is inert unless LOKI_ROUTER=1.
+// ROUTER-1 R1-09: what the session runner reads from a session's output and cost record. The two marker readers are inert unless LOKI_ROUTER is on.
 import { readFileSync } from "node:fs";
-import { resolveModelAlias } from "../../engine10/sizing.ts";
 import { ROUTER_COST_FIELDS, type ImplementExit, type SessionMarkers } from "../../engine10/types.ts";
 import { routerEnabled } from "./flag.ts";
-import { floorNoAdvisor, routerActive } from "./unit_model.ts";
-
-/** The per-call model pin for a session child. Flag off, or a user model override set: the caller's pin exactly as pre-router (an override
- *  user sees identical behavior with the router on and off). Router active: the no-advisor executor floor (section 4.4) applies to the
- *  development tier, and a haiku pin is raised to sonnet when the advisor is unavailable. Mutates env only for the development floor. */
-export function routerSessionPin(env: NodeJS.ProcessEnv, provider: string, advisor: { available: boolean } | undefined, opts: { model?: string; tier: string }): string | undefined {
-  if (!routerActive()) return opts.model;
-  if (provider === "claude" && advisor?.available === false && !process.env["LOKI_MODEL_DEVELOPMENT"] && !opts.model && opts.tier === "development") {
-    env["LOKI_CLAUDE_MODEL_DEVELOPMENT"] = resolveModelAlias("sonnet");
-    delete env["LOKI_E10_MODEL_DEFAULT"];
-  }
-  return floorNoAdvisor(opts.model, advisor);
-}
 
 /** LOKI_ESCALATE marker, parsed only under the flag so the flag-off marker shape is byte-identical. */
 export function routerMarkers(stdout: string, base: SessionMarkers): SessionMarkers {

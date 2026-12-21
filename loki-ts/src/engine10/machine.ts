@@ -4,13 +4,13 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { baseDepsLinker } from "../util/base_guard.ts";
 import { isAbsolute, join, relative } from "node:path";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
-import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, CASCADE_LEAD, cascadeIntroducedTail, cascadeWallTail, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
+import { readEvents } from "./events.ts"; import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, CASCADE_LEAD, cascadeIntroducedTail, cascadeWallTail, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
 import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts";
-import { assumptionOf, consultAvailable, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
+import { assumptionOf, consultAvailable, judge, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
-import { REGISTRY } from "./registry.ts"; import { cachedRerun } from "./proof_rerun.ts"; import { environmentShaped } from "./failures.ts";
-import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { attemptDeps, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { stallClimb } from "../runner/router/unit_model.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
-import { replanDue, REPLAN_REASON, type ReplanState } from "./types.ts"; import { backstopS, clockHold, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
+import { LOKI_ASKS } from "./hold_labels.ts"; import { issueAcceptanceOf } from "../util/intent_card.ts"; import { REGISTRY } from "./registry.ts"; import { cachedRerun } from "./proof_rerun.ts"; import { environmentShaped } from "./failures.ts";
+import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { declinedLines, linesNamed } from "./stages/xreview.ts"; import { attemptDeps, QUESTION_HOLD_LEAD, questionSentence, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { buildModelNow, type Escalation, escalateBuild, nextBuildModel, policyInForce } from "../runner/router/policy.ts"; import { blindChecks, builderWords, decideNext, isBlind, type NextDecision, nextEvent, type NextState, type NextStep, noStrongerLine } from "./fix_in_run.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
+import { backstopS, clockHold, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
 import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
 import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, proveScope, recheckProve, type ProveRecord } from "./stages/prove.ts"; import { capCeilingS } from "../util/run_cap.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 
@@ -166,6 +166,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   let capTimer = stageTimer(() => capCtl.abort(), Math.max(0, capAtMs - ctx.clock.now())); // NO-DEFAULT-BUDGET: no cap (Infinity) arms nothing
   // NO-DEFAULT-BUDGET: Loki sets no stage limit, round count or turn cap of its own (only LOKI_E10_DEFAULT_BUDGETS=1 restores them); a user time limit
   // bounds the run through capS alone (the soft cap, and implement and verify sized from the time left); loops end on no progress (noProgressRounds).
+  ctx.build ??= { model: String(readEvents(join(ctx.runDir, "events.jsonl")).findLast((e) => e.type === "route.escalated")?.data["to"] ?? "") || policyInForce(ctx.provider, ctx.model).build[0]! }; // the model the build is on, shared by every copy of this context; a run that goes on is where it was moved to
   const unbounded = !defaultBudgetsOn(); // a --deep run too (its 2700 s cap, 1800 s implement and stage limits are budgets)
   let implementStartMs: number | null = null;
   const withTimeNote = (brief: string, limitS: number): string => brief.endsWith(FINISH_LINE) ? `${brief.slice(0, -FINISH_LINE.length)}${timeBudgetNote(limitS)}\n\n${FINISH_LINE}` : `${brief}\n\n${timeBudgetNote(limitS)}`;
@@ -446,15 +447,17 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
    *  (a pass there runs the rest, so VERIFIED rests on a complete verify), the proof re-check, a commit and a new reading. A round that changed nothing, or
    *  whose reading did not move (closureMoved, or from FAILED: NOT PROVEN, or fewer items), is undone by a reset
    *  to the head before it, so the published head is the sealed one and the label can only improve. With the judge unavailable: --verified keeps its rule
-   *  table (closure.ts closurePlan), the default seals its first reading as before. The kept reading is what the seal stage publishes (sealKept). */
+   *  table (closure.ts closurePlan), the default seals its first reading as before. The kept reading is what the seal stage publishes (sealKept).
+   *  A round that was undone does not end the work: nextStep decides whether a different idea or a stronger model gets the same items. */
   const closeOpenItems = async (): Promise<boolean> => { // true when a round was kept (the published reading is better than the first)
-    const { evaluateSeal, refusedText } = await import("./stages/seal.ts"), fir = await import("./fix_in_run.ts"), { judge } = await import("../features/opus_consult.ts"), { ADJUDICATE_MIN_CONFIDENCE } = await import("./stages/xreview.ts");
+    const { evaluateSeal, refusedText, shownByRound } = await import("./stages/seal.ts"), fir = await import("./fix_in_run.ts"), { judge } = await import("../features/opus_consult.ts"), { ADJUDICATE_MIN_CONFIDENCE } = await import("./stages/xreview.ts");
     const bounds = verifiedBounds(), t0 = ctx.clock.now(), spent0 = ctx.cost.read(ctx.repoDir, [...startedIds]), useJudge = !judgeOff(), verified = verifiedOn();
     const tokensOf = (c: { inputTokens: number; outputTokens: number }): number => c.inputTokens + c.outputTokens;
     outputs.fix ??= {}; // the holder every reading's snapshot shares: lines added to it below reach whichever reading is published
     const holder: Obj = outputs.fix;
     const note = (line: string): void => { const f = outputs.fix ?? holder; f.not_proven = [...((f.not_proven as string[] | undefined) ?? []), line]; };
     const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "";
+    const tried = new Set<NextStep>(), earlier: string[] = []; let again: NextDecision | null = null; // the step decided after a round that was undone
     let ev = await evaluateSeal(sctx, capCtl.signal);
     for (let round = 1; ; round++) {
       if ("failed" in ev) { sealKept = null; return false; } // the seal stage evaluates and fails as it always did
@@ -463,21 +466,26 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (!useJudge && !(verified && ev.verdict === "NOT_PROVEN")) break;
       if (capReached() || fatal || limited) break;
       const open = fir.openItemsOf(ev.reasons), kinds = open.map((i) => i.kind);
-      let work: { kind: string; why: string }[] = [], legacy: ReturnType<typeof closurePlan> | null = null;
-      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs.verify, cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven))) : null;
+      let work: { kind: string; why: string; detail: string }[] = [], legacy: ReturnType<typeof closurePlan> | null = null;
+      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs as Parameters<typeof fir.checkEvidence>[0], cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven))) : null;
       if (js) {
         for (const j of js) judged.set(`${j.kind}\n${j.detail}`, j);
-        work = js.filter((j) => j.outcome === "fix" && j.confidence >= ADJUDICATE_MIN_CONFIDENCE).map((j) => ({ kind: j.kind, why: `${j.detail}\nInstruction: ${j.instruction}` }));
+        const blind = blindChecks(outputs as Parameters<typeof blindChecks>[0]);
+        work = js.filter((j) => j.outcome === "fix" && j.confidence >= ADJUDICATE_MIN_CONFIDENCE).map((j) => ({ kind: j.kind, detail: j.detail, why: `${builderWords(j.kind, j.detail, blind)}\nInstruction: ${j.instruction}` }));
+        const why = js.find((j) => (j.outcome === "fix") === work.length > 0)?.reason ?? "no open item can be closed by a change here";
+        if (!again) ctx.emit("next.decided", "seal", { round: round - 1, next: work.length ? "send_back" : "hold", reason: why, by: "model", fallback: false, model: buildModelNow(sctx), next_model: nextBuildModel(sctx) });
         if (!work.length) { recordClosureRound({ round, open_before: kinds, session: false, open_after: kinds, verdict_after: ev.verdict, kept: false, seconds: 0, stop: "the model found nothing this run can fix" }); break; }
       } else if (verified && ev.verdict === "NOT_PROVEN") { // the rule table, as before the judge (also the fallback when the judge gives no usable answer)
         legacy = closurePlan(ev.reasons);
         if (legacy.blocked !== null) { if (round === 1) recordClosureRound({ round, open_before: legacy.items.map((i) => i.kind), session: false, open_after: legacy.items.map((i) => i.kind), verdict_after: ev.verdict, kept: false, seconds: 0, stop: `a hold only a person can close is open: ${legacy.blocked}` }); break; } // VERIFIED cannot be reached: no session is spent
         if (legacy.items.length === 0) break;
-        work = legacy.items.filter((i) => i.class === "b").map((i) => ({ kind: i.kind, why: i.why }));
+        const blind = blindChecks(outputs as Parameters<typeof blindChecks>[0]);
+        work = legacy.items.filter((i) => i.class === "b").map((i) => ({ kind: i.kind, detail: i.why, why: builderWords(i.kind, i.why, blind) }));
+        if (!again) ctx.emit("next.decided", "seal", { round: round - 1, next: "send_back", reason: "open items a change can close", by: "rule", fallback: true, model: buildModelNow(sctx), next_model: nextBuildModel(sctx) });
       } else break; // no usable judgment in default mode: the first reading is sealed, as before
       const before = { verdict: ev.verdict, open: legacy ? legacy.items.length : open.length };
       const now = ctx.cost.read(ctx.repoDir, [...startedIds]);
-      const stop = closureStop(bounds, { rounds: round - 1, elapsedS: (ctx.clock.now() - t0) / 1000, usd: now.usd === null || spent0.usd === null ? null : now.usd - spent0.usd, tokens: tokensOf(now) - tokensOf(spent0) }); // the user's caps only (NO-DEFAULT-BUDGET)
+      const stop = closureStop(bounds, { rounds: roundsRun, elapsedS: (ctx.clock.now() - t0) / 1000, usd: now.usd === null || spent0.usd === null ? null : now.usd - spent0.usd, tokens: tokensOf(now) - tokensOf(spent0) }); // the user's caps only (NO-DEFAULT-BUDGET)
       if (stop) { recordClosureRound({ round, open_before: kinds, session: false, open_after: kinds, verdict_after: ev.verdict, kept: false, seconds: 0, stop }); break; }
       const r0 = ctx.clock.now(), saved: { verify: Obj | undefined; fix: Obj | undefined; prove: Obj | undefined; commit: Obj | undefined } = { verify: outputs.verify, fix: outputs.fix, prove: outputs.prove, commit: outputs.commit };
       let head0 = ""; try { head0 = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(); } catch { break; }
@@ -487,7 +495,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const preDirty = new Map<string, string>();
       try { for (const f of safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", "HEAD", "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean)) { let h = "deleted"; try { h = safeGit(ctx.repoDir, ["hash-object", "--", f]).trim(); } catch { /* deleted in the tree */ } preDirty.set(f, h); } } catch { /* none known */ }
       ctx.emit("loop.repeat", "fix", { reason: "closure round", round, closure: true, items: work.map((w) => w.kind) });
-      if (work.length) { outputs.fix = { ...outputs.fix, closure_pending: { round, items: work } }; await runStage("fix", true); }
+      if (work.length) {
+        const moved = again?.next === "change_model" ? escalateBuild(sctx, "fix", again.reason, again.by) : null;
+        outputs.fix = { ...outputs.fix, step_back: again?.next === "another_approach", moved_up: moved ?? undefined, ...(again?.next === "another_approach" ? { diagnoses: [...earlier] } : {}), closure_pending: { round, items: work } };
+        await runStage("fix", true);
+      }
+      const builderSaid = String(outputs.fix?.diagnosis ?? "nothing").slice(0, 400);
+      const disputed = putToPerson(work, declinedLines(String(outputs.fix?.diagnosis ?? ""))); // a reviewer finding the builder answered with a reason is the person's to settle
       // D2: a round whose session changed nothing is not measured again: nothing to verify, it ends the loop
       const untouched = work.length > 0 && (() => { try { return safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim() === head0 && safeGit(ctx.repoDir, ["status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).loki"]).trim() === ""; } catch { return false; } })();
       let measured = false; // true only when this round's own complete verify ran to its end: the label is never read again from an older measurement
@@ -537,11 +551,26 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         if (undone) { outputs.verify = saved.verify; outputs.prove = saved.prove; outputs.fix = saved.fix ?? holder; outputs.commit = saved.commit ? { ...saved.commit, ...(committed ? { scope_notes: [...((saved.commit.scope_notes as string[] | undefined) ?? []), `closure round ${round} closed nothing and was undone`] } : {}) } : saved.commit; }
         else { sealKept = null; note(`closure round ${round} closed nothing and could not be undone: its change is in this commit`); } // the seal stage then reads the tree as it is
         if (commitFail) note(commitFail); if (words !== null) (outputs.fix ?? holder).hook_refused = [refusedText(words, ctx.runId, true)];
-      } else roundsKept++;
-      // a round that closed nothing is the last one: another would start from the same reading
+      } else {
+        roundsKept++;
+        const findings = work.filter((w) => /^review /.test(w.kind)).length;
+        if (findings > 0 && committed) { // #769: a finding that was fixed is checked against a test that failed before the fix
+          const shown = await shownByRound(sctx, head0, safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim()).catch(() => [] as string[]);
+          note(`closure round ${round}: ${findings} reviewer finding${findings === 1 ? "" : "s"} went back to the builder; ${shown.length ? `${shown.slice(0, 5).join(", ")} fails on the code before the fix and passes after it` : "no test shows the fix, so the review read it again"} (disclosed, not blocking)`);
+        }
+      }
       recordClosureRound({ round, open_before: kinds, session: work.length > 0, open_after: read ? fir.openItemsOf(read.reasons).map((i) => i.kind) : kinds, verdict_after: verdictAfter, kept: moved, seconds: Math.round((ctx.clock.now() - r0) / 1000), ...(moved ? {} : { stop: untouched ? "the builder changed nothing" : words !== null ? "the commit hook refused the round's change" : commitFail ? "the round's commit failed" : measured ? "the round closed nothing" : "the round's verify did not finish" }) });
-      if (!moved || !read) break;
-      ev = read; outputs.fix ??= holder;
+      if (moved && read) { ev = read; outputs.fix ??= holder; tried.clear(); again = null; continue; }
+      // The round is undone, so the same reading stands. Whether a different idea or a stronger model gets the same items is one decision; without a judge the rule stops here.
+      if (disputed) { sealKept = null; break; } // read once more, with the question in place of the finding
+      if (!sealKept || words !== null || commitFail || !work.length || capReached() || fatal || limited) break;
+      const signal = untouched ? "the round changed no file" : measured ? "the round closed none of the open items and was undone" : "the round's checks did not finish and it was undone";
+      if (again?.next === "change_model") tried.clear(); else tried.add(again?.next ?? "send_back");
+      earlier.push(`round ${round} (${(again?.next ?? "send_back").replace(/_/g, " ")}): ${signal}. The builder said: ${builderSaid}`);
+      again = await nextStep("seal", { round: roundsRun, failing: work.map((w) => `${w.kind}\n${w.why}`), earlier, signal, stalled: true, grace: false, tried });
+      if (again.next === "ask_person") { holdQuestion(`${LOKI_ASKS}${again.question}${again.choices ? ` Choices: ${again.choices.join("; ")}.` : ""}`); sealKept = null; break; } // the work stands; the question goes on the result, and the reading is made again with it
+      if (again.next === "hold") break;
+      if (again.next === "change_model" && nextBuildModel(sctx) === null) { needsStronger(again.reason); sealKept = null; break; }
     }
     if (judged.size) { // the receipt says, per item, what the model decided and whether a round closed it; plain words, never a hold by themselves
       const still = new Set(sealKept ? fir.openItemsOf(sealKept.reasons).map((i) => `${i.kind}\n${i.detail}`) : []);
@@ -549,6 +578,49 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       note(`fix in run: ${roundsRun} round${roundsRun === 1 ? "" : "s"} run, ${roundsKept} kept; the first reading was ${firstVerdict}, the published one is ${sealKept?.verdict ?? "read again at seal"} (disclosed, not blocking)`);
     }
     return roundsKept > 0;
+  };
+  /** WHAT NEXT (#931): one decision after a check that did not pass, by the model the policy names (else the one that judges the run's other questions), with
+   *  the rule as fallback. The event says what was decided, why and by whom. */
+  const nextStep = async (stage: "fix" | "seal", s: Omit<NextState, "task" | "canAsk" | "model" | "nextModel" | "usd">): Promise<NextDecision> => {
+    const full: NextState = { ...s, task: String(outputs.intake?.task ?? ""), canAsk: !neverStopActive(), model: buildModelNow(sctx), nextModel: nextBuildModel(sctx), usd: ctx.cost.read(ctx.repoDir, [...startedIds]).usd };
+    const d = await decideNext({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage, emit: (t, st, x) => ctx.emit(t as EventType, st as StageName | null, x) }, full, policyInForce(ctx.provider, ctx.model).what_next, judge);
+    ctx.emit("next.decided", stage, nextEvent(full, d));
+    return d;
+  };
+  /** The checks that did not pass, as the builder may see them: a blind check is a count, never its content. */
+  const failingForBuilder = (): string[] => {
+    const blind = blindChecks(outputs as Parameters<typeof blindChecks>[0]), groups = Array.isArray(outputs.verify?.failures_grouped) ? (outputs.verify.failures_grouped as { signature?: unknown; sample?: unknown }[]) : [];
+    const shown = groups.filter((g) => !isBlind(String(g.signature ?? ""), blind)), hidden = groups.length - shown.length + Number(outputs.verify?.holdout_failed ?? 0);
+    const fc = failureClasses(outputs as Parameters<typeof failureClasses>[0]), said = (what: string, xs: readonly string[]): string[] => (xs.length ? [`${what}: ${xs.filter((x) => !isBlind(x, blind)).slice(0, 10).join(", ") || "an independent check"}`] : []);
+    return [...shown.map((g) => `${String(g.signature ?? "")}\n${String(g.sample ?? "")}`), ...(hidden > 0 ? [`${hidden} independent check${hidden === 1 ? "" : "s"} of the request failed (content withheld)`] : []), ...said("caused by the change", fc.introduced), ...said("failed the same way before the change", fc.pre_existing), ...said("not known whether the change caused it", fc.unknown.map((u) => u.name))];
+  };
+  /** The run stops here with one question for the person (`loki answer` goes on with it). */
+  const askPerson = (d: NextDecision): void => {
+    const asked = { spec_conflict_reason: d.question!, spec_conflict_question: { summary: d.question!, choices: d.choices ?? [] } };
+    outputs.implement = { ...outputs.implement, exit: "spec_conflict", asked_person: true, ...asked };
+    outputs.fix = { ...outputs.fix, ...asked };
+    ctx.emit("stage.completed", "fix", { ...outputs.fix, asked_person: true });
+  };
+  /** Puts one question for the person on the result of finished work: it holds the label as their decision, never as work to run again. */
+  const holdQuestion = (question: string, inPlaceOf?: string): void => {
+    const rs = (outputs.implement?.review_state ?? {}) as Obj, open = (Array.isArray(rs.still_open) ? (rs.still_open as string[]) : []).filter((x) => x !== inPlaceOf);
+    outputs.implement = { ...outputs.implement, review_state: { ...rs, still_open: [...open, `${QUESTION_HOLD_LEAD}${question}`.slice(0, 300)] } };
+  };
+  /** Reviewer findings the builder answered with a written reason become questions for the person, and the next review is told so. False when there is none. */
+  const putToPerson = (work: readonly { kind: string; detail: string }[], answers: ReadonlyMap<number, string>): boolean => {
+    const asks = issueAcceptanceOf(outputs.intake), found = work.flatMap((w, i) => (answers.has(i + 1) && /^review /.test(w.kind) && !w.detail.includes(QUESTION_HOLD_LEAD) ? [{ finding: w.detail.replace(/^reviewer finding still open after the fix: /, "").replace(/^cross-review \w+ \([^)]*\):\s*/, ""), answer: answers.get(i + 1)! }] : []));
+    for (const f of found) {
+      const question = questionSentence(f.finding, f.answer, null);
+      holdQuestion(question, f.finding);
+      const rs = outputs.implement!.review_state as Obj;
+      rs.questions = [...(Array.isArray(rs.questions) ? rs.questions : []), { finding: f.finding, answer: f.answer, question, lines: linesNamed(f.finding, asks) }];
+    }
+    return found.length > 0;
+  };
+  /** Records that the work stalled and nobody allowed a stronger model: the person decides whether one may be used. */
+  const needsStronger = (reason: string): void => {
+    const line = noStrongerLine({ model: buildModelNow(sctx) }, reason), had = Array.isArray(outputs.verify?.not_proven) ? (outputs.verify.not_proven as string[]) : [];
+    if (!had.includes(line)) outputs.verify = { ...outputs.verify, not_proven: [...had, line] };
   };
   try {
     /** ALREADY THERE (stages/plan.ts): the run builds nothing. Its evidence joins intake's record, which the commit, the seal and the result read, and the
@@ -608,22 +680,41 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           const x = await extraAttempts(); attemptsRan = x.ran;
           if (x.changed) { scaffoldNow(); const v = await runStage("verify", true); sigs.push(sigOf(outputs.verify, v)); }
         }
-        let extraRounds = 0; // ROUTER-1 R1-13: one extra fix round on the next rung before STALLED
-        // NO-DEFAULT-BUDGET: with no time limit the round count is not the bound. A round makes progress when the failing count falls below the best so far or
-        // a check that had not run now ran (both bounded, so the loop always ends); noProgressRounds() rounds in a row without either end it.
-        let fewestNew = newFailingIds(outputs.verify).size, mostRan = checksRan(outputs.verify), stillRounds = 0, suitePrev = Infinity, suiteNow = newFailingIds(outputs.verify, true).size; // G5: progress = fewer measured NEW failing ids than the best so far; a full-suite-only red stops a later round only when the suite's new ids did not shrink
-        let replans = 0, roundsRan = 0; // VERIFY-PLAN V6
+        // WHAT NEXT (#931): each check that did not pass is followed by one decision (fix_in_run.ts decideNext). `signal` is why the rule would not go on; it
+        // hands the question to the model and ends nothing by itself.
+        // G5: progress = fewer measured NEW failing ids than the best so far, or a check that had not run now ran; a full-suite-only red also needs the suite's new ids to shrink
+        let fewestNew = newFailingIds(outputs.verify).size, mostRan = checksRan(outputs.verify), stillRounds = 0, suitePrev = Infinity, suiteNow = newFailingIds(outputs.verify, true).size;
         const suiteSkip = suiteFixSkipEnabled() && !fatal && !capHit && outputs.implement?.exit === "done" && hasFailures(outputs.verify) && suiteOnlyRed(outputs.verify);
-        // INDEP-GATE LOKI_E10_HAIKU_INDEP_FIX (default on, =0 opts out): a Haiku run gets no fix round at all unless an independent check failed (verify.ts independent_fail:
+        // INDEP-GATE LOKI_E10_HAIKU_INDEP_FIX (default on, =0 opts out): a Haiku run gets no fix round unless an independent check failed (verify.ts independent_fail:
         // the Wall, a targeted test the diff touches, or a base-green test now red). dev2: rounds ran on 11 of 20 Loki-Haiku runs and flipped none of the losses. Fire marker: verify.fix_gate.
         const indepSkip = !fatal && !capHit && hasFailures(outputs.verify) && fixGateOf(outputs.verify, `${String(outputs.implement?.model ?? "")} ${ctx.model}`).startsWith("closed");
-        if (indepSkip) { outputs.verify = { ...outputs.verify, fix_gate: "haiku: no independent check failed, no fix round" }; ctx.emit("loop.repeat", "fix", { reason: "haiku: no independent check failed (LOKI_E10_HAIKU_INDEP_FIX)", round: 0, skipped: true }); }
-        if (suiteSkip && suiteSkipHolds(outputs.verify)) { outputs.verify = { ...outputs.verify, not_proven: [...(Array.isArray(outputs.verify?.not_proven) ? outputs.verify.not_proven : []), SUITE_FIX_SKIP_NOTE] }; }
-        if (suiteSkip) { ctx.emit("loop.repeat", "fix", { reason: SUITE_FIX_SKIP_NOTE, round: 0, skipped: true }); }
-        for (let round = 1; !indepSkip && (unbounded ? stillRounds < noProgressRounds() : round <= MAX_FIX_ROUNDS + extraRounds) && !fatal && !capHit && !(outputs.implement?.attempts as Obj | undefined)?.error && !(suiteSkip && onlyFullSuiteRed(outputs.verify)) && !suiteOnlyStop(round, onlyFullSuiteRed(outputs.verify), suiteNow, suitePrev) && hasFailures(outputs.verify) && outputs.implement?.exit !== "spec_conflict" && outputs.implement?.exit !== "external"; round++) { // CW-12: an external change is never rewritten by a fix session, the failing Wall is the verdict; FC-FIX-OVER-CONFLICT: seal pins SPEC_CONFLICT on implement.exit, so a fix round can only spend or paper over the conflict
-          const wallBefore = wallSignature(outputs, ctx.repoDir);
+        let signal: string | null = indepSkip ? "no independent check failed" : suiteSkip ? SUITE_FIX_SKIP_NOTE : null;
+        let stalled = false, grace = false, rounds = 0, extraRounds = 0, noop = false;
+        const tried = new Set<NextStep>(), earlier: string[] = [];
+        while (!fatal && !capHit && !(outputs.implement?.attempts as Obj | undefined)?.error && hasFailures(outputs.verify) && outputs.implement?.exit !== "spec_conflict" && outputs.implement?.exit !== "external") { // CW-12: an external change is never rewritten by a fix session, the failing Wall is the verdict; FC-FIX-OVER-CONFLICT: seal pins SPEC_CONFLICT on implement.exit, so a fix round can only spend or paper over the conflict
+          if (!unbounded && rounds >= MAX_FIX_ROUNDS + extraRounds) break; // the round count the person asked for (LOKI_E10_DEFAULT_BUDGETS=1)
+          const d = await nextStep("fix", { round: rounds, failing: failingForBuilder(), earlier, signal, stalled, grace, tried });
+          const moved = d.next === "change_model" ? escalateBuild(sctx, "fix", d.reason, d.by) : null;
+          if (d.next === "ask_person") { askPerson(d); break; }
+          if (d.next === "hold" || (d.next === "change_model" && moved === null)) {
+            if (d.next === "change_model" || (stalled && d.by === "rule")) needsStronger(d.reason);
+            if (rounds === 0 && indepSkip) { outputs.verify = { ...outputs.verify, fix_gate: "haiku: no independent check failed, no fix round" }; ctx.emit("loop.repeat", "fix", { reason: "haiku: no independent check failed (LOKI_E10_HAIKU_INDEP_FIX)", round: 0, skipped: true }); }
+            if (rounds === 0 && suiteSkip) { if (suiteSkipHolds(outputs.verify)) outputs.verify = { ...outputs.verify, not_proven: [...(Array.isArray(outputs.verify?.not_proven) ? outputs.verify.not_proven : []), SUITE_FIX_SKIP_NOTE] }; ctx.emit("loop.repeat", "fix", { reason: SUITE_FIX_SKIP_NOTE, round: 0, skipped: true }); }
+            if (noop) { // RELEASE D2: the items the last round was handed and left as they were become holds with that reason
+              const handed = noopFixHolds(outputs.verify, outputs.fix?.round);
+              if (outputs.verify) outputs.verify = { ...outputs.verify, not_proven: [...(Array.isArray(outputs.verify.not_proven) ? outputs.verify.not_proven : []), ...handed] };
+              ctx.emit("loop.repeat", "fix", { reason: "the fix round changed nothing in the tree", round: outputs.fix?.round ?? null, holds: handed.length });
+              process.stderr.write("loki: the fix round changed nothing in the tree; stopping the fix loop (its items are held)\n");
+            }
+            if (stalled) stopped = "stalled";
+            break;
+          }
+          if (d.next !== "send_back") extraRounds++; // with a round count, a different idea or a stronger model gets a round of its own
+          outputs.fix = { ...outputs.fix, step_back: d.next === "another_approach", moved_up: moved ?? undefined };
+          const builder = buildModelNow(sctx), wallBefore = wallSignature(outputs, ctx.repoDir);
           const fx = await runStage("fix", true);
-          roundsRan++; // VERIFY-PLAN V6
+          rounds++;
+          noop = false;
           if (!fx || mustJump("fix", fx) || fatal) break;
           if (fx.status === "skipped") break; // RELEASE D2: a fix stage that did not run (rounds used up, nothing to fix) changed nothing; another verify of the same tree only spends
           { const ns = (outputs.implement?.never_stop as (NeverStopRecord & { pending?: boolean })[] | undefined) ?? [], last = ns[ns.length - 1]; if (last?.pending && fx.status === "completed") { delete last.pending; last.assumption = assumptionOf(String(outputs.fix?.diagnosis ?? "")); last.consulted = readConsults(ctx.runDir).some((c) => c.stage.startsWith("fix") && c.advice !== null); } } // LOKI_E10_OPUS_CONSULT: the round after a settled fix conflict names the choice it made
@@ -638,57 +729,44 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
             if (baseRedClaim && onlyBaseRed(outputs.verify)) {
               const vo = outputs.verify!, pre = Array.isArray(vo.pre_red_checks) ? (vo.pre_red_checks as unknown[]).map(String) : [], names = ((vo.checks as Obj[] | undefined) ?? []).filter((c) => c?.result === "fail" && !pre.includes(String(c.name))).map((c) => String(c.name));
               outputs.verify = { ...vo, pre_red_checks: [...pre, ...names], failures_grouped: [], blocking_checks: [], not_proven: [...(Array.isArray(vo.not_proven) ? vo.not_proven : []), `${BASE_RED_CONFLICT}: ${names.join(", ")}`] };
-              ctx.emit("spec.conflict", "fix", { delivered: true, round, pre_existing: names, reason: String(outputs.fix?.spec_conflict_reason ?? "").slice(0, 300) });
+              ctx.emit("spec.conflict", "fix", { delivered: true, round: rounds, pre_existing: names, reason: String(outputs.fix?.spec_conflict_reason ?? "").slice(0, 300) });
               break;
             }
           }
           if (fx.status === "completed" && outputs.fix?.exit === "spec_conflict" && neverStopActive()) { // LOKI_E10_OPUS_CONSULT never-stop: never pinned as the run's conflict; a round left gets the never-stop brief (and the consult), the last round delivers the tree as it is to seal (capped at NOT PROVEN, FAILED while red)
-            const more = round < MAX_FIX_ROUNDS + extraRounds;
+            const more = rounds < MAX_FIX_ROUNDS + extraRounds;
             outputs.implement = { ...outputs.implement, never_stop: [...((outputs.implement?.never_stop as unknown[] | undefined) ?? []), { stage: "fix", conflict: String(outputs.fix.spec_conflict_reason ?? "unspecified"), assumption: null, consulted: false, ...(more ? { pending: true } : {}) }] };
             if (more) continue;
             break;
           }
           if (fx.status === "completed" && outputs.fix?.exit === "spec_conflict") { outputs.implement = { ...outputs.implement, exit: "spec_conflict", spec_conflict_reason: outputs.fix.spec_conflict_reason ?? null }; break; } // FC-FIX-CONFLICT-STALLED: a confirmed fix-round conflict is the implement conflict for seal, output and the supervisor
-          const noop = fx.status === "completed" && repeatedNoopFix(outputs.fix);
-          // RELEASE D2: a fix round whose session changed no file ends the fix loop at once (it was two in a row before): the tree is the one the last verify
-          // read, so a re-verify would only measure it again (the measured run spent 55 min and 1.70 USD on two such rounds plus 14 min re-verifying). The items
-          // it was handed become holds with that reason; the verify result before the round stands. A stall that may climb a rung (stallClimb) still climbs once.
-          if (noop && !stallClimb(ctx.model, outputs, String(outputs.fix?.signatures ?? ""))) {
+          const settle = (why: string, o: { stalled: boolean; grace?: boolean }): void => { // the round moved nothing: what was tried is not offered again until something moves
+            signal = why; stalled = o.stalled; grace = o.grace === true;
+            if (d.next === "change_model") tried.clear(); else tried.add(d.next);
+            earlier.push(`round ${rounds} (${d.next.replace(/_/g, " ")}, on ${builder}): ${why}. The builder said: ${String(outputs.fix?.diagnosis ?? "nothing").slice(0, 400)}`);
+          };
+          noop = fx.status === "completed" && repeatedNoopFix(outputs.fix);
+          if (noop) { // the tree is the one the last verify read, so it is not measured again
             if (wallOnlyAfterFix(outputs, ctx.repoDir)) break; // only Loki's own Wall is red and the round left it as it was: the delivery below decides, as for a round that did not move the Wall
             if (onlyCollateralRed(outputs.verify)) { const v = await runStage("verify", true); sigs.push(sigOf(outputs.verify, v)); if (mustJump("verify", v) || !hasFailures(outputs.verify)) break; } // every blocking check is red on base with the same error: one session-free re-verify lets the after-a-fix-round rule excuse it, as a fix-round conflict over the same reds gets above
-            const handed = noopFixHolds(outputs.verify, outputs.fix?.round);
-            if (outputs.verify) outputs.verify = { ...outputs.verify, not_proven: [...(Array.isArray(outputs.verify.not_proven) ? outputs.verify.not_proven : []), ...handed] };
-            ctx.emit("loop.repeat", "fix", { reason: "the fix round changed nothing in the tree", round: outputs.fix?.round ?? null, holds: handed.length });
-            process.stderr.write("loki: the fix round changed nothing in the tree; stopping the fix loop (its items are held)\n");
-            stopped = "stalled"; break;
+            stillRounds++;
+            settle("the round changed no file", { stalled: true });
+            continue;
           }
           const v = await runStage("verify", true);
           sigs.push(sigOf(outputs.verify, v));
-          { const now = newFailingIds(outputs.verify).size, ran = checksRan(outputs.verify); suitePrev = suiteNow; suiteNow = newFailingIds(outputs.verify, true).size; if (fixRoundMoved(now, ran, fewestNew, mostRan)) { fewestNew = Math.min(now, fewestNew); mostRan = Math.max(ran, mostRan); stillRounds = 0; } else stillRounds++; }
+          const now = newFailingIds(outputs.verify).size, ran = checksRan(outputs.verify), better = fixRoundMoved(now, ran, fewestNew, mostRan);
+          suitePrev = suiteNow; suiteNow = newFailingIds(outputs.verify, true).size;
+          if (better) { fewestNew = Math.min(now, fewestNew); mostRan = Math.max(ran, mostRan); stillRounds = 0; } else stillRounds++;
           if (mustJump("verify", v)) break;
           if (wallOnlyAfterFix(outputs, ctx.repoDir) && wallSignature(outputs, ctx.repoDir) === wallBefore) break; // only Loki's own Wall still fails, the same tests the same way, while the repo's own tests pass: the round made no progress on it, so delivery below decides; a round that moved the Wall gets the rounds left
-          if (hasFailures(outputs.verify) && sigs.length >= 2 && stallSame(sigs[sigs.length - 2]!, sigs[sigs.length - 1]!)) { // no progress: the round left the same failing set, so another round would only spend
-            // A stall may climb once, only on a code-owned failure (a lint-only or harness-owned stall is unchanged); the same routedFix decides here and in the fix stage.
-            const up = stallClimb(ctx.model, outputs, sigs[sigs.length - 1] ?? "");
-            if (up) {
-              outputs.fix = { ...outputs.fix, stall_escalated: true, stall_pending: true }; extraRounds = 1;
-              ctx.emit("route.escalated", "fix", { ...up });
-              continue;
-            }
-            if (round === 1 && round < MAX_FIX_ROUNDS + extraRounds && consultAvailable(ctx.runDir)) continue; // LOKI_E10_OPUS_CONSULT: a red verify after the first fix round gets the one consult in round 2 before any stall stop
-            if (unbounded && stillRounds < noProgressRounds()) continue; // NO-DEFAULT-BUDGET: one round without progress is allowed; the next one ends the loop
-            stopped = "stalled"; break;
-          }
-        }
-        // VERIFY-PLAN V6: one fresh round with a step-back brief before the run ends stalled (LOKI_E10_REPLAN, off by default).
-        const replanState = (): ReplanState => ({ replans, roundsRan, fatal: !!fatal, capHit, stopped, stillRounds, failures: hasFailures(outputs.verify), wallOnly: wallOnlyAfterFix(outputs, ctx.repoDir), suiteOnly: onlyFullSuiteRed(outputs.verify), fixExit: outputs.fix?.exit, implementExit: outputs.implement?.exit, verifyStoppedAt: outputs.verify?.stopped_at });
-        if (replanDue(replanState())) {
-          replans++; outputs.fix = { ...outputs.fix, replan_pending: true };
-          ctx.emit("loop.repeat", "fix", { reason: REPLAN_REASON, round: Number(outputs.fix?.round ?? 0) + 1, replan: replans });
-          const fx = await runStage("fix", true);
-          if (fx && !mustJump("fix", fx) && !fatal && outputs.fix?.exit !== "spec_conflict") {
-            const v = await runStage("verify", true); sigs.push(sigOf(outputs.verify, v));
-            if (!mustJump("verify", v) && (!hasFailures(outputs.verify) || fixRoundMoved(newFailingIds(outputs.verify).size, checksRan(outputs.verify), fewestNew, mostRan))) stopped = null;
+          const same = hasFailures(outputs.verify) && sigs.length >= 2 && stallSame(sigs[sigs.length - 2]!, sigs[sigs.length - 1]!), left = unbounded && stillRounds < noProgressRounds();
+          if (suiteOnlyStop(rounds + 1, onlyFullSuiteRed(outputs.verify), suiteNow, suitePrev)) settle("only the full test suite is still red, and this round did not lower its new failures", { stalled: false });
+          else if (same) settle("the same checks fail the same way as before this round", { stalled: true, grace: left || (rounds === 1 && consultAvailable(ctx.runDir)) }); // LOKI_E10_OPUS_CONSULT: a red verify after the first fix round gets the one consult in round 2 before any stall stop
+          else if (!better && unbounded && !left) settle(`${stillRounds} rounds in a row did not lower the number of failing checks`, { stalled: false });
+          else {
+            signal = null; stalled = false; grace = false; tried.clear();
+            earlier.push(`round ${rounds} (${d.next.replace(/_/g, " ")}, on ${builder}): ${better ? "fewer checks fail" : "other checks fail now"}`);
           }
         }
         if (!fatal && !capHit && (stopped === null || stopped === "stalled") && !attemptsRan && !cascadeV0On() && !isClean(attemptSignalOf(outputs, outputs.implement?.exit === "spec_conflict"))) { // EXP-0010: a first attempt that is not clean (red, a conflict, or NOT PROVEN lines) gets N-1 more in parallel (not again when the early switch already ran them)

@@ -58,6 +58,7 @@ held a change that is right (`wrong_holds`).
 | named spec site uncovered; spec site uncovered | The site is an example in the task's text. |
 | review block or UNMET; review block; review open; review note | The reviewer read the diff only and missed code that was there. |
 | review question | Both readings of the issue are fine. |
+| no stronger model allowed | The check that stalled was wrong, and no model could have passed it. |
 | unfinished session | The session lists follow-up work nobody asked for. |
 | implement stopped at its limit | The session was tidying up after the change was whole. |
 | weakened or changed tests; weakened test | The task asks for the new value the test now expects. |

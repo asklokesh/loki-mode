@@ -853,7 +853,7 @@ _loki_e10_resume_map() {
 # $1 names the flag for the one line printed when an explicit LOKI_ROUTER wins.
 loki_lean_levers() {
     case "${LOKI_ROUTER:-auto}" in
-        auto|AUTO|Auto) ;;
+        auto|AUTO|Auto|1|on|ON|true|TRUE) ;;
         *) [ -n "${_LOKI_ROUTER_KEPT_NOTED:-}" ] || echo "${1:---cost lean}: LOKI_ROUTER=${LOKI_ROUTER} is already set and wins; the auto preset is not applied" >&2
            _LOKI_ROUTER_KEPT_NOTED=1 ;;
     esac
@@ -861,7 +861,7 @@ loki_lean_levers() {
     export LOKI_ROUTER LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS
 }
 
-# --haiku opt-in: the lean levers plus LOKI_COST_FIRST=1. Does not change the
+# --haiku opt-in: the lean levers. Does not change the
 # default model. bin/loki strips the flag and sets the same levers before
 # engine10; this covers a direct bash start and LOKI_CONFIG_DUMP.
 loki_apply_haiku_optin() {
@@ -869,8 +869,6 @@ loki_apply_haiku_optin() {
     for _a in "$@"; do
         [ "$_a" = "--haiku" ] || continue
         loki_lean_levers --haiku
-        : "${LOKI_COST_FIRST:=1}"
-        export LOKI_COST_FIRST
         return 0
     done
 }
@@ -1001,7 +999,7 @@ cmd_start() {
                 echo "  --spec-first          Write .loki/specs/<slug>.md for you to edit, then stop"
                 echo "  --budget USD          Per-run cost cap (alias --max-cost; default: none, the run stops when done or making no progress)"
                 echo "  --cost PROFILE        Opt-in cost profile: lean (LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1, LOKI_E10_SMALL_MAX_CHARS=1200 unless already set) or off"
-                echo "  --haiku                Opt in to Haiku for implement and fix (LOKI_ROUTER=auto, the --cost lean levers, plus LOKI_COST_FIRST=1). A failed check climbs to Sonnet, then Opus. An explicit LOKI_ROUTER wins. Without it a Claude run uses Sonnet (--session-model sets another; LOKI_DEFAULT_SESSION_MODEL=provider keeps the Claude CLI default)"
+                echo "  --haiku                Opt in to Haiku for implement and fix (LOKI_ROUTER=auto, the --cost lean levers). Work that stalls moves to Sonnet, then Opus. An explicit LOKI_ROUTER wins. Without it a Claude run uses Sonnet (--session-model sets another; LOKI_DEFAULT_SESSION_MODEL=provider keeps the Claude CLI default)"
                 echo "  Proof                 A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn; a command's tail is kept. Opt out of the trimming: LOKI_E10_TRIM=0"
                 echo "  --max-duration DUR    Wall-clock cap: seconds, or 90m / 2h (default: none)"
                 echo "  --max-time DUR        Outer time limit the run finishes inside, sealing what is done (LOKI_RUN_DEADLINE_S): seconds, or 90m / 2h."
@@ -7300,7 +7298,7 @@ cmd_factory() {
         echo "The summary still prints outcome, receipt, cost and the next command."
         echo ""
         echo "loki start runs Claude on Sonnet by default. Pass --haiku (or --cost lean) to run implement and"
-        echo "fix on Haiku (LOKI_ROUTER=auto); a failed check climbs to Sonnet. --max-cost stays the hard cap."
+        echo "fix on Haiku (LOKI_ROUTER=auto); work that stalls moves to Sonnet, then Opus. --max-cost stays the hard cap."
         return 0
     fi
     exec "$SKILL_DIR/bin/loki" start "$@"

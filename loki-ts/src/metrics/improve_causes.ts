@@ -5,7 +5,8 @@
 import { HOLD_LABELS } from "../engine10/hold_labels.ts";
 import { plainLine } from "../engine10/output.ts";
 import { runsRoot } from "../commands/run_status.ts";
-import { escalationModel, modelRank } from "../runner/model_rank.ts";
+import { modelRank } from "../runner/model_rank.ts";
+import { policyInForce } from "../runner/router/policy.ts";
 import { PROVIDER_DEFAULT_MODEL } from "../util/claude_model.ts";
 import type { BlameLayer, Confidence } from "./blame.ts";
 import { fixPlaceOf, readRunDir, recordsFor, runLessonIdsOf, type FixPlace, type ImproveRecord, type LaneMain, type SkipReason } from "./improve.ts";
@@ -30,7 +31,7 @@ export interface CausesReport {
   window: { runs_read: number; ok: number; blamed: number; skipped: Record<SkipReason, number> };
   groups: CauseGroup[];        // ranked
 }
-/** What grouping needs beyond the records: the rank of the escalation target (escalationModel reads the environment, so the caller computes it)
+/** What grouping needs beyond the records: the rank of the escalation target (it reads the environment, so the caller computes it)
  *  and whether a run teaches a run lesson (runLessonIdsOf needs the run's events, which the record does not keep). Asked only for model groups. */
 export interface CausesCtx { topRank: number; hasRunLesson: (runId: string) => boolean }
 
@@ -146,8 +147,8 @@ export function causesOf(records: readonly ImproveRecord[], ctx: CausesCtx): Cau
   return { schema: "loki.improve.causes/1", window: { runs_read: records.length, ok, blamed, skipped }, groups };
 }
 
-/** The rank of the model a failing run would move to (runner/model_rank.ts escalationModel of the provider default). Reads the environment. */
-export const escalationTopRank = (): number => modelRank(escalationModel(PROVIDER_DEFAULT_MODEL));
+/** The rank of the model a failing run would move to (the last one the model policy allows from the provider default). Reads the environment. */
+export const escalationTopRank = (): number => modelRank(policyInForce("claude", PROVIDER_DEFAULT_MODEL).build.at(-1)!);
 
 /** `--since`: "30d", "12h", or a date or time (YYYY-MM-DD...). Null for anything else. */
 export function sinceOf(raw: string, now: number): string | null {
