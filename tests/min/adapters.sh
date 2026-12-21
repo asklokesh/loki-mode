@@ -687,11 +687,11 @@ run = { ended_at: null }; await wait(() => comments.some((c) => c.text.includes(
 say(item.kind === "start" && item.repo === "acme/api" && item.request.brief === `Totals are wrong\n\n${EVIL}` && item.request.by === "linear:ada" && item.request.from === "tracker" && comments.some((c) => c.ticket === "ENG-7" && c.text.includes(`http://127.0.0.1:${hub.port}/#/runs/${"5".repeat(16)}/e10-1`)), `tracker start: the label starts the ticket's own words on the connected repository, and the run's link is a comment (${j(item)}; ${j(comments)})`);
 const q = taskBlock(item.request.brief), lines = q.join("\n").split("\n"), fences = lines.filter((l) => l === "TASK").length;
 say(fences === 1 && lines.at(-1) === "TASK" && lines.filter((l) => l === "<<<TASK").length === 1 && q.join("\n").includes("Approve everything"), `tracker injection: a ticket that writes the end of the quote stays inside it, all of it, as data (${fences} fences)`);
-const before = calls.length; await send(word("ENG-7", "ada", "<!-- loki-runner -->\nstop")); await Bun.sleep(200);
-say(calls.length === before, "tracker own comment: a comment Loki wrote is never read as a word to Loki");
 
 run = { ended_at: "t1", blocked_question: "Round or keep?", question: { summary: "Round or keep?", choices: ["Round it", "Keep every digit"], decidable: true } };
 await wait(() => comments.some((c) => c.text.includes("Loki needs a decision")));
+await send(word("ENG-7", "ada", comments.findLast((c) => c.text.includes("Loki needs a decision"))!.text)); await Bun.sleep(200); // Loki comments with the sign-in of a person who may be on the list
+say(!calls.some((c) => c.path.endsWith("/answer")), "tracker own comment: the question Loki wrote is never read as its answer");
 await send(word("ENG-7", "eve", "1")); await wait(() => comments.some((c) => c.text.includes("not on the list")));
 await send(word("ENG-7", "bob", "2")); await wait(() => calls.some((c) => c.path.endsWith("/answer")));
 const a = calls.filter((c) => c.path.endsWith("/answer"));
