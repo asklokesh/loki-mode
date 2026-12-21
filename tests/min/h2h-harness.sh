@@ -212,6 +212,30 @@ import sys; sys.path.insert(0, "."); import h2h
 c = h2h.contestant_cmd("raw-opus-verify", {"text": "do X"})
 print("opus", c[c.index("--model") + 1], c[c.index("-p") + 1].endswith(h2h.VERIFY_SENTENCE))')"
 has "raw-opus-verify: Opus with the verify sentence" "$cmd_out" "opus opus True"
+# #821: the plain-road arm is loki-default with the promise lines not proved, named with --configs only; #933: solved alone and solved after a move to a
+# stronger model; the pairs of #821 in all and per size. Plants (written, not yet run): escalation_stats counts every pass as solved alone; proof_road
+# pairs runs of different repetitions; config_env sets no LOKI_E10_ONE_ROAD.
+road_out="$(cd benchmarks/h2h && python3 -I -c '
+import os, sys; sys.path.insert(0, "."); import h2h
+print("env", sorted(h2h.config_env("loki-default-plain", {}).items()), sorted(h2h.config_env("loki-default", {}).items()), "loki-default-plain" in h2h.CONFIGS, h2h.contestant_cmd("loki-default-plain", {"text": "x"})[1:] == h2h.contestant_cmd("loki-default", {"text": "x"})[1:])
+os.environ["H2H_LOKI_ENV"] = "LOKI_E10_ONE_ROAD=1"
+try: h2h.config_env("loki-default-plain", {}); print("refused no")
+except SystemExit as e: print("refused", "LOKI_E10_ONE_ROAD=1" in str(e))
+del os.environ["H2H_LOKI_ENV"]
+def r(c, t, n, rc, p, usd, esc=None, size="small", **kw): return {"config": c, "task": t, "rep": n, "exit_code": rc, "pass": p, "seconds": 1.0, "timed_out": False, "cost_usd": usd, "sessions": 2, "fix_rounds": 0, "size": size, **({} if esc is None else {"escalations": esc}), **kw}
+D, P, up = "loki-default", "loki-default-plain", [["sonnet", "opus"]]
+rs = [r(D, "a", 1, 0, 1, 0.4, []), r(D, "b", 1, 0, 1, 0.6, up), r(D, "b", 2, 5, 0, 1.0, up, "large"), r(D, "c", 1, 0, 1, 0.1), r(P, "a", 1, 0, 1, 0.1, []), r(P, "b", 1, 0, 0, 0.1, []), r(P, "b", 2, 6, 0, None, [])]
+d = h2h.summarize(rs, [D, P])[0]
+print("moves", d["solved_alone"], d["solved_after_escalation"], d["escalated_runs"], d["escalation_n"], h2h.escalation_stats([r(D, "a", 1, 0, 1, 0.1)]))
+x = h2h.proof_road(rs)
+print("road", x["all"]["pairs"], x["all"]["priced_pairs"], x["all"]["cost_ratio"], x["all"]["solved_proved"], x["all"]["solved_plain"], x["all"]["false_verified_proved"], x["all"]["false_verified_plain"], sorted(x["by_size"]), h2h.proof_road(rs[:4]))
+md = h2h.markdown(h2h.summarize(rs, [D, P]), rs, [D, P])
+print("table", "| loki-default | 1/3 | 1/3 | 2 |" in md, "| every task | 3 | 1.0000 | 0.2000 | 5.0 | 2 | 1 | 0 | 1 |" in md)')"
+has "loki-default-plain: loki-default with LOKI_E10_ONE_ROAD=0 and nothing else, not a default config" "$road_out" "env [('LOKI_E10_ONE_ROAD', '0')] [] False True"
+has "loki-default-plain: an H2H_LOKI_ENV value that contradicts the arm is refused" "$road_out" "refused True"
+has "per model: solved alone, solved after a stronger model took over; runs that do not name their moves are left out" "$road_out" "moves 1 1 2 3 {}"
+has "proving by default: paired by task and repetition, priced on both sides, solved and false VERIFIED on each, per size; none without a pair" "$road_out" "road 3 2 5.0 2 1 0 1 ['large', 'small'] None"
+has "the printed table carries both" "$road_out" "table True True"
 # Low-effort Opus arms. raw-opus-low through the runner on the stub: Opus at --effort low, and the patch scores.
 E2E_STUB_OVERLAY="$TDIR/solution" E2E_STUB_ARGV_LOG="$T/low.argv" TMPDIR="$T" \
     bash benchmarks/h2h/run.sh --configs raw-opus-low --tasks "$TASK" --out "$T/low.json" >"$T/low.log" 2>&1
