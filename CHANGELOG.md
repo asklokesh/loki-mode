@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 - **`loki modernize` moves an old system in slices, each proven equal before it is switched over.** It takes an inventory of the system at one commit, records what the old code does before any new code exists, has each slice written by an ordinary run, and calls it proven equal only when every recorded test passes with the old code deleted. `loki modernize cutover` and `rollback` switch one slice on one deploy target, each with its own yes. Shown on made-up systems with stand-in builders; no real system has been moved with it yet. Guide: docs/v10/GUIDE-MODERNIZE.md.
-- The old modernize code is deleted. Net change in the shipped code: 2,801 lines fewer (5,378 deleted, 2,577 added). `--workers` and `--remote` of `loki modernize` are gone, each with a line that says why. The old command runs from the v12.0.0 tag.
+- The old modernize code is deleted. Net change in the shipped code: 2,798 lines fewer (5,378 deleted, 2,580 added). `--workers` and `--remote` of `loki modernize` are gone, each with a line that says why. The old command runs from the v12.0.0 tag.
 
 ## v12.0.0 - One change, one record: a second start goes on where the first one stopped, and nothing is built twice
 
