@@ -131,6 +131,8 @@ Chart 0.2.0 changes two defaults. Read this before upgrading from 0.1.0:
   `job`, which ran one `loki start` and took nothing from the Hub. If you use the
   one-build Job, set `worker.mode=job`; a release that sets `worker.spec` without it
   is refused with that message instead of losing the build.
+  Leaving job mode also deletes the Job's `/workspace` claim
+  (`<release>-autonomi-checkpoints`): copy anything you need from it first.
 - `persistence.controlDb.enabled` is `true`. A 0.1.0 install without it kept the
   Hub's record in the pod, so that record ends with the pod the upgrade replaces.
   To keep it, copy it out first: `kubectl cp <controlplane pod>:/home/loki/.loki/control ./control`.

@@ -18,8 +18,8 @@ have wrongly rendered alongside the serverless ScaledJob.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  # A Job's pod template cannot be changed, so an upgrade that kept the name would be refused by Kubernetes. The name carries what the pod is made
-  # from: the same values keep the same Job, and a change replaces it with a new one.
+  # A pod template of a Job cannot be changed, so an upgrade that kept the name would be refused by Kubernetes. The name is a digest of the image and
+  # the values, so the same values keep the same Job and a change replaces it with a new one.
   name: {{ include "autonomi.fullname" . }}-worker-{{ printf "%s %s" (include "autonomi.image" .) (toJson .Values) | sha256sum | trunc 8 }}
   labels:
     {{- include "autonomi.labels" . | nindent 4 }}
