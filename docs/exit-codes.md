@@ -357,10 +357,10 @@ The JSON carries `engine`, `adapter`, `provider`, `model`, `input_type`, `input`
 - Default engine is `engine10` for a PRD file (`.md`, `.json`, `.yaml`), an issue reference (`owner/repo#N` or an issue URL), a multi-word task and a one-word brief.
 - There is one engine. `--engine legacy` and `LOKI_ENGINE=legacy` exit 2 with one line saying what to do instead: the legacy engine was removed. A PRD of any size runs engine10: one larger than 100000 bytes is passed as its file (`--prd PATH`), because Linux caps one argument or environment string at 128 KiB, and the sessions read the file with their own tools. A flag engine10 does not support, a provider with no engine10 invoker, and a machine with no working bun each exit 2 with the fix. Inside a repository, `loki start` or `loki quick` with no task exits 64 with the `loki "<goal>"` usage (after offering to resume an interrupted run); outside one, a bare `loki start` shows the offline sample receipt and exits 0.
 - `--engine engine10` with an unsupported flag is refused (exit 2) instead of rerouted.
-- A removed provider (`cline`, `aider`, `gemini`), from `--provider` or `LOKI_PROVIDER`, exits 2 before any routing, for every command, with one line:
+- A removed provider (`cline`, `aider`), from `--provider` or `LOKI_PROVIDER`, exits 2 before any routing, for every command, with one line:
 
   ```
-  loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
+  loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex and gemini (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
   ```
 - A missing PRD file path is a usage error (exit 2).
 - Adapter is `<engine>:<provider>`.

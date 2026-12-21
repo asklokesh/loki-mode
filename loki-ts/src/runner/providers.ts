@@ -127,6 +127,7 @@ export async function resolveAdapter(name: ProviderName): Promise<AgentAdapter> 
     case "opencode":
       return opencodeAdapter();
     case "codex":
+    case "gemini":
       return protocolAdapter(PROTOCOL_AGENTS[name]);
     default: {
       // Defensive: TS exhaustiveness should make this unreachable, but a

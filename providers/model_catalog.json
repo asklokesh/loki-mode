@@ -197,6 +197,21 @@
         {"id": "gpt-6-luna", "tier": "fast"}
       ]
     },
+    "gemini": {
+      "_comment": "Reached through the Agent Client Protocol (loki-ts/src/runner/provider_acp.ts). Model ids read from aistudio.google.com/docs/models on 2026-12-21; none has been called from here. It has no effort setting to pass.",
+      "agent_pins": {
+        "_comment": "The @google/gemini-cli package; docker/agents/package-lock.json holds it and its sha512.",
+        "gemini": "0.74.1"
+      },
+      "latest_planning": "gemini-3.1-pro-preview",
+      "latest_development": "gemini-3.8-flash",
+      "latest_fast": "gemini-3.5-flash-lite",
+      "models": [
+        {"id": "gemini-3.8-flash", "tier": "development"},
+        {"id": "gemini-3.1-pro-preview", "tier": "planning"},
+        {"id": "gemini-3.5-flash-lite", "tier": "fast"}
+      ]
+    },
     "generic": {
       "_comment": "Fallback for ANY provider not named above (bring-your-own endpoint). All three tiers collapse to one open model, declared via tier_fallback. Override per tier with LOKI_<PROVIDER>_MODEL_<TIER> or wholesale with LOKI_<PROVIDER>_MODEL.",
       "latest_planning": "openrouter/deepseek/deepseek-v3.2",

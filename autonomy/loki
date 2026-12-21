@@ -2209,7 +2209,7 @@ cmd_status() {
         opencode)
             capability="model-agnostic mode"
             ;;
-        codex)
+        codex | gemini)
             capability="in a container, through the Agent Client Protocol"
             ;;
     esac
@@ -2817,7 +2817,7 @@ cmd_provider_show() {
         opencode)
             echo -e "${GREEN}Status:${NC}   Model-agnostic mode (75+ providers, MCP)"
             ;;
-        codex)
+        codex | gemini)
             echo -e "${GREEN}Status:${NC}   In a container, through the Agent Client Protocol (limited; docs/coding-agents.md)"
             ;;
     esac
@@ -2970,6 +2970,18 @@ cmd_provider_info() {
             echo ""
             echo "Needs:"
             echo "  - Docker, and OPENAI_API_KEY in the environment (its own login is not used)"
+            echo "  - A model id: --model <id>, else the first in the catalog"
+            echo ""
+            echo "Status:      Limited: see docs/coding-agents.md"
+            ;;
+        gemini)
+            echo "Name:        Gemini CLI"
+            echo "Vendor:      Google"
+            echo "Program:     gemini --acp, in Loki's sandbox image (loki sandbox build)"
+            echo "Protocol:    Agent Client Protocol, version 1"
+            echo ""
+            echo "Needs:"
+            echo "  - Docker, and GEMINI_API_KEY in the environment (its own login is not used)"
             echo "  - A model id: --model <id>, else the first in the catalog"
             echo ""
             echo "Status:      Limited: see docs/coding-agents.md"
@@ -6043,6 +6055,10 @@ _loki_airgap_audit() {
         codex)
             model_host="${OPENAI_BASE_URL:-https://api.openai.com}"
             model_note="Codex inference, from a container that can reach only this host and the package registries."
+            ;;
+        gemini)
+            model_host="${GOOGLE_GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}"
+            model_note="Gemini inference, from a container that can reach only this host and the package registries."
             ;;
         *)
             model_host="unknown (provider '$provider')"

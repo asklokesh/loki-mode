@@ -21,6 +21,14 @@ bun loki-ts/scripts/conformance.ts --adapter all --write          # stand-in mod
 bun loki-ts/scripts/conformance.ts --adapter all --real --write   # release only: spends a few dollars a model
 ```
 
+Codex and Gemini CLI are skipped unless their programs are on PATH. Put the pinned ones there for the run, without
+installing anything for the machine; the first run replaces the result files that say no case has run:
+
+```bash
+(cd docker/agents && npm ci --ignore-scripts)    # the versions and checksums the image gets
+PATH="$PWD/docker/agents/node_modules/.bin:$PATH" bun loki-ts/scripts/conformance.ts --adapter codex,gemini --write
+```
+
 When a new model ships, add its row to `providers/model_catalog.json` and its price to `loki-ts/data/model-pricing.json`, then move
 `cli_aliases` to it. Helpers follow. `label_models` in the same catalog names the models the label calls run on (line check, judge,
 reviewer, test writer, proof writer). It does not move with the aliases: change it only after a calibration run on the new model.

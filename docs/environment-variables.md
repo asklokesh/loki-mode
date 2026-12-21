@@ -8,7 +8,7 @@ These 39 are the settings Loki supports. The code reads 1225 `LOKI_` names in al
 
 | Variable | Also set by | When unset | What it does |
 | --- | --- | --- | --- |
-| `LOKI_PROVIDER` | `--provider` | the provider saved with loki provider set, else claude | Which coding provider runs the work. opencode and codex are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement. One of: claude, opencode, codex. |
+| `LOKI_PROVIDER` | `--provider` | the provider saved with loki provider set, else claude | Which coding provider runs the work. opencode, codex and gemini are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement. One of: claude, opencode, codex, gemini. |
 | `LOKI_PRD_FILE` | - | no file | Path to a spec file, in place of the argument to loki start. |
 | `LOKI_NO_RESUME` | `--fresh` | a stopped run goes on from where it stopped | Set to 1 to start a new run instead. |
 | `LOKI_E10_FIX_RESUME` | - | on: the plan session continues into implement | Set to 0 to start a fresh session for each step instead. |

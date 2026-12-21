@@ -435,6 +435,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----
   feat("The Loki verify check says the first error the test runner printed, and carries its result for programs", "loki verify-pr", realRun("11.250.0 candidate: 22 public pull requests whose tests failed in the container, each with its first error")),
   feat("Codex builds a run in a container, through the Agent Client Protocol, with the same checks and record", "loki start --provider codex", codeOnly("the protocol client passes the conformance cases on a stub agent; Codex itself has not been run")),
+  feat("Gemini CLI builds a run in a container, through the Agent Client Protocol, with the same checks and record", "loki start --provider gemini", codeOnly("the protocol client passes the conformance cases on a stub agent; Gemini CLI itself has not been run")),
   feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),
   feat("A start outside a checkout runs in a worktree based on the remote default branch, never on local commits", "loki start owner/repo#N", realRun("each real run named the origin commit it started from")),
   feat("The worktree is removed at the end once the pull request holds the work", "loki start owner/repo#N", realRun("removed at the end of three real runs")),
@@ -477,7 +478,7 @@ export const FEATURES: readonly FeatureSpec[] = [
  *  docs/environment-variables.md is generated from this list (bun loki-ts/scripts/gen-command-lists.ts settings), and tests/min/cli-entrypoints.sh
  *  fails when the page differs, when a name here is read by no code, or when the count of names the code reads moves without this list being looked at. */
 export const SETTINGS: readonly SettingSpec[] = [
-  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode", ...PROTOCOL_PROVIDERS], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. opencode and codex are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
+  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode", ...PROTOCOL_PROVIDERS], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. opencode, codex and gemini are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
   { name: "LOKI_SESSION_MODEL", flag: "--session-model", type: "enum", values: ["small", "medium", "high"], unset: "medium: a Claude run uses Sonnet", desc: "Pin every session to one tier; each provider supplies its own latest model in that class.", group: "models" },
   { name: "LOKI_PRD_FILE", type: "path", unset: "no file", desc: "Path to a spec file, in place of the argument to loki start.", group: "run" },
   { name: "LOKI_NO_RESUME", flag: "--fresh", type: "bool", unset: "a stopped run goes on from where it stopped", desc: "Set to 1 to start a new run instead.", group: "run" },
@@ -560,8 +561,8 @@ const TOPICS: Record<string, string> = {
   providers: `Providers
 
 Supported providers: claude (Claude Code CLI, or an Anthropic API key through
-the Agent SDK), opencode (any model, including OpenRouter) and codex (in a
-container, through the Agent Client Protocol). No run of opencode or codex has
+the Agent SDK), opencode (any model, including OpenRouter), and codex and gemini
+(in a container, through the Agent Client Protocol). No run of any but claude has
 been finished and priced here yet. docs/coding-agents.md says what each one needs.
   loki provider list           Providers and install status
   loki provider set opencode   Switch provider (${[...VALID_PROVIDERS].join(", ")})`,

@@ -11,12 +11,12 @@ SUPPORTED_PROVIDERS=("claude" "opencode")
 # Mirror of REMOVED_PROVIDERS / removedProviderMessage in
 # loki-ts/src/runner/types.ts (tests/min/providers-supported.sh
 # checks the two messages are byte-identical).
-REMOVED_PROVIDERS=("cline" "aider" "gemini")
+REMOVED_PROVIDERS=("cline" "aider")
 
 # Agents the engine reaches through the Agent Client Protocol, in the sandbox image.
 # They have no shell config here and are never auto-detected: a run uses one only
 # when it is named. Mirror of PROTOCOL_PROVIDERS in loki-ts/src/runner/types.ts.
-PROTOCOL_PROVIDERS=("codex")
+PROTOCOL_PROVIDERS=("codex" "gemini")
 
 # loki_is_protocol_provider NAME -- 0 when NAME is one of them.
 loki_is_protocol_provider() {
@@ -29,7 +29,7 @@ loki_is_protocol_provider() {
 
 # loki_removed_provider_message NAME -- the one line a removed provider prints.
 loki_removed_provider_message() {
-    printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n" "$1"
+    printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex and gemini (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n" "$1"
 }
 
 # loki_removed_saved_provider_hint NAME -- the second line when NAME came from the

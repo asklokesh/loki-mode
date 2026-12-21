@@ -268,6 +268,7 @@ One table in `loki-ts/src/providers/provider_guard.ts` (`CAPABILITIES`) records 
 | claude | engine10 | measured | post-iteration | yes | none | yes | yes | native | native |
 | opencode | engine10 | estimated | none | yes | none | yes | no | post-iteration | none |
 | codex | engine10 | estimated | none | yes | none | yes | no | post-iteration | none |
+| gemini | engine10 | estimated | none | yes | none | yes | no | post-iteration | none |
 
 ### Parallel units and groups
 

@@ -2,7 +2,8 @@
 // A stand-in coding agent that speaks the Agent Client Protocol, version 1, over stdio. It has a real tool loop: it asks the model at OPENAI_BASE_URL (the
 // conformance suite's stand-in), runs the shell commands the model asks for and sends the results back. It keeps each session on disk under HOME, so a second
 // process can go on with it. It names a file it never changed in a file event, asks for permission before every command, and sends the whole history again
-// when a session is loaded: what a real agent may do and Loki must cope with. ACP_STUB_VERSION: the protocol version it answers with.
+// when a session is loaded: what a real agent may do and Loki must cope with. ACP_STUB_VERSION: the protocol version it answers with. ACP_STUB_USAGE=1: its
+// answer also carries `usage`, outside the stable protocol, with 50 of the input tokens read from the cache and 5 spent thinking.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -61,7 +62,7 @@ function shell(command: string, cwd: string, signal: AbortSignal): Promise<strin
   });
 }
 
-async function prompt(to: AgentContext, sessionId: string, text: string): Promise<{ stopReason: "end_turn" | "cancelled"; _meta?: Record<string, unknown> }> {
+async function prompt(to: AgentContext, sessionId: string, text: string): Promise<{ stopReason: "end_turn" | "cancelled"; usage?: Record<string, number>; _meta?: Record<string, unknown> }> {
   const s = load(sessionId), stop = new AbortController();
   const say = (update: Parameters<typeof to.notify<"session/update">>[1]["update"]): Promise<void> => to.notify(methods.client.session.update, { sessionId, update });
   let input = 0, output = 0;
@@ -75,7 +76,7 @@ async function prompt(to: AgentContext, sessionId: string, text: string): Promis
       s.messages.push({ role: "assistant", content: a.text, ...(a.call ? { tool_calls: [a.call] } : {}) });
       save(sessionId, s);
       for (const part of a.text.match(/[\s\S]{1,7}/g) ?? []) await say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: part } });
-      if (a.command === null) return { stopReason: "end_turn", _meta: { quota: { token_count: { input_tokens: input, output_tokens: output }, model_usage: [{ model: "standin-1" }] } } };
+      if (a.command === null) return { stopReason: "end_turn", ...(process.env["ACP_STUB_USAGE"] ? { usage: { inputTokens: input, outputTokens: output, cachedReadTokens: 50, thoughtTokens: 5 } } : {}), _meta: { quota: { token_count: { input_tokens: input, output_tokens: output }, model_usage: [{ model: "standin-1" }] } } };
       const toolCallId = `call_${step}`;
       await say({ sessionUpdate: "tool_call", toolCallId, title: a.command, kind: "execute", status: "pending" });
       const asked = await to.request(methods.client.session.requestPermission, { sessionId, toolCall: { toolCallId }, options: [{ optionId: "no", name: "No", kind: "reject_once" }, { optionId: "yes", name: "Yes", kind: "allow_once" }] });

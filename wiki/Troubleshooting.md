@@ -313,7 +313,7 @@ opencode auth login
 
 **Symptom:** `loki: provider 'cline' is no longer supported. ...` and exit code 2.
 
-**Solution:** cline, aider and gemini were removed. Use `--provider claude`
+**Solution:** cline and aider were removed. Use `--provider claude`
 or `--provider opencode` (opencode reaches OpenRouter models with
 `OPENROUTER_API_KEY`), or unset `LOKI_PROVIDER`:
 ```bash

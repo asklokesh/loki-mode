@@ -103,7 +103,8 @@ RUN npm install -g opencode-ai@${OPENCODE_VERSION} --ignore-scripts \
 WORKDIR /opt/loki-agents
 COPY docker/agents/package.json docker/agents/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
-    && node_modules/.bin/codex-acp --version
+    && node_modules/.bin/codex-acp --version \
+    && node_modules/.bin/gemini --version
 
 #-------------------------------------------------------------------------------
 # Stage 2: Runtime - Minimal production image
@@ -197,7 +198,9 @@ RUN ln -sf /usr/lib/node_modules/opencode-ai/bin/opencode /usr/bin/opencode \
 # The protocol agents, linked from their own folder so each finds its packages.
 COPY --from=builder /opt/loki-agents /opt/loki-agents
 RUN ln -sf /opt/loki-agents/node_modules/.bin/codex-acp /usr/bin/codex-acp \
-    && codex-acp --version
+    && ln -sf /opt/loki-agents/node_modules/.bin/gemini /usr/bin/gemini \
+    && codex-acp --version \
+    && gemini --version
 
 # Validate the Claude CLI is on PATH and runnable in the runtime stage. This
 # fails the build if the copy above did not land a working binary, preventing a

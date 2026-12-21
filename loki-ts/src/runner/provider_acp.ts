@@ -7,7 +7,7 @@
 // the agent's own report, and each agent's usageGap says what the report leaves out.
 import { spawn } from "node:child_process";
 import { Readable, Writable } from "node:stream";
-import { client, methods, ndJsonStream, type ClientContext, type InitializeResponse, type PromptResponse, type RequestPermissionRequest, type RequestPermissionResponse, type SessionNotification, type SessionUpdate, type Stream } from "@agentclientprotocol/sdk";
+import { client, methods, ndJsonStream, type AnyMessage, type ClientContext, type InitializeResponse, type PromptResponse, type RequestPermissionRequest, type RequestPermissionResponse, type SessionNotification, type SessionUpdate, type Stream } from "@agentclientprotocol/sdk";
 import { effortArgv } from "../providers/model_routes.ts";
 import { catalogModelIds } from "../util/claude_model.ts";
 import { maskForModel, redactSecrets } from "../util/redact.ts";
@@ -40,10 +40,13 @@ export interface ProtocolAgent {
   host: string;
   /** The protocol's login method that takes an API key. */
   loginMethod: string;
-  /** The instruction files this agent reads from its working folder by itself. */
+  /** The repository's instruction files this agent works from. */
   reads: readonly string[];
-  /** True when the agent's input count holds the tokens it read from the cache. */
+  /** True when it does not read them by itself: the default branch's copies then lead every first prompt. */
+  given: boolean;
+  /** How the agent counts: whether its input holds the tokens it read from the cache, and its output the tokens it spent thinking. */
   inputHoldsCache: boolean;
+  outputHoldsThinking: boolean;
   resume: boolean;
   usageGap: string;
 }
@@ -68,18 +71,31 @@ const count = (from: unknown, ...names: string[]): number => {
   return 0;
 };
 /** The tokens one turn used, from the agent's own report on the prompt's answer; null when it gave none. The report sits in two places outside the stable
- *  protocol: `usage` and `_meta.quota`. Its file and context events carry no per-turn count, so nothing is read from them. */
-export function turnUsage(response: PromptResponse, inputHoldsCache: boolean): Extract<AdapterEvent, { type: "usage" }> | null {
+ *  protocol: `usage`, which the library drops (reported: withReport reads it off the stream), and `_meta.quota`. The context events carry no per-turn
+ *  count, so nothing is read from them. */
+export function turnUsage(response: PromptResponse, reported: unknown, counts: Pick<ProtocolAgent, "inputHoldsCache" | "outputHoldsThinking">): Extract<AdapterEvent, { type: "usage" }> | null {
   const quota = (response._meta?.["quota"] ?? {}) as { token_count?: unknown; model_usage?: { model?: unknown }[] };
-  const own = (response as { usage?: unknown }).usage ?? quota.token_count;
+  const own = reported ?? quota.token_count;
   const read = count(own, "cachedReadTokens", "cachedInputTokens", "cache_read_tokens");
   const written = count(own, "cachedWriteTokens", "cacheWriteInputTokens", "cache_creation_tokens");
   const all = count(own, "inputTokens", "input_tokens");
-  const input = inputHoldsCache ? Math.max(0, all - read) : all;
-  const output = count(own, "outputTokens", "output_tokens");
+  const input = counts.inputHoldsCache ? Math.max(0, all - read) : all;
+  const output = count(own, "outputTokens", "output_tokens") + (counts.outputHoldsThinking ? 0 : count(own, "thoughtTokens"));
   if (input + output + read + written === 0) return null;
   const models = [...new Set((quota.model_usage ?? []).map((m) => m.model).filter((m): m is string => typeof m === "string" && m !== ""))];
   return { type: "usage", input_tokens: input, output_tokens: output, cache_read_tokens: read, cache_creation_tokens: written, ...(models.length === 1 ? { model: models[0]! } : {}) };
+}
+
+/** The stream as it is, and the last `usage` an answer in it carried. */
+function withReport(stream: Stream): { stream: Stream; usage(): unknown } {
+  let usage: unknown;
+  const readable = stream.readable.pipeThrough(new TransformStream<AnyMessage, AnyMessage>({
+    transform(m, to) {
+      if ("result" in m) usage = (m.result as { usage?: unknown } | null)?.usage ?? usage;
+      to.enqueue(m);
+    },
+  }));
+  return { stream: { readable, writable: stream.writable }, usage: () => usage };
 }
 
 /** Puts the agent's text chunks together into whole messages and hands on its tool calls. */
@@ -132,10 +148,10 @@ async function openSession(agent: ClientContext, hello: InitializeResponse, call
   else throw new Error("the agent can neither resume nor load a session");
   return call.resumeId;
 }
-/** What the person's own prompt becomes for an agent that takes no system prompt: the commit rule, then the default branch's instruction files when the
- *  work branch changed them, then the brief. Masked: this text leaves for a model. */
-export function protocolPrompt(def: Pick<ProtocolAgent, "reads">, call: Pick<AdapterTurn, "prompt" | "cwd" | "resumeId">): string {
-  const guidance = call.resumeId ? "" : opencodeBaseGuidance(call.cwd, process.env, def.reads);
+/** What the person's own prompt becomes for an agent that takes no system prompt: the commit rule, then the default branch's instruction files (when the
+ *  work branch changed them, or the agent does not read them by itself), then the brief. Masked: this text leaves for a model. */
+export function protocolPrompt(def: Pick<ProtocolAgent, "reads" | "given">, call: Pick<AdapterTurn, "prompt" | "cwd" | "resumeId">): string {
+  const guidance = call.resumeId ? "" : opencodeBaseGuidance(call.cwd, process.env, def.reads, def.given);
   return maskForModel(`${PROVIDER_COMMIT_HYGIENE}\n\n${guidance}${call.prompt}`);
 }
 
@@ -154,7 +170,7 @@ export async function protocolTurn(def: ProtocolAgent, call: AdapterTurn): Promi
       if (live && params.sessionId === sessionId) reply.take(params.update);
       process.stdout.write("\n"); // the watcher outside reads any byte as a sign of life
     });
-  const connection = app.connect(stdioStream(child.stdin, child.stdout)), agent = connection.agent;
+  const report = withReport(stdioStream(child.stdin, child.stdout)), connection = app.connect(report.stream), agent = connection.agent;
   const stop = (): void => { if (sessionId) void agent.notify(methods.agent.session.cancel, { sessionId }).catch(() => { /* it is gone already */ }); };
   call.signal?.addEventListener("abort", stop, { once: true });
   try {
@@ -165,7 +181,7 @@ export async function protocolTurn(def: ProtocolAgent, call: AdapterTurn): Promi
     live = true;
     const response = await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: protocolPrompt(def, call) }] });
     reply.close();
-    const used = turnUsage(response, def.inputHoldsCache), end = endOf(response);
+    const used = turnUsage(response, report.usage(), def), end = endOf(response);
     if (used) call.emit?.(used);
     return { exitCode: end.exitCode, output: end.why ? `${reply.text}\n${end.why}` : reply.text, ...(end.why ? { stderr: end.why } : {}), sessionId };
   } catch (e) {
@@ -197,7 +213,28 @@ export const PROTOCOL_AGENTS: Readonly<Record<ProtocolProvider, ProtocolAgent>> 
     host: "api.openai.com",
     loginMethod: "api-key",
     reads: ["AGENTS.md", "CLAUDE.md"],
+    given: false,
     inputHoldsCache: false,
+    outputHoldsThinking: true,
+    resume: true,
+    usageGap: "one total for each turn and none for a turn that fails; no dollars",
+  },
+  // Gemini CLI treats the folder as untrusted, so the repository's own .gemini settings, MCP servers, hooks and commands do not load; it then asks before
+  // each tool, and grant() says yes.
+  gemini: {
+    name: "gemini",
+    provider: "gemini",
+    command: (model) => ["gemini", "--acp", ...(model ? ["--model", model] : [])],
+    settings: () => ({ GEMINI_CLI_TRUST_WORKSPACE: "false" }),
+    keys: ["GEMINI_API_KEY"],
+    baseUrlVar: "GOOGLE_GEMINI_BASE_URL",
+    basePath: "",
+    host: "generativelanguage.googleapis.com",
+    loginMethod: "gemini-api-key",
+    reads: ["AGENTS.md", "CLAUDE.md", "GEMINI.md"],
+    given: true,
+    inputHoldsCache: true,
+    outputHoldsThinking: false,
     resume: true,
     usageGap: "one total for each turn and none for a turn that fails; no dollars",
   },

@@ -6,7 +6,7 @@
 export const PROVIDERS = ["claude", "opencode"] as const;
 /** Agents Loki reaches through the Agent Client Protocol (provider_acp.ts). They live in the sandbox image, not on this machine, so they are never picked
  *  by looking at PATH: a run uses one only when it is named. Mirror of PROTOCOL_PROVIDERS in providers/loader.sh. */
-export const PROTOCOL_PROVIDERS = ["codex"] as const;
+export const PROTOCOL_PROVIDERS = ["codex", "gemini"] as const;
 export type ProtocolProvider = (typeof PROTOCOL_PROVIDERS)[number];
 export type ProviderName = (typeof PROVIDERS)[number] | ProtocolProvider;
 export const isProtocolProvider = (name: string): name is ProtocolProvider => (PROTOCOL_PROVIDERS as readonly string[]).includes(name);
@@ -15,10 +15,10 @@ export const VALID_PROVIDERS: ReadonlySet<string> = new Set([...PROVIDERS, ...PR
 /** The variable that carries the model id of a provider that is not Claude Code, passed to its agent as given; null for claude and an unknown name. */
 export const agentModelVar = (provider: string): "LOKI_OPENCODE_MODEL" | "LOKI_ACP_MODEL" | null => provider === "opencode" ? "LOKI_OPENCODE_MODEL" : isProtocolProvider(provider) ? "LOKI_ACP_MODEL" : null;
 /** Providers that were supported once; each is refused with one migration line. Mirror of REMOVED_PROVIDERS in providers/loader.sh. */
-export const REMOVED_PROVIDERS: ReadonlySet<string> = new Set(["cline", "aider", "gemini"]);
+export const REMOVED_PROVIDERS: ReadonlySet<string> = new Set(["cline", "aider"]);
 /** Byte-identical to loki_removed_provider_message in providers/loader.sh (tests/min/providers-supported.sh compares them). */
 export const removedProviderMessage = (name: string): string =>
-  `loki: provider '${name}' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n`;
+  `loki: provider '${name}' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex and gemini (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n`;
 /** Byte-identical to loki_removed_saved_provider_hint in providers/loader.sh: the second line when the removed name came from .loki/state/provider. */
 export const removedSavedProviderHint = (name: string): string =>
   `loki: this project saved provider '${name}' in .loki/state/provider; switch it with: loki provider set claude\n`;
@@ -87,7 +87,7 @@ export interface AdapterSession {
 }
 
 export interface AgentAdapter {
-  /** "claude-cli", "claude-sdk", "opencode", "codex": the name records and result files use. */
+  /** "claude-cli", "claude-sdk", "opencode", "codex", "gemini": the name records and result files use. */
   readonly name: string;
   readonly provider: ProviderName;
   capabilities(): AdapterCapabilities;
