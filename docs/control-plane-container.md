@@ -29,7 +29,7 @@ command lines write to at once:
 
 ```bash
 export LOKI_CONTROL_DB='postgres://loki@db.example.internal/loki_hub?sslmode=verify-full'   # the password in PGPASSWORD or ~/.pgpass
-loki control copy --to "$LOKI_CONTROL_DB" --db ~/.loki/control/control.db   # once: brings an existing file store along, which is left as it is
+loki control copy --to "$LOKI_CONTROL_DB" --db ~/.loki/control/control.db   # once: brings an existing file store along; the file keeps every row
 loki control serve
 ```
 

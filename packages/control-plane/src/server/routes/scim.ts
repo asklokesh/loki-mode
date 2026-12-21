@@ -80,11 +80,11 @@ function page<T>(c: Context, rows: T[], attrs: Record<string, (r: T) => string |
 export function mount(ctx: RouteCtx): void {
   if (!ctx.tenancy) return;
   const { app, db } = ctx;
-  const answer = (c: Context, body: unknown, status: 200 | 201 | 400 | 404 | 409 = 200): Response => c.body(JSON.stringify(body), status, { "content-type": "application/scim+json; charset=utf-8" });
+  const answer = (c: Context, body: unknown, status: 200 | 201 | 400 | 403 | 404 | 409 = 200): Response => c.body(JSON.stringify(body), status, { "content-type": "application/scim+json; charset=utf-8" });
   const route = (method: "get" | "post" | "put" | "patch" | "delete", path: string, kind: string | null, f: (c: Context, org: string, body: Obj) => { status?: 200 | 201; body?: unknown; target?: string; said?: string }) =>
     app[method](`/scim/v2${path}`, async (c) => {
       const a = currentActor(), org = a && a.kind !== "owner" ? a.orgId : null;
-      if (!org) return answer(c, { schemas: [`${API}:Error`], status: "403", detail: "provisioning needs a token of role provisioner" }, 400);
+      if (!org) return answer(c, { schemas: [`${API}:Error`], status: "403", detail: "provisioning needs a token of role provisioner" }, 403);
       let target = c.req.param("id") ?? "";
       try {
         const text = method === "get" || method === "delete" ? "{}" : await c.req.text();

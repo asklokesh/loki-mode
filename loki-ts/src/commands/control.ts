@@ -54,7 +54,7 @@ Commands:
   audit stream add NAME --to https://...|syslog+tls://HOST:PORT | list | remove NAME
                                  Send the same records to your security team's system as they come (also: loki audit stream)
   copy --to postgres://USER@HOST/DB [--db PATH]
-                                 Copy this Hub's file store into an empty Postgres database, for a team (every row, in one step)
+                                 Copy this Hub's file store into an empty Postgres database, for a team (every row, in one step; the file stays)
   stop                           Stop the running control plane (PID from ~/.loki/control/instance.json, verified via /health); it stays
                                  down until the next \`loki start\` or \`loki dashboard\` (also: loki dashboard stop)
   status [--json]                Show whether the control plane is reachable, how many runs it holds, a stop or a give-up, and recent
@@ -1370,7 +1370,7 @@ function copy(args: string[], env: NodeJS.ProcessEnv): number {
     source = openReadOnly(from);
     target = openDb(to);
     const rows = copyStore(source, target.sqlite), n = (t: string): number => rows[t] ?? 0;
-    process.stdout.write(`loki control: copied ${n("runs")} runs, ${n("events")} events, ${n("actions")} actions and ${Object.values(rows).reduce((a, b) => a + b, 0)} rows in all to ${storeLabel(to)}. The file was not changed.\nStart the Hub on it with: LOKI_CONTROL_DB=postgres://... loki control serve\n`);
+    process.stdout.write(`loki control: copied ${n("runs")} runs, ${n("events")} events, ${n("actions")} actions and ${Object.values(rows).reduce((a, b) => a + b, 0)} rows in all to ${storeLabel(to)}. The file keeps every row.\nStart the Hub on it with: LOKI_CONTROL_DB=postgres://... loki control serve\n`);
     return 0;
   } catch (e) {
     process.stderr.write(`loki control copy: nothing was copied: ${(e as Error).message.split("\n")[0]}\n`);

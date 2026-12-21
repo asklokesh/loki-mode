@@ -87,7 +87,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const healthOwner = (c: Context): boolean => !opts.tenancy || !anyToken(db) || (!!opts.token && tokenMatches(c.req.header("authorization"), opts.token));
   // db: the store this server uses (owner only, as install_path; never a password), so a second start on the same store finds this one and uses it.
   const dbFile = opts.dbPath === ":memory:" || isPgUrl(opts.dbPath) ? null : resolve(opts.dbPath), store = opts.dbPath === ":memory:" ? null : storeLabel(opts.dbPath);
-  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir, db: store } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number", act: !!opts.loopbackOnly, sign_in: !!opts.tenancy && providerOrgs(db).length > 0 ? "/auth/login" : null, queue: !!opts.queue, hub_work: opts.queue && (!opts.loopbackOnly || hubWorkQueue()) ? "queue" : "local" }));
+  // whether people can sign in here; a store that does not answer never fails /health
+  const signIn = (): string | null => { try { return opts.tenancy && providerOrgs(db).length > 0 ? "/auth/login" : null; } catch { return null; } };
+  app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir, db: store } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number", act: !!opts.loopbackOnly, sign_in: signIn(), queue: !!opts.queue, hub_work: opts.queue && (!opts.loopbackOnly || hubWorkQueue()) ? "queue" : "local" }));
   app.get("/ready", (c) => {
     try { sqlite.query("select 1").get(); } catch { return c.json({ ready: false }, 503); } // asked each time: a database that comes back is ready again
     return c.json({ ready: true });

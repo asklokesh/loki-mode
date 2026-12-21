@@ -177,9 +177,10 @@ function mountPages(app: Hono, db: Db): void {
       return say(c, 502, "The identity provider did not answer. Try again, or ask the person who runs this Hub.");
     }
     save(db, state, orgId, started);
-    // A SAML answer is posted from the provider's own page, which only a SameSite=None cookie comes along with; browsers take that one over https only.
+    // A SAML answer is posted from the provider's own page, which only a SameSite=None cookie comes along with; browsers take that one over https only. On
+    // this machine over http the attribute is left out, which a browser treats the same way for the first two minutes.
     const https = p.baseUrl.startsWith("https:");
-    setCookie(c, COOKIE, cookie, { path: "/auth", httpOnly: true, secure: https, sameSite: https && p.kind === "saml" ? "None" : "Lax", maxAge: REQUEST_MS / 1000 });
+    setCookie(c, COOKIE, cookie, { path: "/auth", httpOnly: true, secure: https, sameSite: p.kind === "oidc" ? "Lax" : https ? "None" : undefined, maxAge: REQUEST_MS / 1000 });
     return c.redirect(url, 302);
   };
   app.get("/auth/login", async (c) => {

@@ -82,7 +82,7 @@ detail; never a token or its hash). The actor is the owner's own name, `user:<id
 | `run.steer`, `run.decision`, `run.publish`, `run.ready`, `run.start_issue`, `run.start_issues`, `contract.preview`, `contract.start` | other run actions taken through the Hub |
 | `runner.key`, `runner.forget`, `runner.seen`, `runner.changed` | a runner's key is trusted or forgotten, or a runner is seen or changes |
 | `accuracy.override` | an owner corrects an accuracy figure |
-| kinds starting `queue.` | queue changes (enqueue, cancel, lease state changes, halt and open-item caps); deleted after `LOKI_QUEUE_RETENTION_DAYS` (default 30) |
+| kinds starting `queue.` | queue changes (enqueue, cancel, lease state changes, halt and open-item caps) |
 
 Run removal (`run.remove`), `loki control prune` and the start-up fixture cleanup are recorded in a separate `audit` table, which
 `GET /v1/audit` does not return.
