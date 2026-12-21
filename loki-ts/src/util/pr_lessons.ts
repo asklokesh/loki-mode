@@ -2,7 +2,7 @@
 // Stored in the existing per-repo memory tree (.loki/memory/semantic/pr-lessons.json). Lesson text is
 // the comment body verbatim; nothing is paraphrased. Each lesson carries its source (PR + comment URL)
 // and use tags (run id + that run's final verdict) so the list can show whether a lesson helps.
-import { redactSecrets } from "./redact.ts";
+import { maskOutbound, redactSecrets } from "./redact.ts";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1228,8 +1228,10 @@ function notDone(reason: string, res: RunResult | null): string {
   const open = `${fence(noLocalPaths(clipWords(res.left[0]!.what, 180))).replace(/\.$/, "")}${res.left.length > 1 ? ` (and ${res.left.length - 1} more)` : ""}`;
   return res.ended === "finished" ? `Loki made a change for this and did not push it${res.done ? `: ${res.done}` : ""}. Still open: ${open}. ${again}` : `Loki did not finish this: ${open}. Nothing was pushed. ${again}`;
 }
+/** A reply as it is posted: its sentences masked (#741: they name files, tests and what a run printed), its marks, which later passes read, as they are. */
+export const renderAddressReply = (...a: Parameters<typeof addressReply>): string => addressReply(...a).split(/(<!--[\s\S]*?-->)/).map((x, i) => (i % 2 ? x : maskOutbound(x))).join("");
 /** One reply, at most three short sentences in the reviewer's terms: what was done and whether it passes, or why not yet. No folder, run id or label. */
-export function renderAddressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: string; title?: string; read?: number }, r: { ok: true; head: string; stat: string; files: string[]; tests?: { before: boolean; added: { file: string; names: string[] }[] } } | { ok: false; reason: string; result?: RunResult | null; at: string }): string {
+function addressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: string; title?: string; read?: number }, r: { ok: true; head: string; stat: string; files: string[]; tests?: { before: boolean; added: { file: string; names: string[] }[] } } | { ok: false; reason: string; result?: RunResult | null; at: string }): string {
   const keyed = c.key !== undefined;
   const lead = keyed ? (/^https:\/\/github\.com\//.test(c.url) ? `Re: ${c.url}\n\n` : `${fence(c.title ?? "")}\n\n`) : c.kind === "review" ? `Re: ${/^https:\/\/github\.com\//.test(c.url) ? c.url : "your review"}\n\n` : "";
   if (!r.ok) return `${lead}${notDone(r.reason, r.result ?? null)}\n${keyed ? heldItemMark(c.key!, r.at) : heldMark(r.at, c.kind === "review" ? c.id : undefined)}${c.read ? readMark(c.read) : ""}\n`;

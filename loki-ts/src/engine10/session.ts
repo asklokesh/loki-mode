@@ -1,4 +1,5 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
+import { maskForModel } from "../util/redact.ts";
 import { readRunning, RUNNING_STALE_S, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
 import { classifyExitCause, SAFE_BUN_FLAGS } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
@@ -162,11 +163,12 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   // #827: a brief over ARGV_PROMPT_MAX bytes reaches the session child as a file next to its iteration log, never as one environment string (Linux caps one
   // at 128 KiB); a smaller one stays in LOKI_E10_BRIEF, as before.
   delete env["LOKI_E10_BRIEF_FILE"];
-  if (Buffer.byteLength(opts.brief) > ARGV_PROMPT_MAX) {
+  const brief = maskForModel(opts.brief); // #741: the one gate every session's text passes, on the claude and the opencode route alike
+  if (Buffer.byteLength(brief) > ARGV_PROMPT_MAX) {
     const f = join(opts.cwd ?? process.cwd(), ".loki", `iteration-${opts.iterationId}.brief`);
-    mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, opts.brief, { mode: 0o600 });
+    mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, brief, { mode: 0o600 });
     delete env["LOKI_E10_BRIEF"]; env["LOKI_E10_BRIEF_FILE"] = f;
-  } else env["LOKI_E10_BRIEF"] = opts.brief;
+  } else env["LOKI_E10_BRIEF"] = brief;
   delete env["LOKI_SCRATCH"]; delete env["LOKI_SCRATCH_SINCE"]; delete env["LOKI_E10_TASK_MEMORY_DIR"]; delete env["LOKI_E10_TASK_CARD"]; delete env["LOKI_E10_CARD_BASE"]; delete env["LOKI_E10_CARD_RUN_DIR"]; // Q1 RUN-SCRATCH: never inherited, so a user's own value can never relax the host guard; TASK MEMORY: only the implement stage's sessionEnv names a memory directory
   if (opts.sessionEnv) for (const [k, v] of Object.entries(opts.sessionEnv)) env[k] = v;
   if (ultracodeDecision(opts, cfg)?.on) env[ULTRACODE_SESSION_ENV] = "1"; else delete env[ULTRACODE_SESSION_ENV]; // ULTRACODE: the one decision; an inherited or sessionEnv value never decides it

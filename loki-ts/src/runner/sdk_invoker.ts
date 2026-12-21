@@ -15,7 +15,7 @@
 // REJECT / block). It NEVER throws for a normal failure. judgeJsonOutcome()
 // returns the same call as a typed JudgeOutcome naming the cause.
 
-import { isClaudeModel, noteRoleSkip, providerOf, roleNamesModel } from "../util/claude_model.ts"; import { redactSecrets } from "../util/redact.ts";
+import { isClaudeModel, noteRoleSkip, providerOf, roleNamesModel } from "../util/claude_model.ts"; import { maskForModel, redactSecrets } from "../util/redact.ts";
 import { inferenceGeoParam } from "../providers/model_routes.ts";
 import { claudeCallEnv } from "../util/credential_env.ts";
 import { assertStaticSchema, normalizeEnumValue } from "../council/finding_schema.ts";
@@ -336,7 +336,10 @@ function classifyStop(msg: Anthropic.Message): JudgeOutcome<string> {
 //   truncated -> ONE retry with a larger max_tokens
 //   refused   -> ONE retry with server-side fallback (eligible models only)
 // Anything else is returned as its named outcome. Never throws.
-async function runJudge(params: JudgeParams | TextParams, schema: Record<string, unknown> | null): Promise<JudgeOutcome<string>> {
+/** #741: the one gate of the judges, the consults and every tool-less call: what is sent holds no token. */
+const outbound = <P extends { prompt: string; system?: string }>(p: P): P => ({ ...p, prompt: maskForModel(p.prompt), ...(p.system ? { system: maskForModel(p.system) } : {}) });
+async function runJudge(asked: JudgeParams | TextParams, schema: Record<string, unknown> | null): Promise<JudgeOutcome<string>> {
+  const params = outbound(asked);
   await loadSdk();
   const c = client();
   if (!c) return { kind: "transport" };
@@ -614,7 +617,8 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
 }
 
 /** One tool-less completion: no tools, no agent loop, thinking off or low, priced into the child ledger (so the receipt and the run's dollar cap count it). Never throws. */
-export async function toolLessCall(p: ToolLessParams): Promise<ToolLessResult> {
+export async function toolLessCall(asked: ToolLessParams): Promise<ToolLessResult> {
+  const p = outbound(asked);
   const lokiDir = p.ledger?.lokiDir ?? process.env["LOKI_DIR"];
   const ledger = lokiDir ? { lokiDir, phase: p.ledger?.phase ?? "toolless" } : undefined;
   const remaining = toolLessRemainingUsd(process.env, lokiDir);

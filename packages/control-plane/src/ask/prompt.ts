@@ -1,5 +1,6 @@
 // CP-ASK slice 9: the prompt for one Ask turn. Prior turns are replayed so follow-ups have context.
 // Run, event and issue text that comes back from tools is untrusted data; the preamble says so.
+import { maskForModel } from "../../../../loki-ts/src/util/redact.ts";
 
 export interface Turn { role: string; text: string }
 
@@ -34,5 +35,5 @@ export function buildPrompt(o: { history: Turn[]; question: string; repo?: strin
     parts.push("Conversation so far:\n" + hist.map((t) => `${t.role === "user" ? "User" : "Ask Loki"}: ${t.text}`).join("\n\n"));
   }
   parts.push(`User question:\n${o.question}`);
-  return parts.join("\n\n") + "\n";
+  return maskForModel(parts.join("\n\n") + "\n");
 }
