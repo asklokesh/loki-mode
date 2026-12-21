@@ -70,13 +70,13 @@ const runWs = async (name: string, goal: string, wss: any, o: Record<string, unk
 };
 
 process.env["LOKI_WORKSPACE_AFFECTED"] = "1";
-reset();
+reset(); process.env["WS_API_SLEEP"] = "1.5"; // api outlasts web's worktree preparation, so a lost `after` edge shows as web-early
 {
   const { evp } = await runWs("shop", G, w3); const c = calls(), ev = evOf(evp);
   chk("affected run starts api before web, no docs, no web-early", c.includes("start acme__api") && c.includes("start acme__web") && c.indexOf("start acme__api") < c.indexOf("start acme__web") && !c.includes("web-early") && !c.some((x) => x.includes("docs")), c);
   chk("integration.json records the selection", JSON.stringify(ev.selection?.selected) === '["acme/api","acme/web"]', ev.selection);
 }
-delete process.env["LOKI_WORKSPACE_AFFECTED"];
+delete process.env["LOKI_WORKSPACE_AFFECTED"]; delete process.env["WS_API_SLEEP"];
 
 reset();
 { const { evp } = await runWs("shop", G, w3); const c = calls();
