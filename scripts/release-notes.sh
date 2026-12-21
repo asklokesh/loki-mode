@@ -38,11 +38,12 @@ fi
 shift
 
 FILE="CHANGELOG.md"
+FILE_GIVEN=0
 INCLUDE=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --file) FILE="$2"; shift 2 ;;
-        --file=*) FILE="${1#--file=}"; shift ;;
+        --file) FILE="$2"; FILE_GIVEN=1; shift 2 ;;
+        --file=*) FILE="${1#--file=}"; FILE_GIVEN=1; shift ;;
         --include) INCLUDE="$2"; shift 2 ;;
         --include=*) INCLUDE="${1#--include=}"; shift ;;
         *) echo "release-notes: unknown argument: $1" >&2; exit 1 ;;
@@ -152,7 +153,44 @@ if [ "$body" = "Release v${VERSION}" ]; then
     exit 1
 fi
 
+# Evidence classes (GitHub issue 776). From 12.1.0 on, every '- ' claim in the release notes ends with the class of its evidence: the
+# tag [evidence: real run] (a run of the product), [evidence: suite] (a test suite that ran), or [evidence: code only, not run] (read in
+# the code, never run: the tag is its wording). A bullet with none of the three fails here, so release.yml and `release.sh --ship` both
+# refuse it before anything is tagged. The '### Evidence' and '### Truth meter' sections release.sh appends carry measured facts with their
+# own commit and time and are exempt, as is '### Diet' (counted lines).
+version_at_least() { # version_at_least <version> <floor>: true when <version> sorts at or above <floor>
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | sed -n 1p)" = "$2" ]
+}
+missing_class() { # prints the first claim bullet with no evidence class, or nothing
+    awk '
+        function flush() { if (cur != "" && !has) { print cur; found = 1; exit } cur = ""; has = 0 }
+        /^### / { flush(); skip = ($0 ~ /^### (Evidence|Truth meter|Diet)/); next }
+        skip { next }
+        /^- / { flush(); cur = $0; has = ($0 ~ /\[evidence: (real run|suite|code only, not run)\]/); next }
+        /^[[:space:]]+[^[:space:]]/ { if (cur != "" && $0 ~ /\[evidence: (real run|suite|code only, not run)\]/) has = 1; next }
+        { flush() }
+        END { if (!found) flush() }
+    ' <<<"$1"
+}
+if version_at_least "$VERSION" 12.1.0; then
+    bad_line="$(missing_class "$body")"
+    if [ -n "$bad_line" ]; then
+        echo "release-notes: v${VERSION} note line has no evidence class: ${bad_line:0:100}" >&2
+        echo "release-notes: end each claim with [evidence: real run], [evidence: suite] or [evidence: code only, not run]" >&2
+        exit 1
+    fi
+fi
+
 out="$body"
+
+# Diet ledger (GitHub issue 905): every release's notes carry the shipped line count per language and the net change since the previous release
+# tag (scripts/diet-ledger.py), appended as a '### Diet' section unless the notes already hold one. Only for the repository's own CHANGELOG.md:
+# a fixture passed with --file is not a release and never runs the ledger. A ledger that cannot run says so; it never blocks the notes.
+if [ "$FILE_GIVEN" = 0 ] && ! grep -q '^### Diet' <<<"$body"; then
+    diet="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/diet-ledger.py" --line 2>/dev/null)" || diet=""
+    [ -n "$diet" ] || diet="Diet ledger: not computed (scripts/diet-ledger.py could not run in this checkout)."
+    out="$(printf '%s\n\n### Diet\n\n- %s' "$out" "$diet")"
+fi
 
 # --include: append the named versions' own sections, each under its own
 # "## vX.Y.Z changes (first published in <version>)" heading, so a release

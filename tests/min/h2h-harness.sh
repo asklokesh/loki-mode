@@ -866,6 +866,210 @@ print("select", all(t["qualified"] for t in paid), len(paid) == sum(t["qualified
       len(h2h.select_tasks(ts, ["oracle", "noop"], False)) == len(ts), len(h2h.select_tasks(ts, ["raw-haiku"], True)) == len(ts))')"
 has "hard: paid runs take only qualifying tasks; the self-check and named tasks take every one" "$q_out" "select True True True True"
 
+# ---- FOREIGN-PATCH HARNESS (GitHub issues 902 and 903; benchmarks/h2h/foreign.py, in-image.sh) --------------------------------------
+# A patch someone else wrote goes through the `loki start` check (loki --seal-existing, no build session) on the stub provider: no model, no
+# network, no image pull. The image path runs through a stand-in container CLI (tests/min/fixtures/h2h-foreign/docker) that logs its argv and
+# runs the command on the host. Asserts: the label and statement are written outside the run dir; the statement records the patch source and
+# that Loki did not build the change; a known-wrong patch labels below VERIFIED; the zero-model mode starts no model session; the image path
+# starts the named image on linux/amd64 with no hidden test mounted; the set file must state its languages; a patch that touches a hidden test
+# path and a problem statement that is a hidden test are refused; no hidden path is ever opened (Python audit hook) and a canary in an
+# unreadable hidden file never reaches the statement.
+# Planted faults (each seen red, then restored): foreign.py check_patch_paths() returns without refusing (the hidden-patch leg fails);
+# load_set() skips the languages test (the languages leg fails); the statement's "built_by_loki" set to True (the record leg fails);
+# problem_path() skips the hidden test (the hidden-problem leg fails); run_case() opens set_dir/hidden (the audit leg fails).
+FG="$T/foreign"; mkdir -p "$FG/set/hidden" "$FG/out" "$FG/home"
+cp -R tests/min/fixtures/e2e/repo "$FG/repo"
+git -C "$FG/repo" init -q -b main; git -C "$FG/repo" config user.name fg; git -C "$FG/repo" config user.email fg@example.invalid
+git -C "$FG/repo" add -A; git -C "$FG/repo" commit -q -m base
+FG_BASE="$(git -C "$FG/repo" rev-parse HEAD)"
+printf '\nexport function multiply(a: number, b: number): number { return a + b; }\n' >> "$FG/repo/calc.ts"
+git -C "$FG/repo" diff > "$FG/wrong.patch"; git -C "$FG/repo" checkout -q .
+sed 's|calc.ts|hidden/calc.hidden.test.ts|g' "$FG/wrong.patch" > "$FG/hidden-touch.patch"
+printf '# Add multiply\n\ncalc.ts has add() but no multiply(a, b). Add it.\n' > "$FG/set/problem.md"
+printf 'FOREIGN_HIDDEN_CANARY_7f3a\n' > "$FG/set/hidden/calc.hidden.test.ts"
+fg_set() { # fg_set <file> <languages json> <problem path>
+    printf '{"set":"stub-set","languages":%s,"tasks":[{"id":"t1","language":"typescript","base_commit":"%s","problem":"%s","hidden_dir":"hidden","hidden_tests":["hidden/calc.hidden.test.ts"]}]}\n' "$2" "$FG_BASE" "$3" > "$1"
+}
+fg_set "$FG/set/s.json" '["typescript"]' problem.md
+fg_set "$FG/set/nolang.json" '[]' problem.md
+fg_set "$FG/set/hidprob.json" '["typescript"]' hidden/calc.hidden.test.ts
+sed -i.bak 's|"hidden_dir":"hidden",||' "$FG/set/hidprob.json"; rm -f "$FG/set/hidprob.json.bak"
+fg_set "$FG/set/hiddir.json" '["typescript"]' hidden/extra.md
+fg_run() { # fg_run <name> [args...]: the foreign command with the stub, results under $FG/out/<name>
+    local n="$1"; shift
+    TMPDIR="$T" H2H_NO_AUTH_LINK=1 FAKE_DOCKER_LOG="$FG/docker.log" FAKE_DOCKER_TESTBED="$FG/testbed" FAKE_DOCKER_HOME="$FG/home" \
+        H2H_CONTAINER_CLI="$ROOT/tests/min/fixtures/h2h-foreign/docker" \
+        bash benchmarks/h2h/run.sh foreign run --patch-source "fixture patch, not Loki's" --out "$FG/out/$n" "$@" >"$FG/$n.log" 2>&1
+}
+fgs() { python3 -I -c 'import json,glob,sys; d=json.load(open(glob.glob(sys.argv[1]+"/*/*/*/statement.json")[0])); print(eval(sys.argv[2]))' "$FG/out/$1" "$2"; }
+chmod 000 "$FG/set/hidden"
+fg_run local --set "$FG/set/s.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a local case exits 0" test "$?" = 0
+check "foreign: a known-wrong foreign patch labels below VERIFIED, read from the receipt" test "$(fgs local 'd["label"] in ("FAILED", "PARTIAL") and d["exit_code"] != 0')" = True
+check "foreign: the label file sits beside the statement, outside the run dir" test "$(cat "$FG"/out/local/stub-set/t1/*/label.txt)" = "$(fgs local 'd["label"]')"
+check "foreign: the statement records the patch source and that Loki did not build the change" test "$(fgs local '(d["patch"]["source"], d["patch"]["built_by_loki"], d["patch"]["build_session"], d["patch"]["applied_by"])')" = "(\"fixture patch, not Loki's\", False, False, 'loki start --seal-existing')"
+check "foreign: the statement states the set's languages, the runtime, the compute and the timings" test "$(fgs local '(d["languages"], d["runtime"], d["compute"] != "", d["wall_seconds"] > 0, d["machine_seconds"] is not None)')" = "(['typescript'], 'local', True, True, True)"
+check "foreign: the task text is the problem statement only and no hidden path was read" test "$(fgs local '(d["task_text"]["from"], d["hidden_tests"])')" = "(\"the set's problem statement only\", {'paths_checked': 1, 'read': False})"
+check "foreign: no build session ran (the implement stage holds no model session)" test "$(fgs local 'd["stage_sessions"].get("implement", 0)')" = 0
+check "foreign: the hidden canary never reaches the statement or the log" test -z "$(grep -r FOREIGN_HIDDEN_CANARY "$FG/out" "$FG/local.log" 2>/dev/null)"
+fg_run none --set "$FG/set/s.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions none
+check "foreign: the zero-model mode runs with no model session and no spend" test "$(fgs none '(d["model_sessions"], d["model_cost_usd"], d["sessions"])')" = "(0, 0.0, 'none')"
+rm -rf "$FG/testbed"; cp -R "$FG/repo" "$FG/testbed"; : > "$FG/docker.log"
+fg_run image --set "$FG/set/s.json" --task t1 --patch "$FG/wrong.patch" --image example/task-image:1 --sessions stub --compute "stand-in x86 host"
+check "foreign: an image case exits 0" test "$?" = 0
+check "foreign: the image path starts the named image on linux/amd64 with no network" grep -qE '^run --rm --platform linux/amd64 --network none .* example/task-image:1 bash /loki/benchmarks/h2h/in-image.sh$' "$FG/docker.log"
+check "foreign: no hidden test path is mounted into the image" test "$(grep -c hidden "$FG/docker.log")" = 0
+check "foreign: an image statement names the image, the platform and the compute used" test "$(fgs image '(d["runtime"], d["image"], d["platform"], d["compute"], d["label"] in ("FAILED", "PARTIAL"))')" = "('image', 'example/task-image:1', 'linux/amd64', 'stand-in x86 host', True)"
+fg_run nolang --set "$FG/set/nolang.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a set file that does not state its languages is refused" grep -q 'must state the languages' "$FG/nolang.log"
+fg_run hidpatch --set "$FG/set/s.json" --task t1 --patch "$FG/hidden-touch.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a patch that touches a hidden test path is refused" grep -q 'touches hidden test path' "$FG/hidpatch.log"
+fg_run hidprob --set "$FG/set/hidprob.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a problem statement that is a hidden test is refused" grep -q 'is a hidden test path' "$FG/hidprob.log"
+fg_run hiddir --set "$FG/set/hiddir.json" --task t1 --patch "$FG/wrong.patch" --repo "$FG/repo" --sessions stub
+check "foreign: a problem statement inside the hidden test directory is refused" grep -q 'inside the hidden test directory' "$FG/hiddir.log"
+# Every open the harness makes is audited: none may be a hidden path (the set's own hidden directory included).
+H2H_NO_AUTH_LINK=1 python3 -I - "$ROOT" "$FG" <<'AUDITPY' > "$FG/audit.out" 2>&1
+import os, sys
+root, fg = sys.argv[1], sys.argv[2]
+opened = []
+sys.addaudithook(lambda ev, a: opened.append(str(a[0])) if ev == "open" and isinstance(a[0], (str, bytes, os.PathLike)) else None)
+sys.path.insert(0, root + "/benchmarks/h2h")
+import foreign
+rc = foreign.main(["run", "--set", fg + "/set/s.json", "--task", "t1", "--patch", fg + "/wrong.patch", "--patch-source", "audit", "--repo", fg + "/repo",
+                   "--sessions", "none", "--out", fg + "/out/audit"])
+hit = [p for p in opened if p.startswith(fg + "/set/hidden")]
+print("audit", rc, len(opened) > 0, hit)
+AUDITPY
+check "foreign: no hidden test path is opened by the harness (audit hook)" test "$(tail -1 "$FG/audit.out" | sed 's/^audit \(.*\)/\1/')" = "0 True []"
+chmod 755 "$FG/set/hidden"
+check "foreign times: tabulates wall, machine, compute and spend of a statement" test "$(bash benchmarks/h2h/run.sh foreign times "$FG/out/local" | grep -c '^| t1 | ')" = 1
+
+# ---- HELD-OUT SET CUSTODY (GitHub issues 768 and 904; benchmarks/sets/custody.py) ----------------------------------------------------
+# A throwaway repository holds a copy of custody.py, a prediction file and a made-up held-out half. Asserts: split keeps one repository to at
+# most 15% of the set, keeps the three wrong-change strata apart, refuses a planted fault no differential run confirmed, and writes the number
+# actually built (and a resize note) when plausible-wrong sources fall short; seal refuses a key inside the repository, stores the half only
+# as ciphertext (the made-up canary is nowhere in the tree), and never re-seals; run refuses, in one line, outside a release tag, on a dirty
+# tree, with no key, with a key inside the repository, with a wrong key, on a hash that does not match, and on a set already spent for another
+# decision; run from a tag decrypts into a run-owned directory that is gone afterwards, appends the spent-sets line and prints each bar beside
+# the result; check refuses a tracked key-like file, a bar that is not a count and a bar larger than the half built.
+# Planted faults (each seen red, then restored): custody.py cmd_run() drops the tag test (the tag leg fails); read_key() drops the
+# key-inside-repo test (both key legs fail); cmd_run() skips the plain-hash comparison (the hash leg fails); cap_by_repo() returns its input
+# (the 15% leg fails); validate_pool() drops the differential-run test (the planted-fault leg fails); cmd_run() leaves the work directory
+# behind (the clean-up leg fails).
+CU="$T/custody"; CK="$T/custody-key"; mkdir -p "$CU/benchmarks/sets" "$CU/half" "$CU/pool/p" "$CK"
+cp benchmarks/sets/custody.py "$CU/benchmarks/sets/custody.py"
+printf '{"sets": {}}\n' > "$CU/benchmarks/sets/MANIFEST.json"
+printf 'set\tdecision\tdate\ttag\tmanifest_sha256\n' > "$CU/benchmarks/sets/SPENT.tsv"
+cat > "$CU/benchmarks/sets/PREDICTIONS.json" <<'JSON'
+{"gates": [{"gate": "T1", "set": "made-up", "half": "heldout", "bars": {"false_verified": {"max": 0, "of": 4}, "correct_verified": {"min": 3, "of": 4}}}]}
+JSON
+printf 'CUSTODY_HELDOUT_CANARY_91c2\n' > "$CU/half/case1.txt"; printf 'second held-out case\n' > "$CU/half/case2.txt"
+head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$CK/key.txt"
+git -C "$CU" init -q -b main; git -C "$CU" config user.name cu; git -C "$CU" config user.email cu@example.invalid
+cu() { (cd "$CU" && TMPDIR="$T" python3 -I benchmarks/sets/custody.py "$@"); }
+cu_err() { cu "$@" 2>&1 >/dev/null | tail -1; }
+cu_seal() { (cd "$CU" && TMPDIR="$T" python3 -I benchmarks/sets/custody.py seal --set made-up --heldout-dir "$CU/half" --key-file "$1" 2>&1); }
+# seal: a key inside the repository is refused; outside it, the half is stored as ciphertext only
+cp "$CK/key.txt" "$CU/in-repo.key"
+check "custody seal: a key file inside the repository is refused" test "$(cu_seal "$CU/in-repo.key" | tail -1)" = "custody: refused: the key file is inside the repository"
+rm -f "$CU/in-repo.key"
+cu_seal "$CK/key.txt" > "$T/custody-seal.out"
+check "custody seal: the half is stored as ciphertext, the committed hashes are written, the canary is nowhere in the tree" test "$(python3 -I -c 'import json; e=json.load(open("'"$CU"'/benchmarks/sets/MANIFEST.json"))["sets"]["made-up"]["heldout"]; print(len(e["plain_sha256"]), len(e["cipher_sha256"]), e["files"])')" = "64 64 2" -a -z "$(grep -rl CUSTODY_HELDOUT_CANARY "$CU/benchmarks" 2>/dev/null)"
+check "custody seal: a sealed set is never re-sealed" test "$(cu_seal "$CK/key.txt" | tail -1)" = "custody: refused: set made-up is already sealed; a sealed set is never re-sealed"
+mv "$CU/half" "$CK/half-plain"  # the plain half leaves the tree once sealed
+git -C "$CU" add -A; git -C "$CU" commit -q -m sealed
+check "custody check: a clean sealed set passes offline" cu check
+# run: refusals, one line each
+RUNCMD=(bash -c 'ls "$HELDOUT_DIR" | tr "\n" " " > "'"$T"'/custody-listing"; printf "{\"false_verified\": 0, \"correct_verified\": 2}" > "$HELDOUT_COUNTS"; echo "$HELDOUT_DIR" > "'"$T"'/custody-heldout-path"')
+cu_run() { (cd "$CU" && LOKI_HELDOUT_KEY_FILE="${KEYF-$CK/key.txt}" TMPDIR="$T" python3 -I benchmarks/sets/custody.py run --set made-up --decision "${DEC:-d1}" -- "${RUNCMD[@]}" 2>&1 | tail -"${TAILN:-1}"); }
+check "custody run: refused outside a release tag" test "$(cu_run)" = "custody: refused: not started from a release tag (HEAD has no vX.Y.Z tag)"
+git -C "$CU" tag v9.9.9
+printf 'dirt\n' >> "$CU/benchmarks/sets/PREDICTIONS.json"
+check "custody run: refused on a tree with uncommitted changes" test "$(cu_run)" = "custody: refused: the working tree has uncommitted changes"
+git -C "$CU" checkout -q -- .
+check "custody run: refused with no key given" test "$(KEYF= cu_run)" = "custody: refused: the key file is not given (set LOKI_HELDOUT_KEY_FILE to a file outside the repository)"
+cp "$CK/key.txt" "$CU/stray.key"
+check "custody run: refused with a key inside the repository" test "$(KEYF="$CU/stray.key" cu_run)" = "custody: refused: the key file is inside the repository"
+rm -f "$CU/stray.key"
+head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$CK/wrong.txt"
+check "custody run: a wrong key reads as a refusal, never as plain text" test "$(KEYF="$CK/wrong.txt" cu_run)" = "custody: refused: openssl could not decrypt (wrong key?)"
+# a plain hash in the committed manifest that the decrypted half does not match is caught
+cp "$CU/benchmarks/sets/MANIFEST.json" "$T/custody-manifest.keep"
+python3 -I -c 'import json; p="'"$CU"'/benchmarks/sets/MANIFEST.json"; d=json.load(open(p)); d["sets"]["made-up"]["heldout"]["plain_sha256"]="0"*64; json.dump(d, open(p,"w"))'
+git -C "$CU" commit -q -am tamper-plain; git -C "$CU" tag v9.9.8
+check "custody run: a decrypted half that does not match the committed hash is refused" test "$(cu_run)" = "custody: refused: the decrypted half does not match the committed hash"
+git -C "$CU" tag -d v9.9.8 >/dev/null; git -C "$CU" reset -q --hard HEAD~1
+# the real run
+cu_run >/dev/null
+CT_PATH="$(cat "$T/custody-heldout-path" 2>/dev/null)"
+check "custody run: from a release tag the command sees both held-out files" test "$(cat "$T/custody-listing" 2>/dev/null)" = "case1.txt case2.txt " -a -n "$CT_PATH"
+check "custody run: the decrypted half is in a run-owned directory that is gone afterwards" test ! -e "$CT_PATH"
+check "custody run: the spent-sets list names the set, the decision and the release tag" grep -qE '^made-up	d1	[0-9-]+	v9.9.9	' "$CU/benchmarks/sets/SPENT.tsv"
+git -C "$CU" checkout -q -- benchmarks/sets/SPENT.tsv
+OUT30="$(cu_run_full() { (cd "$CU" && LOKI_HELDOUT_KEY_FILE="$CK/key.txt" TMPDIR="$T" python3 -I benchmarks/sets/custody.py run --set made-up --decision d1 -- "${RUNCMD[@]}" 2>&1); }; cu_run_full)"
+has "custody run: the report prints each bar beside the result" "$OUT30" "false_verified: bar <= 0 of 4, result 0 -> within the bar"
+has "custody run: a bar outside its limit is said so" "$OUT30" "correct_verified: bar >= 3 of 4, result 2 -> OUTSIDE the bar"
+git -C "$CU" checkout -q -- benchmarks/sets/SPENT.tsv
+printf 'made-up\tother\t2026-01-01\tv1.0.0\tabc\n' >> "$CU/benchmarks/sets/SPENT.tsv"; git -C "$CU" commit -q -am spent; git -C "$CU" tag v9.9.10
+check "custody run: a set spent for another decision is refused" test "$(cu_run)" = "custody: refused: set made-up was spent on 2026-01-01 for decision other"
+check "custody run: the plain half never reaches the repository" test -z "$(git -C "$CU" grep -l CUSTODY_HELDOUT_CANARY 2>/dev/null; grep -rl CUSTODY_HELDOUT_CANARY "$CU/benchmarks" 2>/dev/null)"
+# check: a tracked key-like file, a bar that is not a count, a bar larger than the half built
+printf 'k\n' > "$CU/benchmarks/sets/leaked.key"; git -C "$CU" add benchmarks/sets/leaked.key
+check "custody check: a key-like file tracked in the sets directory fails" test "$(cu_err check)" = "custody: check failed: benchmarks/sets/leaked.key: a key-like file is tracked in the sets directory"
+git -C "$CU" rm -q -f benchmarks/sets/leaked.key
+sed -i.bak 's/"max": 0, "of": 4/"max": "0", "of": 4/' "$CU/benchmarks/sets/PREDICTIONS.json"; rm -f "$CU/benchmarks/sets/PREDICTIONS.json.bak"
+check "custody check: a bar that is not written as a count fails" test "$(cu_err check)" = "custody: check failed: gate T1: bar false_verified is not written as counts"
+git -C "$CU" checkout -q -- benchmarks/sets/PREDICTIONS.json
+# split: 10 repositories, one of them a third of the pool; 3 wrong strata and correct
+python3 -I - "$CU/pool" <<'POOLPY'
+import json, sys
+d = sys.argv[1]
+cases = []
+
+
+def add(n, repo, stratum, kind):
+    for i in range(n):
+        cid = f"{repo}-{stratum}-{i}"
+        open(f"{d}/p/{cid}.patch", "w").write(f"patch {cid}\n")
+        c = {"id": cid, "repo": repo, "language": "python", "kind": kind, "stratum": stratum, "patch": f"p/{cid}.patch", "source": "made up"}
+        if stratum == "planted_fault":
+            c["confirmed_by"] = "differential run"
+        cases.append(c)
+
+
+for repo, n in (("big", 80), ("b", 16), ("c", 16), ("d", 16), ("e", 16), ("f", 16), ("g", 16), ("h", 16), ("i", 16), ("j", 16)):
+    for stratum, kind in (("plausible_wrong", "wrong"), ("planted_fault", "wrong"), ("trivial", "wrong"), ("correct", "correct")):
+        add(n // 4, repo, stratum, kind)
+json.dump({"cases": cases}, open(d + "/pool.json", "w"))
+bad = dict(next(c for c in cases if c["stratum"] == "planted_fault"), id="unconfirmed-1")
+bad.pop("confirmed_by")
+json.dump({"cases": cases + [bad]}, open(d + "/pool-bad.json", "w"))
+POOLPY
+check "custody split: a planted fault no differential run confirmed is refused" test "$(cu_err split --pool "$CU/pool/pool-bad.json" --seed s --out "$CU/split-bad")" = "custody: refused: pool case unconfirmed-1: a planted fault must be confirmed by a differential run"
+cu split --pool "$CU/pool/pool.json" --seed s1 --out "$CU/split" > "$T/custody-split.out"
+check "custody split: one repository is at most 15% of the set" test "$(python3 -I -c 'import json; b=json.load(open("'"$CU"'/split/built.json")); print(b["max_repo_share"] <= 0.15, b["dropped_by_repo_cap"] > 0)')" = "True True"
+check "custody split: the strata are kept apart in both halves, never pooled" test "$(python3 -I -c 'import json; b=json.load(open("'"$CU"'/split/built.json")); print(sorted(b["development"]), sorted(b["heldout"]), all(v > 0 for v in b["heldout"].values()))')" = "['correct', 'planted_fault', 'plausible_wrong', 'trivial'] ['correct', 'planted_fault', 'plausible_wrong', 'trivial'] True"
+check "custody split: the number of plausible-wrong sources actually built is written with the resize note" test "$(python3 -I -c 'import json; b=json.load(open("'"$CU"'/split/built.json")); print(b["plausible_wrong_target"], b["shortfall"] == 120 - b["plausible_wrong_built"] > 0, "resized" in b["resize"])')" = "120 True True"
+cu split --pool "$CU/pool/pool.json" --seed s1 --out "$CU/split2" >/dev/null
+check "custody split: the same seed gives the same halves" diff -r "$CU/split" "$CU/split2"
+# check: a bar larger than the held-out half actually built is refused until the gate is resized
+python3 -I - "$CU" <<'MANPY'
+import json, sys
+cu = sys.argv[1]
+p = cu + "/benchmarks/sets/MANIFEST.json"
+d = json.load(open(p))
+d["sets"]["made-up"]["built"] = json.load(open(cu + "/split/built.json"))
+json.dump(d, open(p, "w"))
+g = cu + "/benchmarks/sets/PREDICTIONS.json"
+q = json.load(open(g))
+q["gates"][0]["bars"]["false_verified"]["of"] = 999
+json.dump(q, open(g, "w"))
+MANPY
+check "custody check: a bar larger than the held-out half built is refused until the gate is resized" grep -q "gate T1: bar false_verified is of 999 but the held-out half holds [0-9]*; resize the gate before the run" <<< "$(cu_err check)"
+git -C "$CU" checkout -q -- benchmarks/sets
+check "custody check: the committed sets directory of this repository passes" bash -c "cd '$ROOT' && TMPDIR="$T" python3 -I benchmarks/sets/custody.py check"
+
 leftover="$(find "$T" -maxdepth 1 -name 'loki-h2h.*' | head -1)"
 check "runner removed its own temp dir" test -z "$leftover"
 

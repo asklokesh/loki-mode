@@ -1,0 +1,120 @@
+{
+  "schema": "loki.public-set-candidates/1",
+  "checked_utc": "2026-12-21",
+  "how_checked": "licence fields read from the GitHub repository API and the Hugging Face dataset cards on the date above; patch availability from the SWE-bench experiments repository directory listing (GitHub contents API). Nothing was downloaded beyond those metadata calls and no image was pulled.",
+  "rules": {
+    "max_repo_share": 0.15,
+    "strata": [
+      "plausible_wrong (headline: passed the visible tests, failed the hidden ones)",
+      "planted_fault (confirmed by a differential run)",
+      "trivial"
+    ],
+    "never_pooled": true,
+    "target": "120 plausible-wrong sources (60 development, 60 held out) and 120 correct; if fewer plausible-wrong sources exist the number built is written by custody.py split and the gate is resized before the run"
+  },
+  "candidates": [
+    {
+      "id": "swe-bench-verified",
+      "name": "SWE-bench Verified",
+      "tasks": 500,
+      "languages": [
+        "python"
+      ],
+      "task_images": "public per-task images exist for the SWE-bench harness (x86); not pulled",
+      "dataset_licence": "none stated on the Hugging Face card (SWE-bench/SWE-bench_Verified)",
+      "harness_repo_licence": "MIT (SWE-bench/SWE-bench, GitHub API)",
+      "source_project_licences": "not checked: each task's own repository carries its own licence; check every repository before its tasks enter the set",
+      "patches_published": "yes: 182 submission directories under SWE-bench/experiments evaluation/verified on the check date",
+      "patches_licence": "the experiments repository has no LICENSE file on main (raw LICENSE returned 404): reuse terms of the published patches are unconfirmed",
+      "plausible_wrong_count": null,
+      "plausible_wrong_how": "for each published patch that did not resolve its task, run the task's visible tests at the patch (the tests present at the base commit); the patches that pass them are plausible wrong. Needs the task images.",
+      "status": "usable only after the patch reuse terms and each source project's licence are confirmed"
+    },
+    {
+      "id": "swe-bench-multilingual",
+      "name": "SWE-bench Multilingual",
+      "tasks": 300,
+      "languages": [
+        "c",
+        "c++",
+        "go",
+        "java",
+        "javascript",
+        "php",
+        "ruby",
+        "rust",
+        "typescript"
+      ],
+      "languages_source": "primary language of each of the 41 instance repositories, read from the GitHub API on the check date (instance list from the dataset rows API: 300 rows); 9 languages, matching the card",
+      "task_images": "each instance names its image in the dataset (field image); not pulled",
+      "dataset_licence": "MIT (Hugging Face card SWE-bench/SWE-bench_Multilingual)",
+      "harness_repo_licence": "MIT (SWE-bench/SWE-bench, GitHub API)",
+      "source_project_licences": {
+        "checked": "41 repositories; SPDX id from the GitHub API on the check date",
+        "permissive_or_named": 34,
+        "no_spdx_id_reported_needs_a_human_read": [
+          "hashicorp/terraform",
+          "javaparser/javaparser",
+          "jordansissel/fpm",
+          "jqlang/jq",
+          "micropython/micropython",
+          "projectlombok/lombok",
+          "redis/redis"
+        ],
+        "note": "the API reporting no SPDX id is not a finding that the licence is closed; each of the seven is read by a person before its tasks enter the set. The other 34 report MIT, Apache-2.0, BSD-3-Clause or Unlicense."
+      },
+      "patches_published": "yes: 14 submission directories under evaluation/multilingual on the check date",
+      "patches_licence": "unconfirmed, as above",
+      "plausible_wrong_count": null,
+      "plausible_wrong_how": "as for SWE-bench Verified",
+      "status": "best fit for covering languages beyond Python; the language list must be read from the instances before it is stated",
+      "largest_repository_share": "caddyserver/caddy 14 of 300 tasks (4.7%), under the 15% cap"
+    },
+    {
+      "id": "multi-swe-bench",
+      "name": "Multi-SWE-bench",
+      "tasks": 1632,
+      "languages": [
+        "java",
+        "typescript",
+        "javascript",
+        "go",
+        "rust",
+        "c",
+        "c++"
+      ],
+      "languages_source": "the dataset card text; the repository also holds kotlin and python directories that the card does not count",
+      "task_images": "published through the project's harness; not pulled",
+      "dataset_licence": "other (Hugging Face card ByteDance-Seed/Multi-SWE-bench): the terms are not an open licence name and must be read before use",
+      "harness_repo_licence": "Apache-2.0 (multi-swe-bench/multi-swe-bench, GitHub API)",
+      "source_project_licences": "not checked",
+      "patches_published": "not confirmed",
+      "patches_licence": "not applicable until patches are confirmed",
+      "plausible_wrong_count": null,
+      "plausible_wrong_how": "not countable until agent patches are found",
+      "status": "licence terms and patch availability owed"
+    },
+    {
+      "id": "swe-gym",
+      "name": "SWE-Gym",
+      "tasks": null,
+      "languages": [
+        "python"
+      ],
+      "task_images": "not checked",
+      "dataset_licence": "MIT (Hugging Face card SWE-Gym/SWE-Gym)",
+      "harness_repo_licence": "Apache-2.0 (SWE-Gym/SWE-Gym, GitHub API)",
+      "source_project_licences": "not checked",
+      "patches_published": "not confirmed: it is a training set; agent patches with pass and fail results were not found",
+      "patches_licence": "not applicable",
+      "plausible_wrong_count": null,
+      "plausible_wrong_how": "not countable until agent patches are found",
+      "status": "listed for completeness; not a source of published wrong patches as far as checked"
+    }
+  ],
+  "owed": [
+    "the plausible-wrong count of every candidate (needs the task images and a run of each task's visible tests; no image over the 2 GB lane budget was pulled)",
+    "the licence of each source project of every task that enters the set, and the reuse terms of the published patches",
+    "the real pool file for custody.py split, then the split, the seal and the commit of the held-out hash"
+  ]
+}

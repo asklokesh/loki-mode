@@ -10,6 +10,8 @@
 #   bash benchmarks/h2h/run.sh --budget 25 --ledger spend.jsonl stop before a run once spend reaches $25
 #   bash benchmarks/h2h/run.sh --suite replay --configs oracle,noop    replay suite self-check
 #   bash benchmarks/h2h/run.sh --suite hard --configs oracle,noop      hard suite self-check
+#   bash benchmarks/h2h/run.sh foreign run --set S.json --task ID --patch P --patch-source TEXT [--image IMG | --repo DIR]
+#       a patch someone else wrote through the `loki start` check (no build session); `foreign times DIR...` tabulates timings
 #   bash benchmarks/h2h/run.sh --sequences all --configs raw-sonnet,loki-sonnet-learn --laps 2   learning curve: raw arms
 #       (raw-haiku, raw-sonnet) run the sequences beside the Loki arms; --laps N repeats each sequence N times in one repo
 #       (reset to base between laps, Loki memory kept), with a per-run curve and a paired table in the output
@@ -36,4 +38,8 @@
 # a logged-in claude CLI; replay and hard tasks need network on first use (to github.com).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [ "${1:-}" = foreign ]; then
+    shift
+    exec python3 -I "$here/foreign.py" "$@"
+fi
 exec python3 -I "$here/h2h.py" "$@"
