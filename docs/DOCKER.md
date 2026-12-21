@@ -23,6 +23,8 @@ loki docker status
 loki docker --dry-run start prd.md
 ```
 
+For a container that stays on and takes work while your machine is closed, see [runner.md](runner.md).
+
 What it does for you automatically:
 
 - Bind-mounts the current folder to `/workspace`, so `.loki/` state (memory, session, queue, checkpoints) persists on the host. Resume and continuity behave exactly like the local `loki` CLI. Stop a build and run `loki docker start prd.md` again later and it resumes with full memory and session continuity.

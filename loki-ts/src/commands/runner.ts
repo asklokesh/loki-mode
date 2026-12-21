@@ -151,9 +151,14 @@ export async function stopElsewhere(runId: string, order: StopOrder, env: NodeJS
 
 export async function runRunner(args: readonly string[], inject: ControlInject = {}): Promise<number> {
   const [verb, ...rest] = args;
+  if (rest.some((a) => a === "--help" || a === "-h")) { process.stdout.write(USAGE); return 0; }
   if (verb === "give") return giveRun(rest, inject.env, inject.cwd, inject.fetchImpl);
   if (verb === "listen") return (await import("../features/runner_entry.ts")).runListen(rest, inject.env ?? process.env);
-  if (verb !== "start") { process.stderr.write(USAGE); return verb === "help" || verb === "--help" ? 0 : 2; }
+  if (verb !== "start") {
+    const asked = verb === undefined || verb === "help" || verb === "--help" || verb === "-h";
+    (asked ? process.stdout : process.stderr).write(USAGE);
+    return asked ? 0 : 2;
+  }
   const env = { ...(inject.env ?? process.env), LOKI_QUEUE: "control" };
   process.env.LOKI_QUEUE = "control";
   mkdirSync(join(inject.cwd ?? process.cwd(), ".loki"), { recursive: true });
