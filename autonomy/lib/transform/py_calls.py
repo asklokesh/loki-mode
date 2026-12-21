@@ -7,6 +7,7 @@ tests, so a slice's tests run there without Loki (loki-ts/src/transform/prepare.
 It runs unmodified on CPython 2.7 and 3.x.
 
   py_calls.py --root DIR --cases IN --out OUT [--files a.py,b.py]
+  py_calls.py --root DIR --check IN      compares with the recorded results; exits 1 and names what differs
 
 IN has one JSON object per line: {"case": id, "entry": "path/file.py:function", "args": [tagged],
 "kwargs": {name: tagged}}. OUT starts with one header line {"runtime", "branches", "took"} and then
@@ -393,7 +394,7 @@ def by_content(value):
 
 
 def differences(root, cases_file):
-    """The captured cases whose result is not the recorded one, for the tests a slice leaves in the repository."""
+    """The recorded cases whose result is another one now, for the tests a slice leaves in the repository."""
     with open(cases_file) as fh:
         cases = [json.loads(line) for line in fh if line.strip()]
     out = []
@@ -410,6 +411,10 @@ def differences(root, cases_file):
 
 def main(argv):
     opts = dict(zip(argv[0::2], argv[1::2]))
+    if "--check" in opts:
+        found = differences(opts["--root"], opts["--check"])
+        print("\n".join(found))
+        return 1 if found else 0
     with open(opts["--cases"]) as fh:
         cases = [json.loads(line) for line in fh if line.strip()]
     files = [f for f in opts.get("--files", "").split(",") if f]

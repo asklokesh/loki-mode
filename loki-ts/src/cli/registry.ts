@@ -265,7 +265,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("address", "HIDE", "bun", "Answer review comments on a Loki pull request", "R1 PR review loop: one verified run per comment; --post pushes and replies", { flags: [bool("--post", "Push the branch and post one reply per comment"), bool("--watch", "Keep following the pull request from fresh clones until it is merged or closed (7 days at most)"), { name: "--interval", type: "int", placeholder: "<s>", desc: "With --watch: seconds between passes, 30 to 86400 (default 300)" }, bool("--once", "With --watch: one pass, then stop"), { name: "--dir", type: "path", desc: "With --watch: where the clones and kept replies go" }], positionals: [{ name: "pr", type: "string" }] }),
   cmd("answer", "FOLD", "bun", "Answer a BLOCKED run (it continues under the same run id), or a review question on a PARTIAL run", "v10 blocked-run flow; review questions on PARTIAL runs", { migrate: "loki start --answer \"<text>\"", flags: [str("--text", "<text>", "Answer text inline; on a PARTIAL run's review question it is posted on the issue and the next loki start continues the draft with it"), str("--choice", "<n>", "Pick one of the offered answers by number"), bool("--decide", "Let Loki decide from the issue and the project; the run is labelled PARTIAL until a person confirms"), bool("--accept", "On a PARTIAL run's review question: record that the change is fair as it is (the Hub's It is fair decision)")], positionals: [{ name: "run", type: "dynamic", dynamic: "runs" }] }),
   cmd("engine10", "HIDE", "bun", "v10 engine router", "The v10 engine", {
-    subcommands: [sub("run", "Run the v10 engine"), sub("status", "v10 status"), sub("verify", "v10 verify"), sub("keys", "v10 keys"), sub("dashboard", "v10 dashboard"), sub("modernize", "v10 modernize")],
+    subcommands: [sub("run", "Run the v10 engine"), sub("status", "v10 status"), sub("verify", "v10 verify"), sub("keys", "v10 keys"), sub("dashboard", "v10 dashboard"), sub("modernize", "Move a system in slices proven equal to the old one")],
   }),
   cmd("internal", "HIDE", "bun", "Internal plumbing for the bash CLI", "Hidden plumbing", {}),
   cmd("completion", "HIDE", "bun", "Generate shell completions", "Hidden plumbing; completions install themselves", { positionals: [{ name: "shell", type: "enum", values: ["bash", "zsh", "fish"] }] }),
@@ -302,7 +302,18 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("github", "HIDE", "bash", "GitHub integration", "Integration"),
   cmd("issue", "REMOVED", "bash", "Work an issue", "Issue-mode", { migrate: "Use: loki start owner/repo#N", positionals: [{ name: "ref", type: "dynamic", dynamic: "issues" }] }),
   cmd("ci", "HIDE", "bash", "CI helpers", "Engine-neutral"),
-  cmd("modernize", "HIDE", "both", "Code modernization", "Routed to engine10 modernize"),
+  cmd("modernize", "HIDE", "both", "Move an existing system to a new form in slices, each proven equal to what the old code did", "transform/cli.ts; heal and migrate stay bash commands", {
+    evidence: codeOnly("tests/min/transform.sh: made-up systems and stand-in or stub builders; no real system has been moved with a real model yet"), example: 'loki modernize . --to "a Go service" --dry-run',
+    flags: [str("--to", "<target>", "What the new code should be, in your words"), bool("--dry-run", "Read and cut the system; run and change nothing"), { name: "--cases", type: "path", desc: "Test inputs of your own, one JSON object per line" }, str("--budget", "<usd>", "Stop before the next step once this is spent"), str("--provider", "<name>", "The agent that writes the new code"), bool("--no-pr", "Open no pull request"), str("--resume", "<id>", "Go on with a transformation")],
+    subcommands: [
+      sub("capture", "Record the old behaviour and stop there"),
+      sub("status", "Each slice: its tests, its result, where its new code runs", { flags: [json] }),
+      sub("prove", "Check a slice's new code written on any branch", { flags: [str("--from", "<ref>", "The branch or commit that holds it")] }),
+      sub("cutover", "Switch a proven slice to its new code on one deploy target", { flags: [str("--target", "<target>", "preview, staging, production or live"), str("--yes", "<target>", "The yes for that target, without a question")] }),
+      sub("rollback", "The old code runs again on that target", { flags: [str("--target", "<target>", "preview, staging, production or live"), str("--yes", "<target>", "The yes for that target, without a question")] }),
+      sub("unit", "One slice of a GitHub repository, in a checkout of its own (what a trigger server starts)"),
+    ],
+  }),
   cmd("share", "FOLD", "bash", "Share a run", "Engine-neutral", { migrate: "loki receipt share" }),
   cmd("assets", "REMOVED", "bash", "Export team assets", "Engine-neutral", { migrate: "Use: loki chat", subcommands: [sub("export", "Export shareable assets", { positionals: [{ name: "file", type: "path" }] })] }),
   cmd("export", "FOLD", "bash", "Export session data", "Duplicates report export", { migrate: "loki verify <run> --sarif", flags: [bool("--sarif", "Write findings.sarif for a run (SARIF 2.1.0)")] }),
@@ -430,6 +441,11 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Repository rules edited from the Hub", "none", "not built", NOT_BUILT),
   hub("Single sign-on", "none", "not built", NOT_BUILT),
   hub("A database other than the local file", "none", "not built", NOT_BUILT),
+  // ---- Moving an existing system ----
+  feat("An inventory of an old system at one commit: units, entry points, data stores, dependencies, and what was not read", "loki modernize <repo> --to \"<target>\" --dry-run", codeOnly("made-up systems and one public Python package; not tried on a customer's system")),
+  feat("What the old code does is recorded as tests, hashed and passing on the old system, before any new code exists", "loki modernize, loki modernize capture", codeOnly("Python functions, and Python, Perl, Ruby, shell and Node programs, on made-up systems; no session has chosen the inputs on a real model yet")),
+  feat("A slice reads proven equal only when every recorded test passes on the new code with the old code deleted", "loki modernize, loki modernize prove", codeOnly("stand-in builders and one stub engine run; no real model has written a slice yet")),
+  feat("A proven slice is switched to its new code on one deploy target with a yes for that target, and switched back the same way", "loki modernize cutover, loki modernize rollback", codeOnly("a stub deploy program; no real target has been switched yet")),
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----
   feat("The Loki verify check says the first error the test runner printed, and carries its result for programs", "loki verify-pr", realRun("11.250.0 candidate: 22 public pull requests whose tests failed in the container, each with its first error")),
   feat("One record per repository, found from its remote and shared by every clone", "~/.loki/repos/<host>/<owner>/<name>", realRun("three runs from different folders appended to one record")),

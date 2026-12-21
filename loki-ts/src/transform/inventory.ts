@@ -76,6 +76,7 @@ const LINK_WORDS: Readonly<Record<string, RegExp>> = {
   COBOL: /\b(?:CALL\s+['"]|COPY\s+['"]?)([\w-]+)/gi,
   Go: /^\s*(?:import\s+)?(?:\w+\s+)?"([\w.\-/]+)"\s*$/gm,
 };
+const PACKAGE_NAMES = new Set(["Java", "Kotlin", "Scala", "Groovy"]); // a name is always a package path: shop.util.Text.pad ends in no file extension
 const VIA_IMPORTS = new Set(["Python", "JavaScript", "TypeScript"]);
 
 const stem = (p: string): string => p.slice(0, p.length - extname(p).length);
@@ -87,8 +88,9 @@ function linkFinder(root: string, sources: ReadonlyMap<string, string>): (rel: s
     const last = basename(stem(f)).toLowerCase();
     bySuffix.set(last, [...(bySuffix.get(last) ?? []), f]);
   }
-  const named = (rel: string, word: string): string[] => {
-    const dotted = !word.includes("/") && !/\.\w{1,4}$/.test(word);
+  const named = (rel: string, found: string): string[] => {
+    const word = found.replace(/\.$/, ""); // the package of an import that ends in .*
+    const dotted = PACKAGE_NAMES.has(sources.get(rel)!) || (!word.includes("/") && !/\.\w{1,4}$/.test(word));
     let path = word.replace(/::|\\/g, "/");
     if (dotted) path = path.replace(/\./g, "/");
     const near = posix(join(dirname(rel), path));
@@ -102,8 +104,9 @@ function linkFinder(root: string, sources: ReadonlyMap<string, string>): (rel: s
       if (hits.length > 0) return [hits.find((f) => dirname(f) === dirname(rel)) ?? hits[0]!];
       if (!dotted) break;
     }
-    const folder = [...sources.keys()].filter((f) => dirname(f) !== "." && (`/${path}`).endsWith(`/${dirname(f)}`)); // a package named as a whole
-    return dotted || sources.get(rel) === "Go" ? folder : [];
+    // A package named as a whole: a Go import path ends in its folder, a Java package is the end of its folder.
+    if (sources.get(rel) === "Go") return [...sources.keys()].filter((f) => dirname(f) !== "." && `/${path}`.endsWith(`/${dirname(f)}`));
+    return dotted ? [...sources.keys()].filter((f) => `/${dirname(f)}`.endsWith(`/${path}`)) : [];
   };
   return (rel, text) => {
     const language = sources.get(rel)!;

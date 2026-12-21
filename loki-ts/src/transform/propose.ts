@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createSessionRunner } from "../engine10/session.ts";
 import { hangSilenceS, type SessionRunner } from "../engine10/types.ts";
-import { rerunOnQuota, sessionKind } from "../runner/retry_class.ts";
+import { providerCause, rerunOnQuota, sessionKind } from "../runner/retry_class.ts";
+import { chooseSessionModel } from "../util/claude_model.ts";
 import { type Ask, type Propose, readInputs } from "./capture.ts";
 import type { Slice } from "./slices.ts";
 
@@ -32,6 +33,11 @@ function brief(slice: Slice, ask: Ask): string {
   ].join("\n");
 }
 
+/** The session ended without an answer. `everyone`: the next slice's session would end the same way (no sign-in, no credit, a usage limit). */
+export class SessionFailed extends Error {
+  constructor(message: string, readonly everyone: boolean) { super(message); }
+}
+
 /** `tree` holds the old system. `spent` gets each session's dollars, null when they were not measured. */
 export function sessionPropose(o: { repoDir: string; id: string; tree: string; slice: Slice; provider: string; remaining: () => number | null; spent: (usd: number | null) => void; sessions?: SessionRunner }): Propose {
   return async (ask) => {
@@ -48,10 +54,15 @@ export function sessionPropose(o: { repoDir: string; id: string; tree: string; s
       const runner = o.sessions ?? createSessionRunner({ provider: o.provider, lokiRoot: join(o.repoDir, ".loki"), emit, remaining: o.remaining });
       const signal = new AbortController().signal;
       const answer = join(cwd, ANSWER);
+      const pin = o.provider === "claude" ? chooseSessionModel().pin : null; // the model a run would start with
       const call = (): ReturnType<SessionRunner["run"]> => runner.run({
-        stage: "plan", brief: brief(o.slice, ask), tier: "development", iterationId: `${o.id}-${o.slice.id}-inputs-${ask.round}`, limitS: Infinity, signal, cwd, outputs: [answer],
+        stage: "plan", brief: brief(o.slice, ask), tier: "development", iterationId: `${o.id}-${o.slice.id}-inputs-${ask.round}`, limitS: Infinity, signal, cwd, outputs: [answer], ...(pin ? { model: pin } : {}),
       });
-      await rerunOnQuota(call, sessionKind, { now: () => Date.now() }, signal, Date.now() + hangSilenceS() * 1000);
+      const r = await rerunOnQuota(call, sessionKind, { now: () => Date.now() }, signal, Date.now() + hangSilenceS() * 1000);
+      if (r.exit !== 0 && !existsSync(answer)) {
+        const kind = sessionKind(r) ?? "unknown";
+        throw new SessionFailed(`the session that chooses the inputs failed: ${providerCause(r.stderrTail, o.provider) ?? kind}`, ["auth", "quota_exhausted", "usage_limit"].includes(kind));
+      }
       return existsSync(answer) ? readInputs(o.slice, readFileSync(answer, "utf8")) : [];
     } finally {
       o.spent(usd);

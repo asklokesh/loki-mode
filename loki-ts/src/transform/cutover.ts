@@ -16,12 +16,12 @@ import { commitOf, withCheckout } from "./tree.ts";
 export const TARGETS = ["preview", "staging", "production", "live"] as const;
 export type Target = (typeof TARGETS)[number];
 
-export type Deployer = (args: string[]) => number;
-/** The deploy command of this Loki. It finds receipts in the folder it deploys, so no run setting of the caller is passed on. */
-const lokiDeploy: Deployer = (args) => {
+export type Deployer = (args: string[], cwd: string) => number;
+/** The deploy command of this Loki, run in the folder it deploys: it finds receipts and writes its records there. */
+const lokiDeploy: Deployer = (args, cwd) => {
   const env = { ...process.env };
   delete env["LOKI_DIR"];
-  return spawnSync(join(REPO_ROOT, "bin", "loki"), ["deploy", ...args], { stdio: "inherit", env }).status ?? 1;
+  return spawnSync(join(REPO_ROOT, "bin", "loki"), ["deploy", ...args], { cwd, stdio: "inherit", env }).status ?? 1;
 };
 
 export interface CutoverInput {
@@ -42,6 +42,9 @@ export interface CutoverInput {
 }
 export type CutoverResult = { ok: true; deployRecord: string | null } | { ok: false; reasons: string[] };
 
+/** Exits of the deploy step that mean the target was deployed and is not right: unhealthy, unhealthy after its own rollback, no domain or TLS. */
+const DEPLOYED_NOT_RIGHT = new Set([4, 5, 6]);
+
 /** Why this slice cannot be switched there, or null. */
 function refusal(o: CutoverInput, now: Side): string | null {
   const s = o.status.slices.find((x) => x.slice === o.slice);
@@ -54,13 +57,13 @@ function refusal(o: CutoverInput, now: Side): string | null {
   return null;
 }
 
-const newestDeploy = (tree: string, since: number): { path: string; ran: boolean } | null => {
+const newestDeploy = (tree: string, since: number): string | null => {
   const dir = join(tree, ".loki", "deploys");
   if (!existsSync(dir)) return null;
   for (const name of readdirSync(dir).filter((n) => n.endsWith(".json")).sort().reverse()) {
     const path = join(dir, name);
-    const d = JSON.parse(readFileSync(path, "utf8")) as { finished_at?: string; exit_code?: number };
-    if (Date.parse(d.finished_at ?? "") >= since) return { path, ran: d.exit_code === 0 };
+    const d = JSON.parse(readFileSync(path, "utf8")) as { finished_at?: string };
+    if (Date.parse(d.finished_at ?? "") >= since) return path;
   }
   return null;
 };
@@ -85,7 +88,7 @@ export function switchSlice(o: CutoverInput): CutoverResult {
   }
   const by = userInfo().username;
   if (!o.confirm(`Switch ${o.slice} to its ${o.side} code on ${o.target}, commit ${commit.slice(0, 12)}?`)) return { ok: false, reasons: [`no yes for ${o.target}: nothing was deployed`] };
-  const run = (sides: Record<string, Side>): { exit: number; record: { path: string; ran: boolean } | null } => {
+  const run = (sides: Record<string, Side>): { exit: number; record: string | null } => {
     const dir = mkdtempSync(join(tmpdir(), "loki-cutover-"));
     try {
       const file = join(dir, "settings.env");
@@ -95,7 +98,7 @@ export function switchSlice(o: CutoverInput): CutoverResult {
       const exit = (o.deploy ?? lokiDeploy)([
         "--dir", tree, "--no-clip", "--execute", "--env-file", file, ...(o.target === "live" ? [] : ["--destination", o.target]),
         ...(o.healthUrl ? ["--health-url", o.healthUrl] : []), ...(o.healthMatch ? ["--health-match", o.healthMatch] : []),
-      ]);
+      ], tree);
       return { exit, record: newestDeploy(tree, since) };
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -103,16 +106,19 @@ export function switchSlice(o: CutoverInput): CutoverResult {
   };
   const base = { slice: o.slice, target: o.target, side: o.side, commit, by };
   const r = run(after);
-  if (r.exit === 0) {
-    o.log.append("slice.cutover", { ...base, ok: true, exit: 0, deploy_record: r.record?.path ?? null });
-    return { ok: true, deployRecord: r.record?.path ?? null };
-  }
-  if (!r.record?.ran) { // refused, or the deploy itself failed: the target still runs what it ran
-    o.log.append("slice.cutover", { ...base, ok: false, exit: r.exit, deploy_record: r.record?.path ?? null });
+  const deployed = r.exit === 0 || DEPLOYED_NOT_RIGHT.has(r.exit);
+  if (!deployed) { // refused, or the provider's own command failed: the target still runs what it ran
+    o.log.append("slice.cutover", { ...base, ok: false, exit: r.exit, deploy_record: r.record });
     return { ok: false, reasons: [`the deploy step ended with exit ${r.exit}: ${o.target} still runs the ${before[o.slice]} code of ${o.slice}`] };
   }
+  if (r.exit === 0 || o.side === "old") { // the old code is where a rollback ends, healthy or not: it never turns the new code on again
+    o.log.append("slice.cutover", { ...base, ok: true, exit: r.exit, deploy_record: r.record });
+    if (r.exit === 0) return { ok: true, deployRecord: r.record };
+    return { ok: false, reasons: [`${o.target} runs the old code of ${o.slice} again, but it is not healthy (exit ${r.exit})`] };
+  }
   const back = run(before);
-  const restored = back.exit === 0;
-  o.log.append("slice.cutover", { ...base, ok: !restored, exit: r.exit, restored, deploy_record: r.record.path, restore_record: back.record?.path ?? null });
-  return { ok: false, reasons: [restored ? `${o.target} was not healthy after the switch (exit ${r.exit}), so ${o.slice} was put back on its ${before[o.slice]} code` : `${o.target} is not healthy after the switch (exit ${r.exit}) and putting it back failed too (exit ${back.exit}): it runs the ${o.side} code of ${o.slice} now`] };
+  const restored = back.exit === 0 || DEPLOYED_NOT_RIGHT.has(back.exit);
+  o.log.append("slice.cutover", { ...base, ok: !restored, exit: r.exit, restored, restore_exit: back.exit, deploy_record: r.record, restore_record: back.record });
+  const after0 = back.exit === 0 ? "" : ` and ${o.target} is still not healthy (exit ${back.exit})`;
+  return { ok: false, reasons: [restored ? `${o.target} was not healthy after the switch (exit ${r.exit}), so ${o.slice} was put back on its old code${after0}` : `${o.target} is not healthy after the switch (exit ${r.exit}) and putting it back failed (exit ${back.exit}): it runs the new code of ${o.slice} now`] };
 }

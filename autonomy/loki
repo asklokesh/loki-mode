@@ -10636,9 +10636,9 @@ cmd_verify() {
                 echo "loki verify: $_pk_arg needs the Bun engine, which is unavailable: ${_LOKI_DELEGATE_WHY:-bun route unavailable}" >&2
                 [ -z "${_LOKI_DELEGATE_FIX:-}" ] || echo "Fix: ${_LOKI_DELEGATE_FIX}" >&2
                 return "$_pk_rc" ;;
-            # A signed deploy record (.loki/deploys/*.json, schema loki.deploy/1) or a run receipt anywhere (schema loki.v10.receipt) is re-checked by the same verifier.
+            # A signed deploy record (.loki/deploys/*.json, schema loki.deploy/1) a proven slice's statement (schema loki.transform/1) or a run receipt anywhere (schema loki.v10.receipt) is re-checked by the same verifier.
             *.json)
-                if [ -f "$_pk_arg" ] && grep -Eq 'loki\.deploy/1|"schema" *: *"loki\.v10\.receipt' "$_pk_arg" 2>/dev/null; then
+                if [ -f "$_pk_arg" ] && grep -Eq 'loki\.deploy/1|"schema" *: *"loki\.(v10\.receipt|transform/1)' "$_pk_arg" 2>/dev/null; then
                     _loki_bun_delegate engine10 verify "$@" || return $?
                     return 0
                 fi ;;
@@ -10837,8 +10837,14 @@ cmd_modernize() {
             echo "Subcommands (grouped modernization surface):"
             echo "  heal <path>      Legacy system healing in phases (was: loki heal)"
             echo "  migrate <path>   Codebase migration in phases (was: loki migrate)"
-            echo "  unit --repo <owner/name> --ref <ref> --unit <id>   Run one unit (remote unit job worker)"
-            echo "  <repo> --to <lang>   Full modernization: oracle capture, waves, verify, ship"
+            echo "  <repo> --to \"<target>\"   Move a system in slices, each proven equal to what the old code did"
+            echo "                          (--dry-run reads and cuts it, runs nothing)"
+            echo "  capture <repo> --to \"<target>\"   Record the old behaviour and stop there"
+            echo "  status                  Each slice: its tests, its result, where its new code runs"
+            echo "  prove <slice>           Check new code written on any branch (--from <ref>)"
+            echo "  cutover <slice>         Switch a proven slice over on one deploy target (--target T)"
+            echo "  rollback <slice>        The old code runs again on that target (--target T)"
+            echo "  unit --repo <owner/name> --ref <ref> --unit <slice>   One slice of a GitHub repository"
             echo ""
             echo "Run 'loki modernize <subcommand> --help' for each. The old"
             echo "top-level names still work; see 'loki help aliases'."

@@ -9,7 +9,7 @@ export const TABLE: Record<string, { module: string; fn: string }> = { // export
   verify: { module: "verify_cmd.ts", fn: "main" },
   keys: { module: "keys_cmd.ts", fn: "main" },
   "export-sarif": { module: "../commands/export_sarif.ts", fn: "main" },
-  modernize: { module: "modernize/cli.ts", fn: "main" },
+  modernize: { module: "../transform/cli.ts", fn: "main" },
   plan: { module: "plan_cmd.ts", fn: "main" },
   resume: { module: "supervisor.ts", fn: "resumeMain" },
   // Hidden subcommands spawned by the supervisor.
@@ -25,7 +25,7 @@ export const USAGE = `Usage:
   loki verify [--pubkey <file>] [run-id|receipt.json]  check receipt hashes and signature
   loki keys export                print the receipt-signing public key (JWK + kid)
   loki export --sarif [run-id]    write .loki/runs/<id>/findings.sarif (SARIF 2.1.0)
-  loki modernize <repo> --to <target>  convert a codebase (loki modernize --help)
+  loki modernize <repo> --to "<target>"  move a system in slices proven equal to the old one
   loki plan <task> --spec         write the acceptance criteria to .loki/specs/<slug>.md for you to edit
   loki start --spec <file>        run against an edited spec as the authoritative intent (receipt records its sha256)
 Flags: --spec <file>, --deep, --provider <name>, --no-pr, --seal-existing <patch> (seal changes already made, no implement session), --max-cost <usd> (per-run cap; default none, with an API key or on a subscription; env LOKI_BUDGET_LIMIT or loki.yaml budgets.per_run set it)

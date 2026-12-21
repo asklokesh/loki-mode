@@ -23,12 +23,13 @@ export function sliceTask(slice: Slice, to: string, captured: Captured, held: re
   const pairs = slice.switched.map((f) => `${newPath(slice, f)} (old code: ${oldPath(f)})`).join(", ");
   const names = slice.entries.map((e) => e.slice(e.lastIndexOf(":") + 1));
   const what = slice.kind === "call"
-    ? [`Each new file defines every public name its old file has: ${names.join(", ")}. It may import them from a better place in the new layout.`, `Check it with: ${v}=new python3 -m unittest ${testsPath(slice).replace("/", ".")}.test_behaviour`]
+    ? [`Each new file defines every public name its old file has: ${names.join(", ")}. It may import them from a better place in the new layout.`, `Check it with: python3 -m unittest ${testsPath(slice).replace("/", ".")}.test_behaviour`]
     : [`It is an executable file with a first line that names its interpreter${extname(slice.files[0]!) ? "" : ", or a compiled program built from sources in this repository"}. It takes the same arguments, standard input and files as the old program and gives the same output, files and exit code.`, `Each line of ${testsPath(slice)}/cases.jsonl is one recorded run: args, stdin, files, and what the old program did (want). Check it by running ${slice.files[0]} with ${v}=new.`];
   return [
     `Move one part of this system to ${to}: write ${pairs}.`,
     `It must behave exactly as the old code does. ${captured.tests} recorded tests of the old code decide that; ${captured.held_out.length} of them are not in the repository.`,
     ...what,
+    ...(captured.python2 && Bun.which("futurize") ? ["futurize is on this machine: its output for the old file is a good first draft of the new one."] : []),
     `Do not change ${slice.switched.join(", ")}, the files ending in __old, or anything in ${testsPath(slice).split("/")[0]}/.`,
     "The new code must not import, run or read the old code: it is deleted before the last check.",
     ...(held.length ? ["The last attempt was not equal:", ...held.map((h) => `  ${h}`)] : []),

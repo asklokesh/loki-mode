@@ -80,25 +80,27 @@ if [ "\${${v}:-}" = new ]; then exec "\${loki_here}new" "$@"; fi
 `;
 }
 
+/** The test runs in a process of its own: another test of the repository may have loaded the same module on the other side already. */
 const testText = (slice: Slice): string => `"""What the old code of this slice did, recorded by Loki before its new code was written.
 ${slice.files.join(", ")}
-Run: ${switchVariable(slice)}=new python -m unittest ${TESTS_DIR}.${slice.id}.test_behaviour
+It checks the new code. Set ${switchVariable(slice)}=old to check the old code.
 """
 import os
+import subprocess
 import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-os.environ.setdefault("${switchVariable(slice)}", "new")
-
-import py_calls  # noqa: E402
+ROOT = os.path.dirname(os.path.dirname(HERE))
 
 
 class Behaviour(unittest.TestCase):
     def test_same_as_the_old_code(self):
-        root = os.path.dirname(os.path.dirname(HERE))
-        self.assertEqual([], py_calls.differences(root, os.path.join(HERE, "cases.jsonl")))
+        env = dict(os.environ, ${switchVariable(slice)}=os.environ.get("${switchVariable(slice)}", "new"), PYTHONHASHSEED="0", TZ="UTC")
+        run = [sys.executable, os.path.join(os.path.dirname(HERE), "py_calls.py"), "--root", ROOT, "--check", os.path.join(HERE, "cases.jsonl")]
+        found = subprocess.Popen(run, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        text = found.communicate()[0].decode("utf-8", "replace")
+        self.assertEqual(0, found.returncode, text)
 `;
 
 /** The files the new code must not touch: the switches, the old code, and the recorded tests of every slice. */
