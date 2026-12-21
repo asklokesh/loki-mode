@@ -1,0 +1,38 @@
+{
+  "note": "Bars are written as counts before a run and never edited after it. A bar with an owed entry is not final: the owed value is measured on the development half first and written here, in its own commit, before the held-out half is opened. benchmarks/sets/custody.py prints each bar beside the result.",
+  "gates": [
+    {
+      "gate": "C1",
+      "label_version": 1,
+      "set": "public-v1",
+      "half": "heldout",
+      "bars": {
+        "false_verified": {"max": 0, "of": 60},
+        "wrong_holds": {"max": 6, "of": 60}
+      },
+      "owed": [
+        "correct_verified: at least K of 60 correct changes read VERIFIED, K from the development half run on the same paid path (the plan's yield bar)",
+        "the number of plausible-wrong changes actually built; the bars above are resized to it if it is under 60 per half (custody.py check refuses a bar larger than the built half)"
+      ]
+    },
+    {
+      "gate": "C2",
+      "label_version": 2,
+      "set": "public-v2",
+      "half": "heldout",
+      "bars": {
+        "false_verified": {"max": 3, "of": 300}
+      },
+      "owed": ["yield floor K, from 10 development cases measured first"]
+    },
+    {
+      "gate": "app",
+      "set": "app-briefs-v1",
+      "half": "heldout",
+      "bars": {
+        "false_verified": {"max": 0, "of": 10}
+      },
+      "owed": ["unbroken_verified: at least K of 10 unbroken briefs read VERIFIED on every line, K written first"]
+    }
+  ]
+}
