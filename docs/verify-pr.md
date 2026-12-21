@@ -262,7 +262,7 @@ loki verify-pr init --runs-on ubuntu-latest
 
 writes one longer file that calls no action and no reusable workflow: the same two jobs and the merge queue job, with the labels you give.
 
-Both files run on `pull_request` and `merge_group`, never `pull_request_target`, and also when a pull request is edited, because that is how its
+Both files run on `pull_request` and `merge_group`, never `pull_request_target` (only the signed form below does), and also when a pull request is edited, because that is how its
 target branch changes. A check belongs to a commit, not to a target branch, so a result against another branch than the
 default one is never a success: the pull request could be pointed at the default branch afterwards. A file written by an
 older version has no `types:` line: run `loki verify-pr init --force` to get it. That replaces the file and keeps two things
@@ -284,10 +284,67 @@ one that counts. A pull request still has to pass the required check to enter th
 weakened. A file written by an earlier version does not have this: run `loki verify-pr init --force` to get it. This is
 built and tested offline; it has not yet been run on a real merge queue.
 
-**A required check is only as safe as the workflow file.** GitHub runs a `pull_request` workflow from the pull request's own
-version of the file, so someone who can push a branch to the repository can edit `loki-verify.yml`, or add a workflow, and
-post a green "Loki verify" without running anything. If you rely on the check, require a code owner's review for
-`.github/workflows/`, or use a required workflow set by the organization.
+**A required check must be paired with a review rule on workflow files.** GitHub runs a `pull_request` workflow from the pull
+request's own version of the file, so someone who can push a branch to the repository can edit `loki-verify.yml`, or add a
+workflow, and post a green "Loki verify" without running anything. So a required "Loki verify" proves nothing on its own:
+require a code owner's review for `.github/workflows/**`, or use a required workflow set by the organization. This stays true
+with a signed statement (below): a check is a mark anyone with a write token can post, and only the statement can be checked.
+
+## A signed statement of the result
+
+**Built and tested with a stand-in GitHub and a stand-in Sigstore. No pull request on GitHub has been signed with it yet.**
+Try it on one repository first.
+
+```bash
+loki verify-pr init --attest
+```
+
+writes the same check in a form the pull request cannot touch, plus a job that signs each result:
+
+- The file runs on `pull_request_target`, so GitHub takes it from the default branch and not from the pull request. It does
+  nothing until it is merged there.
+- The `loki` job is the check described above. It never checks the pull request's code out into the job: it fetches the
+  commits as data with a read-only token and runs the code only in the containers with no network and no token.
+- The `sign` job runs after it. It holds `id-token: write`, the job's own identity, and nothing else. It checks out nothing,
+  runs no pull request code and reads the result as data. It signs only when the result is for this pull request and this
+  commit, and a check that could not run is not signed because it has no label.
+- Pull requests from forks work too: the job belongs to your repository, not to the fork. GitHub does not hold these runs for
+  approval the way it can hold a `pull_request` run by a new contributor, so anyone who can open a pull request uses your
+  Actions minutes.
+
+The statement is a file, `loki-statement.sigstore.json`, in the run's `loki-statement` artifact: an in-toto statement with
+SLSA provenance inside, in a Sigstore bundle. No key is kept anywhere. Anyone can check it, on a machine that has never seen
+the repository:
+
+```bash
+gh run download RUN_ID --repo owner/repo --name loki-statement
+loki verify loki-statement.sigstore.json --repo owner/repo --branch main --commit COMMIT_SHA
+```
+
+You say what you are about to trust: the repository, its default branch and the commit. The statement cannot vouch for those
+itself. `loki verify` accepts it only when it was signed by `.github/workflows/loki-verify.yml` on that branch of that
+repository, on `pull_request_target`, on a GitHub-hosted runner, and is about that commit. A copy of the workflow on another
+branch, in a pull request or in another repository signs under another name and is refused.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The statement holds, and its label is VERIFIED against the default branch. |
+| 1 | It does not hold (`NOT ATTESTED`): changed, signed by something else, or about another commit. |
+| 2 | It was not checked: something is missing, or Sigstore's public keys could not be read. |
+| 4 | It holds, and the label is TESTED, NOT PROVEN or limited to another branch. |
+
+What it does not show: that the change is right beyond what the label says, or that the default branch's own workflow file is
+the one Loki wrote. Someone who can merge to the default branch can change that file; the statement names the commit it had.
+
+**Logs and private repositories.** For a public repository Sigstore's public service signs, and records the signature, the
+repository's name and the workflow's commit in a public log for good. A private or internal repository is never sent there:
+the `sign` job stops and says so. To sign there, run your own Sigstore and put its signing config (the standard JSON) in the
+repository variable `LOKI_SIGSTORE_CONFIG`. It may name a log of your own, or no log and only a time stamp authority. The
+statement says which: `log` is `public`, `private` or `none`. Whoever checks it passes your Sigstore's keys with
+`--trusted-root FILE`, which also works offline.
+
+The format, every field and the checking steps are in [the statement specification](STATEMENT-SPEC.md), with a set of good and
+forged statements for other tools.
 
 ## Private repositories
 

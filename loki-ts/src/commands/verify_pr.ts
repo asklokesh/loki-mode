@@ -26,6 +26,7 @@ import { addedByPr, type BaseFailure, baseFailures, type ChangeAuthors, type Che
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
+import { attestedWorkflow, runAttest } from "../features/pr_statement.ts";
 
 /** Reads `path` and applies `test` to its text; an unreadable file counts as a hit (fail closed). */
 function textMatchesOrUnreadable(path: string, test: (txt: string) => boolean): boolean {
@@ -1483,7 +1484,8 @@ const QUEUE_SCRIPT = `          case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "::erro
             -f 'output[title]=Checked on the pull request before it entered the queue' \\
             -f "output[summary]=Loki did not run again on the queue's merge commit. The result on the pull request is the one that counts."`;
 /** The workflow `loki verify-pr init` writes, pinned to this release. For github.com: about ten lines that call the reusable workflow, unless `runsOn` is given (comma-separated runner labels): then the self-contained file below, which uses no action and no reusable workflow, for an organization that allows only its own. For any other `host` (a GitHub Enterprise Server, which cannot call it and has no GitHub-hosted runners and no v4 artifacts): the same two jobs in one self-contained file, for `runsOn` (default self-hosted). `requireVerified` turns that setting on in either file. */
-export function initWorkflow(version: string, o: { host?: string; runsOn?: string; requireVerified?: boolean } = {}): string {
+export function initWorkflow(version: string, o: { host?: string; runsOn?: string; requireVerified?: boolean; attest?: boolean } = {}): string {
+  if (o.attest === true) return attestedWorkflow(version, BUN_VERSION, o.requireVerified === true);
   const host = o.host === undefined ? GITHUB : cleanHost(o.host);
   if (host === null) throw new Error("initWorkflow: not a host name");
   if (host !== GITHUB || o.runsOn !== undefined) return serverWorkflow(version, host, o.runsOn ?? "self-hosted", o.requireVerified === true);
@@ -1503,9 +1505,9 @@ ${o.requireVerified ? "    with: { require-verified: true }\n" : ""}`;
 /** A branch name that can stand in a link (init --link, and the Hub's setup card). */
 export const isBranchName = (b: string): boolean => b !== "" && b !== "HEAD" && b.length <= 255 && !/[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|\/\/|^[-/]|\/$/.test(b);
 /** The two settings of an earlier workflow file that `init --force` carries into the new one: require-verified (true, in either file's spelling) and the runner labels of a server file. A commented line does not count. */
-export function keptSettings(old: string): { requireVerified: boolean; runsOn?: string } {
+export function keptSettings(old: string): { requireVerified: boolean; attest: boolean; runsOn?: string } {
   const on = /^    runs-on:[ \t]*([^#\n]+)/m.exec(old)?.[1]?.replace(/[[\]'"\s]/g, "");
-  return { requireVerified: /^[^#\n]*\brequire[-_]verified['"]?[ \t]*:[ \t]*['"]?true\b/im.test(old), ...(on && runnerLabels(on) ? { runsOn: on } : {}) };
+  return { requireVerified: /^[^#\n]*\brequire[-_]verified['"]?[ \t]*:[ \t]*['"]?true\b/im.test(old), attest: /^  pull_request_target:/m.test(old), ...(on && !/^  pull_request_target:/m.test(old) && runnerLabels(on) ? { runsOn: on } : {}) };
 }
 /** The self-contained workflow. Its steps mirror .github/workflows/loki-verify-pr.yml; keep the two in step. Every script first leaves the workspace: on a runner that is reused, another job's checkout can still lie there, and Bun and npm read config from the current folder. */
 function serverWorkflow(version: string, host: string, runsOn: string, requireVerified: boolean): string {
@@ -1683,18 +1685,19 @@ export function fitLines(top: string, files: readonly string[] | null, cut = fal
   if (cut) out.push(`  Only the first ${FIT_MAX_FILES} files of the repository were read.`);
   return [out[0]!, ...out.slice(1).map(clean)];
 }
-const INIT_USAGE = `Usage: loki verify-pr init [--force] [--host HOST] [--runs-on LABEL[,LABEL]]
+const INIT_USAGE = `Usage: loki verify-pr init [--force] [--attest | [--host HOST] [--runs-on LABEL[,LABEL]]]
        loki verify-pr init --link [owner/repo] [--branch NAME] [--host HOST] [--runs-on LABEL[,LABEL]]
 `;
-interface InitArgs { force: boolean; link: boolean; repo?: string; host?: string; runsOn?: string; branch?: string }
+interface InitArgs { force: boolean; link: boolean; attest: boolean; repo?: string; host?: string; runsOn?: string; branch?: string }
 /** The flags of `loki verify-pr init`, or null for anything it does not take. */
 function parseInitArgs(args: readonly string[]): InitArgs | null {
-  const o: InitArgs = { force: false, link: false }, valued = { "--host": "host", "--runs-on": "runsOn", "--branch": "branch" } as const;
+  const o: InitArgs = { force: false, link: false, attest: false }, valued = { "--host": "host", "--runs-on": "runsOn", "--branch": "branch" } as const;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!, next = args[i + 1], key = valued[a as keyof typeof valued];
     if (key) { if (o[key] !== undefined || !next || next.startsWith("-")) return null; o[key] = next; i++; }
     else if (a === "--force") o.force = true;
     else if (a === "--link") o.link = true;
+    else if (a === "--attest") o.attest = true;
     else if (!a.startsWith("-") && o.repo === undefined) o.repo = a;
     else return null;
   }
@@ -1707,8 +1710,9 @@ export function runInit(args: readonly string[], cwd: string, out: (s: string) =
   const host = o.host === undefined ? ghHost(env) : cleanHost(o.host);
   if (host === null) return usage(o.host === undefined ? BAD_GH_HOST : "--host must be a host name such as ghe.example.com, with an optional port: no scheme, user or path");
   if (o.runsOn !== undefined && runnerLabels(o.runsOn) === null) return usage("--runs-on takes runner labels separated by commas, such as self-hosted,linux");
+  if (o.attest && (host !== GITHUB || o.runsOn !== undefined)) return usage("--attest works on github.com and its own runners only: the signature is bound to GitHub's identity for that run");
   const gitOut = (a: string[]): string | null => { try { return execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: tokenFreeEnv(env) }).trim(); } catch { return null; } };
-  const version = lokiVersion(), content = initWorkflow(version, { host, runsOn: o.runsOn }), origin = hostKind(gitOut(["remote", "get-url", "origin"]), host.replace(/:\d+$/, ""));
+  const version = lokiVersion(), content = initWorkflow(version, { host, runsOn: o.runsOn, attest: o.attest }), origin = hostKind(gitOut(["remote", "get-url", "origin"]), host.replace(/:\d+$/, ""));
   const elsewhere = origin.host !== null && origin.host !== host.replace(/:\d+$/, "");
   if (o.link) {
     const repo = o.repo ?? (elsewhere ? null : origin.slug);
@@ -1729,7 +1733,7 @@ export function runInit(args: readonly string[], cwd: string, out: (s: string) =
   if (top === null) return usage("run it inside the git repository you want checked");
   const rel = CALLER, file = join(top, rel), def = notOnDefaultBranch(top, rel);
   const warn = (): void => {
-    if (def !== null) err(`loki verify-pr init: warning: ${rel} is not on the default branch (${def}, as of your last fetch). Until it is, the check runs only on pull requests whose branch already has the file.\n`);
+    if (def !== null) err(`loki verify-pr init: warning: ${rel} is not on the default branch (${def}, as of your last fetch). ${o.attest ? "Until it is, the check does not run" : "Until it is, the check runs only on pull requests whose branch already has the file"}.\n`);
     if (elsewhere) err(`loki verify-pr init: warning: this repository's origin is on ${origin.host} and the file is for ${host}. If it is a GitHub Enterprise Server: loki verify-pr init --force --host ${origin.host}\n`);
   };
   let listed: string[] | null = null;
@@ -1737,12 +1741,12 @@ export function runInit(args: readonly string[], cwd: string, out: (s: string) =
   const fit = `${fitLines(top, listed && listed.slice(0, FIT_MAX_FILES), listed !== null && listed.length > FIT_MAX_FILES).join("\n")}\n`;
   if (existsSync(file) && !o.force) { out(`${rel} is already there; nothing changed (use --force to replace it).\n${fit}`); warn(); return 0; }
   mkdirSync(dirname(file), { recursive: true });
-  const old = existsSync(file) ? readFileSync(file, "utf8") : null, kept = old === null ? null : keptSettings(old), runsOn = o.runsOn ?? kept?.runsOn;
-  const text = kept ? initWorkflow(version, { host, runsOn, requireVerified: kept.requireVerified }) : content;
+  const old = existsSync(file) ? readFileSync(file, "utf8") : null, kept = old === null ? null : keptSettings(old), runsOn = o.runsOn ?? kept?.runsOn, attest = o.attest || (kept?.attest === true && o.runsOn === undefined && host === GITHUB);
+  const text = kept ? initWorkflow(version, { host, runsOn, requireVerified: kept.requireVerified, attest }) : content;
   writeFileSync(file, text);
-  const carried = [...(kept?.requireVerified ? ["require-verified: true"] : []), ...(o.runsOn === undefined && runsOn ? [`runner labels ${runsOn}`] : [])];
+  const carried = [...(kept?.requireVerified ? ["require-verified: true"] : []), ...(attest && !o.attest ? ["the signed statement (--attest)"] : []), ...(o.runsOn === undefined && runsOn ? [`runner labels ${runsOn}`] : [])];
   if (old !== null && old !== text) out(`Replaced the earlier ${rel}. Kept from it: ${carried.join(", ") || "nothing (no require-verified: true in it)"}. Any other change you made to that file is gone: compare with git diff ${rel} before you commit.\n`);
-  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n${host !== GITHUB ? `It is for the GitHub Enterprise Server ${host} and has not yet been run on a real one. What its runner needs: docs/verify-pr.md\n` : runsOn ? "This file calls no action and no reusable workflow, so an organization that allows only its own actions can run it.\n" : ""}\n${fit}\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: the check runs only on pull requests that have this file.\n  2. To see a result now, close and reopen a pull request that is already open and has no merge conflict.\n     New pull requests get the check by themselves.\n  3. For VERIFIED, put the test in the issue before the work starts (an issue opened by an owner, member or\n     collaborator who does not write the change, linked with Fixes #N):\n       \`\`\`loki-test path=tests/the.test.ts\n       <the test>\n       \`\`\`\n       Check: \`npx vitest run tests/the.test.ts\`\n     A Check line alone is enough when the test is already on the base commit. A test the pull request adds or changes\n     gives TESTED at best; the check's text then shows it as a fence you can paste into the issue.\n`);
+  out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n${host !== GITHUB ? `It is for the GitHub Enterprise Server ${host} and has not yet been run on a real one. What its runner needs: docs/verify-pr.md\n` : runsOn ? "This file calls no action and no reusable workflow, so an organization that allows only its own actions can run it.\n" : attest ? "It signs each result, and it does nothing until it is on the default branch: GitHub runs this file only from there.\nNo pull request on a real repository has been signed by it yet. How to check a statement: docs/verify-pr.md\n" : ""}\n${fit}\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: ${attest ? "GitHub reads it only from there" : "the check runs only on pull requests that have this file"}.\n  2. To see a result now, close and reopen a pull request that is already open and has no merge conflict.\n     New pull requests get the check by themselves.\n  3. For VERIFIED, put the test in the issue before the work starts (an issue opened by an owner, member or\n     collaborator who does not write the change, linked with Fixes #N):\n       \`\`\`loki-test path=tests/the.test.ts\n       <the test>\n       \`\`\`\n       Check: \`npx vitest run tests/the.test.ts\`\n     A Check line alone is enough when the test is already on the base commit. A test the pull request adds or changes\n     gives TESTED at best; the check's text then shows it as a fence you can paste into the issue.\n`);
   warn();
   return 0;
 }
@@ -1765,6 +1769,8 @@ commits uses it. GH_HOST names a GitHub Enterprise Server (its token: GH_ENTERPR
        loki verify-pr init [--force]   write .github/workflows/loki-verify.yml (the "Loki verify" check on every pull request).
                                        --runs-on LABEL[,LABEL] writes one file that calls no action and no reusable workflow
                                        (for an organization that allows only its own); --host HOST does that for a GitHub Enterprise Server.
+                                       --attest runs it from the default branch, where a pull request cannot change it, and signs
+                                       each result with the workflow's own identity (checked with loki verify FILE --repo ...).
        loki verify-pr init --link [owner/repo] [--branch NAME]
                                        write nothing; print a link to GitHub's new-file page with that file filled in.
        loki verify-pr respond <o/r#N>  the same as loki address <o/r#N> [--post]: answer review comments on a Loki PR (loki address --help).
@@ -1841,6 +1847,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   const err = inject.err ?? ((s: string) => void process.stderr.write(s));
   if (args.includes("--help") || args.includes("-h")) return (out(USAGE), 0);
   if (args[0] === "respond") return runAddress(args.slice(1), out, err);
+  if (args[0] === "attest") return runAttest(args.slice(1), out, err, env);
   if (args[0] === "init") return runInit(args.slice(1), process.cwd(), out, err, env);
   const host = ghHost(env);
   if (host === null) return (err(`loki verify-pr: ${BAD_GH_HOST}\n`), 2);

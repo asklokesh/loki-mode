@@ -61,6 +61,12 @@ and any cited receipt found locally or via `--receipt` is VERIFIED. An edited
 doc or a wrong `--expect-sha` is TAMPERED (1). A fetch failure, a non-200, a
 non-JSON or oversize body, or an unknown kid is UNCHECKED (2), never VERIFIED.
 
+## A pull request check signed by a workflow
+
+A receipt is signed with a key the machine that ran Loki holds. A pull request check can instead be signed by a workflow the
+pull request cannot change, with no key at all: `loki verify-pr init --attest`, described in [verify-pr.md](verify-pr.md).
+Both formats, and how to check each, are in [STATEMENT-SPEC.md](STATEMENT-SPEC.md).
+
 ## Honest limits
 
 - A signature proves **provenance and integrity**, not correctness. The

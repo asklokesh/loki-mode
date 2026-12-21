@@ -22,6 +22,15 @@ spec:
   cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
   minReplicaCount: {{ .Values.keda.minReplicaCount }}
   maxReplicaCount: {{ .Values.keda.maxReplicaCount }}
+  {{- if eq (int .Values.keda.minReplicaCount) 0 }}
+  # Kubernetes picks which pod to remove when it scales in, and it may pick one that is building. So it never does: KEDA itself takes the workers
+  # to zero once nothing is queued or being built for cooldownPeriod seconds.
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          selectPolicy: Disabled
+  {{- end }}
   triggers:
     {{- with include "autonomi.kedaTriggers" . }}
     {{- . | nindent 4 }}

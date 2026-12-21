@@ -14,6 +14,8 @@ name: Release
 #   docker-build -> docker       Docker Hub asklokesh/loki-mode multi-arch, cosign keyless signature
 #   attach-sbom                  SPDX SBOMs (npm tarball, image) attached to the GitHub Release; provenance attested; all continue-on-error
 #   publish-mcp-registry         server.json to the MCP registry (GitHub OIDC) once npm serves the version; continue-on-error
+#   smoke-channels               once every publish job has ended: each channel serves this version and what it serves starts (scripts/smoke-channels.sh);
+#                                nothing waits on it, and a red one names the channel that does not
 # Tests, the PR fast tier, nightly, security audit, smoke and SDK-freshness
 # workflows were deleted: run them locally (bash scripts/local-ci.sh). Every publish job is idempotent on
 # rerun; npm is never unpublished (npm deprecate is allowed).
@@ -498,6 +500,9 @@ jobs:
           tar -tzf "release/loki-mode-${V}.tar.gz" > "$RUNNER_TEMP/brew.list"
           grep -qxF "loki-mode-${V}/loki-ts/dist/loki.js" "$RUNNER_TEMP/brew.list" || { echo "ERROR: brew asset has no loki-ts/dist/loki.js"; exit 1; }
           file "release/loki-mode-${V}.tar.gz" | grep -q 'gzip compressed' || { echo "ERROR: brew asset is not gzip"; exit 1; }
+          # The Helm chart as a package, under the release's own version (helm is on the runner image).
+          helm package deploy/helm/autonomi --version "${V}" --app-version "${V}" --destination release
+          mv "release/autonomi-${V}.tgz" "release/loki-mode-chart-${V}.tgz"
 
       # a tag already on the remote is reused only if it points at the
       # release SHA. Never --force, never delete a tag.
@@ -547,6 +552,7 @@ jobs:
             "release/loki-mode-${V}.tar.gz" \
             "release/loki-mode-claude-code-${V}.zip" \
             "release/loki-mode-claude-code-${V}.tar.gz" \
+            "release/loki-mode-chart-${V}.tgz" \
             --title "Loki Mode v${V}" \
             --notes-file changelog_body.txt
 
@@ -988,3 +994,40 @@ jobs:
           set -euo pipefail
           VERSION="$(tr -d '\n' < VERSION)"
           gh release upload "v${VERSION}" "$RUNNER_TEMP"/sbom/*.spdx.json --clobber
+
+  # The release gate for the channels (#999): every publish job above can be green while a registry still serves the old version, or serves a
+  # package that does not start. It holds no secret and no write token, and publishing never waits on it.
+  smoke-channels:
+    needs: [verify-npm-registry, verify-sdk-registry, publish-python-sdk, docker, update-homebrew, publish-mcp-registry]
+    if: ${{ !cancelled() && needs.verify-npm-registry.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (VERSION and the smoke script)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            VERSION
+            scripts/smoke-channels.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          package-manager-cache: false
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.13
+          no-cache: true
+
+      - name: Each channel serves this version and it starts
+        env:
+          LOKI_SMOKE_TRIES: '15'
+          LOKI_SMOKE_SLEEP: '20'
+        run: bash scripts/smoke-channels.sh

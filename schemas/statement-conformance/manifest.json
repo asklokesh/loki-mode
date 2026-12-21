@@ -1,0 +1,585 @@
+{
+  "specification": "docs/STATEMENT-SPEC.md",
+  "specification_version": 1,
+  "exits": {
+    "0": "holds, and the label is VERIFIED",
+    "1": "does not hold",
+    "2": "not checked",
+    "4": "holds, and the label is another one"
+  },
+  "cases": [
+    {
+      "file": "receipt/run-verified.json",
+      "statement": "receipt",
+      "valid": true,
+      "exit": 0,
+      "shows": "the receipt of a run whose outcome is VERIFIED",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/run-already-satisfied.json",
+      "statement": "receipt",
+      "valid": true,
+      "exit": 0,
+      "shows": "the receipt of a run that found the work already done",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/unknown-field.json",
+      "statement": "receipt",
+      "valid": true,
+      "exit": 0,
+      "shows": "a receipt with a field this version of the specification does not name: it is covered by the hash and is not an error",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/outcome-not-proven.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 4,
+      "shows": "an intact receipt of a run that ended NOT_PROVEN",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/outcome-partial.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 4,
+      "shows": "an intact receipt sealed before label definition version 1, with the word that version retired",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/commit-edited.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "the commit changed after signing",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/outcome-edited.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "a NOT_PROVEN outcome changed to VERIFIED, with the envelope signed again but not the receipt",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/subject-another-commit.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "a subject that names another commit than the receipt",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/receipt-signature-of-another-run.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "a receipt that carries the signature of another run's receipt",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/receipt-unsigned.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "a signed envelope around a receipt with no signature of its own",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/other-predicate.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "a signed statement of another kind",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/other-statement-type.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "a payload that is not an in-toto Statement v1",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/other-payload-type.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "an envelope whose payload type is not the in-toto one",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/envelope-extra-key.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "a word added beside the signed payload, outside the signature",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/no-signature.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "an envelope with no signature",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/signed-by-another-key.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 2,
+      "shows": "a statement signed by a key the verifier was not given: it cannot be checked, which is not a verdict",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "receipt/signed-by-another-key-under-this-name.json",
+      "statement": "receipt",
+      "valid": false,
+      "exit": 1,
+      "shows": "another key's signature under the name of the verifier's key",
+      "verify": {
+        "public_key": "receipt/public-key.jwk.json"
+      }
+    },
+    {
+      "file": "pull-request/honest-same-repository.json",
+      "statement": "pull-request",
+      "valid": true,
+      "exit": 0,
+      "shows": "an honest pull request from a branch of the repository",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/honest-fork.json",
+      "statement": "pull-request",
+      "valid": true,
+      "exit": 0,
+      "shows": "an honest pull request from a fork",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/no-log.json",
+      "statement": "pull-request",
+      "valid": true,
+      "exit": 0,
+      "shows": "a private repository whose own Sigstore keeps no log: a time stamp only, and the statement says so",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/label-tested.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 4,
+      "shows": "a genuine statement whose label is TESTED, which is not VERIFIED",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/label-limited.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 4,
+      "shows": "a genuine VERIFIED against another branch than the default one, which the label's limit says",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/label-limit-not-text.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 4,
+      "shows": "a genuine VERIFIED whose limit is not a text: only null means there is none",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-caller-edited.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a pull request that edits the caller workflow: its own copy signs a VERIFIED statement",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-caller-edited-says-main.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a pull request that edits the caller workflow, and whose statement claims the default branch",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-caller-on-push.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a branch of the repository whose copy of the workflow runs on push",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-tag-named-like-the-branch.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a tag named like the default branch",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-event.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "the default branch's file started by another event than the pinned one",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-other-workflow.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "another workflow of the same default branch",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-own-repository.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "the forger's own repository, with the same file on its default branch",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-own-runner.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a run on somebody's own machine, which can be changed before the job starts",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-own-check-result.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a pull request that posts its own check and uploads a result file as the statement",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-own-check-run.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a pull request that posts its own check: the green check run itself",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-own-authority.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a statement with every name right, signed under the forger's own certificate authority",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-replayed-for-another-commit.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a VERIFIED statement for one commit shown for another",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-commit-edited.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "the same statement with the commit changed after signing",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-subject-apart-from-head.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a subject that names another commit than the checked head",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-two-subjects.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a second subject added beside the checked commit",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/forge-replayed-for-another-repository.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a genuine statement shown for another repository",
+      "verify": {
+        "repo": "acme/billing",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/label-edited.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a TESTED label changed to VERIFIED after signing",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/log-entry-removed.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "the log entry taken out of a statement that says it is logged",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/log-not-stated.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a statement that does not say which log holds it",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/no-time.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "neither a log entry nor a time stamp, so nothing shows when it was signed",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/provenance-of-another-run.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "provenance that names another run than the certificate",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/provenance-of-another-builder.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "provenance that names another builder than the certificate",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/provenance-of-another-workflow-commit.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "provenance that names another commit of the workflow than the certificate",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/label-version-unknown.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a label under a definition the verifier does not know",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    },
+    {
+      "file": "pull-request/other-predicate.json",
+      "statement": "pull-request",
+      "valid": false,
+      "exit": 1,
+      "shows": "a signed statement of another kind",
+      "verify": {
+        "repo": "acme/shop",
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trusted_root": "pull-request/trusted-root.json"
+      }
+    }
+  ]
+}

@@ -517,7 +517,7 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
     });
     return c.json(res.body, res.status);
   });
-  // { repo, default_branch, installed: { version, no_action, runs_on, require_verified } | null, file, file_no_action, link, fit: string[] | null }. installed is read from the default branch;
+  // { repo, default_branch, installed: { version, no_action, runs_on, require_verified, attest } | null, file, file_no_action, link, fit: string[] | null }. installed is read from the default branch;
   // a 404 there is "not set up". fit is what `loki verify-pr init` prints, from the checkout this machine has for the repository (null without one).
   act.get("/v1/verify-pr/setup", async (c) => {
     const no = refuse(c); if (no) return no;
@@ -530,13 +530,13 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
       if (!branch) return { status: 502 as const, body: { error: "GitHub gave no default branch for this repository. It may be empty." } };
       if (!isBranchName(branch)) return { status: 502 as const, body: { error: "This repository's default branch has a name Loki cannot put in a link. Run loki verify-pr init in a checkout instead." } };
       const f = await gh(["api", "--hostname", "github.com", `repos/${repo}/contents/${CALLER_PATH}?ref=${encodeURIComponent(branch)}`, "--jq", ".content"]);
-      let installed: { version: string | null; no_action: boolean; runs_on: string | null; require_verified: boolean } | null = null;
+      let installed: { version: string | null; no_action: boolean; runs_on: string | null; require_verified: boolean; attest: boolean } | null = null;
       if (f.code === 0 && f.stdout.trim()) {
         const old = Buffer.from(f.stdout.replace(/\s/g, ""), "base64").toString("utf8"), kept = keptSettings(old);
-        installed = { version: pinnedVersion(old), no_action: !/loki-verify-pr\.yml@/.test(old), runs_on: kept.runsOn ?? null, require_verified: kept.requireVerified };
+        installed = { version: pinnedVersion(old), no_action: !/loki-verify-pr\.yml@/.test(old), runs_on: kept.runsOn ?? null, require_verified: kept.requireVerified, attest: kept.attest };
       }
       else if (f.code !== 0 && !/HTTP 404|Not Found/i.test(f.stderr)) return { status: 502 as const, body: { error: ghTrouble(f.stderr, f.code, "the workflow file") } };
-      const version = hubVersion(), requireVerified = installed?.require_verified ?? false, file = initWorkflow(version, { requireVerified }), noAction = initWorkflow(version, { runsOn: installed?.runs_on ?? "ubuntu-latest", requireVerified });
+      const version = hubVersion(), requireVerified = installed?.require_verified ?? false, file = initWorkflow(version, { requireVerified, attest: installed?.attest === true }), noAction = initWorkflow(version, { runsOn: installed?.runs_on ?? "ubuntu-latest", requireVerified });
       let fit: string[] | null = null;
       const dir = await checkoutOf(db, repo);
       if (dir) {

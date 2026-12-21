@@ -8,7 +8,9 @@ Production Kubernetes deployment for the Autonomi Loki Mode multi-agent autonomo
 
 > This chart has never been installed on a real cluster. Everything below is
 > checked by `helm template` and `helm lint` renders and by reading the code it
-> runs, not by an install.
+> runs, not by an install. `deploy/helm/exercise.sh --context NAME` installs it on
+> a cluster of yours, in a namespace of its own, and says what it saw (see
+> [Trying it on a cluster](#trying-it-on-a-cluster)).
 - Helm 3.12+
 - Container image `asklokesh/loki-mode` available (Docker Hub or private registry)
 
@@ -24,7 +26,8 @@ earlier are not signed.
 kubectl create namespace autonomi
 kubectl create secret generic autonomi-secrets \
   --namespace autonomi \
-  --from-literal=anthropic-api-key=sk-ant-...
+  --from-literal=ANTHROPIC_API_KEY=sk-ant-... \
+  --from-literal=GITHUB_TOKEN=ghp_...
 
 # 2. Install the chart referencing the secret
 helm install autonomi ./deploy/helm/autonomi \
@@ -45,6 +48,18 @@ helm install autonomi ./deploy/helm/autonomi \
   --namespace autonomi \
   --create-namespace \
   -f my-values.yaml
+```
+
+### From a release
+
+From the first release after 12.0.0 each GitHub release carries the chart as a
+package, with the release's own version and image:
+
+```bash
+helm install autonomi \
+  https://github.com/asklokesh/loki-mode/releases/download/vX.Y.Z/loki-mode-chart-X.Y.Z.tgz \
+  --namespace autonomi --create-namespace \
+  --set secrets.existingSecret=autonomi-secrets
 ```
 
 ### Using an existing secret for API keys
@@ -102,13 +117,28 @@ runs without a bearer token:
 - `config.dashboardPort` is a deprecated alias of `config.controlPort`.
   `config.dashboardAllowedHosts` (`LOKI_DASHBOARD_ALLOWED_HOSTS`) is ignored by
   the Control Plane: protection is the token, not a Host allowlist.
-- The Control Plane SQLite database is lost on pod restart unless
-  `persistence.controlDb.enabled=true` (a PVC mounted at the directory of
-  `config.controlDb`). With a ReadWriteOnce claim keep one replica; SQLite
-  must not be shared by two pods. Without it the UI starts empty until workers
-  re-ship.
+- The Control Plane SQLite database is on a volume of its own
+  (`persistence.controlDb`, on by default from chart 0.2.0, a PVC mounted at the
+  directory of `config.controlDb`), so it outlives a restart and an upgrade. Keep
+  one replica; SQLite must not be shared by two pods. With
+  `persistence.controlDb.enabled=false` the database is lost on every restart.
 
 ## Upgrade
+
+Chart 0.2.0 changes two defaults. Read this before upgrading from 0.1.0:
+
+- `worker.mode` is `deployment`: worker pods take work from the Hub's queue. It was
+  `job`, which ran one `loki start` and took nothing from the Hub. If you use the
+  one-build Job, set `worker.mode=job`; a release that sets `worker.spec` without it
+  is refused with that message instead of losing the build.
+  Leaving job mode also deletes the Job's `/workspace` claim
+  (`<release>-autonomi-checkpoints`): copy anything you need from it first.
+- `persistence.controlDb.enabled` is `true`. A 0.1.0 install without it kept the
+  Hub's record in the pod, so that record ends with the pod the upgrade replaces.
+  To keep it, copy it out first: `kubectl cp <controlplane pod>:/home/loki/.loki/control ./control`.
+
+In job mode an upgrade that changes a value or the image starts a new Job, because
+Kubernetes does not let a Job's pod be changed.
 
 ```bash
 helm upgrade autonomi ./deploy/helm/autonomi \
@@ -122,7 +152,9 @@ helm upgrade autonomi ./deploy/helm/autonomi \
 helm uninstall autonomi --namespace autonomi
 ```
 
-Note: PersistentVolumeClaims are not deleted automatically. Remove them manually if no longer needed:
+The Hub's record (`<release>-autonomi-control-db`) and its token Secret are kept. The other claims are deleted with the
+release (see [what the volumes hold](#what-the-volumes-hold-and-what-happens-on-uninstall)). Remove what was kept when you
+no longer need it:
 
 ```bash
 kubectl delete pvc -l app.kubernetes.io/instance=autonomi -n autonomi
@@ -137,7 +169,7 @@ See `values.yaml` for the full list of configurable parameters.
 | Section | Description |
 |---------|-------------|
 | `controlplane` | Dashboard/API Deployment (replicas, resources, probes). Serves traffic. Runs one replica: the store is single-writer SQLite, and high availability is not built. |
-| `worker` | RARV worker. A run-to-completion batch Job (one build per release): `backoffLimit`, `activeDeadlineSeconds`, `spec`, resources. Not a Deployment, no replicas, no autoscaling. |
+| `worker` | The pods that build. `mode`, `replicas`, `hubQueue`, `autoscaling`, resources; `spec`, `backoffLimit` and `activeDeadlineSeconds` for job mode. |
 | `persistence` | PVC settings for the job-mode worker `/workspace` volume and the control-plane volumes |
 | `ingress` | Ingress with TLS and cert-manager support |
 | `config` | Non-secret environment variables (log level, provider, etc.) |
@@ -145,16 +177,23 @@ See `values.yaml` for the full list of configurable parameters.
 | `security` | Pod security context, RBAC, network policies |
 | `observability` | ServiceMonitor for Prometheus |
 
-> `worker.mode` picks the worker: `job` (default, one `loki start` build per
-> release), `deployment` (long-running pods running `loki queue work` against the
-> Hub queue) or `serverless` (a KEDA ScaledJob, one `loki queue work --once` per
-> Job). Deployment and serverless need `worker.hubQueue.enabled=true` (the
+> `worker.mode` picks the worker: `deployment` (default, long-running pods running
+> `loki queue work` against the Hub queue), `serverless` (a KEDA ScaledJob, one
+> `loki queue work --once` per Job) or `job` (one `loki start` build per release).
+> Deployment and serverless need `worker.hubQueue.enabled=true` (the
 > default) or your own `queue.command`; the render fails otherwise.
 
 ## Triggering a build
 
-The worker Job runs `loki start` once. What it builds is selected by
-`worker.spec`:
+Start work in the Hub, or put an issue on its queue with `loki queue add
+owner/repo#N` and `LOKI_CONTROL_URL` and `LOKI_QUEUE=control` set. A worker pod
+takes it, clones the repository and builds it. The worker needs a model key and a
+GitHub token in the chart's Secret.
+
+### One build per release (job mode)
+
+With `worker.mode=job` the worker Job runs `loki start` once and takes nothing from
+the queue. What it builds is selected by `worker.spec`:
 
 | `worker.spec` value | Behavior |
 |---------------------|----------|
@@ -167,13 +206,13 @@ The worker Job runs `loki start` once. What it builds is selected by
 helm install build1 ./deploy/helm/autonomi \
   --namespace autonomi \
   --set secrets.existingSecret=autonomi-api-keys \
-  --set worker.spec="docs/prd.md"
+  --set worker.mode=job --set worker.spec="docs/prd.md"
 
 # Build from a GitHub issue
 helm install build2 ./deploy/helm/autonomi \
   --namespace autonomi \
   --set secrets.existingSecret=autonomi-api-keys \
-  --set worker.spec="owner/repo#123"
+  --set worker.mode=job --set worker.spec="owner/repo#123"
 ```
 
 Each build is a separate release with its own Job and its own ReadWriteOnce
@@ -189,7 +228,7 @@ per-Job dynamic claims are future work.
 
 ## When a worker pod is lost
 
-**Job mode** (`worker.mode=job`, the default). The worker is a run-to-completion
+**Job mode** (`worker.mode=job`). The worker is a run-to-completion
 batch Job with `restartPolicy: Never`, `backoffLimit` (default 6),
 `activeDeadlineSeconds` (default 86400 = 24h) and a `podFailurePolicy`. The
 worker env sets `LOKI_DURABLE_STATE=1`, which makes `loki start` exit `20` on any
@@ -260,13 +299,14 @@ helm install autonomi ./deploy/helm/autonomi \
   --set secrets.existingSecret=autonomi-api-keys
 ```
 
-Despite its name, `values-ha.yaml` scales nothing. High availability is not
-built: the Control Plane store is one SQLite file with one writer. What the file
-does today:
+Despite its name, `values-ha.yaml` does not make the Hub highly available: its
+store is one SQLite file with one writer. What the file does today:
+- runs three workers, spread over nodes where that is possible, so a lost node
+  takes one worker and its item is started again by another;
 - keeps `controlplane.replicas: 1`;
 - adds a required pod anti-affinity for the control plane, which has no effect
   with one replica;
-- enlarges the `/workspace` and audit volumes, turns on the NetworkPolicy
+- enlarges the Hub's data and audit volumes, turns on the NetworkPolicy
   and keeps RBAC on (already the default);
 - adds a PodDisruptionBudget with `minAvailable: 1`. With one replica that
   blocks every voluntary eviction of the Control Plane pod, so a node drain
@@ -294,6 +334,22 @@ path (`/ready`) on the control-plane Service and retries for a minute. The
 files under `deploy/helm/autonomi/tests/` are outside `templates/`, so Helm
 does not render or run them.
 
+## Trying it on a cluster
+
+```bash
+deploy/helm/exercise.sh --context NAME                          # install, use, upgrade, remove
+deploy/helm/exercise.sh --context NAME --from OLD-CHART.tgz     # start from an earlier chart
+deploy/helm/exercise.sh --context NAME --issue owner/repo#N --secret-env keys.env   # and one real build, which costs money
+```
+
+It makes a namespace of its own in the context you name, and removes it at the end. It installs the chart with its default
+values, checks that a worker pod runs, records a run in the Hub, upgrades, and reads the run back. When KEDA is in the cluster
+it queues three made-up items and counts the worker pods as they come and go; those pods only sleep, so no model is used. With
+`--issue` a worker pod builds a real issue and the script looks for the run's receipt. Each step prints PASS, FAIL or SKIP and
+what it saw.
+
+The script itself is tested against a real Hub with a stand-in for the cluster. Nobody has run it on a real cluster yet.
+
 ## Architecture
 
 ```
@@ -317,7 +373,7 @@ does not render or run them.
   Worker (one build per release):
 
   +---------------------------------------------------+
-  |  RARV Worker -- batch/v1 Job (run-to-completion)  |
+  |  Worker, job mode -- batch/v1 Job                 |
   |  command: loki start [worker.spec]                |
   |  restartPolicy: Never  backoffLimit: 6 (default)  |
   |  activeDeadlineSeconds: 86400 (24h, default)      |
@@ -374,6 +430,7 @@ migration that changed on-disk state is not undone by rolling back the chart.
 
 | Volume | Holds | Deleted on `helm uninstall`? |
 | --- | --- | --- |
+| `<release>-control-db` | the Hub's record: runs, events, verdicts and the queue | No, unless `persistence.controlDb.retainOnUninstall=false` |
 | `<release>-audit-logs` | the audit trail | **Yes, unless `persistence.auditLogs.retainOnUninstall=true`** |
 | `<release>-checkpoints` | job mode only: the checkout and its `.loki` run folder | Yes |
 
@@ -441,7 +498,11 @@ running with no worker at all and no error anywhere.
 - `keda.enabled=true` scales on queue depth via KEDA; `keda.triggers` defines
   the source, and `maxReplicaCount` bounds it. With the Hub queue on
   (`worker.hubQueue.scaleOnQueued`, default true) the chart adds a metrics-api
-  trigger on `GET /v1/queue/stats`. `worker.hubQueue.statsTokenSecret` (`name`
+  trigger on `GET /v1/queue/stats`, field `workers_wanted`: items queued or being
+  built, so a pod is not taken away from an item it is working on. In deployment
+  mode with `keda.minReplicaCount=0` the workers leave together when nothing is
+  left; with 1 or more, scaling in may stop a busy pod, whose item is started
+  again by another. `worker.hubQueue.statsTokenSecret` (`name`
   and `key`) gives KEDA its own token; left empty, KEDA uses the worker token as
   before. From v11.237.0 the Hub serves that route to a token with the
   `queue:stats` scope: create one with `--role worker` (it holds only

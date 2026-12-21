@@ -38,6 +38,7 @@ These 38 are the settings Loki supports. The code reads 1224 `LOKI_` names in al
 | `LOKI_AIRGAP` | - | off | Set to true where nothing may leave the machine (docs/air-gapped.md). |
 | `LOKI_TELEMETRY_DISABLED` | - | off; turn reports on with loki telemetry on | Set to true to make sure no usage reports are sent, even after loki telemetry on. DO_NOT_TRACK=1 does the same. |
 | `LOKI_RECEIPT_SIGNING_KEY` | - | a key made on first run | The Ed25519 private key that signs receipts, as PEM text. LOKI_RECEIPT_SIGNING_KEY_FILE names a file instead. |
+| `LOKI_SIGSTORE_CONFIG` | - | the public Sigstore for a public repository; a private one is not signed | The signing config (JSON) of your own Sigstore, as a repository variable the sign job reads (docs/verify-pr.md). |
 
 ## Models and providers
 

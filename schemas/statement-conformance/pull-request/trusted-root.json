@@ -1,0 +1,76 @@
+{
+  "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
+  "tlogs": [
+    {
+      "baseUrl": "https://log.example.com",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPklaY0pp2SCSsTQ1D8DhliN6JHfeUiZzcxJ6DKoZI0tYRJTbnQk2dFiPSVCSSJQMNoEoUnuiNeUe2LYZzVepmg==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": {
+          "start": "2026-12-20T23:25:42.780Z"
+        }
+      },
+      "logId": {
+        "keyId": "hvxy0bnzztDR+CHgbxRhm9QEnJTeeggGtBpHjJNF3jE="
+      }
+    }
+  ],
+  "certificateAuthorities": [
+    {
+      "subject": {
+        "organization": "loki test",
+        "commonName": "stand-in"
+      },
+      "uri": "https://log.example.com",
+      "certChain": {
+        "certificates": [
+          {
+            "rawBytes": "MIIBpzCCAU6gAwIBAgIBATAKBggqhkjOPQQDAzArMREwDwYDVQQDEwhzaWdzdG9yZTEWMBQGA1UEChMNc2lnc3RvcmUubW9jazAeFw0yNjEyMjEyMzI1NDJaFw0yNzEyMjEyMzI1NDJaMCsxETAPBgNVBAMTCHNpZ3N0b3JlMRYwFAYDVQQKEw1zaWdzdG9yZS5tb2NrMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPklaY0pp2SCSsTQ1D8DhliN6JHfeUiZzcxJ6DKoZI0tYRJTbnQk2dFiPSVCSSJQMNoEoUnuiNeUe2LYZzVepmqNjMGEwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFEc4eRv2cIQUOgLomHdCd7ljDae8MB8GA1UdIwQYMBaAFEc4eRv2cIQUOgLomHdCd7ljDae8MAoGCCqGSM49BAMDA0cAMEQCIEb3oQQeE7PHFSWfRwhfmPUpB4PO5mRL3c5ZD+x2SzOpAiAFx9yHvx8E3GzJaQdiw1SO/XiT+FQmZiupxEuEwBiRCw=="
+          }
+        ]
+      },
+      "validFor": {
+        "start": "2026-12-20T23:25:42.780Z"
+      }
+    }
+  ],
+  "ctlogs": [
+    {
+      "baseUrl": "https://log.example.com",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPklaY0pp2SCSsTQ1D8DhliN6JHfeUiZzcxJ6DKoZI0tYRJTbnQk2dFiPSVCSSJQMNoEoUnuiNeUe2LYZzVepmg==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": {
+          "start": "2026-12-20T23:25:42.780Z"
+        }
+      },
+      "logId": {
+        "keyId": "hvxy0bnzztDR+CHgbxRhm9QEnJTeeggGtBpHjJNF3jE="
+      }
+    }
+  ],
+  "timestampAuthorities": [
+    {
+      "subject": {
+        "organization": "loki test",
+        "commonName": "stand-in"
+      },
+      "uri": "https://log.example.com",
+      "certChain": {
+        "certificates": [
+          {
+            "rawBytes": "MIIBvDCCAWGgAwIBAgIBAjAKBggqhkjOPQQDAzAmMQwwCgYDVQQDEwN0c2ExFjAUBgNVBAoTDXNpZ3N0b3JlLm1vY2swHhcNMjYxMjIxMjMyNTQyWhcNMjcxMjIxMjMyNTQyWjAuMRQwEgYDVQQDEwt0c2Egc2lnbmluZzEWMBQGA1UEChMNc2lnc3RvcmUubW9jazBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABD5JWmNKadkgkrE0NQ/A4ZYjeiR33lImc3MSegyqGSNLWESU250JNnRYj0lQkkiUDDaBKFJ7ojXlHti2Gc1XqZqjeDB2MAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBYGA1UdJQEB/wQMMAoGCCsGAQUFBwMIMB0GA1UdDgQWBBRHOHkb9nCEFDoC6Jh3Qne5Yw2nvDAfBgNVHSMEGDAWgBRHOHkb9nCEFDoC6Jh3Qne5Yw2nvDAKBggqhkjOPQQDAwNJADBGAiEAnmt72QfUE4tD+5OHLjh3QUBAfwlw73T0URzaRJAPoQkCIQCi92wUrsv0SRKc4Rm5XfeKapJodSH/XZz7MAcJ78huvg=="
+          },
+          {
+            "rawBytes": "MIIBnjCCAUSgAwIBAgIBATAKBggqhkjOPQQDAzAmMQwwCgYDVQQDEwN0c2ExFjAUBgNVBAoTDXNpZ3N0b3JlLm1vY2swHhcNMjYxMjIxMjMyNTQyWhcNMjcxMjIxMjMyNTQyWjAmMQwwCgYDVQQDEwN0c2ExFjAUBgNVBAoTDXNpZ3N0b3JlLm1vY2swWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQ+SVpjSmnZIJKxNDUPwOGWI3okd95SJnNzEnoMqhkjS1hElNudCTZ0WI9JUJJIlAw2gShSe6I15R7YthnNV6mao2MwYTAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQURzh5G/ZwhBQ6AuiYd0J3uWMNp7wwHwYDVR0jBBgwFoAURzh5G/ZwhBQ6AuiYd0J3uWMNp7wwCgYIKoZIzj0EAwMDSAAwRQIhAPtv7+g1zNAum50xDhB4sSHjHEDc0F2w12CzWpJTl+3yAiBPSaCDkor8SgEng+YD8KLLE5aYZRZgtDl7YMmYBHB7mw=="
+          }
+        ]
+      },
+      "validFor": {
+        "start": "2026-12-20T23:25:42.780Z"
+      }
+    }
+  ]
+}

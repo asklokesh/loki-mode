@@ -1,7 +1,6 @@
 {{- /*
-Long-running worker Deployment. Renders ONLY in worker.mode=deployment.
-The default mode is "job" (a run-to-completion batch Job in job-worker.yaml); in
-that default this template renders nothing. This is the steady-throughput model:
+Long-running worker Deployment. Renders ONLY in worker.mode=deployment, the
+default. This is the steady-throughput model:
 each pod runs `loki queue work` (queue.command overrides it), leasing items from
 the Hub queue and running a build per item. A lost pod's lease expires on the
 Hub and the item is leased again by another worker. Replica count is managed by the worker.autoscaling HPA or the

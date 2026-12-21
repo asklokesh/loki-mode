@@ -1274,4 +1274,56 @@ b2="$(built_by opencode OPENROUTER_API_KEY=sk-or-test-not-a-key -- --provider op
 b3="$(built_by unknown LOKI_SESSION_MODEL=sonnet ANTHROPIC_BASE_URL=not-a-url --)"
 [[ "$b3" == "claude-cli|2.1.316|sonnet|unknown|"* ]] && grep -q 'endpoint: unknown;' "$WB/unknown.out" && ok "built by: an endpoint Loki cannot tell is said as unknown" || bad "built by, unknown endpoint: $b3"
 
+# SPEC (#995): the specification (docs/STATEMENT-SPEC.md) and its conformance set. Every statement in the shipped set gets the answer the set lists
+# from the real `loki verify`, given only what the manifest says a verifier is given; every field a receipt or a pull request check can carry has a row
+# in the specification; and the specification says which licence it is under.
+# Planted 2026-12-21, each alone in a committed tree, seen red, restored: verifyEnvelope's subject comparison left out (subject-another-commit is
+# accepted); the label comparison of statementCmd left out (label-tested is accepted); the `own_proof` row and the `log` row taken out of the specification.
+SPEC="$ROOT/docs/STATEMENT-SPEC.md"; SET="$ROOT/schemas/statement-conformance"
+python3 -I - "$SET/manifest.json" > "$T/spec-cases" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+for c in m["cases"]:
+    v = c["verify"]
+    args = ["--pubkey", v["public_key"]] if c["statement"] == "receipt" else ["--repo", v["repo"], "--branch", v["branch"], "--commit", v["commit"], "--trusted-root", v["trusted_root"]]
+    assert c["valid"] == (c["exit"] == 0), c["file"]
+    print("\t".join([c["file"], str(c["exit"]), c["shows"], " ".join(args)]))
+PY
+spec_n=0; spec_ok=0; mkdir -p "$T/spec-home"
+while IFS=$'\t' read -r sf sx sw sa; do
+    spec_n=$((spec_n + 1))
+    # shellcheck disable=SC2086  # the manifest's arguments hold no spaces
+    sgot="$(cd "$SET" && HOME="$T/spec-home" bash "$ROOT/bin/loki" verify $sa "$sf" 2>&1 </dev/null)"; src=$?
+    if [ "$src" = "$sx" ] && { [ "$sx" = 0 ] || ! grep -q '^verdict: VERIFIED' <<< "$sgot"; }; then spec_ok=$((spec_ok + 1)); else bad "SPEC $sf ($sw): exit $src, the set says $sx: $(tr '\n' '|' <<< "$sgot" | cut -c1-240)"; fi
+done < "$T/spec-cases"
+[ "$spec_n" -ge 40 ] && [ "$spec_ok" = "$spec_n" ] && ok "SPEC loki verify gives the listed answer for all $spec_n statements of the conformance set" || bad "SPEC $spec_ok of $spec_n statements got the listed answer"
+[ "$(cut -f2 "$T/spec-cases" | sort -u | tr '\n' ' ')" = "0 1 2 4 " ] && [ "$(grep -c '^pull-request/' "$T/spec-cases")" -gt 10 ] && [ "$(grep -c '^receipt/' "$T/spec-cases")" -gt 10 ] && ok "SPEC the set covers both statements and all four answers" || bad "SPEC the set lacks a statement kind or an answer"
+listed="$(cd "$SET" && { cut -f1 "$T/spec-cases"; printf '%s\n' manifest.json receipt/public-key.jwk.json pull-request/trusted-root.json; } | sort)"
+[ "$listed" = "$(cd "$SET" && find . -type f | sed 's|^\./||' | sort)" ] && ok "SPEC the manifest lists every file of the set" || bad "SPEC the manifest and the folder differ"
+cat > "$T/spec-fields.ts" <<'TS'
+const root = process.argv[2]!;
+const ts = (await import(`${root}/loki-ts/node_modules/typescript/lib/typescript.js`)).default;
+const { readFileSync } = await import("node:fs");
+const S = await import(`${root}/loki-ts/src/features/pr_statement.ts`), { LABEL_DEFINITION_VERSION } = await import(`${root}/loki-ts/src/engine10/types.ts`);
+const spec = readFileSync(`${root}/docs/STATEMENT-SPEC.md`, "utf8");
+const part = (from: string): string => spec.split(`\n## ${from}\n`)[1]!.split("\n## ")[0]!;
+const rows = (text: string): string[] => [...text.matchAll(/^\| `([^`]+)` \|/gm)].map((m) => m[1]!);
+const file = `${root}/loki-ts/src/engine10/types.ts`;
+const fields: string[] = [];
+ts.forEachChild(ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true), (n: any) => { if (ts.isInterfaceDeclaration(n) && n.name.text === "Receipt") for (const m of n.members) fields.push(m.name.text); });
+const receiptRows = rows(part("Fields of a receipt"));
+const res = { verdict: "VERIFIED", reasons: [], pr: { repo: "o/r", number: 1 }, base: "a", head: "b", checks: [], criteria: 0, blocked: false, issues: [{ ref: "o/r#1", author: null, association: null, updatedAt: null, trusted: true }], notes: [] };
+const p = S.buildPrStatement(res, "", { repo: "o/r", repoId: "1", visibility: "public", defaultBranch: "main", workflowRef: "w", workflowSha: "c", event: "e", runId: "1", runAttempt: "1", prNumber: 1, headSha: "b" }, "public").predicate;
+const prRows = rows(part("Fields of a pull request check"));
+const paths = (o: any, at: string): string[] => Array.isArray(o) ? (o[0] && typeof o[0] === "object" ? paths(o[0], `${at}[]`) : [at]) : o && typeof o === "object" ? Object.entries(o).flatMap(([k, v]) => paths(v, at ? `${at}.${k}` : k)) : [at];
+const covered = (f: string): boolean => prRows.some((r) => f === r || f.startsWith(`${r}.`) || f.startsWith(`${r}[]`));
+console.log(`receipt:${fields.length > 60 ? "" : " (fields not read)"} ${fields.filter((f) => !receiptRows.includes(f)).join(" ")}`);
+console.log(`receipt-gone: ${receiptRows.filter((r) => !fields.includes(r)).join(" ")}`);
+console.log(`pull-request: ${paths(p, "").filter((f) => !covered(f)).join(" ")}`);
+console.log(`label: ${spec.includes(`\`label_definition_version\` is ${LABEL_DEFINITION_VERSION}`) ? "" : LABEL_DEFINITION_VERSION}`);
+TS
+sfld="$(cd "$ROOT/loki-ts" && bun "$T/spec-fields.ts" "$ROOT" 2>&1)"
+[ "$sfld" = "$(printf 'receipt: \nreceipt-gone: \npull-request: \nlabel: ')" ] && ok "SPEC every field a receipt or a pull request check can carry has a row in the specification, and no row names a field that is gone" || bad "SPEC fields with no row (receipt, pull-request) or rows with no field (receipt-gone): $(tr '\n' '|' <<< "$sfld")"
+grep -q "^Licence: .*the repository's licence" <(tr '\n' ' ' < "$SPEC" | sed 's/Licence:/\nLicence:/') && ok "SPEC the specification says it is under the repository's licence" || bad "SPEC no licence line in the specification"
+
 finish

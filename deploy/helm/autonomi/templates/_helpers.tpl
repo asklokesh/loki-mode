@@ -302,16 +302,19 @@ multiple templates is harmless (the first failing one stops the render).
 {{- if not (has .Values.worker.mode (list "job" "deployment" "serverless")) }}
 {{- fail (printf "worker.mode must be one of job|deployment|serverless, got %q" .Values.worker.mode) }}
 {{- end }}
+{{- if and (has (include "autonomi.workerMode" .) (list "deployment" "serverless")) .Values.worker.spec }}
+{{- fail (printf "worker.spec applies to worker.mode=job only, and the mode is %s: those workers take their work from the Hub queue. Set worker.mode=job to run this one build, or unset worker.spec. (Before chart 0.2.0 job was the default.)" .Values.worker.mode) }}
+{{- end }}
 {{- if and .Values.worker.autoscaling.enabled .Values.keda.enabled }}
 {{- fail "Set only one of worker.autoscaling.enabled or keda.enabled (KEDA manages its own HPA)." }}
 {{- end }}
-{{- if and (has .Values.worker.mode (list "deployment" "serverless")) (not (include "autonomi.hubQueueOn" .)) (not .Values.queue.command) }}
+{{- if and (has (include "autonomi.workerMode" .) (list "deployment" "serverless")) (not (include "autonomi.hubQueueOn" .)) (not .Values.queue.command) }}
 {{- fail (printf "worker.mode=%s takes its work from the Hub queue: set worker.hubQueue.enabled=true, or set queue.command to your own consumer." .Values.worker.mode) }}
 {{- end }}
-{{- if and (has .Values.worker.mode (list "deployment" "serverless")) .Values.workspace.initClone.enabled }}
+{{- if and (has (include "autonomi.workerMode" .) (list "deployment" "serverless")) .Values.workspace.initClone.enabled }}
 {{- fail (printf "workspace.initClone applies to worker.mode=job only; in mode %s each item is cloned by loki queue work into an emptyDir. Set workspace.initClone.enabled=false." .Values.worker.mode) }}
 {{- end }}
-{{- if and (has .Values.worker.mode (list "deployment" "serverless")) .Values.persistence.checkpoints.existingClaim }}
+{{- if and (has (include "autonomi.workerMode" .) (list "deployment" "serverless")) .Values.persistence.checkpoints.existingClaim }}
 {{- fail (printf "persistence.checkpoints.existingClaim applies to worker.mode=job only; in mode %s the work folder is an emptyDir and the Hub queue holds the work. Unset it." .Values.worker.mode) }}
 {{- end }}
 {{- end }}
@@ -504,13 +507,14 @@ queue is on and a secret is named there, else the chart's control token.
 
 {{/*
 The KEDA triggers: keda.triggers as given, then, with the Hub queue on and
-scaleOnQueued, a metrics-api trigger on the Hub's queued count.
+scaleOnQueued, a metrics-api trigger on the Hub's count of items that are queued
+or being built (workers_wanted): an item keeps its worker until it is finished.
 */}}
 {{- define "autonomi.kedaTriggers" -}}
 {{- $t := list }}
 {{- range .Values.keda.triggers }}{{- $t = append $t . }}{{- end }}
 {{- if and (include "autonomi.hubQueueOn" .) .Values.worker.hubQueue.scaleOnQueued }}
-{{- $t = append $t (dict "type" "metrics-api" "metadata" (dict "url" (printf "http://%s-controlplane:%v/v1/queue/stats" (include "autonomi.fullname" .) .Values.service.port) "valueLocation" "states.queued" "targetValue" (toString .Values.worker.hubQueue.queuedPerWorker) "authMode" "bearer") "authenticationRef" (dict "name" (printf "%s-hub-queue" (include "autonomi.fullname" .)))) }}
+{{- $t = append $t (dict "type" "metrics-api" "metadata" (dict "url" (printf "http://%s-controlplane:%v/v1/queue/stats" (include "autonomi.fullname" .) .Values.service.port) "valueLocation" "workers_wanted" "targetValue" (toString .Values.worker.hubQueue.queuedPerWorker) "authMode" "bearer") "authenticationRef" (dict "name" (printf "%s-hub-queue" (include "autonomi.fullname" .)))) }}
 {{- end }}
 {{- if $t }}
 {{- toYaml $t }}
