@@ -104,7 +104,7 @@ const twinRun = await quiet(() => run.runTransform({ repoDir: twins, to: "x", re
     git(o.cwd, "checkout", "-q", "-b", `loki/${o.name}`);
     put(o.cwd, { [file]: `#!/bin/sh\necho "${file.includes("_pl") ? "pl" : "sh"} $*"\n` });
     git(o.cwd, "add", "-A");
-    git(o.cwd, "commit", "-q", "-m", "x");
+    git(o.cwd, "commit", "-q", "--allow-empty", "-m", "x");
     mkdirSync(join(o.cwd, ".loki/runs", o.name), { recursive: true });
     writeFileSync(join(o.cwd, ".loki/runs", o.name, "receipt.json"), '{"receipt_sha256":"0"}');
     return { verdict: "VERIFIED", runId: o.name, usd: 0 };
@@ -163,7 +163,9 @@ const sealAgain = (repoDir: string, tid: string, dir: string, slice: any): strin
 };
 res("TF3 recorded tests are never replaced", /never replaced/.test(sealAgain(S, sid, S, rec.readPlan(S, sid).slices[0])));
 const elsewhere = makeRepo();
-const sentAgain = await quiet(() => run.runTransform(opts(elsewhere, { until: "capture" }), { ...noModel, id: sid }));
+const fewer = join(WORK, "fewer.jsonl");
+writeFileSync(fewer, CASES.filter((c) => (c as { args: unknown[] }).args[0] !== 99.99).map((c) => JSON.stringify(c)).join("\n"));
+const sentAgain = await quiet(() => run.runTransform(opts(elsewhere, { until: "capture", casesFile: fewer }), { ...noModel, id: sid }));
 res("TF12 a slice recorded again under the same id in another checkout (a unit job sent again) is recorded there, and the first tests stay as they were", sentAgain.r === 0 && cap.sealedTests(sid, sealed("billing_tax")).length === sealed("billing_tax").tests, sentAgain.out);
 const E = makeRepo({ "m.py": "def f(x):\n    return x\n", "m__new.py": "def f(x):\n    return x\n" });
 await quiet(() => run.runTransform(opts(E, { until: "plan" })));
