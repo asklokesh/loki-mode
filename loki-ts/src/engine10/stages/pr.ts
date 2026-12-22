@@ -8,7 +8,7 @@ import { maskOutbound } from "../../util/redact.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
 import { proveTable } from "./prove.ts";
-import { type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv, RETIRED_LABELS } from "../types.ts";
+import { type EventType, type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv, RETIRED_LABELS } from "../types.ts";
 import { aiMarkerLine, draftReason, noteLines, prBody, provenByTests, readPrTemplate, receiptProof, signedLine } from "../pr_body.ts"; import { SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine } from "../../project_model/conventions.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
 import { displayFactsOf, displayLabel, fourLines, labelOf, leftLine, noLocalPaths, quoteSafe, readMergeState, RESULT_BEGIN, runResultOf, withResultBlock, type ItemAdvice, type LastCheck, type RunResult } from "../hold_labels.ts"; import { endOfRunAdvice } from "../../features/opus_consult.ts";
 import { specPrLine } from "../../util/spec_file.ts";
@@ -18,7 +18,7 @@ import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { coll
 import { branchHeadProblem, parseSliceHead, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts"; import { ghHost, GITHUB, pageRe, tokenVars } from "../../util/code_host.ts";
 import { buildProofFolder, postReceiptComment, proofFilesNote, renderReceiptComment, unsignedReceiptNote } from "../../util/receipt_surface.ts";
 import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
-import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { idempotencyKey, runOnce } from "../../util/outbox.ts";
+import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { publish, type ActOutcome } from "../publisher.ts"; import { fullFlush } from "../../util/full_flush.ts";
 import { failedCheckNames } from "../../util/failure_memory.ts";
 import { conflictReasonOf, questionOf, readEvents, type QuestionCard } from "../events.ts"; import { assumedSection, rerunCommand } from "../../util/run_summary.ts"; import { eventsRelPath } from "../../util/engine_origin.ts"; import type { EventEnvelope } from "../types.ts";
 /** B7: who opens the PR. LOKI_PR_AUTHOR beats loki.yaml pr.author; anything but "bot" is "me". */
@@ -101,6 +101,47 @@ export function runPushPr(a: { repoDir: string; branch: string; title: string; b
   return { ok: true, url, localOk, existing: markers.includes("reused") ? true : markers.includes("created") ? false : null }; // null = unknown, never fabricated
 }
 function runPushMr(a: Parameters<typeof runPushPr>[0]): PushPrResult { if (a.base) return { ok: false, reason: "engine10-push-gitlab.sh push-mr has no --base: refusing a stacked push to a gitlab.com origin" }; const r = spawnBounded([a.gitlabScriptPath ?? DEFAULT_PUSH_GITLAB_SH, "push-mr", a.repoDir, a.branch, a.title, a.bodyFile, ...(a.draft ? ["--draft"] : [])], a.env ?? pushEnv(a.repoDir, a.pinnedOrigin)); if (r.status !== 0) return { ok: false, reason: failReason("engine10-push-gitlab.sh", "push-mr", r), class: publishClassOf(r) }; const url = lastNonEmptyLine(r.stdout ?? ""); return MR_URL_RE.test(url) ? { ok: true, url, localOk: false, existing: null } : { ok: false, reason: `engine10-push-gitlab.sh push-mr printed no valid MR URL (got: ${url || "(empty)"})` }; } // TEN-ADOPTION-09: runPushPr's GitLab twin. push-mr has no --base (refused, never dropped) and prints only the MR URL, so existing stays null (never fabricated).
+/** ACTION LEDGER (engine10/publisher.ts): the acts this file sends are recorded as intent before and result after, and a resumed run looks at the remote first.
+ *  A GitLab origin has no ledger here: push-mr is one child and has no look. check returns the reason this run no longer holds the work, or null. */
+export interface PushLedger { run: string; runDir: string; step?: string; check?: () => string | null; emit?: (type: "act.intent" | "act.result", data: Record<string, unknown>) => void }
+const ledgerBase = (l: PushLedger) => ({ run: l.run, runDir: l.runDir, step: l.step ?? "pr", flush: fullFlush, ...(l.emit ? { emit: l.emit } : {}) });
+function runPushOnly(a: Parameters<typeof runPushPr>[0], env: NodeJS.ProcessEnv): { ok: true } | Extract<PushPrResult, { ok: false }> {
+  const args = [...toPushShellArgs({ cmd: "push-pr", repoDir: a.repoDir, branch: a.branch, title: a.title, bodyFile: a.bodyFile, draft: a.draft }), "--push-only", ...(a.lease ? ["--lease", a.lease] : []), ...(a.src ? ["--src", a.src] : [])];
+  const r = spawnBounded([a.scriptPath ?? DEFAULT_PUSH_SH, ...args], env);
+  if (r.status !== 0) return { ok: false, reason: failReason("engine10-push.sh", "push-pr", r), class: publishClassOf(r), ...(a.lease && r.status === 6 ? { lost: true } : {}) };
+  return /^pushed$/m.test(r.stdout ?? "") ? { ok: true } : { ok: false, reason: "engine10-push.sh push-pr --push-only printed no pushed line" };
+}
+/** find-pr: the newest pull request of the head in every state. undefined: the lookup itself failed. */
+function findPr(script: string, env: NodeJS.ProcessEnv, branch: string): { state: string; url: string } | null | undefined {
+  const r = spawnBounded([script, "find-pr", branch], env);
+  if (r.status !== 0) return undefined;
+  const m = /^(OPEN|CLOSED|MERGED) (\S+)$/m.exec(r.stdout ?? "");
+  return m ? { state: m[1]!, url: m[2]! } : null;
+}
+/** runPushPr through the ledger: branch.push (look: ref-tip against the local commit), then pr.open (look: find-pr). A pull request a person closed, and one that
+ *  was merged, is not opened again: the act ends not_done with the reason. A lost claim (exit 6) comes back as runPushPr gives it, with lost true. */
+export async function runPushPrLedgered(a: Parameters<typeof runPushPr>[0], led: PushLedger): Promise<PushPrResult> {
+  if (isGitlabOrigin(a.pinnedOrigin)) return runPushPr(a);
+  const env = a.env ?? pushEnv(a.repoDir, a.pinnedOrigin), script = a.scriptPath ?? DEFAULT_PUSH_SH, hold = led.check ?? ((): null => null);
+  const tip = ((): string => { try { return safeGit(a.repoDir, ["rev-parse", "-q", "--verify", `${a.src ?? `refs/heads/${a.branch}`}^{commit}`]).trim(); } catch { return ""; } })();
+  const box: { failed?: PushPrResult; made?: PushPrResult; seen?: { state: string; url: string } | null } = {};
+  const pushed = await publish<true>({ ...ledgerBase(led), act: "branch.push", intent: a.branch, target: a.branch, check: hold,
+    send: () => { const r = runPushOnly(a, env); if (!r.ok) { box.failed = r; throw new Error(r.reason); } return true; },
+    look: (): ActOutcome => { const r = spawnBounded([script, "ref-tip", a.branch], env), m = /^tip (\S+)$/m.exec(r.stdout ?? ""); return r.status !== 0 ? "unknown" : m && m[1] === tip ? "done" : "not_done"; } });
+  if (pushed.outcome !== "done") return box.failed ?? { ok: false, reason: pushed.why };
+  const { lease: _lease, ...open } = a; // the branch is at the pushed commit now, so a second leased push would read as a lost claim
+  const opened = await publish<PushPrResult>({ ...ledgerBase(led), act: "pr.open", intent: a.branch, target: a.branch,
+    check: () => hold() ?? ((): string | null => { const f = findPr(script, env, a.branch); return f?.state === "CLOSED" ? `a person closed pull request ${f.url}` : f?.state === "MERGED" ? `pull request ${f.url} was already merged; none was opened` : null; })(),
+    send: () => { const r = runPushPr(open); if (!r.ok) { box.failed = r; throw new Error(r.reason); } box.made = r; return r; },
+    look: (): ActOutcome => { const f = findPr(script, env, a.branch); if (f === undefined) return "unknown"; box.seen = f; return f?.state === "OPEN" ? "done" : "not_done"; } });
+  if (opened.outcome === "done") return opened.value ?? box.made ?? (box.seen?.state === "OPEN" ? { ok: true, url: box.seen.url, existing: true, localOk: false } : { ok: false, reason: "the pull request was opened but could not be read again" });
+  return box.failed ?? { ok: false, reason: opened.why, ...(/^a person closed pull request|was already merged/.test(opened.why) ? { class: "policy" as const } : {}) };
+}
+/** status.set through the ledger: no cheap read of a commit status, so the look cannot tell and a failed send is reported as it is. */
+export async function runReceiptStatusLedgered(a: Parameters<typeof runReceiptStatus>[0], led: PushLedger): Promise<boolean> {
+  const r = await publish<true>({ ...ledgerBase(led), act: "status.set", intent: `${a.sha}`, target: a.sha.slice(0, 12), check: led.check ?? ((): null => null), send: () => { if (!runReceiptStatus(a)) throw new Error("commit status loki/receipt not set"); return true; }, look: (): ActOutcome => "unknown" });
+  return r.outcome === "done";
+}
 /** PUSH-SCAN: the secret check every push makes on what it sends, whatever the change's risk and whatever verify recorded: verify scans on the high tier only,
  *  and a commit can gain content after it (a restored stash, a commit hook, knowledge files). The one scanner (deep.ts runSecretScan, pushScan) reads a throwaway
  *  folder written from the commits themselves, never the checkout (a finished run has put the user's branch back) and through no filter driver (git-crypt, LFS):
@@ -351,11 +392,12 @@ export async function publishResult(a: { r: RunResult; notes?: readonly string[]
     const file = join(a.runDir, "pr-body.md"), title = `${titleHead(a.r.label)}${String(pr.title ?? "").replace(TITLE_HEAD, "")}`;
     writeFileSync(file, body); if (push(["pr-ready", a.repoDir, String(pr.headRefName ?? ""), file, url, "--keep-draft", "--title", title]) !== 0) out.push("the pull request kept its earlier result");
   }
-  const st = receiptStatusOf(a.r); if (SHA_RE.test(a.headSha) && push(pushArgv({ cmd: "status", sha: a.headSha, ...st, context: "loki/receipt" })) !== 0) out.push("commit status loki/receipt not set");
+  const sent = async (act: "status.set" | "comment.post", intent: string, target: string, args: string[], look: () => ActOutcome): Promise<boolean> => (await publish<true>({ run: a.r.run_id, runDir: a.runDir, step: "result", act, intent, target, check: () => (theirs ? "a later run owns what the pull request shows" : null), send: () => { if (push(args) !== 0) throw new Error(`${act} failed`); return true; }, look, flush: fullFlush })).outcome === "done"; // the ledger: intent before, result after
+  const st = receiptStatusOf(a.r); if (SHA_RE.test(a.headSha) && !(await sent("status.set", a.headSha, a.headSha.slice(0, 12), pushArgv({ cmd: "status", sha: a.headSha, ...st, context: "loki/receipt" }), () => "unknown"))) out.push("commit status loki/receipt not set");
   if (theirs) return out;
   if (process.env["LOKI_PR_LABEL"] !== "0") { const miss = applyLokiLabel({ label: a.r.label, url, runDir: a.runDir, env: a.env, timeoutMs: prChildTimeoutMs() }); if (miss) out.push(miss); }
   const note = join(a.runDir, "status-comment.md"), ref = ((): string | null => { try { const i = JSON.parse(readFileSync(join(a.runDir, "issue.json"), "utf8")) as { repo?: unknown; number?: unknown }; return typeof i.repo === "string" && Number.isInteger(i.number) ? `${i.repo}#${i.number as number}` : null; } catch { return null; } })();
-  if (ref && existsSync(note)) { writeFileSync(note, (await import("../../util/run_outputs.ts")).issueStatusBody(a.r)); if (push(["issue-comment", "--update", ref, note]) !== 0) out.push("the issue's comment kept its earlier result"); }
+  if (ref && existsSync(note)) { writeFileSync(note, (await import("../../util/run_outputs.ts")).issueStatusBody(a.r)); const seen = (): ActOutcome => { const r = spawnBounded([sh, "issue-comment", "--update", "--find", ref, note], a.env); return r.status !== 0 ? "unknown" : /^present$/m.test(r.stdout ?? "") ? "done" : "not_done"; }; if (!(await sent("comment.post", ref, ref, ["issue-comment", "--update", ref, note], seen))) out.push("the issue's comment kept its earlier result"); }
   return out;
 }
 /** PR-BASE rule 2, the check before a pull request is opened, never skipped: the files and commits it would hold against its target must be the
@@ -465,7 +507,8 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
   const env = pushEnv(ctx.repoDir, pinnedOrigin);
   const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `refs/heads/${ctx.branch}^{commit}`]).trim(); } catch { return ""; } })();
-  const pr = runOnce({ dir: ctx.runDir, key: idempotencyKey("pr", ctx.runId, ctx.branch), keep: (r) => r.ok, post: () => runPushPr({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}), ...(cont ? { src: `refs/heads/${ctx.branch}` } : {}) }) }); // P12-36: push-pr reuses an existing PR, so a pending replay is duplicate-safe
+  let fenceNote: string | null = null; // set by stillHeld below once the claimed branch moved off this run's tip; the ledger's check reads it
+  const pr = await runPushPrLedgered({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}), ...(cont ? { src: `refs/heads/${ctx.branch}` } : {}) }, { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote, emit: (t, d) => ctx.emit(t as unknown as EventType, "pr", d) }); // the ledger records branch.push and pr.open; a resumed run looks at the remote first
   if (!pr.ok && pr.lost && claim) { im!.writeClaim(ctx.runDir, { ...claim, released: true }); } // lost: this run no longer holds it, so nothing releases or compares it later
   if (!pr.ok && pr.lost && cont) return { status: "failed", data: { claim_lost: true }, reason: `continue: ${cont.branch} changed on origin while this run worked (${/is at (\S+),/.exec(pr.reason)?.[1]?.slice(0, 12) ?? "another commit"}, this run started from ${cont.head_sha.slice(0, 12)}); nothing pushed, this run's work is on ${ctx.branch}` }; // the one deliberate stop (ADR-0007): what someone else pushed is never written over
   if (!pr.ok) return { status: "failed", data: { publish_class: pr.class ?? "other" }, reason: pr.reason + publishFallback(ctx.runDir, pushBranch, base) };
@@ -473,7 +516,6 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   if (claim && lease && /^[0-9a-f]{40,64}$/.test(pushedSha)) im!.writeClaim(ctx.runDir, { ...claim, tip: pushedSha }); // the run's own last pushed tip: the lease of its next push
   // CLAIM-FENCE side effects (ADR-0007 item 2): before each pull request side effect the claimed branch is read again; once it moved off this run's
   // tip, the run was taken over and makes no further side effect. Read-then-act narrows the window, it does not close it; every side effect is idempotent.
-  let fenceNote: string | null = null;
   const stillHeld = (): boolean => {
     if (!claim || !lease || fenceNote) return fenceNote === null;
     const r = spawnBounded([scriptPath, "ref-tip", pushBranch], env), m = /^tip ([0-9a-f]{40,64})$/m.exec(r.stdout ?? ""), gone = r.status === 0 && /^absent$/m.test(r.stdout ?? "");
@@ -489,7 +531,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const headSha = ctx.headSha ?? safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
   const notProvenOut: string[] = [];
   if (!localOk && !isGitlabOrigin(pinnedOrigin) && SHA_RE.test(headSha) && stillHeld()) { // the result as a commit status on this head, so a branch rule can require it; a later push by anyone has none
-    if (!runReceiptStatus({ repoDir: ctx.repoDir, sha: headSha, ...receiptStatusOf(result), pinnedOrigin, scriptPath, env })) notProvenOut.push("commit status loki/receipt not set"); // non-fatal: the pull request is open
+    if (!(await runReceiptStatusLedgered({ repoDir: ctx.repoDir, sha: headSha, ...receiptStatusOf(result), pinnedOrigin, scriptPath, env }, { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote }))) notProvenOut.push("commit status loki/receipt not set"); // non-fatal: the pull request is open
   }
   const commentOn = receiptCommentOn(ctx.repoDir, baseOf ?? ctx.baseSha);
   const passport = await buildPassport(ctx.runDir, process.env, { anyVerdict: true, inFlight: true }); // the run is still publishing: no run.completed yet
