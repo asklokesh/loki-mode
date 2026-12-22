@@ -87,7 +87,8 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   const issue = ISSUE.test(target);
   const bad = issue ? null : taskRefusal(target);
   if (bad) return { ok: false, error: bad };
-  if (hasDotDot(target)) return { ok: false, error: "target must not contain a .. path segment" };
+  // an issue or a workspace target names a place; in a description ".." is only what a person wrote ("import it from ../utils"), one argument that is never a path
+  if ((issue || (b.workspace !== undefined && b.workspace !== "")) && hasDotDot(target)) return { ok: false, error: "target must not contain a .. path segment" };
   let cwd = process.cwd();
   if (b.repo !== undefined && b.repo !== "") {
     if (typeof b.repo !== "string" || b.repo.includes("\0")) return { ok: false, error: "repo must be a path string" };

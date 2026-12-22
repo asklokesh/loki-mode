@@ -7,6 +7,7 @@ import { useAct } from "../lib/data";
 import { ago, day, pageOf } from "../lib/model";
 import { FilterBar, sinceOptions, type FilterSpec } from "./FilterBar";
 import { Said } from "./Shell";
+import { ownerName } from "./VerifySetup";
 
 type Act = () => Promise<string>;
 const s = (n: number): string => (n === 1 ? "" : "s");
@@ -73,7 +74,7 @@ export function People({ members, q, setQ, page, setPage, onRole, onRemove, onAd
     )}
     <Pager at={p.page} pages={p.pages} total={hit.length} go={setPage} />
     <form className="blk" onSubmit={(e) => { e.preventDefault(); if (user.trim() && !busy) void act(add); }}>
-      <h3>Add a person</h3>
+      <h2>Add a person</h2>
       <div className="fields" style={{ marginTop: 10, maxWidth: 560 }}>
         <label>Email or user name<input value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" /></label>
         <label>Role<select value={role} onChange={(e) => setRole(e.target.value)}>{ROLES.map(([r]) => <option key={r} value={r}>{r}</option>)}</select></label>
@@ -87,12 +88,14 @@ export function People({ members, q, setQ, page, setPage, onRole, onRemove, onAd
 }
 
 // ---- allowed endpoints ----
+/** The host of an address that was pasted whole; anything else as it was typed, for the server to refuse by name. */
+const hostText = (t: string): string => /^https?:\/\/([^/?#\s]+)[^\s]*$/i.exec(t.trim())?.[1] ?? t.trim();
 export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEndpoint[]; onSet: (hosts: string[]) => Promise<void> }) {
   const [host, setHost] = useState("");
   const { busy, said, act } = useAct();
   const hosts = endpoints.map((e) => e.host);
   const add: Act = async () => {
-    await onSet([...hosts, host.trim()]);
+    await onSet([...hosts, hostText(host)]);
     setHost("");
     return "Saved. Runs that start from now on are held to this list.";
   };
@@ -156,7 +159,7 @@ function TenantRow({ t, onRepo }: { t: Tenant; onRepo: ((id: string, repo: strin
   const [repo, setRepo] = useState("");
   const { busy, said, act } = useAct();
   const add: Act = async () => {
-    await onRepo!(t.id, repo.trim());
+    await onRepo!(t.id, ownerName(repo) ?? repo.trim());
     setRepo("");
     return "Added. Its work belongs to this organisation now.";
   };
@@ -187,7 +190,7 @@ export function Tenants({ tenants, onAdd, onRepo }: { tenants: readonly Tenant[]
     <div className="tw" style={{ marginTop: 10 }}><table><thead><tr><th>Organisation</th><th className="num">People</th><th>Repositories</th></tr></thead><tbody>{tenants.map((t) => <TenantRow key={t.id} t={t} onRepo={onRepo} />)}</tbody></table></div>
     {onAdd ? (
       <form className="blk" onSubmit={(e) => { e.preventDefault(); if (id && !busy) void act(add); }}>
-        <h3>Add an organisation</h3>
+        <h2>Add an organisation</h2>
         <label className="f" style={{ marginTop: 10 }}>Name<input className="inp" style={{ maxWidth: 420 }} value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme" /></label>
         {id && id !== name.trim() ? <p className="note">It is called {id} in addresses and commands.</p> : null}
         <div className="btns"><button type="submit" className="btn pri" disabled={busy || !id}>Add it</button></div>
@@ -227,7 +230,7 @@ export function Audit({ page, loading, filter, onFilter, onMore, onExport }: Aud
     )}
     {page.next_cursor ? <button type="button" className="more" disabled={loading} onClick={onMore}>{loading ? "Loading" : "Show older records"}</button> : null}
     <div className="blk">
-      <h3>Take them out</h3>
+      <h2>Save them to a file</h2>
       <p className="plain">{set ? `The file holds every record that matches the ${set} filter${s(set)} above, not only the ones on screen.` : "The file holds every record, the same rows loki audit export writes."}</p>
       <div className="btns"><button type="button" className="btn" disabled={busy} onClick={() => save("csv")}>Save as a table</button><button type="button" className="btn" disabled={busy} onClick={() => save("jsonl")}>Save as JSON lines</button></div>
       <Said said={said} />

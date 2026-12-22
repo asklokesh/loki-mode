@@ -143,7 +143,6 @@ await leg("start: free text goes as an explicit brief, never a shell string", as
   eq((await post({ target: "fix\u0000it", repo: ROOT })).status, 400, "a control character is refused");
   eq((await post({ target: "x".repeat(100001), repo: ROOT })).status, 400, "over the length limit is refused");
   eq((await post({ target: "   ", repo: ROOT })).status, 400, "an empty description is refused");
-  eq((await post({ target: "read ../secrets", repo: ROOT })).status, 400, "a .. path segment is still refused");
   eq(calls.length, n0, "the refusals spawn nothing");
   const ok = await post({ target: "fix the typo in the readme", repo: ROOT, budget: "5" });
   eq(ok.status, 200, "plain brief");
@@ -1852,6 +1851,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       return out.filter((x) => x.kind);
     };
     const b = await chromium.launch({ executablePath: browser });
+    const newer = await import("./hub-pages.ts"), standIn = newer.serveHub(dist, row); // the pages of 13.0 and every text field
     const F = `http://127.0.0.1:${fixed.port}/`, E = `http://127.0.0.1:${real.port}/`, W = `http://127.0.0.1:${busy.port}/`, S = `http://127.0.0.1:${slow.port}/`;
     const open = async (url: string, width: number, colorScheme: "light" | "dark", ready: string) => {
       const p = await b.newPage({ viewport: { width, height: width < 620 ? 812 : 900 }, colorScheme, reducedMotion: "reduce" });
@@ -1949,6 +1949,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
           ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".card.lead .verdict"], ["attempts", `${W}#work/chg-one/history`, ".tw td"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
           ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"],
+          ...newer.PAGES.map(([name, hash, ready]): [string, string, string] => [name, `${standIn.url}${hash}`, ready]),
           ["needs-goal", `${F}#needs`, ".list a.row[data-goal]"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
           for (const [name, url, ready] of at) {
@@ -1971,6 +1972,24 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         }));
         await leg("frame D14: on the same pages at both widths no text runs over other text, leaves its box or is cut with no way to read it, and nothing scrolls sideways", () => { if (crooked.length) throw new Error(`${crooked.length} faults: ${[...new Set(crooked)].slice(0, 12).join(" ;; ")}`); });
         if (bad.length) throw new Error(`${bad.length} findings: ${bad.slice(0, 12).join(" ;; ")}`);
+      });
+      // Plants (written, not run): NewWork.tsx cuts the target at the first newline; Admin.tsx sends the whole address as the endpoint; issues.ts dollarText keeps the "$".
+      await leg("fields (#814): each text field, typed into in a browser, takes what a person writes (quotes, a colon, an ellipsis, several lines, long text), sends it whole, and answers words in a name or an amount with a sentence, keeping them", async () => {
+        const wrong: string[] = [];
+        for (const f of newer.FIELDS) {
+          const p = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+          p.setDefaultTimeout(10_000);
+          try {
+            await p.goto(`${standIn.url}${f.at}`);
+            const why = await newer.tryField(p, f, standIn);
+            if (why) wrong.push(`${f.name}: ${why}`);
+          } catch (e) {
+            wrong.push(`${f.name}: ${(e as Error).message.replace(/\s+/g, " ").slice(0, 200)}`);
+          } finally {
+            await p.close();
+          }
+        }
+        if (wrong.length) throw new Error(wrong.join(" ;; "));
       });
       // Plants (run 2026-12-20 in a copy of the tree; each turned its leg red): App.tsx draws the lists in a tab with no sign-in (J1); the page looks for the token under another name
       // than openRoute keeps it (J1); Seen swallows newer_attempt (J2); ackWork sends no run id (J2).
@@ -2023,7 +2042,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.keyboard.press("Escape"); eq([await focus(), await p.evaluate(() => document.querySelectorAll(".app.nav-open").length)], ["iconbtn menubtn", 0], "closed");
         eq(await p.evaluate(() => document.querySelector('.nav a[href="#checks"] .n')?.textContent), "1 with a failing test", "the red count read from the checks route"); await p.close();
       });
-    } finally { await b.close(); fixed.stop(true); real.stop(true); busy.stop(true); slow.stop(true); }
+    } finally { await b.close(); fixed.stop(true); standIn.stop(); real.stop(true); busy.stop(true); slow.stop(true); }
   }
   worked.close?.(); process.env.HOME = was.home; if (was.tmp === undefined) delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; else process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = was.tmp; rmSync(box, { recursive: true, force: true });
 }

@@ -640,7 +640,7 @@ export const syncKnowledge = (source: string | null): Promise<{ results: unknown
 // ---- What was put where, and how it held (server routes/ship.ts, #1016; the records of this machine, so the owner's). ----
 export type ShipEnvironment = "preview" | "staging" | "production";
 export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null }
-export interface DeployChecks { health: { status: string; url: string | null; note: string }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string } }
+export interface DeployChecks { health: { status: string; url: string | null; note: string }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null } }
 /** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
 export interface ShipLine {
   id: string; kind: "deploy" | "rollback" | "yes" | "approval" | "database" | "incident"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;

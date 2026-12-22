@@ -14,6 +14,8 @@
 //   M1 moves.ts: a damaged log left out without a word (1024 route). M2 Moves.tsx: a held slice's reason dropped (1024 states).
 //   A1 endpoints.ts endpointStop: an endpoint nobody named lets the run start (1003 endpoints). A2 auth.ts: /v1/audit/records given runs:read (1003 role). A3 audit_export.ts
 //   matches: the filter not applied to the export (1003 audit). A4 recordPage: the cursor's marks not kept (1003 audit pages). A5 Org.tsx: mayAdminister always true (1003 viewer).
+//   T1 spawn.ts: ".." refused in a description again (814 server). T2 hub-pages.ts FIELDS without one field (814 every field). T3 NewWork.tsx normalizeTarget keeps the first dash
+//   (814 server, and the browser leg of control-ui.ts).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -61,10 +63,10 @@ const view = (file: string): Promise<Record<string, unknown>> => import(join(UI,
 // ---- a Hub with an owner token and organisations on ----
 const OWNER = "pages-suite-owner";
 let hubs = 0;
-const hub = (o: { loopback?: boolean; repoDir?: string } = {}) => {
+const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, unknown> } = {}) => {
   const dir = join(T, `hub-${++hubs}`);
   mkdirSync(join(dir, "repo"), { recursive: true });
-  const made = createApp({ dbPath: join(dir, "control.db"), repoDir: o.repoDir ?? join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: o.loopback ?? true, token: OWNER, tenancy: true, owner: "ana" });
+  const made = createApp({ dbPath: join(dir, "control.db"), repoDir: o.repoDir ?? join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: o.loopback ?? true, token: OWNER, tenancy: true, owner: "ana", ...o.more });
   const peer = { requestIP: () => ({ address: "127.0.0.1" }) };
   const ask = async (method: string, path: string, body?: unknown, token: string | null = OWNER) => {
     const headers: Record<string, string> = { host: "127.0.0.1", ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) };
@@ -377,6 +379,8 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
   const html = draw(DeploysView, { ...on, repos: [{ repo: "github.com/acme/shop", environments: [now, { ...now, environment: "preview", state: "held" }], history }] });
   const t = text(html);
   for (const w of ["acme/shop Production of web LIVE It answered when it was last checked. Build bbbbbbb, shipped with a VERIFIED receipt, there since 2026-12-20.", "ROLLED BACK", "The app answered 500. It went back to aaaaaaa.", "Does it answer: answered 500", "No acceptance script ran against it.", "Data: The deploy changed no data.", "Taken back by ana: prices were wrong. It went back to bbbbbbb.", "ACCEPTED", "1 of 1 acceptance script passed against it.", "Errors after it: 0 new errors in 300 seconds (2 allowed)", "signed statement: deploys/ship-1.json", "This line is not signed by this computer, so nothing relies on it.", "Preview of web ON HOLD A build is there and nobody has accepted it.", "Approvals", "Approved production data by sam."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  const over = draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-6", "deploy", { end: "held", checks: checks({ errors: { state: "watched", note: "7 new errors", new_errors: 7, allowed: 2 } }) })] }] });
+  ok(/class="st bad"[^>]*><\/span><span>Errors after it: 7 new errors/.test(over) && !/class="st bad"/.test(draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-7", "deploy", { end: "accepted", checks: checks() })] }] })), "more errors than allowed look like a pass");
   ok(t.indexOf("Taken back by ana") < t.indexOf("The app answered 500"), "the newest first");
   const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "");
   eq([say({}), say({ repos: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(",")[0], say({ err: { status: 500, message: "The control service hit an error." } })], ["Reading what was deployed", "Nothing has been deployed through Loki on this computer yet", "Deploys are read from the computer that runs this Hub", "The control service hit an error. Try again"], "the four states");
@@ -549,6 +553,53 @@ await leg("1003 viewer: a person who is no admin is shown one sentence instead o
   const viewer = { kind: "user", actor: "user:vic@acme", role: "viewer", scopes: ["runs:read", "org:read"] };
   eq([mayAdminister(viewer), mayAdminister(null), mayAdminister({ kind: "owner" }), mayAdminister({ ...viewer, scopes: ["org:admin"] })], [false, false, true, true], "who may");
   eq(text(draw(NotAdmin, { who: viewer })), "These pages are for admins. Your role here is viewer. Ask an admin of your organisation if you need them. See all work", "the sentence");
+});
+
+// ---- #814: what a person types. The fields themselves are typed into in a browser (control-ui.ts, hub-pages.ts FIELDS); here is what the server does with it ----
+await leg("814 every field: each text field of the Hub's source is in the list the browser types into, so a new one cannot be left out", async () => {
+  const { FIELDS, SAME } = await import("./hub-pages.ts");
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const dir = join(UI, "src/components");
+  const found: Record<string, number> = {};
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".tsx"))) {
+    const n = [...readFileSync(join(dir, f), "utf8").matchAll(/<(?:textarea|input)\s(?![^>]*type="(?:checkbox|radio)")/g)].length;
+    if (n) found[f] = n;
+  }
+  const listed: Record<string, Set<string>> = {};
+  for (const f of FIELDS) (listed[f.file] ??= new Set()).add(f.box);
+  const have = Object.fromEntries(Object.entries(listed).map(([f, boxes]) => [f, boxes.size + (SAME[f] ?? 0)]));
+  eq(Object.entries(have).sort(), Object.entries(found).sort(), "fields listed, and fields in the source");
+});
+await leg("814 server: a long text of several lines with quotes, a colon, an ellipsis, a list and a path is taken whole by a start, a contract, an answer, a goal and a run; a list's first dash is not read as an option", async () => {
+  const { WORDS, LINE } = await import("./hub-pages.ts");
+  const { normalizeTarget } = await view("NewWork.tsx") as any;
+  const { cleanSteerText } = await import(join(CP, "server/routes/steer.ts"));
+  const { readFileSync } = await import("node:fs");
+  const typed = normalizeTarget(WORDS);
+  ok(typed.startsWith("* Please") && typed.slice(1) === WORDS.slice(1), "only the first mark changed");
+  const argv: string[][] = [];
+  const spawnImpl = async (a: string[], _cwd: string, done: () => void) => { argv.push(a); done(); return { pid: 4242 }; };
+  // stands for the loki command of a contract's dry run: it keeps the words it was given and does nothing else
+  const bin = join(T, "loki-stub");
+  const kept = join(T, "contract-words");
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s' "$3" > '${kept}'\nexit 1\n`, { mode: 0o755 });
+  const dir = join(T, "typed");
+  mkdirSync(dir, { recursive: true });
+  Bun.spawnSync(["git", "-C", dir, "init", "-q"]);
+  const h = hub({ repoDir: dir, more: { spawnImpl, startBin: bin } });
+  for (const words of [typed, LINE, "Use ../utils: it's shorter..."]) {
+    const r = await h.ask("POST", "/v1/start", { target: words, repo: dir });
+    eq([r.status, argv.at(-1)?.slice(0, 4)], [200, [bin, "start", "--brief", words]], `a start: ${r.text.slice(0, 200)}`);
+    await h.ask("POST", "/v1/contract", { input: words, repo: dir });
+    eq(readFileSync(kept, "utf8"), words, "a contract");
+  }
+  await h.ship("src-a", "e10-q1", [{ type: "run.started", data: { origin_repo: "acme/shop" } }, { type: "stage.completed", stage: "implement", data: { exit: "spec_conflict", spec_conflict_reason: "Two formats are named.", spec_conflict_question: { summary: "Which way?", choices: ["CSV", "JSON"], decidable: true, details: "x", source: "model" } } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", not_proven: [] } }]);
+  const a = await h.ask("POST", "/v1/runs/src-a/e10-q1/answer", { answer: WORDS });
+  eq(a.status, 200, `an answer: ${a.text.slice(0, 200)}`);
+  eq(readFileSync(join(h.dir, "answers", "src-a", "e10-q1.answer.txt"), "utf8").trim(), WORDS, "the answer as it is kept");
+  for (const words of [WORDS, LINE]) eq([cleanSteerText(words).ok, cleanSteerText(words).text], [true, words], "a goal and a run take the same cleaning");
+  eq((await h.ask("POST", "/v1/orgs", { id: "north", name: `Acme "EU" & Sons: it's the north...` })).json.orgs.find((o: any) => o.id === "north").name, `Acme "EU" & Sons: it's the north...`, "a name");
+  h.close();
 });
 
 console.log(out.join("\n"));
