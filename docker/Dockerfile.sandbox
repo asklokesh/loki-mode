@@ -241,8 +241,8 @@ RUN groupadd --gid ${USER_GID} loki \
 # The labels change with every release, so they come after the layers that do not: a rebuild for a new
 # Loki (a session image must be this Loki's own) then takes the tools from the build cache.
 LABEL maintainer="Lokesh Mure"
-LABEL version="13.5.0"
-LABEL org.opencontainers.image.version="13.5.0"
+LABEL version="13.6.0"
+LABEL org.opencontainers.image.version="13.6.0"
 LABEL description="Security-hardened sandbox for Loki Mode by Autonomi"
 LABEL url="https://www.autonomi.dev/"
 LABEL org.opencontainers.image.source="https://github.com/asklokesh/loki-mode"

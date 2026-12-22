@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.6.0 - A simpler Hub: six menu entries, one box to start anything, and one page for what needs you
+
+This release went out before its full tests, which run beside the releases. The new pages were opened in a browser with made-up data, on a computer and at phone width. No real deploy, undo or new app was run from them.
+
+### What is better
+- **Six menu entries in place of the long side bar:** Needs you, Work, Repositories, Deploys, Results and Settings. Old addresses still open. [evidence: code only, not run]
+- **One box starts anything:** an idea, a GitHub issue, a repository or a goal. A pasted issue picks its repository. An idea with no repository starts a new app in a new folder. [evidence: code only, not run]
+- **Needs you is one page with one count.** It now holds paused runs and held deploys too, each with its buttons. [evidence: code only, not run]
+- **A piece of work answers four questions first:** what is done, what is left, whose turn it is and what comes next, with one main button. [evidence: code only, not run]
+- **A label never says more than the record shows.** An edited record says so and tells you not to merge. Unproven work is no longer offered for merging; the button starts it again. [evidence: code only, not run]
+- **Accept or roll back a held deploy from the page**, with a reason and your name in the signed record. Only the Hub's owner can, on the Hub's own machine. A production rollback asks you to type the environment's name. [evidence: code only, not run]
+- **Undo a run's change from its page.** You see what it would do before anything happens. [evidence: code only, not run]
+- **Results, Settings and Repositories are one page each.** Settings holds people and limits; a repository can be added from the page. [evidence: code only, not run]
+- **Long requests are no longer cut off after ten seconds**, such as copying a repository or a rollback. [evidence: code only, not run]
+- **A paused run whose process has died says so** and offers to start again. [evidence: code only, not run]
+
+### Upgrading: what changes for you
+- The side bar's repository list and its More group are gone; the six entries reach the same pages. [evidence: code only, not run]
+- Cost, model, runner and earlier attempts moved from the list rows to the page of the piece of work. [evidence: code only, not run]
+- An edited record can no longer be deleted or undone from its page. [evidence: code only, not run]
+- Agents and service logins cannot undo, accept a deploy, roll back or add a repository. [evidence: code only, not run]
+
+### Not in this release
+- Still in a terminal: making tokens, setting up the sign-in provider, connecting knowledge, adding a runner and taking a preview down. [evidence: code only, not run]
+- Pages for held queue items, checkpoints and what Loki sent. [evidence: code only, not run]
+- If you preview a new app and the Hub restarts before you press Start, its name reads as taken. Choose another name or remove the empty folder. [evidence: code only, not run]
+- "Why runs fail" may count edited or unsigned records as verified. [evidence: code only, not run]
+
+### Truth meter
+- Truth meter: not measured on this candidate (ae46b3e53); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (ae46b3e53).
+- False VERIFIED set: not run on this candidate (ae46b3e53).
+- Blind score: not run on this candidate (ae46b3e53).
+- Prediction file: yes, 4 gate(s) with their bars written as counts, committed on ae46b3e53; bars still owed for gate C1, C2, app.
+- Real runs: not run on this candidate (none recorded for v13.6.0).
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release.
+
 ## v13.5.0 - Runtime, part two: a session can run in its own box, checkpoints can leave the machine, and a wrong change no longer reads VERIFIED by testing itself
 
 This release went out before its full tests, which run beside the releases. The set of known-wrong changes ran on it first. Nothing about boxes, clusters or outside stores was run on a real container daemon, a real cluster or a real bucket: those passes are against stand-ins only.
