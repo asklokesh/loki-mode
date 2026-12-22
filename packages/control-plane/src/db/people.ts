@@ -3,12 +3,12 @@
 //
 // A session is an API token of the person's own that ends after SESSION_MS, so every rule of a token holds for it: its scopes are its role's at the
 // moment of each request, and a removed or deactivated member's stops at once.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { and, eq, inArray, isNotNull, isNull, like, lt } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, like, lt, ne, or } from "drizzle-orm";
 import { secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts";
 import type { Db } from "./migrate.ts";
-import { apiTokens, identities, memberships, ssoProviders, teamMembers, teams, users } from "./schema.ts";
+import { apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users } from "./schema.ts";
 import { createToken, removeMembership, setMembership, TenancyError, USER_ID, type CreatedToken } from "./tenancy.ts";
 
 export const SESSION_MS = 12 * 3_600_000;
@@ -32,18 +32,18 @@ function address(what: string, raw: string): string {
 
 export function getProvider(db: Db, orgId: string): Provider | null {
   const r = db.select().from(ssoProviders).where(eq(ssoProviders.orgId, orgId)).get();
-  if (!r) return null;
+  if (!r || r.baseUrl === "") return null; // settings kept for a first test (saveDraft) are no provider yet
   const roles = JSON.parse(r.groupRoles) as Record<string, unknown>;
   return { ...r, kind: r.kind === "saml" ? "saml" : "oidc", defaultRole: isGiven(r.defaultRole) ? r.defaultRole : null, groupRoles: Object.fromEntries(Object.entries(roles).filter((x): x is [string, GivenRole] => isGiven(x[1]))) };
 }
-export const providerOrgs = (db: Db): string[] => db.select({ o: ssoProviders.orgId }).from(ssoProviders).orderBy(ssoProviders.orgId).all().map((r) => r.o);
+export const providerOrgs = (db: Db): string[] => db.select({ o: ssoProviders.orgId }).from(ssoProviders).where(ne(ssoProviders.baseUrl, "")).orderBy(ssoProviders.orgId).all().map((r) => r.o);
 export const removeProvider = (db: Db, orgId: string): boolean => db.delete(ssoProviders).where(eq(ssoProviders.orgId, orgId)).returning().all().length > 0;
 
 export interface ProviderIn { kind?: unknown; issuer?: unknown; client_id?: unknown; client_secret?: unknown; sso_url?: unknown; idp_cert?: unknown; base_url?: unknown; default_role?: unknown; group_claim?: unknown; group_roles?: unknown }
-/** Checks and saves one organisation's provider. client_secret is a place (env:NAME or file:/path); a secret itself is refused, so none is stored. */
-export function setProvider(db: Db, orgId: string, b: ProviderIn, at = new Date()): Provider {
+/** Checks one organisation's provider settings and returns the row they make. client_secret is a place (env:NAME or file:/path); a secret itself is refused, so none is stored. */
+export function checkProvider(orgId: string, b: ProviderIn, at = new Date()) {
   const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
-  const kind = b.kind === "saml" ? "saml" : b.kind === "oidc" ? "oidc" : refuse("kind must be oidc or saml");
+  const kind: "oidc" | "saml" = b.kind === "saml" ? "saml" : b.kind === "oidc" ? "oidc" : refuse("kind must be oidc or saml");
   const role = b.default_role === undefined || b.default_role === null || b.default_role === "none" ? null : isGiven(b.default_role) ? b.default_role : refuse(`default_role must be one of ${GIVEN_ROLES.join(", ")}, or none`);
   const given = (b.group_roles ?? {}) as Record<string, unknown>;
   if (typeof given !== "object" || Array.isArray(given) || Object.entries(given).some(([g, r]) => !g || g.length > 200 || !isGiven(r))) refuse(`group_roles must give each group one of ${GIVEN_ROLES.join(", ")}`);
@@ -63,9 +63,120 @@ export function setProvider(db: Db, orgId: string, b: ProviderIn, at = new Date(
     if (!/^[A-Za-z0-9+/=]{200,}$/.test(cert)) refuse("idp_cert must be the identity provider's signing certificate (PEM or base64)");
     row.idpCert = cert;
   }
+  return row;
+}
+const providerFrom = (row: ReturnType<typeof checkProvider>): Provider => ({ ...row, groupRoles: JSON.parse(row.groupRoles) as Record<string, GivenRole> });
+/** Checks and saves one organisation's provider, live at once. Sign-ins that had no end by time get one: a provider now keeps the people. */
+export function setProvider(db: Db, orgId: string, b: ProviderIn, at = new Date()): Provider {
+  const row = checkProvider(orgId, b, at);
   db.insert(ssoProviders).values(row).onConflictDoUpdate({ target: ssoProviders.orgId, set: row }).run();
+  limitSessions(db, orgId, at);
   return getProvider(db, orgId)!;
 }
+
+// ---- test before live, domains, required (lane columns of migration 0040, read and written as plain SQL) ----
+const sha256 = (v: string): string => createHash("sha256").update(v).digest("hex");
+/** What a provider's settings are, as one hash: a test is good for exactly these settings and no other. */
+export function printOf(p: Provider): string {
+  const roles = Object.fromEntries(Object.entries(p.groupRoles).sort(([a], [b]) => (a < b ? -1 : 1)));
+  return sha256(JSON.stringify([p.kind, p.issuer, p.clientId, p.secretRef, p.ssoUrl, p.idpCert, p.baseUrl, p.defaultRole, p.groupClaim, roles]));
+}
+export interface Tested { at: string; by: string; ok: boolean; email: string | null; name: string | null; groups: string[]; role: string | null; error: string | null; detail: string | null; draft_sha256: string }
+interface Facts { domains: string | null; required: number | null; draft: string | null; last_test: string | null }
+const factsOf = (db: Db, orgId: string): Facts | null => (db.$client.query("select domains, required, draft, last_test from sso_providers where org_id = ?").get(orgId) as Facts | null) ?? null;
+const parsed = <T>(v: string | null | undefined): T | null => { try { return v ? JSON.parse(v) as T : null; } catch { return null; } };
+export const domainsOf = (db: Db, orgId: string): string[] => { const d = parsed<unknown>(factsOf(db, orgId)?.domains); return Array.isArray(d) ? d.filter((x): x is string => typeof x === "string") : []; };
+export const isRequired = (db: Db, orgId: string): boolean => factsOf(db, orgId)?.required === 1;
+export const draftOf = (db: Db, orgId: string): ProviderIn | null => parsed<ProviderIn>(factsOf(db, orgId)?.draft);
+export const lastTest = (db: Db, orgId: string): Tested | null => parsed<Tested>(factsOf(db, orgId)?.last_test);
+/** The provider a draft would make, or null when there is no draft. */
+export function draftProvider(db: Db, orgId: string): Provider | null {
+  const d = draftOf(db, orgId);
+  return d ? providerFrom(checkProvider(orgId, d)) : null;
+}
+/** Keeps settings to test before they go live; they are checked now, so a typing mistake shows at once. An organisation with no provider yet gets a row
+ *  whose address is empty: it holds the draft, and getProvider and providerOrgs do not count it, so nobody's sign-in changes before the test. */
+export function saveDraft(db: Db, orgId: string, b: ProviderIn): void {
+  const row = checkProvider(orgId, b);
+  db.insert(ssoProviders).values({ ...row, issuer: "", clientId: null, secretRef: null, ssoUrl: null, idpCert: null, baseUrl: "", defaultRole: null, groupRoles: "{}" }).onConflictDoNothing().run();
+  db.$client.query("update sso_providers set draft = ? where org_id = ?").run(JSON.stringify(b), orgId);
+}
+export const saveTest = (db: Db, orgId: string, t: Tested): void => { db.$client.query("update sso_providers set last_test = ? where org_id = ?").run(JSON.stringify(t), orgId); };
+const goodTest = (db: Db, orgId: string, p: Provider): boolean => { const t = lastTest(db, orgId); return !!t && t.ok && t.draft_sha256 === printOf(p); };
+/** Copies the draft live, only when the last test was good for this very draft. */
+export function turnOn(db: Db, orgId: string, at = new Date()): Provider {
+  const d = draftProvider(db, orgId);
+  if (!d) return refuse("there are no settings waiting to go live");
+  if (!goodTest(db, orgId, d)) return refuse("these settings have not passed a test sign-in; test them first, and again after any change");
+  const p = setProvider(db, orgId, draftOf(db, orgId)!, at);
+  db.$client.query("update sso_providers set draft = null where org_id = ?").run(orgId);
+  return p;
+}
+/** Lower case domains of the organisation's people; a domain belongs to one organisation. */
+export function setDomains(db: Db, orgId: string, list: unknown): string[] {
+  if (!getProvider(db, orgId)) refuse("set up the company sign-in first, then name its e-mail domains");
+  if (!Array.isArray(list) || list.length > 200) refuse("domains must be a list of e-mail domains, such as acme.com");
+  const clean = [...new Set((list as unknown[]).map((d) => (typeof d === "string" ? d.trim().toLowerCase().replace(/^@/, "") : "")))];
+  for (const d of clean) if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/.test(d)) refuse(`'${String(d).slice(0, 80)}' is not an e-mail domain; write it like acme.com`);
+  for (const r of db.$client.query("select org_id, domains from sso_providers where org_id <> ?").all(orgId) as { org_id: string; domains: string | null }[]) {
+    const held = parsed<string[]>(r.domains) ?? [], clash = clean.find((d) => held.includes(d));
+    if (clash) refuse(`${clash} already belongs to another organisation`);
+  }
+  db.$client.query("update sso_providers set domains = ? where org_id = ?").run(JSON.stringify(clean), orgId);
+  return clean;
+}
+const everyDomain = (db: Db): { org: string; domains: string[] }[] => (db.$client.query("select org_id, domains from sso_providers order by org_id").all() as { org_id: string; domains: string | null }[]).map((r) => ({ org: r.org_id, domains: parsed<string[]>(r.domains) ?? [] }));
+/** True when any organisation named a domain: then the sign-in page asks for a work e-mail. */
+export const domainsSet = (db: Db): boolean => everyDomain(db).some((r) => r.domains.length > 0);
+const startUrl = (p: Provider): string => `${p.baseUrl}/auth/login?org=${encodeURIComponent(p.orgId)}`;
+/** The sign-in an e-mail address belongs to, by its domain only; null for every other address. Nothing else of the address is read. */
+export function discover(db: Db, email: string): string | null {
+  const at = email.trim().toLowerCase().split("@"), domain = at.length === 2 ? at[1]! : "";
+  const hit = domain ? everyDomain(db).find((r) => r.domains.includes(domain)) : undefined, p = hit && getProvider(db, hit.org);
+  return p ? startUrl(p) : null;
+}
+/** The organisations that sign in through their company, with a name and where to start: what the sign-in page offers. */
+export function companies(db: Db): { org: string; name: string; url: string }[] {
+  const names = new Map(db.select({ id: orgs.id, name: orgs.name }).from(orgs).all().map((o) => [o.id, o.name]));
+  return providerOrgs(db).flatMap((org) => { const p = getProvider(db, org); return p ? [{ org, name: names.get(org) ?? org, url: startUrl(p) }] : []; });
+}
+export const orgName = (db: Db, orgId: string): string => db.select({ n: orgs.name }).from(orgs).where(eq(orgs.id, orgId)).get()?.n ?? orgId;
+
+// ---- sessions ----
+/** How a sign-in was made: sso (the provider), or invite, link, setup (the Hub's own). The name of its token says it. */
+export type How = "sso" | "invite" | "link" | "setup";
+const HUB_MADE = ["invite", "link", "setup"] as const;
+/** A sign-in of one person. The provider's keeps SESSION_MS. One the Hub made keeps it only where a provider keeps the people; with none it has no end by time, so
+ *  a person who was invited can come back, and what ends it is signing out or an admin. */
+export function openSession(db: Db, orgId: string, userId: string, how: How, at = new Date()): CreatedToken {
+  const id = randomBytes(8).toString("hex");
+  return createToken(db, { orgId, name: how === "sso" ? `signin-${id}` : `signin-${how}-${id}`, userId, ...(how === "sso" || getProvider(db, orgId) ? { expiresMs: SESSION_MS } : {}), at });
+}
+/** Gives an end to the sign-ins that had none, from now on: the organisation has a provider. */
+export function limitSessions(db: Db, orgId: string, at = new Date()): void {
+  db.update(apiTokens).set({ expiresAt: new Date(at.getTime() + SESSION_MS).toISOString() })
+    .where(and(eq(apiTokens.orgId, orgId), like(apiTokens.name, "signin-%"), isNull(apiTokens.expiresAt), isNull(apiTokens.revokedAt))).run();
+}
+/** Ends the sign-ins of one person (user), or of every person (none), and the computers they connected. How many were ended. */
+export function endSessions(db: Db, orgId: string, userId?: string, at = new Date()): number {
+  const mine = [eq(apiTokens.orgId, orgId), isNull(apiTokens.revokedAt), or(like(apiTokens.name, "signin-%"), like(apiTokens.name, "computer-%"))!, ...(userId ? [eq(apiTokens.userId, userId)] : [])];
+  return db.update(apiTokens).set({ revokedAt: at.toISOString() }).where(and(...mine)).returning().all().length;
+}
+/** Why this organisation may not require its provider now, or null. */
+export function requireRefusal(db: Db, orgId: string): string | null {
+  const p = getProvider(db, orgId);
+  if (!p) return "this organisation has no live company sign-in";
+  return goodTest(db, orgId, p) ? null : "test the company sign-in first: a good test of the settings that are live is needed before everyone is held to it";
+}
+/** Turns required on or off. On: ends every sign-in not made by the provider. Returns how many ended. */
+export function setRequired(db: Db, orgId: string, on: boolean, at = new Date()): number {
+  if (on) { const no = requireRefusal(db, orgId); if (no) refuse(no); }
+  else if (!getProvider(db, orgId)) return 0;
+  db.$client.query("update sso_providers set required = ? where org_id = ?").run(on ? 1 : 0, orgId);
+  if (!on) return 0;
+  return db.update(apiTokens).set({ revokedAt: at.toISOString() }).where(and(eq(apiTokens.orgId, orgId), isNull(apiTokens.revokedAt), or(...HUB_MADE.map((h) => like(apiTokens.name, `signin-${h}-%`)))!)).returning().all().length;
+}
+
 /** Why a setting may not name this place for a secret, or null. A variable must read as a secret by its name: that is how Loki keeps it from the model
  *  sessions of runs this Hub starts, which inherit its environment (credential_env.ts). */
 export function secretPlaceRefusal(ref: string): string | null {

@@ -626,13 +626,14 @@ await leg("a running run, loki outcomes and loki stats reach the Hub with the fi
     eq([given.LOKI_CONTROL_TOKEN, JSON.stringify(given).includes(tok), (cred.credentialStorePaths(henv) as string[]).some((p) => tokFile.startsWith(`${p}/`))], [undefined, false, true], "the session's environment, and the paths it may not read");
   } finally { for (const k of Object.keys(process.env)) if (!(k in was)) delete process.env[k]; Object.assign(process.env, was); }
 });
-await leg("a sign-in link holds no token, opens the asked page once, and is refused the second time, when changed, and when old", async () => {
+await leg("a sign-in link holds no token, hands the browser a sign-in of its own (never the Hub's token) and opens the asked page once, and is sent to the sign-in page the second time, when changed, and when old", async () => {
   const tok = readFileSync(tokFile, "utf8").trim(), link = control.signInLink(`${bound.url}/#/runs/a/b`, henv) as string;
   ok(link.startsWith(`${bound.url}/open/`) && !link.includes(tok), `link ${link}`);
-  const one = await fetch(link), page = await one.text();
-  ok(one.status === 200 && page.includes(tok) && page.includes('location.replace("/#/runs/a/b")') && one.headers.get("cache-control") === "no-store", `first use ${one.status} ${page.slice(0, 200)}`);
-  const two = await fetch(link), was = auth.openLink(bound.url, tok, "", Date.now() - 700_000), odd = control.signInLink(`${bound.url}/`, henv).replace(/.$/, (x: string) => (x === "0" ? "1" : "0"));
-  eq([two.status, (await two.text()).includes(tok), (await fetch(was)).status, (await fetch(odd)).status], [403, false, 403, 403], "used, old, changed");
+  const one = await fetch(link), page = await one.text(), lkb = /lkb_[0-9a-f]{12}\.[A-Za-z0-9_-]{43}/.exec(page)?.[0] ?? "";
+  ok(one.status === 200 && !page.includes(tok) && lkb && page.includes("localStorage.setItem") && !page.includes('sessionStorage.setItem') && page.includes('location.replace("/#/runs/a/b")') && one.headers.get("cache-control") === "no-store", `first use ${one.status} ${page.slice(0, 200)}`);
+  const manual = (u: string) => fetch(u, { redirect: "manual" }), two = await manual(link), was = auth.openLink(bound.url, tok, "", Date.now() - 700_000), odd = control.signInLink(`${bound.url}/`, henv).replace(/.$/, (x: string) => (x === "0" ? "1" : "0"));
+  eq([two.status, two.headers.get("location")?.startsWith("/#signin?why=link_used"), (await two.text()).includes(tok), (await manual(was)).status, (await manual(odd)).status], [302, true, false, 302, 302], "used, old, changed");
+  eq([(await fetch(`${bound.url}/v1/runs`, { headers: { authorization: `Bearer ${lkb}` } })).status, (await fetch(`${bound.url}/v1/runs`, { headers: { authorization: `Bearer ${lkb}` } })).status], [200, 200], "the browser's own sign-in reads the Hub, again and again (a second tab reads the same one)");
   eq(control.signInLink("http://127.0.0.1:9/", henv), "http://127.0.0.1:9/", "another address is left as it is");
 });
 await leg("the browser is started on a page only the person can read, never on the sign-in link, and the page is gone once used", async () => {
@@ -642,7 +643,7 @@ await leg("the browser is started on a page only the person can read, never on t
   // plant: openBrowser gives the link to the opener, as before
   const file = new URL(shown[0]![1]!), [page] = pages(), link = /replace\("([^"]+)"\)/.exec(readFileSync(file, "utf8"))![1]!;
   eq([shown[0]![0], file.protocol, pages().length, page === old, (statSync(file).mode & 0o777).toString(8), shown.flat().some((x) => x.includes("/open/") || x.includes(link.split(".").at(-1)!.split("?")[0]!))], ["open", "file:", 1, false, "600", false], "argument, one page (the old one removed), its mode, and no link in the arguments");
-  eq([(await fetch(link)).status, pages(), (await fetch(link)).status], [200, [], 403], "the page leads to the link, once");
+  eq([(await fetch(link)).status, pages(), (await fetch(link, { redirect: "manual" })).status], [200, [], 302], "the page leads to the link, once");
   eq([control.openBrowser("http://127.0.0.1:9/", henv, mac), shown[1]], [true, ["open", "http://127.0.0.1:9/"]], "another address is opened as it is");
   eq([control.openBrowser(`${bound.url}/`, henv, { ...mac, spawnImpl: () => { throw new Error("no opener"); } }), pages()], [false, []], "an opener that fails leaves no page");
 });
@@ -844,6 +845,113 @@ await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fr
     if (n >= 0) eq(o.sqlite.query("select id from sources").all(), [{ id: "old" }], `${name}: old rows kept`);
     o.sqlite.close();
   }
+});
+
+// ---- the door (routes/door.ts, auth.ts lkb_, peer.ts): a browser of this machine signs in without the Hub's token; a new one asks a person; the second app other machines reach takes neither ----
+// Plants (each restored): auth.ts openRoute hands the owner token again (the owner-token leg); browserLive without the loopback check (the non-loopback leg); routes/door.ts GET /v1/open/asks
+// with no actor test (the scoped leg); settle() leaves the token in the ask (the once leg); app.ts far app without ownerOff (the far leg); hostGuard allowing any Host (the host leg).
+const door = (o: { peer?: unknown; screen?: boolean } = {}) => {
+  const dir = join(T, `door-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  const now = { peer: o.peer ?? { ok: true, pid: 1, program: "Firefox" } }, seam = { peer: async () => now.peer as never, screen: { possible: async () => !!o.screen, ask: () => null } };
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, token: OWNER, owner: "me", tenancy: true, shareFile: join(dir, "share.json"), door: seam });
+  return { t, dir, now };
+};
+const hit = async (t: App, method: string, path: string, o: { tok?: string; body?: unknown; headers?: Record<string, string>; peer?: string; host?: string } = {}) => {
+  const headers: Record<string, string> = { host: o.host ?? "127.0.0.1:47821", ...(o.headers ?? {}) };
+  if (o.tok !== undefined) headers.authorization = `Bearer ${o.tok}`;
+  if (o.body !== undefined) headers["content-type"] = "application/json";
+  const r = await t.app.fetch(new Request(`http://${headers.host}${path}`, { method, headers, body: o.body === undefined ? undefined : JSON.stringify(o.body), redirect: "manual" }), { port: 47821, requestIP: () => ({ address: o.peer ?? "127.0.0.1", port: 50123 }) } as never);
+  const text = await r.text(); let json: unknown = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: r.status, text, json: json as Record<string, any>, headers: r.headers };
+};
+const LKB = /lkb_[0-9a-f]{12}\.[A-Za-z0-9_-]{43}/;
+await leg("a link signs a browser in with a sign-in of its own, which every tab reads and which a restart keeps; the Hub's token is in no page", async () => {
+  const { t, dir } = door(), link = new URL(auth.openLink("http://127.0.0.1:47821", OWNER, "work"));
+  const one = await hit(t, "GET", link.pathname + link.search), lkb = LKB.exec(one.text)?.[0] ?? "";
+  ok(one.status === 200 && lkb && one.text.includes("localStorage.setItem") && !one.text.includes(OWNER) && !one.text.includes("sessionStorage.setItem"), `page ${one.status} ${one.text.slice(0, 160)}`);
+  eq([(await hit(t, "GET", link.pathname + link.search)).status, (await hit(t, "GET", "/")).text.includes(OWNER), (await hit(t, "GET", "/auth/door")).text.includes(OWNER)], [302, false, false], "the second use goes to the sign-in page; no page names the token");
+  eq([(await hit(t, "GET", "/v1/whoami", { tok: lkb })).status, (await hit(t, "GET", "/v1/whoami", { tok: lkb })).status], [200, 200], "a second tab reads the same sign-in");
+  eq((await hit(t, "GET", "/v1/whoami", { tok: lkb, peer: "10.1.2.3" })).status, 401, "a sign-in made on this machine is refused from a non-loopback peer");
+  const again = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, token: OWNER, owner: "me", tenancy: true });
+  eq((await hit(again, "GET", "/v1/whoami", { tok: lkb })).status, 200, "after a restart (a new app on the same store) it still signs in");
+  const used = await hit(again, "GET", link.pathname + link.search); eq([used.status, LKB.test(used.text)], [302, false], "and the used link is still used");
+  eq([one.headers.get("x-frame-options"), (await hit(t, "GET", "/")).headers.get("x-frame-options")], ["DENY", "DENY"], "no other page may hold these in a frame");
+  eq([(await hit(t, "GET", "/v1/whoami", { tok: lkb.slice(0, -1) + (lkb.endsWith("A") ? "B" : "A") })).status, (await hit(t, "GET", "/some/page?x=1", { host: "localhost:47821" })).headers.get("location")], [401, "http://127.0.0.1:47821/some/page?x=1"], "a changed sign-in is refused; localhost goes to the recorded address");
+});
+await leg("an ask: each refusal has its code, an allowed ask gives its token once and only with the secret, one browser waits at a time and may ask again", async () => {
+  const { t, now } = door(), ask = (extra: Record<string, string> = {}, body: unknown = { kind: "browser", name: "Firefox on Mac" }) => hit(t, "POST", "/open/ask", { body, headers: extra });
+  const mk2 = async () => LKB.exec((await hit(t, "GET", `/open/${new URL(auth.openLink("http://127.0.0.1:47821", OWNER)).pathname.slice(6)}`)).text)![0];
+  const lkb = await mk2();
+  for (const code of ["not_this_machine", "other_user", "from_a_run", "driven"]) { const d = door({ peer: { ok: false, code } }); const r = await hit(d.t, "POST", "/open/ask", { body: { kind: "browser", name: "x" } }); eq([r.status, r.json.code], [403, code], `refused ${code}`); }
+  for (const h of [{ "x-forwarded-for": "1.2.3.4" }, { via: "1.1 proxy" }, { "sec-fetch-site": "cross-site" }, { origin: "http://evil.example" }]) eq((await ask(h)).status, 403, `refused ${Object.keys(h)[0]}`);
+  eq([(await hit(t, "POST", "/open/ask", { body: { kind: "browser" }, host: "127.0.0.1:9" })).status, (await hit(t, "POST", "/open/ask", { headers: { "content-type": "text/plain" } })).status], [403, 403], "another port in Host, not JSON");
+  const lost = await ask(), a = await ask({ origin: "http://127.0.0.1:47821", "sec-fetch-site": "same-origin" });
+  eq([lost.status, (await hit(t, "GET", `/open/ask/${lost.json.id}`, { headers: { "x-ask-secret": lost.json.secret } })).json.state], [200, "ended"], "the same browser asking again takes the place of its own question");
+  ok(a.status === 200 && /^[A-Z2-9]{3}-[A-Z2-9]{3}$/.test(a.json.code) && a.json.secret, `ask ${a.status} ${a.text}`);
+  now.peer = { ok: true, pid: 2, program: "Safari" }; const other = await ask(); eq([other.status, other.json.code], [409, "ask_waiting"], "another program waits its turn"); now.peer = { ok: true, pid: 1, program: "Firefox" };
+  eq((await hit(t, "GET", "/v1/open/asks", { tok: lkb })).json.asks.map((x: { id: string; program: string }) => [x.id, x.program]), [[a.json.id, "Firefox"]], "the signed-in tab sees it, with the program's name");
+  eq([(await hit(t, "GET", `/open/ask/${a.json.id}`, { headers: { "x-ask-secret": a.json.secret } })).json.state, (await hit(t, "GET", `/open/ask/${a.json.id}`, { headers: { "x-ask-secret": "wrong" } })).status], ["waiting", 403], "waiting; a wrong secret");
+  eq((await hit(t, "POST", `/v1/open/asks/${a.json.id}`, { tok: lkb, body: { allow: true } })).status, 200, "allow");
+  const got = await hit(t, "GET", `/open/ask/${a.json.id}`, { headers: { "x-ask-secret": a.json.secret } }), again = await hit(t, "GET", `/open/ask/${a.json.id}`, { headers: { "x-ask-secret": a.json.secret } });
+  ok(got.json.state === "allowed" && LKB.test(got.json.token) && !got.text.includes(OWNER), `token ${got.text}`);
+  eq([(await hit(t, "GET", "/v1/whoami", { tok: got.json.token })).status, again.json.state, again.json.token], [200, "ended", undefined], "the new browser reads the Hub; the token is handed once");
+  const b = await ask(); eq((await hit(t, "POST", `/v1/open/asks/${b.json.id}`, { tok: lkb, body: { allow: false } })).status, 200, "refuse");
+  eq((await hit(t, "GET", `/open/ask/${b.json.id}`, { headers: { "x-ask-secret": b.json.secret } })).json.state, "refused", "refused is said to the asker");
+  const c = await ask(), end = (secret: string) => hit(t, "DELETE", `/open/ask/${c.json.id}`, { headers: { "x-ask-secret": secret } }), waits = async () => (await hit(t, "GET", "/v1/open/asks", { tok: lkb })).json.asks.length;
+  await end("wrong"); const kept = await waits(); await end(c.json.secret); eq([kept, await waits()], [1, 0], "Cancel ends the question, with its secret only");
+  eq([(await hit(t, "POST", "/open/ask", { body: { kind: "computer", name: "x" } })).status, (await hit(t, "GET", "/v1/open/asks", { tok: lkb })).json.asks.length], [403, 0], "a computer does not ask the Hub of one computer");
+});
+await leg("who asks: an agent's session above the program, a browser a program drives and a program that is no browser are refused; a person's browser is not", async () => {
+  const peer = await import(join(ROOT, "packages/control-plane/src/server/peer.ts"));
+  // pid: [parent, program, command, environment]
+  const at = (tree: Record<number, [number, string, string, string?]>) => ({ env: async (p: number) => tree[p]?.[3] ?? "", parent: async (p: number) => tree[p]?.[0] ?? 0, program: async (p: number) => tree[p]?.[1] ?? "A program", command: async (p: number) => tree[p]?.[2] ?? "" });
+  const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", says = (tree: Record<number, [number, string, string, string?]>) => peer.notAPerson(9, at(tree));
+  eq(await says({ 9: [8, "Google Chrome", `${chrome} Helper --type=utility`], 8: [1, "Google Chrome", chrome] }), null, "a person's browser");
+  eq(await says({ 9: [8, "Safari", "/System/Library/com.apple.WebKit.Networking"], 8: [1, "Safari", "Safari"] }), null, "Safari's network service");
+  eq(await says({ 9: [8, "Google Chrome", chrome], 8: [7, "zsh", "-zsh"], 7: [1, "claude", "claude --print"] }), "from_a_run", "a browser an agent's session opened");
+  eq(await says({ 9: [8, "curl", "curl http://127.0.0.1"], 8: [1, "node", "node /opt/bin/opencode run"] }), "from_a_run", "a script that is an agent");
+  eq(await says({ 9: [8, "firefox", "firefox"], 8: [1, "bash", "bash x.sh", "A=1 LOKI_RUN_TOKEN=x"] }), "from_a_run", "the environment of a run");
+  for (const [w, cmd] of [["no window", `${chrome} --headless=new`], ["remote control", `${chrome} --remote-debugging-port=9222`], ["a pipe", `${chrome} --remote-debugging-pipe`], ["Firefox", "firefox -marionette"]] as const) eq(await says({ 9: [8, "Google Chrome", `${chrome} Helper`], 8: [1, "Google Chrome", cmd] }), "driven", w);
+  for (const p of ["curl", "python3.12", "node", "wget"]) eq(await says({ 9: [1, p, p] }), "driven", `${p}, with nothing above it`);
+  eq([peer.programName("/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"), peer.programName(`${chrome} Helper`)], ["Safari", "Google Chrome"], "the name in the question");
+});
+await leg("no agent credential, run token or API token answers an ask or touches the network switch", async () => {
+  const { t } = door(), db = t.db, ids = tenants(db), agent = (await import(join(ROOT, "loki-ts/src/util/agent_identity.ts"))).mintAgentToken(ten.ownerTokenSha256(OWNER), { v: 1, run: "r1", session: "s1", role: "builder", for: "ann", exp: Math.floor(Date.now() / 1000) + 600 });
+  const run = ten.mintRunToken(OWNER, "item-1", new Date(Date.now() + 600_000));
+  for (const [who, tok] of [["lka_", agent], ["run token", run], ["lkt_ service", ids.svc.token], ["lkt_ person", ids.ada.token]] as const) {
+    const rs = [(await hit(t, "GET", "/v1/open/asks", { tok })).status, (await hit(t, "POST", "/v1/open/asks/x", { tok, body: { allow: true } })).status, (await hit(t, "GET", "/v1/share", { tok })).status, (await hit(t, "PUT", "/v1/share", { tok, body: { on: true } })).status, (await hit(t, "POST", "/v1/sessions", { tok })).status];
+    ok(rs.every((x) => x === 401 || x === 403), `${who}: ${rs}`);
+  }
+  eq((await hit(t, "GET", "/v1/share", { tok: OWNER })).status, 200, "the owner reads it");
+});
+await leg("the network app takes neither the Hub's token nor a browser's sign-in, and answers only a Host that names this machine; a computer asks and a person lets it in", async () => {
+  const { t, dir } = door(), link = new URL(auth.openLink("http://127.0.0.1:47821", OWNER)), lkb = LKB.exec((await hit(t, "GET", link.pathname)).text)![0];
+  const ids = tenants(t.db), audits = () => t.db.$client.query("select id from actions where kind = 'open.ask'").all();
+  const far = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: false, token: OWNER, owner: "me", tenancy: true, far: { names: ["hub.example.com"], public_url: null, shared: { db: t.db, sqlite: t.db.$client } } });
+  const f = (m: string, p: string, o: Parameters<typeof hit>[3] = {}) => hit(far, m, p, { host: "hub.example.com:47822", peer: "10.1.2.3", ...o });
+  eq([(await f("GET", "/v1/whoami", { tok: OWNER })).status, (await f("GET", "/v1/whoami", { tok: lkb, peer: "127.0.0.1" })).status, (await f("GET", "/v1/whoami", { tok: ids.ada.token })).status], [401, 401, 200], "owner token, a browser's sign-in, a person");
+  eq([(await f("GET", "/v1/whoami", { tok: ids.ada.token, host: "evil.example" })).status, (await f("GET", "/auth/door", { host: "10.9.9.9" })).status, (await f("GET", "/auth/door")).json.shared], [403, 403, true], "an unknown Host is refused");
+  eq([(await f("GET", `/open/${new URL(auth.openLink("http://x", OWNER)).pathname.slice(6)}`)).status === 302, (await f("POST", "/open/ask", { body: { kind: "browser", name: "x" } })).json.code, (await f("GET", "/v1/share", { tok: ids.ada.token })).status], [false, "not_this_machine", 403], "no link, no browser ask, no share switch here");
+  const a = await f("POST", "/open/ask", { body: { kind: "computer", name: "Ann's laptop" } });
+  eq([a.status, (await f("GET", "/v1/open/asks", { tok: ids.ada.token })).json.asks.length], [200, 1], "a computer asks; a signed-in person sees it");
+  const two = await f("POST", "/open/ask", { body: { kind: "computer", name: "Bo's laptop" } }); eq([two.status, two.json.code !== a.json.code, (await f("GET", "/auth/door")).json.setup, audits().length], [200, true, false, 0], "a second computer waits beside it; no set-up is offered here; a question from the network fills no audit log");
+  eq([(await f("GET", "/v1/open/asks", { tok: ids.svc.token })).status, (await f("POST", `/v1/open/asks/${a.json.id}`, { tok: ids.ada.token, body: { allow: true } })).status], [403, 200], "a service token may not answer; a person may");
+  const got = await f("GET", `/open/ask/${a.json.id}`, { headers: { "x-ask-secret": a.json.secret } });
+  ok(got.json.state === "allowed" && /^lkt_/.test(got.json.token), `computer token ${got.text}`);
+  eq([(await f("GET", "/v1/whoami", { tok: got.json.token })).status, (await f("GET", "/v1/sessions", { tok: ids.ada.token })).json.sessions.some((x: { kind: string }) => x.kind === "computer")], [200, true], "the computer acts as the person, and the list shows it");
+});
+await leg("sessions: the owner's browsers are listed, one ends, and DELETE /v1/sessions ends every one, the current too; a person ends their own sign-ins only", async () => {
+  const { t } = door(), mint = async () => LKB.exec((await hit(t, "GET", new URL(auth.openLink("http://127.0.0.1:47821", OWNER)).pathname)).text)![0], a = await mint(), b = await mint();
+  const list = await hit(t, "GET", "/v1/sessions", { tok: a }), ids = (list.json.sessions as { id: string; current: boolean; kind: string; how: string }[]);
+  eq([ids.length, ids.filter((x) => x.current).length, ids.every((x) => x.kind === "browser" && x.how === "link")], [2, 1, true], "two browsers, one current");
+  const actorOf = (tok: string) => ({ kind: "owner", browser: tok.slice(4, 16) }) as never; eq([auth.browserEnded(t.db, actorOf(b)), auth.browserEnded(t.db, null), auth.browserEnded(t.db, { kind: "owner" } as never)], [false, false, false], "nothing ended yet");
+  eq([(await hit(t, "DELETE", `/v1/sessions/${ids.find((x) => !x.current)!.id}`, { tok: a })).status, (await hit(t, "GET", "/v1/whoami", { tok: b })).status, (await hit(t, "GET", "/v1/whoami", { tok: a })).status], [200, 401, 200], "one ends");
+  eq([auth.browserEnded(t.db, actorOf(b)), auth.browserEnded(t.db, actorOf(a))], [true, false], "an open stream of the ended browser ends too");
+  eq([(await hit(t, "DELETE", "/v1/sessions", { tok: a })).status, (await hit(t, "GET", "/v1/whoami", { tok: a })).status], [200, 401], "all end, the current one too");
+  const moved = await hit(t, "POST", "/v1/sessions", { tok: OWNER }), tab = (moved.json as { token: string }).token;
+  eq([moved.status, LKB.test(tab), (await hit(t, "POST", "/v1/sessions", { tok: tab })).status, (await hit(t, "POST", "/v1/sessions", { tok: OWNER, peer: "10.1.2.3" })).status], [200, true, 403, 403], "a tab holding the Hub's token moves to its own sign-in; nothing else does");
+  const ids2 = tenants(t.db), other = ten.createToken(t.db, { orgId: "acme", name: "signin-extra", userId: "alice" }).token;
+  eq([(await hit(t, "GET", "/v1/sessions", { tok: other })).json.sessions.length, (await hit(t, "DELETE", "/v1/sessions", { tok: other })).json.ended, (await hit(t, "GET", "/v1/whoami", { tok: ids2.alice.token })).status], [1, 1, 200], "a person ends their own sign-ins only (an API token they made stays)");
 });
 
 t.close();

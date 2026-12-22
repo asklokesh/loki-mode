@@ -85,18 +85,46 @@ const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_C
 
 const TOKEN_KEY = "loki-control-token";
 
-/** Token for the Authorization header. A `#token=` URL fragment is taken once, stored in sessionStorage and stripped from the address bar. */
+/** The sign-in of this browser: kept in localStorage, so every tab and window of the browser (and a restart of it) holds the same one. A `#token=` fragment (the token field of the
+ *  sign-in page) is taken once, kept and stripped from the address bar. A tab that still holds a token in sessionStorage from an older Hub keeps working with it until
+ *  moveToken has swapped it for a sign-in of this browser. */
 export function authToken(): string | null {
   try {
     const m = /[#&]token=([^&]+)/.exec(globalThis.location?.hash ?? "");
     if (m?.[1]) {
-      sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(m[1]));
+      localStorage.setItem(TOKEN_KEY, decodeURIComponent(m[1]));
       globalThis.history?.replaceState(null, "", globalThis.location.pathname + globalThis.location.search);
     }
-    return sessionStorage.getItem(TOKEN_KEY);
+    return localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY);
   } catch {
     return null;
   }
+}
+/** Keep a sign-in for this browser (every tab reads it). */
+export function keepToken(token: string): void { try { localStorage.setItem(TOKEN_KEY, token); sessionStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked: this tab cannot keep a sign-in */ } }
+/** Another tab of this browser signed in or out: this one follows, so all of them show the same. */
+export function followSignIn(): () => void {
+  const on = (e: StorageEvent): void => { if (e.key === TOKEN_KEY && !e.oldValue !== !e.newValue) globalThis.location.reload(); };
+  globalThis.addEventListener("storage", on);
+  return () => globalThis.removeEventListener("storage", on);
+}
+/** Forget the sign-in of this browser. */
+export function dropToken(): void { try { localStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked */ } }
+/** A tab that holds a token in sessionStorage (opened by an older link) trades it, once, for a sign-in of this browser: POST /v1/sessions, kept in localStorage, sessionStorage cleared.
+ *  Any failure leaves the old token in place, so the tab keeps working. */
+let moving = false;
+export async function moveToken(): Promise<void> {
+  let old: string | null = null;
+  try { old = sessionStorage.getItem(TOKEN_KEY); } catch { return; }
+  if (!old || moving) return;
+  try { if (localStorage.getItem(TOKEN_KEY)) { sessionStorage.removeItem(TOKEN_KEY); return; } } catch { return; }
+  moving = true;
+  try {
+    const res = await fetch(`${base()}/v1/sessions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${old}` }, body: "{}" });
+    const j = res.ok ? ((await res.json().catch(() => ({}))) as { token?: unknown }) : {};
+    if (typeof j.token === "string" && j.token) keepToken(j.token);
+  } catch { /* no answer: the old token stays, and the next load tries again */ }
+  finally { moving = false; }
 }
 
 const authHeaders = (extra: Record<string, string> = {}): Record<string, string> => {
@@ -149,8 +177,8 @@ export async function explainHttp(status: number, serverMessage?: string, code?:
     } catch { /* health unreachable: fall through to the generic sentence */ }
     return `The control service could not find this request${serverMessage ? ` (${serverMessage})` : ""}. Reload this page and try again; if it keeps happening, restart it with \`loki control serve\`.`;
   }
-  if (status === 401) return "This page is not signed in. Run `loki dashboard` in a terminal.";
-  if (status === 403) return "The control service refused this request. Open it from the machine that runs the service.";
+  if (status === 401) return "Your sign-in ended. Sign in again.";
+  if (status === 403) return "You do not have the rights for this. Ask an admin of this Hub.";
   if (status >= 500) return "The control service hit an error. Try again, and check the terminal running `loki control serve` if it keeps happening.";
   return "The control service could not complete this request. Reload this page and try again.";
 }
@@ -215,6 +243,7 @@ export function watchRuns(onChange: () => void, retryMs = 3000, health: { onDown
         // lane E1: with tenancy on, an API token without the machine scope gets a 403 the tenancy guard writes (code scope_*). The service is up; this
         // token may not follow the stream. Stop asking, and never report the service down. (Tenancy off sends no such code, so nothing changes there.)
         if (res.status === 403 && /^scope_/.test(String(((await res.clone().json().catch(() => ({}))) as { code?: unknown }).code ?? ""))) return;
+        if (res.status === 401) { onChange(); return; } // this sign-in ended (here or from another browser): the read says so and the sign-in page shows
         if (!res.ok) miss();
         if (res.ok && res.body) {
           misses = 0;
@@ -368,15 +397,104 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
     return { status: res.status, body: await res.json().catch(() => null) };
   } catch { return { status: 0, body: null }; }
 }
+/** Does the Hub take this token? Read with the token itself, so a typo is told before anything is kept. */
+export async function tokenWorks(token: string): Promise<boolean | "restarting"> {
+  try {
+    const res = await fetch(`${base()}/v1/whoami`, { headers: { authorization: `Bearer ${token}` } });
+    return isRestarting(res.status) ? "restarting" : res.ok;
+  } catch { return "restarting"; }
+}
 /** Who is signed in and their own choices: GET /v1/me. name is the person's name, or "Local owner" for the Hub's own token. */
 export interface Viewer { name: string; kind: "owner" | "user" | "service"; role: string; org: string | null; /** what the organisation is called */ org_name?: string | null; density: "comfortable" | "compact"; theme: "system" | "light" | "dark" }
 export const getMe = (): Promise<Viewer> => get<Viewer>("/v1/me");
 export const putMe = (c: Partial<Pick<Viewer, "density" | "theme">>): Promise<Pick<Viewer, "density" | "theme">> => sendJson("PUT", "/v1/me", c);
-/** Ends this sign-in on the server and in this tab. The Hub's own token is not a sign-in: the server refuses it. */
+/** Ends this sign-in on the server and in this browser (every tab of it), then draws the sign-in page. A Hub that cannot be reached does not keep a person signed in. */
 export async function signOut(): Promise<void> {
-  await sendJson("DELETE", "/v1/session", {});
-  try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked */ }
+  const id = await currentSessionId();
+  if (id) await sendJson("DELETE", `/v1/sessions/${encodeURIComponent(id)}`, {}).catch(() => undefined);
+  dropToken();
+  location.hash = "#signin";
   location.reload();
+}
+/** The id of the sign-in this tab uses: the server marks it current in its list; a browser sign-in (lkb_<id>.<secret>) also carries it in its name. */
+async function currentSessionId(): Promise<string | null> {
+  try {
+    const list = await get<{ sessions: { id: string; current: boolean }[] }>("/v1/sessions");
+    const own = list.sessions.find((x) => x.current);
+    if (own) return own.id;
+  } catch { /* an older Hub: no list */ }
+  return /^lkb_([0-9a-f]+)\./.exec(authToken() ?? "")?.[1] ?? null;
+}
+/** A sign-in made in this browser (not the Hub's own token): the owner's "Sign out" is offered for it too. */
+export const hasBrowserSignIn = (): boolean => (authToken() ?? "").startsWith("lkb_");
+// ---- The door: how a person gets in. These routes answer before any sign-in, so they are called without a token (a stale one must not decide the answer). ----
+/** GET /auth/door: what this Hub offers a person who is not signed in. here: the page is open on the Hub's own computer. ways: how a new browser may be allowed (a window on the
+ *  computer, or a tab where the Hub is already open). setup: nobody has set the Hub up yet. company: the company sign-ins; discover: it can find one from a work e-mail address. */
+export interface Door { here: boolean; ways: ("tab" | "screen")[]; setup: boolean; shared: boolean; company: { org: string; name: string; url: string }[]; discover: boolean; hub: string | null }
+/** An older Hub has no door: the address says whether this is its own computer, and the token field is the way in. */
+export const noDoor = (): Door => ({ here: /^(127\.|localhost$|\[::1\]$)/.test(globalThis.location?.hostname ?? ""), ways: [], setup: false, shared: false, company: [], discover: false, hub: null });
+/** Reads a public route: the answer's status and JSON body; status 0 when there was no answer at all. */
+async function publicCall(method: "GET" | "POST", path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown> }> {
+  try {
+    const res = await fetch(`${base()}${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+  } catch { return { status: 0, body: {} }; }
+}
+/** No answer, a bad gateway or an unavailable service: the Hub is starting again, which is never a reason to sign anybody out. */
+export const isRestarting = (status: number): boolean => status === 0 || status === 502 || status === 503;
+export async function getDoor(): Promise<Door | "restarting"> {
+  const r = await publicCall("GET", "/auth/door");
+  if (isRestarting(r.status)) return "restarting";
+  return r.status === 200 ? (r.body as unknown as Door) : noDoor();
+}
+/** Ask for the company sign-in of a work e-mail address: its address, or null when none is set up for it. */
+export async function discoverCompany(email: string): Promise<string | null> {
+  const r = await publicCall("POST", "/auth/discover", { email });
+  return typeof r.body.url === "string" ? r.body.url : null;
+}
+/** A request to open this Hub from this browser (kind browser) or from a terminal's program (kind computer). */
+export interface OpenAsk { id: string; code: string; secret: string; expires_at: string; ways: ("tab" | "screen")[] }
+/** Why the Hub refused to ask at all, or that another request is still waiting. */
+export type AskRefusal = "not_this_machine" | "other_user" | "from_a_run" | "driven" | "ask_waiting" | "other";
+export async function askToOpen(kind: "browser" | "computer", name: string): Promise<{ ask: OpenAsk } | { refused: AskRefusal } | { restarting: true }> {
+  const r = await publicCall("POST", "/open/ask", { kind, name });
+  if (isRestarting(r.status)) return { restarting: true };
+  if (r.status === 200) return { ask: r.body as unknown as OpenAsk };
+  const c = String(r.body.code ?? "");
+  return { refused: c === "not_this_machine" || c === "other_user" || c === "from_a_run" || c === "driven" || c === "ask_waiting" ? c : "other" };
+}
+/** The person who asked presses Cancel: the question ends everywhere and its window closes. */
+export const endAsk = (id: string, secret: string): Promise<unknown> => fetch(`${base()}/open/ask/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "x-ask-secret": secret } }).catch(() => undefined);
+/** Where a request stands. The token comes once, with state allowed. */
+export async function readAsk(id: string, secret: string): Promise<{ state: "waiting" | "allowed" | "refused" | "ended"; token?: string } | null> {
+  const r = await publicCall("GET", `/open/ask/${encodeURIComponent(id)}`, undefined, { "x-ask-secret": secret });
+  if (r.status !== 200) return r.status === 404 || r.status === 410 ? { state: "ended" } : null;
+  const state = String(r.body.state);
+  return { state: state === "allowed" || state === "refused" || state === "ended" ? state : "waiting", ...(typeof r.body.token === "string" ? { token: r.body.token } : {}) };
+}
+/** What the Hub holds for the person to answer: a browser asking to open the Hub, or a computer asking to use it as them. */
+export interface PendingAsk { id: string; kind: "browser" | "computer"; code: string; program: string; name: string; asked_at: string }
+export const getAsks = (): Promise<{ asks: PendingAsk[] }> => get("/v1/open/asks");
+export const answerAsk = (id: string, allow: boolean): Promise<unknown> => sendJson("POST", `/v1/open/asks/${encodeURIComponent(id)}`, { allow });
+/** An invite, as the link names it. */
+export interface InviteInfo { state: "open" | "used" | "taken back" | "ended"; org: string; org_name: string; role: string; ends_at: string; by: string }
+export async function getInviteInfo(token: string): Promise<InviteInfo | "restarting" | null> {
+  const r = await publicCall("GET", `/auth/invite/${encodeURIComponent(token)}`);
+  if (isRestarting(r.status)) return "restarting";
+  return r.status === 200 ? (r.body as unknown as InviteInfo) : null;
+}
+/** Take an invite: a name and an e-mail address make the person's sign-in. */
+export async function joinWithInvite(token: string, name: string, email: string): Promise<{ token: string } | { error: string }> {
+  const r = await publicCall("POST", `/invite/${encodeURIComponent(token)}`, { name, email });
+  if (r.status === 200 && typeof r.body.token === "string") return { token: r.body.token };
+  return { error: typeof r.body.error === "string" ? r.body.error : isRestarting(r.status) ? "The Hub did not answer. Try again in a moment." : "This invite could not be used." };
+}
+/** Ask /health until the Hub answers, then call on. Stops when stop() is called. */
+export function waitForHub(on: () => void, everyMs = 2000): () => void {
+  let live = true, t: ReturnType<typeof setTimeout> | undefined;
+  const ask = async (): Promise<void> => { const r = await publicCall("GET", "/health"); if (!live) return; if (isRestarting(r.status)) t = setTimeout(() => void ask(), everyMs); else on(); };
+  t = setTimeout(() => void ask(), everyMs);
+  return () => { live = false; if (t) clearTimeout(t); };
 }
 /** A saved filter on one page. mine: it is the viewer's own; by: whose it is when it is not. */
 export interface SavedView { id: string; page: string; name: string; query: Record<string, unknown>; shared: boolean; mine: boolean; by: string | null; updated_at: string }
@@ -390,7 +508,7 @@ export const getPeople = (org?: InOrg): Promise<{ org: string; month: string; pe
 /** An invite link made here: shown once (url), kept only as a hash. */
 export interface InviteRow { id: string; role: string; invited_by: string; created_at: string; expires_at: string; state: "open" | "used" | "taken back" | "ended"; used_by: string | null; used_at: string | null }
 export const getInvites = (org?: InOrg): Promise<{ org: string; invites: InviteRow[] }> => get(`/v1/org/invites${filterQs({}, { org })}`);
-export const makeInvite = (org: InOrg, role: string, expiresHours?: number): Promise<{ id: string; role: string; expires_at: string; url: string }> => sendJson("POST", `/v1/org/invites${filterQs({}, { org })}`, { role, ...(expiresHours ? { expires_hours: expiresHours } : {}) });
+export const makeInvite = (org: InOrg, role: string, expiresHours?: number): Promise<{ id: string; role: string; expires_at: string; url: string; /** only the Hub's own computer can open this link */ only_here?: boolean }> => sendJson("POST", `/v1/org/invites${filterQs({}, { org })}`, { role, ...(expiresHours ? { expires_hours: expiresHours } : {}) });
 export const takeBackInvite = (org: InOrg, id: string): Promise<unknown> => sendJson("DELETE", `/v1/org/invites/${encodeURIComponent(id)}${filterQs({}, { org })}`, {});
 export interface Member { user_id: string; role: string; email: string | null; name: string | null }
 type InOrg = string | undefined;

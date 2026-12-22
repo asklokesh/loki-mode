@@ -19,7 +19,7 @@ import { rawHostId, takeLockFile } from "../util/outbox.ts";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
 import { envCredential, ghHost, GITHUB, hostUrl, pageRe, tokenVars } from "../util/code_host.ts";
-import { HANDED_FD_ENV, hubHeaders, hubUrl, splitForHandOver } from "../util/credential_env.ts";
+import { HANDED_FD_ENV, hubHeaders, namedHub, splitForHandOver } from "../util/credential_env.ts";
 import { withheldKey } from "../util/withheld.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
@@ -648,10 +648,10 @@ export interface Cp { url: string; call: (method: string, path: string, body?: u
 
 const QUEUE_WORK_FLAGS = ["--no-pr", "--max-total-cost", "--once", "--any-repo"] as const;
 
-/** The Control Plane to use, or the reason there is none. LOKI_CONTROL_URL is the operator's choice; else the running instance this install
+/** The Control Plane to use, or the reason there is none. LOKI_CONTROL_URL is the operator's choice, else the shared Hub this computer is connected to; else the running instance this install
  *  recorded (never started or replaced from here). The queue answers only on a server started with LOKI_QUEUE=control. */
 export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<Cp | string> {
-  let url: string | null = env.LOKI_CONTROL_URL ? hubUrl(env, env.LOKI_CONTROL_URL) : null;
+  let url: string | null = namedHub(env);
   if (!url) {
     if (env.LOKI_CONTROL === "0") return "LOKI_CONTROL=0 and no LOKI_CONTROL_URL is set";
     try {

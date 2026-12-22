@@ -18,6 +18,7 @@ import { mount as control } from "./control.ts";
 import { mount as cost } from "./cost.ts";
 import { mount as costLedger } from "./cost_ledger.ts";
 import { mount as doctor } from "./doctor.ts";
+import { mount as door, type DoorSeams } from "./door.ts";
 import { mount as drift } from "./drift.ts";
 import { mount as grants } from "./grants.ts";
 import { mount as holes } from "./holes.ts";
@@ -102,13 +103,23 @@ export interface RouteCtx {
   service?: ServiceCtl;
   /** the version this process started as and the one on disk now (the /health fields), and E3 the newest published release (null: not known or the check is off). */
   versions?: () => { version: string; installed_version: string; latest_version: string | null };
+  /** routes/door.ts: this app is the loopback one (browsers of this machine ask here) / the second app other machines reach (owner token and lkb_ never accepted) */
+  loopback?: boolean;
+  far?: boolean;
+  /** the name the owner's actions are recorded under, and where share.json is (serve.ts); the tests' seams for the process lookup and the window of the operating system */
+  owner?: string;
+  shareFile?: string | null;
+  shareState?: { problem: string | null };
+  /** the address people open this Hub on, when its owner named one; links the Hub makes begin with it (door.ts hubAddress) */
+  publicUrl?: string | null;
+  door?: DoorSeams;
 }
 
 /** #743: what the restart and stop routes need. keeperPid null: no wrapper, so a restart would leave a dead dashboard (409). exit(75) asks the
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, montrics, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines, views, holes, wide];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, door, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, montrics, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines, views, holes, wide];
 
 export function registerRoutes(ctx: RouteCtx): void {
   const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null), prs: ctx.prs ?? prReader(ctx.db, ctx.ghImpl), goals: ctx.goals ?? { rows: [] } };

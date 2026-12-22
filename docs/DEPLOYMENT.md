@@ -14,6 +14,7 @@ set up at least one of them deliberately.
 - [Triggers that do not exist yet](#triggers-that-do-not-exist-yet)
 - [Kubernetes (Helm)](#kubernetes-helm)
 - [Single node (Docker Compose)](#single-node-docker-compose)
+- [The Hub as a service](#the-hub-as-a-service)
 - [Things that will bite you](#things-that-will-bite-you)
 - [Moving a proven build to production](#moving-a-proven-build-to-production)
 
@@ -447,6 +448,94 @@ after a restart. See [runner.md](runner.md).
 
 One build in the current folder needs none of this:
 `docker compose -f docker/docker-compose.yml run loki start prd.md`.
+
+---
+
+## The Hub as a service
+
+On your own computer the Hub needs nothing: `loki dashboard` opens it and this browser stays signed in, in every tab, after a restart and after an
+upgrade. A company wants the other thing: one Hub that is always on, at an address everyone knows, where people sign in with their own account. There are
+three ways to get there. They share one set-up page and one way for a person to connect.
+
+### One server
+
+On a server or an always-on computer, one command keeps the Hub running:
+
+```bash
+loki dashboard service install --share
+```
+
+On macOS this writes a LaunchAgent that starts the Hub at login and starts it again whenever it stops; it does not start at a boot that nobody logs in to.
+On Linux it writes a systemd user service with `Restart=always`, and prints one line to run yourself, `loginctl enable-linger $USER`, because without it
+systemd stops your services when you log out. The unit carries only `PATH` and `HOME`; no token is in it. `--share` also opens the Hub to the network (see
+below). `loki dashboard service status` says what is installed and whether the Hub answers, and `loki dashboard service uninstall` removes exactly the file
+install wrote. A Hub that already runs is stopped first and comes back as the service, at the same address with the same records. On a server with no screen the
+command also prints the `ssh -N -L` line that brings the set-up link to your own computer. While the service is installed, `loki dashboard stop` is undone within seconds, on purpose: uninstall is how to stop it for good.
+
+The container does the same job when you would rather run the Hub in Docker:
+
+```bash
+export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"   # the owner's token; keep it in a secret store
+export LOKI_HUB_BIND=0.0.0.0 LOKI_HUB_PUBLIC_URL=https://loki.example.com
+docker compose -f deploy/hub/compose.yaml up -d --build
+```
+
+Set `LOKI_HUB_TLS_CERT` and `LOKI_HUB_TLS_KEY` (paths of a certificate and key you mount into the container, see the comment in the file) when the Hub
+itself should speak https; leave them empty when a proxy or load balancer ends https.
+
+### Kubernetes
+
+The chart is `deploy/helm/control-plane`, the Hub alone:
+
+```bash
+kubectl -n loki create secret generic loki-hub-token --from-literal=LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
+helm install loki-hub deploy/helm/control-plane -n loki \
+  --set controlToken.existingSecret=loki-hub-token \
+  --set publicUrl=https://loki.example.com \
+  --set ingress.enabled=true --set ingress.host=loki.example.com
+```
+
+`publicUrl` is the address people open. `tls.existingSecret` names a certificate Secret when the Hub itself should speak https. When the install ends it
+prints the exact commands for the next step, from `NOTES.txt`. The chart has been rendered with `helm template` and never installed on a real cluster.
+
+### First visit
+
+Open the address. A Hub that nobody has set up says so and points to the one-time set-up link. Print it on any computer that has `loki` (on the Hub's own
+computer no variables are needed; with `LOKI_CONTROL_TOKEN` and `LOKI_CONTROL_PUBLIC_URL` set, as in the container, the link begins with the public address):
+
+```bash
+LOKI_CONTROL_URL=https://loki.example.com LOKI_CONTROL_TOKEN=<the owner token> loki dashboard link --setup
+```
+
+The link works once, for ten minutes. It leads to set-up: the Hub's address, you as the first admin, company sign-in, and an invite for your team. The same
+command prints a new link on the day nobody can get in, which is why it is the one break-glass way and is written to the audit log.
+
+### Connect a machine
+
+Each person's computer uses the shared Hub as that person. `loki metrics`, `loki stats --metering` and, with `LOKI_QUEUE=control`, `loki queue` then ask the shared Hub; runs started on
+that computer stay in its own Hub:
+
+```bash
+loki dashboard connect https://loki.example.com
+```
+
+It shows a code and opens the Hub. The person, signed in there, checks the code and presses Connect. The Hub gives that computer its own token, kept in
+`~/.loki/credentials/hub.json` (mode 0600); `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN`, when set, still win. `loki dashboard connect off` forgets it.
+
+### Open this computer's Hub to the network
+
+```bash
+loki dashboard share                         # open it; prints the addresses
+loki dashboard share --name loki.office      # another name people use for this computer
+loki dashboard share --cert cert.pem --key key.pem    # https with your certificate
+loki dashboard share status
+loki dashboard share off
+```
+
+The Hub keeps its address on this computer exactly as it was. The network gets a second address (port 47822 unless you pass `--port`) that shows a sign-in
+page. Nobody on the network gets in without an invite or your company sign-in, and this computer's own sign-ins do not work there. Without a certificate the
+connection is not encrypted, and the command says so. When the port is taken or the certificate cannot be read, the Hub on this computer goes on and
+`loki dashboard share status` says what is wrong.
 
 ---
 

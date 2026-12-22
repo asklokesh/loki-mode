@@ -14,12 +14,22 @@ another user of a shared machine cannot read your runs or start paid work throug
 - **On your own machine** the token is a file only you can read, `~/.loki/control/token`, made when the Hub first starts. Loki's own commands read it, and
   `loki dashboard` opens the page signed in. Loki sends it only to the Hub you started, never to another program on the same port. So do Loki's MCP tools and
   the Python and TypeScript SDKs.
-- **A sign-in link** (`http://127.0.0.1:47821/open/...`) is what `loki control open` prints. It holds no token, works once, and stops working after ten
-  minutes, but whoever opens it first is signed in as you, so do not share it. The browser is started on a page only you can read that leads to such a
-  link, so the link is never in a process list other users of the machine can see. Each new browser tab needs one: run `loki dashboard` again.
-- **For other machines** set `LOKI_CONTROL_TOKEN` yourself, on the Hub and on each machine that reports to it. The Hub refuses to listen on any address but
-  127.0.0.1 without it, and no setting lifts that (`LOKI_CONTROL_ALLOW_INSECURE_BIND` is gone).
-- To change your token, stop the Hub, delete `~/.loki/control/token` and start it again. Open pages then need a new sign-in link.
+- **A browser signs in once.** `loki dashboard` opens your browser on a sign-in link (`http://127.0.0.1:47821/open/...`, what `loki control open` prints).
+  The link holds no token, works once, and stops working after ten minutes, but whoever opens it first is signed in as you, so do not share it. The
+  browser is started on a page only you can read that leads to the link, so the link is never in a process list other users of the machine can see.
+  What the browser keeps is a sign-in of its own for that browser, never the owner token. It is shared by every tab and window of that browser profile, it
+  survives a restart or an upgrade of the Hub, and it works on this machine only. So a second tab, or a page opened by another address of this Hub,
+  needs nothing.
+- **Another browser, or a private window,** keeps nothing yet, so its first page asks to be let in. The Hub asks the person at the screen: an Allow
+  question in a browser that is already signed in, or a window of the operating system on this computer. The question names the program that asked and shows a
+  code to compare with the one the new browser shows. Nothing is let in until someone presses Allow, and a request that comes from inside a Loki run, from
+  another user of the machine, or through a forwarder is refused without a question. So is one from a program that is not a browser, or from a browser that a
+  program controls (headless, or started with remote debugging). Running `loki dashboard` again is the third way and always works.
+- **Sign out** in Settings, This Hub: one browser, or "Sign out everywhere", which ends every sign-in at once, open pages included.
+- **For other machines that report to a Hub,** set `LOKI_CONTROL_TOKEN` yourself, on the Hub and on each machine. The Hub refuses to listen on any address
+  but 127.0.0.1 without it, and no setting lifts that (`LOKI_CONTROL_ALLOW_INSECURE_BIND` is gone).
+- **For people on your network** use the network switch (below): people there sign in with an invite or your company sign-in, never with the owner token.
+- To change your token, stop the Hub, delete `~/.loki/control/token` and start it again. Browsers keep their own sign-ins, so they stay in.
 
 The holder of this token is the owner of the Hub and can do everything, including what no role grants (see `machine` in [authorization.md](authorization.md)).
 
@@ -99,10 +109,26 @@ Organisations and projects in the dashboard come from `~/.loki/control/workspace
 they come from the store, and saving the workspace in the UI writes both. A save that would drop one of an organisation's `owner/repo` entries is refused
 (409, naming them): repository access is removed with `loki enterprise org repos <org> --remove owner/repo`, not by regrouping in the UI.
 
+## The Hub on your network
+
+Settings, This Hub, "On the network" (or `loki dashboard share`) lets people on your network open the Hub. It adds a second listener beside the one on
+127.0.0.1, which does not change. People who reach it see the sign-in page. The owner token and the browser sign-ins of this machine are not accepted
+there, and only this machine's own addresses and names are answered. To get in they need an invite link or your company sign-in. With a certificate the
+network listener is https; without one the page says the connection is not encrypted. When the listener cannot start (another program has the port, the
+certificate file is gone), this computer keeps its Hub, and Settings and `loki dashboard share status` say why. An invite made while the switch is off
+opens on this computer only, and the page that makes it says so. To run the Hub as a service that is always on, so anyone in the
+company can open it, see [DEPLOYMENT.md](DEPLOYMENT.md).
+
 ## Signing in through your identity provider
 
 Each organisation can have one provider, OIDC or SAML. People then open `https://<your hub>/auth/login`, sign in at the provider, and are in the Hub as
-themselves for 12 hours.
+themselves for 12 hours. The Hub's own sign-in page offers it as "Continue with <company>", and when you name your e-mail domains it asks for a work
+e-mail first and sends each person to the right company.
+
+The Hub's owner sets it up under Settings, Access, Company sign-in: Save keeps the settings aside, Test sign-in goes to the provider with your own account
+and shows who it says you are, and Switch on puts them to use. Until then nobody's sign-in changes, also when you change a provider that is on. The
+address must be https, except on this computer. "Require company sign-in for everyone" ends the other sign-ins of your people; the owner's link
+(`loki dashboard link`) still works. The same settings from the command line are in use at once:
 
 ```bash
 # OIDC: register a web application at the provider with the redirect URI the command prints
@@ -124,8 +150,44 @@ loki enterprise sign-in show main
   can give a role to people of their own organisation and to people of none; someone of another organisation is added by the Hub's owner.
 - Behind a proxy, pass the browser's `Host` header on: the Hub takes a start or a cancel only from its own page.
 - A person is known by the provider's own id for them from their first sign-in on. An email address the provider says is not verified is refused.
-- Every sign-in and every refusal, with its reason, is in the audit list. Signing out (`DELETE /v1/session`) ends that session at once.
+- Every sign-in and every refusal, with its reason, is in the audit list. Signing out ends that sign-in at once (`DELETE /v1/sessions/<id>`).
 - `--base-url` must be https, except on this machine.
+- When something goes wrong the person lands on the Hub's own sign-in page with the reason in plain words, never on a bare page of text. The raw text of
+  the provider's error is in the audit list.
+
+### Test before live
+
+With no provider yet, settings go live as they are saved. With one live, a change is saved as a draft and the live sign-in does not change. "Test
+sign-in" (`POST /v1/org/sign-in/test`) runs the same flow with the draft, makes no session, and shows who the provider said you are, the groups, and the
+role you would get, or the reason in plain words: the provider was not reached, the client secret is wrong, the redirect address is not registered at the
+provider, the certificate does not match, the clocks are too far apart, the answer names no e-mail address, or the answer names no groups. "Switch on"
+(`POST /v1/org/sign-in/on`) copies the draft live only when the last test passed for this exact draft; any change to the draft needs a new test.
+
+### E-mail domains
+
+`PUT /v1/org/sign-in {"domains": ["acme.com"]}` names the domains of an organisation (lower case; one organisation each). The sign-in page then asks for a
+work e-mail and `POST /auth/discover` answers with the company's sign-in address by domain alone. It reads nothing else of the address and answers the same
+way for every address, so it tells no one whether a person exists.
+
+### Required, and break glass
+
+`PUT /v1/org/sign-in {"required": true}` holds everyone to the provider. It needs a live provider with a good test, ends every sign-in of the organisation
+that the provider did not make, and refuses invite links and sign-in links there. The owner of the Hub can still come in with the owner's own sign-in link
+(`loki dashboard link`, or `loki dashboard` on the machine), so a provider that breaks does not lock the Hub; each use is in the audit list.
+
+## Invites, sign-in links and sessions
+
+- **An invite link** (`/invite/<id>.<secret>`) opens the Hub's join page, asks for a name and an address, and makes the person a member with the role invited.
+  It works once, ends when its maker chose, and is made only where no company sign-in is set up.
+- **A sign-in link for a member** (`POST /v1/org/members/<person>/link`) is the way back for someone who is already in. It is the same kind of link: one use,
+  a role at or below the maker's own, taken back by its maker or an admin, and refused where company sign-in is required.
+- **How long a sign-in lasts.** A provider's sign-in ends after 12 hours. On an organisation with no provider, a sign-in made by an invite, a sign-in link
+  or the first set-up has no end by time, so the person can come back tomorrow; it ends when they sign out or an admin ends it. When a provider is set
+  up, the sign-ins that had no end get the 12 hours from then.
+- **Ending sign-ins.** `DELETE /v1/org/members/<person>/sessions` ends every sign-in of that person and every computer they connected. A person ends their
+  own browsers at `/v1/sessions`.
+- **The first administrator.** `POST /v1/setup/admin {name, email}`, for the owner only, makes that person an admin of the owner's organisation and gives
+  them a sign-in. Set-up in the browser uses it.
 
 People and groups can be kept by the provider itself over SCIM 2.0: give it the address `https://<your hub>/scim/v2` and a token made with
 `loki enterprise token create idp --org main --role provisioner`. From then on only people the provider has added can sign in, their role follows their
@@ -154,7 +216,7 @@ named, does not start. What is held to the list, and what holds when the Hub is 
 
 - `LOKI_OIDC_*` and `LOKI_ENTERPRISE_AUTH` do nothing; sign-in is set with `loki enterprise sign-in`.
 - `~/.loki/dashboard/tokens.json` from an older version: nothing reads it, and nothing writes it any more.
-- Single logout, and sign-in started from the provider's own page: start at `/auth/login`.
+- Single logout, and sign-in started from the provider's own page: start at `/auth/login`, or the Hub's sign-in page.
 - Creating or revoking tokens over HTTP: there is no such route; use the commands, which edit the store directly.
 - Being in a team grants nothing by itself; a member is held to a team's repositories with `loki enterprise scope` ([authorization.md](authorization.md)).
 - A signed-in person or a token cannot use the views that span every organisation or touch the Hub's machine (stats, cost, fleet, Ask, workspace,

@@ -77,7 +77,7 @@ const oidcOn = (h: Hub, org: string, more: Record<string, unknown> = {}) => api(
 async function oidcIn(h: Hub, claims: Record<string, unknown>, o: { org?: string; to?: string; browser?: Browser } = {}) {
   idp.claims = claims;
   const b = o.browser ?? new Browser(), first = await b.go(`${h.url}/auth/login?${o.org ? `org=${o.org}&` : ""}to=${encodeURIComponent(o.to ?? "")}`), at = await fetch(first.headers.get("location")!, { redirect: "manual" }), back = at.headers.get("location")!, last = await b.go(back), page = await last.text();
-  return { status: last.status, page, token: tokenIn(page), back, browser: b, cookie: first.headers.get("set-cookie") ?? "" };
+  return { status: last.status, page, token: tokenIn(page), back, browser: b, cookie: first.headers.get("set-cookie") ?? "", where: last.headers.get("location") ?? "" };
 }
 const ORG = (h: Hub) => { ten.createOrg(h.db, { id: "acme" }); ten.addProjectRepos(h.db, { orgId: "acme", repos: ["acme/api"] }); ten.createOrg(h.db, { id: "beta" }); ten.addProjectRepos(h.db, { orgId: "beta", repos: ["beta/web"] }); };
 
@@ -94,7 +94,7 @@ await leg("OIDC: a person signs in through their organisation's provider and is 
   eq(audits(h, "sign_in").map((x) => [x.actor, x.result, x.org_id]), [["user:mia@acme.example@acme", "ok", "acme"]], "the sign-in is in the audit list under the person");
   const up = await oidcIn(h, { sub: "u-1", email: "mia@acme.example", groups: ["devs", "hub-admins"] });
   eq([(await api(h, "GET", "/v1/whoami", up.token)).json.role, (await api(h, "GET", "/v1/whoami", s.token)).json.role, (await api(h, "GET", "/v1/audit", up.token)).status], ["admin", "admin", 200], "a new group at the provider: the strongest role, in every session of theirs");
-  eq([(await api(h, "DELETE", "/v1/session", up.token)).status, (await api(h, "GET", "/v1/whoami", up.token)).status, (await api(h, "GET", "/v1/whoami", s.token)).status], [200, 401, 200], "signing out ends that session only");
+  eq([(await api(h, "DELETE", `/v1/sessions/${up.token.split("_")[1]}`, up.token)).status, (await api(h, "GET", "/v1/whoami", up.token)).status, (await api(h, "GET", "/v1/whoami", s.token)).status], [200, 401, 200], "signing out ends that session only");
   ok(!JSON.stringify([h.db.$client.query("select * from actions").all(), h.db.$client.query("select * from sso_providers").all(), h.db.$client.query("select * from sso_requests").all(), (await api(h, "GET", "/v1/org/sign-in?org=acme", OWNER)).json]).includes(SECRET), "the client secret is nowhere in the store or an answer");
   eq((await (await fetch(`${h.url}/health`)).json() as { sign_in: string }).sign_in, "/auth/login", "the page can offer it"); h.stop();
 });
@@ -104,8 +104,8 @@ await leg("OIDC: an answer is refused when it was used before, comes to another 
   eq([(await s.browser.go(s.back)).status], [400], "the same answer again");
   idp.claims = good;
   const b = new Browser(), at = await fetch((await b.go(`${h.url}/auth/login`)).headers.get("location")!, { redirect: "manual" }), back = at.headers.get("location")!, calls = idp.tokenCalls;
-  eq([(await new Browser().go(back)).status, (await s.browser.go(back)).status, idp.tokenCalls], [400, 400, calls], "another browser, with no cookie and with its own: the provider is not even asked"); eq((await b.go(back)).status, 200, "the browser that started it");
-  const refused = async (claims: Record<string, unknown>, w: string) => { const r = await oidcIn(h, claims); eq([r.status, r.token], [401, ""], w); };
+  eq([(await new Browser().go(back)).status, (await s.browser.go(back)).status, idp.tokenCalls], [302, 302, calls], "another browser, with no cookie and with its own: the provider is not even asked"); eq((await b.go(back)).status, 200, "the browser that started it");
+  const refused = async (claims: Record<string, unknown>, w: string) => { const r = await oidcIn(h, claims); eq([r.status, r.token, r.where.startsWith("/#signin?why=")], [302, "", true], `${w}: ${r.where}`); };
   await refused({ ...good, nonce: "of-another-sign-in" }, "nonce"); await refused({ ...good, aud: "another-client" }, "audience"); await refused({ ...good, iss: "https://elsewhere.example" }, "issuer"); await refused({ ...good, email_verified: false }, "unverified address"); await refused({ ...good, email_verified: "false" }, "unverified address, said as a word"); await refused({ sub: "u-2" }, "no address");
   idp.signWith = other.privateKey; try { await refused(good, "another key"); } finally { idp.signWith = key.privateKey; }
   await refused({ sub: "u-9", email: "mia@acme.example" }, "the address of someone who signs in with another account");
@@ -145,9 +145,9 @@ await leg("a person of one organisation is unknown to another: its provider neit
 await leg("a person an admin removes stays out: signing in again gives nothing until somebody gives a role", async () => {
   const h = hub(); ORG(h); await oidcOn(h, "acme"); const adm = ten.createToken(h.db, { orgId: "acme", name: "adm", role: "admin" }).token as string, mia = { sub: "u-1", email: "mia@acme.example" };
   const s = await oidcIn(h, mia); ok(s.token, "in"); eq((await api(h, "DELETE", "/v1/org/members/mia@acme.example", adm)).status, 200, "removed");
-  eq([(await api(h, "GET", "/v1/whoami", s.token)).status, (await oidcIn(h, mia)).status, ten.listMembers(h.db, "acme").length], [401, 401, 0], "out, and still out after a new sign-in");
+  eq([(await api(h, "GET", "/v1/whoami", s.token)).status, (await oidcIn(h, mia)).status, ten.listMembers(h.db, "acme").length], [401, 302, 0], "out, and still out after a new sign-in");
   eq((await api(h, "PUT", "/v1/org/members/mia@acme.example", adm, { role: "member" })).status, 200, "given back"); const again = await oidcIn(h, mia); eq((await api(h, "GET", "/v1/whoami", again.token)).json.role, "member", "with the role the admin gave");
-  let said = ""; const io = { out: (x: string) => { said += x; }, err: (x: string) => { said += x; } }; eq([ten.runTenancyCommand(h.db, ["member", "remove", "acme", "mia@acme.example"], io), (await oidcIn(h, mia)).status], [0, 401], `the command does the same: ${said}`); h.stop();
+  let said = ""; const io = { out: (x: string) => { said += x; }, err: (x: string) => { said += x; } }; eq([ten.runTenancyCommand(h.db, ["member", "remove", "acme", "mia@acme.example"], io), (await oidcIn(h, mia)).status], [0, 302], `the command does the same: ${said}`); h.stop();
 });
 await leg("the Hub's own page starts and cancels work for an operator, another site's page does not; the work is theirs, whoever's machine runs it, and nobody can say it is somebody else's", async () => {
   const h = hub({ queue: true }); ORG(h); await oidcOn(h, "acme", { group_roles: { devs: "operator" } }); const op = (await oidcIn(h, { sub: "o", email: "op@acme.example", groups: ["devs"] })).token;
@@ -203,9 +203,9 @@ await leg("SAML: a person signs in with a signed assertion that answers this bro
 });
 await leg("SAML: refused when used before, when nobody asked for it, when it answers another request, for another service, too old, unsigned, changed after signing, or signed by someone else", async () => {
   const h = hub(); ORG(h); await samlOn(h); const mail = "sam@acme.example";
-  const attempt = async (w: string, want: number, make: (s: { id: string }) => string, relay?: string) => { const b = new Browser(), s = await samlStart(h, b), r = await post(h, b, relay ?? s.relay, make(s)), page = await r.text(); eq([r.status, tokenIn(page)], [want, ""], w); };
-  const b = new Browser(), s = await samlStart(h, b), a = samlAnswer(h, { inResponseTo: s.id, email: mail }); ok(tokenIn(await (await post(h, b, s.relay, a)).text()), "good once"); eq((await post(h, b, s.relay, a)).status, 400, "again");
-  eq((await post(h, new Browser(), s.relay, a)).status, 400, "with no sign-in started");
+  const attempt = async (w: string, want: number, make: (s: { id: string }) => string, relay?: string) => { const b = new Browser(), s = await samlStart(h, b), r = await post(h, b, relay ?? s.relay, make(s)), page = await r.text(); eq([r.status, tokenIn(page), (r.headers.get("location") ?? "").startsWith("/#signin?why=")], [302, "", true], `${w} (was ${want}): ${r.headers.get("location")}`); };
+  const b = new Browser(), s = await samlStart(h, b), a = samlAnswer(h, { inResponseTo: s.id, email: mail }); ok(tokenIn(await (await post(h, b, s.relay, a)).text()), "good once"); eq((await post(h, b, s.relay, a)).status, 302, "again");
+  eq((await post(h, new Browser(), s.relay, a)).status, 302, "with no sign-in started");
   await attempt("another relay", 400, (x) => samlAnswer(h, { inResponseTo: x.id, email: mail }), "made-up"); await attempt("another request", 401, () => samlAnswer(h, { inResponseTo: "_someone-elses", email: mail })); await attempt("another service", 401, (x) => samlAnswer(h, { inResponseTo: x.id, email: mail, audience: "https://other.example" }));
   await attempt("too old", 401, (x) => samlAnswer(h, { inResponseTo: x.id, email: mail, ageMs: 3_600_000 })); await attempt("changed", 401, (x) => samlAnswer(h, { inResponseTo: x.id, email: mail, tamper: (t) => t.replaceAll("sam@acme.example", "boss@acme.example") }));
   await attempt("unsigned", 401, (x) => samlAnswer(h, { inResponseTo: x.id, email: mail, tamper: (t) => t.replace(/<(ds:)?Signature[\s\S]*<\/(ds:)?Signature>/, "") }));
@@ -217,14 +217,14 @@ await leg("SCIM: the provider adds, changes, deactivates and removes people and 
   const mia = await scim("POST", "/Users", { schemas: ["urn:ietf:params:scim:schemas:core:2.0:User"], userName: "Mia@acme.example", externalId: "00u1", name: { givenName: "Mia", familyName: "Ng" }, emails: [{ value: "mia@acme.example", primary: true }], active: true });
   eq([mia.status, mia.json.id, mia.json.active, mia.json.name.formatted, (await scim("POST", "/Users", { userName: "mia@acme.example" })).status], [201, "mia@acme.example", true, "Mia Ng", 409], "added once");
   eq([(await scim("GET", `/Users?filter=${encodeURIComponent('userName eq "mia@acme.example"')}`)).json.totalResults, (await scim("GET", `/Users?filter=${encodeURIComponent('userName eq "no@acme.example"')}`)).json.totalResults, (await scim("GET", "/Users?filter=active%20pr")).status, (await scim("GET", "/Users/none")).status], [1, 0, 400, 404], "found by filter");
-  eq((await oidcIn(h, { sub: "m", email: "mia@acme.example" })).status, 401, "in no group with a role yet");
+  eq((await oidcIn(h, { sub: "m", email: "mia@acme.example" })).status, 302, "in no group with a role yet");
   const g = await scim("POST", "/Groups", { displayName: "Devs", members: [{ value: "mia@acme.example" }] }); eq([g.status, g.json.members], [201, [{ value: "mia@acme.example" }]], "group");
   const s = await oidcIn(h, { sub: "m", email: "mia@acme.example" }), role = async () => (await api(h, "GET", "/v1/whoami", s.token)).json.role ?? "out"; eq(await role(), "operator", "the group's role");
   const adm = await scim("POST", "/Groups", { displayName: "Hub Admins", members: [] }); await scim("PATCH", `/Groups/${adm.json.id}`, { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Add", path: "members", value: [{ value: "mia@acme.example" }] }] }); eq(await role(), "admin", "a stronger group");
   await scim("PATCH", `/Groups/${adm.json.id}`, { Operations: [{ op: "remove", path: 'members[value eq "mia@acme.example"]' }] }); eq(await role(), "operator", "and out of it again");
-  eq((await oidcIn(h, { sub: "z", email: "zed@acme.example", groups: ["Devs"] })).status, 401, "someone the provider never added cannot sign in, whatever their token says");
+  eq((await oidcIn(h, { sub: "z", email: "zed@acme.example", groups: ["Devs"] })).status, 302, "someone the provider never added cannot sign in, whatever their token says");
   eq((await scim("PATCH", "/Users/mia@acme.example", { Operations: [{ op: "Replace", path: "active", value: "False" }] })).json.active, false, "deactivated");
-  eq([(await api(h, "GET", "/v1/whoami", s.token)).status, (await oidcIn(h, { sub: "m", email: "mia@acme.example" })).status], [401, 401], "their session ended and they cannot sign in");
+  eq([(await api(h, "GET", "/v1/whoami", s.token)).status, (await oidcIn(h, { sub: "m", email: "mia@acme.example" })).status], [401, 302], "their session ended and they cannot sign in");
   await scim("PATCH", "/Users/mia@acme.example", { Operations: [{ op: "replace", value: { active: true, displayName: "Mia N." } }] }); const s2 = await oidcIn(h, { sub: "m", email: "mia@acme.example" }); eq([(await api(h, "GET", "/v1/whoami", s2.token)).json.role, (await api(h, "GET", "/v1/whoami", s.token)).status, (await scim("GET", "/Users/mia@acme.example")).json.displayName], ["operator", 401, "Mia N."], "given back: the same role, no old session");
   eq([(await scim("DELETE", "/Users/mia@acme.example")).status, (await scim("GET", "/Users/mia@acme.example")).status, (await api(h, "GET", "/v1/whoami", s2.token)).status, (await scim("GET", `/Groups/${g.json.id}`)).json.members], [204, 404, 401, []], "removed");
   eq([(await scim("DELETE", `/Groups/${g.json.id}`)).status, (await scim("GET", "/Groups")).json.totalResults], [204, 1], "group removed");
@@ -243,7 +243,7 @@ await leg("SCIM: its token opens nothing else, no other token opens it, it reach
 await leg("the settings refuse a secret, a plain-http address of another machine, a role nobody may be given, and settings that would let nobody in; loki control tenancy sign-in does the same", async () => {
   const h = hub(); ORG(h);
   for (const [bad, why] of [[{ client_secret: "s3cr3t-itself" }, /never the secret itself/], [{ client_secret: "env:HUB_OIDC_CLIENT" }, /does not read as a secret/], [{ issuer: "http://idp.example" }, /must be https/], [{ base_url: "http://hub.example" }, /must be https/], [{ default_role: "owner" }, /must be one of/], [{ group_roles: { g: "worker" } }, /group_roles/], [{ default_role: "none" }, /nobody could sign in/], [{ client_id: "" }, /client_id is required/]] as const) { const r = await oidcOn(h, "acme", bad); ok(r.status === 400 && why.test(r.json.error), `${JSON.stringify(bad)}: ${r.status} ${r.text}`); }
-  eq((await api(h, "GET", "/v1/org/sign-in?org=acme", OWNER)).json.provider, null, "nothing was saved"); eq((await fetch(`${h.url}/auth/login`)).status, 404, "no sign-in page");
+  eq((await api(h, "GET", "/v1/org/sign-in?org=acme", OWNER)).json.provider, null, "nothing was saved"); { const no = await fetch(`${h.url}/auth/login`, { redirect: "manual" }); eq([no.status, no.headers.get("location")], [302, "/#signin?why=setup"], "no sign-in set up: the app says so"); }
   let said = ""; const run = (...a: string[]) => { said = ""; return ten.runTenancyCommand(h.db, a, { out: (x: string) => { said += x; }, err: (x: string) => { said += x; } }); };
   eq(run("sign-in", "set", "acme", "saml", "--issuer", "https://idp.example/entity", "--sso-url", "https://idp.example/sso", "--idp-cert", crt, "--base-url", "https://hub.example.com/", "--default-role", "none", "--group-role", "Hub Admins=admin", "--group-role", "Devs=operator"), 0, `set: ${said}`);
   ok(said.includes("https://hub.example.com/auth/saml/acme/acs") && said.includes("Hub Admins = admin, Devs = operator; nobody else"), said);
@@ -256,19 +256,19 @@ await leg("an invite link made in the Hub: one use, a role at or below the invit
   const secret = made.json.path.split(".")[1] as string; ok(!JSON.stringify(h.db.$client.query("select * from org_invites").all()).includes(secret), "only a hash is kept");
   eq((await api(h, "GET", "/v1/org/invites", adm)).json.invites.map((i: { state: string }) => i.state), ["open"], "listed as open, never with a secret"); ok(!(await api(h, "GET", "/v1/org/invites", adm)).text.includes(secret), "the list holds no secret");
   eq([(await api(h, "POST", "/v1/org/invites", adm, { role: "owner" })).status, (await api(h, "POST", "/v1/org/invites", adm, { role: "worker" })).status, (await api(h, "POST", "/v1/org/invites", adm, { role: "viewer", expires_hours: 0 })).status, (await api(h, "POST", "/v1/org/invites", op, { role: "viewer" })).status], [400, 400, 400, 403], "no role above the inviter's, none made for a service, a bad end refused, an operator holds no org:admin");
-  const page = await fetch(made.json.url); eq(page.status, 200, "the link opens a page"); ok((await page.text()).includes("Join acme"), "which names the organisation");
-  const join = (url: string, body: string) => fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
-  const first = await join(made.json.url, "name=Nia+Okafor&email=Nia%40Acme.example"); const sess = tokenIn(await first.text()); ok(sess.startsWith("lkt_"), "the person is signed in");
+  const tokenOf = (url: string) => url.split("/invite/")[1]!, go = await fetch(made.json.url, { redirect: "manual" }); eq([go.status, go.headers.get("location")], [302, `/#join/${tokenOf(made.json.url)}`], "the link opens the app's join page"); const look = (await (await fetch(`${h.url}/auth/invite/${tokenOf(made.json.url)}`)).json()) as Record<string, unknown>; eq([look.state, look.org, look.org_name, look.role], ["open", "acme", "acme", "operator"], "which names the organisation");
+  const join = (url: string, body: string) => fetch(`${h.url}/invite/${url.split("/invite/")[1]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.fromEntries(new URLSearchParams(body))) });
+  const first = await join(made.json.url, "name=Nia+Okafor&email=Nia%40Acme.example"); const sess = ((await first.json()) as { token: string }).token; ok(sess.startsWith("lkt_"), "the person is signed in");
   const who = await api(h, "GET", "/v1/me", sess); eq([who.json.name, who.json.role, who.json.org, who.json.org_name], ["Nia Okafor", "operator", "acme", "acme"], "with the role invited, in the organisation by its name");
-  eq([(await join(made.json.url, "name=Eve&email=eve%40acme.example")).status, (await fetch(made.json.url)).status], [404, 404], "a second use is refused");
+  eq([(await join(made.json.url, "name=Eve&email=eve%40acme.example")).status, ((await (await fetch(`${h.url}/auth/invite/${tokenOf(made.json.url)}`)).json()) as { state: string }).state], [400, "used"], "a second use is refused");
   eq((await api(h, "GET", "/v1/org/invites", adm)).json.invites[0].state, "used", "and the list says used");
-  const two = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); eq((await api(h, "DELETE", `/v1/org/invites/${two.json.id}`, adm)).status, 200, "taken back"); eq((await join(two.json.url, "name=Eve&email=eve%40acme.example")).status, 404, "a taken-back link opens nothing");
-  const three = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); h.db.$client.query("update org_invites set expires_at = ? where id = ?").run(new Date(Date.now() - 1000).toISOString(), three.json.id); eq((await join(three.json.url, "name=Eve&email=eve%40acme.example")).status, 404, "an ended link opens nothing");
-  const four = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); eq((await join(four.json.url.replace(/.$/, "x"), "name=Eve&email=eve%40acme.example")).status, 404, "a wrong secret opens nothing");
+  const two = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); eq((await api(h, "DELETE", `/v1/org/invites/${two.json.id}`, adm)).status, 200, "taken back"); eq((await join(two.json.url, "name=Eve&email=eve%40acme.example")).status, 400, "a taken-back link opens nothing");
+  const three = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); h.db.$client.query("update org_invites set expires_at = ? where id = ?").run(new Date(Date.now() - 1000).toISOString(), three.json.id); eq((await join(three.json.url, "name=Eve&email=eve%40acme.example")).status, 400, "an ended link opens nothing");
+  const four = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); eq((await join(four.json.url.replace(/.$/, "x"), "name=Eve&email=eve%40acme.example")).status, 400, "a wrong secret opens nothing");
   eq((await join(four.json.url, "name=Nia&email=nia%40acme.example")).status, 400, "a person who already has access is refused"); eq((await api(h, "GET", "/v1/org/invites", adm)).json.invites.find((i: { id: string }) => i.id === four.json.id).state, "open", "and the invite was not used up by it");
   eq((await api(h, "GET", "/v1/org/invites?org=beta", adm)).json.org, "acme", "an admin sees their own organisation's invites only");
   eq(["invite.create", "invite.use", "invite.take_back"].map((k) => audits(h, k).length > 0), [true, true, true], "each step is in the audit list"); ok(!JSON.stringify(h.db.$client.query("select detail, target from actions").all()).includes(secret), "no secret in the audit list");
-  await oidcOn(h, "acme"); eq([(await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" })).json.code, (await fetch(four.json.url)).status], ["refused", 404], "where the company has a sign-in, no invite is made and none opens"); h.stop();
+  await oidcOn(h, "acme"); eq([(await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" })).json.code, ((await join(four.json.url, "name=Zed&email=zed%40acme.example")).status)], ["refused", 400], "where the company has a sign-in, no invite is made and none opens"); h.stop();
 });
 await leg("people: last seen and spent this month for everyone, and a person's own views, density and theme", async () => {
   const h = hub(); ORG(h); ten.createUser(h.db, { id: "ann@acme.example", name: "Ann Lee" }); ten.createUser(h.db, { id: "bob@acme.example" }); ten.setMembership(h.db, { orgId: "acme", userId: "ann@acme.example", role: "admin" }); ten.setMembership(h.db, { orgId: "acme", userId: "bob@acme.example", role: "member" });
@@ -293,6 +293,114 @@ await leg("every error carries plain, who_fixes, action and the raw text apart, 
   eq((await api(h, "GET", "/v1/runs", "lkt_nope")).json.who_fixes, "you", "a sign-in failure is the person's");
   const bad = await api(h, "PUT", "/v1/views", adm, { page: "work", name: "x", query: { note: "lkt_aaaaaaaaaaaa_" + "b".repeat(43) } }); eq(bad.status, 400, "a view holds filters, not secrets"); ok(!bad.text.includes("b".repeat(43)), "and the secret never comes back");
   const { errorWords } = await import(join(CP, "server/error_words.ts")); ok(!errorWords(500, undefined, "failed with token lkt_abcdef123456_" + "c".repeat(43)).raw.includes("c".repeat(43)), "raw is masked"); h.stop();
+});
+
+// ---- the company side of opening the Hub: where a failure goes, test before live, domains, required, the way back, the first administrator ----
+const SIGN = (h: Hub, org = "acme") => api(h, "GET", `/v1/org/sign-in?org=${org}`, OWNER).then((r) => r.json);
+/** A test sign-in of what is waiting (or live): the page the browser lands on, and what the Hub kept. */
+async function testIn(h: Hub, claims: Record<string, unknown>) {
+  idp.claims = claims;
+  const t = await api(h, "POST", "/v1/org/sign-in/test?org=acme", OWNER, {}); ok(t.status === 200 && typeof t.json.url === "string", `a test starts: ${t.text}`);
+  const b = new Browser(), first = await b.go(t.json.url), at = await fetch(first.headers.get("location")!, { redirect: "manual" }), last = await b.go(at.headers.get("location")!);
+  return { status: last.status, where: last.headers.get("location") ?? "", kept: (await SIGN(h)).last_test, session: h.db.$client.query("select count(*) n from api_tokens where name like 'signin-%'").get() as { n: number } };
+}
+const why = (where: string): URLSearchParams => new URLSearchParams(where.replace(/^\/#signin\?/, ""));
+await leg("every failure a browser meets is a redirect into the app: /#signin?why=<code>&detail=<reason>&to=<page>; an invite link goes to /#join/<token>", async () => {
+  const h = hub(); ORG(h);
+  const none = await fetch(`${h.url}/auth/login?to=%23work`, { redirect: "manual" }); eq([none.status, why(none.headers.get("location")!).get("why"), why(none.headers.get("location")!).get("to")], [302, "setup", "#work"], "no sign-in set up");
+  await oidcOn(h, "acme", { default_role: "viewer" });
+  const s = await oidcIn(h, { sub: "u-1", email: "mia@acme.example" }); ok(s.token, "in");
+  const replay = await s.browser.go(s.back); eq([replay.status, why(replay.headers.get("location")!).get("why")], [302, "sso_old"], "an answer used before");
+  const bad = await oidcIn(h, { sub: "u-2", email: "x@acme.example", nonce: "of-another-sign-in" }, { to: "#runs" }), q = why(bad.where);
+  eq([bad.status, q.get("why"), q.get("to"), (q.get("detail") ?? "").length > 0], [302, "sso_failed", "#runs", true], `a provider answer that is not accepted: ${bad.where}`);
+  await api(h, "DELETE", "/v1/org/members/mia@acme.example", OWNER); const out = await oidcIn(h, { sub: "u-1", email: "mia@acme.example" });
+  eq([out.status, why(out.where).get("why"), (why(out.where).get("detail") ?? "").includes("no longer has access")], [302, "not_allowed", true], "a person an admin removed");
+  const bogus = await fetch(`${h.url}/link/aaaaaaaaaaaa.${"A".repeat(43)}`, { redirect: "manual" }); eq(why(bogus.headers.get("location")!).get("why"), "invite_used", "a link that opens nothing");
+  ten.createUser(h.db, { id: "gus@acme.example" }); ten.setMembership(h.db, { orgId: "acme", userId: "gus@acme.example", role: "viewer" });
+  const l = await api(h, "POST", "/v1/org/members/gus@acme.example/link?org=acme", OWNER, {}); ten.removeMembership(h.db, { orgId: "acme", userId: "gus@acme.example" });
+  const gone = await fetch(l.json.url, { redirect: "manual" }); eq(why(gone.headers.get("location")!).get("why"), "ended", "a link for a person who no longer has access");
+  h.stop();
+});
+await leg("a draft does not change the live sign-in; turning it on is refused without a good test of this very draft, and the test makes no session", async () => {
+  const h = hub(); ORG(h); eq((await oidcOn(h, "acme", { default_role: "viewer" })).status, 200, "live");
+  const d = await oidcOn(h, "acme", { default_role: "admin" }); eq([d.status, d.json.provider.default_role, d.json.draft.default_role, d.json.enabled], [200, "viewer", "admin", true], "saved as a draft");
+  eq((await oidcIn(h, { sub: "u-1", email: "mia@acme.example" })).token !== "", true, "people still sign in"); eq((await api(h, "GET", "/v1/whoami", (await oidcIn(h, { sub: "u-1", email: "mia@acme.example" })).token)).json.role, "viewer", "with the live role");
+  const no = await api(h, "POST", "/v1/org/sign-in/on?org=acme", OWNER, {}); eq([no.status, /passed a test/.test(no.json.error)], [400, true], "no test yet");
+  const before = (h.db.$client.query("select count(*) n from api_tokens where name like 'signin-%'").get() as { n: number }).n, t = await testIn(h, { sub: "u-9", email: "tess@acme.example", groups: ["x"] });
+  eq([t.status, t.where, t.kept.ok, t.kept.email, t.kept.role, t.kept.by.length > 0, t.session.n], [302, `${h.url}/#settings/access`, true, "tess@acme.example", "admin", true, before], "a good test: the page it lands on, who the provider said, the role, no session");
+  eq(audits(h, "sign_in.test").map((x) => x.result), ["ok"], "audited");
+  await oidcOn(h, "acme", { default_role: "operator" }); const stale = await api(h, "POST", "/v1/org/sign-in/on?org=acme", OWNER, {}); eq(stale.status, 400, "a change after the test: the test is not for this draft");
+  const t2 = await testIn(h, { sub: "u-9", email: "tess@acme.example" }); ok(t2.kept.ok, "tested again");
+  const on = await api(h, "POST", "/v1/org/sign-in/on?org=acme", OWNER, {}); eq([on.status, on.json.provider.default_role, on.json.draft], [200, "operator", null], "now live");
+  eq(audits(h, "sign_in.on").length, 1, "audited"); h.stop();
+});
+await leg("the page saves a first provider aside too (wait): nothing is offered at the door until it was tested and turned on; a SAML certificate left empty stays the saved one; a link says who can open it", async () => {
+  const h = hub(); ORG(h); const lib = await import(join(CP, "db/people.ts"));
+  const first = await oidcOn(h, "acme", { wait: true }); eq([first.status, first.json.provider, first.json.enabled, first.json.draft.client_id, lib.companies(h.db).length], [200, null, false, "hub", 0], "kept aside, and no company sign-in is offered");
+  const none = await fetch(`${h.url}/auth/login?org=acme`, { redirect: "manual" }); eq(why(none.headers.get("location")!).get("why"), "setup", "and none starts");
+  const t = await testIn(h, { sub: "u-1", email: "mia@acme.example" }); ok(t.kept.ok, `tested: ${JSON.stringify(t.kept)}`);
+  const on = await api(h, "POST", "/v1/org/sign-in/on?org=acme", OWNER, {}); eq([on.status, on.json.enabled, on.json.draft, lib.companies(h.db).length], [200, true, null, 1], "on");
+  h.stop();
+  const s = hub(); ORG(s); await samlOn(s); const kept = await samlOn(s, { idp_cert: "", default_role: "operator" }); eq([kept.status, kept.json.draft.default_role], [200, "operator"], `an empty certificate field keeps the saved one: ${kept.text.slice(0, 200)}`);
+  s.stop();
+  const own = await import(join(CP, "server/routes/door.ts")), at = (o: Record<string, unknown>) => own.hubAddress({ publicUrl: null, shareFile: null, loopback: true, ...o }, { req: { header: (k: string) => (k === "host" ? "127.0.0.1:47821" : undefined), url: "http://127.0.0.1:47821/v1/org/invites" } } as never);
+  eq([at({}).here, at({ publicUrl: "https://loki.example.com" })], [true, { url: "https://loki.example.com", here: false }], "only this computer; the address its owner named");
+});
+await leg("a test names what went wrong in plain words and keeps the raw text apart; groups are asked for when the settings map groups", async () => {
+  const h = hub(); ORG(h); await oidcOn(h, "acme", { default_role: null, group_roles: { devs: "operator" } });
+  const a = await testIn(h, { sub: "u-1", email: "tess@acme.example" }); eq([a.kept.ok, a.kept.error], [false, "the answer names no groups"], "no groups");
+  const b = await testIn(h, { sub: "u-1", groups: ["devs"] }); eq([b.kept.ok, b.kept.error], [false, "the answer names no e-mail address"], "no e-mail");
+  const c = await testIn(h, { sub: "u-1", email: "tess@acme.example", groups: ["devs"], nonce: "wrong" }); eq(c.kept.ok, false, "a nonce that is not this sign-in"); ok(c.kept.error.length > 0 && c.kept.detail.length > 0, `plain ${c.kept.error} and raw ${c.kept.detail}`);
+  const g = await testIn(h, { sub: "u-1", email: "tess@acme.example", groups: ["devs"] }); eq([g.kept.ok, g.kept.role], [true, "operator"], "good"); h.stop();
+});
+await leg("domains: lower case, one organisation each; discover answers by domain only, one shape for every address", async () => {
+  const h = hub(); ORG(h); await oidcOn(h, "acme"); await oidcOn(h, "beta");
+  const set = await api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, { domains: ["Acme.Example", "@acme.test"] }); eq(set.json.domains, ["acme.example", "acme.test"], "kept in lower case");
+  const clash = await api(h, "PUT", "/v1/org/sign-in?org=beta", OWNER, { domains: ["ACME.example"] }); eq([clash.status, /already belongs/.test(clash.json.error)], [400, true], "a domain belongs to one organisation");
+  eq((await api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, { domains: ["not a domain"] })).status, 400, "a bad domain");
+  const d = async (email: unknown) => (await fetch(`${h.url}/auth/discover`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email }) })).json() as Promise<{ url: string | null }>;
+  const hit = await d("Mia@ACME.example"), miss = await d("mia@other.example"), junk = await d(42);
+  ok(typeof hit.url === "string" && hit.url.includes("/auth/login?org=acme"), `by domain: ${JSON.stringify(hit)}`); eq([Object.keys(hit), Object.keys(miss), Object.keys(junk), miss.url, junk.url], [["url"], ["url"], ["url"], null, null], "one shape for every address");
+  const lib = await import(join(CP, "db/people.ts")); eq([lib.domainsSet(h.db), lib.companies(h.db).map((x: { org: string; name: string }) => x.org)], [true, ["acme", "beta"]], "what the door reads"); h.stop();
+});
+await leg("required: needs a live, tested provider; ends every sign-in the provider did not make; refuses invites and links; the owner's way in still works", async () => {
+  const h = hub(); ORG(h); const mk = (name: string, role: string) => ten.createToken(h.db, { orgId: "acme", name, role }).token as string, adm = mk("adm", "admin");
+  const inv = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }), joined = await fetch(`${h.url}/invite/${inv.json.path.split("/invite/")[1]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Ivy", email: "ivy@acme.example" }) }); const ivy = ((await joined.json()) as { token: string }).token; eq((await api(h, "GET", "/v1/whoami", ivy)).status, 200, "an invited person is in");
+  eq((await api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, { required: true })).status, 400, "no provider yet");
+  await oidcOn(h, "acme", { default_role: "viewer" }); eq((await api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, { required: true })).status, 400, "not tested");
+  const t = await testIn(h, { sub: "u-1", email: "mia@acme.example" }); ok(t.kept.ok, "tested");
+  const mia = await oidcIn(h, { sub: "u-1", email: "mia@acme.example" }); ok(mia.token, "signed in by the provider");
+  const on = await api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, { required: true }); eq([on.status, on.json.required], [200, true], "required");
+  eq([(await api(h, "GET", "/v1/whoami", ivy)).status, (await api(h, "GET", "/v1/whoami", mia.token)).status, (await api(h, "GET", "/v1/whoami", OWNER)).status], [401, 200, 200], "the invited person's sign-in ended; the provider's and the owner's did not");
+  const link = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", OWNER, {}); eq([link.status, /required/.test(link.json.error)], [409, true], "no sign-in link");
+  eq((await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" })).json.code, "refused", "no invite");
+  const { openLink } = await import(join(CP, "server/auth.ts")), tab = await fetch(openLink(h.url, OWNER), { redirect: "manual" }); eq(tab.status, 200, "the owner link of the Hub still works");
+  eq(audits(h, "sign_in.required").length > 0, true, "audited"); h.stop();
+});
+await leg("the way back: with no provider an invited sign-in has no end by time and ends at 12 hours with one; a member link works once, for a role at or below the maker's", async () => {
+  const h = hub(); ORG(h); const mk = (name: string, role: string) => ten.createToken(h.db, { orgId: "acme", name, role }).token as string, adm = mk("adm", "admin"), op = mk("op", "operator");
+  const inv = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }), joined = await fetch(`${h.url}/invite/${inv.json.path.split("/invite/")[1]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Ivy", email: "ivy@acme.example" }) }), tok = ((await joined.json()) as { token: string }).token;
+  const row = () => h.db.$client.query("select expires_at e, name from api_tokens where user_id = 'ivy@acme.example' order by created_at desc").get() as { e: string | null; name: string };
+  eq([row().e, row().name.startsWith("signin-invite-")], [null, true], "no end by time, so a person comes back after 13 hours");
+  const link = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq(link.status, 200, "an admin makes a link"); ok(/\/link\/[0-9a-f]{12}\./.test(link.json.url), "the link"); eq(typeof link.json.ends_at, "string", "with an end");
+  eq((await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", op, {})).status, 403, "an operator holds no org:admin");
+  eq((await api(h, "POST", "/v1/org/members/nobody@acme.example/link?org=acme", adm, {})).status, 400, "only for a member"); ten.createUser(h.db, { id: "root" }); ten.setMembership(h.db, { orgId: "acme", userId: "root", role: "owner" }); eq((await api(h, "POST", "/v1/org/members/root/link?org=acme", adm, {})).status, 403, "never for an owner, by an admin");
+  const first = await fetch(link.json.url, { redirect: "manual" }), page = await first.text(); eq([first.status, tokenIn(page).startsWith("lkt_")], [200, true], "works once");
+  const again = await fetch(link.json.url, { redirect: "manual" }); eq([again.status, why(again.headers.get("location")!).get("why")], [302, "invite_used"], "not twice");
+  const l2 = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq((await api(h, "DELETE", `/v1/org/invites/${l2.json.id}?org=acme`, adm)).status, 200, "taken back"); eq(why((await fetch(l2.json.url, { redirect: "manual" })).headers.get("location")!).get("why"), "invite_used", "and then opens nothing");
+  eq((await api(h, "GET", "/v1/org/invites?org=acme", adm)).json.invites.filter((i: { for_user: string | null }) => i.for_user === "ivy@acme.example").length, 2, "links are listed with the person they are for");
+  const ended = await api(h, "DELETE", "/v1/org/members/ivy@acme.example/sessions?org=acme", adm); eq([ended.status, ended.json.ended >= 2, (await api(h, "GET", "/v1/whoami", tok)).status, (await api(h, "GET", "/v1/whoami", tokenIn(page))).status], [200, true, 401, 401], "every sign-in of the person ends"); eq(audits(h, "session.end_all").length, 1, "audited");
+  await oidcOn(h, "acme"); const e = h.db.$client.query("select count(*) n from api_tokens where user_id = 'ivy@acme.example' and expires_at is null and revoked_at is null").get() as { n: number }; eq(e.n, 0, "with a provider no sign-in is left without an end");
+  const t = await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" }); eq(t.status, 409, "and invites stop"); const k = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq(k.status, 200, "a link still works while the provider is not required");
+  const via = await fetch(k.json.url, { redirect: "manual" }), exp = h.db.$client.query("select expires_at e from api_tokens where name like 'signin-link-%' order by created_at desc").get() as { e: string | null };
+  ok(via.status === 200 && exp.e !== null && Math.abs(Date.parse(exp.e) - Date.now() - people.SESSION_MS) < 60_000, `a link sign-in ends after 12 hours where a provider keeps the people: ${exp.e}`); h.stop();
+});
+await leg("the first administrator: the owner makes a person an admin of the Hub's own organisation and gets their sign-in; nobody else may", async () => {
+  const h = hub(); const org = ten.ownerOrg(h.db) as string; ok(org, "the owner has an organisation");
+  const bad = await api(h, "POST", "/v1/setup/admin", OWNER, { name: "", email: "x" }); eq(bad.status, 400, "a name and an address are needed");
+  const r = await api(h, "POST", "/v1/setup/admin", OWNER, { name: "Ana Root", email: "Ana@Corp.example" }); eq([r.status, typeof r.json.token], [200, "string"], "made");
+  const me = await api(h, "GET", "/v1/me", r.json.token); eq([me.json.name, me.json.role, me.json.org], ["Ana Root", "admin", org], "an admin of the owner's organisation");
+  eq((await api(h, "POST", "/v1/setup/admin", r.json.token, { name: "Eve", email: "eve@corp.example" })).status >= 400, true, "not for a signed-in admin"); eq(audits(h, "setup.admin").map((x) => x.result), ["refused", "ok"], "audited"); h.stop();
 });
 idpServer.stop(true);
 for (const l of out) console.log(l);

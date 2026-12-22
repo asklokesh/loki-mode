@@ -1,7 +1,8 @@
 # Loki Hub: the Control Plane alone (server + built UI). No engine, no CLI, no source tree, no model keys.
 # Build (from the repo root): docker build -f deploy/hub/Dockerfile -t loki-control-plane .
 # Run:   docker run -p 127.0.0.1:47821:47821 -e LOKI_CONTROL_TOKEN -v loki-hub-data:/data loki-control-plane
-# Compose: deploy/hub/compose.yaml. Helm: deploy/helm/control-plane. Docs: docs/control-plane-container.md.
+# Compose: deploy/hub/compose.yaml. Helm: deploy/helm/control-plane. Docs: docs/control-plane-container.md, docs/DEPLOYMENT.md ("The Hub as a service").
+# LOKI_CONTROL_TLS_CERT and LOKI_CONTROL_TLS_KEY (paths of a certificate and key you mount) make the server itself speak https.
 # The image binds 0.0.0.0, so LOKI_CONTROL_TOKEN is REQUIRED at run time: without it the server's own
 # bind check (bindRefusal in packages/control-plane/src/server/auth.ts) prints the reason and exits 2
 # before it opens the database or listens. Supply the token from a secret store; it is never baked in.
@@ -61,5 +62,5 @@ VOLUME ["/data"]
 USER loki
 EXPOSE 47821
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["bun", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||47821)+'/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+    CMD ["bun", "-e", "fetch((process.env.LOKI_CONTROL_TLS_CERT?'https':'http')+'://127.0.0.1:'+(process.env.PORT||47821)+'/ready',{tls:{rejectUnauthorized:false}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["bun", "/app/packages/control-plane/dist/server.js"]

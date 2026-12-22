@@ -60,6 +60,17 @@ spec:
                 secretKeyRef:
                   name: {{ required "controlToken.existingSecret is required: set it to a Secret holding LOKI_CONTROL_TOKEN" .Values.controlToken.existingSecret }}
                   key: {{ .Values.controlToken.key }}
+            {{- $public := .Values.publicUrl | default (ternary (printf "%s://%s" (ternary "https" "http" (not (empty (or .Values.tls.existingSecret .Values.ingress.tls)))) .Values.ingress.host) "" .Values.ingress.enabled) }}
+            {{- if $public }}
+            - name: LOKI_CONTROL_PUBLIC_URL
+              value: {{ $public | quote }}
+            {{- end }}
+            {{- if .Values.tls.existingSecret }}
+            - name: LOKI_CONTROL_TLS_CERT
+              value: /tls/tls.crt
+            - name: LOKI_CONTROL_TLS_KEY
+              value: /tls/tls.key
+            {{- end }}
             {{- if .Values.stopper.enabled }}
             - name: LOKI_BOX_DRIVER
               value: kubernetes
@@ -94,11 +105,17 @@ spec:
             httpGet:
               path: {{ .Values.probes.readiness.path }}
               port: http
+              {{- if .Values.tls.existingSecret }}
+              scheme: HTTPS
+              {{- end }}
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: {{ .Values.probes.liveness.path }}
               port: http
+              {{- if .Values.tls.existingSecret }}
+              scheme: HTTPS
+              {{- end }}
             initialDelaySeconds: 10
             periodSeconds: 20
           resources:
@@ -110,6 +127,11 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.tls.existingSecret }}
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: data
           {{- if $claim }}
@@ -120,6 +142,11 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- if .Values.tls.existingSecret }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -1,21 +1,21 @@
 // Settings: a list of pages on the left in four groups (Organisation, Connections, Security, About) and the chosen page beside it; on a phone the same list is a row of tabs.
-// This Hub (version, Restart and Stop in a menu, the providers on this machine, who steps in, sign out), People and limits, Connections, Runners, Access, the Audit log,
+// This Hub (version, Restart and Stop in a menu, on the network, browsers signed in, connect a computer, the providers on this machine, who steps in, sign out), People and limits, Connections, Runners, Access, the Audit log,
 // What is real today and Start here (the screen App passes in). Every old address keeps opening its page (#settings/access still opens Access; the audit list moved to
 // #settings/audit). Each repository's project knowledge is on its own page (Repo.tsx, Knowledge tab).
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { getHealth, getProviders, getService, restartService, sendJson, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
+import { dropToken, get, getHealth, getProviders, getService, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { Connect, ConnectNotAllowed } from "./Connect";
-import { Button, ConfirmDialog, MenuButton, PageHead, SidePanel, Tabs, type TabItem } from "./Controls";
-import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Time } from "./Status";
+import { Button, ConfirmDialog, Fold, MenuButton, PageHead, SidePanel, Switch, Tabs, TextField, type TabItem } from "./Controls";
+import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Tag, Time } from "./Status";
 import { Icon } from "./Icon";
-import { Access, AuditLog, PeopleLimits } from "./Org";
+import { Access, AuditLog, InviteHere, PeopleLimits, useRead } from "./Org";
 import { Real } from "./Real";
 import { Runners } from "./Runners";
 import { StandIns } from "./StandIns";
 import { DataTable, usePhone, type Column } from "./Table";
-import { useDo } from "./Admin";
+import { CopyButton, useDo } from "./Admin";
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
@@ -104,16 +104,140 @@ function Dashboard({ tick }: { tick: number }) {
   );
 }
 
-/** Signs this browser out: the token it holds stops working (DELETE /v1/session). Drawn only for a person's sign-in; the Hub's owner holds no session to end. */
+/** This browser forgets its sign-in, then the page reads again and shows the sign-in page. */
+const forget = (): void => { dropToken(); setTimeout(() => location.reload(), 600); };
+
+/** Who this browser is signed in as, in one sentence: the address or name they came in with, never the token's own label. */
+const personOf = (who: WhoAmI | null): string => { const name = who?.user || who?.actor?.replace(/^[a-z]+:/, "").replace(/@[^@.]+$/, ""); return name ? `You are signed in as ${name}.` : "You are signed in."; };
+
+/** Signs this browser out: the sign-in it holds stops working (DELETE /v1/sessions/<id>). Drawn only for a person's sign-in; the Hub's owner ends sessions in Browsers signed in. */
 function SignOut({ who }: { who: WhoAmI | null }) {
-  const { busy, run } = useDo();
+  const [busy, setBusy] = useState(false);
   if (!who || who.kind === "owner") return null;
-  const out = (): Promise<string> => sendJson("DELETE", "/v1/session", {}).then(() => { try { sessionStorage.removeItem("loki-control-token"); } catch { /* storage blocked */ } setTimeout(() => location.reload(), 600); return "Signed out."; });
   return (
     <section className="lk-sect" aria-label="Sign out">
       <h2>Sign out</h2>
-      <p className="lk-f2">{who.actor ? `You are signed in as ${who.actor}.` : "You are signed in."} Signing out stops this sign-in from working on every device that holds it.</p>
-      <div><Button busy={busy} onClick={() => void run(out)}>Sign out</Button></div>
+      <p className="lk-f2">{personOf(who)} Signing out stops this sign-in from working in this browser.</p>
+      <div><Button busy={busy} onClick={() => { setBusy(true); void signOut(); }}>Sign out</Button></div>
+    </section>
+  );
+}
+
+// ---- On the network ----
+export interface Share { on: boolean; /** why nothing answers on the network although the switch is on */ problem?: string | null; port: number; addresses: { url: string; kind: "ip" | "name" }[]; names: string[]; encrypted: boolean; cert: { subject: string; ends_at: string } | null; sign_in: "invite" | "company"; public_url: string | null }
+export interface NetworkViewProps { share: Share; busy: boolean; restarting: boolean; onSwitch: (on: boolean) => void; onCert: (c: { cert_file: string; key_file: string } | null) => void; onNames: (names: string[]) => void; onInvite: () => void }
+/** The card "On the network": one switch, and when it is on each address to give out, what the connection is, how people sign in and the two folds. */
+export function NetworkView({ share, busy, restarting, onSwitch, onCert, onNames, onInvite }: NetworkViewProps) {
+  const [cert, setCert] = useState(false), [names, setNames] = useState(false);
+  const [files, setFiles] = useState({ cert_file: "", key_file: "" }), [typed, setTyped] = useState(share.names.join(", "));
+  if (restarting) return <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><Loading what="Loki Hub is restarting" rows={2} /><p className="lk-f2">Loki Hub is restarting. This page reads again when it answers.</p></section>;
+  return (
+    <section className="lk-sect" aria-label="On the network"><h2>On the network</h2>
+      <p className="lk-line"><Switch label="Let people on my network open this Hub" checked={share.on} disabled={busy} onChange={onSwitch} /><span>Let people on my network open this Hub</span></p>
+      {!share.on ? <p className="lk-f2">Only this computer can open this Hub.</p> : (
+        <>
+          {share.problem ? <ErrorNote title="This Hub does not answer on the network" what={share.problem} who="The switch is on, but other computers cannot open this Hub. Fix it, then switch it off and on again. This computer is not affected." /> : null}
+          {share.addresses.map((a) => <p key={a.url} className="lk-line"><code className="lk-grow lk-cut">{a.url}</code><CopyButton text={a.url} what={a.url} /></p>)}
+          {share.problem ? null : share.encrypted ? <Note tone="ok" icon="lock">The connection is encrypted with your certificate.</Note>
+            : <Note tone="warn" icon="alert">Anyone who can reach this computer on the network sees the sign-in page. They need an invite or your company sign-in to get in. The connection is not encrypted.</Note>}
+          <p className="lk-f2">People sign in with: {share.sign_in === "company" ? "Company sign-in" : "Invite links"}.{share.sign_in === "company" ? null : <> <a href={href.settings("access")}>Set up a company sign-in</a></>}</p>
+          <div className="lk-acts"><Button icon="plus" onClick={onInvite}>Invite people</Button></div>
+          <Fold label="Add a certificate" open={cert} onToggle={() => setCert(!cert)} />
+          {cert ? (
+            <div className="lk-part">
+              {share.cert ? <p className="lk-f2">In use: {share.cert.subject}, ends <Time at={share.cert.ends_at} ago={false} />.</p> : null}
+              <TextField label="Certificate file" value={files.cert_file} autoComplete="off" spellCheck={false} onChange={(e) => setFiles({ ...files, cert_file: e.target.value })} placeholder="/etc/loki/hub.crt" help="The path on this computer." />
+              <TextField label="Key file" value={files.key_file} autoComplete="off" spellCheck={false} onChange={(e) => setFiles({ ...files, key_file: e.target.value })} placeholder="/etc/loki/hub.key" />
+              <div className="lk-acts"><Button kind="main" busy={busy} disabled={!files.cert_file.trim() || !files.key_file.trim()} onClick={() => onCert({ cert_file: files.cert_file.trim(), key_file: files.key_file.trim() })}>Use this certificate</Button>{share.cert ? <Button busy={busy} onClick={() => onCert(null)}>Stop using it</Button> : null}</div>
+            </div>
+          ) : null}
+          <Fold label="Other names for this Hub" open={names} onToggle={() => setNames(!names)} />
+          {names ? (
+            <div className="lk-part">
+              <TextField label="Names" value={typed} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} placeholder="loki.example.com" help="Names people type to reach this Hub. Separate with commas." />
+              <div><Button busy={busy} onClick={() => onNames(typed.split(/[\s,]+/).map((n) => n.trim()).filter(Boolean))}>Save names</Button></div>
+            </div>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
+
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** The card, loaded. Only the owner at the Hub's own computer may change it; the server refuses everybody else and the card then says so. After the switch the Hub restarts: this reads again every second until it answers. */
+function Network({ share: s, onShare, owner }: { share: ReturnType<typeof useRead<Share>>; onShare: (v: Share) => void; owner: boolean }) {
+  const [restarting, setRestarting] = useState(false), [inviting, setInviting] = useState(false), alive = useRef(true);
+  const { busy, run } = useDo();
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  if (!owner) return <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><NotAllowed>Only the person who runs this Hub can change this, on its own computer.</NotAllowed></section>;
+  if (s.err && !ownComputer()) return <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><p className="lk-f2">This Hub runs on a server. The address people open it on is set where it is installed.</p></section>;
+  if (s.err) return s.err.status === 401 || s.err.status === 403 || s.err.status === 404 ? <section className="lk-sect" aria-label="On the network"><h2>On the network</h2><NotAllowed>Only the person who runs this Hub can change this, on its own computer.</NotAllowed></section>
+    : <section className="lk-sect"><ErrorNote what="This Hub's network settings could not be read." who={plainScope(s.err.message ?? "")} action={<Button onClick={s.again}>Try again</Button>} details={s.err.message} /></section>;
+  if (!s.data) return <section className="lk-sect"><Loading what="Reading the network settings" rows={2} /></section>;
+  const put = (body: Record<string, unknown>, said: string): void => void run(async () => {
+    const r = await sendJson<{ ok: boolean; restarting: boolean }>("PUT", "/v1/share", body);
+    if (r.restarting) {
+      setRestarting(true);
+      await pause(800);
+      while (alive.current) { try { onShare(await get<Share>("/v1/share")); break; } catch { await pause(1000); } }
+      if (alive.current) setRestarting(false);
+    } else onShare(await get<Share>("/v1/share"));
+    return said;
+  });
+  return <>
+    <NetworkView share={s.data} busy={busy} restarting={restarting}
+      onSwitch={(on) => put({ on }, on ? "This Hub can be opened from your network." : "Only this computer can open this Hub now.")}
+      onCert={(cert) => put({ cert }, cert ? "This Hub uses your certificate." : "The certificate is not used any more.")}
+      onNames={(names) => put({ names }, "The names are saved.")} onInvite={() => setInviting(true)} />
+    {inviting ? <InviteHere onClose={() => setInviting(false)} /> : null}
+  </>;
+}
+
+// ---- Browsers signed in ----
+export interface SessionRow { id: string; kind: "browser" | "sign_in" | "computer"; label: string; how: string; created_at: string; last_used_at: string | null; current: boolean }
+const HOW: Record<string, string> = { link: "Opened by loki dashboard", allowed_tab: "Allowed from another browser", allowed_screen: "Allowed on this computer", moved: "Signed in before", invite: "Invite link", company: "Company sign-in", setup: "First set-up", computer: "Connected with a code" };
+export const howText = (how: string): string => HOW[how] ?? (how ? `${how[0]!.toUpperCase()}${how.slice(1).replace(/_/g, " ")}` : "Not known");
+export interface SessionsViewProps {
+  /** a person's own sign-ins, not every one of the Hub */ mine?: boolean; rows: SessionRow[] | null; busy: boolean; confirm: boolean; onOut: (s: SessionRow) => void; onAll: () => void; onConfirm: (open: boolean) => void }
+/** The card "Browsers signed in": every place that holds a sign-in, Sign out for each, and Sign out everywhere behind a question. */
+export function SessionsView({ mine = false, rows, busy, confirm, onOut, onAll, onConfirm }: SessionsViewProps) {
+  const cols: Column<SessionRow>[] = [
+    { key: "label", label: "Browser", cell: (s) => <span className="lk-line"><b className="lk-name lk-cut">{s.label}</b>{s.current ? <Tag icon="check" tone="ok">This browser</Tag> : null}</span> },
+    { key: "how", label: "Signed in", w: 230, cell: (s) => howText(s.how) },
+    { key: "last", label: "Last used", w: 120, cell: (s) => (s.last_used_at ? <Time at={s.last_used_at} /> : <span className="lk-f3">Not used yet</span>) },
+    { key: "do", label: "", w: 120, num: true, cell: (s) => <Button small disabled={busy} aria-label={`Sign out ${s.label}`} onClick={() => onOut(s)}>Sign out</Button> },
+  ];
+  return (
+    <section className="lk-sect" aria-label="Browsers signed in"><h2>Browsers and computers signed in</h2>
+      <DataTable label="Browsers signed in" columns={cols} rows={rows ?? []} rowId={(s) => s.id} loading={rows === null} flush
+        summary={(s) => ({ icon: "user", title: `${s.label}${s.current ? " (this browser)" : ""}`, facts: howText(s.how), right: <Button small disabled={busy} aria-label={`Sign out ${s.label}`} onClick={() => onOut(s)}>Sign out</Button> })}
+        empty={<Empty icon="lock" title="No browser is signed in">A browser shows up here once it signs in.</Empty>} />
+      {rows && rows.length ? <div><Button kind="harm" disabled={busy} onClick={() => onConfirm(true)}>Sign out everywhere</Button></div> : null}
+      {confirm ? <ConfirmDialog title="Sign out everywhere?" say={mine ? "Every browser and computer signed in as you stops working now, this one too. To come back, sign in through your company, or ask an admin of this Hub for a sign-in link." : "Every browser and computer signed in to this Hub stops working now, this one too. To come back, run loki dashboard."} verb="Sign out everywhere" busy={busy} onClose={() => onConfirm(false)} onConfirm={onAll} /> : null}
+    </section>
+  );
+}
+function Sessions({ mine = false }: { mine?: boolean }) {
+  const r = useRead(() => get<{ sessions: SessionRow[] }>("/v1/sessions").then((x) => x.sessions), []);
+  const [confirm, setConfirm] = useState(false);
+  const { busy, run } = useDo();
+  if (r.err) return <section className="lk-sect"><ErrorNote what="The list of signed in browsers could not be read." who={plainScope(r.err.message ?? "")} action={<Button onClick={r.again}>Try again</Button>} details={r.err.message} /></section>;
+  return <SessionsView mine={mine} rows={r.data} busy={busy} confirm={confirm} onConfirm={setConfirm}
+    onOut={(s) => void run(async () => { await sendJson("DELETE", `/v1/sessions/${encodeURIComponent(s.id)}`, {}); if (s.current) forget(); else r.again(); return s.current ? "Signed out." : `${s.label} is signed out.`; })}
+    onAll={() => void run(async () => { await sendJson("DELETE", "/v1/sessions", {}); setConfirm(false); forget(); return "Signed out everywhere."; })} />;
+}
+
+// ---- Connect a computer ----
+/** The command for another computer: where this Hub can be reached, and a Copy button. Without the network switch the other computer cannot reach it, and the card says so. */
+export function ConnectComputer({ address, reachable }: { address: string; reachable: boolean }) {
+  const cmd = `loki dashboard connect ${address}`;
+  return (
+    <section className="lk-sect" aria-label="Connect a computer"><h2>Connect a computer</h2>
+      {reachable ? <>
+        <p className="lk-f2">On the other computer run:</p>
+        <p className="lk-line"><code className="lk-grow lk-cut">{cmd}</code><CopyButton text={cmd} what="the command" /></p>
+      </> : <p className="lk-f2">Another computer cannot reach this Hub yet. Switch on "Let people on my network open this Hub" above, and the command to run there shows here.</p>}
     </section>
   );
 }
@@ -139,8 +263,15 @@ function Providers({ who }: { who: WhoAmI | null }) {
   );
 }
 
+/** True when this page was opened on the Hub's own computer: no other computer can use that address. */
+const ownComputer = (): boolean => typeof location === "undefined" || /^(127\.|localhost$|\[::1\]$)/.test(location.hostname);
 function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
-  return <><Dashboard tick={tick} /><Providers who={who} /><SignOut who={who} /></>;
+  const owner = who === null || who.kind === "owner";
+  const share = useRead(() => (owner ? get<Share>("/v1/share") : Promise.resolve(null as unknown as Share)), [owner]);
+  // a person who signed in here reads what is theirs: this browser, their computers, the way out. The Hub's own service and network are its owner's.
+  if (!owner) return <><PageHead title="This Hub" facts={<span>{personOf(who)}</span>} /><Sessions mine /><ConnectComputer address={typeof location === "undefined" ? "" : location.origin} reachable={!ownComputer()} /><SignOut who={who} /></>;
+  const ours = owner && share.data?.on ? share.data.addresses[0]?.url : undefined;
+  return <><Dashboard tick={tick} /><Network share={share} onShare={share.set} owner={owner} /><Sessions /><ConnectComputer address={ours ?? (typeof location === "undefined" ? "" : location.origin)} reachable={!!ours || !ownComputer()} /><Providers who={who} /></>;
 }
 
 export type SettingsTab = "hub" | "people" | "connections" | "runners" | "access" | "audit" | "real" | "start";

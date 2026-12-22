@@ -143,7 +143,7 @@ export const prWords = (pr: WorkPr | null | undefined): string => (!pr ? "" : pr
  *  (Shell.tsx Say draws them as one). */
 export type ServicePhase = "idle" | "restarting" | "back" | "timeout" | "unsupervised" | "stopping" | "stopped" | "error";
 export const SERVICE_HINT = "Runs keep going; only this Hub restarts.";
-export const SERVICE_DOWN = "This Hub is not answering. After a crash it restarts by itself and this page reconnects; if it was stopped, or this stays, run `loki dashboard` in a terminal.";
+export const SERVICE_DOWN = "This Hub is not answering. After a crash it restarts by itself and this page reconnects. If it was stopped, start it again with `loki dashboard`, or run it as a service so it is always up.";
 export function serviceText(p: ServicePhase, o: { version?: string; since?: string | null; error?: string } = {}): string {
   switch (p) {
     case "idle": return "";
@@ -376,7 +376,7 @@ export const ORG_CLI: Record<"members" | "tokens", string> = {
 };
 /** What a view says when its route refuses: who may see it, never a blank page. what: "the member list"; need: who the route is open to. */
 export function accessText(what: string, need: string, e: { status: number; code?: string; message?: string }): string {
-  if (e.status === 401) return `Sign in to see ${what}: run \`loki dashboard\` in a terminal.`;
+  if (e.status === 401) return `Sign in to see ${what}.`;
   if (e.status === 403) return `The signed-in token may not see ${what}. It is open to ${need}.`;
   if (e.status === 400 && e.code === "owner_no_org") return `You are signed in as the owner of this Control Plane. The owner belongs to no organisation, so ${what} cannot be shown here. Use the command below on the Control Plane's machine.`;
   if (e.status === 404 && e.code === "change_not_found") return "No change with this id on this machine.";

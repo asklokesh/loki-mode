@@ -5,8 +5,16 @@
 #   curl -fsS http://127.0.0.1:47821/ready
 # Without LOKI_CONTROL_TOKEN, `docker compose` refuses before it creates anything (the :? below); the
 # server itself also exits 2 on its 0.0.0.0 bind without a token.
-# The port is published on 127.0.0.1 only. To serve other machines set LOKI_HUB_BIND=0.0.0.0 (or one
-# interface address) and put TLS in front (a reverse proxy); the token travels in a header.
+# The port is published on this host only. To let the company reach it set LOKI_HUB_BIND=0.0.0.0 (or one interface address).
+# The token is yours, the owner's. Everyone else signs in at the Hub's address with an invite or your company sign-in, which
+# you set up in the browser (docs/DEPLOYMENT.md, "The Hub as a service").
+#   LOKI_HUB_PUBLIC_URL    the address people open, such as https://loki.example.com (links and the sign-in page use it)
+#   LOKI_HUB_TLS_CERT, LOKI_HUB_TLS_KEY   a certificate and its key (PEM) as paths inside the container, so the Hub itself speaks
+#                          https: mount them with the volume line below. Leave both empty when a proxy or load balancer ends https.
+# First visit: open the address. To get the one-time set-up link, run this on a computer that has loki:
+#   LOKI_CONTROL_URL=https://loki.example.com LOKI_CONTROL_TOKEN="$LOKI_CONTROL_TOKEN" loki dashboard link --setup
+# It lets you set an address, add yourself and turn on company sign-in. Computers of your people then use the Hub with
+#   loki dashboard connect https://loki.example.com
 # The store is a SQLite file on the volume, for one Hub. LOKI_CONTROL_DB=postgres://user:password@host/database
 # puts it in Postgres, which several Hubs write to at once.
 # Optional: LOKI_QUEUE=control (the work queue that `loki queue work` workers lease from), LOKI_TENANCY=0
@@ -31,10 +39,14 @@ services:
       LOKI_TENANCY: ${LOKI_TENANCY:-}
       LOKI_QUEUE: ${LOKI_QUEUE:-}
       LOKI_CONTROL_DB: ${LOKI_CONTROL_DB:-/data/control.db}
+      LOKI_CONTROL_PUBLIC_URL: ${LOKI_HUB_PUBLIC_URL:-}
+      LOKI_CONTROL_TLS_CERT: ${LOKI_HUB_TLS_CERT:-}
+      LOKI_CONTROL_TLS_KEY: ${LOKI_HUB_TLS_KEY:-}
     ports:
       - "${LOKI_HUB_BIND:-127.0.0.1}:${LOKI_HUB_PORT:-47821}:47821"
     volumes:
       - hub-data:/data
+      # - /etc/loki-hub/tls:/tls:ro      # with LOKI_HUB_TLS_CERT=/tls/tls.crt and LOKI_HUB_TLS_KEY=/tls/tls.key
     read_only: true
     tmpfs:
       - /tmp

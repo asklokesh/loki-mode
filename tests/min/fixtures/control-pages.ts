@@ -977,5 +977,66 @@ await leg("hub fix pages: a new app has a folder and no pull request, a pause na
   ok(!people("loading").includes("not turned on") && people("error").includes("Try again") && people("ready").includes("not turned on"), "people and limits");
 });
 
+// ---- hub open: the network switch, the browsers signed in, the company sign-in and the first steps (written with them, not yet run) ----
+await leg("hub open settings: the network switch reads and writes /v1/share and the card shows each address with a Copy button", async () => {
+  const { NetworkView } = await view("Settings.tsx");
+  const share = { on: true, port: 47821, addresses: [{ url: "http://10.0.0.5:47821", kind: "ip" }, { url: "http://loki.lan:47821", kind: "name" }], names: ["loki.lan"], encrypted: false, cert: null, sign_in: "invite", public_url: null };
+  const card = (o: Record<string, unknown>, restarting = false): string => text(draw(NetworkView, { share: { ...share, ...o }, busy: false, restarting, onSwitch: () => undefined, onCert: () => undefined, onNames: () => undefined, onInvite: () => undefined }));
+  const on = card({});
+  for (const w of ["http://10.0.0.5:47821", "http://loki.lan:47821", "Copy", "The connection is not encrypted.", "People sign in with: Invite links", "Invite people", "Add a certificate", "Other names for this Hub"]) ok(on.includes(w), `missing: ${w} in ${on}`);
+  ok(card({ on: false, addresses: [] }).includes("Only this computer can open this Hub."), "off");
+  ok(card({ encrypted: true, cert: { subject: "loki.lan", ends_at: "2027-12-01T00:00:00Z" } }).includes("The connection is encrypted with your certificate."), "with a certificate");
+  ok(card({ sign_in: "company" }).includes("People sign in with: Company sign-in"), "company");
+  ok(card({}, true).includes("Loki Hub is restarting"), "restarting");
+  const stuck = card({ problem: "Another program uses port 47822 on this computer.", addresses: [] }); ok(stuck.includes("This Hub does not answer on the network") && stuck.includes("Another program uses port 47822"), `the switch is on and the listener is not: ${stuck}`);
+  const h = hub(), got = await h.ask("GET", "/v1/share");
+  eq([got.status, typeof got.json.on, Array.isArray(got.json.addresses)], [200, "boolean", true], "GET /v1/share");
+  const put = await h.ask("PUT", "/v1/share", { on: got.json.on });
+  ok(put.status === 200 && typeof put.json.restarting === "boolean", `PUT /v1/share: ${put.status}`);
+});
+await leg("hub open settings: Switch on stays disabled until a good test of this draft, and a person's sign-ins name sign out everywhere", async () => {
+  const { CompanyView, formOf, TestResult, SignInsPart } = await view("Org.tsx");
+  const read = (o: Record<string, unknown>) => ({ org: "acme", provider: { kind: "oidc", issuer: "https://login.example.com", client_id: "abc", client_secret: "env:S", base_url: "https://loki.example.com", default_role: "member", group_claim: "groups", group_roles: {}, redirect_uri: "https://loki.example.com/auth/callback" }, domains: [], required: false, draft: null, last_test: null, enabled: false, ...o });
+  const props = (r: any, o: Record<string, unknown> = {}) => ({ read: r, form: formOf(r), dirty: false, busy: false, confirm: false, onForm: () => undefined, onSave: () => undefined, onTest: () => undefined, onOn: () => undefined, onDomains: () => undefined, onRequire: () => undefined, onConfirm: () => undefined, ...o });
+  const none = draw(CompanyView, props(read({})));
+  ok(/aria-disabled="true"[^>]*>Switch on</.test(none) && text(none).includes("Test the sign-in first."), "no test");
+  ok(/aria-disabled="true"[^>]*>Switch on</.test(draw(CompanyView, props(read({ last_test: { at: "2026-12-22T10:00:00Z", by: "me", ok: false, error: "bad secret" } })))), "a failed test");
+  const good = read({ last_test: { at: "2026-12-22T10:00:00Z", by: "me", ok: true, email: "sam@example.com", name: "Sam", groups: ["eng"], role: "member" } });
+  ok(!/aria-disabled="true"[^>]*>Switch on</.test(draw(CompanyView, props(good))), "a good test");
+  ok(/aria-disabled="true"[^>]*>Switch on</.test(draw(CompanyView, props(good, { dirty: true }))), "a good test, then a change");
+  ok(text(draw(TestResult, { last: good.last_test })).includes("The provider says you are Sam, sam@example.com. Groups: eng. Role you would get: member."), "the result sentence");
+  ok(text(draw(CompanyView, props(read({ enabled: true }), { confirm: true }))).includes("The owner link of this Hub still works: loki dashboard link"), "require asks first");
+  for (const w of ["https://loki.example.com/auth/oidc/callback", "Redirect address", "Role on first sign-in", "E-mail domains", "Test sign-in"]) ok(text(none).includes(w), `missing: ${w}`);
+  const part = text(draw(SignInsPart, { user: "sam", name: "Sam", company: false }));
+  ok(part.includes("Sign out everywhere") && part.includes("Make a sign-in link"), "the sign-ins of a person");
+  ok(!text(draw(SignInsPart, { user: "sam", name: "Sam", company: true })).includes("Make a sign-in link"), "no link with a company sign-in");
+});
+await leg("hub open settings: browsers signed in show how and when, mark this one, and sign out everywhere asks first", async () => {
+  const { SessionsView } = await view("Settings.tsx");
+  const rows = [{ id: "a", kind: "browser", label: "Chrome on Mac", how: "link", created_at: "2026-12-22T09:00:00Z", last_used_at: "2026-12-22T09:30:00Z", current: true }, { id: "b", kind: "browser", label: "Firefox on Mac", how: "allowed_tab", created_at: "2026-12-22T09:10:00Z", last_used_at: null, current: false }];
+  const t = (confirm: boolean): string => text(draw(SessionsView, { rows, busy: false, confirm, onOut: () => undefined, onAll: () => undefined, onConfirm: () => undefined }));
+  for (const w of ["Chrome on Mac", "This browser", "Opened by loki dashboard", "Allowed from another browser", "Sign out", "Sign out everywhere"]) ok(t(false).includes(w), `missing: ${w}`);
+  ok(!t(false).includes("stops working now"), "no question before the click");
+  ok(t(true).includes("Every browser and computer signed in to this Hub stops working now"), "the question");
+  const own = text(draw(SessionsView, { rows, busy: false, confirm: true, mine: true, onOut: () => undefined, onAll: () => undefined, onConfirm: () => undefined })); ok(own.includes("signed in as you") && !own.includes("run loki dashboard"), "a person ends their own and comes back through a sign-in");
+});
+await leg("hub open setup: set-up cannot finish without step two, and an address that is not https says it is not encrypted", async () => {
+  const { SetupView } = await view("Setup.tsx");
+  const p = (o: Record<string, unknown>) => ({ address: "", name: "", email: "", youDone: false, addressDone: false, busy: false, inviting: false, onAddress: () => undefined, onName: () => undefined, onEmail: () => undefined, onSaveAddress: () => undefined, onSaveYou: () => undefined, onInvite: () => undefined, onOpen: () => undefined, ...o });
+  const open = (o: Record<string, unknown>): string => draw(SetupView, p(o));
+  ok(/aria-disabled="true"[^>]*>Open the Hub</.test(open({})), "Open the Hub waits for step two");
+  ok(!/aria-disabled="true"[^>]*>Open the Hub</.test(open({ youDone: true })), "and opens once step two is done");
+  const server = text(open({ address: "https://loki.example.com", fixed: true })); ok(server.includes("It was set when the Hub was installed.") && !server.includes("Save the address"), `a Hub on a server shows its address, with nothing to save: ${server.slice(0, 300)}`);
+  ok(text(open({ address: "http://loki.lan:47821" })).includes("Without a certificate the connection is not encrypted."), "plain address");
+  ok(!text(open({ address: "https://loki.example.com" })).includes("Without a certificate"), "https address");
+  for (const w of ["The address people will type to reach this Hub", "Your name", "Your email address", "Company sign-in", "Invite people"]) ok(text(open({})).includes(w), `missing: ${w}`);
+});
+await leg("hub open audit: the Sign-ins filter stands for sign_in, sign_in.*, invite.use, open.*, session.*, setup.admin and computer.connect", async () => {
+  const { auditFilters, SIGN_INS } = await view("Admin.tsx");
+  const f = (auditFilters as any)({ people: [], actions: ["run.start"] }, {}, () => undefined).find((x: any) => x.key === "action");
+  eq(f.options[0], { value: SIGN_INS, label: "Sign-ins" }, "the first option");
+  eq(String(SIGN_INS).split(","), ["sign_in", "sign_in.", "invite.use", "open.", "session.", "setup.admin", "computer.connect"], "what it covers");
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

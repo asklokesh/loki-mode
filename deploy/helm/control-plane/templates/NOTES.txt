@@ -1,0 +1,22 @@
+Loki Hub {{ include "lcp.fullname" . }} is installed in {{ .Release.Namespace }}.
+{{- $public := .Values.publicUrl | default (ternary (printf "%s://%s" (ternary "https" "http" (not (empty (or .Values.tls.existingSecret .Values.ingress.tls)))) .Values.ingress.host) "" .Values.ingress.enabled) }}
+
+{{ if $public -}}
+Address: {{ $public }}
+{{- else -}}
+No public address is set. Reach it from your own computer with:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "lcp.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+and use http://127.0.0.1:{{ .Values.service.port }} below. Set publicUrl (or turn the ingress on) so people have an address to open.
+{{- end }}
+
+First visit: print the one-time set-up link from a computer that has loki. It lets you set the address, add yourself and turn on company sign-in.
+  export LOKI_CONTROL_URL={{ $public | default (printf "http://127.0.0.1:%v" .Values.service.port) }}
+  export LOKI_CONTROL_TOKEN="$(kubectl -n {{ .Release.Namespace }} get secret {{ .Values.controlToken.existingSecret }} -o jsonpath='{.data.{{ .Values.controlToken.key }}}' | base64 -d)"
+  loki dashboard link --setup
+
+Then each person connects a computer with:  loki dashboard connect {{ $public | default "<the address above>" }}
+{{ if not .Values.tls.existingSecret }}
+{{- if not .Values.ingress.tls }}
+Nothing here ends https. Set tls.existingSecret (a certificate Secret), or put an ingress with tls in front, before people sign in over a network.
+{{- end }}
+{{- end }}

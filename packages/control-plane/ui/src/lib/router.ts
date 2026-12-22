@@ -1,13 +1,14 @@
 // Hash routes. Six pages: #needs, #work[/all|queued|running|needs|ready|delivered|history|recurring] (the six states of a piece of work, plus All and Recurring; needs is the state Waiting), #repos (and #repo/<name>[/work|issues|checks|knowledge|moves|holes]), #deploys[/history], #montrics[?period=&org=&team=&repo=&by=&open=<rows address>], #settings[/hub|connections|runners|people|access|audit|real|start].
 // A list's view lives in the query so it can be linked: #work/running?person=me&sort=updated&dir=desc&cols=state,title&open=<id> (WORK_QUERY_KEYS).
-// Every older address still opens its page (contract 6): #results and its tabs, #spend, #causes, #org/company and #deploys?tab=scorecard open Montrics at the figure they were about, #needs/answer, #running #delivered #history #all, #checks #knowledge #moves (under Repositories), #spend, #causes, #deploys?tab=scorecard, #org/<tab>, #setup, #runners.
+// Every older address still opens its page (contract 6): #results and its tabs, #spend, #causes, #org/company and #deploys?tab=scorecard open Montrics at the figure they were about, #needs/answer, #running #delivered #history #all, #checks #knowledge #moves (under Repositories), #spend, #causes, #deploys?tab=scorecard, #org/<tab>, #runners (#setup now opens the first-visit set-up, not Settings).
+// The door: #signin?why=<ended|link_used|invite_used|sso_failed|sso_old|not_allowed|wrong_address|setup>&detail=&to=<the page to open after sign-in> (the Hub sends people here), #join/<invite token>, #setup (the first visit of a Hub) and #connect/<code> (a computer asks to use this Hub as you).
 // #run/<source>/<run>[/<section>] (also #runs/..., the link the CLI prints), #work/<change_id>[/<section>] (one piece of work) and #goal/<id> are unchanged. #wide and #wide/<id> open one change in every repository, under Work. A hash that names no page opens Needs you.
 // A page sets route.hub (and route.repo for #repo); a #work list sets route.show; view stays a list view so every older consumer keeps working.
 import { useEffect, useState } from "react";
 import { isOrgTab, isSection, type ListView, type OrgTab, type RunSection, type View } from "./model";
 
-export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves" | "repos" | "montrics" | "settings" | "holes" | "wide";
-export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves", repos: "Repositories", montrics: "Montrics", settings: "Settings", holes: "Known holes", wide: "Wide change" };
+export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves" | "repos" | "montrics" | "settings" | "holes" | "wide" | "signin" | "join" | "setup" | "connect";
+export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves", repos: "Repositories", montrics: "Montrics", settings: "Settings", holes: "Known holes", wide: "Wide change", signin: "Sign in", join: "Join", setup: "Set up", connect: "Connect this computer" };
 const HUB_SET = new Set<string>(["checks", "knowledge", "moves", "deploys", "repos", "holes", "montrics", "results", "settings"]);
 const SHOWS = new Set<string>(["running", "delivered", "history", "all"]);
 /** The tabs of the Work page: the six states of a piece of work (needs is Waiting; delivered is Merged; history is Closed), then All and Recurring. */
@@ -25,6 +26,7 @@ const SETTINGS_TABS = new Set<string>(["hub", "connections", "runners", "people"
 export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string; /** #wide/<id>: one change in every repository (hub is "wide"); null: the page of all of them */ wide?: string | null;
   /** #work/<pill>: which list the Work page shows (default all); the tabs that older code does not know show All */ show?: ListView;
   /** #work/<state>: the tab of the Work page, one of the six states, All or Recurring */ state?: WorkState;
+  /** #join/<token> (the invite) and #connect/<code> (the code a computer shows) */ code?: string;
   /** the tab of #repo or #settings; a name the page does not have is dropped (the page opens its first tab) */ tab?: string;
   /** RELEASE C: list filters after the path, #all?repo=a%2Fb&runner=rn_x, so a filtered list can be linked. Absent when the hash has no "?". */
   query?: Record<string, string> };
@@ -70,7 +72,10 @@ function parsePath(hash: string): Route {
   if (a === "runners") return page("settings", "runners");
   if (a === "spend") return page("montrics", "spend");
   if (a === "causes") return page("montrics", "failures");
-  if (a === "setup") return page("settings", "hub");
+  if (a === "signin") return page("signin");
+  if (a === "join" && b) return page("join", undefined, { code: b });
+  if (a === "setup") return page("setup");
+  if (a === "connect" && b) return page("connect", undefined, { code: b });
   if (a === "org") {
     const t = isOrgTab(b) ? b : "members";
     return t === "company" ? page("montrics", "company") : t === "members" ? page("settings", "people", { org: t }) : page("settings", "access", { org: t });
@@ -96,6 +101,8 @@ export const href = {
   montrics: (open?: string): string => withQuery("#montrics", { open }),
   settings: (tab: string = "hub"): string => `#settings/${tab}`,
   goal: (id: string): string => `#goal/${encodeURIComponent(id)}`,
+  /** the sign-in page, with why it is shown and the page to open after it */
+  signin: (q: Readonly<Record<string, string | null | undefined>> = {}): string => withQuery("#signin", q),
   /** one change in every repository, or the page of all of them */
   wide: (id?: string): string => (id ? `#wide/${encodeURIComponent(id)}` : "#wide"),
 };

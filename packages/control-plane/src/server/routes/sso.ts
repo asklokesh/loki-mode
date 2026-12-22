@@ -11,11 +11,12 @@ import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
-import { dropMember, getProvider, GIVEN_ROLES, giveRole, isProvisioned, mayTakeIn, providerOrgs, readSecret, removeProvider, SESSION_MS, setProvider, signIn, type Assertion, type Provider, type ProviderIn } from "../../db/people.ts";
+import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, isProvisioned, isRequired, lastTest, mayTakeIn, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, turnOn, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
 import { apiTokens, memberships, orgInvites, orgs, ssoRequests, users } from "../../db/schema.ts";
-import { addProjectRepos, createOrg, createToken, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
+import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
+import { cameTo, hubAddress } from "./door.ts";
 import { checkCaps, listCaps, setCap, spent } from "../../db/caps.ts";
 import { heldTo, holdTo } from "../../db/company.ts";
 import { listEndpoints, policyFor, setCheckerCount, setEndpoint } from "../../db/endpoints.ts";
@@ -24,7 +25,7 @@ import type { RouteCtx } from "./index.ts";
 
 const COOKIE = "loki_sign_in", REQUEST_MS = 600_000, MAX_ANSWER = 512_000;
 const hash = (v: string): string => createHash("sha256").update(v).digest("base64url");
-type Started = { to: string; verifier?: string; nonce?: string; samlId?: string };
+type Started = { to: string; verifier?: string; nonce?: string; samlId?: string; test?: { by: string; sha: string; /** the address of the page that asked, where the person goes back to */ back: string } };
 
 // ---- one sign-in ----
 function save(db: Db, id: string, orgId: string, data: Started): void {
@@ -42,6 +43,31 @@ function take(c: Context, db: Db, state: string | undefined): { orgId: string; d
 
 const textOf = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : Array.isArray(v) ? textOf(v[0]) : null);
 const listOf = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).filter((x): x is string => typeof x === "string" && x !== "");
+
+/** Every failure a browser meets goes to the sign-in page of the app, which says it in its own words: /#signin?why=<code>&detail=<reason>&to=<page>. */
+function back(c: Context, why: "ended" | "invite_used" | "sso_failed" | "sso_old" | "not_allowed" | "setup", detail = "", to = ""): Response {
+  const q = new URLSearchParams({ why }); if (detail) q.set("detail", detail.slice(0, 300)); if (to) q.set("to", to.slice(0, 500));
+  return c.redirect(`/#signin?${q.toString()}`, 302);
+}
+/** What went wrong with a provider's answer, in a plain sentence; the raw text stays with it as detail. */
+function plain(e: unknown): { why: string; detail: string } {
+  if (e instanceof TenancyError) return { why: /usable email/.test(e.message) ? "the answer names no e-mail address" : e.message, detail: e.message };
+  const err = e as { message?: string; error?: string; error_description?: string; cause?: { message?: string; code?: string } }, detail = (err.message ?? String(e)).split("\n")[0]!.slice(0, 300);
+  const hay = `${err.error ?? ""} ${err.error_description ?? ""} ${err.message ?? ""} ${err.cause?.message ?? ""} ${err.cause?.code ?? ""}`.toLowerCase();
+  const why = /userinfo_endpoint/.test(hay) ? "the answer names no e-mail address" // it carries none, and the provider names no place to ask for it
+    : /redirect_uri|redirect uri|redirect address/.test(hay) ? "the redirect address is not registered at the provider"
+    : /invalid_client|unauthorized_client|client authentication|invalid client|client secret|invalid_grant/.test(hay) ? "the client secret is wrong"
+    : /signature|certificate|\bcert\b/.test(hay) ? "the certificate does not match"
+    : /notbefore|notonorafter|not yet valid|expired|clock|"(exp|iat|nbf)"|timestamp/.test(hay) ? "the clocks are too far apart"
+    : /fetch failed|econn|enotfound|etimedout|timeout|network|discovery|getaddrinfo|eai_again|socket|abort|unable to connect|connect/.test(hay) ? "the provider was not reached"
+    : "the identity provider's answer was not accepted";
+  return { why, detail };
+}
+const readJson = async (c: Context): Promise<Record<string, unknown> | null> => {
+  if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
+  const t = await c.req.text();
+  try { const v: unknown = t.length > 50_000 ? null : JSON.parse(t); return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
+};
 
 // ---- OIDC ----
 async function oidcConfig(p: Provider): Promise<oidc.Configuration> {
@@ -95,12 +121,14 @@ const sha = (v: string): string => createHash("sha256").update(v).digest("hex");
 const INVITE = /^([0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/;
 type Invite = typeof orgInvites.$inferSelect;
 const inviteState = (r: Invite, now: number): "open" | "used" | "taken back" | "ended" => r.usedAt ? "used" : r.revokedAt ? "taken back" : Date.parse(r.expiresAt) <= now ? "ended" : "open";
-/** The invite a link names when its secret is right, else null. The comparison is constant time. */
-function inviteOf(db: Db, token: string): Invite | null {
+/** The person a row is a sign-in link for (migration 0040, org_invites.for_user), or null for an invite. */
+const forUser = (db: Db, id: string): string | null => (db.$client.query("select for_user from org_invites where id = ?").get(id) as { for_user: string | null } | null)?.for_user ?? null;
+/** The invite (link false) or the member's sign-in link (link true) a token names when its secret is right, else null. The comparison is constant time. */
+function inviteOf(db: Db, token: string, link = false): Invite | null {
   const m = INVITE.exec(token);
   const row = m ? db.select().from(orgInvites).where(eq(orgInvites.id, m[1]!)).get() : undefined;
   const ok = digestEqual(sha(m?.[2] ?? ""), row?.secretSha256 ?? "0".repeat(64));
-  return m && row && ok ? row : null;
+  return m && row && ok && (forUser(db, row.id) !== null) === link ? row : null;
 }
 /** Why an invite cannot be used in this organisation now, in plain words, or null. */
 function inviteRefusal(db: Db, org: string): string | null {
@@ -108,10 +136,6 @@ function inviteRefusal(db: Db, org: string): string | null {
   if (getProvider(db, org) || isProvisioned(db, org)) return "This organisation signs people in through its company, so people are added there.";
   return null;
 }
-const esc = (v: string): string => v.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
-
-/** A page of plain words, for a browser. */
-const say = (c: Context, status: 400 | 401 | 404 | 502, words: string): Response => c.text(`${words}\n`, status, { "cache-control": "no-store" });
 
 export function mount(ctx: RouteCtx): void {
   if (!ctx.tenancy) return;
@@ -121,11 +145,7 @@ export function mount(ctx: RouteCtx): void {
   // ---- settings and people, for the Hub's pages ----
   const orgHere = (): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : ownerOrg(db) ?? ""; };
   const orgAsked = (c: Context): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : c.req.query("org") || orgHere(); };
-  const json = async (c: Context): Promise<Record<string, unknown> | null> => {
-    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
-    const t = await c.req.text();
-    try { const v: unknown = t.length > 50_000 ? null : JSON.parse(t); return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
-  };
+  const json = readJson;
   /** Runs a change to people or settings, writes its audit row, and answers a refusal in plain words. */
   const change = (c: Context, kind: string, org: string, target: string, f: () => unknown): Response => {
     try {
@@ -138,14 +158,46 @@ export function mount(ctx: RouteCtx): void {
       return c.json({ error: e.message, code: "refused" }, 400);
     }
   };
-  const shown = (org: string) => {
+  /** the address people reach this Hub at, when it has one beyond this computer: what a provider should send them back to */
+  const reach = (c: Context): string | null => { const at = hubAddress(ctx, c); return at.here ? null : at.url; };
+  const shown = (c: Context, org: string) => {
     const p = getProvider(db, org);
-    return { org, provider: p ? { kind: p.kind, issuer: p.issuer, client_id: p.clientId, client_secret: p.secretRef, sso_url: p.ssoUrl, base_url: p.baseUrl, default_role: p.defaultRole, group_claim: p.groupClaim, group_roles: p.groupRoles, sign_in_url: `${p.baseUrl}/auth/login?org=${p.orgId}`, ...(p.kind === "oidc" ? { redirect_uri: oidcCallback(p) } : { metadata_url: samlEntity(p), acs_url: `${p.baseUrl}/auth/saml/${p.orgId}/acs` }) } : null };
+    return {
+      org, org_name: orgName(db, org), hub_address: reach(c), enabled: !!p, domains: domainsOf(db, org), required: isRequired(db, org), draft: draftOf(db, org), last_test: lastTest(db, org),
+      provider: p ? { kind: p.kind, issuer: p.issuer, client_id: p.clientId, client_secret: p.secretRef, sso_url: p.ssoUrl, base_url: p.baseUrl, default_role: p.defaultRole, group_claim: p.groupClaim, group_roles: p.groupRoles, sign_in_url: `${p.baseUrl}/auth/login?org=${p.orgId}`, ...(p.kind === "oidc" ? { redirect_uri: oidcCallback(p) } : { metadata_url: samlEntity(p), acs_url: `${p.baseUrl}/auth/saml/${p.orgId}/acs` }) } : null,
+    };
   };
-  app.get("/v1/org/sign-in", (c) => c.json(shown(orgAsked(c))));
+  app.get("/v1/org/sign-in", (c) => c.json(shown(c, orgAsked(c))));
+  // With a provider live, new settings wait as a draft until a test sign-in has passed. With none yet they go live as they are saved, unless wait is true (the
+  // Hub's own page sends it), which keeps them as a draft too. domains and required apply at once. required goes last: it ends sign-ins, so nothing else may refuse after it.
   app.put("/v1/org/sign-in", async (c) => {
     const b = await json(c), org = orgAsked(c);
-    return b ? change(c, "sign_in.set", org, org, () => { setProvider(db, org, b as ProviderIn); return shown(org); }) : c.json({ error: "a JSON object is required" }, 400);
+    if (!b) return c.json({ error: "a JSON object is required" }, 400);
+    const { required, domains, wait, ...settings } = b, hasSettings = Object.keys(settings).length > 0, only = !hasSettings && domains === undefined;
+    if (settings.kind === "saml" && !settings.idp_cert) settings.idp_cert = draftOf(db, org)?.idp_cert ?? getProvider(db, org)?.idpCert ?? undefined; // left empty: the one that is saved
+    if (required !== undefined && typeof required !== "boolean") return c.json({ error: "required is true or false", code: "refused" }, 400);
+    return change(c, only ? "sign_in.required" : "sign_in.set", org, org, () => {
+      if (required === true && required !== isRequired(db, org)) { const no = requireRefusal(db, org); if (no) throw new TenancyError(no); }
+      if (hasSettings) { if (wait === true || getProvider(db, org)) saveDraft(db, org, settings as ProviderIn); else setProvider(db, org, settings as ProviderIn); }
+      if (domains !== undefined) setDomains(db, org, domains);
+      if (required !== undefined && required !== isRequired(db, org)) {
+        const ended = setRequired(db, org, required);
+        if (!only) audit(db, { kind: "sign_in.required", target: org, result: "ok", detail: required ? `required, ${ended} other sign-ins ended` : "not required", org });
+      }
+      return shown(c, org);
+    });
+  });
+  // A test sign-in of the settings waiting (or the live ones): the same flow, no session made, the result kept for the page and for turning them on.
+  app.post("/v1/org/sign-in/test", (c) => {
+    const org = orgAsked(c), p = draftProvider(db, org) ?? getProvider(db, org);
+    if (!p) return c.json({ error: "set up the company sign-in first", code: "refused" }, 400);
+    const ticket = randomBytes(24).toString("base64url"), data: Started = { to: "", test: { by: actorLabel(), sha: printOf(p), back: cameTo(c) } };
+    save(db, `test-${hash(ticket)}`, org, data);
+    return c.json({ ok: true, org, url: `${p.baseUrl}/auth/test/${ticket}` }); // at the address the provider answers to: the browser's cookie of this sign-in belongs to it
+  });
+  app.post("/v1/org/sign-in/on", (c) => {
+    const org = orgAsked(c);
+    return change(c, "sign_in.on", org, org, () => { turnOn(db, org); return shown(c, org); });
   });
   app.delete("/v1/org/sign-in", (c) => { const org = orgAsked(c); return change(c, "sign_in.remove", org, org, () => { if (!removeProvider(db, org)) throw new TenancyError("this organisation has no sign-in set up"); }); });
   // An admin gives and takes roles; only the Hub's owner makes or removes an owner, or gives a role made for a service (worker, intake, provisioner): those
@@ -229,7 +281,7 @@ export function mount(ctx: RouteCtx): void {
   // ---- invite links (S11) ----
   app.get("/v1/org/invites", (c) => {
     const org = orgAsked(c), now = Date.now();
-    return c.json({ org, invites: db.select().from(orgInvites).where(eq(orgInvites.orgId, org)).orderBy(desc(orgInvites.createdAt)).all().map((r) => ({ id: r.id, role: r.role, invited_by: r.invitedBy, created_at: r.createdAt, expires_at: r.expiresAt, state: inviteState(r, now), used_by: r.usedBy, used_at: r.usedAt })) });
+    return c.json({ org, invites: db.select().from(orgInvites).where(eq(orgInvites.orgId, org)).orderBy(desc(orgInvites.createdAt)).all().map((r) => ({ id: r.id, role: r.role, invited_by: r.invitedBy, created_at: r.createdAt, expires_at: r.expiresAt, state: inviteState(r, now), used_by: r.usedBy, used_at: r.usedAt, for_user: forUser(db, r.id) })) });
   });
   app.post("/v1/org/invites", async (c) => {
     const b = await json(c), org = orgAsked(c), a = currentActor();
@@ -243,8 +295,8 @@ export function mount(ctx: RouteCtx): void {
     const id = randomBytes(6).toString("hex"), secret = randomBytes(32).toString("base64url"), now = new Date(), expires = new Date(now.getTime() + hours * 3_600_000).toISOString();
     db.insert(orgInvites).values({ id, orgId: org, role, invitedBy: actorLabel(), createdAt: now.toISOString(), expiresAt: expires, secretSha256: sha(secret), usedAt: null, usedBy: null, revokedAt: null }).run();
     audit(db, { kind: "invite.create", target: id, result: "ok", detail: `role ${role}, ends ${expires}`, org });
-    const path = `/invite/${id}.${secret}`;
-    return c.json({ ok: true, org, id, role, expires_at: expires, path, url: `${new URL(c.req.url).origin}${path}` }); // the only time the link is shown
+    const path = `/invite/${id}.${secret}`, at = hubAddress(ctx, c);
+    return c.json({ ok: true, org, id, role, expires_at: expires, path, url: `${at.url}${path}`, only_here: at.here }); // the only time the link is shown
   });
   app.delete("/v1/org/invites/:id", (c) => {
     const org = orgAsked(c), id = c.req.param("id");
@@ -258,21 +310,54 @@ export function mount(ctx: RouteCtx): void {
     const b = await json(c), org = orgAsked(c);
     return b ? change(c, "retention.set", org, JSON.stringify(b).slice(0, 300), () => { const no = setRetention(ctx.sqlite!, org, b, actorLabel()); if (no) throw new TenancyError(no); return { retention: getRetention(ctx.sqlite!, org) }; }) : c.json({ error: "a JSON object is required" }, 400);
   });
-  // Signing out: the token this request carries stops working. The owner's token is not a session.
-  app.delete("/v1/session", (c) => {
+  // ---- the way back, and every sign-in of one person ----
+  const rankOf = (): number => { const a = currentActor(); return RANK[a && a.kind !== "owner" ? a.role : "owner"] ?? 0; };
+  app.post("/v1/org/members/:user/link", async (c) => {
+    const org = orgAsked(c), user = c.req.param("user"), b = (await json(c)) ?? {}, hours = b.expires_hours === undefined ? DEFAULT_INVITE_HOURS : b.expires_hours;
+    const refuse = (why: string, status: 400 | 403 | 409): Response => { audit(db, { kind: "link.create", target: user, result: "refused", detail: why, org }); return c.json({ error: why, code: "refused" }, status); };
+    const m = db.select().from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, user))).get();
+    if (!m) return refuse(`${user} is not a member of ${org}`, 400);
+    if (isRequired(db, org)) return refuse("Company sign-in is required here, so people come in through it and there are no sign-in links.", 409);
+    if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > MAX_INVITE_HOURS) return refuse(`expires_hours must be a whole number from 1 to ${MAX_INVITE_HOURS}`, 400);
+    try { ownersOnly(org, user, null); } catch (e) { if (e instanceof TenancyError) return refuse(e.message, 403); throw e; }
+    if ((RANK[m.role] ?? 9) > rankOf()) return refuse(`you cannot make a link for someone who is ${m.role}: that is more than your own role`, 403);
+    const id = randomBytes(6).toString("hex"), secret = randomBytes(32).toString("base64url"), now = new Date(), expires = new Date(now.getTime() + hours * 3_600_000).toISOString();
+    db.$client.query("insert into org_invites (id, org_id, role, invited_by, created_at, expires_at, secret_sha256, for_user) values (?, ?, ?, ?, ?, ?, ?, ?)").run(id, org, m.role, actorLabel(), now.toISOString(), expires, sha(secret), user);
+    audit(db, { kind: "link.create", target: id, result: "ok", detail: `for ${user}, ends ${expires}`, org });
+    const path = `/link/${id}.${secret}`, at = hubAddress(ctx, c);
+    return c.json({ ok: true, org, id, user, ends_at: expires, path, url: `${at.url}${path}`, only_here: at.here }); // the only time the link is shown
+  });
+  app.delete("/v1/org/members/:user/sessions", (c) => {
+    const org = orgAsked(c), user = c.req.param("user");
+    return change(c, "session.end_all", org, user, () => { ownersOnly(org, user, null); return { ended: endSessions(db, org, user) }; });
+  });
+  // ---- the first administrator, made by the person who installed the Hub ----
+  app.post("/v1/setup/admin", async (c) => {
     const a = currentActor();
-    if (!a || a.kind === "owner" || !a.tokenId) return c.json({ error: "this is not a sign-in; the Hub's own token is changed by its owner", code: "not_a_session" }, 400);
-    ctx.sqlite!.query("update api_tokens set revoked_at = ? where id = ?").run(new Date().toISOString(), a.tokenId);
-    audit(db, { kind: "sign_in.end", target: a.label, result: "ok" });
-    return c.json({ ok: true });
+    if (a && a.kind !== "owner") return c.json({ error: "only the owner of this Hub sets it up", code: "owner_only" }, 403);
+    const b = await json(c), org = ownerOrg(db) ?? "", email = typeof b?.email === "string" ? b.email.trim().toLowerCase() : "", name = typeof b?.name === "string" ? b.name.trim().slice(0, 120) : "";
+    return change(c, "setup.admin", org, email.slice(0, 200), () => {
+      if (!org) throw new TenancyError("this Hub has no organisation of its own to give an administrator");
+      if (!USER_ID.test(email) || !email.includes("@") || !name) throw new TenancyError("give a name and an email address");
+      if (isRequired(db, org)) throw new TenancyError("Company sign-in is required here, so the administrator signs in through it.");
+      const at = new Date();
+      const made = db.transaction((t) => {
+        const tx = t as unknown as Db, now = tx.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, email))).get()?.r;
+        if (!mayTakeIn(tx, org, email)) throw new TenancyError(`${email} belongs to another organisation of this Hub`);
+        if (!tx.select({ id: users.id }).from(users).where(eq(users.id, email)).get()) createUser(tx, { id: email, email, name, at });
+        if (now !== "owner" && now !== "admin") setMembership(tx, { orgId: org, userId: email, role: "admin", at });
+        return openSession(tx, org, email, "setup", at);
+      });
+      return { token: made.token, user: email };
+    });
   });
 }
 
+
 function mountPages(app: Hono, db: Db): void {
-  const begin = async (c: Context, orgId: string): Promise<Response> => {
-    const p = getProvider(db, orgId);
-    if (!p) return say(c, 404, "This Hub has no sign-in set up for that organisation.");
-    const cookie = randomBytes(32).toString("base64url"), state = hash(cookie), to = (c.req.query("to") ?? "").slice(0, 500), started: Started = { to };
+  /** Starts a sign-in at the provider p. A test (test) is the same flow; it makes no session and keeps what the provider said. */
+  const begin = async (c: Context, p: Provider, test?: Started["test"]): Promise<Response> => {
+    const cookie = randomBytes(32).toString("base64url"), state = hash(cookie), to = (c.req.query("to") ?? "").slice(0, 500), started: Started = { to, ...(test ? { test } : {}) };
     let url: string;
     try {
       if (p.kind === "oidc") {
@@ -285,33 +370,37 @@ function mountPages(app: Hono, db: Db): void {
         started.samlId = kept.id;
       }
     } catch (e) {
-      audit(db, { actor: "service:sign-in", kind: "sign_in", target: orgId, result: "failed", detail: `the identity provider could not be asked: ${(e as Error).message}`, org: orgId });
-      return say(c, 502, "The identity provider did not answer. Try again, or ask the person who runs this Hub.");
+      const why = plain(e);
+      audit(db, { actor: "service:sign-in", kind: test ? "sign_in.test" : "sign_in", target: p.orgId, result: "failed", detail: `the identity provider could not be asked: ${why.detail}`, org: p.orgId });
+      if (test) keepTest(p, test, { ok: false, error: why.why, detail: why.detail });
+      return test ? c.redirect(`${test.back}/#settings/access`, 302) : back(c, "sso_failed", "the provider was not reached", to);
     }
-    save(db, state, orgId, started);
+    save(db, state, p.orgId, started);
     // A SAML answer is posted from the provider's own page, which only a SameSite=None cookie comes along with; browsers take that one over https only. On
     // this machine over http the attribute is left out, which a browser treats the same way for the first two minutes.
     const https = p.baseUrl.startsWith("https:");
     setCookie(c, COOKIE, cookie, { path: "/auth", httpOnly: true, secure: https, sameSite: p.kind === "oidc" ? "Lax" : https ? "None" : undefined, maxAge: REQUEST_MS / 1000 });
     return c.redirect(url, 302);
   };
-  // ---- an invite link opened in a browser: a page asking for a name and an address, then a session ----
-  const askPage = (c: Context, token: string, inv: Invite, note = ""): Response => c.html(`<!doctype html><meta charset="utf-8"><title>Join Loki Hub</title><h1>Join ${esc(inv.orgId)} on Loki Hub</h1><p>You are invited as ${esc(inv.role)}. This link works once and ends ${esc(inv.expiresAt)}.</p>${note ? `<p>${esc(note)}</p>` : ""}<form method="post" action="/invite/${esc(token)}"><p><label>Your name <input name="name" required maxlength="120"></label></p><p><label>Your email address <input name="email" type="email" required maxlength="128"></label></p><p><button type="submit">Join</button></p></form>`, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
-  app.get("/invite/:token", (c) => {
-    const token = c.req.param("token"), inv = inviteOf(db, token);
-    if (!inv || inviteState(inv, Date.now()) !== "open") return say(c, 404, "This invite was already used, taken back, or is too old. Ask the person who invited you for a new one.");
-    const no = inviteRefusal(db, inv.orgId);
-    return no ? say(c, 404, no) : askPage(c, token, inv);
+  /** Keeps what a test sign-in found, for the page and for turning the settings on. */
+  const keepTest = (p: Provider, test: NonNullable<Started["test"]>, r: Partial<Tested> & { ok: boolean }): void => {
+    saveTest(db, p.orgId, { at: new Date().toISOString(), by: test.by, email: null, name: null, groups: [], role: null, error: null, detail: null, ...r, draft_sha256: test.sha });
+    audit(db, { actor: test.by, kind: "sign_in.test", target: p.orgId, result: r.ok ? "ok" : "failed", detail: r.ok ? `${r.email}, role ${r.role}` : `${r.error}${r.detail && r.detail !== r.error ? ` (${r.detail})` : ""}`, org: p.orgId });
+  };
+  // ---- an invite link opened in a browser: the app shows a page asking for a name and an address, then this makes the session ----
+  app.get("/invite/:token", (c) => c.redirect(`/#join/${encodeURIComponent(c.req.param("token"))}`, 302));
+  app.get("/auth/invite/:token", (c) => {
+    const inv = inviteOf(db, c.req.param("token")), no = inv ? inviteRefusal(db, inv.orgId) : null;
+    if (!inv) return c.json({ state: "ended", org: null, org_name: null, role: null, ends_at: null, by: null }, 200, { "cache-control": "no-store" });
+    return c.json({ state: no ? "ended" : inviteState(inv, Date.now()), org: inv.orgId, org_name: orgName(db, inv.orgId), role: inv.role, ends_at: inv.expiresAt, by: inv.invitedBy, ...(no ? { error: no } : {}) }, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
   });
   app.post("/invite/:token", async (c) => {
-    const token = c.req.param("token"), inv = inviteOf(db, token), now = new Date();
-    if (!inv || inviteState(inv, now.getTime()) !== "open") return say(c, 404, "This invite was already used, taken back, or is too old. Ask the person who invited you for a new one.");
+    const inv = inviteOf(db, c.req.param("token")), now = new Date(), no400 = (error: string, code: string): Response => c.json({ error, code }, 400, { "cache-control": "no-store" });
+    if (!inv || inviteState(inv, now.getTime()) !== "open") return no400("This invite was already used, taken back, or is too old. Ask the person who invited you for a new one.", "invite_used");
     const no = inviteRefusal(db, inv.orgId);
-    if (no) return say(c, 404, no);
-    const text = await c.req.text();
-    if (text.length > 4_000) return say(c, 400, "That answer is too large.");
-    const form = new URLSearchParams(text), email = (form.get("email") ?? "").trim().toLowerCase(), name = (form.get("name") ?? "").trim().slice(0, 120);
-    if (!USER_ID.test(email) || !email.includes("@") || !name) return askPage(c, token, inv, "Give your name and an email address.");
+    if (no) return no400(no, "not_allowed");
+    const b = await readJson(c), email = (typeof b?.email === "string" ? b.email : "").trim().toLowerCase(), name = (typeof b?.name === "string" ? b.name : "").trim().slice(0, 120);
+    if (!USER_ID.test(email) || !email.includes("@") || !name) return no400("Give your name and an email address.", "bad_input");
     try {
       const made = db.transaction((t) => {
         const tx = t as unknown as Db;
@@ -321,33 +410,77 @@ function mountPages(app: Hono, db: Db): void {
         if (won.length === 0) throw new TenancyError("this invite was already used, taken back, or is too old");
         if (!tx.select({ id: users.id }).from(users).where(eq(users.id, email)).get()) createUser(tx, { id: email, email, name, at: now });
         setMembership(tx, { orgId: inv.orgId, userId: email, role: inv.role, at: now });
-        return createToken(tx, { orgId: inv.orgId, name: `signin-${randomBytes(8).toString("hex")}`, userId: email, expiresMs: SESSION_MS, at: now });
+        return openSession(tx, inv.orgId, email, "invite", now);
       });
       audit(db, { actor: `user:${email}@${inv.orgId}`, kind: "invite.use", target: inv.id, result: "ok", detail: `role ${inv.role}`, org: inv.orgId });
-      return signedInPage(c, made.token, "");
+      return c.json({ token: made.token }, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
     } catch (e) {
       if (!(e instanceof TenancyError)) throw e;
       audit(db, { actor: "service:invite", kind: "invite.use", target: inv.id, result: "refused", detail: e.message, org: inv.orgId });
-      return say(c, 400, `You are not in: ${e.message}.`);
+      return no400(`You are not in: ${e.message}.`, "refused");
     }
+  });
+  // ---- a sign-in link for a member who is already in (the way back): one use, taken back like an invite ----
+  app.get("/link/:token", (c) => {
+    const inv = inviteOf(db, c.req.param("token"), true), now = new Date(), user = inv ? forUser(db, inv.id) : null;
+    if (!inv || !user || inviteState(inv, now.getTime()) !== "open") return back(c, "invite_used");
+    if (isRequired(db, inv.orgId)) return back(c, "not_allowed", "Company sign-in is required here, so there are no sign-in links.");
+    try {
+      const made = db.transaction((t) => {
+        const tx = t as unknown as Db;
+        if (!tx.select({ u: memberships.userId }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, user))).get()) throw new TenancyError("this person no longer has access");
+        const won = tx.update(orgInvites).set({ usedAt: now.toISOString(), usedBy: user }).where(and(eq(orgInvites.id, inv.id), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt), gt(orgInvites.expiresAt, now.toISOString()))).returning().all();
+        if (won.length === 0) throw new TenancyError("this link was already used, taken back, or is too old");
+        return openSession(tx, inv.orgId, user, "link", now);
+      });
+      audit(db, { actor: `user:${user}@${inv.orgId}`, kind: "link.use", target: inv.id, result: "ok", detail: `role ${inv.role}`, org: inv.orgId });
+      return signedInPage(c, made.token, "");
+    } catch (e) {
+      if (!(e instanceof TenancyError)) throw e;
+      audit(db, { actor: "service:invite", kind: "link.use", target: inv.id, result: "refused", detail: e.message, org: inv.orgId });
+      return back(c, /no longer has access/.test(e.message) ? "ended" : "invite_used", e.message);
+    }
+  });
+  // ---- the way in, found by the work e-mail address: by domain only, and the answer has one shape for every address ----
+  app.post("/auth/discover", async (c) => {
+    const b = await readJson(c);
+    return c.json({ url: discover(db, typeof b?.email === "string" ? b.email : "") }, 200, { "cache-control": "no-store" });
   });
   app.get("/auth/login", async (c) => {
     const orgs = providerOrgs(db), asked = c.req.query("org");
-    if (asked !== undefined) return begin(c, asked);
-    if (orgs.length === 1) return begin(c, orgs[0]!);
-    if (orgs.length === 0) return say(c, 404, "This Hub has no sign-in set up. On the machine that runs it, open it with: loki dashboard");
-    const links = orgs.map((o) => `<li><a href="/auth/login?org=${encodeURIComponent(o)}">${o}</a></li>`).join(""); // an organisation id is a-z 0-9 and -
-    return c.html(`<!doctype html><meta charset="utf-8"><title>Sign in to Loki Hub</title><h1>Sign in to Loki Hub</h1><p>Choose your organisation.</p><ul>${links}</ul>`);
+    if (asked !== undefined) { const p = getProvider(db, asked); return p ? begin(c, p) : back(c, "setup", "", c.req.query("to") ?? ""); }
+    if (orgs.length === 1) return begin(c, getProvider(db, orgs[0]!)!);
+    // none: this Hub has no company sign-in; several: the app's sign-in page offers each company (GET /auth/door)
+    return back(c, orgs.length === 0 ? "setup" : "not_allowed", orgs.length === 0 ? "" : "choose your company on the sign-in page", c.req.query("to") ?? "");
   });
-  /** Ends a sign-in: a session for the person, or one plain line why not. Both are in the audit list. */
+  // A test sign-in is started by the page that was handed its one-time address (POST /v1/org/sign-in/test).
+  app.get("/auth/test/:ticket", async (c) => {
+    const row = db.delete(ssoRequests).where(and(eq(ssoRequests.id, `test-${hash(c.req.param("ticket"))}`), gt(ssoRequests.expiresAt, new Date().toISOString()))).returning().get();
+    const test = row ? (JSON.parse(row.data) as Started).test : undefined;
+    const p = row && test ? [draftProvider(db, row.orgId), getProvider(db, row.orgId)].find((x) => x && printOf(x) === test.sha) : undefined;
+    if (!row || !test) return back(c, "sso_old");
+    if (!p) return back(c, "sso_failed", "the settings changed after the test was asked for; start it again");
+    return begin(c, p, test);
+  });
+  /** Ends a sign-in: a session for the person, or the page of the app that says why not. Both are in the audit list. */
   const finish = async (c: Context, state: string | undefined, answer: (p: Provider, s: Started) => Promise<Assertion>, only?: string): Promise<Response> => {
-    const got = take(c, db, state), p = got && (only === undefined || only === got.orgId) ? getProvider(db, got.orgId) : null;
-    if (!got || !p) return say(c, 400, "This sign-in was already used, is too old, or was started in another browser. Start again: /auth/login");
+    const got = take(c, db, state);
+    if (got && (only !== undefined && only !== got.orgId)) return back(c, "sso_old");
+    const test = got?.data.test, p = !got ? null : test ? [draftProvider(db, got.orgId), getProvider(db, got.orgId)].find((x) => x && printOf(x) === test.sha) ?? null : getProvider(db, got.orgId);
+    if (!got || !p) return back(c, got && test ? "sso_failed" : "sso_old", got && test ? "the settings changed after the test was asked for; start it again" : "", got?.data.to ?? "");
     let who: Assertion;
     try { who = await answer(p, got.data); } catch (e) {
-      const why = e instanceof TenancyError ? e.message : `the identity provider's answer was not accepted (${(e as Error).message.split("\n")[0]})`;
-      audit(db, { actor: "service:sign-in", kind: "sign_in", target: p.orgId, result: "refused", detail: why, org: p.orgId });
-      return say(c, 401, `You are not signed in: ${e instanceof TenancyError ? e.message : "the identity provider's answer was not accepted"}.`);
+      const why = plain(e);
+      if (test) { keepTest(p, test, { ok: false, error: why.why, detail: why.detail }); return c.redirect(`${test.back}/#settings/access`, 302); }
+      audit(db, { actor: "service:sign-in", kind: "sign_in", target: p.orgId, result: "refused", detail: `${why.why} (${why.detail})`, org: p.orgId });
+      return back(c, "sso_failed", why.why, got.data.to);
+    }
+    if (test) {
+      const groups = who.groups, role = roleFor(p, groups), email = who.email.trim().toLowerCase();
+      const wants = Object.keys(p.groupRoles).length > 0;
+      const error = !USER_ID.test(email) || !email.includes("@") ? "the answer names no e-mail address" : wants && groups.length === 0 ? "the answer names no groups" : !role ? "the answer gives this person no role: their groups match none of the group roles and there is no default role" : null;
+      keepTest(p, test, { ok: !error, email: email || null, name: who.name, groups, role, error, detail: error ? `groups claim '${p.groupClaim}'` : null });
+      return c.redirect(`${test.back}/#settings/access`, 302);
     }
     try {
       const s = signIn(db, p.orgId, who);
@@ -356,19 +489,19 @@ function mountPages(app: Hono, db: Db): void {
     } catch (e) {
       if (!(e instanceof TenancyError)) throw e;
       audit(db, { actor: "service:sign-in", kind: "sign_in", target: p.orgId, result: "refused", detail: e.message, org: p.orgId });
-      return say(c, 401, `You are not signed in: ${e.message}.`);
+      return back(c, "not_allowed", e.message, got.data.to);
     }
   };
   app.get("/auth/oidc/callback", (c) => { const url = new URL(c.req.url), state = url.searchParams.get("state") ?? undefined; return finish(c, state, (p, s) => (p.kind === "oidc" ? oidcAnswer(p, url, s, state!) : Promise.reject(new TenancyError("this organisation signs in with SAML")))); });
   app.post("/auth/saml/:org/acs", async (c) => {
     const text = await c.req.text();
-    if (text.length > MAX_ANSWER) return say(c, 400, "The identity provider's answer is too large.");
+    if (text.length > MAX_ANSWER) return back(c, "sso_failed", "the identity provider's answer is too large");
     const form = new URLSearchParams(text), response = form.get("SAMLResponse") ?? "";
     return finish(c, form.get("RelayState") ?? undefined, (p, s) => (p.kind === "saml" ? samlAnswer(p, response, s) : Promise.reject(new TenancyError("this organisation signs in with OIDC"))), c.req.param("org"));
   });
   app.get("/auth/saml/:org/metadata", (c) => {
-    const p = getProvider(db, c.req.param("org"));
-    if (!p || p.kind !== "saml") return say(c, 404, "No SAML sign-in is set up for that organisation.");
+    const live = getProvider(db, c.req.param("org")), p = live?.kind === "saml" ? live : draftProvider(db, c.req.param("org"));
+    if (!p || p.kind !== "saml") return c.text("No SAML sign-in is set up for that organisation.\n", 404, { "cache-control": "no-store" });
     return c.body(saml(p).generateServiceProviderMetadata(null, null), 200, { "content-type": "application/samlmetadata+xml; charset=utf-8" });
   });
 }

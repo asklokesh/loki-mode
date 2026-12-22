@@ -1,12 +1,15 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getMe, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
 import { hubGet } from "./pages";
 import { pulse } from "./pulse";
 
-export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder name, for runs that name no repository */ folders: Readonly<Record<string, string>>; error: string | null; /** this tab holds no sign-in the Hub takes: nothing can be read until the person signs in */ signedOut: boolean; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
+export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder name, for runs that name no repository */ folders: Readonly<Record<string, string>>; error: string | null; /** this tab holds no sign-in the Hub takes: nothing can be read until the person signs in */ signedOut: boolean; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean;
+  /** the tab held a sign-in and the Hub no longer takes it: the sign-in page says it ended */ ended: boolean;
+  /** the Hub refused to list anything for this person: they have no rights to open it */ forbidden: boolean;
+  /** the Hub did not answer (no answer, 502, 503) and nothing is loaded yet: it is starting again, which is never a sign-out; the page asks again by itself */ restarting: boolean }
 
 export function useData(): Data {
   const [runs, setRuns] = useState<RunRow[]>([]);
@@ -14,7 +17,7 @@ export function useData(): Data {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
-  const [down, setDown] = useState(false), [signedOut, setSignedOut] = useState(false);
+  const [down, setDown] = useState(false), [signedOut, setSignedOut] = useState(false), [ended, setEnded] = useState(false), [forbidden, setForbidden] = useState(false), [restarting, setRestarting] = useState(false);
   const busy = useRef(false), again = useRef(false);
   const reload = useCallback((): void => {
     if (busy.current) { again.current = true; return; }
@@ -23,17 +26,25 @@ export function useData(): Data {
       try {
         const [r, w] = await Promise.all([listAllRuns(), getWorkspace().catch((): Workspace => ({ repos: [] }))]);
         const folders = w.folders ?? {}, named = r.runs.map((x) => inFolder(x, x.source_id, folders));
-        setRuns(named); setWs({ repos: repoList(named, w.recorded), folders }); setError(null); setSignedOut(false); setTick((t) => t + 1);
-      } catch (e) { setSignedOut(e instanceof HttpError && e.status === 401); setError((e as Error).message); }
+        setRuns(named); setWs({ repos: repoList(named, w.recorded), folders }); setError(null); setSignedOut(false); setEnded(false); setForbidden(false); setRestarting(false); setTick((t) => t + 1);
+      } catch (e) {
+        const status = e instanceof HttpError ? e.status : 0, held = !!authToken();
+        // no answer, 502 and 503 are the Hub starting again: never a sign-out. 401 is signed out, or ended when a token was held (and stays ended on the next try). 403 is no rights.
+        setRestarting(status === 0 || status === 502 || status === 503); setSignedOut(status === 401); setEnded((was) => status === 401 && (held || was)); setForbidden(status === 403);
+        setError((e as Error).message);
+      }
       finally { busy.current = false; setLoading(false); if (again.current) { again.current = false; reload(); } }
     })();
   }, []);
-  useEffect(() => { reload(); return watchRuns(reload, 3000, { onDown: () => setDown(true), onUp: () => setDown(false) }); }, [reload]);
+  useEffect(() => { void moveToken(); reload(); return watchRuns(reload, 3000, { onDown: () => setDown(true), onUp: () => setDown(false) }); }, [reload]);
+  useEffect(followSignIn, []);
+  // while the Hub is starting again, ask /health until it answers, then read everything once more
+  useEffect(() => (restarting ? waitForHub(reload) : undefined), [restarting, reload]);
   useEffect(() => { // something was decided on a page: the lists and the count are read again
     window.addEventListener("loki-hub-changed", reload);
     return () => window.removeEventListener("loki-hub-changed", reload);
   }, [reload]);
-  return { runs, repos: ws.repos, folders: ws.folders, error, signedOut, loading, tick, reload, down };
+  return { runs, repos: ws.repos, folders: ws.folders, error, signedOut, loading, tick, reload, down, ended, forbidden, restarting };
 }
 
 /** The first `want` pieces of work of a list, page by page through next_cursor, as one answer: a refresh reads them all again, so what is on screen is one reading of the
@@ -339,3 +350,32 @@ export function useWorkIndex(q: WorkIndexQuery, refresh: unknown): WorkIndexStat
   return { data, rows, error, loading, hasMore: !!data?.next_cursor, more, retry };
 }
 const pageCount = (rows: number, size = 100): number => Math.ceil(rows / Math.max(size, 1));
+
+/** The door of this Hub (GET /auth/door), read once when asked for. null while it is being read; restarting when the Hub did not answer; an older Hub without a door gets the plain one. */
+export function useDoor(on: boolean): { door: Door | null; restarting: boolean; again: () => void } {
+  const [door, setDoor] = useState<Door | null>(null), [restarting, setRestarting] = useState(false), [n, setN] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    getDoor().then((d) => { if (!live) return; if (d === "restarting") { setRestarting(true); setDoor(null); } else { setRestarting(false); setDoor(d); } }, () => { if (live) setDoor(noDoor()); });
+    return () => { live = false; };
+  }, [on, n]);
+  useEffect(() => (restarting ? waitForHub(() => setN((x) => x + 1)) : undefined), [restarting]);
+  return { door, restarting, again: () => setN((x) => x + 1) };
+}
+/** What is waiting for this person to answer: a browser asking to open the Hub, a computer asking to use it as them (GET /v1/open/asks). Asked while signed in, every few seconds
+ *  while the tab is in view; a Hub or a credential that does not serve it (403, 404) is asked no more. */
+export function useAsks(on: boolean): { asks: PendingAsk[]; ready: boolean; answer: (id: string, allow: boolean) => Promise<void>; reload: () => void } {
+  const [asks, setAsks] = useState<PendingAsk[]>([]), [n, setN] = useState(0), [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!on) return;
+    let live = true, off = false;
+    const read = (): void => { if (off || document.visibilityState === "hidden") return; getAsks().then((r) => { if (live) { setAsks(r.asks); setReady(true); } }, (e: unknown) => { if (live) setReady(true); if (e instanceof HttpError && (e.status === 403 || e.status === 404)) off = true; }); };
+    read();
+    const t = setInterval(read, 3000);
+    document.addEventListener("visibilitychange", read);
+    return () => { live = false; clearInterval(t); document.removeEventListener("visibilitychange", read); };
+  }, [on, n]);
+  const answer = useCallback(async (id: string, allow: boolean): Promise<void> => { await answerAsk(id, allow); setAsks((a) => a.filter((x) => x.id !== id)); setN((x) => x + 1); }, []);
+  return { asks, ready, answer, reload: () => setN((x) => x + 1) };
+}

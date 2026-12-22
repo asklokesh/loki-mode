@@ -2,15 +2,16 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
+import { audit } from "./audit.ts";
 import { agentActorOf, isAgentActor } from "./agent_actor.ts";
 import { companyOrgs, covers, type View } from "../db/company.ts";
-import { apiTokens, identities, queueItems, runs, users } from "../db/schema.ts";
-import { ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
+import { apiTokens, hubBrowsers, identities, queueItems, runs, users } from "../db/schema.ts";
+import { digestEqual, ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
 
 const LOOPBACK_BINDS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -45,10 +46,18 @@ export function bindRefusal(env: Record<string, string | undefined>): string | n
   return `loki-control: refusing to listen on ${host} without LOKI_CONTROL_TOKEN: anyone who can reach it could read runs and start paid work. Set LOKI_CONTROL_TOKEN and start it again.`;
 }
 
-/** Host allowlist guard (apply on "*"; /health and /ready still need the Host check on loopback). */
-export function hostGuard(): MiddlewareHandler {
+/** The name in a Host header value (lower case, no port, no brackets), or null when the value is not a host and an optional port and nothing more. */
+export function hostName(host: string | undefined | null): string | null {
+  const m = /^(\[[0-9a-f:.]+\]|[^:\[\]\s/]+)(:\d+)?$/i.exec(host ?? "");
+  return m ? m[1]!.replace(/^\[|\]$/g, "").toLowerCase() : null;
+}
+
+/** Host allowlist guard (apply on "*"; /health and /ready still need the Host check on loopback). With no argument only the loopback names pass; given a
+ *  function, the Host must be one of the names it returns (lower case, no port), asked on each request so an address that changes is followed. */
+export function hostGuard(allowed?: () => ReadonlySet<string>): MiddlewareHandler {
   return async (c, next) => {
-    if (!isLoopbackHost(c.req.header("host"))) return c.json({ error: "host not allowed" }, 403);
+    const host = c.req.header("host"), name = allowed ? hostName(host) : null;
+    if (allowed ? name === null || !allowed().has(name) : !isLoopbackHost(host)) return c.json({ error: "host not allowed" }, 403);
     return next();
   };
 }
@@ -118,6 +127,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // #860: roles and sign-in. An admin gives roles in their own organisation; the provider's settings name a file or variable of this machine, so the owner's
   ["PUT", "/v1/org/members/:user", "org:admin"],
   ["DELETE", "/v1/org/members/:user", "org:admin"],
+  ["POST", "/v1/org/members/:user/link", "org:admin"], ["DELETE", "/v1/org/members/:user/sessions", "org:admin"], // a way back for a member, and the end of all their sign-ins
   ["GET", "/v1/org/sign-in", "org:admin"],
   ["GET", "/v1/org/caps", "org:admin"], // #862
   ["PUT", "/v1/org/caps", "org:admin"],
@@ -129,9 +139,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/caps/check", "runs:ingest"], // asked before a run spends anything: the owner, or the run token of a queue worker's run, as /v1/cost/usage
   ["GET", "/v1/org/retention", "org:admin"], // #992
   ["PUT", "/v1/org/retention", "org:admin"],
-  ["PUT", "/v1/org/sign-in", "machine"],
+  ["PUT", "/v1/org/sign-in", "machine"], ["POST", "/v1/org/sign-in/test", "machine"], ["POST", "/v1/org/sign-in/on", "machine"], ["POST", "/v1/setup/admin", "machine"],
   ["DELETE", "/v1/org/sign-in", "machine"],
-  ["DELETE", "/v1/session", "org:read"], // sign out: this token only
+  // sessions (routes/door.ts): a person lists, ends one or ends every one of their own sign-ins; the owner's browsers are listed there too. Making one (POST) is the owner token's alone.
+  ["GET", "/v1/sessions", "org:read"], ["DELETE", "/v1/sessions", "org:read"], ["DELETE", "/v1/sessions/:id", "org:read"],
   // #1028, #1029: the company of the token's organisation. The handler asks for a role in it (routes/company.ts)
   ["GET", "/v1/company", "org:read"],
   ["PUT", "/v1/company/members/:user", "org:read"],
@@ -341,6 +352,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
 /** #860: on a Hub other machines reach, a start is work handed to runners (routes/queue.ts), not a process of this machine, so an operator may ask for one
  *  for their organisation's repositories. On a loopback Hub the same routes spawn here and stay the owner's. */
 const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [["POST", "/v1/start", "work:start"], ["POST", "/v1/runs", "work:start"], ["POST", "/v1/repos/start-issues", "work:start"], ["POST", "/v1/stop", "fleet:stop"], ["POST", "/v1/ship/yes", "runs:write"],
+  // a computer asks to act as a person (routes/door.ts): on a Hub people sign in to, that person answers. On a loopback Hub these are no scoped credential's,
+  // because the questions there are browsers asking the owner, and /v1/share is the owner's alone
+  ["GET", "/v1/open/asks", "org:read"], ["POST", "/v1/open/asks/:id", "org:read"],
   // #998: a signed-in person asks for what their own organisation knows (routes/knowledge.ts); on a loopback Hub these read this machine for its owner
   ["GET", "/v1/knowledge/connect", "org:admin"], ["GET", "/v1/knowledge/connect/:id", "org:admin"], ["POST", "/v1/knowledge/connect", "org:admin"],
   ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"]];
@@ -395,7 +409,7 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
 
 /** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
-const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs(\/seen)?$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs(\/seen)?$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/sessions(\/[^/]+)?$/, /^\/v1\/open\/asks(\/[^/]+)?$/, /^\/v1\/org\/endpoints$/];
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
@@ -421,21 +435,23 @@ const JOB_CALL = /^\/v1\/jobs\/[^/]+\/fire\/?$/;
  *  tenancy on, an lkt_ token resolves to a scoped actor, which needs the route's declared scope, and a route naming one run needs that run to be in its
  *  organisation (else the same 404 an unknown run gets). Anything else is a 401 with no reason. No token given: only an app held in this process and
  *  bound to no port (a test) is made that way; serve.ts always gives one. */
-export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: boolean; /** other machines reach this Hub: REMOTE_SCOPES hold */ remote?: boolean; now?: () => Date }): MiddlewareHandler {
+export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: boolean; /** other machines reach this Hub: REMOTE_SCOPES hold */ remote?: boolean;
+  /** the owner token and a browser's lkb_ are never accepted (the app other machines reach); run tokens and agent credentials still check against the owner's hash */ ownerOff?: boolean; now?: () => Date }): MiddlewareHandler {
   const ownerSha = ownerTokenSha256(o.token), owner: Actor = { kind: "owner", label: o.owner };
-  const actorOf = (header: string | undefined): Actor | null => {
+  const actorOf = (header: string | undefined, c: Context): Actor | null => {
     if (!o.token && !o.tenancy) return currentActor() ?? owner;
-    if (o.token && tokenMatches(header, o.token)) return owner;
+    if (o.token && !o.ownerOff && tokenMatches(header, o.token)) return owner;
     const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "", at = o.now?.() ?? new Date();
+    if (!o.ownerOff && bearer.startsWith(BROWSER_PREFIX)) return browserLive(o.db, bearer, peerIsLoopback(c), at) ? { ...owner, browser: BROWSER_RE.exec(bearer)![1]! } : null;
     return runActorOf(bearer, ownerSha, at) ?? agentActorOf(bearer, ownerSha, at) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
   };
   return async (c, next) => {
-    const actor = actorOf(c.req.header("authorization"));
+    const actor = actorOf(c.req.header("authorization"), c);
     // a run's login ends with its item: a run token whose queue item is no longer leased (cancelled by a stop, finished, expired) is refused
     if (actor && actor.kind !== "owner" && "item" in actor && typeof actor.item === "string" && actor.label.startsWith("run:") && !o.db.select({ id: queueItems.id }).from(queueItems).where(and(eq(queueItems.id, actor.item), eq(queueItems.state, "leased"))).get()) return c.json({ error: "this run's login has ended: its work item is no longer leased", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     // an alert sender has one header to prove itself with, and it carries the job's own secret: routes/lines.ts checks that before anything starts, and refuses every other job's call without a sign-in
     if (!actor && c.req.method === "POST" && JOB_CALL.test(c.req.path)) return next();
-    if (!actor) return c.json({ error: "this Loki Hub needs your sign-in: run loki dashboard, or send the token in ~/.loki/control/token", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
+    if (!actor) return c.json({ error: "this Loki Hub needs you to sign in", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;
       const r = o.tenancy ? runOfPath(c.req.path) : null;
@@ -446,9 +462,9 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
   };
 }
 
-const OPEN_LINK_MS = 600_000;
+export const OPEN_LINK_MS = 600_000;
 const openMac = (token: string, body: string): string => createHmac("sha256", token).update(`loki-open:${body}`).digest("hex");
-/** A link that signs one browser in, once, within ten minutes. Whoever opens it first gets the token, so it may be printed in the person's own terminal and
+/** A link that signs one browser in, once, within ten minutes. Whoever opens it first gets a sign-in of that browser (never the owner token), so it may be printed in the person's own terminal and
  *  never stands in a process's argument list, which every user of the machine can read (openPage). `to` is the page to show (a hash route). */
 export function openLink(base: string, token: string, to = "", now = Date.now()): string {
   const body = `${now + OPEN_LINK_MS}.${randomBytes(12).toString("hex")}`;
@@ -457,19 +473,58 @@ export function openLink(base: string, token: string, to = "", now = Date.now())
 /** The private page (0600) a browser is started on instead of the link itself; it only leads to the link. Its name is the link's expiry and nonce, without
  *  the code that makes the link work. Removed when the link is used, or by the next sign-in once it is too old. */
 export const openPage = (ticket: string, env: NodeJS.ProcessEnv = process.env): string => join(dirname(hubTokenFile(env)), `sign-in-${ticket}.html`);
-/** Hands the browser tab a token where the page looks for it (ui/src/api.ts TOKEN_KEY), then shows the page asked for (a hash route, never an address). */
+
+// ---- a browser's own sign-in: lkb_<12 hex id>.<43 base64url secret>. The browser keeps it in localStorage (one origin, every tab and window of that browser
+// profile, across a restart and an upgrade, because the row is in the store). It is no cookie, so no request from another site or another port carries it.
+export const BROWSER_PREFIX = "lkb_";
+const BROWSER_RE = /^lkb_([0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/;
+const sha256hex = (s: string): string => createHash("sha256").update(s).digest("hex");
+/** A short name for a browser from its User-Agent ("Firefox on Mac"), so the list of sign-ins says which is which. */
+export function browserLabel(ua: string | undefined | null): string {
+  const u = ua ?? "";
+  const app = /Edg\//.test(u) ? "Edge" : /OPR\/|Opera/.test(u) ? "Opera" : /Firefox\//.test(u) ? "Firefox" : /Chrome\/|CriOS/.test(u) ? "Chrome" : /Safari\//.test(u) ? "Safari" : "";
+  const os = /iPhone|iPad/.test(u) ? "iPhone" : /Android/.test(u) ? "Android" : /Mac OS X|Macintosh/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows" : /Linux|X11/.test(u) ? "Linux" : "";
+  return app && os ? `${app} on ${os}` : app || os || "A browser";
+}
+/** Makes a browser's sign-in and returns its text, once. Only the sha256 of the secret is kept. */
+export function mintBrowser(db: Db, o: { label: string; how: "link" | "allowed_tab" | "allowed_screen" | "moved"; local?: boolean; at?: Date; /** a link's own id, so the link is used up for good */ id?: string }): { id: string; token: string } {
+  const at = (o.at ?? new Date()).toISOString(), id = o.id ?? randomBytes(6).toString("hex"), secret = randomBytes(32).toString("base64url");
+  db.insert(hubBrowsers).values({ id, secretSha256: sha256hex(secret), label: o.label.slice(0, 80) || "A browser", how: o.how, local: o.local === false ? 0 : 1, createdAt: at, lastUsedAt: null, revokedAt: null }).run();
+  return { id, token: `${BROWSER_PREFIX}${id}.${secret}` };
+}
+/** The id of the lkb_ an Authorization header carries (its shape only), or null. */
+export const browserIdOf = (header: string | undefined | null): string | null => BROWSER_RE.exec(/^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "")?.[1] ?? null;
+/** True when the lkb_ is a live row and, for a row made on this machine, the peer is loopback. last_used_at moves at most once a minute. */
+export function browserLive(db: Db, presented: string, loopbackPeer: boolean, at: Date = new Date()): boolean {
+  const m = BROWSER_RE.exec(presented);
+  let row: typeof hubBrowsers.$inferSelect | undefined;
+  try { row = m ? db.select().from(hubBrowsers).where(eq(hubBrowsers.id, m[1]!)).get() : undefined; } catch { return false; } // a store without the table (older) answers nothing
+  const ok = digestEqual(sha256hex(m?.[2] ?? ""), row?.secretSha256 ?? "0".repeat(64));
+  if (!m || !row || !ok || row.revokedAt) return false;
+  if (row.local === 1 && !loopbackPeer) return false;
+  if (!row.lastUsedAt || at.getTime() - Date.parse(row.lastUsedAt) > 60_000) { try { db.update(hubBrowsers).set({ lastUsedAt: at.toISOString() }).where(eq(hubBrowsers.id, row.id)).run(); } catch { /* best effort */ } }
+  return true;
+}
+
+/** True when the browser sign-in a request came with was ended since: an open stream asks this on every tick. */
+export const browserEnded = (db: Db, a: Actor | null): boolean => a?.kind === "owner" && a.browser !== undefined && !db.select({ id: hubBrowsers.id }).from(hubBrowsers).where(and(eq(hubBrowsers.id, a.browser), isNull(hubBrowsers.revokedAt))).get();
+
+/** Hands the browser the sign-in it keeps (ui/src/api.ts TOKEN_KEY, in localStorage so every tab reads it), then shows the page asked for (a hash route, never an address). The Hub's own token is
+ *  never put in a page; what is handed here is a browser's lkb_ or a person's lkt_. A token an older version left in this tab's session storage is dropped. */
 export function signedInPage(c: Context, token: string, to: string): Response {
   const js = (v: string): string => JSON.stringify(v).replace(/</g, "\\u003c");
-  return c.html(`<!doctype html><title>Loki Hub</title><script>sessionStorage.setItem("loki-control-token", ${js(token)}); location.replace(${js(`/${to.replace(/^#?/, "#")}`)});</script>`, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+  return c.html(`<!doctype html><title>Loki Hub</title><script>try{sessionStorage.removeItem("loki-control-token")}catch(e){}localStorage.setItem("loki-control-token", ${js(token)}); location.replace(${js(`/${to.replace(/^#?/, "#")}`)});</script>`, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
 }
-/** GET /open/:ticket: a link from openLink signs the browser tab in. */
-export function openRoute(token: string): (c: Context) => Response {
-  const used = new Map<string, number>();
+/** GET /open/:ticket: a link from openLink signs this browser in, once: it gets its own lkb_ sign-in, not the owner token. A used or old link goes to the sign-in page, which says so.
+ *  local: this Hub answers this machine only, so the sign-in does too; on a Hub of its own (a server, a container) the browser is another computer's. */
+export function openRoute(token: string, db: Db, owner: string, local = true): (c: Context) => Response {
   return (c) => {
-    const m = /^((\d{1,15})\.[0-9a-f]{24})\.([0-9a-f]{64})$/.exec(c.req.param("ticket") ?? ""), now = Date.now();
-    for (const [k, exp] of used) if (exp < now) used.delete(k);
-    if (!m || Number(m[2]) < now || used.has(m[1]!) || !timingSafeEqual(Buffer.from(m[3]!), Buffer.from(openMac(token, m[1]!)))) return c.text("This sign-in link was already used or is too old. Run: loki dashboard\n", 403);
-    used.set(m[1]!, Number(m[2])); rmSync(openPage(m[1]!), { force: true });
-    return signedInPage(c, token, c.req.query("to") ?? "");
+    const m = /^((\d{1,15})\.[0-9a-f]{24})\.([0-9a-f]{64})$/.exec(c.req.param("ticket") ?? ""), now = Date.now(), to = c.req.query("to") ?? "";
+    const id = sha256hex(m?.[1] ?? "").slice(0, 12), used = (): boolean => !!db.select({ id: hubBrowsers.id }).from(hubBrowsers).where(eq(hubBrowsers.id, id)).get(); // the sign-in it made carries its id, so a restart does not make a link new again
+    if (!m || Number(m[2]) < now || !timingSafeEqual(Buffer.from(m[3]!), Buffer.from(openMac(token, m[1]!))) || used()) return c.redirect(`/#signin?why=link_used${to ? `&to=${encodeURIComponent(to.replace(/^#/, ""))}` : ""}`, 302);
+    rmSync(openPage(m[1]!), { force: true });
+    const b = mintBrowser(db, { label: browserLabel(c.req.header("user-agent")), how: "link", local, id });
+    audit(db, { actor: owner, kind: "open.link", target: b.id, result: "ok", detail: browserLabel(c.req.header("user-agent")) });
+    return signedInPage(c, b.token, to);
   };
 }

@@ -290,3 +290,37 @@ export async function tryField(p: any, f: Field, hub: HubStandIn): Promise<strin
   const [is, want] = [JSON.stringify(f.sends!.pick(got.body)), JSON.stringify(f.sends!.want)];
   return is === want ? null : `it sent ${is?.slice(0, 200)}, not ${want.slice(0, 200)}`;
 }
+
+/** The door of a Hub, for the browser legs of the sign-in page: the page itself, the public routes (door, ask, invite) and a small /v1 that answers only with the token "good" or "lkb_new" (otherwise 401;
+ *  with `down` set, 503). The first read of an ask says waiting, the next allowed with the token "good", given once. asks: what GET /v1/open/asks holds. sent: every POST, as the stand-in above keeps it. */
+export const DOOR_OF = (o: Record<string, unknown> = {}) => ({ here: true, ways: ["screen", "tab"], setup: false, shared: false, company: [], discover: false, hub: null, ...o });
+export interface DoorStandIn extends HubStandIn { down: boolean; asks: unknown[]; reads: number }
+export function serveDoor(dist: string, door: Record<string, unknown> = DOOR_OF(), invite: Record<string, unknown> | null = null): DoorStandIn {
+  const sent: HubStandIn["sent"] = [];
+  const json = (x: unknown, status = 200): Response => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
+  const me = { name: "Local owner", kind: "owner", role: "owner", org: null, density: "comfortable", theme: "system" };
+  const state = { down: false, asks: [] as unknown[], reads: 0 };
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(q) {
+    const path = decodeURIComponent(new URL(q.url).pathname);
+    if (path === "/auth/door") return state.down ? json({}, 503) : json(door);
+    if (path === "/health") return state.down ? json({}, 503) : json({ service: "loki-control" });
+    if (path === "/open/ask" && q.method === "POST") { sent.push({ path, body: await q.json().catch(() => null) }); return json({ id: "a1", code: "K7Q-2MX", secret: "s1", expires_at: ago(-0.1), ways: door.ways }); }
+    if (path === "/open/ask/a1") { state.reads++; return json(state.reads < 2 ? { state: "waiting" } : state.reads === 2 ? { state: "allowed", token: "good" } : { state: "allowed" }); }
+    if (path.startsWith("/auth/invite/")) return invite ? json(invite) : json({}, 404);
+    if (path.startsWith("/v1/")) {
+      if (state.down) return json({ error: "restarting" }, 503);
+      const bearer = q.headers.get("authorization");
+      if (path === "/v1/sessions" && q.method === "POST") { sent.push({ path, body: { bearer } }); return bearer === "Bearer old" ? json({ token: "lkb_new" }) : json({ error: "no" }, 401); }
+      if (bearer !== "Bearer good" && bearer !== "Bearer lkb_new") return json({ error: "no" }, 401);
+      if (q.method !== "GET") { sent.push({ path, body: await q.json().catch(() => null) }); return json({ ok: true }); }
+      if (path === "/v1/stream") return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(": open\n\n")) }), { headers: { "content-type": "text/event-stream" } });
+      if (path === "/v1/runs") return json({ runs: [], total: 0, next_cursor: null });
+      if (path === "/v1/workspace") return json({ repos: [] });
+      if (path === "/v1/me") return json(me);
+      if (path === "/v1/open/asks") return json({ asks: state.asks });
+      return json({ error: "not found" }, 404);
+    }
+    return new Response(Bun.file(`${dist}${path === "/" ? "/index.html" : path}`));
+  } });
+  return Object.assign(state, { url: `http://127.0.0.1:${server.port}/`, sent, stop: () => void server.stop(true) });
+}

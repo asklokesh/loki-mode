@@ -117,6 +117,113 @@ await leg("N1 Connections ends with Details, which opens with what the check sen
   for (const n of cn.NETWORK_LINES) ok(existsSync(join(ROOT, n.file)), `${n.file} is not in this tree`);
 });
 
+// ---- The Hub for other people: share, service, link, connect (release 13.18.0, cli-deploy lane). Written, not run on the day it was made. ----
+// A stand-in Hub (one Bun.serve) answers /health, /v1/share and /open/ask; no unit is loaded and no real address is touched. HOME here is the driver's own.
+const ctl = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+const cred = await import(join(ROOT, "loki-ts/src/util/credential_env.ts"));
+const reg = await import(join(ROOT, "loki-ts/src/cli/registry.ts"));
+const { mkdtempSync, rmSync, statSync, writeFileSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const home = (): string => mkdtempSync(join(tmpdir(), "loki-setup-"));
+const quiet = () => { const o: string[] = [], e: string[] = []; return { o, e, out: (t: string) => void o.push(t), err: (t: string) => void e.push(t) }; };
+type Stand = { url: string; share: Record<string, unknown>; pid: number; puts: unknown[]; asks: unknown[]; stop: () => void };
+function standIn(h: string): Stand {
+  const st: Stand = { url: "", share: { on: false, port: 47822, names: [], cert_file: null, key_file: null, public_url: null }, pid: 100, puts: [], asks: [], stop: () => {} };
+  let waiting = 0;
+  const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) {
+    const u = new URL(r.url), j = (v: unknown, status = 200): Response => Response.json(v, { status });
+    if (u.pathname === "/health") return j({ service: "loki-control", pid: st.pid });
+    if (u.pathname === "/v1/share" && r.method === "PUT") {
+      const b = (await r.json()) as Record<string, unknown>; st.puts.push(b);
+      if (b.on !== undefined) st.share.on = b.on; if (b.port) st.share.port = b.port; if (b.names) st.share.names = b.names;
+      if (b.cert) { st.share.cert_file = (b.cert as { cert_file: string }).cert_file; st.share.key_file = (b.cert as { key_file: string }).key_file; }
+      st.pid++; return j({ ok: true, restarting: true });
+    }
+    if (u.pathname === "/v1/share") return j({ on: st.share.on, port: st.share.port, addresses: st.share.on ? [{ url: `http://192.168.1.20:${st.share.port}`, kind: "ip" }, { url: `http://marens-mac.local:${st.share.port}`, kind: "name" }] : [], names: st.share.names, encrypted: !!st.share.cert_file });
+    if (u.pathname === "/open/ask" && r.method === "POST") { st.asks.push(await r.json()); waiting = 0; return j({ id: "a1", code: "K7Q-2MX", secret: "s3cret", expires_at: new Date(Date.now() + 60_000).toISOString(), ways: ["tab"] }); }
+    if (u.pathname === "/open/ask/a1") { if (r.headers.get("x-ask-secret") !== "s3cret") return j({ error: "no" }, 403); return ++waiting < 2 ? j({ state: "waiting" }) : j({ state: "allowed", token: "lkt_abc.def", url: st.url }); }
+    if (u.pathname === "/v1/whoami") return j({ kind: "user", actor: "Maren" });
+    return j({ error: "none" }, 404);
+  } });
+  st.url = `http://127.0.0.1:${srv.port}`; st.stop = () => srv.stop(true); void h;
+  return st;
+}
+const nap0 = (): Promise<void> => Promise.resolve();
+
+await leg("S1 share, service, link and connect parse their flags and refuse the wrong ones, and the registry lists them under control and dashboard", async () => {
+  const e = { HOME: home(), PATH: process.env.PATH } as NodeJS.ProcessEnv;
+  const bad: [string, () => Promise<number>][] = [
+    ["share --port x", () => ctl.shareCmd(["--port", "x"], e, { ...quiet() })], ["share --port 70000", () => ctl.shareCmd(["--port", "70000"], e, { ...quiet() })],
+    ["share --cert alone", () => ctl.shareCmd(["--cert", "/tmp/none.pem"], e, { ...quiet() })], ["share --name bad name", () => ctl.shareCmd(["--name", "a b"], e, { ...quiet() })],
+    ["share off --port", () => ctl.shareCmd(["off", "--port", "1"], e, { ...quiet() })], ["share --nope", () => ctl.shareCmd(["--nope"], e, { ...quiet() })],
+    ["service nope", () => ctl.serviceCmd(["nope"], e, { ...quiet() })], ["service install --nope", () => ctl.serviceCmd(["install", "--nope"], e, { ...quiet() })],
+    ["link --nope", () => ctl.linkCmd(["--nope"], e, { ...quiet() })], ["connect (no address, none kept)", () => ctl.connectCmd([], e, { ...quiet() })], ["connect two addresses", () => ctl.connectCmd(["a", "b"], e, { ...quiet() })],
+  ];
+  for (const [what, f] of bad) ok((await f()) === 2, `${what} did not exit 2`);
+  for (const [what, f] of [["share", () => ctl.shareCmd(["--help"], e, quiet())], ["service", () => ctl.serviceCmd(["--help"], e, quiet())], ["link", () => ctl.linkCmd(["--help"], e, quiet())], ["connect", () => ctl.connectCmd(["--help"], e, quiet())]] as [string, () => Promise<number>][]) ok((await f()) === 0, `${what} --help did not exit 0`);
+  const named = (subs: { name: string }[] | undefined): string[] => (subs ?? []).map((x) => x.name);
+  for (const top of ["control", "dashboard"]) { const c = reg.REGISTRY.find((x: { name: string }) => x.name === top); for (const w of ["share", "service", "link", "connect"]) ok(named(c?.subcommands).includes(w), `registry: ${top} has no ${w}`); }
+  ok(ctl.hubAddress("hub.example.com") === "https://hub.example.com" && ctl.hubAddress("192.168.1.20:47822") === "http://192.168.1.20:47822" && ctl.hubAddress("marens-mac.local:47822/") === "http://marens-mac.local:47822" && ctl.hubAddress("https://a.b") === "https://a.b" && ctl.hubAddress("not an address") === null, "hubAddress");
+});
+await leg("S2 share on prints the five lines exactly, a certificate changes the fourth, status and off say the right sentence", async () => {
+  const h = home(), e = { HOME: h, PATH: process.env.PATH, LOKI_CONTROL_TOKEN: "t".repeat(64) } as NodeJS.ProcessEnv, st = standIn(h);
+  try {
+    const q = quiet(), d = { url: st.url, sleep: nap0, ...q };
+    ok((await ctl.shareCmd(["--name", "Marens-Mac.local"], e, d)) === 0, `share on exited non-zero: ${q.e.join("")}`);
+    ok(q.o.join("") === "Loki Hub is open to your network.\n  http://192.168.1.20:47822\n  http://marens-mac.local:47822\nPeople who open it see a sign-in page. Invite them in Settings, People.\nThe connection is not encrypted. Add a certificate: loki dashboard share --cert FILE --key FILE\nTurn it off: loki dashboard share off\n", `share printed: ${JSON.stringify(q.o.join(""))}`);
+    ok(JSON.stringify(st.puts[0]) === JSON.stringify({ on: true, names: ["marens-mac.local"] }), `first PUT: ${JSON.stringify(st.puts[0])}`);
+    const cert = join(h, "c.pem"), key = join(h, "k.pem"); writeFileSync(cert, "x"); writeFileSync(key, "y");
+    const q2 = quiet(); ok((await ctl.shareCmd(["--port", "48000", "--cert", cert, "--key", key], e, { url: st.url, sleep: nap0, ...q2 })) === 0, `with cert: ${q2.e.join("")}`);
+    const o2 = q2.o.join(""); ok(o2.split("\n")[3] === "The connection is encrypted with your certificate." && o2.includes(":48000") && !o2.includes("not encrypted"), `with cert printed: ${o2}`);
+    const q3 = quiet(); await ctl.shareCmd(["status"], e, { url: st.url, ...q3 }); ok(q3.o.join("").startsWith("Loki Hub is open to your network."), "status when on");
+    const q4 = quiet(); ok((await ctl.shareCmd(["off"], e, { url: st.url, sleep: nap0, ...q4 })) === 0 && q4.o.join("") === "Only this computer can open this Hub now.\n", `off printed: ${q4.o.join("")}${q4.e.join("")}`);
+    ok(st.share.on === false, "the stand-in still has the switch on after off");
+    const q5 = quiet(); await ctl.shareCmd(["status"], e, { url: st.url, ...q5 }); ok(q5.o.join("").startsWith("Only this computer can open this Hub."), `status when off: ${q5.o.join("")}`);
+  } finally { st.stop(); rmSync(h, { recursive: true, force: true }); }
+});
+await leg("S3 service install writes the unit with PATH and HOME only and no token, KeepAlive or Restart=always, the set-up link, and uninstall removes exactly that file", async () => {
+  const h = home(), secret = "f".repeat(64), e = { HOME: h, PATH: "/usr/bin:/bin", LOKI_CONTROL_TOKEN: secret, LOKI_API_KEY: "sk-secret" } as NodeJS.ProcessEnv, entry = ["/usr/bin/bun", "/opt/loki/loki.js"];
+  try {
+    const plist = ctl.launchdPlist(entry, e, "hub"), unit = ctl.systemdUnits(entry, e, "hub");
+    for (const [what, t] of [["plist", plist], ["unit", unit.service]] as const) ok(!t.includes(secret) && !t.includes("sk-secret") && !/TOKEN|API_KEY/.test(t), `the ${what} holds a secret or a variable name`);
+    ok(/<key>KeepAlive<\/key>\s*<true\/>/.test(plist) && /<key>RunAtLoad<\/key>\s*<true\/>/.test(plist) && !plist.includes("StartInterval") && plist.includes("<string>serve</string>") && plist.includes("dev.autonomi.loki.hub"), "plist shape");
+    ok(unit.service.includes("Restart=always") && unit.service.includes("control serve") && unit.service.includes("WantedBy=default.target") && unit.timer === "", "systemd unit shape");
+    ok(!ctl.launchdPlist(entry, e).includes("KeepAlive"), "the helper's plist changed");
+    for (const platform of ["darwin", "linux"] as const) {
+      const calls: string[][] = [], q = quiet(), st = standIn(h);
+      try {
+        const rc = await ctl.serviceCmd(["install", "--share"], e, { platform, entry, url: st.url, sleep: nap0, run: (a: string[]) => (calls.push(a), { ok: true, out: "" }), ...q });
+        ok(rc === 0, `${platform} install: ${q.e.join("")}`);
+        const files = ctl.unattendedFiles(e, platform, "hub") as string[]; ok(files.length === 1 && existsSync(files[0]!), `${platform}: the unit file is not there`);
+        const text = readFileSync(files[0]!, "utf8"); ok(!text.includes(secret), `${platform}: token in the unit file`);
+        const said = q.o.join(""); ok(said.includes(files[0]!) && said.includes("set-up") && (platform === "darwin" ? said.includes("starts when you log in") : said.includes("loginctl enable-linger")), `${platform}: what it says: ${said}`);
+        ok(JSON.parse(readFileSync(cred.hubShareFile(e), "utf8")).on === true && (statSync(cred.hubShareFile(e)).mode & 0o777) === 0o600, `${platform}: --share did not write share.json 0600`);
+        const q2 = quiet(); ok((await ctl.serviceCmd(["uninstall"], e, { platform, run: (a: string[]) => (calls.push(a), { ok: true, out: "" }), ...q2 })) === 0 && !existsSync(files[0]!), `${platform}: uninstall left the file`);
+      } finally { st.stop(); }
+    }
+  } finally { rmSync(h, { recursive: true, force: true }); }
+});
+await leg("S4 connect asks with the host name, shows the code, keeps hub.json 0600 under ~/.loki/credentials, connect off removes it, and hubToken prefers LOKI_CONTROL_TOKEN", async () => {
+  const h = home(), e = { HOME: h, PATH: process.env.PATH } as NodeJS.ProcessEnv, st = standIn(h);
+  try {
+    ok(cred.hubShareFile(e) === join(h, ".loki", "control", "share.json"), "share.json is not beside the token");
+    const q = quiet(), rc = await ctl.connectCmd([st.url], e, { sleep: nap0, host: "build-box", openUrl: () => false, ...q });
+    ok(rc === 0, `connect: ${q.e.join("")}`);
+    const said = q.o.join(""); ok(said.includes(`Open ${st.url} and check it shows this code: K7Q-2MX. Then press Connect.`) && said.includes(`${st.url}/#connect/K7Q-2MX`) && said.includes(`This computer now uses the Hub at ${st.url} as Maren.`), `connect said: ${said}`);
+    ok(JSON.stringify(st.asks[0]) === JSON.stringify({ kind: "computer", name: "build-box" }), `the ask: ${JSON.stringify(st.asks[0])}`);
+    const f = cred.hubRecordFile(e); ok((statSync(f).mode & 0o777) === 0o600 && f === join(h, ".loki", "credentials", "hub.json"), "hub.json is not 0600 under ~/.loki/credentials");
+    ok(cred.hubRecord(e)?.token === "lkt_abc.def" && cred.hubToken(e, st.url) === "lkt_abc.def", "hubToken did not read the kept token for the connected address");
+    ok(cred.hubToken({ ...e, LOKI_CONTROL_TOKEN: "explicit" }, st.url) === "explicit", "LOKI_CONTROL_TOKEN did not win");
+    ok(cred.namedHub(e) === st.url && cred.namedHub({ ...e, LOKI_CONTROL_URL: "https://b.example" }) === "https://b.example" && cred.namedHub({ HOME: h + "/none" }) === null, "the Hub a person named: LOKI_CONTROL_URL, else the connected one, else none");
+    ok(cred.hubToken(e, "http://127.0.0.1:1") === undefined, "the kept token went to another address");
+    ok(cred.connectAgain(e, st.url, 401).includes(`loki dashboard connect ${st.url}`) && cred.connectAgain(e, st.url, 500) === "" && cred.connectAgain(e, "http://127.0.0.1:1", 401) === "", "an ended sign-in says how to get a new one, for that Hub only");
+    ok(!ctl.signInLink(`${st.url}/#setup`, e).includes("/open/"), "a person's token made an owner link");
+    const q2 = quiet(); ok((await ctl.connectCmd(["off"], e, q2)) === 0 && !existsSync(f) && q2.o.join("").includes("no longer uses"), "connect off did not remove hub.json");
+    ok(cred.hubToken(e, st.url) === undefined, "a token is still read after connect off");
+    const at = quiet(), server = { ...e, LOKI_CONTROL_TOKEN: "f".repeat(64), LOKI_CONTROL_PUBLIC_URL: "https://loki.example.com" }; ok((await ctl.linkCmd(["--setup"], server, at)) === 0 && at.o.join("").startsWith("https://loki.example.com/open/") && at.o.join("").includes("do not share it"), `the link of a Hub on a server: ${at.o.join("").slice(0, 60)}${at.e.join("")}`);
+  } finally { st.stop(); rmSync(h, { recursive: true, force: true }); }
+});
+
 // ---- The real components in a browser ----
 /** An installed Chromium: playwright's own, else any headless shell in its cache (the home of the account: control-ui.sh gives this driver an empty HOME), else Chrome. */
 async function browser(): Promise<any> {

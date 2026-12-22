@@ -1,6 +1,8 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
 import { useEffect, useRef, useState } from "react";
-import { RepoUnknown, Shell, SignIn } from "./components/Shell";
+import { RepoUnknown, Shell } from "./components/Shell";
+import { afterSignIn, AllowBrowser, ConnectComputer, Join, NoRights, Restarting, SignIn } from "./components/SignIn";
+import Setup from "./components/Setup";
 import { WorkList } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork, StartBox } from "./components/StartBox";
@@ -23,8 +25,8 @@ import { Holes } from "./components/Holes";
 import { Wide } from "./components/Wide";
 import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
-import { getHealth, getService, getWorkCaps, signOut } from "./api";
-import { useData, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTenancy, useViewer } from "./lib/data";
+import { getService, getWorkCaps, hasBrowserSignIn, signOut } from "./api";
+import { useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTenancy, useViewer } from "./lib/data";
 import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf, viewLink } from "./lib/nav";
 import { usePulse } from "./lib/pulse";
@@ -99,11 +101,19 @@ export function App() {
   useEffect(() => { document.title = tabTitle(needs, page); }, [needs, page]);
   // a row of tabs wider than a phone starts with the open one in view
   useEffect(() => { for (const t of document.querySelectorAll<HTMLElement>('.lk-tabs [aria-current="page"], .tabs [aria-current="page"]')) { const row = t.parentElement!; row.scrollLeft = t.offsetLeft - row.offsetLeft - (row.clientWidth - t.offsetWidth) / 2; } }, [route]);
-  // a company sign-in, when the Hub has one: asked only once the tab is known to be signed out
-  const [signIn, setSignIn] = useState<string | null>(null);
-  useEffect(() => { if (d.signedOut) getHealth().then((h) => setSignIn((h as { sign_in?: string | null }).sign_in ?? null), () => undefined); }, [d.signedOut]);
+  // The door (GET /auth/door) is read only where it is drawn: a tab that is signed out, the sign-in page, the first-visit set-up. Questions other browsers and computers ask wait here for an answer.
+  const door = useDoor(d.signedOut || route.hub === "signin" || route.hub === "setup");
+  const asks = useAsks(!d.signedOut && !d.restarting);
+  const q = route.query ?? {};
+  // someone who is signed in and opens #signin goes on to the page they asked for: a used link or an ended sign-in is no news to a browser that is in
+  const why = q["why"] && !(!d.signedOut && ["link_used", "ended", "setup"].includes(q["why"])) ? q["why"] : null;
+  useEffect(() => { if (route.hub === "signin" && !d.signedOut && !d.loading && !d.restarting && !why) location.hash = afterSignIn(q["to"]); }, [route.hub, d.signedOut, d.loading, d.restarting, why, q["to"]]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (d.signedOut) return <SignIn here={/^(127\.|localhost$|\[::1\]$)/.test(location.hostname)} signIn={signIn} />;
+  if (route.hub === "join" && route.code) return <Join token={route.code} />;
+  // No answer, 502 and 503 are the Hub starting again: that page comes back by itself and nobody is signed out for it.
+  if ((d.restarting && d.runs.length === 0) || door.restarting) return <Restarting />;
+  if (d.forbidden) return <NoRights role={me?.role ?? null} org={me?.org_name ?? me?.org ?? null} />;
+  if (d.signedOut || (route.hub === "signin" && (!!why || d.loading))) return <SignIn door={door.door} why={q["why"] ?? (d.ended ? "ended" : null)} detail={q["detail"] ?? null} to={q["to"] ?? null} />;
 
   let main;
   const showWork = (r: string): void => { location.hash = withQuery("#work", { repo: r }); };
@@ -123,8 +133,10 @@ export function App() {
   else if (hub === "repo" && !repoKnown) main = <div className="lk-view"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="lk-view"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves" | "holes"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
   else if (hub === "repos") main = <div className="lk-view"><Repos repos={repos} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
-  else if (hub === "needs" && fresh) main = freshHub;
+  else if (hub === "needs" && fresh && canStart) main = freshHub;
   else if (hub === "needs") main = <div className="lk-view"><NeedsYou tick={tick} top={<StartedLine />} /></div>;
+  else if (hub === "connect" && route.code) main = <div className="lk-view"><ConnectComputer code={route.code} asks={asks.asks} ready={asks.ready} onAnswer={asks.answer} /></div>;
+  else if (hub === "setup") main = <div className="lk-view">{door.door ? <Setup door={door.door} /> : <div className="lk-scroll"><div className="lk-pad"><Loading what="Opening set-up" /></div></div>}</div>;
   else if (hub === "knowledge") main = <div className="lk-view"><Knowledge /></div>;
   else if (hub === "deploys") main = <div className="lk-view"><Deploys /></div>;
   else if (hub === "holes") main = <div className="lk-view"><Holes /></div>;
@@ -134,7 +146,7 @@ export function App() {
   else if (hub === "montrics") main = <div className="lk-view"><Montrics who={tenancy.who} /></div>;
   else if (hub === "settings") main = <div className="lk-view"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="lk-scroll"><div className="lk-pad"><ErrorNote what={d.error} action={<Button onClick={d.reload}>Try again</Button>} /></div></div>;
-  else if (fresh && !route.run && !route.work && !route.goal) main = freshHub;
+  else if (fresh && canStart && !route.run && !route.work && !route.goal) main = freshHub;
   else if (route.run) main = <div className="lk-scroll"><WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick}
     onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} /></div>;
   else if (route.work) main = <div className="lk-scroll"><WorkPage id={route.work.id} section={route.work.section} tick={d.tick} rows={d.runs}
@@ -145,12 +157,14 @@ export function App() {
   // what the open run, piece of work or goal is called, for the breadcrumbs, until its page says it better (Shell.tsx useFrame)
   const goal = route.goal ? allGoals?.find((g) => g.program_id === route.goal) : undefined, openRow = selRow ?? (route.work ? d.runs.find((r) => r.change_id === route.work!.id) : undefined);
   const place = goal ? { title: goalTitle(goal.goal), repo: goal.origin ?? goal.repo } : openRow ? { title: runTitle(openRow), repo: repoName(openRow) } : undefined;
+  const browserAsk = asks.asks.find((a) => a.kind === "browser");
   const actions = paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme }).filter((x) => canStart || x.go !== openNew);
   return (
     <Shell menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} known={repoKnown === true} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
       runners={side.runners} views={side.views.map(viewLink)} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)}
-      theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={me?.kind === "user" ? () => void signOut() : undefined}>
+      theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={me?.kind === "user" || hasBrowserSignIn() ? () => void signOut() : undefined}>
       {main}
+      {browserAsk ? <AllowBrowser key={browserAsk.id} ask={browserAsk} onAnswer={asks.answer} /> : null}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={actions} />
       {keysOpen ? <Dialog title="Keys" slim onClose={() => setKeysOpen(false)}><FactList items={actions.filter((a) => a.group === "Keys").map((a) => [a.cli ?? "", a.label])} /></Dialog> : null}
       <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo} onStarted={d.reload} />

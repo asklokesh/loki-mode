@@ -2752,6 +2752,10 @@ cmd_dashboard() {
         status)
             _loki_control_cli status
             ;;
+        share|service|link|connect)
+            # the Hub for other people (loki-ts/src/commands/control.ts): the network switch, the always-on unit, a one-time link, a shared Hub for this computer
+            _loki_control_cli "$@"
+            ;;
         url)
             shift
             local format="text"
@@ -2787,7 +2791,7 @@ cmd_dashboard() {
 cmd_dashboard_help() {
     echo -e "${BOLD}Loki Mode Dashboard${NC}"
     echo ""
-    echo "Usage: loki dashboard [start|open|stop|status|url|help] [options]"
+    echo "Usage: loki dashboard [start|open|stop|status|url|share|service|link|connect|help] [options]"
     echo ""
     echo "'loki dashboard', 'loki dashboard start' and 'loki dashboard open' open the Control Plane,"
     echo "the browser UI for runs, cost, receipts and events (default port 47821; override with"
@@ -2799,6 +2803,10 @@ cmd_dashboard_help() {
     echo "  stop     Stop the Control Plane (it stays down until the next loki start)"
     echo "  status   Show whether the Control Plane is up, and its URL"
     echo "  url      Print the URL of the running Control Plane"
+    echo "  share    Let people on your network open this Hub (a sign-in page at a second address); 'share off' closes it"
+    echo "  service  Keep the Hub running all the time ('service install', 'service uninstall', 'service status')"
+    echo "  link     Print a new one-time link that signs a browser in as the owner ('link --setup' opens set-up)"
+    echo "  connect  Make this computer use a shared Hub: 'connect ADDRESS'; 'connect off' forgets it"
     echo "  help     Show this help"
     echo ""
     echo "Options for 'start' and 'open':"
@@ -2809,7 +2817,6 @@ cmd_dashboard_help() {
     echo "Options for 'url':"
     echo "  --format FMT   Output format: text (default) or json"
     echo ""
-    echo "To serve other machines run 'LOKI_CONTROL_HOST=0.0.0.0 LOKI_CONTROL_TOKEN=<token> loki control serve'."
     echo "The classic Python dashboard server (port 57374, --host, --tls-cert, --tls-key) was removed."
     echo ""
     echo "Examples:"

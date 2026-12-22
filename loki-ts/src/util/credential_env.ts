@@ -352,11 +352,29 @@ export function hubUrl(env: NodeJS.ProcessEnv, url: string): string {
   const u = hubAt(url), port = LOOPBACK_HUB.exec(u)?.[1];
   return (port && ownHubs(env).find((h) => LOOPBACK_HUB.exec(h)?.[1] === port)) || u;
 }
-/** The token a call to the Hub at `url` carries: LOKI_CONTROL_TOKEN when set (a Hub on another machine, or a run token), else the person's own token,
- *  and that one only for a Hub this person started on this machine (ownHubs), at the address hubUrl gives. Any other address gets nothing, so a program
- *  another user left listening on the Hub's port never receives it. */
+/** Where the network switch is kept (share.json, beside the token, 0600): the Hub's keeper hands this path, never a token, to the server. */
+export const hubShareFile = (env: NodeJS.ProcessEnv = process.env): string => join(dirname(hubTokenFile(env)), "share.json");
+/** The Hub this computer was connected to with `loki dashboard connect` (the record is a 0600 file under ~/.loki/credentials, a withheld path). */
+export const hubRecordFile = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "credentials", "hub.json");
+/** The connected Hub's address, the personal token the Hub gave this computer and the person it acts as, or null when none is kept or it is not whole. */
+export function hubRecord(env: NodeJS.ProcessEnv = process.env): { url: string; token: string; person: string | null } | null {
+  try {
+    const r = JSON.parse(readFileSync(hubRecordFile(env), "utf8")) as { url?: unknown; token?: unknown; person?: unknown };
+    return typeof r.url === "string" && /^https?:\/\/[^\s/]+/i.test(r.url) && typeof r.token === "string" && r.token ? { url: hubAt(r.url), token: r.token, person: typeof r.person === "string" ? r.person : null } : null;
+  } catch { return null; }
+}
+/** The Hub a person named for this computer: LOKI_CONTROL_URL, else the shared Hub it was connected to; null when they named none (then a command looks for
+ *  the Hub running here). For commands that ask a Hub something as a person. What ships a run or starts a Hub does not ask this: runs stay with this computer's own. */
+export const namedHub = (env: NodeJS.ProcessEnv): string | null => (env["LOKI_CONTROL_URL"] ? hubUrl(env, env["LOKI_CONTROL_URL"]) : hubRecord(env)?.url ?? null);
+/** What to add when that Hub answers 401 to this computer: its sign-in there ended, and how to get a new one. Empty for any other Hub or answer. */
+export const connectAgain = (env: NodeJS.ProcessEnv, url: string, status: number): string => (status === 401 && !env["LOKI_CONTROL_TOKEN"] && hubRecord(env)?.url === hubAt(url) ? `. This computer's sign-in to ${url} ended. Get a new one: loki dashboard connect ${url}` : "");
+/** The token a call to the Hub at `url` carries: LOKI_CONTROL_TOKEN when set (a Hub on another machine, or a run token), else the token kept by
+ *  `loki dashboard connect` for exactly that address, else the person's own token, and that one only for a Hub this person started on this machine
+ *  (ownHubs), at the address hubUrl gives. Any other address gets nothing, so a program another user left listening on the Hub's port never receives it. */
 export function hubToken(env: NodeJS.ProcessEnv, url: string): string | undefined {
   if (env["LOKI_CONTROL_TOKEN"]) return env["LOKI_CONTROL_TOKEN"];
+  const kept = hubRecord(env);
+  if (kept && hubAt(url) === kept.url) return kept.token;
   if (!ownHubs(env).includes(hubAt(url))) return undefined;
   try { return readFileSync(hubTokenFile(env), "utf8").trim() || undefined; } catch { return undefined; }
 }

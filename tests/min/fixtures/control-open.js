@@ -636,6 +636,25 @@ const legs = {
       return n.url === `http://127.0.0.1:${P}` && h?.keeper_pid === n.pid && recPid() === n.pid ? null : `after: ${n.url} ${JSON.stringify(h)} record ${recPid()} ${n.why()}`;
     } finally { b.stop(); c.stop(); await hubStop(n); await hubStop(a); rmSync(join(HOME, ".loki/control/serve.log"), { force: true }); rmSync(svcMain, { force: true }); }
   },
+  // A second tab, a second window and a restart of the Hub all read one sign-in: the browser holds its own lkb_ in localStorage (one origin, every tab), the Hub keeps its row, and the Hub's token is in no page.
+  "one browser sign-in reads in every tab and survives a restart": async () => {
+    const P = freePort(), e = denv(P), a = await hubStart(e, "control", "serve");
+    try {
+      if (!a.url) return `no Hub: ${a.why()}`;
+      const tok = readFileSync(join(HOME, ".loki/control/token"), "utf8").trim(), cp = await import(join(ROOT, "loki-ts/src/commands/control.ts")), au = await import(join(ROOT, "packages/control-plane/src/server/auth.ts"));
+      const page = await (await fetch(cp.signInLink(`${a.url}/`, e))).text(), lkb = /lkb_[0-9a-f]{12}\.[A-Za-z0-9_-]{43}/.exec(page)?.[0];
+      if (!lkb || page.includes(tok) || !page.includes("localStorage.setItem")) return `the page: ${page.slice(0, 200)}`;
+      const reads = async () => [(await fetch(`${a.url}/v1/runs`, { headers: { authorization: `Bearer ${lkb}` } })).status, (await fetch(`${a.url}/v1/runs`, { headers: { authorization: `Bearer ${lkb}` } })).status];
+      if (JSON.stringify(await reads()) !== "[200,200]") return `two tabs: ${await reads()}`;
+      const named = await fetch(`${a.url.replace("127.0.0.1", "localhost")}/some/page?x=1`, { redirect: "manual" });
+      if (named.status !== 307 || named.headers.get("location") !== `${a.url}/some/page?x=1`) return `localhost: ${named.status} ${named.headers.get("location")}`;
+      const again = await fetch(au.openLink(a.url, tok, ""), { redirect: "manual" });
+      if (again.status !== 200 || (await again.text()).includes(tok)) return "a fresh link did not make another sign-in without the token";
+      await hubStop(a); a.url = null;
+      const b = await hubStart(e, "control", "serve"); Object.assign(a, b);
+      return b.url && JSON.stringify(await reads()) === "[200,200]" ? null : `after a restart: ${b.url} ${b.why()}`;
+    } finally { await hubStop(a); rmSync(join(HOME, ".loki/control/serve.log"), { force: true }); }
+  },
 };
 const out = [];
 for (const [name, fn] of Object.entries(legs)) {

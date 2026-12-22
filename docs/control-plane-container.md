@@ -69,10 +69,13 @@ export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
 docker compose -f deploy/hub/compose.yaml up -d --build
 ```
 
-Optional variables: `LOKI_HUB_BIND` (default 127.0.0.1; set 0.0.0.0 behind a TLS
-proxy to serve other machines), `LOKI_HUB_PORT` (default 47821), `LOKI_HUB_IMAGE`
-(an image from your registry), `LOKI_QUEUE=control` (the work queue), `LOKI_CONTROL_DB`
-(a Postgres URL), `LOKI_TENANCY=0` (organisations off).
+Optional variables: `LOKI_HUB_BIND` (default 127.0.0.1; set 0.0.0.0 to publish the port to the company),
+`LOKI_HUB_PUBLIC_URL` (the address people open), `LOKI_HUB_TLS_CERT` and `LOKI_HUB_TLS_KEY` (a certificate and key
+you mount, so the Hub speaks https itself; leave empty behind a proxy that ends https), `LOKI_HUB_PORT`
+(default 47821), `LOKI_HUB_IMAGE` (an image from your registry), `LOKI_QUEUE=control` (the work queue),
+`LOKI_CONTROL_DB` (a Postgres URL), `LOKI_TENANCY=0` (organisations off). People sign in at the address with an
+invite or your company sign-in; the token is the owner's. First visit, set-up and connecting machines:
+[DEPLOYMENT.md, The Hub as a service](DEPLOYMENT.md#the-hub-as-a-service).
 
 ### 3. Helm
 
@@ -89,7 +92,9 @@ helm install loki-hub ./deploy/helm/control-plane --namespace loki \
 The chart renders a Deployment (1 replica, Recreate), a PersistentVolumeClaim for
 `/data`, a Service and, when `ingress.enabled=true`, an Ingress. The token comes
 only from the Secret you name; the chart refuses to render without
-it. The pod runs non-root with a read-only root filesystem
+it. `publicUrl` sets the address people open and `tls.existingSecret` a certificate
+Secret for https in the pod. The install prints the command for the one-time
+set-up link (`NOTES.txt`). The pod runs non-root with a read-only root filesystem
 and no Kubernetes API token. Organisations are on by default; `queue=true`
 sets `LOKI_QUEUE=control`. Model provider keys (`ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, and the rest) are refused in `secretKeys`
@@ -146,6 +151,8 @@ shipping off. The CI runner must reach the Hub's address.
 | `PORT` | 47821 | listen port |
 | `LOKI_CONTROL_HOST` | 0.0.0.0 | bind address (outside the image: 127.0.0.1) |
 | `LOKI_CONTROL_TOKEN` | none (required) | owner bearer token for `/v1/*`; required on a non-loopback bind |
+| `LOKI_CONTROL_PUBLIC_URL` | unset | the address people open the Hub on; links the Hub makes use it |
+| `LOKI_CONTROL_TLS_CERT`, `LOKI_CONTROL_TLS_KEY` | unset | paths of a certificate and its key (both, PEM): the server itself speaks https |
 | `LOKI_CONTROL_DB` | /data/control.db | SQLite path, or a `postgres://` URL (above) |
 | `LOKI_VERSION_FILE` | /app/VERSION | where `/health` reads the version |
 | `LOKI_TENANCY` | unset (on) | `0` turns off organisations, roles, sign-in and scoped API tokens |

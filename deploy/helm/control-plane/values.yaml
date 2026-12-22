@@ -25,6 +25,15 @@ controlToken:
   existingSecret: ""           # required
   key: LOKI_CONTROL_TOKEN
 
+# The address people open the Hub on, such as https://loki.example.com. Links the Hub makes (invites, questions that wait for a person) use it, and
+# NOTES.txt prints the commands for it. Empty: the ingress host below when the ingress is on.
+publicUrl: ""
+
+# A certificate so the Hub itself speaks https (a Secret of type kubernetes.io/tls: tls.crt and tls.key). Leave empty when the ingress or a load
+# balancer ends https for you.
+tls:
+  existingSecret: ""
+
 ingress:
   enabled: false
   className: ""

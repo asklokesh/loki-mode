@@ -1,0 +1,271 @@
+// The door of the Hub, in every state a person can meet it: this computer ("Open in this browser" and the answer on the computer), the network (company sign-in, work e-mail),
+// a sign-in that ended or a link that was used, no rights, the Hub starting again, a wrong address, an invite that cannot be used, a company sign-in that failed, a Hub not set up
+// yet, and joining with an invite. Also the two questions a signed-in person answers for others: let another browser in, connect a computer. The page asked for stays in the
+// address through every state (the Hub sends the person to #signin?why=&to=; "to" is where they land). Built from Status.tsx, Controls.tsx and parts.css only.
+// Renders with no browser globals except where a person acts, so it can be drawn to static markup.
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { askToOpen, discoverCompany, endAsk, getInviteInfo, joinWithInvite, keepToken, readAsk, signOut, tokenWorks, type AskRefusal, type Door, type InviteInfo, type OpenAsk, type PendingAsk } from "../api";
+import { CopyButton } from "./Admin";
+import { Button, Dialog, TextField } from "./Controls";
+import { Icon, Logo, Sprite } from "./Icon";
+import { ErrorNote, Loading, Note } from "./Status";
+import { Say } from "./Shell";
+
+/** The page to open after a sign-in: the one the address asked for, never the sign-in or join page itself. */
+export function afterSignIn(to: string | null | undefined, hash: string = typeof location === "undefined" ? "" : location.hash): string {
+  const own = (h: string): boolean => /^#?\/?(signin|join)(\/|\?|$)/.test(h);
+  const pick = [to, hash].find((h): h is string => !!h && !own(h) && h !== "#" && h !== "");
+  return pick ? (pick.startsWith("#") ? pick : `#${pick}`) : "#needs";
+}
+/** Keep the sign-in and open the page that was asked for. */
+function enter(token: string, to: string | null | undefined): void {
+  keepToken(token);
+  location.hash = afterSignIn(to);
+  location.reload();
+}
+const browserName = (): string => {
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  return /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "A browser";
+};
+
+/** The page: the logo, the one heading, and what goes with it. */
+function Page({ title, children, wide }: { title?: string; children: ReactNode; wide?: boolean }) {
+  return (
+    <main className={`lk-base lk-signin signin${wide ? " lk-wide" : ""}`} data-testid="sign-in">
+      <Sprite />
+      <Logo />
+      {title ? <h1>{title}</h1> : <h1 className="lk-sr">Sign in to Loki Hub</h1>}
+      {children}
+    </main>
+  );
+}
+
+/** The Hub did not answer: it is starting again. The page asks by itself and goes on when it answers. */
+export function Restarting() {
+  return <Page title="Loki Hub is restarting"><p className="lk-f2 lk-waiting" role="status"><Icon id="running" spin /> This page comes back by itself.</p></Page>;
+}
+
+/** This person's role does not reach the page. role and org are what the Hub said of them (null when it said nothing). */
+export function NoRights({ role = null, org = null }: { role?: string | null; org?: string | null }) {
+  return (
+    <Page title="You cannot open this page">
+      <p className="lk-f2">{role ? `Your role here is ${role}. Ask an admin of ${org || "this Hub"}.` : `Ask an admin of ${org || "this Hub"}.`}</p>
+      <div className="lk-door-act"><Button kind="main" href="#work">Go to Work</Button><Button onClick={() => void signOut()}>Sign in as someone else</Button></div>
+    </Page>
+  );
+}
+
+/** The Hub's reason as a sentence of its own: a capital first, a full stop last. */
+const sentence = (t: string): string => `${t[0]!.toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
+const SSO_WHY: Record<string, string> = {
+  sso_failed: "The company sign-in did not finish.",
+  sso_old: "This sign-in took too long or was already used.",
+  not_allowed: "This account is not allowed to open this Hub.",
+};
+
+/** The sign-in page. why: the state the Hub sent the person here for (#signin?why=), detail its plain words, to the page to open after. door: GET /auth/door (null while it is read). */
+export function SignIn({ door, why = null, detail = null, to = null }: { door: Door | null; why?: string | null; detail?: string | null; to?: string | null }) {
+  if (why === "wrong_address") return <Page title="This Hub does not answer at this address"><p className="lk-f2">Use the address the person who runs it gave you.</p></Page>;
+  if (why === "invite_used") return <Page title="This invite cannot be used"><p className="lk-f2">It was already used, taken back, or ended. Ask {detail || "the person who sent it"} for a new one.</p></Page>;
+  if (why && SSO_WHY[why]) {
+    const again = `#signin${to ? `?to=${encodeURIComponent(to)}` : ""}`;
+    return (
+      <Page>
+        <ErrorNote title="Company sign-in did not work" what={sentence(detail || SSO_WHY[why]!)} who="Ask an admin of this Hub." details={`${why}${detail ? `: ${detail}` : ""}`}
+          action={<Button kind="main" href={again}>Try again</Button>} />
+      </Page>
+    );
+  }
+  if (!door) return <Page><Loading what="Opening the sign-in page" rows={2} /></Page>;
+  if (why === "setup" || (door.setup && !door.here && door.company.length === 0)) return <Page title="This Hub is not set up yet"><p className="lk-f2">The person who installed it finishes set-up with the link the install printed. The link works for ten minutes; this prints a new one there:</p><p className="lk-line"><code className="lk-grow">loki dashboard link --setup</code><CopyButton text="loki dashboard link --setup" what="the command" /></p><OtherWays to="#setup" own={false} /></Page>;
+  const note = why === "ended" ? <Note icon="alert">Your sign-in ended. Sign in again to go back to where you were.</Note>
+    : why === "link_used" ? <Note icon="alert">This sign-in link was already used or is too old.</Note> : null;
+  return door.here ? <Here door={door} to={to} note={note} /> : <Network door={door} to={to} note={note} />;
+}
+
+type Phase = { k: "idle" } | { k: "asking" } | { k: "waiting"; ask: OpenAsk } | { k: "refused"; why: AskRefusal };
+
+/** The Hub is on this computer: one button asks to open it in this browser, and the person answers on the computer. */
+function Here({ door, to, note }: { door: Door; to: string | null; note: ReactNode }) {
+  const [phase, setPhase] = useState<Phase>({ k: "idle" });
+  const ask = phase.k === "waiting" ? phase.ask : null;
+  const start = async (): Promise<void> => {
+    setPhase({ k: "asking" });
+    const r = await askToOpen("browser", browserName());
+    setPhase("ask" in r ? { k: "waiting", ask: r.ask } : "refused" in r ? { k: "refused", why: r.refused } : { k: "refused", why: "other" });
+  };
+  useEffect(() => {
+    if (!ask) return;
+    let live = true, t: ReturnType<typeof setTimeout> | undefined;
+    const look = async (): Promise<void> => {
+      const r = await readAsk(ask.id, ask.secret);
+      if (!live) return;
+      if (r?.state === "allowed" && r.token) { enter(r.token, to); return; }
+      if (r && r.state !== "waiting") { setPhase({ k: "refused", why: "other" }); return; }
+      t = setTimeout(() => void look(), 1000);
+    };
+    t = setTimeout(() => void look(), 800);
+    return () => { live = false; if (t) clearTimeout(t); };
+  }, [ask?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const other = <OtherWays to={to} />;
+  if (ask) {
+    return (
+      <Page title="Confirm on this computer">
+        <p className="lk-f2">{ask.ways.includes("screen") ? "A window on this computer asks if this browser may open your Hub. Check that it shows this code, then press Allow." : "Open a browser where your Hub is already open and press Allow there."}</p>
+        <p className="lk-pair" aria-label={`Code ${ask.code}`}>{ask.code}</p>
+        <p className="lk-f2 lk-waiting" role="status"><Icon id="running" spin /> Waiting for you to press Allow</p>
+        <Button onClick={() => { void endAsk(ask.id, ask.secret); setPhase({ k: "idle" }); }}>Cancel</Button>
+      </Page>
+    );
+  }
+  if (phase.k === "refused") {
+    const w = phase.why;
+    const words = w === "from_a_run" ? "This request came from inside a Loki run, so it was refused. Open the Hub in your own browser."
+      : w === "not_this_machine" || w === "other_user" ? "This Hub can only be opened this way from its own computer, by the person who runs it."
+      : w === "driven" ? "A program drives this browser, so the request was refused. Open the Hub in your own browser."
+      : w === "ask_waiting" ? "Another browser on this computer is asking right now. Answer it first, then try again."
+      : "The request was not allowed or ended. Nothing was changed.";
+    return (
+      <Page title="Not opened">
+        <p className="lk-f2">{words}</p>
+        {w === "from_a_run" || w === "driven" || w === "not_this_machine" || w === "other_user" ? null : <Button kind="main" onClick={() => void start()}>Try again</Button>}
+        {other}
+      </Page>
+    );
+  }
+  return (
+    <Page title="Open your Loki Hub">
+      {note}
+      <p className="lk-f2">This browser is not signed in to your Hub.</p>
+      <Button kind="main" busy={phase.k === "asking"} onClick={() => void start()}>Open in this browser</Button>
+      {door.company.length ? <CompanyButtons door={door} to={to} first={false} /> : null}
+      {other}
+    </Page>
+  );
+}
+
+/** Under a fold: the token, and on the Hub's own computer (own) the command that opens it signed in. Never the only way. */
+function OtherWays({ to, own = true }: { to: string | null; own?: boolean }) {
+  const [token, setToken] = useState(""), [bad, setBad] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const submit = async (e: { preventDefault: () => void }): Promise<void> => {
+    e.preventDefault();
+    const t = token.trim();
+    if (!t) return;
+    setBusy(true); setBad(null);
+    const ok = await tokenWorks(t);
+    setBusy(false);
+    if (ok === true) enter(t, to); else setBad(ok === "restarting" ? "The Hub did not answer. Try again in a moment." : "That token was not accepted.");
+  };
+  return (
+    <details>
+      <summary>Other ways</summary>
+      <form onSubmit={(e) => void submit(e)}>
+        <TextField label="Token" type="password" autoComplete="off" value={token} error={bad ?? undefined} onChange={(e) => setToken(e.target.value)} />
+        <Button type="submit" busy={busy}>Sign in</Button>
+      </form>
+      {own ? <p className="lk-f2"><Say text="Run `loki dashboard` in a terminal. It opens the Hub signed in." /></p> : null}
+    </details>
+  );
+}
+
+/** A company sign-in's address with the page to open after it. */
+const landing = (url: string, to: string | null): string => `${url}${url.includes("?") ? "&" : "?"}to=${encodeURIComponent(afterSignIn(to))}`;
+/** One button for each company sign-in; the first is the filled one unless something above it already is. */
+function CompanyButtons({ door, to, first }: { door: Door; to: string | null; first: boolean }) {
+  return <>{door.company.map((c, i) => <Button key={c.org} kind={first && i === 0 ? "main" : "quiet"} href={landing(c.url, to)}>Continue with {c.name}</Button>)}</>;
+}
+
+/** The Hub is on the network: company sign-in, a work e-mail address that finds one, and the invite link. */
+function Network({ door, to, note }: { door: Door; to: string | null; note: ReactNode }) {
+  const [email, setEmail] = useState(""), [none, setNone] = useState(false), [busy, setBusy] = useState(false);
+  const find = async (e: { preventDefault: () => void }): Promise<void> => {
+    e.preventDefault();
+    const m = email.trim();
+    if (!m) return;
+    setBusy(true); setNone(false);
+    const url = await discoverCompany(m);
+    setBusy(false);
+    if (url) location.assign(landing(url, to)); else setNone(true);
+  };
+  return (
+    <Page title="Sign in to Loki Hub">
+      {note}
+      <CompanyButtons door={door} to={to} first />
+      {door.discover ? (
+        <form onSubmit={(e) => void find(e)}>
+          <TextField label="Work email" type="email" autoComplete="email" value={email} error={none ? "No company sign-in is set up for that address. Ask for an invite." : undefined} onChange={(e) => { setEmail(e.target.value); setNone(false); }} />
+          <Button kind={door.company.length ? "quiet" : "main"} type="submit" busy={busy}>Continue</Button>
+        </form>
+      ) : null}
+      <p className="lk-f2">Have an invite? Open the link you were sent.</p>
+      <OtherWays to={to} own={false} />
+    </Page>
+  );
+}
+
+/** #join/<token>: the page of an invite. A name and an e-mail address make the person's sign-in. */
+export function Join({ token }: { token: string }) {
+  const [info, setInfo] = useState<InviteInfo | "restarting" | null | undefined>(undefined);
+  const [name, setName] = useState(""), [email, setEmail] = useState(""), [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  useEffect(() => { let live = true; getInviteInfo(token).then((i) => { if (live) setInfo(i); }); return () => { live = false; }; }, [token]);
+  if (info === undefined) return <Page><Loading what="Opening the invite" rows={2} /></Page>;
+  if (info === "restarting") return <Restarting />;
+  if (!info || info.state !== "open") return <SignIn door={null} why="invite_used" detail={info?.by ?? null} />;
+  const join = async (e: { preventDefault: () => void }): Promise<void> => {
+    e.preventDefault();
+    if (!name.trim() || !email.trim()) { setSaid("Say your name and your email address."); return; }
+    setBusy(true); setSaid(null);
+    const r = await joinWithInvite(token, name.trim(), email.trim());
+    setBusy(false);
+    if ("token" in r) enter(r.token, "#needs"); else setSaid(r.error);
+  };
+  return (
+    <Page title={`Join ${info.org_name || info.org} on Loki Hub`}>
+      <p className="lk-f2">You are invited as {info.role}.</p>
+      <form onSubmit={(e) => void join(e)}>
+        <TextField label="Your name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
+        <TextField label="Your email address" type="email" autoComplete="email" value={email} error={said ?? undefined} onChange={(e) => setEmail(e.target.value)} />
+        <Button kind="main" type="submit" busy={busy}>Join</Button>
+      </form>
+    </Page>
+  );
+}
+
+/** In every signed-in tab of the owner: a browser on this computer asks to open the Hub. The code must match the one that browser shows. Closing the question is not allowing. */
+export function AllowBrowser({ ask, onAnswer }: { ask: PendingAsk; onAnswer: (id: string, allow: boolean) => Promise<void> }) {
+  const [busy, setBusy] = useState(false), done = useRef(false);
+  const answer = (allow: boolean): void => { if (done.current) return; done.current = true; setBusy(true); void onAnswer(ask.id, allow).catch(() => { done.current = false; setBusy(false); }); };
+  return (
+    <Dialog title="Allow another browser?" slim onClose={() => answer(false)}
+      foot={<><Button disabled={busy} onClick={() => answer(false)}>Do not allow</Button><Button kind="main" busy={busy} onClick={() => answer(true)}>Allow</Button></>}>
+      <p>{ask.program} on this computer asks to open your Hub. Allow only if that browser shows this code: <strong className="lk-pair lk-inline">{ask.code}</strong>.</p>
+    </Dialog>
+  );
+}
+
+/** #connect/<code>: a program on a computer asks to use this Hub as the signed-in person. The code must match the one in its terminal. */
+export function ConnectComputer({ code, asks, ready, onAnswer }: { code: string; asks: PendingAsk[]; ready: boolean; onAnswer: (id: string, allow: boolean) => Promise<void> }) {
+  const ask = asks.find((a) => a.kind === "computer" && a.code.toUpperCase() === code.toUpperCase());
+  const [done, setDone] = useState<"yes" | "no" | null>(null), [busy, setBusy] = useState(false), [failed, setFailed] = useState<string | null>(null);
+  const answer = async (allow: boolean): Promise<void> => {
+    if (!ask) return;
+    setBusy(true); setFailed(null);
+    try { await onAnswer(ask.id, allow); setDone(allow ? "yes" : "no"); } catch (e) { setFailed((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="lk-scroll"><div className="lk-pad"><div className="lk-read lk-sect">
+      {done === "yes" ? <><h1 className="lk-say">Connected.</h1><p className="lk-f2">You can close this tab.</p></>
+        : done === "no" ? <><h1 className="lk-say">Not connected.</h1><p className="lk-f2">Nothing was changed. You can close this tab.</p></>
+        : ask ? (
+          <>
+            <h1 className="lk-say">Connect this computer?</h1>
+            <p>{ask.name || ask.program} asks to use this Hub as you. Allow only if its terminal shows this code: <strong className="lk-pair lk-inline">{ask.code}</strong>.</p>
+            {failed ? <Note tone="bad" icon="alert">{failed}</Note> : null}
+            <div className="lk-door-act"><Button kind="main" busy={busy} onClick={() => void answer(true)}>Connect</Button><Button disabled={busy} onClick={() => void answer(false)}>Do not connect</Button></div>
+          </>
+        )
+        : ready ? <><h1 className="lk-say">This request is gone</h1><p className="lk-f2">It was answered or it ended. Start it again from the computer that asked.</p></>
+        : <Loading what="Looking for the request" rows={2} />}
+    </div></div></div>
+  );
+}

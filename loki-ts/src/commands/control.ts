@@ -2,10 +2,10 @@
 // serve runs the bundled service (packages/control-plane/dist/server.js, or the TypeScript source in a checkout) on
 // 127.0.0.1. backfill ships .loki/runs through the same shipper the live hook uses. status probes /health.
 import { spawn as nodeSpawn } from "node:child_process";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
-import { homedir, userInfo } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { discoveryRefusal, gitOrigin, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
@@ -25,12 +25,12 @@ import { folderLockPath, processStartTime, runLockOn } from "../util/run_pid.ts"
 import { noProgressRounds } from "../engine10/types.ts";
 import { atomicWriteJson, atomicWriteText } from "../util/atomic.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { hubHeaders, hubToken, hubTokenFile, hubUrl, keptToken } from "../util/credential_env.ts";
+import { hubHeaders, namedHub, hubRecord, hubRecordFile, hubShareFile, hubToken, hubTokenFile, hubUrl, keptToken } from "../util/credential_env.ts";
 import { hubOwner } from "../util/run_identity.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "share", "service", "link", "connect", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -67,6 +67,14 @@ Commands:
                                  restarts (--json: one JSON object)
   tenancy <command> [--db PATH]  Organisations, users, roles and API tokens in the control plane store
                                  (\`loki control tenancy help\` lists the commands; LOKI_TENANCY=0 turns them off)
+  share [--port N] [--name HOST]... [--cert FILE --key FILE] | off | status
+                                 Open this Hub to your network (a second address, a sign-in page for everyone who is not on this computer),
+                                 print the addresses, or close it again (also: loki dashboard share)
+  service install [--share] | uninstall | status
+                                 Keep the Hub running all the time: a LaunchAgent on macOS, a systemd user service on Linux. Prints the
+                                 set-up link (also: loki dashboard service)
+  link [--setup]                 Print a new one-time owner link for this computer's Hub: for set-up, and when nothing else lets you in
+  connect ADDRESS | off          Make this computer use the Hub at ADDRESS as you: shows a code, you press Connect in the Hub (also: loki dashboard connect)
   unattended <install|uninstall|status|resume>
                                  Opt-in login helper: open programs that should be running continue after a reboot, logout or
                                  closed terminal (\`loki control unattended help\`). Works with LOKI_CONTROL=0 too
@@ -610,10 +618,10 @@ export function browserArgv(url: string, env: NodeJS.ProcessEnv, o: { platform?:
   return which("xdg-open") ? ["xdg-open", url] : null;
 }
 
-/** `url` as a link that signs a browser in once (auth.ts openLink), when it is a page of this person's own Hub; any other URL is returned as it is. */
+/** `url` as a link that signs a browser in once (auth.ts openLink), when it is a page of this person's own Hub; any other URL is returned as it is, and so is one of a shared Hub this computer is only connected to (a person's token makes no owner link). */
 export function signInLink(url: string, env: NodeJS.ProcessEnv): string {
   const at = /^(https?:\/\/[^/]+)\/?(#.*)?$/.exec(url), token = at ? hubToken(env, at[1]!) : undefined;
-  return at && token ? openLink(at[1]!, token, at[2]) : url;
+  return at && token && !/^lk[a-z]_/.test(token) ? openLink(at[1]!, token, at[2]) : url;
 }
 
 /** Writes the private page that leads a browser to `link` (auth.ts openPage) and returns its path; pages whose link is too old are removed. */
@@ -625,6 +633,8 @@ function signInPage(link: string, env: NodeJS.ProcessEnv): string {
   return page;
 }
 
+const launch = (a: string[]): void => { const c = nodeSpawn(a[0]!, a.slice(1), { detached: true, stdio: "ignore" }); c.on("error", () => { /* no opener after all */ }); c.unref(); };
+
 /** Opens the URL in the browser when one should be tried (browserArgv), signed in when it is the Hub's. False means nothing was spawned: the caller
  *  prints the URL instead. */
 export function openBrowser(url: string, env: NodeJS.ProcessEnv, o: Parameters<typeof browserArgv>[2] & { spawnImpl?: (argv: string[]) => void } = {}): boolean {
@@ -633,7 +643,7 @@ export function openBrowser(url: string, env: NodeJS.ProcessEnv, o: Parameters<t
   const link = signInLink(url, env); let page = "";
   try {
     if (link !== url) argv[argv.length - 1] = pathToFileURL(page = signInPage(link, env)).href;
-    (o.spawnImpl ?? ((a: string[]) => { const c = nodeSpawn(a[0]!, a.slice(1), { detached: true, stdio: "ignore" }); c.on("error", () => { /* no opener after all */ }); c.unref(); }))(argv);
+    (o.spawnImpl ?? launch)(argv);
     return true;
   } catch { if (page) rmSync(page, { force: true }); return false; }
 }
@@ -654,7 +664,7 @@ async function open(argv: string[], envIn: NodeJS.ProcessEnv): Promise<number> {
     return 1;
   }
   const url = `${cp.url}/`, opened = !args.includes("--no-open") && openBrowser(url, env), link = readPublishNotice(env) ? url : signInLink(url, env);
-  process.stdout.write(`${url}\n${cp.started ? "Started the dashboard. " : ""}${opened ? "Opened it in your browser.\n" : cp.started ? "\n" : ""}${link !== url ? `${opened ? "If it asks you to sign in, open:" : "Sign in with:  "} ${link}  (works once, for ten minutes)\n` : ""}Give it work:   loki start "<brief>"\nStop the UI:    loki control stop\n`);
+  process.stdout.write(`${url}\n${cp.started ? "Started the dashboard. " : ""}${opened ? "Opened it in your browser.\n" : cp.started ? "\n" : ""}${link !== url && !opened ? `Sign in with:   ${link}  (works once, for ten minutes)\n` : ""}${await sharedLines(cp.url, env)}${connectedLine(env)}Give it work:   loki start "<brief>"\nStop the UI:    loki control stop\n`);
   const note = readPublishNotice(env); // stderr: the first stdout line stays the URL for every caller that reads it
   if (note) process.stderr.write(note);
   return 0;
@@ -793,7 +803,7 @@ async function serve(argv: string[], envIn: NodeJS.ProcessEnv): Promise<number> 
   const spawnOne = (): ChildHandle => {
     // a respawn reuses the port the last child bound, so an open browser tab finds it again
     // a published port is fixed: a fallback to another free port would leave the published one answering nothing
-    const child = Bun.spawn(cmd, { env: { ...childEnv, PORT: bound ?? port, LOKI_CONTROL_DB: db, LOKI_CONTROL_VERSION: installedVersion(), LOKI_VERSION_FILE: join(REPO_ROOT, "VERSION"), LOKI_CONTROL_PORT_FALLBACK: explicit === undefined && !published ? "1" : "0", LOKI_CONTROL_KEEPER_PID: String(process.pid), LOKI_CONTROL_STATE_FILE: svc }, stdio: ["inherit", "pipe", "inherit"] });
+    const child = Bun.spawn(cmd, { env: { ...childEnv, PORT: bound ?? port, LOKI_CONTROL_DB: db, LOKI_CONTROL_VERSION: installedVersion(), LOKI_VERSION_FILE: join(REPO_ROOT, "VERSION"), LOKI_CONTROL_PORT_FALLBACK: explicit === undefined && !published ? "1" : "0", LOKI_CONTROL_KEEPER_PID: String(process.pid), LOKI_CONTROL_STATE_FILE: svc, ...(published ? {} : { LOKI_CONTROL_SHARE_FILE: env.LOKI_CONTROL_SHARE_FILE || hubShareFile(env) }) }, stdio: ["inherit", "pipe", "inherit"] });
     // tee the child's stdout; its "listening on" line publishes ~/.loki/control/instance.json for run discovery (C2)
     const tee = (async () => {
       const dec = new TextDecoder();
@@ -897,7 +907,7 @@ async function status(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       process.stdout.write(`${JSON.stringify({ running: true, pid: h.pid ?? null, port, url, runs: total, ...extra, stopped: null, ...(ten ? { tenancy: ten } : {}) })}\n`);
       return 0;
     }
-    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}${ten && ten.tokens !== 0 ? `; ${tenancyLine(ten)}` : ""}${sum.up ? `; ${sum.up}` : ""}\n`);
+    process.stdout.write(`loki control: up at ${url} (pid ${h.pid}), ${runs}${ten && ten.tokens !== 0 ? `; ${tenancyLine(ten)}` : ""}${sum.up ? `; ${sum.up}` : ""}\n${await sharedLines(url, env)}`);
     return 0;
   } catch (e) {
     if (json) {
@@ -1030,11 +1040,17 @@ export const stopMarkerPath = (env: NodeJS.ProcessEnv): string => join(controlDi
 const unattendedStatePath = (env: NodeJS.ProcessEnv): string => join(controlDir(env), "unattended.json");
 const unattendedLogPath = (env: NodeJS.ProcessEnv): string => join(controlDir(env), "unattended.log");
 
-/** The files the helper consists of on this platform, under HOME only (an inherited XDG_CONFIG_HOME could point outside it), or null when unsupported. */
-export function unattendedFiles(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] | null {
-  const home = env.HOME || homedir();
-  if (platform === "darwin") return [join(home, "Library", "LaunchAgents", `${UNATTENDED_LABEL}.plist`)];
-  if (platform === "linux") { const d = join(home, ".config", "systemd", "user"); return [join(d, "loki-unattended.service"), join(d, "loki-unattended.timer")]; }
+/** The two units this install can write: the login helper above, and the Hub itself (`loki dashboard service`), which is `loki control serve` kept running. */
+export type UnitKind = "unattended" | "hub";
+export const HUB_LABEL = "dev.autonomi.loki.hub";
+const hubLogPath = (env: NodeJS.ProcessEnv): string => join(controlDir(env), "hub.log");
+
+/** The files the unit consists of on this platform, under HOME only (an inherited XDG_CONFIG_HOME could point outside it), or null when unsupported.
+ *  The Hub's unit is one file on either system; the helper's is a service and a timer on Linux. */
+export function unattendedFiles(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, kind: UnitKind = "unattended"): string[] | null {
+  const home = env.HOME || homedir(), hub = kind === "hub";
+  if (platform === "darwin") return [join(home, "Library", "LaunchAgents", `${hub ? HUB_LABEL : UNATTENDED_LABEL}.plist`)];
+  if (platform === "linux") { const d = join(home, ".config", "systemd", "user"); return hub ? [join(d, "loki-hub.service")] : [join(d, "loki-unattended.service"), join(d, "loki-unattended.timer")]; }
   return null;
 }
 
@@ -1047,18 +1063,20 @@ export function lokiEntryArgv(env: NodeJS.ProcessEnv): string[] | null {
 }
 
 const xml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-/** The LaunchAgent: RunAtLoad plus StartInterval 900, no KeepAlive. Only PATH and HOME go in its environment (no token, no other variable). */
-export function launchdPlist(entry: string[], env: NodeJS.ProcessEnv): string {
-  const home = env.HOME || homedir(), log = unattendedLogPath(env), file = unattendedFiles(env, "darwin")![0]!;
-  const args = [...entry, "control", "unattended", "reconcile"].map((a) => `    <string>${xml(a)}</string>`).join("\n");
+/** The LaunchAgent: for the helper RunAtLoad plus StartInterval 900, no KeepAlive; for the Hub (kind "hub") RunAtLoad plus KeepAlive, so it starts at
+ *  login and again whenever it stops. Only PATH and HOME go in its environment (no token, no other variable). */
+export function launchdPlist(entry: string[], env: NodeJS.ProcessEnv, kind: UnitKind = "unattended"): string {
+  const hub = kind === "hub", home = env.HOME || homedir(), log = hub ? hubLogPath(env) : unattendedLogPath(env), file = unattendedFiles(env, "darwin", kind)![0]!;
+  const cmd = hub ? "loki dashboard service install" : "loki control unattended install", gone = hub ? "loki dashboard service uninstall" : "loki control unattended uninstall";
+  const args = [...entry, "control", ...(hub ? ["serve"] : ["unattended", "reconcile"])].map((a) => `    <string>${xml(a)}</string>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Written by \`loki control unattended install\`. Remove it with: loki control unattended uninstall
+<!-- Written by \`${cmd}\`. Remove it with: ${gone}
      (by hand: launchctl bootout gui/$(id -u) ${xml(file)}; rm ${xml(file)}) -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${UNATTENDED_LABEL}</string>
+  <string>${hub ? HUB_LABEL : UNATTENDED_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
 ${args}
@@ -1072,8 +1090,7 @@ ${args}
   </dict>
   <key>RunAtLoad</key>
   <true/>
-  <key>StartInterval</key>
-  <integer>${UNATTENDED_INTERVAL_S}</integer>
+${hub ? "  <key>KeepAlive</key>\n  <true/>\n  <key>ThrottleInterval</key>\n  <integer>10</integer>" : `  <key>StartInterval</key>\n  <integer>${UNATTENDED_INTERVAL_S}</integer>`}
   <key>StandardOutPath</key>
   <string>${xml(log)}</string>
   <key>StandardErrorPath</key>
@@ -1084,9 +1101,14 @@ ${args}
 }
 
 const sdq = (s: string): string => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`;
-/** The systemd user service (oneshot, no Restart) and its timer (1 minute after the user manager starts, then every 15 minutes). */
-export function systemdUnits(entry: string[], env: NodeJS.ProcessEnv): { service: string; timer: string } {
-  const [svc, tim] = unattendedFiles(env, "linux")!, home = env.HOME || homedir(), log = unattendedLogPath(env);
+/** The systemd user service (oneshot, no Restart) and its timer (1 minute after the user manager starts, then every 15 minutes). For the Hub (kind
+ *  "hub") one service, Restart=always, wanted by the user's default target; its timer is empty. */
+export function systemdUnits(entry: string[], env: NodeJS.ProcessEnv, kind: UnitKind = "unattended"): { service: string; timer: string } {
+  const [svc, tim] = unattendedFiles(env, "linux", kind)! as [string, string], home = env.HOME || homedir(), log = unattendedLogPath(env);
+  if (kind === "hub") {
+    const head = `# Written by \`loki dashboard service install\`. Remove it with: loki dashboard service uninstall\n# (by hand: systemctl --user disable --now loki-hub.service; rm ${svc})\n`;
+    return { service: `${head}[Unit]\nDescription=Loki Hub (keeps loki control serve running)\nAfter=network-online.target\n\n[Service]\nType=simple\nEnvironment=${sdq(`PATH=${env.PATH ?? "/usr/bin:/bin"}`)}\nEnvironment=${sdq(`HOME=${home}`)}\nExecStart=${[...entry, "control", "serve"].map(sdq).join(" ")}\nRestart=always\nRestartSec=10\nStandardOutput=append:${hubLogPath(env)}\nStandardError=append:${hubLogPath(env)}\n\n[Install]\nWantedBy=default.target\n`, timer: "" };
+  }
   const head = `# Written by \`loki control unattended install\`. Remove it with: loki control unattended uninstall\n# (by hand: systemctl --user disable --now loki-unattended.timer; rm ${svc} ${tim})\n`;
   return {
     service: `${head}[Unit]\nDescription=Loki Mode: resume open programs that should be running (one pass)\n\n[Service]\nType=oneshot\nEnvironment=${sdq(`PATH=${env.PATH ?? "/usr/bin:/bin"}`)}\nEnvironment=${sdq(`HOME=${home}`)}\nExecStart=${[...entry, "control", "unattended", "reconcile"].map(sdq).join(" ")}\nStandardOutput=append:${log}\nStandardError=append:${log}\n`,
@@ -1402,6 +1424,341 @@ export function unattended(args: string[], env: NodeJS.ProcessEnv, d: Unattended
   }
 }
 
+// THE HUB FOR OTHER PEOPLE: the network switch (`share`), the Hub as a service (`service`, `link`) and computers that use a shared Hub (`connect`).
+// All of it is plain calls to the Hub's own routes (PUT and GET /v1/share, POST /open/ask) or one unit file; none of it holds the Hub's token in an
+// argument list or an environment, and the unit holds PATH and HOME only.
+
+export interface HubCmdDeps extends UnattendedDeps {
+  fetchImpl?: typeof fetch;
+  err?: (s: string) => void;
+  sleep?: (ms: number) => Promise<void>;
+  /** the Hub of this computer (tests); otherwise the running one, started first when needed */
+  url?: string;
+  /** how long a restart may take before it is called stuck (default 60 s) */
+  waitMs?: number;
+  /** opens a page in the browser; false means nothing was opened (tests record the call) */
+  openUrl?: (url: string) => boolean;
+  host?: string;
+}
+
+const HUB_NAPS = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const hubOut = (d: HubCmdDeps): ((s: string) => void) => d.out ?? ((s: string) => void process.stdout.write(s));
+const hubErr = (d: HubCmdDeps): ((s: string) => void) => d.err ?? ((s: string) => void process.stderr.write(s));
+
+/** Writes a private file (0600) next to its final name and renames it into place, so a reader never sees half of it. */
+function writePrivate(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
+}
+
+interface ShareState { on: boolean; problem?: string | null; port?: number; addresses?: { url: string; kind?: string }[]; encrypted?: boolean }
+
+async function readShare(url: string, env: NodeJS.ProcessEnv, f: typeof fetch = fetch): Promise<ShareState | null> {
+  try {
+    const res = await f(`${url}/v1/share`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+    const j = (await res.json()) as Partial<ShareState>;
+    return typeof j.on === "boolean" ? { on: j.on, problem: typeof j.problem === "string" ? j.problem : null, port: j.port, addresses: Array.isArray(j.addresses) ? j.addresses : [], encrypted: !!j.encrypted } : null;
+  } catch { return null; }
+}
+
+/** What `loki dashboard share` and `share status` print when the switch is on. */
+export function shareText(s: ShareState): string {
+  const at = (s.addresses ?? []).map((a) => `  ${a.url}\n`).join("");
+  return `Loki Hub is open to your network.\n${at}People who open it see a sign-in page. Invite them in Settings, People.\n${s.encrypted ? "The connection is encrypted with your certificate." : "The connection is not encrypted. Add a certificate: loki dashboard share --cert FILE --key FILE"}\nTurn it off: loki dashboard share off\n`;
+}
+
+/** The lines `loki dashboard` and `loki control status` add when the switch is on; empty when it is off or the Hub does not say. */
+async function sharedLines(url: string, env: NodeJS.ProcessEnv, f: typeof fetch = fetch): Promise<string> {
+  const s = await readShare(url, env, f);
+  return s?.on && s.addresses?.length ? `Open to your network:\n${s.addresses.map((a) => `  ${a.url}\n`).join("")}` : "";
+}
+
+/** Said beside this computer's own Hub when it is also connected to a shared one. */
+const connectedLine = (env: NodeJS.ProcessEnv): string => { const r = hubRecord(env); return r ? `Shared Hub:     ${r.url}/${r.person ? ` (you are ${r.person})` : ""}\n` : ""; };
+
+async function healthPid(url: string, f: typeof fetch): Promise<number | null> {
+  try { const res = await f(`${url}/health`, { signal: AbortSignal.timeout(2000) }); const h = (await res.json()) as { service?: string; pid?: number }; return h.service === "loki-control" && typeof h.pid === "number" ? h.pid : null; } catch { return null; }
+}
+
+/** After the Hub was asked to restart: true once a Hub answers /health again under another process id. */
+async function hubCameBack(url: string, before: number | null, d: HubCmdDeps): Promise<boolean> {
+  const f = d.fetchImpl ?? fetch, nap = d.sleep ?? HUB_NAPS;
+  for (const until = Date.now() + (d.waitMs ?? 60_000); Date.now() < until;) {
+    await nap(300);
+    const pid = await healthPid(url, f);
+    if (pid !== null && pid !== before) return true;
+  }
+  return false;
+}
+
+/** This computer's own Hub, started first when none runs (an explicit start also ends a recorded stop). Null, with the reason said, when it cannot. */
+async function thisComputersHub(env: NodeJS.ProcessEnv, d: HubCmdDeps, what: string): Promise<string | null> {
+  if (d.url) return d.url;
+  if (mayOwnHub(env, false).ok) clearStop(env);
+  try { return (await ensureControlPlane(env, { cwd: process.cwd() })).url; } catch (e) {
+    const own = mayOwnHub(env, false);
+    hubErr(d)(`loki control ${what}: ${!own.ok && own.say === (e as Error).message ? own.say : `the Hub on this computer is not running and could not be started: ${(e as Error).message}`}\n`);
+    return null;
+  }
+}
+
+/** One plain sentence for a refusal of a call to this computer's Hub. */
+async function hubSaid(res: Response): Promise<string> {
+  if (res.status === 404 || res.status === 405) return "This Hub is older than this command. Restart it with: loki dashboard stop, then loki dashboard";
+  if (res.status === 401 || res.status === 403) return `The Hub did not accept this computer's sign-in (HTTP ${res.status}). Run this on the computer the Hub runs on, as the person who started it.`;
+  let why = ""; try { why = String(((await res.json()) as { error?: unknown }).error ?? ""); } catch { /* no body */ }
+  return `The Hub answered HTTP ${res.status}${why ? `: ${why}` : ""}`;
+}
+
+const SHARE_USAGE = `Usage: loki dashboard share [--port N] [--name HOST]... [--cert FILE --key FILE]
+       loki dashboard share off
+       loki dashboard share status
+
+Opens this Hub to other computers on your network. It keeps answering on this computer as before; the network gets a second address with a sign-in
+page, and nobody gets in without an invite or your company sign-in.
+  --port N         the network port (default 47822)
+  --name HOST      another name people use for this computer (repeat it for more)
+  --cert FILE      a certificate (PEM) so the connection is encrypted; give --key with it
+  --key FILE       its private key (PEM)
+  off              close it again: only this computer can open the Hub
+  status           say whether it is open and at which addresses
+`;
+
+/** `loki dashboard share ...` (also `loki control share ...`). */
+export async function shareCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmdDeps = {}): Promise<number> {
+  const out = hubOut(d), err = hubErr(d), f = d.fetchImpl ?? fetch;
+  if (args.includes("--help") || args.includes("-h") || args[0] === "help") { out(SHARE_USAGE); return 0; }
+  const mode = args[0] === "off" || args[0] === "status" ? args[0] : "on", rest = mode === "on" ? args : args.slice(1);
+  const bad = (m: string): number => { err(`loki dashboard share: ${m}\n${SHARE_USAGE}`); return 2; };
+  let port: number | undefined, cert: string | undefined, key: string | undefined; const names: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!, v = rest[i + 1];
+    if (mode !== "on") return bad(`unexpected argument '${a}'`);
+    if (!["--port", "--name", "--cert", "--key"].includes(a)) return bad(`unexpected argument '${a}'`);
+    if (v === undefined || v.startsWith("--")) return bad(`${a} needs a value`);
+    i++;
+    if (a === "--port") { if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 65535) return bad(`'${v}' is not a port`); port = Number(v); }
+    else if (a === "--name") { if (!/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(v)) return bad(`'${v}' is not a host name or address`); names.push(v.toLowerCase()); }
+    else if (a === "--cert") cert = resolve(v); else key = resolve(v);
+  }
+  if ((cert === undefined) !== (key === undefined)) return bad("--cert and --key go together");
+  for (const [what, p] of [["--cert", cert], ["--key", key]] as const) if (p !== undefined && !existsSync(p)) return bad(`${what} file ${p} does not exist`);
+  const url = await thisComputersHub(env, d, "share");
+  if (!url) return 1;
+  if (mode === "status") {
+    const s = await readShare(url, env, f);
+    if (!s) { err("loki dashboard share: this Hub does not report its network switch (it may be older than this command)\n"); return 1; }
+    out(s.on && s.problem ? `The switch is on, but this Hub does not answer on the network. ${s.problem}\nUse another port: loki dashboard share --port N\n` : s.on ? shareText(s) : "Only this computer can open this Hub.\nOpen it to your network: loki dashboard share\n");
+    return 0;
+  }
+  const before = await healthPid(url, f);
+  const body = mode === "off" ? { on: false } : { on: true, ...(port !== undefined ? { port } : {}), ...(names.length ? { names } : {}), ...(cert !== undefined ? { cert: { cert_file: cert, key_file: key } } : {}) };
+  let restarting = false;
+  try {
+    const res = await f(`${url}/v1/share`, { method: "PUT", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) { err(`loki dashboard share: ${await hubSaid(res)}\n`); return 1; }
+    restarting = !!((await res.json().catch(() => ({}))) as { restarting?: unknown }).restarting;
+  } catch (e) { err(`loki dashboard share: the Hub did not answer (${(e as Error).message})\n`); return 1; }
+  if (restarting && !(await hubCameBack(url, before, d))) { err(`loki dashboard share: the Hub did not come back within ${Math.round((d.waitMs ?? 60_000) / 1000)} seconds. See ~/.loki/control/serve.log; start it again with: loki dashboard\n`); return 1; }
+  const s = await readShare(url, env, f);
+  if (!s) { err("loki dashboard share: the Hub came back but does not report its network switch\n"); return 1; }
+  if (mode === "off") {
+    if (s.on) { err("loki dashboard share: the switch is still on. Try again, or see ~/.loki/control/serve.log\n"); return 1; }
+    out("Only this computer can open this Hub now.\n");
+    return 0;
+  }
+  if (!s.on) { err("loki dashboard share: the switch did not stay on. See ~/.loki/control/serve.log\n"); return 1; }
+  if (!s.addresses?.length) { err(`loki dashboard share: it is on, but this Hub does not answer on the network. ${s.problem ?? "This computer has no network address now."} To use another port: loki dashboard share --port N\n`); return 1; }
+  out(shareText(s));
+  return 0;
+}
+
+/** Turns the switch on in share.json before the Hub starts, keeping every other field the person set: for `service install --share`. */
+function shareFileOn(env: NodeJS.ProcessEnv): void {
+  let cur: Record<string, unknown> = {};
+  try { const j = JSON.parse(readFileSync(hubShareFile(env), "utf8")); if (j && typeof j === "object") cur = j as Record<string, unknown>; } catch { /* none yet */ }
+  writePrivate(hubShareFile(env), `${JSON.stringify({ port: 47822, names: [], cert_file: null, key_file: null, public_url: null, ...cur, on: true })}\n`);
+}
+
+/** On a server with no screen, how to open a link that only works on that server from the computer the person sits at; empty where there is a screen. */
+export function fromYourDesk(link: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  const port = /^http:\/\/127\.0\.0\.1:(\d+)\//.exec(link)?.[1];
+  if (!port || !(env.SSH_CONNECTION || env.SSH_TTY || (platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY))) return "";
+  return `No screen here? Run this on your own computer, keep it open, and open the link there:\n  ssh -N -L ${port}:127.0.0.1:${port} ${env.USER || env.LOGNAME || "you"}@${hostname()}\n`;
+}
+
+/** Waits for this computer's Hub to answer; its address, or null. */
+async function hubUp(env: NodeJS.ProcessEnv, d: HubCmdDeps, ms = 30_000): Promise<string | null> {
+  if (d.url) return d.url;
+  const nap = d.sleep ?? HUB_NAPS;
+  for (const until = Date.now() + ms; ;) {
+    const u = await liveControlPlane(env, { replace: false });
+    if (u) return u;
+    if (Date.now() >= until) return null;
+    await nap(500);
+  }
+}
+
+const SERVICE_USAGE = `Usage: loki dashboard service install [--share]
+       loki dashboard service uninstall
+       loki dashboard service status
+
+Keeps the Hub running all the time, so people can open it whenever they need it. Nothing is installed unless you run install.
+  install     Write the unit (macOS: a LaunchAgent; Linux: a systemd user service) that runs the Hub, starts it at login and starts it
+              again whenever it stops, and print the link that finishes set-up in a browser
+  --share     also open it to your network (the same as loki dashboard share)
+  uninstall   Stop and remove exactly the file install wrote
+  status      Whether it is installed and the Hub answers
+`;
+
+/** `loki dashboard service ...` (also `loki control service ...`): the Hub kept running by the system, through the one unit writer (launchdPlist, systemdUnits). */
+export async function serviceCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmdDeps = {}): Promise<number> {
+  const out = hubOut(d), err = hubErr(d), [sub, ...rest] = args;
+  if (!sub || ["help", "--help", "-h"].includes(sub)) { out(SERVICE_USAGE); return sub ? 0 : 2; }
+  const extra = rest.filter((a) => !(sub === "install" && a === "--share"));
+  if (extra.length) { err(`loki dashboard service ${sub}: unexpected argument '${extra[0]}'\n${SERVICE_USAGE}`); return 2; }
+  const platform = d.platform ?? process.platform, files = unattendedFiles(env, platform, "hub"), run = d.run ?? defaultRun(env);
+  const uid = d.uid ?? process.getuid?.() ?? 0, gui = `gui/${uid}`;
+  if (!["install", "uninstall", "status"].includes(sub)) { err(`loki dashboard service: unknown command '${sub}'\n${SERVICE_USAGE}`); return 2; }
+  if (!files) { err(`loki dashboard service: not available on ${platform}; it supports macOS (launchd) and Linux (systemd user units). To keep a Hub running elsewhere, use the container: docs/DEPLOYMENT.md\n`); return 2; }
+  const have = files.filter((p) => existsSync(p));
+  if (sub === "status") {
+    out(have.length ? `Installed: ${have.join(", ")}\n` : "Not installed. Install it with: loki dashboard service install\n");
+    const url = d.url ?? await liveControlPlane(env, { replace: false });
+    out(url ? `The Hub answers at ${url}/\n` : "The Hub does not answer on this computer.\n");
+    if (url) out(await sharedLines(url, env, d.fetchImpl));
+    return 0;
+  }
+  if (sub === "uninstall") {
+    if (!have.length) { out("loki dashboard service: not installed; nothing was removed.\n"); return 0; }
+    if (platform === "darwin") run(["launchctl", "bootout", gui, files[0]!]); else run(["systemctl", "--user", "disable", "--now", "loki-hub.service"]);
+    for (const p of have) { rmSync(p, { force: true }); out(`loki dashboard service: removed ${p}\n`); }
+    if (platform !== "darwin") run(["systemctl", "--user", "daemon-reload"]);
+    out("The Hub stops with it. Start it by hand when you want it: loki dashboard\n");
+    return 0;
+  }
+  const entry = d.entry ?? lokiEntryArgv(env);
+  if (!entry) { err("loki dashboard service: this install has no loki entry (loki-ts/dist/loki.js or loki-ts/src/cli.ts). Nothing was written.\n"); return 1; }
+  // a Hub that runs now would keep the port from the service (and not read the switch below), so it ends first; the service starts it again at the same address
+  if (!d.url && await liveControlPlane(env, { replace: false }) && await stopControlPlane(env) !== 0) { err("loki dashboard service: the Hub that runs now could not be stopped, so nothing was installed. Stop it with: loki dashboard stop\n"); return 1; }
+  mkdirSync(controlDir(env), { recursive: true, mode: 0o700 }); // the unit's log goes here
+  const share = rest.includes("--share");
+  if (share) shareFileOn(env);
+  const f = files[0]!;
+  mkdirSync(dirname(f), { recursive: true });
+  if (platform === "darwin") {
+    atomicWriteText(f, launchdPlist(entry, env, "hub"));
+    out(`loki dashboard service: wrote ${f}\n`);
+    run(["launchctl", "bootout", gui, f]); // a reinstall replaces a loaded copy; not loaded is fine
+    const r = run(["launchctl", "bootstrap", gui, f]);
+    out(r.ok ? "Loaded it: the Hub starts now, starts at every login and starts again whenever it stops.\n" : `Not loaded (${r.out}). It loads at your next login, or now with: launchctl bootstrap ${gui} ${f}\n`);
+    out("On macOS it starts when you log in, not at a boot with nobody logged in.\n");
+  } else {
+    atomicWriteText(f, systemdUnits(entry, env, "hub").service);
+    out(`loki dashboard service: wrote ${f}\n`);
+    const a = run(["systemctl", "--user", "daemon-reload"]), b = a.ok ? run(["systemctl", "--user", "enable", "--now", "loki-hub.service"]) : a;
+    out(b.ok ? "Enabled it: the Hub starts now and starts again whenever it stops.\n" : `Not enabled (${b.out}). Enable it with: systemctl --user daemon-reload && systemctl --user enable --now loki-hub.service\n`);
+    out(`Run this once yourself so it keeps running after you log out and starts at boot (without it, systemd stops your services when you log out): loginctl enable-linger ${env.USER || env.LOGNAME || "$USER"}\n`);
+  }
+  const url = await hubUp(env, d);
+  if (url) {
+    const link = signInLink(`${url}/#setup`, env);
+    if (link.includes("/open/")) out(`Finish set-up in a browser on this computer (the link works once, for ten minutes):\n  ${link}\n${fromYourDesk(link, env, platform)}A new one any time: loki dashboard link --setup\n`);
+    else out("The Hub is up. Print the set-up link with: loki dashboard link --setup\n");
+    if (share) { const s = await readShare(url, env, d.fetchImpl); if (s?.on) out(shareText(s)); }
+  } else out("The Hub is not answering yet. When it is, print the set-up link with: loki dashboard link --setup\n");
+  out("Remove it with: loki dashboard service uninstall\n");
+  return 0;
+}
+
+/** `loki dashboard link [--setup]`: a new one-time owner link for this computer's Hub, for set-up and for the day nothing else lets you in. */
+export async function linkCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmdDeps = {}): Promise<number> {
+  const out = hubOut(d), err = hubErr(d), usage = "Usage: loki dashboard link [--setup]\n\nPrints a new one-time link that signs a browser in as the owner of this computer's Hub. Open it on this computer; it works once, for ten minutes.\nFor a Hub on a server, set LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN first.\n  --setup   land on the set-up page\n";
+  if (args.includes("--help") || args.includes("-h")) { out(usage); return 0; }
+  const bad = args.find((a) => a !== "--setup");
+  if (bad !== undefined) { err(`loki dashboard link: unexpected argument '${bad}'\n${usage}`); return 2; }
+  const server = env.LOKI_CONTROL_URL || (env.LOKI_CONTROL_TOKEN ? env.LOKI_CONTROL_PUBLIC_URL : undefined); // a Hub on a server, with LOKI_CONTROL_TOKEN set: asked from outside, or inside its own container, where only the public address is set
+  const url = d.url ?? (server ? hubUrl(env, server) : await thisComputersHub(env, d, "link"));
+  if (!url) return 1;
+  const link = signInLink(`${url}/${args.includes("--setup") ? "#setup" : ""}`, env);
+  if (!link.includes("/open/")) { err(`loki dashboard link: this computer has no owner token for the Hub at ${url}/. Run this as the person who started the Hub.\n`); return 1; }
+  out(isLoopbackHttp(url) ? `${link}\nOpen it on this computer. It works once, for ten minutes.\n${fromYourDesk(link, env, d.platform ?? process.platform)}` : `${link}\nIt works once, for ten minutes, and signs in whoever opens it as the owner, so do not share it.\n`);
+  return 0;
+}
+
+const CONNECT_USAGE = `Usage: loki dashboard connect ADDRESS
+       loki dashboard connect off
+
+Makes this computer use the Hub at ADDRESS (for example https://hub.example.com) as you: loki metrics, loki stats --metering and, with LOKI_QUEUE=control, loki queue then ask that
+Hub. Runs you start here stay in this computer's own Hub. It shows a code and opens the Hub in your browser; you check the
+code there and press Connect. No password is typed here. The Hub gives this computer its own token, kept in ~/.loki/credentials/hub.json (mode 0600).
+  off   forget it: this computer uses its own Hub again
+`;
+
+/** An address as typed: a scheme is kept; otherwise a number address, a name with a port or a .local name is plain http (a Hub on the network), any other name https. */
+export function hubAddress(raw: string): string | null {
+  const t = raw.trim().replace(/\/+$/, "");
+  if (!t || /\s/.test(t)) return null;
+  const full = /^https?:\/\//i.test(t) ? t : /^(\d{1,3}(\.\d{1,3}){3}|localhost|[^/]*\.local)(:\d+)?(\/|$)|^[^/]+:\d+(\/|$)/i.test(t) ? `http://${t}` : `https://${t}`;
+  try { const u = new URL(full); return /^https?:$/.test(u.protocol) && u.hostname ? `${u.origin}` : null; } catch { return null; }
+}
+
+/** `loki dashboard connect ADDRESS | off`. */
+export async function connectCmd(args: string[], env: NodeJS.ProcessEnv, d: HubCmdDeps = {}): Promise<number> {
+  const out = hubOut(d), err = hubErr(d), f = d.fetchImpl ?? fetch, nap = d.sleep ?? HUB_NAPS;
+  if (args.includes("--help") || args.includes("-h") || args[0] === "help") { out(CONNECT_USAGE); return 0; }
+  if (args[0] === "off") {
+    if (args.length > 1) { err(`loki dashboard connect: unexpected argument '${args[1]}'\n${CONNECT_USAGE}`); return 2; }
+    const had = hubRecord(env), file = hubRecordFile(env);
+    rmSync(file, { force: true });
+    out(had ? `This computer no longer uses the Hub at ${had.url}. It asks its own Hub again.\n` : "This computer was not connected to a Hub.\n");
+    return 0;
+  }
+  if (args.length === 0) {
+    const had = hubRecord(env);
+    if (had) { out(`This computer uses the Hub at ${had.url}${had.person ? ` as ${had.person}` : ""}. Stop with: loki dashboard connect off\n`); return 0; }
+    err(`loki dashboard connect: needs the address of the Hub\n${CONNECT_USAGE}`); return 2;
+  }
+  if (args.length > 1) { err(`loki dashboard connect: unexpected argument '${args[1]}'\n${CONNECT_USAGE}`); return 2; }
+  const address = hubAddress(args[0]!);
+  if (!address) { err(`loki dashboard connect: '${args[0]}' is not an address\n${CONNECT_USAGE}`); return 2; }
+  const name = d.host ?? hostname();
+  let ask: { id: string; code: string; secret: string; expires_at?: string };
+  try {
+    const res = await f(`${address}/open/ask`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "computer", name }), signal: AbortSignal.timeout(15_000) });
+    if (res.status === 403) { err(`loki dashboard connect: ${address} is the Hub of this computer, or does not take other computers. This computer already uses its own Hub.\n`); return 1; }
+    if (!res.ok) { err(`loki dashboard connect: ${address} did not take the request (HTTP ${res.status}). Check the address, and that it is a Loki Hub.\n`); return 1; }
+    ask = (await res.json()) as typeof ask;
+    if (!ask?.id || !ask.code || !ask.secret) throw new Error("the answer has no code");
+  } catch (e) { err(`loki dashboard connect: could not reach ${address} (${(e as Error).message})\n`); return 1; }
+  const page = `${address}/#connect/${ask.code}`;
+  out(`Open ${address} and check it shows this code: ${ask.code}. Then press Connect.\n`);
+  const argv = browserArgv(page, env);
+  let opened = false;
+  if (d.openUrl) opened = d.openUrl(page); else if (argv) { try { launch(argv); opened = true; } catch { opened = false; } }
+  out(opened ? `Opened ${page} in your browser.\n` : `Open this page in a browser where you are signed in to the Hub: ${page}\n`);
+  const until = Date.parse(ask.expires_at ?? "") || Date.now() + 600_000;
+  for (;;) {
+    let st: { state?: string; token?: string } = {};
+    try { const res = await f(`${address}/open/ask/${encodeURIComponent(ask.id)}`, { headers: { "x-ask-secret": ask.secret }, signal: AbortSignal.timeout(10_000) }); if (res.ok) st = (await res.json()) as typeof st; } catch { /* the next try */ }
+    if (st.state === "allowed" && st.token) {
+      const hub = address; // the address this person typed and just checked the code at; what the Hub calls itself may be a name only its proxy knows
+      let person: string | null = null;
+      try { const w = await f(`${hub}/v1/whoami`, { headers: { authorization: `Bearer ${st.token}` }, signal: AbortSignal.timeout(10_000) }); if (w.ok) { const a = (await w.json()) as { user?: unknown; actor?: unknown }, who = a.user || a.actor; if (typeof who === "string") person = who; } } catch { /* the name is only for this line */ }
+      writePrivate(hubRecordFile(env), `${JSON.stringify({ url: hub, token: st.token, person, name, at: new Date().toISOString() })}\n`);
+      out(`This computer now uses the Hub at ${hub} as ${person ?? "you"}: loki metrics, loki stats --metering and, with LOKI_QUEUE=control, loki queue ask it. Runs you start here stay in this computer's own Hub.\n`);
+      return 0;
+    }
+    if (st.state === "refused" || st.state === "ended") { err("loki dashboard connect: the Hub did not allow this computer, or the request ended. Nothing was changed. Try again: loki dashboard connect " + address + "\n"); return 1; }
+    if (Date.now() >= until) { err(`loki dashboard connect: nobody pressed Connect before the code ended. Nothing was changed. Try again: loki dashboard connect ${address}\n`); return 1; }
+    await nap(1000);
+  }
+}
+
 // prune opens the store directly (one transaction that holds the write lock) instead of calling the server:
 // it works with the server stopped, and a running server only ever waits on this short lock, never sees a half-delete.
 function prune(args: string[], env: NodeJS.ProcessEnv): number {
@@ -1676,6 +2033,9 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   if (sub === "audit") return auditExport(rest, env);
   // the unattended helper and the kill switch for it work with the Hub off too: a person who turned the Hub off still gets a helper that works and stops
   if (sub === "unattended") return unattended(rest, env);
+  // the service unit and a connection to another Hub need no Hub of this computer; they work with LOKI_CONTROL=0 too
+  if (sub === "service") return serviceCmd(rest, env);
+  if (sub === "connect") return connectCmd(rest, env);
   if (sub === "notify") return notifyCmd(rest, env);
   if (sub === "stop" && rest.includes("--fleet")) return fleetStop(rest.filter((x) => x !== "--fleet"), env);
   if (sub === "stop" && rest.includes("--goal")) {
@@ -1688,17 +2048,22 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   switch (sub) {
     case "serve": return serve(rest, env);
     case "open": return open(rest, env);
+    case "share": return shareCmd(rest, env);
+    case "link": return linkCmd(rest, env);
     case "stop": {
       const plain = rest.filter((a) => a !== FROM_SOURCE), own = mayOwnHub(env, plain.length !== rest.length);
       if (!own.ok) { process.stderr.write(`loki control: ${own.say}\n`); return 2; }
-      return rejectExtra("stop", plain) ? 2 : stopControlPlane(env);
+      if (rejectExtra("stop", plain)) return 2;
+      const stopped = await stopControlPlane(env), unit = unattendedFiles(env, process.platform, "hub");
+      if (stopped === 0 && unit?.some((p) => existsSync(p))) process.stdout.write("The Hub service starts it again within seconds. To stop it for good: loki dashboard service uninstall\n");
+      return stopped;
     }
     case "status": return rejectExtra("status", rest) ? 2 : status(rest, env);
     case "prune": return prune(rest, env);
     case "copy": return copy(rest, env);
     case "runners": return runnersCmd(rest, env);
     case "jobs": return jobsCmd(rest, env);
-    case "holes": return (await import("./holes.ts")).holesCmd(rest, env, { url: baseUrl(env) });
+    case "holes": return (await import("./holes.ts")).holesCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());

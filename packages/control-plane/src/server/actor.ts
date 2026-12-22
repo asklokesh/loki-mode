@@ -5,7 +5,7 @@ import type { ScopedActor } from "../db/tenancy.ts";
 
 /** Who a request is. The owner holds the owner token (the person's token file, or LOKI_CONTROL_TOKEN) and is named when the server starts; a scoped
  *  actor holds an API token of one organisation, or a run token. */
-export type Actor = { kind: "owner"; label: string } | ScopedActor;
+export type Actor = { kind: "owner"; label: string; /** the id of the browser sign-in this came with; none for the owner token itself */ browser?: string } | ScopedActor;
 export const actorStore = new AsyncLocalStorage<Actor>();
 /** The actor of the request being handled. Every /v1 request has one (auth.ts apiGuard); null outside a request. */
 export const currentActor = (): Actor | null => actorStore.getStore() ?? null;

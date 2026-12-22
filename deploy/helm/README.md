@@ -756,3 +756,10 @@ running" has to be answerable, and `latest` makes rollback unreasonable.
 `helm template` fails with a clear message unless `controlToken.existingSecret`
 names a Secret holding `LOKI_CONTROL_TOKEN` (key configurable via
 `controlToken.key`). There is no way to run it without one.
+
+The token is the owner's. Everyone else signs in at the Hub's address with an invite or your company sign-in. Set `publicUrl` to the address people open
+(links the Hub makes use it) and `tls.existingSecret` to a certificate Secret when the pod itself should speak https; behind an ingress that ends https,
+leave `tls` empty and give `ingress.tls`. When the install ends, `NOTES.txt` prints the commands for the one-time set-up link
+(`LOKI_CONTROL_URL=... LOKI_CONTROL_TOKEN=... loki dashboard link --setup`) and for connecting a computer (`loki dashboard connect ADDRESS`). With
+`tls.existingSecret` set, an ingress controller needs to be told its backend speaks https (its own annotation). See
+[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md#the-hub-as-a-service). Rendered with `helm template` only; never installed on a real cluster.

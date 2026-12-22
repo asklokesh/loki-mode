@@ -8,7 +8,8 @@ import { localRepos } from "../../db/schema.ts";
 import { buildInvocation, MODEL_RE } from "../../ask/invoke.ts";
 import { activeCount, addTurn, citations, createThread, getMessage, getThread, listEvents, listMessages, listThreads, markInterrupted, pidAlive, TERMINAL, threadBusy } from "../../ask/store.ts";
 import { cancelJob, runAskJob } from "../../ask/worker.ts";
-import { isLoopbackHost } from "../auth.ts";
+import { currentActor } from "../actor.ts";
+import { browserEnded, isLoopbackHost } from "../auth.ts";
 import { audit } from "../audit.ts";
 import type { RouteCtx } from "./index.ts";
 import { REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
@@ -122,7 +123,9 @@ export function mount(ctx: RouteCtx): void {
     const given = c.req.header("last-event-id") ?? c.req.query("after");
     const parsed = given === undefined || given === "" ? NaN : Number(given);
     let cursor = Number.isInteger(parsed) ? parsed : -1; // a fresh client replays the whole answer
+    const actor = currentActor();
     const tick = (): string[] | { frames: string[]; end: true } => {
+      if (browserEnded(db, actor)) return { frames: ["event: end\ndata: {\"reason\":\"access ended\"}\n\n"], end: true };
       const m = getMessage(db, id)!;
       const terminal = TERMINAL.has(m.status); // read status BEFORE events so no event is missed
       const rows = listEvents(db, id, cursor);

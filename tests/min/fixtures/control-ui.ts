@@ -2166,13 +2166,88 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           for (const [w, theme] of [[1280, "light"], [375, "dark"]] as const) {
             const p = await open(`${base}/#run/src-api/r-b`, w, theme, ".signin h1"); await snap(p, `sign-in-${w}-${theme}`);
             eq(await p.evaluate(() => [document.title, document.body.innerText.replace(/\s+/g, " ").trim(), document.querySelectorAll(".cmd").length, document.querySelectorAll(".nav,.err").length, document.documentElement.scrollWidth - innerWidth]),
-              ["Sign in - Loki Hub", "Sign in to Loki Hub This tab is not signed in to your Loki Hub. Token Sign in On the Hub's own machine", 1, 0, 0], "a tab with no sign-in: the token field, and the command under its fold");
+              ["Sign in - Loki Hub", "Open your Loki Hub This browser is not signed in to your Hub. Open in this browser Other ways", 1, 0, 0], "a tab with no sign-in: one button, and the token and the command under the fold");
             await p.evaluate(axe); eq(await p.evaluate(async () => (await (globalThis as any).axe.run(document)).violations.map((x: any) => x.id)), [], "axe"); await p.close();
           }
           no.length = 0; const p = await open(auth.openLink(base, "t".repeat(40), "#all"), 1280, "light", "#sb-text"); await p.waitForFunction(() => location.hash === "#all");
-          for (const h of ["#needs", "#history", "#montrics", "#runners", "#checks", "#setup"]) { await p.evaluate((x: string) => { location.hash = x; }, h); await p.waitForLoadState("networkidle").catch(() => undefined); await p.waitForTimeout(150); }
+          for (const h of ["#needs", "#history", "#montrics", "#runners", "#checks", "#settings"]) { await p.evaluate((x: string) => { location.hash = x; }, h); await p.waitForLoadState("networkidle").catch(() => undefined); await p.waitForTimeout(150); }
           eq([...new Set(no)], [], "calls the Hub refused for want of the token"); await p.close();
         } finally { srv.stop(true); kept.close(); }
+      });
+      // Plants (to run once the lane's server is in): the page reads the token from sessionStorage again (D3); a 503 draws the sign-in page (D4); the address loses its page when the sign-in is allowed (D2); a state names a terminal outside its fold (D1).
+      const KEY = "loki-control-token", body = (p: any): Promise<string> => p.evaluate(() => document.querySelector(".signin")!.textContent!.replace(/\s+/g, " ").trim()), plain = (p: any): Promise<string> => p.evaluate(() => { const c = document.querySelector(".signin")!.cloneNode(true) as HTMLElement; c.querySelectorAll("details").forEach((d) => d.remove()); return c.textContent!.replace(/\s+/g, " ").trim(); });
+      await leg("door D1: every state of the sign-in page draws with its words, and none names a terminal as the only way", async () => {
+        const net = newer.DOOR_OF({ here: false, company: [{ org: "acme", name: "Acme", url: "/sso/acme" }], discover: true });
+        const cases: [string, Record<string, unknown>, string[]][] = [
+          ["#needs", newer.DOOR_OF(), ["Open your Loki Hub", "This browser is not signed in to your Hub.", "Open in this browser", "Other ways"]],
+          ["#signin?why=ended&to=%23work", newer.DOOR_OF(), ["Your sign-in ended. Sign in again to go back to where you were.", "Open in this browser"]],
+          ["#needs", net, ["Sign in to Loki Hub", "Continue with Acme", "Work email", "Continue", "Have an invite? Open the link you were sent."]],
+          ["#signin?why=link_used", net, ["This sign-in link was already used or is too old.", "Continue with Acme"]],
+          ["#signin?why=wrong_address", net, ["This Hub does not answer at this address", "Use the address the person who runs it gave you."]],
+          ["#signin?why=invite_used&detail=Ana", net, ["This invite cannot be used", "It was already used, taken back, or ended. Ask Ana for a new one."]],
+          ["#signin?why=sso_failed&detail=The%20client%20secret%20is%20wrong.", net, ["Company sign-in did not work", "The client secret is wrong.", "Ask an admin of this Hub.", "Try again"]],
+          ["#signin?why=sso_old", net, ["Company sign-in did not work", "Ask an admin of this Hub.", "Try again"]],
+          ["#signin?why=not_allowed&detail=This%20address%20is%20not%20on%20the%20list.", net, ["Company sign-in did not work", "This address is not on the list."]],
+          ["#needs", newer.DOOR_OF({ here: false, setup: true }), ["This Hub is not set up yet", "The person who installed it finishes set-up with the link the install printed."]],
+        ];
+        for (const [hash, door, want] of cases) {
+          const hub = newer.serveDoor(dist, door);
+          try {
+            const p = await open(`${hub.url}${hash}`, 1280, "light", ".signin"); const text = await body(p), outside = await plain(p);
+            for (const w of want) ok(text.includes(w), `${hash}: lacks "${w}" in "${text}"`);
+            ok(!/terminal/i.test(outside), `${hash}: names a terminal outside the fold: ${outside}`);
+            eq(await p.evaluate(() => document.querySelectorAll(".signin .lk-btn.lk-main").length <= 1), true, `${hash}: one filled button`);
+            await p.close();
+          } finally { hub.stop(); }
+        }
+        const join = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "open", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });
+        try { const p = await open(`${join.url}#join/tok1`, 1280, "light", ".signin"); const text = await body(p); for (const w of ["Join Acme on Loki Hub", "You are invited as member.", "Your name", "Your email address", "Join"]) ok(text.includes(w), `join lacks "${w}"`); await p.close(); } finally { join.stop(); }
+        const used = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "used", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });
+        try { const p = await open(`${used.url}#join/tok1`, 1280, "light", ".signin"); ok((await body(p)).includes("Ask Ana for a new one."), "a used invite names who to ask"); await p.close(); } finally { used.stop(); }
+      });
+      await leg("door D2: Open in this browser waits for the person, shows the code, and the address keeps its page through sign-in", async () => {
+        const hub = newer.serveDoor(dist);
+        try {
+          const p = await open(`${hub.url}#run/src-api/r-b`, 1280, "light", ".signin"); await p.click('button:text-is("Open in this browser")'); await p.waitForSelector("text=Confirm on this computer");
+          const text = await body(p); for (const w of ["A window on this computer asks if this browser may open your Hub. Check that it shows this code, then press Allow.", "K7Q-2MX", "Waiting for you to press Allow", "Cancel"]) ok(text.includes(w), `waiting lacks "${w}"`);
+          eq(await p.evaluate(() => location.hash), "#run/src-api/r-b", "the page asked for stays in the address while waiting");
+          await p.waitForFunction((k: string) => localStorage.getItem(k) === "good", KEY); await p.waitForSelector("#sb-text");
+          eq(await p.evaluate(() => location.hash), "#run/src-api/r-b", "and after sign-in"); await p.close();
+        } finally { hub.stop(); }
+        const tab = newer.serveDoor(dist, newer.DOOR_OF({ ways: ["tab"] }));
+        try { const p = await open(`${tab.url}#needs`, 1280, "light", ".signin"); await p.click('button:text-is("Open in this browser")'); await p.waitForSelector("text=Confirm on this computer"); ok((await body(p)).includes("Open a browser where your Hub is already open and press Allow there."), "tab only"); await p.close(); } finally { tab.stop(); }
+      });
+      await leg("door D3: a second tab, and a browser restart, are signed in from localStorage with nothing to type; a tab that holds the old token in sessionStorage moves it once", async () => {
+        const hub = newer.serveDoor(dist);
+        try {
+          const ctx = await b.newContext(), one = await ctx.newPage(); await one.goto(hub.url); await one.evaluate(([k]: string[]) => localStorage.setItem(k!, "good"), [KEY]);
+          const two = await ctx.newPage(); two.setDefaultTimeout(10_000); await two.goto(`${hub.url}#needs`); await two.waitForSelector("#sb-text"); eq(await two.locator(".signin").count(), 0, "no sign-in page in the second tab");
+          const old = await ctx.newPage(); old.setDefaultTimeout(10_000); await old.goto(hub.url); await old.evaluate(([k]: string[]) => { localStorage.removeItem(k!); sessionStorage.setItem(k!, "old"); }, [KEY]);
+          await old.reload(); await old.waitForFunction((k: string) => localStorage.getItem(k) === "lkb_new" && sessionStorage.getItem(k) === null, KEY);
+          eq(hub.sent.filter((x) => x.path === "/v1/sessions").length, 1, "moved once"); await ctx.close();
+        } finally { hub.stop(); }
+      });
+      await leg("door D4: a Hub that does not answer (503) draws restarting, not the sign-in page, keeps the sign-in, and the page comes back by itself", async () => {
+        const hub = newer.serveDoor(dist); hub.down = true;
+        try {
+          const ctx = await b.newContext(), p = await ctx.newPage(); p.setDefaultTimeout(10_000); await p.goto(hub.url); await p.evaluate(([k]: string[]) => localStorage.setItem(k!, "good"), [KEY]); await p.reload();
+          await p.waitForSelector("text=Loki Hub is restarting"); ok((await body(p)).includes("This page comes back by itself."), "its words"); eq(await p.evaluate((k: string) => localStorage.getItem(k), KEY), "good", "still signed in");
+          hub.down = false; await p.waitForSelector("#sb-text", { timeout: 15_000 }); await ctx.close();
+        } finally { hub.stop(); }
+      });
+      await leg("door D5: a signed-in tab asks before another browser comes in, and a computer asks on #connect/<code>", async () => {
+        const hub = newer.serveDoor(dist); hub.asks = [{ id: "a1", kind: "browser", code: "K7Q-2MX", program: "Firefox", name: "Firefox", asked_at: new Date().toISOString() }, { id: "c1", kind: "computer", code: "Z9P-4LD", program: "loki", name: "marens-mac", asked_at: new Date().toISOString() }];
+        try {
+          const ctx = await b.newContext(), p = await ctx.newPage(); p.setDefaultTimeout(10_000); await p.goto(hub.url); await p.evaluate(([k]: string[]) => localStorage.setItem(k!, "good"), [KEY]); await p.goto(`${hub.url}#needs`);
+          await p.waitForSelector("dialog[open]"); const said = await p.evaluate(() => document.querySelector("dialog[open]")!.textContent!.replace(/\s+/g, " "));
+          for (const w of ["Allow another browser?", "Firefox on this computer asks to open your Hub. Allow only if that browser shows this code: K7Q-2MX.", "Do not allow", "Allow"]) ok(said.includes(w), `the question lacks "${w}"`);
+          await p.click('dialog[open] button:text-is("Allow")'); await p.waitForFunction(() => !document.querySelector("dialog[open]"));
+          ok(hub.sent.some((x) => x.path === "/v1/open/asks/a1" && x.body?.allow === true), "the answer was sent");
+          await p.goto(`${hub.url}#connect/Z9P-4LD`); await p.waitForSelector("text=Connect this computer?"); const page = await p.evaluate(() => document.body.innerText.replace(/\s+/g, " "));
+          ok(page.includes("marens-mac asks to use this Hub as you. Allow only if its terminal shows this code: Z9P-4LD."), "the connect words");
+          await p.click('button:text-is("Connect")'); await p.waitForSelector("text=Connected."); ok((await p.evaluate(() => document.body.innerText)).includes("You can close this tab."), "after");
+          ok(hub.sent.some((x) => x.path === "/v1/open/asks/c1" && x.body?.allow === true), "connected"); await ctx.close();
+        } finally { hub.stop(); }
       });
       await leg("join J2: Mark as seen on the real server takes the work out of Needs you, with who and when, and Put it back returns it; pressed on an attempt that is no longer the newest it hides nothing and opens the newer one", async () => {
         const p = await open(`${W}#work/r-plain`, 1280, "light", ".seen .btn"), before = await badge(p);
@@ -2191,7 +2266,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       await leg("T1 the tab title carries the Needs you count and the page, so a background tab says when it is needed; the same number as the menu", async () => {
         eq(model.tabTitle(3, "Needs you"), "(3) Needs you - Loki Hub", "with a count"); eq([model.tabTitle(0, "All work"), model.tabTitle(null, "Settings")], ["All work - Loki Hub", "Settings - Loki Hub"], "none waiting");
         ok(readFileSync(join(dist, "index.html"), "utf8").includes("<title>Loki Hub</title>"), "the page's own title");
-        for (const [hash, page] of [["#needs", "Needs you"], ["#all", "Work"], ["#repos", "Repositories"], ["#setup", "Settings"]] as const) {
+        for (const [hash, page] of [["#needs", "Needs you"], ["#all", "Work"], ["#repos", "Repositories"], ["#settings", "Settings"]] as const) {
           const p = await open(`${W}${hash}`, 1280, "light", ".list a.row, .tw td, .nothing, article.card");
           try {
             await p.waitForFunction(() => !!document.querySelector('.nav a[href="#needs"] .n'));

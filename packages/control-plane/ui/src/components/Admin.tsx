@@ -11,6 +11,21 @@ import { Empty, Note, Tag, Time } from "./Status";
 import { ownerName } from "./VerifySetup";
 import { Icon } from "./Icon";
 
+/** Copies a text; a refused clipboard says nothing, the text stays on the page to select. */
+const copyText = (t: string): void => { try { void navigator.clipboard?.writeText(t); } catch { /* the page has nothing to say about a refused clipboard */ } };
+/** A Copy button: copies the text, then says so in a toast. */
+export function CopyButton({ text, label = "Copy", what }: { text: string; label?: string; what?: string }) {
+  return <Button small icon="copy" aria-label={`${label}${what ? ` ${what}` : ""}`} onClick={() => { copyText(text); toast({ text: "Copied." }); }}>{label}</Button>;
+}
+/** One line to register or type somewhere: a name, the text in a box that selects on focus, and a Copy button. */
+export function CopyRow({ label, text }: { label: string; text: string }) {
+  return <div className="lk-line"><span className="lk-grow"><TextField label={label} readOnly value={text} onFocus={(e) => e.currentTarget.select()} /></span><CopyButton text={text} what={label.toLowerCase()} /></div>;
+}
+
+/** The actions the audit filter "Sign-ins" stands for: a name ending in a dot is a whole group, any other is that action alone. */
+export const SIGN_IN_ACTIONS = ["sign_in", "sign_in.", "invite.use", "open.", "session.", "setup.admin", "computer.connect"] as const;
+export const SIGN_INS = SIGN_IN_ACTIONS.join(",");
+
 type Act = () => Promise<string>;
 /** One action: busy while it runs, then a toast says what came of it (the server's own sentence when it failed). */
 export function useDo(): { busy: boolean; run: (f: Act) => Promise<boolean> } {
@@ -166,7 +181,7 @@ export function auditFilters(f: AuditPage["facets"], values: AuditFilter, onFilt
   const set = (key: keyof AuditFilter) => (v: string[]): void => onFilter({ ...(values as Record<string, string>), [key]: v[0] ?? "" });
   return [
     { key: "person", label: "Person", options: (f?.people ?? []).map((v) => ({ value: v, label: v })), value: values.person ? [values.person] : [], onChange: set("person") },
-    { key: "action", label: "Did what", options: [...groups.map((g) => ({ value: g, label: `Everything about ${g.slice(0, -1).replace(/_/g, " ")}` })), ...actions.map((v) => ({ value: v, label: v }))], value: values.action ? [values.action] : [], onChange: set("action") },
+    { key: "action", label: "Did what", options: [{ value: SIGN_INS, label: "Sign-ins" }, ...groups.map((g) => ({ value: g, label: `Everything about ${g.slice(0, -1).replace(/_/g, " ")}` })), ...actions.map((v) => ({ value: v, label: v }))], value: values.action ? [values.action] : [], onChange: set("action") },
     { key: "since", label: "Since", options: [{ value: since(1), label: "Yesterday" }, { value: since(7), label: "7 days ago" }, { value: since(30), label: "30 days ago" }, { value: since(90), label: "90 days ago" }], value: values.since ? [values.since] : [], onChange: set("since") },
   ];
 }

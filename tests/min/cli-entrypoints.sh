@@ -399,6 +399,12 @@ for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?
     [ "$r_rc" = 2 ] && grep -q 'not supported' <<< "$r_out" && [ ! -e "$HOME/.loki/control/instance.json" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $refusal refuses with rc 2 and starts nothing" || bad "loki $refusal: rc $r_rc: $(head -c 300 <<< "$r_out")"
 done
+# The network, the service, a new link and connecting a computer are words of loki dashboard too; a wrong flag exits 2 and starts nothing.
+for word in share service link connect; do
+    w_help="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" dashboard "$word" --help </dev/null)"; h_rc=$?
+    w_bad="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" dashboard "$word" --nope --nope </dev/null)"; w_rc=$?
+    [ "$h_rc" = 0 ] && grep -q "loki dashboard $word" <<< "$w_help" && [ "$w_rc" = 2 ] && [ ! -e "$HOME/.loki/control/instance.json" ] && ok "loki dashboard $word has its help, refuses a wrong flag with rc 2 and starts nothing" || bad "loki dashboard $word: help $h_rc, wrong flag $w_rc: $(head -c 300 <<< "$w_help$w_bad")"
+done
 # A leftover ~/.loki/dashboard/dashboard.pid (nothing writes it any more) that names an unrelated live process is never signalled.
 mkdir -p "$HOME/.loki/dashboard"; sleep 60 & sp=$!; echo "$sp" > "$HOME/.loki/dashboard/dashboard.pid"
 (cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" dashboard stop </dev/null >/dev/null)
@@ -442,6 +448,17 @@ co2="$(dash control open)"
 db1="$(dash dashboard)"
 [ "$(sed -n 1p <<< "$db1")" = "$co_url" ] && grep -q '^Give it work:' <<< "$db1" && [ "$(dash_pid)" = "$co_pid" ] && ok "loki dashboard is the same path: it prints the same URL and starts no second server" || bad "loki dashboard printed: $(head -c 300 <<< "$db1")"
 grep -q 'Sign in with: *http://127.0.0.1:[0-9]*/open/' <<< "$db1" && ok "loki dashboard goes through control open: it prints the private sign-in link, not the bare address alone" || bad "loki dashboard printed no sign-in link: $(head -c 300 <<< "$db1")"
+# The Hub for other people (share, service, link, connect): the flags parse, a wrong one is exit 2, and none of it starts or changes anything here.
+for c in share service link connect; do
+    h_out="$(dash control "$c" --help)"; h_rc=$?
+    [ "$h_rc" = 0 ] && grep -q "^Usage: loki dashboard $c" <<< "$h_out" && [ "$(dash_pid)" = "$co_pid" ] && ok "loki control $c --help prints its usage and touches no Hub" || bad "loki control $c --help: rc $h_rc: $(head -c 200 <<< "$h_out")"
+done
+for c in "share --port x" "share --cert /nonexistent.pem" "share off --port 1" "service nonsense" "link --nonsense" "connect"; do
+    # shellcheck disable=SC2086
+    b_out="$(dash control $c 2>&1)"; b_rc=$?
+    [ "$b_rc" = 2 ] && [ "$(dash_pid)" = "$co_pid" ] && [ ! -e "$HOME/.loki/control/share.json" ] && [ ! -e "$HOME/.loki/credentials/hub.json" ] && ok "loki control $c is refused with exit 2 and changes nothing" || bad "loki control $c: rc $b_rc: $(head -c 200 <<< "$b_out")"
+done
+! grep -q 'If it asks you to sign in' <<< "$db1" && ok "loki dashboard no longer tells a person to sign in again by hand when the browser opened" || bad "loki dashboard still prints the old sign-in sentence"
 # #677: the former classic-server commands reuse the same Control Plane (same URL, same process); nothing else is started.
 for c in "api start" "serve" "dashboard start --no-open"; do
     # shellcheck disable=SC2086

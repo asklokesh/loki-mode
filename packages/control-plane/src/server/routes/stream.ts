@@ -7,7 +7,7 @@ import type { RouteCtx } from "./index.ts";
 import { currentActor } from "../actor.ts";
 import { within } from "../../db/company.ts";
 import { standingNow, viewNow, type ScopedActor } from "../../db/tenancy.ts";
-import { runInOrg } from "../auth.ts";
+import { browserEnded, runInOrg } from "../auth.ts";
 
 const num = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
 
@@ -85,7 +85,7 @@ export function mount(ctx: RouteCtx): void {
     const actor = currentActor(), scoped = actor && actor.kind !== "owner" ? actor : null;
     const end = { frames: ["event: end\ndata: {\"reason\":\"access ended\"}\n\n"], end: true as const };
     const tick = (): string[] | typeof end => {
-      if (scoped && (viewNow(db, scoped.tokenId) === null || !runInOrg(db, source, run, resolved(scoped)))) return end;
+      if (browserEnded(db, actor) || (scoped && (viewNow(db, scoped.tokenId) === null || !runInOrg(db, source, run, resolved(scoped))))) return end;
       const rows = db.select().from(events).where(and(eq(events.sourceId, source), eq(events.runId, run), gt(events.seq, cursor))).orderBy(asc(events.seq)).limit(200).all();
       if (rows.length) cursor = rows[rows.length - 1]!.seq;
       return rows.map((e) => `id: ${e.seq}\nevent: event\ndata: ${JSON.stringify({ run: e.runId, seq: e.seq, ts: e.ts, type: e.type, stage: e.stage, data: e.data })}\n\n`);
@@ -110,7 +110,7 @@ export function mount(ctx: RouteCtx): void {
     };
     let seen = snapshot();
     const tick = (): string[] | { frames: string[]; end: true } => {
-      if (scoped && viewNow(db, scoped.tokenId) === null) return { frames: ["event: end\ndata: {\"reason\":\"access ended\"}\n\n"], end: true };
+      if (browserEnded(db, actor) || (scoped && viewNow(db, scoped.tokenId) === null)) return { frames: ["event: end\ndata: {\"reason\":\"access ended\"}\n\n"], end: true };
       const now = snapshot();
       const out: string[] = [];
       for (const [k, sig] of now) {

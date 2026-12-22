@@ -1,14 +1,14 @@
 // The frame of every page, filled: the parts of components/Controls.tsx (Frame, SideBar, TopBar, PhoneBar) with the six entries, the one badge, views, recent repositories, runner health,
 // the person's menu and where you are; the error boundary around the page; the toasts. A page says what it knows with useFrame.
-// Also what the pages share and the parts do not hold: Said, Say, PartOfGoal, SignIn and RepoUnknown.
+// Also what the pages share and the parts do not hold: Said, Say, PartOfGoal and RepoUnknown. The sign-in page is components/SignIn.tsx.
 // Renders with no browser globals, so it can be drawn to static markup.
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { href, parse } from "../lib/router";
 import { crumbsOf, DEFAULT_VIEWS, entryOf, MENU, MORE, PHONE, type MenuId, type ViewLink } from "../lib/nav";
 import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
-import { Button, Frame, PhoneBar, SideBar, TextField, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
-import { Icon, Logo, Sprite } from "./Icon";
+import { Button, Frame, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
+import { Icon, Sprite } from "./Icon";
 import { Empty, ErrorBoundary, Note } from "./Status";
 
 export { Loading } from "./Status";
@@ -32,33 +32,6 @@ export const Said = ({ said }: { said: SaidOf }) => (said ? <Note tone={said.bad
 /** A sentence that names a command between backticks: the command is drawn as one. */
 export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="lk-mono">{s}</span> : s))}</>;
 
-/** A tab the Hub does not know: a link opened from a terminal or another program, or a sign-in that is no longer good. The company sign-in when the Hub has one (GET /health sign_in),
- *  a field for a token, and, under a fold, the one command that signs in on the Hub's own machine (it opens a tab of its own). here: the Hub is on this computer. */
-export function SignIn({ here, signIn = null }: { here: boolean; signIn?: string | null }) {
-  const [token, setToken] = useState("");
-  const submit = (e: { preventDefault: () => void }): void => {
-    e.preventDefault();
-    const t = token.trim();
-    if (!t) return;
-    location.hash = `#token=${encodeURIComponent(t)}`; // api.ts authToken takes it once, keeps it for this tab and strips it from the address
-    location.reload();
-  };
-  return (
-    <main className="lk-base lk-signin" data-testid="sign-in">
-      <Logo />
-      <h1>Sign in to Loki Hub</h1>
-      <p className="lk-f2">This tab is not signed in to your Loki Hub.</p>
-      {signIn ? <Button kind="main" href={signIn}>Sign in with your company account</Button> : null}
-      <form onSubmit={submit}>
-        <TextField label="Token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
-        <Button kind={signIn ? "quiet" : "main"} type="submit">Sign in</Button>
-      </form>
-      {here
-        ? <details><summary>On the Hub's own machine</summary><p><Say text="Run `loki dashboard` in a terminal. It opens the Hub in a new tab, signed in." /></p></details>
-        : <p className="lk-f2">Ask the person who runs this Hub for its sign-in link, and open that.</p>}
-    </main>
-  );
-}
 /** The page of a name this Hub cannot match to a repository: plain words and the way to start, not an error. It never says Loki did not work there: work
  *  from a folder that is gone, or from before the Hub's database, can be missing here. children: what still works for it. */
 export function RepoUnknown({ onHandIn, children = null }: { onHandIn: () => void; children?: ReactNode }) {
@@ -95,7 +68,7 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
   /** the organisation; its menu shows only when the viewer has others */ org?: { name: string; menu?: MenuItem[] } | null;
   /** the person's saved views of Work, after the three that ship */ views?: readonly ViewLink[];
   /** how many runners are live, for the foot of the side bar; null draws nothing */ runners?: number | null;
-  density?: Density; onDensity?: (d: Density) => void; onKeys?: () => void; /** only for a sign-in: the Hub's own token has no end */ onSignOut?: () => void;
+  density?: Density; onDensity?: (d: Density) => void; onKeys?: () => void; /** ends this browser's sign-in (a person's, or the owner's in this browser); the Hub's own token has none */ onSignOut?: () => void;
   children: ReactNode;
 }) {
   const hash = useHash(), route = parse(hash), narrow = useMedia("(max-width:1023px)");

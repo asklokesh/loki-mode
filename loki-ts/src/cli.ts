@@ -207,10 +207,10 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "dashboard": {
-      // `loki dashboard` (also `dashboard open` and `dashboard start`) is `loki control open`; `dashboard stop` and `dashboard status` are `control stop|status`. bin/loki sends `dashboard` to the bash CLI,
+      // `loki dashboard` (also `dashboard open` and `dashboard start`) is `loki control open`; `dashboard stop|status|share|service|link|connect` are the same words of `control`. bin/loki sends `dashboard` to the bash CLI,
       // whose cmd_dashboard calls the same `control open` and keeps the classic server's stop/status/url; this arm serves the Bun entry run directly.
       const { runControl } = await import("./commands/control.ts");
-      if (rest[0] === "stop" || rest[0] === "status") return runControl(rest); // #743: `loki dashboard stop|status` are the Control Plane's
+      if (["stop", "status", "share", "service", "link", "connect"].includes(rest[0] ?? "")) return runControl(rest);
       return runControl(["open", ...rest.filter((a, i) => !(i === 0 && (a === "open" || a === "start")))]);
     }
 

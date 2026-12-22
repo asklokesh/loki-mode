@@ -446,6 +446,10 @@ function _loki_dashboard {
         'status:Get dashboard status'
         'url:Get dashboard URL'
         'open:Open dashboard in browser'
+        'share:Let people on your network open this Hub'
+        'service:Keep the Hub running all the time'
+        'link:Print a one-time owner link'
+        'connect:Make this computer use a shared Hub'
         'help:Dashboard help'
     )
     _describe -t cmds 'dashboard subcommand' cmds

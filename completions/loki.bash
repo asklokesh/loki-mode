@@ -81,7 +81,7 @@ _loki_completion() {
             ;;
 
         dashboard)
-            local dashboard_cmds="start stop status url open help"
+            local dashboard_cmds="start stop status url open share service link connect help"
             COMPREPLY=( $(compgen -W "${dashboard_cmds}" -- "$cur") )
             ;;
 

@@ -63,7 +63,7 @@ const csvCell = (v: string | number | null): string => {
   return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
 const PAGE = 500;
-/** Which records a person asked for (#1003): who did it, the run it is about, and the action, whole or by its group ("run."). */
+/** Which records a person asked for (#1003): who did it, the run it is about, and the action, whole or by its group ("run."); several with commas between. */
 export interface RecordFilter { person?: string; run?: string; action?: string }
 /** "mia" is also "user:mia@acme", the way a signed-in person's action is written, and "cli:mia". */
 const byPerson = (actor: string, person: string): boolean => {
@@ -73,7 +73,7 @@ const byPerson = (actor: string, person: string): boolean => {
 };
 export function matches(r: AuditRecord, f: RecordFilter): boolean {
   if (f.person && !byPerson(String(r.actor ?? ""), f.person)) return false;
-  if (f.action && !(f.action.endsWith(".") ? String(r.action ?? "").startsWith(f.action) : r.action === f.action)) return false;
+  if (f.action && !f.action.split(",").some((a) => a !== "" && (a.endsWith(".") ? String(r.action ?? "").startsWith(a) : r.action === a))) return false;
   return !f.run || [r.id, r.target].some((x) => x !== null && (x === f.run || String(x).split("/").includes(f.run!)));
 }
 

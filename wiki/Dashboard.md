@@ -36,7 +36,7 @@ loki dashboard open
 
 Default URL: `http://127.0.0.1:47821`
 
-The Control Plane (`loki dashboard` with no flags, port 47821) also comes up with `loki start`, restarts itself after a crash, and stays down after `loki dashboard stop` until the next `loki start`. Its Settings page has Restart and Stop. See [docs/control-plane-migration.md](https://github.com/asklokesh/loki-mode/blob/main/docs/control-plane-migration.md).
+The Control Plane (`loki dashboard` with no flags, port 47821) also comes up with `loki start`, restarts itself after a crash, and stays down after `loki dashboard stop` until the next `loki start`. Its Settings page has Restart and Stop. This browser stays signed in in every tab and after a restart. `loki dashboard share` opens the Hub to your network (a sign-in page at a second address, `share off` closes it), `loki dashboard service install` keeps it running all the time, `loki dashboard connect ADDRESS` makes a computer use a shared Hub, and `loki dashboard link` prints a new one-time owner link. See [docs/DEPLOYMENT.md](https://github.com/asklokesh/loki-mode/blob/main/docs/DEPLOYMENT.md#the-hub-as-a-service). See [docs/control-plane-migration.md](https://github.com/asklokesh/loki-mode/blob/main/docs/control-plane-migration.md).
 
 ---
 

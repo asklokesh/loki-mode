@@ -257,6 +257,18 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-signin form{display:grid;gap:var(--s-3);justify-items:start;width:100%}
 .lk-signin .lk-field{width:100%}
 .lk-signin summary{cursor:pointer;color:var(--fg-2)}
+.lk-signin details{width:100%}
+.lk-signin details>*{margin-top:var(--s-3)}
+.lk-signin .lk-note,.lk-signin .lk-empty{width:100%}
+.lk-waiting{display:flex;align-items:center;gap:var(--s-2)}
+.lk-pair{font-family:var(--mono);font-size:var(--t-2xl);line-height:var(--l-2xl);font-weight:var(--w-head);letter-spacing:.12em;padding:var(--s-2) var(--s-4);border-radius:var(--r-2);background:var(--bg-sub);border:1px solid var(--line);user-select:all}
+.lk-pair.lk-inline{display:inline-block;font-size:var(--t-lg);line-height:var(--l-lg);padding:0 var(--s-2);letter-spacing:.1em}
+.lk-sect,.lk-part{grid-template-columns:minmax(0,1fr)}
+/* a section drawn inside a step that already says its name: no second heading, no second line */
+.lk-sect>.lk-sect{border:0;padding:0}
+.lk-read.lk-sect{border:0}
+.lk-sect>.lk-sect>h2{display:none}
+.lk-door-act{display:flex;gap:var(--s-2);flex-wrap:wrap}
 .lk-menu .lk-in{margin-bottom:var(--s-1);width:calc(100% - var(--s-1))}
 dialog.lk-dialog{position:fixed;inset:12vh 0 auto 0;margin:0 auto;width:640px;max-width:calc(100% - 24px);max-height:76vh;display:none;flex-direction:column;background:var(--bg-raised);color:var(--fg);border:0;padding:0;border-radius:var(--r-3);box-shadow:var(--shadow);animation:lk-come var(--slow) var(--ease)}
 dialog.lk-dialog[open]{display:flex}

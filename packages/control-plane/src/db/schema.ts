@@ -449,6 +449,10 @@ export const ssoProviders = sqliteTable("sso_providers", {
   groupClaim: text("group_claim").notNull().default("groups"),
   groupRoles: text("group_roles").notNull().default("{}"),
   updatedAt: text("updated_at").notNull(),
+  domains: text("domains").notNull().default("[]"), // JSON string[] of lower case e-mail domains that find this provider
+  required: integer("required").notNull().default(0), // 1: everyone of the organisation signs in through it
+  draft: text("draft"), // JSON ProviderIn waiting for a test; null when none
+  lastTest: text("last_test"), // JSON {at, by, ok, email, name, groups, role, error, draft_sha256}
 });
 // A sign-in that was started and not finished: used once, gone after ten minutes. id is a hash; the browser holds the value.
 export const ssoRequests = sqliteTable("sso_requests", {
@@ -944,7 +948,21 @@ export const orgInvites = sqliteTable("org_invites", {
   usedAt: text("used_at"),
   usedBy: text("used_by"),
   revokedAt: text("revoked_at"),
+  forUser: text("for_user"), // a sign-in link for an existing member; null for an invite
 }, (t) => [index("org_invites_org").on(t.orgId)]);
+
+// A browser of this machine signed in to the Hub (server/auth.ts lkb_). The browser keeps lkb_<id>.<secret> in its own storage; only the sha256 of the secret is
+// kept here. how: link | allowed_tab | allowed_screen | moved. local 1: valid from a loopback peer only. A revoked row is kept for the list.
+export const hubBrowsers = sqliteTable("hub_browsers", {
+  id: text("id").primaryKey(),
+  secretSha256: text("secret_sha256").notNull(),
+  label: text("label").notNull(),
+  how: text("how").notNull(),
+  local: integer("local").notNull().default(1),
+  createdAt: text("created_at").notNull(),
+  lastUsedAt: text("last_used_at"),
+  revokedAt: text("revoked_at"),
+});
 
 // Known holes (routes/holes.ts). A finding is one hole of one package in one file of one repository, kept over time (loki-ts/src/supply/findings.ts owns its
 // shape and its rules); lists are JSON text. group_key: the fix group it was last planned in; item_id: the queue item of a fix started for it; change_id: the

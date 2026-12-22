@@ -1,7 +1,7 @@
 // `loki metrics`: the numbers of Montrics from the command line. With a Hub set it prints what GET /v1/montrics answers; with none it prints the same
 // figures from this checkout's own runs (measures/local.ts) and says which numbers need the Hub. It adds nothing up itself: every line is a Figure's text
 // and note, made by measures/compute.ts from the one table in measures/defs.ts.
-import { hubHeaders, hubUrl } from "../util/credential_env.ts";
+import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { csvOf, figure, rowsOf } from "../measures/compute.ts";
 import { SIX } from "../measures/defs.ts";
 import { localFacts } from "../measures/local.ts";
@@ -55,7 +55,7 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
   const prom = argv[0] === "prometheus";
   const o = parse(prom ? argv.slice(1) : argv, now);
   if (typeof o === "string") { err(`loki metrics: ${o}`); return 2; }
-  let url: string | null = env["LOKI_CONTROL_URL"] ? hubUrl(env, env["LOKI_CONTROL_URL"]) : null;
+  let url: string | null = namedHub(env);
   if (!url) { try { url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env); } catch { url = null; } }
   if (prom) {
     if (!url) { err("loki metrics prometheus: no Hub is running. Start it with: loki dashboard"); return 1; }
@@ -70,7 +70,7 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
     const base = url.replace(/\/+$/, ""), q = new URLSearchParams({ from: o.period.from, to: o.period.to, ...(o.scope.repo ? { repo: o.scope.repo } : {}) });
     try {
       const r = await fetchImpl(`${base}/v1/montrics${o.csv ? ".csv" : ""}?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
-      if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}`); return 1; }
+      if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}${connectAgain(env, url, r.status)}`); return 1; }
       if (o.csv) { process.stdout.write(await r.text()); return 0; }
       const page = (await r.json()) as { say: string; six: Figure[]; cost_per_delivered: string };
       if (o.json) { out(JSON.stringify(page, null, 2)); return 0; }
