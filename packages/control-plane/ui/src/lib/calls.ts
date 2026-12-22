@@ -1,0 +1,35 @@
+// Typed calls for the four parts of the look-after train: Look after this app (GET and POST /v1/ship/look-after), Update on main (POST /v1/changes/:id/update and the
+// update part of GET /v1/changes/:id), what a run costs (GET /v1/cost/run) and who steps in (GET, POST and DELETE /v1/providers/stand-ins). New file: api.ts is changed by other
+// branches at the same time, and these are one feature. Each returns the answer or throws HttpError, whose message is the server's own sentence.
+import { sendJson } from "../api";
+import { hubGet } from "./pages";
+
+const qs = (o: Record<string, string | null | undefined>): string => {
+  const p = Object.entries(o).filter((e): e is [string, string] => typeof e[1] === "string" && e[1] !== "").map(([k, v]) => `${k}=${encodeURIComponent(v)}`);
+  return p.length ? `?${p.join("&")}` : "";
+};
+
+export type ProblemState = "watching" | "fix_proposed" | "live" | "stopped" | "still_happening" | "cannot_tell";
+export interface ProblemView { id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
+export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; sender: string; say: string; mark: "stand-in" | "real" | "not run"; can: { switch: boolean }; problems: ProblemView[] }
+export const getLookAfter = (target: string, repo: string | null): Promise<LookAfterAnswer> => hubGet(`/v1/ship/look-after${qs({ target, repo })}`);
+export const setLookAfter = (target: string, repo: string | null, on: boolean): Promise<LookAfterAnswer> => sendJson("POST", "/v1/ship/look-after", { target, ...(repo ? { repo } : {}), on });
+
+export type UpdateState = "running" | "updated" | "not_updated" | "up_to_date";
+export interface ChangeUpdate { can: boolean; why: string | null; last: { at: string; state: UpdateState; say: string } | null }
+/** The update part of GET /v1/changes/:id; null when the server (an older one) sent none. */
+export const getChangeUpdate = async (changeId: string): Promise<ChangeUpdate | null> => ((await hubGet<{ update?: ChangeUpdate }>(`/v1/changes/${encodeURIComponent(changeId)}`)).update ?? null);
+export const startUpdate = (changeId: string): Promise<{ ok: boolean; say: string; request: string | null }> => sendJson("POST", `/v1/changes/${encodeURIComponent(changeId)}/update`, {});
+
+export interface RunCostAnswer {
+  ok: true; running: boolean; spent_usd: number | null; minutes: number | null;
+  quoted: { usd_low: number; usd_high: number; from: "here" | "other-projects"; runs: number } | null;
+  pace: { usd: number | null; say: string } | null;
+  bought: { lines_done: number | null; per_line_usd: number | null; merged: boolean | null; tries: number; per_merged_usd: number | null; own_retries_usd: number | null; say: string } | null;
+}
+export const getRunCost = (source: string, run: string): Promise<RunCostAnswer> => hubGet(`/v1/cost/run${qs({ source, run })}`);
+
+export interface StandInsAnswer { from: string; when_stops: string; can_say_yes: boolean; error: string | null; roles: { role: string; name: string; order: { model: string; endpoint: string | null; yes: "said" | "needed" | "not needed" }[] }[] }
+export const getStandIns = (): Promise<StandInsAnswer> => hubGet("/v1/providers/stand-ins");
+export const sayStandInYes = (host: string): Promise<StandInsAnswer> => sendJson("POST", "/v1/providers/stand-ins/yes", { host });
+export const takeStandInYesBack = (host: string): Promise<StandInsAnswer> => sendJson("DELETE", "/v1/providers/stand-ins/yes", { host });
