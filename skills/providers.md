@@ -31,11 +31,12 @@ Loki Mode drives these coding agents:
 2. **Anthropic Agent SDK** (still `--provider claude`): API-key users run the same loop through `@anthropic-ai/claude-agent-sdk` and `@anthropic-ai/sdk`, no CLI login needed.
 3. **opencode** (`--provider opencode`): model-agnostic, including every OpenRouter model.
 4. **Codex** (`--provider codex`) and **Gemini CLI** (`--provider gemini`): in a container, through the Agent Client Protocol, with an API key only. Both are listed "limited": no case has been run on either yet. Setup, terms and results: [docs/coding-agents.md](../docs/coding-agents.md).
+5. **Loki's own loop** (`--provider loki --model <id>`): any model behind an OpenAI-style or Anthropic-style API, in a container, with no agent program. New: its conformance cases have not been run yet.
 
 cline and aider were removed. Selecting one (`--provider cline`, `LOKI_PROVIDER=aider`, ...) exits 2 with one line:
 
 ```
-loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex and gemini (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
+loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), codex and gemini (in a container, through the Agent Client Protocol), and loki (Loki's own loop, any model behind an API, in a container). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
 ```
 
 ## Provider Comparison

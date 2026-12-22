@@ -152,6 +152,18 @@ export function catalogModelIds(provider: string): string[] {
     return [];
   }
 }
+/** What the catalog says of a model of any provider: its context window and the longest reply it gives, by the first of `ids` it lists. {} when it lists none. */
+export function catalogLimits(ids: readonly string[]): { window?: number; max_output?: number } {
+  try {
+    const path = process.env["LOKI_MODEL_CATALOG"] || resolve(REPO_ROOT, "providers/model_catalog.json");
+    const providers = JSON.parse(readFileSync(path, "utf8")).providers as Record<string, { models?: { id: string; context_window?: number; max_output?: number }[] }>;
+    const all = Object.values(providers).flatMap((p) => p.models ?? []);
+    const m = ids.flatMap((id) => all.filter((x) => x.id === id && x.context_window)).at(0);
+    return { ...(m?.context_window ? { window: m.context_window } : {}), ...(m?.max_output ? { max_output: m.max_output } : {}) };
+  } catch {
+    return {};
+  }
+}
 export function claudeContextWindow(model: string): number | null {
   try {
     const path = process.env["LOKI_MODEL_CATALOG"] || resolve(REPO_ROOT, "providers/model_catalog.json");

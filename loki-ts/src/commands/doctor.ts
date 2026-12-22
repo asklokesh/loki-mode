@@ -34,7 +34,8 @@ import { tokenFreeEnv } from "../util/safe_git.ts";
 import { doctorLines } from "../util/repo_record.ts";
 import { GATEWAY_LANE_LOSS, gatewayLaneLabel } from "../providers/model_routes.ts";
 import { stripJsonc } from "../util/js_resolve.ts";
-import { isProtocolProvider, PROTOCOL_KEYS, protocolKeyName, PROVIDERS } from "../runner/types.ts";
+import { loopModel } from "../runner/agent_loop.ts";
+import { isProtocolProvider, LOOP_PROVIDER, loopTarget, PROTOCOL_KEYS, protocolKeyName, PROVIDERS } from "../runner/types.ts";
 
 // ---------- Setup requirements per execution path -----------------------------
 // The table lives in autonomy/lib/setup-requirements.json (one source for doctor, loki setup,
@@ -1149,10 +1150,15 @@ const jsonProbeImpl: {
   requirements: () => Promise<RequirementsReport & { first_task_ready: boolean }>;
 } = { sentrux: checkSentrux, memory: checkMemoryHealth, requirements: requirementsSection };
 
-/** What a run on the agent LOKI_PROVIDER names needs on this machine, when that agent is in the sandbox image and not on PATH: its API key. null for any
- *  other provider. The container itself is checked when a run starts. */
+/** What a run on the agent LOKI_PROVIDER names needs on this machine, when that agent is in the sandbox image and not on PATH: its API key, or
+ *  for Loki's own loop a model it can reach. null for any other provider. The container itself is checked when a run starts. */
 export function imageAgentCheck(env: NodeJS.ProcessEnv = process.env): { ok: boolean; detail: string } | null {
   const provider = env["LOKI_PROVIDER"] ?? "";
+  if (provider === LOOP_PROVIDER) {
+    const id = loopModel(env), to = loopTarget(id, env);
+    if ("why" in to) return { ok: false, detail: `Loki's own loop has no model to run on: ${to.why}` };
+    return { ok: true, detail: `Loki's own loop runs in Loki's sandbox image on ${id}, at ${URL.canParse(to.url) ? new URL(to.url).host : to.url}, ${to.keyName ? `with the key in ${to.keyName}` : "with no key"}` };
+  }
   if (!isProtocolProvider(provider)) return null;
   const key = protocolKeyName(provider, env);
   return key ? { ok: true, detail: `${provider} runs in Loki's sandbox image, with the key in ${key}` } : { ok: false, detail: `No API key for ${provider}. Fix: export ${PROTOCOL_KEYS[provider][0]}` };

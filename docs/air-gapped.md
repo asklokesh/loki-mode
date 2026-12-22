@@ -86,7 +86,24 @@ id in its own variable (for example
 `LOKI_OPENCODE_MODEL=ollama/qwen2.5-coder`). An Ollama cloud model (a `:cloud`
 or `-cloud` tag) runs on ollama.com and is still reported as required. The
 verdict comes from the model id; the audit does not read where your Ollama or
-LM Studio endpoint listens, so confirm that yourself. An in-network gateway for
+LM Studio endpoint listens, so confirm that yourself. Loki's own loop needs no agent program and no opencode settings: point it at your
+server and name the model as the server does. This is the whole setup on a machine
+that has Docker and the sandbox image (`loki sandbox build` needs the network; build
+the image where there is one and load it here with `docker load`):
+
+```sh
+export OPENAI_BASE_URL=http://localhost:8000/v1    # vLLM, llama.cpp, LM Studio, Ollama
+export LOKI_PROVIDER=loki LOKI_ACP_MODEL=my-coder
+export LOKI_TELEMETRY=off LOKI_NO_UPDATE_CHECK=1
+loki doctor --airgap                               # the model line then reads "your own server on this machine"
+loki start --no-pr "add a --json flag to the export command"
+```
+
+A session of it can reach that server and the package registries, nothing else, and
+only through a proxy. With no route out, a package install inside a session fails, so
+install the repository's packages before the run.
+Loki's own judge calls go to a Claude model; without one they are not made, and rules
+read what they would have settled. An in-network gateway for
 claude (`ANTHROPIC_BASE_URL`) keeps traffic inside
 your network, but the audit still counts it as required egress.
 
@@ -113,7 +130,7 @@ than one that declines.
 - **The five mutating healing phases need a provider.** Only `--assess` is
   genuinely zero-dependency.
 - **Not measured here:** a full disconnected build against a local-weights
-  provider. The commands above were measured; that one was not, and this page
+  provider, through opencode or Loki's own loop. The commands above were measured; that one was not, and this page
   does not claim it.
 
 See [Kubernetes air-gapped install](../deploy/helm/README.md) for the

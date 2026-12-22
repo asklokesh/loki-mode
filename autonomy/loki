@@ -2195,6 +2195,9 @@ cmd_status() {
         codex | gemini)
             capability="in a container, through the Agent Client Protocol"
             ;;
+        loki)
+            capability="Loki's own loop, in a container"
+            ;;
     esac
     echo -e "${CYAN}Provider:${NC} $current_provider ($capability)"
     echo -e "${DIM}  Switch with: loki provider set <$(loki_supported_providers_joined "|")>${NC}"
@@ -2494,6 +2497,9 @@ cmd_provider_show() {
         codex | gemini)
             echo -e "${GREEN}Status:${NC}   In a container, through the Agent Client Protocol (limited; docs/coding-agents.md)"
             ;;
+        loki)
+            echo -e "${GREEN}Status:${NC}   Loki's own loop, any model, in a container (docs/coding-agents.md)"
+            ;;
     esac
 
     if [ -z "$positional_arg" ] && [ -n "${LOKI_PROVIDER:-}" ]; then
@@ -2531,7 +2537,10 @@ cmd_provider_set() {
     fi
 
     # Check if CLI is installed. An agent reached through the Agent Client Protocol is in the sandbox image, never on this machine.
-    if loki_is_protocol_provider "$new_provider"; then
+    if [ "$new_provider" = "$LOOP_PROVIDER" ]; then
+        echo "$new_provider is Loki's own loop: it runs in Loki's sandbox image (loki sandbox build), on the model --model names. It needs that model's API key, or OPENAI_BASE_URL for your own server: docs/coding-agents.md"
+        echo ""
+    elif loki_is_image_provider "$new_provider"; then
         echo "$new_provider runs in Loki's sandbox image (loki sandbox build) and needs its API key in the environment: docs/coding-agents.md"
         echo ""
     elif ! command -v "$new_provider" &> /dev/null; then
@@ -2595,6 +2604,9 @@ cmd_provider_list() {
         [ "$current" = "$agent" ] && marker=" ${CYAN}(current)${NC}"
         echo -e "  $(printf '%-8s' "$agent") - in a container, Agent Client Protocol  ${DIM}in the sandbox image${NC}$marker"
     done
+    marker=""
+    [ "$current" = "$LOOP_PROVIDER" ] && marker=" ${CYAN}(current)${NC}"
+    echo -e "  $(printf '%-8s' "$LOOP_PROVIDER") - Loki's own loop, any model behind an API  ${DIM}in the sandbox image${NC}$marker"
 
     echo ""
     echo -e "Set provider: ${CYAN}loki provider set <name>${NC}"
@@ -2659,6 +2671,18 @@ cmd_provider_info() {
             echo "  - A model id: --model <id>, else the first in the catalog"
             echo ""
             echo "Status:      Limited: see docs/coding-agents.md"
+            ;;
+        loki)
+            echo "Name:        Loki's own loop"
+            echo "Program:     none: it is part of Loki, in Loki's sandbox image (loki sandbox build)"
+            echo "Speaks:      the OpenAI-style chat API and the Anthropic-style messages API"
+            echo ""
+            echo "Needs:"
+            echo "  - Docker"
+            echo "  - A model: --model openrouter/<vendor>/<model> with OPENROUTER_API_KEY, or another provider's name and key"
+            echo "  - For your own server: OPENAI_BASE_URL (or ANTHROPIC_BASE_URL) and --model <the id it serves>"
+            echo ""
+            echo "Status:      New: no conformance case has been recorded yet; see docs/coding-agents.md"
             ;;
         *)
             echo -e "${RED}Unknown provider: $provider${NC}"
@@ -5739,6 +5763,24 @@ _loki_airgap_audit() {
         gemini)
             model_host="${GOOGLE_GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}"
             model_note="Gemini inference, from a container that can reach only this host and the package registries."
+            ;;
+        loki)
+            # Loki's own loop sends a model id that starts with a provider's name to that provider, and any other id to the server the
+            # person named (loopTarget in loki-ts/src/runner/types.ts).
+            model_host="${OPENAI_BASE_URL:-${ANTHROPIC_BASE_URL:-}}"
+            case "${LOKI_ACP_MODEL:-}" in
+                openrouter/*|google/*|deepseek/*|xai/*|groq/*|mistral/*) model_host="the API of ${LOKI_ACP_MODEL%%/*}" ;;
+                openai/*) model_host="${OPENAI_BASE_URL:-https://api.openai.com}" ;;
+                anthropic/*) model_host="${ANTHROPIC_BASE_URL:-https://api.anthropic.com}" ;;
+            esac
+            if printf '%s' "$model_host" | grep -qE '^https?://' && loki_remote_is_local_host "$model_host" && ! printf '%s' "${LOKI_ACP_MODEL:-}" | grep -qiE '[:-]cloud$'; then
+                model_host="your own server on this machine"
+                model_required="no"
+                model_note="Inference by Loki's own loop, from a container that can reach only this server and the package registries."
+            else
+                [ -n "$model_host" ] || model_host="the API of the model you name (OPENAI_BASE_URL is not set)"
+                model_note="Inference by Loki's own loop, from a container that can reach only this host and the package registries. Set OPENAI_BASE_URL to a server on this machine for zero-egress inference."
+            fi
             ;;
         *)
             model_host="unknown (provider '$provider')"
@@ -10070,7 +10112,7 @@ with open(failover_file, 'w') as f: json.dump(d, f, indent=2)
                 # Validate each provider in chain
                 local IFS=','
                 for p in $new_chain; do
-                    if ! validate_provider "$p" || loki_is_protocol_provider "$p"; then # never picked by itself: only a run that names it uses it
+                    if ! validate_provider "$p" || loki_is_image_provider "$p"; then # never picked by itself: only a run that names it uses it
                         echo -e "${RED}Error: invalid provider '$p' in chain${NC}"; return 1
                     fi
                 done
@@ -17998,7 +18040,7 @@ _docs_generate() {
     fi
 
     local provider_available=true
-    if ! command -v "$provider" &>/dev/null; then
+    if ! command -v "$provider" &>/dev/null || loki_is_image_provider "$provider"; then
         provider_available=false
         log_warn "Provider '$provider' not found. Generating template-based docs instead."
     fi
@@ -18411,7 +18453,7 @@ $changed_files
     fi
 
     local provider_available=true
-    if ! command -v "$provider" &>/dev/null; then
+    if ! command -v "$provider" &>/dev/null || loki_is_image_provider "$provider"; then
         provider_available=false
         log_warn "Provider '$provider' not found. Generating template-based docs instead."
     fi

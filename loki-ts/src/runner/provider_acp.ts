@@ -13,12 +13,13 @@ import { catalogModelIds } from "../util/claude_model.ts";
 import { maskForModel, redactSecrets } from "../util/redact.ts";
 import { getVersion } from "../version.ts";
 import { createAdapter, endProcesses, processesBelow } from "./agent_adapter.ts";
+import { loopAccess, loopModel } from "./agent_loop.ts";
 import { LOGIN_OUTSIDE, standInLogin } from "./container_network.ts";
 import { PROVIDER_COMMIT_HYGIENE } from "./providers.ts";
 import { opencodeAccess, opencodeBaseGuidance, opencodeModel, seenFromContainer, type AgentAccess } from "./provider_opencode.ts";
 import { neutralizeEngineMarkers } from "./retry_class.ts";
 import { MAX_TURNS_EXIT } from "./worker_proc.ts";
-import { isProtocolProvider, PROTOCOL_KEYS, protocolKeyName, type AdapterEvent, type AdapterTurn, type AdapterTurnResult, type AgentAdapter, type ProtocolProvider } from "./types.ts";
+import { isProtocolProvider, LOOP_PROVIDER, PROTOCOL_KEYS, protocolKeyName, type AdapterEvent, type AdapterTurn, type AdapterTurnResult, type AgentAdapter, type ProtocolProvider } from "./types.ts";
 
 /** The one protocol version Loki speaks, as a client here and as an agent in commands/acp.ts. Version 2 is a preview: it is tracked, never negotiated. */
 export const ACP_VERSION = 1;
@@ -248,11 +249,13 @@ function codexConfig(model: string, env: NodeJS.ProcessEnv): Record<string, unkn
 
 /** The model a run on an agent other than Claude Code names: what --model set, else that agent's default. */
 export function agentModel(provider: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (provider === LOOP_PROVIDER) return loopModel(env);
   if (!isProtocolProvider(provider)) return opencodeModel(env);
   return (env["LOKI_ACP_MODEL"] ?? "").trim() || (catalogModelIds(provider)[0] ?? "");
 }
 /** Where the model of a session on an agent other than Claude Code is and what the session needs to use it, or the reason it cannot start. */
 export function agentAccess(provider: string, env: NodeJS.ProcessEnv = process.env): AgentAccess | { why: string } {
+  if (provider === LOOP_PROVIDER) return loopAccess(env);
   if (!isProtocolProvider(provider)) return opencodeAccess(env);
   const def = PROTOCOL_AGENTS[provider], model = agentModel(provider, env);
   const from = protocolKeyName(provider, env), key = from && env[from]?.trim(), as = PROTOCOL_KEYS[provider][0];

@@ -1881,6 +1881,8 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
   if (si >= 0 && (!seenFile || seenFile.startsWith("-"))) return (err(ADDRESS_USAGE), 2);
   const post = args.includes("--post"), follows = args.includes("--check-follows") /* a start's own flag: it goes on with the whole pull request */, rest = args.filter((a, i) => a !== "--post" && a !== "--check-follows" && i !== si && (si < 0 || i !== si + 1));
   if (rest.length !== 1 || rest[0]!.startsWith("-")) return (err(ADDRESS_USAGE), 2);
+  const { refused } = await (await import("../e10ext/budget_cap.ts")).holdToEndpoints(process.cwd()); // #997: a comment's words go to a model below
+  if (refused !== null) return (err(`loki address: nothing was read: ${refused}\n`), 3);
   const { respondToReview, replyWords, addressTask, parseFixRun, GhError } = await import("../util/pr_lessons.ts");
   const cmd = (process.env["LOKI_PR_RESPOND_CMD"] ?? "").trim(), [bin, ...pre] = cmd ? cmd.split(/\s+/) : ["bash", join(REPO_ROOT, "bin", "loki")];
   const fix = async (c: Parameters<typeof addressTask>[0], headRef: string) => {

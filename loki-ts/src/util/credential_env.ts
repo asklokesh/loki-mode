@@ -135,7 +135,7 @@ const truthy = (v: string | undefined): boolean => /^(1|true|yes|on)$/i.test((v 
 /** The provider's own auth names, the one exception to secretShapedName: what the session needs to reach its model. claude: the Anthropic and
  *  Claude Code login names, AWS_* only on Bedrock (CLAUDE_CODE_USE_BEDROCK), AZURE_* only on Foundry (CLAUDE_CODE_USE_FOUNDRY), GOOGLE_* only on
  *  Vertex (CLAUDE_CODE_USE_VERTEX), and routeVars (the configured model route's token, providers/model_routes.ts). opencode: the model-provider keys
- *  above. An agent reached through the Agent Client Protocol: the one variable its key is read from. env is where the switches are read: the caller passes the user's Claude settings env (providers.ts userAuthSettings) under the process env. */
+ *  above. An agent reached through the Agent Client Protocol, and Loki's own loop: the one variable its key is read from. env is where the switches are read: the caller passes the user's Claude settings env (providers.ts userAuthSettings) under the process env. */
 export function providerAuthName(name: string, provider: string, env: NodeJS.ProcessEnv, routeVars: readonly string[] = []): boolean {
   if (routeVars.includes(name)) return true;
   if (provider === "opencode") return (MODEL_PROVIDER_KEY_VARS as readonly string[]).includes(name);

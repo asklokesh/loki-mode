@@ -34,6 +34,10 @@ bun loki-ts/scripts/conformance.ts --adapter all --write          # stand-in mod
 bun loki-ts/scripts/conformance.ts --adapter all --real --write   # release only: spends a few dollars a model
 ```
 
+Loki's own loop is part of Loki, so it always runs. Its version is `LOOP_VERSION` in `loki-ts/src/runner/agent_loop.ts` and
+`agent_pins.loki`: raise both when its prompt, its tools or its loop change. Its result file says no case has run; the first run
+replaces it, and only then do the README and the formula name it.
+
 Codex and Gemini CLI are skipped unless their programs are on PATH. Put the pinned ones there for the run, without
 installing anything for the machine; the first run replaces the result files that say no case has run:
 

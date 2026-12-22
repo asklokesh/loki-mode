@@ -15,7 +15,7 @@
 //
 // Planted defects, not yet planted (the suites are run after the release):
 //   E1 company_endpoints.ts listed(): a port is ignored -> E2; E2 budget_cap.ts companyStart: a Hub that is away means no list -> E4; E3 credential_env.ts
-//   claudeCallEnv without endpointRefusal -> E5; E4 company_endpoints.ts passes(): any count passes -> E6.
+//   claudeCallEnv without endpointRefusal -> E5; E4 company_endpoints.ts passes(): any count passes -> E6. E5 issues_run.ts: d.hold is not asked -> E10.
 //   K1 routes/knowledge.ts asked(): the store of the owner's organisation for everybody -> K2, K3; K2 no getProvider check -> K1; K3 knowledge.ts
 //   codeReaders: every checkout shared with org -> K2; K4 access.ts snapshotStale returns false -> K4; K5 knowledge.ts recorded() writes no row -> K5.
 //   P1 knowledge.ts factRows without agedBy -> P2; P2 knowledge.ts brief() without the waiting filter -> P2; P3 code_index.ts index(): since ignored -> P3;
@@ -127,6 +127,18 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   const good = said((await start(tokens.bob!, "opencode", own)).env);
   say("E6 the statement names the endpoint and says the checker model is not calibrated until 60 wrong changes were tried and none read VERIFIED", [few, wrong].every((s) => s.includes("checker model not calibrated") && s.includes('"endpoint_host":"llm.red.example"')) && !good.includes("not calibrated"), [few, wrong, good]);
   const audit = await call(a, "GET", "/v1/audit?kind=endpoint.", tokens.ann!);
+  // The commands that ask a model with no run of their own, and Loki's own loop.
+  const { holdToEndpoints } = await import(`${ts}/e10ext/budget_cap.ts`);
+  const hold = async (provider: string, more: Record<string, string> = {}): Promise<string | null> => (await holdToEndpoints(repo, { HOME, PATH: process.env.PATH, LOKI_CONTROL_URL: "http://127.0.0.1", LOKI_CONTROL_TOKEN: tokens.bob!, ...more }, { fetchImpl, provider })).refused;
+  const ownServer = { LOKI_ACP_MODEL: "coder", OPENAI_BASE_URL: "https://llm.red.example:8443/v1" };
+  const heldTo = [await hold("claude"), await hold("loki", ownServer), await hold("loki", { ...ownServer, OPENAI_BASE_URL: "https://elsewhere.example/v1" }), (await start(tokens.bob!, "loki", { LOKI_ACP_MODEL: "openrouter/a/b", OPENROUTER_API_KEY: "k" })).rc];
+  say("E9 a command with no run is held to the list, and Loki's own loop starts only on a listed server", heldTo[0]!.includes("is not an endpoint red sends code to") && heldTo[1] === null && heldTo[2]!.startsWith("elsewhere.example is not") && heldTo[3] === 3, heldTo);
+  const { issuesRun } = await import(`${ts}/commands/issues_run.ts`);
+  let triaged = 0, told = "";
+  const listed1 = JSON.stringify([{ number: 1, title: "t", body: "b", labels: [] }]);
+  const deps = { repoDir: repo, lokiDir: join(repo, ".loki"), gh: (g: string[]) => ({ rc: 0, stdout: g[0] === "issue" ? listed1 : "[]", stderr: "" }), triage: async () => { triaged++; return { decision: "needs-info", reason: "r" }; }, decompose: async () => "", runner: async () => ({ rc: 1 }), hold: () => hold("claude"), estimate: () => ({ ok: false, reason: "none" }), confirm: async () => true, isTTY: false, worktree: { create: () => "", remove: () => undefined }, sleep: async () => undefined, now: () => new Date(), out: () => undefined, err: (s: string) => { told += s; } };
+  const batch = await issuesRun({ slug: "red/api", label: null, milestone: null, limit: 5, parallel: 1, draft: false, dryRun: false, yes: true, comment: false, split: true, triage: true, json: false }, deps);
+  say("E10 loki issues run --triage sends no issue to a model whose endpoint is not listed", batch === 3 && triaged === 0 && told.includes("nothing was run: api.anthropic.com is not an endpoint red sends code to"), [batch, triaged, told]);
   say("E7 who listed the endpoint is in the audit log", JSON.stringify(audit.body).includes("endpoint.add") && JSON.stringify(audit.body).includes("user:ann@red"), audit.body);
   a.close();
 }

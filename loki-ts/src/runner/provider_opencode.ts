@@ -19,7 +19,7 @@ import { createAdapter } from "./agent_adapter.ts";
 import { childSessionCap } from "./host_guard.ts";
 import { IMAGE_ROOT, LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import { neutralizeEngineMarkers, usageLimitOf } from "./retry_class.ts";
-import type { AdapterEvent, AdapterTurn, AdapterTurnResult, AgentAdapter } from "./types.ts";
+import { MODEL_HOSTS, type AdapterEvent, type AdapterTurn, type AdapterTurnResult, type AgentAdapter } from "./types.ts";
 
 /** Pure argv builder so the invocation shape is unit-testable without spawning. */
 export function buildOpencodeArgv(prompt: string, env: Record<string, string | undefined> = process.env, resumeId?: string): string[] {
@@ -52,18 +52,6 @@ export function opencodeBaseGuidance(cwd: string, env: NodeJS.ProcessEnv = proce
 }
 
 // ---- what a container session needs to reach its model ------------------------------------------------------------------------
-/** opencode's own provider ids with the address their calls go to and the variable that holds their key. Any other id needs its address in the person's opencode config. */
-const OPENCODE_ENDPOINTS: Readonly<Record<string, { url: string; keys: readonly string[] }>> = {
-  openrouter: { url: "https://openrouter.ai/api/v1", keys: ["OPENROUTER_API_KEY"] },
-  anthropic: { url: "https://api.anthropic.com/v1", keys: ["ANTHROPIC_API_KEY"] },
-  openai: { url: "https://api.openai.com/v1", keys: ["OPENAI_API_KEY"] },
-  google: { url: "https://generativelanguage.googleapis.com/v1beta", keys: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"] },
-  deepseek: { url: "https://api.deepseek.com", keys: ["DEEPSEEK_API_KEY"] },
-  xai: { url: "https://api.x.ai/v1", keys: ["XAI_API_KEY"] },
-  groq: { url: "https://api.groq.com/openai/v1", keys: ["GROQ_API_KEY"] },
-  mistral: { url: "https://api.mistral.ai/v1", keys: ["MISTRAL_API_KEY"] },
-  opencode: { url: "https://opencode.ai/zen/v1", keys: ["OPENCODE_API_KEY"] },
-};
 type OpencodeProviderEntry = { options?: { baseURL?: string; apiKey?: string } & Record<string, unknown> } & Record<string, unknown>;
 type OpencodeConfig = { model?: string; provider?: Record<string, OpencodeProviderEntry> };
 /** The person's own opencode settings, later over earlier: ~/.config/opencode, OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT. Never the repository's opencode.json:
@@ -114,7 +102,7 @@ export function opencodeModel(env: NodeJS.ProcessEnv = process.env): string {
 export function opencodeAccess(env: NodeJS.ProcessEnv = process.env): AgentAccess | { why: string } {
   const model = opencodeModel(env), id = model.split("/")[0]!;
   if (!model.includes("/")) return { why: "no model is named, and a session may reach only its own model's endpoint; name one with --model provider/model" };
-  const known = OPENCODE_ENDPOINTS[id], entry = structuredClone(opencodeUserConfig(env).provider?.[id] ?? {}) as OpencodeProviderEntry;
+  const known = MODEL_HOSTS[id], entry = structuredClone(opencodeUserConfig(env).provider?.[id] ?? {}) as OpencodeProviderEntry;
   const resolved = (v: unknown): unknown => typeof v === "string" ? v.replace(/\{env:([^}]+)\}/g, (_, n: string) => env[n] ?? "").replace(/\{file:([^}]+)\}/g, (_, f: string) => { try { return readFileSync(f.replace(/^~(?=\/)/, env["HOME"] || homedir()), "utf8").trim(); } catch { return ""; } })
     : Array.isArray(v) ? v.map(resolved) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, resolved(x)])) : v;
   const own = resolved(entry) as OpencodeProviderEntry, options = own.options ?? {}, given: Record<string, string> = {}, address = options.baseURL || known?.url;

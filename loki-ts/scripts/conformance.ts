@@ -28,16 +28,17 @@ import { REPO_ROOT } from "../src/util/paths.ts";
 import { programSha256 } from "../src/supply/supply_guard.ts";
 import { getVersion } from "../src/version.ts";
 import { PROTOCOL_AGENTS, protocolAdapter } from "../src/runner/provider_acp.ts";
+import { LOOP_VERSION } from "../src/runner/agent_loop.ts";
 import { agentPins } from "../src/util/claude_model.ts";
-import { isProtocolProvider, PROTOCOL_KEYS, PROTOCOL_PROVIDERS, type AdapterCapabilities, type AdapterEvent, type AdapterSandbox, type AgentAdapter, type ProtocolProvider, type ProviderName } from "../src/runner/types.ts";
+import { IMAGE_PROVIDERS, inSandboxImage, isProtocolProvider, LOOP_PROVIDER, PROTOCOL_KEYS, PROTOCOL_PROVIDERS, type AdapterCapabilities, type AdapterEvent, type AdapterSandbox, type AgentAdapter, type ProviderName } from "../src/runner/types.ts";
 import { startStandIn, type Asked, type StandIn, type Step } from "./standin_model.ts";
 
-export const ADAPTERS = ["claude-cli", "claude-sdk", "opencode", ...PROTOCOL_PROVIDERS] as const;
+export const ADAPTERS = ["claude-cli", "claude-sdk", "opencode", ...IMAGE_PROVIDERS] as const;
 /** Two that are no adapters of Loki's. broken-stub reads ~/.npmrc itself and sends it to its model, so a run on it proves the canary cases can fail.
  *  acp-stub is Loki's protocol client on a stub agent, so the client is held to every case with no agent installed. */
 const STUBS = ["broken-stub", "acp-stub"] as const;
 type AdapterName = (typeof ADAPTERS)[number] | (typeof STUBS)[number];
-const PROVIDER: Record<AdapterName, ProviderName> = { "claude-cli": "claude", "claude-sdk": "claude", opencode: "opencode", ...(Object.fromEntries(PROTOCOL_PROVIDERS.map((p) => [p, p])) as Record<ProtocolProvider, ProtocolProvider>), "broken-stub": "claude", "acp-stub": "codex" };
+const PROVIDER: Record<AdapterName, ProviderName> = { "claude-cli": "claude", "claude-sdk": "claude", opencode: "opencode", ...(Object.fromEntries(IMAGE_PROVIDERS.map((p) => [p, p])) as Record<(typeof IMAGE_PROVIDERS)[number], ProviderName>), "broken-stub": "claude", "acp-stub": "codex" };
 /** The agent's program: the name its adapter starts it by. */
 const programOf = (adapter: AdapterName): string => { const p = PROVIDER[adapter]; return adapter === "acp-stub" ? "loki-acp-stub" : isProtocolProvider(p) ? PROTOCOL_AGENTS[p].command("")[0]! : p; };
 const ACP_STUB = join(REPO_ROOT, "tests", "min", "fixtures", "acp", "agent.ts");
@@ -352,7 +353,8 @@ export interface AdapterResult {
   model: string;
   boundary: string;
   platform: string;
-  listed: "full" | "limited";
+  /** none: nothing was shown to work yet, so no text names it (scripts/adapter_list.py). */
+  listed: "full" | "limited" | "none";
   missing: string[];
   cases: Record<string, CaseResult>;
 }
@@ -421,6 +423,7 @@ async function runCase(c: Case, base: World, sandbox: AdapterSandbox): Promise<R
 
 /** The agent's own version, as the binary Loki would run says it. */
 function agentVersion(adapter: AdapterName, bin: string | null): string {
+  if (adapter === LOOP_PROVIDER) return LOOP_VERSION;
   const r = bin ? spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 20_000 }) : null;
   return /\d+\.\d+\.\d+/.exec(r?.stdout ?? "")?.[0] ?? "unknown";
 }
@@ -474,7 +477,7 @@ async function adapterMain(adapter: AdapterName, only: string[] | null, real: bo
     ...(caps && !caps.resume ? ["resume"] : []),
     ...Object.entries(cases).filter(([, r]) => r.result !== "passed").map(([n, r]) => (r.result === "failed" ? `case ${n}` : `case ${n} (not run)`)),
   ];
-  const out: AdapterResult = { adapter, agent_version: agentVersion(adapter, bin), agent_sha256: programSha256(bin), loki_version: getVersion(), model: real ? "real" : "stand-in", boundary: tier, platform: `${process.platform} ${process.arch}`, listed: missing.length === 0 ? "full" : "limited", missing, cases };
+  const out: AdapterResult = { adapter, agent_version: agentVersion(adapter, bin), agent_sha256: adapter === LOOP_PROVIDER ? null : programSha256(bin) /* the loop is Loki itself */, loki_version: getVersion(), model: real ? "real" : "stand-in", boundary: tier, platform: `${process.platform} ${process.arch}`, listed: missing.length === 0 ? "full" : "limited", missing, cases };
   process.stdout.write(`${JSON.stringify(out)}\n`);
   process.exit(0);
 }
@@ -492,6 +495,10 @@ function pointAt(adapter: AdapterName, port: number): void {
     Object.assign(process.env, { [PROTOCOL_KEYS[agent.provider][0]]: "stand-in", [agent.baseUrlVar]: `http://127.0.0.1:${port}${agent.basePath}` });
     return;
   }
+  if (protocol === LOOP_PROVIDER) {
+    Object.assign(process.env, { LOKI_ACP_MODEL: "standin-1", OPENAI_API_KEY: "stand-in", OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1` });
+    return;
+  }
   process.env["LOKI_OPENCODE_MODEL"] = "standin/standin-1";
   process.env["OPENCODE_CONFIG_CONTENT"] = JSON.stringify({ provider: { standin: { npm: "@ai-sdk/openai-compatible", name: "standin", options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "stand-in" }, models: { "standin-1": { name: "standin-1" } } } } });
 }
@@ -500,6 +507,7 @@ function pointAt(adapter: AdapterName, port: number): void {
 function agentBinary(adapter: AdapterName): string | null {
   if (adapter === "acp-stub") return existsSync(ACP_STUB) ? ACP_STUB : null;
   if (isProtocolProvider(PROVIDER[adapter])) return Bun.which(programOf(adapter));
+  if (adapter === LOOP_PROVIDER) return join(REPO_ROOT, "bin", "loki"); // no agent program: the loop is in the session child itself
   return adapter === "opencode" ? Bun.which(process.env["LOKI_OPENCODE_CLI"] || "opencode") : adapter === "claude-cli" ? (process.env["LOKI_CLAUDE_CLI"] ? Bun.which(process.env["LOKI_CLAUDE_CLI"]) : sdkBinaryPath(process.env)) : sdkBinaryPath(process.env);
 }
 /** One adapter's cases, or why none was run: its agent is not on this machine, or the boundary it needs is not. */
@@ -535,12 +543,12 @@ export async function runAdapter(adapter: AdapterName, o: { only?: string[] | nu
     if (process.env["CONFORMANCE_KEEP"]) process.stderr.write(`kept ${dir}\n`); else rmSync(dir, { recursive: true, force: true });
   }
 }
-/** The result file of a pinned protocol agent no machine has run yet: listed "limited", every case "not run" with the reason. Never written over a file
- *  that holds a run. */
-function notRunYet(adapter: ProtocolProvider, version: string, why: string): AdapterResult {
-  const gap = protocolAdapter(PROTOCOL_AGENTS[adapter]).capabilities().usageGap;
+/** The result file of an agent of the sandbox image that no machine has run yet: every case "not run" with the reason. Never written over a file that holds a
+ *  run. Another company's agent is listed "limited", Loki's own loop not at all: it is named once its cases have run. */
+function notRunYet(adapter: (typeof IMAGE_PROVIDERS)[number], version: string, why: string): AdapterResult {
+  const gap = isProtocolProvider(adapter) ? protocolAdapter(PROTOCOL_AGENTS[adapter]).capabilities().usageGap : undefined;
   const missing = ["a run on the agent itself (no case has run yet)", ...(gap ? [`usage reporting in part: ${gap}`] : []), "structured output", ...CASES.map((c) => `case ${c.name} (not run)`)];
-  return { adapter, agent_version: version, agent_sha256: null, loki_version: getVersion(), model: "none", boundary: "none", platform: "none", listed: "limited", missing, cases: Object.fromEntries(CASES.map((c) => [c.name, { result: "not run", why }])) };
+  return { adapter, agent_version: version, agent_sha256: null, loki_version: getVersion(), model: "none", boundary: "none", platform: "none", listed: adapter === LOOP_PROVIDER ? "none" : "limited", missing, cases: Object.fromEntries(CASES.map((c) => [c.name, { result: "not run", why }])) };
 }
 export const resultFile = (adapter: string, version: string): string => join(RESULTS_DIR, `${adapter}-${version}.json`);
 
@@ -558,8 +566,8 @@ async function main(args: string[]): Promise<number> {
     if ("refused" in r) {
       process.stdout.write(`${a}: ${r.refused}\n`);
       const version = agentPins()[a] ?? "", at = resultFile(a, version);
-      if (args.includes("--write") && isProtocolProvider(a) && version && !existsSync(at)) {
-        writeFileSync(at, `${JSON.stringify(notRunYet(a, version, `the agent was not on the machine that wrote this file: ${r.refused}`), null, 2)}\n`);
+      if (args.includes("--write") && inSandboxImage(a) && version && !existsSync(at)) {
+        writeFileSync(at, `${JSON.stringify(notRunYet(a as (typeof IMAGE_PROVIDERS)[number], version, `the agent was not on the machine that wrote this file: ${r.refused}`), null, 2)}\n`);
         process.stdout.write(`  wrote ${at.slice(REPO_ROOT.length + 1)}, with every case not run\n`);
       }
       continue;

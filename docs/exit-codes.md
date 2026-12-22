@@ -366,7 +366,7 @@ The JSON carries `engine`, `adapter`, `provider`, `model`, `input_type`, `input`
 - A removed provider (`cline`, `aider`), from `--provider` or `LOKI_PROVIDER`, exits 2 before any routing, for every command, with one line:
 
   ```
-  loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and codex and gemini (in a container, through the Agent Client Protocol). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
+  loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), codex and gemini (in a container, through the Agent Client Protocol), and loki (Loki's own loop, any model behind an API, in a container). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
   ```
 - A missing PRD file path is a usage error (exit 2).
 - Adapter is `<engine>:<provider>`.

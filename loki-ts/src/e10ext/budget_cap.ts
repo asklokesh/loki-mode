@@ -185,25 +185,32 @@ export async function budgetStart(repoDir: string, runId: string, cap: { usd: nu
  *  #997: the model endpoints code may be sent to (db/endpoints.ts): a run to any other does not start. With no Hub, or nothing set, nothing is said and
  *  nothing changes. A named Hub (LOKI_CONTROL_URL) that does not answer never stops work over a cap; the endpoints are then the ones it last gave. */
 async function companyStart(repoDir: string, cap: { usd: number; source: CapSource }, env: NodeJS.ProcessEnv, o: StartOpts = {}): Promise<number | null> {
-  const ce = await import("../util/company_endpoints.ts"), { githubRepoFromUrl, readOriginUrl } = await import("../util/engine_origin.ts");
-  const repo = githubRepoFromUrl(readOriginUrl(repoDir)) ?? "";
-  const hub = await askHub(repoDir, repo, env, o);
-  if (hub.policy !== null) { try { ce.keepPolicy(repo, hub.policy, env); } catch { /* this run is held to it; the next one asks again */ } }
-  const policy = hub.policy ?? (hub.answered ? null : ce.keptPolicy(repo, env));
-  ce.setPolicy(env, policy);
-  if (hub.policy === null && policy?.hosts) process.stderr.write(`loki: the Hub did not say which model endpoints ${policy.org} allows, so the list it gave last holds\n`);
-  else if (!hub.answered && hub.named && policy === null) {
-    if (/^(1|true|yes|on)$/i.test((env.LOKI_ENTERPRISE ?? "").trim())) { process.stderr.write("loki: run not started: this is a company install (LOKI_ENTERPRISE) and the Hub did not say which model endpoints code may be sent to\n"); return 3; }
-    process.stderr.write("loki: the Hub did not answer, or refused this token, so an admin's spend cap and endpoint list were not checked\n");
-  }
-  if (policy?.hosts) {
-    const { modelEndpoint } = await import("../runner/providers.ts"), refused = ce.endpointRefusal(modelEndpoint(o.provider ?? "claude", env), env);
-    if (refused !== null) { process.stderr.write(`loki: run not started: ${refused}\n`); return 3; }
-  }
+  const { hub, refused } = await holdToEndpoints(repoDir, env, o);
+  if (refused !== null) { process.stderr.write(`loki: run not started: ${refused}\n`); return 3; }
   if (hub.stop !== null) { process.stderr.write(`loki: run not started: ${hub.stop}\n`); return 3; }
   for (const w of hub.warnings) process.stderr.write(`loki: ${w}\n`);
   if (hub.left !== null) lowerCap(cap, hub.left);
   return null;
+}
+/** Asks the Hub which model endpoints this repository's organisation sends code to, keeps the answer, and holds this process and all it starts to it. `refused`
+ *  is one line saying why the model of `o.provider` may not be used, or null. A run's start, `loki verify-pr` and `loki issues run` all ask here before
+ *  their first model call; Loki's own loop, like every session, is then held by engine10/session.ts launchSession. */
+export async function holdToEndpoints(repoDir: string, env: NodeJS.ProcessEnv = process.env, o: StartOpts = {}): Promise<{ hub: HubSaid; refused: string | null }> {
+  const ce = await import("../util/company_endpoints.ts");
+  const { githubRepoFromUrl, readOriginUrl } = await import("../util/engine_origin.ts");
+  const repo = githubRepoFromUrl(readOriginUrl(repoDir)) ?? "";
+  const hub = await askHub(repoDir, repo, env, o);
+  if (hub.policy !== null) { try { ce.keepPolicy(repo, hub.policy, env); } catch { /* this command is held to it; the next one asks again */ } }
+  const policy = hub.policy ?? (hub.answered ? null : ce.keptPolicy(repo, env));
+  ce.setPolicy(env, policy);
+  if (hub.policy === null && policy?.hosts) process.stderr.write(`loki: the Hub did not say which model endpoints ${policy.org} allows, so the list it gave last holds\n`);
+  else if (!hub.answered && hub.named && policy === null) {
+    if (/^(1|true|yes|on)$/i.test((env.LOKI_ENTERPRISE ?? "").trim())) return { hub, refused: "this is a company install (LOKI_ENTERPRISE) and the Hub did not say which model endpoints code may be sent to" };
+    process.stderr.write("loki: the Hub did not answer, or refused this token, so an admin's spend cap and endpoint list were not checked\n");
+  }
+  if (!policy?.hosts) return { hub, refused: null };
+  const { modelEndpoint } = await import("../runner/providers.ts");
+  return { hub, refused: ce.endpointRefusal(modelEndpoint(o.provider ?? "claude", env), env) };
 }
 /** Whether a Hub said what it knows. 404: an older one has no such route, so there is no list. Any refusal (a token that ended, or one with no right to ask) says
  *  nothing about the list, and must not open what an admin closed. */

@@ -247,7 +247,7 @@ unset _rp_next _rp_a _rp_name
 # env before ANY engine/route decision, so engine10, the Bun start command and the legacy
 # loop all see the same thing. With --provider opencode every id (openrouter/<vendor>/<model>
 # included) is opencode's own provider/model and sets LOKI_OPENCODE_MODEL; with an agent reached
-# through the Agent Client Protocol it is that agent's id and sets LOKI_ACP_MODEL. For claude, route specs
+# through the Agent Client Protocol, or Loki's own loop, it is that agent's id and sets LOKI_ACP_MODEL. For claude, route specs
 # (openrouter|ollama|lmstudio|llamacpp|vllm|custom/<id>) set LOKI_MODEL_ROUTE; tier names and
 # Claude aliases become --session-model; any other id sets LOKI_MODEL_OVERRIDE.
 case "${1:-}" in
@@ -270,7 +270,7 @@ case "${1:-}" in
             if [ -n "$_lm_model" ]; then
                 [ -n "$_lm_prov" ] || _lm_prov="${LOKI_PROVIDER:-claude}"
                 if [ "$_lm_prov" = "opencode" ]; then export LOKI_OPENCODE_MODEL="$_lm_model"
-                elif loki_is_protocol_provider "$_lm_prov"; then export LOKI_ACP_MODEL="$_lm_model"
+                elif loki_is_image_provider "$_lm_prov"; then export LOKI_ACP_MODEL="$_lm_model"
                 else
                     case "$_lm_model" in
                         openrouter/*|ollama/*|lmstudio/*|llamacpp/*|vllm/*|custom/*) export LOKI_MODEL_ROUTE="$_lm_model" ;;

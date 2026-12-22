@@ -1,6 +1,6 @@
 // Provider invocation module. Port of providers/loader.sh + the per-provider
 // shell configs (claude.sh, opencode.sh), plus the agents reached through the Agent
-// Client Protocol (runner/provider_acp.ts), which have no shell config.
+// Client Protocol (runner/provider_acp.ts) and Loki's own loop (runner/agent_loop.ts), which have no shell config.
 //
 // Bash sources (the single source of truth -- keep references current when
 // the shell side changes):
@@ -67,6 +67,7 @@ import { agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
 import { opencodeAdapter } from "./provider_opencode.ts";
 import { agentAccess, PROTOCOL_AGENTS, protocolAdapter } from "./provider_acp.ts";
+import { loopAdapter } from "./agent_loop.ts";
 import { AGENT_SEEN_ENV, type AgentSeen, type PinState } from "../supply/supply_guard.ts";
 import { LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
@@ -131,6 +132,8 @@ export async function resolveAdapter(name: ProviderName): Promise<AgentAdapter> 
     case "codex":
     case "gemini":
       return protocolAdapter(PROTOCOL_AGENTS[name]);
+    case "loki":
+      return loopAdapter();
     default: {
       // Defensive: TS exhaustiveness should make this unreachable, but a
       // bad cast at the call site (e.g. user-supplied name) lands here.

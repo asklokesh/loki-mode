@@ -18,7 +18,7 @@
 // `migrate` holds a command for FOLD ("loki status") and a sentence for REMOVED
 // ("Use: loki status").
 
-import { PROTOCOL_PROVIDERS, VALID_PROVIDERS } from "../runner/types"; // no .ts: the Hub page reads this file too, and its compiler refuses the ending
+import { IMAGE_PROVIDERS, VALID_PROVIDERS } from "../runner/types"; // no .ts: the Hub page reads this file too, and its compiler refuses the ending
 
 export type CmdClass = "KEEP" | "HIDE" | "FOLD" | "REMOVED";
 export type DynKind = "providers" | "models" | "branches" | "runs" | "issues" | "workspaces";
@@ -541,6 +541,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("The model's login is held by a proxy outside the session where it is a header, and the statement says where it was", "loki start; model_login in the receipt's ran_under", NO_EVIDENCE),
   feat("Codex builds a run in a container, through the Agent Client Protocol, with the same checks and record", "loki start --provider codex", codeOnly("the protocol client passes the conformance cases on a stub agent; Codex itself has not been run")),
   feat("Gemini CLI builds a run in a container, through the Agent Client Protocol, with the same checks and record", "loki start --provider gemini", codeOnly("the protocol client passes the conformance cases on a stub agent; Gemini CLI itself has not been run")),
+  feat("Loki's own loop builds a run on any model behind an OpenAI-style or Anthropic-style API, your own server included, in a container and with no agent program installed", "loki start --provider loki --model <id>", codeOnly("shown on a stand-in model only; its conformance cases have not been run, and no run on a real model has been finished")),
+  feat("Reading a pull request's comments and sorting issues before a run are held to the model endpoints an organisation allows, as a run is", "loki verify-pr respond (loki address); loki issues run --triage", codeOnly("Tested with a made-up organisation. No company has used it yet.")),
   feat("What the Loki verify check would have said about the last merged pull requests of a repository: its wrong-hold rate and its NOT PROVEN rate", "loki verify-pr --history N", codeOnly("Tested on three made-up pull requests. No repository's history has been replayed yet.")),
   feat("On a new machine each step says how long it has been since the install, and the first run that gives a label says the total", "loki doctor, loki tour --live, loki start", codeOnly("Tested with a made-up clock. No person has been timed on a fresh machine yet.")),
   feat("A change to code that refuses or rewrites hostile input is proved by running hostile inputs through it, each also in split and mixed-case shapes; a reviewer can add inputs", "loki start", codeOnly("Tested on a made-up filter with the fault four reviews missed. No real run has used it, and how often it finds something is not measured.")),
@@ -613,7 +615,7 @@ export const FEATURES: readonly FeatureSpec[] = [
  *  docs/environment-variables.md is generated from this list (bun loki-ts/scripts/gen-command-lists.ts settings), and tests/min/cli-entrypoints.sh
  *  fails when the page differs, when a name here is read by no code, or when the count of names the code reads moves without this list being looked at. */
 export const SETTINGS: readonly SettingSpec[] = [
-  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode", ...PROTOCOL_PROVIDERS], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. opencode, codex and gemini are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
+  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode", ...IMAGE_PROVIDERS], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. loki is Loki's own loop, on any model behind an API. opencode, codex, gemini and loki are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
   { name: "LOKI_SESSION_MODEL", flag: "--session-model", type: "enum", values: ["small", "medium", "high"], unset: "medium: a Claude run uses Sonnet", desc: "Pin every session to one tier; each provider supplies its own latest model in that class.", group: "models" },
   { name: "LOKI_PRD_FILE", type: "path", unset: "no file", desc: "Path to a spec file, in place of the argument to loki start.", group: "run" },
   { name: "LOKI_NO_RESUME", flag: "--fresh", type: "bool", unset: "a stopped run goes on from where it stopped", desc: "Set to 1 to start a new run instead.", group: "run" },
@@ -643,7 +645,8 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_MODEL_ROUTE", type: "string", unset: "the Claude models", desc: "Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom.", group: "models" },
   { name: "LOKI_MODEL_BASE_URL", type: "string", unset: "none", desc: "The base URL a custom route needs.", group: "models" },
   { name: "LOKI_MODEL_OVERRIDE", type: "string", unset: "the provider's own choice", desc: "Use this model for every session. A route such as ollama/qwen3-coder works too.", group: "models" },
-  { name: "LOKI_ACP_MODEL", flag: "--model", type: "string", unset: "the first model the catalog lists for that agent", desc: "The model id passed to an agent reached through the Agent Client Protocol (docs/coding-agents.md).", group: "models" },
+  { name: "LOKI_ACP_MODEL", flag: "--model", type: "string", unset: "the first model the catalog lists for that agent", desc: "The model id for codex, gemini and Loki's own loop, for example openrouter/deepseek/deepseek-v3.2 (docs/coding-agents.md).", group: "models" },
+  { name: "OPENAI_BASE_URL", type: "string", unset: "OpenAI's own address", desc: "Your own model server, with its /v1, for --provider loki and codex. A model id that names no provider goes there; its key, if it has one, is OPENAI_API_KEY.", group: "models" },
   { name: "LOKI_OPENCODE_MODEL", flag: "--model", type: "string", unset: "opencode's own choice", desc: "The model id passed to opencode, for example openrouter/deepseek/deepseek-v3.2.", group: "models" },
   { name: "LOKI_ALLOW_AGENT_GITHUB_TOKEN", type: "bool", unset: "off: the GitHub tokens in your environment are withheld from the agent", desc: "Set to 1 to give the agent those tokens.", group: "safety" },
   { name: "LOKI_ENTERPRISE", type: "bool", unset: "off", desc: "Set to true for a company install: usage reports turn off (docs/PRIVACY.md), and a run does not start when the Hub it names cannot say which model endpoints are allowed (docs/network-security.md).", group: "safety" },
@@ -713,9 +716,10 @@ const TOPICS: Record<string, string> = {
   providers: `Providers
 
 Supported providers: claude (Claude Code CLI, or an Anthropic API key through
-the Agent SDK), opencode (any model, including OpenRouter), and codex and gemini
-(in a container, through the Agent Client Protocol). No run of any but claude has
-been finished and priced here yet. docs/coding-agents.md says what each one needs.
+the Agent SDK), opencode (any model, including OpenRouter), codex and gemini
+(in a container, through the Agent Client Protocol), and loki (Loki's own loop,
+any model behind an API, in a container). No run of any but claude has been
+finished and priced here yet. docs/coding-agents.md says what each one needs.
   loki provider list           Providers and install status
   loki provider set opencode   Switch provider (${[...VALID_PROVIDERS].join(", ")})`,
   "exit-codes": `Exit codes
