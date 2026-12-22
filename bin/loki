@@ -45,7 +45,8 @@ _loki_runner_hand_over() {
     for n in $(compgen -e); do
         case "$n" in
             PATH|HOME|PWD|OLDPWD|SHLVL) continue ;;
-            *TOKEN*|*SECRET*|*PASS*|*KEY*|*CREDENTIAL*|*AUTH*|*COOKIE*|*DSN*|*WEBHOOK*|LOKI_CONTROL_DB) unset "$n" 2>/dev/null || true; continue ;;
+            *TOKEN*|*SECRET*|*PASS*|*KEY*|*CREDENTIAL*|*AUTH*|*COOKIE*|*DSN*|*WEBHOOK*|*HEADERS*|PAT|PAT_*|*_PAT|*_PAT_*|*_PWD|AWS_*|AZURE_*|LOKI_CONTROL_DB) unset "$n" 2>/dev/null || true; continue ;;
+            *[Tt]oken*|*[Ss]ecret*|*[Pp]ass*|*[Kk]ey*|*[Cc]redential*|*[Aa]uth*|*_pat|*_pwd|aws_*|azure_*) unset "$n" 2>/dev/null || true; continue ;;
         esac
         case "${!n}" in *://*@*) unset "$n" 2>/dev/null || true ;; esac
     done

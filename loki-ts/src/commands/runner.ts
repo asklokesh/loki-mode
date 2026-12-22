@@ -116,7 +116,9 @@ async function runOfIssue(issue: IssueRef, repoDir: string, env: NodeJS.ProcessE
   const found = homes.flatMap((h) => list(join(h, ".loki", "runs")).filter((id) => /^e10-/.test(id)).map((runId) => ({ repoDir: h, runId })));
   for (const f of found.sort((a, b) => (a.runId < b.runId ? 1 : -1))) {
     const dir = join(f.repoDir, ".loki", "runs", f.runId), i = runIssue(dir);
-    if (i && `${i.repo.toLowerCase()}#${i.number}` === issue.ref && (runOwnerAlive(dir) || findInterrupted(f.repoDir, f.runId, true) || await onRunner([dir], env))) return f;
+    if (!i || `${i.repo.toLowerCase()}#${i.number}` !== issue.ref) continue;
+    if (runOwnerAlive(dir) || findInterrupted(f.repoDir, f.runId, true) || await onRunner([dir], env)) return f;
+    if (existsSync(join(dir, "receipt.json"))) return null; // a later run of the issue ended with its result: an older one that was stopped is not gone back to
   }
   return null;
 }

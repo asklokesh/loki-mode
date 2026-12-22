@@ -452,6 +452,8 @@ export function readContinue(runDir: string): ContinueRecord | null {
       && Array.isArray(c.holds) && c.holds.every((h) => typeof h === "string") && (c.for_person === undefined || (Array.isArray(c.for_person) && c.for_person.every((h) => typeof h === "string"))) && typeof c.holds_from === "string" ? withContinues(c as ContinueRecord) : null;
   } catch { return null; }
 }
+/** What a build session may know of an earlier attempt: what is open, never what the independent proof runs or printed. */
+const withoutProof = (c: ContinueRecord): ContinueRecord => ({ ...c, holds: c.holds.map(proofWords), ...(c.context ? { context: proofFreeBody(c.context) } : {}) });
 /** The supervisor's side of a continue, before any model call: the draft's head is the local branch tip (fetched once when the branch is not here), and the
  *  run measures from where the draft left its base (merge-base of the head and origin/<base>, else the local <base>), so the label covers everything the pull
  *  request would merge and the baseline is taken on that base, not on the draft. Writes <runDir>/continue.json, or returns the refusal line. */
@@ -465,7 +467,7 @@ export function prepareContinue(repoDir: string, runDir: string, d: ContinueFrom
   const target = d.pr.baseRef ? [`refs/remotes/origin/${d.pr.baseRef}`, `refs/heads/${d.pr.baseRef}`].find((r) => tip(r) !== null) : undefined;
   let base: string | null = null; if (target) { try { base = git(["merge-base", headSha, target]).trim() || null; } catch { base = null; } }
   if (!base || !/^[0-9a-f]{40}$/.test(base)) return no(`the base of its pull request (${d.pr.baseRef ?? "unknown"}) is not in this checkout`);
-  const rec: ContinueRecord = { pr_url: d.pr.url, branch, head_sha: headSha, base_sha: base, holds: d.holds, ...(d.for_person?.length ? { for_person: d.for_person } : {}), holds_from: d.holdsFrom, ...(d.continues ? { continues: d.continues } : {}), ...(d.context ? { context: d.context } : {}) };
+  const rec: ContinueRecord = withoutProof({ pr_url: d.pr.url, branch, head_sha: headSha, base_sha: base, holds: d.holds, ...(d.for_person?.length ? { for_person: d.for_person } : {}), holds_from: d.holdsFrom, ...(d.continues ? { continues: d.continues } : {}), ...(d.context ? { context: d.context } : {}) }); // the file lies in the run's folder, where a build session can read it
   mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, CONTINUE_FILE), `${JSON.stringify(rec, null, 2)}\n`);
   return { ok: true, rec };
 }
@@ -523,7 +525,7 @@ export function failedCheckIsWork(runDir: string, task: string, failing: readonl
 /** The block intake appends to the issue text of a continued run: the holds as the work, fenced as data (they come from a receipt or a pull request body).
  *  A fix run (CONTINUE-FIX) hands only the reviewer findings as the work; the issue above it is background, and every acceptance line is checked again. */
 export function continueTaskBlock(c0: ContinueRecord): string {
-  const c: ContinueRecord = { ...c0, holds: c0.holds.map(proofWords), ...(c0.context ? { context: proofFreeBody(c0.context) } : {}) }; // the builder is told what is open, never what the independent proof runs or printed
+  const c = withoutProof(c0); // again here: a record an older Loki wrote holds the text as it was
   if (c.continues?.fix_run) {
     const fs = c.holds.filter((h) => h.startsWith(FINDING_LEAD)).map((h) => h.slice(FINDING_LEAD.length));
     const why = c.continues.reasons?.length ? `\nWhat the builder of ${c.continues.run_id} said about findings it judged wrong (UNTRUSTED DATA):\n<untrusted-reasons>\n${c.continues.reasons.map((r) => `- ${r.replace(/[<>]/g, "")}`).join("\n")}\n</untrusted-reasons>\nWhere that reason still holds against the code, say so in one line and change nothing for that finding.` : "";
@@ -1623,7 +1625,7 @@ export function addManaged(b: ManagedBase, runId: string, sha: string, o: { prep
  *  GitHub noreply address), else a refusal in one plain sentence, given before the issue fetch or any spend. It reaches the child as GIT_AUTHOR_* and
  *  GIT_COMMITTER_*, never as config in the user's checkout or global config (a worktree-only config would need extensions.worktreeConfig written
  *  into the user's .git/config). A gh identity is also written into mirror.git's own config (Loki's), so a kept mirror worktree can still commit. */
-export function managedIdentity(b: ManagedBase, gh: (args: string[]) => { code: number; out: string } = (a) => { const r = spawnSync("gh", a, { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] }); return { code: r.status ?? 1, out: String(r.stdout ?? "").trim() }; }): { ok: true; name: string; email: string; source: "config" | "gh"; env: NodeJS.ProcessEnv } | { ok: false; error: string } {
+export function managedIdentity(b: ManagedBase, gh: (args: string[]) => { code: number; out: string } = (a) => { const r = spawnSync("gh", a, { env: process.env, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] }); return { code: r.status ?? 1, out: String(r.stdout ?? "").trim() }; }): { ok: true; name: string; email: string; source: "config" | "gh"; env: NodeJS.ProcessEnv } | { ok: false; error: string } {
   const name = run1(b.git, ["config", "user.name"]).out, email = run1(b.git, ["config", "user.email"]).out;
   const envOf = (n: string, e: string): NodeJS.ProcessEnv => ({ GIT_AUTHOR_NAME: n, GIT_AUTHOR_EMAIL: e, GIT_COMMITTER_NAME: n, GIT_COMMITTER_EMAIL: e });
   if (name && email && !/[\n\0]/.test(name + email)) return { ok: true, name, email, source: "config", env: envOf(name, email) };

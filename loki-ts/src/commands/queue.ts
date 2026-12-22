@@ -527,13 +527,19 @@ export function queueStartArgs(ref: string, pr: boolean): string[] {
   return ["start", ref, pr ? "--pr" : "--no-pr"];
 }
 
-/** Writes what a child reads once and closes this end, so the child sees the end of it. A child that is gone already reads nothing. */
-function handTo(fd: unknown, handed: Record<string, string>): void {
+/** Writes what a child reads once and closes this end, so the child sees the end of it. A child that is gone already reads nothing. The pipe takes 8 KiB at a
+ *  time on macOS and says EAGAIN when it is full, so the rest is written as the child reads. */
+export async function handTo(fd: unknown, handed: Record<string, string>, gone: () => boolean): Promise<void> {
   if (typeof fd !== "number") return;
   const all = Buffer.from(JSON.stringify(handed));
-  try {
-    for (let at = 0; at < all.length;) at += writeSync(fd, all, at);
-  } catch { /* the child ended before it read them; its own exit says why */ }
+  for (let at = 0; at < all.length;) {
+    try {
+      at += writeSync(fd, all, at);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EAGAIN" || gone()) break; // the child ended before it read them; its own exit says why
+      await Bun.sleep(5);
+    }
+  }
   try { closeSync(fd); } catch { /* closed with the child */ }
 }
 export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_ROOT, "bin", "loki")): QueueDeps["runner"] {
@@ -547,7 +553,7 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
     // running; without a signal (loki queue run on the file queue, loki issues run) the spawn is as before.
     const { open, handed } = opts.signal ? splitForHandOver(env) : { open: env, handed: {} }, over = Object.keys(handed).length > 0; // #955: a session of the run could read what the run was started with, so its secrets come over a pipe
     const proc = Bun.spawn(argv, { stdio: ["ignore", "pipe", "pipe", over ? "pipe" : "ignore"], env: over ? { ...open, [HANDED_FD_ENV]: "3" } : open, ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(opts.signal ? { detached: true } : {}) });
-    if (over) handTo(proc.stdio[3], handed);
+    if (over) void handTo(proc.stdio[3], handed, () => proc.exitCode !== null || proc.signalCode !== null);
     opts.started?.(proc.pid);
     // review 2 item 3: the group gets SIGTERM, then SIGKILL after a grace (LOKI_QUEUE_KILL_GRACE_SEC, default 20 s); after the SIGKILL the runner
     // stops waiting on the pipes (a process that left the group, or holds them in another session, cannot keep the worker), and the item timeout

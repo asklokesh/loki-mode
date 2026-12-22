@@ -441,11 +441,12 @@ export function recoverSessionWork(cfg: SessionRunnerConfig, run: { repoDir: str
   if (r.recovered.length > 0) cfg.emit?.("work.recovered", stage, { session_id: sessionId, files: r.recovered.reduce((n, x) => n + x.files, 0), stashes: r.recovered.map((x) => x.sha), from: "stash", when: `session ${when}` });
   if (r.kept.length > 0) cfg.emit?.("work.kept", stage, { session_id: sessionId, stashes: r.kept.map((x) => ({ ref: x.sha, reason: x.reason })) });
 }
-/** What a session of BLIND_STAGES left behind, put with the run's withheld files: its reply, its brief, the commands it ran, and, once it is over for good, the
- *  agent's own transcript of it. The proof session's transcript goes later (stages/implement.ts thinProof, stages/prove.ts): that session is resumed. */
-function keepAway(opts: SessionRunOptions, runDir: string | null, log: string, over: boolean): void {
+/** What a session of BLIND_STAGES left behind, put with the run's withheld files: its reply, its brief, the commands it ran, and the agent's own
+ *  transcript of it, however the session ended (one that ended in an error may have written tests that are used). A proof session's transcript goes later
+ *  (stages/implement.ts thinProof, stages/prove.ts): that session is resumed. */
+export function keepAway(opts: Pick<SessionRunOptions, "stage" | "iterationId" | "cwd">, runDir: string | null, log: string): void {
   const cwd = opts.cwd ?? process.cwd(), left = [log, join(dirname(log), `iteration-${opts.iterationId}.brief`), runningFilePath(cwd, opts.iterationId)];
-  if (over && opts.stage === "wall") left.push(...transcriptsOf(readSessionId(cwd, opts.iterationId)));
+  if (opts.stage === "wall") left.push(...transcriptsOf(readSessionId(cwd, opts.iterationId)));
   try {
     if (runDir === null) throw new Error("no run folder");
     setAside(left, withheldPath(runDir, join("sessions", opts.iterationId)));
@@ -569,7 +570,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
             session_id: sessionId, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(containerRefused.get(child)?.length ? { network_refused: containerRefused.get(child) } : {}), ...((hit) => (hit.length > 0 ? { bounds_hit: hit } : {}))(boundsHit(env[BOUNDS_LOG_ENV])), ...(authCause !== null ? { provider_error: authCause } : {}), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
           });
           const longest = longestCommands(ranNow, readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands); if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest.map(said) });
-          if (blind) keepAway(opts, fenceRunDir, log, code === 0 && !killed);
+          if (blind) keepAway(opts, fenceRunDir, log);
           const psid = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId), ran = sessionEffortFor(opts).effort; if (psid && ran) rememberSessionEffort(psid, ran); // ER-05: what the next resume of this session must keep
           recordCost(cfg, opts, killed ? "killed" : code === 0 ? "completed" : "failed", durationS, stdout + logText);
           untrack();

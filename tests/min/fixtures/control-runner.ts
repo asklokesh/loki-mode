@@ -117,7 +117,7 @@ async function world(name: string, extra: Record<string, string> = {}, hubEnv: R
   const dir = join(T, name), work = join(dir, "work"), mark = join(dir, "mark"), log = join(dir, "runner.log");
   mkdirSync(work, { recursive: true });
   const h = await hub(join(dir, "hub"), hubEnv);
-  const env = { LOKI_CONTROL_URL: h.url, LOKI_CONTROL_TOKEN: TOKEN, LOKI_E10_INVOKER: "cli", LOKI_CLAUDE_CLI: join(BIN, "claude"), PATH: `${BIN}:${FIX}/bin:${process.env.PATH}`, LOKI_E10_NO_FETCH: "1", LOKI_NONINTERACTIVE: "1", LOKI_QUEUE_POLL_SEC: "0.3", LOKI_CONTROL: "1", RW_MARK: mark, RW_ENV_LOG: join(dir, "env.log"), LOKI_RUNNER_NAME: `runner-${name}`, VERCEL_TOKEN: "deploy-canary", KUBECONFIG: "/deploy/canary", ...extra };
+  const env = { LOKI_CONTROL_URL: h.url, LOKI_CONTROL_TOKEN: TOKEN, RW_GH_PAT: "pat-of-the-leg", LOKI_E10_INVOKER: "cli", LOKI_CLAUDE_CLI: join(BIN, "claude"), PATH: `${BIN}:${FIX}/bin:${process.env.PATH}`, LOKI_E10_NO_FETCH: "1", LOKI_NONINTERACTIVE: "1", LOKI_QUEUE_POLL_SEC: "0.3", LOKI_CONTROL: "1", RW_MARK: mark, RW_ENV_LOG: join(dir, "env.log"), LOKI_RUNNER_NAME: `runner-${name}`, VERCEL_TOKEN: "deploy-canary", KUBECONFIG: "/deploy/canary", ...extra };
   return { h, dir, env, log, mark, start: () => loki(["runner", "start", "--no-pr"], work, env, log) };
 }
 const brief = (goal: string): Record<string, unknown> => ({ target: goal, repo: "acme/calc" });
@@ -181,7 +181,7 @@ const legs: Record<string, () => Promise<void>> = {
     const q = await w.h.api("POST", "/v1/start", brief(GOAL));
     eq([q.status, q.body.state], [200, "queued"], "the goal is queued");
     await working(w);
-    eq([showing(first.pid!, TOKEN), showing(first.pid!, "LOKI_CONTROL_TOKEN=")], [[], []], "processes that show the Hub's token, or the run's, to a session");
+    eq([showing(first.pid!, TOKEN), showing(first.pid!, "LOKI_CONTROL_TOKEN="), showing(first.pid!, "RW_GH_PAT=")], [[], [], []], "processes that show the Hub's token, the run's or another login to a session");
     killTree(first.pid!);
     const before = (await runs(w.h))[0]; await wait(500);
     writeFileSync(`${w.mark}.go`, "");

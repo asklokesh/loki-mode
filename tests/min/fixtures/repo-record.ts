@@ -451,6 +451,14 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const over = await work.takeOver(join(T, "k15runner"), work.resumeOf({ ref: sent[0].ref, request: sent[0].request }), env, env.LOKI_CONTROL_TOKEN); yes("cwd" in over, `taken over: ${JSON.stringify(over)}`);
     const there = join(over.cwd, ".loki", "runs", id); eq([g(over.cwd, "branch", "--show-current"), readFileSync(wh.withheldFile(there, "loki-proof.sh"), "utf8"), existsSync(join(there, "loki-proof.sh")), wh.withheldAt(there) !== wh.withheldAt(rd)], [`loki/${id}`, PROOF, false, true], "the runner's copy");
     eq(take(over.cwd, o, 15, id).kind, "claimed", "the runner goes on under the same claim"); eq(ir.readClaimRef(15, ir.claimSh(D, o)).handed, undefined, "and it is the runner's own now");
+    // a later run of issue 16 ended with its result: the older one that was stopped is not handed over (planted defect: runOfIssue without the receipt.json line)
+    const F = cloneOf(o, "k15f"), old = runDirOf(F, "e10-20261220T000000Z-d16a"), done = runDirOf(F, "e10-20261221T000000Z-d16b");
+    for (const d of [old, done]) writeFileSync(join(d, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 16, title: "Count votes", body: "b" }));
+    const stopped = new EventLog(join(old, "events.jsonl"), "e10-20261220T000000Z-d16a"); stopped.append("run.started", null, { issue_ref: "acme/fixture#16", provider: "claude", model: "m" }); stopped.append("stage.completed", "intake", { task: "Count votes", source: "issue", base_sha: b0 });
+    stopped.append("run.completed", null, { verdict: "FAILED", cancelled: true, signal: "request", outcome: "CANCELLED", pr_url: null, not_proven: [], cost_usd: null, wall_s: 1 });
+    writeFileSync(join(done, "receipt.json"), "{}");
+    process.stdout.write = (() => true) as never; try { rc = await giveRun(["acme/fixture#16"], env, F, hub); } finally { process.stdout.write = write; }
+    eq([rc, sent.length, sent[1]?.ref], [0, 2, "acme/fixture#16"], "the issue goes to the runner, not its older stopped run");
   });
   await leg("K9 every merge Loki makes passes the head it checked (gh --match-head-commit, so a moved head is refused by the server)", () => {
     const src = readFileSync(join(ROOT, "autonomy/loki"), "utf8"), calls = src.split("\n").filter((l) => /gh pr [m]erge /.test(l) && !/^\s*(#|echo)/.test(l.trim()) && !l.includes('echo "'));
