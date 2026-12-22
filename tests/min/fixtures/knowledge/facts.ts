@@ -372,11 +372,14 @@ await leg("host: hostKind names github.com, GitHub Enterprise Server, gitlab, bi
 {
   const fake = (url: string, push: number | null, gh: { code: number | null; out: string } | null) => async (cmd: string, args: string[]) =>
     cmd === "git" && args[0] === "config" ? { code: url ? 0 : 1, out: url } : cmd === "git" ? { code: push, out: "" } : gh ?? { code: 1, out: "" };
-  const none = await RG.probeRungs(TMP, {}, fake("", 0, null)), gl = await RG.probeRungs(TMP, {}, fake("git@gitlab.com:g/r.git", 0, null));
+  const none = await RG.probeRungs(TMP, {}, fake("", 0, null)), bb = await RG.probeRungs(TMP, {}, fake("git@bitbucket.org:g/r.git", 0, null));
+  const gl = await RG.probeRungs(TMP, {}, fake("git@gitlab.com:g/r.git", 0, null), 8000, async () => null), glNo = await RG.probeRungs(TMP, {}, fake("git@gitlab.com:g/r.git", 0, null), 8000, async () => ({ stop: true, say: "GitLab refused the key in LOKI_GITLAB_TOKEN" }));
   const ghOk = await RG.probeRungs(TMP, {}, fake("https://github.com/o/r.git", 0, { code: 0, out: "true\n" })), ghNo = await RG.probeRungs(TMP, {}, fake("https://github.com/o/r.git", 128, { code: 4, out: "" }));
-  await leg("rungs: no remote is L0 with a reason, gitlab is L1 with the not-used line, github with gh is L2 with no line, a refused push and no gh is L0 with both reasons; rungsOf reads the record (plant: probeRungs reports L2 when gh fails)", () => {
+  await leg("rungs: no remote is L0 with a reason, a host Loki has no way in for is L1 with the not-used line and no word of a push, gitlab with a key is L2 and its line names the host and the merge request, with a refused key L0 with that reason, github with gh is L2 with no line, a refused push and no gh is L0 with both reasons; rungsOf reads the record (plant: probeRungs reports L2 when gh fails)", () => {
     eq([none.level, none.not_reached.map((x: { rung: string }) => x.rung)], [0, ["L1", "L2"]], "none");
-    eq([gl.level, gl.host], [1, "gitlab"], "gitlab"); ok(/pull request features are not used on this host/.test(RG.rungsStartLine(gl) ?? ""), "gitlab line");
+    eq([bb.level, bb.host], [1, "bitbucket"], "bitbucket"); ok(/pull request features are not used on this host.*the work stays on a local branch\.$/.test(RG.rungsStartLine(bb) ?? ""), "bitbucket line");
+    eq([gl.level, RG.rungsStartLine(gl)], [2, "loki: this repository is on GitLab (gitlab.com): the work is pushed there as a branch and opened as a merge request."], "gitlab line");
+    ok(glNo.level === 0 && /GitLab refused the key in LOKI_GITLAB_TOKEN/.test(RG.rungsStartLine(glNo) ?? "") && !/not used/.test(RG.rungsStartLine(glNo) ?? ""), "gitlab refused");
     eq([ghOk.level, ghOk.reached, RG.rungsStartLine(ghOk)], [2, ["L0", "L1", "L2"], null], "github");
     eq([ghNo.level, ghNo.not_reached.length, RG.rungsOf(ghNo), RG.rungsOf(ghOk), RG.rungsOf(null)], [0, 2, 0, 2, 0], "refused");
   });

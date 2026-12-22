@@ -5,7 +5,7 @@
 // stream, its checks, its result lines and the piece of work; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ackWork, continueRun, deleteRun, doAction, getDecisions, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, stopRun, unackWork, type AppRef, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, tabOf, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, tabOf, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, holdCause, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { labelClass, labelText } from "../lib/pages";
 import { applyUndo, planUndo } from "../lib/ship";
@@ -26,6 +26,7 @@ import { Safety } from "./Safety";
 import { Loading, PartOfGoal, Said } from "./Shell";
 import { DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
 import { PausedPlaces } from "./PausedPlaces";
+import { RunCost } from "./RunCost";
 import { RepoDoor } from "./AppDoor";
 import { CopyCommand } from "./CheckItems";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
@@ -350,7 +351,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
                     <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : promise ? <><b>{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"} promised before the build.</b> {PROMISE_NOT_PROVED}</> : promiseNone ? `No promise list was written: ${promiseNone}.` : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
                   <div className="card"><h3>Spend so far</h3>
                     {(() => { const live = liveSpend(events); return live ? <p className="plain"><b>{live.now}</b>{live.quote ? ` ${live.quote}` : ""}{earlierRange(work, r.run_id)}</p>
-                      : <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "Not measured."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p>; })()}</div>
+                      : <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "Not measured."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p>; })()}<RunCost source={r.source_id} run={r.run_id} /></div>
                 </div>
               </div>
             )}
@@ -363,7 +364,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
             {odd && odd.kind !== "paused" ? <div className={`card ${odd.kind === "edited" ? "lead bad" : ""}`} role={odd.kind === "edited" ? "alert" : "status"}>{odd.kind === "edited" ? <h3>Do not merge</h3> : null}<p className="plain">{odd.say}</p></div> : null}
             {distrusted ? <div className="card lead bad" role="alert"><h3>Marked as not trusted</h3><p className="plain">A person marked this attempt as not trusted, so it is not offered for merging.</p></div> : null}
             <MainCard distrusted={distrusted} r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} prFirst={prFirst} />
-            {d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={prFirst} /> : null}
+            {d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
             <PreviewCard previews={previews} />
             {r.ended_at && r.origin_repo && !edited && !distrusted ? <RepoDoor repo={r.origin_repo} quiet notThis /> : null}
             {!edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
@@ -630,6 +631,7 @@ function DetailsFold({ app, r, d, work, lines, edited, rounds, events, eventsCut
       <summary><h3 style={{ display: "inline" }}>Details</h3></summary>
       <dl className="kv" style={{ marginTop: 12 }}>
         <dt>Built by</dt><dd>{builtBy(r)}</dd>
+        {modelsLine(events) ? <><dt>Models</dt><dd>{modelsLine(events)}.</dd></> : null}
         {ro ? <><dt>Runner</dt><dd>{ro.href ? <a href={ro.href}>{ro.name}</a> : ro.name}, {ro.detail}; started by {ro.by}</dd></> : null}
         <dt>Run</dt><dd className="mono">{r.run_id}</dd>
         {app?.folder ? <><dt>Folder</dt><dd className="mono clip">{app.folder}</dd></> : null}
@@ -714,12 +716,13 @@ function Cost({ r, d, folded, events, cut, running }: { r: RunRow; d: RunDetail 
         <p className="sub" style={{ marginTop: 10 }}>
           {c && c.proof !== null ? `The proof session cost ${usd(c.proof)}; it runs inside Build. ` : ""}
           {c && c.other !== null && !cut ? `${usd(c.other)} of the total is not carried by any stage's cost record. ` : ""}
-          {`${running ? "Spent so far" : "Total"} ${money(r) === "unpriced" ? "has no dollar price" : money(r)}${r.model ? ` on ${r.model}` : ""}.`}{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}
+          {`${running ? "Spent so far" : "Total"} ${money(r) === "unpriced" ? "has no dollar price" : money(r)}${r.model ? ` on ${r.model}` : ""}${modelsLine(events) ? `. ${modelsLine(events)}` : ""}.`}{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}
           {!c ? " Cost per stage is read from the run's events, which have not loaded." : cut ? " This run has more events than the page reads, so the stage costs may be incomplete." : ""}
         </p>
         {(() => { const sp = [...(events ?? [])].reverse().find((e) => e.type === "stage.completed" && e.stage === "implement")?.data?.["cost_split"] as { phases?: { phase: string; sessions: number; usd: number | null }[] } | undefined; // IMPLEMENT-COST: Build split by why each session ran
           return sp?.phases?.length ? <p className="sub">Build by phase: {sp.phases.map((p) => `${p.phase.replace(/_/g, " ")} ${p.usd !== null ? usd(p.usd) : "not measured"} (${p.sessions})`).join("; ")}.</p> : null; })()}
       </div>
+      <div className="card"><h3>What the money bought</h3><RunCost source={r.source_id} run={r.run_id} /></div>
       <div className="grid2">
         <div className="card"><h3>{running ? "Spent so far" : "Spent"}</h3><div className="big">{money(r) === "unpriced" ? "No dollar price" : money(r)}</div>
           {unpricedWhy(r) ? <p className="note">{unpricedWhy(r)}</p> : null}

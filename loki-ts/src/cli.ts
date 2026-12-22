@@ -520,19 +520,21 @@ const FILE_VERBS: ReadonlySet<string> = new Set(["proof", "receipt", "verify", "
 async function followRun(argv: readonly string[]): Promise<void> {
   if (argv[0] === "verify") return; // the change in this folder; a run's receipt is asked for as `engine10 verify`
   const [first, ...rest] = argv, args = first === "engine10" || first === "internal" ? rest : argv, verb = args[0] ?? "";
-  const asks = RUN_VERBS.has(verb) || (verb === "runner" && args[1] === "give"); // the run to hand over is where it worked
+  const isRun = (a: string | undefined): boolean => /^e10-[A-Za-z0-9-]+$/.test(a ?? ""), back = args.indexOf("--resume");
+  const goesOn = back >= 0 && ["engine10", "start", "quick"].includes(first ?? "") ? [args[back + 1], args[back - 1]].find(isRun) : undefined; // `loki start --resume <run>`, the command a finished run names when its pull request was not opened; bin/loki passes it on as `engine10 <run> --resume`
+  const asks = RUN_VERBS.has(verb) || goesOn !== undefined || (verb === "runner" && args[1] === "give"); // the run to hand over is where it worked
   if (verb === "app-proof" && ["safety", "accept"].includes(args[1] ?? "")) return; // about this folder's app, not about a run
   if (!asks || args.includes("--help") || args.includes("-h") || args.includes("--audit")) return; // --audit takes a commit range of this checkout, not a run
   const here = process.cwd(), named = process.env["LOKI_DIR"], { resolve } = await import("node:path");
   if (process.env["LOKI_E10_REPO_DIR"] || process.env["LOKI_ISOLATED_WORKTREE"] || (named && resolve(named) !== resolve(here, ".loki"))) return;
-  const { runHome } = await import("./util/repo_record.ts"), at = runHome(here, args.slice(1).find((a) => /^e10-[A-Za-z0-9-]+$/.test(a)));
+  const { runHome } = await import("./util/repo_record.ts"), at = runHome(here, goesOn ?? args.slice(1).find(isRun));
   if (!at) return;
   process.env["LOKI_DIR"] = at.loki;
   if (!at.dir || FILE_VERBS.has(verb)) return;
   process.env["LOKI_FOLLOWED_FROM"] = here; // the folder the person typed in: `loki stop` marks that folder's open program, not the run's worktree
   process.chdir(at.dir);
   process.env["PWD"] = at.dir;
-  if (verb === "answer" || verb === "resume") Object.assign(process.env, { LOKI_ISOLATED_WORKTREE: at.dir, LOKI_KEEP_RUN_BRANCH: "1" }); // the run goes on in its own worktree, never in one more
+  if (goesOn || verb === "answer" || verb === "resume") Object.assign(process.env, { LOKI_ISOLATED_WORKTREE: at.dir, LOKI_KEEP_RUN_BRANCH: "1" }); // the run goes on in its own worktree, never in one more
 }
 const ownsStop = (): boolean => (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] === true;
 process.on("SIGINT", () => { if (!ownsStop()) process.exit(130); });

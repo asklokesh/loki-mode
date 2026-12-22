@@ -10,6 +10,7 @@ import { Access, PeopleLimits } from "./Org";
 import { Real } from "./Real";
 import { Runners } from "./Runners";
 import { EmptyState, Loading, Said, Say } from "./Shell";
+import { StandIns } from "./StandIns";
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
@@ -142,6 +143,7 @@ function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
       <p className="plain">Runners report here when they work. <a href="#settings/runners">How to add a runner</a></p>
       <div className="card"><h2>Providers</h2>
         {err ? <div className="err">{plainScope(err)}</div> : <ProvidersTable rows={rows} />}
+        <StandIns who={who} />
       </div>
       <SignOut who={who} />
     </>

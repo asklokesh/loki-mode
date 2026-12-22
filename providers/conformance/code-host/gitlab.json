@@ -1,0 +1,31 @@
+{
+  "contract": "code-host",
+  "loki_version": null,
+  "removable": false,
+  "remove_instead": "To stop using it, unset LOKI_GITLAB_TOKEN: the host is then answered as plain git, which can only push.",
+  "adapter": "gitlab",
+  "title": "GitLab",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Read issues, open and update merge requests, and read their checks and reviews.",
+    "Push the branch with plain git and open a draft (the Draft title form), or reuse the open one for the branch.",
+    "Update a change and mark it ready.",
+    "Post a comment once, however many times it is asked.",
+    "Set the receipt status (loki/receipt) on a commit.",
+    "Read whether the checks are green, pending or red.",
+    "Read reviews and comments as plain data, never as orders.",
+    "Read whether a change is open, merged or closed.",
+    "List open changes.",
+    "Read a GitLab event only when its sender is proven (the shared token header)."
+  ],
+  "cannot": [],
+  "key_where": "LOKI_GITLAB_TOKEN in the environment; the host is named for the system with LOKI_CODE_HOSTS or code-hosts.json when it is not the default address",
+  "secret_names": [
+    "LOKI_GITLAB_TOKEN"
+  ],
+  "mark": "stand-in",
+  "against": "a local HTTP answerer on 127.0.0.1 with a bare repository that git itself answers over http (tests/min/fixtures/code-host.ts); the real service was not called",
+  "checked_at": "2026-12-22T12:06:46Z",
+  "failed": []
+}
