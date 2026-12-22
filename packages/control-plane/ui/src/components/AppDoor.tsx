@@ -1,11 +1,11 @@
-// The door to a running app: Open your app, Put on staging, Put live, Take it back, from the server's repo.door (GET /v1/ship/history). New file: Deploys, a finished
+// The door to a running app: Open your app, Put it in staging, Put it live, Take back staging or live, from the server's repo.door (GET /v1/ship/history). New file: Deploys, a finished
 // run's page and a finished goal all show the same door, and Goals.tsx held a private copy. A put button first shows the plan (GET /v1/ship/plan) with how its
 // provider was tried; the yes sends that plan's digest, and a plan that changed meanwhile is shown again. Buttons exist only for what the server listed.
 import { useEffect, useState } from "react";
 import { doAction, getShipHistory, HttpError, type AppDoor as DoorOf, type NeedAction, type PlanView, type ShipPlanAnswer } from "../api";
 import { useAct } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
-import { moveDeploy, planDeploy } from "../lib/ship";
+import { moveDeploy, planDeploy, sayYes } from "../lib/ship";
 import { Icon } from "./Icon";
 import { Said } from "./Shell";
 
@@ -24,23 +24,37 @@ export function PlanText({ plans }: { plans: readonly PlanView[] }) {
     <div className="blk">
       {plans.map((p) => (
         <div key={`${p.target} ${p.environment}`}>
-          {p.changes.length > 0 ? <ul className="plainlist">{p.changes.map((c, i) => <li key={i}>{c}</li>)}</ul> : <p className="plain">This move changes nothing the plan can name.</p>}
+          <p className="plain">Build <span className="mono">{p.commit.slice(0, 12)}</span></p>
+          {p.there ? <p className="plain">This build is already there, so there is nothing to do.</p> : p.changes.length > 0 ? <ul className="plainlist">{p.changes.map((c, i) => <li key={i}>{c}</li>)}</ul> : <p className="plain">This move changes nothing the plan can name.</p>}
           {p.note ? <p className="plain">{p.note}</p> : null}
           <p className="note">{triedLine(p.tried)}</p>
-          {p.unsupported ? <p className="msg bad" role="status">This provider cannot make this move from here.</p> : !p.ok ? <p className="msg bad" role="status">The plan is not ready, so nothing can be put there yet.</p> : null}
+          {p.unsupported ? <p className="msg bad" role="status">This provider cannot make this move from here.</p> : !p.ok ? <p className="msg bad" role="status">The plan is not ready, so nothing can be put there yet.</p> : (p.blocked ?? []).length > 0 ? <ul className="plainlist">{p.blocked!.map((b, i) => <li key={i} className="msg bad">{b[0]!.toUpperCase() + b.slice(1)}.</li>)}</ul> : null}
         </div>
       ))}
     </div>
   );
 }
 
-/** One put button: press reads the plan, the yes sends its digest. Production also asks for the word. */
-function Put({ repo, target, a, onDone }: { repo: string; target: string; a: NeedAction; onDone: () => void }) {
-  const environment = ENV_OF[a.id] ?? "staging";
+/** A named person's yes to this build in production, which the plan said is missing. The server takes it only from a named approver. */
+function SayYes({ repo, target, commit, onDone }: { repo: string; target: string; commit: string; onDone: () => void }) {
+  const [by, setBy] = useState(""), { busy, said, act } = useAct(onDone);
+  return (
+    <div>
+      <label className="fld">Your name, as the approvers list has it<input className="inp" type="text" value={by} onChange={(e) => setBy(e.target.value)} autoComplete="name" /></label>
+      <div className="btns"><button type="button" className="btn pri" disabled={busy || !by.trim()} onClick={() => void act(async () => (await sayYes({ repo, target, environment: "production", commit, by: by.trim(), via: "the Hub" })).say)}>Say yes to this build</button></div>
+      <Said said={said} />
+    </div>
+  );
+}
+const FIRST: Record<"preview" | "staging", string> = { preview: "Put it in preview first", staging: "Put it in staging first" };
+
+/** One put button: press reads the plan, the yes sends its digest. Production also asks for the word. A yes that could not work is not offered: the plan says what is
+ *  missing, with the button for that step when a person can take it here. */
+function Put({ repo, target, a, onDone, environment = ENV_OF[a.id] ?? "staging" }: { repo: string; target: string; a: NeedAction; onDone: () => void; environment?: string }) {
   const [plan, setPlan] = useState<ShipPlanAnswer | null>(null), [typed, setTyped] = useState(""), [again, setAgain] = useState(false);
   const read = useAct(), send = useAct(onDone);
   const look = (): void => void read.act(async () => { setPlan(await planDeploy(repo, target, environment)); setTyped(""); return ""; });
-  const needsWord = a.ask.some((f) => f.name === "confirm"), ready = !!plan && plan.plans.length > 0 && plan.plans.every((p) => p.ok && !p.unsupported) && (!needsWord || typed === environment);
+  const needsWord = a.ask.some((f) => f.name === "confirm"), can = !!plan && plan.plans.length > 0 && plan.plans.every((p) => p.ok && !p.unsupported && !p.there && !(p.blocked ?? []).length), ready = can && (!needsWord || typed === environment), step = plan?.plans[0]?.next ?? null;
   const yes = (): void => {
     if (!plan || !ready) return;
     void send.act(async () => {
@@ -58,17 +72,19 @@ function Put({ repo, target, a, onDone }: { repo: string; target: string; a: Nee
           {again ? <p className="msg" role="status">{PLAN_CHANGED}</p> : null}
           <p className="plain">This is what would change in {environment}. Nothing is changed until you say yes.</p>
           <PlanText plans={plan.plans} />
-          {needsWord ? <label className="fld">Type {environment} to confirm<input className="inp" type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /></label> : null}
-          <div className="btns"><button type="submit" className="btn pri" disabled={!ready || send.busy}>{send.busy ? "Working" : `Yes, ${a.label.toLowerCase()}`}</button><button type="button" className="btn" onClick={() => setPlan(null)}>Cancel</button></div>
+          {needsWord && can ? <label className="fld">Type {environment} to confirm<input className="inp" type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /></label> : null}
+          <div className="btns">{can ? <button type="submit" className="btn pri" disabled={!ready || send.busy}>{send.busy ? "Working" : `Yes, ${a.label.toLowerCase()}`}</button> : null}<button type="button" className="btn" onClick={() => setPlan(null)}>{can ? "Cancel" : "Close"}</button></div>
         </form>
       ) : null}
+      {plan && step === "yes" ? <SayYes repo={repo} target={target} commit={plan.plans[0]!.commit} onDone={look} /> : null}
+      {plan && (step === "preview" || step === "staging") ? <Put repo={repo} target={target} environment={step} a={{ ...a, id: "put_staging", label: FIRST[step], ask: [], primary: false }} onDone={() => { onDone(); look(); }} /> : null}
       <Said said={read.said?.bad ? read.said : null} />
       <Said said={send.said} />
     </div>
   );
 }
 
-/** Take it back: the server's own asks (a reason, and in production the word), then its route. */
+/** Take back one place: the server's own asks (a reason, and in production the word), then its route. */
 function Back({ a, onDone }: { a: NeedAction; onDone: () => void }) {
   const [open, setOpen] = useState(false), [asked, setAsked] = useState<Record<string, string>>({});
   const { busy, said, act } = useAct(onDone);
@@ -88,16 +104,18 @@ function Back({ a, onDone }: { a: NeedAction; onDone: () => void }) {
   );
 }
 
+export const NOT_THIS = "This is the app as it is on the main copy, not this change. The change is in it once it is merged.";
 /** One target's door. open_app is the link; the rest come from door.actions. Pure in its props. */
-export function AppDoor({ repo, door, onDone = () => undefined }: { repo: string; door: DoorOf; onDone?: () => void }) {
+export function AppDoor({ repo, door, onDone = () => undefined, notThis = false }: { repo: string; door: DoorOf; onDone?: () => void; /** shown on the page of one run, whose change may not be in it */ notThis?: boolean }) {
   const at = safeHttpsHref(door.open?.url);
   const instead = [...new Set(door.actions.map((a) => a.instead).filter((x): x is string => !!x))];
   return (
     <div className="card">
       <h3>Your app: {door.target}</h3>
+      {notThis ? <p className="note">{NOT_THIS}</p> : null}
       <div className="door">
       {at ? <div className="btns"><a className="btn pri" href={at} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open your app</a></div> : <p className="plain">No running address was recorded for {door.target}.</p>}
-      {door.actions.filter((a) => !a.instead).map((a) => (ENV_OF[a.id] ? <Put key={a.id} repo={repo} target={door.target} a={a} onDone={onDone} /> : a.id === "take_back" ? <Back key={a.id} a={a} onDone={onDone} /> : null))}
+      {door.actions.filter((a) => !a.instead).map((a) => (ENV_OF[a.id] ? <Put key={a.id} repo={repo} target={door.target} a={a} onDone={onDone} /> : a.id === "take_back" ? <Back key={a.label} a={a} onDone={onDone} /> : null))}
       {instead.map((x) => <p key={x} className="note">{x}</p>)}
       </div>
     </div>
@@ -105,7 +123,7 @@ export function AppDoor({ repo, door, onDone = () => undefined }: { repo: string
 }
 
 /** The doors of one repository, read from the ship record: for a page that has a repository and no list of deploys (a finished run, a finished goal). Nothing is drawn while it loads; a Hub that cannot say shows one sentence and the way to Deploys. */
-export function RepoDoor({ repo, quiet = false }: { repo: string; /** a page that is not about the app says nothing when there is no door */ quiet?: boolean }) {
+export function RepoDoor({ repo, quiet = false, notThis = false }: { repo: string; /** a page that is not about the app says nothing when there is no door */ quiet?: boolean; notThis?: boolean }) {
   const [found, setFound] = useState<{ repo: string; doors: DoorOf[] } | null | undefined>(undefined), [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
@@ -118,5 +136,5 @@ export function RepoDoor({ repo, quiet = false }: { repo: string; /** a page tha
   }, [repo, n]);
   if (found === undefined) return null;
   if (!found || found.doors.length === 0) return quiet ? null : <div className="card"><p className="plain">No running address was recorded. <a className="lnk" href="#deploys">Open Deploys</a></p></div>;
-  return <>{found.doors.map((d) => <AppDoor key={d.target} repo={found.repo} door={d} onDone={() => setN((x) => x + 1)} />)}</>;
+  return <>{found.doors.map((d) => <AppDoor key={d.target} repo={found.repo} door={d} notThis={notThis} onDone={() => setN((x) => x + 1)} />)}</>;
 }

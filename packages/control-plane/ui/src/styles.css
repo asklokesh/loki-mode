@@ -446,9 +446,6 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
 @media (max-width:1180px){
   .body,.split{grid-template-columns:minmax(0,1fr)}
   .detail{display:none}
-  /* the lines stay under the list: a phone has no other place that shows them */
-  .body:has(>.lines-pane){overflow:auto;align-content:start}.body>.list:has(+.lines-pane){overflow:visible}
-  .lines-pane{display:block;overflow:visible;padding:0 26px 60px}.lines-pane .pick{display:none}
   .app.open .list,.split.open .list{display:none}
   .app.open .detail,.split.open .detail{display:block;padding:0 26px 60px}
   .back{display:inline-flex}
@@ -468,7 +465,7 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
   .gsearch{min-width:0;width:44px;padding:0;justify-content:center;background:var(--panel);border:0;box-shadow:var(--sh)}.gsearch span,.gsearch kbd{display:none}
   .pill span{display:none}.pill{padding:0;width:44px;justify-content:center}
   .page>.dwrap,.page>.in{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
-  .list{padding:0 8px 24px}.lines-pane{padding:0 16px 60px}
+  .list{padding:0 8px 24px}
   .app.open .detail,.split.open .detail{padding:0 max(16px,env(safe-area-inset-right,0px)) 60px max(16px,env(safe-area-inset-left,0px))}
   .dhead{position:static}
   .grid3{grid-template-columns:minmax(0,1fr)}

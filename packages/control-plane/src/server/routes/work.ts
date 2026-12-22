@@ -26,7 +26,7 @@ import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { queueEnds, type QueueEnd } from "./queue.ts";
 import { unnamedFolders } from "./workspace.ts";
 import { resultLines, whoOf, type ResultLines } from "../result_lines.ts";
-import { actionsOf, heldDeployNeeds, mayDistrust, noQueue } from "./needs.ts";
+import { actionsOf, heldDeployNeeds, jobRepos, mayDistrust, noQueue } from "./needs.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
 export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
@@ -78,7 +78,7 @@ export const LABELS: Record<string, (label: string) => boolean> = {
  *  repo: owner/name, or the name of a folder whose runs name no repository. label: one of LABELS.
  *  goals: the long goals the caller may see. A goal's row stands for its part runs: they are left out of the list and the counts, and the goal is counted on its own
  *  list. A runner, person, model or period picks runs, so under one of those the parts are listed as work and the goals are not. */
-export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; view?: View; change?: string; limit?: number; cursor?: string; /** the repositories (host/owner/name) of the deploys held for a yes on this machine, one entry for each, for its owner: counted in needs (the caller reads them) */ heldDeploys?: readonly string[]; /** also list what is odd (at most 100), for Needs you */ withOdd?: boolean }
+export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; view?: View; change?: string; limit?: number; cursor?: string; /** the repositories of each card of Needs you about recurring jobs */ jobs?: readonly (readonly string[])[]; /** the repositories (host/owner/name) of the deploys held for a yes on this machine, one entry for each, for its owner: counted in needs (the caller reads them) */ heldDeploys?: readonly string[]; /** also list what is odd (at most 100), for Needs you */ withOdd?: boolean }
 const changeOf = (r: Row): string => r.changeId ?? r.runId;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const asEnv = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
@@ -373,7 +373,8 @@ export function listWork(db: Db, q: WorkQuery) {
   // a deploy is nobody's run: under a runner, person, model or period it is not counted, as the goals are not
   const asked = q.repo?.toLowerCase();
   counts.held_deploys = by || q.since ? 0 : (q.heldDeploys ?? []).filter((k) => !asked || k.toLowerCase() === asked || k.toLowerCase().endsWith(`/${asked}`)).length;
-  counts.needs += counts.held_deploys;
+  const jobCards = by || q.since ? 0 : (q.jobs ?? []).filter((rs) => !asked || rs.some((k) => k === asked || k.endsWith(`/${asked}`))).length;
+  counts.needs += counts.held_deploys + jobCards;
 
   // How much was verified, and what that cost: stats.ts outcomeClass and costPerVerified, the ones every report uses, over pieces of work instead of runs. A piece is its
   // newest attempt with the cost of all of them, so work that never became verified counts against the cost of what did.
@@ -430,7 +431,7 @@ export function listWork(db: Db, q: WorkQuery) {
       pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
-        started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl, ...statementFor(latest),
+        started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl, ...(latest.startedBy?.startsWith("job:") ? { job: latest.startedBy.slice(4) } : {}), ...statementFor(latest),
       },
       runs: w.list.slice(0, WORK_MAX_ATTEMPTS).map((r) => { const x = parseRun(r); return { source_id: r.sourceId, run_id: r.runId, change_id: changeOf(r), started_at: r.startedAt, label: label(r).label, cost_usd: x.cost_usd, elapsed_s: x.elapsed_s, ...statementFor(r) }; }),
     };
@@ -556,7 +557,9 @@ export function mount(ctx: RouteCtx): void {
     // the goals are this machine's own: a list asked for by organisation or company counts what the company page counts, and nothing beside it
     const view = asked.view, checking = !q.cursor && readPrs(c);
     const held = view || !ownerHere(ctx, c) ? [] : heldDeployNeeds(ctx).map((n) => n.repo ?? "");
-    return c.json({ checking, ...listWork(db, { heldDeploys: held, goals: view ? [] : goalsSeenBy(ctx, c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", view, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, view) }), caps: capsOf(c, null) });
+    // a list asked for by organisation or company holds work only, as the company page counts it
+    const jobs = c.req.query("org") || c.req.query("company") ? [] : jobRepos(ctx.jobs?.needs(c) ?? []);
+    return c.json({ checking, ...listWork(db, { heldDeploys: held, jobs, goals: view ? [] : goalsSeenBy(ctx, c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", view, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, view) }), caps: capsOf(c, null) });
   });
   // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
   // attempt it was given on (the body names it, so a person never marks an attempt they have not seen), and a later attempt puts the work back in front of people. Only work that is waiting can be marked.

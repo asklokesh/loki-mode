@@ -5,7 +5,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { discoveryRefusal, gitOrigin, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
@@ -20,7 +20,7 @@ import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/cont
 import { ensureOwnerTenant, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
-import { registeredCheckouts } from "../util/repo_record.ts";
+import { registeredCheckouts, repoRecord } from "../util/repo_record.ts";
 import { folderLockPath, processStartTime, runLockOn } from "../util/run_pid.ts";
 import { noProgressRounds } from "../engine10/types.ts";
 import { atomicWriteJson, atomicWriteText } from "../util/atomic.ts";
@@ -30,7 +30,7 @@ import { hubOwner } from "../util/run_identity.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "lines", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -67,10 +67,12 @@ Commands:
   unattended <install|uninstall|status|resume>
                                  Opt-in login helper: open programs that should be running continue after a reboot, logout or
                                  closed terminal (\`loki control unattended help\`). Works with LOKI_CONTROL=0 too
-  lines list | off NAME | on NAME | run NAME | move [--json]
-                                 The lines of this Hub (work that starts by itself): when each runs, its lamp and why, its last run, cost and
-                                 pace, the same sentences the Lines page shows. off and on stop and restart one; run starts it once now;
-                                 move reads the old schedules file into line files
+  jobs list | on NAME | off NAME | run NAME | move [--json]
+                                 The recurring jobs of this Hub (work that starts by itself): when each starts, how it is doing and why, its last
+                                 start, cost and pace, the same sentences the Hub shows. on and off start and stop one, run starts it once now;
+                                 move turns the old schedules of this folder into jobs, which are off until you turn them on
+  jobs add NAME --when "every day at 02:00" --what "<owner/repo#12, or the task in words>" [--owner NAME] [--stand-in NAME]
+                                 Make a recurring job in this repository (loki/jobs/NAME.json) and turn it on
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
                                  The receipt keys Hub runners reported (runner, key id, claimed, trusted or revoked); trust or revoke one
                                  with the owner token. A program run with --hub counts a remote part only under a trusted key
@@ -1523,47 +1525,80 @@ export async function runnersCmd(rest: string[], env: NodeJS.ProcessEnv, fetchIm
   err(usage); return 2;
 }
 
-const LINES_USAGE = "Usage: loki control lines list [--json] | off <name> | on <name> | run <name> | move [--json]\n";
-interface LineRunView { due_at: string; fired_at: string | null; state: string; note: string | null; late: boolean; usd: number | null }
-interface LineViewOut { id: string; name: string; repo: string; when: string; what: string; leave: string; owner: string; off: boolean; lamp: string; lamp_why: string; runs: LineRunView[]; runs_total: number; usd_total: number | null; pace_say: string; next_due: string | null; moved_from: string | null }
-/** loki control lines: thin calls to the Hub's /v1/lines routes. The sentences are the server's own, so this command and the page cannot differ. */
-export async function linesCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch, out: (s: string) => void = (s) => void process.stdout.write(s), err: (s: string) => void = (s) => void process.stderr.write(s)): Promise<number> {
-  const json = rest.includes("--json"), args = rest.filter((a) => a !== "--json"), [act, name, ...extra] = args, url = baseUrl(env);
+const JOBS_USAGE = 'Usage: loki control jobs list [--json] | add <name> --when "every day at 02:00" --what "<owner/repo#12, or the task in words>" [--owner <name>] [--stand-in <name>] | on <name> | off <name> | run <name> | move [--json]\n';
+interface JobRunView { due_at: string; fired_at: string | null; state: string; note: string | null; label: string | null; usd: number | null }
+interface JobView { id: string; name: string; repo: string; sha256: string; when: string; what: string; lamp_word: string; lamp_why: string; runs: JobRunView[]; pace_say: string }
+/** loki control jobs: the recurring jobs. add writes the job's file here; the rest are thin calls to the Hub's /v1/jobs routes. The sentences are the server's own, so this command and the page cannot differ. */
+export async function jobsCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch, out: (s: string) => void = (s) => void process.stdout.write(s), err: (s: string) => void = (s) => void process.stderr.write(s), cwd: string = process.cwd()): Promise<number> {
+  const opts: Record<string, string> = {}, args: string[] = [], url = baseUrl(env);
+  let bad = false;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!, m = /^--(when|what|owner|stand-in)(?:=(.*))?$/s.exec(a);
+    if (m) { const v = m[2] ?? rest[++i]; if (!v || opts[m[1]!] !== undefined) bad = true; else opts[m[1]!] = v; } else if (a === "--json") opts["json"] = "1"; else if (a.startsWith("--")) bad = true; else args.push(a);
+  }
+  const json = opts["json"] === "1", [act, name, ...extra] = args, named = ["add", "off", "on", "run"].includes(act ?? "");
   const headers = { ...hubHeaders(env, url), "content-type": "application/json" };
-  const call = async (method: string, path: string): Promise<{ status: number; body: Record<string, unknown> }> => {
-    try { const r = await fetchImpl(`${url}${path}`, { method, headers, ...(method === "POST" ? { body: "{}" } : {}), signal: AbortSignal.timeout(15_000) }); return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> }; }
+  const call = async (method: string, path: string, body: unknown = {}): Promise<{ status: number; body: Record<string, unknown> }> => {
+    try { const r = await fetchImpl(`${url}${path}`, { method, headers, ...(method === "POST" ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15_000) }); return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> }; }
     catch (e) { return { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
   };
   const said = (r: { status: number; body: Record<string, unknown> }): string => r.status === 0 ? `nothing answered at ${url} (${String(r.body.error)})` : typeof r.body.error === "string" ? r.body.error : `HTTP ${r.status}`;
-  if (!["list", "off", "on", "run", "move"].includes(act ?? "") || extra.length || ((act === "off" || act === "on" || act === "run") && !name) || ((act === "list" || act === "move") && name)) { err(LINES_USAGE); return 2; }
+  if (bad || extra.length || (named ? !name : name || !["list", "move"].includes(act ?? "")) || (act === "add" ? !opts["when"] || !opts["what"] || json : ["when", "what", "owner", "stand-in"].some((k) => opts[k] !== undefined))) { err(JOBS_USAGE); return 2; }
+  if (named && agentSeated(env)) { err("only a person can make a recurring job, turn one on or off or start it; an agent's session cannot\n"); return 1; }
+  const { oldWaits, readLine, slug, writeLine, parseLine, whatHere } = await import("../lines/line_file.ts");
+  // the Hub reads the folders this machine knows, so the one the person stands in is made known first
+  const here = async (): Promise<string | null> => {
+    try { const dir = safeGit(cwd, ["rev-parse", "--show-toplevel"]).trim(); if (!dir) return null; repoRecord(dir, { env }); return dir; } catch { return null; }
+  };
+  const list = (v: unknown): JobView[] => (Array.isArray(v) ? (v as JobView[]) : []);
   if (act === "move") {
-    const r = await call("POST", "/v1/lines/read");
-    if (r.status !== 200) { err(`loki control lines move: ${said(r)}\n`); return 1; }
+    const dir = await here(), r = await call("POST", "/v1/jobs/read");
+    if (r.status !== 200) { err(`loki control jobs move: ${said(r)}\n`); return 1; }
     if (json) { out(`${JSON.stringify(r.body)}\n`); return 0; }
     const moved = Array.isArray(r.body.moved) ? (r.body.moved as string[]) : [], skipped = Array.isArray(r.body.skipped) ? (r.body.skipped as { name: string; why: string }[]) : [];
-    out(moved.length ? `Moved: ${moved.join(", ")}\n` : "Nothing to move.\n");
+    out(moved.length ? `Moved: ${moved.join(", ")}\nThey are off. Turn on what should start by itself: loki control jobs on <name>, or Needs you in the Hub.\n` : "Nothing to move.\n");
     for (const k of skipped) out(`Left out ${k.name}: ${k.why}\n`);
+    if (dir && oldWaits(dir)) { err(`The old schedules of this folder were not moved: the Hub at ${url} reads this repository from another folder, or cannot read the file. Run this in the folder it reads.\n`); return 1; }
     return 0;
   }
-  if (act !== "list" && agentSeated(env)) { err("only a person can turn a line on or off or start it; an agent's session cannot\n"); return 1; }
-  const got = await call("GET", "/v1/lines");
-  if (got.status !== 200 || !Array.isArray(got.body.lines)) { err(`loki control lines ${act}: ${said(got)}\n`); return 1; }
-  const all = got.body.lines as LineViewOut[];
+  if (act === "add") {
+    const { cronOf } = await import("../lines/schedule.ts");
+    const dir = await here(), cron = cronOf(opts["when"]!), who = opts["owner"] ?? userInfo().username;
+    if (!dir) { err("loki control jobs add: stand in the repository the job is for\n"); return 1; }
+    if (!cron) { err(`loki control jobs add: "${opts["when"]}" cannot be read as a time. Write "every 30 minutes", "every day at 02:00", "every weekday at 9:00", "every Monday at 09:00", or five cron fields such as "0 2 * * *"\n`); return 2; }
+    const what = whatHere(dir, opts["what"]!), file = `loki/jobs/${name}.json`;
+    if ("why" in what) { err(`loki control jobs add: ${what.why}\n`); return 1; }
+    const spec = { version: 1 as const, name: name!, when: { kind: "schedule" as const, cron, zone: "local" as const }, what: what.what, where: ".", leave: { actions: [] }, owner: who, stand_in: opts["stand-in"] ?? who };
+    const fits = parseLine(JSON.stringify(spec), `${name}.json`);
+    if (!fits.ok) { err(`loki control jobs add: ${fits.why}${slug(name!) !== name ? `. ${slug(name!)} would do` : ""}\n`); return 2; }
+    if (existsSync(join(dir, file))) { err(`loki control jobs add: ${file} is there already. Change it there, then: loki control jobs on ${name}\n`); return 1; }
+    writeLine(dir, spec);
+    out(`Wrote ${file}. Commit it with the repository.\n`);
+    const sha = readLine(dir, name!)!.sha256, read = await call("POST", "/v1/jobs/read"), mine = list(read.body.jobs).find((x) => x.name === name && x.sha256 === sha);
+    // the person who typed the job says yes to it with the same command
+    const on = mine ? await call("POST", `/v1/jobs/${encodeURIComponent(mine.id)}/on`, { sha256: sha }) : null;
+    if (on?.status === 200) { out(`${name} is on: ${mine!.when}.\n`); return 0; }
+    err(`It is not on yet: ${on ? said(on) : read.status === 200 ? `the Hub at ${url} reads this repository from another folder` : said(read)}. It starts nothing until it is turned on: loki control jobs on ${name}, or Needs you in the Hub.\n`);
+    return 1;
+  }
+  const got = await call("GET", "/v1/jobs"), all = list(got.body.jobs);
+  if (got.status !== 200 || !Array.isArray(got.body.jobs)) { err(`loki control jobs ${act}: ${said(got)}\n`); return 1; }
   if (act === "list") {
     if (json) { out(`${JSON.stringify(got.body)}\n`); return 0; }
-    if (!all.length) { out("No line is read yet. A line is a file in loki/lines/ of a repository.\n"); return 0; }
+    if (!all.length) out('No recurring job yet. Make one: loki control jobs add nightly --when "every day at 02:00" --what "<owner/repo#12, or the task in words>"\n');
     for (const l of all) {
       const last = l.runs[0];
-      out(`${l.name}  (${l.repo})\n  when: ${l.when}\n  ${l.lamp}: ${l.lamp_why}\n  last run: ${last ? `${last.fired_at ?? last.due_at}, ${last.state}${last.note ? `, ${last.note}` : ""}${last.usd === null ? ", cost not measured" : `, ${last.usd} dollars`}` : "none yet"}\n  pace: ${l.pace_say}\n`);
+      out(`${l.name}  (${l.repo})\n  when: ${l.when}\n  ${l.lamp_word}: ${l.lamp_why}\n  last start: ${last ? `${last.fired_at ?? last.due_at}, ${last.state === "refused" ? "refused" : last.label ?? "started"}${last.note ? `, ${last.note.replace(/\.$/, "")}` : ""}${last.state === "refused" ? "" : last.usd === null ? ", cost not measured" : `, ${last.usd} dollars`}` : "none yet"}\n  pace: ${l.pace_say}\n`);
     }
     for (const b of (got.body.bad as { repo: string; file: string; why: string }[] | undefined) ?? []) out(`Could not read ${b.repo} ${b.file}: ${b.why}\n`);
     return 0;
   }
   const hits = all.filter((l) => l.name === name || l.id === name);
-  if (hits.length !== 1) { err(hits.length ? `loki control lines ${act}: ${name} is in more than one repository (${hits.map((l) => l.repo).join(", ")}); use the id from list --json\n` : `loki control lines ${act}: no line is named ${name}\n`); return 1; }
-  const r = await call("POST", `/v1/lines/${encodeURIComponent(hits[0]!.id)}/${act}`);
-  if (r.status !== 200) { err(`loki control lines ${act}: ${said(r)}\n`); return 1; }
-  out(`${typeof r.body.say === "string" ? r.body.say : act === "off" ? `${name} is off.` : act === "on" ? `${name} is on.` : `${name} was started once.`}\n`);
+  if (hits.length !== 1) { err(hits.length ? `loki control jobs ${act}: ${name} is in more than one repository (${hits.map((l) => l.repo).join(", ")}); use the id from list --json\n` : `loki control jobs ${act}: no recurring job is named ${name}\n`); return 1; }
+  if (act === "on") out(`${hits[0]!.when}: ${hits[0]!.what.split("\n")[0]!.slice(0, 200)}\n`);
+  const r = await call("POST", `/v1/jobs/${encodeURIComponent(hits[0]!.id)}/${act}`, act === "on" ? { sha256: hits[0]!.sha256 } : {});
+  if (r.status !== 200) { err(`loki control jobs ${act}: ${said(r)}\n`); return 1; }
+  out(`${String(r.body.say)}\n`);
   return 0;
 }
 
@@ -1620,7 +1655,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "prune": return prune(rest, env);
     case "copy": return copy(rest, env);
     case "runners": return runnersCmd(rest, env);
-    case "lines": return linesCmd(rest, env);
+    case "jobs": return jobsCmd(rest, env);
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());

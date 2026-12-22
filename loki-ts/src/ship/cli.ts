@@ -9,7 +9,7 @@ import { openBrowser } from "../commands/control.ts";
 import type { AfterDeploy } from "./after_deploy.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
-import { acceptHeld, actAt, baseOf, linesFor, moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
+import { acceptHeld, actAt, baseOf, linesFor, moveTo, placeOf, prepare, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
@@ -22,7 +22,7 @@ import type { TargetSpec } from "./targets.ts";
 const HELP = `loki deploy: moving a proven build to production
 
   loki deploy environments [--json]                       What is in preview, staging and production of each target
-  loki deploy to <environment> --target T [--commit C]    Move a build there. Preview takes any build; staging needs it healthy on
+  loki deploy to <environment> --target T [--commit C] [--by NAME]    Move a build there. Preview takes any build; staging needs it healthy on
                                                           preview; production needs VERIFIED, healthy on staging, a yes, and every hold answered
   loki deploy plan [environment] [--target T] [--commit C] [--json]     What a deploy would change, and nothing else: no record, no yes, nothing stored
   loki deploy yes --target T --environment E [--commit C] --by NAME [--via TEXT]     Say yes to a target (production: to one build); --via
@@ -158,7 +158,8 @@ const keysFrom = (t: TargetSpec): string | null => {
   const f = t.secrets_from;
   return f ? `the Kubernetes Secret ${f.kubernetes_secret}${f.namespace ? ` in ${f.namespace}` : ""}${f.context ? ` (context ${f.context})` : ""}, read for ${(f.steps ?? ["deploy"]).join(", ")}` : null;
 };
-interface PlanRow { target: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; keys_from: string | null }
+/** blocked: what is missing before this build can go there, one sentence each; next: the step a person can take now; there: the build is there and runs. */
+interface PlanRow { target: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; keys_from: string | null; blocked: string[]; next: "preview" | "staging" | "yes" | null; there?: true }
 
 /** `loki deploy plan`: what each deploy would change, read only. No yes is asked, no line is written to the ship record, nothing is stored. */
 async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
@@ -170,7 +171,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
   const rows: PlanRow[] = [];
   for (const t of targets) {
     for (const e of t.environments.filter((x) => !only || x === only)) {
-      const row = { target: t.name, environment: e, provider: t.provider, commit: c, keys_from: keysFrom(t) };
+      const row = { target: t.name, environment: e, provider: t.provider, commit: c, keys_from: keysFrom(t), blocked: [] as string[], next: null };
       const no = (note: string, more: { unsupported?: true } = {}): void => void rows.push({ ...row, ok: false, changes: [], note, ...more });
       const refusal = adapterRefusal("deploy", t.provider, env);
       if (refusal) { no(refusal); continue; }
@@ -180,7 +181,9 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
         const place = { recordDir: p.recordDir, target: t.name, environment: e };
         const secrets = t.secrets_from || existsSync(storeFile(place, env)) ? stepSecrets(place, t, "deploy", env, p.now()) : {};
         const got = await provider.plan({ id: "plan", repoDir: p.repoDir, recordDir: p.recordDir, target: t, environment: e, commit: c, secrets, env });
-        rows.push({ ...row, ok: got.ok, changes: got.changes, note: got.note, ...(got.unsupported ? { unsupported: true as const } : {}) });
+        const now = standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === e), there = now?.commit === c && now.state === "live";
+        const gate = there ? null : await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false });
+        rows.push({ ...row, ok: got.ok, changes: got.changes, note: got.note, ...(got.unsupported ? { unsupported: true as const } : {}), blocked: gate?.refused ?? [], next: gate?.next ?? null, ...(there ? { there: true as const } : {}) });
       } catch (x) {
         no(`the plan could not be made: ${(x as Error).message.split("\n")[0]!.slice(0, 200)}`);
       }
@@ -198,6 +201,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
         for (const ch of r.changes) out(`  would ${ch}`);
         out(r.changes.length ? `  ${r.note}` : `  nothing would change: ${r.note}`);
       }
+      for (const b of r.blocked) out(`  cannot go there yet: ${b}`);
       if (r.keys_from) out(`  keys come from ${r.keys_from}; no value is shown`);
     }
     const theirs = rows.filter((r) => r.provider === "command" && !r.unsupported).length > 0;
@@ -416,7 +420,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
         byPerson(env);
         const where = environment(a.words[1] ?? null);
         const c = commit(p, a.get("--commit"));
-        return printMove(`${short(c)} to ${where}`, await moveTo(p, { target: need(a.get("--target"), "--target"), environment: where, commit: c }));
+        return printMove(`${short(c)} to ${where}`, await moveTo(p, { target: need(a.get("--target"), "--target"), environment: where, commit: c, by: a.get("--by") ? person(a, env) : null }));
       }
       case "accept": {
         byPerson(env);

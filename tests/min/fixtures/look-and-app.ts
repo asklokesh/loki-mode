@@ -2,7 +2,7 @@
 // Hermetic: a throwaway HOME, a throwaway database and repository, a stand-in `loki` that prints a plan. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun look-and-app.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
@@ -11,7 +11,7 @@ process.env["LOKI_PARTS_ROOT"] = join(T, "parts");
 const cp = (p: string): string => join(ROOT, "packages/control-plane/src", p);
 const { createApp } = await import(cp("server/app.ts"));
 const { riskOf, sayWrong } = await import(cp("server/risk_reading.ts"));
-const { repositories } = await import(cp("server/routes/ship.ts"));
+const { repositories, doorsOf } = await import(cp("server/routes/ship.ts"));
 
 const lines: string[] = [];
 const eq = (a: unknown, b: unknown, what: string): void => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: got ${JSON.stringify(a)}, wanted ${JSON.stringify(b)}`); };
@@ -23,7 +23,7 @@ const leg = async (name: string, f: () => void | Promise<void>): Promise<void> =
 const bin = join(T, "loki-stand-in");
 mkdirSync(T, { recursive: true });
 writeFileSync(join(T, "plan.json"), "{}");
-writeFileSync(bin, `#!/usr/bin/env bash\ncase "$2" in plan) cat "${T}/plan.json";; to) echo "Put build abc1234 in $3." ;; esac\n`);
+writeFileSync(bin, `#!/usr/bin/env bash\necho "$*" >> "${T}/asked"; case "$2" in plan) cat "${T}/plan.json"; [ -f "${T}/next.json" ] && mv "${T}/next.json" "${T}/plan.json"; exit 0;; to) echo "Put build abc1234 in $3." ;; esac\n`);
 chmodSync(bin, 0o755);
 const row = (extra: Record<string, unknown> = {}) => ({ target: "web", environment: "staging", provider: "standin", commit: "abc1234", keys_from: null, ok: true, changes: ["one file would change"], note: "", ...extra });
 const plan = (rows: unknown[]): void => writeFileSync(join(T, "plan.json"), JSON.stringify({ plans: rows }));
@@ -77,10 +77,13 @@ await leg("a wrong call is kept per kind and per person, and writes nothing else
 const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req, srv) => app.app.fetch(req, { requestIP: srv.requestIP.bind(srv) }) });
 const at = (p: string, init?: RequestInit): Promise<Response> => fetch(`http://127.0.0.1:${hub.port}${p}`, init);
 await leg("the wrong-call route asks for a said and keeps one", async () => {
-  const post = (body: unknown) => at("/v1/needs/wrong-call", { method: "POST", body: JSON.stringify(body) });
+  const post = (body: unknown) => at("/v1/needs/wrong-call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   eq((await post({ source_id: "s", run_id: "high", said: "maybe" })).status, 400, "bad said");
   eq((await post({ source_id: "s", run_id: "high", said: "too_low", note: "x".repeat(301) })).status, 400, "long note");
-  eq((await post({ source_id: "s", run_id: "high", said: "too_low" })).status, 200, "kept");
+  const key = `ghp_${"a1B2".repeat(9)}`;
+  eq((await post({ source_id: "s", run_id: "high", said: "too_low", note: `it used ${key}` })).status, 200, "kept");
+  const kept = JSON.stringify(sq.query("select note from risk_calls").all());
+  eq([kept.includes(key), kept.includes("it used")], [false, true], "a key in the note is not kept");
 });
 await leg("a plan carries the mark of its part, and a changed plan is refused", async () => {
   plan([row()]);
@@ -93,6 +96,28 @@ await leg("a plan carries the mark of its part, and a changed plan is refused", 
   plan([row({ commit: "def5678" })]);
   const late = await asked(j.digest);
   eq([late.status, ((await late.json()) as { code: string }).code], [409, "plan_changed"], "changed between look and yes");
+});
+await leg("the yes moves the build of the plan that was shown, also when another one lands meanwhile", async () => {
+  plan([row()]);
+  const j = (await (await at("/v1/ship/plan?target=web&environment=staging")).json()) as { plans: { commit: string }[]; digest: string };
+  writeFileSync(join(T, "asked"), "");
+  writeFileSync(join(T, "next.json"), JSON.stringify({ plans: [row({ commit: "def5678" })] })); // lands right after the Hub read the plan again
+  const r = await at("/v1/ship/to", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: repositories(repo, null)[0]!.key, target: "web", environment: "staging", digest: j.digest }) });
+  const said = (await r.json()) as { say: string; details: string }, ran = readFileSync(join(T, "asked"), "utf8").split("\n").find((l) => l.startsWith("deploy to"))!;
+  eq([r.status, j.plans[0]!.commit, / --commit abc1234 /.test(ran), said.say], [200, "abc1234", true, "It is in staging now."], `the command: ${ran}`);
+});
+await leg("a plan that cannot work carries what is missing and the next step, without a command to type", async () => {
+  plan([row({ blocked: ["this build is not on preview yet: loki deploy to preview --target web --commit abc1234"], next: "preview" })]);
+  const j = (await (await at("/v1/ship/plan?target=web&environment=staging")).json()) as { plans: { blocked: string[]; next: string }[] };
+  eq([j.plans[0]!.blocked, j.plans[0]!.next], [["this build is not on preview yet"], "preview"], "blocked");
+});
+await leg("Take back is one button for each place with an earlier build, and says which place and build", () => {
+  const here = ["preview", "staging", "production"].map((environment) => ({ target: "web", environment, state: "live", commit: "b".repeat(40), healthy: true, url: null }));
+  const backs = (to: (t: string, e: string) => string | null) => doorsOf("r", here as never, true, to)[0]!.actions.filter((a: { id: string }) => a.id === "take_back");
+  eq(backs(() => null).length, 0, "nothing to go back to");
+  const two = backs((_t, e) => (e === "preview" ? null : "a".repeat(40)));
+  eq(two.map((a: { label: string; body: { environment: string } }) => [a.label, a.body.environment]), [["Take back staging", "staging"], ["Take back live", "production"]], "one for each");
+  eq(/in staging back to build aaaaaaaaaaaa,/.test(two[0]!.confirm), true, two[0]!.confirm);
 });
 void hub.stop(true);
 console.log(lines.join("\n"));

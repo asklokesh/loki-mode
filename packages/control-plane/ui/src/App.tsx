@@ -1,7 +1,7 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
 import { useEffect, useRef, useState } from "react";
 import { Loading, RepoUnknown, Shell, SignIn } from "./components/Shell";
-import { WorkList } from "./components/WorkList";
+import { WorkList, WorkPills } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork } from "./components/NewWork";
 import { StartBox } from "./components/StartBox";
@@ -132,7 +132,8 @@ export function App() {
   const openNew = (): void => setNewOpen(true);
   // a button on the page always opens the dialog: for a viewer who may not start work it says who can, where a dead button would say nothing
   const handIn = (r: string): void => { setNewRepo(r); setNewOpenRaw(true); };
-  if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
+  if (onList && route.query?.["view"] === "jobs") main = <div className="body"><section className="page"><div className="dwrap narrow"><WorkPills /><Lines /></div></section></div>;
+  else if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="body"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
@@ -158,7 +159,7 @@ export function App() {
             onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} />
         : route.goal
         ? <Goals tick={d.tick} id={route.goal} back={{ href: href.view(last), label: TITLES[last] }} />
-        : <section className="detail lines-pane"><div className="in"><p className="note pick">Pick a piece of work to see what Loki promised and what it proved.</p><Lines /></div></section>}
+        : <section className="detail"><div className="empty" style={{ paddingTop: 120 }}>Pick a piece of work to see what Loki promised and what it proved.</div></section>}
     </div>
   );
 

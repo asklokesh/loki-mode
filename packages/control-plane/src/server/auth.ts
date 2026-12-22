@@ -191,7 +191,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/connections/:kind/:name/restore", "org:admin"],
   ["POST", "/v1/notices/test", "org:admin"],
   ["POST", "/v1/needs/wrong-call", "runs:write"], ["GET", "/v1/ship/plan", "machine"], ["POST", "/v1/ship/to", "machine"],
-  ["GET", "/v1/lines", "runs:read"], ["POST", "/v1/lines/read", "work:start"], ["POST", "/v1/lines/:id/off", "work:start"], ["POST", "/v1/lines/:id/on", "work:start"], ["POST", "/v1/lines/:id/run", "work:start"], ["POST", "/v1/lines/:id/fire", "work:start"],
+  ["GET", "/v1/jobs", "runs:read"], ["POST", "/v1/jobs/read", "work:start"], ["POST", "/v1/jobs/on", "work:start"], ["POST", "/v1/jobs/off", "work:start"], ["POST", "/v1/jobs/left-out", "work:start"], ["POST", "/v1/jobs/:id/off", "work:start"], ["POST", "/v1/jobs/:id/on", "work:start"], ["POST", "/v1/jobs/:id/run", "work:start"], ["POST", "/v1/jobs/:id/fire", "work:start"],
   ["POST", "/v1/notices/send", "runs:ingest"], ["GET", "/v1/notices/choice", "runs:read"], ["PUT", "/v1/notices/choice", "runs:write"], ["GET", "/v1/notices/question", "runs:read"],
   ["GET", "/v1/fleet/runs", "runs:read"],
   ["GET", "/v1/fleet/summary", "runs:read"],

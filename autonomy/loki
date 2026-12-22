@@ -9584,7 +9584,12 @@ print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
             python3 "$trigger_server_script" --resume "$1"
             ;;
         list|add|remove|daemon)
-            echo "Schedules are lines now: a file under loki/lines, run by the Hub. See loki control lines."
+            echo "Schedules are recurring jobs now: a file under loki/jobs, started by the Hub once you turn it on."
+            echo "Make one:   loki control jobs add nightly --when \"every day at 02:00\" --what \"owner/repo#12\""
+            echo "See them:   loki control jobs list"
+            if [ -f .loki/triggers/schedules.json ]; then
+                echo "Old schedules wait in this folder (.loki/triggers/schedules.json). Move them: loki control jobs move"
+            fi
             return 2
             ;;
         test)

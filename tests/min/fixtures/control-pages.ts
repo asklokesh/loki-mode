@@ -305,7 +305,7 @@ await leg("959 role: a viewer is shown no question to answer and told how much w
   eq([viewer.items, viewer.can, viewer.others], [[], { answer: false, start: false }, 1], "a viewer");
   eq((await h.ask("GET", "/v1/needs", undefined, h.person("mia", "member"))).json.items.length, 1, "a member may answer");
   tenancy.createOrg(h.db, { id: "beta" });
-  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], odd: [], total: 0, next_cursor: null, can: { answer: true, start: false }, others: 0 }, "another organisation");
+  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer: true, start: false }, others: 0 }, "another organisation");
   h.close();
 });
 const goalRow = (o: Record<string, unknown> = {}): any => ({ program_id: "1a2b3c4d5e6f7a8b", goal: "Add an invoice export.", repo: "shop", origin: "acme/shop", bucket: "needs", state: "waiting", questions: [], waiting_for: null, ...o });

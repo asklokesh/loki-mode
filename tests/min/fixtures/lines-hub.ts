@@ -1,24 +1,29 @@
-// Lines in the Hub (routes/lines.ts, lines_keeper.ts, db/lines.ts) through the real Hub app, a throwaway store and a spawn stub. New file: no fixture
-// owns a job that repeats. Run with a throwaway HOME: bun lines-hub.ts <repo root> <scratch dir>
+// Recurring jobs in the Hub (routes/lines.ts, lines_keeper.ts, db/lines.ts; the code calls a job a line) through the real Hub app, a throwaway store and a spawn
+// stub. New file: no fixture owns a job that repeats. Run with a throwaway HOME: bun lines-hub.ts <repo root> <scratch dir>
 // What each leg holds to (a leg turns red only on its own plant):
+//   L0 nothing starts without a person's yes to the version of the file: a new, a changed and a moved one wait on Needs you, and off stays off on every Hub
 //   L1 a due time fires once across two keepers on one store and across a restart (the unique row of line and due time)
 //   L2 a Hub that was down for three periods fires once, late, and says how many were missed
-//   L3 an Off line gets no firing, and turned On it does not fire the span it was off for
-//   L4 Run once now is one firing with the person's name, and the start carries LOKI_TRACE_ID, LOKI_LINE and LOKI_LINE_FIRING
-//   L5 a refused start turns the lamp red with the reason
-//   L6 a line of another organisation is 404 to list, off and run
+//   L3 a job that is off gets no firing, and turned on it does not fire the span it was off for
+//   L4 Run once now is one firing with the person's name, and the start carries LOKI_TRACE_ID, LOKI_JOB and LOKI_JOB_FIRING
+//   L5 a refused start turns the job red with the reason, and one card on Needs you says so; a failed run turns it red with a link
+//   L6 a job of another organisation is 404 to list, off and run
 //   L7 an agent's credential and a service cannot press Off or Run
-//   L8 the same signed web call twice is one firing, and an unsigned one starts nothing
-//   L9 a moved schedule shows with moved_from, and an old schedule that was disabled arrives Off
-//   L11 a line whose file is gone starts nothing, is not listed, and Run answers 404
-//   L12 leave.limit and leave.until are held: when used up the line starts nothing, says why, and Run answers 409
-//   L13 a line's work opens drafts unless its file names pr.open, and work for a repository outside the line's organisation is refused
-//   L10 the cost is runs.cost_usd only, and pace is the mean of the last costed runs times the due times in a week
-// Plants (each restored): lines_keeper.ts insert without the unique row -> L1/L2; fireNow ignoring line.off -> L3; routes/lines.ts mayAct without the
-// agent check -> L7; org filter dropped in db/lines.ts getLine -> L6.
+//   L8 the same signed web call twice is one firing, an unsigned one starts nothing, and a call that was refused may come again
+//   L9 a moved schedule arrives off, whatever it was before; what was disabled and what was left out are said
+//   L10 the cost is runs.cost_usd only, over the runs that have one, and pace is the mean of the last costed runs times the due times in a week
+//   L11 a job whose file is gone starts nothing, is not listed, and Run answers 404
+//   L12 leave.limit and leave.until are held: when used up the job starts nothing, says why, and Run answers 409
+//   L13 a job's work opens drafts unless its file names pr.open; work for a repository outside its organisation is refused, however that is spelled
+//   L14 a stop of the Hub holds the clock, a person and a web call, and leaves no row, so the job starts once, late, when it is lifted
+//   L15 work of another organisation starts only through the queue, under a person who may start work there now
+//   L16 one look with a wrong clock does not keep a job from starting later; a start that was cut off is said
+//   L17 a run that a job started counts for no person
+//   L18 loki control jobs add, list and off against the same Hub
+// Plants: scratch copy of the tree, one fix taken out at a time; each named leg turns red.
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -29,7 +34,7 @@ mkdirSync(HOME, { recursive: true });
 for (const k of Object.keys(process.env)) if (/^(ANTHROPIC|CLAUDE_CODE|OPENROUTER|OPENCODE|GH_HOST|LOKI_CONTROL_URL|LOKI_CONTROL_TOKEN|LOKI_ENTERPRISE|_LOKI)/.test(k)) delete process.env[k];
 process.env.HOME = HOME;
 process.env.LOKI_CONTROL = "0";
-process.env.LOKI_LINES_TICK_MS = "3600000";
+process.env.LOKI_JOBS_TICK_MS = "3600000";
 
 const say = (name: string, ok: unknown, got?: unknown): void => console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${JSON.stringify(got)?.slice(0, 600)}`}`);
 const { createApp } = await import(`${cp}/server/app.ts`);
@@ -39,32 +44,24 @@ const tn = await import(`${cp}/db/tenancy.ts`);
 const { lineId } = await import(`${cp}/db/lines.ts`);
 
 const repo = join(scratch, "repo");
-mkdirSync(join(repo, "loki/lines"), { recursive: true });
+mkdirSync(join(repo, "loki/jobs"), { recursive: true });
 mkdirSync(join(repo, ".loki/triggers"), { recursive: true });
 execFileSync("git", ["init", "-q", repo]);
 execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"]);
-const lineFile = (name: string, extra: Record<string, unknown> = {}) => writeFileSync(join(repo, "loki/lines", `${name}.json`), JSON.stringify({ version: 1, name, when: { kind: "schedule", cron: "0 * * * *", zone: "utc" }, what: `do the ${name} chores`, where: ".", leave: { actions: [] }, owner: "ann", stand_in: "bob", ...extra }));
+const lineFile = (name: string, extra: Record<string, unknown> = {}) => writeFileSync(join(repo, "loki/jobs", `${name}.json`), JSON.stringify({ version: 1, name, when: { kind: "schedule", cron: "0 * * * *", zone: "utc" }, what: `do the ${name} chores`, where: ".", leave: { actions: [] }, owner: "ann", stand_in: "bob", ...extra }));
 lineFile("hourly");
 lineFile("quiet");
-lineFile("hook", { when: { kind: "webhook", senders: ["lines/test.key"] } });
+lineFile("hook", { when: { kind: "webhook", senders: ["jobs/test.key"] } });
 writeFileSync(join(repo, ".loki/triggers/schedules.json"), JSON.stringify([{ name: "old-nightly", cron_expr: "30 2 * * *", action: "run", args: ["tidy the repo"], enabled: true, last_run: null }, { name: "old-paused", cron_expr: "0 3 * * *", action: "run", args: ["paused work"], enabled: false, last_run: null }, { name: "old-report", cron_expr: "0 4 * * *", action: "status", args: [], enabled: true, last_run: null }]));
 
 const H = 3600_000;
 const T0 = Math.floor((Date.now() - 12 * H) / H) * H; // every fake time is in the past of the real clock the routes use
 const iso = (ms: number) => new Date(T0 + ms).toISOString().replace(".000Z", "Z");
 const spawned: { argv: string[]; env: Record<string, string> }[] = [];
-let refuse: string | null = null;
-const spawnImpl = async (argv: string[], _cwd: string, _onExit: unknown, env: Record<string, string> = {}) => { if (refuse) return { error: refuse }; spawned.push({ argv, env }); return { pid: 4242 }; };
+let refuse: string | null = null, during: (() => Promise<unknown>) | null = null;
+const spawnImpl = async (argv: string[], _cwd: string, _onExit: unknown, env: Record<string, string> = {}) => { if (refuse) return { error: refuse }; spawned.push({ argv, env }); const f = during; during = null; await f?.(); return { pid: 4242 }; };
 
 const store = join(scratch, "hub.db");
-const pre = openDb(store);
-for (const sql of [
-  "create table if not exists lines (id text primary key not null, org_id text, repo text not null, name text not null, file text not null, spec text not null, spec_sha256 text not null, off integer not null default 0, off_by text, off_at text, moved_from text, first_read_at text not null, read_at text not null)",
-  "create unique index if not exists lines_repo_name on lines (repo, name)",
-  "create table if not exists line_firings (id text primary key not null, line_id text not null, org_id text, due_at text not null, fired_at text, cause text not null, by text, late integer not null default 0, state text not null, note text, item_id text, trace_id text, source_id text, run_id text)",
-  "create unique index if not exists line_firings_once on line_firings (line_id, due_at)",
-]) pre.sqlite.exec(sql);
-pre.sqlite.close();
 const a = createApp({ dbPath: store, token: "owner-token", tenancy: true, owner: "me", repoDir: repo, startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any;
 const sqlite = a.db.$client;
 sqlite.query("update lines set first_read_at = ?").run(iso(1000)); // the Hub read the files just after an hour, one hour before the first due time
@@ -74,8 +71,8 @@ tn.createUser(a.db, { id: "ann" });
 tn.setMembership(a.db, { orgId: "red", userId: "ann", role: "admin" });
 const annToken = tn.createToken(a.db, { orgId: "red", name: "ann", userId: "ann" }).token;
 
-async function call(method: string, path: string, token: string, body?: string, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> {
-  const r: Response = await a.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: `Bearer ${token}`, ...(method === "GET" ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body }) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+async function call(method: string, path: string, token: string, body?: string, headers: Record<string, string> = {}, from = "127.0.0.1", on: any = a): Promise<{ status: number; body: any }> {
+  const r: Response = await on.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: `Bearer ${token}`, ...(method === "GET" ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body }) }), { requestIP: () => ({ address: from }) });
   const text = await r.text();
   try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
 }
@@ -86,29 +83,54 @@ const count = (id: string) => (sqlite.query("select count(*) n from line_firings
 // The first read, one hour before the first due time, by a keeper with a fake clock
 const k1 = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(0) });
 await k1.tick();
-const lines = (await call("GET", "/v1/lines", "owner-token")).body;
+const lines = (await call("GET", "/v1/jobs", "owner-token")).body;
 const key = (sqlite.query("select repo from lines limit 1").get() as { repo: string }).repo;
 const hourly = lineId(key, "hourly"), quiet = lineId(key, "quiet"), hook = lineId(key, "hook");
-const names = lines.lines.map((l: any) => l.name).sort();
+const list = async (): Promise<any[]> => (await call("GET", "/v1/jobs", "owner-token")).body.jobs;
+const shown = async (name: string) => (await list()).find((l: any) => l.name === name);
+const cards = async (tok = "owner-token"): Promise<any[]> => (await call("GET", "/v1/needs", tok)).body.items.filter((n: any) => n.jobs);
+/** A person's yes to the version on the page, said at a time of the fake clock. */
+const yes = async (name: string, ms: number) => { const l = await shown(name); const r = await call("POST", `/v1/jobs/${l.id}/on`, "owner-token", JSON.stringify({ sha256: l.sha256 })); sqlite.query("update lines set off_at = ? where id = ?").run(new Date(T0 + ms).toISOString(), l.id); return r; };
+const names = lines.jobs.map((l: any) => l.name).sort();
 
-// L9
-const moved = lines.lines.find((l: any) => l.name === "old-nightly"), paused = lines.lines.find((l: any) => l.name === "old-paused");
-say("L9 an old schedule shows as a line with moved_from, a report schedule is skipped", moved?.moved_from === "schedules.json:old-nightly" && !names.includes("old-report"), [names, moved?.moved_from]);
-say("L9 a disabled old schedule arrives Off", paused?.off === true && paused.lamp === "off", paused);
-say("L9 a line with no owner says so in its own words", moved?.owner === "Nobody owns this line yet. Name an owner and a stand-in in its file.", moved?.owner);
+// L0, L9: nothing starts without a yes, and what was moved says so
+const moved = lines.jobs.find((l: any) => l.name === "old-nightly"), paused = lines.jobs.find((l: any) => l.name === "old-paused");
+say("L9 an old schedule shows as a job with moved_from, a report schedule is skipped", moved?.moved_from === "schedules.json:old-nightly" && !names.includes("old-report"), [names, moved?.moved_from]);
+say("L9 every moved schedule arrives off and waits for a yes, also one that was enabled", [moved, paused].every((l) => l?.off === true && l.waits === "moved" && l.lamp === "waits"), [moved, paused]);
+say("L9 a job with no owner says so in its own words", moved?.owner === "Nobody owns this job yet. Name an owner and a stand-in in its file.", moved?.owner);
+const c0 = await cards(), mv = c0.find((n) => n.id === "jobs:moved"), nw = c0.find((n) => n.id === "jobs:new");
+say("L9 one card names the moved ones, which was disabled before, and what was left out with why", c0.length === 2 && mv?.jobs.map((x: any) => x.name).join() === "old-nightly,old-paused" && mv.jobs[0].note === null && /turned off before/.test(mv.jobs[1].note) && mv.left_out.length === 1 && mv.left_out[0].name === "old-report" && /started no work/.test(mv.left_out[0].why), c0);
+say("L0 the new files are one card, each with Turn on and Leave it off", nw?.jobs.map((x: any) => x.name).join() === "hook,hourly,quiet" && nw.jobs[0].actions.map((x: any) => x.id).join() === "on,off" && nw.actions.map((x: any) => x.path).join() === "/v1/jobs/on,/v1/jobs/off", nw);
+const w = (await call("GET", "/v1/work", "owner-token")).body.counts.needs, nt = (await call("GET", "/v1/needs", "owner-token")).body.total;
+say("L0 the badge and the page count the same cards", w === 2 && nt === 2, [w, nt]);
+const kw = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(H + 1000) });
+await kw.tick(); kw.stop();
+say("L0 a new file and a moved one start nothing at their time without a yes", spawned.length === 0 && (sqlite.query("select count(*) n from line_firings").get() as any).n === 0, spawned);
+const early = await call("POST", `/v1/jobs/${hourly}/run`, "owner-token", "{}"), blind = await call("POST", `/v1/jobs/${hourly}/on`, "owner-token", "{}"), stale = await call("POST", `/v1/jobs/${hourly}/on`, "owner-token", JSON.stringify({ sha256: "0".repeat(64) }));
+say("L0 Run answers that it waits, and a yes names the version it is for", early.status === 409 && early.body.code === "job_waits" && blind.status === 409 && blind.body.code === "job_changed" && stale.status === 409 && spawned.length === 0, [early, blind, stale]);
+// these routes look at the files with the real clock, so they come before any yes
+const leftOut = await call("POST", "/v1/jobs/left-out", "owner-token", "{}"), mv2 = (await cards()).find((n) => n.id === "jobs:moved");
+say("L9 what was left out goes once a person has read it, and the card keeps what was disabled", leftOut.status === 200 && mv2.left_out.length === 0 && /turned off before/.test(mv2.jobs[1].note), mv2);
+sqlite.query("update lines set first_read_at = ?").run(iso(1000));
+for (const n of ["hourly", "quiet", "hook"]) await yes(n, 1000);
+say("L0 after the yes the card is gone and the job says who said it", !(await cards()).some((n) => n.id === "jobs:new") && (await shown("hourly")).on_by === "me", await cards());
+const bothOff = await call("POST", "/v1/jobs/off", "owner-token", JSON.stringify({ jobs: [{ id: paused.id }] }));
+say("L9 a moved job that is left off leaves the card and stays off", bothOff.status === 200 && (await cards()).find((n) => n.id === "jobs:moved").jobs.length === 1 && (await shown("old-paused")).lamp === "off", bothOff);
+// the scratch store starts the clock again: the look above was an hour ahead
+sqlite.query("update lines set first_read_at = ?").run(iso(1000));
 
 // L1: one due time, three keepers (one is a restart, one is a second Hub on the same store)
 const k1b = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(H + 5000) });
 const second = openDb(store).db;
 const k2 = startKeeper(ctxOf(second), { tickMs: 20000, now: at(H + 5000) });
 await Promise.all([k1b.tick(), k2.tick(), k1.stop(), k1b.tick()]);
-const afterFirst = spawned.filter((s) => s.env.LOKI_LINE === hourly).length;
+const afterFirst = spawned.filter((s) => s.env.LOKI_JOB === hourly).length;
 say("L1 a due time fires once across two keepers and a restart", count(hourly) === 1 && afterFirst === 1, [count(hourly), afterFirst]);
 const f1 = sqlite.query("select * from line_firings where line_id = ?").get(hourly) as any;
 say("L1 the row names the due time and the trace id is the worked-out one", f1.due_at === iso(H) && /^[0-9a-f]{32}$/.test(f1.trace_id) && f1.late === 0 && f1.state === "fired", f1);
-const first = spawned.find((s) => s.env.LOKI_LINE === hourly)!;
-say("L1 the start carries the trace, the line and the firing", first.env.LOKI_TRACE_ID === f1.trace_id && first.env.LOKI_LINE_FIRING === f1.id && first.argv.includes("--brief") && !first.argv.includes("--budget"), first);
-const acts = sqlite.query("select detail from actions where kind = 'line.fired' and target = ?").all(hourly) as { detail: string }[];
+const first = spawned.find((s) => s.env.LOKI_JOB === hourly)!;
+say("L1 the start carries the trace, the job and the firing", first.env.LOKI_TRACE_ID === f1.trace_id && first.env.LOKI_JOB_FIRING === f1.id && first.argv.includes("--brief") && !first.argv.includes("--budget"), first);
+const acts = sqlite.query("select detail from actions where kind = 'job.fired' and target = ?").all(hourly) as { detail: string }[];
 say("L1 the audit line has the contract's shape", acts.length === 1 && Object.keys(JSON.parse(acts[0]!.detail)).join() === "trace_id,source,run,goal,work,session,say" && JSON.parse(acts[0]!.detail).trace_id === f1.trace_id, acts);
 
 // L2: the Hub is down for three periods
@@ -119,87 +141,203 @@ say("L2 three missed periods are one late firing that says how many were missed"
 k3.stop();
 
 // L3: an Off line gets no firing, and On does not fire the span it was off for
+const q0 = count(quiet);
+during = () => call("POST", `/v1/jobs/${quiet}/off`, "owner-token", "{}"); // somebody presses Off while the job before it in the list is being started
+const k3b = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(5 * H + 1000) });
+await k3b.tick(); k3b.stop();
+say("L3 a job that is turned off while another one starts is not started", during === null && count(quiet) === q0 && (await shown("quiet")).off === true, [q0, count(quiet)]);
+await call("POST", `/v1/jobs/${quiet}/on`, "owner-token", "{}");
 const quietBefore = count(quiet);
-const off = await call("POST", `/v1/lines/${quiet}/off`, "owner-token", "{}");
-say("L3 Off answers the line as off with who turned it off", off.status === 200 && off.body.line.off === true && off.body.line.lamp === "off" && typeof off.body.line.off_by === "string", off);
+const off = await call("POST", `/v1/jobs/${quiet}/off`, "owner-token", "{}");
+say("L3 Off answers the job as off with who turned it off", off.status === 200 && off.body.job.off === true && off.body.job.lamp === "off" && typeof off.body.job.off_by === "string", off);
 const k4 = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(6 * H + 1000) });
 await k4.tick();
-say("L3 an Off line has no new row", count(quiet) === quietBefore, [quietBefore, count(quiet)]);
-await call("POST", `/v1/lines/${quiet}/on`, "owner-token", "{}");
+say("L3 a job that is off has no new row", count(quiet) === quietBefore, [quietBefore, count(quiet)]);
+const on3 = await call("POST", `/v1/jobs/${quiet}/on`, "owner-token", "{}");
+say("L3 the same version needs no second look to be turned on again", on3.status === 200 && on3.body.job.off === false, on3);
 await k4.tick();
-say("L3 turned On, it does not fire the span it was off for", count(quiet) === quietBefore, [quietBefore, count(quiet)]);
+say("L3 turned on, it does not fire the span it was off for", count(quiet) === quietBefore, [quietBefore, count(quiet)]);
 k4.stop();
 
 // L4
 const before = spawned.length;
-const once = await call("POST", `/v1/lines/${hourly}/run`, "owner-token", "{}");
+const once = await call("POST", `/v1/jobs/${hourly}/run`, "owner-token", "{}");
 const onceRow = sqlite.query("select * from line_firings where line_id = ? and cause = 'once'").all(hourly) as any[];
 say("L4 Run once now is one firing with the person's name", once.status === 200 && onceRow.length === 1 && onceRow[0].by === "me" && spawned.length === before + 1, [once, onceRow]);
-say("L4 the start carries its own trace", spawned.at(-1)!.env.LOKI_TRACE_ID === onceRow[0].trace_id && spawned.at(-1)!.env.LOKI_LINE === hourly, spawned.at(-1));
+say("L4 the start carries its own trace", spawned.at(-1)!.env.LOKI_TRACE_ID === onceRow[0].trace_id && spawned.at(-1)!.env.LOKI_JOB === hourly, spawned.at(-1));
 
 // L5
+await yes("old-nightly", 0);
 refuse = "the folder is in use by another run";
-const bad = await call("POST", `/v1/lines/${moved.id}/run`, "owner-token", "{}");
+const bad = await call("POST", `/v1/jobs/${moved.id}/run`, "owner-token", "{}");
 refuse = null;
-const red = (await call("GET", "/v1/lines", "owner-token")).body.lines.find((l: any) => l.id === moved.id);
-say("L5 a refused start turns the lamp red with the reason", bad.status === 409 && red.lamp === "red" && red.lamp_why.includes("the folder is in use by another run") && red.runs[0].state === "refused", [bad, red]);
+const red = (await call("GET", "/v1/jobs", "owner-token")).body.jobs.find((l: any) => l.id === moved.id);
+say("L5 a refused start turns the job red with the reason", bad.status === 409 && red.lamp === "red" && red.lamp_why.includes("the folder is in use by another run") && red.runs[0].state === "refused", [bad, red]);
+const rc = (await cards()).find((n) => n.id === `job:${moved.id}`);
+say("L5 a refused job is one card on Needs you with the reason and a next step", rc?.why.includes("the folder is in use by another run") && rc.actions.map((x: any) => x.id).join() === "run_once,off" && (await call("GET", "/v1/work", "owner-token")).body.counts.needs === (await call("GET", "/v1/needs", "owner-token")).body.total, rc);
 
-// L6: a line of another organisation
-const mine = (await call("GET", "/v1/lines", annToken)).body;
-const o1 = await call("POST", `/v1/lines/${hourly}/off`, annToken, "{}");
-const o2 = await call("POST", `/v1/lines/${hourly}/run`, annToken, "{}");
-say("L6 a line of another organisation is 404 to list, off and run", mine.lines.length === 0 && o1.status === 404 && o2.status === 404, [mine.lines.length, o1.status, o2.status]);
+// L6: a job of another organisation
+const mine = (await call("GET", "/v1/jobs", annToken)).body;
+const o1 = await call("POST", `/v1/jobs/${hourly}/off`, annToken, "{}");
+const o2 = await call("POST", `/v1/jobs/${hourly}/run`, annToken, "{}");
+say("L6 a job of another organisation is 404 to list, off and run", mine.jobs.length === 0 && o1.status === 404 && o2.status === 404, [mine.jobs.length, o1.status, o2.status]);
 
 // L7
 const agent = a.db.$client; void agent;
 const svc = tn.createToken(a.db, { orgId: "red", name: "svc", role: "operator" }).token;
-const s1 = await call("POST", `/v1/lines/${hourly}/off`, svc, "{}");
-const s2 = await call("POST", `/v1/lines/${hourly}/run`, svc, "{}");
+const s1 = await call("POST", `/v1/jobs/${hourly}/off`, svc, "{}");
+const s2 = await call("POST", `/v1/jobs/${hourly}/run`, svc, "{}");
 say("L7 a service credential cannot press Off or Run", s1.status === 403 && s2.status === 403 && s1.body.code === "agent_refused", [s1, s2]);
-const still = (await call("GET", "/v1/lines", "owner-token")).body.lines.find((l: any) => l.id === hourly);
+const still = (await call("GET", "/v1/jobs", "owner-token")).body.jobs.find((l: any) => l.id === hourly);
 say("L7 nothing changed and a person is offered Off and Run once now", still.off === false && still.actions.map((x: any) => x.id).join() === "run_once,off", still.actions);
 
 // L8
 const body = JSON.stringify({ event: "push" });
 const { secretStore } = await import(`${root}/loki-ts/src/ship/secret_stores.ts`);
-secretStore(process.env).write("lines/test.key", "whsec_test");
+secretStore(process.env).write("jobs/test.key", "whsec_test");
 const sign = (id: string, ts: number, text: string) => ({ "webhook-id": id, "webhook-timestamp": String(ts), "webhook-signature": `v1,${createHmac("sha256", Buffer.from("test", "base64") /* the key after whsec_ is base64 */).update(`${id}.${ts}.${text}`).digest("base64")}` });
 const ts = Math.floor(Date.now() / 1000);
 const w0 = spawned.length;
-const w1 = await call("POST", `/v1/lines/${hook}/fire`, "owner-token", body, sign("msg_1", ts, body));
-const w2 = await call("POST", `/v1/lines/${hook}/fire`, "owner-token", body, sign("msg_1", ts, body));
-const w3 = await call("POST", `/v1/lines/${hook}/fire`, "owner-token", body, { "webhook-id": "msg_2", "webhook-timestamp": String(ts), "webhook-signature": "v1,AAAA" });
-const w4 = await call("POST", `/v1/lines/${hook}/fire`, "owner-token", body);
+const w1 = await call("POST", `/v1/jobs/${hook}/fire`, "owner-token", body, sign("msg_1", ts, body));
+const w2 = await call("POST", `/v1/jobs/${hook}/fire`, "owner-token", body, sign("msg_1", ts, body));
+const w3 = await call("POST", `/v1/jobs/${hook}/fire`, "owner-token", body, { "webhook-id": "msg_2", "webhook-timestamp": String(ts), "webhook-signature": "v1,AAAA" });
+const w4 = await call("POST", `/v1/jobs/${hook}/fire`, "owner-token", body);
 say("L8 the same signed call twice is one firing", w1.status === 200 && w1.body.fired === true && w2.body.fired === false && count(hook) === 1 && spawned.length === w0 + 1, [w1, w2, count(hook)]);
-say("L8 an unsigned or wrongly signed call starts nothing", w3.status === 401 && w4.status === 401 && count(hook) === 1 && spawned.length === w0 + 1, [w3.status, w4.status]);
+sqlite.query("update line_firings set state = 'refused' where line_id = ?").run(hook);
+const w5 = await call("POST", `/v1/jobs/${hook}/fire`, "owner-token", body, sign("msg_1", ts, body));
+say("L8 a call that was refused may come again", w5.body.fired === true && spawned.length === w0 + 2, w5);
+sqlite.query("delete from line_firings where line_id = ? and state = 'refused'").run(hook);
+say("L8 an unsigned or wrongly signed call starts nothing", w3.status === 401 && w4.status === 401 && count(hook) === 1 && spawned.length === w0 + 2, [w3.status, w4.status]);
 
 // L10: cost is runs.cost_usd only
 const tr = (sqlite.query("select trace_id t from line_firings where line_id = ? and cause = 'schedule' order by due_at limit 2").all(hourly) as { t: string }[]).map((x) => x.t);
-const ins = (id: string, t: string, usd: number) => sqlite.query("insert into runs (source_id, run_id, started_at, ended_at, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered, trace_id, verdict) values ('s', ?, '2026-12-22T11:00:00Z', '2026-12-22T11:05:00Z', ?, 0, 1, 1, 0, 0, 0, 0, ?, 'verified')").run(id, usd, t);
+const ins = (id: string, t: string, usd: number | null, verdict = "VERIFIED", more: Record<string, unknown> = {}) => { const v: Record<string, unknown> = { source_id: "s", run_id: id, org_id: "main", started_at: new Date(Date.now() - 600_000).toISOString(), ended_at: new Date(Date.now() - 300_000).toISOString(), cost_usd: usd, partial_usd: 0, measured_sessions: usd === null ? 0 : 1, total_sessions: 1, input_tokens: 0, output_tokens: 0, last_seq: 0, tampered: 0, trace_id: t, verdict, ...more }; sqlite.query(`insert into runs (${Object.keys(v).join()}) values (${Object.keys(v).map(() => "?").join()})`).run(...(Object.values(v) as never[])); };
 ins("r1", tr[0]!, 2); ins("r2", tr[1]!, 4);
-const priced = (await call("GET", "/v1/lines", "owner-token")).body.lines.find((l: any) => l.id === hourly);
+const priced = (await call("GET", "/v1/jobs", "owner-token")).body.jobs.find((l: any) => l.id === hourly);
 const weekly = 7 * 24;
 say("L10 usd comes from runs.cost_usd, the total is the sum, pace is the mean times the due times in a week", priced.runs.some((r: any) => r.usd === 4 && r.run?.run_id === "r2") && priced.usd_total === 6 && Math.round(priced.pace_usd_week) === 3 * weekly, [priced.usd_total, priced.pace_usd_week]);
-say("L10 a line with no cost says not measured yet", (await call("GET", "/v1/lines", "owner-token")).body.lines.find((l: any) => l.id === hook).pace_say === "not measured yet", null);
+const hk = await shown("hook");
+say("L10 a job with no cost says not measured", hk.pace_say === "not measured" && hk.usd_total === null, hk);
+// a run without a price, and refused starts, are no part of the cost
+const traceOf = (id: string, cause: string) => (sqlite.query("select trace_id t from line_firings where line_id = ? and cause = ? and state = 'fired'").get(id, cause) as { t: string }).t;
+ins("r3", traceOf(hourly, "once"), null, "VERIFIED", { started_by: "job:hourly", actor: "me" });
+const f3 = await shown("hourly");
+say("L10 only runs with a price are counted in the cost, and refused starts are no runs", f3.usd_total === 6 && f3.usd_runs === 2 && f3.runs_total === count(hourly) && f3.runs.find((r: any) => r.run?.run_id === "r3").usd === null && (await shown("old-nightly")).runs_total === 0, [f3.usd_total, f3.usd_runs, f3.runs_total]);
+ins("r4", traceOf(hook, "webhook"), null, "FAILED", { started_by: "job:hook", actor: "me" });
+const f4 = await shown("hook");
+say("L5 a failed last run turns the job red, with a link to that run", f4.lamp === "red" && f4.lamp_word === "Needs a look" && f4.actions[0].path === "#run/s/r4" && !(await cards()).some((n) => n.id === `job:${hook}`), [f4.lamp, f4.lamp_why, f4.actions]);
+const people = (await call("GET", "/v1/montrics", "owner-token")).body.activity.people;
+say("L17 a run that a job started counts for no person", people === 0, people);
 
 // L13, L12, L11: the leave a file writes, and a file that is taken away
-say("L13 without pr.open in its file a line's work opens drafts", first.env.LOKI_PR_DRAFT === "1", first.env);
+say("L13 without pr.open in its file a job's work opens drafts", first.env.LOKI_PR_DRAFT === "1", first.env);
 lineFile("opener", { leave: { actions: ["pr.open"], limit: 1 } });
 lineFile("ended", { leave: { actions: [], until: "2020-01-31" } });
 lineFile("afar", { what: "red/api#7" });
 lineFile("doomed");
-const read = await call("POST", "/v1/lines/read", "owner-token", "{}");
-const run = (name: string) => call("POST", `/v1/lines/${lineId(key, name)}/run`, "owner-token", "{}");
-const shown = async (name: string) => (await call("GET", "/v1/lines", "owner-token")).body.lines.find((l: any) => l.name === name);
+lineFile("spelled", { where: "red/site" }); lineFile("shorter", { where: "site" }); lineFile("longer", { where: "github.com/red/site" });
+// a repository of another organisation that is on this machine too
+const site = join(scratch, "site");
+execFileSync("git", ["init", "-q", site]);
+execFileSync("git", ["-C", site, "remote", "add", "origin", "https://github.com/red/site.git"]);
+execFileSync("git", ["-C", site, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"]);
+tn.addProjectRepos(a.db, { orgId: "red", repos: ["red/site"] });
+const { repoRecord } = await import(`${root}/loki-ts/src/util/repo_record.ts`);
+repoRecord(site);
+mkdirSync(join(site, "loki/jobs"), { recursive: true });
+const siteFile = (name: string, extra: Record<string, unknown> = {}) => writeFileSync(join(site, "loki/jobs", `${name}.json`), JSON.stringify({ version: 1, name, when: { kind: "schedule", cron: "0 * * * *", zone: "utc" }, what: `do the ${name} chores`, where: ".", leave: { actions: [] }, owner: "ann", stand_in: "ann", ...extra }));
+siteFile("theirs"); siteFile("leaver", { owner: "zed", stand_in: "zoe" }); siteFile("covered", { owner: "zed" });
+const read = await call("POST", "/v1/jobs/read", "owner-token", "{}");
+for (const n of ["opener", "ended", "afar", "doomed", "spelled", "shorter", "longer"]) await yes(n, 0);
+const run = (name: string) => call("POST", `/v1/jobs/${lineId(key, name)}/run`, "owner-token", "{}");
 const opened = await run("opener"), again = await run("opener");
 say("L13 with pr.open it may open a ready one", read.status === 200 && opened.status === 200 && !("LOKI_PR_DRAFT" in spawned.at(-1)!.env), [opened, spawned.at(-1)]);
 say("L12 a used up limit starts nothing and says why", again.status === 409 && again.body.code === "leave_ended" && (await shown("opener")).lamp === "off" && /has used the 1 start /.test((await shown("opener")).lamp_why), again);
 const past = await run("ended");
 say("L12 a date that has passed starts nothing", past.status === 409 && /ended on 2020-01-31/.test(past.body.error), past);
 const n0 = spawned.length, afar = await run("afar");
-say("L13 work for another organisation's repository is refused", afar.status === 409 && spawned.length === n0 && /not a repository of this line's organisation/.test(afar.body.error ?? ""), afar);
-rmSync(join(repo, "loki/lines/doomed.json"));
-await call("POST", "/v1/lines/read", "owner-token", "{}");
+say("L13 work for another organisation's repository is refused", afar.status === 409 && spawned.length === n0 && /not a repository of this job's organisation/.test(afar.body.error ?? ""), afar);
+const spelled = [await run("spelled"), await run("shorter"), await run("longer")];
+say("L13 a repository of another organisation is refused under every spelling", spelled.every((r) => r.status === 409 && /not a repository of this job's organisation/.test(r.body.error ?? "")) && spawned.length === n0, spelled);
+rmSync(join(repo, "loki/jobs/doomed.json"));
+await call("POST", "/v1/jobs/read", "owner-token", "{}");
 const gone = await run("doomed");
-say("L11 a line whose file is gone is not listed and cannot be run", gone.status === 404 && (await shown("doomed")) === undefined && spawned.length === n0, gone);
+say("L11 a job whose file is gone is not listed and cannot be run", gone.status === 404 && (await shown("doomed")) === undefined && spawned.length === n0, gone);
+
+// L15: another organisation, with the queue off and on
+const theirs = lineId("github.com/red/site", "theirs"), leaver = lineId("github.com/red/site", "leaver"), covered = lineId("github.com/red/site", "covered");
+const sha = (id: string): string => (sqlite.query("select spec_sha256 s from lines where id = ?").get(id) as { s: string }).s;
+const far = await call("POST", `/v1/jobs/${theirs}/on`, annToken, JSON.stringify({ sha256: sha(theirs) }), {}, "203.0.113.9");
+sqlite.query("update lines set approved_sha256 = spec_sha256, approved_by = 'ann', approved_at = ?, off = 0 where id in (?, ?, ?)").run(iso(0), theirs, leaver, covered);
+const farRun = await call("POST", `/v1/jobs/${theirs}/run`, annToken, "{}", {}, "203.0.113.9");
+const farMine = await call("POST", `/v1/jobs/${hourly}/run`, "owner-token", "{}", {}, "203.0.113.9");
+say("L15 without the queue nobody starts another organisation's work on this machine, and only the owner on it starts their own", far.status === 409 && farRun.status === 409 && /through the work queue/.test(farRun.body.error ?? "") && farMine.status === 403 && spawned.length === n0, [far, farRun, farMine]);
+const q = createApp({ dbPath: store, token: "owner-token", tenancy: true, owner: "me", repoDir: repo, startBin: "loki", spawnImpl, queue: true, answerDir: join(scratch, "answers") }) as any;
+await call("POST", "/v1/jobs/read", "owner-token", "{}", {}, "127.0.0.1", q);
+sqlite.query("delete from line_firings where line_id in (?, ?, ?)").run(theirs, leaver, covered);
+const inQueue = await call("POST", `/v1/jobs/${theirs}/run`, annToken, "{}", {}, "203.0.113.9", q), left = await call("POST", `/v1/jobs/${leaver}/run`, annToken, "{}", {}, "203.0.113.9", q), cover = await call("POST", `/v1/jobs/${covered}/run`, annToken, "{}", {}, "203.0.113.9", q);
+const items = sqlite.query("select org_id o, repo r from queue_items").all() as { o: string; r: string }[];
+say("L15 with the queue on its work is a queue item of that organisation", inQueue.status === 200 && items.length === 2 && items.every((x) => x.o === "red" && x.r === "red/site") && spawned.length === n0, [inQueue, items]);
+say("L15 a job whose owner and stand-in may not start work there now starts nothing; a stand-in who may is enough", left.status === 409 && /Neither zed nor zoe/.test(left.body.error ?? "") && cover.status === 200, [left, cover]);
+
+// L14: a stop holds everything and leaves no row
+const { stopNow, liftStop } = await import(`${cp}/server/stopper.ts`);
+lineFile("held"); await call("POST", "/v1/jobs/read", "owner-token", "{}"); await yes("held", 6 * H + 2000); sqlite.query("update lines set first_read_at = ? where name = 'held'").run(iso(6 * H));
+const held = lineId(key, "held"), hooks = count(hook);
+const stop = await stopNow(sqlite, { kind: "all", target: "*", org: null, reason: "look first", by: "me", driver: null });
+const k5 = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(8 * H + 1000) });
+await k5.tick(); k5.stop();
+const sr = await run("held"), sf = await call("POST", `/v1/jobs/${hook}/fire`, "owner-token", body, sign("msg_9", ts, body));
+say("L14 while Loki is stopped nothing starts and no row is written", sr.status === 409 && sr.body.code === "stopped" && sf.status === 409 && count(held) === 0 && count(hook) === hooks && spawned.length === n0, [sr, sf, count(held)]);
+liftStop(sqlite, stop.id, "me");
+const k6 = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(9 * H + 1000) });
+await k6.tick(); k6.stop();
+const hr = sqlite.query("select * from line_firings where line_id = ?").all(held) as any[];
+say("L14 when the stop is lifted it starts once", hr.length === 1 && hr[0].state === "fired" && /2 earlier times were missed/.test(hr[0].note ?? ""), hr);
+
+// L0 again: a changed file, and a second Hub on the same store that holds another version of it
+const heldText = readFileSync(join(repo, "loki/jobs/held.json"), "utf8");
+lineFile("held", { what: "something else" });
+const k7 = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(10 * H + 1000) });
+await k7.tick(); await call("POST", "/v1/jobs/read", "owner-token", "{}");
+say("L0 a changed file starts nothing until a new yes", count(held) === 1 && (await shown("held")).waits === "changed" && (await cards()).find((n) => n.id === "jobs:new")?.jobs.some((x: any) => x.name === "held"), [count(held), await shown("held")]);
+const repo2 = join(scratch, "repo2");
+execFileSync("git", ["clone", "-q", repo, repo2]); // the same commits, so the same repository to the Hub
+mkdirSync(join(repo2, "loki/jobs"), { recursive: true });
+writeFileSync(join(repo2, "loki/jobs/held.json"), heldText);
+const { repoId } = await import(`${root}/loki-ts/src/util/repo_record.ts`);
+const same = repoId(repo2).key === key;
+const k8 = startKeeper({ ...ctxOf(openDb(store).db), repoDir: repo2 }, { tickMs: 20000, now: at(11 * H + 1000) }); // it holds the version that has the yes
+if (same) await k8.tick();
+const k9 = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(11 * H + 2000) });
+await k9.tick();
+for (const k of [k7, k8, k9]) k.stop();
+if (same) say("L0 two Hubs with two versions of one job: the one with the yes starts it, once", count(held) === 2, count(held)); else console.log(`note: the second folder has another key (${repoId(repo2).key}), so two versions of one job were not looked at`);
+
+// L16
+writeFileSync(join(repo, "loki/jobs/held.json"), heldText);
+const ahead = new Date(Date.now() + 400 * 24 * H).toISOString();
+sqlite.query("update lines set first_read_at = ?, off_at = ? where id = ?").run(ahead, ahead, held);
+sqlite.query("insert into line_firings (id, line_id, org_id, due_at, fired_at, cause, late, state) values ('wrong', ?, 'main', ?, ?, 'schedule', 0, 'fired')").run(held, ahead, ahead);
+const c1 = count(held);
+const k10 = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(11 * H + 3000) }); await k10.tick(); k10.stop();
+const k11 = startKeeper(ctxOf(a.db), { tickMs: 20000, now: at(12 * H + 1000) }); await k11.tick(); k11.stop();
+say("L16 one look with a wrong clock does not keep a job from starting later", count(held) === c1 + 1, [c1, count(held)]);
+sqlite.query("insert into line_firings (id, line_id, org_id, due_at, fired_at, cause, late, state) values ('cut', ?, 'main', ?, ?, 'schedule', 0, 'starting')").run(hourly, iso(5 * H + 60_000), iso(5 * H));
+await call("POST", "/v1/jobs/read", "owner-token", "{}");
+const cut = sqlite.query("select state, note from line_firings where id = 'cut'").get() as any;
+say("L16 a start that was cut off is said, not left as started", cut.state === "refused" && /was stopped while it was starting/.test(cut.note), cut);
+// L18: the command, against the same Hub
+const { jobsCmd } = await import(`${root}/loki-ts/src/commands/control.ts`);
+const hubFetch = (async (u: string | URL, init?: RequestInit) => a.app.fetch(new Request(String(u), { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1", authorization: "Bearer owner-token" } }), { requestIP: () => ({ address: "127.0.0.1" }) })) as typeof fetch;
+const cli = async (...argv: string[]) => { let out = "", err = ""; const code = await jobsCmd(argv, { ...process.env, LOKI_CONTROL_URL: "http://127.0.0.1", LOKI_CONTROL_TOKEN: "owner-token" }, hubFetch, (s: string) => { out += s; }, (s: string) => { err += s; }, repo); return { code, out, err }; };
+const made = await cli("add", "tidy", "--when", "every day at 02:00", "--what", "tidy the shed", "--owner", "ann", "--stand-in", "bob");
+const tidy = await shown("tidy");
+say("L18 jobs add writes the file and turns the job on: the person who typed it said yes", made.code === 0 && JSON.parse(readFileSync(join(repo, "loki/jobs/tidy.json"), "utf8")).when.cron === "0 2 * * *" && tidy?.waits === null && tidy.off === false, [made, tidy]);
+const badTime = await cli("add", "odd", "--when", "now and then", "--what", "x"), listed = await cli("list"), offed = await cli("off", "tidy");
+say("L18 a time it cannot read is refused with examples, list and off say the server's own sentences", badTime.code === 2 && /every day at 02:00/.test(badTime.err) && /tidy/.test(listed.out) && !/\.\./.test(listed.out) && offed.code === 0 && (await shown("tidy")).lamp === "off", [badTime, listed.out, offed]);
+// what a person reads never calls a job a line
+const words = JSON.stringify([await list(), (await call("GET", "/v1/needs", "owner-token")).body.items.filter((n: any) => n.jobs)]);
+say("L0 what a person reads says job, never line", !/\blines?\b/i.test(words.replace(/"lines":/g, "")), /.{40}\blines?\b.{40}/i.exec(words)?.[0]);
+q.close?.();
 a.close?.();

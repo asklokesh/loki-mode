@@ -40,7 +40,7 @@ export async function triggerConformance(t: Trigger, standIn: TriggerStandIn): P
     const p = await ok(standIn.signed("msg-1", planted));
     if (!p.good || !p.firing || !one.firing) fails.push("a signed call with an instruction in its body was refused instead of kept as data");
     else {
-      if (p.firing.line !== one.firing.line || p.firing.cause !== one.firing.cause || p.firing.key !== one.firing.key || p.firing.due_at !== one.firing.due_at) fails.push("text in the body changed the line, the cause, the key or the time");
+      if (p.firing.line !== one.firing.line || p.firing.cause !== one.firing.cause || p.firing.key !== one.firing.key || p.firing.due_at !== one.firing.due_at) fails.push("text in the body changed the job, the cause, the key or the time");
       if (p.firing.data !== planted) fails.push("the body was not kept as data, word for word");
     }
   }

@@ -21,6 +21,9 @@ import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts"
 import type { NeedAction } from "./needs.ts";
 import { alive, deployEnds, readShip, settled, standings, stepsNow } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
+import { goesBackTo } from "../../../../../loki-ts/src/ship/environments.ts";
+import { productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
+import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import type { ShipRecord } from "../montrics_facts.ts";
 import type { RouteCtx } from "./index.ts";
@@ -48,6 +51,12 @@ export const shipRecords = (): ShipRecord[] => recordsHere().flatMap(({ key, dir
 
 const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENVIRONMENTS = ["production", "staging", "preview"] as const;
+/** What goes back where in one repository. Targets that cannot be read, or are not set up any more, go back to nothing. */
+export function backToIn(dir: string, lines: ReturnType<typeof readShip>): (target: string, environment: Environment) => string | null {
+  let targets: ReturnType<typeof productionPolicy>["targets"] = [];
+  try { targets = productionPolicy(dir).targets; } catch { /* no policy that can be read */ }
+  return (target, environment) => { const t = targets.find((x) => x.name === target); return t ? goesBackTo(lines, t, environment) : null; };
+}
 const PROGRAM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const NAME = /^[^\s-][^\u0000-\u001f\u007f]{0,99}$/;
 const clean = (t: string): string => t.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
@@ -92,7 +101,7 @@ export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "comma
 }
 
 /** One plan of `loki deploy plan --json`, with what is known of how its provider was tried (providers/conformance/deploy). */
-export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; tried: { adapter: string; mark: "real" | "stand-in" | "not run"; words: string; against: string | null; checked_at: string | null } }
+export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** what is missing before this build can go there, one sentence each */ blocked: string[]; /** the step a person can take now: put it in that environment first, or say yes to this build */ next: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: "real" | "stand-in" | "not run"; words: string; against: string | null; checked_at: string | null } }
 export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
 export interface AppDoor { target: string; open: { environment: string; url: string } | null; actions: NeedAction[] }
 type PlanRow = Omit<PlanView, "tried" | "keys_from"> & { keys_from: string | null };
@@ -111,12 +120,14 @@ const viewOf = (rows: PlanRow[]): PlanView[] => {
   return rows.map((r) => {
     const part = parts.find((x) => x.id === `deploy/${r.provider}`);
     const mark = part?.mark ?? "not run";
-    return { ...r, keys_from: r.keys_from ?? "", tried: { adapter: r.provider, mark, words: MARK_WORDS[mark], against: part?.against ?? null, checked_at: part?.checked_at ?? null } };
+    // the page has a button for the missing step, so the command that a terminal needs is left out of the sentence
+    return { ...r, keys_from: r.keys_from ?? "", blocked: (r.blocked ?? []).map((x) => (r.next ? x.replace(/: loki deploy (to|yes) .*$/, "") : x)), next: r.next ?? null, tried: { adapter: r.provider, mark, words: MARK_WORDS[mark], against: part?.against ?? null, checked_at: part?.checked_at ?? null } };
   });
 };
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
-/** The address to open and the moves the record says can be asked, for each target of the standings. */
-export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean): AppDoor[] {
+const PLACE: Record<string, string> = { preview: "preview", staging: "staging", production: "live" };
+/** The address to open and the moves the record says can be asked, for each target of the standings. backTo: the build a rollback there goes back to, null for none. */
+export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null): AppDoor[] {
   const instead = may ? null : THIS_MACHINE;
   return [...new Set(standing.map((x) => x.target))].map((target) => {
     const at = (e: string) => standing.find((x) => x.target === target && x.environment === e);
@@ -125,8 +136,11 @@ export function doorsOf(repo: string, standing: ReturnType<typeof standings>, ma
     const actions: NeedAction[] = [];
     if (at("staging")?.state !== "held") actions.push(post("put_staging", "Put it in staging", "/v1/ship/to", "staging", [], null));
     if (at("staging")?.state === "live" && at("production")?.state !== "held") actions.push(post("put_live", "Put it live", "/v1/ship/to", "production", [{ name: "confirm", label: "Type production to confirm", required: true }], null));
-    const there = (["production", "staging", "preview"] as const).find((e) => at(e)?.state === "live" || at(e)?.state === "held");
-    if (there) actions.push(post("take_back", "Take it back", "/v1/ship/rollback", there, [{ name: "reason", label: "Reason", required: true }, ...(there === "production" ? [{ name: "confirm", label: "Type production to confirm", required: true }] : [])], "This takes the last deploy back, code and data."));
+    // one button for each place that has an earlier build to go back to, each saying which place it is about
+    for (const there of ["preview", "staging", "production"] as const) {
+      const to = at(there)?.state === "live" || at(there)?.state === "held" ? backTo(target, there) : null;
+      if (to) actions.push(post("take_back", `Take back ${PLACE[there]}`, "/v1/ship/rollback", there, [{ name: "reason", label: "Reason", required: true }, ...(there === "production" ? [{ name: "confirm", label: "Type production to confirm", required: true }] : [])], `This takes the last deploy in ${there} back to build ${to.slice(0, 12)}, code and data.`));
+    }
     return { target, open: best ? { environment: best.e, url: best.s!.url! } : null, actions };
   });
 }
@@ -186,16 +200,18 @@ export function mount(ctx: RouteCtx): void {
       if (!folder) return refuse(404, { error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, "repo not local", name);
       const actor = actorLabel(), who = kind === "yes" ? by : personOf(actor).startsWith("error:") ? userInfo().username : actor;
       const base = [ctx.startBin ?? "loki", "deploy"];
+      let build = ""; // of the plan the yes was said to: a commit that lands meanwhile is another build
       if (kind === "to") {
         // the plan again: a move is asked for the plan that was looked at, and nothing else
         const now = await planOf(base[0]!, folder, target, environment);
         if ("error" in now) return refuse(409, { error: now.error, command: `loki deploy plan ${environment} --target ${target}` }, now.error, name);
-        if (digest(now.rows) !== b["digest"]) return refuse(409, { error: "The plan changed since you looked. Read it again.", code: "plan_changed" }, "plan changed", name);
+        build = now.rows[0]?.commit ?? "";
+        if (!build || digest(now.rows) !== b["digest"]) return refuse(409, { error: "The plan changed since you looked. Read it again.", code: "plan_changed" }, "plan changed", name);
       }
-      const argv = kind === "to" ? [...base, "to", environment, "--target", target] : kind === "program" ? [...base, "program", program, "--target", target, "--environment", environment, "--by", who, ...(rollback ? ["--rollback", "--reason", reason] : []), "--json"]
+      const argv = kind === "to" ? [...base, "to", environment, "--target", target, "--commit", build, "--by", who] : kind === "program" ? [...base, "program", program, "--target", target, "--environment", environment, "--by", who, ...(rollback ? ["--rollback", "--reason", reason] : []), "--json"]
         : kind === "yes" ? [...base, "yes", "--target", target, "--environment", environment, "--by", who, "--via", via, ...(commit ? ["--commit", commit] : [])]
         : [...base, kind, "--target", target, "--environment", environment, "--by", who, "--reason", reason];
-      const shown = kind === "to" ? `loki deploy to ${environment} --target ${target}` : kind === "yes" ? `loki deploy yes --target ${target} --environment ${environment} --by "${who}" --via "${via}"` : kind === "program" ? `loki deploy program ${program} --target ${target} --environment ${environment} --by "${who}"${rollback ? ' --rollback --reason "<why>"' : ""}` : `loki deploy ${kind} --target ${target} --environment ${environment} --by "${who}" --reason "<why>"`;
+      const shown = kind === "to" ? `loki deploy to ${environment} --target ${target} --commit ${build}` : kind === "yes" ? `loki deploy yes --target ${target} --environment ${environment} --by "${who}" --via "${via}"` : kind === "program" ? `loki deploy program ${program} --target ${target} --environment ${environment} --by "${who}"${rollback ? ' --rollback --reason "<why>"' : ""}` : `loki deploy ${kind} --target ${target} --environment ${environment} --by "${who}" --reason "<why>"`;
       if (kind === "program") {
         const r = requests.open({ kind: "ship.program", target: name, cwd: folder });
         r.command = shown;
@@ -212,8 +228,11 @@ export function mount(ctx: RouteCtx): void {
       }
       const ran = await runCollect(argv, folder);
       const said = deploySay(ran);
-      audit(ctx.db, { kind: `ship.${kind}`, target: name, result: said.ok ? "ok" : "refused", detail: kind === "to" ? JSON.stringify({ trace_id: null, source: null, run: null, goal: null, work: null, session: null, say: `by ${who}; ${said.say}`.slice(0, 400) }) : `by ${who}${via ? ` via ${via}` : ""}; ${said.say}`.slice(0, 500) });
-      if (said.ok) return c.json({ ok: true, say: said.say });
+      // the line this move wrote says which goal, run and trace it belongs to
+      const line = kind === "to" ? readShip(recordDir(repoId(folder).key)).findLast((l) => l.kind === "deploy" && l.target === target && l.environment === environment && l.commit === build && l.data["asked_by"] === who) : undefined;
+      const ids = (line?.data["ids"] ?? {}) as { run?: string | null; goal?: string | null; work?: string | null };
+      audit(ctx.db, { kind: `ship.${kind}`, target: name, result: said.ok ? "ok" : "refused", detail: kind === "to" ? JSON.stringify({ trace_id: typeof line?.data["trace_id"] === "string" ? line.data["trace_id"] : null, source: null, run: ids.run ?? null, goal: ids.goal ?? null, work: ids.work ?? null, session: null, say: `by ${who}; ${said.say}`.slice(0, 400) }) : `by ${who}${via ? ` via ${via}` : ""}; ${said.say}`.slice(0, 500) });
+      if (said.ok) return c.json({ ok: true, say: kind === "to" ? line?.data["rehearsal"] === true ? `The rehearsal in ${environment} went through. Nothing left this machine.` : `It is ${environment === "production" ? "live" : `in ${environment}`} now.` : said.say, ...(kind === "to" ? { details: said.say } : {}) });
       if (kind === "yes" && /not a named approver/i.test(said.say)) return c.json({ error: said.say, code: "not_an_approver" }, 403);
       return c.json({ error: said.say, command: shown }, 409);
     });
@@ -240,7 +259,7 @@ export function mount(ctx: RouteCtx): void {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
     const read = new Map<string, ReturnType<typeof readShip>>(), linesIn = (dir: string) => { if (!read.has(dir)) read.set(dir, readShip(dir)); return read.get(dir)!; };
     let records: ReturnType<typeof readShip>[] | null = null; // of every repository of this machine: the steps of a change lie in several
-    const repos = repositories(ctx.repoDir, asked(c)).map(({ key }) => {
+    const repos = repositories(ctx.repoDir, asked(c)).map(({ key, dir }) => {
       const lines = linesIn(recordDir(key));
       // a change across repositories is not a move of one build, so it has a list of its own: read as one, it would show an empty label and a wrong sentence
       const all = settled(lines), changes = all.filter((l) => l.kind === "program");
@@ -248,7 +267,7 @@ export function mount(ctx: RouteCtx): void {
       // running: its process is still there (a start without one was cut off); now: what the places of the newest move of each place hold today
       const programs = changes.map((l) => ({ ...l, ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
       const here = standings(lines);
-      return { repo: key, environments: here, door: doorsOf(key, here, ownerHere(ctx, c)), history: all.filter((l) => l.kind !== "program"), programs };
+      return { repo: key, environments: here, door: doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines)), history: all.filter((l) => l.kind !== "program"), programs };
     });
     // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)
     return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length > 0), can_decide: ownerHere(ctx, c) });

@@ -15,6 +15,8 @@ export const applyUndo = (source: string, run: string): Promise<{ ok: true; say:
 export const planDeploy = getShipPlan;
 /** The yes: sends the digest of the plan that was read. A changed plan answers 409 plan_changed (HttpError.code), and the page reads the plan again. */
 export const moveDeploy = (b: { repo: string; target: string; environment: string; digest: string; confirm?: string }): Promise<{ ok: true; say: string }> => sendJson("POST", "/v1/ship/to", b);
+/** A named approver's yes to one build in production (the same route a yes from chat takes). */
+export const sayYes = (b: { repo: string; target: string; environment: string; commit: string; by: string; via: string }): Promise<{ ok: true; say: string }> => sendJson("POST", "/v1/ship/yes", b);
 const BEST: readonly string[] = ["production", "staging", "preview"];
 /** The address a deploy record of this repository holds, the most settled environment first; null when none holds one. */
 export function appAddress(repos: readonly { repo: string; environments: readonly { environment: string; url: string | null }[] }[], repo: string): string | null {

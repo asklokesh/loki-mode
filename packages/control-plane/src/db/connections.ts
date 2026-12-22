@@ -54,8 +54,8 @@ export function writeChoice(db: Db, org: string, person: string, channels: strin
 /** Keeps one try. One row per question, person and channel; a delivered row is never changed, any other is replaced by the newer try. */
 export function recordDelivery(db: Db, org: string | null, d: Omit<DeliveryRow, "stand_in" | "trace_id"> & { stand_in: boolean; trace_id?: string | null }): void {
   db.$client.query(`insert into notice_record (org_id, question_key, person, channel, outcome, note, stand_in, at, source_id, run_id, trace_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    on conflict (question_key, person, channel) do update set outcome = excluded.outcome, note = excluded.note, stand_in = excluded.stand_in, at = excluded.at where notice_record.outcome <> 'delivered'`)
-    .run(org, d.question_key, d.person, d.channel, d.outcome, d.note, d.stand_in ? 1 : 0, d.at, d.source_id, d.run_id, d.trace_id ?? null);
+    on conflict (org_id, question_key, person, channel) do update set outcome = excluded.outcome, note = excluded.note, stand_in = excluded.stand_in, at = excluded.at where notice_record.outcome <> 'delivered'`)
+    .run(org ?? "", d.question_key, d.person, d.channel, d.outcome, d.note, d.stand_in ? 1 : 0, d.at, d.source_id, d.run_id, d.trace_id ?? null);
 }
 
 /** The kept tries, newest first. org null reads every organisation (the owner); otherwise the organisation's rows only. */

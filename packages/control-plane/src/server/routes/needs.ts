@@ -7,6 +7,7 @@
 import { DISPLAY_READY } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts";
 import { readShip, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedCard } from "../answer.ts";
 import { isAgentActor } from "../agent_actor.ts";
@@ -52,9 +53,13 @@ export interface Need {
   steps: string[];
   /** The new app of this Hub the need is about. */
   app: AppRef | null;
+  /** Recurring jobs this card is about, each with its own buttons, and old schedules that became none (routes/lines.ts). */
+  jobs?: NeedJob[];
+  left_out?: { repo: string; name: string; why: string }[];
   /** What the verify stage stored as its reading of the change; null when the need has no finished run or the run has no stored reading. */
   risk: RiskView | null;
 }
+export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
   id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once";
@@ -137,6 +142,9 @@ export function needsOfDeploys(repo: string, lines: readonly ReadLine[]): Need[]
 /** Every deploy of this machine that waits for a yes. The caller has checked that the viewer is the owner on this machine. */
 export const heldDeployNeeds = (ctx: RouteCtx): Need[] => repositories(ctx.repoDir, null).flatMap(({ key }) => needsOfDeploys(key, readShip(recordDir(key))));
 
+/** The repositories of each card about recurring jobs, for the counts: the cards themselves are made once (routes/lines.ts). */
+export const jobRepos = (cards: readonly Need[]): string[][] => cards.map((n) => [...(n.jobs ?? []), ...(n.left_out ?? [])].map((x) => x.repo.toLowerCase()));
+
 /** A run the watch paused that nobody has resumed or finished since: a hold, in the watch's own sentence (work.ts pausedRuns reads them). */
 export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActor>, canAct = true): Need[] {
   const refused = refusedRuns(ctx.db);
@@ -170,7 +178,8 @@ export function mount(ctx: RouteCtx): void {
     const canAct = ownerHere(ctx, c), canDistrust = mayDistrust(), first = !c.req.query("cursor");
     // the ship records are files of this machine, so only its owner reads them; they are counted on every page and listed with the first
     const deploys = canAct ? heldDeployNeeds(ctx) : [];
-    const w = listWork(db, { goals: goalsSeenBy(ctx, c), bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined, heldDeploys: deploys.map((n) => n.repo ?? ""), withOdd: first });
+    const jobs = ctx.jobs?.needs(c) ?? [];
+    const w = listWork(db, { goals: goalsSeenBy(ctx, c), jobs: jobRepos(jobs), bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined, heldDeploys: deploys.map((n) => n.repo ?? ""), withOdd: first });
     const total = w.counts.needs;
     if (!answer) return c.json({ items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer, start }, others: total } satisfies NeedsAnswer);
     const card = (run: string): QuestionCard | null => {
@@ -178,7 +187,7 @@ export function mount(ctx: RouteCtx): void {
       return row ? blockedCard(loadEvents(db, row.s, run), "SPEC_CONFLICT") : null;
     };
     const items = w.goals.flatMap((g) => needsOfGoal(g, card));
-    if (first) items.push(...deploys);
+    if (first) items.push(...deploys, ...jobs);
     // a run the watch paused is one hold, in the watch's sentence: it replaces the plain row work.ts lists for the same run
     const paused = first ? needsOfWatch(ctx, actor, canAct) : [];
     for (const n of paused) {
@@ -236,7 +245,7 @@ export function mount(ctx: RouteCtx): void {
     if (said !== "too_high" && said !== "too_low") return c.json({ error: "Say whether the reading was too high or too low." }, 400);
     if (b["note"] !== undefined && b["note"] !== null && typeof b["note"] !== "string") return c.json({ error: "The note is words." }, 400);
     if (typeof b["note"] === "string" && b["note"].length > 300) return c.json({ error: "The note is at most 300 characters." }, 400);
-    const note = typeof b["note"] === "string" ? clean(b["note"], 300) || null : null;
+    const note = typeof b["note"] === "string" ? clean(redactSecrets(b["note"]), 300) || null : null;
     const r = sayWrong(db, { source, run, said, note, actor: a?.label ?? "owner", org });
     if (!("ok" in r)) return c.json({ error: r.error }, r.status);
     return c.json({ ok: true, record: r.record });

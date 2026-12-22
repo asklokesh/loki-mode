@@ -62,7 +62,7 @@ export function riskOf(db: Db, source: string, run: string, prUrl: string | null
   } catch { /* the table is not there yet */ }
   const refused = !!actor && (isAgentActor(actor) || actor.kind === "service");
   const wrong_call: NeedAction = {
-    id: "wrong_call", label: "Wrong call", primary: false, method: "POST", path: "/v1/needs/wrong-call", body: { source_id: source, run_id: run },
+    id: "wrong_call", label: "Loki read the risk wrong", primary: false, method: "POST", path: "/v1/needs/wrong-call", body: { source_id: source, run_id: run },
     ask: [{ name: "said", label: "Too high or too low", required: true }, { name: "note", label: "Why", required: false }], confirm: null,
     instead: refused ? "A person says whether Loki read this change wrongly." : null,
   };

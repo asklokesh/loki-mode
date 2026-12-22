@@ -1,6 +1,6 @@
 // The five-field cron matcher, ported from the old trigger-schedule.py: star, list, range, step. Minute, hour, day of month,
 // month, day of week (0 is Sunday); every field must match. Due times are kept in UTC; the fields read the local clock unless
-// the line says utc. next, lastDue and periodMs carry no cap of their own.
+// the job says utc. next, lastDue and periodMs carry no cap of their own.
 import type { Trigger } from "./trigger.ts";
 
 type Zone = "local" | "utc";
@@ -50,7 +50,11 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 /** The commonest schedules as a person says them; null for any other, which is then shown as it is written. */
 function plainly(cron: string): string | null {
   const [m, h, dom, mon, dow] = cron.trim().split(/\s+/) as [string, string, string, string, string];
-  if (!/^\d+$/.test(m) || dom !== "*" || mon !== "*") return null;
+  if (dom !== "*" || mon !== "*") return null;
+  const every = (n: string, what: string): string => (n === "1" ? `every ${what}` : `every ${n} ${what}s`), step = /^(?:\*|\*\/([1-9]\d*))$/;
+  if (h === "*" && dow === "*" && step.test(m)) return every(step.exec(m)![1] ?? "1", "minute");
+  if (m === "0" && dow === "*" && /^\*\/\d+$/.test(h)) return every(h.slice(2), "hour");
+  if (!/^\d+$/.test(m)) return null;
   const mm = m.padStart(2, "0");
   if (h === "*") return dow === "*" ? `every hour at :${mm}` : null;
   if (!/^\d+$/.test(h)) return null;
@@ -58,6 +62,22 @@ function plainly(cron: string): string | null {
   if (dow === "*") return `every day ${at}`;
   if (dow === "1-5") return `every weekday ${at}`;
   return /^[0-7]$/.test(dow) ? `every ${DAYS[Number(dow) % 7]} ${at}` : null;
+}
+
+/** A time in words as the five fields: "every 30 minutes", "every hour", "every day at 02:00", "every weekday at 9:00", "every Monday at 09:00". Five fields are
+ *  taken as they are; null for words this does not know. */
+export function cronOf(words: string): string | null {
+  const t = words.trim().toLowerCase().replace(/\s+/g, " ");
+  if (cronProblem(t) === null) return t;
+  const n = /^every (?:(\d+) )?(minute|hour)s?$/.exec(t), k = Number(n?.[1] ?? 1);
+  if (n) {
+    const max = n[2] === "minute" ? 60 : 24;
+    if (k < 1 || k >= max || max % k !== 0) return null; // the fields start again at every full hour or day, so any other step would be uneven
+    return n[2] === "minute" ? (k === 1 ? "* * * * *" : `*/${k} * * * *`) : k === 1 ? "0 * * * *" : `0 */${k} * * *`;
+  }
+  const at = /^every (day|weekday|[a-z]+day) at (\d{1,2}):(\d{2})$/.exec(t), day = DAYS.findIndex((d) => d.toLowerCase() === at?.[1]);
+  if (!at || Number(at[2]) > 23 || Number(at[3]) > 59 || (day < 0 && at[1] !== "day" && at[1] !== "weekday")) return null;
+  return `${Number(at[3])} ${Number(at[2])} * * ${at[1] === "day" ? "*" : at[1] === "weekday" ? "1-5" : day}`;
 }
 
 export function scheduleTrigger(cron: string, zone: Zone): Trigger {
@@ -88,8 +108,8 @@ export function scheduleTrigger(cron: string, zone: Zone): Trigger {
         for (const h of f.hours) for (const mi of f.minutes) {
           if (zone === "utc") { const c = Date.UTC(y, mo, d, h, mi); if (c >= start) return iso(c); continue; }
           const c = new Date(y, mo, d, h, mi);
-          // A local time that does not exist (the clock jumped over it) reads back as a different hour: skip it.
-          if (c.getHours() !== h || c.getMinutes() !== mi || c.getDate() !== d) continue;
+          // A local time the clock jumped over (02:30 on the day summer time starts) reads back as the same moment on the new clock, 03:30, and starts then.
+          if (c.getDate() !== d) continue;
           if (c.getTime() >= start) return iso(c.getTime());
         }
       }

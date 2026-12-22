@@ -183,12 +183,12 @@ export function TellHereView({ c, order, error, busy, said, notice, on }: TellHe
   return (
     <div className="card">
       <h3>Tell me here</h3>
-      {can.length === 0 ? <p className="plain">{NO_SET_CHANNEL}</p> : (
+      {c.say ? <p className="plain">{c.say}</p> : can.length === 0 ? <p className="plain">{NO_SET_CHANNEL}</p> : (
         <>
           <p className="plain">{order.length === 0 ? TELL_NOWHERE : "When Loki needs an answer from you, it tries these in this order and stops at the first one that takes it."}</p>
           {order.length > 0 ? (
             <ol className="plainlist">{order.map((ch, i) => (
-              <li key={ch}><b>{ch}</b> {where(ch) ? <span className="sub">{where(ch)}</span> : null}
+              <li key={ch}><b>{ch}</b>
                 <span className="acts"><button type="button" className="btn" disabled={busy || i === 0} aria-label={`Move ${ch} up`} onClick={() => on.up(i)}>Up</button><button type="button" className="btn" disabled={busy || i === order.length - 1} aria-label={`Move ${ch} down`} onClick={() => on.down(i)}>Down</button><button type="button" className="btn" disabled={busy} aria-label={`Do not use ${ch}`} onClick={() => on.leave(ch)}>Leave out</button></span>
               </li>))}
             </ol>
@@ -200,6 +200,7 @@ export function TellHereView({ c, order, error, busy, said, notice, on }: TellHe
       <NoticeLines out={notice} />
       {said ? <p className={`msg${said.bad ? " bad" : ""}`} role="status">{said.t}</p> : null}
       <details><summary>Details</summary>
+        {can.some(where) ? <ul className="plainlist">{can.filter(where).map((ch) => <li key={ch}>{ch} is set by <span className="mono">{where(ch)}</span></li>)}</ul> : null}
         {c.record.length === 0 ? <p className="plain">No notice has been sent to you yet.</p> : (
           <ul className="plainlist">{c.record.map((r, i) => (
             <li key={`${r.question_key} ${r.channel} ${i}`}><b>{r.channel}</b>: {outcomeWord(r.outcome)}, {when(r.at)}.{r.note ? ` ${dot(r.note)}` : ""}{r.stand_in ? " This was a stand-in, not the real service." : ""}{r.run ? <> <a className="lnk" href={href.run(r.run.source_id, r.run.run_id)}>Open the run</a></> : null}</li>))}

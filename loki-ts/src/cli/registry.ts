@@ -242,7 +242,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("ask", "Ask a question", { positionals: [{ name: "question", type: "string" }] }),
     ],
   }),
-  cmd("control", "KEEP", "both", "Dashboard and Control Plane (open, serve, backfill, prune, stop, status, lines)", "D56 control plane, on by default", {
+  cmd("control", "KEEP", "both", "Dashboard and Control Plane (open, serve, backfill, prune, stop, status, jobs)", "D56 control plane, on by default", {
     evidence: suite("control-ui, 11.213.0 tree: 312 legs passed"),
     subcommands: [
       sub("notify", "Send a test notice through each channel that is set", { positionals: [{ name: "action", type: "enum", values: ["test"] }], flags: [str("--channel", "<name>", "One channel only"), json] }),
@@ -252,7 +252,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("prune", "Delete matching runs", { flags: [str("--repo", "<owner/name>", "Repository to prune"), str("--before", "<iso-date>", "Prune runs before this date"), bool("--dry-run", "Report only"), dbFlag] }),
       sub("stop", "Stop the running control plane; with --all, the kill switch (same as loki stop --all): mark every open program stopped and stop every live Loki 10 run", { flags: [bool("--all", "The kill switch"), ...FLEET_STOP_FLAGS] }),
       sub("status", "Show control plane reachability", { flags: [bool("--json", "Print one JSON object")] }),
-      sub("lines", "Work that starts by itself: list the lines with when each runs, its lamp, last run, cost and pace; turn one off or on; run one now; move the old schedules into line files", { positionals: [{ name: "action", type: "enum", values: ["list", "off", "on", "run", "move"] }], flags: [json], evidence: codeOnly("new; shown against a stand-in Hub only") }),
+      sub("jobs", "Recurring jobs, work that starts by itself: list them with when each starts, how it is doing, last start, cost and pace; add one; turn one on or off; run one now; move the old schedules over", { positionals: [{ name: "action", type: "enum", values: ["list", "add", "on", "off", "run", "move"] }], flags: [str("--when", "<time>", "add: when it starts, such as \"every day at 02:00\""), str("--what", "<work>", "add: owner/repo#12, or the task in words"), str("--owner", "<name>", "add: who answers for it (default: you)"), str("--stand-in", "<name>", "add: who answers when the owner is away (default: the owner)"), json], evidence: codeOnly("new; shown against a stand-in Hub only") }),
       sub("runners", "Experimental: the receipt keys Hub runners reported (keys), and the owner's trust or revocation of one (trust, revoke <runner-id> <kid>); a loki start --program --hub part counts only under a trusted key", { positionals: [{ name: "action", type: "enum", values: ["keys", "trust", "revoke"] }] }),
       sub("grants", "What a goal may do without asking again: list the grants, give one, take one back (a person only)", { flags: [str("--goal", "<id>", "The goal the grant is for"), str("--actions", "<list>", "Actions it covers, separated by commas (pr.open, deploy.preview, package.add, merge:<kind>)"), str("--repos", "<list>", "Repositories it covers, separated by commas; no wildcard"), str("--targets", "<list>", "Targets it covers, separated by commas"), str("--until", "<iso-date>", "When it ends, at most 90 days ahead"), str("--limit", "<n>", "How many times it may be used"), str("--limit-usd", "<usd>", "The most it may spend in all"), json], positionals: [{ name: "action", type: "enum", values: ["list", "give", "take-back"] }], evidence: codeOnly("new; shown against a stand-in Hub only") }),
       sub("unattended", "Opt-in login helper that continues open programs after a reboot or logout", { positionals: [{ name: "action", type: "enum", values: ["install", "uninstall", "status", "resume", "reconcile", "help"] }] }),
@@ -495,7 +495,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Databases are replaceable parts", "loki doctor --parts", codeOnly("a stand-in database; no real system")),
   feat("Where keys are kept is a replaceable part", "loki doctor --parts", codeOnly("a stand-in store; no real system")),
   feat("Where you are told is a replaceable part (loki control notify test)", "loki doctor --parts", codeOnly("a stand-in receiver; no real system")),
-  feat("Work that starts by itself is a line in a file of the repository, run by the Hub", "loki/lines/<name>.json; loki control lines list", codeOnly("a stand-in clock and stand-in start; no line has run on a real schedule")),
+  feat("A recurring job is a file of the repository, started by the Hub once a person turned it on", "loki/jobs/<name>.json; loki control jobs list", codeOnly("a stand-in clock and stand-in start; no recurring job has run on a real schedule")),
   feat("A change to look at: the Hub shows the reading of a run's risk and takes a person's wrong call", "GET /v1/needs, POST /v1/needs/wrong-call", codeOnly("made-up readings only; no real run was read")),
   feat("Open your app, see the deploy plan and move a build from the Hub", "GET /v1/ship/plan, POST /v1/ship/to", codeOnly("a stand-in deploy target; no real deploy")),
   feat("One notice per question, in the channels a person chose, with the next channel on a failure", "loki control notify test; GET and PUT /v1/notices/choice", codeOnly("a stand-in receiver; no real system")),

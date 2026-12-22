@@ -23,7 +23,7 @@ import { mount as grants } from "./grants.ts";
 import { mount as fleet } from "./fleet.ts";
 import { mount as improve } from "./improve.ts";
 import { mount as knowledge } from "./knowledge.ts";
-import { mount as lines } from "./lines.ts";
+import { mount as lines, type Jobs } from "./lines.ts";
 import { mount as memory } from "./memory.ts";
 import { mount as metrics } from "./metrics.ts";
 import { mount as montrics } from "./montrics.ts";
@@ -93,6 +93,8 @@ export interface RouteCtx {
   prs?: PrReader;
   /** The long goals as GET /v1/programs last read them (programs.ts), so the work list counts a goal and its parts once. registerRoutes makes the holder. */
   goals?: { rows: readonly GoalView[] };
+  /** What waits on a person about the recurring jobs (routes/lines.ts sets it when it mounts), so Needs you, Work and Montrics count the same cards. */
+  jobs?: Jobs;
   /** #743: this server's own lifecycle (routes/service.ts); absent when the server was not started by `loki control serve`. */
   service?: ServiceCtl;
   /** the version this process started as and the one on disk now (the /health fields), and E3 the newest published release (null: not known or the check is off). */

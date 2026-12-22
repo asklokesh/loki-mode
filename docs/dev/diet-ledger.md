@@ -44,7 +44,7 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 | `dashboard/migration_engine.py` | 1,265 | kept | `autonomy/loki` `loki migrate` imports `list_migrations` and `MigrationPipeline` (lines 7667, 7713, 7768). |
 | `tools/index-codebase.py` | 786 | kept | `loki-ts/src/mcp/tools_code.ts` runs it for the code-search tools (lines 58 and 116). |
 | `autonomy/trigger-server.py` | 3,660 | kept | `autonomy/loki` `loki trigger` starts it (line 9647); TypeScript comments name it as the shared steering rule. |
-| `trigger-schedule.py` (in autonomy) | 374 | deleted | Replaced by Lines (`loki-ts/src/lines/`); `loki trigger list`, `add`, `remove` and `daemon` now say schedules are lines and exit 2. |
+| `trigger-schedule.py` (in autonomy) | 374 | deleted | Replaced by recurring jobs (`loki-ts/src/lines/`); `loki trigger list`, `add`, `remove` and `daemon` now name `loki control jobs` and exit 2. |
 
 Net, from the commit before #969 to the end of #970 (`git diff --numstat <before> HEAD`): Python lines deleted 9,293 (`mcp/*.py` 7,372 and `state/manager.py` 1,921),
 TypeScript lines deleted 1,835 (`state/manager.ts`, `state/index.ts`), bash lines deleted 559 (`mcp-launch.sh`); TypeScript added in `loki-ts/src/mcp` and

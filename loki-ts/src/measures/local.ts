@@ -4,6 +4,7 @@
 // record of the repository, as the Hub on this machine reads them.
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
+import { personOfRun } from "../e10ext/runner_report.ts";
 import { readEvents } from "../engine10/events.ts";
 import { deployEnds, readShip } from "../ship/ledger.ts";
 import { recordDir, repoId, repoRuns } from "../util/repo_record.ts";
@@ -29,7 +30,7 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
     if (row.prUrl) piece.pr = { url: row.prUrl, state: null, merged_at: null, reverted: null, stayed: null, checked_at: null };
     const outcome = evs.findLast((e) => e.type === "outcome")?.data ?? null, said = ended ? causeOf(outcome, currentLabel(label)) : null;
     const t: Try = { source_id: "local", run_id: row.runId, n: piece.tries.length + 1, started_at: row.startedAt, ended_at: row.endedAt, last_heard_at: row.lastEventAt, state: ended ? "ended" : paused ? "paused" : "running", label: currentLabel(label),
-      model: row.model, person: row.startedBy ?? row.actor, usd: row.costUsd, partial_usd: row.partialUsd, agent_sessions: row.totalSessions, trace_id: row.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null };
+      model: row.model, person: personOfRun(row), usd: row.costUsd, partial_usd: row.partialUsd, agent_sessions: row.totalSessions, trace_id: row.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null };
     piece.tries.push(t);
     piece.title = title ?? row.issueRef ?? row.runId;
     piece.goal_id = row.goalId ?? piece.goal_id;

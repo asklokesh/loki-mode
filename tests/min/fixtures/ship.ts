@@ -1165,6 +1165,30 @@ await leg("Q1 loki deploy plan on the rehearsal says what would be put where, an
   has((await move(mkRepo({ targets: [target({ provider: "constructor" })] }), "preview")).refused, "Loki has no deploy provider constructor", "a name every object has is not a provider");
 });
 
+await leg("Q1b the plan says what is missing before the build can go there and which step comes next, and what a take back goes back to", async () => {
+  const dir = mkRepo(), first = head(dir);
+  type Row = { commit: string; blocked: string[]; next: string | null; there?: boolean };
+  const plan = async (e: string): Promise<Row> => (JSON.parse((await said(() => runDeployCli(["plan", e, "--target", "web", "--json", "--dir", dir]))).out) as { plans: Row[] }).plans[0]!;
+  const low = await plan("preview"), mid = await plan("staging");
+  eq([low.blocked, low.next, mid.next], [[], null, "preview"], "preview is open; staging waits for preview");
+  yes(/not on preview yet/.test(mid.blocked.join(" ")), JSON.stringify(mid));
+  await move(dir, "preview");
+  eq([(await plan("preview")).there, (await plan("staging")).blocked, (await plan("production")).next], [true, [], "staging"], "after preview");
+  await move(dir, "staging");
+  const bare = await plan("production");
+  eq([bare.next, bare.blocked.length], [null, 2], `with no proven build a yes would not help, so it is not offered: ${JSON.stringify(bare)}`);
+  seal(dir);
+  const top = await plan("production");
+  eq(top.next, "yes", `production waits for a named person's yes: ${JSON.stringify(top)}`);
+  const back = (e: "preview" | "staging"): string | null => envs.goesBackTo(place(dir).lines, place(dir).policy.targets[0], e);
+  eq([back("preview"), back("staging")], [null, null], "the first build has nothing under it");
+  const second = put(dir, { "app.js": "// newer\n" });
+  await move(dir, "preview", second);
+  eq([back("preview"), back("staging")], [first, null], "only the place with an earlier build goes back");
+  eq([(await plan("preview")).commit, (await said(() => runDeployCli(["to", "staging", "--target", "web", "--commit", second, "--by", "Dana", "--dir", dir]))).code, now(dir, "staging").commit], [second, 0, second], "deploy to moves the build it is given");
+  eq(ledger.readShip(place(dir).recordDir).findLast((l: { kind: string }) => l.kind === "deploy").data["asked_by"], "Dana", "the line says who asked for it");
+});
+
 await leg("Q2 a gitops deploy waits for a person: the address that answers may still be the build before it, so nothing moves on by itself", async () => {
   writeFileSync(join(HOME, ".gitconfig"), "[user]\n\tname = t\n\temail = t@example.com\n");
   const config = join(T, "gitops-config.git");

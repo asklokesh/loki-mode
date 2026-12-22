@@ -150,8 +150,8 @@ export function spansOfShip(lines: readonly ReadLine[]): (Span & { run: string |
   return [...out.values()];
 }
 
-/** The six kinds of Hub act that stand in a run's trace: a line firing, a notice, a wrong call on a risk reading, a move. Each carries the ids of its run in its detail. */
-const HUB_ACTS: ReadonlySet<string> = new Set(["line.fired", "line.off", "line.on", "notice.sent", "risk.wrong_call", "ship.to"]);
+/** The six kinds of Hub act that stand in a run's trace: a recurring job that started, a notice, a wrong call on a risk reading, a move. Each carries the ids of its run in its detail. */
+const HUB_ACTS: ReadonlySet<string> = new Set(["job.fired", "job.off", "job.on", "notice.sent", "risk.wrong_call", "ship.to"]);
 /** The Hub's own acts (rows of the actions table) as spans. A row of another kind, a detail that does not parse and one with no trace id are left out. The say, the person and the target stay in the record. */
 export function spansOfHub(rows: readonly { ts: string; kind: string; target: string | null; detail: string | null }[]): Span[] {
   const out: Span[] = [];

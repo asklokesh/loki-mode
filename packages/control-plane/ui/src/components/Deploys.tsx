@@ -32,7 +32,7 @@ function standingLine(x: Standing): string {
 /** The word, the chip and the tone of one line of the record. */
 function wordOf(l: ShipLine): { word: string; cls: string; tone: string } {
   const end = l.data.end;
-  if (l.kind === "rollback") return end === "rolled back" ? { word: "ROLLED BACK", cls: labelClass("TESTED"), tone: "warn" } : end === "held" && l.data.rolled_back?.unseen ? { word: "WAITS FOR YOU", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: "ROLLBACK FAILED", cls: labelClass("FAILED"), tone: "bad" };
+  if (l.kind === "rollback") return end === "rolled back" ? { word: "ROLLED BACK", cls: labelClass("TESTED"), tone: "warn" } : end === "held" && l.data.rolled_back?.unseen ? { word: "WAITS FOR YOU", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: end === "held" ? "ROLLBACK ON HOLD" : "ROLLBACK FAILED", cls: labelClass("FAILED"), tone: "bad" };
   if (l.kind === "deploy") {
     if (end === "accepted") return { word: "ACCEPTED", cls: labelClass("VERIFIED"), tone: "ok" };
     if (end === "rolled back") return { word: "ROLLED BACK", cls: labelClass("TESTED"), tone: "warn" };

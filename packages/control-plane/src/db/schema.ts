@@ -757,7 +757,7 @@ export const connections = sqliteTable("connections", {
   updatedAt: text("updated_at").notNull(),
 });
 
-// Lines (routes/lines.ts): a line file read from a repository, and each time it fired. One firing per line and due time.
+// Recurring jobs (routes/lines.ts): a job file read from a repository, the version of it a person said yes to, and each time it fired. One firing per job and due time.
 export const lines = sqliteTable("lines", {
   id: text("id").primaryKey(),
   orgId: text("org_id"),
@@ -769,6 +769,9 @@ export const lines = sqliteTable("lines", {
   off: integer("off").notNull().default(0),
   offBy: text("off_by"),
   offAt: text("off_at"),
+  approvedSha256: text("approved_sha256"),
+  approvedBy: text("approved_by"),
+  approvedAt: text("approved_at"),
   movedFrom: text("moved_from"),
   firstReadAt: text("first_read_at").notNull(),
   readAt: text("read_at").notNull(),
@@ -802,7 +805,7 @@ export const noticeChoices = sqliteTable("notice_choices", {
 // Every try to tell a person about a question: one row per question, person and channel.
 export const noticeRecord = sqliteTable("notice_record", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  orgId: text("org_id"),
+  orgId: text("org_id").notNull().default(""),
   questionKey: text("question_key").notNull(),
   person: text("person").notNull(),
   channel: text("channel").notNull(),
@@ -813,7 +816,7 @@ export const noticeRecord = sqliteTable("notice_record", {
   sourceId: text("source_id"),
   runId: text("run_id"),
   traceId: text("trace_id"),
-}, (t) => [uniqueIndex("notice_record_once").on(t.questionKey, t.person, t.channel)]);
+}, (t) => [uniqueIndex("notice_record_once").on(t.orgId, t.questionKey, t.person, t.channel)]);
 
 // A person's say that Loki read a change wrongly (server/risk_reading.ts). It changes no label and no run.
 export const riskCalls = sqliteTable("risk_calls", {

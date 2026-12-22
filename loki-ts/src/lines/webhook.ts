@@ -9,8 +9,9 @@ const TOLERANCE_SEC = 300;
 const refuse = (reason: string): AdapterResult<Firing | null> => ({ ok: false, reason, retryable: false });
 
 /** The signature a sender with this secret makes: the same as util/notify.ts webhookHeaders. */
-function sign(secret: string, id: string, ts: string, body: string): Buffer {
+function sign(secret: string, id: string, ts: string, body: string): Buffer | null {
   const key = secret.startsWith("whsec_") ? Buffer.from(secret.slice(6), "base64") : secret;
+  if (key.length === 0) return null; // a secret with no key in it proves nobody
   return createHmac("sha256", key).update(`${id}.${ts}.${body}`).digest();
 }
 
@@ -39,9 +40,10 @@ export function webhookTrigger(senders: string[], secret: (name: string) => stri
         const value = secret(name);
         if (!value) continue;
         const want = sign(value, id, ts, body);
+        if (!want) continue;
         for (const g of given) if (g.length === want.length && timingSafeEqual(g, want)) proven = true;
       }
-      if (!proven) return refuse("No sender this line names signed this call.");
+      if (!proven) return refuse("No sender this job names signed this call.");
       return { ok: true, value: { line, due_at: new Date(Number(ts) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"), cause: "webhook", key: id, data: body } };
     },
   };

@@ -7,19 +7,25 @@ import type { Context } from "hono";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { orgs } from "../../db/schema.ts";
-import { choicesOf, clearRemoved, deliveriesOf, markRemoved, readChoice, readConnections, recordAnswer, writeChoice } from "../../db/connections.ts";
-import { ownerOrg } from "../../db/tenancy.ts";
+import { clearRemoved, deliveriesOf, markRemoved, readChoice, readConnections, recordAnswer, writeChoice } from "../../db/connections.ts";
+import { outsideItem, ownerOrg } from "../../db/tenancy.ts";
 import { NOTIFIERS, ASKS, cleanLink, noticeOrder, type Notice, type NoticeIds } from "../../../../../loki-ts/src/util/notify.ts";
 import { partOff } from "../../../../../loki-ts/src/util/parts_off.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { needsYouLink } from "../../shipper/discover.ts";
-import { EVERYONE, questionLink, questionState, sendForQuestion } from "../notices.ts";
+import { channelsOf, EVERYONE, questionLink, questionState, sendForQuestion } from "../notices.ts";
 import { childEnv } from "../spawn.ts";
 import { ttlCache, type RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
 const KINDS = ["code-host", "deploy", "database", "secrets", "notices", "model", "trigger"] as const;
 type Kind = (typeof KINDS)[number];
+const NOT_THEIR_CHANNELS = "The channels of this Hub belong to the organisation that runs it. A run of your organisation tells you by its own channels.";
+/** What the body of a webhook notice may hold (loki-ts util/slack_events.ts webhookPayload): anything else a caller adds is left out, and every text is cleaned. */
+const WEBHOOK_KEYS: ReadonlySet<string> = new Set(["schema_version", "source", "event", "timestamp", "repo", "issue", "pr_url", "cost", "stage", "last_event_at", "run_id", "outcome", "ended", "left", "next_command"]);
+/** A pull request address is passed on only when it is one of the repository the run works in. */
+const prOf = (url: unknown, repo: string | null): boolean => { try { const u = new URL(String(url)); return u.protocol === "https:" && !u.username && !u.search && !u.hash && !!repo && u.pathname.toLowerCase().startsWith(`/${repo.toLowerCase()}/`); } catch { return false; } };
+const webhookBody = (b: Record<string, unknown>, repo: string | null): Record<string, unknown> => Object.fromEntries(Object.entries(b).filter(([k, v]) => WEBHOOK_KEYS.has(k) && (k !== "pr_url" || prOf(v, repo)) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")).map(([k, v]) => [k, typeof v === "string" ? redactSecrets(v.slice(0, 4000)) : v]));
 const GROUPS: { kind: Kind; title: string }[] = [
   { kind: "code-host", title: "Where the code lives" },
   { kind: "deploy", title: "Where apps go" },
@@ -223,19 +229,19 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind === "service") return c.json({ error: "A service cannot do this for a person.", code: "agent_refused" }, 403);
     return null;
   };
-  const runOrg = (source: string | null, run: string | null): { found: boolean; org: string | null; trace: string | null } => {
-    if (!run) return { found: false, org: null, trace: null };
-    const r = (source ? ctx.db.$client.query("select org_id o, trace_id t from runs where source_id = ? and run_id = ?").get(source, run) : ctx.db.$client.query("select org_id o, trace_id t from runs where run_id = ? limit 1").get(run)) as { o: string | null; t: string | null } | null;
-    return { found: !!r, org: r?.o ?? null, trace: r?.t ?? null };
+  const runOrg = (source: string | null, run: string | null): { found: boolean; org: string | null; trace: string | null; repo: string | null } => {
+    if (!run) return { found: false, org: null, trace: null, repo: null };
+    const r = (source ? ctx.db.$client.query("select org_id o, trace_id t, origin_repo r from runs where source_id = ? and run_id = ?").get(source, run) : ctx.db.$client.query("select org_id o, trace_id t, origin_repo r from runs where run_id = ? limit 1").get(run)) as { o: string | null; t: string | null; r: string | null } | null;
+    return { found: !!r, org: r?.o ?? null, trace: r?.t ?? null, repo: r?.r ?? null };
   };
   const choiceAnswer = () => {
-    const env = process.env, me = person(), org = orgKey(), chosen = readChoice(ctx.db, org, me);
-    // nobody chose yet: everyone is told through the Hub's own order, and that is what the page says
-    const all = chosen === null && choicesOf(ctx.db, org).size === 0;
+    const env = process.env, me = person(), org = orgKey(), theirs = !channelsOf(ctx.db, org), chosen = theirs ? [] : readChoice(ctx.db, org, me);
+    // who has not chosen is told in the Hub's own order, and that is what the page says
+    const all = chosen === null;
     return {
-      person: me,
+      person: me, say: theirs ? NOT_THEIR_CHANNELS : null,
       channels: chosen ?? (all ? noticeOrder(env) : []),
-      available: Object.values(NOTIFIERS).map((n) => { const to = n.address(env); return { channel: n.channel, set: !!to, off: partOff(`notices/${n.channel}`, env), where: n.where(env), stand_in: !!to && loopbackAddress(to) }; }),
+      available: Object.values(NOTIFIERS).map((n) => { const to = n.address(env); return { channel: n.channel, set: !!to && !theirs, off: partOff(`notices/${n.channel}`, env), where: theirs ? "" : n.where(env), stand_in: !!to && !theirs && loopbackAddress(to) }; }),
       record: deliveriesOf(ctx.db, mine() ?? ownerOrg(ctx.db), { person: all ? EVERYONE : me, limit: 20 }).map((r) => ({ question_key: r.question_key, channel: r.channel, outcome: r.outcome, note: r.note, stand_in: r.stand_in, at: r.at, run: r.source_id && r.run_id ? { source_id: r.source_id, run_id: r.run_id } : null })),
     };
   };
@@ -252,15 +258,18 @@ export function mount(ctx: RouteCtx): void {
     const ids = Object.fromEntries(ID_KEYS.map((k) => [k, clip(i[k], 300)])) as unknown as NoticeIds;
     const a = currentActor(), have = runOrg(ids.source_id, ids.run_id);
     if (have.found && a && a.kind !== "owner" && a.orgId && have.org !== null && have.org !== a.orgId) return refuse(c, 404, "no such run");
+    // the owner of the Hub sends for any run; the token of one work item only for that item's organisation
+    if (a && a.kind !== "owner" && a.item && outsideItem(ctx.db, a.item, have.found ? have.org : a.orgId)) return refuse(c, 404, "no such run");
     const org = (have.found ? have.org : null) ?? mine() ?? ownerOrg(ctx.db);
     ids.trace_id ??= have.trace; // the run's own, as the Hub holds it; null when neither knows it
-    let link = cleanLink(str(n.link));
+    // the address is this Hub's own page or none: nothing a caller names is passed on as a link
+    let link: string | null = null;
     if ((ASKS as readonly string[]).includes(kind) && ids.source_id && ids.run_id) {
       const base = (await needsYouLink(process.env).catch(() => null)) ?? `${new URL(c.req.url).origin}/#needs/answer`;
-      link = cleanLink(questionLink(base, ids.source_id, ids.run_id)) ?? link;
+      link = cleanLink(questionLink(base, ids.source_id, ids.run_id));
     }
     const extra = obj(n.extra);
-    const notice: Notice = { id, kind: kind as Notice["kind"], title: redactSecrets(title), lines, link, ...(extra ? { extra: { ...(obj(extra.webhook) ? { webhook: obj(extra.webhook)! } : {}), ...("slack" in extra ? { slack: extra.slack } : {}) } } : {}) };
+    const notice: Notice = { id, kind: kind as Notice["kind"], title: redactSecrets(title), lines, link, ...(extra && obj(extra.webhook) ? { extra: { webhook: webhookBody(obj(extra.webhook)!, have.repo) } } : {}) };
     const sent = await sendForQuestion(ctx.db, notice, ids, org);
     return "records" in sent ? c.json({ records: sent.records }) : c.json({ error: sent.error, code: sent.code }, sent.status);
   });
@@ -275,6 +284,7 @@ export function mount(ctx: RouteCtx): void {
     try { b = obj(await c.req.json()); } catch { /* refused below */ }
     const ch = b?.channels;
     if (!Array.isArray(ch) || !ch.every((x) => typeof x === "string" && Object.hasOwn(NOTIFIERS, x)) || new Set(ch).size !== ch.length) return refuse(c, 400, `channels is a list of channel names with no doubles; the channels are ${Object.keys(NOTIFIERS).join(", ")}`);
+    if (!channelsOf(ctx.db, orgKey())) return c.json({ error: NOT_THEIR_CHANNELS, code: "no_channel" }, 409);
     writeChoice(ctx.db, orgKey(), person(), ch as string[]);
     return c.json(choiceAnswer());
   });

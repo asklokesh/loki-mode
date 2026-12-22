@@ -1,4 +1,4 @@
-// The "when" of a line: one small contract, two triggers. Nothing else in TypeScript owns when work starts by itself.
+// The "when" of a recurring job (a line in the code): one small contract, two triggers. Nothing else in TypeScript owns when work starts by itself.
 import type { AdapterResult } from "../integrations/adapter.ts";
 import type { LineSpec } from "./line_file.ts";
 import { scheduleTrigger } from "./schedule.ts";

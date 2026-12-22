@@ -144,7 +144,7 @@ export function mount(ctx: RouteCtx): void {
     const row = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
     // a change across repositories writes its line in the record of its home, so every record is read and the trace id picks
     const traceId = traceIdOfLog(events);
-    const hub = traceId ? (ctx.sqlite?.query("select ts, kind, target, detail from actions where detail like ? and kind in ('line.fired','line.off','line.on','notice.sent','risk.wrong_call','ship.to') order by id limit 500").all(`%${traceId}%`) ?? []) as { ts: string; kind: string; target: string | null; detail: string | null }[] : [];
+    const hub = traceId ? (ctx.sqlite?.query("select ts, kind, target, detail from actions where detail like ? and kind in ('job.fired','job.off','job.on','notice.sent','risk.wrong_call','ship.to') order by id limit 500").all(`%${traceId}%`) ?? []) as { ts: string; kind: string; target: string | null; detail: string | null }[] : [];
     return c.json(traceOf(events, row, retriedRuns(db), process.env, recordsHere().flatMap(({ dir }) => readShip(dir)), hub));
   });
 }
