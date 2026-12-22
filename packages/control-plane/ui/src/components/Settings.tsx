@@ -1,11 +1,15 @@
-// Settings: the Hub itself (#743: version, Restart and Stop; the process ids sit under Details), then a read-only view of the providers on this machine
-// and each repository's project knowledge (CLAUDE.md and notes).
-import { Fragment, useEffect, useRef, useState } from "react";
-import { HttpError, getHealth, getKnowledge, getProviders, getService, restartService, stopService, type ProviderRow, type RepoKnowledge, type ServiceInfo } from "../api";
-import { releaseLine, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
+// Settings: one page with tabs (13.5.0). This Hub (#743: version, Restart and Stop; the process ids sit under Details; the providers on this machine; sign out),
+// Runners (the one place that says how to add a runner), People and limits and Access and audit (only with tenancy on and for an admin), What is real today,
+// and Start here (the Get started screen App passes in). Each repository's project knowledge moved to its own page (Repo.tsx, Knowledge tab).
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { getHealth, getProviders, getService, restartService, sendJson, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
+import { useAct } from "../lib/data";
+import { releaseLine, mayAdminister, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { Connect } from "./Connect";
+import { Access, PeopleLimits } from "./Org";
 import { Real } from "./Real";
-import { Loading, Say } from "./Shell";
+import { Runners } from "./Runners";
+import { EmptyState, Loading, Said, Say } from "./Shell";
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
@@ -92,43 +96,62 @@ function Dashboard({ tick }: { tick: number }) {
   );
 }
 
-export function Settings({ repos, tick = 0 }: { repos: string[]; tick?: number }) {
+/** Signs this browser out: the token it holds stops working (DELETE /v1/session). Drawn only for a person's sign-in; the Hub's owner holds no session to end. */
+function SignOut({ who }: { who: WhoAmI | null }) {
+  const { busy, said, act } = useAct();
+  if (!who || who.kind === "owner") return null;
+  const out = (): Promise<string> => sendJson("DELETE", "/v1/session", {}).then(() => { try { sessionStorage.removeItem("loki-control-token"); } catch { /* storage blocked */ } setTimeout(() => location.reload(), 600); return "Signed out."; });
+  return (
+    <div className="card"><h2>Sign out</h2>
+      <p className="plain">{who.actor ? `You are signed in as ${who.actor}.` : "You are signed in."} Signing out stops this sign-in from working on every device that holds it.</p>
+      <div className="acts"><button type="button" className="btn" disabled={busy} onClick={() => void act(out)}>Sign out</button></div>
+      <Said said={said} />
+    </div>
+  );
+}
+
+export type SettingsTab = "hub" | "runners" | "people" | "access" | "real" | "start";
+export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["runners", "Runners"], ["people", "People and limits"], ["access", "Access and audit"], ["real", "What is real today"], ["start", "Start here"]];
+/** The tabs a viewer sees: the two admin tabs only with tenancy on and for an admin. */
+export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" ? tenancy && mayAdminister(who) : true)) as [SettingsTab, string][];
+
+function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
   const [rows, setRows] = useState<ProviderRow[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [repo, setRepo] = useState("");
-  const [know, setKnow] = useState<RepoKnowledge | null>(null);
-  const [kerr, setKerr] = useState<string | null>(null);
   useEffect(() => { getProviders().then((p) => setRows(p.providers)).catch((e: Error) => setErr(e.message)); }, []);
-  useEffect(() => { if (!repo && repos[0]) setRepo(repos[0]); }, [repos, repo]);
-  useEffect(() => {
-    if (!repo) return;
-    setKnow(null); setKerr(null);
-    getKnowledge(repo).then(setKnow).catch((e: unknown) => setKerr(e instanceof HttpError && e.code === "repo_unknown" ? "Loki found no copy of this repository on this machine, so it cannot read its instructions and notes." : (e as Error).message));
-  }, [repo]);
+  return (
+    <>
+      <Dashboard tick={tick} />
+      <p className="plain">Runners report here when they work. <a href="#settings/runners">How to add a runner</a></p>
+      <div className="card"><h2>Providers</h2>
+        {err ? <div className="err">{err}</div> : <ProvidersTable rows={rows} />}
+      </div>
+      <details className="card"><summary><b>Deploy and connect</b></summary><Connect /></details>
+      <SignOut who={who} />
+    </>
+  );
+}
+
+export function Settings({ tab, tick = 0, who, tenancy, start }: { tab: SettingsTab; repos?: string[]; tick?: number; who: WhoAmI | null; tenancy: boolean; start: ReactNode }) {
+  const tabs = settingsTabsOf(tenancy, who);
+  const shown: SettingsTab = tabs.some(([k]) => k === tab) ? tab : "hub";
+  const away = tab !== shown && (tab === "people" || tab === "access");
+  let body: ReactNode;
+  if (away) body = <EmptyState say={tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
+  else if (shown === "hub") body = <Hub tick={tick} who={who} />;
+  else if (shown === "runners") body = <Runners tick={tick} />;
+  else if (shown === "people") body = <PeopleLimits who={who} tick={tick} />;
+  else if (shown === "access") body = <Access who={who} />;
+  else if (shown === "real") body = <div className="card"><h2>What is real today</h2><Real /></div>;
+  else body = <>{start}</>;
   return (
     <section className="page">
       <div className="dwrap">
-        <p className="lede">This Hub, and what this machine offers for new work.</p>
-        <Dashboard tick={tick} />
-        <div className="card"><h2>Providers</h2>
-          {err ? <div className="err">{err}</div> : <ProvidersTable rows={rows} />}
-        </div>
-        <details className="card"><summary><b>Deploy and connect</b></summary><Connect /></details>
-        <details className="card"><summary><b>What is real today</b></summary><Real /></details>
-        <div className="card"><h2>Project knowledge</h2>
-          {repos.length === 0 ? <p className="plain">No repository to choose yet. One is listed here when this Hub knows the name of a repository or folder Loki worked in.</p> : (
-            <>
-              <label className="hint" htmlFor="kr">Repository </label>
-              <select id="kr" className="inp" value={repo} onChange={(e) => setRepo(e.target.value)} style={{ maxWidth: 360 }}>{repos.map((r) => <option key={r} value={r}>{r}</option>)}</select>
-              {kerr ? <p className="plain">{kerr}</p> : know === null ? <Loading what="Reading its instructions and notes" rows={2} /> : (
-                <dl className="kv" style={{ marginTop: 14 }}>
-                  {know.instructions.length === 0 ? <><dt>Instructions</dt><dd>none found</dd></> : know.instructions.map((i) => <Fragment key={i.path}><dt>Instructions</dt><dd>{i.path} ({i.bytes} bytes{i.truncated ? ", shown in part" : ""})</dd></Fragment>)}
-                  {know.notes.map((n) => <Fragment key={n.path}><dt>Note</dt><dd>{n.path} ({n.bytes} bytes)</dd></Fragment>)}
-                </dl>
-              )}
-            </>
-          )}
-        </div>
+        <p className="lede">This Hub, who may use it, and what this machine offers for new work.</p>
+        <nav className="tabs" aria-label="Settings">
+          {tabs.map(([k, label]) => <a key={k} href={`#settings/${k}`} aria-current={shown === k ? "page" : undefined}>{label}</a>)}
+        </nav>
+        {body}
       </div>
     </section>
   );
