@@ -115,14 +115,13 @@ export const removeAsk = (r: ConnectionRow): string => `Remove ${r.title}? ${r.c
 /** One row of the table. Pure: the answer sentence and the open question come in as props. */
 function PartRow({ r, says, asking, busy, on }: { r: ConnectionRow; says: string | null; asking: boolean; busy: boolean; on: { test: () => void; ask: () => void; keep: () => void; remove: () => void; restore: () => void } }) {
   const can = r.actions;
-  const standIn = r.stand_in || r.mark === "stand-in";
   const note = says ?? r.last_note;
   return (
     <tr>
       <td data-label="Part">
         <b>{r.title}</b>{r.off ? <> <span className="chip idle">Removed</span></> : null}
-        <p className="sub">{r.can[0] ?? "What it does is not described yet."}{r.cannot[0] ? ` It cannot do all of this here: ${r.cannot[0].why}` : ""}</p>
-        {standIn ? <p className="sub">This is a stand-in, not the real system.</p> : null}
+        <p className="sub">{r.can[0] ?? "What it does is not described yet."}{r.cannot[0] ? ` Its limit: ${r.cannot[0].why}` : ""}</p>
+        {r.stand_in ? <p className="sub">This is a stand-in, not the real system.</p> : r.mark === "stand-in" ? <p className="sub">So far it was tried on a stand-in, not on the real system.</p> : null}
         {note ? <p className="msg" role="status">{note}</p> : null}
         {r.remove_instead && !can.includes("remove") && !r.off ? <p className="sub">{r.remove_instead}</p> : null}
         <details><summary>Details</summary>
@@ -131,8 +130,8 @@ function PartRow({ r, says, asking, busy, on }: { r: ConnectionRow; says: string
           <dl className="kv"><dt>Ran against</dt><dd>{r.against ?? "nothing yet"}</dd><dt>Checked</dt><dd>{r.checked_at ? when(r.checked_at) : "not checked in this build"}</dd><dt>Address</dt><dd className="mono">{r.id}</dd></dl>
         </details>
       </td>
-      <td data-label="">Key: {r.key_where ?? "needs no key"}</td>
-      <td data-label="">Last answered: {r.last_answered_at ? `${when(r.last_answered_at)}${r.last_answer === "did not answer" ? ", and it did not answer" : ""}` : "not asked yet"}</td>
+      <td data-label="Key">{r.key_where ?? "Needs no key"}</td>
+      <td data-label="Last answered">{r.last_answered_at ? `${when(r.last_answered_at)}${r.last_answer === "did not answer" ? ", and it did not answer" : ""}` : "Not asked yet"}</td>
       <td data-label="Result"><span className={markClass(r.mark)}>{r.mark_words || MARK_FALLBACK[r.mark]}</span></td>
       <td data-label="Actions">
         {asking ? (
@@ -209,8 +208,8 @@ export function Connect() {
     test: (r: ConnectionRow) => then(async () => { const a = await testConnection(r); setSays((s) => ({ ...s, [r.id]: a.note })); return a.ok ? `${r.title} answered.` : `${r.title} did not answer.`; }),
     ask: (r: ConnectionRow) => setAsking(r.id),
     keep: () => setAsking(null),
-    remove: (r: ConnectionRow) => then(async () => { const a = await removeConnection(r); setAsking(null); setSays((s) => ({ ...s, [r.id]: a.note })); return `${r.title} is removed.`; }),
-    restore: (r: ConnectionRow) => then(async () => { const a = await restoreConnection(r); setSays((s) => ({ ...s, [r.id]: a.note })); return `${r.title} is back.`; }),
+    remove: (r: ConnectionRow) => then(async () => { await removeConnection(r); setAsking(null); setSays((s) => ({ ...s, [r.id]: "Loki does not use it until you put it back." })); return `${r.title} is removed.`; }),
+    restore: (r: ConnectionRow) => then(async () => { await restoreConnection(r); setSays((s) => ({ ...s, [r.id]: "Loki may use it again." })); return `${r.title} is back.`; }),
     notify: () => then(async () => { const a = await testNotices(); setNotice(a); const sent = a.results.filter((n) => n.outcome === "delivered").length; return a.none_set ? "No test notice was sent." : sent === a.results.length ? "The test notice was delivered." : `The test notice was delivered on ${sent} of ${a.results.length} channels.`; }),
   };
   let body;

@@ -79,7 +79,8 @@ export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onCl
   }, []);
   const n = q.trim().toLowerCase();
   const found = n ? actions.filter((a) => `${a.label} ${a.cli} ${a.group} ${a.words ?? ""}`.toLowerCase().includes(n)) : actions;
-  const acts = found.filter((a) => a.group !== "Keys"), keys = found.filter((a) => a.group === "Keys"); // the keys are text to read, not rows to choose
+  const order = [...new Set(found.map((a) => a.group))], rank = (a: PaletteAction): number => order.indexOf(a.group) * 2 + (n && a.label.toLowerCase().startsWith(n) ? 0 : 1); // in each group a page named by the typed letters comes before one that only mentions them
+  const acts = found.filter((a) => a.group !== "Keys").sort((x, y) => rank(x) - rank(y)), keys = found.filter((a) => a.group === "Keys"); // the keys are text to read, not rows to choose
   const items: { group: string; label: string; right: string; run: () => void }[] = [
     ...hits.map((h) => ({ group: "Work", label: h.label, right: h.sub, run: () => { location.hash = h.open; } })),
     ...acts.map((a) => ({ group: a.group, label: a.label, right: a.cli, run: a.go })),

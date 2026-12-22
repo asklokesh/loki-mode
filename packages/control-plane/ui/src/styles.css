@@ -298,7 +298,7 @@ table{width:100%;border-collapse:collapse;font-size:13.5px}
 th{text-align:left;font-weight:500;color:var(--fg3);font-size:12.5px;padding:10px 12px;white-space:nowrap}
 td{padding:12px;border-top:1px solid var(--line);vertical-align:middle;text-align:left}
 td.num,th.num,td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.tw{overflow-x:auto;background:var(--panel);border-radius:20px;box-shadow:var(--sh);padding:4px 8px}
+.tw{position:relative;overflow-x:auto;background:var(--panel);border-radius:20px;box-shadow:var(--sh);padding:4px 8px}
 .anyw td:nth-child(n+4){overflow-wrap:anywhere}
 .card .tw{background:none;box-shadow:none;padding:0;border-radius:0}
 .card:not(.flush)>.tw{margin:8px -12px 0} /* a cell's text lines up with the card's title */
