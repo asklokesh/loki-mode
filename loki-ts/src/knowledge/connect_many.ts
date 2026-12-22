@@ -21,7 +21,7 @@ import { parseRemote } from "../util/repo_record.ts";
 import { driftReport } from "./drift.ts";
 import { headOf } from "./facts.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { isAddress } from "./pushes.ts";
+import { isAddress, keptFolder, keptName } from "./pushes.ts";
 import type { SourceRow } from "./store.ts";
 
 export type { Listed };
@@ -181,13 +181,7 @@ function lock(k: Knowledge, id: string): () => void {
 }
 
 // ---- listing ----
-/** The name a repository gets when it is connected from an address Loki keeps a clone of, and the parts of the folder the clone lies in (pushes.ts keepClone, the same rule). */
-function keptParts(address: string): string[] {
-  const id = parseRemote(address);
-  return id ? [id.host, ...id.segments] : ["local", ...address.replace(/\/+$/, "").replace(/\.git$/, "").split("/").slice(-2)];
-}
-const keptName = (address: string): string => keptParts(address).slice(1).join("/");
-const keptLocation = (k: Knowledge, address: string): string => join(k.store.dir, "checkouts", k.store.tenant || "local", ...keptParts(address));
+const keptLocation = (k: Knowledge, address: string): string => keptFolder(k.store.dir, k.store.tenant, address);
 /** The name a person's checkout gets (knowledge.ts connect, the same rule). */
 function folderName(dir: string): string {
   const id = parseRemote(readOriginUrl(dir) ?? "");
