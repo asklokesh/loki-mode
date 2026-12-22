@@ -63,14 +63,20 @@ function appendDedup(file: string, id: string): void {
   } catch { /* best effort */ }
 }
 /** False for an event id that came before (Slack sends an event again when the first answer was slow); an event with no id always counts. */
-export function firstSeen(state: Pick<InboundState, "seen" | "dedupFile">, eventId: string): boolean {
+export function firstSeen(state: Pick<InboundState, "seen" | "dedupFile">, eventId: string, persist = true): boolean {
   if (!eventId) return true;
   if (state.seen.has(eventId)) return false;
   state.seen.add(eventId);
-  if (state.dedupFile) appendDedup(state.dedupFile, eventId);
+  if (persist && state.dedupFile) appendDedup(state.dedupFile, eventId);
   if (state.seen.size > 1000) state.seen.delete(state.seen.values().next().value as string);
   return true;
 }
+/** The id of an event whose work is queued reaches the dedup file only now; until then it is held in memory alone (firstSeen with persist false). */
+export function confirmSeen(state: Pick<InboundState, "dedupFile">, eventId: string): void {
+  if (eventId && state.dedupFile) appendDedup(state.dedupFile, eventId);
+}
+/** An event whose work was not queued is forgotten, so Slack's resend counts as new. */
+export function forgetSeen(state: Pick<InboundState, "seen">, eventId: string): void { state.seen.delete(eventId); }
 export const newInboundState = (dedupFile?: string): InboundState => {
   const seen = new Set<string>();
   try { if (dedupFile) for (const l of readFileSync(dedupFile, "utf8").split("\n").slice(-1000)) if (l) seen.add(l); } catch { /* first run */ }
