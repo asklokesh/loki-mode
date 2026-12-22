@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.21.1 - Repositories shows only your real repositories
+
+### Fixed
+- The Repositories page in the Hub no longer lists folders that you deleted, test folders inside a repository, temporary folders, your home folder or worktrees that a run made.
+- The Hub forgets a folder that is gone and that has no work. If the folder comes back, the Hub finds it again.
+- Search across repositories and wide changes read the same shorter list.
+
+### What changes on upgrade
+- A long list gets shorter the first time the new Hub starts. No run, change or cost is removed. A repository that has work stays listed.
+
 ## v13.21.0 - An open reviewer finding holds the label, hung commands stop, less is run again
 
 ### Better
