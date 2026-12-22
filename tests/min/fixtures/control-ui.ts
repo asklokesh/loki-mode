@@ -1576,7 +1576,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const h = draw(cx.ConnectionTable, { data: fx.CONNECTIONS, says: {}, asking: null, busy: false, notice: null, on }), t = text(h);
     const at = fx.CONNECTIONS.groups.map((g: { title: string }) => t.indexOf(g.title)); ok(at.every((i: number) => i >= 0) && at.every((i: number, k: number) => k === 0 || i > at[k - 1]), `groups out of the server's order: ${at}`);
     for (const w of ["Plain git", "GitHub", "Kubernetes", "Postgres", "A file of keys", "A webhook", "A model endpoint", "passed on a stand-in", "not run", "the gh login on this machine", "Needs no key", "Not asked yet"]) ok(t.includes(w), `missing "${w}"`);
-    ok(t.includes("So far it was tried on a stand-in, not on the real system.") && t.includes("a local folder standing in for the remote"), "a stand-in is not said to be one, or not what it ran against");
+    ok(t.includes("This is a stand-in, not the real system.") && t.includes("a local folder standing in for the remote"), "a stand-in is not said to be one, or not what it ran against");
+    const tried = { ...fx.CONNECTIONS, rows: fx.CONNECTIONS.rows.map((r: { id: string }) => (r.id === "deploy/kubernetes" ? { ...r, mark: "stand-in", mark_words: "passed on a stand-in" } : r)) };
+    ok(text(draw(cx.ConnectionTable, { data: tried, says: {}, asking: null, busy: false, notice: null, on })).includes("So far it was tried on a stand-in, not on the real system."), "a real part that only passed on a stand-in is not said to be so");
     ok(t.includes("Plain git is what Loki falls back to, so it cannot be removed.") && !h.includes('aria-label="Remove Plain git"'), "a default row offers Remove, or does not say why not");
     ok(h.includes('aria-label="Test Plain git"') && h.includes('aria-label="Remove GitHub"') && h.includes('aria-label="Put back Kubernetes"') && !h.includes('aria-label="Remove Kubernetes"'), "buttons do not follow the row's actions");
     ok(t.includes("Removed") && t.includes("and it did not answer") && t.includes("Send a test notice"), "removed row, failed answer or notice button missing");
