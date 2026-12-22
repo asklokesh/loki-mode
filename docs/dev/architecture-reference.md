@@ -20,18 +20,10 @@
 - **Memory**: `FrictionPoint` and `FailureMode` schemas for healing-specific memory entries
 - **Skill**: `skills/healing.md` | **Reference**: `references/legacy-healing-patterns.md`
 
-## Memory System (core complete v5.15.0; managed-memory + RAG injector v7.1.0+)
-- **Episodic**: Specific interaction traces (`.loki/memory/episodic/`)
-- **Semantic**: Generalized patterns (`.loki/memory/semantic/`)
-- **Procedural**: Learned skills (`.loki/memory/skills/`)
-- **Progressive Disclosure**: 3-layer loading (index, timeline, full details)
-- **Token Economics**: Discovery vs read token tracking
-- **Vector Search**: Optional embedding-based similarity (sentence-transformers)
+## Memory System
+- **Where**: `.loki/memory/episodic/`, `.loki/memory/semantic/`, `.loki/memory/skills/`, read and written from TypeScript (`loki-ts/src/mcp/memory_store.ts`).
+- **Command**: `loki memory` (`loki-ts/src/commands/memory.ts`); the MCP memory tools use the same store.
 - **Across repositories**: not here; `loki-ts/src/knowledge/` (`loki knowledge`)
-- **Managed memory client**: `memory/managed_memory/` -- gated on `LOKI_MANAGED_MEMORY=true`. See `skills/memory.md`.
-- **CLI**: `loki memory index|timeline|consolidate|economics|retrieve|episode|pattern|skill|vectors`
-- **API**: REST endpoints at `/api/memory/*`
-- **Implementation**: `memory/` Python package (15 modules) with RARV integration
 
 ## Metrics System (ToolOrchestra-inspired)
 - **Efficiency**: Task cost tracking (`.loki/metrics/efficiency/`)
@@ -429,19 +421,15 @@ One command, one dashboard page and one counted loop over records Loki already w
 
 ### Python anthropic SDK (RQ-105: pinned `anthropic==2.6.0`)
 
-`mcp/requirements.txt` (deleted with the Python MCP server in #970) pinned the Python SDK exactly (was `>=0.40,<1.0.0`; the resolver landed on 0.125.0). Requires Python >=3.10 (Ubuntu 24.04 image ships 3.12). The SDK runs on `httpx2`; no repo code passes `httpx` objects to it. v2.0.0 changes (API version 2026-10-21): `temperature`/`top_p`/`top_k` removed from Messages (no call site uses them), Admin API field renames (unused). Python-side call sites: `memory/managed_memory/client.py` (the only importer) and `providers/managed.py` (lazy import).
+`mcp/requirements.txt` (deleted with the Python MCP server in #970) pinned the Python SDK exactly (was `>=0.40,<1.0.0`; the resolver landed on 0.125.0). Requires Python >=3.10 (Ubuntu 24.04 image ships 3.12). The SDK runs on `httpx2`; no repo code passes `httpx` objects to it. v2.0.0 changes (API version 2026-10-21): `temperature`/`top_p`/`top_k` removed from Messages (no call site uses them), Admin API field renames (unused). The Python managed-memory and managed-provider clients were deleted; the MCP tool `loki_memory_redact` keeps its own TypeScript client.
 
 | Capability (SDK release notes 0.40 to 2.2.0) | Status | Evidence / reason |
 | --- | --- | --- |
-| Client construction `anthropic.Anthropic(api_key, timeout, default_headers)` | WIRED | `memory/managed_memory/client.py:76`, `providers/managed.py:223`; unchanged in 2.x |
-| Managed Agents memory stores (`beta.memory_stores`) | WIRED | `memory/managed_memory/client.py:127`; `create()` has no `scope` in 2.x, scope now sent as `metadata` |
-| Memories nested at `beta.memory_stores.memories` (`memory_store_id`) | WIRED | `memory/managed_memory/client.py:96`; legacy `beta.memories` kept for fakes/preview |
 | Memory paths | WIRED | 2.x paths are absolute and unique per store: `client.py:157` `_abs` plus leading "/" logical paths (`shadow_write.py` verdict/pattern/episode, `retrieve.py` list prefixes); wire test `RealSdkWireTests` asserts the request path |
 | Memories list view and paging | WIRED | `client.py:242` `memories_list` sends `view="full"` (default basic view returns null content), follows `next_page` (20 per page) and drops `memory_prefix` rows; wire test pages 45 rows over 3 requests |
 | Memory create precondition | NOT ADOPTED | 2.x `memories.create` has no precondition; an existing path answers 409 (`client.py:161`, status kept visible) |
 | Memory update with `content_sha256` precondition | WIRED | `client.py:198` `memory_update`; the shadow-write 409 path (`shadow_write.py:197`) re-reads, merges, then updates with the hash of the content currently stored, never the hash of the new content |
 | Memory versions (`memory_stores.memory_versions`) | NOT ADOPTED | `redact` path still reads the legacy shape; separate slice, behind ManagedDisabled fallback |
-| Managed Agents sessions, environments, multiagent coordinator | WIRED | `providers/managed.py` `_RealMultiagentSession.run`: coordinator agent (`multiagent={"type":"coordinator"}`) + cached environment, then `sessions.create(agent=, environment_id=, initial_events=)`; ids cached in `.loki/managed/agent_ids.json`; contract test binds kwargs to the real SDK signatures. Fails safe (ManagedUnavailable) on timeout, terminated status, or any reply set that is not exactly one reply per roster agent; replies are the coordinator's `agent.thread_message_received` events, attributed via `from_session_thread_id` and `sessions.threads.list` to thread.agent.id (agent threads only); the session is ready only when every roster agent has replied; coordinator cache key includes the model, resolved from the model catalog (non-Claude env overrides ignored). WIRED, live reply shape NOT PROVEN (no key) |
 | Vaults, deployments, dreams, webhooks | NOT ADOPTED | no Loki consumer; research preview |
 | Tool runner (`beta.messages.tool_runner`), compaction, structured outputs, adaptive thinking, advisor tool, citations, files API, web search / code execution, prompt cache TTL | NOT ADOPTED | Loki drives models through provider CLIs and the TS Agent SDK; the Python SDK is only the managed-agents bridge |
 | Bedrock / Vertex clients | NOT ADOPTED | no use |

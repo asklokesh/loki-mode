@@ -9,16 +9,6 @@ providers/                  # Providers (claude, opencode)
   opencode.sh               # opencode - model-agnostic mode
   loader.sh                 # Provider loader utility
   models.sh                 # Model name registry
-memory/                     # Memory system (core v5.15.0; cross-project + RAG injector v7.1.0+; 15 modules)
-  engine.py                 # Core memory engine
-  schemas.py                # Pydantic schemas
-  storage.py                # Storage backend
-  retrieval.py              # Task-aware retrieval
-  consolidation.py          # Episodic-to-semantic pipeline
-  token_economics.py        # Token usage tracking
-  embeddings.py             # Vector embeddings (optional)
-  vector_index.py           # Vector search index
-  layers/                   # Progressive disclosure implementation
 skills/                     # On-demand skill modules (v3.0 architecture)
   model-selection.md        # Task tool, parallelization, thinking modes
   providers.md              # Multi-provider documentation
@@ -74,10 +64,6 @@ Line counts approximate; re-run `wc -l` for exact.
 |---|---|---|
 | `autonomy/loki` | `wc -l` | The commands that still run in bash (dispatch at `loki:main`) |
 | `dashboard/` | library | CLI-side Python helpers (registry, migration, phases, releases); the FastAPI server was removed (#677) |
-| `memory/retrieval.py` | ~2,100 | Task-aware memory retrieval |
-| `memory/storage.py` | ~2,000 | File-based memory backend |
-| `memory/engine.py` | ~1,600 | Memory orchestrator |
-| `memory/consolidation.py` | ~1,100 | Episodic-to-semantic pipeline |
 | `loki-ts/src/mcp/server.ts` | `wc -l` | MCP server (43 tools: see docs/dev/mcp-capabilities.md; +3 resources, 2 prompts) |
 | `providers/loader.sh` | ~185 | Provider loader |
 
