@@ -76,10 +76,8 @@ def invoke_llm(prompt, timeout=120, lean=False):
     base = _claude_command("wiki" if lean else "ask", prompt)
     cmd = ([timeout_cmd, str(timeout)] + base) if timeout_cmd else base
     try:
-        out = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout + 10,
-            stdin=subprocess.DEVNULL,
-        )
+        from claude_permissions import run_model  # loaded by _claude_command
+        out = run_model(cmd, timeout + 10)
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0 and not out.stdout.strip():

@@ -38,7 +38,11 @@ export class Findings {
 
 /** The change under check, as resolved against its base. */
 export interface Change {
+  /** The folder the command was typed in: its build, tests and dependencies are the ones checked. */
   tree: string;
+  /** The top of the repository, which git's names start from: from a folder further down they would name nothing, and a gate would pass unread.
+   *  Relative (`../..`), because the secret matcher skips a path with a tests or fixtures folder in it. */
+  top: string;
   mergeBase: string;
   names: readonly string[];
 }
@@ -59,6 +63,8 @@ const isFile = (path: string): boolean => {
     return false;
   }
 };
+/** A changed file as an argument: with a folder in front, so a name that starts with a dash is a file and not an option. */
+const at = (dir: string, rel: string): string => `${dir}/${rel}`;
 const quiet = (cmd: string, args: readonly string[], cwd?: string): boolean => spawnSync(cmd, args, { cwd, stdio: "ignore" }).status === 0;
 
 // ---- build ----
@@ -179,18 +185,18 @@ export async function staticGate(c: Change, f: Findings): Promise<void> {
   const typescript = onPath("tsc") ? "tsc" : "bun";
   const python = await findIsolatedPython3();
   const kinds: { files: RegExp; ready: boolean; language: string; source: string; said: string; ok: (rel: string) => boolean }[] = [
-    { files: /\.jsx?$/, ready: onPath("node") !== null, language: "JavaScript", source: "node-check", said: "(node --check failed)", ok: (rel) => quiet("node", ["--check", join(c.tree, rel)]) },
+    { files: /\.jsx?$/, ready: onPath("node") !== null, language: "JavaScript", source: "node-check", said: "(node --check failed)", ok: (rel) => quiet("node", ["--check", at(c.top, rel)]) },
     { files: /\.tsx?$/, ready: true, language: "TypeScript", source: typescript, said: `(${typescript} syntax check failed)`, ok: (rel) => typescript === "tsc"
-      ? quiet("tsc", ["--noEmit", "--allowJs", "--jsx", "preserve", "--target", "esnext", rel], c.tree)
+      ? quiet("tsc", ["--noEmit", "--allowJs", "--jsx", "preserve", "--target", "esnext", at(".", rel)], c.top)
       // `bun build` reads the module and never runs it; the two options keep the project's own bunfig and .env out.
-      : quiet(process.execPath, ["--no-env-file", "--config=/dev/null", "build", rel, "--target=bun", "--external=*", "--outfile", "/dev/null"], c.tree) },
-    { files: /\.py$/, ready: python !== null, language: "Python", source: "py_compile", said: "(py_compile failed)", ok: (rel) => quiet(python!, ["-I", "-S", "-c", "import sys; compile(open(sys.argv[1],'rb').read(), sys.argv[1], 'exec', dont_inherit=True)", join(c.tree, rel)]) },
-    { files: /\.(sh|bash)$/, ready: true, language: "Shell", source: "bash-n", said: "(bash -n failed)", ok: (rel) => quiet("bash", ["-n", join(c.tree, rel)]) },
+      : quiet(process.execPath, ["--no-env-file", "--config=/dev/null", "build", at(".", rel), "--target=bun", "--external=*", "--outfile", "/dev/null"], c.top) },
+    { files: /\.py$/, ready: python !== null, language: "Python", source: "py_compile", said: "(py_compile failed)", ok: (rel) => quiet(python!, ["-I", "-S", "-c", "import sys; compile(open(sys.argv[1],'rb').read(), sys.argv[1], 'exec', dont_inherit=True)", at(c.top, rel)]) },
+    { files: /\.(sh|bash)$/, ready: true, language: "Shell", source: "bash-n", said: "(bash -n failed)", ok: (rel) => quiet("bash", ["-n", at(c.top, rel)]) },
   ];
   let checked = 0;
   const bad: string[] = [];
   for (const k of kinds.filter((x) => x.ready))
-    for (const rel of c.names.filter((n) => k.files.test(n) && isFile(join(c.tree, n)))) {
+    for (const rel of c.names.filter((n) => k.files.test(n) && isFile(join(c.top, n)))) {
       checked++;
       if (k.ok(rel)) continue;
       bad.push(`${k.language} syntax error: ${rel}.`);
@@ -207,7 +213,7 @@ export function mockDataGate(c: Change, f: Findings): void {
   if (c.names.length === 0) return f.gate("nomock", "skipped", "", "no changed files in diff");
   let r: ReturnType<typeof mockScanGate>;
   try {
-    r = mockScanGate(c.names, c.tree, join(".loki", "verification", "nomock-scan.json"), c.mergeBase);
+    r = mockScanGate(c.names, c.top, join(".loki", "verification", "nomock-scan.json"), c.mergeBase);
   }
   catch (e) {
     return f.gate("nomock", "inconclusive", "", `scanner error: ${(e as Error).message}`);
@@ -227,28 +233,28 @@ export function mockDataGate(c: Change, f: Findings): void {
 const MADE_UP_KEYS = /\.(example|sample|template)(\.|$)|\.dist$|(^|\/)(fixtures|__fixtures__|tests|test)\/|test-.*\.sh$|\.test\.|_test\./;
 
 /** The matcher the push gate uses (autonomy/lib/secret-scan.sh), so one list of key formats answers for both. */
-function secretFiles(tree: string, names: readonly string[]): string[] | null {
+function secretFiles(top: string, names: readonly string[]): string[] | null {
   const script = `. "$1" || exit 3; shift; for f in "$@"; do LC_ALL=C grep -Iq . "$f" 2>/dev/null || continue; if _commit_scan_secret_file "$f"; then printf '%s\\0' "$f"; fi; done`;
   const out: string[] = [];
   for (let i = 0; i < names.length; i += 500) {
-    const r = spawnSync("bash", ["-c", script, "secret-scan", DEFAULT_SECRET_SCAN_SH, ...names.slice(i, i + 500).map((n) => join(tree, n))], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+    const r = spawnSync("bash", ["-c", script, "secret-scan", DEFAULT_SECRET_SCAN_SH, ...names.slice(i, i + 500).map((n) => at(top, n))], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
     if (r.status !== 0) return null;
     out.push(...r.stdout.split("\0").filter(Boolean));
   }
   const hit = new Set(out);
-  return names.filter((n) => hit.has(join(tree, n)));
+  return names.filter((n) => hit.has(at(top, n)));
 }
 
 export function secretGate(c: Change, f: Findings): void {
-  const files = c.names.filter((n) => isFile(join(c.tree, n)));
+  const files = c.names.filter((n) => isFile(join(c.top, n)));
   if (onPath("gitleaks")) {
-    const hits = files.filter((n) => !quiet("gitleaks", ["detect", "--no-banner", "--redact", "--no-git", "--source", join(c.tree, n)]));
+    const hits = files.filter((n) => !quiet("gitleaks", ["detect", "--no-banner", "--redact", "--no-git", "--source", at(c.top, n)]));
     for (const n of hits) f.finding("Critical", "security", "deterministic:gitleaks", n, `gitleaks detected a secret in ${n}.`);
     if (hits.length === 0) f.gate("secret_scan", "pass", "gitleaks", "no secrets in changed files");
     else f.gate("secret_scan", "fail", "gitleaks", `${hits.length} changed file(s) with secrets: ${hits.join(" ")}`);
     return;
   }
-  const hits = secretFiles(c.tree, files.filter((n) => !MADE_UP_KEYS.test(n)));
+  const hits = secretFiles(c.top, files.filter((n) => !MADE_UP_KEYS.test(n)));
   if (hits === null) return f.gate("secret_scan", "inconclusive", "regex-fallback", "the secret matcher could not be loaded");
   for (const n of hits) f.finding("Critical", "security", "deterministic:regex-secret-scan", n, `Potential hardcoded secret detected in ${n} (matched a high-confidence credential pattern).`);
   if (hits.length === 0) f.gate("secret_scan", "pass", "regex-fallback", "no secrets matched");
@@ -270,8 +276,8 @@ function scannerJson(cmd: string, args: readonly string[], cwd: string): Record<
 type Counts = { critical: number; high: number; moderate: number; low: number };
 function npmCounts(tree: string, args: readonly string[]): Counts | null {
   const doc = scannerJson("npm", ["audit", ...args, "--json"], tree);
-  if (!doc) return null;
-  const v = ((doc["metadata"] as { vulnerabilities?: Record<string, unknown> } | undefined)?.vulnerabilities ?? {}) as Record<string, unknown>;
+  const v = (doc?.["metadata"] as { vulnerabilities?: Record<string, unknown> } | undefined)?.vulnerabilities;
+  if (!v || typeof v !== "object") return null; // npm says "no network" in JSON too, and an audit that counted nothing found nothing out
   const n = (k: string): number => Number(v[k] ?? 0) || 0;
   return { critical: n("critical"), high: n("high"), moderate: n("moderate"), low: n("low") };
 }
@@ -302,8 +308,9 @@ function pipAudit(tree: string, f: Findings): void {
   if (!onPath("pip-audit")) return row("inconclusive", "python lockfile present but pip-audit not on PATH");
   const doc = scannerJson("pip-audit", ["--format", "json"], tree);
   if (!doc) return row("inconclusive", "pip-audit could not complete (offline or index error)");
-  const deps: unknown = Array.isArray(doc) ? doc : doc["dependencies"] ?? [];
-  const count = Array.isArray(deps) ? deps.reduce((n: number, d: { vulns?: unknown[] }) => n + (d?.vulns?.length ?? 0), 0) : 0;
+  const deps: unknown = Array.isArray(doc) ? doc : doc["dependencies"];
+  if (!Array.isArray(deps)) return row("inconclusive", "could not parse pip-audit output");
+  const count = deps.reduce((n: number, d: { vulns?: unknown[] }) => n + (d?.vulns?.length ?? 0), 0);
   if (count === 0) return row("pass", "no known vulnerabilities");
   row("fail", `${count} known vulnerabilities`);
   f.finding("High", "dependencies", "deterministic:pip-audit", "requirements.txt", `pip-audit found ${count} known vulnerabilities in Python dependencies.`);

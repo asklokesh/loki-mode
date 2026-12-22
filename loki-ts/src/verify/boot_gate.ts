@@ -4,6 +4,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { extname, join, resolve } from "node:path";
 import { envWithPwd, killGroup } from "../runner/worker_proc.ts";
 import { lastLines, onPath, runGate } from "./gate_run.ts";
@@ -109,6 +110,19 @@ async function httpStatus(url: string): Promise<number> {
   }
 }
 
+/** True when a program already listens on the port. An answer from there says nothing about the app under check. */
+const taken = (port: string): Promise<boolean> => new Promise((done) => {
+  if (!/^\d+$/.test(port)) return done(false);
+  const s = connect({ host: "127.0.0.1", port: Number(port) });
+  const end = (yes: boolean): void => {
+    s.destroy();
+    done(yes);
+  };
+  s.once("connect", () => end(true));
+  s.once("error", () => end(false));
+  s.setTimeout(1_000, () => end(false));
+});
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const ps = (args: string[]): string => spawnSync("ps", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).stdout?.trim() ?? "";
 
@@ -201,6 +215,7 @@ export async function bootGate(tree: string, outDir: string, f: Findings): Promi
   mkdirSync(dir, { recursive: true });
   const logFile = join(dir, "boot.log");
   const mark = `verify-${process.pid}-${randomBytes(12).toString("hex")}`;
+  const held = await taken(app.port);
   const fd = openSync(logFile, "w");
   const child = spawn("sh", ["-c", app.command], { cwd: tree, env: { ...envWithPwd(process.env, tree), PORT: app.port, LOKI_VERIFY_RUN_TOKEN: mark }, stdio: ["ignore", fd, fd], detached: true });
   closeSync(fd);
@@ -223,7 +238,7 @@ export async function bootGate(tree: string, outDir: string, f: Findings): Promi
       port = announcedPort(text(logFile)) || app.port; // a dev server that ignores PORT says where it went
       url = `http://127.0.0.1:${port}${healthPath}`;
       const last = ended; // read before the question: a program that made a daemon and ended may still answer once
-      status = await httpStatus(url);
+      status = held && port === app.port ? 0 : await httpStatus(url);
       if (status || last) break;
       await sleep(1_000);
     }
@@ -233,6 +248,8 @@ export async function bootGate(tree: string, outDir: string, f: Findings): Promi
     if (child.pid) await stopApp(child.pid, [app.port, port], mark);
     process.removeListener("exit", stopWithLoki);
   }
+  if (!status && held && port === app.port)
+    return f.gate("runtime", "inconclusive", "boot", `port ${port} is in use by another program, so '${app.command}' could not be checked; stop that program or set LOKI_APP_PORT`);
   if (!status) {
     f.gate("runtime", "fail", "boot", `app detected ('${app.command}') but did not answer ${url} within ${limitS}s (see ${logFile})`);
     f.finding("High", "runtime", "deterministic:runtime-boot", "", `Runtime boot smoke failed: '${app.command}' did not serve ${url} within ${limitS}s. ${lastLines(text(logFile))}`);

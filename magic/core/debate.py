@@ -450,15 +450,8 @@ class DebateRunner:
             )
 
         try:
-            completed = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-                check=False,
-                cwd=str(self.project_dir),
-                stdin=subprocess.DEVNULL,
-            )
+            from autonomy.lib.claude_permissions import run_model  # loaded by _build_command
+            completed = run_model(cmd, self.timeout, str(self.project_dir))
         except subprocess.TimeoutExpired as exc:
             raise DebateProviderError(
                 f"Provider '{self.provider}' timed out after {self.timeout}s"

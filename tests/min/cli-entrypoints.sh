@@ -273,7 +273,8 @@ done
 [ -z "$vf_bad" ] && ok "every on/off flag the registry lists for loki verify is accepted by the verifier" || bad "registered loki verify flags the verifier refuses:$vf_bad"
 # #946: loki verify on a change runs in TypeScript (loki-ts/src/verify) with the exit codes, files and fields the shell verifier had. Planted defects (not yet
 # seen red; the suite has not been run since they were written): verdictOf returning VERIFIED for an inconclusive gate (VC5); stopApp without the
-# environment mark (VC7); secretGate reading null as "none found" (VC3).
+# environment mark (VC7); secretGate reading null as "none found" (VC3); change.ts passing top "." (VC9); gates.ts at() without the folder in front (VC10); npmCounts
+# reading a missing count as 0 (VC11); bootGate asking a port that was already in use (VC12).
 VC="$T/vchange"; mkdir -p "$VC/src" "$VC/test" "$T/vc-bin"
 vcv() { (cd "$VC" && LOKI_RUNTIME_GATE="${VC_BOOT:-0}" bash "$ROOT/bin/loki" verify "$@" </dev/null 2>"$T/vc.err"); }
 vcf() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d, "g": {r["gate"]: r for r in d["deterministic_gates"]}}))' "$VC/.loki/verify/evidence.json" "$1" 2>&1; }
@@ -313,6 +314,24 @@ if command -v lsof >/dev/null 2>&1; then
     [ "$(vcf 'g["runtime"]["status"]')" = pass ] && [ -z "$(lsof -ti "tcp:$vc_port" -sTCP:LISTEN)" ] && grep -q '"S_KEY"' "$VC/.loki/setup-recipe.json" && ! grep -q abc "$VC/.loki/setup-recipe.json" \
         && ok "VC7 an app that hides behind a daemon is booted, answered and stopped; the recipe holds the names of its settings and no value" || bad "VC7 runtime: $(vcf 'g.get("runtime")') port holder: $(lsof -ti "tcp:$vc_port" -sTCP:LISTEN)"
 fi
+# Ways a check could pass without having looked.
+vc_find() { vcf 'sorted((f["severity"], f["file"]) for f in d["findings"])'; }
+git -C "$VC" checkout -q -B feat main; mkdir -p "$VC/sub"; printf 'x\n' > "$VC/sub/note.txt"; printf 'const apiKey = "%s";\n' "$vc_key" > "$VC/src/key.js"; vcc sub
+(cd "$VC/sub" && LOKI_RUNTIME_GATE=0 bash "$ROOT/bin/loki" verify main --no-llm --out "$VC/.loki/verify" </dev/null >/dev/null 2>&1); vc_rc=$?
+[ "$vc_rc" = 2 ] && [ "$(vc_find)" = "[('Critical', 'src/key.js')]" ] && ok "VC9 typed in a folder further down, the key elsewhere in the change is still found" || bad "VC9 rc $vc_rc: $(vc_find)"
+printf 'const apiKey = "%s";\n' "$vc_key" > "$VC/-x.js"
+vc_dash="$(cd "$VC" && bun -e 'process.env.PATH = "/usr/bin:/bin"; const { Findings, secretGate } = await import(process.argv[1] + "/loki-ts/src/verify/gates.ts"); const f = new Findings(); secretGate({ tree: ".", top: ".", mergeBase: "", names: ["-x.js"] }, f); console.log(f.rows[0].scanner, f.rows[0].status, f.found[0]?.file)' "$ROOT" 2>&1)"; rm -f -- "$VC/-x.js"
+[ "$vc_dash" = "regex-fallback fail -x.js" ] && ok "VC10 a key in a file whose name starts with a dash is found by the built-in patterns" || bad "VC10 gave: $vc_dash"
+git -C "$VC" checkout -q -B feat main; printf '{"name":"a","lockfileVersion":3,"packages":{}}\n' > "$VC/package-lock.json"; vcc lock
+printf '#!/bin/sh\n[ "$1" = audit ] && { echo "{\\"message\\":\\"request failed\\",\\"error\\":{}}"; exit 1; }\nexit 0\n' > "$T/vc-bin/npm"; chmod +x "$T/vc-bin/npm"
+PATH="$T/vc-bin:$PATH" vcv main --no-llm >/dev/null; vc_rc=$?
+[ "$vc_rc" = 1 ] && [ "$(vcf 'g["dependency_audit"]["status"]')" = inconclusive ] && ok "VC11 an audit that could not reach the registry is inconclusive: CONCERNS (1), never a pass" || bad "VC11 rc $vc_rc: $(vcf 'g["dependency_audit"]')"
+git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node s.js","test":"node --test"}}\n' > "$VC/package.json"
+printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"; vcc held
+python3 -I -c 'import http.server, sys; s = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler); open(sys.argv[1], "w").write(str(s.server_port)); s.serve_forever()' "$T/vc-held" >/dev/null 2>&1 & vc_pid=$!
+for _ in $(seq 50); do [ -s "$T/vc-held" ] && break; sleep 0.1; done
+LOKI_APP_PORT="$(cat "$T/vc-held")" VC_BOOT=1 vcv main --no-llm >/dev/null; vc_rc=$?; kill "$vc_pid" 2>/dev/null; wait "$vc_pid" 2>/dev/null
+[ "$vc_rc" = 1 ] && [ "$(vcf 'g["runtime"]["status"]')" = inconclusive ] && ok "VC12 another program on the app's port does not answer for it: inconclusive, CONCERNS (1)" || bad "VC12 rc $vc_rc: $(vcf 'g.get("runtime")')"
 # --fast: the same command, no model and no network. An entry of its cache that was not written with this user's secret hides nothing.
 printf 'test("nothing", () => { run(); });\n' > "$VC/test/b.test.js"; git -C "$VC" add test/b.test.js
 export LOKI_FAST_VERIFY_CACHE_DIR="$T/vc-cache"

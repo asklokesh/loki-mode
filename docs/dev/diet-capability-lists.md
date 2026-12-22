@@ -197,6 +197,9 @@ engine has written `receipt.json` since 11.0. Not ported: it stays runnable from
 - The gates no longer need `timeout` (coreutils): the boot check used to be inconclusive without it, and `npm run build` failed.
 - The built-in secret patterns are the push gate's, so Hugging Face, SendGrid, Twilio and Azure storage keys are found too.
 - A changed file with an accent in its name is checked; git used to hand its name over in quotes, and no gate found the file.
+- Typed in a folder further down, the changed files of the whole repository are read; the secret check used to find none of them and pass.
+- An audit whose answer holds no count (no network, a registry error) is inconclusive; it used to pass with 0.
+- When another program already listens on the app's port, the boot check is inconclusive; that program's answer used to count as the app's.
 - The Python syntax check writes no `__pycache__` into the project.
 - With `--json`, the lines of `--explain` and `--hosted` go to stderr; they used to land in the middle of the JSON.
 - `--base`, `--out` or `--block-on` with no value is a usage error (64); it used to loop forever.

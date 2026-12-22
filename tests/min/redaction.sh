@@ -203,6 +203,12 @@ dmr wiki python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1] + "/autonomy/
 dmr magic python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from magic.core.debate import DebateRunner as R; r = R.__new__(R); r.provider, r.timeout, r.project_dir = "claude", 60, "."; print(r._invoke_provider("ask " + sys.argv[2]))' "$ROOT" "$DTOK"; dm_ok magic "loki magic debate"
 dmr rc env DOOR_RC=7 bash "$ROOT/autonomy/lib/bun-entry.sh" internal model-call claude --mcp-config "{\"t\":\"$DTOK\"}" -p hi; dm_rc=$?
 [ "$dm_rc" = 7 ] && grep -q "ARG<{\"t\":\"$DTOK\"}>" "$DM/rc.log" && grep -q '^answer$' "$DM/rc.out" && ok "door: the program's exit code and answer come back, and a server definition it keeps for itself is passed on as written" || bad "door: rc $dm_rc: $(cat "$DM/rc.log")"
+# A Python caller whose time is up stops the model program too (planted defect, not yet seen red: run_model with p.kill() alone leaves it running).
+mkdir -p "$DM/slow"; printf '#!/usr/bin/env bash\necho $$ > "$DOOR_PID"\nexec sleep 60\n' > "$DM/slow/claude"; chmod +x "$DM/slow/claude"
+res="$(cd "$DM/repo" && DOOR_PID="$DM/slow.pid" PATH="$DM/slow:$PATH" python3 -I -c 'import subprocess, sys; sys.path.insert(0, sys.argv[1] + "/autonomy/lib"); from claude_permissions import model_call, run_model
+try: run_model(model_call(["claude", "-p", "hi"]), 5)
+except subprocess.TimeoutExpired: print("timed out")' "$ROOT" 2>&1)"; dm_pid="$(cat "$DM/slow.pid" 2>/dev/null)"
+[ "$res" = "timed out" ] && [ -n "$dm_pid" ] && ! kill -0 "$dm_pid" 2>/dev/null && ok "door: when a Python caller's time is up, the model program ends with it" || { bad "door: timeout gave $res, program ${dm_pid:-never started}"; [ -z "$dm_pid" ] || kill "$dm_pid" 2>/dev/null; }
 dmr closed env _LOKI_COMPANY_ENDPOINTS='{"org":"acme","hosts":["models.example.com"],"checkers":[]}' bash "$ROOT/autonomy/lib/bun-entry.sh" internal model-call claude -p hi; dm_rc=$?
 [ "$dm_rc" = 2 ] && [ ! -s "$DM/closed.log" ] && grep -q 'nothing was sent to the model' "$DM/closed.out" && ok "door: an endpoint the organisation did not list gets nothing" || bad "door: closed endpoint rc $dm_rc"
 

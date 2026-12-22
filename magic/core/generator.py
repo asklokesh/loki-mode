@@ -209,15 +209,8 @@ class ComponentGenerator:
             return ""
 
         try:
-            completed = subprocess.run(
-                cmd,
-                cwd=str(self.project_dir),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_seconds + 5,
-                check=False,
-            )
+            from autonomy.lib.claude_permissions import run_model  # loaded by _model_command
+            completed = run_model(cmd, self.timeout_seconds + 5, str(self.project_dir))
         except (subprocess.TimeoutExpired, OSError):
             return ""
 

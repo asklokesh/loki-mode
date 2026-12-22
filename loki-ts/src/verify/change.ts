@@ -114,9 +114,9 @@ function diffAgainst(base: string): Diff {
     log(`no merge-base between ${at} and HEAD; diff base unresolved (inconclusive)`);
     return d;
   }
-  const quoted = ["-c", "core.quotePath=false", "diff"]; // a file name with an accent is a file to check like any other
-  d.names = (git([...quoted, "--name-only", d.mergeBase, "HEAD"]) ?? "").split("\n").filter(Boolean);
-  for (const l of (git([...quoted, "--numstat", d.mergeBase, "HEAD"]) ?? "").split("\n")) {
+  const diff = ["-c", "diff.relative=false", "diff"];
+  d.names = (git([...diff, "--name-only", "-z", d.mergeBase, "HEAD"]) ?? "").split("\0").filter(Boolean); // -z: no name is put in quotes, so every file is found
+  for (const l of (git([...diff, "--numstat", d.mergeBase, "HEAD"]) ?? "").split("\n")) {
     const [ins, del] = l.split("\t").map(Number);
     d.insertions += ins || 0;
     d.deletions += del || 0;
@@ -128,8 +128,8 @@ function diffAgainst(base: string): Diff {
 
 const usualBase = (): string => ["main", "master"].find((b) => exists(`origin/${b}`) || exists(b)) ?? "main";
 
-/** Loki's own .loki folder does not count: this command writes there. */
-const dirtyFiles = (): boolean => (git(["status", "--porcelain"]) ?? "").split("\n").some((l) => l !== "" && !/(^|\s)"?\.loki\//.test(l));
+/** Loki's own .loki folder does not count: this command writes there. A git that does not answer is not a clean tree. */
+const dirtyFiles = (): boolean => (git(["status", "--porcelain"]) ?? "?? unknown").split("\n").some((l) => l !== "" && !/(^|\s)"?\.loki\//.test(l));
 
 // ---- how large it is ----
 /** A label for people and tools to act on; it never changes the verdict. A hard limit is only there when somebody set one. */
@@ -374,7 +374,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     for (const g of ["build", "tests", "static_analysis", "secret_scan", "dependency_audit"]) f.gate(g, "skipped", "", why);
   }
   else {
-    const c = { tree: ".", mergeBase: d.mergeBase, names: d.names };
+    const c = { tree: ".", top: git(["rev-parse", "--show-cdup"])?.replace(/\/$/, "") || ".", mergeBase: d.mergeBase, names: d.names };
     await buildGate(c, f);
     await testsGate(c, f);
     await staticGate(c, f);
