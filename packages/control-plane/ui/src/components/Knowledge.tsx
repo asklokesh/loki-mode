@@ -67,10 +67,10 @@ function Fact({ f }: { f: KnownFact }) {
 
 export interface KnowledgeViewProps {
   sources: readonly KnownSource[] | null; facts: FactsAnswer | null; /** status 409: who may read a source was checked too long ago */ err: { status: number; message: string } | null; loading: boolean;
-  busy: string | null; msg: { t: string; bad: boolean } | null; onSync: (id: string | null) => void; onRetry: () => void; onMore: () => void; filtered: boolean; bar?: React.ReactNode;
+  busy: string | null; msg: { t: string; bad: boolean } | null; onSync: (id: string | null) => void; onRetry: () => void; onMore: () => void; filtered: boolean; bar?: React.ReactNode; /** drawn inside a repository page: no page frame of its own */ embedded?: boolean;
 }
 /** The page, pure in its props. */
-export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync, onRetry, onMore, filtered, bar = null }: KnowledgeViewProps) {
+export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync, onRetry, onMore, filtered, bar = null, embedded = false }: KnowledgeViewProps) {
   const said = msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null;
   let body: React.ReactNode;
   if (err?.status === 403 || err?.status === 404) body = <EmptyState say="What Loki knows is read from the computer that runs this Hub, by the person it belongs to. Open the Hub there." next={<a className="btn" href="#all">See all work</a>} />;
@@ -100,11 +100,13 @@ export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync,
     </div>
     {err ? <div className="err" role="alert">Could not refresh: {err.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : null}
   </>;
+  if (embedded) return <div>{body}</div>;
   return <section className="page"><div className="dwrap"><p className="lede">What Loki can use about your repositories, where each fact came from, and what has changed since.</p>{body}</div></section>;
 }
 
 const errOf = (e: unknown): { status: number; message: string } => ({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message });
-export function Knowledge() {
+/** repo: one repository (its page draws this under its Knowledge tab); the sources and facts shown are the ones named for it. */
+export function Knowledge({ repo }: { repo?: string } = {}) {
   const route = useRoute();
   const [sources, setSources] = useState<KnownSource[] | null>(null);
   const [facts, setFacts] = useState<FactsAnswer | null>(null);
@@ -114,11 +116,13 @@ export function Knowledge() {
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
   const [again, setAgain] = useState(0);
   const turn = useRef(0);
+  const short = repo?.split("/").pop()?.toLowerCase() ?? "";
+  const mine = repo && sources ? sources.filter((x) => x.name.toLowerCase() === repo.toLowerCase() || x.name.toLowerCase().endsWith(`/${short}`) || x.name.toLowerCase().includes(`:${repo.toLowerCase()}`)) : null;
   const specs: FilterSpec[] = [
-    { key: "source", label: "Source", options: (sources ?? []).map((x) => ({ value: x.name, label: x.name })) },
+    ...(repo ? [] : [{ key: "source", label: "Source", options: (sources ?? []).map((x) => ({ value: x.name, label: x.name })) }]),
     { key: "state", label: "State", options: (Object.keys(STATE) as FactState[]).map((k) => ({ value: k, label: STATE[k].word.toLowerCase() })) },
   ];
-  const values = filterValues(specs, route.query, "q");
+  const values = { ...filterValues(specs, route.query, "q"), ...(repo && mine && mine[0] ? { source: mine[0].name } : {}) };
   const key = JSON.stringify(values);
   useEffect(() => {
     const my = ++turn.current;
@@ -147,6 +151,7 @@ export function Knowledge() {
     setMsg({ t: "Reading the sources again. A large repository can take some minutes.", bad: false });
     syncKnowledge(id).then(() => setMsg({ t: "Read again.", bad: false }), (e: Error) => setMsg({ t: e.message, bad: true })).finally(() => { setBusy(null); retry(); });
   };
-  return <KnowledgeView sources={sources} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
+  if (repo && mine && mine.length === 0 && !loading) return <EmptyState say="Loki has no recorded sources for this repository yet." next={<p className="plain"><Say text="In a terminal, run `loki knowledge add` with this repository's folder." /></p>} />;
+  return <KnowledgeView embedded={!!repo} sources={mine ?? sources} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
     bar={<FilterBar specs={specs} values={values} onChange={setQuery} textKey="q" textLabel="Search facts" />} />;
 }
