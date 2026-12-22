@@ -217,7 +217,7 @@ export async function holdToEndpoints(repoDir: string, env: NodeJS.ProcessEnv = 
 const told = (r: Response | null): boolean => r !== null && (r.ok || r.status === 404);
 interface HubSaid { /** a Hub was reached and said what it knows, an older one included */ answered: boolean; /** the person named it, or one that was found refused this run's token */ named: boolean; policy: import("../util/company_endpoints.ts").CompanyPolicy | null; stop: string | null; warnings: string[]; left: number | null }
 async function askHub(repoDir: string, repo: string, env: NodeJS.ProcessEnv, o: StartOpts): Promise<HubSaid> {
-  const said: HubSaid = { answered: false, named: !!env.LOKI_CONTROL_URL, policy: null, stop: null, warnings: [], left: null };
+  const said: HubSaid = { answered: false, named: !!env.LOKI_CONTROL_URL && env.LOKI_CONTROL !== "0", policy: null, stop: null, warnings: [], left: null };
   try {
     const url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env);
     if (!url) return said;
