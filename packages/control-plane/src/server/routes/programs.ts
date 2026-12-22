@@ -71,14 +71,16 @@ export function goalInRepo(g: Pick<GoalView, "repo" | "origin">, repo: string): 
 /** The goal a change is a part of: every part run of a goal carries the change id program-<the goal's id>. Null for any other change. */
 export const goalOfChange = (changeId: string | null | undefined): string | null => /^program-([0-9a-f]{16})$/.exec(changeId ?? "")?.[1] ?? null;
 
-/** Every folder on this machine that may hold a goal: the ones this Hub discovered, the registered projects, and every folder a `loki start` ran in (so a new
- *  clone is found before the Hub is restarted). Existing folders only, each once; Loki's own worktrees hold parts, never a goal. */
-export function goalCheckouts(db: Db, repoDir: string): Checkout[] {
+/** Every folder on this machine that may hold a goal. */
+export const goalCheckouts = (db: Db, repoDir: string): Checkout[] => checkoutsWith(db, repoDir, "milestones");
+/** Every folder on this machine whose .loki folder has this part: the ones this Hub discovered, the registered projects, and every folder a `loki start` ran in
+ *  (so a new clone is found before the Hub is restarted). Existing folders only, each once; Loki's own worktrees hold parts of work, never the whole. */
+export function checkoutsWith(db: Db, repoDir: string, part: "milestones" | "transform"): Checkout[] {
   const out = new Map<string, { dir: string; own: string }>();
   const add = (p: string, name?: string): void => { try { const dir = realpathSync(p); if (!out.has(dir) && statSync(dir).isDirectory()) out.set(dir, { dir, own: name ?? basename(dir) }); } catch { /* moved or deleted */ } };
   for (const r of db.select({ p: localRepos.realpath, n: localRepos.name }).from(localRepos).all()) add(r.p, r.n);
   for (const p of [repoDir, ...registryRepos(), ...registeredCheckouts()]) add(p);
-  const all = [...out.values()].filter((c) => existsSync(join(c.dir, ".loki", "milestones")) && !managedWorktree(c.dir)), tail = (dir: string, n: number): string => dir.split("/").slice(-n).join("/");
+  const all = [...out.values()].filter((c) => existsSync(join(c.dir, ".loki", part)) && !managedWorktree(c.dir)), tail = (dir: string, n: number): string => dir.split("/").slice(-n).join("/");
   const named = all.map((c) => { // two folders called good are shown as x/good and y/good, with as many folders above as it takes to tell them apart
     const same = all.filter((o) => o.own === c.own); let n = 2;
     while (same.length > 1 && n < 64 && new Set(same.map((o) => tail(o.dir, n))).size < same.length) n++;

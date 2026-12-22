@@ -9,6 +9,9 @@
 //   R1 lib/detail.ts roundsOf: read a group's sample into sent_back (949 rounds). R2 isBlindCheck returns false (949 rounds). R3 a cost with no price counted as 0 (949 rounds).
 //   N1 needs.ts: the viewer check dropped (959 role). N2 the open items not filtered by decision (959 queue). N3 runner_entry.ts: waiting() left out of one message (959 messages).
 //   L1 Goals.tsx LedgerRow: a proposed drop drawn as left out (974 lines). L2 the statement link dropped (974 lines).
+//   K1 store.ts page: the tenant left out of the query (987 route). K2 Knowledge.tsx: why_stale not drawn (987 states). K3 a missing measurement drawn as 0 (987 states).
+//   D1 Deploys.tsx wordOf: a rolled back deploy drawn as accepted (1016 history). D2 an unsigned line drawn as any other (1016 history). D3 a rate of nothing drawn as 0% (1016 scorecard).
+//   M1 moves.ts: a damaged log left out without a word (1024 route). M2 Moves.tsx: a held slice's reason dropped (1024 states).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -312,6 +315,119 @@ await leg("974 lines: a goal shows each line in every state with its orders and 
   ok(html.includes('href="#needs/answer"') && html.includes('href="#run/s/e10-p1/proof"'), "the links");
   const quiet = { ...g, ledger: { ...ledger, lines: lines.slice(0, 1), shown: 1, open: 0, dropped: 0, asks: { total: 0, open: [] } } };
   ok(text(draw(GoalsView, { list: { ...read, data: { read_at: "", programs: [quiet], skipped: [] } }, id: g.program_id, one: { ...read, data: quiet }, codeOnly: false, back: { href: "#needs", label: "Needs you" } })).includes("Who is needed now Nobody. It goes on by itself."), "nobody is needed");
+});
+
+// ---- #987: what is known ----
+await leg("987 route: the facts of the owner's own sources come with their source, date, commit and state, retired ones too, by source, state and words, with the last measurement; a scoped token gets none", async () => {
+  const { KnowledgeStore, knowledgeDir, keepMeasured, LOCAL } = await import(join(LK, "knowledge/store.ts"));
+  const h = hub();
+  const store = new KnowledgeStore(h.db.$client, knowledgeDir(), tenancy.ownerOrg(h.db));
+  const item = (id: string, title: string, at: string) => ({ id, kind: "issue", title, body: title, at, url: `https://github.com/acme/shop/issues/${id}`, commit: "abcdef1234567" });
+  const shop = store.addSource({ kind: "code_host", name: "github:acme/shop", location: "github:acme/shop" });
+  store.replace(shop.id, { readers: [LOCAL], items: [item("1", "Totals round half up", "2026-12-01T00:00:00Z"), item("2", "Refunds need a manager", "2026-12-02T00:00:00Z"), item("3", "Prices are in cents", "2026-12-03T00:00:00Z")] });
+  const docs = store.addSource({ kind: "documents", name: "confluence:SHOP", location: "confluence:SHOP" });
+  store.replace(docs.id, { readers: ["somebody-else"], items: [item("9", "Hidden page", "2026-12-04T00:00:00Z")] });
+  store.setState(`${shop.id}/2`, "stale", "src/refund.ts changed on 2026-12-19");
+  store.setState(`${shop.id}/3`, "retired", "its check failed");
+  const other = new KnowledgeStore(h.db.$client, knowledgeDir(), "beta");
+  const theirs = other.addSource({ kind: "code_host", name: "github:beta/x", location: "github:beta/x" });
+  other.replace(theirs.id, { readers: [LOCAL], items: [item("7", "Another organisation's fact", "2026-12-05T00:00:00Z")] });
+  const get = async (q = "") => (await h.ask("GET", `/v1/knowledge/facts${q}`)).json;
+  const first = await get();
+  eq(first.facts.map((f: any) => [f.title, f.source, f.date.slice(0, 10), f.commit, f.state, f.why_stale ?? null]), [["Refunds need a manager", "github:acme/shop", "2026-12-02", "abcdef1234567", "stale", "src/refund.ts changed on 2026-12-19"], ["Totals round half up", "github:acme/shop", "2026-12-01", "abcdef1234567", "current", null], ["Prices are in cents", "github:acme/shop", "2026-12-03", "abcdef1234567", "retired", "its check failed"]], "each fact");
+  eq([first.total, first.measured], [3, null], "never measured is null, not a zero");
+  eq([(await get("?state=retired")).total, (await get("?q=refunds")).facts.length, (await get("?source=confluence:SHOP")).code], [1, 1, "unknown_source"], "the filters, and a source the owner cannot read");
+  keepMeasured({ at: "2026-12-20T00:00:00Z", stale: { cases: 9, served: 0 }, leaks: { cases: 12, served: 1 } });
+  eq((await get()).measured, { at: "2026-12-20T00:00:00Z", stale: { cases: 9, served: 0 }, leaks: { cases: 12, served: 1 } }, "the last measurement");
+  eq((await h.ask("GET", "/v1/knowledge/facts", undefined, h.person("ada", "admin"))).status, 403, "a scoped token");
+  h.close();
+});
+await leg("987 states: the page draws a fresh, a stale and a retired fact with where it came from, the two counts with what they were measured on, and a sentence for every state of the page", async () => {
+  const { KnowledgeView } = await view("Knowledge.tsx");
+  const fact = (id: string, state: string, o: Record<string, unknown> = {}) => ({ id, source: "acme/shop", kind: "issue", title: `Fact ${id}`, text: `Fact ${id}`, date: "2026-12-01T00:00:00Z", commit: "abcdef1234567", url: "https://github.com/acme/shop/issues/1", path: null, state, ...o });
+  const sources = [{ id: "a", name: "acme/shop", kind: "code", synced_at: null, commit: "c", items: { current: 1, stale: 1, retired: 1 }, behind: true, note: null }];
+  const facts = { facts: [fact("one", "current"), fact("two", "stale", { why_stale: "src/a.ts changed" }), fact("three", "retired", { why_stale: "its check failed", url: "javascript:alert(1)" })], total: 3, next_cursor: null, measured: { at: new Date().toISOString(), stale: { cases: 9, served: 0 }, leaks: { cases: 12, served: 2 } } };
+  const on = { sources, facts, err: null, loading: false, busy: null, msg: null, filtered: false, onSync: () => undefined, onRetry: () => undefined, onMore: () => undefined };
+  const html = draw(KnowledgeView, on);
+  const t = text(html);
+  for (const w of ["Stale facts given as true 0 of 9 planted cases", "Facts shown to someone who may not read them 2 of 12 planted cases", "acme/shop It has changed since it was read. Repository on this computer never 1 1 1", "Fact one acme/shop 2026-12-01 abcdef1 FRESH", "Fact two src/a.ts changed acme/shop 2026-12-01 abcdef1 STALE", "Fact three its check failed acme/shop 2026-12-01 abcdef1 RETIRED"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  ok(!html.includes("javascript:"), "a link that is not https");
+  const say = (o: Record<string, unknown>): string => text(draw(KnowledgeView, { ...on, ...o })).replace(/^What Loki can use.*? changed since\. /, "");
+  ok(say({ facts: { ...facts, measured: null } }).startsWith("Stale facts given as true Not measured The check has not run on this computer."), "never measured");
+  eq([say({ sources: null, facts: null }), say({ err: { status: 403, message: "x" } }), say({ sources: [], facts: { ...facts, facts: [], total: 0 } }), say({ err: { status: 409, message: "x" } })].map((x) => x.split(". ")[0]!.slice(0, 60)),
+    ["Reading what is known", "What Loki knows is read from the computer that runs this Hub", "Loki has not been connected to anything to learn from yet", "Who may read these sources was checked too long ago, so noth"], "loading, not allowed, empty, too old");
+});
+
+// ---- #1016: deploys, rollbacks and the scorecard ----
+await leg("1016 history: a deploy and a rollback are listed under their environment with their checks, statement and what is there now; an unsigned line says nothing relies on it", async () => {
+  const { DeploysView } = await view("Deploys.tsx");
+  const on = { tab: "deploys", repos: null, cards: null, err: null, onRetry: () => undefined };
+  const checks = (o: Record<string, unknown> = {}) => ({ health: { status: "healthy", url: "https://shop.example.com", note: "answered 200" }, scripts: [{ script: "checks/pay.sh", ok: true, note: "passed" }], errors: { state: "watched", note: "0 new errors in 300 seconds (2 allowed)" }, ...o });
+  const line = (id: string, kind: string, data: Record<string, unknown>, o: Record<string, unknown> = {}) => ({ id, kind, at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "1234567890", by: null, trusted: true, data, ...o });
+  const history = [
+    line("ship-1", "deploy", { end: "accepted", statement: "deploys/ship-1.json", checks: checks(), decision: { action: "accept", reason: "the app answers and every check that ran passed", by: "rule" } }, { commit: "aaaaaaa111" }),
+    line("ship-2", "deploy", { end: "rolled back", statement: "deploys/ship-2.json", checks: checks({ health: { status: "FAILED_HEALTH", url: null, note: "answered 500" }, scripts: [] }), decision: { action: "roll_back", reason: "the app answered 500", by: "model" }, rolled_back: { ok: true, to: "aaaaaaa111", data: { note: "the deploy changed no data" } } }),
+    line("ship-3", "rollback", { end: "rolled back", reason: "prices were wrong", rolled_back: { ok: true, to: "bbbbbbb222" } }, { by: "ana" }),
+    line("ship-4", "yes", {}, { trusted: false, by: "eve" }),
+    line("ship-5", "approval", { class: "production-data" }, { target: null, environment: null, by: "sam" }),
+  ];
+  const now = { target: "web", environment: "production", commit: "bbbbbbb222", state: "live", healthy: true, url: "https://shop.example.com", at: "2026-12-20T10:00:00Z", verified: true, rehearsal: false, database: null };
+  const html = draw(DeploysView, { ...on, repos: [{ repo: "github.com/acme/shop", environments: [now, { ...now, environment: "preview", state: "held" }], history }] });
+  const t = text(html);
+  for (const w of ["acme/shop Production of web LIVE It answered when it was last checked. Build bbbbbbb, shipped with a VERIFIED receipt, there since 2026-12-20.", "ROLLED BACK", "The app answered 500. It went back to aaaaaaa.", "Does it answer: answered 500", "No acceptance script ran against it.", "Data: The deploy changed no data.", "Taken back by ana: prices were wrong. It went back to bbbbbbb.", "ACCEPTED", "1 of 1 acceptance script passed against it.", "Errors after it: 0 new errors in 300 seconds (2 allowed)", "signed statement: deploys/ship-1.json", "This line is not signed by this computer, so nothing relies on it.", "Preview of web ON HOLD A build is there and nobody has accepted it.", "Approvals", "Approved production data by sam."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  ok(t.indexOf("Taken back by ana") < t.indexOf("The app answered 500"), "the newest first");
+  const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "");
+  eq([say({}), say({ repos: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(",")[0], say({ err: { status: 500, message: "The control service hit an error." } })], ["Reading what was deployed", "Nothing has been deployed through Loki on this computer yet", "Deploys are read from the computer that runs this Hub", "The control service hit an error. Try again"], "the four states");
+});
+await leg("1016 scorecard: the page shows the card's own numbers, a rate of nothing as none yet, an unknown cost as not measured, and claims nothing the card does not", async () => {
+  const { DeploysView } = await view("Deploys.tsx");
+  const { cardLine } = await import(join(LK, "metrics/scorecard.ts"));
+  const outcome = (o: Record<string, unknown> = {}) => ({ state: "merged", edit: { kind: "as-delivered" }, reverted: false, merged_at: "2026-11-01T00:00:00Z", read_at: "2026-12-01T00:00:00Z", merge_checks: null, after_deploy: [], ...o });
+  const row = (o: Record<string, unknown> = {}) => ({ run_id: "r", pr_url: "u", label: "VERIFIED", category: "code", outcome: outcome(), stayed: true, usd: 2, asks: 1, answer_minutes: [12], ...o });
+  const rows = [row(), row({ label: "NOT_PROVEN" }), row({ stayed: false, usd: 5, outcome: outcome({ reverted: true }) })];
+  const card = (lines: unknown[], o: Record<string, unknown> = {}) => ({ repo: "github.com/acme/shop", since: "2026-11-01T00:00:00Z", closed: 3, outcomes_read: { n: 3, of: 4 }, open: 1, stay_days: 14, lines, ...o });
+  const draws = (c: unknown): string => text(draw(DeploysView, { tab: "scorecard", repos: null, cards: [c], err: null, onRetry: () => undefined }));
+  const t = draws(card([cardLine("all", rows, [], []), cardLine("code", rows, [], ["code"])]));
+  for (const w of ["3 closed changes with a label since 2026-11-01, 1 still open. What became of them was read for 3 of 4.", "Stayed 14 days after the merge 2 of 3", "Held for no reason 1 of 1", "Cost of a change that stayed $4.50", "Loki 1 of 3", "People none yet", "Nothing is shown yet: only 0 changes by people in this time, 100 are needed.", "Code Your policy lets these merge without a reviewer. 3 2 of 3 1 of 1 $4.50 1 12"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  const thin = draws(card([cardLine("all", [row({ usd: null, stayed: null, asks: 0, answer_minutes: [] })], [], [])]));
+  ok(thin.includes("Cost of a change that stayed not measured 1 change has no measured cost"), thin.slice(0, 500));
+  ok(thin.includes("Stayed 14 days after the merge none yet") && !/NaN|(?:^|\s)0%/.test(thin), "nothing invented");
+});
+
+// ---- #1024: an old system moved slice by slice ----
+await leg("1024 route: each move of a folder on this machine is listed with its slices as its log says; a log that cannot be read is named; a scoped token gets none", async () => {
+  const { TransformLog, transformDir } = await import(join(LK, "transform/record.ts"));
+  const dir = join(T, "old-billing");
+  const id = "mod-20261220T100000Z-abc123";
+  mkdirSync(transformDir(dir, id), { recursive: true });
+  const log = new TransformLog(dir, id);
+  log.append("transform.started", { to: "python3", branch: `loki/transform-${id}`, old_commit: "a".repeat(40) });
+  log.append("slices.planned", { slices: ["totals", "refunds", "export", "report"], sha256: "x" });
+  for (const slice of ["totals", "refunds", "export"]) log.append("slice.captured", { slice, tests: 12, held_out: ["t1", "t2"], sha256: "x", old_commit: "a", runtime: "Python 2.7.18", python: "python2", python2: true, branch_pct: 81.4, inputs_from: "a file", dropped: 0, program_runs: null, classes: [] });
+  log.append("slice.proven", { slice: "totals", commit: "b".repeat(40), compared: 12, statement: "x" });
+  log.append("slice.cutover", { slice: "totals", target: "staging", side: "new", commit: "b", by: "ana", ok: true, deploy_record: null });
+  log.append("slice.held", { slice: "refunds", at_step: "prove", reasons: ["2 recorded tests differ", "test 4: 10.00 became 10.0"] });
+  const torn = "mod-20261219T100000Z-abc124";
+  mkdirSync(join(transformDir(dir, torn), "events.jsonl"), { recursive: true }); // a folder where the log should be: it cannot be read
+  const h = hub({ repoDir: dir });
+  const a = (await h.ask("GET", "/v1/transforms")).json;
+  eq(a.moves.map((m: any) => [m.id, m.repo, m.to]), [[id, "old-billing", "python3"]], "the move");
+  eq(a.moves[0].slices.map((x: any) => [x.slice, x.step, x.tests, x.proven?.compared ?? null, x.held?.reasons.length ?? null, x.targets.map((t: any) => `${t.target} ${t.side}`)]), [["totals", "proven", 12, 12, null, ["staging new"]], ["refunds", "held", 12, null, 2, []], ["export", "captured", 12, null, null, []], ["report", "planned", null, null, null, []]], "each slice");
+  ok(!JSON.stringify(a).includes(dir) && !JSON.stringify(a).includes('"t1"'), "no path of this machine, and no name of a held out test");
+  eq((await h.ask("GET", "/v1/transforms", undefined, h.person("ada", "admin"))).status, 403, "a scoped token");
+  h.close();
+});
+await leg("1024 states: the page draws a slice in each state with its tests, whether it is the same as the old code and what each place runs, and folds away a plan nobody went on with", async () => {
+  const { MovesView } = await view("Moves.tsx");
+  const slice = (name: string, step: string, o: Record<string, unknown> = {}) => ({ slice: name, step, tests: step === "planned" ? null : 12, held_out: 2, branch_pct: null, runtime: null, built: null, proven: null, held: null, targets: [], ...o });
+  const move = { id: "mod-1", repo: "old-billing", to: "python3", branch: "loki/transform-mod-1", old_commit: "a", started_at: "2026-12-20T10:00:00Z", pr_url: null, slices: [
+    slice("totals", "proven", { proven: { compared: 12, commit: "b" }, targets: [{ target: "production", side: "new", at: "2026-12-21T10:00:00Z", by: "ana" }] }), slice("tax_rates", "proven", { proven: { compared: 1, commit: "b" }, targets: [{ target: "staging", side: "old", at: "2026-12-21T10:00:00Z", by: "ana" }] }),
+    slice("refunds", "held", { held: { at_step: "prove", reasons: ["2 recorded tests differ", "test 4: 10.00 became 10.0"] } }), slice("export", "captured"), slice("report", "planned")] };
+  const on = { moves: [move], unread: [], err: null, onRetry: () => undefined };
+  const t = text(draw(MovesView, { ...on, moves: [move, { ...move, id: "mod-0", slices: [slice("x", "planned")] }], unread: [{ repo: "crm", id: "mod-9" }] }));
+  for (const w of ["old-billing to python3", "2 of 5 slices proven equal. 1 runs its new code somewhere, 1 of them in production.", "PROVEN EQUAL All 12 recorded tests gave the same result with the old code deleted. production: the new code since 2026-12-21, by ana", "tax rates", "staging: the old code since 2026-12-21, by ana", "ON HOLD It stopped: 2 recorded tests differ. The old code everywhere", "TESTS RECORDED The new code is not written yet.", "none yet NOT STARTED Nothing was recorded from the old code yet.", "1 plan nobody went on with", "A move in crm could not be read (mod-9)."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  const say = (o: Record<string, unknown>): string => text(draw(MovesView, { ...on, ...o })).replace(/^An old system moved.*?runs it\. /, "");
+  eq([say({ moves: null }), say({ moves: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(". ")[0], say({ err: { status: 0, message: "The Hub did not answer." } })], ["Reading the moves on this computer", "No old system is being moved on this computer", "Moves are read from the folders of the computer that runs this Hub", "The Hub did not answer. Try again"], "the four states");
 });
 
 console.log(out.join("\n"));

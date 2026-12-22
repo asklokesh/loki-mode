@@ -1,13 +1,13 @@
 // Hash routes: #needs #running #delivered #history #all #causes #spend #setup (also #settings) and #run/<source>/<run>[/<section>] (section: promised, open, change, proof, rounds, cost, history, record). #runs/<source>/<run> is the link the CLI prints (runPageUrl).
 // #needs/answer is Needs you as one page: every question, approval and hold with its answer on it. Messages outside the Hub link to it.
 // #org[/<tab>] (tab: members, tokens, audit). A hash that names no page opens Needs you.
-// Hub: #work/<change_id>[/<section>] (one piece of work, its latest attempt in full; route.work, view "all"), #repo/<name>, #runners, #checks (Pull request checks), #goal/<id> (one long goal). A Hub page sets route.hub (and route.repo for #repo); view stays a list view so every older consumer keeps working.
+// Hub: #work/<change_id>[/<section>] (one piece of work, its latest attempt in full; route.work, view "all"), #repo/<name>, #runners, #checks (Pull request checks), #knowledge, #deploys[?tab=scorecard], #moves (an old system moved slice by slice), #goal/<id> (one long goal). A Hub page sets route.hub (and route.repo for #repo); view stays a list view so every older consumer keeps working.
 import { useEffect, useState } from "react";
 import { isOrgTab, isSection, type OrgTab, type RunSection, type View } from "./model";
 
-export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs";
-export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you" };
-const HUB_SET = new Set<string>(["runners", "checks"]);
+export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves";
+export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves" };
+const HUB_SET = new Set<string>(["runners", "checks", "knowledge", "deploys", "moves"]);
 
 export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string;
   /** RELEASE C: list filters after the path, #all?repo=a%2Fb&runner=rn_x, so a filtered list can be linked. Absent when the hash has no "?". */

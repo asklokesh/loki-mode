@@ -103,6 +103,9 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
           ))}
           <div className="sec">More</div>
           {hubLink("runners", "server")}
+          {hubLink("deploys", "arrow")}
+          {hubLink("moves", "change")}
+          {hubLink("knowledge", "book")}
           {link("spend", "coin")}
           {link("causes", "why")}
           {link("setup", "gear")}
