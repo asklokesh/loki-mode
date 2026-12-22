@@ -11,7 +11,7 @@ import { currentAttempt, outcomeOf, prFailureOf, pushByHand, reasonOf, usageLimi
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
-import { maskOutbound } from "../util/redact.ts";
+import { maskOutbound } from "../util/redact.ts"; import { sessionWords } from "../util/withheld.ts";
 import { clipWords, collapseNotProven, firstSentence } from "../util/term_width.ts";
 
 /** Each row: the kind names that mean it (the closure.ts RULES name, its seal.ts held_by name, a deep check item), and the plain sentence. */
@@ -308,7 +308,8 @@ export function measuredAcceptance(row: { status?: unknown; reason?: unknown } |
   const reason = typeof row?.reason === "string" ? row.reason.trim() : "";
   if (!row || row.status === "met" || !reason) return null;
   if (row.status === "not_checked" || NO_STEP_REASON.test(reason)) return { class: "proof", what: "not checked: no check was written for this requirement", todo: "Decide from the change itself whether this requirement is met; Loki has no measured result for it" };
-  if (/^a check failed in Loki's own run/.test(reason)) return { class: "work", what: `${LINE_CHECK_FAILED} (${firstSentence(reason.replace(/^a check failed in Loki's own run: ?/, ""), 160)})`, todo: "Fix what the failing check shows, or run loki start on this task again" };
+  const printed = firstSentence(reason.replace(/^a check failed in Loki's own run(?:: ?| \(what it runs is withheld\))/, ""), 160); // empty in a run's result, which is in session words (displayFactsOf)
+  if (/^a check failed in Loki's own run/.test(reason)) return { class: "work", what: printed ? `${LINE_CHECK_FAILED} (${printed})` : LINE_CHECK_FAILED, todo: "Fix what the failing check shows, or run loki start on this task again" };
   return { class: "work", what: `this requirement's checks did not count: ${firstSentence(reason, 200)}`, todo: "Read the reason in the pull request; if it does not apply to this change, decide the item fair" };
 }
 function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>, acceptance?: DisplayFacts["acceptance"]): DisplayItem {
@@ -449,7 +450,8 @@ export const NO_MERGE_NOTE = "does not merge into ";
 export const PR_SCOPE_NOTE = /^the (pull request would merge \d+ files? the label did not measure|pull request into \S+ would not hold what the label measured|pull request target \S+ could not be read|run recorded no base commit, so what the pull request would merge)/;
 type Ev = { type: string; stage?: string | null; ts?: string; data: Record<string, unknown> };
 /** The display facts of a run from its events and, when it could be read, its receipt.json (held_by, checks, acceptance, proof). One reader for
- *  the terminal, the pull request and the dashboard, so they cannot disagree. The receipt's verdict wins over the events' when both exist. */
+ *  the terminal, the pull request and the dashboard, so they cannot disagree, and in session words, because the result is kept in the run's folder and in the handoff
+ *  (util/withheld.ts sessionWords). The receipt's verdict wins over the events' when both exist. */
 export function displayFactsOf(events: readonly Ev[], receipt: Record<string, unknown> | null, outcome: string | null, mergeState: unknown = null, last: LastCheck = null): DisplayFacts {
   const done = (s: string): Record<string, unknown> | undefined => events.findLast((e) => e.type === "stage.completed" && e.stage === s)?.data;
   const v = done("verify"), seal = done("seal"), pr = done("pr"), sealed = events.findLast((e) => e.type === "receipt.sealed")?.data;
@@ -466,10 +468,10 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
   const prUrl = typeof pr?.["pr_url"] === "string" ? pr["pr_url"] : events.findLast((e) => e.type === "pr.opened")?.data["url"];
   const bm = branchMergesOf(mergeState, receipt), target = bm.target ?? (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
   return {
-    verdict, outcome, receiptRead: receipt !== null || verdict !== null, notProven: (np as unknown[]).filter((x): x is string => typeof x === "string"),
-    heldBy: receipt && Array.isArray(receipt["held_by"]) ? (receipt["held_by"] as { kind?: unknown; detail?: unknown }[]) : null,
+    verdict, outcome, receiptRead: receipt !== null || verdict !== null, notProven: sessionWords((np as unknown[]).filter((x): x is string => typeof x === "string")),
+    heldBy: receipt && Array.isArray(receipt["held_by"]) ? sessionWords(receipt["held_by"] as { kind?: unknown; detail?: unknown }[]) : null,
     baselineLine: typeof v?.["baseline_line"] === "string" ? (v["baseline_line"] as string) : null,
-    acceptance: acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
+    acceptance: sessionWords(acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null), proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, conflicts: bm.conflicts, target: typeof target === "string" ? target : null,
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events), rerunHelps: !workRanOut(events),
     ...((receipt?.["text_only"] ?? sealed?.["text_only"]) === true ? { textOnly: true } : {}),

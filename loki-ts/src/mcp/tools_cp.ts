@@ -63,7 +63,7 @@ export class CpClient {
     const env = o.env ?? process.env;
     const raw = (env["LOKI_CONTROL_URL"] ?? "").trim().replace(/\/+$/, "");
     this.baseUrl = o.baseUrl ?? (raw ? hubUrl(env, raw) : "");
-    this.token = o.token ?? (this.baseUrl ? hubToken(env, this.baseUrl) ?? "" : "");
+    this.token = o.token ?? (env["LOKI_E10_STAGE"] ? env["LOKI_AGENT_TOKEN"] ?? "" : this.baseUrl ? hubToken(env, this.baseUrl) ?? "" : ""); // started by a build session: that session's own rights, never the person's
     this.transport = o.transport;
     this.configured = Boolean(o.transport) || Boolean(this.baseUrl);
   }

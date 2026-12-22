@@ -2655,7 +2655,7 @@ case "$1 $2" in
   "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/7","state":"OPEN","comments":[]}\n'; exit 0 ;;
   "pr list")
     case " $* " in
-      *" --head "*) h="$(printf '%s\n' "$@" | awk 'f{print;exit} $0=="--head"{f=1}')"; [ "$h" = "$BSY_DRAFT_BRANCH" ] && printf '%s\n' "$url"; exit 0 ;;
+      *" --head "*) h="$(printf '%s\n' "$@" | awk 'f{print;exit} $0=="--head"{f=1}')"; [ "$h" = "$BSY_DRAFT_BRANCH" ] && printf 'OPEN %s\n' "$url"; exit 0 ;;
       *) printf '[{"number":9,"headRefName":"%s","body":"Closes #7\\n\\n## Not proven\\n- the earlier run left multiply() unproven\\n","url":"%s","headRepositoryOwner":{"login":"acme"},"isDraft":true,"headRefOid":"%s","baseRefName":"main"}]\n' "$BSY_DRAFT_BRANCH" "$url" "$BSY_DRAFT_HEAD"; exit 0 ;;
     esac ;;
   "repo view") echo main; exit 0 ;;
@@ -4355,7 +4355,7 @@ url="https://github.com/acme/fixture/pull/9"
 [ "$1 $2" = "auth token" ] && { echo "stub-token-not-real"; exit 0; }
 case "$1 $2" in
   "issue view") printf '{"number":%s,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/%s","state":"OPEN","comments":[]}\n' "$3" "$3"; exit 0 ;;
-  "pr list") case " $* " in *" --head "*) printf '%s\n' "$url" ;; *) echo '[]' ;; esac; exit 0 ;;
+  "pr list") case " $* " in *" --head "*) ;; *) echo '[]' ;; esac; exit 0 ;; # a new run's branch has no pull request yet
   "repo view") echo main; exit 0 ;;
   "pr edit"|"pr ready"|"pr create") printf '%s\n' "$url"; exit 0 ;;
   "pr view") printf '{"url":"%s","isDraft":false,"state":"OPEN","number":9}\n' "$url"; exit 0 ;;

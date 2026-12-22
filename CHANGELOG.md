@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.12.2 - One piece of work keeps one pull request, and a build session cannot read its independent check
+
+### Fixed
+- **What an independent check printed stays out of every place a build session can read.** A session may know which ask is not proved yet, never what ran or what it printed. Before, that text could reach a later session through the handoff, the event log, an earlier run's receipt or a fix prompt.
+- **Starting the same work again goes on with its pull request.** A second start of an issue could end as FAILED with nothing done, and the same goal in words could open a second pull request.
+- When GitHub gives an answer Loki cannot read, Loki stops and says why. It no longer opens a second pull request on a guess.
+- Two runs that finish at the same moment use the same pull request.
+
+### What changes for you
+- `loki handoff` and the run's To check tab in the Hub have a new part, "What the independent checks printed". The `HANDOFF.md` file in the checkout leaves that text out and says how to read it.
+- `loki handoff` and `loki receipt` do not run inside a build session.
+- When a Loki branch was renamed outside `loki/`, a new start stops and says so.
+
+### Known limits
+- The same goal in words, started at the same moment on two machines, can still open two pull requests. An issue does not have this gap.
+- A continued run writes its own text over a pull request text that a person rewrote.
+
 ## v13.12.1 - Correct work is no longer held over a capitalized word
 
 ### Fixed

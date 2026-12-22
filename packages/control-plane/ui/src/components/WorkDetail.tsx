@@ -377,6 +377,18 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
               </div>
             ) : <div className="card"><p className="plain">{running ? "Nothing is checked yet. Checking happens in Verify." : "Nothing is waiting to be checked."}</p></div>}
             {lines?.left_raw ? <details className="blk"><summary><h4 style={{ display: "inline" }}>Details</h4></summary><div className="raw">{lines.left_raw}</div></details> : null}
+            {d?.checks_said?.length ? (
+              <details className="blk">
+                <summary><h4 style={{ display: "inline" }}>What the independent checks printed <span>{d.checks_said.length} did not pass</span></h4></summary>
+                <p className="sub">Loki keeps this from the sessions that write the code, so a session cannot write code that only passes the check.</p>
+                {d.checks_said.map((c, i) => (
+                  <div key={i}>
+                    <p className="plain">{c.about || "Another check"}</p>
+                    <div className="raw">{[...(c.ran ? [`It ran: ${c.ran}`] : []), c.printed || "It printed nothing.", ...(c.file ? [`All of it: ${c.file}`] : [])].join("\n")}</div>
+                  </div>
+                ))}
+              </details>
+            ) : null}
             {rest.length > 0 ? (
               <details className="blk">
                 <summary><h4 style={{ display: "inline" }}>Notes <span>{rest.reduce((s, g) => s + g.items.length, 0)} for your information, holding nothing</span></h4></summary>

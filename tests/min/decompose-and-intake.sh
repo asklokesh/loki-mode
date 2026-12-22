@@ -463,6 +463,69 @@ start[acceptance 2 not proven: the search box shows ranked results] from the rec
     && ok "continue decision: what a pull request left open comes from its run's local receipt (deduped), else the held lines of its body; an unfinished one that lists nothing is gone on with, a blocked one for the answer; --fresh names the pull request it closes" \
     || bad "continue decision unit gave: $(printf '%s' "$RCU" | tr '\n' '|')"
 
+# A pull request whose branch a person renamed to a name outside loki/ is not gone on with: the run could not push there, and would open a second one on a branch
+# of its own. Planted defect: prepareContinue without the lokiBranch check (the run is prepared, ok true).
+RNU="$(ROOT="$ROOT" RG="$RCI" bun --no-env-file --config=/dev/null -e '
+const m = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts"), sha = require("node:child_process").execFileSync("git", ["-C", process.env.RG, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const go = (branch) => { const dir = process.env.RG + "/.loki/runs/renamed-" + branch.replace(/\W/g, "-"), r = m.prepareContinue(process.env.RG, dir, { pr: { url: "https://github.com/acme/search/pull/7", branch, runId: null, draft: true, headSha: sha, baseRef: "main", body: "" }, holds: ["x"], holdsFrom: "t" }); return r.ok ? "goes on, the push step reads " + (m.readContinue(dir)?.branch ?? "nothing") : r.line; };
+console.log(go("feature/search")); console.log(go("loki/better-name"));' 2>&1)"
+[ "$RNU" = "loki: could not go on with https://github.com/acme/search/pull/7: its branch is now called feature/search, and Loki only pushes to a branch whose name starts with loki/. A run now would open a second pull request, so nothing was started. Next: fix that and start again, or add --fresh to start over
+goes on, the push step reads loki/better-name" ] && ok "one pull request: a branch a person renamed outside loki/ stops the start and says why; one renamed inside loki/ is gone on with under its new name" || bad "one pull request, renamed branch: $RNU"
+
+# ONE PULL REQUEST for one branch, on the real push script. The stand-in for gh keeps the pull requests in a JSON file and runs the script's own --jq on it with
+# jq, as gh does, so it prints what GitHub's gh prints; it refuses a second open pull request of a branch in GitHub's words. OP_ODD: an answer gh never gives.
+# Planted defects: _e10_look_pr takes any text for "there is none" (odd); sorts by age alone (older); _e10_die_create without its second look (two).
+need jq
+OP="$T/onepr"; mkdir -p "$OP/bin" "$OP/home"; git init -q --bare -b main "$OP/host.git"; git init -q -b main "$OP/repo"; git -C "$OP/repo" config user.name t; git -C "$OP/repo" config user.email t@example.invalid
+printf 'a\n' > "$OP/repo/a.txt"; git -C "$OP/repo" add a.txt; git -C "$OP/repo" commit -q -m base; git -C "$OP/repo" push -q "$OP/host.git" main
+git -C "$OP/repo" remote add origin https://github.com/acme/one.git; git -C "$OP/repo" checkout -q -b loki/issue-5; printf 'b\n' >> "$OP/repo/a.txt"; git -C "$OP/repo" commit -q -am change; printf 'body\n' > "$OP/body.md"
+git config --file "$OP/gitconfig" "url.$OP/host.git.insteadOf" https://github.com/acme/one.git
+cat > "$OP/bin/gh" <<'SH'
+#!/usr/bin/env bash
+arg() { local want="$1" prev="" a; shift; for a in "$@"; do [ "$prev" = "$want" ] && { printf '%s' "$a"; return; }; prev="$a"; done; }
+second() { echo 'a pull request for branch "loki/issue-5" into branch "main" already exists' >&2; }
+case "$1 $2" in
+    "pr list") [ -z "${OP_ODD:-}" ] || { printf '%s\n' "$OP_ODD"; exit 0; }
+        jq --arg h "$(arg --head "$@")" '[.[] | select(.headRefName == $h)]' "$OP/prs.json" | jq -r "$(arg --jq "$@")"
+        if [ -n "${OP_TWO:-}" ] && [ ! -e "$OP/looked.$OP_TWO" ]; then : > "$OP/looked.$OP_TWO"; for _ in $(seq 1 100); do [ -e "$OP/looked.a" ] && [ -e "$OP/looked.b" ] && break; sleep 0.1; done; fi
+        exit 0 ;;
+    "repo view") echo main; exit 0 ;;
+    "pr create") echo "create" >> "$OP/calls.log"
+        mkdir "$OP/creating" 2>/dev/null || { for _ in $(seq 1 100); do [ -e "$OP/created" ] && break; sleep 0.1; done; second; exit 1; }
+        jq --arg h "$(arg --head "$@")" '. + [{url: "https://github.com/acme/one/pull/20", isCrossRepository: false, headRepositoryOwner: {login: "acme"}, headRefName: $h, state: "OPEN", createdAt: "2026-12-20T00:00:00Z"}]' "$OP/prs.json" > "$OP/prs.new" && mv "$OP/prs.new" "$OP/prs.json"
+        : > "$OP/created"; echo "https://github.com/acme/one/pull/20"; exit 0 ;;
+esac
+case "$*" in
+    "api repos/acme/one --jq .permissions.push") echo true ;;
+    *"/git/ref/heads/"*) exit 1 ;;
+    *"--method POST"*"/pulls "*) printf 'HTTP/2.0 422 Unprocessable Entity\r\n\r\n{"message":"Validation Failed","errors":[{"message":"A pull request already exists for acme:loki/issue-5."}]}\n'; exit 1 ;;
+    *) exit 0 ;;
+esac
+SH
+chmod +x "$OP/bin/gh"
+op_pr() { printf '{"url":"https://github.com/acme/one/pull/%s","state":"%s","createdAt":"%s","isCrossRepository":%s,"headRepositoryOwner":{"login":"%s"},"headRefName":"loki/issue-5"}' "$1" "$2" "$3" "${4:-false}" "${5:-acme}"; }
+op_push() { env -u GH_TOKEN -u GITHUB_TOKEN OP="$OP" HOME="$OP/home" GIT_CONFIG_GLOBAL="$OP/gitconfig" PATH="$OP/bin:$PATH" LOKI_PR_FORK=0 _LOKI_ORIGIN_PINNED=1 _LOKI_PINNED_ORIGIN=https://github.com/acme/one.git "$@" \
+    bash "$ROOT/autonomy/lib/engine10-push.sh" push-pr "$OP/repo" loki/issue-5 title "$OP/body.md" 2>"$OP/err.log"; echo "rc=$?"; }
+op_leg() { # op_leg <the pull requests as JSON> [VAR=value]: what push-pr printed, and how many times it asked gh to open one
+    printf '[%s]\n' "$1" > "$OP/prs.json"; shift; : > "$OP/calls.log"; rm -rf "$OP/creating" "$OP/created"
+    printf '%s creates=%s' "$(op_push "$@" | grep -E '^(reused|created|https|pr closed|rc)' | tr '\n' ' ')" "$(grep -c create "$OP/calls.log")"; }
+OPOLD="$(op_pr 7 OPEN 2026-12-01T00:00:00Z)" OPNEW="$(op_pr 9 CLOSED 2026-12-05T00:00:00Z)"
+OPR="$(printf 'stopped: %s\nolder: %s\nclosed: %s\nmerged: %s\nstranger: %s\nodd: %s\nnull: %s\n' "$(op_leg "$OPOLD")" "$(op_leg "$OPOLD,$OPNEW")" "$(op_leg "$OPNEW")" "$(op_leg "$(op_pr 6 MERGED 2026-12-01T00:00:00Z)")" \
+    "$(op_leg "$(op_pr 5 OPEN 2026-12-01T00:00:00Z true mallory)")" "$(op_leg "$OPOLD" OP_ODD=https://github.com/acme/one/pull/7)" "$(op_leg "$OPOLD" OP_ODD=null)")"
+[ "$OPR" = "stopped: reused https://github.com/acme/one/pull/7 rc=0  creates=0
+older: reused https://github.com/acme/one/pull/7 rc=0  creates=0
+closed: pr closed by a person: https://github.com/acme/one/pull/9 rc=8  creates=0
+merged: created https://github.com/acme/one/pull/20 rc=0  creates=1
+stranger: created https://github.com/acme/one/pull/20 rc=0  creates=1
+odd: rc=2  creates=0
+null: rc=2  creates=0" ] && grep -q 'gh pr list gave an answer Loki cannot read, so no pull request was opened or changed' "$OP/err.log" \
+    && ok "one pull request: the open one of the branch is used again (after a stop, and beside a newer closed one), one a person closed is not opened again, new work after a merge opens one, a stranger's fork is not ours, and an answer Loki cannot read opens nothing" || bad "one pull request: $OPR; $(tail -2 "$OP/err.log")"
+echo '[]' > "$OP/prs.json"; : > "$OP/calls.log"; rm -rf "$OP/creating" "$OP/created" "$OP"/looked.*
+op_push OP_TWO=a > "$OP/a.out" & OPA=$!; op_push OP_TWO=b > "$OP/b.out" & OPB=$!; wait "$OPA" "$OPB"
+OPT="$(cat "$OP/a.out" "$OP/b.out" | grep -E '^(reused|created|https|rc)' | sort | tr '\n' ' ')pulls=$(jq length "$OP/prs.json") creates=$(grep -c create "$OP/calls.log")"
+[ "$OPT" = "created https://github.com/acme/one/pull/20 https://github.com/acme/one/pull/20 rc=0 rc=0 reused pulls=1 creates=2" ] \
+    && ok "one pull request: two runs that publish the same branch at once both see no pull request, one opens it, and the other uses that one instead of failing" || bad "one pull request, two at once: $OPT"
+
 # The e2e legs: https://github.com/acme/search is a local bare origin (insteadOf) and the stub gh reads its branches from there, so the claim, the push
 # and the lease are the real ones and nothing leaves the machine; pull request writes are logged, never sent.
 RCE="$T/cont-e2e"; make_repo "$RCE" 0; git -C "$RCE" remote add origin https://github.com/acme/search.git
@@ -482,7 +545,7 @@ case "\$all" in
   "pr list --repo acme/search --state open --json number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title --limit 500") # title: CONTINUE-ANYWHERE (issues_run.ts rerunDecision) reads it
     printf '[{"number":7,"title":"loki: search","headRefName":"%s","body":"Closes acme/search#24","url":"https://github.com/acme/search/pull/7","headRepositoryOwner":{"login":"acme"},"isDraft":true,"headRefOid":"%s","baseRefName":"main"}]\n' "$CB" "$CHEAD"; exit 0 ;;
   "pr view 7 --repo acme/search --json author,comments") echo '{"author":{"login":"acme"},"comments":[]}'; exit 0 ;; # no receipt comment: the draft's holds come from the local receipt
-  "pr list --repo acme/search --head $CB "*) echo "https://github.com/acme/search/pull/7"; exit 0 ;;
+  "pr list --repo acme/search --head $CB "*) echo "OPEN https://github.com/acme/search/pull/7"; exit 0 ;; # what the push script's --jq makes of gh's list: the state, then the address
   "pr list --repo acme/search --head "*) exit 0 ;;
   "api repos/acme/search --jq .permissions.push") echo true; exit 0 ;;
   "api repos/acme/search/git/ref/heads/"*) git --git-dir "$RCO" rev-parse -q --verify "refs/heads/\${2#repos/acme/search/git/ref/heads/}"; exit 0 ;;
@@ -549,6 +612,40 @@ grep -q '^loki: Starting over; this replaces https://github.com/acme/search/pull
     && [ "$FDRAFT" = "$CTIP" ] && ! grep -q '^pr edit https://github.com/acme/search/pull/7 ' "$T/cont-gh-writes.log" \
     && ok "fresh e2e: --fresh on the same issue starts from main without the draft's work or holds, opens its own pull request, closes the one it replaces with a link to the new one, and leaves the old branch alone" \
     || { bad "fresh e2e: rc $RC, run $FRUN, pushed ${FTIP:0:12} on base ${FBASE:0:12}, draft branch at ${FDRAFT:0:12}, gh writes: $(grep -E '^(pr|api|issue)' "$T/cont-gh-writes.log" | cut -c1-80 | tr '\n' '|')"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
+
+# The same work started twice as a person starts it, in the run's own worktree (the default; the legs above run in the checkout): an issue, then a goal in
+# words. The stand-in for gh keeps the pull requests that were opened. Planted defects (each turns this row red): intake.ts `checkout -b` for the run's own
+# branch (the second start of the issue ends FAILED before any work); supervisor.ts without prepareContinue for a goal, or issues_run.ts takeStep reading no
+# pull request for a goal (the goal gets a second pull request).
+OW="$T/one-work"; mkdir -p "$OW/bin" "$OW/home"; git init -q --bare -b main "$OW/origin.git"; git -C "$RCE" push -q "$OW/origin.git" "$CBASE:refs/heads/main"
+git config --file "$OW/gitconfig" "url.$OW/origin.git.insteadOf" https://github.com/acme/search.git; git config --file "$OW/gitconfig" user.name e2e; git config --file "$OW/gitconfig" user.email e2e@example.invalid
+cat > "$OW/bin/gh" <<GH
+#!/usr/bin/env bash
+all="\$*"; at="https://github.com/acme/search/pull"
+case "\$all" in
+  "pr create "*) prev=""; for a in "\$@"; do [ "\$prev" = "--head" ] && echo "\$a" >> "$OW/heads"; [ "\$prev" = "--body-file" ] && { grep -q 'acme/search#24' "\$a" && echo "Refs acme/search#24" || echo "no issue"; } >> "$OW/refs"; prev="\$a"; done
+    echo "\$at/\$(wc -l < "$OW/heads" | tr -d ' ')"; exit 0 ;;
+  "pr list --repo acme/search --state open --json number,headRefName,body,url,"*)
+    n=0; while IFS= read -r head; do n=\$((n+1)); jq -cn --argjson n "\$n" --arg h "\$head" --arg b "\$(sed -n "\${n}p" "$OW/refs")" --arg u "\$at/\$n" --arg s "\$(git --git-dir "$OW/origin.git" rev-parse "refs/heads/\$head")" \
+      '{number: \$n, title: "[NOT PROVEN] x", headRefName: \$h, body: \$b, url: \$u, headRepositoryOwner: {login: "acme"}, isDraft: true, headRefOid: \$s, baseRefName: "main"}'; done < "$OW/heads" | jq -cs .; exit 0 ;;
+  "pr list --repo acme/search --head "*) n="\$(grep -m1 -nxF -- "\$6" "$OW/heads" | cut -d: -f1)"; [ -z "\$n" ] || echo "OPEN \$at/\$n"; exit 0 ;;
+  "pr view "*" --json author,comments") echo '{"author":{"login":"acme"},"comments":[]}'; exit 0 ;;
+  "api repos/acme/search/git/ref/heads/"*) git --git-dir "$OW/origin.git" rev-parse -q --verify "refs/heads/\${2#repos/acme/search/git/ref/heads/}"; exit 0 ;;
+esac
+exec "$T/bin-cont/gh" "\$@"
+GH
+chmod +x "$OW/bin/gh"; : > "$OW/heads"; : > "$OW/refs"; GIT_CONFIG_GLOBAL="$OW/gitconfig" git clone -q https://github.com/acme/search.git "$OW/repo"
+OWG=$'Add a multiply(a, b) function to calc.ts.\n\nAcceptance:\n- multiply(2, 3) returns 6\n- multiply(0, 5) returns 0'
+ow_start() { # ow_start <issue or goal>: one start; waits until its last check has let the worktree go
+    local i
+    OWO="$(cd "$OW/repo" && env -u LOKI_ISOLATION -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED HOME="$OW/home" CLAUDE_CONFIG_DIR="$OW/home/.claude" GIT_CONFIG_GLOBAL="$OW/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" \
+        PATH="$OW/bin:$T/bin-cont:$T/bin:$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_PROOF=off E2E_STUB_PROVER=none LOKI_RECEIPT_SIGNING_KEY_FILE="$OW/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$1" --max-cost 5 2>&1)"
+    for i in $(seq 1 180); do ls "$OW"/home/.loki/repos/github.com/acme/search/worktrees/*/.loki/run.lock >/dev/null 2>&1 || break; sleep 1; done
+    printf '%s, on %s' "$(sed -n '/^Outcome:/{s/^Outcome: *//p;q;}' <<< "$OWO")" "$(sed -n 's#^loki: Going on with https://github.com/acme/search/pull/\([0-9]*\): .*#\1#p' <<< "$OWO")"
+}
+OWR="$(ow_start acme/search#24); $(ow_start acme/search#24); pulls $(grep -c . "$OW/heads")"; OWR="$OWR / $(ow_start "$OWG"); $(ow_start "$OWG"); pulls $(grep -c . "$OW/heads")"
+[ "$OWR" = "NOT PROVEN, on ; NOT PROVEN, on 1; pulls 1 / NOT PROVEN, on ; NOT PROVEN, on 2; pulls 2" ] \
+    && ok "one pull request e2e: an issue and a goal in words, each started twice in the run's own worktree: the second start goes on with the pull request the first one opened, and each has one" || bad "one pull request e2e: $OWR"
 
 # --- CONTINUE-LATEST / CONTINUE-FIX: a continue reads the newest attempt on the draft; a draft left with only reviewer findings reruns as a fix run --------
 # The founder clicked "Have Loki fix these findings" on a NOT PROVEN run with 17 of 17 lines met and 2 findings open; the third attempt was handed the first
@@ -1214,7 +1311,9 @@ print("verdict=%s; asks=%s; base=%s; events=%d/%d/%d; %s; stages=%s; cost=%s/%.2
 PY
 )"
     echo "    prove $name: $PVS"
+    [ "$(withheld "$PVD")" = "$PVD" ] || PVTOLD="$PVTOLD$(withheld_told "$PVD" "$PVR/.loki" "$HOME/.loki" | sed "s#^#$name: #")"
 }
+PVTOLD=""
 pv_kept() { # pv_kept: the PR leg's outcome is NOT PROVEN (the display reason in parentheses since #760 F2, never TESTED) with one local PR whose pushed branch holds the change (never BLOCKED, FAILED or a dropped branch)
     local b; b="$(python3 -I -c 'import json,sys; print(next((json.loads(l)["data"].get("url","") for l in open(sys.argv[1]) if "\"pr.opened\"" in l), ""))' "$PVD/events.jsonl" 2>/dev/null)"
     grep -Eq '^Outcome: +NOT PROVEN( \([^()]+\))?$' <<< "$OUT" && grep -Eq '^PR: +local:///' <<< "$OUT" && [ -n "$b" ] && grep -q 'export function multiply' <<< "$(git -C "$PVR-origin.git" show "${b##*#}:calc.ts" 2>/dev/null)"
@@ -1266,10 +1365,18 @@ case "$PVS" in "verdict=NOT_PROVEN; asks=1=proved,2=not proved; base=run; events
 [ "$pvr1" = ok ] && [ "$(pvrep onefail)" = 2 ] && ok "prove repair: an ask that still fails after two repair resumes is named on the receipt and the run is NOT PROVEN (one prove.ask per ask per round)" || bad "prove repair (not fixed): $PVS; repairs $(pvrep onefail)"
 # #931: what the independent session wrote and what it printed is nowhere in the checkout, the event log included, and the repair says only which ask is not shown.
 # Planted defects: repairBrief names the script and its reason again (the brief leg); eventForLog returns data as given for the prove stage (the folder leg);
-# PROVE_DIR kept in the run folder (the folder leg).
-pvh="$(grep -rlF -e 'POST /v1/filters returned 404' -e 'grep -q PROVE_FIXED' "$PVR/.loki" 2>/dev/null | grep -v -e '/receipt\.' -e '/result\.' -e '/run-summary' | sed "s#$PVR/##" | tr '\n' ' ')"
+# PROVE_DIR kept in the run folder (the folder leg); eventForLog without sessionWords (the folder leg: the seal's events, the handoff); displayFactsOf without
+# sessionWords (the folder leg: result.json, the handoff).
+pvh="$(grep -rlF -e 'POST /v1/filters returned 404' -e 'grep -q PROVE_FIXED' "$PVR/.loki" 2>/dev/null | grep -v -e '/receipt\.' | sed "s#$PVR/##" | tr '\n' ' ')"
 [ -z "$pvh" ] && [ -f "$(withheld "$PVD")/prove/ask-2.sh" ] && [ ! -e "$PVD/prove" ] && [ "$(python3 -I -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$(withheld "$PVD")")" = 0o700 ] \
     && ok "prove withheld: the scripts and their output are outside the run folder, in a folder only its owner can open; no file a build session can open holds them" || bad "prove withheld: found in $pvh"
+# A person still reads all of it: loki handoff prints what ran and what it printed; the file in the checkout says what is not proved and where the rest is, and
+# a shell of a build session is refused. Planted defects: writeHandoff writes no copy to the store (the first part); the LOKI_E10_STAGE refusals dropped (the last).
+pvho="$(cd "$PVR" && bash "$ROOT/bin/loki" handoff 2>&1)"; pvhf="$(cat "$PVR/.loki/review/HANDOFF.md" 2>/dev/null)"
+grep -qF 'POST /v1/filters returned 404' <<< "$pvho" && grep -qF "All of it: $(withheld "$PVD")/prove/run-2/ask-2.log" <<< "$pvho" && grep -qF 'To read it: loki handoff' <<< "$pvhf" && grep -qF 'NOT PROVEN: not proved: Create advanced filter query builder: exit 1' <<< "$pvhf" \
+    && ok "prove withheld: loki handoff shows a person what the check printed; the file in the checkout says what is not proved and where the rest is" || bad "prove withheld, the person's handoff: $(tail -25 <<< "$pvho"); file: $(grep -n -e 'NOT PROVEN' -e 'To read it' <<< "$pvhf")"
+pvhs="$(cd "$PVR" && LOKI_E10_STAGE=implement bash "$ROOT/bin/loki" handoff 2>&1; echo "rc $?"; LOKI_E10_STAGE=implement bash "$ROOT/bin/loki" receipt md "$(basename "$PVD")" 2>&1; echo "rc $?")"
+[ "$(grep -c '^rc 2$' <<< "$pvhs")" = 2 ] && ! grep -qF 'POST /v1/filters' <<< "$pvhs" && ok "prove withheld: loki handoff and loki receipt md are refused in a build session's shell" || bad "prove withheld, in a session: $pvhs"
 pvrb="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/prove.ts");
 const b = m.repairBrief(1, [{ id: "2", text: "Create advanced filter query builder", command: "bash x/ask-2.sh", cmd_line: "curl /v1/filters", head: { exit: 1, tail: "returned 404" }, base: "base not run", result: "not proved", reason: "exit 1: POST /v1/filters returned 404" }]);
@@ -1302,6 +1409,12 @@ PVFOREIGN=$!; for i in $(seq 1 50); do python3 -I -c 'import socket,sys; socket.
 pv_run foreign E2E_STUB_PROVE=foreign E2E_STUB_FOREIGN_PORT="$PVPORT"
 kill "$PVFOREIGN" 2>/dev/null; wait "$PVFOREIGN" 2>/dev/null
 case "$PVS" in "verdict=NOT_PROVEN; asks=1=not proved,2=not proved; "*"lines=not proved: Implement PostgreSQL full-text search with ranking: web $PVPORT: port was not ours (port $PVPORT was listening before setup)"*) ok "prove: an endpoint whose port another process held before setup is refused (\"port was not ours\"); no ask runs against it and the run is NOT PROVEN" ;; *) bad "prove (foreign port $PVPORT): $PVS" ;; esac
+# The class of #931, over every run above: no file under the checkout's .loki or ~/.loki holds a line of a check's script or of what it printed, but for the
+# records a person reads, which every session is denied (withheld_told, lib.sh). Planted defect: any one of the rules in util/withheld.ts PROOF_SAID dropped.
+[ -z "$PVTOLD" ] && ok "prove withheld: over every prove run (exit 1, exit 3, setup failed, a hang, a port not ours), no line of a script or of what it printed is in a file a build session can open" || bad "prove withheld, by line: $PVTOLD"
+# The same question asked of the Hub with an agent's own credential, over every route of one run it may read; the owner does read the output there.
+PVHUB="$(cd "$ROOT" && HOME="$T" bun --no-env-file --config=/dev/null tests/min/fixtures/safe-hub.ts 2>&1)"; PVHRC=$?
+[ "$PVHRC" -eq 0 ] && has "prove withheld, the Hub: the owner reads what the check printed, and no route an agent's credential may read gives it" "$PVHUB" "ok no route an agent's credential can read gives what the independent check ran or printed" || bad "prove withheld, the Hub: rc $PVHRC, $(grep -v '^ok ' <<< "$PVHUB" | head -3)"
 # Interrupt: SIGINT to the run while an ask script has a server child up, one child in the driver's group and one that left it (its own session), both
 # recorded in prove/pids. Afterwards no recorded id is alive (checked by id). A resume reuses the prover's files: no second listing or prover session.
 PVA="$T/pv-abort"; make_repo "$PVA" 0; rm -f "$T/pv-abort.mark"
@@ -3582,7 +3695,7 @@ grep -qxF 'RP11 0 true true 1 1 true' <<< "$RP" \
 mkdir -p "$T/mp/bin"
 cat > "$T/mp/bin/gh" <<'GH'
 #!/usr/bin/env bash
-# stub gh for the program pull request legs: state files under $MP_DIR (gh-repo: the local checkout, gh-open: the open pull request url or empty)
+# stub gh for the program pull request legs: state files under $MP_DIR (gh-repo: the local checkout, gh-open: "OPEN <url>" as the push script's --jq prints it, or empty)
 D="${MP_DIR:?}"
 [ "${1:-}" = "--version" ] && { echo "gh version 2.80.0 (stub)"; exit 0; }
 all="$*"
@@ -3592,7 +3705,7 @@ case "$all" in
   "pr list --repo acme/prog --head "*) cat "$D/gh-open"; exit 0 ;;
   "pr create "*|"pr edit "*|"pr ready "*)
     { echo "$all"; prev=""; for a in "$@"; do [ "$prev" = "--body-file" ] && cat "$a"; prev="$a"; done; } >> "$D/gh-writes.log"
-    case "$all" in "pr create "*) printf '%s\n' "https://github.com/acme/prog/pull/8" > "$D/gh-open"; echo "https://github.com/acme/prog/pull/8" ;; esac; exit 0 ;;
+    case "$all" in "pr create "*) printf '%s\n' "OPEN https://github.com/acme/prog/pull/8" > "$D/gh-open"; echo "https://github.com/acme/prog/pull/8" ;; esac; exit 0 ;;
 esac
 echo "stub gh: unsupported: $all" >> "$D/gh-writes.log"; exit 1
 GH
@@ -3641,7 +3754,7 @@ const ghlog = () => { try { return fs.readFileSync(D + "/gh-writes.log", "utf8")
   const w1 = ghlog(), creates1 = (w1.match(/^pr create /mg) || []).length;
   f.push("MPR2a " + [r.rc, /^Outcome: +NOT PROVEN/m.test(r.out), creates1, new RegExp("^pr create --repo acme/prog --head " + q.branch + " .*--draft( |$)", "m").test(w1), /^Pull request: https:\/\/github\.com\/acme\/prog\/pull\/8 \(draft; opened\)$/m.test(r.out), q.publish && q.publish.url, /^### Not proven$/m.test(w1)].join(" "));
   // the crash: the program completes, but the url was never written; the open pull request is on GitHub
-  const p = rg.readProgram(R, goal); p.rec.complete = true; p.rec.wanted = "stopped"; delete p.rec.publish.url; rg.writeProgram(p.path, p.rec); fs.writeFileSync(D + "/gh-open", "https://github.com/acme/prog/pull/8"); fs.writeFileSync(D + "/gh-writes.log", "");
+  const p = rg.readProgram(R, goal); p.rec.complete = true; p.rec.wanted = "stopped"; delete p.rec.publish.url; rg.writeProgram(p.path, p.rec); fs.writeFileSync(D + "/gh-open", "OPEN https://github.com/acme/prog/pull/8"); fs.writeFileSync(D + "/gh-writes.log", "");
   const plan2 = mkPlan([]), r2 = await go(R, goal, plan2), w2 = ghlog(), q2 = rec(R, goal);
   f.push("MPR2b " + [plan2.calls.length, (w2.match(/^pr create /mg) || []).length, /^pr edit https:\/\/github\.com\/acme\/prog\/pull\/8 --repo acme\/prog --body-file /m.test(w2), /^pr ready /m.test(w2), /^Pull request: https:\/\/github\.com\/acme\/prog\/pull\/8 \(draft; the open pull request for this branch, its body updated\)$/m.test(r2.out), q2.publish.url].join(" ")); }
 

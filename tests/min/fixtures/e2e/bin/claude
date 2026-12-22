@@ -510,7 +510,7 @@ case "$prompt" in # `loki plan --spec` (tests/min/triage-router.sh): write the s
 esac
 case "$flags" in *"--model claude (provider default)"*) echo "There's an issue with the selected model (claude (provider default)). It may not exist or you may not have access to it." >&2; exit 1 ;; esac # the real CLI rejects the recorded label as a model id (FireLater#24 s2: every default-model review exited 1)
 if [ "$stage" = linecheck ]; then
-  if [ -n "${E2E_STUB_LINECHECK_LOG:-}" ]; then printf '%s\n' "$prompt" > "$E2E_STUB_LINECHECK_LOG"; fi
+  if [ -n "${E2E_STUB_LINECHECK_LOG:-}" ]; then printf '%s\n' "$prompt" > "$E2E_STUB_LINECHECK_LOG.$$" && mv "$E2E_STUB_LINECHECK_LOG.$$" "$E2E_STUB_LINECHECK_LOG"; fi # two readings run at once: written in place, their lines mix
   if [ -f "${E2E_STUB_LINECHECK_FILE:-}" ]; then python3 -I -c 'import json, sys; print(json.dumps({"type": "result", "result": open(sys.argv[1]).read(), "total_cost_usd": 0.002}))' "$E2E_STUB_LINECHECK_FILE"; else echo '{"type":"result","is_error":true,"result":"","total_cost_usd":0}'; fi
   exit 0
 fi
