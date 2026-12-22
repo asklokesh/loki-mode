@@ -525,11 +525,11 @@ export interface DecisionItem { id: string; kind: string; plain: string; file: s
 export interface DecisionRecord { id: number; item_id: string; item_kind: string; item_file: string | null; decision: Decision; note: string | null; by: string; at: string; receipt_sha256: string; stale: boolean }
 export interface ReadyRecord { by: string; at: string; pr_url: string; head_sha: string; comment_posted: boolean; status_set: boolean }
 /** GET /v1/runs/:source/:run/decisions. decidable: finished, labelled TESTED, with a sealed receipt. */
-export interface RunDecisions { source_id: string; run_id: string; display_label: string | null; decidable: boolean; receipt_sha256: string | null; pr_url: string | null; items: DecisionItem[]; all_fair: boolean; decisions: DecisionRecord[]; ready: ReadyRecord | null }
+export interface RunDecisions { source_id: string; run_id: string; display_label: string | null; decidable: boolean; receipt_sha256: string | null; pr_url: string | null; items: DecisionItem[]; all_fair: boolean; decisions: DecisionRecord[]; ready: ReadyRecord | null; /** why the work cannot be sent back: a new start would open a second pull request */ no_send_back?: string }
 export const getDecisions = (source: string, run: string): Promise<RunDecisions> => get<RunDecisions>(runPath(source, run, "decisions"));
 /** The retry route's request the server returns with a not_fair decision. note_carried is false: the retry starts the same issue or task again and reads no note. */
 export interface RetryRequest { method: "POST"; path: string; headers: Record<string, string>; body: Record<string, never>; note: string; note_carried: false }
-export interface DecisionResult { ok: true; existing: boolean; decision: Omit<DecisionRecord, "stale">; all_fair: boolean; retry?: RetryRequest }
+export interface DecisionResult { ok: true; existing: boolean; decision: Omit<DecisionRecord, "stale">; all_fair: boolean; retry?: RetryRequest; no_send_back?: string }
 /** POST /v1/runs/:source/:run/decisions { item, decision, note? }. item is the item's id. */
 export const postDecision = (source: string, run: string, item: string, decision: Decision, note?: string): Promise<DecisionResult> =>
   postJson(runPath(source, run, "decisions"), { item, decision, ...(note && note.trim() ? { note: note.trim() } : {}) });

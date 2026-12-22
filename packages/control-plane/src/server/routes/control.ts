@@ -21,6 +21,7 @@ import { blockedQuestion, defaultAnswerDir } from "../answer.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { loadEvents } from "../runs.ts";
+import { noNewStart } from "../result_lines.ts";
 import { cleanSteerText, deliverDirection } from "./steer.ts";
 import { answersOf, askedOf, markTaken } from "../answers.ts";
 import type { RouteCtx } from "./index.ts";
@@ -183,6 +184,8 @@ export function mount(ctx: RouteCtx): void {
     }
     const brief = typeof task === "string" ? task : "";
     if (!brief) return done(400, "refused", { error: "retry is not possible for this run: no issue ref or task text was recorded", code: "retry_unplannable" });
+    const second = noNewStart(db, a.source, a.run);
+    if (second) return done(409, "refused", { error: `${second}.`, code: "pull_request_open", pr_url: row.prUrl });
     if (!a.repo) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
     if (managedWorktree(a.repo)) return done(409, "refused", { error: "this task ran in Loki's own copy of the repository, which is still on that run's branch; start the task again from New work", code: "retry_unplannable" });
     // a brief's retry joins the same change as the run it retries (engine10/events.ts changeIdFor honours LOKI_CHANGE_ID)

@@ -238,7 +238,7 @@ try {
     };
     const idOf = (g: O): string => g["program_id"] as string;
 
-    await leg("G9 the New work checkbox sends program: true, and the dialog then leads to Running, where the goal is, and not to the run of one part; without it nothing about a goal is sent", async () => {
+    await leg("G9 the New work checkbox sends program: true, and the dialog then leads to All work, where the goal is in every state, and not to the run of one part; without it nothing about a goal is sent", async () => {
       const { page, close } = await open("desktop", "light", "running", 'button[aria-label="Start"]');
       const inParts = page.locator("dialog").getByLabel("Work on it in parts (a long goal)");
       try {
@@ -246,7 +246,7 @@ try {
         await page.fill("#nw-text", "Let teams share one account"); await page.click('dialog summary:text-is("More options")'); await page.selectOption('dialog select:has-text("web")', "web");
         await inParts.check(); if (shots) await page.screenshot({ path: join(shots, "desktop-light-new-work.png") });
         await page.evaluate(axeSrc); eq(await page.evaluate("axe.run(document.querySelector('dialog')).then((r) => r.violations.map((v) => v.id + ': ' + v.nodes[0].html.slice(0, 120)))"), [], "axe on the dialog");
-        await page.click('button:text-is("Start the goal")'); eq(await page.getAttribute('dialog a:text-is("Follow it")', "href"), "#work/running", "where the goal is followed");
+        await page.click('button:text-is("Start the goal")'); eq(await page.getAttribute('dialog a:text-is("Follow it")', "href"), "#work", "where the goal is followed: the one list that holds it while it builds and while its plan waits for a go");
         eq(posts.at(-1), { path: "/v1/start", body: { target: "Let teams share one account", repo: "web", program: true } }, "what was sent");
         await inParts.check(); await page.fill("#nw-text", "https://github.com/acme/web/issues/12"); await page.waitForSelector('dialog [role="alert"]:has-text("not as an issue link")'); ok(await page.isDisabled('button:text-is("Start the goal")'), "an issue is not a long goal"); await inParts.uncheck();
         await page.fill("#nw-text", "Fix the footer"); await page.click('dialog button:text-is("Start")'); await page.waitForFunction("!document.querySelector('#nw-text').value"); eq(posts.at(-1)!.body, { target: "Fix the footer", repo: "web" }, "an ordinary start");

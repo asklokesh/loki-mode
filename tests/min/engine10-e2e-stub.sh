@@ -1928,7 +1928,7 @@ grep -Eq '^Outcome:[[:space:]]+FAILED' <<< "$OUT" && ok "unsealed run: the outco
 DW_ARGS="--max-cost 0.015" run_dw costcap LOKI_E10_PLAN=1 # the metered stub: plan costs $0.01, implement takes the run past the cap
 f="$(dw_facts)"
 case "$f" in "NOT_PROVEN True 1 True "*) ok "cost cap reached after implement: the sealed NOT PROVEN run opened a draft PR" ;; *) bad "cost cap run facts: $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /' ;; esac
-grep -Eq 'it reached the cost limit you set \(\$0\.0[12]\)' "$RUNDIR/pr-body.md" && grep -q '^- \*\*Next:\*\* Start it again with the same words and a higher limit' "$RUNDIR/pr-body.md" && ok "cost cap run: the result names the limit that was reached and the next step" || bad "cost cap run: the body reads: $(head -14 "$RUNDIR/pr-body.md" | tr '\n' '|')"
+grep -Eq 'it reached the cost limit you set \(\$0\.0[12]\)' "$RUNDIR/pr-body.md" && grep -q '^- \*\*Next:\*\* Finish it in the pull request\.' "$RUNDIR/pr-body.md" && ok "cost cap run: the result names the limit that was reached and the next step" || bad "cost cap run: the body reads: $(head -14 "$RUNDIR/pr-body.md" | tr '\n' '|')"
 git -C "$D/origin.git" show "loki/$(basename "$RUNDIR"):calc.ts" 2>/dev/null | grep -q multiply && ok "cost cap run: the pushed branch holds implement's change" || bad "cost cap run: the pushed branch has no multiply()"
 
 U="$(cd "$ROOT/loki-ts" && T="$T" bun -e '

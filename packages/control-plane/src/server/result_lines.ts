@@ -68,6 +68,17 @@ function afterPr(lines: ResultLines, verdict: string, state: string | null): Res
   return { ...lines, who: "nobody", next, command: null, can_rerun: state === "closed" && lines.can_rerun };
 }
 
+/** Why this run is not started again, or null when it may be: it was started from words, it has ended, and the pull request it opened is not merged or closed. A new
+ *  start would begin from nothing and open a second one. A stopped or interrupted run goes on, and an issue's next run goes on with its pull request. */
+export function noNewStart(db: Db, source: string, run: string): string | null {
+  const row = db.select({ issueRef: runs.issueRef, prUrl: runs.prUrl }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+  if (!row?.prUrl || row.issueRef) return null;
+  const ended = resultLines(db, source, run)?.ended;
+  if (!ended || ended === "stopped" || ended === "unfinished") return null;
+  const state = db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state;
+  return state === "merged" || state === "closed" ? null : WORDS_PR_NEXT;
+}
+
 /** Whose turn it is, by the cheap rule that counts every piece of work: the verdict, the pull request and the run's outcome event, nothing else read. */
 export function whoOf(a: { verdict: string; hasPr: boolean; pr: string | null | undefined; outcome: { command?: unknown; ended?: unknown; label?: unknown } | null }): Who {
   const v = a.verdict.toUpperCase(), tested = v === "TESTED" || a.outcome?.label === "TESTED";

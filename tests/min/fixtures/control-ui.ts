@@ -1042,6 +1042,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const nf = view(dec({ items: [item({ decision: "not_fair", decided_by: "local", decided_at: "2026-12-09T10:00:00Z" })] }), { retry: { a1b2c3d4e5f60718: { method: "POST", path: "/v1/runs/s/r/retry", headers: {}, body: {}, note: "", note_carried: false } } });
     // The retry route carries the decision's note to the new run as a direction (decisions.ts retryPayload, note_carried true), and the page says so.
     if (!nf.includes("Send back: restore the original test and rerun") || !nf.includes("the note on this decision goes to the new run as a direction")) throw new Error("Not fair does not offer Send back, or does not say the note goes to the new run");
+    const words = view(dec({ no_send_back: "Finish it in the pull request.", items: [item({ decision: "not_fair", decided_by: "local", decided_at: "2026-12-09T10:00:00Z" })] }));
+    if (words.includes("Send back") || !words.includes('<p class="note">Finish it in the pull request.</p>')) throw new Error("Send back is offered where a new start would open a second pull request, or the reason is not said");
     if (view(dec({ decidable: false, display_label: "NOT_PROVEN" })).includes(">It is fair</button>")) throw new Error("decide buttons on a run that cannot take decisions");
     const text = "only a finished run labelled TESTED with a sealed receipt can be marked ready";
     answer = () => json({ error: text, code: "not_ready_for_review" }, 409);
@@ -1889,6 +1891,15 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.waitForSelector("text=The export is a file");
         ok(await p.locator('button:text-is("Go")').isVisible(), "the new plan has its Go");
         eq(sent, 1, "one change was sent"); await p.close();
+      });
+      // Plant: StopPanel.tsx clears the refusal when it reads the stops again, or the typed reason when the stop was refused: this leg goes red.
+      await leg("a refused Stop everything keeps its reason on the page and the words that were typed; one that went through closes the box", async () => {
+        const p = await open(`${W}#settings/runners`, 1280, "light", ".stoppanel"); let status = 409; const said = "The stop could not be written, so nothing was stopped.";
+        await p.route("**/v1/stop", (r: any) => (r.request().method() === "POST" ? r.fulfill({ status, contentType: "application/json", body: JSON.stringify(status === 409 ? { error: said } : { ok: true }) }) : r.continue()));
+        const press = async (): Promise<void> => { const read = p.waitForResponse((r: any) => r.url().endsWith("/v1/stop") && r.request().method() === "GET"); await p.click('button:text-is("Yes, stop everything now")'); await read; await p.waitForFunction(() => ![...document.querySelectorAll(".stoppanel button")].some((x) => (x as HTMLButtonElement).disabled)); await p.waitForTimeout(100); };
+        await p.click('button:text-is("Stop everything")'); await p.fill("#stop-why", "A bad deploy"); await press();
+        eq([await p.locator(".stoppanel .err").allInnerTexts(), await p.locator("#stop-why").count() ? await p.inputValue("#stop-why") : null], [[said], "A bad deploy"], "refused");
+        status = 200; await press(); eq([await p.locator(".stoppanel .err").count(), await p.locator("#stop-why").count()], [0, 0], "went through"); await p.close();
       });
       await leg("frame D13: j walks every piece of work, also past rows that share an address, and k walks back", async () => {
         const p = await open(`${W}#all`, 1280, "light", ".list a.row"), seen: string[] = [];

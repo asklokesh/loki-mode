@@ -9,16 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **You can change a person's role or take a person out in the Hub again.** Since 13.6.0 the page could do neither. Both are on Settings, People and limits, in the person's row.
-- **A run started from words no longer offers a start that opens a second pull request.** While its pull request is open, the Hub and the run say to finish it there.
-- **`loki verify` no longer passes a change when no test ran.** On Node 23 and later, a test file with no test in it was counted as one passing test. The result is now CONCERNS.
+- **A run started from words no longer offers a start that opens a second pull request.** While its pull request is open, the Hub and the run say to finish it there, also when a cost or time limit ended the run, and "Send back" is not offered for it.
+- **`loki verify` no longer passes a change when no test ran.** On Node 23 and later, a test file with no test in it was counted as one passing test, and a suite whose tests were all skipped passed with every runner but mocha. The result is now CONCERNS.
 - **A cost nobody measured is no longer shown as $0.00.** Montrics, `loki metrics` and the cost per delivered piece say "Not measured" when no session has a known price.
 - **The main button does what the next step says.** When the next step was to open the pull request, the main button led to the things to check.
 - **"Loki can fix this" is never a dead end.** When a fix cannot start now, the button is there, switched off, with the reason beside it.
 - **One held item no longer stops its whole campaign.** An item that lost its runner three times waits for a person, and the other items go on. The campaign is done when the held one has ended too.
 - **A Hub whose store lacks one of the newer tables works again.** Without the work queue table a Hub with the queue turned on did not start since 13.4.0; now only the queue says that it is not available. Without the table of merged pull requests, the totals and Montrics answered with an error; now they show what is known.
 - **"Set it up" opens the page that holds the set-up card.** The links for the check on pull requests led to a repository's Work tab, where the card no longer is.
-- **"Follow it" after a long goal leads to the goal's row under Running**, not to the run of one of its parts.
+- **"Follow it" after a long goal leads to the goal's row on the Work page**, not to the run of one of its parts.
 - **A repository's page opens with its totals and its work**, with the open issues below. An old link to a run's rounds opens the rounds.
+- **A refused "Stop everything" says so.** The reason flashed by and what you had typed was gone. Both stay on the page now.
 - **Easier with a keyboard or a screen reader.** Closing the search gives the focus back to where you were, the box in the New work window has its own label, the bars of a Montrics chart can be reached and read, links inside a sentence are underlined, and headings come in order. The search now names the right keys for the tabs, 1 to 4.
 
 ### Removed

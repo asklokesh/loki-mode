@@ -84,20 +84,30 @@ export async function buildGate(c: Change, f: Findings): Promise<void> {
 }
 
 // ---- tests ----
+/** The lines a runner counts its tests in. A skipped, ignored or planned test is not one that ran. */
+const COUNTED: Readonly<Record<string, RegExp>> = {
+  "node-test": /^(?:#|\u2139) (?:pass|fail|cancelled) [0-9]+$/gm,
+  jest: /^Tests: .*$/gm,
+  vitest: /^\s*Tests  .*$/gm,
+  pytest: /^(?:=+ )?[0-9]+ [a-z]+\b.* in [0-9.]+s.*$/gm,
+  "cargo-test": /^test result: .*$/gm,
+};
+const ONE_RAN = /\b[1-9][0-9]* (?:passed|failed|errors?|xfailed|xpassed)\b|(?:pass|fail|cancelled) [1-9]/;
+
 /** A runner that ended well without running one test. Only an output that says so counts: a shape nobody knows stays a pass. */
 export function ranNoTests(runner: string, out: string, tree: string): boolean {
-  const has = (re: RegExp): boolean => re.test(out);
+  const said = out.replace(/\x1b\[[0-9;]*m/g, ""), has = (re: RegExp): boolean => re.test(said);
+  const counts = COUNTED[runner] ? said.match(COUNTED[runner]) ?? [] : [];
+  if (counts.length > 0 && !counts.some((l) => ONE_RAN.test(l))) return true;
   switch (runner) {
     case "node-test": { // node reports a file with no test in it as one passing test named after the file, in TAP and, from node 23 on, in its own list
-      const said = out.replace(/\x1b\[[0-9;]*m/g, "");
       const named = [...said.matchAll(/^(?:ok|not ok) [0-9]+ - (.*)$/gm), ...said.matchAll(/^\s*[\u2714\u2716\ufe63\u26a0] (.*) \([0-9.]+ms\)/gm)];
       return named.every((m) => isFile(resolve(tree, m[1]!))) && /TAP version|^(?:#|\u2139) tests /m.test(said);
     }
     case "jest": return has(/no tests found/i) && !has(/^Tests:/m);
-    case "go-test": return has(/\[no test files\]/) && !has(/^(ok|FAIL|--- FAIL)/m);
-    case "cargo-test": return has(/^running 0 tests?/m) && !has(/^running [1-9][0-9]* tests?/m);
+    case "go-test": return has(/\[no test(?: files|s to run)\]/) && !has(/^(?:ok(?!.*\[no tests to run\])|FAIL|--- FAIL)/m);
     case "mocha": return has(/^\s*0 passing/m) && !has(/^\s*([1-9][0-9]* passing|[0-9]+ failing)/m);
-    case "unittest": return has(/^Ran 0 tests/m) || has(/^NO TESTS RAN$/m);
+    case "unittest": return has(/^Ran 0 tests/m) || has(/^NO TESTS RAN$/m) || /^OK \(skipped=([0-9]+)\)$/m.exec(said)?.[1] === (/^Ran ([0-9]+) tests?/m.exec(said)?.[1] ?? "none");
     default: return false;
   }
 }

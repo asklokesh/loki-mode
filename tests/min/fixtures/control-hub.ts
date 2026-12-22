@@ -77,13 +77,13 @@ let clock = 0;
 const ts = () => new Date(Date.UTC(2026, 11, 1, 0, 0, clock++)).toISOString();
 const ev = (run: string, seq: number, type: string, data: Record<string, unknown>, stage: string | null = null) => ({ v: 1, seq, ts: ts(), run, type, stage, data });
 /** One finished run: run.started, the intake title, an optional pull request and receipt, then run.completed with its verdict and not_proven. */
-const runEvents = (run: string, o: { repo?: string; issue?: string; title?: string; verdict?: string; pr?: string; sealed?: boolean; notProven?: string[]; running?: boolean; source?: string; started?: Record<string, unknown>; task?: string }) => {
+const runEvents = (run: string, o: { repo?: string; issue?: string; title?: string; verdict?: string; pr?: string; sealed?: boolean; notProven?: string[]; running?: boolean; source?: string; started?: Record<string, unknown>; task?: string; end?: Record<string, unknown> }) => {
   const e = [ev(run, 0, "run.started", { provider: "claude", model: "haiku", task_source: o.issue ? "issue" : "text", ...(o.repo ? { origin_repo: o.repo } : {}), ...(o.issue ? { issue_ref: o.issue } : {}), ...(o.started ?? {}) })];
   if (o.title || o.task) e.push(ev(run, e.length, "stage.completed", { ...(o.title ? { title: o.title } : {}), ...(o.task ? { task: o.task } : {}) }, "intake"));
   if (o.running) { e.push(ev(run, e.length, "stage.started", {}, "implement")); return e; }
   if (o.pr) e.push(ev(run, e.length, "pr.opened", { url: o.pr, draft: false }));
   if (o.sealed) e.push(ev(run, e.length, "receipt.sealed", { verdict: o.verdict ?? "FAILED", signed: false, receipt_sha256: null, path: null, not_proven: [] }, "seal"));
-  e.push(ev(run, e.length, "run.completed", { verdict: o.verdict ?? "FAILED", not_proven: o.notProven ?? [], ...(o.pr ? { pr_url: o.pr } : {}) }));
+  e.push(ev(run, e.length, "run.completed", { verdict: o.verdict ?? "FAILED", not_proven: o.notProven ?? [], ...(o.pr ? { pr_url: o.pr } : {}), ...(o.end ?? {}) }));
   return e;
 };
 const put = async (t: App, source: string, run: string, o: Parameters<typeof runEvents>[1], tok?: string) => {
@@ -92,6 +92,8 @@ const put = async (t: App, source: string, run: string, o: Parameters<typeof run
   const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers, body: JSON.stringify({ source, run_id: run, events: runEvents(run, o) }) }), LOOP);
   ok(r.status === 200, `ingest ${run}: ${r.status} ${await r.text()}`);
 };
+const setPr = (t: App, url: string, state: string, draft: number | null = null) => t.db.insert(schema.prState).values({ prUrl: url, state, mergedAt: state === "merged" ? ts() : null, checkedAt: ts(), draft }).onConflictDoUpdate({ target: schema.prState.prUrl, set: { state, draft } }).run();
+const PRU = (n: number) => `https://github.com/acme/api/pull/${n}`;
 const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1", HOME: T } }).trim();
 /** A git repository with a base and a head commit (src/a.ts grows by 300 lines, src/b.ts changes by one) and the run directory's receipt naming them. */
 const repoFor = (t: App, source: string, run: string, receiptExtra: Record<string, unknown> = {}) => {
@@ -899,6 +901,9 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   // hands it to loki start as one --brief argument. Red if spawn.ts taskRefusal regains a character rule (it refused such text before 11.217.1).
   const BRIEF = `Tidy the readme: it's out of date (see docs/setup.md)... and keep the "Quick start" section.\nSecond line: fix the broken link to the API page.`;
   await put(t, "srcCarry", "w-c4", { repo: "Acme/API", verdict: "FAILED", task: BRIEF, started: { change_id: "chg-brief-1" } });
+  for (const [run, n, state, more] of [["w-c5", 5, "open", {}], ["w-c6", 6, "closed", {}], ["w-c7", 7, "open", { cancelled: true }]] as const) {
+    await put(t, "srcCarry", run, { repo: "Acme/API", verdict: "FAILED", task: `Tidy page ${n}`, pr: PRU(n), end: more }); setPr(t, PRU(n), state);
+  }
   t.db.insert(schema.localRepos).values({ sourceId: "srcCarry", realpath: R, name: "carry-co", discoveredAt: ts() }).run();
   // the Hub's own record of how w-c3 was started (spawn.ts StartRequests writes it once the run is found)
   const rq = join(T, `app-${n}`, "requests", "runs"); mkdirSync(rq, { recursive: true });
@@ -911,6 +916,10 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   eq([c4.r.status, c4.x.argv.slice(1, 4), c4.x.env.LOKI_CHANGE_ID, c4.r.json.change_id], [200, ["start", "--brief", BRIEF], "chg-brief-1", "chg-brief-1"], `brief joins its change ${c4.r.text.slice(0, 200)}`);
   ok(!("LOKI_CHANGE_ID" in c3.x.env), "an issue retry sets no change id (the issue names it)");
   eq(spawned.length - s0, 4, "one spawn each");
+  // Plant: control.ts retry without noNewStart starts w-c5. Words that ended with an open pull request are refused in words; closed, or stopped before the end, they start.
+  const c5 = await post(t, "/v1/runs/srcCarry/w-c5/retry");
+  eq([c5.status, c5.json.code, c5.json.pr_url, c5.json.error, spawned.length - s0], [409, "pull_request_open", PRU(5), "Finish it in the pull request. Started again from the same words, Loki begins from nothing and opens a second one.", 4], "a second pull request is never started");
+  eq([(await one("w-c6")).r.status, (await one("w-c7")).r.status, spawned.length - s0], [200, 200, 6], "a closed pull request, and a stopped run that goes on");
   t.close();
 });
 
@@ -1096,8 +1105,6 @@ const putPlus = async (t: App, source: string, run: string, o: Parameters<typeof
   ok(r.status === 200, `ingest ${run}: ${r.status} ${await r.text()}`);
 };
 const attest = (t: App, run: string) => t.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1 where run_id = ?").run(run);
-const setPr = (t: App, url: string, state: string, draft: number | null = null) => t.db.insert(schema.prState).values({ prUrl: url, state, mergedAt: state === "merged" ? ts() : null, checkedAt: ts(), draft }).onConflictDoUpdate({ target: schema.prState.prUrl, set: { state, draft } }).run();
-const PRU = (n: number) => `https://github.com/acme/api/pull/${n}`;
 
 // Plant L7-1: listWork reads only the newest 500 runs again (limit 500 on the runs query): the counts stop at 500 of 620 and the pages lose runs.
 await leg("LANE 7 counts and pages: 620 pieces of work are counted and paged whole, a page never repeats or skips a row, and the facets list every person, not the first page's", async () => {
@@ -1145,6 +1152,13 @@ await leg("LANE 7 needs you: a question, a pull request nobody closed and a fail
   eq(await wordsOf("l7-words"), ["you", finish, false, ["Review the pull request", "Open it"]], "its page");
   eq((await call(t, "/v1/needs")).json.items.filter((n: any) => n.run?.run_id === "l7-words").map((n: any) => [n.why, n.actions[0].label]), [[`${finish}.`, "Review the pull request"]], "its card");
   eq((await wordsOf("l7-words-shut"))[2], true, "once its pull request is closed, the words may be started again");
+  // the same for a run that a limit or an error ended after its pull request was open: it has ended, so a new start begins from nothing too
+  for (const [run, n, why, cap] of [["l7-cost", 12, open, { max_cost_usd: 2 }], ["l7-time", 13, "worker killed by the supervisor backstop (cap minus grace)", null], ["l7-cut", 14, "worker stopped by the hang window", null]] as const) {
+    const o = { ...R, task: `Export the invoices as a file ${n}`, verdict: cap ? "NOT_PROVEN" : "FAILED", pr: PRU(n), sealed: true, notProven: [why], ...(cap ? { started: cap } : {}) };
+    await putPlus(t, `src-${run}`, run, o, cap ? [{ type: "cap.hit", data: { elapsed_s: 1 } }] : []); setPr(t, PRU(n), "open"); attest(t, run);
+    repoFor(t, `src-${run}`, run, { run_id: run, verdict: "NOT_PROVEN", not_proven: [open], held_by: [{ kind: "review open", detail: open }] });
+    eq(await wordsOf(run), ["you", finish, false, ["Review the pull request", "Open it"]], `${run}: its page`);
+  }
   // a later attempt replaces the earlier failure: the old one never waits on its own
   await put(t, "s1", "l7-fail2", { ...R, issue: "acme/api#2", verdict: "FAILED" });
   const two = (await call(t, "/v1/work?limit=200")).json.work.find((x: any) => x.issue_ref === "acme/api#2");
