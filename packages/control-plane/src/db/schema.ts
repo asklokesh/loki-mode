@@ -859,3 +859,41 @@ export const standInYes = sqliteTable("stand_in_yes", {
   saidBy: text("said_by").notNull(),
   saidAt: text("said_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.host] })]);
+
+// A person's saved filters on one page (routes/views.ts). person is the actor key (user id, or "owner" for the Hub's own token); shared: 1 shows it to
+// everyone in the same organisation. query is the page's filter state as JSON text, never a secret.
+export const savedViews = sqliteTable("saved_views", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  person: text("person").notNull(),
+  page: text("page").notNull(),
+  name: text("name").notNull(),
+  query: text("query").notNull(),
+  shared: integer("shared").notNull().default(0),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [uniqueIndex("saved_views_name").on(t.orgId, t.person, t.page, t.name)]);
+
+// A person's density and theme (routes/views.ts).
+export const personPrefs = sqliteTable("person_prefs", {
+  orgId: text("org_id").notNull(),
+  person: text("person").notNull(),
+  density: text("density").notNull().default("comfortable"),
+  theme: text("theme").notNull().default("system"),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.person] })]);
+
+// An invite link made in the Hub where there is no company sign-in (routes/sso.ts). Only the sha256 of the secret is kept. One use: used_at is set by the
+// one update that wins. role is at or below the inviter's own, checked when it is made.
+export const orgInvites = sqliteTable("org_invites", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  role: text("role").notNull(),
+  invitedBy: text("invited_by").notNull(),
+  createdAt: text("created_at").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  secretSha256: text("secret_sha256").notNull(),
+  usedAt: text("used_at"),
+  usedBy: text("used_by"),
+  revokedAt: text("revoked_at"),
+}, (t) => [index("org_invites_org").on(t.orgId)]);

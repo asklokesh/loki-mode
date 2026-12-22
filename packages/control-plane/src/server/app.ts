@@ -15,6 +15,7 @@ import { actorLabel, anyToken, apiGuard, askedView, currentActor, hostGuard, tok
 import { providerOrgs } from "../db/people.ts";
 import { ensureOwnerTenant, tenantMoveLine } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
+import { errorBody } from "./error_words.ts";
 import { streamTick } from "./audit_stream.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { applyRetention, removeRun } from "../db/prune.ts";
@@ -69,6 +70,21 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   streams.unref();
   const answerDir = opts.answerDir ?? defaultAnswerDir();
   const app = new Hono();
+  // every JSON error leaves with plain, who_fixes, action and raw apart (error_words.ts); the route's own error and code stay as they were
+  app.use("*", async (c, next) => {
+    await next();
+    const r = c.res;
+    if (r.status < 400 || !(r.headers.get("content-type") ?? "").includes("application/json")) return;
+    const out = errorBody(r.status, await r.clone().json().catch(() => null));
+    if (!out) return;
+    const headers = new Headers(r.headers);
+    headers.delete("content-length");
+    c.res = new Response(JSON.stringify(out), { status: r.status, headers });
+  });
+  app.onError((err, c) => {
+    console.error(err);
+    return c.json({ error: currentActor()?.kind === "owner" ? (err.message.split("\n")[0] ?? "internal error") : "internal error", code: "internal" }, 500);
+  });
   if (opts.loopbackOnly) app.use("*", hostGuard()); // a non-loopback Host is refused (DNS rebinding)
   const guard = apiGuard({ db, token: opts.token, owner: opts.owner ?? "owner", tenancy: opts.tenancy, remote: !opts.loopbackOnly });
   app.use("/v1/*", guard);

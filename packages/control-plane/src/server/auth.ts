@@ -2,14 +2,14 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
 import { agentActorOf, isAgentActor } from "./agent_actor.ts";
 import { companyOrgs, covers, type View } from "../db/company.ts";
-import { apiTokens, queueItems, runs } from "../db/schema.ts";
+import { apiTokens, identities, queueItems, runs, users } from "../db/schema.ts";
 import { ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
 
@@ -55,6 +55,23 @@ export function hostGuard(): MiddlewareHandler {
 
 export { actorLabel, currentActor, type Actor } from "./actor.ts";
 
+/** The name a page shows for who is signed in: the person's name (what their provider calls them, else their record), else their address or id; the Hub's
+ *  own token is "Local owner". A service token has no person, so it shows its own name. Never a token, a hash or an id prefix of one. */
+export function viewerName(db: Db, a: Actor | null): string {
+  if (!a || a.kind === "owner") return "Local owner";
+  if (a.userId) {
+    try {
+      const r = db.select({ n: sql<string | null>`coalesce(nullif(${identities.name}, ''), nullif(${users.name}, ''), nullif(${identities.email}, ''), nullif(${users.email}, ''))` }).from(users)
+        .leftJoin(identities, and(eq(identities.orgId, a.orgId), eq(identities.userId, users.id))).where(eq(users.id, a.userId)).get();
+      if (r?.n) return r.n;
+    } catch { /* unreadable: the id below is still a name */ }
+    return a.userId;
+  }
+  return a.label.replace(/^[a-z]+:/, "").replace(/@[^@]*$/, "") || "Service";
+}
+/** The key a person's own saved choices are kept under (routes/views.ts): their user id, the service's name, or "owner" for the Hub's own token. */
+export const personKey = (a: Actor | null): string => (!a || a.kind === "owner" ? "owner" : a.userId ?? a.label);
+
 /** The scope each /v1 route needs, declared once. A route not listed here is refused to every scoped token and allowed to the owner, so a route
  *  another lane adds is closed to scoped tokens until it is declared. `machine` is never granted to a role: owner only. */
 export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [
@@ -90,6 +107,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/runs/:source/:run/distrust", "runs:write"],
   // the token's own organisation
   ["GET", "/v1/whoami", "org:read"],
+  ["GET", "/v1/me", "org:read"], ["PUT", "/v1/me", "org:read"], // the viewer's name and own choices (routes/views.ts)
+  ["GET", "/v1/views", "org:read"], ["PUT", "/v1/views", "org:read"], ["DELETE", "/v1/views/:id", "org:read"], // saved filters, a person's own and the ones shared in the organisation
+  ["GET", "/v1/org/people", "org:admin"], // last seen and spent this month, for everyone (routes/sso.ts)
+  ["GET", "/v1/org/invites", "org:admin"], ["POST", "/v1/org/invites", "org:admin"], ["DELETE", "/v1/org/invites/:id", "org:admin"],
   ["GET", "/v1/org/members", "org:read"],
   ["GET", "/v1/org/tokens", "org:admin"],
   // #860: roles and sign-in. An admin gives roles in their own organisation; the provider's settings name a file or variable of this machine, so the owner's
@@ -354,7 +375,7 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
 
 /** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
-const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };

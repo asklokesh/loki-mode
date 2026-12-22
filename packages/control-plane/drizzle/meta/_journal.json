@@ -260,6 +260,13 @@
       "when": 1797924600000,
       "tag": "0036_look_after",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1797932400000,
+      "tag": "0038_views_invites",
+      "breakpoints": true
     }
   ]
 }
