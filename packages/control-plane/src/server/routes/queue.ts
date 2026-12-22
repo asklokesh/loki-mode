@@ -426,19 +426,24 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     const capped = reachedRepos(sqlite, t); // #862: work of a project that has spent its month waits in the queue
     if (hasRepo && repo !== null && capped.includes(repo)) { out = { status: 200, body: { item: null, reason: "spend_cap", repo } }; return; }
     if (hasRepo && repo !== null && full.includes(repo)) { out = { status: 200, body: { item: null, reason: "limit_repo", repo, max_active_per_repo: lim.maxActivePerRepo } }; return; }
+    // a held item gave its place to the others of its campaign: let go again it waits for one, so no more of a campaign run at once than it was given
+    const wide = hasTable(sqlite, "campaign_items") ? (sqlite.query("select ci.campaign_id id from campaign_items ci join campaigns c on c.id = ci.campaign_id join queue_items q on q.id = ci.queue_item_id where ci.state = 'queued' and q.state = 'leased' group by ci.campaign_id, c.concurrency having count(*) >= c.concurrency").all() as { id: string }[]).map((r) => r.id) : [];
+    const notWide = wide.length ? `not exists (select 1 from campaign_items ci where ci.queue_item_id = queue_items.id and ci.campaign_id in (${wide.map(() => "?").join(", ")}))` : "";
     const notCapped = capped.length ? ` and (repo is null or repo not in (${capped.map(() => "?").join(", ")}))` : "";
     const kindIn = kinds.map(() => "?").join(", "), fullIn = full.map(() => "?").join(", ");
     const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && !hasRepo ? [`(repo is null or repo not in (${fullIn}))`] : []),
       ...(notCapped ? [notCapped.replace(" and ", "")] : []),
+      ...(notWide ? [notWide] : []),
       ...(o.org !== undefined ? ["org_id = ?"] : []),
       ...(hasTable(sqlite, "stops") ? ["not exists (select 1 from stops s where s.lifted_at is null and (s.kind = 'all' or (s.kind = 'org' and s.target = queue_items.org_id) or (s.kind = 'goal' and substr(queue_items.ref, 1, length(s.target) + 6) = 'part:' || s.target || ':' and (s.org_id is null or s.org_id = queue_items.org_id)) or (s.kind = 'run' and queue_items.ref = 'run:' || s.target and (s.org_id is null or s.org_id = queue_items.org_id))))"] : []), // a stopped scope hands out nothing, also what is queued after the stop
       ...(hasEndings(sqlite) ? ["held_reason is null"] : []), // a held item waits for a person and is never leased
       DEFERRED_UNTIL]; // F5 (#828): an item handed back for a provider wait is not leased before its not_before
-    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...capped, ...(o.org !== undefined ? [o.org] : []), now];
+    const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...capped, ...wide, ...(o.org !== undefined ? [o.org] : []), now];
     const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
     if (!pick) {
       const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""}${notCapped}${hasEndings(sqlite) ? " and held_reason is null" : ""} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...capped);
-      out = { status: 200, body: { item: null, reason: waiting ? "limit_repo" : capped.length ? "spend_cap" : "empty" } };
+      const behind = notWide !== "" && !!sqlite.query(`select 1 from queue_items where state = 'queued'${hasEndings(sqlite) ? " and held_reason is null" : ""} and ${notWide.replace("not exists", "exists")} limit 1`).get(...wide);
+      out = { status: 200, body: { item: null, reason: waiting ? "limit_repo" : capped.length ? "spend_cap" : behind ? "limit_campaign" : "empty" } };
       return;
     }
     const token = randomBytes(24).toString("base64url"), expires = new Date(t.getTime() + secs * 1000).toISOString();

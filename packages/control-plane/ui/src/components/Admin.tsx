@@ -1,7 +1,7 @@
 // What an admin does in an organisation (#1003): a person's role and removal, the endpoints code may go to, how long records are kept, the organisations of this
 // Hub, and the audit records. New file: Org.tsx holds the frame, the tabs and the loading; these are the pages inside it, each pure in its props. Every
 // change goes to the route the command line's own changes are recorded beside, so both leave the same audit row; the server refuses whoever may not.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Member, Retention, Tenant } from "../api";
 import { useAct } from "../lib/data";
 import { ago, day, pageOf } from "../lib/model";
@@ -45,14 +45,16 @@ export function RoleChoice({ m, onRole }: { m: Member; onRole: (user: string, ro
   </>;
 }
 export function RemovePerson({ m, onRemove }: { m: Member; onRemove: (user: string) => Promise<void> }) {
-  const [sure, setSure] = useState(false);
+  const [sure, setSure] = useState(false), at = useRef<HTMLButtonElement>(null), moved = useRef(false);
   const { busy, said, act } = useAct();
+  useEffect(() => { if (moved.current) at.current?.focus(); }, [sure]); // the button that was pressed is gone, so the focus goes to the one that took its place
+  const ask = (on: boolean): void => { moved.current = true; setSure(on); };
   if (!given(m)) return <span className="sub">kept on the command line</span>;
   return <>
     {sure ? <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-      <button type="button" className="btn bad" disabled={busy} onClick={() => void act(async () => { await onRemove(m.user_id); return "Removed."; })}>Remove {m.name ?? m.user_id}</button>
-      <button type="button" className="btn" disabled={busy} onClick={() => setSure(false)}>Keep</button></span>
-      : <button type="button" className="btn ghost" aria-label={`Remove ${m.user_id}`} onClick={() => setSure(true)}>Remove</button>}
+      <button type="button" className="btn bad" ref={at} disabled={busy} onClick={() => void act(async () => { await onRemove(m.user_id); return "Removed."; })}>Remove {m.name ?? m.user_id}</button>
+      <button type="button" className="btn" disabled={busy} onClick={() => ask(false)}>Keep</button></span>
+      : <button type="button" className="btn ghost" ref={at} aria-label={`Remove ${m.user_id}`} onClick={() => ask(true)}>Remove</button>}
     <Said said={said} />
   </>;
 }

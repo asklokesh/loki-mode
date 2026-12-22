@@ -698,6 +698,6 @@ MH="$(mktemp -d "${TMPDIR:-/tmp}/loki-run.XXXXXXXX")"
 mres="$(HOME="$MH" TMPDIR="$MH" bun --no-env-file "$ROOT/tests/min/fixtures/measures.ts" "$ROOT" 2>&1)"
 rm -rf "$MH"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mres"
-[ "$(grep -c '^PASS ' <<< "$mres")" = 30 ] || bad "measures: expected 30 legs: $(tail -5 <<< "$mres")"
+[ "$(grep -c '^PASS ' <<< "$mres")" = 31 ] || bad "measures: expected 31 legs: $(tail -5 <<< "$mres")"
 
 finish

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
 import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch } from "../lib/data";
-import { duration } from "../lib/model";
+import { duration, goalWait, type GoalRow } from "../lib/model";
 import { hubGet, labelClass, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
@@ -40,7 +40,7 @@ export interface Goal {
   /** answered: the answer given on this page, kept until the machine no longer lists the question (Goals below) */
   questions: { part: string; run_id: string; question: string; answer_with: string; answered?: string }[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string; pull_request?: { url: string; draft: boolean | null } | null;
-  held?: string | null; /** what the record says it should be doing (stopped: a person or Loki stopped it, and only a person continues it), and why it stopped or is held */ wanted?: string | null; stop_reason?: string | null; /** its plan is shown and waits for a person's go */ plan_waits?: boolean;
+  held?: string | null; /** what the record says it should be doing (stopped: a person or Loki stopped it, and only a person continues it), and why it stopped or is held */ wanted?: GoalRow["wanted"]; stop_reason?: string | null; /** its plan is shown and waits for a person's go */ plan_waits?: boolean; /** the list the goal is on, as the server decides it for every page */ bucket?: GoalRow["bucket"];
 }
 export interface GoalsAnswer { read_at: string; programs: Goal[]; skipped: { repo: string; why: string }[] }
 /** One goal in one folder: the same goal text in two folders is two goals with one id. */
@@ -60,22 +60,10 @@ function stoppedLine(why: string | null | undefined): string {
   const rounds = /^(\d+) rounds in a row closed no goal line/.exec(why)?.[1];
   return `Stopped: ${rounds ? `${rounds} rounds in a row proved nothing new` : firstSentence(why.replace(/\s*;.*$/s, "").replace(/\s*\(.*\)\s*$/s, "")).replace(/[.\s]+$/, "")}.`;
 }
-/** What a person has to do before the goal can go on: say, the words after "Waiting for you:", and how, the step to take. */
-export interface Wait { kind: "question" | "folder" | "login" | "credit" | "limit"; say: string; how: string }
+/** What the goal waits for a person to do: the one reading of it, for this page and for the goal's row (lib/model.ts goalWait). */
+export { goalWait as waitsFor } from "../lib/model";
 /** The questions nobody answered yet, here or anywhere. */
 const openQuestions = (g: Goal): Goal["questions"] => g.questions.filter((q) => q.answered === undefined);
-/** What the goal waits for a person to do, or null. A goal whose process ended with a question open waits for the answer; one that was stopped waits for
- *  nothing: it takes an answer only after someone continues it. */
-export function waitsFor(g: Goal): Wait | null {
-  if (g.state === "finished" || g.wanted === "stopped") return null;
-  const qs = openQuestions(g).length, on = g.state === "stopped" ? "then continue the goal here" : "and the goal goes on", why = `${g.waiting_for?.reason ?? ""} ${g.stop_reason ?? ""}`;
-  if (qs) return { kind: "question", say: `${qs} question${s(qs)}`, how: g.state === "stopped" ? "Answer below, then continue the goal." : "Answer below. Parts that do not depend on it go on." };
-  if (g.held) return { kind: "folder", say: "a decision about a repository", how: `See below what it needs, ${on}. Finished parts are kept.` };
-  if (/\blogin\b/.test(why)) return { kind: "login", say: "sign in to your AI provider again", how: `Open a terminal on this computer and sign in to the AI tool Loki uses there (for Claude, run claude auth login), ${on}. Finished parts are kept.` };
-  if (/provider credit/.test(why)) return { kind: "credit", say: "add credit with your AI provider", how: `The account Loki uses has none left. Add some on your AI provider's billing page, ${on}. Finished parts are kept.` };
-  if (/the user's cap/.test(why)) return { kind: "limit", say: "the spending limit you set is used up", how: "Set a new limit below to go on. Finished parts are kept." };
-  return null;
-}
 /** Parts that still count: one planned again in a later round is replaced by its newer self. */
 const liveParts = (g: Goal): GoalPart[] => g.parts.filter((p) => p.state !== "superseded");
 const running = (g: Goal): number[] => liveParts(g).flatMap((p, i) => (p.state === "running" ? [i + 1] : []));
@@ -93,7 +81,7 @@ const partNames = (now: number[]): string => `part${s(now.length)} ${listed(now)
 
 /** The one plain sentence of a goal. */
 export function sentenceOf(g: Goal): string {
-  const c = countOf(g), parts = liveParts(g), done = parts.filter((p) => p.state === "done").length, wait = waitsFor(g), now = running(g);
+  const c = countOf(g), parts = liveParts(g), done = parts.filter((p) => p.state === "done").length, wait = goalWait(g), now = running(g);
   if (g.state === "finished") {
     if (!c.total) return "Finished. It wrote down no lines to prove.";
     const and = c.dropped ? ` and ${c.dropped} dropped` : "", check = `${c.changed} proof${c.changed === 1 ? " was changed afterwards and needs" : "s were changed afterwards and need"} a check`;
@@ -117,7 +105,7 @@ export function sentenceOf(g: Goal): string {
 export function nextOf(g: Goal): string {
   if (g.state === "finished") return countOf(g).changed ? "Nothing more will run. Look at the lines marked Check this before you rely on the result."
     : g.pull_request ? "Nothing more will run. Review the pull request when you are ready." : "Nothing more will run. Each finished part below carries its own proof.";
-  const wait = waitsFor(g); if (wait) return wait.how;
+  const wait = goalWait(g); if (wait) return wait.how;
   if (stopping(g)) return `No new part starts. When ${running(g).length === 0 ? "that step ends" : running(g).length === 1 ? "that part ends" : "those parts end"}, you can continue the goal.`;
   if (isStopped(g)) return "Continue it when you like. Finished parts are kept.";
   if (g.state === "unknown") return "Open the Hub on that computer to follow it.";
@@ -127,7 +115,7 @@ type Tone = "ok" | "warn" | "run" | "idle";
 /** The chip of a goal, and the icon beside it. The colours are the one chip rule's (labelClass). */
 export function chipOf(g: Goal): { word: string; cls: string; tone: Tone; icon: IconId } {
   if (g.state === "finished") return g.acceptance.total > 0 && countOf(g).proven === g.acceptance.total ? { word: "Finished", cls: labelClass("VERIFIED"), tone: "ok", icon: "done" } : { word: "Finished", cls: labelClass("NOT_PROVEN"), tone: "warn", icon: "why" };
-  if (waitsFor(g)) return { word: "Needs you", cls: labelClass("BLOCKED"), tone: "warn", icon: "inbox" };
+  if (goalWait(g)) return { word: "Needs you", cls: labelClass("BLOCKED"), tone: "warn", icon: "inbox" };
   if (stopping(g)) return { word: "Stopping", cls: labelClass(""), tone: "run", icon: "pause" };
   if (isStopped(g)) return { word: "Stopped", cls: labelClass(""), tone: "idle", icon: "pause" };
   if (g.state === "running") return { word: "Running", cls: labelClass("RUNNING"), tone: "run", icon: "run" };
@@ -228,7 +216,7 @@ function LedgerLines({ g, ledger }: { g: Goal; ledger: Ledger }) {
 }
 /** Who has to do something for the goal to go on, now. The answers themselves are given below, or on Needs you with everything else that waits. */
 function Needed({ g, ledger }: { g: Goal; ledger: Ledger }) {
-  const wait = waitsFor(g);
+  const wait = goalWait(g);
   const asks = g.state === "finished" || isStopped(g) ? [] : ledger.asks.open.filter((a) => a.kind !== "repository" && a.kind !== "hold");
   const drops = ledger.lines.filter((l) => l.proposed_drop).length;
   const said = asks.filter((a) => a.kind !== "drop").map((a) => a.text);
@@ -237,7 +225,7 @@ function Needed({ g, ledger }: { g: Goal; ledger: Ledger }) {
     <div className={you ? "card lead" : "card"}>
       <h3>Who is needed now</h3>
       {!you ? <p className="plain">{g.state === "finished" ? "Nobody. The goal is finished." : isStopped(g) ? "Nobody, until someone continues it." : "Nobody. It goes on by itself."}</p> : <>
-        <p className="plain"><b>You.</b> {[wait ? `${wait.say.charAt(0).toUpperCase()}${wait.say.slice(1)}` : "", asks.some((a) => a.kind === "drop") ? `${drops || 1} line${s(drops || 1)} Loki wants to leave out` : ""].filter(Boolean).join(", and ") || "Loki asked something about the goal"}.</p>
+        <p className="plain"><b>You.</b> {[wait ? `${wait.say.charAt(0).toUpperCase()}${wait.say.slice(1)}` : "", wait?.kind !== "ask" && asks.some((a) => a.kind === "drop") ? `${drops || 1} line${s(drops || 1)} Loki wants to leave out` : ""].filter(Boolean).join(", and ") || "Loki asked something about the goal"}.</p>
         {said.length ? <ul className="plainlist">{said.map((t) => <li key={t} className="clip">{t}</li>)}</ul> : null}
         <div className="btns"><a className="btn" href={href.hub("needs")}>Everything waiting on you</a></div>
       </>}
@@ -295,7 +283,7 @@ function Parts({ g }: { g: Goal }) {
 /** What waits for a person: one question at a time with its answers, the others named below it. The answer goes into the goal's own record, where the next
  *  round reads it (a part's run is never started again by hand, so this is not the run page's QuestionCard, which does that). */
 function Waiting({ g, onActed, onAnswered }: { g: Goal } & Pick<Acts, "onActed" | "onAnswered">) {
-  const [at, setAt] = useState<string | null>(null), wait = waitsFor(g), qs = wait ? g.questions : g.questions.filter((x) => x.answered !== undefined);
+  const [at, setAt] = useState<string | null>(null), wait = goalWait(g), qs = wait ? g.questions : g.questions.filter((x) => x.answered !== undefined);
   // the question on screen stays while it is open, whatever a newer read puts before it: nobody answers a question that was swapped under their hand
   const q = qs.find((x) => x.run_id === at) ?? openQuestions(g).find((x) => qs.includes(x)) ?? null, on = q?.run_id ?? null;
   useEffect(() => { setAt(on); }, [on]);
@@ -369,7 +357,7 @@ const AMOUNT = /^(?:[1-9][0-9]{0,5}|0)(?:\.[0-9]{1,2})?$/; // what POST /v1/star
 /** Continue a stopped goal. The goal's record keeps its parts and its answers, not the limit, the provider or the models of the start before: they are asked
  *  for again here, and a goal held at its limit does not go on until a person sets a new one or says there is none. */
 function Continue({ g, going, onContinued, onActed }: { g: Goal; /** set going a moment ago, and the machine has not said so yet */ going: boolean } & Acts) {
-  const sw = useStartWatch(), wait = waitsFor(g), spent = wait?.kind === "limit", left = openQuestions(g).length;
+  const sw = useStartWatch(), wait = goalWait(g), spent = wait?.kind === "limit", left = openQuestions(g).length;
   const [limit, setLimit] = useState(""), [none, setNone] = useState(false), [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
   const amount = dollarText(limit), wrong = amount !== "" && !(AMOUNT.test(amount) && Number(amount) > 0), busy = sw.busy || going, ready = !busy && !wrong && (!spent || none || amount !== "");
   const goOn = async (): Promise<void> => {
@@ -426,9 +414,6 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
   );
 }
 
-/** The next step while the plan waits: it is the only thing the person can do, and it builds by itself when the time is up. */
-const PLAN_NEXT = "A plan waits for your go. Read it below, change or drop a line if you want, then press Go. It builds by itself when the time is up.";
-const PLAN_HELD = "Its plan waits for your go. Read it below, change or drop a line if you want, press Go, and then continue the goal.";
 /** LOKI_PLAN_WAIT=go: the goal is held with its plan shown, and nothing works on it until somebody says go. */
 export const planHeld = (g: Goal): boolean => isStopped(g) && g.wanted === "held" && g.plan_waits === true;
 /** The goal's page draws the plan step: while the goal goes on, and when it is held by its plan. */
@@ -441,9 +426,8 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
     if (going) did.current = "go"; else if (!still || did.current === "stop") did.current = null;
   }, [effect, still, going]);
   const heldPlan = planHeld(g);
-  const [planOn, setPlanWait] = useState(false), planWait = planOn && !still && g.state !== "finished"; // the step is drawn only then
-  const first = g.state !== "finished" && (g.state === "waiting" || still || waitsFor(g) !== null || planWait); // a paused or waiting goal shows its one next step before anything else
-  const next = <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : heldPlan ? PLAN_HELD : planWait ? PLAN_NEXT : nextOf(g)}</p>;
+  const first = g.state !== "finished" && (g.state === "waiting" || still || goalWait(g) !== null); // a paused or waiting goal shows its one next step before anything else
+  const next = <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
   const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), more = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note);
   return (
     <div className="in">
@@ -461,7 +445,7 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
         <p className="qsum" style={{ marginTop: 12, fontWeight: 600 }} role="status">{sentenceOf(g)}</p>
         {first ? null : next}
       </div>
-      {showsPlan(g) ? <PlanStep id={g.program_id} repo={g.repo} held={heldPlan} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} onWaiting={setPlanWait} /> : null}
+      {showsPlan(g) ? <PlanStep id={g.program_id} repo={g.repo} held={heldPlan} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} waits={g.plan_waits === true} onMoved={acts.onActed} /> : null}
       {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
       <Waiting g={g} onActed={acts.onActed} onAnswered={acts.onAnswered} />
       {still ? <Continue g={g} going={going} {...acts} /> : null}
@@ -485,7 +469,7 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
         {kept.length ? <div className="blk"><h3>Receipts</h3><ul className="plainlist">{kept.map((p) => <li key={`${p.wave}-${p.id}`} className="clip">{p.title}: <span className="mono">{p.receipt}</span></li>)}</ul></div> : null}
         {wrote.length ? <div className="blk"><h3>What Loki wrote about the parts</h3><ul className="plainlist">{wrote.map((p) => <li key={`${p.wave}-${p.id}`} className="clip">{p.title}: <span className="mono">{p.note}</span></li>)}</ul></div> : null}
       </details>
-      {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
+      {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
       {g.change_id && g.parts.some((p) => p.run) ? <p className="note"><a href={href.work(g.change_id)} style={{ ...FG2, textDecoration: "underline" }}>All of its runs, as one piece of work</a></p> : null}
     </div>
   );

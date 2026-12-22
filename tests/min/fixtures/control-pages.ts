@@ -315,6 +315,7 @@ await leg("959: a goal gives one entry for each question, each line Loki propose
   const asks = needsOfGoal(goalRow({ questions: [{ part: "p1", run_id: "e10-g1", question: "Which tax rate applies?" }], ledger: { lines: [{ id: "L2", text: "The export has a PDF", state: "open", proposed_drop: "no PDF library is allowed" }], asks: { open: [{ id: "Q1", kind: "drop", text: "drop L2" }, { id: "Q2", kind: "question", text: "Who may export?" }] } } }), () => null);
   eq(asks.map((n: any) => [n.kind, n.question?.summary ?? n.why]), [["question", "Which tax rate applies?"], ["approval", "Loki proposes to leave a line out: The export has a PDF. Its reason: No PDF library is allowed."], ["question", "Who may export?"]], "three asks");
   eq(needsOfGoal(goalRow({ waiting_for: { reason: "login" } }), () => null).map((n: any) => [n.kind, n.why]), [["hold", "Sign in to your AI provider again, then it goes on."]], "a hold");
+  eq(needsOfGoal(goalRow({ plan_waits: true, asked_at: { plan: "2026-12-20T09:00:00Z" } }), () => null).map((n: any) => [n.kind, n.at]), [["hold", "2026-12-20T09:00:00Z"]], "since when it waits");
   const line = { v: 1, id: "ship-1", kind: "deploy", at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "c", by: "ana", trusted: true, data: { end: "held", now: { commit: "c", state: "held", healthy: true, url: null }, decision: { action: "hold", reason: "the error count could not be read" } } };
   eq(needsOfDeploys("acme/shop", [line]).map((n: any) => [n.kind, n.title, n.why]), [["hold", "web in production", "A build is there and nobody has accepted it. The error count could not be read."]], "a held deploy");
 });
@@ -379,7 +380,7 @@ await leg("974 lines: a goal shows each line in every state with its orders and 
   const t = text(html);
   for (const w of ["Who is needed now You. 1 line Loki wants to leave out.", "Everything waiting on you", "The goal, line by line 1 of 5 shown 3 lines are left, and 1 was left out with agreement.", "An owner can invite a person Shown Shown by Invites by email ( its statement )", "The page shows who joined Not shown yet The people page is being built now ; Dates on the page has not started", "An invite works by text message Needs you Loki proposes to leave it out: this project sends no text messages. It stays until you agree.", "Old invites are deleted Not shown yet No order carries it yet.", "The page is in two languages Left out Why: one language is enough for now. Agreed by ana on 2026-12-19."]) ok(t.includes(w), `missing: ${w} in ${t.slice(0, 1600)}`);
   ok(html.includes('href="#needs"') && html.includes('href="#run/s/e10-p1/proof"'), "the links");
-  const quiet = { ...g, ledger: { ...ledger, lines: lines.slice(0, 1), shown: 1, open: 0, dropped: 0, asks: { total: 0, open: [] } } };
+  const quiet = { ...g, bucket: "running", ledger: { ...ledger, lines: lines.slice(0, 1), shown: 1, open: 0, dropped: 0, asks: { total: 0, open: [] } } };
   ok(text(draw(GoalsView, { list: { ...read, data: { read_at: "", programs: [quiet], skipped: [] } }, id: g.program_id, one: { ...read, data: quiet }, codeOnly: false, back: { href: "#needs", label: "Needs you" } })).includes("Who is needed now Nobody. It goes on by itself."), "nobody is needed");
 });
 
@@ -428,6 +429,7 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
 await leg("1016 words: a deploy command that ends with an exit code and speaks on stdout is quoted; only one that could not start says so", async () => {
   const { runCollect } = await import(join(CP, "server/spawn.ts")), { deploySay } = await import(join(CP, "server/routes/ship.ts"));
   eq(deploySay(await runCollect(["sh", "-c", "echo 'The files are back. Look, then accept.'; exit 1"], T)), { ok: false, say: "The files are back. Look, then accept." }, "its own words");
+  eq([deploySay({ exit: 0, stdout: "rollback of staging: rolled back\n  staging of web is back at 0123456789ab\n  data: nothing to take back\n  statement: deploys/x.json", stderr: "" }).say, deploySay({ exit: 1, stdout: "", stderr: "Not done: x.\n  - no target web is set up\n  - name the person" }).say], ["Rollback of staging: rolled back. Staging of web is back at 0123456789ab. Data: nothing to take back.", "No target web is set up. Name the person."], "each line is a sentence of its own");
   ok(/^could not run/.test((await runCollect([join(T, "no-such-program")], T)).stderr), "a program that is not there");
 });
 await leg("1016 history: a deploy and a rollback are listed under their environment with their checks, statement and what is there now; an unsigned line says nothing relies on it", async () => {
@@ -626,6 +628,12 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   const drawn = draw(PeopleView, people);
   has(text(drawn), ["Mia mia", "Remove", "ana", "operator Also starts and stops work."]);
   ok(/<select[^>]*>[^]*?<option[^>]*selected=""[^>]*>member<\/option>/.test(drawn), `a role to choose, the one the person has chosen: ${drawn.slice(0, 1500)}`);
+  // leave is named by the goal's words, a stop by one sentence with the time a person reads
+  const leave = (o: Record<string, unknown>): string => draw(PeopleView, { ...people, grants: [{ id: "g1", goal: "0123456789abcdef", kinds: ["merge"], repos: ["acme/shop"], until: "2027-01-31T23:59:59Z", limit: 3, used: 1, limit_usd: null, given_by: "ana", given_at: "2026-12-20T00:00:00Z", taken_back_at: null, ...o }] });
+  const byWords = leave({ goal_words: "Let teams share one account. Owners invite people." }), byRepo = leave({ goal_words: null });
+  ok(text(byWords).includes("Let teams share one account , 1 of 3 used") && text(byRepo).includes("A goal in acme/shop , 1 of 3 used") && !text(byWords + byRepo).includes("0123456789abcdef"), `leave: ${text(byWords).slice(0, 600)}`);
+  const { stopSentence } = await view("StopPanel.tsx"), stop = stopSentence({ by: "ana", at: new Date(Date.now() - 7_200_000).toISOString(), reason: "too many failures. " });
+  ok(/^Stopped by ana .*ago: too many failures$/.test(stop) && !/\d{4}-\d\d-\d\dT/.test(stop), stop);
   has(text(page("endpoints", { endpoints: [] })), ["Signed in as user:ada@acme, role admin."]);
   has(text(page("endpoints", { endpoints: [] })), ["No list is set, so a run may send code to whichever model it was given.", "Allow it"]);
   has(text(page("endpoints", { endpoints: [{ host: "api.example.com", set_by: "user:ada@acme", set_at: "2026-12-20T00:00:00Z" }] })), ["A run starts only when its model is behind one of these.", "api.example.com user:ada@acme 2026-12-20 Remove"]);
@@ -719,8 +727,14 @@ await leg("1016 changes: a change across repositories is one card with its order
   const repo = (history: unknown[], programs: unknown[]) => ({ repo: "github.com/acme/web", environments: [], history, programs });
   const on = { tab: "deploys", err: null, onRetry: () => undefined };
   const card = text(draw(DeploysView, { ...on, canDecide: true, repos: [repo([], [held, live])] }));
-  for (const w of ["A change in 3 steps", "Change prog-1, Staging of web", "1 api Live 2 web Live 3 worker Live", "Take it back", "Earlier moves (1)"]) ok(card.includes(w), `missing "${w}" in ${card.slice(0, 500)}`);
-  ok(!card.includes("Put it live Put it live"), "one button for each direction");
+  for (const w of ["A change in 3 steps", "Change prog-1, staging of web", "1 api Live 2 web Live 3 worker Live", "Take it back", "Earlier moves (1)"]) ok(card.includes(w), `missing "${w}" in ${card.slice(0, 500)}`);
+  ok(!card.includes("Put it live"), "no Put it live beside a change whose steps are all live");
+  // the change is named by what it is for, the second button by where else it can go, and nothing is offered once it is live in production
+  const named = text(draw(DeploysView, { ...on, canDecide: true, repos: [repo([], [{ ...live, goal_words: "Let teams share one account. Owners invite people." }])] }));
+  for (const w of ["Let teams share one account.", "A change in 3 steps, staging of web", "Put it in production too"]) ok(named.includes(w), `missing "${w}" in ${named.slice(0, 500)}`);
+  ok(!named.includes("Change prog-1"), "the id is not its name");
+  const prodLive = P("p9", "2026-12-21T18:00:00Z", "production", { moved: steps.map((x) => row(x, "accepted")) });
+  eq([lead(prodLive), pm.firstPlace(pm.changesOf([live])[0], "live")], [{ lead: "back", other: null }, { target: "web", environment: "production" }], "live in production: nothing is left to put anywhere");
   ok(text(draw(DeploysView, { ...on, canDecide: false, repos: [repo([], [live])] })).includes("The person who runs this Hub decides this: loki deploy program prog-1 --target web --environment staging"), "someone else reads who decides and the command");
   const yes = { id: "y1", kind: "yes", at: "2026-12-21T14:03:00Z", target: "web", environment: "production", commit: null, by: "Mia Chen", trusted: true, data: { via: "slack:U0123" } };
   ok(text(draw(DeploysView, { ...on, repos: [repo([yes], [])] })).includes("Mia Chen, a named approver, said yes, from slack:U0123, on 2026-12-21 14:03 UTC."), "who, where from and when");
@@ -943,6 +957,11 @@ await leg("hub fix pages: a new app has a folder and no pull request, a pause na
   ok(!text(page(todo, { ended_at: null, status: "running", verdict: null })).includes("See its proof"), "a proof is offered while the app is still being built");
   for (const w of ["todo-app", "/apps/todo-app", "See its proof"]) ok(app.includes(w), `missing: ${w}`);
   for (const w of ["No pull request was opened", "Open the pull request"]) ok(!app.includes(w), `said of an app: ${w}`);
+  // one word for a run that is not at work: the page of a run says what Work says, and offers no Pause or Stop for a process that is not there
+  const doing = (label: string, waiting: unknown): string => text(page({ label, bucket: "needs", waiting, runs: [{ source_id: "s", run_id: "e10-w", label }] }, { ended_at: null, status: "running", verdict: null }));
+  const inQueue = doing("HELD", { on: "held", why: "It was given back three times." }), going = text(page({ label: "RUNNING", bucket: "running", runs: [{ source_id: "s", run_id: "e10-w", label: "RUNNING" }] }, { ended_at: null, status: "running", verdict: null }));
+  ok(!/\bRUNNING\b|Running now/.test(inQueue) && inQueue.includes("It is held for you"), `a run held in the queue: ${inQueue.slice(0, 500)}`);
+  ok(going.includes("RUNNING") || going.includes("Running"), "one at work still runs");
   const held = text(page({ odd: { kind: "paused", say: "It paused.", places: ["a.example", "b.example"] } }, { ended_at: null, status: "running", verdict: null }));
   ok(held.includes("It asked for: a.example, b.example."), "the places of a pause");
   const marked = page({ trust: "not_trusted" });

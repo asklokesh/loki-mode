@@ -275,10 +275,11 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
 
 /** The one line under a work row: the server's own words only. Odd work says what is odd, running work says its stage in plain words, finished work says what comes next
  *  (ResultLines.next). Nothing is made up when the server sent nothing. Pure. */
-export function rowLine(i: Pick<WorkItem, "bucket" | "odd" | "lines" | "latest" | "queue">): string {
+export function rowLine(i: Pick<WorkItem, "label" | "bucket" | "odd" | "lines" | "latest" | "queue">): string {
   if (i.odd?.kind === "paused") return i.odd.say;
   if (i.odd?.kind === "edited") return i.lines?.label === "UNVERIFIED" ? "Record not signed, do not merge on it" : "Record edited, do not merge";
   if (i.queue) return i.queue.why;
+  if (i.label === "ANSWERED") return "Your answer is given. The run goes on with it.";
   if (i.bucket === "running") return i.latest.current_stage ? stageWord(i.latest.current_stage) : "Running";
   return i.lines?.next ?? "";
 }

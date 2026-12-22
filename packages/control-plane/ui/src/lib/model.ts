@@ -45,13 +45,17 @@ const up = (r: RunRow): string => String(verdictOf(r) ?? "").toUpperCase();
 /** The one display mapper (label definition version 1): the four labels, and the words for a run that ended without one (hold_labels.ts LABELS has the same). */
 export const LABEL_WORDS = ["VERIFIED", "TESTED", "NOT PROVEN", "FAILED", "ALREADY DONE", "NEEDS ANSWER", "STOPPED"] as const;
 export type LabelWord = (typeof LABEL_WORDS)[number];
+/** The words for a run that has not ended, as the server decides them (routes/work.ts doingOf): they are no labels, and each stays as it is. */
+export const LIVE_WORDS = ["RUNNING", "PAUSED", "HELD", "WAITING", "ANSWERED"] as const;
+export type LiveWord = (typeof LIVE_WORDS)[number];
+export const isLiveWord = (v: string | null | undefined): v is LiveWord => (LIVE_WORDS as readonly string[]).includes(v ?? "");
 /** The word for any label a receipt, statement or older Loki wrote. The retired words read as the engine reads them (engine10/types.ts RETIRED_LABELS): READY FOR
  *  REVIEW is TESTED and PARTIAL is NOT PROVEN. TAMPERED reads FAILED. A word this page does not know reads NOT PROVEN, because it claims nothing.
- *  RUNNING stays RUNNING and no label stays "". Display only: buckets, filters and decisions keep reading the raw label. Old receipts keep their words. */
-export function labelWord(label: string | null | undefined): LabelWord | "RUNNING" | "" {
+ *  A live word stays what it is and no label stays "". Display only: buckets, filters and decisions keep reading the raw label. Old receipts keep their words. */
+export function labelWord(label: string | null | undefined): LabelWord | LiveWord | "" {
   const v = String(label ?? "").trim().toUpperCase().replace(/_/g, " ");
   if (!v) return "";
-  if (v === "RUNNING" || v === "VERIFIED") return v;
+  if (isLiveWord(v) || v === "VERIFIED") return v;
   if (v.startsWith("ALREADY")) return "ALREADY DONE";
   if (/^(TESTED|READY FOR REVIEW)/.test(v)) return "TESTED";
   if (/^(FAILED|TAMPERED|STALLED)/.test(v)) return "FAILED";
@@ -60,7 +64,7 @@ export function labelWord(label: string | null | undefined): LabelWord | "RUNNIN
   return "NOT PROVEN";
 }
 /** The colour class for a four-label word, as the one chip rule (pages.ts labelClass) paints it. */
-const WORD_TONE: Record<string, WorkTone> = { RUNNING: "run", VERIFIED: "ok", TESTED: "rev", "NOT PROVEN": "warn", FAILED: "bad", "ALREADY DONE": "ok", "NEEDS ANSWER": "warn", STOPPED: "warn" };
+const WORD_TONE: Record<string, WorkTone> = { RUNNING: "run", ANSWERED: "run", PAUSED: "warn", HELD: "warn", WAITING: "idle", VERIFIED: "ok", TESTED: "rev", "NOT PROVEN": "warn", FAILED: "bad", "ALREADY DONE": "ok", "NEEDS ANSWER": "warn", STOPPED: "warn" };
 
 export function tone(r: RunRow): Tone {
   if (isRunning(r)) return "run";
@@ -183,6 +187,8 @@ const HOLD_PREFIX: [RegExp, string, string, string][] = [
   [/^outside stated scope:\s*/i, "outside-scope", "Files changed outside the stated scope", "Worth a look. They do not lower the label."],
 ];
 const HOLD_RANK = { yes: 0, unknown: 1, no: 2 } as const;
+/** A text with its own stop at the end, so the next one never runs into it. */
+export const dot = (t: string): string => (/[.!?]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`);
 const sentence = (s: string): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 /** The not-proven lines of a run as groups: what holds the label first, then what Loki could not class, then what is only for information. Order inside a group is the run's own. */
 export function groupHolds(list: readonly HoldItem[]): HoldGroup[] {
@@ -555,18 +561,35 @@ export function goalTitle(goal: string): string {
   const one = goal.replace(/\s+/g, " ").trim(), end = /[.!?](\s|$)/.exec(one), s = end ? one.slice(0, end.index + 1) : one;
   return s.length > 110 ? `${s.slice(0, 110).replace(/\s+\S*$/, "")}...` : s;
 }
-/** The one plain sentence of a goal that waits on a person. */
-export function goalWaitLine(g: Pick<GoalRow, "questions" | "waiting_for"> & Partial<Pick<GoalRow, "wanted" | "plan_waits">>): string {
-  const n = g.questions?.length ?? 0;
-  if (n > 0) return `Waiting for you: ${n} question${n === 1 ? "" : "s"}.`;
-  if (g.waiting_for?.reason === "login") return "Waiting for you: sign in to your provider again.";
-  if (g.plan_waits) return "Waiting for you: its plan, before it builds.";
-  return g.wanted === "held" && g.waiting_for?.reason !== "an answer" ? "Waiting for you: it is on hold." : "Waiting for you: an answer.";
+/** What a person has to do before the goal can go on: say, the words after "Waiting for you:", and how, the step to take. */
+export interface GoalWait { kind: "question" | "folder" | "login" | "credit" | "limit" | "plan" | "ask" | "hold"; say: string; how: string }
+type Waits = Pick<GoalRow, "waiting_for"> & Partial<Pick<GoalRow, "bucket" | "state" | "wanted" | "stop_reason" | "plan_waits">> & {
+  questions?: readonly { run_id?: string; /** answered on this page, and the machine still lists it */ answered?: string }[]; held?: string | null;
+  ledger?: { lines: readonly { proposed_drop?: string }[]; asks: { open: readonly { kind: string }[] } } | null;
+};
+/** What the goal waits for a person to do, or null: the one reading of it, for its row, its page and the card on both. The server decides that it waits (bucket needs, goalBucket);
+ *  this names for what. A goal whose process ended with a question open waits for the answer; one that was stopped waits for nothing: it takes an answer only after someone continues it. */
+export function goalWait(g: Waits): GoalWait | null {
+  if (g.state === "finished" || g.wanted === "stopped") return null;
+  const many = (n: number, what: string): string => `${n} ${what}${n === 1 ? "" : "s"}`, still = g.state === "stopped";
+  const all = g.questions ?? [], qs = all.filter((q) => q.answered === undefined).length, on = still ? "then continue the goal here" : "and the goal goes on", why = `${g.waiting_for?.reason ?? ""} ${g.stop_reason ?? ""}`;
+  if (qs) return { kind: "question", say: many(qs, "question"), how: still ? "Answer below, then continue the goal." : "Answer below. Parts that do not depend on it go on." };
+  if (g.held) return { kind: "folder", say: "a decision about a repository", how: `See below what it needs, ${on}. Finished parts are kept.` };
+  if (/\blogin\b/.test(why)) return { kind: "login", say: "sign in to your AI provider again", how: `Open a terminal on this computer and sign in to the AI tool Loki uses there (for Claude, run claude auth login), ${on}. Finished parts are kept.` };
+  if (/provider credit/.test(why)) return { kind: "credit", say: "add credit with your AI provider", how: `The account Loki uses has none left. Add some on your AI provider's billing page, ${on}. Finished parts are kept.` };
+  if (/the user's cap/.test(why)) return { kind: "limit", say: "the spending limit you set is used up", how: "Set a new limit below to go on. Finished parts are kept." };
+  if (g.plan_waits) return { kind: "plan", say: "its plan, before it builds", how: `${still ? "Its plan waits" : "A plan waits"} for your go. Read it below, change or drop a line if you want, ${still ? "press Go, and then continue the goal." : "then press Go. It builds by itself when the time is up."}` };
+  const asks = (g.ledger?.asks.open ?? []).filter((a) => a.kind === "drop" || a.kind === "question"), drops = g.ledger?.lines.filter((l) => l.proposed_drop).length ?? 0;
+  if (asks.length) return { kind: "ask", say: asks.some((a) => a.kind === "drop") ? `${many(drops || 1, "line")} Loki wants to leave out` : many(asks.length, "question"), how: "Answer it on Needs you. What does not depend on it goes on." };
+  if (g.bucket !== "needs" || all.length) return null; // every question was answered here; the machine says so at its next read
+  return g.waiting_for?.reason === "an answer" ? { kind: "question", say: "an answer", how: "Answer it on Needs you." } : { kind: "hold", say: "it is on hold", how: `See below why, ${on}.` };
 }
+/** The one plain sentence of a goal that waits on a person. */
+export const goalWaitLine = (g: Waits): string => `Waiting for you: ${goalWait({ ...g, bucket: "needs" })?.say ?? "an answer"}.`;
 /** The one plain sentence under a goal's row, by the list it is on. The goal's own page says the rest. */
-export function goalLine(g: Pick<GoalRow, "bucket" | "questions" | "waiting_for"> & Partial<Pick<GoalRow, "wanted" | "plan_waits">>): string {
+export function goalLine(g: Waits & Pick<GoalRow, "bucket">): string {
   if (g.bucket === "needs") return goalWaitLine(g);
   if (g.bucket === "delivered") return "Finished.";
   if (g.bucket === "history") return "Stopped.";
-  return g.waiting_for?.reason === "usage_limit" ? "Waiting for your provider's usage limit to reset." : "Working on it in parts.";
+  return g.waiting_for?.reason === "usage_limit" ? "Waiting for your AI provider's usage limit to reset." : "Working on it in parts.";
 }

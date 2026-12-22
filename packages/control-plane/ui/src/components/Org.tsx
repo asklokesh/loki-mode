@@ -3,14 +3,14 @@
 // tab loads and fails alone. The owner may open any organisation, an admin their own. The figures of the company are on Montrics.
 // Settings holds these pages. People and limits (PeopleLimits) is one table of who, role, spending cap, spent and leave given, where a role is changed and a person removed; Access and audit
 // (Access) holds the endpoints, retention, organisations, tokens and audit parts as folds, each read only when it is opened.
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   addTenant, addTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getMembers, getRetention, getTenants, getTokens, HttpError, listGrants, removeMember, sendJson, setEndpoint, setRetention, setRole, takeBackGrant,
   type AllowedEndpoint, type AuditFilter, type AuditPage, type Grant, type Member, type Retention, type Tenant, type TokenRow, type WhoAmI,
 } from "../api";
 import { useAct } from "../lib/data";
 import { labelClass } from "../lib/pages";
-import { accessText, ago, day, mayAdminister, ORG_CLI, orgTabsOf, pageOf, tokenState, type OrgTab } from "../lib/model";
+import { accessText, ago, day, goalTitle, mayAdminister, ORG_CLI, orgTabsOf, pageOf, tokenState, type OrgTab } from "../lib/model";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { Audit, Endpoints, PAGE_ROWS, Pager, RemovePerson, RetentionForm, RoleChoice, ROLES, Tenants } from "./Admin";
 import { filterValues } from "./FilterBar";
@@ -191,11 +191,11 @@ function PersonRow({ m, cap, each, leave, onRole, onRemove, onCap, onTakeBack }:
   );
 }
 function LeaveLine({ g, onTakeBack }: { g: Grant; onTakeBack: (id: string) => Promise<void> }) {
-  const { busy, said, act } = useAct();
+  const { busy, said, act } = useAct(), name = g.goal_words ? goalTitle(g.goal_words) : `A goal in ${g.repos.join(", ") || "no repository"}`;
   return (
     <div>
-      {g.goal}, {g.used} of {g.limit} used
-      <button type="button" className="linkish" style={{ marginTop: 0, marginLeft: 8 }} disabled={busy} onClick={() => void act(async () => { await onTakeBack(g.id); return "Taken back."; })} aria-label={`Take back leave for ${g.goal}`}>Take back</button>
+      <span title={g.goal}>{name.replace(/\.$/, "")}</span>, {g.used} of {g.limit} used
+      <button type="button" className="linkish" style={{ marginTop: 0, marginLeft: 8 }} disabled={busy} onClick={() => void act(async () => { await onTakeBack(g.id); return "Taken back."; })} aria-label={`Take back leave for ${name}`}>Take back</button>
       <Said said={said} />
     </div>
   );
@@ -235,6 +235,8 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
   const [role, setRoleOf] = useState("member");
   const [q, setQ] = useState(""), [page, setPage] = useState(0);
   useEffect(() => { setPage(0); }, [q, org]);
+  const [gone, setGone] = useState<string | null>(null), goneAt = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (gone) goneAt.current?.focus(); }, [gone, members]); // the row with the button leaves the table, so the focus goes to what came of it
   const invite = useAct();
   const may = mayAdminister(who);
   useEffect(() => {
@@ -251,7 +253,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
   const reload = (): void => setAgain((n) => n + 1);
   const orgName = org ?? who?.org ?? "<org>";
   const sentence = (u: string): string => (company ? "They come in through the company sign-in, with this name." : `Without a company sign-in, make them a token on the Hub's machine: loki control tenancy token create ${u || "<name>"} --org ${orgName} --user ${u || "<name>"}`);
-  const invited = async (): Promise<string> => { const u = user.trim(); await setRole(org, u, role, true); setUser(""); reload(); return `${u} is ${role} now. ${sentence(u)}`; };
+  const invited = async (): Promise<string> => { const u = user.trim(); await setRole(org, u, role, true); setUser(""); setGone(null); reload(); return `${u} is ${role} now. ${sentence(u)}`; };
   return (
     <div className="card">
       <h2>People and limits</h2>
@@ -269,11 +271,12 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
         <Said said={invite.said} />
         <p className="note">{sentence(user.trim())}</p>
       </form>
+      {gone ? <p ref={goneAt} tabIndex={-1} className="msg" role="status">{gone} is not in this organisation any more.</p> : null}
       {err ? <PeopleOff err={err} />
         : members === null || caps === null || grants === null ? <Loading what="Reading people, caps and leave" rows={3} />
         : <PeopleView members={members} caps={caps} grants={grants} q={q} setQ={setQ} page={page} setPage={setPage} acts={{
-            onRole: async (u, to) => { await setRole(org, u, to); reload(); },
-            onRemove: async (u) => { await removeMember(org, u); reload(); },
+            onRole: async (u, to) => { await setRole(org, u, to); setGone(null); reload(); },
+            onRemove: async (u) => { await removeMember(org, u); setGone(members.find((m) => m.user_id === u)?.name ?? u); reload(); },
             onCap: async (u, usd) => { await sendJson("PUT", `/v1/org/caps${qs}`, { scope: "person", subject: u, usd }); reload(); },
             onTakeBack: async (id) => { await takeBackGrant(id); reload(); },
           }} />}

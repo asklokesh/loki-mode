@@ -21,10 +21,10 @@ export function labelClass(label: string | null | undefined): string {
   if (/^NOT SIGNED$/i.test(String(label ?? "").trim())) return "chip bad";
   if (/^NO[ _]PROOF$/i.test(String(label ?? "").trim())) return "chip idle"; // a check's kind (Checks.tsx STATES), not a run's label: nothing ran, so nothing is claimed
   const w = labelWord(label);
-  if (w === "RUNNING") return "chip run";
+  if (w === "RUNNING" || w === "ANSWERED") return "chip run";
   if (w === "VERIFIED" || w === "ALREADY DONE") return "chip ok";
   if (w === "TESTED") return "chip c-rev";
-  if (w === "NOT PROVEN" || w === "NEEDS ANSWER" || w === "STOPPED") return "chip warn";
+  if (w === "NOT PROVEN" || w === "NEEDS ANSWER" || w === "STOPPED" || w === "PAUSED" || w === "HELD") return "chip warn";
   if (w === "FAILED") return "chip bad";
   return "chip idle";
 }

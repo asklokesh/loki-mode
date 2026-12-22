@@ -121,7 +121,7 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       break;
     }
     case "waiting":
-      note = n ? `oldest ${durText(rows[0]!.at === null ? null : Date.parse(f.now) - Date.parse(rows[0]!.at))}` : "nothing waits";
+      note = !n ? "nothing waits" : rows[0]!.at === null ? "since when is not recorded" : `oldest ${durText(Date.parse(f.now) - Date.parse(rows[0]!.at))}`;
       break;
     case "not_delivered": {
       const top = tally(rows)[0];
@@ -174,7 +174,7 @@ export function sentence(f: Facts, s: Scope, p: Period): string {
   const title = periodTitle(f, p);
   if (del.n === 0 && nd.n === 0 && wait.n === 0) return `Nothing was delivered in ${title}, and nothing is waiting.`;
   return `Loki delivered ${del.n} ${plural(del.n, "piece")} of work in ${title}, ${del.change}. `
-    + (wait.n ? `${wait.n} ${plural(wait.n, "waits", "wait")} on people; the oldest has waited ${wait.note.replace(/^oldest /, "")}. ` : "Nothing waits on people. ")
+    + (wait.n ? `${wait.n} ${plural(wait.n, "waits", "wait")} on people${wait.note.startsWith("oldest ") ? `; the oldest has waited ${wait.note.slice(7)}` : ""}. ` : "Nothing waits on people. ")
     + (nd.n ? `${nd.n} ${plural(nd.n, "was", "were")} not delivered${nd.note ? `, ${nd.note}` : ""}.` : "");
 }
 

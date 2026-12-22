@@ -161,7 +161,7 @@ await leg("P5 a message no single run can take: with nobody on the goal, or anot
   const d = folder("busy"), p = goalIn(d); says(d, p); register([d]);
   const t = mk(), tell = (text: string) => call(t, "POST", `/v1/programs/${p.id}/steer`, { body: { text } }), kept = () => onDisk(p).answers.map((a: any) => [a.wave, a.source, a.text.split("\n").at(-1)]), before = onDisk(p);
   const idle = await tell("Use blue"); eq([idle.status, idle.json], [202, { ok: true, applies: "Nothing is working on this goal now. Continue the goal, and it reads your message before the next round of parts." }], "nobody works on it");
-  eq([kept(), inbox(d)], [[[2, "a message from the Loki Hub", "> Use blue"]], null], "in the record for the next round, and not in the inbox"); eq({ ...onDisk(p), answers: 0 }, { ...before, answers: 0 }, "nothing else in the record");
+  eq([kept(), inbox(d)], [[[2, "the owner in the Loki Hub", "> Use blue"]], null], "in the record for the next round, and not in the inbox"); eq({ ...onDisk(p), answers: 0 }, { ...before, answers: 0 }, "nothing else in the record");
   eq([(await tell("Use blue")).json.deduped, kept().length], [true, 1], "a double click is one message");
   eq(steerLib.consumeSteer(d, {}, () => new Date(), [], undefined, { runId: "e10-later" }), null, "a single run started first finds nothing to take"); eq(kept().length, 1, "and the goal still has it");
   const single = liveIn(d, "e10-single"); try { eq([(await tell("Use green")).status, inbox(d), kept().length], [202, null, 2], "a single run is working there"); } finally { single.stop(); }
@@ -169,6 +169,15 @@ await leg("P5 a message no single run can take: with nobody on the goal, or anot
   try { const r = await tell("Use red"); eq([r.status, r.json.applies, inbox(d), kept().length], [202, "Read before the next round of parts.", null, 3], "the goal is worked on and another run is in the folder"); part.stop();
     const q = await tell("Use grey"); eq([q.status, q.json.applies, inbox(d) !== null, kept().length], [202, "Read before the next round of parts.", true, 3], "its driver alone: the inbox `loki steer` uses"); } finally { part.stop(); driver.stop(); }
   ok(rg.readProgram(d, GOAL).rec.answers.length === 3, "the goal's own reader finds them in the record"); t.close();
+});
+
+await leg("P5b leave given to a goal, and a goal that waits, are named by the goal's own words and by when it asked, not by its id alone", async () => {
+  const d = folder("named"), p = goalIn(d, "Let teams share one account. Owners invite people."), t = mk(); says(d, p); register([d]);
+  eq((await call(t, "POST", "/v1/grants", { body: { goal: p.id, actions: ["pr.open"], repos: ["acme/shop"], until: new Date(Date.now() + 86_400_000).toISOString(), limit: 1 } })).status, 200, "given");
+  const g = (await call(t, "GET", "/v1/grants")).json.grants; eq(g.map((x: any) => [x.goal, x.goal_words]), [[p.id, "Let teams share one account. Owners invite people."]], "its words beside its id");
+  const asked = "2026-12-20T08:00:00.000Z"; edit(p, { asks: [{ id: "Q1", at: asked, kind: "question", text: "Which currency?", answered: null }] });
+  const { goalWaits } = await import(join(CP, "server/routes/work.ts")), row = (await call(t, "GET", "/v1/programs")).json.programs.find((x: any) => x.program_id === p.id);
+  eq([row.asked_at, goalWaits({ ...row, ledger: { lines: [], asks: { open: [{ id: "Q1", kind: "question", text: "Which currency?" }] } } }).map((w: any) => [w.asked, w.since])], [{ Q1: asked }, [["Which currency?", asked]]], "since when it waits"); t.close();
 });
 
 await leg("P6 stop marks the goal stopped and changes nothing else: every other field, the goal's process and the Hub's tables stay", async () => {

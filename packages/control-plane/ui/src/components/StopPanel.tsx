@@ -5,7 +5,7 @@ import { getStops, liftStopById, postStop, type StopView } from "../api";
 import { ago } from "../lib/model";
 
 const where = (s: StopView): string => (s.kind === "all" ? "everything" : `${s.kind} ${s.target}`);
-export const stopSentence = (s: StopView): string => `Stopped by ${s.by} at ${s.at}${s.reason ? `: ${s.reason}` : ""}`;
+export const stopSentence = (s: StopView): string => `Stopped by ${s.by} ${ago(s.at)}${s.reason ? `: ${s.reason.trim().replace(/[.\s]+$/, "")}` : ""}`;
 
 export function StopPanelView({ stops, err, busy, asking, reason, onAsk, onReason, onGo, onCancel, onLift }: {
   stops: StopView[] | null; err: string | null; busy: boolean; asking: boolean; reason: string;
@@ -19,7 +19,7 @@ export function StopPanelView({ stops, err, busy, asking, reason, onAsk, onReaso
       {open.length === 0 ? <p className="plain">Nothing is stopped. Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it.</p> : null}
       {open.map((s) => (
         <div key={s.id} className="stoprow">
-          <p className="plain">{stopSentence(s)} ({where(s)}, {ago(s.at)}).</p>
+          <p className="plain"><span title={s.at}>{stopSentence(s)}</span> ({where(s)}).</p>
           <details>
             <summary>What it reached</summary>
             <p className="plain">Reached {s.reached.gates} gates, {s.reached.boxes} boxes and {s.reached.items} queue items.</p>

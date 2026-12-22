@@ -23,7 +23,7 @@
 //   transaction kept with the same pause: green. The store race leg (four hammer processes) goes red under P2 (an item held twice) and stays
 //   green under P1b. Trigger server and consumer plants (trigger-server.sh): see its header; each turned its own leg red on 2026-12-09.
 //   Sealed replay (rel-hub-final, 2026-12-09): campaigns.ts addItems refusing a replayed batch on a sealed campaign again (the old 409) turns K2 red.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, fstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const mode = process.argv[2] === "worker" || process.argv[2] === "hammer" ? process.argv[2] : "legs";
@@ -544,13 +544,17 @@ await leg("C16 review S4: two workers in one checkout never run at once; a run r
   ok(!existsSync(join(d, ".loki/queue-work.lock")), "the lock is gone after both stop");
   a.close();
 });
+/** The pid a stub wrote. The shell makes the file before it writes into it, and an empty file read as 0 is the whole group of whoever signals it: this driver itself. */
+const pidIn = async (file: string): Promise<number> => {
+  for (let i = 0; i < 500; i++) { const pid = existsSync(file) ? Number(readFileSync(file, "utf8")) : 0; if (pid > 1) return pid; await new Promise((r) => setTimeout(r, 20)); }
+  throw new Error(`no pid in ${file}`);
+};
 await leg("C17 review S4: the default runner starts a worker's run in its own process group, and an abort stops what the run started too", async () => {
   const d = join(T, "c17"); mkdirSync(d, { recursive: true });
   const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nsleep 30 >/dev/null 2>&1 &\necho $! > "${d}/gc.pid"\nwait\n`, { mode: 0o755 });
   const ac = new AbortController();
   const p = queueCmd.makeDefaultRunner(join(d, ".loki"), stub)("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env } });
-  for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
-  const gc = Number(readFileSync(join(d, "gc.pid"), "utf8"));
+  const gc = await pidIn(join(d, "gc.pid"));
   ac.abort(); await p; await new Promise((r) => setTimeout(r, 200));
   let alive = true; try { process.kill(gc, 0); } catch { alive = false; }
   if (alive) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
@@ -562,6 +566,11 @@ await leg("C17b the secrets of a worker's run come over the pipe whole, however 
   const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\n[ -z "\${LEG_API_KEY:-}" ] && echo clean\nexec bun --no-env-file --config=/dev/null -e 'const c = await import("${join(ROOT, "loki-ts/src/util/credential_env.ts")}"); await Bun.sleep(100); console.log(c.takeHandedOver(), (process.env.LEG_API_KEY ?? "").length)'\n`, { mode: 0o755 });
   const r = await queueCmd.makeDefaultRunner(join(d, ".loki"), stub)("acme/api#1", { pr: false, signal: new AbortController().signal, env: { ...process.env, LEG_API_KEY: key } });
   ok(r.output.includes("clean") && r.output.includes(`null ${key.length}`), r.output.slice(0, 300));
+  // the descriptor is closed once, by its owner: closed twice, it takes a file or a connection of the worker that got the same number (plant: closeSync in handTo)
+  const child = Bun.spawn(["head", "-1"], { stdio: ["pipe", "ignore", "ignore", "pipe"] }), fd = child.stdio[3] as unknown as number;
+  await queueCmd.handTo(fd, { A: "b" }, () => false);
+  let open = true; try { fstatSync(fd); } catch { open = false; } child.kill(); await child.exited;
+  ok(open, "the worker closed a descriptor that Bun closes again later");
 });
 await leg("C18 review S5: a worker whose heartbeats go unanswered stops its run before its lease runs out (10 s lease: within 11 s) and records nothing for it", async () => {
   const a = mk({ queue: true }), d = checkout("c18"), c = cli(a, d);
@@ -673,8 +682,7 @@ await leg("C23 review 2 item 3: a grandchild that ignores SIGTERM and holds the 
   const d = join(T, "c23"); mkdirSync(d, { recursive: true });
   const ac = new AbortController(), t0 = Date.now();
   const p = queueCmd.makeDefaultRunner(join(d, ".loki"), tough(d))("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env, LOKI_QUEUE_KILL_GRACE_SEC: "1" } });
-  for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
-  const gc = Number(readFileSync(join(d, "gc.pid"), "utf8"));
+  const gc = await pidIn(join(d, "gc.pid"));
   ac.abort();
   const res = await Promise.race([p, new Promise((r) => setTimeout(() => r("stuck"), 8000))]);
   await new Promise((r) => setTimeout(r, 200));
@@ -686,8 +694,7 @@ await leg("C24 review 2 item 3: the item time limit stops the whole group, not o
   const was = process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN; process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN = "0.02";
   const ac = new AbortController();
   const p = queueCmd.makeDefaultRunner(join(d, ".loki"), tough(d))("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env, LOKI_QUEUE_KILL_GRACE_SEC: "1" } });
-  for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
-  const gc = Number(readFileSync(join(d, "gc.pid"), "utf8"));
+  const gc = await pidIn(join(d, "gc.pid"));
   const res = await Promise.race([p, new Promise((r) => setTimeout(() => r("stuck"), 10_000))]);
   if (was === undefined) delete process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN; else process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN = was;
   await new Promise((r) => setTimeout(r, 200));
@@ -1015,6 +1022,18 @@ await leg("K12 a campaign item that lost its lease three times is held for a per
   Q.finish(db, next.body.item.id, "complete", { lease_token: next.body.lease_token }, { now: at(101) }); eq(state(), "running", "one item still waits for a person");
   Q.unhold(db, r.queue_item_id!, { now: at(102) }); const again = Q.lease(db, { owner: "w" }, { now: at(103), limits: KLIM }); eq(again.body.item?.ref, "acme/api#1", "put back by a person");
   Q.finish(db, again.body.item.id, "complete", { lease_token: again.body.lease_token }, { now: at(104) }); eq(state(), "done", "every item ended");
+});
+await leg("K12b a held item a person lets go again waits for a place: its campaign never runs more at once than it was given, the machine that asks is told why, and it runs when one is free", () => {
+  const db = store(), id = camp(db, "wide", refsOf(4), { concurrency: 2 }), out = (): number => (db.query("select count(*) n from queue_items where state = 'leased'").get() as { n: number }).n;
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const a = Q.lease(db, { owner: "w" }, { now: at(2), limits: KLIM }), b = Q.lease(db, { owner: "w" }, { now: at(3), limits: KLIM });
+  eq(Q.hold(db, a.body.item.id, { lease_token: a.body.lease_token, reason: "Loki may not write there.", cause: "access_refused" }, { now: at(4) }).status, 200, "held");
+  const c = Q.lease(db, { owner: "w" }, { now: at(5), limits: KLIM }); eq([c.body.item?.ref, out()], ["acme/api#3", 2], "the held one gave its place to the next");
+  eq(Q.unhold(db, a.body.item.id, { now: at(6) }).status, 200, "let go");
+  const no = Q.lease(db, { owner: "w" }, { now: at(7), limits: KLIM }); eq([no.body.item, no.body.reason, out()], [null, "limit_campaign", 2], "no third one");
+  Q.finish(db, b.body.item.id, "complete", { lease_token: b.body.lease_token }, { now: at(8) });
+  const seen: string[] = []; for (let k = 0; k < 9; k++) { const x = Q.lease(db, { owner: "w" }, { now: at(10 + k * 2), limits: KLIM }); if (!x.body.item) break; ok(out() <= 2, `${out()} at once`); seen.push(x.body.item.ref); Q.finish(db, x.body.item.id, "complete", { lease_token: x.body.lease_token }, { now: at(11 + k * 2) }); }
+  eq([...seen].sort(), ["acme/api#1", "acme/api#4"], "each of the others ran, the one let go as well");
 });
 await leg("K13 a campaign item cancelled from outside (loki queue remove) is recorded cancelled and the campaign moves on to its next item", () => {
   const db = store(), id = camp(db, "rm", refsOf(2), { concurrency: 1 });

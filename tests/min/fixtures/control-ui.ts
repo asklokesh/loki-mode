@@ -939,10 +939,10 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   await leg("W2 a failed run from a brief has a next step: Start it again, from the recorded task", () => {
     ok0(/<button type="button" class="btn pri">Start it again<\/button>/.test(failedWords.html), `no Start it again on a brief: ${JSON.stringify(failedWords.res.actions)}`); ok0(/<dt>Next<\/dt><dd>Start it again with the same words/.test(failedWords.html), `the next step: ${failedWords.res.lines?.next}`);
   });
-  await leg("W2b a brief whose pull request is open is not offered Start it again: it would begin from nothing and open a second one; Review the pull request and one sentence stand in its place", () => {
+  await leg("W2b a brief whose pull request is open whose record this Hub does not hold is not offered Start it again; Review the pull request and the one sentence of what a start does stand in its place", () => {
     ok0(!/>(Start it again|Have Loki fix [^<]*)</.test(openWords.html.replace(/<button[^>]* disabled=""[^>]*>[^<]*<\/button>/g, "")), "a start on an open draft"); ok0(openWords.res.actions.every((a: { id: string }) => a.id !== "start_again") && openWords.res.lines.can_rerun === false, `the server offers a start: ${JSON.stringify(openWords.res.actions)}`);
     ok0(/<a class="btn pri" href="https:\/\/github.com\/acme\/api\/pull\/9"[^>]*>Review the pull request<\/a>/.test(openWords.html), "no Review the pull request");
-    ok0(openWords.html.includes("<dt>Next</dt><dd>Finish it in the pull request. Started again from the same words, Loki begins from nothing and opens a second one</dd>"), `no sentence: ${openWords.res.lines.next}`);
+    ok0(openWords.html.includes("<dt>Next</dt><dd>Start it again with the same words on the machine it ran on; it goes on with the open pull request</dd>"), `no sentence: ${openWords.res.lines.next}`);
   });
   await leg("W3 every tab has an address and the digit keys count them all; an old address of a tab that is under Details opens Details", async () => {
     const over = onWork("overview"), nav = /<nav class="tabs"[\s\S]*?<\/nav>/.exec(over)![0];
@@ -1733,8 +1733,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq([goal(), fin, stop, lim, login].map(goalBucket), ["needs", "delivered", "history", "running", "needs"], "the lists");
     const wl = await import(join(ui, "components/WorkList.tsx")), h = draw(wl.GoalRows, { goals: [goal(), login].map(placed) });
     eq([...h.matchAll(/<a class="row" href="([^"]+)"/g)].map((m) => m[1]), [`#goal/${gid}`, `#goal/${"c".repeat(16)}`], "the goals the server sent, in its order");
-    ok(h.includes("Add an invoice export.") && !h.includes("It should write") && h.includes("Waiting for you: 1 question.") && h.includes("Waiting for you: sign in to your provider again."), "words");
-    const rest = draw(wl.GoalRows, { goals: [fin, stop, lim].map(placed) }); ok(rest.includes("Finished.") && rest.includes("Stopped.") && rest.includes("Waiting for your provider&#x27;s usage limit to reset."), `the other lists' words: ${rest}`);
+    ok(h.includes("Add an invoice export.") && !h.includes("It should write") && h.includes("Waiting for you: 1 question.") && h.includes("Waiting for you: sign in to your AI provider again."), "words");
+    const rest = draw(wl.GoalRows, { goals: [fin, stop, lim].map(placed) }); ok(rest.includes("Finished.") && rest.includes("Stopped.") && rest.includes("Waiting for your AI provider&#x27;s usage limit to reset."), `the other lists' words: ${rest}`);
     eq(draw(wl.GoalRows, { goals: [] }) + draw(wl.GoalRows, { goals: undefined }), "", "none draws nothing"); ok(!/%|sample/i.test(h), "a percent or sample word");
   });
   await leg("goals H1c: a goal waits on a person whether or not its process is alive: wanted and the open question decide, not state", () => {
@@ -2113,8 +2113,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
                 for (const x of (await p.evaluate(look)) as { kind: string; sig: string; text: string }[]) crooked.push(`${what} ${w}: ${x.kind} ${x.sig} "${x.text}"`);
               }
               await p.setViewportSize({ width: w, height: 3600 }); // axe-core does not judge the contrast of text that is scrolled out of view
-              await p.evaluate(axe);
-              const v = await p.evaluate(async () => (await (globalThis as any).axe.run(document, { resultTypes: ["violations"] })).violations.map((x: any) => `${x.id}: ${x.nodes.slice(0, 3).map((n: any) => `${n.target.join(" ")} ${(n.any[0] ?? n.all[0] ?? n.none[0])?.message ?? ""}`).join(" | ")}`));
+              await p.evaluate(axe); // skip-link reads every address of the Hub (#work/running) as a jump inside the page, and the Hub's own Skip to the page is a button
+              const v = await p.evaluate(async () => (await (globalThis as any).axe.run(document, { resultTypes: ["violations"], rules: { "skip-link": { enabled: false } } })).violations.map((x: any) => `${x.id}: ${x.nodes.slice(0, 3).map((n: any) => `${n.target.join(" ")} ${(n.any[0] ?? n.all[0] ?? n.none[0])?.message ?? ""}`).join(" | ")}`));
               for (const x of v as string[]) bad.push(`${what} ${w} ${theme}: ${x}`);
             };
             await check(name);
@@ -2141,6 +2141,21 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           }
         }
         if (wrong.length) throw new Error(wrong.join(" ;; "));
+      });
+      // Plants: styles.css without `#root{display:flow-root}` (818 of 800 px, and a jump moves the frame by 18); Admin.tsx RemovePerson without its focus effect; Org.tsx without goneAt.
+      await leg("frame D16: the Hub is as tall as its window, so no jump inside it moves the frame", async () => {
+        for (const [w, h] of [[1280, 800], [375, 812]] as const) {
+          const p = await b.newPage({ viewport: { width: w, height: h } });
+          await p.goto(`${standIn.url}#needs`); await p.waitForSelector("article.card");
+          eq(await p.evaluate(() => { scrollTo(0, 500); return [document.documentElement.scrollHeight - innerHeight, scrollY]; }), [0, 0], `at ${w} px`); await p.close();
+        }
+      });
+      await leg("org people: removing a person keeps the keyboard where the eye is: on the question, back on Remove when it is taken back, and on what came of it", async () => {
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 } }), on = (): Promise<string> => p.evaluate(() => (document.activeElement as HTMLElement).innerText.trim());
+        await p.goto(`${standIn.url}#org/members`); const first = p.locator('button[aria-label="Remove mia"]'); await first.focus(); await p.keyboard.press("Enter");
+        await p.waitForSelector('button:text-is("Remove Mia Lindqvist")'); const asked = await on(); await p.click('button:text-is("Keep")'); await first.waitFor(); const kept = await p.evaluate(() => document.activeElement!.getAttribute("aria-label"));
+        await p.keyboard.press("Enter"); await p.waitForSelector('button:text-is("Remove Mia Lindqvist")'); await p.keyboard.press("Enter"); await p.waitForSelector("text=is not in this organisation any more.");
+        eq([asked, kept, await on()], ["Remove Mia Lindqvist", "Remove mia", "Mia Lindqvist is not in this organisation any more."], "the focus"); await p.close();
       });
       // Plants (run 2026-12-20 in a copy of the tree; each turned its leg red): App.tsx draws the lists in a tab with no sign-in (J1); the page looks for the token under another name
       // than openRoute keeps it (J1); Seen swallows newer_attempt (J2); ackWork sends no run id (J2).

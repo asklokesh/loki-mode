@@ -678,7 +678,7 @@ export interface RunSafety {
 export const getRunSafety = (source: string, run: string): Promise<RunSafety> => get<RunSafety>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/safety`);
 /** The facts a run made are withdrawn, and the runs that used them are named. withdrawn and used_by are empty when the run's repository is not on this machine. */
 export const distrustRun = (source: string, run: string, why: string): Promise<{ ok?: boolean; withdrawn?: string[]; used_by?: string[] }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/distrust`, { why });
-export interface Grant { id: string; org_id: string | null; goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null }
+export interface Grant { id: string; org_id: string | null; goal: string; /** the goal in its own words, for the owner on this machine */ goal_words?: string | null; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null }
 export interface GrantBody { goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd?: number | null }
 export const listGrants = async (goal?: string): Promise<Grant[]> => { const r = await get<Grant[] | { grants: Grant[] }>(`/v1/grants${goal ? `?goal=${encodeURIComponent(goal)}` : ""}`); return Array.isArray(r) ? r : r.grants ?? []; };
 export const giveGrant = (body: GrantBody): Promise<Grant> => postJson("/v1/grants", body);
@@ -709,6 +709,7 @@ export interface ProgramRow { step: string; ship: string | null; end: string }
 export interface ShipProgram {
   id: string; kind: "program"; at: string; target: string; environment: ShipEnvironment; by: string | null; trusted: boolean;
   data: { program: string; order: string[]; moved: ProgramRow[]; rolled_back: ProgramRow[]; /** true: a take-back */ reverse: boolean; rehearsal: boolean; ok: boolean; /** the step whose new build is, or may be, there and was not accepted: the steps before it stayed */ waits?: string | null; /** started: it has not ended; the rows say how far it got */ end?: "started"; trace_id?: string | null };
+  /** the goal this change belongs to, in its own words; null when no folder here keeps its record */ goal_words?: string | null;
   /** each step in words, "." being the home repository (absent on an older Hub) */ titles?: Record<string, string>; /** it moves one repository in two steps, so only preview takes the whole change */ twice?: boolean;
   /** its process is still there; a move that started, did not end and does not run was cut off */ running?: boolean;
   /** on the newest move of a place: what each step's place holds today of the build it put there; gone: another build, or it was taken back by itself */ now?: Record<string, "live" | "held" | "unknown" | "empty" | "gone">;
@@ -813,7 +814,7 @@ export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notice
 export type PartMark = "real" | "stand-in" | "not run";
 export interface ConnectionRow {
   id: string; kind: PartKind; name: string; title: string; is_default: boolean; stand_in: boolean; can: string[]; cannot: { call: string; why: string }[]; key_where: string | null;
-  mark: PartMark; mark_words: string; against: string | null; checked_at: string | null; last_answered_at: string | null; last_answer: "answered" | "did not answer" | null; last_note: string | null;
+  mark: PartMark; mark_words: string; against: string | null; checked_at: string | null; last_answered_at: string | null; last_answer: "answered" | "did not answer" | /** only what it needs here was looked at */ "not called" | null; last_note: string | null;
   off: boolean; actions: ("test" | "remove" | "put_back")[]; remove_instead: string | null;
 }
 export interface Connections { rows: ConnectionRow[]; groups: { kind: PartKind; title: string }[]; read_at: string }
@@ -821,7 +822,7 @@ export interface NoticeRecord { channel: string; outcome: "delivered" | "failed"
 export interface NoticeTest { results: NoticeRecord[]; none_set: boolean; /** set by a person and still sent nothing, with the reason */ silent?: { channel: string; note: string }[] }
 const partPath = (r: { kind: string; name: string }): string => `/v1/connections/${encodeURIComponent(r.kind)}/${encodeURIComponent(r.name)}`;
 export const getConnections = (): Promise<Connections> => get<Connections>("/v1/connections");
-export const testConnection = (r: { kind: string; name: string }): Promise<{ id: string; ok: boolean; note: string; at: string }> => sendJson("POST", `${partPath(r)}/test`, {});
+export const testConnection = (r: { kind: string; name: string }): Promise<{ id: string; ok: boolean; called?: false; note: string; at: string }> => sendJson("POST", `${partPath(r)}/test`, {});
 export const removeConnection = (r: { kind: string; name: string }): Promise<{ id: string; off: true; note: string }> => sendJson("DELETE", partPath(r), {});
 export const restoreConnection = (r: { kind: string; name: string }): Promise<{ id: string; off: false; note: string }> => sendJson("POST", `${partPath(r)}/restore`, {});
 export const testNotices = (channel?: string): Promise<NoticeTest> => sendJson("POST", "/v1/notices/test", channel ? { channel } : {});

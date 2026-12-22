@@ -128,7 +128,7 @@ export function Work({ title, sub, query = {}, selected, selectedWork = null, se
         <a className="row" href={workHref(i)} aria-current={selected === lk || (!!selectedWork && (selectedWork === i.change_id || selectedWork === i.id)) ? "true" : undefined} data-run={lk}>
           <span className="ic"><Dot t={dotTone(label)} /></span>
           <span className="t">{workTitle(i)}</span>
-          <span className="r">{i.odd?.kind === "paused" ? <span className="chip warn">PAUSED</span> : <WorkChip label={label} />}</span>
+          <span className="r"><WorkChip label={label} /></span>
           {line ? <span className="m" style={{ gridColumn: "2/-1", whiteSpace: "normal" }}>{line}</span> : null}
         </a>
         {pr ? <a className="rowpr" href={pr} target="_blank" rel="noopener noreferrer">Pull request{i.pr?.state ? ` (${i.pr.state})` : ""}</a> : null}

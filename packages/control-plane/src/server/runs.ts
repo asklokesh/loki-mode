@@ -38,7 +38,9 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
   const tampered = f.run.tampered || integ.tampered;
   const pc = partialCost(evs, tampered);
   const sd = f.run.started?.data ?? {};
-  const done = f.run.completed?.data ?? {};
+  // A question that was answered, or a stop that a person continued, is not the run's end: it works again until it ends once more (integrity.ts endOf keeps the prefix open for it).
+  const end = sealed.findLastIndex((e) => e.type === "run.resumed") > sealed.findLastIndex((e) => e.type === "run.completed") ? null : f.run.completed;
+  const done = end?.data ?? {};
   const pr = sealed.find((e) => e.type === "pr.opened")?.data; // a line added after the run's end names no pull request
   // The finished run's dollar total is the one the supervisor wrote on run.completed (runCostUsd with the repo's .loki: the stage sessions plus this
   // run's child sessions, the reviewer among them, from .loki/metrics/child-sessions.jsonl). The events alone hold only the stage sessions, and this
@@ -48,8 +50,8 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
     sourceId, runId,
     originRepo: str(sd.origin_repo), issueRef: str(sd.issue_ref), taskSource: str(sd.task_source),
     provider: str(sd.provider), model: str(sd.model), groupId: str(sd.group_id), unitId: str(sd.unit_id),
-    startedAt: f.run.started?.ts ?? evs[0]?.ts ?? null, endedAt: f.run.completed?.ts ?? null,
-    verdict: f.run.verdict,
+    startedAt: f.run.started?.ts ?? evs[0]?.ts ?? null, endedAt: end?.ts ?? null,
+    verdict: end ? f.run.verdict : null,
     prUrl: str(done.pr_url) ?? str(pr?.url), prDraft: typeof pr?.draft === "boolean" ? Number(pr.draft) : null,
     costUsd: doneUsd ?? f.cost.usd, partialUsd: doneUsd !== null ? Math.max(pc.usd, doneUsd) : pc.usd, measuredSessions: pc.measured, totalSessions: pc.total, tokenSessions: tampered ? null : evs.filter((e) => e.type === "cost" && typeof e.data.input_tokens === "number").length,
     // L002: input_tokens is uncached input only; cache reads and cache writes have their own columns

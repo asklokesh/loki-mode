@@ -132,7 +132,7 @@ if (b) try {
   const ENTRY = join(ui, "control-setup-entry.tsx"); // in memory only, placed beside App.tsx so its imports resolve as App's do
   const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { GetStarted } from "${ui}/components/GetStarted"; import { ConnectDetails } from "${ui}/components/Connect"; import "${ui}/styles.css";
     const name = new URLSearchParams(location.search).get("p"), at = new URLSearchParams(location.search).get("repo"), no = () => {};
-    const page = name === "repo" ? h(Repo, { name: at, tab: "checks", onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h(ConnectDetails);
+    const page = name === "repo" ? h(Repo, { name: at, tab: "checks", onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h("section", { className: "page" }, h("div", { className: "dwrap narrow" }, h(ConnectDetails)));
     createRoot(document.getElementById("root")).render(h("main", { className: "main" }, h(Sprite), h("div", { className: "bar" }, h("h1", null, "Loki Hub")), h("div", { id: "view" }, page)));`;
   const made = await Bun.build({ entrypoints: [ENTRY], files: { [ENTRY]: entry }, target: "browser", define: { "process.env.NODE_ENV": '"production"' } } as never).catch((e: unknown) => ({ success: false, logs: (e as AggregateError).errors ?? [e], outputs: [] as any[] }));
   ok(made.success, `bundle failed: ${made.logs.map(String).join("; ").slice(0, 400)}`);

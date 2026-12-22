@@ -117,7 +117,7 @@ export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$i
   const work = runRow ? groupOf(runRow, isRun) : null;
   const missing: string[] = [];
   if (!traceId) missing.push("This run was made before every run kept a trace id, so it has none to open in a tracing tool.");
-  if (!spans.some((s) => s.kind === "model_call")) missing.push("No model calls were recorded for this run.");
+  if (!spans.some((s) => s.kind === "model_call")) missing.push((runRow?.costUsd ?? 0) > 0 ? "This run used an AI model and its cost is known, but its calls were not recorded one by one, so they are not in this list." : "No model calls were recorded for this run.");
   return {
     trace_id: traceId, link: traceLink(env["LOKI_TRACE_LINK"], traceId), goal_id: goal, work_id: work, missing,
     spans: spans.map((s) => ({ id: s.spanId, parent: s.parentSpanId && ids.has(s.parentSpanId) ? s.parentSpanId : null, kind: s.kind, name: plainName(s), start: iso(s.startUnixNano), end: iso(s.endUnixNano), ok: s.ok,

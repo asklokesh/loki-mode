@@ -5,7 +5,7 @@
 // stream, its checks, its result lines and the piece of work; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ackWork, continueRun, deleteRun, doAction, getDecisions, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, stopRun, unackWork, type AppRef, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, tabOf, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, tabOf, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { labelClass, labelText } from "../lib/pages";
 import { applyUndo, planUndo } from "../lib/ship";
@@ -277,12 +277,15 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
     { key: "change", label: "Change", count: files.length || null, href: to("change") },
     { key: "proof", label: "Proof", href: to("proof") },
   ];
-  const eyebrow = [running ? "Running" : null, r.issue_ref ?? app?.name ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
+  // what a run that has not ended is doing: the server's own word, the one its row in Work has
+  const word = (work?.runs ?? []).find((a) => a.source_id === r.source_id && a.run_id === r.run_id)?.label, doing = isLiveWord(word) && (running || word === "ANSWERED") ? word : running ? (paused ? "PAUSED" : "RUNNING") : null;
+  const halted = doing === "HELD" || doing === "WAITING"; // its item is back in the queue: no process works on it, so there is nothing to follow, steer or stop
+  const eyebrow = [doing ? `${doing.charAt(0)}${doing.slice(1).toLowerCase()}` : null, r.issue_ref ?? app?.name ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
   const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
   const newer = !workPage && work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id) ? work : null;
   const tl = stages.length > 0 || running ? <div className="card" id="trace"><h2>Path and timeline</h2><TraceTimeline source={r.source_id} run={r.run_id} tick={r.last_seq} />{skippedSay(folded) ? <p className="sub">{skippedSay(folded)}</p> : null}</div> : null;
 
-  const chip = running ? (paused ? <span className="chip warn">PAUSED</span> : <span className="chip run">{now.name}</span>)
+  const chip = doing ? <span className={labelClass(doing)}>{doing === "RUNNING" ? now.name : doing}</span>
     : <span className={labelClass(lines ? lines.label : labelOf(r))}>{labelText(lines ? lines.label : labelOf(r))}</span>;
 
   return (
@@ -321,7 +324,13 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
         {shown === "overview" && running ? (
           <>
             {tl}
-            {paused ? (
+            {halted ? (
+              <div className="card lead" role="status">
+                <h3>{doing === "HELD" ? "It is held for you" : "It waits in the queue"}</h3>
+                <p className="plain">{work?.queue?.why ?? work?.waiting?.why ?? "No process works on it now."}</p>
+                <Buttons actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} />
+              </div>
+            ) : paused ? (
               <div className="card lead" role="status">
                 <h3>Loki paused this run</h3>
                 <details open><summary>Why it paused</summary><p className="plain">{odd?.say}</p></details>
@@ -345,7 +354,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
                 </div>
               </div>
             )}
-            {!paused ? <RunningActions r={r} onGone={onGone} caps={caps} onChanged={onChanged} steer={<Steer source={r.source_id} run={r.run_id} events={events} />} /> : null}
+            {!paused && !halted ? <RunningActions r={r} onGone={onGone} caps={caps} onChanged={onChanged} steer={<Steer source={r.source_id} run={r.run_id} events={events} />} /> : null}
           </>
         ) : null}
 
@@ -463,7 +472,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
 const onlyAdds = (items: readonly CheckItem[]): boolean => items.length > 0 && items.every((i) => i.diff && !i.diff.truncated && i.diff.removed === 0 && i.diff.added > 0);
 
 function earlierRange(work: WorkItem | null, runId: string): string {
-  const c = (work?.runs ?? []).filter((a) => a.run_id !== runId && a.label !== "RUNNING" && typeof a.cost_usd === "number").map((a) => a.cost_usd as number);
+  const c = (work?.runs ?? []).filter((a) => a.run_id !== runId && !isLiveWord(a.label) && typeof a.cost_usd === "number").map((a) => a.cost_usd as number);
   if (c.length === 0) return "";
   const lo = Math.min(...c), hi = Math.max(...c);
   return c.length === 1 ? ` The earlier attempt of this work cost ${usd(lo)}.` : ` Earlier attempts of this work ended between ${usd(lo)} and ${usd(hi)}.`;

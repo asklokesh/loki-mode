@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getConnections, getNoticeChoice, HttpError, putNoticeChoice, removeConnection, restoreConnection, testConnection, testNotices, type Connections, type ConnectionRow, type NoticeChoice, type NoticeRecord, type NoticeTest, type PartMark } from "../api";
 import { useAct } from "../lib/data";
-import { plainScope } from "../lib/model";
+import { dot, plainScope } from "../lib/model";
 import { labelClass } from "../lib/pages";
 import { href } from "../lib/router";
 import { Icon } from "./Icon";
@@ -133,7 +133,7 @@ function PartRow({ r, says, asking, busy, on }: { r: ConnectionRow; says: string
         </details>
       </td>
       <td data-label="Key">{r.key_where ?? "Needs no key"}</td>
-      <td data-label="Last tested">{r.last_answered_at ? `${when(r.last_answered_at)}, and it ${r.last_answer === "did not answer" ? "did not pass" : "passed"}` : "Not tested yet"}</td>
+      <td data-label="Last tested">{r.last_answered_at ? r.last_answer === "not called" ? `${when(r.last_answered_at)}: nothing is missing, but it was not called` : `${when(r.last_answered_at)}, and it ${r.last_answer === "did not answer" ? "did not pass" : "passed"}` : "Not tested yet"}</td>
       <td data-label="Tried before release"><span className={markClass(r.mark)}>{r.mark_words || MARK_FALLBACK[r.mark]}</span></td>
       <td data-label="Actions">
         {asking ? (
@@ -158,7 +158,6 @@ function PartRow({ r, says, asking, busy, on }: { r: ConnectionRow; says: string
 export const noticeWords: Record<NoticeRecord["outcome"], string> = { delivered: "delivered", failed: "failed", unknown: "not known" };
 export const NO_CHANNEL = "No channel is set, so there is nowhere to send a notice. Set a webhook, an email address, Slack or Teams for this Hub, then try again.";
 
-const dot = (t: string): string => (/[.!?]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`);
 
 export function NoticeLines({ out }: { out: NoticeTest | null }) {
   if (!out) return null;
@@ -273,7 +272,7 @@ export function Connect() {
   useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; }; }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const then = (f: () => Promise<string>): void => void act(async () => { const t = await f(); await load(); return t; });
   const on = {
-    test: (r: ConnectionRow) => then(async () => { const a = await testConnection(r); setSays((s) => ({ ...s, [r.id]: a.note })); return a.ok ? `${r.title} passed its test.` : `${r.title} did not pass its test.`; }),
+    test: (r: ConnectionRow) => then(async () => { const a = await testConnection(r); setSays((s) => ({ ...s, [r.id]: a.note })); return a.called === false ? `Nothing ${r.title} needs is missing here. It was not called.` : a.ok ? `${r.title} passed its test.` : `${r.title} did not pass its test.`; }),
     ask: (r: ConnectionRow) => setAsking(r.id),
     keep: () => setAsking(null),
     remove: (r: ConnectionRow) => then(async () => { await removeConnection(r); setAsking(null); setSays((s) => ({ ...s, [r.id]: "Loki does not use it until you put it back." })); return `${r.title} is removed.`; }),

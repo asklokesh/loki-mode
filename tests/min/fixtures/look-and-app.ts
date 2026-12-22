@@ -23,7 +23,7 @@ const leg = async (name: string, f: () => void | Promise<void>): Promise<void> =
 const bin = join(T, "loki-stand-in");
 mkdirSync(T, { recursive: true });
 writeFileSync(join(T, "plan.json"), "{}");
-writeFileSync(bin, `#!/usr/bin/env bash\necho "$*" >> "${T}/asked"; case "$2" in plan) cat "${T}/plan.json"; [ -f "${T}/next.json" ] && mv "${T}/next.json" "${T}/plan.json"; exit 0;; to) echo "Put build abc1234 in $3." ;; esac\n`);
+writeFileSync(bin, `#!/usr/bin/env bash\necho "$*" >> "${T}/asked"; case "$2" in plan) cat "${T}/plan.json"; [ -f "${T}/next.json" ] && mv "${T}/next.json" "${T}/plan.json"; exit 0;; to) echo "Put build abc1234 in $3." ;; rollback) bun "${T}/held.ts"; echo "Rollback of staging: the repository was asked"; echo "  merge the change there"; exit 1 ;; esac\n`);
 chmodSync(bin, 0o755);
 const row = (extra: Record<string, unknown> = {}) => ({ target: "web", environment: "staging", provider: "standin", commit: "abc1234", keys_from: null, ok: true, changes: ["one file would change"], note: "", ...extra });
 const plan = (rows: unknown[]): void => writeFileSync(join(T, "plan.json"), JSON.stringify({ plans: rows }));
@@ -110,6 +110,16 @@ await leg("a plan that cannot work carries what is missing and the next step, wi
   plan([row({ blocked: ["this build is not on preview yet: loki deploy to preview --target web --commit abc1234"], next: "preview" })]);
   const j = (await (await at("/v1/ship/plan?target=web&environment=staging")).json()) as { plans: { blocked: string[]; next: string }[] };
   eq([j.plans[0]!.blocked, j.plans[0]!.next], [["this build is not on preview yet"], "preview"], "blocked");
+});
+await leg("a move that waits for a person to look is no refusal: the page gets a yes that says what waits, and only a line of this move says so", async () => {
+  const ledger = join(ROOT, "loki-ts/src/ship/ledger.ts"), rec = join(ROOT, "loki-ts/src/util/repo_record.ts"), who = "owner";
+  const held = (unseen: boolean): void => writeFileSync(join(T, "held.ts"), `const { appendShip } = await import(${JSON.stringify(ledger)}), { recordDir, repoId } = await import(${JSON.stringify(rec)});
+const dir = recordDir(repoId(process.cwd()).key);
+(await import("node:fs")).mkdirSync(dir, { recursive: true });
+appendShip(dir, { id: "ship-back-" + Date.now(), kind: "rollback", at: new Date().toISOString(), target: "web", environment: "staging", commit: "abc1234", by: ${JSON.stringify(who)}, data: { end: "held", rolled_back: { ok: false, unseen: ${unseen} } } });\n`);
+  const take = async (): Promise<[number, unknown, unknown]> => { const r = await at("/v1/ship/rollback", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: repositories(repo, null)[0]!.key, target: "web", environment: "staging", reason: "the app is slow" }) }), j = (await r.json()) as Record<string, unknown>; return [r.status, j["waits"] ?? false, j["say"] ?? j["error"]]; };
+  held(true); eq(await take(), [200, true, "Rollback of staging: the repository was asked. Merge the change there."], "waits for a merge");
+  held(false); eq((await take()).slice(0, 2), [409, false], "one that did not work is still refused");
 });
 await leg("Take back is one button for each place with an earlier build, and says which place and build", () => {
   const here = ["preview", "staging", "production"].map((environment) => ({ target: "web", environment, state: "live", commit: "b".repeat(40), healthy: true, url: null }));

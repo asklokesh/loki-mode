@@ -125,6 +125,14 @@ await leg("the sign-in reaches only its own organisation: an admin there reads a
   for (const role of ["worker", "intake", "provisioner"]) { const r = await api(h, "PUT", "/v1/org/members/cy", a.token, { role }); eq([r.status, r.json.error, ten.listMembers(h.db, "acme").find((m: { user_id: string }) => m.user_id === "cy")?.role], [400, "role must be one of admin, operator, member, viewer", "operator"], `not the role ${role}`); }
   eq(audits(h, "member.set").map((x) => [x.actor, x.target, x.result]), [["user:root@acme.example@acme", "bo", "refused"], ["user:root@acme.example@acme", "root@acme.example", "refused"], ["user:root@acme.example@acme", "cy", "ok"], ...[1, 2, 3].map(() => ["user:root@acme.example@acme", "cy", "refused"])], "each under the person who did it"); h.stop();
 });
+await leg("the last admin of an organisation cannot remove or lower themselves, and the answer says why and what to do; with a second admin they can", async () => {
+  const h = hub(); ORG(h); await oidcOn(h, "acme", { default_role: "admin" }); const a = await oidcIn(h, { sub: "u-1", email: "root@acme.example" }), me = "/v1/org/members/root@acme.example";
+  const say = "You are the last admin of acme, so nobody in it could give roles after this. Make somebody else an admin first, or ask the person who runs this Hub to do it.";
+  const gone = await api(h, "DELETE", me, a.token), low = await api(h, "PUT", me, a.token, { role: "viewer" });
+  eq([gone.status, gone.json.error, low.status, low.json.error, (await api(h, "GET", "/v1/whoami", a.token)).json.role], [400, say, 400, say, "admin"], "refused with the reason, and nothing changed");
+  ten.createUser(h.db, { id: "cy" }); eq((await api(h, "PUT", "/v1/org/members/cy", a.token, { role: "admin" })).status, 200, "a second admin");
+  eq([(await api(h, "PUT", me, a.token, { role: "viewer" })).status, (await api(h, "GET", "/v1/whoami", a.token)).json.role], [200, "viewer"], "then it goes"); h.stop();
+});
 await leg("a person of one organisation is unknown to another: its provider neither reads nor renames them, and its admin cannot take them in", async () => {
   const h = hub(); ORG(h); const mk = (org: string, name: string, role: string) => ten.createToken(h.db, { orgId: org, name, role }).token as string, a = mk("acme", "okta", "provisioner"), b = mk("beta", "okta", "provisioner"), adm = mk("acme", "adm", "admin");
   await api(h, "POST", "/scim/v2/Users", b, { userName: "bob@beta.example", displayName: "Bob Private", emails: [{ value: "bob@home.example", primary: true }] });

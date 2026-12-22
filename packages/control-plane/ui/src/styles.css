@@ -32,6 +32,7 @@
 
 *{box-sizing:border-box}
 html,body,#root{height:100%}
+#root{display:flow-root} /* the frame's margin stays inside: through the page it made the page 18px taller than the window, so a jump to a field moved the whole frame */
 body{margin:0;background:var(--bd2);background:linear-gradient(125deg,var(--bd1),var(--bd2) 48%,var(--bd3));background-attachment:fixed;color:var(--fg);font:14.5px/1.55 var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0;text-align:left}
 input,select,textarea{font:inherit;color:inherit}
