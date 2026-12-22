@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.5.0 - Runtime, part two: a session can run in its own box, checkpoints can leave the machine, and a wrong change no longer reads VERIFIED by testing itself
+
+This release went out before its full tests, which run beside the releases. The set of known-wrong changes ran on it first. Nothing about boxes, clusters or outside stores was run on a real container daemon, a real cluster or a real bucket: those passes are against stand-ins only.
+
+### What is better
+- **A wrong change could read VERIFIED when its only failing test called a function the change itself had made up.** This came back in 12.1.0 and was there up to 13.4.0. Such a test is no longer the proof. If you rely on a VERIFIED from those versions, run `loki verify` on that change again. [evidence: suite]
+- **Work handed to a runner no longer ends as NOT PROVEN only because it ran there.** The merge check looked for the start branch under a name a runner's checkout does not have. [evidence: code only, not run]
+- **The safety list no longer skips the row security check** when the only sign of Postgres is in your own environment file. [evidence: code only, not run]
+- **With `LOKI_BOX_DRIVER=container` each session runs in its own box.** Loki puts the work in, follows the agent's log, brings the work back and checks it outside the box before it touches your folder. [evidence: code only, not run]
+- **A box nobody watches ends by itself** after `LOKI_BOX_END_MINUTES` (15 unless set). A run that waits for a limit, an answer or an approval holds no box. [evidence: code only, not run]
+- **Checkpoints can be kept off the machine.** Set `LOKI_CHECKPOINT_STORE` to a folder or to `s3://bucket/prefix`. Each one is scanned for secrets first; one with a secret stays on the machine and the run names the file. `loki status` shows how old the last one is and where it is. [evidence: code only, not run]
+- **A queue item ends in one of five ways:** done, failed, not now, held or unknown. "Not now" comes back later and does not count as a try. Refused access is held for a person at once. A provider outage pauses the item and it goes on later. [evidence: code only, not run]
+- **An item lost three times with no progress asks a person** in place of failing. `loki queue unhold <item>` puts it back. [evidence: code only, not run]
+- **A worker that wakes late with an old lease is refused**, and a worker says it is alive before a long clone starts. [evidence: code only, not run]
+- **Comments, labels, chat replies and deploys are written down before and after they are sent**, like pushes and pull requests since 13.4.0. [evidence: code only, not run]
+- **A change to text only says why it is NOT PROVEN** in one plain line: there is no test to run for it, so read the changed text before you merge. [evidence: code only, not run]
+
+### Upgrading: what changes for you
+- On a laptop nothing changes unless you set `LOKI_BOX_DRIVER` or `LOKI_CHECKPOINT_STORE`. [evidence: code only, not run]
+- If you set `LOKI_BOX_DRIVER=container` in 13.4.0, sessions now run in boxes. Files that git ignores, such as `node_modules` and `.env`, are not in the box. Your own `LOKI_SANDBOX_IMAGE` needs a `/work` folder its user can write. [evidence: code only, not run]
+- `LOKI_BOX_DRIVER=kubernetes` still keeps sessions in the worker and says so. [evidence: code only, not run]
+- `loki queue work --once` now exits 75 when the item is handed back for later and 77 when it is held for a person; it used to exit 2 for a handed-back item. The exit codes of `loki start` did not change. [evidence: code only, not run]
+- A queue item whose lease expired three times is now held, where before it was marked failed. A person puts it back; an agent or a service login cannot. [evidence: code only, not run]
+- The Hub store gains six columns on queue items; nothing is removed. [evidence: code only, not run]
+
+### Not in this release
+- Hub pages for held items, checkpoints, the box and what Loki sent. Until then `loki queue list` shows held items. [evidence: code only, not run]
+- A session in a real cluster box, going on from a checkpoint on another machine, and every check on a real container daemon, cluster and bucket. [evidence: code only, not run]
+- Two known-wrong changes out of ten still read VERIFIED on the older, non-default proof route: the code runs but does the wrong thing. [evidence: suite]
+
+### Truth meter
+- Truth meter: not measured on this candidate (c8a694bdf); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (c8a694bdf).
+- False VERIFIED set: not run on this candidate (c8a694bdf).
+- Blind score: not run on this candidate (c8a694bdf).
+- Prediction file: yes, 4 gate(s) with their bars written as counts, committed on c8a694bdf; bars still owed for gate C1, C2, app.
+- Real runs: not run on this candidate (none recorded for v13.5.0).
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release.
+
 ## v13.4.0 - Runtime, part one: less lost work, one stop for every runner, and one contract for where a run's box lives
 
 This release went out before its full tests, which run beside the releases. One real run opened a pull request with the packed build. No real cluster, container or Postgres ran any of this.
