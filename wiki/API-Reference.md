@@ -63,7 +63,7 @@ Get detailed session status. Reads from `.loki/` flat files (dashboard-state.jso
 ```json
 {
   "status": "running",
-  "version": "13.12.1",
+  "version": "13.12.2",
   "uptime_seconds": 1234.5,
   "active_sessions": 1,
   "running_agents": 3,

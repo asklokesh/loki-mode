@@ -154,6 +154,10 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     case "receipt": {
       // The signed receipt of a run, by run id (.loki/runs/<run id>/receipt.json). The bash
       // cmd_proof hands these subcommands here and keeps only releases, passport and chain.
+      if (process.env["LOKI_E10_STAGE"] && ["show", "open", "share", "bundle", "md", "files"].includes(rest[0] ?? "")) {
+        process.stderr.write("loki receipt: refused: this shell is inside a Loki build session (LOKI_E10_STAGE is set), and a receipt says what the independent checks ran and printed\n");
+        return 2;
+      }
       const { runProof } = await import("./commands/proof.ts");
       return runProof(rest);
     }

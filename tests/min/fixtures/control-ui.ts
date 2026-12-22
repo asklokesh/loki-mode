@@ -587,6 +587,15 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const p = at("NOT_PROVEN");
     if (/To check<i class="hot"/.test(p) || p.includes("Check the")) throw new Error("a NOT PROVEN run counted lines the server does not hold");
   });
+  await leg("withheld check (#931): To check shows a person what the independent checks ran and printed, and nothing when there is none", async () => {
+    // Planted defect: WorkDetail.tsx without its checks_said block.
+    const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js")), wd = await import(join(ui, "components/WorkDetail.tsx"));
+    const page = (more: object): string => { const d = { ...row({ verdict: "NOT_PROVEN", status: "completed", title: "Add paging" }), stages: [], stages_completed: [], receipt: null, acceptance: [], not_proven: [], not_proven_plain: [], ...more };
+      return renderToStaticMarkup(createElement(wd.RunPage, { r: d, d, err: null, section: "open", back: null, onGone: () => {}, checks: { items: [], disclosed: { count: 0, groups: [] } } })) as string; };
+    const said = page({ checks_said: [{ about: "1 + 1 is 2", ran: "bash ask-1.sh", printed: "got 3, wanted 2", file: "/x/ask-1.log" }] });
+    for (const x of ["What the independent checks printed", "1 did not pass", "1 + 1 is 2", "It ran: bash ask-1.sh", "got 3, wanted 2", "All of it: /x/ask-1.log"]) if (!said.includes(x)) throw new Error(`a person does not see "${x}"`);
+    if (page({}).includes("What the independent checks printed")) throw new Error("a run with nothing withheld shows the block");
+  });
   await leg("run page review: the lead sentence follows the label and the promised lines, never the bare label", async () => {
     const wd = await import(join(ui, "components/WorkDetail.tsx"));
     const p = row({ verdict: "NOT_PROVEN", status: "completed" }), rfr = row({ verdict: "NOT_PROVEN", display_label: "TESTED", status: "completed" });

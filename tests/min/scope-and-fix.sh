@@ -876,7 +876,9 @@ has "what next unit: the model that writes the builder's instruction does not re
 # eventForLog returns data as given (log); wallFilesBack returns the wall as given (back); proofWords returns its text (words); proofFreeBody returns the body
 # (body); blindPaths returns [] (deny); authorFolder's session denied its own folder (own); closedBy returns [] (closed); containerMasks ignores its closed list
 # (mask); openWithheld takes any key (key); prepareContinue writes the record as it was read (kept); keepAway moves a transcript only when the session ended
-# well (over).
+# well (over); eventForLog without sessionWords (seal); displayFactsOf without it (facts); PROOF_SAID without its two "not proved" rules (seal, facts);
+# closeRecords without PERSON_RECORDS (records); checksSaid returns [] (person); builderWords returns the detail as given (sentback); closeRecords without
+# its other checkouts (elsewhere); eventForLog keeps the names the setup gave its services (endpoints).
 WHU="$(cd "$ROOT/loki-ts" && T="$T" bun --no-env-file --config=/dev/null -e '
 const fs = await import("node:fs"), path = await import("node:path"), j = path.join, D = j(process.env.T, "withheld-unit");
 const w = await import("./src/util/withheld.ts"), f = await import("./src/engine10/fix_in_run.ts"), cr = await import("./src/util/conflict_resume.ts"), ce = await import("./src/util/credential_env.ts"), s = await import("./src/engine10/session.ts"), ir = await import("./src/commands/issues_run.ts");
@@ -901,6 +903,17 @@ console.log("key", plain, wrong, w.openWithheld(there, key), fs.readFileSync(j(w
 const cont = ir.prepareContinue(j(D, "repo"), run, { pr: { url: "u", branch: "loki/x", headSha: "a".repeat(40), baseRef: "main" }, holds: [hold], holdsFrom: "the pull request body", context: "| Ask | `curl /votes` | proved |" }, () => "a".repeat(40)), said = fs.readFileSync(j(run, "continue.json"), "utf8"); console.log("kept", cont.ok, said.includes("curl"));
 const cwd = j(D, "author"), cc = j(D, "cc"), sid = "11111111-2222-3333-4444-555555555555", tr = j(cc, "projects/p", sid + ".jsonl"); fs.mkdirSync(j(cwd, ".loki"), { recursive: true }); fs.mkdirSync(path.dirname(tr), { recursive: true }); fs.writeFileSync(tr, TEXT);
 const sr = await import("./src/runner/session_resume.ts"); sr.writeSessionId(cwd, "e10-u-wall", { sessionId: sid }); process.env.CLAUDE_CONFIG_DIR = cc; s.keepAway({ stage: "wall", iterationId: "e10-u-wall", cwd }, run, j(cwd, ".loki/iteration-e10-u-wall.log")); console.log("over", fs.existsSync(tr));
+const hl = await import("./src/engine10/hold_labels.ts"), said1 = "not proved: the ask: exit 1: " + TEXT, port = "not proved: the ask: web 4100: port was not ours (held by /x/" + TEXT + ")", failed = "a check failed in Loki\u0027s own run: " + TEXT;
+const rows = { not_proven: [said1, port, "pr not opened: x"], held_by: [{ kind: "ask_not_proved", detail: said1 }], issue_acceptance: [{ line: "the ask", status: "unmet", reason: failed }] };
+const all = JSON.stringify([f.eventForLog("stage.completed", "seal", rows, o), f.eventForLog("receipt.sealed", "seal", rows, o), f.eventForLog("run.completed", null, rows, o)]); console.log("seal", all.includes("multiply"), all.includes("not proved: the ask: exit 1 (what it printed is withheld)"), all.includes("pr not opened: x"));
+const facts = JSON.stringify(hl.displayFactsOf([], { verdict: "NOT_PROVEN", ...rows }, "NOT_PROVEN")); console.log("facts", facts.includes("multiply"), facts.includes("the ask"));
+const task = f.eventForLog("stage.completed", "intake", { task: "print not proved: x: exit 1: y" }, o); console.log("task", task.task);
+const back2 = w.closeRecords(j(D, "repo"), "e10-u", null), shut = w.closedToSessions().map((p) => p.split("/.loki/")[1]); back2(); console.log("records", ["runs/e10-u/receipt.json", "runs/e10-u/pr-body.md", "review"].every((p) => shut.includes(p)), shut.includes("runs/e10-u/result.json"));
+fs.writeFileSync(j(run, "receipt.json"), JSON.stringify({ ...rows, prove: { asks: [{ id: "1", text: "the ask", result: "not proved", cmd_line: "bash ask-1.sh", reason: "exit 1: " + TEXT }] } })); const seen = w.checksSaid(run); console.log("person", seen.length, seen[0].ran, seen[0].printed.includes("multiply"));
+const judgeReads = f.openItemsAsk("t", [{ n: 1, kind: "open note", detail: said1, measured: false, cause: "change" }], [], [said1]).evidence.join("\n"); console.log("sentback", f.builderWords("open note", said1, new Set()).includes("multiply"), judgeReads.includes("multiply"), f.builderWords("open note", "lint fails: x", new Set()));
+const rec = j(D, "rec"), mine2 = j(rec, "worktrees/e10-now"), was = j(rec, "worktrees/e10-was"), person = j(D, "person"); for (const d of [mine2, was, person]) fs.mkdirSync(j(d, ".loki/runs"), { recursive: true }); fs.mkdirSync(j(rec, "checkouts")); for (const [n, p] of [["a", mine2], ["b", was], ["c", person]]) fs.writeFileSync(j(rec, "checkouts", n + ".json"), JSON.stringify({ path: fs.realpathSync(p) }));
+const back3 = w.closeRecords(mine2, "e10-now", rec), shut3 = w.closedToSessions(); back3(); console.log("elsewhere", ["person/.loki/runs", "person/.loki/review", "person/.loki/milestones", "person-backlog/receipts", "e10-now/.loki/groups", "worktrees/e10-was/.loki/runs"].every((p) => shut3.some((x) => x.endsWith(p))), shut3.some((x) => x.endsWith("e10-now/.loki/runs")));
+console.log("endpoints", JSON.stringify(f.eventForLog("stage.completed", "prove", { asks: [], endpoints: [{ name: "VOTES_URL", target: "4100", ok: true, why: "y" }] }, o).endpoints));
 ' 2>&1)"
 [ "$WHU" = "log true
 back true
@@ -912,7 +925,15 @@ closed true 0
 mask 1 true true 0
 key false false true true true false
 kept true false
-over false" ] && ok "withheld unit: the event log, a hand-back and a continued pull request's text hold no independent test and no proof; sessions are refused the store, a test writer all of it but its own folder; a container sees an empty folder; a handed over run carries it encrypted" || bad "withheld unit gave: $WHU"
+over false
+seal false true true
+facts false true
+task print not proved: x: exit 1: y
+records true false
+person 2 bash ask-1.sh true
+sentback false false lint fails: x
+elsewhere true false
+endpoints [{\"ok\":true}]" ] && ok "withheld unit: the event log, a hand-back and a continued pull request's text hold no independent test and no proof; sessions are refused the store, a test writer all of it but its own folder; a container sees an empty folder; a handed over run carries it encrypted" || bad "withheld unit gave: $WHU"
 has "what next unit: the author's fix turn is not told where the proof script is" "$NDU" "thin false"
 has "what next unit: a question added for the person leaves the hold of a follow-up that never said what is closed" "$NDU" "unsaid 2 null"
 has "what next unit: a proof that failed reaches the builder as the text of the line only" "$NDU" "lines true false false"
@@ -1591,14 +1612,15 @@ res("E5 caps: Sonnet, other stages and LOKI_E10_SESSION_CAPS=off get none; an en
     fs.writeFileSync(ad + "/events.jsonl", JSON.stringify({ type: "proof.rerun", data: { statuses: [{ line: L, status: "unmet", checks: 2, reason }] } }) + "\n");
     fs.writeFileSync(ad + "/proof-rerun.json", JSON.stringify({ result: { tail: "PROVED 1: a + newline + b returns a | exit 0 | cmd: probe\nfailed checks: 0", facts: { repo, base } } }));
     const item = { kind: "acceptance line not addressed", class: "work" as const, what: "w", file: L, todo: "Run loki start on this task again to finish it", raw: "not addressed: " + L }, dl0 = { label: "NOT_PROVEN", reason: "1 of 1 acceptance lines not met", items: [item], reviewerNotes: 0, disclosures: 0, rest: [] };
-    let prompt = "", ans = { items: [{ n: 1, can_another_run_help: false, already_done: true, evidence: ["a + newline + b returns a", "m.split(/[\\r\\n]/, 1)[0]"], next: "Run loki start again so it makes f cut at the newline.", why: "two passing steps" }] };
+    let prompt = "", ans = { items: [{ n: 1, can_another_run_help: false, already_done: true, evidence: ["line 1, check 1 passed", "m.split(/[\\r\\n]/, 1)[0]"], next: "Run loki start again so it makes f cut at the newline.", why: "two passing steps" }] };
     oc.__setJudgeCallForTests(async (_s: string, p: string) => { prompt = p; return { text: JSON.stringify(ans), usd: 0.01, outcome: "ok" }; });
     const got = await oc.endOfRunAdvice({ runDir: ad, repoDir: repo }, dl0 as never, [], { LOKI_JUDGE: "on" }), a1 = got?.[hl.adviceKey(item)];
     // PLANT: endOfRunAdvice without ...ev.blocks (the 11.216.0 prompt) fails this leg: no diff hunk, no check name, no reason
-    res("advice evidence: the judge prompt carries the diff hunk, the passing check by name and the line's status with its reason", prompt.includes("+export const f = (m) => m.split(") && prompt.includes("PROVED 1: a + newline + b returns a") && prompt.includes("unmet (2 passing check(s)), reason: the line names nselect"));
+    // PLANT: note() naming the check by its own text fails this leg: the answer lands in events.jsonl and judgments.jsonl, where a later session reads it
+    res("advice evidence: the judge prompt carries the diff hunk, the passing check by line and number, never what it is about, and the line's status with its reason", prompt.includes("+export const f = (m) => m.split(") && prompt.includes("line 1, check 1 passed") && !prompt.includes("a + newline + b returns a") && !fs.readFileSync(ad + "/judgments.jsonl", "utf8").includes("a + newline + b") && prompt.includes("unmet (2 passing check(s)), reason: the line names nselect"));
     const shown = hl.applyAdvice(dl0 as never, got);
     // PLANT: applyAdvice without the class switch, or adviceOf ignoring already_done, fails this leg (class stays work, the rerun sentence survives)
-    res("advice already_done: a passing check quoted as evidence makes the item a decision, says it is already done, suggests no fix and no rerun, keeps the label", a1?.already_done === true && a1.can_another_run_help === false && shown.items[0]!.class === "decision" && /^The change already does this: a \+ newline \+ b returns a/.test(shown.items[0]!.todo) && !/loki start|run again|so it makes/i.test(shown.items[0]!.todo) && shown.label === "NOT_PROVEN");
+    res("advice already_done: a passing check quoted as evidence makes the item a decision, says it is already done, suggests no fix and no rerun, keeps the label", a1?.already_done === true && a1.can_another_run_help === false && shown.items[0]!.class === "decision" && /^The change already does this: line 1, check 1 passed/.test(shown.items[0]!.todo) && !/loki start|run again|so it makes/i.test(shown.items[0]!.todo) && shown.label === "NOT_PROVEN");
     // PLANT: adviceOf accepting already_done without a passing check in the prompt fails this leg
     const forged = hl.adviceOf({ items: [{ n: 1, can_another_run_help: false, already_done: true, evidence: ["the code looks right to me"], next: "Check it in the pull request.", why: "w" }] }, [hl.adviceKey(item)], { [hl.adviceKey(item)]: ["a + newline + b returns a"] });
     res("advice already_done: evidence that names no passing check Loki gave is not accepted (no already_done, the plain advice stands)", forged?.[hl.adviceKey(item)]?.already_done === undefined && forged?.[hl.adviceKey(item)]?.next === "Check it in the pull request.");
@@ -1607,14 +1629,14 @@ res("E5 caps: Sonnet, other stages and LOKI_E10_SESSION_CAPS=off get none; an en
       fs.writeFileSync(ad2 + "/events.jsonl", JSON.stringify({ type: "proof.rerun", data: { statuses: [{ line: L, status: "met", checks: 1 }, { line: L2, status: "unmet", checks: 1, reason: "a check failed in Loki's own run: second broke" }] } }) + "\n");
       fs.writeFileSync(ad2 + "/proof-rerun.json", JSON.stringify({ result: { tail: "PROVED 1: a + newline + b returns a | exit 0\nPROVED 2: second line partly ok | exit 0\nFAILED 2: second broke | exit 1", facts: { repo, base } } }));
       const i2 = { ...item, file: L2, raw: "not addressed: " + L2 }, rv = { kind: "review open", class: "work" as const, what: "a reviewer finding is still open", file: "null check in a.ts", todo: "Fix it", raw: "r" };
-      ans = { items: [1, 2].map((n) => ({ n, can_another_run_help: false, already_done: true, evidence: ["a + newline + b returns a", "second line partly ok"], next: "Fix what the failing check shows.", why: "w" })) };
+      ans = { items: [1, 2].map((n) => ({ n, can_another_run_help: false, already_done: true, evidence: ["line 1, check 1 passed", "line 2, check 1 passed"], next: "Fix what the failing check shows.", why: "w" })) };
       const g2 = await oc.endOfRunAdvice({ runDir: ad2, repoDir: repo }, { ...dl0, items: [i2, rv] } as never, [], { LOKI_JUDGE: "on" });
       res("advice already_done: a line with a failed step, or a held item that is not an acceptance line, is never read as already done even when another line's passing check is quoted", g2?.[hl.adviceKey(i2)]?.already_done === undefined && g2?.[hl.adviceKey(rv)]?.already_done === undefined && g2?.[hl.adviceKey(i2)]?.next === "Fix what the failing check shows."); }
     oc.__setJudgeCallForTests(null);
     const held = (row: Record<string, unknown>) => hl.displayLabel({ verdict: "NOT_PROVEN", outcome: "NOT_PROVEN", receiptRead: true, notProven: ["not addressed: " + L], heldBy: [{ kind: "open note", detail: "not addressed: " + L }], acceptance: [{ line: L, ...row }], failingChecks: [] });
     const noStep = held({ status: "unmet", reason: "Loki's own run has no passing check for this line" }), failed = held({ status: "unmet", reason: "a check failed in Loki's own run: f('a b') returned 'a b'" });
     // PLANT: itemOf without measuredAcceptance (the 11.216.0 wording) fails both legs: "one of the requirements was not addressed" and "Run loki start on this task again"
-    res("measured wording: a line with no step reads not checked (class proof, not sent to the judge), never 'not addressed' and never 'run again so it makes'", /^not checked: no check was written/.test(noStep.items[0]!.what) && noStep.items[0]!.class === "proof" && !/not addressed|loki start|so it makes/i.test(hl.itemLine(noStep.items[0]!)) && noStep.label === "NOT_PROVEN");
+    res("measured wording: a line with no step reads not checked (class proof, not sent to the judge), never 'not addressed' and never 'run again so it makes'", /^not checked: no check was written/.test(noStep.items[0]!.what) && noStep.items[0]!.class === "proof" && !/not addressed|loki start|so it makes/i.test(hl.leftLine(noStep.items[0]! as never) + noStep.items[0]!.todo) && noStep.label === "NOT_PROVEN");
     res("measured wording: a genuinely failed step still reads as unmet work naming the failure, with the fix advice", failed.items[0]!.class === "work" && /a check for this requirement failed in Loki's own run \(f\('a/.test(failed.items[0]!.what) && /^Fix what the failing check shows/.test(failed.items[0]!.todo) && failed.label === "NOT_PROVEN");
   }
 }
@@ -7005,7 +7027,7 @@ res("L5 prove: the driver gets 0 (no limit) and the silence seconds, never Infin
   const run = join(W, "run"), dir = join(run, "prove"), repo = join(W, "repo"); mkdirSync(dir, { recursive: true }); mkdirSync(repo, { recursive: true });
   writeFileSync(join(dir, "setup.sh"), "echo up\n"); writeFileSync(join(dir, "teardown.sh"), "echo down\n");
   writeFileSync(join(dir, "ask-1.sh"), "echo start; sleep 20\n"); writeFileSync(join(dir, "ask-2.sh"), "for i in 1 2 3 4 5 6 7 8 9 10; do echo t$i; sleep 0.5; done\n");
-  const t0 = Date.now(), p = await pv.runPass(repo, dir, join(dir, "run-0"), ["1", "2"], new AbortController().signal, { scriptS: Infinity, passS: 120 }), secs = (Date.now() - t0) / 1000;
+  const t0 = Date.now(), p = await pv.runPass(repo, dir, join(dir, "run-0"), ["1", "2"], new AbortController().signal, { values: {}, scriptS: Infinity, passS: 120 }), secs = (Date.now() - t0) / 1000;
   const v1 = pv.headVerdict(p, "1", Infinity);
   res("L5 prove driver: a silent ask script is stopped by the silence rule and reads not proved, naming it", p.asks["1"]?.exit === "timeout" && v1.result === "not proved" && v1.reason.startsWith("stopped after 3s with no output"));
   res("L5 prove driver: an ask that keeps printing runs past the silence time and passes", p.asks["2"]?.exit === 0 && secs < 60);
