@@ -1906,6 +1906,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         subjects: [{ subject: "vitest:packages/storefront/src/checkout/summary/__tests__/InvoiceTotalsRoundingAndCurrencyFormatting.integration.test.tsx", count: 1, tasks: 1 }], note: null, fix: "x", fix_plain: "in the repository", next_step: "Read the failing check." }] },
       "/v1/repos/issues": { repo: "acme/api", key: "github.com/acme/api", issues: [], prs_checked: true, truncated: false, can_start: true, cannot_start_why: null, checkouts: [] },
       "/v1/pr-state": { states: {}, checking: false }, "/v1/service": { pid: 15974, keeper_pid: 4242, supervised: true, version: "11.250.0", installed_version: "11.250.0", latest_version: null, started_at: ago(5), restarts: [], stopped: null, failed: null },
+      "/v1/ship/journeys": journeysFixed(), "/v1/ship/delivery": deliveryFixed(),
       "/v1/providers": { providers: [{ id: "claude", installed: true, version: "2.1.0", auth_present: false, tiers: { planning: "planning-model", development: "development-model", fast: "fast-model" } }, { id: "opencode", installed: false, version: null, auth_present: false, tiers: {} }], catalog_updated: null },
       "/v1/repo/knowledge": { repo: "acme/api", instructions: [{ path: "CLAUDE.md", bytes: 900, truncated: false, text: "x" }], notes: [] },
     };
@@ -2132,7 +2133,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const bad: string[] = [], crooked: string[] = [], goalsPage = !/Stand-in for the Goals page/.test((await import("node:fs")).readFileSync(join(ui, "components/Goals.tsx"), "utf8"));
         const at: [string, string, string][] = [["empty", `${E}#needs`, "text=A check on your pull requests"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
           ["needs", `${W}#needs`, "article.card"], ["repositories", `${W}#repos`, ".tw td.num"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".fourlines"], ["attempts", `${W}#work/chg-one/history`, ".tw td"], ["runners", `${W}#runners`, ".tw td"],
-          ["montrics", `${F}#montrics`, ".six .num"], ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, ".tw td"], ["repository-knowledge", `${F}#repo/acme%2Fapi/knowledge`, '[data-testid="learned-note"]'], ["repository-checks", `${F}#repo/acme%2Fapi/checks`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb/checks`, "#vs-h"],
+          ["montrics", `${F}#montrics`, ".six .num"], ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, ".tw td"], ["repository-knowledge", `${F}#repo/acme%2Fapi/knowledge`, '[data-testid="learned-note"]'], ["repository-checks", `${F}#repo/acme%2Fapi/checks`, "#vs-h"], ["repository-journeys", `${F}#repo/acme%2Fapi/checks`, '[data-testid="journey"]'], ["repository-on", `${F}#repo/acme%2Fweb/checks`, "#vs-h"],
           ...newer.PAGES.map(([name, hash, ready]): [string, string, string] => [name, `${standIn.url}${hash}`, ready]),
           ["needs-goal", `${F}#needs`, "article.card"], ["all-goal", `${F}#all`, ".list a.row[data-goal]"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
@@ -2414,6 +2415,49 @@ await leg("learning U1 to U4 and U7: the kept number leads with its sentence and
     causes: [], waits: [], deploys: { made: fig("deploys", "0"), taken_back: fig("rollbacks", "0"), held: fig("deploys_held", "0") }, time_buckets: [], removed: null, check: { checked_at: null, differences: null, say: "" }, filters: { orgs: [], teams: [], repos: [] }, people_names: false, definitions: [] };
   const mon = renderToStaticMarkup(createElement(m.MontricsView, { page, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
   for (const t of ["Not enough yet: 2 of 3 settled (10 are needed)", "Cost per such change: Not enough yet", "Merged as delivered and stood", "measure%3Dkept"]) ok0(mon.includes(t), `Montrics lacks: ${t}`);
+});
+
+// Loki delivers (13.23.0): the journeys on the Checks tab, the delivery switch on the Knowledge tab and the steps of one pull request. Legs V1 to V3 and fixed answers for D8.
+// Plants, each applied alone, seen red and restored: Journeys.tsx draws the button row and Confirm with no look at `can` (V1: "a button while can is empty"); Learning.tsx prints the limit
+// as $0 in place of limit_say (V2: "the limit is not said as not set"); WorkDetail.tsx draws Undo where can_undo is false (V3: "Undo buttons: got 2 want 1").
+function journeysFixed(can: string[] | null = null): Record<string, unknown> {
+  const res = (ok: boolean) => ({ ok, say: ok ? "It did what was expected." : "The list was empty.", at: "2026-12-22T09:00:00Z", commit: "a".repeat(40) });
+  const j = (id: string, state: string, c: string[]) => ({ id, words: `A customer can export invoices (${id})`, expected: "A file with every invoice.", wrong: ["The file is empty."], kind: "http", routes: ["/export"], check: `.loki/journeys/${id}.mjs`, sha256: "0".repeat(64),
+    state, by: "ana", at: "2026-12-21T00:00:00Z", shown_to_fail: res(true), head: res(true), live: null, flaky: false, counts: state === "confirmed", can: can ?? c, say: "It counts when it is confirmed." });
+  return { repo: "acme/api", journeys: [j("export", "proposed", ["confirm", "remove"]), j("login", "changed", ["confirm", "check"])], confirmed: 0, shown_to_fail: 2, can: can ?? ["propose"], say: "Proposing them costs about what one change costs here." };
+}
+function deliveryFixed(can: string[] | null = null, undo = [true, false]): Record<string, unknown> {
+  const step = (n: number, say: string, by: string | null) => ({ n, at: "2026-12-22T09:00:00Z", state: "armed", act: "arm", by, say, ok: true, undo: "disarm", undone: false, ids: {}, trace_id: null, can_undo: undo[n - 1] === true });
+  return { repo: "acme/api", state: { on: false, by: null, targets: [], until: null, limit_usd: null, spent_usd: 0 }, say: "Delivery was never turned on for this repository.", will: ["Arm your host's own merge"], still_yours: ["The yes for production"],
+    price: { per_change_usd: null, say: "The price of a change here is not measured." }, limit_say: "not set", journeys: { confirmed: 0, shown_to_fail: 0, say: "No journey is confirmed." }, host: { can_arm: true, say: "The host can merge when the checks pass." },
+    changes: [{ change: "7", pr_url: "https://github.com/acme/api/pull/7", title: "Add an export", state: "armed", say: "Waiting for the host to merge it.", waits: null, run_id: "r2", trace_id: null, steps: [step(1, "Asked the host to merge it.", null), step(2, "Sent it to a person.", "ana")] }], batches: [], taken_back: [], can: can ?? ["on"] };
+}
+const noop = (): void => {};
+await leg("delivers V1: the journeys in their four states, their words and facts from fixed data, and no button the server did not offer", async () => {
+  const J = await import(join(ui, "components/Journeys.tsx"));
+  const view = (data: unknown, err: unknown = null): string => renderToStaticMarkup(createElement(J.JourneysView, { data, err, busy: false, said: null, onRetry: noop, onAct: noop }));
+  const h = view(journeysFixed());
+  for (const t of ["Journeys this repository must not break", "None are confirmed. Until one is, a person merges every change.", "Proposing them costs about", ">Propose them<", "It passes on the app", "It fails when the feature is taken away", ">Confirm<", ">Confirm again<", "changed since ana confirmed it", ".loki/journeys/export.mjs"]) ok0(h.includes(t), `the part lacks: ${t}`);
+  ok0(!/>(Propose them|Confirm|Confirm again|Remove|Check again)</.test(view(journeysFixed([]))), "a button while can is empty");
+  ok0(view(null).includes('data-testid="loading"'), "loading");
+  ok0(view(null, { status: 500, message: "The record is locked." }).includes("The record is locked."), "error");
+  ok0(view(null, { status: 403, message: "no" }).includes('data-testid="not-allowed"'), "not allowed here");
+});
+await leg("delivers V2: the switch is drawn only when the server offers it, and what Loki will do, what stays yours and a limit that is not set are said before the press", async () => {
+  const L = await import(join(ui, "components/Learning.tsx"));
+  const view = (data: unknown): string => renderToStaticMarkup(createElement(L.DeliverSwitchView, { data, err: null, busy: false, said: null, onRetry: noop, onOn: noop, onOff: noop }));
+  const h = view(deliveryFixed());
+  ok0(h.includes("Money limit: not set"), "the limit is not said as not set");
+  for (const t of ["Delivery was never turned on for this repository.", "Arm your host", "The yes for production", "not measured", 'role="switch"', "Money limit in dollars (optional)"]) ok0(h.includes(t), `the part lacks: ${t}`);
+  ok0(!view(deliveryFixed([])).includes('role="switch"'), "a switch while can is empty");
+  eq([L.onAsk("", "", ""), L.onAsk("20", "2027-01-01", "web, api"), L.onAsk("-1", "", "")], [{}, { targets: ["web", "api"], until: "2027-01-01", limit_usd: 20 }, {}], "what is asked");
+});
+await leg("delivers V3: one line a step with who did it, and Undo only where can_undo is true", async () => {
+  const W = await import(join(ui, "components/WorkDetail.tsx"));
+  const view = (undo: boolean[]): string => renderToStaticMarkup(createElement(W.DeliveryStepsView, { change: (deliveryFixed(null, undo) as { changes: unknown[] }).changes[0], onRetry: noop, onUndo: noop }));
+  const h = view([true, false]);
+  for (const t of ["Waiting for the host to merge it.", "Asked the host to merge it.", "Loki", "ana"]) ok0(h.includes(t), `the steps lack: ${t}`);
+  eq([(h.match(/>Undo</g) ?? []).length, (view([false, false]).match(/>Undo</g) ?? []).length], [1, 0], "Undo buttons");
 });
 
 // Montrics (the page of numbers): its addresses, its filters and its states. The numbers are the Hub's (the montrics legs of control-hub.ts); the page prints them as sent.

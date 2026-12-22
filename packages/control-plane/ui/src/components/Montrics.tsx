@@ -191,6 +191,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
           <details className="lk-sect">
             <summary>Deploys, time and activity</summary>
             <p className="lk-f2 lk-sm">{d.made.n ? <>{d.made.text} in the period, {d.taken_back.text} taken back{d.held.n ? `, ${d.held.text} held` : ""}.</> : "No real deploy was recorded in the period."}</p>
+            {page.delivery ? <p className="lk-f2 lk-sm" data-testid="delivery-figures">{[page.delivery.person_acts, page.delivery.opened_to_live].map((f) => <span key={f.id}>{f.name}: <button type="button" className="lk-link" aria-label={`${f.name}: ${f.value === null ? "not measured" : f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.value === null ? "not measured" : f.text}</button>. </span>)}</p> : null}
             <p className="lk-f2 lk-sm">{page.time_buckets.some((b) => b.n > 0) ? `${page.time_buckets.map((b) => `${b.label}: ${b.n}`).join("; ")}.` : "Nothing was delivered in the period."}</p>
             <p className="lk-f2 lk-sm">{a.sessions.text} started on {a.pieces} pieces of work in {a.repositories} repositories, asked for by {a.people} people. {a.running.n ? `${a.running.text} running now.` : "Nothing is running."}</p>
             <p className="lk-f2 lk-sm">Every number is counted from the same stored events that the command line, the API and the CSV read.</p>

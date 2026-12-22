@@ -833,7 +833,7 @@ export interface ResultLines {
 export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
+  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
@@ -975,7 +975,7 @@ export const liftStopById = (id: string): Promise<{ stop: StopView }> => postJso
 
 // ---- Montrics: the one page of numbers (server routes/montrics.ts, drift.ts, safety.ts). Time is UTC. The browser prints these as sent and counts nothing. ----
 export type Whose = "the task" | "the setup" | "the change" | "a person" | "Loki" | "not known";
-export type MeasureId = "delivered" | "settled" | "kept" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held";
+export type MeasureId = "delivered" | "settled" | "kept" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held" | "person_acts" | "opened_to_live";
 export interface Period { from: string; to: string }
 export interface Scope { org?: string; team?: string; repo?: string; model?: string; person?: string; cause?: string; wait?: string }
 /** One count: the words to print, the note and the change under it, and the address of the rows it counted (n is the length of that list). */
@@ -991,7 +991,7 @@ export interface MontricsPage {
   period: Period; before: Period; days: number; scope: Scope; tz: "UTC"; read_at: ReadAt; late: Late[]; say: string; six: Figure[]; cost_per_delivered: string; /** the server's text, printed as sent */ cost_per_kept: string;
   activity: { sessions: Figure; pieces: number; running: Figure; lost: Figure; not_now?: Figure; repositories: number; people: number };
   weeks: Week[]; causes: { cause: string; whose: Whose; n: number; rows: string }[]; waits: { on: string; n: number; oldest: string | null; rows: string }[];
-  deploys: { made: Figure; taken_back: Figure; held: Figure }; time_buckets: { label: string; n: number }[]; removed: string | null;
+  deploys: { made: Figure; taken_back: Figure; held: Figure }; /** absent on an older server */ delivery?: { person_acts: Figure; opened_to_live: Figure }; time_buckets: { label: string; n: number }[]; removed: string | null;
   check: { checked_at: string | null; differences: number | null; say: string };
   filters: { orgs: string[]; teams: string[]; repos: string[]; models: string[] }; /** id to the name people gave it */ names?: { orgs: Record<string, string>; teams: Record<string, string> }; people_names: boolean;
   definitions: { id: MeasureId; name: string; say: string; rule: string; unmeasured: string }[];
@@ -1056,3 +1056,40 @@ export interface NoticeChoice {
 }
 export const getNoticeChoice = (): Promise<NoticeChoice> => get<NoticeChoice>("/v1/notices/choice");
 export const putNoticeChoice = (channels: string[]): Promise<NoticeChoice> => sendJson("PUT", "/v1/notices/choice", { channels });
+
+
+// ---- Delivery and the journeys a repository must not break (server routes/ship.ts). Buttons come only from `can` and `can_undo`; every sentence is the server's. ----
+export type DeliverStateName = "opened" | "answering" | "up_to_date" | "answered" | "armed" | "waiting_for_merge" | "merged" | "preview" | "staging" | "waiting_for_yes" | "live" | "watching" | "stayed" | "taken_back" | "stopped";
+export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back_staging" | "take_back_production";
+/** by null: Loki. */
+export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: string | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: Readonly<Record<string, string | null>>; trace_id: string | null }
+export interface DeliveryChangeView { change: string; pr_url: string; title: string; state: DeliverStateName; say: string; waits: string | null; run_id: string | null; trace_id: string | null; steps: (DeliverStep & { can_undo: boolean })[] }
+export interface DeliveryState { on: boolean; by: string | null; targets: string[]; until: string | null; limit_usd: number | null; spent_usd: number }
+export interface DeliveryView {
+  repo: string; state: DeliveryState; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string };
+  changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null }[]; can: ("on" | "off")[];
+}
+export interface JourneyResult { ok: boolean | null; say: string; at: string; commit: string | null }
+export interface JourneyView {
+  id: string; words: string; expected: string; wrong: string[]; kind: "http" | "browser"; routes: string[]; check: string; sha256: string;
+  state: "proposed" | "confirmed" | "changed"; by: string | null; at: string | null; shown_to_fail: JourneyResult | null; head: JourneyResult | null; live: (JourneyResult & { target: string }) | null; flaky: boolean; counts: boolean; can: ("confirm" | "remove" | "check")[]; say: string;
+}
+export interface JourneysState { repo: string; journeys: JourneyView[]; confirmed: number; shown_to_fail: number; can: "propose"[]; say: string }
+export interface DeliveryOnAsk { targets?: string[]; until?: string; limit_usd?: number }
+/** What a press came to. A refusal the command answers with ok false is an error here, so it is never drawn as done. */
+async function shipPost(path: string, body: unknown): Promise<string> {
+  const j = await postJson<{ ok?: boolean; say?: string }>(path, body);
+  if (j.ok === false) throw new Error(j.say ?? "Loki did not do it.");
+  return j.say ?? "Done.";
+}
+export const getDelivery = (repo: string): Promise<DeliveryView> => get<DeliveryView>(`/v1/ship/delivery?repo=${encodeURIComponent(repo)}`);
+export const deliveryOn = (repo: string, ask: DeliveryOnAsk = {}): Promise<string> => shipPost("/v1/ship/delivery/on", { repo, ...ask });
+export const deliveryOff = (repo: string): Promise<string> => shipPost("/v1/ship/delivery/off", { repo });
+export const deliveryUndo = (repo: string, change: string, step: number): Promise<string> => shipPost("/v1/ship/delivery/undo", { repo, change, step });
+export const deliveryYes = (repo: string, target: string, commit: string, confirm: string): Promise<string> => shipPost("/v1/ship/delivery/yes", { repo, target, commit, confirm });
+export const deliveryWrongCall = (repo: string, change: string): Promise<string> => shipPost("/v1/ship/delivery/wrong-call", { repo, change });
+export const getJourneys = (repo: string): Promise<JourneysState> => get<JourneysState>(`/v1/ship/journeys?repo=${encodeURIComponent(repo)}`);
+export const journeysPropose = (repo: string): Promise<string> => shipPost("/v1/ship/journeys/propose", { repo });
+export const journeysConfirm = (repo: string, id: string): Promise<string> => shipPost("/v1/ship/journeys/confirm", { repo, id });
+export const journeysRemove = (repo: string, id: string): Promise<string> => shipPost("/v1/ship/journeys/remove", { repo, id });
+export const journeysCheck = (repo: string): Promise<string> => shipPost("/v1/ship/journeys/check", { repo });
