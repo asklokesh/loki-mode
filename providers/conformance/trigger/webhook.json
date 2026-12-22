@@ -1,0 +1,26 @@
+{
+  "contract": "trigger",
+  "adapter": "webhook",
+  "title": "A signed web call",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Starts a line when a call signed with the Standard Webhooks headers comes from a sender the line names.",
+    "Keeps the body as data; nothing in it picks a line, a time or a sender."
+  ],
+  "cannot": [
+    {
+      "call": "next",
+      "why": "A web call has no due time; it comes when its sender sends it."
+    }
+  ],
+  "key_where": "Each sender is the name of a secret held where the Hub keeps its secrets; the file holds the name, never the value.",
+  "secret_names": [],
+  "mark": "stand-in",
+  "against": "a local stand-in sender that signs with the notice signer of loki-ts/src/util/notify.ts",
+  "checked_at": "2026-12-22T09:37:13Z",
+  "loki_version": "13.13.0",
+  "failed": [],
+  "removable": false,
+  "remove_instead": "A line names its trigger in its file; change the file."
+}

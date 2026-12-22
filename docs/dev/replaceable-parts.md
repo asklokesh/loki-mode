@@ -1,6 +1,6 @@
 # Replaceable parts
 
-Every outside system Loki talks to sits behind one small contract, so a team can swap the system without touching the rest of the product. The six kinds are code host, deploy, database, secrets, notices and model endpoints. `loki doctor --parts` lists every part with what it may do, what it cannot, where its key lives and its mark. `loki doctor --model <name or address>` says what a model endpoint can do.
+Every outside system Loki talks to sits behind one small contract, so a team can swap the system without touching the rest of the product. The seven kinds are code host, deploy, database, secrets, notices, model endpoints and trigger (when work starts by itself: a schedule or a signed web call, under `loki-ts/src/lines/`, result files in `providers/conformance/trigger/`). `loki doctor --parts` lists every part with what it may do, what it cannot, where its key lives and its mark. `loki doctor --model <name or address>` says what a model endpoint can do.
 
 ## Rules a part follows
 
