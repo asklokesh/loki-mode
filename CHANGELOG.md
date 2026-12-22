@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.10.0 - From goal to production: see the plan before it builds, and move a change across repositories as one
+
+### What is better
+- **The plan waits for you.** The goal page shows the plan before the build. Change a line, drop one with a reason, add one, or press Go. A waiting plan is listed in Needs you.
+- **A change across several repositories moves as one.** Deploys shows it as one card with its steps in order. Put it live, or take it back in reverse order. `loki deploy program` does the same from a terminal.
+- **A move is not lost.** It goes on when the page is closed or the Hub restarts, and the record says how far it got.
+- **A step on hold stops the rest and keeps what is live.** Accept it and go on, or take the change back.
+- **Deploy targets and databases can be swapped.** Kubernetes and Postgres are the open defaults. Hosted vendors are adapters behind the same contract.
+- **Secrets stay where you keep them.** A file, the system keychain, Kubernetes or your company's own command. Checks get test values only, the same ones before and after the change.
+- **A named approver can say yes from chat.** The record shows who said it, where and when.
+- **Text search works without extra tools.** One question reads every connected repository, and answers were ready in 23 ms or less on 1,000 made-up repositories.
+- **Every deploy, yes and take-back is in the trace of its work** and is counted once in Montrics.
+
+### Upgrading: what changes for you
+- A long goal started from the Hub or the queue waits up to 10 minutes for your Go, then builds. Set `LOKI_PLAN_WAIT` to another time, or to `go` to wait until you answer.
+- With `LOKI_E10_PROVE` on, a check whose run without the change was cut short now reads "not proved", with the reason. Before, it could read "proved".
+- Only the person named may say yes under that name.
+- When a step is held, earlier steps are no longer taken back by themselves.
+- One change can have one move at a time in each place.
+- Scripts: `POST /v1/ship/program` answers 202 with an id for a long move. Ask `GET /v1/ship/program/:id` for its end.
+- Kubernetes namespaces need `{environment}` in their name, and images need `{commit}`.
+- Repositories connected before this release are read again at the first question, which can take some seconds.
+
+### Not in this release
+- The deploy targets, databases and secret stores have run against stand-ins, not yet against a real cluster or a hosted account.
+- A move cut off by a machine that stops is not taken back by itself. The card offers both ways.
+- After a Hub restart the page follows a running move from its record, not step by step.
+- A repository that changes in two steps goes this way to preview only. For staging and production, move each step with `loki deploy to`.
+- A named approver who is held to one repository cannot say yes for it yet.
+- With `LOKI_PLAN_WAIT=go`, a waiting plan takes two presses: Go, then Continue.
+- Copies of a Postgres database are made only while nobody is connected to it.
+
 ## v13.9.2 - Stop, pause, resume and answer reach a run from the folder you started it in
 
 ### Fixed
