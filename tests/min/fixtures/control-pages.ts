@@ -21,6 +21,7 @@
 //   Hub fix release (written with them): F1 work.ts listWork counts a goal or a piece once and drops `distrusted` from the waitingOf call (hub fix needs). F2 answers.ts
 //   answerStands: the ten minutes dropped (hub fix needs). F3 work.ts appOf: the folder sent to everybody (hub fix needs). F4 issues.ts: ISSUE_ONLY or PULL_URL falls through to the
 //   idea (hub fix start). F5 WorkDetail.tsx: the delivery card drawn for an app (hub fix pages).
+//   F6 work.ts waitingOf: the sign-in line after the one of Loki's turn (hub fix needs). F7 FourLines.tsx: left_raw always drawn (hub fix pages).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -708,6 +709,11 @@ await leg("hub fix needs: items over all pages, the total and counts.needs are o
   h.db.$client.query("update run_answers set created_at = ?").run(new Date().toISOString());
   eq((await h.ask("POST", appCard.actions[1].path, appCard.actions[1].body)).status, 200, "seen");
   eq(await one(), before - 3, "after seen");
+  // a refused sign-in is a person's turn, and says which; a record that was edited still comes first
+  const { waitingOf } = await import(join(CP, "server/routes/work.ts"));
+  const refused = { verdict: "FAILED", pr: null, hasPr: false, outcome: { command: "claude auth login", ended: "finished", next: "Sign in", label: "FAILED" } };
+  ok(waitingOf(refused).waiting.why.startsWith("Your AI provider did not take the sign-in."), "a refused sign-in");
+  eq(waitingOf({ ...refused, verdict: "TAMPERED" }).waiting.on, "check", "an edited record comes first");
   // a person of the organisation is told the app's name and never a path of this machine
   h.db.$client.query("update runs set org_id = ? where run_id = 'e10-app'").run(tenancy.ownerOrg(h.db));
   const theirs = await h.ask("GET", "/v1/work", undefined, h.person("bo", "member"));
@@ -746,6 +752,9 @@ await leg("hub fix pages: a new app has a folder and no pull request, a pause na
   ok(held.includes("It asked for: a.example, b.example."), "the places of a pause");
   const marked = page({ trust: "not_trusted" });
   ok(text(marked).includes("Marked as not trusted") && !marked.includes("<dt>Next</dt>"), "untrusted work");
+  const { FourLines } = await view("FourLines.tsx");
+  const four = (left: string, left_raw: string | null): boolean => draw(FourLines, { lines: { ...lines, left, left_raw } }).includes("<details>");
+  eq([four("It was not shown.", "it was not shown"), four("It was not shown.", "no fail-then-pass test"), four("nothing", null)], [false, true, false], "the engine's own line only when it says more");
   const repos = (o: Record<string, unknown>): string => text(draw(Repos, { repos: [], tick: 0, onHandIn: () => undefined, loading: false, error: null, onRetry: () => undefined, ...o }));
   ok(repos({ loading: true }).includes("Reading the repositories") && !repos({ loading: true }).includes("No repository yet"), "loading");
   ok(repos({ error: "The Hub did not answer." }).includes("Try again") && !repos({ error: "x" }).includes("No repository yet"), "failed");

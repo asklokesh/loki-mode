@@ -226,6 +226,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .card.flush{padding:6px 8px}
 .card h2,.card h3{font-size:16px;font-weight:700}
 .page>.dwrap>h2,.page>.dwrap>h3{font-size:18px;font-weight:700;margin:34px 4px 0}
+.page>.dwrap>.card+.lede{margin-top:16px}
 .page>.dwrap>h2+.lede,.page>.dwrap>h3+.lede{margin:6px 4px 0}
 .card.lead{background:linear-gradient(135deg,var(--panel) 55%,var(--acbg))}
 .card .big{font:700 26px/1.1 var(--disp);letter-spacing:-.03em;font-variant-numeric:tabular-nums;margin-top:6px}
@@ -489,6 +490,7 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
   .side .nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));width:100%}
   .nav a{min-height:60px;justify-content:center;border-radius:0;font-size:10.5px;padding:6px 0}
   .nav a .n{right:auto;left:calc(50% + 6px);top:3px;padding:0 6px;line-height:16px}
+  .nav a:has(.n){z-index:1} /* the count reaches over the next entry, which paints its own ground when it is the open one */
   .grid2{grid-template-columns:minmax(0,1fr)}
   .tl{grid-template-columns:76px minmax(0,1fr) 62px 54px;gap:8px}
   .fact .v{font-size:28px}

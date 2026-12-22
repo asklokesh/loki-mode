@@ -124,6 +124,7 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (a.hasPr && a.pr === "merged") return { bucket: "delivered", waiting: null };
   if (a.hasPr && a.pr === "closed") return { bucket: "history", waiting: null };
   if (who === "you" && a.hasPr) return { bucket: "needs", waiting: { on: "review", why: a.pr ? "Review and merge the pull request." : "The Hub has not read its pull request from GitHub yet. Look at it there to see whether it still needs you." } };
+  if (a.outcome?.command === SIGN_IN_COMMAND) return { bucket: "needs", waiting: { on: "start_again", why: "Your AI provider did not take the sign-in. Sign in again or add credit, then start it again." } };
   if (who === "you") return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
   if (who === "loki") return { bucket: "needs", waiting: { on: "start_again", why: "Loki's turn. Start it again; it works on what is left." } };
   if (STOPPED_VERDICT.test(v) || a.outcome?.ended === "stopped") return { bucket: "history", waiting: null };
@@ -133,6 +134,8 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   return { bucket: "history", waiting: null };
 }
 
+/** The command the engine names when the AI provider refused the sign-in (hold_labels.ts nextOfRun): only a person can take it. */
+export const SIGN_IN_COMMAND = "claude auth login";
 /** One thing a goal waits for. kind question: asked in words (a part's question carries its run); approval: lines Loki proposes to drop; hold: a stop that needs a person elsewhere. */
 export interface GoalWait { id: string; kind: "question" | "approval" | "hold"; why: string; asked: string | null; run_id: string | null; lines: string[] }
 const goalText = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);

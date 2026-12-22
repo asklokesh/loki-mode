@@ -16,7 +16,7 @@ import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { GoalView } from "./programs.ts";
 import { repositories } from "./ship.ts";
-import { goalWaits, goalsSeenBy, listWork, ownerHere, ownView, pausedRuns, refusedRuns, type AppRef, type Odd } from "./work.ts";
+import { goalWaits, goalsSeenBy, listWork, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
 
 /** question: something only a person can say. approval: a yes. hold: Loki stopped and a person has to look or do something elsewhere. */
 export type NeedKind = "question" | "approval" | "hold";
@@ -85,7 +85,6 @@ export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard
 
 /** A person says they have seen what waits on them for this attempt (POST /v1/work/:id/ack). */
 export const seenAction = (work: string, run_id: string): NeedAction => ({ id: "seen", label: "Mark as seen", primary: false, method: "POST", path: `/v1/work/${encodeURIComponent(work)}/ack`, body: { run_id }, ask: [], confirm: null, instead: null });
-const SIGN_IN_COMMAND = "claude auth login";
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
 const runPath = (r: { source_id: string; run_id: string }): string => `/v1/runs/${encodeURIComponent(r.source_id)}/${encodeURIComponent(r.run_id)}`;
 /** The buttons for one need, by the case it is in. instead is set on every button this viewer cannot press: stop, retry and resume are the owner's on this machine (canAct),

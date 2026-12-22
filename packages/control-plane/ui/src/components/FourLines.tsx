@@ -7,7 +7,9 @@ const WHO: Record<Who, string> = { you: "You", loki: "Loki", nobody: "Nobody, it
 
 /** chip false: the label is already beside the title. compact: one line "Next: ..." with the label chip, for a row. Full: Done, Left, Who and Next as a list. */
 export function FourLines({ lines, compact = false, chip: withChip = true, noNext = false }: { lines: ResultLines; compact?: boolean; chip?: boolean; /** no advice for the next step (the work is marked as not trusted) */ noNext?: boolean }) {
-  const raw = lines.left_raw ?? null;
+  // the engine's own line is worth a fold only when it says something the plain sentence does not
+  const bare = (t: string): string => t.toLowerCase().replace(/[.\s]+/g, " ").trim();
+  const raw = lines.left_raw && bare(lines.left_raw) !== bare(lines.left) ? lines.left_raw : null;
   const chip = <span className={labelClass(lines.label)}>{labelText(lines.label)}</span>;
   if (compact) return <span className="fourlines compact">{chip} <span>Next: {lines.next}</span></span>;
   return (

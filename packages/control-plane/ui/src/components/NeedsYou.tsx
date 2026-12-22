@@ -151,7 +151,7 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
       <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></h3>
       {n.question && (n.run || goal) ? <div className="blk"><QuestionCard card={n.question} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></div>
         : n.items.length > 0 && n.run ? <Items n={n} onDone={finish} />
-        : n.lines && !n.odd ? <FourLines lines={n.lines} chip={false} />
+        : n.lines && !n.odd && !n.app ? <FourLines lines={n.lines} chip={false} />
         : <p className="plain">{n.why}</p>}
       {n.app ? <p className="plain"><strong>{n.app.name}</strong> {n.app.folder ? <span className="why" style={{ overflowWrap: "anywhere" }}>{n.app.folder}</span> : null}</p> : null}
       {n.odd?.kind === "paused" && n.run ? <PausedPlaces source={n.run.source_id} run={n.run.run_id} places={n.odd.places} /> : null}

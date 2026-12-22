@@ -4,7 +4,7 @@
 // timeline and what it is doing now; a paused one says so with its reason and Go on and Stop. Everything drawn comes from the run detail, its events and
 // stream, its checks, its result lines and the piece of work; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ackWork, continueRun, deleteRun, doAction, getDecisions, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, publishRun, stopRun, unackWork, type AppRef, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ackWork, continueRun, deleteRun, doAction, getDecisions, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, stopRun, unackWork, type AppRef, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, tabOf, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, holdCause, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { labelClass, labelText } from "../lib/pages";
@@ -20,6 +20,7 @@ import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
 import { useAct, useStartWatch, type StartWatch } from "../lib/data";
 import { pulse } from "../lib/pulse";
+import { useStarted } from "../lib/started";
 import { Steer } from "./Steer";
 import { Safety } from "./Safety";
 import { Loading, PartOfGoal, Said } from "./Shell";
@@ -43,6 +44,8 @@ const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s ===
 const GROUP_PAGE = 25, FILE_ROWS = 200;
 const num = (n: number | null | undefined): string => (typeof n === "number" ? n.toLocaleString("en-US") : "not recorded");
 
+/** How long a run started from this page may take to send its first events before the page says it is not there. */
+const JUST_STARTED_MS = 5 * 60_000;
 type Result = { lines: ResultLines | null; odd: Odd | null; actions: NeedAction[] };
 /** GET /v1/work/:id as the work page holds it; checking: the Hub is reading pull requests from GitHub, so the page reads it again. */
 interface WorkView { work: WorkItem; caps: WorkCaps | null; checking: boolean; /** a newer attempt was found when the person marked the older one as seen */ newer?: boolean; /** the work changed on the server: read it again */ onSeen?: (newer: boolean) => void }
@@ -62,6 +65,7 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
   const [dec, setDec] = useState<RunDecisions | null>(null);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
   const [again, setAgain] = useState(0); // an action was taken: read the run and its result again
+  const started = useStarted();
   const [result, setResult] = useState<Result | null | undefined>(undefined); // undefined: not read yet; null: this Hub does not serve the route
   useEffect(() => { setD(null); setErr(null); setEvents(null); setChecks(null); setWork(null); setDec(null); setPreviews([]); setResult(undefined); }, [source, run]);
   useEffect(() => {
@@ -125,7 +129,9 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
   }, [source, run, known, changeId, workView, tick]);
 
   const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
-  if (!r) return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <Loading what="this work" />}</div></section>;
+  // "Follow it" can be faster than the run's first events: a run started here moments ago is on its way, not missing.
+  const fresh = err !== null && err === missingSentence("run_not_found") && started?.run?.source_id === source && started.run.run_id === run && Date.now() - started.at < JUST_STARTED_MS;
+  if (!r) return <section className="detail"><div className="dwrap">{back}{err && !fresh ? <div className="err">{err}</div> : <Loading what={fresh ? "Loki has just started this. Its first steps show here in a moment." : "this work"} />}</div></section>;
   const base = workView ? (s: RunSection): string => href.work(workView.work.change_id ?? workView.work.id, s) : undefined;
   return <RunPage r={r} d={d} err={err} section={section} back={back} onGone={onGone} events={events} eventsCut={eventsCut} previews={previews} checks={checks} work={work} checking={workView?.checking ?? false} decisions={dec}
     result={result ?? null} resultKnown={result !== undefined} onChanged={() => setAgain((n) => n + 1)} caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
