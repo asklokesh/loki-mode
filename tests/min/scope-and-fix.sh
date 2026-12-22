@@ -2980,8 +2980,9 @@ if command -v go >/dev/null 2>&1; then
     rg_pkg
     [ "$(outcome)" = "VERIFIED" ] && ok "RECALL G3: a same-package Go test that reaches the changed scale() through the method Value() is the change's proof (VERIFIED)" || { bad "RECALL G3: outcome is '$(outcome)' ($notes)"; dump; }
     rg_pkg LOKI_E10_PROOF_GO_PKG=0
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "RECALL G4: LOKI_E10_PROOF_GO_PKG=0 gives G3 NOT_PROVEN" || { bad "RECALL G4: outcome is '$(outcome)'"; dump; }
-    has "RECALL G4: the receipt says the failing file reaches no changed symbol" "$notes" "not counted: no failing test names or reaches a symbol this change declares or modifies (calc_test.go)"
+    # 13.0 (#873): with the same-package reading off, the test still names nothing of the change, and it counts only by the changed lines it ran (measured, in one more run); the proof line says so.
+    [ "$(outcome)" = "VERIFIED" ] && ok "RECALL G4: LOKI_E10_PROOF_GO_PKG=0 leaves G3 VERIFIED, by the changed lines the test ran and not by a symbol it names" || { bad "RECALL G4: outcome is '$(outcome)'"; dump; }
+    case "$mp" in *"it names nothing of the change, and counts by the changed lines it ran: calc_test.go runs calc.go:"*) ok "RECALL G4: the proof line says it counts by the changed lines it ran ($mp)" ;; *) bad "RECALL G4: proof line '$mp'" ;; esac
     # G5 (bad, same-package seed): a wrong scale() plus an invented method Triple(); the same-package test names Add and Box (seeds the base has) and fails on the base by
     # assertion only for want of Triple. Neither seed reaches scale(), so the failure is not the change's proof: NOT PROVEN.
     side_leg make_recall_go_repo "fix the scaling in calc.go so a box of 2 has value 4" E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn n*2 + 1' E2E_STUB_SNIPPET=$'\treturn n * 3\n}\n\nfunc (b *Box) Triple() int {\n\treturn b.n * 3' E2E_STUB_TEST_FILE=calc_test.go E2E_STUB_TEST_APPEND=$'\nfunc TestTriple(t *testing.T) {\n\tif Add(1, 1) != 2 {\n\t\tt.Fatal("add")\n\t}\n\tif _, ok := any(&Box{n: 1}).(interface{ Triple() int }); !ok {\n\t\tt.Fatal("no Triple")\n\t}\n}'
