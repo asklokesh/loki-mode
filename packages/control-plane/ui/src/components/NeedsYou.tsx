@@ -1,20 +1,16 @@
-// Needs you as one page (#needs/answer, #959): every question, approval and hold that waits on the person signed in, each with its answer on it, so the
-// whole queue is cleared in one place. Messages in team chat and on tickets link here. New file: the list (WorkList.tsx) shows pieces of work of any
-// kind and opens them one at a time. What is waiting is the server's answer (GET /v1/needs); an answer goes where chat sends one.
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { actOnGoal, getNeeds, postDecision, resumeRun, stopRun, type Need, type NeedKind, type NeedsAnswer } from "../api";
-import { useAct } from "../lib/data";
+// Needs you, the one page for everything that waits on a person (#needs). What waits is the server's answer (GET /v1/needs) and its total is the one count;
+// nothing here is counted or worded by the browser. Each Need is a card: title, repository, the result in four lines (or the question, or the items to say
+// yes to) and the buttons the server said exist for this viewer (need.actions), run through doAction. An answer goes where chat sends one.
+import { useState } from "react";
+import { actOnGoal, doAction, postDecision, type Need, type NeedAction, type NeedsAnswer } from "../api";
+import { useAct, useNeeds } from "../lib/data";
 import { ago, safeHttpsHref } from "../lib/model";
 import { labelClass } from "../lib/pages";
-import { href } from "../lib/router";
+import { FourLines } from "./FourLines";
 import { firstSentence, QuestionCard } from "./QuestionCard";
 import { EmptyState, Loading, Said } from "./Shell";
 
-const GROUPS: { kind: NeedKind; title: string; word: string; cls: string }[] = [
-  { kind: "question", title: "Questions", word: "QUESTION", cls: labelClass("BLOCKED") },
-  { kind: "approval", title: "Approvals", word: "APPROVAL", cls: labelClass("TESTED") },
-  { kind: "hold", title: "On hold", word: "ON HOLD", cls: labelClass("NOT_PROVEN") },
-];
+const KIND_WORD: Record<Need["kind"], string> = { question: "NEEDS ANSWER", approval: "TESTED", hold: "NOT PROVEN" };
 const s = (n: number): string => (n === 1 ? "" : "s");
 /** Items of a finished run that wait for a yes. The same yes as "approve 1" in chat; a no is given on the work's own page, where the edit can be read. */
 function Items({ n, onDone }: { n: Need; onDone: () => void }) {
@@ -40,7 +36,6 @@ function Items({ n, onDone }: { n: Need; onDone: () => void }) {
         ))}
       </ul>
       <div className="btns">
-        <a className="btn" href={`${n.link}/open`}>Read the edits first</a>
         {left.length > 1 ? <button type="button" className="btn pri" disabled={busy} onClick={() => yes(left)}>Approve all {left.length}</button> : null}
       </div>
       <Said said={msg} />
@@ -69,31 +64,45 @@ function Drop({ n, onDone }: { n: Need; onDone: () => void }) {
   );
 }
 
-/** The hold Loki itself puts on a run when the watch pauses it (needs.ts): the reason is on the card, Go on and Stop use the calls the run page already has. */
-export const isWatchPause = (n: Need): boolean => n.kind === "hold" && n.title === "Loki paused this run" && n.run !== null;
-function Paused({ n, onDone }: { n: Need; onDone: () => void }) {
+/** A button is drawn only for an action the server listed. One that needs words (ask) or a sentence first (confirm) opens its small form; one the viewer cannot do here
+ *  shows the server's sentence in place of the button. */
+function ActionButtons({ actions, onDone }: { actions: readonly NeedAction[]; onDone: () => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [asked, setAsked] = useState<Record<string, string>>({});
   const { busy, said: msg, act } = useAct(onDone);
-  const run = n.run!;
-  const goOn = (): void => void act(async () => {
-    const r = await resumeRun(run.source_id, run.run_id);
-    if (!r.ok) throw new Error(r.error ?? "The run could not be continued. Try again, or open its page.");
-    return "Going on. The run continues from where it paused.";
-  });
-  const stop = (): void => void act(async () => { await stopRun(run.source_id, run.run_id); return "Stopped."; });
+  const go = (a: NeedAction): void => void act(() => doAction(a, asked)).then((ok) => { if (ok) setOpen(null); });
+  const cur = actions.find((a) => a.id === open) ?? null;
+  const ready = (a: NeedAction): boolean => a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
   return (
     <>
       <div className="btns">
-        <button type="button" className="btn pri" disabled={busy} onClick={goOn}>Go on</button>
-        <button type="button" className="btn" disabled={busy} onClick={stop}>Stop</button>
+        {actions.map((a) => {
+          if (a.instead) return <p key={a.id} className="note">{a.instead}</p>;
+          if (a.method === "LINK") {
+            const ext = /^https?:/i.test(a.path), h = ext ? safeHttpsHref(a.path) : a.path;
+            return h ? <a key={a.id} className={a.primary ? "btn pri" : "btn"} href={h} {...(ext ? { target: "_blank", rel: "noopener noreferrer" } : {})}>{a.label}</a> : null;
+          }
+          const form = a.ask.length > 0 || a.confirm;
+          return <button key={a.id} type="button" className={a.primary ? "btn pri" : "btn"} disabled={busy} aria-expanded={form ? open === a.id : undefined} onClick={() => (form ? setOpen(open === a.id ? null : a.id) : go(a))}>{a.label}</button>;
+        })}
       </div>
+      {cur ? (
+        <form className="blk" onSubmit={(e) => { e.preventDefault(); if (ready(cur)) go(cur); }}>
+          {cur.confirm ? <p className="plain">{cur.confirm}</p> : null}
+          {cur.ask.map((f) => (
+            <label key={f.name} className="fld">{f.label}
+              <input type="text" value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />
+            </label>
+          ))}
+          <div className="btns"><button type="submit" className="btn pri" disabled={busy || !ready(cur)}>{cur.label}</button><button type="button" className="btn" onClick={() => setOpen(null)}>Cancel</button></div>
+        </form>
+      ) : null}
       <Said said={msg} />
     </>
   );
 }
 
 function Card({ n, onDone }: { n: Need; onDone: () => void }) {
-  const g = GROUPS.find((x) => x.kind === n.kind)!;
-  const pr = n.kind === "approval" && n.items.length === 0 ? safeHttpsHref(n.pr_url) : null;
   const goal = n.goal;
   // a goal's own question goes into the goal's record, as an answer in chat or `loki answer` does; its run is never started again by hand
   const sendTo = goal ? async (answer: string | { decide: true }) => {
@@ -101,38 +110,40 @@ function Card({ n, onDone }: { n: Need; onDone: () => void }) {
     const r = await actOnGoal(goal.program_id, goal.run_id ? "answer" : "steer", goal.repo, body);
     return { t: `Answer sent. ${r.applies ?? ""}`.trim(), bad: false };
   } : undefined;
+  const word = n.lines?.label ?? KIND_WORD[n.kind];
   return (
     <article className="card" aria-label={firstSentence(n.title, 120)}>
-      <div className="ihead"><span className={g.cls}>{g.word}</span><span className="sub">{[n.repo, n.at ? ago(n.at) : null].filter(Boolean).join(" · ")}</span></div>
+      <div className="ihead"><span className={labelClass(word)}>{word}</span><span className="sub">{[n.repo, n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
       <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{firstSentence(n.title, 160)}</a></h3>
-      <p className="plain">{n.why}</p>
-      {n.question && (n.run || goal) ? <div className="blk"><QuestionCard card={n.question} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={onDone} /></div> : null}
-      {n.items.length > 0 && n.run ? <Items n={n} onDone={onDone} /> : null}
+      {n.question && (n.run || goal) ? <div className="blk"><QuestionCard card={n.question} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={onDone} /></div>
+        : n.items.length > 0 && n.run ? <Items n={n} onDone={onDone} />
+        : n.lines ? <FourLines lines={n.lines} compact />
+        : <p className="plain">{n.why}</p>}
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={onDone} /> : null}
-      {pr ? <div className="btns"><a className="btn pri" href={pr} target="_blank" rel="noopener noreferrer">Review it on GitHub</a><a className="btn" href={n.link}>What was proven</a></div> : null}
-      {n.kind === "approval" && !pr && n.items.length === 0 && !goal ? <div className="btns"><a className="btn pri" href={n.link}>Open its page</a></div> : null}
-      {isWatchPause(n) ? <Paused n={n} onDone={onDone} /> : null}
-      {n.kind === "hold" ? <div className="btns"><a className="btn" href={n.link}>{isWatchPause(n) ? "See what it reached" : "See what holds it"}</a></div> : null}
+      {n.actions.length > 0 ? <ActionButtons actions={n.actions} onDone={onDone} /> : null}
     </article>
   );
 }
 
 export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void }
-/** The page, pure in its props. */
+/** The page, pure in its props. The count is a.total, the server's. */
 export function NeedsView({ a, error, loading, onRetry, onDone, onMore }: NeedsViewProps) {
-  const all = <a className="btn" href={href.view("all")}>See all work</a>;
+  const [oddOpen, setOddOpen] = useState(false);
+  const odd = a?.odd ?? [];
   let body: React.ReactNode;
   if (!a) body = error ? <div className="err" role="alert">{error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading what waits on you" />;
-  else if (!a.can.answer) body = <EmptyState say={a.others ? `Your role reads work and does not answer for it. ${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} for people who may.` : "Your role reads work and does not answer for it. Nothing waits for anyone now."} next={all} />;
-  else if (a.items.length === 0) body = <EmptyState say="Nothing is waiting on you." next={all} />;
-  else body = GROUPS.map((g) => {
-    const mine = a.items.filter((n) => n.kind === g.kind);
-    if (mine.length === 0) return null;
-    return <Fragment key={g.kind}><h2>{g.title} <span className="sub">{mine.length}</span></h2>{mine.map((n) => <Card key={`${n.id} ${n.goal?.repo ?? ""}`} n={n} onDone={onDone} />)}</Fragment>;
-  });
+  else if (!a.can.answer) body = <EmptyState say={`${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.`} next={<a className="btn" href="#work">See the work</a>} />;
+  else if (a.items.length === 0) body = <EmptyState say="Nothing is waiting on you." next={<a className="btn pri" href="#settings/start">Start something</a>} />;
+  else body = a.items.map((n) => <Card key={`${n.id} ${n.goal?.repo ?? ""}`} n={n} onDone={onDone} />);
   return (
     <section className="page"><div className="dwrap narrow">
-      {a?.can.answer && a.items.length > 0 ? <p className="lede">{a.items.length} thing{s(a.items.length)} wait{a.items.length === 1 ? "s" : ""} on you{a.next_cursor ? ", and more below" : ""}. An answer here reaches the run the same way as one given in chat.</p> : null}
+      {a?.can.answer && a.total > 0 ? <p className="lede">{a.total} thing{s(a.total)} wait{a.total === 1 ? "s" : ""} on you.</p> : null}
+      {odd.length > 0 ? (
+        <>
+          <p className="note"><button type="button" className="attempts" style={{ margin: 0 }} aria-expanded={oddOpen} onClick={() => setOddOpen(!oddOpen)}>Something odd: {odd.length}</button></p>
+          {oddOpen ? odd.map((n) => <Card key={`odd ${n.id}`} n={n} onDone={onDone} />) : null}
+        </>
+      ) : null}
       {a && error ? <div className="err" role="alert">Could not refresh: {error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : null}
       {body}
       {a?.next_cursor && onMore ? <button type="button" className="more" disabled={loading} onClick={onMore}>{loading ? "Loading" : "Show more"}</button> : null}
@@ -141,31 +152,9 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore }: NeedsV
 }
 
 /** Loads the queue, and again whenever a run changes. A card that was answered stays with what was said until the server no longer lists it. */
-export function NeedsYou({ tick }: { tick: unknown }) {
-  const [a, setA] = useState<NeedsAnswer | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [again, setAgain] = useState(0);
-  const turn = useRef(0);
-  useEffect(() => {
-    const my = ++turn.current;
-    setLoading(true);
-    getNeeds().then((x) => {
-      if (my !== turn.current) return;
-      setA(x);
-      setError(null);
-    }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
-  }, [tick, again]);
-  const retry = useCallback((): void => setAgain((n) => n + 1), []);
+export function NeedsYou({ tick }: { tick: string }) {
+  const { a, error, loading, retry, more } = useNeeds(tick);
   // what was said stays readable for a moment before the card goes
-  const done = useCallback((): void => { setTimeout(retry, 4000); }, [retry]);
-  const more = (): void => {
-    const my = turn.current;
-    setLoading(true);
-    getNeeds(a?.next_cursor ?? null).then((x) => {
-      if (my !== turn.current) return;
-      setA((had) => (had ? { ...x, items: [...had.items, ...x.items.filter((i) => !had.items.some((o) => o.id === i.id))] } : x));
-    }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
-  };
+  const done = (): void => { setTimeout(retry, 4000); };
   return <NeedsView a={a} error={error} loading={loading} onRetry={retry} onDone={done} onMore={more} />;
 }
