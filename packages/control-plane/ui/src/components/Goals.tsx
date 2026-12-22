@@ -4,7 +4,7 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { authToken, failIfNotOk, getPrState, getRunDetail, HttpError, startRun, STEER_MAX, steerLength, type PrStates, type QuestionCard as Card } from "../api";
+import { actOnGoal, getPrState, getRunDetail, HttpError, startRun, STEER_MAX, steerLength, type PrStates, type QuestionCard as Card } from "../api";
 import { useStartWatch } from "../lib/data";
 import { duration } from "../lib/model";
 import { hubGet, labelClass, labelText, usd } from "../lib/pages";
@@ -289,13 +289,7 @@ function Waiting({ g, onActed, onAnswered }: { g: Goal } & Pick<Acts, "onActed" 
   );
 }
 
-/** An action on a goal. repo names its folder, because the same goal may be open in two. The answer's own sentence says when Loki reads it. */
-async function post(g: Goal, verb: "steer" | "answer" | "stop", body: object): Promise<{ applies?: string; effect?: string }> {
-  const t = authToken();
-  const res = await fetch(`${(globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? ""}/v1/programs/${encodeURIComponent(g.program_id)}/${verb}`, { method: "POST", headers: { "content-type": "application/json", ...(t ? { authorization: `Bearer ${t}` } : {}) }, body: JSON.stringify({ ...body, repo: g.repo }) });
-  await failIfNotOk(res);
-  return (await res.json().catch(() => ({}))) as { applies?: string; effect?: string };
-}
+const post = (g: Goal, verb: "steer" | "answer" | "stop", body: object): ReturnType<typeof actOnGoal> => actOnGoal(g.program_id, verb, g.repo, body);
 
 /** What a person did, for the loader: stopped it, set it going again (null: that start was refused), answered a question, or anything else worth reading again for. */
 interface Acts { onStopped?: (g: Goal) => void; onContinued?: (g: Goal, going: boolean) => void; onAnswered?: (g: Goal, run: string, text: string) => void; onActed?: () => void }

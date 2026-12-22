@@ -111,7 +111,7 @@ function decisionsOf(sql: Database, source: string, run: string, receipt: string
   return rows.map((r) => ({ id: r.id, item_id: r.item_id, item_kind: r.item_kind, item_file: r.item_file, decision: r.decision, note: r.note, by: r.actor, at: r.created_at, receipt_sha256: r.receipt_sha256, stale: r.receipt_sha256 !== receipt }));
 }
 /** The latest decision per holding item on the current receipt, and whether every holding item is decided fair. No items never reads as all fair. */
-function itemState(sql: Database, v: RunView) {
+export function itemState(sql: Database, v: RunView) {
   const latest = new Map<string, DecisionRow>();
   if (v.receipt) for (const r of sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? order by id asc").all(v.source, v.run, v.receipt) as DecisionRow[]) latest.set(r.item_id, r);
   const items = v.items.map((i) => { const r = latest.get(i.id); return { ...i, decision: (r?.decision ?? null) as Decision | null, decided_by: r?.actor ?? null, decided_at: r?.created_at ?? null, note: r?.note ?? null }; });

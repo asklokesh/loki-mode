@@ -14,6 +14,7 @@ import { labelWords } from "../engine10/output.ts";
 import { currentLabel } from "../engine10/types.ts";
 import { STOP_BOUND_S, type StopOrder } from "../util/run_control.ts";
 import { redactSecrets } from "../util/redact.ts";
+import { NEEDS_PAGE } from "../../../packages/control-plane/src/shipper/discover.ts";
 
 export type Place = "chat" | "tracker";
 interface Item { id: string; plain: string }
@@ -200,7 +201,7 @@ export class Entry {
     if (d.question && d.blocked_question) {
       t.waiting = { for: "answer", choices: d.question.choices, decidable: d.question.decidable };
       this.keep();
-      await say([`Loki needs a decision: ${plain(d.question.summary)}`, ...d.question.choices.map((c, i) => `${i + 1}. ${plain(c)}`), `Reply here with ${d.question.choices.length ? "a number or " : ""}your own words${d.question.decidable ? ", or say decide and Loki picks the safest" : ""}.`].join("\n"));
+      await say([`Loki needs a decision: ${plain(d.question.summary)}`, ...d.question.choices.map((c, i) => `${i + 1}. ${plain(c)}`), `Reply here with ${d.question.choices.length ? "a number or " : ""}your own words${d.question.decidable ? ", or say decide and Loki picks the safest" : ""}.`, this.waiting()].join("\n"));
       return;
     }
     const held = await this.call("GET", `/v1/runs/${t.source}/${t.run}/decisions`), items = held?.status === 200 && held.body["decidable"] === true ? (held.body["items"] as { id: string; plain: string; decision: string | null }[]).filter((i) => i.decision !== "fair").map((i) => ({ id: i.id, plain: plain(i.plain) })) : [];
@@ -208,7 +209,7 @@ export class Entry {
     t.over = items.length === 0;
     this.keep();
     const end = `${plain(labelWords(currentLabel(d.display_label ?? "It has ended")))}${d.pr_url ? `: ${d.pr_url}` : ""}\nThe record: ${this.link(t)}`;
-    await say(items.length ? `${end}\nA person has to say yes to:\n${numbered(items)}\nSay approve all, or approve and the numbers.` : end);
+    await say(items.length ? `${end}\nA person has to say yes to:\n${numbered(items)}\nSay approve all, or approve and the numbers.\n${this.waiting()}` : end);
   }
   /** What waited for a yes and got it on the Hub's own page is not asked for here any longer. */
   private async approvedElsewhere(t: Talk, items: readonly Item[]): Promise<void> {
@@ -221,6 +222,8 @@ export class Entry {
     this.keep();
     await this.o.say(t.place, t.thread, left.length ? `Some of it was approved on the Hub. Still open:\n${numbered(left)}` : "Everything that held it was approved on the Hub.");
   }
+  /** Said with every message that needs a person, so one page clears everything that waits (#959). */
+  private waiting(): string { return `Everything waiting for you: ${this.o.page}/${NEEDS_PAGE}`; }
   private link(t: Talk): string { return `${this.o.page}/#/runs/${t.source}/${t.run}`; }
 }
 const numbered = (items: readonly Item[]): string => items.map((i, n) => `${n + 1}. ${i.plain}`).join("\n");

@@ -14,6 +14,7 @@ import { Goals } from "./components/Goals";
 import { VerifySetup } from "./components/VerifySetup";
 import { Repo } from "./components/Repo";
 import { Runners } from "./components/Runners";
+import { NeedsYou } from "./components/NeedsYou";
 import { GetStarted } from "./components/GetStarted";
 import { getService } from "./api";
 import { useData, readGoals, useGoals, usePrState, useRedChecks, useRepoKnown, useTableLabels, useTenancy, useTheme, useWork } from "./lib/data";
@@ -112,6 +113,7 @@ export function App() {
   else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="body"><Repo key={route.repo} name={route.repo ?? ""} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
   else if (hub === "runners") main = <div className="body"><Runners tick={d.tick} /></div>;
+  else if (hub === "needs") main = <div className="body"><NeedsYou tick={tick} /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} /></div>;

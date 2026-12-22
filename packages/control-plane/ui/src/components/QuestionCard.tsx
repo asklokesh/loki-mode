@@ -1,6 +1,6 @@
 // #746: a BLOCKED run's question in plain words: the summary, one button per offered answer, Let Loki decide, a typed answer, and the full text under
 // Details. Drawn in the Hub's lead card style (verdict line, plain sentence, pill buttons). Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { postAnswer, resumeRun, type PlainHold, type QuestionCard as Card } from "../api";
 
 /** The first sentence of a line, cut at a word (never mid-word). Mirrors loki-ts/src/util/term_width.ts firstSentence for a server that sends no card. */
@@ -31,7 +31,17 @@ export function sentLine(r: { ok: boolean; status: number }, runId: string, deci
   return { t: `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500 };
 }
 
-export function QuestionCard({ card, source, run }: { card: Card; source: string; run: string }) {
+/** What is sent and what is said once it is: a run's question goes to the run, and the run starts again (the route chat answers on too). */
+type Send = (answer: string | { decide: true }) => Promise<{ t: string; bad: boolean }>;
+const answerRun = (source: string, run: string): Send => async (answer) => {
+  const { queued } = await postAnswer(source, run, answer);
+  if (queued === true) return { t: "Answer sent. The runner that has this work goes on with it.", bad: false };
+  if (queued) throw new Error(`The answer was not taken: ${queued}`);
+  return sentLine(await resumeRun(source, run), run, typeof answer !== "string"); // the answer file is stored; a second send would leave a new one behind after the run read this one
+};
+/** sendTo: where the answer goes when the question is not a run's own (a goal's, NeedsYou.tsx). onSent: it was taken. */
+export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card; source: string; run: string; sendTo?: Send; onSent?: () => void }) {
+  const field = useId();
   const [text, setText] = useState("");
   const [own, setOwn] = useState(card.choices.length === 0);
   const [busy, setBusy] = useState(false);
@@ -43,9 +53,10 @@ export function QuestionCard({ card, source, run }: { card: Card; source: string
   const send = async (answer: string | { decide: true }): Promise<void> => {
     setBusy(true);
     try {
-      await postAnswer(source, run, answer);
-      setSent(true); // the answer file is stored; a second send would leave a new one behind after the run read this one
-      setMsg(sentLine(await resumeRun(source, run), run, typeof answer !== "string"));
+      const said = await (sendTo ?? answerRun(source, run))(answer);
+      setSent(true);
+      setMsg(said);
+      onSent?.();
     } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); }
   };
   const off = busy || sent;
@@ -62,8 +73,8 @@ export function QuestionCard({ card, source, run }: { card: Card; source: string
       {card.decidable ? <p className="qhelp">Loki picks the safest option from the issue and the project, and tells you what it chose.</p> : null}
       {own ? (
         <>
-          <label className="f" htmlFor="answer">Your answer</label>
-          <textarea id="answer" className="inp" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" />
+          <label className="f" htmlFor={field}>Your answer</label>
+          <textarea id={field} className="inp" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" />
           <div className="btns"><button className="btn pri" disabled={off || !text.trim()} onClick={() => void send(text.trim())}>Send the answer</button></div>
         </>
       ) : <button className="linkish" disabled={off} onClick={() => setOwn(true)}>Write your own answer</button>}

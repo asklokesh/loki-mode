@@ -7,8 +7,9 @@
 // Plants for these legs (written with them, to be run with the suites after the release; expected red leg in brackets):
 //   X1 proof_page.ts publicText: drop MACHINE_PATH (925 redaction). X2 labelOf: return VERIFIED when only the lines hold (925 label).
 //   R1 lib/detail.ts roundsOf: read a group's sample into sent_back (949 rounds). R2 isBlindCheck returns false (949 rounds). R3 a cost with no price counted as 0 (949 rounds).
+//   N1 needs.ts: the viewer check dropped (959 role). N2 the open items not filtered by decision (959 queue). N3 runner_entry.ts: waiting() left out of one message (959 messages).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!;
 mkdirSync(process.argv[3]!, { recursive: true });
@@ -199,6 +200,95 @@ await leg("949: an older run with one round says so; a run whose events name no 
   const { RunPage } = await view("WorkDetail.tsx");
   const d = finished();
   ok(!text(draw(RunPage, { r: d, d, err: null, section: "rounds", back: null, onGone: () => undefined, events: null })).includes("Rounds"), "a tab with nothing in it");
+});
+
+// ---- #959: what waits on a person ----
+await leg("959 queue: one list holds every question, approval and hold of the caller's organisation, with the question itself; answering and approving go the way chat's do and take it off", async () => {
+  const h = hub();
+  const start = { task_source: "text", origin_repo: "acme/shop" };
+  const intake = (title: string) => ({ type: "stage.completed", stage: "intake", data: { title } });
+  await h.ship("src-a", "e10-q1", [{ type: "run.started", data: start }, intake("Export the invoices"), { type: "stage.completed", stage: "implement", data: { exit: "spec_conflict", spec_conflict_reason: "The request names two formats.", spec_conflict_question: { summary: "Which format should the export use?", choices: ["CSV", "PDF"], details: "The request names two formats.", source: "model", decidable: true } } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", not_proven: [] } }]);
+  await h.ship("src-a", "e10-t1", [{ type: "run.started", data: start }, intake("Round the totals"), { type: "run.completed", data: { verdict: "FAILED", not_proven: [] } }, { type: "outcome", data: { ended: "failed", command: "loki start", next: "Name a test command, then start it again." } }]);
+  const a = (await h.ask("GET", "/v1/needs")).json;
+  const q = a.items.find((n: any) => n.run?.run_id === "e10-q1");
+  eq([q?.kind, q?.title, q?.question?.summary, q?.question?.choices, q?.link], ["question", "Export the invoices", "Which format should the export use?", ["CSV", "PDF"], `#work/e10-q1`], "the question itself");
+  const held = a.items.find((n: any) => n.run?.run_id === "e10-t1");
+  eq([held?.kind, held?.why], ["hold", "Name a test command, then start it again."], "a hold with its next step");
+  eq((await h.ask("POST", "/v1/runs/src-a/e10-q1/answer", { answer: "CSV" })).status, 200, "the route chat answers on");
+  // a finished run that reads TESTED: one edited test waits for a yes, as chat lists it
+  const tested = JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/display-label-run.json"), "utf8")).events as { type: string; stage: string | null; data: any }[];
+  const np = tested.find((e) => e.type === "stage.completed" && e.stage === "seal")!.data.not_proven;
+  const events = [{ type: "run.started", data: start }, ...tested, { type: "run.completed", data: { verdict: "NOT_PROVEN", not_proven: np } }];
+  for (const e of events) if (e.type === "receipt.sealed") (e.data as any).receipt_sha256 = "ab".repeat(32);
+  await h.ship("src-a", "e10-y1", events as never);
+  const waits = async () => (await h.ask("GET", "/v1/needs")).json.items.find((n: any) => n.run?.run_id === "e10-y1");
+  const yes = await waits();
+  eq([yes?.kind, yes?.why, yes?.items.length], ["approval", "One thing needs a yes from a person before it can be merged.", 1], "an approval");
+  eq((await h.ask("POST", "/v1/runs/src-a/e10-y1/decisions", { item: yes.items[0].id, decision: "fair" })).status, 200, "the route chat approves on");
+  const after = await waits();
+  eq([after.items, after.why], [[], "Everything that held it is approved. Review the pull request, then merge it."], "it no longer asks for that yes");
+  h.close();
+});
+await leg("959 role: a viewer is shown no question to answer and told how much waits for others; a member of another organisation sees none of it", async () => {
+  const h = hub();
+  await h.ship("src-a", "e10-q1", [{ type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", not_proven: [] } }]);
+  const viewer = (await h.ask("GET", "/v1/needs", undefined, h.person("vic", "viewer"))).json;
+  eq([viewer.items, viewer.can, viewer.others], [[], { answer: false }, 1], "a viewer");
+  eq((await h.ask("GET", "/v1/needs", undefined, h.person("mia", "member"))).json.items.length, 1, "a member may answer");
+  tenancy.createOrg(h.db, { id: "beta" });
+  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], total: 0, next_cursor: null, can: { answer: true }, others: 0 }, "another organisation");
+  h.close();
+});
+const goalRow = (o: Record<string, unknown> = {}): any => ({ program_id: "1a2b3c4d5e6f7a8b", goal: "Add an invoice export.", repo: "shop", origin: "acme/shop", bucket: "needs", state: "waiting", questions: [], waiting_for: null, ...o });
+await leg("959: a goal gives one entry for each question, each line Loki proposes to leave out and what holds it; a held deploy is one too", async () => {
+  const { needsOfDeploys, needsOfGoal } = await import(join(CP, "server/routes/needs.ts"));
+  const asks = needsOfGoal(goalRow({ questions: [{ part: "p1", run_id: "e10-g1", question: "Which tax rate applies?" }], ledger: { lines: [{ id: "L2", text: "The export has a PDF", state: "open", proposed_drop: "no PDF library is allowed" }], asks: { open: [{ id: "Q1", kind: "drop", text: "drop L2" }, { id: "Q2", kind: "question", text: "Who may export?" }] } } }), () => null);
+  eq(asks.map((n: any) => [n.kind, n.question?.summary ?? n.why]), [["question", "Which tax rate applies?"], ["approval", "Loki proposes to leave a line out: The export has a PDF. Its reason: No PDF library is allowed."], ["question", "Who may export?"]], "three asks");
+  eq(needsOfGoal(goalRow({ waiting_for: { reason: "login" } }), () => null).map((n: any) => [n.kind, n.why]), [["hold", "Sign in to your AI provider again, then it goes on."]], "a hold");
+  const line = { v: 1, id: "ship-1", kind: "deploy", at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "c", by: "ana", trusted: true, data: { end: "held", now: { commit: "c", state: "held", healthy: true, url: null }, decision: { action: "hold", reason: "the error count could not be read" } } };
+  eq(needsOfDeploys("acme/shop", [line]).map((n: any) => [n.kind, n.title, n.why]), [["hold", "web in production", "A build is there and nobody has accepted it. The error count could not be read."]], "a held deploy");
+});
+await leg("959: the page draws one question, one approval and one hold in plain words, each with its answer on it; empty, failed, loading and not-allowed each have a sentence and a next step", async () => {
+  const { NeedsView } = await view("NeedsYou.tsx");
+  const base = { repo: "acme/shop", at: null, run: { source_id: "s", run_id: "r" }, question: null, items: [], pr_url: null, goal: null };
+  const items = [
+    { ...base, id: "1", kind: "question", title: "Export the invoices", why: "The run stopped on a question that only a person can answer.", link: "#work/a", question: { summary: "Which format should the export use?", choices: ["CSV", "PDF"], details: "Which format should the export use?", source: "model", decidable: true } },
+    { ...base, id: "2", kind: "approval", title: "Round the totals", why: "2 things need a yes from a person before it can be merged.", link: "#work/b", items: [{ id: "i1", plain: "A test was edited", file: "tests/a.test.ts" }, { id: "i2", plain: "A snapshot changed", file: null }] },
+    { ...base, id: "3", kind: "hold", title: "Keep the search text", why: "The run left items that need a decision.", link: "#work/c" },
+  ];
+  const on = { error: null, loading: false, onRetry: () => undefined, onDone: () => undefined };
+  const html = draw(NeedsView, { ...on, a: { items, total: 3, next_cursor: null, can: { answer: true }, others: 0 } });
+  const t = text(html);
+  for (const w of ["3 things wait on you.", "Questions 1", "Which format should the export use? CSV PDF Let Loki decide", "Approvals 1", "A test was edited tests/a.test.ts Approve", "Read the edits first Approve all 2", "On hold 1", "Keep the search text The run left items that need a decision. See what holds it"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  ok(html.includes('href="#work/b/open"') && !/r&quot;|e10-/.test(html), "links, and no run id in the words");
+  const say = (props: Record<string, unknown>): string => text(draw(NeedsView, { ...on, ...props }));
+  eq([say({ a: { items: [], total: 0, next_cursor: null, can: { answer: true }, others: 0 } }), say({ a: { items: [], total: 0, next_cursor: null, can: { answer: false }, others: 2 } }), say({ a: null, error: "The Hub did not answer." }), say({ a: null })],
+    ["Nothing is waiting on you. See all work", "Your role reads work and does not answer for it. 2 things wait for people who may. See all work", "The Hub did not answer. Try again", "Reading what waits on you"], "the four states");
+});
+await leg("959 messages: every chat and ticket message that needs a person links to the page, one that needs nobody does not, and with no Hub there is no link", async () => {
+  const { Entry } = await import(join(LK, "features/runner_entry.ts"));
+  const said: string[] = [];
+  const answers: Record<string, unknown> = {
+    "/v1/queue/items/i1": { view: { run_id: "e10-q1", source_id: "src-a" }, item: {} },
+    "/v1/runs/src-a/e10-q1": { ended_at: "t1", blocked_question: "x", question: { summary: "Which format?", choices: ["CSV"], decidable: true } },
+  };
+  const hubCall = { url: "https://hub.example", call: async (method: string, path: string) => (method === "POST" ? { status: 201, body: { item: { id: "i1" } } } : { status: 200, body: answers[path] ?? {} }) };
+  const e = new Entry({ from: "chat", hub: hubCall, page: "https://hub.example", places: new Map([["C1", "acme/shop"]]), people: () => new Set(["U1"]), approvers: new Set(["U1"]), file: join(T, "talks.json"), say: async (_p: string, _t: string, x: string) => { said.push(x); } });
+  await e.heard("C1", "t1", "U1", "export the invoices as a file", true);
+  await e.look();
+  await e.look();
+  const page = "https://hub.example/#needs/answer";
+  ok(said.at(-1)!.includes("Loki needs a decision: Which format?") && said.at(-1)!.includes(page), `the question: ${said.at(-1)}`);
+  ok(!said[0]!.includes(page) && !said[1]!.includes(page), "a message that needs nobody");
+  answers["/v1/runs/src-a/e10-q1"] = { ended_at: "t2", display_label: "TESTED" };
+  answers["/v1/runs/src-a/e10-q1/decisions"] = { decidable: true, items: [{ id: "a", plain: "A test was edited", decision: null }] };
+  await e.look();
+  ok(said.at(-1)!.includes("A person has to say yes to:") && said.at(-1)!.includes(page), `the approval: ${said.at(-1)}`);
+  const { commentText } = await import(join(LK, "integrations/writeback.ts"));
+  const ticket = (o: Record<string, unknown>): boolean => commentText({ verdict: "VERIFIED", prUrl: null, receiptSha256: null, task: "x", needsUrl: page, ...o }).includes(page);
+  eq([ticket({ phase: "blocked" }), ticket({ phase: "failed" }), ticket({ verdict: "NOT_PROVEN" }), ticket({ prUrl: "https://x/pull/1" }), ticket({}), ticket({ phase: "started" })], [true, true, true, true, false, false], "a ticket comment");
+  const { needsYouLink } = await import(join(CP, "shipper/discover.ts"));
+  eq([await needsYouLink({ LOKI_CONTROL_PUBLIC_URL: "https://hub.example/" }), await needsYouLink({ HOME }), await needsYouLink({ LOKI_CONTROL: "0", LOKI_CONTROL_PUBLIC_URL: "https://hub.example" })], [page, null, null], "the address");
 });
 
 console.log(out.join("\n"));

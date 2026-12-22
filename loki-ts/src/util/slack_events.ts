@@ -4,15 +4,17 @@ import { createHmac } from "node:crypto";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 export type SlackEvent = "pr_opened" | "blocked" | "finished" | "budget" | "stuck";
 /** result: the run's result, on pr_opened, blocked and finished; the message is then notifyText and nothing else. The other fields belong to the two alarms. */
-export interface SlackFields { result?: RunResult; repo?: string; issue?: string; cost?: string; cap?: string; summary?: string; stage?: string; lastEventAt?: string; action?: string }
+export interface SlackFields { result?: RunResult; repo?: string; issue?: string; /** the Hub page where what waits for a person is answered; set by notifyEvent */ needs?: string; cost?: string; cap?: string; summary?: string; stage?: string; lastEventAt?: string; action?: string }
 const COLORS: Record<SlackEvent, string> = { finished: "#36a64f", budget: "#ff9800", pr_opened: "#2eb886", blocked: "#ff9800", stuck: "#ff9800" };
 
+/** True for a result a person has something to do about: a question, a label below VERIFIED, or a pull request to review. */
+const needsPerson = (event: SlackEvent, f: SlackFields): boolean => !!f.result && (event === "blocked" || !!f.result.pr_url || labelOf(f.result.label).state !== "success");
 /** A result as one message: what it was about, the label, the four lines and the pull request. */
 export function notifyText(r: RunResult, about = ""): string {
   return [`Loki ${about ? `on ${about}` : `run ${r.run_id}`}: ${labelOf(r.label).words}`, ...fourLines(r).map(([name, text]) => `${name}: ${text}`), ...(r.pr_url ? [r.pr_url] : [])].join("\n");
 }
 export function slackPayload(event: SlackEvent, f: SlackFields): { text: string; attachments: unknown[] } {
-  if (f.result) { const text = notifyText(f.result, f.issue), state = labelOf(f.result.label).state; return { text, attachments: [{ color: state === "success" ? COLORS.finished : COLORS.blocked, text, footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] }; }
+  if (f.result) { const text = `${notifyText(f.result, f.issue)}${f.needs ? `\nEverything waiting for you: ${f.needs}` : ""}`, state = labelOf(f.result.label).state; return { text, attachments: [{ color: state === "success" ? COLORS.finished : COLORS.blocked, text, footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] }; }
   const title = event === "budget" ? "Budget" : "Run silent", fields: [string, string][] = [["Event", event], ...(event === "budget" ? [["Spent", f.cost ?? "not measured"], ["Cap", f.cap ?? ""]] as [string, string][] : [["Stage", f.stage ?? "unknown"], ["Last event", f.lastEventAt ?? ""], ["Suggested action", f.action ?? ""]] as [string, string][])];
   const text = f.summary ?? `${title}: no event since ${f.lastEventAt} (last stage ${f.stage}). ${f.action}`;
   return { text, attachments: [{ color: COLORS[event], title: `Loki Mode: ${title}`, text, fields: fields.map(([title, value]) => ({ title, value, short: true })), footer: "Loki Mode", ts: Math.floor(Date.now() / 1000) }] };
@@ -43,7 +45,8 @@ export async function notifyEvent(env: NodeJS.ProcessEnv, event: SlackEvent, f: 
   const url = env[env.LOKI_SLACK_WEBHOOK_ENV || "LOKI_SLACK_WEBHOOK_URL"];
   const send = async () => {
     if (!url) return;
-    try { await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(slackPayload(event, f)) }); }
+    const needs = needsPerson(event, f) ? await (await import("../../../packages/control-plane/src/shipper/discover.ts")).needsYouLink(env).catch(() => null) : null;
+    try { await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(slackPayload(event, needs ? { ...f, needs } : f)) }); }
     catch (e) { process.stderr.write(`loki: slack notify failed: ${String((e as Error)?.message ?? e).split(url).join("[redacted]")}\n`); }
   };
   await Promise.race([Promise.all([send(), postSignedWebhook(env, event, f)]), new Promise<void>((r) => setTimeout(r, notifyTimeoutMs(env)).unref())]);

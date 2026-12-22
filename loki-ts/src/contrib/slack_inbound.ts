@@ -101,9 +101,15 @@ export async function launchInThread(state: InboundState, deps: InboundDeps, cha
   if (typeof started === "string") rec.statusTs = started;
   void h.done.then(async (r) => {
     if (r.code !== 4 && rec.statusTs && deps.update && await deps.update(channel, rec.statusTs, `Run ${slackSafe(h.runId)} finished (exit ${r.code}).`).catch(() => false)) { rec.state = "done"; return; }
-    if (r.code === 4) { rec.state = "blocked"; rec.question = r.question; await deps.post(channel, threadTs, `Run ${slackSafe(h.runId)} is BLOCKED: ${r.question === undefined ? "see the receipt" : slackSafe(r.question)}\nReply in this thread to answer.`); }
+    if (r.code === 4) { rec.state = "blocked"; rec.question = r.question; await deps.post(channel, threadTs, `Run ${slackSafe(h.runId)} is BLOCKED: ${r.question === undefined ? "see the receipt" : slackSafe(r.question)}\nReply in this thread to answer.${await waitingLine()}`); }
     else { rec.state = "done"; await deps.post(channel, threadTs, `Run ${slackSafe(h.runId)} finished (exit ${r.code}).`); }
   }).catch(() => { rec.state = "done"; });
+}
+/** The page where everything waiting for a person is answered, for a message that needs one; "" when no Hub runs. */
+async function waitingLine(): Promise<string> {
+  const { needsYouLink } = await import("../../../packages/control-plane/src/shipper/discover.ts");
+  const link = await needsYouLink(process.env).catch(() => null);
+  return link ? `\nEverything waiting for you: ${link}` : "";
 }
 /** Handles one verified Slack Events API payload. Returns the HTTP response; work continues in the background. */
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

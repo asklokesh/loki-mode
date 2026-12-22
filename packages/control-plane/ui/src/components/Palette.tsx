@@ -16,6 +16,7 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
     { group: "Do", label: "Start new work from an issue, a PRD or one line (it can show the contract before spending)", cli: "loki start <input>", go: o.onNew, words: "new start build fix dry run preflight check contract estimate" },
     { group: "Do", label: "Switch between light and dark", cli: "", go: o.onToggleTheme, words: "theme dark light" },
     { group: "Go to", label: "Needs you", cli: "loki status", go: to(href.view("needs")), words: "inbox waiting" },
+    { group: "Go to", label: "Answer everything that waits on you", cli: "loki answer", go: to(href.hub("needs")), words: "questions approvals approve holds queue" },
     { group: "Go to", label: "Running", cli: "loki status", go: to(href.view("running")) },
     { group: "Go to", label: "Delivered", cli: "", go: to(href.view("delivered")), words: "done finished merged verified" },
     { group: "Go to", label: "History", cli: "", go: to(href.view("history")), words: "failed stopped closed seen" },

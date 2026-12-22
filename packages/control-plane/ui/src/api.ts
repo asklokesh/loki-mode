@@ -179,12 +179,12 @@ export function getRun(source: string, run: string): Promise<RunDetailResponse> 
   return get<RunDetailResponse>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`);
 }
 
-/** POST the answer to a BLOCKED run; resolves with the file it was written to. */
-export async function postAnswer(source: string, run: string, answer: string | { decide: true }): Promise<{ path: string; resume: string }> { // #746: { decide: true } is Let Loki decide
+/** POST the answer to a BLOCKED run; resolves with the file it was written to. queued: true when a runner takes it, a sentence when it could not be sent to one. */
+export async function postAnswer(source: string, run: string, answer: string | { decide: true }): Promise<{ path: string; resume: string; queued: boolean | string }> { // #746: { decide: true } is Let Loki decide
   const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : { decide: true }) });
   await failIfNotOk(res);
-  const j = (await res.json()) as { path?: string; resume?: string };
-  return { path: j.path ?? "", resume: j.resume ?? "" };
+  const j = (await res.json()) as { path?: string; resume?: string; queued?: object | null; queue_error?: string };
+  return { path: j.path ?? "", resume: j.resume ?? "", queued: j.queued ? true : j.queue_error ?? false };
 }
 
 async function sendJson<T>(method: "POST" | "PUT" | "DELETE", path: string, body: unknown): Promise<T> {
@@ -577,3 +577,14 @@ export interface AppProofAnswer { proof: AppProofView | null; problem: string | 
 export const getAppProof = (source: string, run: string): Promise<AppProofAnswer> => get<AppProofAnswer>(runPath(source, run, "app-proof"));
 export const shareAppProof = (source: string, run: string, videos: boolean): Promise<AppProofAnswer> => sendJson("POST", runPath(source, run, "app-proof/page"), { videos });
 export const unshareAppProof = (source: string, run: string): Promise<AppProofAnswer> => sendJson("DELETE", runPath(source, run, "app-proof/page"), {});
+
+// ---- What waits on the person who is signed in (server routes/needs.ts, #959). ----
+export type NeedKind = "question" | "approval" | "hold";
+export interface Need {
+  id: string; kind: NeedKind; title: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
+  question: QuestionCard | null; items: { id: string; plain: string; file: string | null }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
+}
+export interface NeedsAnswer { items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean }; others: number }
+export const getNeeds = (cursor: string | null = null): Promise<NeedsAnswer> => get<NeedsAnswer>(`/v1/needs${filterQs({}, { cursor })}`);
+/** One action on a long goal (server routes/programs.ts). repo names its folder, because the same goal may be open in two. */
+export const actOnGoal = (id: string, verb: "steer" | "answer" | "stop", repo: string, body: object): Promise<{ applies?: string; effect?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/${verb}`, { ...body, repo });

@@ -320,14 +320,21 @@ const fileOfLine = (kind: string, raw: string): string | null => (kind !== "othe
  *  work queue routes are on) and, for one attempt, repo_local (its repository folder is on this machine; null when no attempt was named). The UI's
  *  canDo reads these to draw a control that cannot succeed as disabled, with the reason. */
 export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null }
+/** The organisation a scoped token is limited to; undefined for the owner, who sees every one. */
+export const scopedOrg = (): string | undefined => {
+  const a = currentActor();
+  return a && a.kind !== "owner" ? a.orgId : undefined;
+};
+/** The goals GET /v1/programs read in the folders of this machine, for the person whose machine it is; a scoped token sees only runs. */
+export const goalsSeenBy = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): readonly GoalView[] => {
+  const a = currentActor();
+  return ctx.act === ctx.app && ctx.peerIsLoopback(c) && (!a || a.kind === "owner") ? ctx.goals?.rows ?? [] : [];
+};
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const capsOf = (c: Parameters<RouteCtx["peerIsLoopback"]>[0], at: { source_id: string; run_id: string } | null): WorkCaps => ({
     act: ctx.act === ctx.app && ctx.peerIsLoopback(c), queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null,
   });
-  const scopedOrg = (): string | undefined => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : undefined; };
-  // The goals GET /v1/programs read in the folders of this machine, for the person whose machine it is; a scoped token sees only runs.
-  const goalsFor = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): readonly GoalView[] => { const a = currentActor(); return ctx.act === ctx.app && ctx.peerIsLoopback(c) && (!a || a.kind === "owner") ? ctx.goals?.rows ?? [] : []; };
   // Reading the list is what keeps its pull requests true, on a shared Hub too: no page has to ask for that on the machine that runs Loki.
   const readPrs = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => probeAllowed(ctx, c) && !!ctx.prs?.read().checking;
   app.get("/v1/work", (c) => {
@@ -338,7 +345,7 @@ export function mount(ctx: RouteCtx): void {
     if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200) return c.json({ error: "repo and q are at most 200 characters" }, 400);
     if (q.limit !== undefined && !/^[1-9][0-9]{0,3}$/.test(q.limit)) return c.json({ error: `limit must be a whole number from 1 to ${WORK_PAGE_MAX}` }, 400);
     const org = scopedOrg(), checking = !q.cursor && readPrs(c);
-    return c.json({ checking, ...listWork(db, { goals: goalsFor(c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", org, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, org) }), caps: capsOf(c, null) });
+    return c.json({ checking, ...listWork(db, { goals: goalsSeenBy(ctx, c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", org, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, org) }), caps: capsOf(c, null) });
   });
   // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
   // attempt it was given on (the body names it, so a person never marks an attempt they have not seen), and a later attempt puts the work back in front of people. Only work that is waiting can be marked.

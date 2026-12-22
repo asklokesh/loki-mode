@@ -68,7 +68,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
 }) {
   const [find, setFind] = useState("");
   const listed = repos.length <= REPO_LIST ? repos : find.trim() ? repos.filter((r) => r.toLowerCase().includes(find.trim().toLowerCase())) : repos.slice(0, REPO_LIST); // past ten, ten are listed and a box finds the rest
-  const cur = (v: View): "page" | undefined => (!hub && view === v ? "page" : undefined);
+  const cur = (v: View): "page" | undefined => ((!hub || (hub === "needs" && v === "needs")) && view === v ? "page" : undefined);
   const close = (): void => setNavOpen(false);
   // The drawer (under 980px): opening it moves the focus into it; Escape closes it and gives the focus back to the menu button.
   const side = useRef<HTMLElement>(null), menu = useRef<HTMLButtonElement>(null), main = useRef<HTMLElement>(null);
@@ -78,7 +78,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
       <Icon id={icon} />{label(v)}{v in counts ? <span className="n">{counts[v]}</span> : null}
     </a>
   );
-  const hubLink = (p: Exclude<HubPage, "repo">, icon: IconId, red: number | null = null) => (
+  const hubLink = (p: Exclude<HubPage, "repo" | "needs">, icon: IconId, red: number | null = null) => (
     <a key={p} href={href.hub(p)} className={red ? "hot" : undefined} aria-current={hub === p ? "page" : undefined} onClick={close}>
       <Icon id={icon} />{HUB_TITLES[p]}{red !== null ? <span className="n" title={`${red} open pull request${red === 1 ? " has" : "s have"} a failing test`}>{red}<span className="sr"> with a failing test</span></span> : null}
     </a>

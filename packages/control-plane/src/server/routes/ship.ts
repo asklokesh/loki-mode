@@ -8,7 +8,7 @@ import { recordDir, registeredCheckouts, repoId } from "../../../../../loki-ts/s
 import type { RouteCtx } from "./index.ts";
 
 /** One folder for each repository this machine has a record of. */
-function repositories(repoDir: string, want: string | null): { key: string; dir: string }[] {
+export function repositories(repoDir: string, want: string | null): { key: string; dir: string }[] {
   const out = new Map<string, string>();
   for (const dir of [repoDir, ...registeredCheckouts()]) {
     try {
