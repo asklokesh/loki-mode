@@ -42,8 +42,8 @@ async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"):
       })();
       run = mine ?? run;
       if (run?.status === "completed") break;
-      if (!run && Date.now() >= findBy) return failed(`the pipeline was started, but none of its runs names ${r.id}: put \${{ inputs.loki_id }} in the workflow's run-name. What it did is not known`);
-      if (Date.now() >= until) return failed("the pipeline was still running when the watch ended: what it did is not known", run);
+      if (!run && Date.now() >= findBy) return { ...failed(`the pipeline was started, but none of its runs names ${r.id}: put \${{ inputs.loki_id }} in the workflow's run-name. What it did is not known`), unsure: true };
+      if (Date.now() >= until) return { ...failed("the pipeline was still running when the watch ended: what it did is not known", run), unsure: true };
       await sleep(every);
     }
     const ok = run.conclusion === "success";

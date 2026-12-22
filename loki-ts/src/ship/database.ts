@@ -121,7 +121,7 @@ export async function createDatabase(p: Place, a: { target: string; environment:
   if (!target) return { refused: refused.length ? refused : [`no target ${a.target} is set up in .loki/policies.json`] };
   const provider = databaseProvider(target);
   if (!provider) refused.push(target.database ? `Loki has no database provider ${target.database.provider} (it has ${DATABASE_PROVIDERS.join(", ")})` : `target ${target.name} names no database in .loki/policies.json`);
-  if (!yesLine(p.lines, target.name, a.environment, null)) refused.push(`a database costs money and holds data, so ${target.name} in ${a.environment} needs a yes from a named person: loki deploy yes --target ${target.name} --environment ${a.environment} --by "<name>"`);
+  if (!yesLine(p.lines, target, a.environment, null)) refused.push(`a database costs money and holds data, so ${target.name} in ${a.environment} needs a yes from a named person: loki deploy yes --target ${target.name} --environment ${a.environment} --by "<name>"`);
   if (databaseLine(linesFor(p.lines, target), target.name, a.environment)) refused.push(`${a.environment} of ${target.name} already has a database`);
   if (refused.length || !provider) return { refused };
   const place = { recordDir: p.recordDir, target: target.name, environment: a.environment };

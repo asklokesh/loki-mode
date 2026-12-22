@@ -448,8 +448,6 @@ export const hostTool: DeployProvider = {
 
 /** `loki deploy --execute --target NAME`: the same move as `loki deploy to`, with the flags of this command. */
 async function executeForTarget(o: DeployOpts, env: NodeJS.ProcessEnv): Promise<number> {
-  const session = sessionProblem(env);
-  if (session) { err(`loki deploy --execute --target: ${session}`); return 1; }
   const { moveTo, placeOf } = await import("./environments.ts");
   const { printMove } = await import("./cli.ts");
   const environment = (o.destination || "production") as Environment;
@@ -482,6 +480,8 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
   const o = parseDeployArgs(args, env);
   if ("done" in o) return o.done;
   if ("error" in o) { err(o.error); return o.code; }
+  const session = o.execute ? sessionProblem(env) : null; // with or without --target: nothing leaves this machine on an agent's word
+  if (session) { err(`loki deploy --execute: ${session}`); return 1; }
   const cicd = detectCicd(o.dir);
   const type = detectType(o.dir);
   if (cicd) {

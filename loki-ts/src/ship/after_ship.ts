@@ -2,7 +2,7 @@
 // to the first production build that held it, by git ancestry; the event names the build, never one change as the cause.
 import { safeGitSpawn } from "../util/safe_git.ts";
 import type { AfterDeployEvent, RunOutcome } from "../util/repo_record.ts";
-import { isMove, nowOf, readShip, type ReadLine } from "./ledger.ts";
+import { isMove, nowOf, readShip, settled, type ReadLine } from "./ledger.ts";
 
 const holds = (repoDir: string, change: string, build: string): boolean => change === build || safeGitSpawn(repoDir, ["merge-base", "--is-ancestor", change, build]).status === 0;
 
@@ -18,7 +18,7 @@ const taken = (l: ReadLine): boolean => l.kind === "rollback" || (l.kind === "de
 
 /** Rollbacks and incidents in production of builds that first carried this change, oldest first. Never throws. */
 export function afterDeployOf(repoDir: string, recordDir: string, o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head" | "state">): AfterDeployEvent[] {
-  const lines = readShip(recordDir).filter((l) => l.trusted && l.data["rehearsal"] !== true); // a rehearsal happened to nobody
+  const lines = settled(readShip(recordDir)).filter((l) => l.trusted && l.data["rehearsal"] !== true); // a rehearsal happened to nobody
   const bad = lines.filter((l) => l.environment === "production" && l.commit !== null && (l.kind === "incident" || taken(l)));
   const shas = [o.merge_sha, o.final_head, o.delivered_head].filter((s): s is string => typeof s === "string");
   if (!bad.length || !shas.length) return [];

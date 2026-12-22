@@ -489,6 +489,9 @@ loki deploy to production --target web
 loki deploy history
 ```
 
+A build that was taken back needs a new yes to go to production again, and a yes said to a rehearsal does not count once the target has a real
+provider. A database needs a yes to the target itself, said without `--commit`.
+
 A yes and an answer are signed by this machine's key and bound to one build. They show who said it on this machine; they do not show that a second
 person looked. An agent session is refused both commands. That holds for a session that keeps to its rules; a program that runs as you, outside a
 container, could still use your key.
@@ -563,8 +566,9 @@ gets the address in `LOKI_LIVE_URL`; only reads pass through it, so a script tha
 roll back from those findings, and may not accept when the app does not answer, a script failed or errors passed your limit. With no model, a fixed rule
 decides. What was not connected is recorded as not known, never as good.
 
-A rollback puts the earlier build back, then every schema change made since that build: the proven reversal, which keeps rows written since, or the
-snapshot, which does not. The record says which. `loki deploy rollback --target web --environment production --by Dana --reason "slow"` does the same when you ask.
+A rollback puts the earlier build back, then takes back every schema change made since that build with its proven reversal. When somebody wrote to the
+database since, a copy of it is kept first, and the record names the copy and says how many rows went with the reversal. When a reversal fails, the
+snapshot is put back only if nothing was written since; else the data stays as it is, the environment is held, and you decide. `loki deploy rollback --target web --environment production --by Dana --reason "slow"` does the same when you ask.
 `loki deploy incident --commit C --link URL --by Dana` links an incident to a build, and the [scorecard](metrics.md#scorecard) counts it for the changes that build was the first to carry. For a build Loki did
 not deploy, it counts only for the change that is that commit.
 

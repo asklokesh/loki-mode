@@ -357,6 +357,9 @@ has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "per
 #   V10 change.ts DOC: every file under docs/ is a document                                   -> G3
 #   V11 secrets.ts maskValues: whole values only                                              -> X7
 #   V12 environments.ts moveTo: do not read the record again                                  -> E11
+# Not yet planted (written from a reading of the code, never seen red): environments.ts yesLine: drop takenBack -> R8, drop same() -> E12; baseOf: standing()
+# as it was -> M8; rollBack: no start line -> R9; ledger.ts settled: count unsigned lines -> R9; migrations.ts reverseData: always restore -> R3, no copy -> R7;
+# applyMigrations: restore instead of left -> M7; deploy.ts runDeploy: ask sessionProblem with --target only -> E8; pipeline.ts: drop unsure -> P2.
 # Not yet planted (the join of 13.0 with deploy.ts): deploy.ts executeForTarget: call execute() directly -> P4; providerIo: mask never -> P4
 mkdir -p "$T/ship/home"
 res="$(HOME="$T/ship/home" bun "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T/ship" 2>&1)"
