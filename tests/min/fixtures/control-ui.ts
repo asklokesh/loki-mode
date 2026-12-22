@@ -2418,7 +2418,7 @@ await leg("learning U1 to U4 and U7: the kept number leads with its sentence and
 });
 
 // Loki delivers (13.23.0): the journeys on the Checks tab, the delivery switch on the Knowledge tab and the steps of one pull request. Legs V1 to V3 and fixed answers for D8.
-// Plants, each applied alone, seen red and restored: Journeys.tsx draws Confirm with no look at `can` (V1: "a button while can is empty"); Learning.tsx prints the limit
+// Plants, each applied alone, seen red and restored: Journeys.tsx draws the button row and Confirm with no look at `can` (V1: "a button while can is empty"); Learning.tsx prints the limit
 // as $0 in place of limit_say (V2: "the limit is not said as not set"); WorkDetail.tsx draws Undo where can_undo is false (V3: "Undo buttons: got 2 want 1").
 function journeysFixed(can: string[] | null = null): Record<string, unknown> {
   const res = (ok: boolean) => ({ ok, say: ok ? "It did what was expected." : "The list was empty.", at: "2026-12-22T09:00:00Z", commit: "a".repeat(40) });
