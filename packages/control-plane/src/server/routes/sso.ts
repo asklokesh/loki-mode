@@ -13,10 +13,11 @@ import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
 import { dropMember, getProvider, GIVEN_ROLES, giveRole, mayTakeIn, providerOrgs, readSecret, removeProvider, setProvider, signIn, type Assertion, type Provider, type ProviderIn } from "../../db/people.ts";
 import { ssoRequests } from "../../db/schema.ts";
-import { outsideItem, ownerOrg, tenantOf, TenancyError } from "../../db/tenancy.ts";
+import { addProjectRepos, createOrg, listOrgs, outsideItem, ownerOrg, tenantOf, TenancyError } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
 import { checkCaps, listCaps, setCap } from "../../db/caps.ts";
+import { endpointStop, listEndpoints, setEndpoints } from "../../db/endpoints.ts";
 import { actorLabel, currentActor, signedInPage } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
 
@@ -131,7 +132,7 @@ export function mount(ctx: RouteCtx): void {
   };
   app.put("/v1/org/members/:user", async (c) => {
     const b = await json(c), org = orgAsked(c), user = c.req.param("user"), role = typeof b?.role === "string" ? b.role : "";
-    return change(c, "member.set", org, user, () => { ownersOnly(org, user, role); giveRole(db, { orgId: org, userId: user, role }); return { user, role }; });
+    return change(c, "member.set", org, user, () => { ownersOnly(org, user, role); giveRole(db, { orgId: org, userId: user, role, add: b?.add === true }); return { user, role }; });
   });
   app.delete("/v1/org/members/:user", (c) => {
     const org = orgAsked(c), user = c.req.param("user");
@@ -147,7 +148,37 @@ export function mount(ctx: RouteCtx): void {
     const repo = c.req.query("repo") || null, a = currentActor();
     // a run token asks for the run of its own item; what another organisation spent is not its to read
     if (repo && a && a.kind !== "owner" && a.item && outsideItem(db, a.item, tenantOf(db, repo))) return c.json({ error: "this run token is for another organisation's work", code: "repo_not_in_org" }, 403);
-    return c.json(checkCaps(db, { person: c.req.query("person") || null, repo }));
+    const caps = checkCaps(db, { person: c.req.query("person") || null, repo });
+    return c.json({ ...caps, stop: caps.stop ?? endpointStop(db, repo, c.req.query("endpoint") || null) });
+  });
+  // ---- the endpoints code may go to (#1003) ----
+  app.get("/v1/org/endpoints", (c) => { const org = orgAsked(c); return c.json({ org, endpoints: listEndpoints(db, org) }); });
+  app.put("/v1/org/endpoints", async (c) => {
+    const b = await json(c);
+    const org = orgAsked(c);
+    if (!b) return c.json({ error: "a JSON object is required" }, 400);
+    return change(c, "endpoints.set", org, (Array.isArray(b.hosts) ? b.hosts.join(", ") || "any" : "").slice(0, 300), () => {
+      setEndpoints(db, org, b.hosts, actorLabel());
+      return { endpoints: listEndpoints(db, org) };
+    });
+  });
+  // ---- the organisations of this Hub (#1003): the owner sees and makes them; an admin sees their own ----
+  const orgsSeen = () => {
+    const a = currentActor();
+    return listOrgs(db).filter((o) => !a || a.kind === "owner" || o.id === a.orgId);
+  };
+  app.get("/v1/orgs", (c) => c.json({ orgs: orgsSeen() }));
+  app.post("/v1/orgs", async (c) => {
+    const b = await json(c);
+    const id = typeof b?.id === "string" ? b.id.trim() : "";
+    const name = typeof b?.name === "string" && b.name.trim() ? b.name.trim() : id;
+    return change(c, "tenancy.org.create", id, id.slice(0, 300), () => { createOrg(db, { id, name }); return { orgs: orgsSeen() }; });
+  });
+  app.post("/v1/orgs/:id/repos", async (c) => {
+    const b = await json(c);
+    const org = c.req.param("id");
+    const repo = typeof b?.repo === "string" ? b.repo.trim() : "";
+    return change(c, "tenancy.org.repos", org, `${org} ${repo}`.slice(0, 300), () => { addProjectRepos(db, { orgId: org, repos: [repo] }); return { orgs: orgsSeen() }; });
   });
   // ---- retention (#992) ----
   app.get("/v1/org/retention", (c) => { const org = orgAsked(c); return c.json({ org, retention: getRetention(ctx.sqlite!, org) }); });

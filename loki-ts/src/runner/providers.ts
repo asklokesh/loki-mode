@@ -1484,12 +1484,14 @@ export const adapterNameOf = (provider: string, env: Readonly<Record<string, str
 export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; adapter_pin: PinState | "not compared"; endpoint: string } {
   const adapter = adapterNameOf(provider, env), seen = agentSeen(env);
   const version = seen?.adapter === adapter ? seen.version : containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
-  return { adapter, adapter_version: version || "unknown", adapter_pin: seen?.adapter === adapter ? seen.pin : "not compared", endpoint: (provider === "claude" ? claudeEndpoint(env) : agentEndpoint(provider, env)) || "unknown" };
+  return { adapter, adapter_version: version || "unknown", adapter_pin: seen?.adapter === adapter ? seen.pin : "not compared", endpoint: endpointOf(provider, env) };
 }
 /** What the run's start found when it held the agent against its pin (engine10/supervisor.ts settleAgent), carried to every process of the run. */
 function agentSeen(env: Readonly<Record<string, string | undefined>>): AgentSeen | null {
   try { return env[AGENT_SEEN_ENV] ? JSON.parse(env[AGENT_SEEN_ENV]!) as AgentSeen : null; } catch { return null; }
 }
+/** The host of the model endpoint alone, asked before a run starts (e10ext/budget_cap.ts), or "unknown". */
+export const endpointOf = (provider: string, env: NodeJS.ProcessEnv = process.env): string => (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown";
 const hostOf = (url: string | undefined): string => { try { return new URL(url ?? "").hostname; } catch { return ""; } };
 function agentEndpoint(provider: string, env: NodeJS.ProcessEnv): string {
   const access = agentAccess(provider, env);

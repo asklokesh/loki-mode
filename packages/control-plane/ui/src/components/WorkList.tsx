@@ -152,6 +152,7 @@ export function Work({ title, sub, selected, selectedWork = null, selectedGoal =
   return (
     <section className="list" aria-label="Work" aria-busy={w.loading}>
       <Header title={title} sub={line} q={q} setQ={setQ} filter={filter} onClearFilter={onClearFilter}>
+        {bucket === "needs" && items.length + goals.length > 0 ? <a className="partof" href={href.hub("needs")}>Answer them on one page</a> : null}
         {bar}
         {bucket !== "running" && (items.length > 0 || f !== "all") ? (
           <div className="filters" role="group" aria-label="Filter by label">

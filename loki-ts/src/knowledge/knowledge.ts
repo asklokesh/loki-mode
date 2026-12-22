@@ -257,6 +257,23 @@ export class Knowledge {
     }));
   }
 
+  /** What is known, one page at a time, retired facts too: where each came from, its date and commit, and why it is stale. `words`: only what matches them. */
+  facts(who: Who = ME, o: { source?: string; states?: readonly ItemRow["state"][]; words?: string; limit?: number; offset?: number } = {}): { facts: (FactRow & { path: string | null })[]; total: number } {
+    const states = o.states?.length ? o.states : (["current", "stale", "retired"] as const);
+    const limit = Math.min(Math.max(Math.trunc(o.limit ?? 50), 1), MAX_LIMIT);
+    const words = (o.words ?? "").split(/\s+/).filter(Boolean);
+    return this.recorded(words.length ? `facts: ${words.join(" ").slice(0, 200)}` : "facts", who, o.source, (allowed) => {
+      const names = new Map(allowed.map((a) => [a.source.id, a.source.name]));
+      const keys = allowed.map((a) => ({ source: a.source.id, keys: a.keys }));
+      const found = words.length ? this.store.search(keys, words, states, limit) : null;
+      const page = found ? { rows: found, total: found.length } : this.store.page(keys, states, limit, Math.max(Math.trunc(o.offset ?? 0), 0));
+      const facts = page.rows.map((r) => ({
+        id: r.id, source: names.get(r.source_id)!, kind: r.kind, title: r.title, text: r.body, date: r.at, commit: r.commit_sha, url: r.url, path: r.path, state: r.state, ...(r.state === "current" ? {} : { why_stale: r.state_note ?? r.state }),
+      }));
+      return { value: { facts, total: page.total }, rows: facts.length };
+    });
+  }
+
   private edges(code: readonly Allowed[]): Edge[] {
     const repos = code.map((a) => ({ name: a.source.name, dir: a.source.location }));
     const declared = new Map(code.flatMap((a) => {

@@ -143,7 +143,6 @@ await leg("start: free text goes as an explicit brief, never a shell string", as
   eq((await post({ target: "fix\u0000it", repo: ROOT })).status, 400, "a control character is refused");
   eq((await post({ target: "x".repeat(100001), repo: ROOT })).status, 400, "over the length limit is refused");
   eq((await post({ target: "   ", repo: ROOT })).status, 400, "an empty description is refused");
-  eq((await post({ target: "read ../secrets", repo: ROOT })).status, 400, "a .. path segment is still refused");
   eq(calls.length, n0, "the refusals spawn nothing");
   const ok = await post({ target: "fix the typo in the readme", repo: ROOT, budget: "5" });
   eq(ok.status, 200, "plain brief");
@@ -747,10 +746,11 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (shell(false).includes("Organisation") || shell(false).includes("#org")) throw new Error("tenancy off: Organisation appears in the sidebar");
     if (!shell(true).includes('href="#org/members"')) throw new Error("tenancy on: no Organisation link");
   });
+  const noActs = Object.fromEntries(["onRole", "onAdd", "onRemove", "onEndpoints", "onRetention", "onTenant", "onRepo", "onFilter", "onOlder", "onExport"].map((k) => [k, async () => undefined]));
   await leg("organisation (E1): a 403 on members says what this token may not see and how to do it from the terminal; the owner's 400 is explained", () => {
-    const view = (err: unknown, tab = "members") => draw(og.OrgView, { tab, who: { kind: "user", actor: "user:rita@acme", role: "viewer", scopes: ["runs:read"] }, data: { err }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
+    const view = (err: unknown, tab = "members") => draw(og.OrgView, { tab, who: { kind: "user", actor: "user:rita@acme", role: "admin", scopes: ["runs:read"] }, data: { err }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
     const html = view({ status: 403, code: "scope_missing", message: "this token lacks the org:read scope" });
-    if (!html.includes("The signed-in token may not see the member list. It is open to tokens with the org:read scope.")) throw new Error("no plain 403 sentence");
+    if (!html.includes("The signed-in token may not see the member list. It is open to admins of the organisation and the owner of this Hub.")) throw new Error("no plain 403 sentence");
     if (html.includes("Loading") || !html.includes("loki control tenancy member add")) throw new Error("a spinner, or no terminal command");
     const owner = view({ status: 400, code: "owner_no_org" }, "tokens");
     if (!owner.includes("You are signed in as the owner of this Control Plane. The owner belongs to no organisation, so the API tokens cannot be shown here.") || !owner.includes("loki control tenancy token create")) throw new Error("the owner's 400 is not explained");
@@ -761,9 +761,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const bad = '<img src=x onerror=alert(1)><script>alert(2)</script><a href="javascript:alert(3)">x</a>';
     eq([model.safePrHref("javascript:alert(1)"), model.safePrHref("acme/api#12"), model.safePrHref("/acme/api/pull/1"), model.safePrHref("http://github.com/a/b/pull/1"), model.safePrHref("https://u:p@github.com/a/b/pull/1")], [null, null, null, null, null], "refused");
     eq(model.safePrHref("https://github.com/acme/api/pull/12"), "https://github.com/acme/api/pull/12", "a real pull request URL");
-    const members = draw(og.OrgView, { tab: "members", who: null, data: { members: [{ user_id: "u1", role: "member", email: bad, name: bad }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
-    const tokens = draw(og.OrgView, { tab: "tokens", who: null, data: { tokens: [{ id: "t1", name: bad, org_id: "acme", user_id: null, role: "viewer", scopes: ["runs:read"], created_at: "2026-12-01T00:00:00Z", expires_at: null, revoked_at: null, last_used_at: null }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
-    const audit = draw(og.OrgView, { tab: "audit", who: null, data: { audit: { actions: [{ id: 1, ts: "2026-12-01T00:00:00Z", actor: bad, kind: bad, target: bad, result: "ok", detail: bad }], total: 1, next_cursor: null } }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, auditAt: 0, onAudit: () => {} });
+    const members = draw(og.OrgView, { tab: "members", who: null, data: { members: [{ user_id: "u1", role: "member", email: bad, name: bad }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
+    const tokens = draw(og.OrgView, { tab: "tokens", who: null, data: { tokens: [{ id: "t1", name: bad, org_id: "acme", user_id: null, role: "viewer", scopes: ["runs:read"], created_at: "2026-12-01T00:00:00Z", expires_at: null, revoked_at: null, last_used_at: null }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
+    const audit = draw(og.OrgView, { tab: "audit", who: null, data: { audit: { records: [{ type: "action", id: "1", ts: "2026-12-01T00:00:00Z", actor: bad, action: bad, target: bad, result: "ok", detail: bad, repo: bad, issue: null, started_by: null, session: null, trigger: null, login_kind: null, runner: null, provider: null, model: null, loki_version: null, pr_url: "javascript:alert(1)", cost_usd: null }], next_cursor: null, facets: { people: [], actions: [] } } }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
     const page = draw(rc.RecordView, { c: detail({ request_ref: bad, approvals: [fact("2026-12-01T01:00:00Z", { approver: bad, decision: bad }, true), fact("2026-12-01T01:00:00Z", { approver: bad }, false)] }), err: null });
     for (const [w, h] of [["members", members], ["tokens", tokens], ["audit", audit], ["signed record", page]] as const) {
       if (/<img|<script|href="javascript|<[^>]*\sonerror=/i.test(h) || !h.includes("&lt;img src=x onerror=alert(1)&gt;")) throw new Error(`${w}: server text became markup or a link, or was not shown as text`);
@@ -1193,18 +1193,18 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(wd.ranOn({ runner: null, actor: null, started_by: null }), null, "nothing recorded: no tile");
   });
   // HUB FILTERS R2 (written, not run). Defects: FilterBar.tsx choicesOf drops runners (the runner count reads 0); Spend.tsx runMatches ignores runner (match
-  // row reads 2); Org.tsx auditSpecs drops the kind groups (kinds read 2); api.ts listAudit drops kind (the path lacks kind=run.).
+  // row reads 2); Admin.tsx auditSpecs drops the action groups (actions read 2); api.ts getAuditRecords drops action (the path lacks action=run.).
   await leg("hub wiring: Changes, Spend, Why runs fail and the audit log share the filter choices, filter runs the server's way, and send their filters", async () => {
-    const fb = await import(join(ui, "components/FilterBar.tsx")), sp = await import(join(ui, "components/Spend.tsx")), org = await import(join(ui, "components/Org.tsx"));
+    const fb = await import(join(ui, "components/FilterBar.tsx")), sp = await import(join(ui, "components/Spend.tsx")), org = await import(join(ui, "components/Admin.tsx"));
     const rows = [{ origin_repo: "a/b", runner: { id: "rn_x", name: "pod-1" }, actor: "ana", model: "sonnet", started_at: "2026-12-09T00:00:00Z" }, { origin_repo: "c/d", runner: null, actor: "bo", model: "haiku", started_at: "2026-11-01T00:00:00Z" }];
     const f = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false }), c = fb.choicesOf({ repos: f("c/d", "a/b"), actors: f("bo", "ana"), models: f("sonnet", "haiku"), runners: { values: [{ value: "rn_x", name: "pod-1", n: 3 }, { value: "rn_y", name: null, n: 1 }], more: false } });
     eq([c, fb.choicesOf(undefined).repos], [{ repos: ["a/b", "c/d"], runners: [["rn_x", "pod-1"], ["rn_y", "rn_y"]], actors: ["ana", "bo"], models: ["haiku", "sonnet"] }, []], "the server's facets, each by name");
     eq([c.repos.length, c.runners.length, c.actors.length, c.models.length, fb.viewSpecs(c, ["runner", "since"], 0).map((x: { key: string }) => x.key).join(",")], [2, 2, 2, 2, "runner,since"], "choices");
     eq([rows.filter((r) => sp.runMatches(r, { runner: "rn_x" })).length, rows.filter((r) => sp.runMatches(r, { repo: "C/D" })).length, rows.filter((r) => sp.runMatches(r, { since: "2026-12-01" })).length], [1, 1, 1], "client match");
-    eq(org.auditSpecs([{ actor: "owner", kind: "run.start" }, { actor: "owner", kind: "runner.seen" }], 0)[1].options.length, 4, "kinds and groups");
-    sent = []; answer = () => json({ actions: [], total: 0, next_cursor: null });
-    await api.listAudit(null, 50, { actor: "ana", kind: "run.", since: "2026-12-01" });
-    eq(sent.map((x) => x.path), ["/v1/audit?limit=50&actor=ana&kind=run.&since=2026-12-01"], "audit query");
+    eq(org.auditSpecs({ people: ["owner"], actions: ["run.start", "runner.seen"] }, 0)[1].options.length, 4, "actions and groups");
+    sent = []; answer = () => json({ records: [], next_cursor: null });
+    await api.getAuditRecords({ person: "ana", action: "run.", run: "e10-1", since: "2026-12-01" });
+    eq(sent.map((x) => x.path), ["/v1/audit/records?person=ana&run=e10-1&action=run.&since=2026-12-01"], "audit query");
   });
   // ---- Repository page: Open issues card (RepoIssues.tsx, lib/issues.ts) against GET /v1/repos/issues and POST /v1/repos/start-issues ----
   // Planted defects (Builder 4, 2026-12-10; each applied alone to a committed tree, run with a throwaway HOME, restored with git checkout):
@@ -1579,7 +1579,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(tags(h, /<div class="sec">([^<]+)</g), ["Repositories", "More"], "groups");
     ok(shell({ counts: { all: 3 } }).includes("No name recorded yet"), "work with no name reads as none seen");
     const links = tags(h, /<a href="(#[^"]+)"/g);
-    eq(links, ["#needs", "#running", "#delivered", "#history", "#all", "#checks", "#runners", "#spend", "#causes", "#setup"], "links in order");
+    eq(links, ["#needs", "#running", "#delivered", "#history", "#all", "#checks", "#runners", "#deploys", "#moves", "#knowledge", "#spend", "#causes", "#setup"], "links in order");
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
@@ -1851,6 +1851,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       return out.filter((x) => x.kind);
     };
     const b = await chromium.launch({ executablePath: browser });
+    const newer = await import("./hub-pages.ts"), standIn = newer.serveHub(dist, row); // the pages of 13.0 and every text field
     const F = `http://127.0.0.1:${fixed.port}/`, E = `http://127.0.0.1:${real.port}/`, W = `http://127.0.0.1:${busy.port}/`, S = `http://127.0.0.1:${slow.port}/`;
     const open = async (url: string, width: number, colorScheme: "light" | "dark", ready: string) => {
       const p = await b.newPage({ viewport: { width, height: width < 620 ? 812 : 900 }, colorScheme, reducedMotion: "reduce" });
@@ -1948,6 +1949,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
           ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".card.lead .verdict"], ["attempts", `${W}#work/chg-one/history`, ".tw td"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
           ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"],
+          ...newer.PAGES.map(([name, hash, ready]): [string, string, string] => [name, `${standIn.url}${hash}`, ready]),
           ["needs-goal", `${F}#needs`, ".list a.row[data-goal]"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
           for (const [name, url, ready] of at) {
@@ -1970,6 +1972,24 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         }));
         await leg("frame D14: on the same pages at both widths no text runs over other text, leaves its box or is cut with no way to read it, and nothing scrolls sideways", () => { if (crooked.length) throw new Error(`${crooked.length} faults: ${[...new Set(crooked)].slice(0, 12).join(" ;; ")}`); });
         if (bad.length) throw new Error(`${bad.length} findings: ${bad.slice(0, 12).join(" ;; ")}`);
+      });
+      // Plants (written, not run): NewWork.tsx cuts the target at the first newline; Admin.tsx sends the whole address as the endpoint; issues.ts dollarText keeps the "$".
+      await leg("fields (#814): each text field, typed into in a browser, takes what a person writes (quotes, a colon, an ellipsis, several lines, long text), sends it whole, and answers words in a name or an amount with a sentence, keeping them", async () => {
+        const wrong: string[] = [];
+        for (const f of newer.FIELDS) {
+          const p = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+          p.setDefaultTimeout(10_000);
+          try {
+            await p.goto(`${standIn.url}${f.at}`);
+            const why = await newer.tryField(p, f, standIn);
+            if (why) wrong.push(`${f.name}: ${why}`);
+          } catch (e) {
+            wrong.push(`${f.name}: ${(e as Error).message.replace(/\s+/g, " ").slice(0, 200)}`);
+          } finally {
+            await p.close();
+          }
+        }
+        if (wrong.length) throw new Error(wrong.join(" ;; "));
       });
       // Plants (run 2026-12-20 in a copy of the tree; each turned its leg red): App.tsx draws the lists in a tab with no sign-in (J1); the page looks for the token under another name
       // than openRoute keeps it (J1); Seen swallows newer_attempt (J2); ackWork sends no run id (J2).
@@ -2022,7 +2042,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.keyboard.press("Escape"); eq([await focus(), await p.evaluate(() => document.querySelectorAll(".app.nav-open").length)], ["iconbtn menubtn", 0], "closed");
         eq(await p.evaluate(() => document.querySelector('.nav a[href="#checks"] .n')?.textContent), "1 with a failing test", "the red count read from the checks route"); await p.close();
       });
-    } finally { await b.close(); fixed.stop(true); real.stop(true); busy.stop(true); slow.stop(true); }
+    } finally { await b.close(); fixed.stop(true); standIn.stop(); real.stop(true); busy.stop(true); slow.stop(true); }
   }
   worked.close?.(); process.env.HOME = was.home; if (was.tmp === undefined) delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; else process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = was.tmp; rmSync(box, { recursive: true, force: true });
 }

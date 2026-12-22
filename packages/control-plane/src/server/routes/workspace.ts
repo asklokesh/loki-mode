@@ -167,7 +167,7 @@ export function mount(ctx: RouteCtx): void {
   if (ctx.tenancy) {
     // The caller's own organisation: a token's, or the owner's tenant.
     const scoped = (c: Context) => { const a = currentActor(); return a && a.kind !== "owner" ? a : null; };
-    const orgHere = (c: Context): string => scoped(c)?.orgId ?? ownerOrg(db) ?? "";
+    const orgHere = (c: Context): string => scoped(c)?.orgId ?? (c.req.query("org") || ownerOrg(db) || ""); // the owner may name one; a token has its own
     app.get("/v1/whoami", (c) => { const a = scoped(c); if (!a) return c.json({ kind: "owner", actor: actorLabel(), org: ownerOrg(db) }); return c.json({ kind: a.kind, actor: a.label, org: a.orgId, user: a.userId, role: a.role, scopes: a.scopes, token_id: a.tokenId }); });
     app.get("/v1/org/members", (c) => { const org = orgHere(c); return c.json({ org, members: listMembers(db, org) }); });
     // review 4 item 1: tables that cannot be read give unknown counts, never a 500 (rule 3)

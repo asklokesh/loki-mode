@@ -1,5 +1,5 @@
 // The work detail: one run of a piece of work, the result first (Overview: what happened, the one next step, what holds it, the pull request), then one
-// tab at a time: To check, Promised, Change, Proof, Cost and time, Attempts. Every tab has an address (#work/<id>/<section>). A running run shows its timeline with
+// tab at a time: To check, Promised, Change, Proof, Rounds, Cost and time, Attempts. Every tab has an address (#work/<id>/<section>). A running run shows its timeline with
 // the current stage lit, what it is doing now from the live event stream, promised and spend so far, and Stop. Everything drawn comes from the run
 // detail, its events and stream, its checks and the piece of work; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -7,11 +7,13 @@ import { ackWork, continueRun, deleteRun, getDecisions, getPreviews, getRunCheck
 import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, statusSentence, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, holdCause, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { GLOSSARY } from "../lib/pages";
-import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
+import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Chip } from "./WorkList";
 import { PartOfGoal } from "./Shell";
 import { Icon } from "./Icon";
 import { Record, recordIds } from "./Record";
+import { AppProof } from "./AppProof";
+import { Rounds } from "./Rounds";
 import { Timeline } from "./Timeline";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
@@ -197,7 +199,8 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const rest = groupHolds(open.filter((h) => !itemRaws.has(h.raw) && !delivery(h) && (h.holds === "no" || (h.holds === "unknown" && (!bad || partial)))));
   const why: { k: string; t: string }[] = [...(d?.stop_reason ? [{ k: "STOP", t: d.stop_reason }] : []), ...(r.integrity_reasons ?? []).map((t) => ({ k: "INTEGRITY", t }))];
   const files = r.diff_stat?.files ?? [];
-  const has: Record<RunSection, boolean> = { overview: true, promised: acc.length > 0 || !!promise || !!d?.split_note, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0, record: workPage && !!work };
+  const rounds = useMemo(() => roundsOf(events ?? []), [events]);
+  const has: Record<RunSection, boolean> = { overview: true, promised: acc.length > 0 || !!promise || !!d?.split_note, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, rounds: rounds.length > 0, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0, record: workPage && !!work };
   const shown: RunSection = has[section] ? section : "overview";
   const to = (s: RunSection): string => (base ? base(s) : href.run(r.source_id, r.run_id, s));
   const reason = reasonLine(r, d, acc.length, proven, holding, holdingLine(hg));
@@ -247,6 +250,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
     ...(has.promised ? [{ key: "promised", label: "Promised", count: promise ? `${promise.lines.length}` : contLine ? null : `${proven}/${acc.length}`, hot: unmet > 0, href: to("promised") }] : []),
     ...(has.change ? [{ key: "change", label: "Change", count: files.length, href: to("change") }] : []),
     ...(has.proof ? [{ key: "proof", label: "Proof", href: to("proof") }] : []),
+    ...(has.rounds ? [{ key: "rounds", label: "Rounds", count: rounds.length, href: to("rounds") }] : []),
     { key: "cost", label: "Cost and time", href: to("cost") },
     ...(has.history && work ? [{ key: "history", label: "Attempts", count: work.attempts, href: to("history") }] : []),
     ...(has.record ? [{ key: "record", label: "Signed record", href: to("record") }] : []),
@@ -388,7 +392,9 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
           </div>
         ) : null}
 
-        {shown === "proof" ? <Proof r={r} d={d} /> : null}
+        {shown === "proof" ? <><AppProof source={r.source_id} run={r.run_id} /><Proof r={r} d={d} /></> : null}
+
+        {shown === "rounds" ? <Rounds rounds={rounds} built={d ?? r} running={running} cut={eventsCut} /> : null}
 
         {shown === "cost" ? <Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={running} /> : null}
 

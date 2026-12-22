@@ -11,6 +11,7 @@ import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { CopyCommand } from "./CheckItems";
 import { FilterBar } from "./FilterBar";
 import { Icon, type IconId } from "./Icon";
+import { ownerName } from "./VerifySetup";
 
 // ---- the route's answer ----
 export interface VerifyCheck { kind: string | null; conclusion: string | null; title: string; summary: string; url: string | null; completed_at: string | null }
@@ -253,7 +254,7 @@ const Waiting = ({ said = false }: { said?: boolean }) => (
 function AddRepo({ added, onAdd, onRemove }: { added: readonly string[]; onAdd?: (repo: string) => void; onRemove?: (repo: string) => void }) {
   const [v, setV] = useState(""), [bad, setBad] = useState(false);
   return (
-    <form onSubmit={(e) => { e.preventDefault(); const r = v.trim().replace(/^https:\/\/github\.com\//, "").replace(/(\.git)?\/?$/, ""); if (!OWNER_NAME.test(r)) { setBad(true); return; } setBad(false); setV(""); onAdd?.(r); }}>
+    <form onSubmit={(e) => { e.preventDefault(); const r = ownerName(v); if (!r) { setBad(true); return; } setBad(false); setV(""); onAdd?.(r); }}>
       <label className="f">Repository on GitHub
         <input className="inp" value={v} onChange={(e) => { setV(e.target.value); setBad(false); }} placeholder="owner/name" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-invalid={bad} /></label>
       {bad ? <p className="msg bad" role="alert">Write it as owner/name, the way it reads in its GitHub address.</p> : null}

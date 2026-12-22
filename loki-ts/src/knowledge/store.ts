@@ -10,7 +10,7 @@
 //   until the Hub has made the owner's organisation, which then takes those rows over (packages/control-plane/src/db/tenancy.ts ensureOwnerTenant).
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { redactSecrets, stripInvisible } from "../util/redact.ts";
@@ -276,6 +276,16 @@ export class KnowledgeStore {
     return all.length > 0 ? all : find(terms.join(" OR "));
   }
 
+  /** One page of the items under the source keys given, what needs a look first (stale, then current, then retired), the newest first; and how many there are. */
+  page(allowed: readonly { source: string; keys: readonly string[] }[], states: readonly ItemState[], limit: number, offset: number): { rows: ItemRow[]; total: number } {
+    const pairs = JSON.stringify(allowed.flatMap((a) => a.keys.map((k) => `${a.source}/${k}`)));
+    const from = "from knowledge_items i where i.tenant = ? and i.source_id || '/' || i.access_key in (select value from json_each(?)) and i.state in (select value from json_each(?))";
+    const given = [this.tenant, pairs, JSON.stringify(states)] as const;
+    const total = (this.db.query(`select count(*) n ${from}`).get(...given) as { n: number }).n;
+    const rows = this.db.query(`select i.* ${from} order by case i.state when 'stale' then 0 when 'current' then 1 else 2 end, i.at desc, i.n limit ? offset ?`).all(...given, limit, offset) as ItemRow[];
+    return { rows, total: Number(total) };
+  }
+
   setState(id: string, state: ItemState, note: string | null, more: { commit?: string; anchor?: string; at?: string; checked?: boolean } = {}): void {
     this.db.query(`update knowledge_items set state = ?, state_note = ?, commit_sha = coalesce(?, commit_sha), anchor_sha = coalesce(?, anchor_sha), at = coalesce(?, at),
       checked_at = case when ? then ? else checked_at end where tenant = ? and id = ?`)
@@ -292,6 +302,24 @@ export class KnowledgeStore {
 
 /** The folder of the code index: beside the Hub's database for this user. */
 export const knowledgeDir = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "knowledge");
+
+/** What `loki knowledge check` measured last on this machine, kept so the Hub can say it with its date (#987). */
+export interface Measured { at: string; stale: { cases: number; served: number }; leaks: { cases: number; served: number } }
+const CHECK_FILE = "last-check.json";
+export function keepMeasured(m: Measured, env: NodeJS.ProcessEnv = process.env): void {
+  mkdirSync(knowledgeDir(env), { recursive: true, mode: 0o700 });
+  writeFileSync(join(knowledgeDir(env), CHECK_FILE), `${JSON.stringify(m)}\n`, { mode: 0o600 });
+}
+/** Null when nothing was measured here, or the file is not one this module wrote. */
+export function lastMeasured(env: NodeJS.ProcessEnv = process.env): Measured | null {
+  try {
+    const m = JSON.parse(readFileSync(join(knowledgeDir(env), CHECK_FILE), "utf8")) as Measured;
+    const counted = [m.stale?.cases, m.stale?.served, m.leaks?.cases, m.leaks?.served].every((n) => Number.isInteger(n) && n >= 0);
+    return counted && Number.isFinite(Date.parse(m.at)) ? m : null;
+  } catch {
+    return null;
+  }
+}
 
 export const INDEX_FILE = "code.db";
 /** Whether a person connected anything. The index file says so, never the folder: older versions kept other files in it. */

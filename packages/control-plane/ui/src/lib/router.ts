@@ -1,12 +1,13 @@
-// Hash routes: #needs #running #delivered #history #all #causes #spend #setup (also #settings) and #run/<source>/<run>[/<section>] (section: promised, open, change, proof, cost, history, record). #runs/<source>/<run> is the link the CLI prints (runPageUrl).
+// Hash routes: #needs #running #delivered #history #all #causes #spend #setup (also #settings) and #run/<source>/<run>[/<section>] (section: promised, open, change, proof, rounds, cost, history, record). #runs/<source>/<run> is the link the CLI prints (runPageUrl).
+// #needs/answer is Needs you as one page: every question, approval and hold with its answer on it. Messages outside the Hub link to it.
 // #org[/<tab>] (tab: members, tokens, audit). A hash that names no page opens Needs you.
-// Hub: #work/<change_id>[/<section>] (one piece of work, its latest attempt in full; route.work, view "all"), #repo/<name>, #runners, #checks (Pull request checks), #goal/<id> (one long goal). A Hub page sets route.hub (and route.repo for #repo); view stays a list view so every older consumer keeps working.
+// Hub: #work/<change_id>[/<section>] (one piece of work, its latest attempt in full; route.work, view "all"), #repo/<name>, #runners, #checks (Pull request checks), #knowledge, #deploys[?tab=scorecard], #moves (an old system moved slice by slice), #goal/<id> (one long goal). A Hub page sets route.hub (and route.repo for #repo); view stays a list view so every older consumer keeps working.
 import { useEffect, useState } from "react";
 import { isOrgTab, isSection, type OrgTab, type RunSection, type View } from "./model";
 
-export type HubPage = "repo" | "runners" | "checks" | "goals";
-export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal" };
-const HUB_SET = new Set<string>(["runners", "checks"]);
+export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves";
+export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves" };
+const HUB_SET = new Set<string>(["runners", "checks", "knowledge", "deploys", "moves"]);
 
 export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string;
   /** RELEASE C: list filters after the path, #all?repo=a%2Fb&runner=rn_x, so a filtered list can be linked. Absent when the hash has no "?". */
@@ -37,6 +38,7 @@ function parsePath(hash: string): Route {
   // A repository name may hold a slash (owner/name): href.repo encodes it as one segment, and a hand-typed #repo/owner/name joins the rest.
   if (p[0] === "repo" && p[1]) return { view: "all", run: null, hub: "repo", repo: p.slice(1).join("/") };
   if (p[0] === "goal" && p[1]) return { view: "all", run: null, hub: "goals", goal: p[1] };
+  if (p[0] === "needs" && p[1] === "answer") return { view: "needs", run: null, hub: "needs" };
   if (HUB_SET.has(p[0] ?? "")) return { view: "all", run: null, hub: p[0] as HubPage };
   return { view: VIEW_SET.has(p[0] ?? "") ? (p[0] as View) : "needs", run: null };
 }
@@ -46,7 +48,7 @@ export const href = {
   work: (id: string, section: RunSection = "overview"): string => `#work/${encodeURIComponent(id)}${section === "overview" ? "" : `/${section}`}`,
   org: (tab: OrgTab = "members"): string => `#org/${tab}`,
   repo: (name: string): string => `#repo/${encodeURIComponent(name)}`,
-  hub: (page: Exclude<HubPage, "repo">): string => `#${page}`,
+  hub: (page: Exclude<HubPage, "repo">): string => (page === "needs" ? "#needs/answer" : `#${page}`),
   goal: (id: string): string => `#goal/${encodeURIComponent(id)}`,
 };
 /** Rewrites the current hash's filters, keeping its path (a list's filter bar calls this). */

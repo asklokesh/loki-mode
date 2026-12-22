@@ -144,6 +144,12 @@ groups, and someone it deactivates or removes is out at once. Users and groups a
 
 The same settings are at `/v1/org/retention`, `/v1/org/caps`, `/v1/org/sign-in` and `/v1/org/members/<person>`.
 
+In the Hub, the Organisation pages do the same for people and roles, retention, the endpoints code may go to, and the audit records with their export.
+They are for admins and the Hub's owner; the server refuses everybody else. The owner also adds an organisation there and gives it repositories.
+
+Allowed endpoints (`/v1/org/endpoints`): with no list, a run may use any model it was given. With one, a run asks the Hub before it starts and stops when the
+host it would send code to is not listed, or cannot be named. A run that cannot reach the Hub says so and is not held to the list.
+
 ## What does not work
 
 - `LOKI_OIDC_*` and `LOKI_ENTERPRISE_AUTH` do nothing; sign-in is set with `loki enterprise sign-in`.

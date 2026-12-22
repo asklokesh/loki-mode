@@ -13,7 +13,7 @@ const runPath = (source: string, run: string): string => `/v1/runs/${encodeURICo
 export interface RunEvent { seq: number; ts: string; type: string; stage: string | null; data: Record<string, unknown> }
 
 /** Only the event types the detail reads are kept, so a long run's heartbeats and check results do not fill memory. */
-const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", "heartbeat", "cost", "spend.now", "blocked", "next.decided", "route.escalated"]);
+const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", "heartbeat", "cost", "spend.now", "blocked", "fix.round", "next.decided", "route.escalated", "wall.sealed"]);
 export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type);
 const MAX_KEPT = 2000;
 export const PAGE = 1000, MAX_PAGES = 5;
@@ -203,6 +203,106 @@ export function stageCosts(events: readonly RunEvent[], total: number | null): S
   const other = typeof total === "number" && total - carried > 0.005 ? total - carried : null;
   return { byStage: by, proof, other, carried, sessions };
 }
+
+// ---- the rounds of a run (#949), read from its events only ----
+/** A move of the work to another model, with why. */
+export interface RoundMove { from: string | null; to: string; reason: string | null; /** a person's rule or a model decided it, when the run recorded who */ by: string | null }
+/** What the run did after a check of this round did not pass. */
+export interface RoundNext { step: string; reason: string | null; by: string | null }
+export interface Round {
+  /** 1 is the build itself; each time work went back to the builder is one more. */
+  n: number;
+  model: string | null;
+  /** Checks and items handed back at the start of this round, by name only. */
+  sent_back: { name: string; count: number }[];
+  /** Independent checks that did not pass and whose content the builder never got, so it is not shown here either. */
+  withheld: number;
+  moves: RoundMove[];
+  next: RoundNext | null;
+  usd: number | null;
+  /** Sessions of this round with no dollar price. */
+  unpriced: number;
+  sessions: number;
+}
+const SENT_KIND_HIDDEN = /^(?:holdout|wall|proof)\b|proof re-run|sentence without a test/i;
+/** True for a check whose test the builder must not see: Loki's own blind tests, by the names it gives them or because the test is one it sealed. */
+const isBlindCheck = (name: string, sealed: readonly string[]): boolean => {
+  const file = name.slice(name.indexOf(":") + 1).split(" ")[0]!;
+  return SENT_KIND_HIDDEN.test(name) || sealed.some((f) => f === file || f.endsWith(`/${file}`) || name.includes(f));
+};
+/** What went back, by name: a signature also holds the first lines a test printed, which are not a name ("vitest:tests/a.test.ts Error: ...", "full suite: api FAIL ..."). */
+const sentName = (signature: string): string => {
+  const suite = /^full suite: (\S+)/.exec(signature);
+  if (suite) return `The whole test suite of ${suite[1]}`;
+  return (/^[a-z][\w.-]*:\S+/i.exec(signature)?.[0] ?? signature).slice(0, 160);
+};
+const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
+/** The rounds of a run in order. A round begins when work goes back to the builder (stage fix starts), so what is spent on checking a round is in it. The
+ *  output of a failing test is never read here: a round names what went back, and counts what was withheld. Fields an older or newer Loki does not write are left empty. */
+export function roundsOf(events: readonly RunEvent[]): Round[] {
+  const fresh = (n: number): Round => ({ n, model: null, sent_back: [], withheld: 0, moves: [], next: null, usd: null, unpriced: 0, sessions: 0 });
+  const sealed = events.filter((e) => e.type === "wall.sealed").flatMap((e) => rows(e.data.files).map((f) => str(f.path))).filter((f): f is string => f !== null);
+  const out = [fresh(1)];
+  let held: RoundMove[] = [];
+  let began = false;
+  for (const e of events) {
+    const now = out[out.length - 1]!;
+    const d = e.data ?? {};
+    if (e.stage === "implement" || e.stage === "fix") began = true;
+    if (e.type === "stage.started" && e.stage === "fix") {
+      out.push({ ...fresh(now.n + 1), moves: held });
+      held = [];
+    } else if (e.type === "stage.skipped" && e.stage === "fix" && now.n > 1 && now.sessions === 0) {
+      held = now.moves; // nothing went back after all
+      out.pop();
+    } else if (e.type === "session.started" && (e.stage === "implement" || e.stage === "fix")) {
+      now.model = str(d.model) ?? now.model;
+    } else if (e.type === "cost") {
+      const usd = n(d.usd);
+      now.sessions++;
+      if (usd === null) now.unpriced++;
+      else now.usd = (now.usd ?? 0) + usd;
+    } else if (e.type === "next.decided") {
+      now.next = { step: str(d.next) ?? "", reason: str(d.reason), by: d.fallback === true ? "rule" : str(d.by) };
+    } else if (e.type === "route.escalated") {
+      const to = str(d.to);
+      if (to === null) continue;
+      const move = { from: str(d.from), to, reason: str(d.reason), by: str(d.by) };
+      if (e.stage === "fix") held.push(move);
+      else now.moves.push(move);
+    } else if (e.type === "fix.round") {
+      const groups = rows(d.groups);
+      const hidden = groups.filter((g) => g.blind === true || isBlindCheck(str(g.signature) ?? "", sealed));
+      const back = new Map<string, number>();
+      for (const g of groups) {
+        const signature = str(g.signature);
+        if (!signature || hidden.includes(g)) continue;
+        back.set(sentName(signature), (back.get(sentName(signature)) ?? 0) + (n(g.count) ?? 1));
+      }
+      now.sent_back = [...back].map(([name, count]) => ({ name, count }));
+      now.withheld = hidden.length + (n(d.withheld) ?? 0);
+      const before = now.model ?? out[out.length - 2]?.model ?? null;
+      now.model = str(d.model) ?? now.model;
+      const to = str(d.escalation_model) ?? now.model;
+      if (d.escalated === true && to && now.moves.length === 0) now.moves.push({ from: out[out.length - 2]?.model ?? before, to, reason: str(d.escalation_reason), by: null });
+    }
+  }
+  out[out.length - 1]!.moves.push(...held);
+  return began ? out : [];
+}
+/** Dollars of a round or of all of them, never a guess: what has no price is named. */
+export function roundMoney(r: Pick<Round, "usd" | "unpriced" | "sessions">): string {
+  if (r.sessions === 0) return "no session yet";
+  if (r.usd === null) return "not measured";
+  return r.unpriced ? `${usd(r.usd)} and ${r.unpriced} session${r.unpriced === 1 ? "" : "s"} not measured` : usd(r.usd);
+}
+export const roundTotal = (rs: readonly Round[]): Pick<Round, "usd" | "unpriced" | "sessions"> => ({
+  usd: rs.some((r) => r.usd !== null) ? rs.reduce((t, r) => t + (r.usd ?? 0), 0) : null,
+  unpriced: rs.reduce((t, r) => t + r.unpriced, 0),
+  sessions: rs.reduce((t, r) => t + r.sessions, 0),
+});
+/** What the run did next, in words; an answer this page does not know is not guessed at. */
+export const NEXT_STEP: Record<string, string> = { send_back: "Sent back to the builder", another_approach: "Started again with a different approach", change_model: "Moved to a stronger model", ask_person: "Asked you", hold: "Stopped working on it" };
 
 const ENGINE_WORD: Record<string, string> = { intake: "Preflight", plan: "Planning", wall: "Writing the tests first", implement: "Building", verify: "Checking", commit: "Committing", seal: "Signing the receipt", pr: "Opening the pull request", prove: "The proof session", review: "Review", fix: "A fix round" };
 const stageWord = (s: string | null): string => (s ? ENGINE_WORD[s] ?? `The ${s.replace(/_/g, " ")} step` : "A step");

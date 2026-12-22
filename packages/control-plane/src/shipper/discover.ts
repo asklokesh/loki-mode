@@ -98,6 +98,17 @@ export async function discoverControlUrl(env: NodeJS.ProcessEnv, o: DiscoverOpts
   } catch { return null; }
 }
 
+/** The page where everything waiting on a person is answered (ui/src/lib/router.ts), as a message outside the Hub links to it. */
+export const NEEDS_PAGE = "#needs/answer";
+/** That page's address for a message to chat or a tracker: at the address people open the Hub on when one is set, else at the Hub this process reports to.
+ *  Null when there is no Hub: a message then carries no link rather than one that opens nothing. */
+export async function needsYouLink(env: NodeJS.ProcessEnv, o: DiscoverOpts = {}): Promise<string | null> {
+  if (env.LOKI_CONTROL === "0") return null;
+  const open = (env.LOKI_CONTROL_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  const at = /^https?:\/\//.test(open) ? open : await discoverControlUrl(env, o);
+  return at ? `${at}/${NEEDS_PAGE}` : null;
+}
+
 // P0 guard: auto-discovery must never ship a throwaway or fixture repo to a developer's live Control Plane. An explicit
 // LOKI_CONTROL_URL is an operator decision and is never filtered. LOKI_CONTROL_ALLOW_TMP=1 lets a sandboxed harness
 // (its own HOME and its own server, repos under the temp dir) exercise discovery on purpose.

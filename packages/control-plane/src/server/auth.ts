@@ -66,6 +66,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // Loki Hub reads: /v1/work and /v1/runners filter by the token's organisation's repositories; checks is one run (runOfPath), its diff owner only
   ["GET", "/v1/work", "runs:read"],
   ["GET", "/v1/work/:id", "runs:read"], // one piece of work, filtered to the token's organisation's repositories like the list
+  ["GET", "/v1/needs", "runs:read"], // #959: the organisation's waiting work; only one who may answer (runs:write) is shown the items
   ["POST", "/v1/work/:id/ack", "runs:write"],
   ["DELETE", "/v1/work/:id/ack", "runs:write"],
   ["GET", "/v1/runners", "runs:read"],
@@ -80,6 +81,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/org/sign-in", "org:admin"],
   ["GET", "/v1/org/caps", "org:admin"], // #862
   ["PUT", "/v1/org/caps", "org:admin"],
+  ["GET", "/v1/org/endpoints", "org:admin"], // #1003
+  ["PUT", "/v1/org/endpoints", "org:admin"],
+  ["GET", "/v1/orgs", "org:admin"], // an admin's own; every one for the owner, who alone makes them
+  ["POST", "/v1/orgs", "machine"],
+  ["POST", "/v1/orgs/:id/repos", "machine"],
   ["GET", "/v1/caps/check", "runs:ingest"], // asked before a run spends anything: the owner, or the run token of a queue worker's run, as /v1/cost/usage
   ["GET", "/v1/org/retention", "org:admin"], // #992
   ["PUT", "/v1/org/retention", "org:admin"],
@@ -92,6 +98,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // checkout on this machine by its source id, which an ingesting client chooses, so they stay with the owner.
   ["GET", "/v1/runs/:source/:run/artifact/*", "machine"],
   ["GET", "/v1/runs/:source/:run/previews", "machine"],
+  ["GET", "/v1/runs/:source/:run/app-proof", "machine"], // #925: read from the run's folder; making the page puts it before people with no sign-in
+  ["POST", "/v1/runs/:source/:run/app-proof/page", "machine"],
+  ["DELETE", "/v1/runs/:source/:run/app-proof/page", "machine"],
   ["POST", "/v1/runs/:source/:run/stop", "machine"],
   ["POST", "/v1/runs/:source/:run/retry", "machine"],
   ["POST", "/v1/runs/:source/:run/resume", "machine"],
@@ -120,6 +129,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/ask/messages/:id/cancel", "machine"],
   ["GET", "/v1/audit", "org:admin"], // #991: the organisation's own rows
   ["GET", "/v1/audit/summary", "org:admin"],
+  ["GET", "/v1/audit/records", "org:admin"], // #1003: the export's own records, a page at a time
   ["GET", "/v1/audit/export", "org:admin"], // #850
   ["GET", "/v1/audit/streams", "org:admin"], // #861: an address the Hub sends to is the owner's to set
   ["PUT", "/v1/audit/streams/:id", "machine"],
@@ -157,6 +167,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // the knowledge layer (routes/knowledge.ts): what this machine's owner connected, so the owner's until people sign in
   ["GET", "/v1/knowledge", "machine"],
   ["GET", "/v1/knowledge/find", "machine"],
+  ["GET", "/v1/knowledge/facts", "machine"],
   ["GET", "/v1/knowledge/report", "machine"],
   ["GET", "/v1/knowledge/drift", "machine"],
   ["POST", "/v1/knowledge/sync", "machine"],
@@ -230,6 +241,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // the production release (routes/ship.ts): this machine's own ship records and scorecards, so the owner's
   ["GET", "/v1/ship/history", "machine"],
   ["GET", "/v1/ship/scorecard", "machine"],
+  ["GET", "/v1/transforms", "machine"], // #1024: read from the folders of this machine, as the long goals are
   // HUB-ACTIONS (routes/start.ts): what became of a start this Hub spawned; its output tail is this machine's, so the owner's, as the start is
   ["GET", "/v1/start-requests/:id", "machine"],
 ];

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { WhoAmI } from "../api";
 import { href, HUB_TITLES, type HubPage } from "../lib/router";
 import { goalIdOf, SERVICE_DOWN, TITLES, type View } from "../lib/model";
-import type { Theme } from "../lib/data";
+import type { Said as SaidOf, Theme } from "../lib/data";
 import { Icon, Sprite, type IconId } from "./Icon";
 /** The palette key as this computer names it: Cmd K on a Mac, Ctrl K elsewhere (a lower-case k steps the list, so the hint never shows K alone). */
 const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "Cmd" : "Ctrl";
@@ -34,6 +34,8 @@ export function PartOfGoal({ changeId, link = true }: { changeId: string | null 
   if (!id) return null;
   return link ? <a className="partof" href={href.goal(id)}>Part of a long goal</a> : <span className="partof">Part of a long goal</span>;
 }
+/** What came of an action (lib/data.ts useAct); nothing before there is any. */
+export const Said = ({ said }: { said: SaidOf }) => (said ? <p className={`msg${said.bad ? " bad" : ""}`} role="status">{said.t}</p> : null);
 /** A sentence that names a command between backticks: the command is drawn as one. */
 export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="cmd">{s}</span> : s))}</>;
 /** A tab the Hub does not know: a link opened from a terminal or another program, or a sign-in that is no longer good. One sentence and the one command that signs in (it opens
@@ -56,7 +58,7 @@ export function RepoUnknown({ onHandIn, children = null }: { onHandIn: () => voi
 export function Shell({ view, down = false, counts, repos, repo, open, navOpen, setNavOpen, onNew, onToggleTheme, theme, org = false, hub = null, repoPage = null, onSearch, title, who = null, release = null, redChecks = null, children }: {
   view: View; down?: boolean; counts: Record<string, number>; repos: string[]; repo: string | null; onRepo: (r: string | null) => void; open: boolean;
   navOpen: boolean; setNavOpen: (b: boolean) => void; onNew: () => void; onToggleTheme: () => void; theme: Theme;
-  /** lane E1: the server reports tenancy on, so the Organisation link shows; off, nothing about it appears */ org?: boolean;
+  /** the server reports tenancy on and the person signed in is an admin, so the Organisation link shows; else nothing about it appears */ org?: boolean;
   /** the Hub page on screen (#repo, #runners, #checks), which then holds the current mark instead of a list view */ hub?: HubPage | null;
   /** the repository whose page is open (#repo/<name>) */ repoPage?: string | null;
   /** opens "Search or do anything"; without it the search pill is not drawn */ onSearch?: () => void;
@@ -68,7 +70,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
 }) {
   const [find, setFind] = useState("");
   const listed = repos.length <= REPO_LIST ? repos : find.trim() ? repos.filter((r) => r.toLowerCase().includes(find.trim().toLowerCase())) : repos.slice(0, REPO_LIST); // past ten, ten are listed and a box finds the rest
-  const cur = (v: View): "page" | undefined => (!hub && view === v ? "page" : undefined);
+  const cur = (v: View): "page" | undefined => ((!hub || (hub === "needs" && v === "needs")) && view === v ? "page" : undefined);
   const close = (): void => setNavOpen(false);
   // The drawer (under 980px): opening it moves the focus into it; Escape closes it and gives the focus back to the menu button.
   const side = useRef<HTMLElement>(null), menu = useRef<HTMLButtonElement>(null), main = useRef<HTMLElement>(null);
@@ -78,7 +80,7 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
       <Icon id={icon} />{label(v)}{v in counts ? <span className="n">{counts[v]}</span> : null}
     </a>
   );
-  const hubLink = (p: Exclude<HubPage, "repo">, icon: IconId, red: number | null = null) => (
+  const hubLink = (p: Exclude<HubPage, "repo" | "needs">, icon: IconId, red: number | null = null) => (
     <a key={p} href={href.hub(p)} className={red ? "hot" : undefined} aria-current={hub === p ? "page" : undefined} onClick={close}>
       <Icon id={icon} />{HUB_TITLES[p]}{red !== null ? <span className="n" title={`${red} open pull request${red === 1 ? " has" : "s have"} a failing test`}>{red}<span className="sr"> with a failing test</span></span> : null}
     </a>
@@ -103,6 +105,9 @@ export function Shell({ view, down = false, counts, repos, repo, open, navOpen, 
           ))}
           <div className="sec">More</div>
           {hubLink("runners", "server")}
+          {hubLink("deploys", "arrow")}
+          {hubLink("moves", "change")}
+          {hubLink("knowledge", "book")}
           {link("spend", "coin")}
           {link("causes", "why")}
           {link("setup", "gear")}

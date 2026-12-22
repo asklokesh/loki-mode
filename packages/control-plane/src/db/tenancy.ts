@@ -4,7 +4,7 @@
 // repository, else the owner's tenant (ownerOrg), which the person who runs this Hub gets on the first start. A token is stored only as the sha256 of its secret: the secret is printed once by
 // createToken's caller and is never stored, logged, returned by a list or written to an audit row.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
@@ -131,6 +131,12 @@ export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; 
 export function orgRepos(db: Db, orgId: string): string[] {
   const rows = db.select({ r: projectRepos.repo }).from(projectRepos).where(eq(projectRepos.orgId, orgId)).all();
   return [...new Set(rows.map((x) => x.r.toLowerCase()).filter((r) => REPO.test(r)))].sort();
+}
+
+/** Every organisation with how many people and which repositories it has; the owner's own first. */
+export function listOrgs(db: Db): { id: string; name: string; owner: boolean; people: number; repos: string[] }[] {
+  const people = new Map(db.select({ org: memberships.orgId, n: sql<number>`count(*)` }).from(memberships).groupBy(memberships.orgId).all().map((r) => [r.org, Number(r.n)]));
+  return db.select().from(orgs).orderBy(desc(orgs.owner), orgs.id).all().map((o) => ({ id: o.id, name: o.name, owner: o.owner === 1, people: people.get(o.id) ?? 0, repos: orgRepos(db, o.id) }));
 }
 
 // ---- The tenant of a record (#991) ----

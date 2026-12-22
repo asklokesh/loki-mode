@@ -115,8 +115,13 @@ function knowUser(db: Db, id: string, at: Date): void {
 const calledBy = (u: { email?: string | null; name?: string | null }) => ({ ...(u.email ? { email: u.email.slice(0, 200) } : {}), ...(u.name ? { name: u.name.slice(0, 120) } : {}) });
 
 // ---- Members an admin or the Hub's owner keeps ----
-/** Gives a role, and lets back in a person who was removed. */
-export function giveRole(db: Db, o: { orgId: string; userId: string; role: string; at?: Date }): void {
+/** Gives a role, and lets back in a person who was removed. add: a person nobody knows yet is added; without it they are refused, so a typing mistake while
+ *  changing a role never makes one. */
+export function giveRole(db: Db, o: { orgId: string; userId: string; role: string; add?: boolean; at?: Date }): void {
+  if (o.add) {
+    if (!USER_ID.test(o.userId)) throw new TenancyError(`'${o.userId.slice(0, 80)}' cannot be a user name: use letters, digits and . _ @ + -`);
+    knowUser(db, o.userId, o.at ?? new Date());
+  }
   setMembership(db, o);
   db.update(identities).set({ active: 1 }).where(and(eq(identities.orgId, o.orgId), eq(identities.userId, o.userId))).run();
 }

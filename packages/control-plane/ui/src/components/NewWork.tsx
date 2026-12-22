@@ -11,11 +11,17 @@ import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data
 import { href } from "../lib/router";
 import { Icon } from "./Icon";
 import { choiceOptions, ModelField, NO_CHOICE, pickRoles, ROLES, RunChoices, type RunChoice } from "./RunChoices";
+import { dollarText } from "../lib/issues";
 export { pickRoles, ROLES };
 
 const ISSUE_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\/?$/;
 /** A GitHub issue URL becomes the owner/repo#N form the server accepts; anything else is sent as typed. */
-export const normalizeTarget = (s: string): string => { const m = ISSUE_URL.exec(s.trim()); return m ? `${m[1]}#${m[2]}` : s.trim(); };
+/** What is sent for what was typed: an issue's address as owner/repo#N, else the words. A list that begins with "- " begins with "* ", the same list, because the
+ *  command line reads a first dash as an option. */
+export const normalizeTarget = (s: string): string => {
+  const m = ISSUE_URL.exec(s.trim());
+  return m ? `${m[1]}#${m[2]}` : s.trim().replace(/^-(?=\s)/, "*");
+};
 
 /** The repository the dialog opens on: the one asked for when the server accepts it, else the first accepted one. missing names a request it could not honour. */
 /** The Details line of a start's answer: the command and pid of a start on this machine, or the queue item a runner will take. */
@@ -55,7 +61,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
     }
     if (!open && d.open) d.close();
   }, [open, defaultRepo, origins]);
-  const options = () => ({ repo, ...choiceOptions(choice), ...(budget.trim() ? { budget: budget.trim() } : {}), ...(goal ? { program: true } : split ? { split: true } : {}) });
+  const options = () => ({ repo, ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true } : split ? { split: true } : {}) });
   const showContract = async (): Promise<void> => {
     setChecking(true); setErr(null); setOk(null); setContract(null);
     try {

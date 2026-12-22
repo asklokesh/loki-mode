@@ -4,7 +4,7 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { authToken, failIfNotOk, getPrState, getRunDetail, HttpError, startRun, STEER_MAX, steerLength, type PrStates, type QuestionCard as Card } from "../api";
+import { actOnGoal, getPrState, getRunDetail, HttpError, startRun, STEER_MAX, steerLength, type PrStates, type QuestionCard as Card } from "../api";
 import { useStartWatch } from "../lib/data";
 import { duration } from "../lib/model";
 import { hubGet, labelClass, labelText, usd } from "../lib/pages";
@@ -14,6 +14,7 @@ import { Icon, type IconId } from "./Icon";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
 import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
 import { EmptyState, Loading } from "./Shell";
+import { dollarText } from "../lib/issues";
 
 // ---- the routes' answers: the program object of `loki status --json` (loki-ts/src/commands/status.ts ProgramStatus) and what the Hub adds ----
 export interface GoalPart {
@@ -22,7 +23,14 @@ export interface GoalPart {
   /** the Hub's own row for the part's run, when it has one */ run?: { source_id: string; run_id: string; label: string | null } | null;
 }
 export interface GoalLine { id: string; text: string; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null }
+/** The goal's ledger (loki-ts plan/ledger.ts goalLedger), as `loki status --json` prints it. A line is shown only by a landed order's proof, and left out only with a person's agreement. */
+export interface LedgerLine {
+  id: string; text: string; state: "shown" | "open" | "dropped"; shown_by?: { order: string; statement: string }; dropped?: { reason: string; agreed_by: string; at: string }; /** why Loki wants to leave it out; nobody has agreed yet */ proposed_drop?: string;
+  /** the orders that carry it now */ carried_by: string[];
+}
+export interface Ledger { lines: LedgerLine[]; shown: number; open: number; dropped: number; asks: { total: number; open: { id: string; kind: string; text: string }[] }; days: number | null }
 export interface Goal {
+  /** absent from an older Loki, which keeps no ledger: the page then draws the promised lines */ ledger?: Ledger | null;
   program_id: string; goal: string; repo: string; change_id?: string; record: string; wave: number; state: "running" | "waiting" | "stopped" | "finished" | "unknown";
   waiting_for: { reason: string; resets_at: string | null } | null; parts: GoalPart[];
   /** lines: every promised line, with its words. Absent from an older Loki, which only counts them: the page then gives the counts and the dropped lines. */
@@ -174,6 +182,67 @@ function Promises({ g }: { g: Goal }) {
   );
 }
 
+/** What an order that carries a line is doing, in words. */
+const ORDER_WORD: Record<GoalPart["state"], string> = { done: "is done", running: "is being built now", held: "needs another try", lost: "is planned again", superseded: "was planned again", "not started": "has not started" };
+/** An order of a line: its title, the page of its run, and the signed statement of what it proved. */
+function Order({ g, id, statement }: { g: Goal; id: string; statement?: string }) {
+  const p = partOf(g, id, statement);
+  if (!p) return <>an order this page does not know ({id})</>;
+  return <><PartName p={p} />{statement && p.run ? <> (<a className="lnk" style={{ textDecoration: "underline" }} href={href.run(p.run.source_id, p.run.run_id, "proof")}>its statement</a>)</> : null}</>;
+}
+function LedgerRow({ g, l }: { g: Goal; l: LedgerLine }) {
+  const broken = !!l.shown_by && tampered(partOf(g, l.shown_by.order, l.shown_by.statement));
+  const asks = l.state === "open" && !!l.proposed_drop;
+  const word = broken ? "Check this" : l.state === "shown" ? "Shown" : l.state === "dropped" ? "Left out" : asks ? "Needs you" : g.state === "finished" ? "Not shown" : "Not shown yet";
+  const orders = l.carried_by.filter((id) => partOf(g, id));
+  return (
+    <li className="ln">
+      <span className={`st ${broken || asks ? "warn" : l.state === "shown" ? "ok" : "idle"}`}>{l.state === "shown" ? <Icon id={broken ? "why" : "done"} /> : l.state === "dropped" ? <Icon id="x" /> : null}</span>
+      <span className="clip">{l.text}</span>
+      <span className="ev" style={{ fontFamily: "var(--sans)" }}><span className={l.state === "shown" && !broken ? "g" : undefined}>{word}</span></span>
+      <span className="why clip">
+        {l.state === "shown" && l.shown_by ? <>{broken ? "The proof was changed after it was sealed, so do not rely on it: " : "Shown by "}<Order g={g} id={l.shown_by.order} statement={l.shown_by.statement} /></> : null}
+        {l.state === "dropped" ? `${l.dropped?.reason ? `Why: ${l.dropped.reason.replace(/[.\s]+$/, "")}. ` : ""}Agreed by ${l.dropped?.agreed_by ?? "a person"}${l.dropped?.at ? ` on ${l.dropped.at.slice(0, 10)}` : ""}.` : null}
+        {asks ? <>Loki proposes to leave it out: {l.proposed_drop!.replace(/[.\s]+$/, "")}. It stays until you agree. </> : null}
+        {l.state === "open" && orders.length ? orders.map((id, i) => <span key={id}>{i ? "; " : ""}<Order g={g} id={id} /> {ORDER_WORD[partOf(g, id)!.state]}</span>) : null}
+        {l.state === "open" && !orders.length && !asks ? "No order carries it yet." : null}
+      </span>
+    </li>
+  );
+}
+/** The goal line by line, from its ledger: what is shown and by which order, what is left and who works on it, what was left out and who agreed. */
+function LedgerLines({ g, ledger }: { g: Goal; ledger: Ledger }) {
+  const total = ledger.shown + ledger.open + ledger.dropped;
+  const rank = { open: 0, shown: 1, dropped: 2 } as const;
+  const lines = [...ledger.lines].sort((a, b) => Number(!!b.proposed_drop) - Number(!!a.proposed_drop) || rank[a.state] - rank[b.state]);
+  return (
+    <div className="card">
+      <div className="ihead"><h3>The goal, line by line</h3>{total ? <span className="dim" style={FG2}>{ledger.shown} of {total} shown</span> : null}</div>
+      <p className="plain">{total === 0 ? (g.state === "finished" ? "No line was written down for this goal." : "Loki writes the lines here before it plans the first orders.")
+        : `${ledger.open ? `${ledger.open} ${ledger.open === 1 ? "line is" : "lines are"} left` : "Nothing is left"}${ledger.dropped ? `, and ${ledger.dropped} ${ledger.dropped === 1 ? "was" : "were"} left out with agreement` : ""}.`}</p>
+      <ul className="lines" style={{ listStyle: "none", padding: 0, marginBottom: 0 }}>{lines.map((l) => <LedgerRow key={l.id} g={g} l={l} />)}</ul>
+    </div>
+  );
+}
+/** Who has to do something for the goal to go on, now. The answers themselves are given below, or on Needs you with everything else that waits. */
+function Needed({ g, ledger }: { g: Goal; ledger: Ledger }) {
+  const wait = waitsFor(g);
+  const asks = g.state === "finished" || isStopped(g) ? [] : ledger.asks.open.filter((a) => a.kind !== "repository" && a.kind !== "hold");
+  const drops = ledger.lines.filter((l) => l.proposed_drop).length;
+  const said = asks.filter((a) => a.kind !== "drop").map((a) => a.text);
+  const you = wait !== null || asks.length > 0;
+  return (
+    <div className={you ? "card lead" : "card"}>
+      <h3>Who is needed now</h3>
+      {!you ? <p className="plain">{g.state === "finished" ? "Nobody. The goal is finished." : isStopped(g) ? "Nobody, until someone continues it." : "Nobody. It goes on by itself."}</p> : <>
+        <p className="plain"><b>You.</b> {[wait ? `${wait.say.charAt(0).toUpperCase()}${wait.say.slice(1)}` : "", asks.some((a) => a.kind === "drop") ? `${drops || 1} line${s(drops || 1)} Loki wants to leave out` : ""].filter(Boolean).join(", and ") || "Loki asked something about the goal"}.</p>
+        {said.length ? <ul className="plainlist">{said.map((t) => <li key={t} className="clip">{t}</li>)}</ul> : null}
+        <div className="btns"><a className="btn" href={href.hub("needs")}>Everything waiting on you</a></div>
+      </>}
+    </div>
+  );
+}
+
 const GROUPS: { name: string; /** once the goal is finished */ over?: string; /** while it is stopped */ still?: string; has: GoalPart["state"][]; tone: Tone; icon: IconId | null }[] = [
   { name: "Running", still: "Stopped midway", has: ["running"], tone: "run", icon: null }, { name: "Done", has: ["done"], tone: "ok", icon: "done" },
   { name: "Not started", has: ["not started"], tone: "idle", icon: null }, { name: "Needs another try", over: "Left out of the result", has: ["held", "lost"], tone: "warn", icon: "pause" },
@@ -289,13 +358,7 @@ function Waiting({ g, onActed, onAnswered }: { g: Goal } & Pick<Acts, "onActed" 
   );
 }
 
-/** An action on a goal. repo names its folder, because the same goal may be open in two. The answer's own sentence says when Loki reads it. */
-async function post(g: Goal, verb: "steer" | "answer" | "stop", body: object): Promise<{ applies?: string; effect?: string }> {
-  const t = authToken();
-  const res = await fetch(`${(globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? ""}/v1/programs/${encodeURIComponent(g.program_id)}/${verb}`, { method: "POST", headers: { "content-type": "application/json", ...(t ? { authorization: `Bearer ${t}` } : {}) }, body: JSON.stringify({ ...body, repo: g.repo }) });
-  await failIfNotOk(res);
-  return (await res.json().catch(() => ({}))) as { applies?: string; effect?: string };
-}
+const post = (g: Goal, verb: "steer" | "answer" | "stop", body: object): ReturnType<typeof actOnGoal> => actOnGoal(g.program_id, verb, g.repo, body);
 
 /** What a person did, for the loader: stopped it, set it going again (null: that start was refused), answered a question, or anything else worth reading again for. */
 interface Acts { onStopped?: (g: Goal) => void; onContinued?: (g: Goal, going: boolean) => void; onAnswered?: (g: Goal, run: string, text: string) => void; onActed?: () => void }
@@ -306,7 +369,7 @@ const AMOUNT = /^(?:[1-9][0-9]{0,5}|0)(?:\.[0-9]{1,2})?$/; // what POST /v1/star
 function Continue({ g, going, onContinued, onActed }: { g: Goal; /** set going a moment ago, and the machine has not said so yet */ going: boolean } & Acts) {
   const sw = useStartWatch(), wait = waitsFor(g), spent = wait?.kind === "limit", left = openQuestions(g).length;
   const [limit, setLimit] = useState(""), [none, setNone] = useState(false), [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
-  const amount = limit.trim(), wrong = amount !== "" && !(AMOUNT.test(amount) && Number(amount) > 0), busy = sw.busy || going, ready = !busy && !wrong && (!spent || none || amount !== "");
+  const amount = dollarText(limit), wrong = amount !== "" && !(AMOUNT.test(amount) && Number(amount) > 0), busy = sw.busy || going, ready = !busy && !wrong && (!spent || none || amount !== "");
   const goOn = async (): Promise<void> => {
     const o = { repo: g.repo, ...choiceOptions(choice), ...(amount && !none ? { budget: amount } : {}), program: true }; // the same goal, as a program, in its own folder: Loki finds its record there and goes on
     onContinued?.(g, true);
@@ -383,9 +446,10 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
         <p className="qsum" style={{ marginTop: 12, fontWeight: 600 }} role="status">{sentenceOf(g)}</p>
         <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>
       </div>
+      {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
       <Waiting g={g} onActed={acts.onActed} onAnswered={acts.onAnswered} />
       {still ? <Continue g={g} going={going} {...acts} /> : null}
-      <Promises g={g} />
+      {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
       <Parts g={g} />
       {g.pull_request ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
       <details className="card">

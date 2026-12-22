@@ -19,6 +19,8 @@ export interface WritebackInput {
   phase?: WritebackPhase;
   reason?: string;
   origin?: { kind: "jira" | "linear" | "github"; ref: string };
+  /** The Hub page where what waits for a person is answered; writeBack finds it. */
+  needsUrl?: string | null;
 }
 type Env = Record<string, string | undefined>;
 const KEY_RE = /\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/;
@@ -29,7 +31,13 @@ const BODY_MS = 2_000; // a Linear response body read (outbox mode only)
 export function issueKeyOf(task: string, env: Env = process.env, origin?: WritebackInput["origin"], useTask = true): string | null {
   return (origin?.ref ?? "").match(KEY_RE)?.[0] ?? (env.LOKI_WRITEBACK_ISSUE ?? "").match(KEY_RE)?.[0] ?? (useTask ? task.match(KEY_RE)?.[0] ?? null : null);
 }
+/** True for an update a person has something to do about: a question, a failure, a label below VERIFIED, or a pull request to review. */
+const needsPerson = (i: WritebackInput): boolean => i.phase === "blocked" || i.phase === "failed" || ((i.phase ?? "done") === "done" && (!!i.prUrl || !/^(?:VERIFIED|ALREADY_SATISFIED)$/.test(i.verdict)));
 export function commentText(i: WritebackInput): string {
+  const said = outcomeText(i);
+  return i.needsUrl && needsPerson(i) ? `${said}\nEverything waiting for you: ${i.needsUrl}` : said;
+}
+function outcomeText(i: WritebackInput): string {
   const phase = i.phase ?? "done";
   const reason = i.reason ? `Reason: ${i.reason}` : null;
   if (phase === "started") return "Loki started work on this issue.";
@@ -208,6 +216,8 @@ async function perform(steps: Step[], env: Env): Promise<void> {
 
 /** Never throws. No-op (no network) unless Jira or Linear config is complete and an issue key is found. Intake credentials (JIRA_*, LINEAR_API_KEY) also enable it, but only for an explicit origin/LOKI_WRITEBACK_ISSUE key. */
 export async function writeBack(i: WritebackInput, env: Env = process.env): Promise<void> {
+  /** The comment, with the Hub page to answer on when it needs a person; the Hub is looked for only once a ticket is about to be written to. */
+  const comment = async (): Promise<string> => commentText({ ...i, needsUrl: i.needsUrl ?? await (await import("../../../packages/control-plane/src/shipper/discover.ts")).needsYouLink(env as NodeJS.ProcessEnv).catch(() => null) });
   try {
     const sn = serviceNowKeyOf(env, i.origin), snOn = sn !== null && serviceNowAdapter(env).enabled();
     if (sn !== null && !snOn && env.LOKI_SERVICENOW_URL && !secureUrl(env.LOKI_SERVICENOW_URL)) process.stderr.write("writeback: ServiceNow skipped: LOKI_SERVICENOW_URL must be https (http only to a loopback host)\n");
@@ -219,7 +229,7 @@ export async function writeBack(i: WritebackInput, env: Env = process.env): Prom
       const key = issueKeyOf(i.task, env, i.origin, legacy);
       if (key) {
         const envKind = env.LOKI_WRITEBACK_KIND, kind = i.origin?.kind ?? (envKind === "jira" || envKind === "linear" ? envKind : undefined); // LOKI_WRITEBACK_KIND carries the intake source when no origin is passed
-        const text = commentText(i);
+        const text = await comment();
         const P = (i.phase ?? "done").toUpperCase(), moves = P === "STARTED" || P === "BLOCKED" || P === "DONE"; // lifecycle states that move the ticket
         for (const [a, on, kindSkip, statusVar] of [[jira, jiraOn, "linear", `LOKI_JIRA_${P}_TRANSITION`], [linear, linearOn, "jira", `LOKI_LINEAR_${P}_STATE`]] as const) {
           if (!on || kind === kindSkip || kind === "github") continue;
@@ -231,7 +241,7 @@ export async function writeBack(i: WritebackInput, env: Env = process.env): Prom
       }
     }
     if (snOn && sn !== null) {
-      steps.push(...serviceNowWriteback(sn, i, commentText(i), env));
+      steps.push(...serviceNowWriteback(sn, i, await comment(), env));
       const ek = env.LOKI_WRITEBACK_KIND, other = i.origin?.kind === "jira" || i.origin?.kind === "linear" ? i.origin : ek === "jira" || ek === "linear" ? { kind: ek, ref: env.LOKI_WRITEBACK_ISSUE ?? "" } : null;
       const otherOn = other?.kind === "jira" ? jiraOn : other?.kind === "linear" ? linearOn : false;
       if (other && otherOn) process.stderr.write(`writeback: update went to ServiceNow ${sn} (LOKI_WRITEBACK_ISSUE); ${other.kind === "jira" ? "Jira" : "Linear"} ${other.ref.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 40)} not updated: a run reports to one system, and ServiceNow is configured for this one\n`);

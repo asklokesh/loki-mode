@@ -80,6 +80,8 @@ loki runner listen --port 3000        # /slack and /linear; binds 127.0.0.1 unle
 
 Everything that comes in is treated as untrusted. A request counts only when the service signed it in the last five minutes, a named person sent it, and it came from a connected place. The place decides the repository. The words are only ever a goal, an answer, a yes, `stop`, or nothing, and a goal reaches the build as quoted text that cannot end its own quote.
 
+Every message that needs a person ends with a link to one page of the Hub, Needs you, where each question, approval and hold that waits for you is listed with its answer on it. An answer given there reaches the run the same way as a reply here. Set `LOKI_CONTROL_PUBLIC_URL` to the address people open the Hub on, or the link is the Hub's own.
+
 ### Slack
 
 | Setting | What it is |

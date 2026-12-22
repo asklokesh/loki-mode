@@ -11,7 +11,7 @@ import { z } from "zod";
 import { KnowledgeRefusal, type Who } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
-import { INDEX_FILE, knowledgeDir, KnowledgeStore, LOCAL } from "../../../../../loki-ts/src/knowledge/store.ts";
+import { INDEX_FILE, knowledgeDir, KnowledgeStore, lastMeasured, LOCAL, type ItemState } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { dbOf, isPgUrl } from "../../db/migrate.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
@@ -92,6 +92,17 @@ export function mount(ctx: RouteCtx): void {
     });
   };
   read("/v1/knowledge", (k, c) => k.map(who(c)));
+  // #987: the facts themselves, retired ones too, a page at a time, and the two counts `loki knowledge check` measured last (null: never on this machine)
+  const STATES: readonly string[] = ["current", "stale", "retired"];
+  const PAGE = 50;
+  read("/v1/knowledge/facts", (k, c) => {
+    const state = c.req.query("state");
+    const offset = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
+    const words = (c.req.query("q") ?? "").trim().slice(0, 500);
+    const got = k.facts(who(c), { limit: PAGE, offset, words, ...(c.req.query("source") ? { source: c.req.query("source")! } : {}), ...(state && STATES.includes(state) ? { states: [state as ItemState] } : {}) });
+    const next = !words && offset + got.facts.length < got.total ? String(offset + got.facts.length) : null;
+    return { notice: DATA_NOTICE, ...got, next_cursor: next, measured: lastMeasured() };
+  });
   read("/v1/knowledge/report", (k, c) => k.syncReport(who(c)));
   read("/v1/knowledge/drift", (k, c) => k.drift(who(c)));
   ctx.act.get("/v1/knowledge/find", (c) => {

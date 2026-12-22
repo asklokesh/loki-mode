@@ -281,3 +281,26 @@ export function useGoals(tick = 0): GoalsState {
   useEffect(() => { readGoals(); }, [tick]); // a run changing may mean a part changed; the wait above keeps this to one read a minute
   return s;
 }
+
+/** One action at a time and what came of it, said beside the button that did it (components/Shell.tsx Said). f answers with the sentence to show; a refusal shows the
+ *  server's own. */
+export type Said = { t: string; bad: boolean } | null;
+export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (f: () => Promise<string>) => Promise<boolean> } {
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<Said>(null);
+  const act = async (f: () => Promise<string>): Promise<boolean> => {
+    setBusy(true);
+    setSaid(null);
+    try {
+      setSaid({ t: await f(), bad: false });
+      onDone?.();
+      return true;
+    } catch (e) {
+      setSaid({ t: (e as Error).message, bad: true });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, said, act };
+}

@@ -1,0 +1,322 @@
+// #925: the page that shows what was proven about an app, for people with no sign-in: each acceptance line, its recording, its result here and on the live
+// link, and the label with the version of its definition. New file: every other route answers for a signed-in person, and none of them renders a page.
+//
+//   GET    /v1/runs/:source/:run/app-proof        what the run's app proof says, and the page made for its app, if there is one
+//   POST   /v1/runs/:source/:run/app-proof/page   { videos? }: makes the app's page from this run, or puts this run on the page the app has
+//   DELETE /v1/runs/:source/:run/app-proof/page   takes the page down
+//   GET    /proof/:id                             the page, open to whoever has the address; ?save=1 is the same page as one file to send
+//   GET    /proof/:id/line-<n>-<here|live>.webm   one recording of the page
+//
+// Nothing is public until a person makes the page. What it holds is written once, when it is made: a copy with secrets, tokens, paths of this machine and
+// local addresses taken out (publicText), so a file of the run is never read for a stranger. A video is a picture of the app and cannot be read that way,
+// so videos go on the page only when the person says so. A proof that was edited, or is not signed here, makes no page.
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Context } from "hono";
+import { APP_PROOF_DIR, readRecord, recordProblem, type AppProof, type LineState, type Outcome } from "../../../../../loki-ts/src/features/app_proof.ts";
+import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
+import { maskOutbound, stripInvisible } from "../../../../../loki-ts/src/util/redact.ts";
+import { audit } from "../audit.ts";
+import { runDirFor } from "../diffstat.ts";
+import { runDetail } from "../runs.ts";
+import { probeAllowed, type RouteCtx } from "./index.ts";
+import { sameOrigin } from "./session_control.ts";
+
+const PAGE_ID = /^[0-9a-f]{32}$/;
+const VIDEO = /^line-\d{1,4}-(?:here|live)\.webm$/;
+const MAX_TRANSCRIPT = 20_000;
+const MAX_VIDEO = 50_000_000;
+/** All the videos one saved file may hold; a larger page is still served from the Hub. */
+const MAX_SAVED = 150_000_000;
+
+// ---- what may leave this machine ----
+/** Folders of a machine. A path under one of them says who works here and how, and tells a reader of the page nothing about the app. */
+const MACHINE_PATH = /(?:file:\/\/)?(?<![A-Za-z0-9.:/])(?:~|\/(?:Users|home|root|private|var|tmp|opt|etc|mnt|srv|usr|Volumes|workspace|builds|runner))\/[^\s"'`<>()[\]{},;]+/g;
+const WINDOWS_PATH = /\b[A-Za-z]:\\[^\s"'`<>()[\]{},;]+/g;
+const LOCAL_ADDRESS = /\bhttps?:\/\/(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d+)?/gi;
+const LOGIN_IN_ADDRESS = /(\bhttps?:\/\/)[^\s/@]+@/gi;
+const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Text as a stranger may read it: no secret or token, no path of this machine, no address that only answers here. `folders`: this run's own folders. */
+export function publicText(s: string, folders: readonly string[] = []): string {
+  let out = maskOutbound(stripInvisible(s));
+  for (const f of folders.filter((x) => x.length > 3).sort((a, b) => b.length - a.length)) {
+    out = out.replace(new RegExp(`${escaped(f)}[^\\s"'\`<>()[\\]{},;]*`, "g"), "[path removed]");
+  }
+  return out.replace(LOGIN_IN_ADDRESS, "$1").replace(LOCAL_ADDRESS, "[local address]").replace(MACHINE_PATH, "[path removed]").replace(WINDOWS_PATH, "[path removed]");
+}
+/** The live link as the page shows it: https only, without a login, a query or a fragment, which is where a preview's access token travels. */
+export function publicLink(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:") return null;
+    const path = maskOutbound(u.pathname);
+    return `${u.origin}${path.includes("[REDACTED") || path === "/" ? "" : path}`;
+  } catch {
+    return null;
+  }
+}
+
+// ---- what the page says ----
+export interface PublicResult { state: LineState; reason: string; transcript: string | null; video: string | null; /** a video was recorded and the person did not share it */ video_kept_back: boolean }
+export interface PublicLine { n: number; line: string; state: LineState; reason: string; here: PublicResult; live: PublicResult | null }
+export interface PublicProof {
+  v: 1;
+  app: string;
+  run_id: string;
+  made_at: string;
+  commit: string | null;
+  label: "VERIFIED" | "TESTED" | "NOT PROVEN" | "FAILED";
+  label_version: string | null;
+  /** Why the build is not proven, in one sentence; null when it is. */
+  unproven: string | null;
+  live_url: string | null;
+  lines: PublicLine[];
+}
+export interface RunFacts { label: string | null; label_version: string | null }
+
+const LABELS: readonly string[] = ["VERIFIED", "TESTED", "NOT PROVEN", "FAILED"];
+const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+/** The label the page carries. VERIFIED only when the run is VERIFIED and every line was shown: the better of two results is never the one a stranger reads. */
+function labelOf(proof: AppProof, run: RunFacts): PublicProof["label"] {
+  const said = currentLabel(run.label ?? "").replace(/_/g, " ").toUpperCase();
+  if (said === "VERIFIED" && proof.label === "VERIFIED") return "VERIFIED";
+  return LABELS.includes(said) && said !== "VERIFIED" ? (said as PublicProof["label"]) : "NOT PROVEN";
+}
+function whyUnproven(proof: AppProof, run: RunFacts, label: PublicProof["label"]): string | null {
+  if (label === "VERIFIED") return null;
+  const open = proof.lines.filter((l) => l.state !== "shown").length;
+  if (proof.lines.length === 0) return "No acceptance line was written down for it, so nothing was shown.";
+  if (open > 0) return `${count(open, "line was", "lines were")} not shown to work.`;
+  return run.label ? `Every line was shown, and other checks of the build did not pass, so its label is ${label}.` : "Every line was shown, and the build itself carries no label this Hub knows.";
+}
+
+export interface ViewOptions { app: string; folders: readonly string[]; videos: boolean; /** the text of a recording that is text, or null */ transcript: (recording: string) => string | null }
+export function publicProof(proof: AppProof, run: RunFacts, o: ViewOptions): PublicProof {
+  const say = (s: string): string => publicText(s, o.folders).replace(/\s+/g, " ").trim();
+  const result = (r: Outcome, n: number, where: "here" | "live"): PublicResult => {
+    const filmed = r.recording?.endsWith(".webm") ?? false;
+    const text = r.recording && !filmed ? o.transcript(r.recording) : null;
+    return {
+      state: r.state,
+      reason: say(r.reason),
+      transcript: text === null ? null : publicText(text, o.folders).slice(-MAX_TRANSCRIPT),
+      video: filmed && o.videos ? `line-${n}-${where}.webm` : null,
+      video_kept_back: filmed && !o.videos,
+    };
+  };
+  const label = labelOf(proof, run);
+  return {
+    v: 1,
+    app: say(o.app),
+    run_id: proof.run_id ?? "",
+    made_at: proof.made_at,
+    commit: proof.head_sha ? proof.head_sha.slice(0, 12) : null,
+    label,
+    label_version: run.label_version,
+    unproven: whyUnproven(proof, run, label),
+    live_url: publicLink(proof.url_live),
+    lines: proof.lines.map((l) => ({ n: l.n, line: say(l.line), state: l.state, reason: say(l.reason), here: result(l.local, l.n, "here"), live: l.live ? result(l.live, l.n, "live") : null })),
+  };
+}
+
+// ---- the page ----
+const h = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const STATE: Record<LineState, [word: string, cls: string]> = { shown: ["Shown", "ok"], not_shown: ["Not shown", "bad"], not_runnable: ["Could not be checked", "warn"] };
+const LABEL_CLASS: Record<PublicProof["label"], string> = { VERIFIED: "ok", TESTED: "tested", "NOT PROVEN": "warn", FAILED: "bad" };
+const LABEL_MEANS: Record<PublicProof["label"], string> = {
+  VERIFIED: "Every promise is proven and nothing is open.",
+  TESTED: "Every line has a check that passed, and a short list still needs a person.",
+  "NOT PROVEN": "Something is unfinished or was not shown to work.",
+  FAILED: "The build broke something, or could not be made.",
+};
+// The Hub's own colours (ui/src/styles.css), written here because the page has to stand alone as one file.
+const CSS = `:root{--bg:#F1F1F4;--panel:#fff;--line:#E6E6EC;--fg:#111018;--fg2:#4A4958;--sunk:#E9E9EF;--ac:#5B47F0;--ok:#0F7446;--okbg:#DDF5E8;--warn:#9A5B06;--warnbg:#FDEFD3;--bad:#C22F25;--badbg:#FDE5E2;--tbg:#ECE9FF;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#121118;--panel:#1B1A24;--line:#2A2937;--fg:#F2F1F8;--fg2:#B3B2C2;--sunk:#252431;--ac:#9C8CFF;--ok:#5FD39A;--okbg:#143424;--warn:#F0B24A;--warnbg:#3A2A0E;--bad:#FF8A7F;--badbg:#42201C;--tbg:#2A2552}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:820px;margin:0 auto;padding:32px 16px 64px}h1{font-size:28px;line-height:1.2;margin:6px 0 12px;overflow-wrap:anywhere}h2{font-size:17px;margin:0;overflow-wrap:anywhere}h3{font-size:13px;margin:0 0 4px;color:var(--fg2);font-weight:600}
+p{margin:6px 0;overflow-wrap:anywhere}.sub{color:var(--fg2);font-size:14px}a{color:var(--ac)}:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.chip{display:inline-block;padding:5px 12px;border-radius:999px;font:600 13px/1.2 inherit;background:var(--sunk)}.ok{color:var(--ok);background:var(--okbg)}.warn{color:var(--warn);background:var(--warnbg)}.bad{color:var(--bad);background:var(--badbg)}.tested{color:var(--ac);background:var(--tbg)}
+.unproven{margin:0 0 20px;padding:14px 18px;border-radius:16px;background:var(--warnbg);color:var(--warn)}ol{list-style:none;margin:20px 0 0;padding:0}
+li{background:var(--panel);border-radius:20px;padding:18px 20px;margin-top:12px}.head{display:flex;gap:10px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap}.head h2{flex:1 1 260px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px;margin-top:14px}.two>div{border-top:1px solid var(--line);padding-top:12px;min-width:0}
+video{width:100%;border-radius:12px;background:#000;margin-top:8px}pre{margin:8px 0 0;padding:12px;border-radius:12px;background:var(--sunk);font:12.5px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+summary{cursor:pointer;color:var(--fg2);font-size:14px;margin-top:8px}`;
+
+/** `video`: the address of a recording, or the recording itself in a saved file; null when it cannot be given. */
+export function proofHtml(p: PublicProof, video: (file: string) => string | null): string {
+  const shown = p.lines.filter((l) => l.state === "shown").length;
+  const chip = ([word, cls]: [string, string]): string => `<span class="chip ${cls}">${h(word)}</span>`;
+  const recording = (r: PublicResult, what: string): string => {
+    const src = r.video ? video(r.video) : null;
+    if (src) return `<video controls preload="metadata" src="${h(src)}" aria-label="${h(what)}"></video>`;
+    if (r.video) return `<p class="sub">The recording is too large for this file. It is on the page itself.</p>`;
+    if (r.video_kept_back) return `<p class="sub">A video was recorded and is not shared here.</p>`;
+    return r.transcript ? `<details><summary>What the check saw</summary><pre>${h(r.transcript)}</pre></details>` : `<p class="sub">Nothing was recorded.</p>`;
+  };
+  const one = (title: string, r: PublicResult, what: string): string => `<div><h3>${h(title)}</h3>${chip(STATE[r.state])}<p class="sub">${h(r.reason)}</p>${recording(r, what)}</div>`;
+  const lines = p.lines.map((l) => {
+    const live = l.live ? one("On the live link", l.live, `Recording of line ${l.n} on the live link`)
+      : `<div><h3>On the live link</h3><p class="sub">${p.live_url && l.here.state !== "shown" ? "Not run there, because it did not hold here." : "Not run on a live link."}</p></div>`;
+    const why = l.state !== "shown" && l.reason !== l.here.reason && l.reason !== l.live?.reason ? `<p>${h(l.reason)}</p>` : "";
+    return `<li><div class="head"><h2>${h(l.line)}</h2>${chip(STATE[l.state])}</div>${why}<div class="two">${one("On a copy started for the check", l.here, `Recording of line ${l.n} on a copy of the app`)}${live}</div></li>`;
+  }).join("\n");
+  const banner = p.unproven === null ? "" : `<div class="unproven" role="note"><strong>This build is not proven.</strong> ${h(p.unproven)}${p.live_url ? " The live link is a preview of an unproven build." : ""}</div>`;
+  const link = p.live_url ? `<p>Live link: <a href="${h(p.live_url)}" rel="noopener noreferrer nofollow">${h(p.live_url.replace(/^https:\/\//, ""))}</a></p>` : `<p class="sub">There is no live link. The lines were checked on a copy of the app started for the check.</p>`;
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>What was proven: ${h(p.app)}</title><style>${CSS}</style></head>
+<body><main>${banner}<p class="sub">What was proven about</p><h1>${h(p.app)}</h1>
+<p>${chip([p.label, LABEL_CLASS[p.label]])}</p><p>${h(LABEL_MEANS[p.label])} <span class="sub">${p.label_version ? `Label definition version ${h(p.label_version)}.` : "The version of the label's definition was not recorded."}</span></p>
+<p><strong>${shown} of ${p.lines.length} ${p.lines.length === 1 ? "line" : "lines"} shown</strong> by using the running app.</p>${link}
+<ol>
+${lines}
+</ol>
+<p class="sub">Checked ${h(p.made_at.slice(0, 10))}${p.commit ? `, commit ${h(p.commit)}` : ""}. Each check was written by a session that did not build the app, and had to fail when the part it checks was taken out.</p></main></body></html>
+`;
+}
+
+// ---- where the pages are kept ----
+interface Kept { id: string; proof: PublicProof; videos: boolean; shared_at: string }
+const pagesDir = (ctx: RouteCtx): string => (ctx.requestsDir ? join(dirname(ctx.requestsDir), "proof-pages") : join(process.env.HOME || homedir(), ".loki", "control", "proof-pages"));
+function readPage(dir: string, id: string): Kept | null {
+  if (!PAGE_ID.test(id)) return null;
+  try {
+    return { ...(JSON.parse(readFileSync(join(dir, id, "page.json"), "utf8")) as Omit<Kept, "id">), id };
+  } catch {
+    return null;
+  }
+}
+/** The page of one app: each app has one address, whichever run is on it. */
+function pageOf(dir: string, app: string): Kept | null {
+  let ids: string[] = [];
+  try {
+    ids = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  return ids.map((id) => readPage(dir, id)).find((k) => k?.proof.app === app) ?? null;
+}
+
+const RECORDING = new RegExp(`^${APP_PROOF_DIR}/line-\\d{1,4}\\.(?:local|live)\\.(?:log|webm)$`);
+/** A recording the proof names, only when it is a plain file of the run's own proof folder. */
+function recordingFile(runDir: string, name: string, max: number): string | null {
+  if (!RECORDING.test(name)) return null;
+  try {
+    const file = realpathSync(join(runDir, name));
+    const s = statSync(file);
+    return file === join(runDir, name) && s.isFile() && s.size <= max ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+export function mount(ctx: RouteCtx): void {
+  const { app, db } = ctx;
+  const dir = pagesDir(ctx);
+  type Found = { proof: AppProof; problem: string | null; runDir: string; app: string; view: (videos: boolean) => PublicProof };
+  const find = (source: string, run: string): Found | null => {
+    const at = runDirFor(db, source, run);
+    const d = at && runDetail(db, source, run);
+    const proof = at && readRecord(at.runDir);
+    if (!at || !d || !proof) return null;
+    const name = d.origin_repo ?? at.repoReal.split("/").pop() ?? "This app";
+    const transcript = (rec: string): string | null => {
+      const file = recordingFile(at.runDir, rec, MAX_VIDEO);
+      return file ? readFileSync(file, "utf8") : null;
+    };
+    const view = (videos: boolean): PublicProof => publicProof(proof, { label: d.display_label ?? d.effective_verdict ?? null, label_version: d.label_version }, { app: name, folders: [at.runDir, at.repoReal, process.env.HOME ?? homedir()], videos, transcript });
+    return { proof, problem: recordProblem(at.runDir, run, proof), runDir: at.runDir, app: publicText(name), view };
+  };
+  const pageLink = (k: Kept | null) => k && { id: k.id, path: `/proof/${k.id}`, run_id: k.proof.run_id, videos: k.videos, shared_at: k.shared_at };
+  const answer = (f: Found | null, videos = false) => ({
+    proof: f && f.view(videos),
+    problem: f?.problem ?? null,
+    videos: f ? f.proof.lines.flatMap((l) => [l.local, l.live]).filter((r) => r?.recording?.endsWith(".webm")).length : 0,
+    page: pageLink(f ? pageOf(dir, f.app) : null),
+    // on a loopback bind the address answers on this computer only, so the page says to send the file instead
+    reach: ctx.act === ctx.app ? "this_computer" : "network",
+  });
+
+  app.get("/v1/runs/:source/:run/app-proof", (c) => {
+    if (!probeAllowed(ctx, c)) return c.json({ error: "loopback only without a token" }, 403);
+    return c.json(answer(find(c.req.param("source"), c.req.param("run"))));
+  });
+  const refused = (c: Context): Response | null => {
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
+    return probeAllowed(ctx, c) && sameOrigin(c) ? null : c.json({ error: "this needs the Hub's token or a request from this machine" }, 403);
+  };
+  app.post("/v1/runs/:source/:run/app-proof/page", async (c) => {
+    const no = refused(c);
+    if (no) return no;
+    const body = (await c.req.json().catch(() => null)) as { videos?: unknown } | null;
+    const f = find(c.req.param("source"), c.req.param("run"));
+    if (!f) return c.json({ error: "This run has no app proof on this machine. Make one in its folder first.", code: "no_app_proof" }, 404);
+    if (f.problem) return c.json({ error: `No page was made, because the app proof cannot be relied on: ${f.problem}.`, code: "proof_not_trusted" }, 409);
+    const videos = body?.videos === true;
+    const proof = f.view(videos);
+    const had = pageOf(dir, f.app);
+    const id = had?.id ?? randomBytes(16).toString("hex");
+    const fresh = join(dir, `.${id}.new`);
+    rmSync(fresh, { recursive: true, force: true });
+    mkdirSync(fresh, { recursive: true, mode: 0o700 });
+    for (const [i, l] of proof.lines.entries()) {
+      for (const [r, name] of [[l.here, f.proof.lines[i]!.local.recording], [l.live, f.proof.lines[i]!.live?.recording]] as const) {
+        if (!r?.video || !name) continue;
+        const file = recordingFile(f.runDir, name, MAX_VIDEO);
+        if (file) copyFileSync(file, join(fresh, r.video));
+        else r.video = null;
+      }
+    }
+    const kept: Omit<Kept, "id"> = { proof, videos, shared_at: new Date().toISOString() };
+    writeFileSync(join(fresh, "page.json"), `${JSON.stringify(kept)}\n`, { mode: 0o600 });
+    rmSync(join(dir, id), { recursive: true, force: true });
+    renameSync(fresh, join(dir, id));
+    audit(db, { kind: "proof_page.publish", target: `${c.req.param("source")}/${c.req.param("run")}`, result: "ok", detail: `${f.app}, ${proof.lines.length} lines, videos ${videos ? "on the page" : "left out"}` });
+    return c.json(answer(f, videos), had ? 200 : 201);
+  });
+  app.delete("/v1/runs/:source/:run/app-proof/page", (c) => {
+    const no = refused(c);
+    if (no) return no;
+    const f = find(c.req.param("source"), c.req.param("run"));
+    const had = f && pageOf(dir, f.app);
+    if (!f || !had) return c.json({ error: "This app has no page.", code: "no_page" }, 404);
+    rmSync(join(dir, had.id), { recursive: true, force: true });
+    audit(db, { kind: "proof_page.remove", target: `${c.req.param("source")}/${c.req.param("run")}`, result: "ok", detail: f.app });
+    return c.json(answer(f));
+  });
+
+  // Outside /v1, so it needs no sign-in. It reads only what the person put on the page, by an address nobody can guess.
+  const GONE = "This page is not here. The person who made it may have taken it down.\n";
+  app.get("/proof/:id", (c) => {
+    const k = readPage(dir, c.req.param("id"));
+    if (!k) return c.text(GONE, 404);
+    const save = c.req.query("save") === "1";
+    let left = MAX_SAVED;
+    const inside = (file: string): string | null => {
+      try {
+        const bytes = readFileSync(join(dir, k.id, file));
+        if (bytes.length > left) return null;
+        left -= bytes.length;
+        return `data:video/webm;base64,${bytes.toString("base64")}`;
+      } catch {
+        return null;
+      }
+    };
+    const name = k.proof.app.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "app";
+    return c.html(proofHtml(k.proof, save ? inside : (file) => `/proof/${k.id}/${file}`), 200, {
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; media-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      ...(save ? { "content-disposition": `attachment; filename="proof-${name}.html"` } : {}),
+    });
+  });
+  app.get("/proof/:id/:file", (c) => {
+    const { id, file } = c.req.param();
+    const path = join(dir, id, file);
+    if (!PAGE_ID.test(id) || !VIDEO.test(file) || !existsSync(path)) return c.text(GONE, 404);
+    return new Response(Bun.file(path), { headers: { "content-type": "video/webm", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+  });
+}

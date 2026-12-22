@@ -179,19 +179,20 @@ export function getRun(source: string, run: string): Promise<RunDetailResponse> 
   return get<RunDetailResponse>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`);
 }
 
-/** POST the answer to a BLOCKED run; resolves with the file it was written to. */
-export async function postAnswer(source: string, run: string, answer: string | { decide: true }): Promise<{ path: string; resume: string }> { // #746: { decide: true } is Let Loki decide
+/** POST the answer to a BLOCKED run; resolves with the file it was written to. queued: true when a runner takes it, a sentence when it could not be sent to one. */
+export async function postAnswer(source: string, run: string, answer: string | { decide: true }): Promise<{ path: string; resume: string; queued: boolean | string }> { // #746: { decide: true } is Let Loki decide
   const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : { decide: true }) });
   await failIfNotOk(res);
-  const j = (await res.json()) as { path?: string; resume?: string };
-  return { path: j.path ?? "", resume: j.resume ?? "" };
+  const j = (await res.json()) as { path?: string; resume?: string; queued?: object | null; queue_error?: string };
+  return { path: j.path ?? "", resume: j.resume ?? "", queued: j.queued ? true : j.queue_error ?? false };
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${base()}${path}`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
+async function sendJson<T>(method: "POST" | "PUT" | "DELETE", path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${base()}${path}`, { method, headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
   await failIfNotOk(res);
   return (await res.json().catch(() => ({}))) as T;
 }
+const postJson = <T,>(path: string, body: unknown): Promise<T> => sendJson<T>("POST", path, body);
 
 /** Subscribe to the runs-list SSE stream (GET /v1/stream). Uses fetch so the bearer header can be sent; reconnects until stop() is called.
  *  #743: onDown after two failed connections in a row (the service stopped answering), onUp once it answers again. No extra timer. */
@@ -351,7 +352,7 @@ export type ViewFilter = Readonly<Partial<Record<"repo" | "runner" | "actor" | "
 export const filterQs = (f: ViewFilter = {}, extra: Record<string, string | null | undefined> = {}): string => { const p = new URLSearchParams(); for (const [k, v] of Object.entries({ ...extra, ...f })) if (v) p.set(k, v); const s = p.toString(); return s ? `?${s}` : ""; };
 export const getStats = (since: string | null, f: ViewFilter = {}): Promise<StatsReport> => get<StatsReport>(`/v1/stats${filterQs(f, { since })}`);
 
-// ---- Organisation (lane A4 routes, mounted only with LOKI_TENANCY=1). Read only: members and tokens change through `loki control tenancy`. ----
+// ---- Organisation (mounted only with LOKI_TENANCY=1). `org` is asked for by the Hub's owner, who may open any; a token's own is used whatever is asked. ----
 export interface WhoAmI { kind: "owner" | "user" | "service"; actor?: string; org?: string; user?: string | null; role?: string; scopes?: string[]; token_id?: string }
 /** What GET /v1/whoami said: status and body, read with a plain fetch (no /health follow-up), so tenancy off costs one request and nothing else. */
 export async function probeWhoami(): Promise<{ status: number; body: unknown }> {
@@ -361,13 +362,50 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
   } catch { return { status: 0, body: null }; }
 }
 export interface Member { user_id: string; role: string; email: string | null; name: string | null }
-export const getMembers = (): Promise<{ org: string; members: Member[] }> => get("/v1/org/members");
+type InOrg = string | undefined;
+export const getMembers = (org?: InOrg): Promise<{ org: string; members: Member[] }> => get(`/v1/org/members${filterQs({}, { org })}`);
+/** add: a person this Hub does not know yet is added; without it they are refused. */
+export const setRole = (org: InOrg, user: string, role: string, add = false): Promise<unknown> => sendJson("PUT", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, { role, ...(add ? { add } : {}) });
+export const removeMember = (org: InOrg, user: string): Promise<unknown> => sendJson("DELETE", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, {});
+export interface AllowedEndpoint { host: string; set_by: string; set_at: string }
+export const getEndpoints = (org?: InOrg): Promise<{ org: string; endpoints: AllowedEndpoint[] }> => get(`/v1/org/endpoints${filterQs({}, { org })}`);
+export const setEndpoints = (org: InOrg, hosts: string[]): Promise<{ endpoints: AllowedEndpoint[] }> => sendJson("PUT", `/v1/org/endpoints${filterQs({}, { org })}`, { hosts });
+/** Days each kind of record is kept; null: until somebody sets it. */
+export type Retention = Record<"runs" | "events" | "audit" | "facts", number | null>;
+export const getRetention = (org?: InOrg): Promise<{ org: string; retention: Retention }> => get(`/v1/org/retention${filterQs({}, { org })}`);
+export const setRetention = (org: InOrg, r: Partial<Retention>): Promise<{ retention: Retention }> => sendJson("PUT", `/v1/org/retention${filterQs({}, { org })}`, r);
+export interface Tenant { id: string; name: string; owner: boolean; people: number; repos: string[] }
+export const getTenants = (): Promise<{ orgs: Tenant[] }> => get("/v1/orgs");
+export const addTenant = (id: string, name: string): Promise<{ orgs: Tenant[] }> => sendJson("POST", "/v1/orgs", { id, name });
+export const addTenantRepo = (id: string, repo: string): Promise<{ orgs: Tenant[] }> => sendJson("POST", `/v1/orgs/${encodeURIComponent(id)}/repos`, { repo });
 /** Never a token value or its hash: the server stores only the hash and returns neither. */
 export interface TokenRow { id: string; name: string; org_id: string; user_id: string | null; role: string | null; scopes: string[]; created_at: string; expires_at: string | null; revoked_at: string | null; last_used_at: string | null }
-export const getTokens = (): Promise<{ org: string; tokens: TokenRow[] }> => get("/v1/org/tokens");
-export interface AuditRow { id: number; ts: string; actor: string; kind: string; target: string | null; result: string; detail: string | null }
-export const listAudit = (cursor: string | null, limit = 50, f: ViewFilter = {}): Promise<{ actions: AuditRow[]; total: number; next_cursor: string | null }> =>
-  get(`/v1/audit${filterQs({ actor: f.actor, kind: f.kind, since: f.since, until: f.until }, { limit: String(limit), cursor })}`); // HUB FILTERS R2: actor, kind, since, until
+export const getTokens = (org?: InOrg): Promise<{ org: string; tokens: TokenRow[] }> => get(`/v1/org/tokens${filterQs({}, { org })}`);
+/** One record of the audit export (server audit_export.ts FIELDS): the same rows `loki audit export` writes. */
+export interface AuditRecord {
+  type: string; ts: string; id: string | null; actor: string | null; action: string | null; target: string | null; result: string | null; detail: string | null; repo: string | null; issue: string | null; started_by: string | null; session: string | null;
+  trigger: string | null; login_kind: string | null; runner: string | null; provider: string | null; model: string | null; loki_version: string | null; pr_url: string | null; cost_usd: number | null;
+}
+export interface AuditFilter { person?: string; run?: string; action?: string; since?: string }
+export interface AuditPage { records: AuditRecord[]; next_cursor: string | null; facets?: { people: string[]; actions: string[] } }
+const auditQs = (f: AuditFilter, extra: Record<string, string | null | undefined>): string => filterQs({}, { person: f.person, run: f.run, action: f.action, since: f.since, ...extra });
+export const getAuditRecords = (f: AuditFilter = {}, cursor: string | null = null, org?: InOrg): Promise<AuditPage> => get(`/v1/audit/records${auditQs(f, { cursor, org })}`);
+/** The records that match, as a file the browser saves; with no filter, every row `loki audit export` writes. A plain link would carry no sign-in. */
+export async function downloadAudit(format: "csv" | "jsonl", f: AuditFilter = {}, org?: InOrg): Promise<void> {
+  const res = await fetch(`${base()}/v1/audit/export${auditQs(f, { format, org })}`, { headers: authHeaders() });
+  await failIfNotOk(res);
+  const url = URL.createObjectURL(await res.blob());
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `loki-audit.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
 
 // Loki Hub contract (fixed API; the Server lane implements the routes). Every call rejects with HttpError, and a view reads status 404 as
 // "this control service does not serve this yet": an older server answers 404 for all four, and the page says so instead of crashing.
@@ -573,3 +611,64 @@ export async function startIssues(body: StartIssuesBody): Promise<StartIssuesRes
   await failIfNotOk(res);
   return (await res.json()) as StartIssuesResult;
 }
+
+// ---- The app proof of a run and the page anyone can read (server routes/proof_page.ts, #925). ----
+export type LineState = "shown" | "not_shown" | "not_runnable";
+export interface ProofResult { state: LineState; reason: string; transcript: string | null; video: string | null; video_kept_back: boolean }
+export interface ProofLine { n: number; line: string; state: LineState; reason: string; here: ProofResult; live: ProofResult | null }
+export interface AppProofView { app: string; run_id: string; made_at: string; commit: string | null; label: string; label_version: string | null; unproven: string | null; live_url: string | null; lines: ProofLine[] }
+/** problem: why the proof cannot be relied on, so no page is made from it. videos: how many were recorded. reach: whether the page's address answers on other machines. */
+export interface AppProofAnswer { proof: AppProofView | null; problem: string | null; videos: number; page: { id: string; path: string; run_id: string; videos: boolean; shared_at: string } | null; reach: "this_computer" | "network" }
+export const getAppProof = (source: string, run: string): Promise<AppProofAnswer> => get<AppProofAnswer>(runPath(source, run, "app-proof"));
+export const shareAppProof = (source: string, run: string, videos: boolean): Promise<AppProofAnswer> => sendJson("POST", runPath(source, run, "app-proof/page"), { videos });
+export const unshareAppProof = (source: string, run: string): Promise<AppProofAnswer> => sendJson("DELETE", runPath(source, run, "app-proof/page"), {});
+
+// ---- What waits on the person who is signed in (server routes/needs.ts, #959). ----
+export type NeedKind = "question" | "approval" | "hold";
+export interface Need {
+  id: string; kind: NeedKind; title: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
+  question: QuestionCard | null; items: { id: string; plain: string; file: string | null }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
+}
+export interface NeedsAnswer { items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean }; others: number }
+export const getNeeds = (cursor: string | null = null): Promise<NeedsAnswer> => get<NeedsAnswer>(`/v1/needs${filterQs({}, { cursor })}`);
+/** One action on a long goal (server routes/programs.ts). repo names its folder, because the same goal may be open in two. */
+export const actOnGoal = (id: string, verb: "steer" | "answer" | "stop", repo: string, body: object): Promise<{ applies?: string; effect?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/${verb}`, { ...body, repo });
+
+// ---- What Loki knows (server routes/knowledge.ts, #987; this machine's own, so the owner's). ----
+export type FactState = "current" | "stale" | "retired";
+export interface KnownSource { id: string; name: string; kind: "code" | "code_host" | "tracker" | "documents"; synced_at: string | null; commit: string | null; items: Record<FactState, number>; behind: boolean; note: string | null }
+export interface KnownFact { id: string; source: string; kind: string; title: string; text: string; date: string; commit: string | null; url: string | null; path: string | null; state: FactState; why_stale?: string }
+/** measured: what `loki knowledge check` counted last on planted cases; null when it never ran here. */
+export interface FactsAnswer { facts: KnownFact[]; total: number; next_cursor: string | null; measured: { at: string; stale: { cases: number; served: number }; leaks: { cases: number; served: number } } | null }
+export const getKnownSources = (): Promise<{ sources: KnownSource[] }> => get("/v1/knowledge");
+export const getFacts = (f: { source?: string; state?: string; q?: string }, cursor: string | null = null): Promise<FactsAnswer> => get(`/v1/knowledge/facts${filterQs({}, { ...f, cursor })}`);
+/** Reads one source again, or every one; resolves when it is done, which can take minutes. */
+export const syncKnowledge = (source: string | null): Promise<{ results: unknown }> => postJson("/v1/knowledge/sync", source ? { source } : {});
+
+// ---- What was put where, and how it held (server routes/ship.ts, #1016; the records of this machine, so the owner's). ----
+export type ShipEnvironment = "preview" | "staging" | "production";
+export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null }
+export interface DeployChecks { health: { status: string; url: string | null; note: string }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null } }
+/** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
+export interface ShipLine {
+  id: string; kind: "deploy" | "rollback" | "yes" | "approval" | "database" | "incident"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
+  data: { end?: string; verified?: boolean; rehearsal?: boolean; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; note?: string; link?: string };
+}
+export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[] }
+export const getShipHistory = (): Promise<{ repos: ShipRepo[] }> => get("/v1/ship/history");
+interface Rate { n: number; of: number }
+export interface ScoreLine {
+  category: string; closed: number; labels: Record<string, { closed: number; as_delivered: number; edited: number; closed_unmerged: number; reverted: number; failed_after_merge: number; after_deploy: number; stayed: number; too_early: number }>;
+  stayed: Rate; wrong_holds: Rate; cost_per_stayed_usd: number | null; unpriced: number; asks_per_change: number | null; minutes_to_answer: number | null;
+  revert: { loki: { reverted: number; merged: number; rate: number | null; upper: number | null }; human: { reverted: number; merged: number; rate: number | null }; not_shown_worse: boolean; say: string }; merge_without_review: boolean;
+}
+export interface Scorecard { repo: string; since: string | null; closed: number; outcomes_read: Rate; open: number; stay_days: number; lines: ScoreLine[] }
+export const getScorecards = (): Promise<{ cards: Scorecard[] }> => get("/v1/ship/scorecard");
+
+// ---- An old system moved slice by slice (server routes/moves.ts, #1024). ----
+export interface MoveSlice {
+  slice: string; step: "planned" | "captured" | "held" | "proven"; tests: number | null; held_out: number | null; branch_pct: number | null; runtime: string | null; built: { run_id: string | null; verdict: string | null } | null;
+  proven: { compared: number; commit: string } | null; held: { at_step: string; reasons: string[] } | null; targets: { target: string; side: "old" | "new"; at: string; by: string }[];
+}
+export interface MoveOf { id: string; repo: string; to: string; branch: string; old_commit: string; started_at: string; pr_url: string | null; slices: MoveSlice[] }
+export const getMoves = (): Promise<{ moves: MoveOf[]; unread: { repo: string; id: string }[] }> => get("/v1/transforms");

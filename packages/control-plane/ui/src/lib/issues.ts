@@ -15,9 +15,11 @@ export function issueBlock(i: Pick<IssueRow, "covered_by_pr" | "live" | "leased_
   return null;
 }
 
+/** An amount as a person types it ("$5", "5 dollars", "1,000"), as the server takes it; anything else stays as it is, for the server to refuse by name. */
+export const dollarText = (t: string): string => t.trim().replace(/^\$\s*/, "").replace(/\s*(?:usd|dollars?)$/i, "").replace(/^(\d{1,3}(?:,\d{3})+)(?=\.|$)/, (n) => n.replace(/,/g, ""));
 /** The cap the person typed, as a number, or null when it is empty (no cap) or the server would refuse it (not a USD amount, or zero). */
 export function capOf(text: string): number | null {
-  const t = text.trim().replace(/^\$/, "");
+  const t = dollarText(text);
   return BUDGET.test(t) && Number(t) > 0 ? Number(t) : null;
 }
 

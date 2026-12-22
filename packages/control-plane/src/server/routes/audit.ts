@@ -5,18 +5,33 @@ import { actions } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { TenancyError } from "../../db/tenancy.ts";
-import { exportLines, isFormat } from "../audit_export.ts";
+import { exportLines, isFormat, recordFacets, recordPage, type RecordFilter } from "../audit_export.ts";
 import { listSinks, putSink, removeSink, type SinkIn } from "../audit_stream.ts";
 import type { RouteCtx } from "./index.ts";
 
+/** person, run and action, each at most 200 characters (#1003). */
+const filterOf = (c: Context): RecordFilter => {
+  const v = (k: string): string | undefined => (c.req.query(k) ?? "").trim().slice(0, 200) || undefined;
+  return { person: v("person"), run: v("run"), action: v("action") };
+};
+
 export function mount(ctx: RouteCtx): void {
+  // #1003: the export's own records for the audit page, the newest first; what a person sees there and what they take out are the same rows
+  ctx.app.get("/v1/audit/records", (c) => {
+    const who = currentActor();
+    const org = who && who.kind !== "owner" ? who.orgId : c.req.query("org") || undefined;
+    const since = c.req.query("since") || undefined;
+    if (since !== undefined && Number.isNaN(Date.parse(since))) return c.json({ error: "since must be an ISO date" }, 400);
+    const { records, next } = recordPage(ctx.sqlite!, { org, since, limit: 50, cursor: c.req.query("cursor") || undefined, ...filterOf(c) });
+    return c.json({ records, next_cursor: next, ...(c.req.query("cursor") ? {} : { facets: recordFacets(ctx.sqlite!, org) }) });
+  });
   // #850: runs, what people and services did, and policy decisions, oldest first, as lines or as a table (server/audit_export.ts)
   ctx.app.get("/v1/audit/export", (c) => {
     const who = currentActor(), scoped = who && who.kind !== "owner" ? who.orgId : null, since = c.req.query("since"), format = c.req.query("format") ?? "jsonl";
     if (since !== undefined && Number.isNaN(Date.parse(since))) return c.json({ error: "since must be an ISO date" }, 400);
     if (!isFormat(format)) return c.json({ error: "format must be jsonl or csv" }, 400);
-    const lines = exportLines(ctx.sqlite!, { org: scoped ?? c.req.query("org"), since }, format);
-    audit(ctx.db, { kind: "audit.export", target: scoped ?? c.req.query("org") ?? "every organisation", result: "ok", detail: `${format}${since ? `, since ${since}` : ""}` });
+    const lines = exportLines(ctx.sqlite!, { org: scoped ?? c.req.query("org"), since, ...filterOf(c) }, format);
+    audit(ctx.db, { kind: "audit.export", target: scoped ?? c.req.query("org") ?? "every organisation", result: "ok", detail: `${format}${since ? `, since ${since}` : ""}${Object.entries(filterOf(c)).map(([k, v]) => (v ? `, ${k} ${v}` : "")).join("")}` });
     return c.body(new ReadableStream({ pull(ctrl) { const n = lines.next(); if (n.done) ctrl.close(); else ctrl.enqueue(new TextEncoder().encode(n.value)); } }), 200, { "content-type": format === "csv" ? "text/csv; charset=utf-8" : "application/x-ndjson; charset=utf-8", "content-disposition": `attachment; filename="loki-audit.${format}"`, "cache-control": "no-store" });
   });
   // #861: where the same records are sent as they come (server/audit_stream.ts)
