@@ -1332,6 +1332,43 @@ await leg("S13b a target that names no plan command can still be moved: its plan
   if (!(r.ok === true && r.changes.length === 0 && r.unlisted === true && r.unsupported === undefined && /names no plan command/.test(r.note))) throw new Error(JSON.stringify(r));
 });
 
+// ---------- J: standing journeys ----------
+const journeys = await import(src("ship/journeys.ts"));
+const HELLO = { id: "hello", words: "A visitor is greeted", expected: "the page", wrong: [], kind: "http", routes: ["GET /hello"], check: ".loki/journeys/hello.mjs", sha256: "" };
+const withJourney = (script = READS_PAGE): string => {
+  const dir = mkRepo();
+  mkdirSync(join(dir, ".loki", "journeys"), { recursive: true });
+  writeFileSync(join(dir, ".loki", "journeys", "hello.mjs"), script);
+  writeFileSync(join(dir, ".loki", "journeys.json"), JSON.stringify({ v: 1, journeys: [HELLO] }));
+  return dir;
+};
+await leg("J1 an agent session cannot confirm a journey, and with none confirmed nothing may merge", async () => {
+  const dir = withJourney();
+  eq((await journeys.confirmJourney(dir, "hello", "Dana", { ...process.env, LOKI_E10_STAGE: "build" })).ok, false, "an agent");
+  const a = journeys.journeysAnswer(dir, head(dir));
+  eq([a.may, a.reasons], [false, ["No journey is confirmed for this repository, so a person merges every change."]], "one sentence");
+});
+await leg("J2 a journey never seen to fail does not count, and a result of another commit is not taken for this one", async () => {
+  const dir = withJourney();
+  eq((await journeys.confirmJourney(dir, "hello", "Dana")).ok, true, "confirmed");
+  const first = head(dir);
+  const unproven = await journeys.checkJourneys(dir, { at: first, url: URL_ });
+  eq([unproven.may, unproven.passing], [false, 0], "never seen to fail");
+  has(unproven.reasons, "never seen to fail", "why");
+  eq((await journeys.checkJourneys(dir, { at: first, url: URL_, prove: true })).may, true, "seen to fail, and passing");
+  const next = put(dir, { "more.txt": "more" });
+  has(journeys.journeysAnswer(dir, next).reasons, "not run on this commit", "another commit");
+});
+await leg("J3 a check edited after the confirm reads changed and may is false", async () => {
+  const dir = withJourney();
+  await journeys.confirmJourney(dir, "hello", "Dana");
+  writeFileSync(join(dir, ".loki", "journeys", "hello.mjs"), "process.exit(0);");
+  eq(journeys.journeysState(dir).journeys[0].state, "changed", "state");
+  const a = journeys.journeysAnswer(dir, head(dir));
+  eq(a.may, false, "may");
+  has(a.reasons, "changed since Dana confirmed it", "why");
+});
+
 server.stop(true);
 __setJudgeCallForTests(null);
 console.log(lines.join("\n"));
