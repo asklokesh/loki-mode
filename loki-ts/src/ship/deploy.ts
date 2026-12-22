@@ -12,24 +12,25 @@ import { safeGitSpawn } from "../util/safe_git.ts";
 import { holdDeployCredentials, providerEnv } from "./credentials.ts";
 import { askTargetYes, authorizingReceipt, gate, noYes, targetOf, targetYes } from "./gate.ts";
 import { DEPLOY_HELP } from "./help.ts";
-import { commandOnPath, detectCicd, detectType, firstInstalledCommand, isDestructive, optionsForType, provenanceRoot, rollbackFor } from "./providers.ts";
+import { commandOnPath, detectCicd, detectType, provenanceRoot } from "./providers.ts";
+import { firstInstalledCommand, installHint, isDestructive, optionsForType, rollbackFor } from "./adapters/index.ts";
 import type { DeployProvider, DeployResult } from "./providers.ts";
 import { maskValues } from "./secrets.ts";
 import { sessionProblem, type Environment } from "./ledger.ts";
 import { BOLD, clearProvenance, domainStep, GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, recordOnChange, RED, writeDeployRecord, writeProvenance, YELLOW } from "./record.ts";
 import type { LineAfter, LinesResult } from "./after_deploy.ts";
-import type { PreviewResult } from "./preview.ts";
+import type { PreviewResult } from "./adapters/hosted_preview.ts";
 
 export interface DeployOpts {
   dir: string; clip: boolean; execute: boolean; healthUrl: string; healthMatch: string; autoRollback: boolean;
   canary: boolean; destination: string; envFile: string; domain: string; target: string;
 }
-const NO_FLAGS: DeployOpts = { dir: ".", clip: true, execute: false, healthUrl: "", healthMatch: "", autoRollback: false, canary: false, destination: "", envFile: "", domain: "", target: "" };
+export const NO_FLAGS: DeployOpts = { dir: ".", clip: true, execute: false, healthUrl: "", healthMatch: "", autoRollback: false, canary: false, destination: "", envFile: "", domain: "", target: "" };
 
 const out = (s: string): void => { process.stdout.write(`${s}\n`); };
 const err = (s: string): void => { process.stderr.write(`${s}\n`); };
 const nowZ = (): string => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-const git = (dir: string, args: readonly string[]): string => { const r = safeGitSpawn(dir, args, { encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : ""; };
+export const git = (dir: string, args: readonly string[]): string => { const r = safeGitSpawn(dir, args, { encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : ""; };
 
 /** Parses the loki deploy flags. A refusal carries its message and exit code (the order of checks is the bash one). */
 export function parseDeployArgs(args: readonly string[], env: NodeJS.ProcessEnv = process.env): DeployOpts | { done: number } | { error: string; code: number } {
@@ -106,16 +107,13 @@ function copyToClipboard(cmd: string, env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
-const HINTS: Record<string, string> = { vercel: "brew install vercel      ", netlify: "brew install netlify-cli ", flyctl: "brew install flyctl       ", wrangler: "npm i -g wrangler         " };
-const HINT_LABEL: Record<string, string> = { vercel: "Vercel:     ", netlify: "Netlify:    ", flyctl: "Fly.io:     ", wrangler: "Cloudflare: " };
-
 function printInstallHint(type: string): void {
   err(`No deploy CLI found for this ${type} project.`);
   err("Loki never accesses your cloud account or runs deploy for you -- you run");
   err("the printed command. Install one of the following, then re-run 'loki deploy':");
   err("");
   for (const o of optionsForType(type)) {
-    err(HINT_LABEL[o.cli] ? `  ${HINT_LABEL[o.cli]} ${HINTS[o.cli]} |  ${o.docs}` : `  ${o.provider}:  ${o.docs}`);
+    err(installHint(o));
   }
 }
 
@@ -207,7 +205,7 @@ const refusedExecute = (rc = 1): Executed => ({ rc, ran: false, url: "", unhealt
 export interface ForTarget { target: string; environment: Environment; secrets: Record<string, string> }
 
 /** The one place a deploy command is run. Evaluates the gate, then executes and records, or refuses naming every failed check. Returns the deploy's exit code (1 on refusal). */
-async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.ProcessEnv = process.env, to?: ForTarget): Promise<Executed> {
+export async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.ProcessEnv = process.env, to?: ForTarget): Promise<Executed> {
   const io = providerIo(dir, to?.secrets ?? {});
   let healthUrl = o.healthUrl;
   const command = firstInstalledCommand(type, env);
@@ -446,39 +444,6 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
   return { rc: ended, ran: true, url: deployedUrl, unhealthy: healthStatus === "FAILED_HEALTH", tookBack: rbAttempted && rbExit === 0 };
 }
 
-/** A preview of a target on the allow list: the same preview as an unlisted host's, with the target's own login. */
-async function hostPreview(r: Parameters<DeployProvider["deploy"]>[0]): Promise<DeployResult> {
-  const p = await import("./preview.ts");
-  const o: DeployOpts = { ...NO_FLAGS, ...r.options, dir: r.repoDir, execute: true, destination: "preview", target: r.target.name };
-  const made = await p.createPreview(r.repoDir, p.typeAt(r.repoDir, r.commit), o, r.env, r.commit, { target: r.target.name, environment: "preview", secrets: r.secrets });
-  if (!made.state || !made.state.url) return { ok: false, ref: null, url: null, note: "the preview step made none, and the reasons are above", exit: made.rc };
-  const live = made.rc === 0;
-  return { ok: true, ref: made.state.id, url: made.state.url, note: live ? `it was made as preview ${made.state.id}` : `preview ${made.state.id} was made and is not usable`, exit: made.rc, ...(live ? {} : { unhealthy: true as const }) };
-}
-/** The provider `cli` of a target: a host's own command line tool. A preview is made of the commit in a checkout of its own (preview.ts); anything else is run by
- *  execute() in the folder that holds the build. */
-export const hostTool: DeployProvider = {
-  name: "cli",
-  rehearsal: false,
-  async deploy(r): Promise<DeployResult> {
-    const no = (note: string, exit?: number): DeployResult => ({ ok: false, ref: null, url: null, note, ...(exit === undefined ? {} : { exit }) });
-    if (r.environment === "preview") return hostPreview(r);
-    const at = git(r.repoDir, ["rev-parse", "HEAD"]);
-    if (at !== r.commit) return no(`the host's tool ships the folder it runs in, and that is at ${at.slice(0, 12) || "no commit"}, not at ${r.commit.slice(0, 12)}: check the build out first`);
-    const type = detectType(r.repoDir);
-    if (!type) return no("this folder is no project a host's tool can deploy: name it with --dir");
-    const o: DeployOpts = { ...NO_FLAGS, ...r.options, dir: r.repoDir, execute: true, destination: r.environment, target: r.target.name };
-    const d = await execute(r.repoDir, type, o, r.env, { target: r.target.name, environment: r.environment, secrets: r.secrets });
-    if (!d.ran) return no("the deploy step refused it, and the reasons are above: nothing was deployed", d.rc);
-    if (d.tookBack) return no("it was not healthy, and the host's own rollback put its previous release back", d.rc);
-    if (d.unhealthy && o.canary) return no("the canary was not healthy", d.rc);
-    if (d.rc !== 0 && ![4, 5, 6].includes(d.rc)) return no(`the host's tool ended with exit ${d.rc}`, d.rc);
-    return { ok: true, ref: null, url: d.url || null, note: d.unhealthy ? "it was deployed and is not healthy" : d.rc === 6 ? "it was deployed, and its domain or certificate is not right" : "it was deployed", exit: d.rc, ...(d.rc !== 0 ? { unhealthy: true as const } : {}) };
-  },
-  // No host documents a verb that puts one named commit back, so Loki does not claim one: the build stays, held, and a person is told what to do.
-  rollback: async (r) => ({ ok: false, ref: null, url: null, note: `the host's tool cannot be told to go back to ${r.commit.slice(0, 12)}: use its own rollback or dashboard, or check that build out and deploy it again` }),
-};
-
 /** `loki deploy --execute --target NAME`: the same move as `loki deploy to`, with the flags of this command. */
 async function executeForTarget(o: DeployOpts, env: NodeJS.ProcessEnv, build = ""): Promise<number> {
   const session = sessionProblem(env);
@@ -504,7 +469,7 @@ async function executeForTarget(o: DeployOpts, env: NodeJS.ProcessEnv, build = "
  *  (`loki start` puts the checkout back). With --target it is the move to preview of that target, gate and record included. The result carries the live
  *  address for what comes after it. */
 export async function runPreview(o: DeployOpts, env: NodeJS.ProcessEnv = process.env, build = ""): Promise<PreviewResult> {
-  const p = await import("./preview.ts");
+  const p = await import("./adapters/hosted_preview.ts");
   if (o.target) {
     const rc = await executeForTarget(o, env, build);
     const state = p.listPreviews(o.dir, env)[0]?.state ?? null;
@@ -529,7 +494,7 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
   const { DEPLOY_WORDS, runDeployCli } = await import("./cli.ts");
   if ((DEPLOY_WORDS as readonly string[]).includes(args[0] ?? "")) return runDeployCli(args, env);
   if (args[0] === "previews" || args[0] === "down") {
-    const { printPreviews, removePreview } = await import("./preview.ts");
+    const { printPreviews, removePreview } = await import("./adapters/hosted_preview.ts");
     const dir = resolve(env["TARGET_DIR"] || ".");
     if (args.length > (args[0] === "down" ? 2 : 1)) { err("Usage: loki deploy previews | loki deploy down <preview id or address>"); return 2; }
     return args[0] === "down" ? removePreview(dir, args[1] ?? "", env) : printPreviews(dir, env);

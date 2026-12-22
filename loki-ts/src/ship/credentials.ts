@@ -1,18 +1,10 @@
 // Deploy credentials live in the deploy step and nowhere else. A run's build and check sessions (model sessions, `loki verify`, test commands)
 // start from the process environment, so the names a provider CLI reads for its login are taken out of it before the build starts and put
 // back only into the environment of the provider command the deploy step spawns. They are never written to disk or to a record.
-
-const NAMES = new Set([
-  "VERCEL_TOKEN", "VERCEL_ORG_ID", "VERCEL_PROJECT_ID",
-  "FLY_API_TOKEN", "FLY_ACCESS_TOKEN",
-  "NETLIFY_AUTH_TOKEN", "NETLIFY_SITE_ID",
-  "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL", "CLOUDFLARE_ACCOUNT_ID", "CF_API_TOKEN", "CF_ACCOUNT_ID",
-  "NEON_API_KEY",
-]);
-const PATTERNS = [/^WRANGLER_[A-Z0-9_]*(TOKEN|KEY|SECRET)$/, /^LOKI_DEPLOY_[A-Z0-9_]*(TOKEN|KEY|SECRET)$/];
+import { CREDENTIAL_NAMES, CREDENTIAL_PATTERNS } from "./adapters/index.ts";
 
 /** True for an environment name that carries a deploy login. */
-export const isDeployCredential = (name: string): boolean => NAMES.has(name) || PATTERNS.some((p) => p.test(name));
+export const isDeployCredential = (name: string): boolean => CREDENTIAL_NAMES.has(name) || CREDENTIAL_PATTERNS.some((p) => p.test(name));
 
 const held = new Map<string, string>();
 

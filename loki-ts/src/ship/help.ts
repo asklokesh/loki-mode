@@ -8,6 +8,7 @@ export const DEPLOY_HELP: readonly string[] = [
   "Usage: loki deploy [--dir <path>] [--no-clip] [--execute [--canary] [--env-file FILE] [--domain HOST]] [--destination preview|staging|production] [--health-url URL [--health-match STR] [--auto-rollback]]",
   "",
   "Environments, secrets, approvals, migrations and rollback: loki deploy environments --help",
+  // INTEGRATOR: the help paragraph for `loki deploy program` (lane order) goes here, as lines of this list, once it has arrived.
   "",
   "Detects your project type and your installed cloud CLI (and any",
   "CI/CD pipeline), then PRINTS the exact deploy command for YOU to run.",
@@ -34,7 +35,7 @@ export const DEPLOY_HELP: readonly string[] = [
   "  loki deploy previews            The previews of this project",
   "  loki deploy down <id|address>   Remove one preview and its database",
   "",
-  "Every deploy target (vercel-preview, vercel-production, fly-production, ...)",
+  "Every deploy target (web-preview, web-production, ...)",
   "needs your yes once. Loki asks on a terminal; elsewhere run",
   "'loki policy approve deploy:<target>'. It is kept in .loki/policies.json.",
   "",

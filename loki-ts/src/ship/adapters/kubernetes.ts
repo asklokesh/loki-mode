@@ -1,0 +1,30 @@
+// Kubernetes as the open default deploy target: it runs anywhere kubectl reaches a cluster. A deploy sets the image of one deployment to the commit's image and
+// waits for the rollout; a rollback sets the image of the earlier commit. The kubectl calls run through the secrets step (runStep) with the deploy step's
+// values only, so a kubeconfig or token is read from the broker and never from the person's environment.
+import { runStep } from "../secrets.ts";
+import type { DeployProvider, DeployRequest, DeployResult } from "../providers.ts";
+
+const ROLLOUT_S = 300;
+const line = (s: string): string => s.trim().split("\n")[0]!.slice(0, 200);
+
+async function setImage(r: DeployRequest, going: string): Promise<DeployResult> {
+  const no = (note: string, more: Partial<DeployResult> = {}): DeployResult => ({ ok: false, ref: null, url: null, note, ...more });
+  const k = r.target.kubernetes;
+  if (!k) return no(`target ${r.target.name} names no kubernetes block (namespace, deployment, image) in .loki/policies.json`);
+  const image = k.image.replace(/\{commit\}/g, r.commit);
+  const base = ["kubectl", ...(k.context ? ["--context", k.context] : []), "-n", k.namespace];
+  const seconds = k.rollout_s ?? ROLLOUT_S;
+  const run = (argv: string[], timeoutMs: number) => runStep(argv, { cwd: r.repoDir, secrets: r.secrets, timeoutMs, env: r.env });
+  const set = await run([...base, "set", "image", `deployment/${k.deployment}`, `${k.container ?? k.deployment}=${image}`], 60_000);
+  if (set.code !== 0) return no(`kubectl could not set the image: ${line(set.stderr || set.stdout) || `exit ${set.code}`}`, { exit: set.code });
+  const seen = await run([...base, "rollout", "status", `deployment/${k.deployment}`, `--timeout=${seconds}s`], (seconds + 30) * 1000);
+  if (seen.code !== 0) return no(`the image was set and the rollout did not finish: ${line(seen.stderr || seen.stdout) || `exit ${seen.code}`}. What the cluster did is not known`, { exit: seen.code, unsure: true });
+  return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${going} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${k.deployment} rolled out in ${k.namespace}`, exit: 0 };
+}
+
+export const kubernetesDeploy: DeployProvider = {
+  name: "kubernetes",
+  rehearsal: false,
+  deploy: (r) => setImage(r, "rolled out"),
+  rollback: (r) => setImage(r, "went back to"),
+};

@@ -703,7 +703,7 @@ function structuralErrors(parsed) {
 // listed is refused), the people who answer a held change, and the kinds of change that may merge without a reviewer. The deploy step
 // (loki-ts/src/ship) reads the block through production(). A block the engine cannot read is a structural error, so it denies every action.
 const PRODUCTION_KEYS = ['targets', 'approvers', 'merge_without_review'];
-const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'url', 'health_path', 'database', 'read_only_checks', 'errors'];
+const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'kubernetes', 'url', 'health_path', 'database', 'read_only_checks', 'errors'];
 const ENVIRONMENTS = ['preview', 'staging', 'production'];
 const TARGET_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const HOLD_CLASSES = ['production-data', 'sign-in', 'payments', 'personal-data', 'infrastructure', 'permissions'];
@@ -729,13 +729,16 @@ function targetErrors(t, at) {
   const errors = unknownKeys(t, TARGET_KEYS, at);
   if (typeof t.name !== 'string' || !TARGET_NAME.test(t.name)) errors.push(at + '.name must be 1 to 40 of a-z 0-9 -');
   if (!Array.isArray(t.environments) || t.environments.length === 0 || !t.environments.every(function (e) { return ENVIRONMENTS.indexOf(e) !== -1; })) errors.push(at + '.environments must list one or more of ' + ENVIRONMENTS.join(', '));
-  if (['pipeline', 'cli', 'rehearsal'].indexOf(t.provider) === -1) errors.push(at + '.provider must be pipeline, cli or rehearsal');
+  if (['kubernetes', 'pipeline', 'cli', 'rehearsal'].indexOf(t.provider) === -1) errors.push(at + '.provider must be kubernetes, pipeline, cli or rehearsal');
   if (t.pipeline !== undefined) textMapErrors(t.pipeline, ['workflow', 'ref', 'repo', 'watch_s', 'poll_s'], ['workflow'], at + '.pipeline').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'pipeline') errors.push(at + '.pipeline is required: it names the workflow file of your own pipeline');
+  if (t.kubernetes !== undefined) textMapErrors(t.kubernetes, ['namespace', 'deployment', 'container', 'image', 'context', 'rollout_s'], ['namespace', 'deployment', 'image'], at + '.kubernetes').forEach(function (e) { errors.push(e); });
+  else if (t.provider === 'kubernetes') errors.push(at + '.kubernetes is required: it names the namespace, the deployment and the image (with {commit} in it)');
   if (t.url !== undefined) textMapErrors(t.url, ENVIRONMENTS, [], at + '.url').forEach(function (e) { errors.push(e); });
   if (isMap(t.url)) ENVIRONMENTS.forEach(function (e) { if (t.url[e] !== undefined && !/^https?:\/\/[^\s/@]+(\/[^\s]*)?$/.test(t.url[e])) errors.push(at + '.url.' + e + ' must be an http or https address with no user name in it'); });
   if (t.health_path !== undefined && !(isText(t.health_path) && t.health_path[0] === '/')) errors.push(at + '.health_path must start with /');
-  if (t.database !== undefined) textMapErrors(t.database, ['provider', 'project', 'database', 'role'], ['provider'], at + '.database').forEach(function (e) { errors.push(e); });
+  if (t.database !== undefined) textMapErrors(t.database, ['provider', 'project', 'database', 'role'], [], at + '.database').forEach(function (e) { errors.push(e); });
+  if (isMap(t.database) && t.database.provider !== undefined && ['postgres', 'neon', 'rehearsal'].indexOf(t.database.provider) === -1) errors.push(at + '.database.provider must be postgres, neon or rehearsal');
   if (isMap(t.database) && (t.database.provider === 'rehearsal') !== (t.provider === 'rehearsal')) errors.push(at + '.database.provider: a rehearsal goes with a rehearsal, and a real provider with a real one');
   if (t.read_only_checks !== undefined && !isTextList(t.read_only_checks)) errors.push(at + '.read_only_checks must be a list of script paths');
   if (t.errors !== undefined) textMapErrors(t.errors, ['url', 'field', 'window_s', 'max_new'], ['url', 'field'], at + '.errors').forEach(function (e) { errors.push(e); });

@@ -14,17 +14,17 @@ import { safeGit } from "../util/safe_git.ts";
 import { checkAfter, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, proofAtReceipt, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { changeOf, type Change } from "./change.ts";
 import { databaseProvider } from "./database.ts";
-import { hostTool, type DeployOpts } from "./deploy.ts";
+import type { DeployOpts } from "./deploy.ts";
+import { DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { runsDir } from "./gate.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./holds.ts";
 import { appendShip, isMove, newShipId, nowOf, readShip, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type Now, type ReadLine, type Standing } from "./ledger.ts";
 import { applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
-import { pipelineDeploy } from "./pipeline.ts";
-import { rehearsalDeploy, type DatabasePlace, type DeployProvider, type DeployResult } from "./providers.ts";
+import type { DatabasePlace, DeployProvider, DeployResult } from "./providers.ts";
 import { secretsFor } from "./secrets.ts";
 import { policyRefusal, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
 
-const PROVIDERS: Record<TargetSpec["provider"], DeployProvider> = { pipeline: pipelineDeploy, cli: hostTool, rehearsal: rehearsalDeploy };
+const PROVIDERS: Record<TargetSpec["provider"], DeployProvider> = DEPLOY_ADAPTERS;
 export const UNPROVEN = "preview of an unproven build";
 
 const standing = (lines: readonly ReadLine[], target: string, environment: Environment): Standing | null => standings(lines).find((s) => s.target === target && s.environment === environment) ?? null;
