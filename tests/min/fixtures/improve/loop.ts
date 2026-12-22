@@ -1,4 +1,4 @@
-// Driver for the loki improve LOOP checks (C1 to C10), run by tests/min/learn-from-runs.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
+// Driver for the loki improve LOOP checks (C1 to C18), run by tests/min/learn-from-runs.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no driver owns the improvement loop. No model, no network; every repository is written under the temp dir given, and HOME must be
 // a throwaway directory under it (tests/min/lib.sh sets one). Usage: bun loop.ts <temp dir>
 import { createHash } from "node:crypto";
@@ -20,7 +20,7 @@ const { blameKey } = await import(src("metrics/blame.ts"));
 const { redactSecrets } = await import(src("util/redact.ts"));
 const { cardDir } = await import(src("e10ext/repomemory.ts"));
 const { repoHistoryFloor } = await import(src("runner/router/history.ts"));
-for (const k of ["LOKI_PR_LESSONS", "LOKI_WORKED_EXAMPLE", "LOKI_NO_PR_LESSONS", "LOKI_IMPROVE_LOOP", "LOKI_RUN_LESSONS", "LOKI_DIR", "LOKI_IMPROVE_MIN_OBSERVE", "LOKI_IMPROVE_MIN_TRIAL", "LOKI_IMPROVE_MAX_OPEN", "LOKI_IMPROVE_WINDOW"]) delete process.env[k];
+for (const k of ["LOKI_PR_LESSONS", "LOKI_WORKED_EXAMPLE", "LOKI_NO_PR_LESSONS", "LOKI_IMPROVE_LOOP", "LOKI_RUN_LESSONS", "LOKI_DIR", "LOKI_IMPROVE_MIN_OBSERVE", "LOKI_IMPROVE_MIN_TRIAL", "LOKI_IMPROVE_MAX_OPEN", "LOKI_IMPROVE_WINDOW", "LOKI_E10_STAGE"]) delete process.env[k];
 
 const out: string[] = [];
 const leg = async (name: string, f: () => void | Promise<void>) => { try { await f(); out.push(`PASS ${name}`); } catch (e) { out.push(`FAIL ${name}: ${(e as Error).message}`); } };
@@ -32,6 +32,8 @@ const T0 = Date.parse("2026-11-01T00:00:00Z");
 let N = 0, clock = T0;
 const hour = (n: number): string => new Date(T0 + n * 3600_000).toISOString();
 loop.loopIo.now = () => new Date(clock);
+let outcomes = new Map<string, unknown>(); // what became of the runs' pull requests, by run id (the repository record's outcomes.jsonl, stubbed)
+loop.loopIo.outcomes = () => outcomes;
 const tick = (): void => { clock = T0 + (N + 0.5) * 3600_000; }; // "now" is after every run written so far
 const io0 = { ...loop.loopIo };
 let reads: { exists: string[]; read: string[]; runs: string[] } = { exists: [], read: [], runs: [] };
@@ -60,7 +62,7 @@ let R = 0;
 const newRepo = (name: string): string => { const repo = join(TMP, `${name}-${++R}`); mkdirSync(runsDir(repo), { recursive: true }); return repo; };
 const ledger = (repo: string) => JSON.parse(readFileSync(loop.ledgerPath(repo), "utf8"));
 const cand = (repo: string, id: string) => ledger(repo).candidates.find((c: { id: string }) => c.id === id);
-const step = (repo: string, env: Record<string, string> = {}, o: Record<string, unknown> = { wait: true, create: true }) => loop.stepLoop(repo, { ...process.env, ...env }, o);
+const step = (repo: string, env: Record<string, string> = {}, o: Record<string, unknown> = { wait: true }) => loop.stepLoop(repo, { ...process.env, ...env }, o);
 const history = (repo: string) => (existsSync(loop.historyPath(repo)) ? readFileSync(loop.historyPath(repo), "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x)) : []);
 
 /** Runs `loki improve loop ...` in `repo` (runLoop reads the working directory and the process environment). */
@@ -202,21 +204,23 @@ await leg("C2 a later run failing a different check in the same cause group does
 });
 
 // ---- C2b step cost
-await leg("C2b with no loop.json, a run end and a brief open nothing under ~/.loki/improve but one existence test, and write nothing", () => {
+await leg("C2b with no loop.json, a brief opens nothing but one existence test; a run end writes the ledger; with the loop off it reads and writes nothing", () => {
   const repo = newRepo("c2b0"); seedLesson(repo, CHECK);
   const id = addRun(repo, { task: 1 });
   counting();
-  const events = imp.readRunDir(runsDir(repo), id).events;
-  pl.learnFromRun(repo, id, events, "FAILED");
-  const runEnd = { ...reads };
-  counting();
   mkdirSync(join(runsDir(repo), "brief-run"), { recursive: true });
   pl.lessonsForBrief(repo, "brief-run", "add multiply to calc.ts", ["calc.ts"], join(runsDir(repo), "brief-run"));
-  const brief = { ...reads };
-  eq([runEnd.exists.length, runEnd.read.length, runEnd.runs.length], [1, 0, 0], "run end reads");
-  eq([brief.exists.length, brief.read.length, brief.runs.length], [1, 0, 0], "brief reads");
-  ok(runEnd.exists[0] === loop.ledgerPath(repo) && brief.exists[0] === loop.ledgerPath(repo), "the one test is loop.json");
-  ok(!existsSync(imp.improveDir(repo)), "the improve folder was created");
+  eq([reads.exists.length, reads.read.length, reads.runs.length], [1, 0, 0], "brief reads");
+  ok(reads.exists[0] === loop.ledgerPath(repo), "the one test is loop.json");
+  const events = imp.readRunDir(runsDir(repo), id).events;
+  process.env.LOKI_IMPROVE_LOOP = "off";
+  try {
+    counting(); pl.learnFromRun(repo, id, events, "FAILED");
+    eq([reads.exists.length, reads.read.length, reads.runs.length], [0, 0, 0], "run end reads with the loop off");
+    ok(!existsSync(loop.ledgerPath(repo)), "a ledger was written with the loop off");
+  } finally { delete process.env.LOKI_IMPROVE_LOOP; }
+  pl.learnFromRun(repo, id, events, "FAILED");
+  ok(existsSync(loop.ledgerPath(repo)), "the run end made no ledger");
 });
 await leg("C2b after loki improve loop: a run end opens the new run's files only, and at most 5 folders however many are new", async () => {
   const repo = newRepo("c2b1"); addRun(repo, { task: 1 }); addRun(repo, { task: 2 }); tick();
@@ -285,7 +289,7 @@ await leg("C3 off: the ledger bytes do not change, nothing is applied even for a
   eq(cand(repo, id).state, "kept", "set up a kept candidate");
   const before = readFileSync(loop.ledgerPath(repo), "utf8");
   addRun(repo, { task: "off1" });
-  const r = loop.stepLoop(repo, { ...process.env, LOKI_IMPROVE_LOOP: "off" }, { wait: true, create: true });
+  const r = loop.stepLoop(repo, { ...process.env, LOKI_IMPROVE_LOOP: "off" }, { wait: true });
   eq([r, readFileSync(loop.ledgerPath(repo), "utf8") === before], [null, true], "step with off");
   process.env.LOKI_IMPROVE_LOOP = "off";
   try {
@@ -512,6 +516,86 @@ await leg("C10 a secret-shaped string in an evidence line is in no ledger and no
   const b = brief(repo, "c10-brief"), shown = await cli(repo, ["--detail"]), js = await cli(repo, ["--json"]);
   ok(b.text.includes("make bun:calc.test.ts pass"), `the lesson reached the brief: ${b.text}`);
   for (const [w, t] of [["ledger", readFileSync(loop.ledgerPath(repo), "utf8")], ["history", readFileSync(loop.historyPath(repo), "utf8")], ["brief", b.text], ["text", shown.stdout], ["json", js.stdout]] as const) ok(!t.includes(secret), `the secret is in the ${w}`);
+});
+
+// ---- C11 to C18 (13.22.0): self start, results of pull requests, one view and one act
+const merged = (extra: Record<string, unknown> = {}): unknown => ({ state: "merged", merged_at: "2026-09-01T00:00:00Z", read_at: "2026-10-30T00:00:00Z", reverted: false, edit: { kind: "as-delivered", commits: 0, base_merges: 0 }, ...extra });
+const reverted = (): unknown => merged({ reverted: { sha: "abc" } });
+/** Gives every run of a candidate's tally its pull request result. */
+const settle = (repo: string, id: string, tally: "observe" | "trial", of: (i: number) => unknown): void => { cand(repo, id)[tally].runs.forEach((run: string, i: number) => outcomes.set(run, of(i))); };
+const GOOD: [boolean[], boolean[]] = [[true, false, false, false, false], [false, true, true, false, false]];
+
+await leg("C11 a run end with no ledger makes one in observe and applies nothing", () => {
+  const repo = newRepo("c11"); seedLesson(repo, CHECK);
+  addRun(repo, { task: 1 }); const last = addRun(repo, { task: 2 }); tick();
+  pl.learnFromRun(repo, last, imp.readRunDir(runsDir(repo), last).events, "FAILED");
+  eq(ledger(repo).candidates.map((c: { state: string }) => c.state), ["observe"], "the candidate");
+  const b = brief(repo, "c11-brief");
+  eq([b.text, b.rec.improve], ["", [{ id: TARGET, kind: "lesson", mode: "observe" }]], "nothing applied");
+});
+await leg("C12 with settled results on both sides a note whose kept share is lower is taken back though labels are not lower", async () => {
+  outcomes = new Map();
+  const repo = newRepo("c12"), id = await toTrial(repo);
+  GOOD[0].forEach((b, i) => addRun(repo, { task: `t${N}-${i}`, verified: !b && GOOD[1][i], checks: b ? [CHECK] : GOOD[1][i] ? undefined : ["bun:other.test.ts"], applied: OBS("applied") }));
+  settle(repo, id, "observe", () => merged());
+  tick();
+  const ids = readdirSync(runsDir(repo)).sort().slice(-5);
+  ids.forEach((run, i) => outcomes.set(run, i === 0 ? merged() : reverted()));
+  step(repo);
+  const c = cand(repo, id);
+  eq([c.state, c.observe.settled, c.observe.kept, c.trial.settled, c.trial.kept, c.trial.taken_back], ["rolled_back", 3, 3, 5, 1, 4], "state and tallies");
+  ok(c.reason.includes("1 of 5 settled pull requests of runs with it merged as delivered and stayed, against 3 of 3 before"), `reason: ${c.reason}`);
+  outcomes = new Map();
+});
+await leg("C13 with no settled result the note is kept on labels and the reason ends with the labels-only sentence", async () => {
+  outcomes = new Map();
+  const repo = newRepo("c13"), id = await trialWith(repo, ...GOOD);
+  const c = cand(repo, id);
+  eq(c.state, "kept", "state");
+  ok(c.reason.endsWith("No pull request of a run with it has settled yet, so this rests on labels only"), `reason: ${c.reason}`);
+});
+await leg("C14 a kept note is taken back on a later step when results arrive and are worse", async () => {
+  outcomes = new Map();
+  const repo = newRepo("c14"), id = await trialWith(repo, ...GOOD);
+  eq(cand(repo, id).state, "kept", "kept first");
+  settle(repo, id, "observe", () => merged()); settle(repo, id, "trial", () => reverted());
+  step(repo);
+  const c = cand(repo, id);
+  eq(c.state, "rolled_back", "state"); ok(/against 3 of 3 before/.test(c.reason), `reason: ${c.reason}`);
+  outcomes = new Map();
+});
+await leg("C15 decide refuses in an agent session and for an advice-only candidate", () => {
+  const repo = newRepo("c15"), id = toReady(repo);
+  const a = loop.decide(repo, id, "try", "sam", { ...process.env, LOKI_E10_STAGE: "implement" });
+  eq([a.ok, cand(repo, id).state], [false, "ready"], "agent session"); ok(/only a person/.test(a.say), `say: ${a.say}`);
+  addRun(repo, { task: "a1", notRun: "bun:a.test.ts" }); addRun(repo, { task: "a2", notRun: "bun:a.test.ts" }); tick(); step(repo);
+  const fact = ledger(repo).candidates.find((c: { kind: string }) => c.kind === "setup_fact");
+  const b = loop.decide(repo, fact.id, "try", "sam", process.env);
+  eq([b.ok, cand(repo, fact.id).state], [false, "observe"], "advice"); ok(/advice only/.test(b.say), `say: ${b.say}`);
+  eq(loop.decide(repo, id, "try", "sam", process.env).ok, true, "a person");
+  eq(history(repo).at(-1)?.who, "sam", "who is on the history line");
+});
+await leg("C16 loopView at cold start", () => {
+  const v = loop.loopView(newRepo("c16"));
+  eq([v.mode, v.runs_read, v.candidates, v.waiting, v.say], ["observe", 0, [], 0, "Loki has read no run here yet, so there is nothing to learn from."], "view");
+});
+await leg("C17 the command's text and loopView's sentences are the same strings", async () => {
+  const repo = newRepo("c17"); toReady(repo);
+  const v = loop.loopView(repo), r = await cli(repo, []);
+  eq(v.candidates[0].can, ["try"], "can");
+  for (const t of [v.mode_say, v.say, v.note, ...v.candidates.flatMap((c: { state_say: string; kind_say: string; text: string; evidence: string }) => [c.state_say, c.kind_say, c.text, c.evidence])]) ok(r.stdout.includes(t), `missing: ${t}`);
+});
+await leg("C18 a run a person marked wrong is taken out of settled and kept too", async () => {
+  outcomes = new Map();
+  const repo = newRepo("c18"), id = toReady(repo);
+  settle(repo, id, "observe", () => merged());
+  step(repo);
+  eq([cand(repo, id).observe.settled, cand(repo, id).observe.kept], [3, 3], "before the mark");
+  const run = cand(repo, id).observe.runs[0];
+  eq(data.markIn(repo, [run, "blame", "wrong"]).code, 0, "mark");
+  step(repo);
+  eq([cand(repo, id).observe.settled, cand(repo, id).observe.kept], [2, 2], "after the mark");
+  outcomes = new Map();
 });
 
 // ---- local only
