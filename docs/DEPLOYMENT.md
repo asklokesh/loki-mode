@@ -777,8 +777,27 @@ not deploy, it counts only for the change that is that commit.
 Loki refuses a kind whose record is under the bar: of the newest 10 settled changes of that kind by Loki here, 9 merged as delivered and stayed, and none taken back.
 `loki merge policy` shows each record. The first revert, rollback or linked incident takes the kind back, and so does `loki merge policy take-back docs --by Dana`;
 `loki merge policy log` lists both. A change to data, to `.github/`, `.loki/`, an `.env` file or CODEOWNERS, and one that adds or moves a link, always needs a person.
-A kind that only the policy file names, as before 13.22.0, needs a reviewer until a person allows it with the command. Loki does not merge. `loki merge policy check --pr 12 --post` puts the answer on the commit, and the branch rule that `loki merge policy rule` prints
-makes your code host require it.
+A kind that only the policy file names, as before 13.22.0, needs a reviewer until a person allows it with the command.
+
+### Delivering to live
+
+Delivery carries the pull requests Loki opened to production. It is off until a named person turns it on for the repository.
+
+1. Confirm journeys. A journey is one thing a person does with your app, with a check for it. `loki journeys propose` suggests some and
+   `loki journeys confirm <id> --by Dana` confirms one. A journey counts once its check was seen to fail with the feature taken away. With no
+   journey that counts, a person merges every change.
+2. Turn delivery on: `loki deliver on --by Dana --target web`. `--until` sets an end and `--limit-usd` a money limit; with no limit, none is set.
+3. Loki then answers review comments and failed checks, keeps the branch up to date, checks the change and its journeys, puts the answer on the
+   commit, and arms your host's own merge where the kind has earned it. After the merge it deploys to preview and staging, asks for your yes,
+   deploys to production and watches. When a confirmed journey fails on the live app, it takes the build back and opens a pull request that
+   reverts the change.
+
+What stays yours: the merge, until a kind of change is earned (above), and one yes for each batch that goes to production. Your host merges under
+your own branch rule; Loki does not press merge. In that rule, require the status that `loki merge policy rule` prints and pin it to one sender,
+and turn on auto-merge in the repository. A code host other than GitHub cannot be armed yet.
+
+`loki deliver status` says where each change is. `loki deliver off --by Dana` stops it and disarms every armed merge. A Hub on this machine
+moves delivery along by itself; without one, run `loki deliver step`.
 
 ---
 
