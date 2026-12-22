@@ -9,6 +9,9 @@ import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts
 import { readShip, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedCard } from "../answer.ts";
+import { isAgentActor } from "../agent_actor.ts";
+import { riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
+import { clean } from "./decisions.ts";
 import { currentActor } from "../auth.ts";
 import { resultLines, type ResultLines } from "../result_lines.ts";
 import { loadEvents } from "../runs.ts";
@@ -49,14 +52,16 @@ export interface Need {
   steps: string[];
   /** The new app of this Hub the need is about. */
   app: AppRef | null;
+  /** What the verify stage stored as its reading of the change; null when the need has no finished run or the run has no stored reading. */
+  risk: RiskView | null;
 }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue";
+  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once";
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
-export interface NeedsAnswer { items: Need[]; /** Something odd: edited records, paused runs, runs with refused requests; the first two are also in items. */ odd: Need[]; total: number; next_cursor: string | null; /** what this person may do; a viewer may do neither */ can: { answer: boolean; start: boolean }; /** what waits on other people, for one who may answer nothing */ others: number }
+export interface NeedsAnswer { items: Need[]; /** Needs with a finished run and a stored reading, taken out of items: risky first. First page only. */ changes: Need[]; /** Something odd: edited records, paused runs, runs with refused requests; the first two are also in items. */ odd: Need[]; total: number; next_cursor: string | null; /** what this person may do; a viewer may do neither */ can: { answer: boolean; start: boolean }; /** what waits on other people, for one who may answer nothing */ others: number }
 
 type Rec = Record<string, unknown>;
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
@@ -71,7 +76,7 @@ const SIGN_IN = ["On the machine that runs this Hub, open a terminal.", "Run cla
 export const signInSteps = (then: string): string[] => [...SIGN_IN, then];
 /** What one goal waits for, one card for each thing goalWaits (work.ts) names. */
 export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard | null): Need[] {
-  const base = { title: g.goal, repo: g.origin ?? g.repo, at: null, link: `#goal/${encodeURIComponent(g.program_id)}`, run: null, items: [], pr_url: null, lines: null, actions: [], odd: null, steps: [], app: null };
+  const base = { title: g.goal, repo: g.origin ?? g.repo, at: null, link: `#goal/${encodeURIComponent(g.program_id)}`, run: null, items: [], pr_url: null, lines: null, actions: [], odd: null, steps: [], app: null, risk: null };
   const login = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason === "login";
   return goalWaits(g).map((w): Need => {
     const goal = { program_id: g.program_id, repo: g.repo, run_id: w.run_id, lines: w.lines };
@@ -121,10 +126,10 @@ export function needsOfDeploys(repo: string, lines: readonly ReadLine[]): Need[]
     const body = { repo, target: x.target, environment: x.environment }, ask = [{ name: "reason", label: "Reason", required: true }];
     return {
       id: `deploy:${repo}:${x.target}:${x.environment}`, kind: "hold", title: `${x.target} in ${x.environment}`, repo, at: x.at, link: `#deploys?repo=${encodeURIComponent(repo)}`,
-      why: `A build is there and nobody has accepted it.${reason ? ` ${sentence(reason)}` : ""}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null,
+      why: `A build is there and nobody has accepted it.${reason ? ` ${sentence(reason)}` : ""}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
       actions: [
         { id: "accept", label: "Accept it", primary: true, method: "POST", path: "/v1/ship/accept", body, ask, confirm: null, instead: null },
-        { id: "roll_back", label: "Roll it back", primary: false, method: "POST", path: "/v1/ship/rollback", body, ask: x.environment === "production" ? [...ask, { name: "confirm", label: "Type production to confirm", required: true }] : ask, confirm: "This takes the last deploy back, code and data.", instead: null },
+        { id: "roll_back", label: "Take it back", primary: false, method: "POST", path: "/v1/ship/rollback", body, ask: x.environment === "production" ? [...ask, { name: "confirm", label: "Type production to confirm", required: true }] : ask, confirm: "This takes the last deploy back, code and data.", instead: null },
       ],
     } satisfies Need;
   });
@@ -141,7 +146,7 @@ export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActo
     const places = refused.get(`${x.source_id}/${x.run_id}`)?.places;
     const odd: Odd = { kind: "paused", say: why, ...(places?.length ? { places } : {}) };
     return { id: `watch:${x.source_id}/${x.run_id}`, kind: "hold", title: "Loki paused this run", repo: origin?.o ?? null, why, at: x.at, link: `#run/${encodeURIComponent(x.source_id)}/${encodeURIComponent(x.run_id)}`, run, question: null, items: [], pr_url: null, goal: null,
-      lines: null, odd, steps: [], app: null, actions: actionsOf({ run, on: "paused", lines: null, odd, prUrl: null, canAct }) } satisfies Need;
+      lines: null, odd, steps: [], app: null, risk: null, actions: actionsOf({ run, on: "paused", lines: null, odd, prUrl: null, canAct }) } satisfies Need;
   });
 }
 
@@ -156,6 +161,7 @@ export const noQueue = (ctx: Pick<RouteCtx, "queue">): string | null => {
 };
 
 const PAGE = 50;
+const TIER_RANK = { high: 0, medium: 1, low: 2 } as const;
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   app.get("/v1/needs", (c) => {
@@ -166,7 +172,7 @@ export function mount(ctx: RouteCtx): void {
     const deploys = canAct ? heldDeployNeeds(ctx) : [];
     const w = listWork(db, { goals: goalsSeenBy(ctx, c), bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined, heldDeploys: deploys.map((n) => n.repo ?? ""), withOdd: first });
     const total = w.counts.needs;
-    if (!answer) return c.json({ items: [], odd: [], total: 0, next_cursor: null, can: { answer, start }, others: total } satisfies NeedsAnswer);
+    if (!answer) return c.json({ items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer, start }, others: total } satisfies NeedsAnswer);
     const card = (run: string): QuestionCard | null => {
       const row = ctx.sqlite?.query("select source_id s from runs where run_id = ? order by started_at desc limit 1").get(run) as { s: string } | null | undefined;
       return row ? blockedCard(loadEvents(db, row.s, run), "SPEC_CONFLICT") : null;
@@ -184,7 +190,7 @@ export function mount(ctx: RouteCtx): void {
       if (x.waiting?.on === "paused") continue;
       const run = { source_id: x.latest.source_id, run_id: x.latest.run_id };
       const signIn = x.lines?.command === SIGN_IN_COMMAND;
-      const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app };
+      const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app, risk: null };
       const seen = { work: x.id, run_id: run.run_id };
       const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct, link: base.link });
       const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
@@ -207,8 +213,31 @@ export function mount(ctx: RouteCtx): void {
     const oddNeeds: Need[] = first ? w.odd_list.map((o) => {
       const lines = resultLines(db, o.run.source_id, o.run.run_id);
       return { id: `odd:${o.id}`, kind: "hold", title: o.title, repo: o.origin_repo, why: o.odd.say, at: o.at, link: `#run/${encodeURIComponent(o.run.source_id)}/${encodeURIComponent(o.run.run_id)}`, run: o.run, question: null, items: [], pr_url: null, goal: null,
-        lines, odd: o.odd, steps: [], app: null, actions: actionsOf({ run: o.run, on: null, lines, odd: o.odd, prUrl: null, canAct, canDistrust, distrusted: shown.has(`${o.run.source_id}/${o.run.run_id}`) }) } satisfies Need;
+        lines, odd: o.odd, steps: [], app: null, risk: null, actions: actionsOf({ run: o.run, on: null, lines, odd: o.odd, prUrl: null, canAct, canDistrust, distrusted: shown.has(`${o.run.source_id}/${o.run.run_id}`) }) } satisfies Need;
     }) : [];
-    return c.json({ items, odd: oddNeeds, total, next_cursor: w.next_cursor, can: { answer, start }, others: 0 } satisfies NeedsAnswer);
+    // a need with a finished run and a stored reading is a change to look at: the reading is read, never decided here
+    const rank = (n: Need): number => (n.risk ? TIER_RANK[n.risk.tier] * 2 + (n.risk.reading === "look" ? 0 : 1) : 99);
+    for (const n of items) if (n.run && n.lines !== null) n.risk = riskOf(db, n.run.source_id, n.run.run_id, n.pr_url, actor);
+    const changes = first ? items.filter((n) => n.risk).sort((x, y) => rank(x) - rank(y) || (y.at ?? "").localeCompare(x.at ?? "")) : [];
+    const listed = first ? items.filter((n) => !n.risk) : items;
+    return c.json({ items: listed, changes, odd: oddNeeds, total, next_cursor: w.next_cursor, can: { answer, start }, others: 0 } satisfies NeedsAnswer);
+  });
+  // A person says Loki read a change wrongly. Only the saying is kept (risk_reading.ts sayWrong): no tier, label, approval or run changes.
+  app.post("/v1/needs/wrong-call", async (c) => {
+    const a = currentActor();
+    if (a && isAgentActor(a)) return c.json({ error: "An agent cannot do this for a person.", code: "agent_refused" }, 403);
+    if (a && a.kind === "service") return c.json({ error: "A service cannot do this for a person.", code: "agent_refused" }, 403);
+    const org = a && a.kind !== "owner" ? a.orgId : null;
+    let b: Record<string, unknown>;
+    try { b = JSON.parse(await c.req.text()) as Record<string, unknown>; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    const source = typeof b["source_id"] === "string" ? b["source_id"] : "", run = typeof b["run_id"] === "string" ? b["run_id"] : "", said = b["said"];
+    if (!source || !run) return c.json({ error: "Name the run." }, 400);
+    if (said !== "too_high" && said !== "too_low") return c.json({ error: "Say whether the reading was too high or too low." }, 400);
+    if (b["note"] !== undefined && b["note"] !== null && typeof b["note"] !== "string") return c.json({ error: "The note is words." }, 400);
+    if (typeof b["note"] === "string" && b["note"].length > 300) return c.json({ error: "The note is at most 300 characters." }, 400);
+    const note = typeof b["note"] === "string" ? clean(b["note"], 300) || null : null;
+    const r = sayWrong(db, { source, run, said, note, actor: a?.label ?? "owner", org });
+    if (!("ok" in r)) return c.json({ error: r.error }, r.status);
+    return c.json({ ok: true, record: r.record });
   });
 }
