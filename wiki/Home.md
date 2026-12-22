@@ -68,7 +68,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 ### Enterprise controls (free, opt-in; legacy engine)
 
 - **Token Authentication** - Secure API access with scoped tokens
-- **Audit Logging** - Compliance-ready JSONL audit trails
+- **Audit Logging** - JSONL audit trails; Loki holds no security certification
 - **Docker Sandbox** - Isolated secure execution environment
 - **Project Registry** - Multi-project orchestration
 - **Staged Autonomy** - Approval gates for sensitive operations

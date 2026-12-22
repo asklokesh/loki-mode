@@ -1,0 +1,67 @@
+# Evidence for docs/security-controls.md: OpenSSF Scorecard reads this repository's settings and history once a week. The result is kept with the run, and
+# each check that scores under FLOOR gets one open issue. Nothing is published elsewhere. This is not an audit and certifies nothing.
+name: controls-evidence
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: controls-evidence
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.json
+          results_format: json
+          publish_results: false
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scorecard
+          path: scorecard.json
+          retention-days: 90
+
+  gaps:
+    needs: collect
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: scorecard
+      - name: One open issue for each check under the floor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FLOOR: "7"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # a score of -1 means the check could not be read; it is listed, and is no gap by itself
+          jq -r '.checks[] | "\(.name): \(.score)"' scorecard.json >> "$GITHUB_STEP_SUMMARY"
+          gh issue list --state open --limit 500 --search '"Control gap" in:title' --json title --jq '.[].title' > open.txt
+          jq -c --argjson floor "$FLOOR" '.checks[] | select(.score >= 0 and .score < $floor)' scorecard.json | while read -r check; do
+            name="$(jq -r .name <<< "$check")"
+            title="Control gap: $name"
+            if grep -Fxq "$title" open.txt; then continue; fi
+            {
+              jq -r '"Scorecard gives \(.name) \(.score) of 10: \(.reason)"' <<< "$check"
+              jq -r '"\nWhat it checks and how to close it: \(.documentation.url)"' <<< "$check"
+              printf '\nEvidence: %s\nThe list of controls: docs/security-controls.md\n' "$RUN_URL"
+            } > body.md
+            gh issue create --title "$title" --body-file body.md
+          done

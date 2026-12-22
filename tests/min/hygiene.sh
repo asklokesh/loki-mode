@@ -280,6 +280,26 @@ case "$claims_out" in
     *) bad "${claims_out#NO }" ;;
 esac
 
+# #1001: every public page that speaks to a company says that nothing is certified, until a report exists; and no page says the opposite.
+cert_out="$(python3 -I - <<'PY'
+import re, subprocess
+PAGES = ["README.md", "SECURITY.md", "docs/index.html", "docs/overview.html", "docs/SUPPORT.md", "docs/security-controls.md", "wiki/Home.md", "wiki/Enterprise-Features.md"]
+SAID = re.compile(r"holds no security certification|Nothing here is certified")
+CLAIM = re.compile(r"\b(?:is|are|fully|now|been) (?:security[- ])?(?:certified|accredited)\b|\b(?:certified|compliance|audit)[- ]ready\b|\b(?:certified|compliant) (?:by|with|under|to) ", re.I)
+def text(f):
+    return open(f, encoding="utf-8", errors="replace").read()
+missing = [f for f in PAGES if not SAID.search(text(f))]
+files = [f for f in subprocess.check_output(["git", "ls-files", "-z", "*.md", "*.html"]).decode().split("\0") if f and f != "CHANGELOG.md" and not f.startswith(("tests/", "benchmarks/", "eval/"))]
+claims = ["%s:%d" % (f, n) for f in files for n, line in enumerate(text(f).split("\n"), 1) if CLAIM.search(line) and not re.search(r"\bnothing\b|\bno\b|\bnot\b|WCAG", line, re.I)]
+print("OK every page for companies says nothing is certified, and none of %d pages claims it" % len(files) if not missing and not claims
+      else "NO missing on: %s; claims at: %s" % (", ".join(missing) or "none", ", ".join(claims[:15]) or "none"))
+PY
+)"
+case "$cert_out" in
+    "OK "*) ok "${cert_out#OK }" ;;
+    *) bad "${cert_out#NO }" ;;
+esac
+
 # Retired label words (issue 892). Labels follow definition version 1 (docs/PROOF-PASSPORT.md): VERIFIED, TESTED, NOT PROVEN, FAILED. The words they replaced
 # may stand only in the one reader of older records (loki-ts/src/engine10/types.ts RETIRED_LABELS and currentLabel) and in CHANGELOG.md, which keeps history. Every
 # other shipped file is read: code, docs, the plugin, the workflows. Benchmarks hold sealed records, tests hold old receipts on purpose. The plugin's old result
