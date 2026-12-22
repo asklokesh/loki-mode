@@ -1,21 +1,23 @@
-// Hash routes. Six pages: #needs, #work[/running|delivered|history|all], #repos (and #repo/<name>[/work|issues|checks|knowledge|moves]), #deploys, #results[/spend|failures|delivery|company], #settings[/hub|runners|people|access|real|start].
-// Every older address still opens its page (contract 6): #needs/answer, #running #delivered #history #all, #checks #knowledge #moves (under Repositories), #spend, #causes, #deploys?tab=scorecard, #org/<tab>, #setup, #runners.
+// Hash routes. Six pages: #needs, #work[/running|delivered|history|all], #repos (and #repo/<name>[/work|issues|checks|knowledge|moves]), #deploys, #montrics[?period=&org=&team=&repo=&by=&open=<rows address>], #settings[/hub|runners|people|access|real|start].
+// Every older address still opens its page (contract 6): #results and its tabs, #spend, #causes, #org/company and #deploys?tab=scorecard open Montrics at the figure they were about, #needs/answer, #running #delivered #history #all, #checks #knowledge #moves (under Repositories), #spend, #causes, #deploys?tab=scorecard, #org/<tab>, #setup, #runners.
 // #run/<source>/<run>[/<section>] (also #runs/..., the link the CLI prints), #work/<change_id>[/<section>] (one piece of work) and #goal/<id> are unchanged. A hash that names no page opens Needs you.
 // A page sets route.hub (and route.repo for #repo); a #work list sets route.show; view stays a list view so every older consumer keeps working.
 import { useEffect, useState } from "react";
 import { isOrgTab, isSection, type ListView, type OrgTab, type RunSection, type View } from "./model";
 
-export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves" | "repos" | "results" | "settings";
-export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves", repos: "Repositories", results: "Results", settings: "Settings" };
-const HUB_SET = new Set<string>(["checks", "knowledge", "moves", "deploys", "repos", "results", "settings"]);
+export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves" | "repos" | "montrics" | "settings";
+export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves", repos: "Repositories", montrics: "Montrics", settings: "Settings" };
+const HUB_SET = new Set<string>(["checks", "knowledge", "moves", "deploys", "repos", "montrics", "results", "settings"]);
 const SHOWS = new Set<string>(["running", "delivered", "history", "all"]);
 const REPO_TABS = new Set<string>(["work", "issues", "checks", "knowledge", "moves"]);
-const RESULT_TABS = new Set<string>(["spend", "failures", "delivery", "company"]);
+/** The rows a figure opens: the Montrics address of one measure; the page adds the period and filters it is showing. */
+export const montricsRows = (measure: string): string => `/v1/montrics/rows?measure=${measure}`;
+const RESULT_OPENS: Record<string, string | null> = { spend: "spent", failures: "not_delivered", delivery: "standing_known", company: null };
 const SETTINGS_TABS = new Set<string>(["hub", "runners", "people", "access", "real", "start"]);
 
 export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string;
   /** #work/<pill>: which list the Work page shows (default all) */ show?: ListView;
-  /** the tab of #repo, #results or #settings; a name the page does not have is dropped (the page opens its first tab) */ tab?: string;
+  /** the tab of #repo or #settings; a name the page does not have is dropped (the page opens its first tab) */ tab?: string;
   /** RELEASE C: list filters after the path, #all?repo=a%2Fb&runner=rn_x, so a filtered list can be linked. Absent when the hash has no "?". */
   query?: Record<string, string> };
 
@@ -32,8 +34,9 @@ export function withQuery(path: string, q: Readonly<Record<string, string | null
 }
 export function parse(hash: string): Route {
   const at = hash.indexOf("?"), r = parsePath(at < 0 ? hash : hash.slice(0, at)), q = at < 0 ? {} : parseQuery(hash.slice(at + 1));
-  // the old Deploys scorecard tab is now Results, Delivery
-  if (r.hub === "deploys" && q["tab"] === "scorecard") { const { tab: _t, ...rest } = q; return { ...r, hub: "results", tab: "delivery", ...(Object.keys(rest).length ? { query: rest } : {}) }; }
+  // the old Deploys scorecard tab is now Montrics, opened at the figure about what stayed
+  if (r.hub === "deploys" && q["tab"] === "scorecard") { const { tab: _t, ...rest } = q; return { ...r, hub: "montrics", query: { ...rest, open: montricsRows("standing_known") } }; }
+  if (r.hub === "montrics" && r.tab !== undefined) { const { tab, ...route } = r, m = RESULT_OPENS[tab]; return { ...route, query: { ...q, ...(m && !q["open"] ? { open: montricsRows(m) } : {}) } }; }
   return Object.keys(q).length ? { ...r, query: q } : r;
 }
 const page = (hub: HubPage, tab?: string, more: Partial<Route> = {}): Route => ({ view: "all", run: null, hub, ...(tab ? { tab } : {}), ...more });
@@ -48,29 +51,30 @@ function parsePath(hash: string): Route {
   if (a === "goal" && b) return { view: "all", run: null, hub: "goals", goal: b };
   if (a === "needs") return { view: "needs", run: null, hub: "needs" };
   if (a === "runners") return page("settings", "runners");
-  if (a === "spend") return page("results", "spend");
-  if (a === "causes") return page("results", "failures");
+  if (a === "spend") return page("montrics", "spend");
+  if (a === "causes") return page("montrics", "failures");
   if (a === "setup") return page("settings", "hub");
   if (a === "org") {
     const t = isOrgTab(b) ? b : "members";
-    return t === "company" ? page("results", "company") : t === "members" ? page("settings", "people", { org: t }) : page("settings", "access", { org: t });
+    return t === "company" ? page("montrics", "company") : t === "members" ? page("settings", "people", { org: t }) : page("settings", "access", { org: t });
   }
   if (HUB_SET.has(a ?? "")) {
-    const hub = a as HubPage, tabs = hub === "results" ? RESULT_TABS : hub === "settings" ? SETTINGS_TABS : null;
-    return page(hub, hub === "settings" ? (tabs!.has(b ?? "") ? b : "hub") : tabs?.has(b ?? "") ? b : undefined);
+    const hub = (a === "results" ? "montrics" : a) as HubPage;
+    return page(hub, hub === "settings" ? (SETTINGS_TABS.has(b ?? "") ? b : "hub") : a === "results" && b && b in RESULT_OPENS ? b : undefined);
   }
   return { view: "needs", run: null, hub: "needs" };
 }
-const VIEW_HREF: Record<View, string> = { needs: "#needs", running: "#work/running", delivered: "#work/delivered", history: "#work/history", all: "#work", causes: "#results/failures", spend: "#results/spend", setup: "#settings/hub", org: "#settings/people" };
+const VIEW_HREF: Record<View, string> = { needs: "#needs", running: "#work/running", delivered: "#work/delivered", history: "#work/history", all: "#work", causes: "#montrics?open=%2Fv1%2Fmontrics%2Frows%3Fmeasure%3Dnot_delivered", spend: "#montrics?open=%2Fv1%2Fmontrics%2Frows%3Fmeasure%3Dspent", setup: "#settings/hub", org: "#settings/people" };
 export const href = {
   /** a list pill of Work, or a page that used to be a view; each address is the new one */
   view: (v: View): string => VIEW_HREF[v],
   run: (source: string, run: string, section: RunSection = "overview"): string => `#run/${encodeURIComponent(source)}/${encodeURIComponent(run)}${section === "overview" ? "" : `/${section}`}`,
   work: (id: string, section: RunSection = "overview"): string => `#work/${encodeURIComponent(id)}${section === "overview" ? "" : `/${section}`}`,
-  org: (tab: OrgTab = "members"): string => (tab === "company" ? "#results/company" : tab === "members" ? "#settings/people" : `#settings/access`),
+  org: (tab: OrgTab = "members"): string => (tab === "company" ? "#montrics" : tab === "members" ? "#settings/people" : `#settings/access`),
   repo: (name: string, tab?: string): string => `#repo/${encodeURIComponent(name)}${tab && tab !== "work" ? `/${tab}` : ""}`,
   hub: (page: Exclude<HubPage, "repo">): string => (page === "needs" ? "#needs" : page === "runners" ? "#settings/runners" : page === "goals" ? "#work" : `#${page}`),
-  results: (tab: string = "spend"): string => `#results/${tab}`,
+  /** Montrics, optionally opened at one measure's rows (an address a figure carried, or montricsRows(measure)) */
+  montrics: (open?: string): string => withQuery("#montrics", { open }),
   settings: (tab: string = "hub"): string => `#settings/${tab}`,
   goal: (id: string): string => `#goal/${encodeURIComponent(id)}`,
 };

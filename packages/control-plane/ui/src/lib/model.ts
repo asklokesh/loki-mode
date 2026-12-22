@@ -1,4 +1,4 @@
-// Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
+// Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and its words. No fetches, no React.
 import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type RunStatement, type WhoAmI, type WorkCaps, type WorkItem, type WorkPr } from "../api";
 
 export type ListView = "needs" | "running" | "delivered" | "history" | "all";
@@ -150,59 +150,9 @@ export const runTitle = (r: Pick<RunRow, "title" | "issue_ref" | "run_id">): str
 export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref" | "folder">): string =>
   r.origin_repo ?? (r.issue_ref && /^[^/\s]+\/[^#\s]+#\d+$/.test(r.issue_ref) ? r.issue_ref.split("#")[0]! : r.folder ?? "unknown");
 
-export interface Week { label: string; start: number; runs: number; verified: number; partial: number; failed: number; usd: number; unpriced: number }
-/** Runs grouped by local calendar week (Monday start), newest first. usd sums fully priced runs only; unpriced runs are counted apart, never as $0. */
-export function weekly(rows: RunRow[], now = Date.now()): Week[] {
-  const start = (t: number): number => { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); };
-  const cur = start(now), by = new Map<number, Week>();
-  for (const r of rows) {
-    const t = r.started_at ? Date.parse(r.started_at) : NaN;
-    if (!Number.isFinite(t)) continue;
-    const s = start(t);
-    let w = by.get(s);
-    if (!w) {
-      const n = Math.round((cur - s) / (7 * 86400000));
-      w = { label: n <= 0 ? "This week" : n === 1 ? "Last week" : `${n} weeks ago`, start: s, runs: 0, verified: 0, partial: 0, failed: 0, usd: 0, unpriced: 0 };
-      by.set(s, w);
-    }
-    w.runs++;
-    if (!isRunning(r)) {
-      const v = up(r);
-      if (v === "VERIFIED") w.verified++; else if (v.startsWith("NOT_PROVEN")) w.partial++; else if (/^(FAILED|TAMPERED)/.test(v)) w.failed++;
-    }
-    if (typeof r.cost_usd === "number") w.usd += r.cost_usd; else w.unpriced++;
-  }
-  return [...by.values()].sort((a, b) => b.start - a.start);
-}
-
-/** What is known of a run's pull request. "none": the run has no PR link (not counted in any rate). "checking": GitHub is being asked. "unknown": the lookup gave no answer (never read as not merged). */
 /** A row's words for its pull request, from what the server last read on GitHub; "" when the work has none. */
 export const prWords = (pr: WorkPr | null | undefined): string => (!pr ? "" : pr.state === "merged" ? "PR merged" : pr.state === "closed" ? "PR closed" : pr.state === "open" ? (pr.draft ? "draft PR open" : "PR open") : "PR not read yet");
-export type PrKind = "merged" | "open" | "closed" | "none" | "checking" | "unknown";
 export interface PrView { states: Record<string, { state: "merged" | "open" | "closed" }>; checking: boolean }
-export function prKind(r: Pick<RunRow, "pr_url">, pr: PrView | null): PrKind {
-  if (!r.pr_url) return "none";
-  const s = pr?.states[r.pr_url];
-  if (s) return s.state;
-  return pr === null || pr.checking ? "checking" : "unknown";
-}
-export interface MergeWeek { merged: number; open: number; closed: number; none: number; unknown: number; checking: number; rate: number | null }
-/** Per week (keyed by the week start `weekly` uses) the finished runs by pull request state. Running runs are not delivered yet and are left out.
- *  rate = merged / (merged + open + closed): runs with no PR, unknown or still checking are not in it, and it is null when no PR state is known. */
-export function mergeWeekly(rows: RunRow[], pr: PrView | null): Map<number, MergeWeek> {
-  const by = new Map<number, MergeWeek>();
-  for (const r of rows) {
-    const t = r.started_at ? Date.parse(r.started_at) : NaN;
-    if (!Number.isFinite(t) || isRunning(r)) continue;
-    const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-    const w = by.get(d.getTime()) ?? { merged: 0, open: 0, closed: 0, none: 0, unknown: 0, checking: 0, rate: null };
-    w[prKind(r, pr)]++;
-    by.set(d.getTime(), w);
-  }
-  for (const w of by.values()) { const n = w.merged + w.open + w.closed; w.rate = n > 0 ? w.merged / n : null; }
-  return by;
-}
-
 /** #743: the sentences about the service behind this Hub, in one place so they are tested without a browser. Words between backticks are a command
  *  (Shell.tsx Say draws them as one). */
 export type ServicePhase = "idle" | "restarting" | "back" | "timeout" | "unsupervised" | "stopping" | "stopped" | "error";
