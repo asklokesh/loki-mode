@@ -51,7 +51,7 @@ const RULE = { ...F.DEFAULT_RULE, fix_by_days: { high: 7, critical: 2, exploited
   ok("reconcile: five alias groups of two ids are five rows, all found", r1.next.length === 5 && r1.found.length === 5 && r1.gone.length === 0, r1);
   ok("reconcile: keys are distinct and given once", new Set(r1.next.map((f: { key: string }) => f.key)).size === 5 && r1.next.every((f: { key: string }) => /^hf_[0-9a-f]{16}$/.test(f.key)));
   const r2 = F.reconcile(r1.next, rec(hs, [rd("uv.lock", "PyPI")], { at: AT2 }), RULE, O);
-  ok("reconcile: the same scan again finds nothing new and keeps the keys", r2.found.length === 0 && same(r2.next.map((f: { key: string }) => f.key), r1.next.map((f: { key: string }) => f.key)));
+  ok("reconcile: the same scan again finds nothing new and changes none of them", r2.found.length === 0 && same(r2.next.map((f: { key: string }) => f.key), r1.next.map((f: { key: string }) => f.key)));
   ok("reconcile: first_seen kept, last_seen moves", r2.next.every((f: { first_seen: string; last_seen: string }) => f.first_seen === AT && f.last_seen === AT2));
   ok("reconcile: rule_sha is the first one and due_at is first_seen plus the days", r2.next.every((f: { rule_sha: string; due_at: string }) => f.rule_sha === F.ruleSha(RULE) && f.due_at === "2026-12-08T00:00:00.000Z"), r2.next[0]);
   const p0 = JSON.stringify(r1.next);
