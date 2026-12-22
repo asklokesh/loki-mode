@@ -72,6 +72,7 @@ CHECK_CI="false"
 CHECK_CAL="false"
 CHECK_FV="false"
 CHECK_EV="false"
+FV_WAIVED="" # --without-false-verified-set REASON
 EV_VERBOSE="false"
 REQUIRE_EVIDENCE=""
 REQUIRE_EVIDENCE_SET="false"
@@ -116,11 +117,19 @@ parse_args() {
                 ;;
             --require-evidence)
                 if [[ $# -lt 2 ]]; then
-                    log_error "--require-evidence needs a LIST (comma list of: suite, false-verified, score, real-run)"
+                    log_error "--require-evidence needs a LIST (comma list of: suite, score, real-run, prediction)"
                     exit 1
                 fi
                 REQUIRE_EVIDENCE="$2"
                 REQUIRE_EVIDENCE_SET="true"
+                shift
+                ;;
+            --without-false-verified-set)
+                if [[ $# -lt 2 || -z "${2//[[:space:]]/}" || "$2" == --* ]]; then
+                    log_error "--without-false-verified-set needs a REASON (it is printed in the release notes)"
+                    exit 1
+                fi
+                FV_WAIVED="${2//$'\n'/ }"
                 shift
                 ;;
             --truth-notes)
@@ -155,6 +164,10 @@ parse_args() {
         shift
     done
 
+    if [ -n "$FV_WAIVED" ] && [ "$SHIP" != "true" ]; then
+        log_error "--without-false-verified-set is only valid with --ship"
+        exit 1
+    fi
     if [ "$SHIP" = "true" ]; then
         [ -n "$BUMP_TYPE" ] || BUMP_TYPE="patch"
         if [ "$DRY_RUN" = "true" ] || [ "$BUMP_ONLY" = "true" ]; then
@@ -166,14 +179,14 @@ parse_args() {
             exit 1
         fi
         SHIP_NOTES="$(cd "$(dirname -- "$SHIP_NOTES")" && pwd)/$(basename -- "$SHIP_NOTES")"
-    elif [ "$CHECK_FV" = "true" ] || [ "$CHECK_EV" = "true" ]; then
+    elif [ "$CHECK_EV" = "true" ]; then
         if [ -z "$SHIP_NOTES" ] || [ ! -f "$SHIP_NOTES" ]; then
-            log_error "--check-false-verified and --check-evidence need --notes FILE (an existing file)"
+            log_error "--check-evidence needs --notes FILE (an existing file)"
             exit 1
         fi
         SHIP_NOTES="$(cd "$(dirname -- "$SHIP_NOTES")" && pwd)/$(basename -- "$SHIP_NOTES")"
     elif [ -n "$SHIP_NOTES" ]; then
-        log_error "--notes is only valid with --ship, --check-false-verified or --check-evidence"
+        log_error "--notes is only valid with --ship or --check-evidence"
         exit 1
     fi
 
@@ -204,12 +217,14 @@ Options:
                Exit 0 when the release changes no label file, or a calibration result
                was committed since the last tag and is no worse than the previous one;
                exit 4 (SHIP_NO_CALIBRATION, SHIP_CALIBRATION_*) otherwise. --ship runs it.
-  --check-false-verified --notes FILE
+  --check-false-verified
                Run tests/min/false-verified.sh (known-wrong changes through verify and seal on the
-               stub) and exit 4 (SHIP_FALSE_VERIFIED*) unless it passes and FILE carries its
-               sentence as a '- ' bullet. Prints the known gaps either way and records the result
-               (commit, time, sentence, gaps) under ~/.loki-dev/release-evidence/false-verified/.
-               --ship runs it only when false-verified is required (--require-evidence).
+               stub, about three minutes, no cost) and exit 4 (SHIP_FALSE_VERIFIED) unless it passes.
+               Prints the known gaps either way and records the result (commit, time, sentence,
+               gaps) under ~/.loki-dev/release-evidence/false-verified/. Every --ship runs it.
+  --without-false-verified-set "REASON"
+               With --ship: do not run that set. The record and the release notes say so with the
+               REASON. Nothing else leaves it out, --require-evidence none included.
   --check-evidence --notes FILE
                Run the required evidence checks, then print FILE with the '### Evidence' section
                --ship appends: for this candidate, a full local suite pass, a false VERIFIED set
@@ -217,7 +232,7 @@ Options:
                candidate". With --verbose, where each was read on this machine goes to stderr.
   --require-evidence LIST
                Comma list of evidence kinds --ship (and --check-evidence) must have, else exit 4
-               (SHIP_EVIDENCE_MISSING): suite, false-verified, score (with its set name), real-run (at
+               (SHIP_EVIDENCE_MISSING): suite, score (with its set name), real-run (at
                least 5 rows for the version being shipped), prediction (benchmarks/sets/PREDICTIONS.json
                committed with every bar a count). Default: the list in ~/.loki-dev/release-require-evidence;
                absent or empty, the gate rows are required: suite, score, real-run, prediction. Every missing
@@ -744,14 +759,19 @@ if vals["false_verified"][0] > vals["false_verified"][1] or vals["verifier_right
     esac
 }
 
-# FALSE VERIFIED SET (GitHub issue 771, exit 4). Runs tests/min/false-verified.sh on every --ship, never gated on a file list:
-# 10 known-wrong changes and 3 correct controls (and the same 10 with 2 controls on the default route) through the real verify and seal path on the stub provider. Refuses when a wrong
-# change Loki caught before now reads VERIFIED or ALREADY_SATISFIED (or is held by a different rule), when a control is not
-# VERIFIED, when a known gap starts being caught without the set being updated, when a row is invalid, or when the notes do not
-# carry the set's measured sentence as a '- ' bullet. The known gaps are printed on every path. LOKI_RELEASE_FV_CMD is a test-only
-# override for the command (tests/min/release-notes.sh); run_ship clears it.
+# FALSE VERIFIED SET (GitHub issue 771, exit 4). Runs tests/min/false-verified.sh on every --ship: known-wrong changes and correct ones through
+# the real verify and seal path on the stub provider, about three minutes, no cost. No evidence list, file or value leaves it out; the one way
+# round is --without-false-verified-set "REASON", which the record and the release notes carry. Refuses when a wrong change that is not a named
+# gap reads VERIFIED or ALREADY_SATISFIED (or is held by a different rule), when a control is not VERIFIED, when a known gap starts being caught
+# without the set being updated, or when a row is invalid. The known gaps are printed on every path. LOKI_RELEASE_FV_CMD is a test-only override
+# for the command (tests/min/release-notes.sh); run_ship clears it.
 ship_require_false_verified() {
-    local notes="$1" log line gaps fails rc=0 cmd="${LOKI_RELEASE_FV_CMD:-bash $ROOT_DIR/tests/min/false-verified.sh}"
+    if [ -n "$FV_WAIVED" ]; then
+        ship_record_false_verified waived "$FV_WAIVED" ""
+        log_warn "False VERIFIED set: NOT RUN, waived by --without-false-verified-set: $FV_WAIVED"
+        return 0
+    fi
+    local log line gaps fails rc=0 cmd="${LOKI_RELEASE_FV_CMD:-bash $ROOT_DIR/tests/min/false-verified.sh}"
     log="$(mktemp "${TMPDIR:-/tmp}/loki-ship-fv.XXXXXX")" || ship_refuse SHIP_FALSE_VERIFIED "could not create a log file"
     # shellcheck disable=SC2086 # cmd is a command line on purpose
     env -u FV_ONLY -u FV_PLANT_ENV $cmd >"$log" 2>&1 || rc=$?
@@ -762,7 +782,6 @@ ship_require_false_verified() {
     fails="$(awk '/^  (FAIL|INVALID):/ && n < 3 { printf "%s ", $0; n++ }' "$log")"
     [ "$rc" = 0 ] || ship_refuse SHIP_FALSE_VERIFIED "${fails}(exit $rc, full log $log)"
     [ -n "$line" ] || ship_refuse SHIP_FALSE_VERIFIED "the set printed no count line (full log $log)"
-    { [ -f "$notes" ] && grep -qxF -- "- $line" "$notes"; } || ship_refuse SHIP_FALSE_VERIFIED_NOTES "the release notes must carry this bullet: - $line"
     log_info "False VERIFIED set: $line"
     rm -f "$log"
 }
@@ -771,7 +790,7 @@ ship_require_false_verified() {
 # key=value file per run, stamped with the commit of ${LOKI_RELEASE_EVIDENCE_REPO:-the release repository} and whether its tracked
 # files differed from that commit. LOKI_RELEASE_EVIDENCE_DIR, LOKI_RELEASE_EVIDENCE_REPO and LOKI_RELEASE_REQUIRE_EVIDENCE_FILE are
 # test-only overrides (tests/min/release-notes.sh). Recording never fails a release.
-ship_record_false_verified() { # ship_record_false_verified <exit> <count sentence> <gaps line>
+ship_record_false_verified() { # ship_record_false_verified <exit, or waived> <count sentence, or the reason> <gaps line>
     local repo="${LOKI_RELEASE_EVIDENCE_REPO:-$ROOT_DIR}" dir sha dirty f
     dir="${LOKI_RELEASE_EVIDENCE_DIR:-$HOME/.loki-dev/release-evidence}/false-verified"
     sha="$(git -C "$repo" rev-parse HEAD 2>/dev/null)" || return 0
@@ -785,7 +804,7 @@ ship_record_false_verified() { # ship_record_false_verified <exit> <count senten
 # The evidence kinds a release must have: --require-evidence LIST when given, else the file
 # ${LOKI_RELEASE_REQUIRE_EVIDENCE_FILE:-~/.loki-dev/release-require-evidence} (kinds separated by commas, spaces or lines; '#' starts a
 # comment). Absent or empty: nothing is required and the Evidence section only reports. An unknown kind refuses.
-SHIP_EVIDENCE_KINDS="suite false-verified score real-run prediction"
+SHIP_EVIDENCE_KINDS="suite score real-run prediction" # the false VERIFIED set is no kind of this list: every --ship runs it
 # The gate rows (issue 776): the full suite on the commit, the blind score with its set name, the founder's real cases and the prediction
 # file with its bars. Required when nothing else is given. `none` reports only: tests run after the release, and the notes say which rows were not run.
 SHIP_EVIDENCE_DEFAULT="suite score real-run prediction"
@@ -810,19 +829,16 @@ ship_required_evidence() {
     printf '%s\n' "${out# }"
 }
 
-# Refuse the release when a required evidence kind is missing (exit 4). false-verified runs the set now (ship_require_false_verified,
-# which records its result); every other kind must already read "yes" for this candidate (ship_evidence_lines), else
-# SHIP_EVIDENCE_MISSING names the kind and its line.
-ship_require_evidence() { # ship_require_evidence <notes> <version being shipped>
-    local notes="$1" version="$2" req k lines st missing
+# Refuse the release when a required evidence kind is missing (exit 4): it must already read "yes" for this candidate
+# (ship_evidence_lines), else SHIP_EVIDENCE_MISSING names the kind and its line.
+ship_require_evidence() { # ship_require_evidence <version being shipped>
+    local version="$1" req k lines st missing
     req="$(ship_required_evidence)" || exit 4 # ship_refuse inside $(...) exits only the subshell
     [ -n "$req" ] || { log_info "Evidence: nothing required (report only)"; return 0; }
     log_info "Evidence required: $req"
-    case " $req " in *" false-verified "*) ship_require_false_verified "$notes" ;; esac
     lines="$(ship_evidence_lines "$version")"
     missing=""
     for k in $req; do
-        [ "$k" != false-verified ] || continue
         st="$(awk -F'\t' -v k="$k" '$1 == k { print $2 "\t" $3; exit }' <<< "$lines")"
         case "$st" in
             yes*) log_info "Evidence $k: ${st#*	}" ;;
@@ -841,7 +857,7 @@ ship_require_evidence() { # ship_require_evidence <notes> <version being shipped
 # release notes are public, so a machine path or an internal directory name appears only in the 4th column, which --check-evidence
 # --verbose prints to stderr. Never fails: on any error it prints nothing.
 ship_evidence_lines() {
-    python3 -I - "${LOKI_RELEASE_EVIDENCE_DIR:-$HOME/.loki-dev/release-evidence}" "${LOKI_RELEASE_EVIDENCE_REPO:-$ROOT_DIR}" \
+    FV_WAIVED="$FV_WAIVED" python3 -I - "${LOKI_RELEASE_EVIDENCE_DIR:-$HOME/.loki-dev/release-evidence}" "${LOKI_RELEASE_EVIDENCE_REPO:-$ROOT_DIR}" \
         "$SHIP_BUILD_INPUTS packages/control-plane/src" "$RELEASE_COMMIT_FILES" "${LOKI_TRUTH_DIR:-$HOME/.loki-dev/truth/scores}" \
         "${LOKI_LEVER_DB:-$HOME/.loki-dev/db}/user-runs.csv" "${1:-}" "${LOKI_RELEASE_REAL_RUNS_MIN:-5}" 2>/dev/null <<'EVIDENCEPY' || true
 import csv, glob, json, os, subprocess, sys
@@ -903,9 +919,14 @@ s = records("suite")
 rows.append(("suite", "yes", "Full local suite: yes, %s tests passed %s." % (newest(s, "time").get("tests", "?"), at(newest(s, "time"), "time")), newest(s, "time")["file"]) if s
             else ("suite", "no", "Full local suite: %s." % nr, os.path.join(edir, "suite")))
 fv = records("false-verified")
-if fv:
+WAIVED = "False VERIFIED set: NOT RUN, waived by --without-false-verified-set: %s"
+if os.environ.get("FV_WAIVED"):  # this ship, whatever an earlier record says
+    rows.append(("false-verified", "no", WAIVED % os.environ["FV_WAIVED"], os.path.join(edir, "false-verified")))
+elif fv:
     d = newest(fv, "time")
-    if d.get("exit") == "0" and d.get("set"):
+    if d.get("exit") == "waived":
+        rows.append(("false-verified", "no", WAIVED % d.get("set"), d["file"]))
+    elif d.get("exit") == "0" and d.get("set"):
         rows.append(("false-verified", "yes", "False VERIFIED set: yes, %s. %s Known gaps: %s" % (at(d, "time"), d["set"], d.get("gaps") or "none listed"), d["file"]))
     else:
         rows.append(("false-verified", "no", "False VERIFIED set: failed on this candidate (exit %s), %s." % (d.get("exit"), at(d, "time")), d["file"]))
@@ -1179,7 +1200,8 @@ run_ship() {
     command -v gitleaks >/dev/null 2>&1 || ship_refuse SHIP_NO_GITLEAKS "gitleaks is not on PATH"
     ship_header_is "$notes" 1 "$new" \
         || ship_refuse SHIP_NOTES_HEADER "the first line of $notes must be '## v$new ...'"
-    LOKI_RELEASE_FV_CMD='' ship_require_evidence "$notes" "$new"
+    LOKI_RELEASE_FV_CMD='' ship_require_false_verified
+    ship_require_evidence "$new"
     notes="$(ship_truth_section "$notes" "$new")"
     [ "$notes" = "$SHIP_NOTES" ] || SHIP_TRUTH_TMP="$notes"
     ev_notes="$(ship_evidence_section "$notes" "$new")"
@@ -1371,13 +1393,13 @@ main() {
         return
     fi
     if [ "$CHECK_FV" = "true" ]; then
-        ship_require_false_verified "$SHIP_NOTES"
+        ship_require_false_verified
         return
     fi
     if [ "$CHECK_EV" = "true" ]; then
         local ev_ver ev_out
         ev_ver="$(sed -n 's/^## v\([0-9][0-9.]*\).*/\1/p' "$SHIP_NOTES" | sed -n 1p)"
-        ship_require_evidence "$SHIP_NOTES" "$ev_ver"
+        ship_require_evidence "$ev_ver"
         ev_out="$(ship_evidence_section "$SHIP_NOTES" "$ev_ver")"
         if [ "$EV_VERBOSE" = "true" ]; then # local paths: stderr only, never in the notes
             ship_evidence_lines "$ev_ver" | awk -F'\t' '{ print "evidence source: " $1 ": " $4 }' >&2
