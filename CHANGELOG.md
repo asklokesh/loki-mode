@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.17.0 - One change, every repository
+
+### New: say a change once, and Loki carries it to every repository that needs it
+- Write the change on Work and tick "In every repository it applies to", or run `loki wide "<what to change>"`.
+- Loki reads the repositories you connected and shows which need the change, with the file and line that say so, which it is not sure about, which do not need it and which it could not read. You decide the unsure ones. Nothing is built before you say go.
+- It tries the change on a few repositories first, then writes down how it was done and what those few did not show. You edit and approve that once, and every later run reads exactly that text.
+- The rest follow in groups, each repository after the ones it depends on. When one does not come out good, Loki stops and asks: send it again with a note, leave it out, or let it stand.
+- Each repository gets its own run, its own label and its own pull request, opened as a draft unless you change that.
+- One page follows all of it, Needs you shows a card when it waits for you, and Montrics can show that change alone.
+- Stop it at any time. "Take it back" first shows what it would do in each repository, and does it only where `LOKI_UNDO=1` is set.
+- Approving, letting go, leaving out, stopping and taking back are for people. An agent's credential is refused.
+
+### New: add all your repositories in one go
+- On Repositories, "Add many" takes a folder that holds your checkouts, or the address of your organisation on GitHub. The same from a terminal: `loki knowledge add <folder or address>`. A file with one address per line works too.
+- You see the whole list first: what will be added, what is skipped and why (archived, a fork, empty), and the disk space it needs. Anything skipped can be added anyway.
+- If it is interrupted, the sign-in runs out or the disk fills up, do the same again and it goes on where it stopped. Nothing is added twice.
+- `loki knowledge sync` tells you when a new repository has appeared in a place you added.
+
+### What changes on upgrade
+- `loki workspace affected` is gone. Use `loki wide`, which finds the repositories by itself.
+
+### Known limits
+- Begin with a small change: this is new and has only been used on made-up repositories so far.
+- A change runs only in folders of checkouts on the machine that runs Loki. Repositories added by address can be searched, not changed yet.
+- Loki finds repositories by words. One that does the same thing under another name can be missed, so look at the list and at the words it searched for.
+- A repository goes on when the one it depends on came out good, not when that one is merged.
+- Every pull request is reviewed by itself; similar ones are not grouped.
+- Taking back never pushes and leaves pull requests open.
+
 ## v13.16.0 - Look after a live app, update a waiting change, and work with GitLab and Forgejo
 
 ### New
