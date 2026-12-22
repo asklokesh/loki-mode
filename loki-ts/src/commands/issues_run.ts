@@ -33,6 +33,7 @@ import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRun
 import { rawHostId } from "../util/outbox.ts"; import { writeRunPid } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { answered, PASS_STOPPED, credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
+import { ghHost, GITHUB, hostUrl, pageRe, slugOnHost } from "../util/code_host.ts";
 import { REPO_ROOT } from "../util/paths.ts"; import { EARLY_DRAFT_MARK, receiptOfComment, trustedKeys } from "../util/receipt_record.ts"; import { runIdOfComment } from "../util/receipt_surface.ts";
 
 export interface GhIssue {
@@ -143,7 +144,7 @@ export function parseIssuesArgs(args: readonly string[]): IssuesRunArgs | string
 export function coveredIssues(slug: string, prs: readonly { headRefName?: string; body?: string }[]): Set<number> {
   const out = new Set<number>();
   const esc = escapeRegex(slug);
-  const link = new RegExp(`(?:^|[^A-Za-z0-9_/#])(?:${esc})?#(\\d+)\\b|github\\.com/${esc}/issues/(\\d+)\\b`, "gi");
+  const link = new RegExp(`(?:^|[^A-Za-z0-9_/#])(?:${esc})?#(\\d+)\\b|${escapeRegex(ghHost() ?? GITHUB)}/${esc}/issues/(\\d+)\\b`, "gi");
   for (const pr of prs) {
     const head = pr.headRefName ?? "";
     if (!head.startsWith("loki/")) continue;
@@ -179,13 +180,8 @@ const clip = (s: string, n: number): string => {
 
 const lastLine = (s: string): string => s.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
 
-const GITHUB_URL_RE = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/;
-
-/** owner/name for a GitHub remote URL, else null (never guessed). */
-function githubSlug(url: string): string | null {
-  const m = GITHUB_URL_RE.exec(url);
-  return m ? `${m[1]}/${m[2]}` : null;
-}
+/** owner/name for a remote on the GitHub server in use (util/code_host.ts), else null (never guessed); a remote that carries a credential is none. */
+const githubSlug = (url: string): string | null => (/^https:\/\/[^/]*@/.test(url) ? null : slugOnHost(url));
 
 // ---- THE OPEN PULL REQUEST OF AN ISSUE ----------------------------------------------------------------------------------
 /** The open Loki pull request of an issue and what its latest attempt left open, read with the user's gh before any spend. The decision over it is
@@ -937,7 +933,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     };
     const wholeFailed: GhIssue[] = [], met = new Map<number, { met: number; lines: number } | null>();
     const onResult = (r: ItemResult): void => {
-      const i = byRef.get(r.ref)!, pr = r.row.pr ?? PR_URL_RE.exec(r.res.output)?.[0] ?? null; // a local bare origin publishes local://<origin>#<branch>, which the queue's GitHub-only pattern does not read
+      const i = byRef.get(r.ref)!, pr = r.row.pr ?? prUrlIn(r.res.output); // a local bare origin publishes local://<origin>#<branch>, which the queue's GitHub-only pattern does not read
       if (a.split && wholeRunTooLarge(pr, r.res)) wholeFailed.push(i);
       const outcome = pr ? r.row.verdict : `${r.row.verdict}, no PR: ${clip(lastLine(r.res.output) || "no output", 140)}`;
       rows.set(i.number, { issue: i.number, title: i.title, triage: a.triage ? "actionable" : "not triaged", outcome, pr: pr ?? "none", cost: r.row.cost, time: secs(r.seconds) });
@@ -1026,7 +1022,7 @@ async function runWithRetry(d: Pick<IssuesRunDeps, "runner" | "sleep" | "out" | 
     if (wt && res.runId) keepReceipt(wt, res.runId, receiptsDir, d.err);
     // A run that sealed a receipt (any verdict) or opened a pull request is finished: its log holds the repository's own test and review text, where
     // the words "rate limit" are ordinary (FireLater#17 sealed NOT PROVEN with a pull request, then FAILED, and was run three times in all).
-    if (res.rc === 0 || attempt >= retries || !!res.verdict || PR_URL_RE.test(res.output) || !isRateLimited(res.output)) return res;
+    if (res.rc === 0 || attempt >= retries || !!res.verdict || prUrlIn(res.output) !== null || !isRateLimited(res.output)) return res;
     const wait = calculateRateLimitBackoff(parseRetryAfter(res.output));
     d.out(`${label} provider rate limit, retrying in ${wait}s\n`);
     await d.sleep(wait * 1000);
@@ -1062,7 +1058,7 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
     } finally {
       d.worktree.remove(name, wt, receiptsDir);
     }
-    const prUrl = PR_URL_RE.exec(res.output)?.[0] ?? null;
+    const prUrl = prUrlIn(res.output);
     const budget = res.rc === 3 || /^Outcome:\s+BUDGET_STOP\b/m.test(res.output);
     const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
     const r: SliceResult = { id: s.id, title: s.title, parent, outcome: verdict, pr: prUrl, cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total, 2) : "NOT RECORDED", branch: res.runId ? `loki/${res.runId}` : null, rc: res.rc, usd: typeof res.costUsd === "number" ? res.costUsd : null, ...(typeof res.costUsd !== "number" && res.partial ? { partial: res.partial } : {}), budget, ...(/^SPEC_CONFLICT\b/.test(verdict) && slicePrintedReason(res.output) ? { reason: slicePrintedReason(res.output) } : {}), ...(res.runId ? { runId: res.runId } : {}), worktree: wt, task };
@@ -1258,7 +1254,7 @@ export function wholeRunTooLarge(pr: string | null | undefined, res: Pick<RunRes
   return res.verdict === "FAILED" && res.didWork === true;
 }
 
-const PR_URL_RE = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+|local:\/\/\/[^\s#]+#[A-Za-z0-9._\/-]+/; // local://: a run published to a local bare origin (engine10-push.sh, E-41)
+const prUrlIn = (text: string): string | null => (pageRe("pull", false).exec(text) ?? /local:\/\/\/[^\s#]+#[A-Za-z0-9._\/-]+/.exec(text))?.[0] ?? null; // local://: a run published to a local bare origin (engine10-push.sh, E-41)
 
 
 /** An engine10 run in a worktree writes its receipt under <wt>/.loki/runs/<id>; copy it out before the worktree is removed (also an isolated run, engine10/supervisor.ts runIsolated). */
@@ -1522,7 +1518,7 @@ export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "no
 const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
 const run1 = (cwd: string, args: string[], timeout = 120_000): { code: number; out: string } =>
   answered(spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }));
-const ghKey = (slug: string): string | null => parseRemote(`https://github.com/${slug}`)?.key ?? null;
+const ghKey = (slug: string): string | null => parseRemote(hostUrl(slug))?.key ?? null;
 /** The run directory copied to <record>/runs/<runId> (0700/0600, repo_record.ts copyTree): "runs/<runId>" only when the copy can be read back, at
  *  least its events.jsonl present at the destination with the source's byte size (lead ruling 6); else null, and a managed worktree is then kept. */
 export function copyRun(record: string, runDir: string, runId: string): string | null {
@@ -1548,7 +1544,7 @@ export function mirrorBase(slug: string, env: NodeJS.ProcessEnv = process.env): 
   const key = ghKey(slug);
   if (!key) return { ok: false, error: `${slug} is not a repository name Loki can keep a record for` };
   let record: string; try { record = ensureRecordTree(env, key); } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
-  const m = ensureMirror(record, `https://github.com/${slug}.git`);
+  const m = ensureMirror(record, hostUrl(`${slug}.git`));
   return m.ok ? { ok: true, base: { kind: "mirror", git: m.mirror, record }, branch: m.branch, sha: m.sha } : m;
 }
 /** The commit a new worktree starts from: origin's default branch after a fetch (under mirror.lock). A checkout with no origin remote starts from

@@ -10,7 +10,7 @@
 # Bash 3.2 compatible (no associative arrays, no ${var,,}).
 
 # Flags that take a separate value token.
-_ROUTE_VALUE_FLAGS=" --plan-model --dev-model --test-model --review-model --advisor-model --helper-model --escalate-model --models --provider --budget --budget-limit --max-cost --max-time --verify-max-time --max-iterations --max-retries --session-model --session --completion-promise --base-wait --max-wait --prd --brief --attempts --spec --isolation --output --engine --mirofish-rounds --mirofish-timeout --max-duration --log-level --compliance --cost --remote --issue --bmad-project --openspec --mirofish-docker --destination --domain --env-file --health-url --health-match --workspace --config --vars --seal-existing --label --answer --limit --repo "
+_ROUTE_VALUE_FLAGS=" --host --plan-model --dev-model --test-model --review-model --advisor-model --helper-model --escalate-model --models --provider --budget --budget-limit --max-cost --max-time --verify-max-time --max-iterations --max-retries --session-model --session --completion-promise --base-wait --max-wait --prd --brief --attempts --spec --isolation --output --engine --mirofish-rounds --mirofish-timeout --max-duration --log-level --compliance --cost --remote --issue --bmad-project --openspec --mirofish-docker --destination --domain --env-file --health-url --health-match --workspace --config --vars --seal-existing --label --answer --limit --repo "
 # Flags whose value is optional (cmd_start reads one only when it is present): --mirofish takes a URL (a token that does not
 # start with --, as _loki_start_optval_consumes). Declared here so a refused one still consumes its value. --parallel is NOT
 # here: cmd_start treats it as a plain boolean (_loki_start_flag_kind). The resolver takes a number after it as its value
@@ -218,6 +218,7 @@ loki_route_resolve() {
                     --json) R_JSON=1; passthru+=(--json); continue ;;
                     -v) passthru+=(--verbose); continue ;;
                     --attempts) passthru+=(--attempts "$val"); continue ;;
+                    --host) passthru+=(--host "$val"); continue ;; # #996: the GitHub server the issue is on (engine10 checks the name and sets GH_HOST)
                     --spec) passthru+=(--spec "$val"); continue ;;
                     --seal-existing) passthru+=(--seal-existing "$val"); continue ;;
                     --label) passthru+=(--label "$val"); continue ;; # several issues at once: loki start owner/repo --label L (issues_run.ts startMany)

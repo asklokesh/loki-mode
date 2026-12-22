@@ -367,7 +367,8 @@ Private packages are a separate matter and are not supported: see the install ru
 github.com. `owner/repo#N` then means that server, and `https://HOST/owner/repo/pull/N` is accepted for github.com and for
 exactly that host. The token for it is `GH_ENTERPRISE_TOKEN`, else `GITHUB_ENTERPRISE_TOKEN`, else the login `gh` has
 for it; `GH_TOKEN` is for github.com (and `*.ghe.com`), as in `gh`, and is never sent to your server. `loki start <PR url>`
-and `loki verify <PR url>` know github.com URLs only, so use `loki verify-pr` for such a server.
+and `loki verify <PR url>` know github.com URLs only, so use `loki verify-pr` for such a server. To run an issue of it, see
+[server-hosted-github.md](server-hosted-github.md).
 
 ```bash
 GH_HOST=ghe.example.com loki verify-pr owner/repo#123

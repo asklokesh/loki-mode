@@ -5,6 +5,7 @@ import { costUsdOf, runCost, noModelUsed } from "../util/child_ledger.ts";
 import { createHash } from "node:crypto";
 import { CHANGE_EVENT_REQUIRED, CHANGE_ID_RE, CHANGE_STREAM_PREFIX, currentLabel, STANDARDS_EVENT_REQUIRED, STANDARDS_RESULTS } from "./types.ts";
 import type { ChangeEventDataOf, ChangeLinkedData, ChangeEventType, EventEnvelope, EventType, Obj, StageName, Verdict } from "./types.ts";
+import { ghHost } from "../util/code_host.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { clipWords, firstSentence } from "../util/term_width.ts";
 import { withStoppedEdits } from "../e10ext/preexisting_dirty.ts";
@@ -69,7 +70,8 @@ export function recordChangeEvent<T extends ChangeEventType>(log: { append(type:
  *  qualified with the origin repo; with no origin repo it names no issue anyone else can share, so the result is null (the caller uses the run id). */
 export function canonicalIssueRef(ref: string, originRepo: string | null = null): string | null {
   const s = ref.trim();
-  let m = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:\/[^?#]*)?(?:[?#].*)?$/i.exec(s) ?? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(s);
+  const page = s.replace(/[?#].*$/, "").replace(/^http:/i, "https:").replace(/^https:\/\/www\./i, "https://"), host = /^https:\/\/([^/]+)\//i.exec(page)?.[1]?.toLowerCase();
+  let m = (host !== undefined && (host === "github.com" || host === ghHost()) ? /^https:\/\/[^/]+\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:\/.*)?$/i.exec(page) : null) ?? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(s);
   if (m) return `${m[1]!.toLowerCase()}#${m[2]}`;
   m = /^#?(\d+)$/.exec(s);
   if (m) return originRepo ? `${originRepo.toLowerCase()}#${m[1]}` : null;

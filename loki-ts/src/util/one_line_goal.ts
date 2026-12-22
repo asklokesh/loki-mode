@@ -3,6 +3,7 @@
 import { claudeSdkReady } from "../commands/doctor.ts";
 import { CLI_ENV_VAR } from "../engine10/preflight.ts";
 import { PROVIDERS } from "../runner/types.ts";
+import { BAD_GH_HOST, ghHost, loginCommand, pageRe } from "./code_host.ts";
 import { githubRepoFromUrl } from "./engine_origin.ts";
 export const PROVIDER_ORDER = PROVIDERS; // providers/loader.sh auto_detect_provider order
 const installed = (p: string, env: Record<string, string | undefined>): boolean => !!Bun.which((env[CLI_ENV_VAR[p]!] ?? "").trim() || p, { PATH: env.PATH ?? process.env.PATH ?? "" });
@@ -16,12 +17,12 @@ export type LocalReason = "no_remote" | "gh_unauthenticated";
 /** Publish mode from what exists: a PR needs a remote and, for GitHub, a working gh login. Without them the run ends on a local branch instead of refusing. */
 export async function publishPlan(origin: string | null, ghReady: () => Promise<boolean>): Promise<{ noPr: boolean; reason: LocalReason | null }> {
   if (origin === null || origin === "") return { noPr: false, reason: "no_remote" }; // the PR stage already ends without a PR here; the run is unchanged, only the next command differs
-  if (/^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/.test(origin) && !(await ghReady())) return { noPr: true, reason: "gh_unauthenticated" };
+  if (githubRepoFromUrl(origin) !== null && !(await ghReady())) return { noPr: true, reason: "gh_unauthenticated" };
   return { noPr: false, reason: null };
 }
 /** The one line printed (stderr) when publish mode was inferred; "" when a PR will be opened. */
 export function publishNote(reason: LocalReason | null): string {
-  return reason === "gh_unauthenticated" ? "publish: gh is not logged in, so no PR will be opened; the result stays on a local branch (run gh auth login to get a PR next time)"
+  return reason === "gh_unauthenticated" ? `publish: gh is not logged in, so no PR will be opened; the result stays on a local branch (run ${loginCommand(ghHost())} to get a PR next time)`
     : reason === "no_remote" ? "publish: no git remote, so the result stays on a local branch (git remote add origin <url> to get a PR next time)" : "";
 }
 /** A quoted command ("status --help", "config path") is never a goal: prints that command's help and the goal hint, returns 2. Null for real goal text. */
@@ -49,14 +50,21 @@ export function goalRef(task: string, origin: string | null, isRef: (s: string) 
   if (!ref || ref === t) return null;
   return { ref, note: `goal: read "${t.slice(0, 80)}" as issue ${ref}` };
 }
-/** ANYWHERE: the one GitHub repository a start names (owner/repo#N, a github.com issue URL, several refs of one repository, or owner/repo with --label), else null. Tracker refs, other hosts and plain text are null. */
+/** ANYWHERE: the one GitHub repository a start names (owner/repo#N, an issue URL on github.com or on the server GH_HOST names, several refs of one repository, or owner/repo with --label), else null. Tracker refs, other hosts and plain text are null. */
 export function startSlug(task: string, label: string | null): string | null {
   const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, words = task.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
   if (label !== null) return words.length === 1 && SLUG.test(words[0]!) ? words[0]! : null;
-  const one = (w: string): string | null => w.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#\d+$/)?.[1] ?? w.match(/^https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/\d+(?:[\/?#]\S*)?$/i)?.[1] ?? null;
+  const one = (w: string): string | null => w.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#\d+$/)?.[1] ?? pageRe("issues", true).exec(w.replace(/^http:/i, "https:").replace(/[?#]\S*$/, ""))?.[1] ?? null;
   const slugs = new Set(words.map(one));
   return slugs.size === 1 && !slugs.has(null) ? [...slugs][0]! : null;
+}
+/** Why a start on a company's own GitHub server cannot go on, or null: the setting is not a host name, or this checkout's origin is on another server. */
+export function hostRefusal(origin: string | null, env: NodeJS.ProcessEnv = process.env): string | null {
+  const host = ghHost(env);
+  if (host === null) return BAD_GH_HOST;
+  const onGithub = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/i.test(origin ?? "");
+  return onGithub && host !== "github.com" ? `this checkout's origin is on github.com and GH_HOST (or --host) names ${host}; drop --host, or unset GH_HOST, for this repository` : null;
 }
 /** Where that start runs. remotes: every remote URL of the current checkout, or null when the folder is not a git checkout. */
 export function startPlace(slug: string, remotes: readonly string[] | null): "here" | "clone" {

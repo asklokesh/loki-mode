@@ -102,7 +102,8 @@ def git(*args, cwd=None):
 
 def origin_slug(cwd):
     url = git("remote", "get-url", "origin", cwd=cwd).stdout.strip()
-    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    host = os.environ.get("GH_HOST", "").strip().lower().split(":")[0] or "github.com"  # a company's own GitHub server (#996)
+    m = re.search(r"(?:^|[/@])" + re.escape(host) + r"(?::\d+)?[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url, re.I)
     return m.group(1) if m else ""
 
 

@@ -1376,7 +1376,7 @@ export function claudeLoginProbeDetailed(cli: string, env: NodeJS.ProcessEnv = p
 // resolved gh path; a missing or corrupt file means probe.
 export async function ghAuthProbeCached(env: NodeJS.ProcessEnv, probe: () => Promise<boolean>, now = Date.now()): Promise<boolean> {
   const bin = "gh"; const gh = Bun.which(bin, { PATH: env.PATH ?? process.env.PATH ?? "" }) ?? bin; // lookup only, never a spawn
-  const file = join(env.HOME || homedir(), ".loki", "gh-auth-ok.json");
+  const host = (env.GH_HOST ?? "").trim().toLowerCase().replace(/[^a-z0-9.-]/g, "_"), file = join(env.HOME || homedir(), ".loki", host === "" || host === "github.com" ? "gh-auth-ok.json" : `gh-auth-ok-${host}.json`); // #996: one answer per server
   try {
     const c = JSON.parse(readFileSync(file, "utf8"));
     if (c?.gh === gh && typeof c.at === "number" && now - c.at >= 0 && now - c.at < CLAUDE_LOGIN_TTL_MS) return true;

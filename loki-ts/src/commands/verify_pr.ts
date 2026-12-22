@@ -17,6 +17,8 @@ import { escapeRegex } from "../util/regex_escape.ts";
 import { parseContract } from "../features/contract.ts";
 import { hostKind } from "../e10ext/rungs.ts";
 import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_issue.ts";
+import { BAD_GH_HOST, cleanHost, ghHost, GITHUB, tokenVars } from "../util/code_host.ts";
+export { cleanHost, ghHost };
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween } from "../features/runner_config.ts";
@@ -218,15 +220,6 @@ export const NOT_SHOWN_TEXT = "Only the tests listed above ran, on these two com
 /** The pull request's own tests and the issue check give different kinds of proof; this sentence says which one TESTED is. */
 export const TESTED_TEXT = "The pull request's own tests fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so this is not independent proof.";
 
-const GITHUB = "github.com";
-/** A host name with an optional port, lowercased; null for anything else (a scheme, user info, a path, a space, an empty label). */
-export function cleanHost(v: string): string | null {
-  const h = v.trim().toLowerCase(), m = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::([1-9]\d{0,4}))?$/.exec(h);
-  return m && m[1]!.length <= 253 && Number(m[2] ?? 1) <= 65535 ? h : null;
-}
-/** The GitHub server `o/r#N` means: GH_HOST, the gh command line's own setting, else github.com. Null when GH_HOST is set to something that is not a host name. */
-export const ghHost = (env: NodeJS.ProcessEnv = process.env): string | null => ((env["GH_HOST"] ?? "").trim() === "" ? GITHUB : cleanHost(env["GH_HOST"]!));
-const BAD_GH_HOST = "GH_HOST must be a host name such as ghe.example.com, with an optional port: no scheme, user or path";
 /** `o/r#N` with its server in front when that is not github.com. */
 const prName = (r: PrRef): string => `${r.host ? `${r.host}/` : ""}${r.repo}#${r.number}`;
 
@@ -238,11 +231,6 @@ export function parsePrRef(s: string, host: string | null = ghHost()): PrRef | n
   return { repo, number, ...(at === GITHUB ? {} : { host: at }) };
 }
 
-/** The variables gh reads a token for `host` from: GH_TOKEN and GITHUB_TOKEN for github.com and ghe.com, the ENTERPRISE pair for a company's own server. None when they belong to GH_HOST and `host` is another server of the same kind: a token goes only to the server it was given for. */
-function tokenVars(host: string, env: NodeJS.ProcessEnv): readonly string[] {
-  const cloud = (h: string): boolean => h === GITHUB || h.endsWith(".ghe.com"), own = ghHost(env) ?? GITHUB;
-  return !cloud(host) ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : host !== own && cloud(own) ? [] : ["GH_TOKEN", "GITHUB_TOKEN"];
-}
 /** The environment of every gh call here: pinned to the pull request's server, whatever server gh would pick by itself. */
 function ghEnv(env: NodeJS.ProcessEnv, host: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env, GH_HOST: host };

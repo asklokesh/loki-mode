@@ -30,6 +30,14 @@ NC='\033[0m'
 # shellcheck disable=SC2034
 ISSUE_PROVIDERS=("github" "gitlab" "jira" "azure_devops")
 
+# The GitHub server in use: github.com, or a company's own named by GH_HOST (#996).
+_loki_github_host() {
+    local h
+    h="$(printf '%s' "${GH_HOST:-github.com}" | tr '[:upper:]' '[:lower:]')"
+    [[ "$h" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$ ]] || h="github.com"
+    printf '%s' "$h"
+}
+
 # Detect issue provider from a URL or reference
 # Returns: github, gitlab, jira, azure_devops, or "unknown"
 detect_issue_provider() {
@@ -37,7 +45,7 @@ detect_issue_provider() {
 
     if sentry_ref_is_sentry "$ref"; then
         echo "sentry"
-    elif [[ "$ref" =~ github\.com ]]; then
+    elif [[ "$ref" == "https://$(_loki_github_host)/"* ]] || [[ "$ref" =~ github\.com ]]; then
         echo "github"
     elif [[ "$ref" =~ gitlab\.com ]] || [[ "$ref" =~ gitlab\. ]]; then
         echo "gitlab"
@@ -213,8 +221,12 @@ check_issue_provider_cli() {
                 echo -e "${RED}Error: gh CLI not found. Install with: brew install gh${NC}" >&2
                 return 1
             fi
-            if ! gh auth status &>/dev/null 2>&1; then
-                echo -e "${RED}Error: gh CLI not authenticated. Run: gh auth login${NC}" >&2
+            local host
+            local -a only=()
+            host="$(_loki_github_host)"
+            [ "$host" = "github.com" ] || only=(--hostname "$host")
+            if ! gh auth status ${only[@]+"${only[@]}"} &>/dev/null 2>&1; then
+                echo -e "${RED}Error: gh CLI not authenticated. Run: gh auth login${only[*]:+ ${only[*]}}${NC}" >&2
                 return 1
             fi
             ;;
@@ -276,7 +288,18 @@ parse_issue_reference() {
             fi
             ;;
         github)
-            if [[ "$ref" =~ ^https?://github\.com/([^/]+)/([^/]+)/issues/([0-9]+) ]]; then
+            local page="$ref" own
+            own="https://$(_loki_github_host)/"
+            # an address on the server in use reads as one on github.com; the reply is checked against the real one below
+            case "$page" in
+                "$own"*) page="https://github.com/${page#"$own"}" ;;
+                http://github.com/* | https://github.com/*)
+                    if [ "$own" != "https://github.com/" ]; then
+                        echo -e "${RED}Error: this issue is on github.com and GH_HOST names $(_loki_github_host); unset GH_HOST (or drop --host) for it${NC}" >&2
+                        return 0 # no number is set, so nothing is asked of the wrong server
+                    fi ;;
+            esac
+            if [[ "$page" =~ ^https?://github\.com/([^/]+)/([^/]+)/issues/([0-9]+) ]]; then
                 ISSUE_OWNER="${BASH_REMATCH[1]}"
                 ISSUE_REPO="${BASH_REMATCH[2]}"
                 ISSUE_NUMBER="${BASH_REMATCH[3]}"
@@ -344,12 +367,13 @@ fetch_github_issue() {
     # Normalize to common format only after binding the returned identity to the
     # exact issue requested. A syntactically valid substituted response must not
     # be allowed to seed an issue context or early journey plan.
-    _LOKI_REPO_REF="$repo_ref" _LOKI_ISSUE_NUMBER="$number" python3 -c "
+    _LOKI_REPO_REF="$repo_ref" _LOKI_ISSUE_NUMBER="$number" _LOKI_GITHUB_HOST="$(_loki_github_host)" python3 -c "
 import json, sys, os
 from urllib.parse import urlsplit
 
 repo_ref = os.environ.get('_LOKI_REPO_REF', '')
 expected_number = os.environ.get('_LOKI_ISSUE_NUMBER', '')
+expected_host = os.environ.get('_LOKI_GITHUB_HOST', 'github.com')
 
 def refuse(reason):
     raise SystemExit(f'Error: GitHub issue identity mismatch: {reason}')
@@ -378,21 +402,19 @@ if any(character.isspace() or ord(character) < 32 or ord(character) == 127 for c
 expected_path = f'/{repo_ref}/issues/{expected_number_normalized}'
 try:
     parsed_url = urlsplit(url)
-    parsed_hostname = parsed_url.hostname
-    parsed_port = parsed_url.port
+    parsed_host = (parsed_url.hostname or '').lower() + (f':{parsed_url.port}' if parsed_url.port is not None else '')
 except ValueError:
-    refuse(f'expected https://github.com{expected_path}, received {url!r}')
+    refuse(f'expected https://{expected_host}{expected_path}, received {url!r}')
 if (
     parsed_url.scheme != 'https'
-    or (parsed_hostname or '').lower() != 'github.com'
+    or parsed_host != expected_host
     or parsed_url.username is not None
     or parsed_url.password is not None
-    or parsed_port is not None
     or parsed_url.query
     or parsed_url.fragment
     or parsed_url.path.rstrip('/').casefold() != expected_path.casefold()
 ):
-    refuse(f'expected https://github.com{expected_path}, received {url!r}')
+    refuse(f'expected https://{expected_host}{expected_path}, received {url!r}')
 
 labels = data.get('labels', [])
 author = data.get('author') or {}

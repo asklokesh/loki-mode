@@ -346,19 +346,31 @@ _loki_with_github_tokens() {
 # filesystem residual, disclosed in the header above.
 #-------------------------------------------------------------------------------
 
-# Echo OWNER/REPO for a github.com origin URL, else fail. Accepted forms:
-# https://github.com/O/R[.git][/], git@github.com:O/R[.git][/],
-# ssh://git@github.com/O/R[.git][/], host matched case-insensitively. Anything
+# The GitHub server this run pushes to: github.com, or a company's own named by GH_HOST in the
+# environment this child was started with (#996), which no provider session can change. A value that is
+# not a plain host name is refused where it is used. git and gh get their credentials for this host only.
+_loki_github_host() {
+    local _h
+    _h="$(printf '%s' "${GH_HOST:-github.com}" | tr '[:upper:]' '[:lower:]')"
+    [[ "$_h" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$ ]] || return 1
+    printf '%s' "$_h"
+}
+
+# Echo OWNER/REPO for an origin URL on that server, else fail. Accepted forms (HOST is that server):
+# https://HOST/O/R[.git][/], git@HOST:O/R[.git][/],
+# ssh://git@HOST/O/R[.git][/], host matched case-insensitively. Anything
 # else (other hosts, SSH host aliases such as github.com-work, embedded
 # credentials, extra path segments, odd characters) is rejected;
 # _loki_origin_refusal says why.
 _loki_github_repo_from_url() {
-    local _u="${1:-}" _lc _pre _p
+    local _u="${1:-}" _lc _pre _p _host _name
+    _host="$(_loki_github_host)" || return 1
+    _name="${_host%%:*}"
     _lc="$(printf '%s' "$_u" | tr '[:upper:]' '[:lower:]')"
     case "$_lc" in
-        https://github.com/*) _pre="https://github.com/" ;;
-        git@github.com:*) _pre="git@github.com:" ;;
-        ssh://git@github.com/*) _pre="ssh://git@github.com/" ;;
+        "https://$_host/"*) _pre="https://$_host/" ;;
+        "git@$_name:"*) _pre="git@$_name:" ;;
+        "ssh://git@$_name/"*) _pre="ssh://git@$_name/" ;;
         *) return 1 ;;
     esac
     _p="${_u:${#_pre}}"
@@ -374,8 +386,13 @@ _loki_github_repo_from_url() {
 # One line saying why an origin is refused. Never echoes the URL itself (it
 # may carry embedded credentials).
 _loki_origin_refusal() {
-    local _lc
+    local _lc _host
+    _host="$(_loki_github_host)" || { echo "GH_HOST is not a host name"; return 0; }
     _lc="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+    if [ "$_host" != "github.com" ] && [ -n "$_lc" ]; then
+        echo "origin is not a plain https or ssh OWNER/REPO address on $_host, the GitHub server GH_HOST names (embedded credentials, another host or extra path segments are refused)"
+        return 0
+    fi
     case "$_lc" in
         '') echo "this repository has no origin remote" ;;
         *@github.com[!:/]*|*://github.com[!/]*|*@github.com[!:/]*:*)
@@ -383,7 +400,7 @@ _loki_origin_refusal() {
         *github.com*)
             echo "origin names github.com but is not a plain https or ssh OWNER/REPO URL (embedded credentials, extra path segments or unusual characters are refused)" ;;
         *)
-            echo "origin is not on github.com; Loki currently pushes only to github.com (GitHub Enterprise and GitLab are planned)" ;;
+            echo "origin is not on github.com; for your own GitHub server name it: loki start --host HOST (docs/server-hosted-github.md)" ;;
     esac
 }
 
@@ -446,7 +463,7 @@ _loki_push_refused() { _LOKI_PUSH_ERR="$1"; log_warn "$1"; }
 # (_loki_with_github_tokens, or on_run_complete's timed _loki_net). The agent
 # repo's branch gets no upstream set (it did with `push -u`); nothing reads it.
 # Optional <dest> OWNER/REPO (engine10-push.sh fork mode): the pinned origin is
-# still validated, then the push goes to https://github.com/<dest>.git, a fork
+# still validated, then the push goes to https://HOST/<dest>.git, a fork
 # the push child resolved from gh and checked, never a value from the tree.
 # CLAIM-FENCE (ADR-0007 item 1, push-pr --lease): a 40 or 64 hex <lease> pushes
 # only when the remote branch is at that commit AND the pushed commit descends
@@ -490,11 +507,11 @@ _loki_trusted_push() {
     _repo="$(_loki_github_repo_from_url "$_url")"
     local _origin_url="$_url"
     if [ -n "$_dest" ]; then
-        if ! _loki_github_repo_from_url "https://github.com/${_dest}.git" >/dev/null; then
+        if ! _loki_github_repo_from_url "https://$(_loki_github_host)/${_dest}.git" >/dev/null; then
             _loki_push_refused "Not pushing branch '$_branch': fork destination '$_dest' is not a plain OWNER/REPO."
             return 2
         fi
-        _repo="$_dest" _url="https://github.com/${_dest}.git"
+        _repo="$_dest" _url="https://$(_loki_github_host)/${_dest}.git"
     fi
     _def="$(_loki_run_neutral "$_repo" "$_runner" gh repo view "$_repo" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)" || _def=""
     if [ -z "$_def" ]; then

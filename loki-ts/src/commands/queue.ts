@@ -17,6 +17,7 @@ import { processStartTime } from "../util/run_pid.ts";
 import { rawHostId, takeLockFile } from "../util/outbox.ts";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
+import { envCredential, ghHost, GITHUB, hostUrl, pageRe, tokenVars } from "../util/code_host.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
@@ -88,11 +89,10 @@ export interface ItemResult {
 export const MAX_PARALLEL = 4;
 
 const REF_RE = /^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+|#?\d+)$/;
-const URL_RE = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)\/?$/;
-const PR_RE = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+/;
+const prIn = (text: string): string | null => pageRe("pull", false).exec(text)?.[0] ?? null;
 
 export function normalizeRef(raw: string): string | null {
-  const m = URL_RE.exec(raw);
+  const m = pageRe("issues", true).exec(raw);
   if (m) return /^0+$/.test(m[2]!) ? null : `${m[1]}#${m[2]}`;
   if (!REF_RE.test(raw)) return null;
   // issue numbers start at 1; #0, 0 and o/r#00 are unrunnable
@@ -359,7 +359,7 @@ export async function queueRun(args: readonly string[], d: QueueDeps): Promise<n
       } catch (e) {
         res = { rc: 1, output: `runner threw: ${e instanceof Error ? e.message : String(e)}` };
       }
-      const prUrl = PR_RE.exec(res.output)?.[0] ?? null;
+      const prUrl = prIn(res.output);
       const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
       const row: DigestRow = {
         ref: item.ref,
@@ -866,10 +866,6 @@ export function queueBrief(item: { kind: string; ref: string; request: Record<st
   return typeof b === "string" && b.trim() !== "" && b.length <= 8000 && !b.trim().startsWith("-") && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(b) ? b.trim() : null;
 }
 
-/** The git credential helper a worker's clone uses: it reads GH_TOKEN or GITHUB_TOKEN from the environment when git asks, so no token is ever
- *  written to disk or put on a command line. With neither set, git falls through to any other helper (a `gh auth login` session). */
-export const ENV_TOKEN_HELPER = '!f() { t="${GH_TOKEN:-$GITHUB_TOKEN}"; test -n "$t" || exit 0; echo username=x-access-token; echo "password=$t"; }; f';
-
 /** GAP-PODS: the folder another repository's item runs from: <lokiDir>/queue-items/<item id>, empty for an issue (the run then works in Loki's own
  *  copy of the repository), a clone of the item's repository for a brief. The clone keeps the environment credential helper so the run can push. */
 export function itemPlace(lokiDir: string, item: { id: string; repo: string | null }, brief: string | null, env: NodeJS.ProcessEnv, spawn: typeof Bun.spawnSync = Bun.spawnSync): { cwd: string } | { fail: string } {
@@ -879,10 +875,10 @@ export function itemPlace(lokiDir: string, item: { id: string; repo: string | nu
   if (brief === null) return { cwd };
   if (existsSync(join(cwd, ".git"))) return { cwd }; // a retried item: the clone from its earlier attempt
   if (readdirSync(cwd).length > 0) return { fail: `the folder ${cwd} is not empty and is not a clone; not run` };
-  const helper = ["-c", "credential.helper=", "-c", `credential.https://github.com.helper=${ENV_TOKEN_HELPER}`];
-  const r = spawn(["git", ...helper, "clone", "--quiet", `https://github.com/${item.repo}.git`, cwd], { stdout: "pipe", stderr: "pipe", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 15 * 60_000 });
-  if (r.exitCode !== 0) return { fail: `could not clone ${item.repo} (git said: ${String(r.stderr ?? "").trim().split("\n").pop()?.slice(0, 300) || `exit ${r.exitCode}`}); give the worker a git credential that can read it (GITHUB_TOKEN)` };
-  spawn(["git", "-C", cwd, "config", "credential.https://github.com.helper", ENV_TOKEN_HELPER], { stdout: "pipe", stderr: "pipe", env });
+  const cred = envCredential(env), helper = ["-c", "credential.helper=", "-c", `${cred.key}=${cred.value}`];
+  const r = spawn(["git", ...helper, "clone", "--quiet", hostUrl(`${item.repo}.git`, env), cwd], { stdout: "pipe", stderr: "pipe", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 15 * 60_000 });
+  if (r.exitCode !== 0) return { fail: `could not clone ${item.repo} (git said: ${String(r.stderr ?? "").trim().split("\n").pop()?.slice(0, 300) || `exit ${r.exitCode}`}); give the worker a git credential that can read it (${tokenVars(ghHost(env) ?? GITHUB, env)[1] ?? "GITHUB_TOKEN"})` };
+  spawn(["git", "-C", cwd, "config", cred.key, cred.value], { stdout: "pipe", stderr: "pipe", env });
   return { cwd };
 }
 
@@ -896,14 +892,14 @@ export async function preparePart(item: { id: string; ref: string; request: Reco
   const issue = rq.issue as { title?: unknown; body?: unknown } | undefined, runId = rq.run_id, origin = rq.origin;
   if (!m || !partOriginOk(origin) || typeof runId !== "string" || !/^e10-[A-Za-z0-9-]{1,80}$/.test(runId) || typeof rq.slice !== "string" || typeof issue?.title !== "string" || typeof issue.body !== "string" || typeof rq.provider !== "string") return { fail: "not a part item this worker can run (its ref or request is malformed); not run" };
   const names = gi.attemptNames(m[1]!, m[2]!, Number(m[3])), clone = join(lokiDir, "parts", createHash("sha256").update(origin).digest("hex").slice(0, 16));
-  const github = /^https:\/\/github\.com\//.test(origin), helper = github ? ["-c", "credential.helper=", "-c", `credential.https://github.com.helper=${ENV_TOKEN_HELPER}`] : [];
+  const cred = envCredential(env), github = origin.startsWith(hostUrl("", env)), helper = github ? ["-c", "credential.helper=", "-c", `${cred.key}=${cred.value}`] : [];
   const git = (args: string[], cwd?: string) => Bun.spawnSync(["git", ...(cwd ? ["-C", cwd] : []), ...helper, ...args], { stdout: "pipe", stderr: "pipe", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 15 * 60_000 });
   const why = (r: ReturnType<typeof git>): string => String(r.stderr ?? "").trim().split("\n").pop()?.slice(0, 300) || `exit ${r.exitCode}`;
   if (!existsSync(join(clone, ".git"))) {
     try { mkdirSync(join(lokiDir, "parts"), { recursive: true }); } catch (e) { return { fail: `could not make ${join(lokiDir, "parts")}: ${e instanceof Error ? e.message : String(e)}` }; }
     const c = git(["clone", "--quiet", "--no-checkout", "--", origin, clone]);
     if (c.exitCode !== 0) return { fail: `could not clone the part's origin (git said: ${why(c)}); give the worker a git credential that can read and push it` };
-    if (github) git(["config", "credential.https://github.com.helper", ENV_TOKEN_HELPER], clone);
+    if (github) git(["config", cred.key, cred.value], clone);
   }
   const local = `refs/loki/parts/${names.branch.replace(/^loki\//, "")}`, f = git(["fetch", "--quiet", "--no-tags", "--", origin, `+refs/heads/${names.branch}:${local}`], clone);
   if (f.exitCode !== 0) return { fail: `could not fetch the attempt branch ${names.branch} (git said: ${why(f)})` };
@@ -1273,7 +1269,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
           work.noteToShip(d.lokiDir, ran.runId, runDir, ran.repoDir);
           await ship();
           res = { ...res, runId: res.runId ?? ran.runId, verdict: res.verdict ?? end?.verdict ?? null };
-          if (end?.pr && !PR_RE.test(res.output)) res = { ...res, output: `${res.output}\n${end.pr}\n` };
+          if (end?.pr && prIn(res.output) === null) res = { ...res, output: `${res.output}\n${end.pr}\n` };
         }
       }
       taskLoki = null;
@@ -1335,7 +1331,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         if (once) break;
         continue;
       }
-      const prUrl = PR_RE.exec(res.output)?.[0] ?? null;
+      const prUrl = prIn(res.output);
       const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
       const result = { rc: res.rc, verdict, pr: prUrl, cost_usd: typeof res.costUsd === "number" ? res.costUsd : null, run_id: res.runId ?? null };
       let fin = { status: 0, body: {} as Record<string, unknown> };

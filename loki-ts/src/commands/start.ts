@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process";
 import { basename, join, resolve } from "node:path";
 import type { ProviderName, SessionTier } from "../runner/types.ts";
 import { resolveRunProvider } from "../runner/state.ts";
+import { cleanHost } from "../util/code_host.ts";
 import { tokenFreeEnv, safeGitRun } from "../util/safe_git.ts";
 import { hasFrontFlag } from "../ship/front.ts";
 import { SPEC_INLINE_MAX, specTaskText } from "../util/spec_file.ts";
@@ -47,12 +48,13 @@ const VALUE_FLAGS = new Set([
   "--brief", // one-liner spec text
   "--cost", // TEN-COST-01: cost profile (lean|off); also LOKI_COST_PROFILE
   "--max-time", // NO-DEFAULT-BUDGET: the user's outer time limit (LOKI_RUN_DEADLINE_S)
+  "--host", // #996: the GitHub server owner/repo#N means, exported as GH_HOST
   "--verify-max-time", // NO-DEFAULT-BUDGET: the user's verify time limit (LOKI_E10_VERIFY_MAX_S)
 ]);
 
 // TEN-STABILITY-33: free-text value flags. A missing, empty or dash-leading value is an error (use --flag=-x for a dash-leading value).
 // TEN-UX-48: --provider, --session-model, --cost and --spec take a required value too.
-const TEXT_VALUE_FLAGS = new Set(["--prd", "--brief", "--provider", "--session-model", "--session", "--cost", "--spec", ...ROLE_FLAGS.keys()]);
+const TEXT_VALUE_FLAGS = new Set(["--prd", "--brief", "--provider", "--session-model", "--session", "--cost", "--spec", "--host", ...ROLE_FLAGS.keys()]);
 
 // Boolean env-mapping flags: no value token; each sets an env var engine10 reads. The legacy loop's
 // --simple, --complex, --skip-memory and --allow-haiku are not here: autonomy/route.sh refuses them on a plain start.
@@ -81,6 +83,7 @@ const ATTEMPTS_VALUE_FLAGS = new Set([
   "--brief",
   "--cost",
   "--attempts", // N independent attempts in separate worktrees (1-5)
+  "--host",
   "--max-time",
   "--verify-max-time",
 ]);
@@ -139,7 +142,7 @@ export interface ParsedStartOpts {
 export const START_USAGE =
   "usage: loki start <spec> [--budget-limit USD] [--max-time DUR] [--verify-max-time DUR]\n" +
   "                        [--provider claude|opencode] [--session-model small|medium|high|opus|sonnet|haiku] [--session full|bare|auto]\n" +
-  "                        [--prd FILE | --brief TEXT] [--cost lean|off] [--haiku]\n" +
+  "                        [--prd FILE | --brief TEXT] [--cost lean|off] [--haiku] [--host HOST]\n" +
   "                        [--spec FILE | --spec-first] [--dry-run]\n" +
   "                        [--plan-model M] [--dev-model M] [--test-model M] [--review-model M] [--advisor-model M]\n" +
   "                        [--helper-model M] [--escalate-model M] [--models plan=M,dev=M,...]\n" +
@@ -159,6 +162,7 @@ export const START_USAGE =
   "                --escalate-model. Unset roles keep Loki's choice. Older per-call variables (LOKI_E10_WALL_TIER, LOKI_E10_CONSULT_MODEL, ...) still win\n" +
   "                --advisor-model picks the advisor's model only; it does not turn the advisor on. Turn it on with LOKI_E10_OPUS_CONSULT=1 (the consult)\n" +
   "                or LOKI_ADVISOR=1 (the advisor tool alone; LOKI_ROUTER=1 or auto also attaches it)\n" +
+  "  --host HOST   owner/repo#N is on your own GitHub Enterprise Server at HOST (also GH_HOST); its token is GH_ENTERPRISE_TOKEN or gh's login there. See docs/server-hosted-github.md\n" +
   "  --fresh       skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); without it, loki start offers to resume or start fresh itself; on an issue whose open Loki draft a rerun would continue, it starts over and the new pull request names the one it replaces\n" +
   "  --base-current  build on the branch you are on and open the pull request into that branch (also LOKI_BASE_CURRENT=1); without it, a run started on a branch that is not in the pull request's target starts from the target, so the pull request holds only this change\n" +
   "  --dry-run     validate every flag, run the preflight and print the provider, model and cost cap this run would use, then exit 0 without spending a token\n" +
@@ -175,7 +179,8 @@ export const START_USAGE =
   "\nExamples:\n" +
   "  loki start \"build a todo app\"      # brief\n" +
   "  loki start ./prd.md                 # PRD file\n" +
-  "  loki start owner/repo#123           # GitHub issue ref\n";
+  "  loki start owner/repo#123           # GitHub issue ref\n" +
+  "  loki start --host ghe.example.com owner/repo#123   # the same on your own GitHub server\n";
 
 // Parse the reconciled flag surface into RunnerOpts (+ apply env-mapping flags to
 // process.env), or return an error/terminal exit code. Value 0 = handled+exit
@@ -322,6 +327,15 @@ export function parseStartArgs(
   // Export the pin translated (e.g. high -> planning), as the former run.sh did, so
   // the provider's opus pin and every child process read the same value.
   if (tierRaw) applyEnv("LOKI_SESSION_MODEL", tierRaw);
+  const host = argVal(args, "--host");
+  if (host !== undefined) {
+    const clean = cleanHost(host);
+    if (clean === null) {
+      err("start: --host needs the host name of your GitHub server, such as ghe.example.com, with an optional port: no scheme, user or path\n");
+      return 2;
+    }
+    applyEnv("GH_HOST", clean);
+  }
   const sessionMode = argVal(args, "--session"); if (sessionMode !== undefined) applyEnv("LOKI_SESSION", sessionMode); // BARE-SESSION: validated in one place, engine10/supervisor.ts
   // ROLE-MODELS: --plan-model, --dev-model, --test-model, --review-model, --advisor-model, --helper-model, --escalate-model and --models.
   const roleEnv: Record<string, string> = {};

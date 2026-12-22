@@ -11,6 +11,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { createHash, randomBytes } from "node:crypto";
 import { basename, join, resolve } from "node:path";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
+import { hostUrl, slugOnHost } from "../util/code_host.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { addressRoot, followPr, isLokiPrBranch, type GhClient, seenFileIn, watchDir } from "../util/pr_lessons.ts";
 import { listRuns, recordDir, withMirrorLock } from "../util/repo_record.ts";
@@ -71,7 +72,7 @@ export function prepareCheckout(a: Pick<WatchArgs, "slug" | "dir">, run: Sh = sh
 const onPath = (cmd: string): boolean => (process.env["PATH"] ?? "").split(":").some((d) => { try { return !!d && existsSync(join(d, cmd)); } catch { return false; } });
 export const gitSh: Sh = (cmd, argv, cwd) =>
   answered(spawnSync(cmd, argv, { cwd, encoding: "utf8", timeout: 600_000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }));
-export const credArgs = (url: string): string[] => /^https:\/\/github\.com\//i.test(url) && onPath("gh") ? ["-c", "credential.https://github.com.helper=!gh auth git-credential"] : [];
+export const credArgs = (url: string): string[] => (/^https:/i.test(url) && slugOnHost(url) !== null && onPath("gh") ? ["-c", `credential.${hostUrl("").replace(/\/$/, "")}.helper=!gh auth git-credential`] : []);
 export const MIRROR_REFSPEC = "+refs/heads/*:refs/remotes/origin/*";
 
 /** origin's default branch as this base sees it after a fetch: `remote set-head --auto` asks the remote, else the existing origin/HEAD, else main or

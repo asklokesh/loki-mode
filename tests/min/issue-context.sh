@@ -838,4 +838,51 @@ std_is guard_snapshot p "the run-directory snapshot is validated again on read: 
 std_is nits 'bom|true|has a duplicate key "rules" (JSON.parse would keep only the last one)' "a byte order mark is accepted, a JSON error does not echo the pack, a duplicate key is refused"
 std_is report_same_label true "the handoff outcome and not-proven list are what the run recorded"
 
+# --- server: an issue on a company's own GitHub server (#996), named by --host or GH_HOST. Planted defects, not yet planted (the
+#     suite is run after the release): SH1 issue-providers.sh compares the reply with github.com again -> SH1; SH2
+#     engine10-push.sh accepts any host -> SH3; SH3 envCredential returns the token's value -> SH4; SH4 hostRefusal returns null -> SH5.
+mkdir -p "$T/ghe"
+cat > "$T/ghe/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${GH_HOST:-none}" "$*" >> "$SH_LOG"
+[ "${GH_HOST:-}" = ghe.example.com ] && [ -n "${GH_ENTERPRISE_TOKEN:-}" ] || { echo "not signed in to ${GH_HOST:-github.com}" >&2; exit 1; }
+case "$1 $2" in
+  "auth status") [ "$3 $4" = "--hostname ghe.example.com" ] ;;
+  "issue view") case "$*" in
+      *state,comments*) echo '{"state":"OPEN","comments":[]}' ;;
+      *) echo "{\"number\":7,\"title\":\"add multiply\",\"body\":\"b\",\"labels\":[],\"author\":{\"login\":\"a\"},\"createdAt\":\"2026-01-01T00:00:00Z\",\"url\":\"https://${SH_REPLY:-ghe.example.com}/acme/calc/issues/7\"}" ;;
+    esac ;;
+  *) echo "stub gh: unsupported: $*" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$T/ghe/gh"
+export SH_LOG="$T/ghe/log"
+SH_TOKEN="planted$(printf '%s' 'server-value' | cksum | cut -d' ' -f1)"
+sh_fetch() { env PATH="$T/ghe:$PATH" GH_HOST=ghe.example.com GH_ENTERPRISE_TOKEN="$SH_TOKEN" ROOT="$ROOT" REF="$1" "${@:2}" bun --no-env-file --config=/dev/null -e '
+const { fetchIssue } = await import(process.env.ROOT + "/loki-ts/src/engine10/fetch_issue.ts");
+try { const i = fetchIssue(process.env.REF); console.log("got", i.repo, i.number, i.url); } catch { console.log("refused"); }' 2>>"$T/ghe/err"; }
+r1="$(sh_fetch 'acme/calc#7')"; r2="$(sh_fetch 'https://ghe.example.com/acme/calc/issues/7')"
+[ "$r1" = "got acme/calc 7 https://ghe.example.com/acme/calc/issues/7" ] && [ "$r2" = "$r1" ] \
+    && ok "SH1 owner/repo#N and its address are read from the server that was named" || bad "SH1: '$r1' / '$r2'"
+r3="$(sh_fetch 'acme/calc#7' SH_REPLY=evil.example.com)"; r4="$(sh_fetch 'https://github.com/acme/calc/issues/7')"
+[ "$r3 $r4" = "refused refused" ] && ok "SH2 a reply that names another server, and an issue on github.com, are refused" || bad "SH2: '$r3' / '$r4'"
+grep -v '^ghe.example.com|' "$SH_LOG" | grep -q . && bad "SH2 a gh call went to another server" || ok "SH2 every gh call named that server"
+sh_origin() { GH_HOST="$1" _LOKI_ORIGIN_PINNED=1 _LOKI_PINNED_ORIGIN="$2" bash "$ROOT/autonomy/lib/engine10-push.sh" check-origin >/dev/null 2>&1 && printf 'yes ' || printf 'no '; }
+sh_o="$(for o in https://ghe.example.com/a/b.git git@ghe.example.com:a/b ssh://git@ghe.example.com/a/b https://github.com/a/b "https://user:x@ghe.example.com/a/b" https://ghe.example.com.evil.example/a/b; do sh_origin ghe.example.com "$o"; done; sh_origin "" https://ghe.example.com/a/b; sh_origin "" https://github.com/a/b)"
+[ "$sh_o" = "yes yes yes no no no no yes " ] && ok "SH3 the push takes a plain origin on that server and no other, and github.com is unchanged without a host" || bad "SH3: $sh_o"
+git init -q "$T/ghe/repo"
+sh_cred="$(cd "$T/ghe/repo" && PATH="$PATH" ROOT="$ROOT" GH_ENTERPRISE_TOKEN="$SH_TOKEN" GIT_TERMINAL_PROMPT=0 bun --no-env-file --config=/dev/null -e '
+const { envCredential } = await import(process.env.ROOT + "/loki-ts/src/util/code_host.ts"), { spawnSync } = await import("node:child_process");
+const c = envCredential({ GH_HOST: "ghe.example.com" });
+spawnSync("git", ["config", c.key, c.value]);
+const ask = (host: string) => spawnSync("git", ["-c", "credential.helper=", "-c", `${c.key}=${c.value}`, "credential", "fill"], { input: `protocol=https\nhost=${host}\n\n`, encoding: "utf8", env: process.env }).stdout.includes(process.env.GH_ENTERPRISE_TOKEN!);
+console.log(ask("ghe.example.com"), ask("github.com"));')"
+[ "$sh_cred" = "true false" ] && ok "SH4 git gets the token for that server only" || bad "SH4: $sh_cred"
+grep -rqF "$SH_TOKEN" "$T/ghe" && bad "SH4 the token was written to a git config, a log or a result" || ok "SH4 the token is in no git config, log or result"
+git -C "$T/ghe/repo" remote add origin https://github.com/acme/calc.git
+sh_no="$(cd "$T/ghe/repo" && PATH="$T/ghe:$PATH" "$ROOT/bin/loki" start --host ghe.example.com 'acme/calc#7' --no-pr 2>&1)"; sh_rc=$?
+[ "$sh_rc" = 2 ] && has "SH5 a checkout of github.com is refused while another server is named" "$sh_no" "origin is on github.com" || bad "SH5: rc $sh_rc: $sh_no"
+sh_bad="$(cd "$T/ghe/repo" && "$ROOT/bin/loki" start --host https://ghe.example.com/x 'acme/calc#7' --no-pr 2>&1)"; sh_rc=$?
+[ "$sh_rc" = 2 ] && has "SH6 a value that is not a host name is refused" "$sh_bad" "no scheme, user or path" || bad "SH6: rc $sh_rc: $sh_bad"
+
 finish
