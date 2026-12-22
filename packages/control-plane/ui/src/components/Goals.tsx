@@ -4,8 +4,8 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { actOnGoal, getPrState, getRunDetail, HttpError, startRun, STEER_MAX, steerLength, type PrStates, type QuestionCard as Card } from "../api";
-import { useStartWatch } from "../lib/data";
+import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
+import { useAct, useStartWatch } from "../lib/data";
 import { duration } from "../lib/model";
 import { hubGet, labelClass, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
@@ -13,7 +13,7 @@ import { GitHubCard } from "./GitHubCard";
 import { Icon, type IconId } from "./Icon";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
 import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
-import { EmptyState, Loading } from "./Shell";
+import { EmptyState, Loading, Said } from "./Shell";
 import { dollarText } from "../lib/issues";
 
 // ---- the routes' answers: the program object of `loki status --json` (loki-ts/src/commands/status.ts ProgramStatus) and what the Hub adds ----
@@ -451,6 +451,7 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
       {still ? <Continue g={g} going={going} {...acts} /> : null}
       {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
       <Parts g={g} />
+      <Grants g={g} />
       {g.pull_request ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
       <details className="card">
         <summary>Details</summary>
@@ -472,6 +473,69 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
       {g.change_id && g.parts.some((p) => p.run) ? <p className="note"><a href={href.work(g.change_id)} style={{ ...FG2, textDecoration: "underline" }}>All of its runs, as one piece of work</a></p> : null}
     </div>
   );
+}
+
+// ---- what the goal was given leave to do (GET /v1/grants?goal=) ----
+const ACTION_WORDS: Record<string, string> = { "pr.open": "open a pull request", "deploy.preview": "deploy a preview", "package.add": "add a package" };
+const actionWord = (a: string): string => ACTION_WORDS[a] ?? (a.startsWith("merge:") ? `merge into ${a.slice(6)}` : a);
+/** One grant in a sentence: what it allows, what is left and when it ends. Pure. */
+export function grantLine(gr: Grant, now = Date.now()): { say: string; live: boolean } {
+  const left = Math.max(0, gr.limit - gr.used), ended = Date.parse(gr.until) <= now;
+  const what = gr.actions.map(actionWord).join(", ") || "nothing";
+  const money = gr.limit_usd === null ? "" : `, $${Math.max(0, gr.limit_usd - gr.used_usd).toFixed(2)} of $${gr.limit_usd.toFixed(2)} left`;
+  if (gr.taken_back_at) return { say: `Allowed to ${what}. Taken back${gr.taken_back_by ? ` by ${gr.taken_back_by}` : ""}.`, live: false };
+  if (ended) return { say: `Allowed to ${what}. It ended on ${gr.until.slice(0, 10)}.`, live: false };
+  return { say: `Allowed to ${what} in ${gr.repos.join(", ") || "no repository"}: ${left} of ${gr.limit} left${money}. Ends ${gr.until.slice(0, 10)}.`, live: true };
+}
+const ACTIONS = ["pr.open", "deploy.preview", "package.add", "merge:main"];
+function GiveForm({ goal, repo, onGiven }: { goal: string; repo: string; onGiven: () => void }) {
+  const [open, setOpen] = useState(false), [actions, setActions] = useState<string[]>(["pr.open"]), [repos, setRepos] = useState(repo), [until, setUntil] = useState(""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
+  const { busy, said, act } = useAct(onGiven);
+  if (!open) return <div className="btns"><button type="button" className="btn" onClick={() => setOpen(true)}>Give leave</button></div>;
+  const give = (): void => void act(async () => {
+    const day = until.length === 10 ? `${until}T23:59:59Z` : until;
+    await giveGrant({ goal, actions, repos: repos.split(",").map((x) => x.trim()).filter(Boolean), targets: [], until: day, limit: Number(limit), limit_usd: usd.trim() === "" ? null : Number(usd) });
+    setOpen(false);
+    return "Given.";
+  });
+  return (
+    <div className="blk">
+      <div className="fields">
+        <fieldset style={{ border: 0, padding: 0, margin: 0 }}><legend className="sub">What it may do</legend>
+          {ACTIONS.map((a) => <label key={a} style={{ display: "block", fontSize: 13 }}><input type="checkbox" checked={actions.includes(a)} onChange={(e) => setActions(e.target.checked ? [...actions, a] : actions.filter((x) => x !== a))} /> {actionWord(a)}</label>)}
+        </fieldset>
+        <label>Repositories (comma separated)<input className="inp" value={repos} onChange={(e) => setRepos(e.target.value)} /></label>
+        <label>Until (date)<input className="inp" type="date" value={until} onChange={(e) => setUntil(e.target.value)} /></label>
+        <label>How many times<input className="inp" type="number" min={1} value={limit} onChange={(e) => setLimit(e.target.value)} /></label>
+        <label>Most to spend in dollars (optional)<input className="inp" type="number" min={0} value={usd} onChange={(e) => setUsd(e.target.value)} /></label>
+      </div>
+      <div className="btns"><button type="button" className="btn pri" disabled={busy || actions.length === 0 || until === "" || !(Number(limit) >= 1)} onClick={give}>Give</button><button type="button" className="btn" disabled={busy} onClick={() => setOpen(false)}>Cancel</button></div>
+      <Said said={said} />
+    </div>
+  );
+}
+/** Pure in its props: grants null is loading. */
+export function GrantsView({ grants, error, goal, repo, onChanged }: { grants: Grant[] | null; error: string | null; goal: string; repo: string; onChanged: () => void }) {
+  const { busy, said, act } = useAct(onChanged);
+  const back = (id: string): void => void act(async () => { await takeBackGrant(id); return "Taken back."; });
+  return (
+    <div className="card"><h3>What it may do without asking</h3>
+      {!grants ? (error ? <div className="err" role="alert">{error}</div> : <Loading what="Reading its leave" />) : grants.length === 0 ? <p className="plain">Nothing was given. Every pull request it opens waits for a person.</p> : (
+        <ul className="plainlist">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}>{l.say} {l.live ? <button type="button" className="btn" disabled={busy} onClick={() => back(gr.id)}>Take back</button> : null}</li>; })}</ul>
+      )}
+      <Said said={said} />
+      <GiveForm goal={goal} repo={repo} onGiven={onChanged} />
+    </div>
+  );
+}
+function Grants({ g }: { g: Goal }) {
+  const [grants, setGrants] = useState<Grant[] | null>(null), [error, setError] = useState<string | null>(null), [again, setAgain] = useState(0);
+  useEffect(() => {
+    let live = true;
+    listGrants(g.program_id).then((x) => { if (live) { setGrants(x); setError(null); } }).catch((e: Error) => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [g.program_id, again]);
+  return <GrantsView grants={grants} error={error} goal={g.program_id} repo={g.repo} onChanged={() => setAgain((n) => n + 1)} />;
 }
 
 // ---- the page ----

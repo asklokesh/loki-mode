@@ -640,6 +640,24 @@ export const getNeeds = (cursor: string | null = null): Promise<NeedsAnswer> => 
 /** One action on a long goal (server routes/programs.ts). repo names its folder, because the same goal may be open in two. */
 export const actOnGoal = (id: string, verb: "steer" | "answer" | "stop", repo: string, body: object): Promise<{ applies?: string; effect?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/${verb}`, { ...body, repo });
 
+// ---- Safety of a run, and what a goal was given leave to do (server routes/safety.ts, trust.ts, grants.ts; shapes as in the 13.2.0 contract) ----
+export interface WatchCounts { refused_hosts: number; refused_requests: number; denied_commands: number; credential_reads: number; far_edits: number }
+export interface RunSafety {
+  trace: { id: string | null; link: string | null };
+  agents: { agent_id: string; role: string; acts_for: string; stage: string | null; started: string; ended: string | null }[];
+  network: { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number; sessions: number; log_sha256: string | null; source: "proxy" | "none" };
+  watch: { at: string; kind: "counts" | "noted" | "paused"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
+  trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null };
+}
+export const getRunSafety = (source: string, run: string): Promise<RunSafety> => get<RunSafety>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/safety`);
+/** The facts a run made are withdrawn, and the runs that used them are named. withdrawn and used_by are empty when the run's repository is not on this machine. */
+export const distrustRun = (source: string, run: string, why: string): Promise<{ ok?: boolean; withdrawn?: string[]; used_by?: string[] }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/distrust`, { why });
+export interface Grant { id: string; org_id: string | null; goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null }
+export interface GrantBody { goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd?: number | null }
+export const listGrants = async (goal?: string): Promise<Grant[]> => { const r = await get<Grant[] | { grants: Grant[] }>(`/v1/grants${goal ? `?goal=${encodeURIComponent(goal)}` : ""}`); return Array.isArray(r) ? r : r.grants ?? []; };
+export const giveGrant = (body: GrantBody): Promise<Grant> => postJson("/v1/grants", body);
+export const takeBackGrant = (id: string): Promise<Grant> => postJson(`/v1/grants/${encodeURIComponent(id)}/take-back`, {});
+
 // ---- What Loki knows (server routes/knowledge.ts, #987; this machine's own, so the owner's). ----
 export type FactState = "current" | "stale" | "retired";
 export interface KnownSource { id: string; name: string; kind: "code" | "code_host" | "tracker" | "documents"; synced_at: string | null; commit: string | null; items: Record<FactState, number>; behind: boolean; note: string | null }
