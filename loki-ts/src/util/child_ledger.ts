@@ -9,7 +9,7 @@
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { calculateCostFromRecords, pricedModel } from "../runner/budget.ts";
-import { neverRan, UNMETERED } from "../providers/provider_cost.ts";
+import { neverRan, oddInput, type OddInput, oddInputText, UNMETERED } from "../providers/provider_cost.ts";
 
 export interface LedgerRecord {
   phase: string;
@@ -29,6 +29,8 @@ export interface LedgerRecord {
   token_ratio?: number; // judge calls: measured/estimated for this prompt (only when measured)
   thinking_tokens?: number; // tool-less calls: output tokens spent on thinking (the Agent SDK route reads them from modelUsage)
   error?: { class: string; message: string; status?: number; stderr?: string; elapsed_ms: number; timed_out: boolean; attempt: number }; // T201: a tool-less Agent SDK call that failed: what failed, so a transport outcome is diagnosable
+  chars_sent?: number; // tool-less calls: system plus prompt length, every character Loki sent
+  odd_input?: true; // tool-less calls: the reported input tokens are more than chars_sent could hold plus the agent frame (oddInput); a mark only, no total or limit reads it
   thinking_clamp?: string; // judge calls only: "<from>-><to>@<effort> (max <level>)" when the thinking type was clamped for the effort
 }
 
@@ -66,6 +68,14 @@ export function recordFromUsage(phase: string, model: string, usage: Record<stri
   return rec;
 }
 
+/** Tool-less calls send every character themselves: record how many, and mark the line when its reported input tokens cannot be explained by them. Touches no other field. */
+export function withCharsSent<T extends LedgerRecord>(rec: T, charsSent: number | undefined): T {
+  if (charsSent === undefined) return rec;
+  rec.chars_sent = charsSent;
+  if (oddInput(rec.input_tokens + rec.cache_read_tokens + rec.cache_creation_tokens, charsSent)) rec.odd_input = true;
+  return rec;
+}
+
 /** Append one line. Best effort: a ledger failure never fails the child session it describes. Returns whether a line was written. */
 export function appendChildLedger(lokiDir: string, rec: LedgerRecord): boolean {
   try {
@@ -81,13 +91,13 @@ export function appendChildLedger(lokiDir: string, rec: LedgerRecord): boolean {
 }
 
 /** The shared spawn wrapper: runs a child runner and appends exactly one ledger line for it (result JSON cost if its stdout carries one, else unmeasured). A throwing child still gets its unmeasured line, then rethrows. */
-export function withChildLedger<A extends unknown[], R extends { stdout: string }>(run: (...a: A) => Promise<R>, lokiDir: string, phase: string, model = ""): (...a: A) => Promise<R> {
+export function withChildLedger<A extends unknown[], R extends { stdout: string }>(run: (...a: A) => Promise<R>, lokiDir: string, phase: string, model = "", charsSent?: number): (...a: A) => Promise<R> {
   return async (...a: A): Promise<R> => {
     let r: R;
-    try { r = await run(...a); } catch (e) { appendChildLedger(lokiDir, unmeasuredRecord(phase, model, "ts-spawn")); throw e; }
+    try { r = await run(...a); } catch (e) { appendChildLedger(lokiDir, withCharsSent(unmeasuredRecord(phase, model, "ts-spawn"), charsSent)); throw e; }
     let parsed: unknown = null;
     try { parsed = JSON.parse(r.stdout); } catch { /* plain text stdout: no cost to read */ }
-    appendChildLedger(lokiDir, recordFromClaudeResult(phase, parsed, "ts-spawn") ?? unmeasuredRecord(phase, model, "ts-spawn"));
+    appendChildLedger(lokiDir, withCharsSent(recordFromClaudeResult(phase, parsed, "ts-spawn") ?? unmeasuredRecord(phase, model, "ts-spawn"), charsSent));
     return r;
   };
 }
@@ -119,6 +129,27 @@ export function sumChildLedger(lokiRoot: string, runId: string): ChildSums {
     if (isNum(r["usd"]) && r["usd"] >= 0 && !(r["usd"] === 0 && usage === 0)) { partialUsd += r["usd"]; measured++; }
   }
   return { usd: total === measured ? partialUsd : null, partialUsd, measured, total, inputTokens, outputTokens };
+}
+
+/** This run's tool-less calls whose input tokens the characters sent cannot hold (odd_input lines); null when there are none. Reads only this run's own lines; torn lines are skipped. A record, never a total. */
+export function sumOddInput(lokiRoot: string, runId: string): OddInput | null {
+  let lines: string[] = [];
+  try { lines = readFileSync(join(lokiRoot, "metrics", "child-sessions.jsonl"), "utf8").split("\n"); } catch { return null; }
+  let calls = 0, tokens = 0, chars = 0;
+  const phases: string[] = [];
+  for (const l of lines) {
+    if (!l.trim()) continue;
+    let r: Record<string, unknown>;
+    try { r = JSON.parse(l) as Record<string, unknown>; } catch { continue; }
+    if (!r || typeof r !== "object" || r["run_id"] !== runId || r["odd_input"] !== true) continue;
+    calls++;
+    tokens += ["input_tokens", "cache_read_tokens", "cache_creation_tokens"].reduce((t, k) => t + (isNum(r[k]) ? r[k] : 0), 0);
+    chars += isNum(r["chars_sent"]) ? r["chars_sent"] : 0;
+    if (typeof r["phase"] === "string" && !phases.includes(r["phase"])) phases.push(r["phase"]);
+  }
+  if (calls === 0) return null;
+  const o = { calls, input_tokens: tokens, chars_sent: chars, phases };
+  return { ...o, text: oddInputText(o) };
 }
 
 /** The ONE rule that adds a run's child sessions to its stage-session dollars. Receipt, run.completed, the console Cost line, Slack, status and handoff all go through it. Unknown on either side makes the total null; partial figures and counts keep the measured part. */
