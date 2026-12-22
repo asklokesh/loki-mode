@@ -74,4 +74,8 @@ check(ask.err.includes(at) && ask.err.includes("LOKI_MODEL_API_KEY") && !`${ask.
 check(list.rc === 0 && list.out.includes("loki doctor --parts <id> --test") && !/loki (start|setup|init)/.test(list.out), "the list says how to test and remove a part, and no other next step");
 check(typo.rc === 1 && typo.err.includes("--tset"), "an option it does not know is refused");
 check(!JSON.stringify(pb).includes("Bearer"), "no key in any field");
+delete process.env["LOKI_PARTS_ROOT"]; // the parts Loki comes with
+const looked = cli("--parts", "deploy/rehearsal", "--test"), said = JSON.parse(cli("--parts", "deploy/rehearsal", "--test", "--json").out || "{}");
+check(looked.rc === 0 && /^deploy\/rehearsal: nothing is missing\. .*It was not called, so this does not say that it works/m.test(looked.out) && !/passed/.test(looked.out), `a part that was only looked at is not said to have passed: ${looked.out}${looked.err}`);
+check(said.ok === true && said.called === false, `its answer says that the part was not called: ${JSON.stringify(said)}`);
 process.exit(bad ? 1 : 0);

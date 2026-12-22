@@ -130,6 +130,9 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind !== "owner" && (role === "owner" || now?.role === "owner")) throw new TenancyError("only the Hub's owner makes or changes an owner");
     if (a && a.kind !== "owner" && role !== null && !(GIVEN_ROLES as readonly string[]).includes(role)) throw new TenancyError(`role must be one of ${GIVEN_ROLES.join(", ")}`);
     if (a && a.kind !== "owner" && !mayTakeIn(db, org, user)) throw new TenancyError(`no user ${user}`); // another organisation's person, answered as one nobody knows
+    const leads = (r: string | null | undefined): boolean => r === "admin" || r === "owner";
+    if (a && a.kind !== "owner" && a.userId === user && leads(now?.role) && !leads(role) && !ctx.sqlite!.query("select 1 from memberships where org_id = ? and user_id <> ? and role in ('admin', 'owner') limit 1").get(org, user))
+      throw new TenancyError(`You are the last admin of ${org}, so nobody in it could give roles after this. Make somebody else an admin first, or ask the person who runs this Hub to do it.`);
   };
   app.put("/v1/org/members/:user", async (c) => {
     const b = await json(c), org = orgAsked(c), user = c.req.param("user"), role = typeof b?.role === "string" ? b.role : "";

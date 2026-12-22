@@ -50,7 +50,7 @@ export interface ConnectionRow {
   id: string; kind: Kind; name: string; title: string; is_default: boolean; stand_in: boolean;
   can: string[]; cannot: { call: string; why: string }[]; key_where: string | null;
   mark: "real" | "stand-in" | "not run"; mark_words: string; against: string | null; checked_at: string | null;
-  last_answered_at: string | null; last_answer: "answered" | "did not answer" | null; last_note: string | null;
+  last_answered_at: string | null; last_answer: "answered" | "did not answer" | "not called" | null; last_note: string | null;
   off: boolean; actions: ("test" | "remove" | "put_back")[]; remove_instead: string | null;
 }
 
@@ -85,7 +85,7 @@ export function rowsOf(raw: string, stored: ReturnType<typeof readConnections>):
     if (!o || !id || !kind || !name || !title || !mark || !(KINDS as readonly string[]).includes(kind) || id !== `${kind}/${name}` || !(mark in MARK_WORDS)) throw new Error(BAD);
     const s = stored.get(id);
     const off = o.off === true, def = o.default === true, removable = o.removable === true;
-    const answer = s?.lastAnswer === "answered" || s?.lastAnswer === "did not answer" ? s.lastAnswer : null;
+    const answer = s?.lastAnswer === "answered" || s?.lastAnswer === "did not answer" || s?.lastAnswer === "not called" ? s.lastAnswer : null;
     rows.push({
       id, kind: kind as Kind, name, title, is_default: def, stand_in: o.stand_in === true, can: strs(o.can),
       cannot: (Array.isArray(o.cannot) ? o.cannot : []).flatMap((c) => { const x = obj(c); const call = str(x?.call), why = str(x?.why); return call !== null && why !== null ? [{ call, why }] : []; }),
@@ -157,7 +157,7 @@ export function mount(ctx: RouteCtx): void {
     const no = act(c); if (no) return no;
     const t = target(c); if (t instanceof Response) return t;
     try {
-      let ok: boolean, note: string, at: string;
+      let ok: boolean, note: string, at: string, called = true;
       if (t.kind === "notices") {
         const n = notices(await runLoki(bin(), ["control", "notify", "test", "--channel", t.name, "--json"]));
         const mine = n.results.filter((r) => r["channel"] === t.name);
@@ -168,11 +168,11 @@ export function mount(ctx: RouteCtx): void {
         const j = parseJson(await runLoki(bin(), ["doctor", "--parts", t.id, "--test", "--json"]));
         const n = str(j.note), a = str(j.at);
         if (j.id !== t.id || typeof j.ok !== "boolean" || n === null || a === null) throw asBad("the test did not answer in a form the Hub can read");
-        ok = j.ok; note = n; at = a;
+        ok = j.ok; note = n; at = a; called = !(ok && j.called === false);
       }
-      recordAnswer(ctx.db, t.id, ok, note);
+      recordAnswer(ctx.db, t.id, called ? ok : "not called", note);
       fresh();
-      return c.json({ id: t.id, ok, note, at });
+      return c.json({ id: t.id, ok, ...(called ? {} : { called }), note, at });
     } catch (e) { return err(c, e); }
   });
 

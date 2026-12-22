@@ -84,13 +84,14 @@ export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard
   const base = { title: g.goal, repo: g.origin ?? g.repo, at: null, link: `#goal/${encodeURIComponent(g.program_id)}`, run: null, items: [], pr_url: null, lines: null, actions: [], odd: null, steps: [], app: null, risk: null };
   const login = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason === "login";
   return goalWaits(g).map((w): Need => {
+    const at = w.since;
     const goal = { program_id: g.program_id, repo: g.repo, run_id: w.run_id, lines: w.lines };
     if (w.kind === "hold" || w.kind === "plan") {
       const go: NeedAction = { id: "continue", label: w.kind === "plan" ? "Look at the plan" : "Continue it", primary: true, method: "LINK", path: base.link, body: null, ask: [], confirm: null, instead: null };
-      return { ...base, id: w.id, kind: "hold", why: w.why, question: null, goal, actions: [go], steps: login && w.kind === "hold" ? signInSteps("Then press Continue it.") : [] };
+      return { ...base, at, id: w.id, kind: "hold", why: w.why, question: null, goal, actions: [go], steps: login && w.kind === "hold" ? signInSteps("Then press Continue it.") : [] };
     }
-    if (w.kind === "approval") return { ...base, id: w.id, kind: "approval", why: w.why, question: null, goal };
-    return { ...base, id: w.id, kind: "question", why: w.why, question: (w.run_id ? cardOf(w.run_id) : null) ?? typed(w.asked ?? ""), goal };
+    if (w.kind === "approval") return { ...base, at, id: w.id, kind: "approval", why: w.why, question: null, goal };
+    return { ...base, at, id: w.id, kind: "question", why: w.why, question: (w.run_id ? cardOf(w.run_id) : null) ?? typed(w.asked ?? ""), goal };
   });
 }
 
@@ -116,7 +117,7 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
       out.push({ ...post("stop", "Take it out of the queue", false, `${at}/cancel`), instead: off, confirm: "Loki will not go on with this work. What it did so far stays." });
     }
     else if ((a.on === "start_again" || a.on === null) && a.lines?.can_rerun) out.push(post("start_again", a.lines.left_count > 1 ? `Have Loki fix these ${a.lines.left_count}` : "Start it again", true, `${base}/retry`));
-    else if (!a.distrusted && (a.on === "review" || (a.on === "start_again" && a.lines?.who === "you")) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
+    else if (!a.distrusted && (a.on === "review" || (a.on === "start_again" && !!a.lines && !a.lines.can_rerun)) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
     const look = a.on === "look";
     out.push({ id: "open", label: look ? "Open its page" : "Open it", primary: look, method: "LINK", path: a.link ?? `#run/${encodeURIComponent(a.run.source_id)}/${encodeURIComponent(a.run.run_id)}`, body: null, ask: [], confirm: null, instead: null });
     if (a.seen) out.push(seenAction(a.seen.work, a.seen.run_id));

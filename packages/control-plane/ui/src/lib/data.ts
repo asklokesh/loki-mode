@@ -4,7 +4,7 @@ import { choicesOf, type FilterChoices } from "../components/FilterBar";
 import { getNeeds, getRepoIssues, getStartRequest, getWork, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type NeedsAnswer, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
-import { hubGet, isRedCheck, type CheckLike } from "./pages";
+import { hubGet } from "./pages";
 import { pulse } from "./pulse";
 
 export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder name, for runs that name no repository */ folders: Readonly<Record<string, string>>; error: string | null; /** this tab holds no sign-in the Hub takes: nothing can be read until the person signs in */ signedOut: boolean; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean }
@@ -108,29 +108,6 @@ export function useRepoKnown(name: string | null, repos: readonly string[], load
     return () => { alive = false; };
   }, [name, named, loading]);
   return named ? true : a && a.name === name ? a.known : null;
-}
-
-/** How many open pull requests of these repositories have a red "Loki verify" check, for the sidebar. Asked one repository at a time (the server keeps an
- *  answer for a minute) and at most every five minutes. Null when it is not known: nothing answered, or a repository failed and no red one was seen. */
-export const CHECK_REPOS = 10, CHECK_EVERY_MS = 300_000;
-export async function redChecks(repos: readonly string[], read: (repo: string) => Promise<{ prs: { check: CheckLike | null }[] }>): Promise<number | null> {
-  let red = 0, missed = false;
-  for (const r of repos.filter((x) => x.includes("/")).slice(0, CHECK_REPOS)) {
-    try { red += (await read(r)).prs.filter((p) => isRedCheck(p.check)).length; }
-    catch (e) { missed = true; if (e instanceof HttpError && (e.status === 403 || e.status === 404)) break; } // not this machine, or an older server: every other one answers the same
-  }
-  return repos.some((x) => x.includes("/")) && !(missed && red === 0) ? red : null;
-}
-export function useRedChecks(repos: readonly string[], tick: number): number | null {
-  const [n, setN] = useState<number | null>(null);
-  const key = repos.join("\n"), last = useRef({ key: "", at: 0 });
-  useEffect(() => {
-    if (!key) { setN(null); return; }
-    if (last.current.key === key && Date.now() - last.current.at < CHECK_EVERY_MS) return;
-    last.current = { key, at: Date.now() };
-    void redChecks(key.split("\n"), (r) => hubGet(`/v1/verify-pr/checks?repo=${encodeURIComponent(r)}`)).then((x) => { if (last.current.key === key) setN(x); });
-  }, [key, tick]);
-  return n;
 }
 
 /** The one table rule's other half (styles.css, under 620 px): writes each cell's column name into data-label, and the table roles that a stacked layout
@@ -298,10 +275,11 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
 
 /** The one line under a work row: the server's own words only. Odd work says what is odd, running work says its stage in plain words, finished work says what comes next
  *  (ResultLines.next). Nothing is made up when the server sent nothing. Pure. */
-export function rowLine(i: Pick<WorkItem, "bucket" | "odd" | "lines" | "latest" | "queue">): string {
+export function rowLine(i: Pick<WorkItem, "label" | "bucket" | "odd" | "lines" | "latest" | "queue">): string {
   if (i.odd?.kind === "paused") return i.odd.say;
   if (i.odd?.kind === "edited") return i.lines?.label === "UNVERIFIED" ? "Record not signed, do not merge on it" : "Record edited, do not merge";
   if (i.queue) return i.queue.why;
+  if (i.label === "ANSWERED") return "Your answer is given. The run goes on with it.";
   if (i.bucket === "running") return i.latest.current_stage ? stageWord(i.latest.current_stage) : "Running";
   return i.lines?.next ?? "";
 }

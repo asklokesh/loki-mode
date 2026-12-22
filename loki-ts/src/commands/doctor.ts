@@ -2309,7 +2309,7 @@ async function runPartsOrModel(argv: readonly string[]): Promise<number | null> 
   }
   if (wantTest) {
     const r = await parts.testPart(id, process.cwd());
-    out(r, `${r.id}: ${r.ok ? "passed" : "did not pass"}. ${r.note}`);
+    out(r, `${r.id}: ${r.called === false && r.ok ? "nothing is missing" : r.ok ? "passed" : "did not pass"}. ${r.note}`);
     return r.ok ? 0 : 1;
   }
   const one = parts.listParts().find((x) => x.id === id);

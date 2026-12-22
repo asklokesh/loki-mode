@@ -27,6 +27,7 @@ import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import type { ShipRecord } from "../montrics_facts.ts";
 import type { RouteCtx } from "./index.ts";
+import { goalWords } from "./programs.ts";
 
 /** One folder for each repository this machine has a record of. */
 export function repositories(repoDir: string, want: string | null): { key: string; dir: string }[] {
@@ -61,13 +62,15 @@ const PROGRAM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const NAME = /^[^\s-][^\u0000-\u001f\u007f]{0,99}$/;
 const clean = (t: string): string => t.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
 
+/** Lines of a command as sentences after one another: each starts with a capital and ends with its own stop. */
+const sentences = (lines: readonly string[]): string => lines.map((l) => l.replace(/[;,\s]+$/, "")).filter(Boolean).map((l) => `${l.charAt(0).toUpperCase()}${l.slice(1)}${/[.!?:]$/.test(l) ? "" : "."}`).join(" ");
 /** What `loki deploy accept|rollback` printed, as one sentence for the page: its lines but the signed statement. A refusal prints "Not done: X." and
  *  one "  - reason" line for each reason on stderr: the reasons are the answer. */
 export function deploySay(r: { exit: number | null; stdout: string; stderr: string }): { ok: boolean; say: string } {
   const lines = (t: string): string[] => t.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (r.exit === 0) return { ok: true, say: lines(r.stdout).filter((l) => !l.startsWith("statement:")).join(" ") };
+  if (r.exit === 0) return { ok: true, say: sentences(lines(r.stdout).filter((l) => !l.startsWith("statement:"))) };
   const err = lines(r.stderr), reasons = err.filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
-  const say = (reasons.length ? reasons.join(" ") : err.join(" ")) || lines(r.stdout).filter((l) => !l.startsWith("statement:")).join(" ") || "The command did not finish.";
+  const say = sentences(reasons.length ? reasons : err) || sentences(lines(r.stdout).filter((l) => !l.startsWith("statement:"))) || "The command did not finish.";
   return { ok: false, say };
 }
 
@@ -226,12 +229,16 @@ export function mount(ctx: RouteCtx): void {
         await requests.settle(r, ctx.startWatchMs ?? 0); // a refusal comes in a moment, and is the answer to the click
         return answerOf(c, r);
       }
-      const ran = await runCollect(argv, folder);
+      const since = new Date().toISOString(), ran = await runCollect(argv, folder);
       const said = deploySay(ran);
-      // the line this move wrote says which goal, run and trace it belongs to
-      const line = kind === "to" ? readShip(recordDir(repoId(folder).key)).findLast((l) => l.kind === "deploy" && l.target === target && l.environment === environment && l.commit === build && l.data["asked_by"] === who) : undefined;
+      // the line this move wrote says which goal, run and trace it belongs to, and how it ended
+      const line = kind === "to" || kind === "rollback" ? readShip(recordDir(repoId(folder).key)).findLast((l) => l.kind === (kind === "to" ? "deploy" : kind) && l.at >= since && l.target === target && l.environment === environment && (kind === "to" ? l.commit === build && l.data["asked_by"] === who : l.by === who)) : undefined;
+      // the command did what was asked and the place is held until a person looked (a GitOps repository, a check that asks): that is no refusal
+      const waits = !said.ok && line?.data["end"] === "held" && (kind === "to" ? (line.data["decision"] as { action?: string } | null)?.action === "hold" : (line.data["rolled_back"] as { unseen?: boolean } | null)?.unseen === true);
+      if (waits) said.ok = true;
       const ids = (line?.data["ids"] ?? {}) as { run?: string | null; goal?: string | null; work?: string | null };
       audit(ctx.db, { kind: `ship.${kind}`, target: name, result: said.ok ? "ok" : "refused", detail: kind === "to" ? JSON.stringify({ trace_id: typeof line?.data["trace_id"] === "string" ? line.data["trace_id"] : null, source: null, run: ids.run ?? null, goal: ids.goal ?? null, work: ids.work ?? null, session: null, say: `by ${who}; ${said.say}`.slice(0, 400) }) : `by ${who}${via ? ` via ${via}` : ""}; ${said.say}`.slice(0, 500) });
+      if (waits) return c.json({ ok: true, waits: true, say: said.say });
       if (said.ok) return c.json({ ok: true, say: kind === "to" ? line?.data["rehearsal"] === true ? `The rehearsal in ${environment} went through. Nothing left this machine.` : `It is ${environment === "production" ? "live" : `in ${environment}`} now.` : said.say, ...(kind === "to" ? { details: said.say } : {}) });
       if (kind === "yes" && /not a named approver/i.test(said.say)) return c.json({ error: said.say, code: "not_an_approver" }, 403);
       return c.json({ error: said.say, command: shown }, 409);
@@ -258,6 +265,7 @@ export function mount(ctx: RouteCtx): void {
   ctx.act.get("/v1/ship/history", (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
     const read = new Map<string, ReturnType<typeof readShip>>(), linesIn = (dir: string) => { if (!read.has(dir)) read.set(dir, readShip(dir)); return read.get(dir)!; };
+    const words = goalWords(ctx.db, ctx.repoDir);
     let records: ReturnType<typeof readShip>[] | null = null; // of every repository of this machine: the steps of a change lie in several
     const repos = repositories(ctx.repoDir, asked(c)).map(({ key, dir }) => {
       const lines = linesIn(recordDir(key));
@@ -265,7 +273,7 @@ export function mount(ctx: RouteCtx): void {
       const all = settled(lines), changes = all.filter((l) => l.kind === "program");
       const newest = new Map(changes.map((l) => [`${String(l.data["program"])} ${l.target} ${l.environment}`, l.id]));
       // running: its process is still there (a start without one was cut off); now: what the places of the newest move of each place hold today
-      const programs = changes.map((l) => ({ ...l, ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
+      const programs = changes.map((l) => ({ ...l, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
       const here = standings(lines);
       return { repo: key, environments: here, door: doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines)), history: all.filter((l) => l.kind !== "program"), programs };
     });

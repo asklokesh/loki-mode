@@ -223,6 +223,8 @@ for (const [who, token] of askers) {
     both([goalRow("needs", { plan_waits: true, ledger: { asks: { open: [{ id: "a1", kind: "plan", text: "Look at the plan before the build starts" }] }, lines: [] } })]),
     both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }], ledger: { asks: { open: [{ id: "a1", text: "Which currency?" }, { id: "a2", kind: "drop", text: "Leave L2 out?" }] }, lines: [{ id: "L2", text: "The export has a PDF", proposed_drop: "no library for it" }] } })])];
   say("M7 a goal waits once for each thing it asks, as in Needs you, and its failed parts are not work that was not delivered; a command typed as a task is no session", JSON.stringify(seen) === JSON.stringify([[3, 3, 0, 3], [0, 0, 0, 3], [1, 1, 0, 3], [1, 1, 0, 3], [3, 3, 0, 3]]), seen);
+  const timed = mf.factsOf(g.db, undefined, NOW, [goalRow("needs", { plan_waits: true, asked_at: { plan: at(1) }, ledger: { asks: { open: [{ id: "a1", kind: "plan", text: "Look at the plan before the build starts" }] }, lines: [] } })]);
+  say("M7 a goal that waits has waited since it asked, not since a part of it ended", timed.pieces.find((x: any) => x.waiting && x.goal_id === gid)?.waiting?.since === at(1), timed.pieces.filter((x: any) => x.waiting));
   // an older try that is still paused, two tries that began in the same moment, and a merge only the accuracy ledger knows
   const { a: o } = hub(), oddly = async (): Promise<number[]> => { const f = mf.factsOf(o.db, undefined, NOW); return [ids(f, "waiting").length, work.listWork(o.db, {}).counts.needs]; };
   await ingest(o, "src-p", "p-old", [...eventsOf("p-old", "red/api", "running", 3, { issue_ref: "red/api#9" }), ev("p-old", 2, at(3, 2), "watch.paused", { why: "It asked for a place" })]);
@@ -236,6 +238,26 @@ for (const [who, token] of askers) {
   o.db.insert(schema.prOutcomes).values({ prUrl: "https://github.com/red/api/pull/77", repo: "red/api", state: "merged", mergedAt: at(4), revert: null, checkedAt: at(1) }).run();
   const o3 = await oddly();
   say("M7 an older paused try, two tries of one moment and a merge read by the ledger count the same in Montrics and in Work", JSON.stringify([o1, sess, o2, o3]) === JSON.stringify([[2, 2], 2, [3, 3], [3, 3]]), [o1, sess, o2, o3]);
+  // one word for a run that has not ended, on every page that names or counts it; one that was answered and continued works until it ends once more
+  {
+    const { a: d } = hub({ queue: true }), dq = d.db.$client, asks = eventsOf("again", "red/api", "failed", 0.01).slice(0, 2), one = { runner: { id: "rn_AAAAAAAAAAAAAAAAAAAAAA", name: "pod-1", where: "pod" } };
+    const open: [string, any[]][] = [["go", eventsOf("go", "red/api", "running", 0.01, one)], ["paused", [...eventsOf("paused", "red/api", "running", 0.01, one), ev("paused", 2, at(0.01, 2), "watch.paused", { why: "It asked for a place" })]],
+      ["held", eventsOf("held", "red/api", "running", 0.01, { ...one, trace_id: "1".repeat(32) })], ["later", eventsOf("later", "red/api", "running", 0.01, { ...one, trace_id: "2".repeat(32) })],
+      ["again", [{ ...asks[0]!, data: { ...asks[0]!.data, ...one } }, asks[1]!, ev("again", 2, at(0.01, 5), "run.completed", { verdict: "SPEC_CONFLICT" }), ev("again", 3, at(0.01, 6), "run.resumed", { answered: true, answer: "yes" })]]];
+    for (const [id, evs] of open) await ingest(d, "src-d", id, evs);
+    for (const [id, trace, why] of [["q-held", "1", "Loki may not write there."], ["q-later", "2", null]] as const) dq.query("insert into queue_items (id, kind, repo, ref, request, state, priority, attempts, max_attempts, created_at, updated_at, org_id, trace_id, held_reason, held_cause, held_at) values (?, 'start', 'red/api', 'red/api#1', '{}', 'queued', 0, 1, 3, ?, ?, 'red', ?, ?, ?, ?)").run(id, at(2), at(1), trace.repeat(32), why, why && "access_refused", why && at(1));
+    const list = (await call(d, "GET", "/v1/work?bucket=all", "owner-token")).body.work as any[], words = Object.fromEntries(list.map((w) => [w.latest.run_id, [w.label, w.runs[0].label, w.bucket]]));
+    const works = ids(mf.factsOf(d.db, undefined, NOW), "running").length, holds = (await call(d, "GET", "/v1/runners?include_gone=1", "owner-token")).body.runners.find((r: any) => r.id === "rn_AAAAAAAAAAAAAAAAAAAAAA");
+    say("M7 Work, Montrics and Runners say the same of a run at work, paused, held, waiting its turn or continued after an answer", JSON.stringify([words["go"], words["paused"], words["held"], words["later"], words["again"], works, holds?.runs?.running ?? holds?.running]) === JSON.stringify([["RUNNING", "RUNNING", "running"], ["PAUSED", "PAUSED", "needs"], ["HELD", "HELD", "needs"], ["WAITING", "WAITING", "running"], ["RUNNING", "RUNNING", "running"], 2, 2]), [words, works, holds]);
+    const paused = work.listWork(d.db, { withOdd: true }).odd_list.find((x: any) => x.run.run_id === "paused")?.at, card = (await call(d, "GET", "/v1/needs", "owner-token")).body.items.find((x: any) => x.run?.run_id === "paused")?.at;
+    say("M7 a paused run waits since it was paused, in the list of odd ones and in Needs you alike, not since it began", paused === at(0.01, 2) && card === paused, [paused, card, at(0.01, 2)]);
+    // its process is gone: the question it was continued from is asked again, and a run that never ended is stopped
+    const home = join(scratch, "dead"), { reconcileDeadRuns } = await import(`${root}/packages/control-plane/src/server/reconcile.ts`); mkdirSync(join(home, ".loki/runs"), { recursive: true });
+    d.db.insert(schema.localRepos).values({ sourceId: "src-d", realpath: home, name: "dead", discoveredAt: at(1) }).run();
+    reconcileDeadRuns(d.db, { now: NOW + DAY, verify: () => ({ ok: false }) });
+    const ends = Object.fromEntries((dq.query("select run_id r, verdict v from runs where run_id in ('go', 'again')").all() as any[]).map((x) => [x.r, x.v]));
+    say("M7 a continued run whose process is gone asks its question again; one that never ended is stopped", JSON.stringify([ends["again"], ends["go"]]) === JSON.stringify(["SPEC_CONFLICT", "STOPPED"]), ends);
+  }
   // the same logs with no Hub
   const repo = join(scratch, "checkout"), { a: l } = hub(), local = await import(`${root}/loki-ts/src/measures/local.ts`);
   const unsigned = eventsOf("l-ok", "red/api", "verified_no_pr", 2), conflict = [...eventsOf("l-ask", "red/api", "failed", 2).slice(0, -2), ev("l-ask", 2, at(2, 5), "run.completed", { verdict: "SPEC_CONFLICT" })];
@@ -296,6 +318,8 @@ for (const [who, token] of askers) {
   const cat = await page(t.cat!), dan = await page(t.dan!);
   say("M9 an organisation counts only its own, and one with nothing held says 0 only where a record was read", JSON.stringify(n(cat)) === JSON.stringify([1, 0, 0]) && !JSON.stringify((await call(h, "GET", cat.made.rows, t.cat!)).body).includes("red/api") && dan.made.n === 0, [n(cat), n(dan)]);
   const tr = (await call(h, "GET", "/v1/runs/src-ship/ship-run/trace", t.ann!)).body;
+  const { traceOf } = await import(`${root}/packages/control-plane/src/server/routes/safety.ts`), paid = (costUsd: number | null): string => traceOf([], { sourceId: "s", runId: "r", costUsd, traceId: tid, changeId: null, originRepo: null, issueRef: null, taskSource: "text" } as any, "r", {}).missing.join(" ");
+  say("M9 a run whose cost is known is not said to have called no model", paid(1.2).includes("its cost is known, but its calls were not recorded one by one") && paid(null).endsWith("No model calls were recorded for this run."), [paid(1.2), paid(null)]);
   say("M9 the run's trace on its page ends with the deploy of its build", tr.trace_id === tid && tr.spans.filter((x: any) => x.name === "Deploy (production)").length === 1 && !JSON.stringify(tr).includes("ship-2"), tr);
   const local = await import(`${root}/loki-ts/src/measures/local.ts`), comp = await import(`${root}/loki-ts/src/measures/compute.ts`), lf = local.localFacts(red.dir, NOW), per = { from: at(30), to: at(-1) };
   say("M9 this checkout with no Hub counts the same ship record", JSON.stringify(["deploys", "rollbacks", "deploys_held"].map((x) => comp.rowsOf(x, lf, {}, per).length)) === JSON.stringify([5, 2, 1]), lf.deploys);

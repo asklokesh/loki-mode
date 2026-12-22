@@ -13,11 +13,11 @@ import type { DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
 import { covers, within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
 import { tenantOf } from "../db/tenancy.ts";
-import { changes, events, localRepos, orgs, prOutcomes, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
+import { changes, events, localRepos, orgs, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { titleOf } from "./runs.ts";
 import { goalOfChange, type GoalView } from "./routes/programs.ts";
-import { goalWaits, groupOf, hiddenRun, pausedRuns, pausedSay, prReads, retriedRuns, standReader } from "./routes/work.ts";
+import { goalWaits, groupOf, hiddenRun, outcomeRows, pausedRuns, pausedSay, prReads, retriedRuns, standReader } from "./routes/work.ts";
 
 const DAY_MS = 86_400_000;
 export const FACTS_TTL_MS = 30_000;
@@ -49,7 +49,7 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
     }
   }
   for (const part of chunk([...want])) {
-    for (const o of db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, part)).all()) {
+    for (const o of outcomeRows(db, part)) {
       const have = out.get(o.prUrl), merged = o.state === "merged", said = (o.override === "reverted" || o.override === "not_reverted") && (merged || o.state === null) ? o.override : null;
       const seen = !merged ? null : o.revert === "reverted" ? true : o.revert === "none" ? false : null;
       const reverted = said ? said === "reverted" : have?.reverted === true || seen === true ? true : have?.reverted ?? seen;
@@ -75,11 +75,11 @@ const deployStatus = (s: string | null): Deploy["status"] | null => {
 };
 
 /** A long goal as Needs you and Work count it: it stands for its parts, and waits once for each thing it asks of a person (routes/work.ts goalWaits). open: it has not ended. */
-interface Standing { id: string; goal: string; repo: string | null; open: boolean; waits: { id: string; on: "answer" | "decide" | "held"; why: string; run_id: string | null }[] }
+interface Standing { id: string; goal: string; repo: string | null; open: boolean; waits: { id: string; on: "answer" | "decide" | "held"; why: string; run_id: string | null; since: string | null }[] }
 const ON = { question: "answer", approval: "decide", hold: "held", plan: "decide" } as const;
 const standingOf = (g: GoalView): Standing => ({
   id: g.program_id, goal: g.goal, repo: g.origin?.toLowerCase() ?? null, open: g.bucket === "needs" || g.bucket === "running",
-  waits: g.bucket === "needs" ? goalWaits(g).map((w) => ({ id: w.id, on: ON[w.kind], why: w.asked ?? w.why, run_id: w.run_id })) : [],
+  waits: g.bucket === "needs" ? goalWaits(g).map((w) => ({ id: w.id, on: ON[w.kind], why: w.asked ?? w.why, run_id: w.run_id, since: w.since })) : [],
 });
 
 /** The titles of these runs, by run key: what the intake stage said of the task. */
@@ -165,7 +165,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   for (const g of goals) {
     const part = partOf.get(g.id), newestTry = part?.tries[part.tries.length - 1];
     for (const w of g.waits) {
-      const own = w.run_id ? rows.find((r) => r.runId === w.run_id) : undefined, since = own?.endedAt ?? newestTry?.ended_at ?? newestTry?.started_at ?? null;
+      const own = w.run_id ? rows.find((r) => r.runId === w.run_id) : undefined, since = w.since ?? own?.endedAt ?? newestTry?.ended_at ?? newestTry?.started_at ?? null;
       pieces.push({ id: w.id, title: g.goal, org: part?.org ?? null, teams: part?.teams ?? [], repo: part?.repo ?? g.repo, asked_at: null, goal_id: g.id, tries: [], pr: null, waiting: { on: w.on, since, why: w.why } });
     }
   }

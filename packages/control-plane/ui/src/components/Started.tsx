@@ -8,7 +8,8 @@ export function StartedLine({ onFollow }: { onFollow?: () => void }) {
   const s = useStarted();
   if (!s) return null;
   const bad = s.phase === "refused" || s.phase === "exited";
-  const link = s.run ? href.run(s.run.source_id, s.run.run_id) : href.view("running");
+  // a long goal is followed as a goal, on All work, where its row comes first: the run that is known first is only one of its parts, and while its plan waits for a go it is not under Running
+  const link = s.kind === "goal" ? href.view("all") : s.run ? href.run(s.run.source_id, s.run.run_id) : href.view("running");
   const said = `"${s.what.replace(/[.!?]+$/, "")}"`;
   const verb = s.kind === "issue" ? "working on" : "building";
   return (

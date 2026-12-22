@@ -136,7 +136,7 @@ export function MontricsView({ page, asked, q, onOpen, onBy, onFilter, said, sha
   }));
   const costItems = page.weeks.map((w) => ({
     key: w.from, label: w.from.slice(5, 10), note: w.so_far ? "so far" : undefined,
-    segments: [{ value: w.spent_usd, text: `$${w.spent_usd.toFixed(2)}`, rows: rowsAt("spent", q, w.from, w.to) }],
+    segments: [{ value: w.spent_usd ?? 0, text: w.spent_usd === null ? "Not measured" : `$${w.spent_usd.toFixed(2)}`, rows: rowsAt("spent", q, w.from, w.to) }],
   }));
   const picks = (label: string, key: "org" | "team" | "repo", values: string[], names: Record<string, string> = {}) => (
     <label>{label} <select value={asked[key]} onChange={(e) => onFilter(key, e.target.value)} aria-label={`Filter by ${label.toLowerCase()}`}>

@@ -112,11 +112,17 @@ export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSe
 
 const POLL_MS = 5000;
 /** Reads the plan of one goal, again every few seconds until it is over (planOver), and sends the words. stamp changes when the goal's own read changes, which reads the plan once more. */
-export function PlanStep({ id, repo, stamp, held, onWaiting }: { id: string; repo: string; stamp: string; held?: boolean; /** told whenever the plan starts or stops waiting for a go, so the page can say so in its next step */ onWaiting?: (waiting: boolean) => void }) {
+export function PlanStep({ id, repo, stamp, held, waits, onMoved }: { id: string; repo: string; stamp: string; held?: boolean; /** what the goal's own read says: its plan waits for a go */ waits?: boolean; /** told when the plan says something else than that read, or was made again, so the page reads the goal at once and both say the same */ onMoved?: () => void }) {
   const [plan, setPlan] = useState<GoalPlan | null>(null), [err, setErr] = useState<PlanViewProps["err"]>(null), [loading, setLoading] = useState(true);
   const [now, setNow] = useState(() => Date.now()), [busy, setBusy] = useState(false), [said, setSaid] = useState<PlanViewProps["said"]>(null), [sent, setSent] = useState<string[]>([]);
   const waiting = plan?.waiting === true, over = planOver(plan, err), shownAt = useRef<string | null>(null);
-  useEffect(() => { onWaiting?.(waiting); }, [waiting, onWaiting]);
+  const seen = useRef<string | null>(null), told = useRef(onMoved); told.current = onMoved;
+  useEffect(() => {
+    if (!plan) return;
+    const at = plan.shown?.at ?? "", moved = seen.current !== null && seen.current !== at;
+    seen.current = at;
+    if (moved || plan.waiting !== (waits === true)) told.current?.();
+  }, [plan]); // eslint-disable-line react-hooks/exhaustive-deps
   const read = useCallback((): void => {
     getGoalPlan(id, repo).then((p) => { setPlan(p); setErr(null); setLoading(false); if (p.shown?.at !== shownAt.current || !p.waiting) { shownAt.current = p.shown?.at ?? null; setSent([]); } })
       .catch((e: unknown) => { setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); setLoading(false); });
@@ -128,7 +134,7 @@ export function PlanStep({ id, repo, stamp, held, onWaiting }: { id: string; rep
   useEffect(() => { const t = setTimeout(() => setLate(true), 300); return () => clearTimeout(t); }, []);
   const onSend = (words: { change: string } | { go: true }, about: string): void => {
     setBusy(true); setSaid(null);
-    sendGoalPlan(id, repo, words).then((r) => { setSaid({ t: `Sent. ${r.applies ?? ""}`.trim(), bad: false }); setSent((x) => [...x, about]); setTimeout(read, 1500); })
+    sendGoalPlan(id, repo, words).then((r) => { setSaid({ t: `Sent. ${r.applies ?? ""}`.trim(), bad: false }); setSent((x) => [...x, about]); told.current?.(); setTimeout(read, 1500); })
       .catch((e: unknown) => { setSaid({ t: (e as Error).message, bad: true }); if (e instanceof HttpError && e.status === 409) read(); })
       .finally(() => setBusy(false));
   };

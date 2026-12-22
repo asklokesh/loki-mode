@@ -106,13 +106,15 @@ await leg("W6 GET shows waiting and until; POST with no change is 400, a change 
   eq((await call(t, "GET", "/v1/programs/0123456789abcdef/plan")).status, 404, "unknown goal");
   const bad = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "make it nicer" }); eq([bad.status, bad.json.code], [400, "not_a_change"], "words that are no change");
   const good = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "change L1: one and more" }); eq(good.status, 200, good.text.slice(0, 200)); ok(typeof good.json.applies === "string", "applies");
-  eq(rg.readProgram(R, HUB)!.rec.answers.map((a: any) => [a.source, a.text]), [["the plan step of the Loki Hub", "change L1: one and more"]], "written as an answer");
+  eq(rg.readProgram(R, HUB)!.rec.answers.map((a: any) => [a.source, a.text]), [["the owner in the Loki Hub", "change L1: one and more"]], "written as an answer from a person, who is the one a dropped line was agreed by");
   // the waiting plan is one thing that waits for a person, everywhere it is counted
   const row = async (): Promise<any> => (await call(t, "GET", "/v1/programs")).json.programs.find((x: any) => x.program_id === id);
   const { needsOfGoal } = await import(join(ROOT, "packages/control-plane/src/server/routes/needs.ts")), { goalBucket } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts"));
   const seen = async (): Promise<unknown[]> => { const g = await row(); return [g.plan_waits, goalBucket(g), goalBucket(g) === "needs" ? needsOfGoal({ ...g, bucket: "needs" }, () => null).map((n: any) => [n.kind, n.actions[0].label]) : []]; };
   eq(await seen(), [true, "needs", [["hold", "Look at the plan"]]], "it is counted once in Needs you");
   const go = await call(t, "POST", `/v1/programs/${id}/plan`, { go: true }); eq(go.status, 200, "go");
+  { const g: any = rg.readProgram(R, HUB); g.rec.asks = [{ id: "Q1", at: rg.nowIso(), kind: "plan", text: "Look at the plan", answered: { by: "a person", at: rg.nowIso(), text: "go" } }]; rg.writeProgram(g.path, g.rec); }
+  eq((await seen()).slice(0, 2), [false, "running"], "once the go was read its plan waits no more, before a part has started");
   const q: any = rg.readProgram(R, HUB); rg.startPart(q, "p1", { run_id: "e10-a1", worktree: null }); rg.writeProgram(q.path, q.rec);
   const late = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "change L1: late" }); eq([late.status, late.json.code], [409, "plan_not_waiting"], "after the build started");
   eq((await call(t, "GET", `/v1/programs/${id}/plan`)).json.waiting, false, "no longer waiting"); eq((await seen()).slice(0, 2), [false, "running"], "and nothing waits any more");

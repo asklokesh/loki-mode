@@ -1,7 +1,7 @@
-// What an admin does in an organisation (#1003): people and their roles, the endpoints code may go to, how long records are kept, the organisations of this
+// What an admin does in an organisation (#1003): a person's role and removal, the endpoints code may go to, how long records are kept, the organisations of this
 // Hub, and the audit records. New file: Org.tsx holds the frame, the tabs and the loading; these are the pages inside it, each pure in its props. Every
 // change goes to the route the command line's own changes are recorded beside, so both leave the same audit row; the server refuses whoever may not.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Member, Retention, Tenant } from "../api";
 import { useAct } from "../lib/data";
 import { ago, day, pageOf } from "../lib/model";
@@ -24,66 +24,38 @@ export function Pager({ at, pages, total, go }: { at: number; pages: number; tot
   );
 }
 
-// ---- people and roles ----
+// ---- people and roles: the two controls of a person's row (Org.tsx PeopleView) ----
 /** The roles an admin gives, in the order of what they may do (packages/control-plane db/people.ts GIVEN_ROLES and tenancy.ts ROLE_SCOPES). */
-const ROLES: [role: string, may: string][] = [
+export const ROLES: [role: string, may: string][] = [
   ["viewer", "Reads work and who is here."],
   ["member", "Also answers questions and approves."],
   ["operator", "Also starts and stops work."],
   ["admin", "Also uses these pages."],
 ];
-function Person({ m, onRole, onRemove }: { m: Member; onRole: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void> }) {
-  const [sure, setSure] = useState(false);
+/** A role an admin gives can be changed here; an owner's is kept on the command line. */
+const given = (m: Member): boolean => ROLES.some(([r]) => r === m.role);
+export function RoleChoice({ m, onRole }: { m: Member; onRole: (user: string, role: string) => Promise<void> }) {
   const { busy, said, act } = useAct();
-  const given = ROLES.some(([r]) => r === m.role);
-  const name = m.name ?? m.user_id;
-  return (
-    <tr>
-      <td>{name}{m.name ? <div className="sub mono">{m.user_id}</div> : null}<Said said={said} /></td>
-      <td>{m.email ?? ""}</td>
-      <td>{given ? (
-        <select className="inp" style={{ margin: 0, padding: "6px 12px", width: "auto" }} aria-label={`Role of ${m.user_id}`} value={m.role} disabled={busy} onChange={(e) => { const role = e.target.value; void act(async () => { await onRole(m.user_id, role); return `Now ${role}.`; }); }}>
-          {ROLES.map(([r]) => <option key={r} value={r}>{r}</option>)}
-        </select>
-      ) : m.role}</td>
-      <td>{!given ? <span className="sub">kept on the command line</span> : sure ? <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <button type="button" className="btn bad" disabled={busy} onClick={() => void act(async () => { await onRemove(m.user_id); return "Removed."; })}>Remove {name}</button>
-        <button type="button" className="btn" disabled={busy} onClick={() => setSure(false)}>Keep</button></span>
-        : <button type="button" className="btn ghost" aria-label={`Remove ${m.user_id}`} onClick={() => setSure(true)}>Remove</button>}</td>
-    </tr>
-  );
-}
-export interface PeopleProps { members: readonly Member[]; q: string; setQ: (s: string) => void; page: number; setPage: (n: number) => void; onRole: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onAdd: (user: string, role: string) => Promise<void> }
-export function People({ members, q, setQ, page, setPage, onRole, onRemove, onAdd }: PeopleProps) {
-  const [user, setUser] = useState("");
-  const [role, setRole] = useState("member");
-  const { busy, said, act } = useAct();
-  const words = q.trim().toLowerCase();
-  const hit = members.filter((m) => !words || `${m.user_id} ${m.name ?? ""} ${m.email ?? ""} ${m.role}`.toLowerCase().includes(words));
-  const p = pageOf(hit, page, PAGE_ROWS);
-  const add: Act = async () => {
-    await onAdd(user.trim(), role);
-    setUser("");
-    return `${user.trim()} is ${role} now.`;
-  };
+  if (!given(m)) return <>{m.role}</>;
   return <>
-    <input className="lfind" type="search" placeholder="Search people" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search people" />
-    {hit.length === 0 ? <div className="empty">{members.length ? "Nobody matches." : "Nobody is in this organisation yet. Add the first person below."}</div> : (
-      <div className="tw" style={{ marginTop: 10 }}><table><thead><tr><th>Person</th><th>Email</th><th>Role</th><th>Access</th></tr></thead>
-        <tbody>{p.rows.map((m) => <Person key={m.user_id} m={m} onRole={onRole} onRemove={onRemove} />)}</tbody></table></div>
-    )}
-    <Pager at={p.page} pages={p.pages} total={hit.length} go={setPage} />
-    <form className="blk" onSubmit={(e) => { e.preventDefault(); if (user.trim() && !busy) void act(add); }}>
-      <h2>Add a person</h2>
-      <div className="fields" style={{ marginTop: 10, maxWidth: 560 }}>
-        <label>Email or user name<input value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" /></label>
-        <label>Role<select value={role} onChange={(e) => setRole(e.target.value)}>{ROLES.map(([r]) => <option key={r} value={r}>{r}</option>)}</select></label>
-      </div>
-      <div className="btns"><button type="submit" className="btn pri" disabled={busy || !user.trim()}>Add</button></div>
-      <Said said={said} />
-      <p className="note">They come in through your identity provider with this name, or with a token made for them on the Hub's machine.</p>
-    </form>
-    <dl className="kv" style={{ marginTop: 18 }}>{ROLES.map(([r, may]) => <div key={r} style={{ display: "contents" }}><dt>{r}</dt><dd>{may}</dd></div>)}</dl>
+    <select className="inp" style={{ margin: 0, padding: "6px 12px", width: "auto" }} aria-label={`Role of ${m.user_id}`} value={m.role} disabled={busy} onChange={(e) => { const role = e.target.value; void act(async () => { await onRole(m.user_id, role); return `Now ${role}.`; }); }}>
+      {ROLES.map(([r]) => <option key={r} value={r}>{r}</option>)}
+    </select>
+    <Said said={said} />
+  </>;
+}
+export function RemovePerson({ m, onRemove }: { m: Member; onRemove: (user: string) => Promise<void> }) {
+  const [sure, setSure] = useState(false), at = useRef<HTMLButtonElement>(null), moved = useRef(false);
+  const { busy, said, act } = useAct();
+  useEffect(() => { if (moved.current) at.current?.focus(); }, [sure]); // the button that was pressed is gone, so the focus goes to the one that took its place
+  const ask = (on: boolean): void => { moved.current = true; setSure(on); };
+  if (!given(m)) return <span className="sub">kept on the command line</span>;
+  return <>
+    {sure ? <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      <button type="button" className="btn bad" ref={at} disabled={busy} onClick={() => void act(async () => { await onRemove(m.user_id); return "Removed."; })}>Remove {m.name ?? m.user_id}</button>
+      <button type="button" className="btn" disabled={busy} onClick={() => ask(false)}>Keep</button></span>
+      : <button type="button" className="btn ghost" ref={at} aria-label={`Remove ${m.user_id}`} onClick={() => ask(true)}>Remove</button>}
+    <Said said={said} />
   </>;
 }
 

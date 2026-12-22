@@ -46,7 +46,7 @@ export function GetStartedView({ d, onNew, firstRepo = null, startBox = null }: 
         <section className="card clip" aria-labelledby="gs-h">
           <h2 id="gs-h">A check on your pull requests</h2>
           <p className="plain">One file of about ten lines. It uses no AI model, so there is no model bill. It runs on GitHub Actions and uses your Actions minutes, which GitHub may charge for on private repositories.</p>
-          {first ? <><div className="btns"><a className="btn pri qbtn" style={{ borderRadius: 22 }} href={href.repo(first)}>Set it up on {first}</a></div><details><summary>Another repository</summary><PickRepo /></details></> : <PickRepo />}
+          {first ? <><div className="btns"><a className="btn pri qbtn" style={{ borderRadius: 22 }} href={href.repo(first, "checks")}>Set it up on {first}</a></div><details><summary>Another repository</summary><PickRepo /></details></> : <PickRepo />}
         </section>
         <div className="card">
           <h2>What the labels mean</h2>

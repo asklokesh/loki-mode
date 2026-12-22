@@ -5,7 +5,7 @@ import { getStops, liftStopById, postStop, type StopView } from "../api";
 import { ago } from "../lib/model";
 
 const where = (s: StopView): string => (s.kind === "all" ? "everything" : `${s.kind} ${s.target}`);
-export const stopSentence = (s: StopView): string => `Stopped by ${s.by} at ${s.at}${s.reason ? `: ${s.reason}` : ""}`;
+export const stopSentence = (s: StopView): string => `Stopped by ${s.by} ${ago(s.at)}${s.reason ? `: ${s.reason.trim().replace(/[.\s]+$/, "")}` : ""}`;
 
 export function StopPanelView({ stops, err, busy, asking, reason, onAsk, onReason, onGo, onCancel, onLift }: {
   stops: StopView[] | null; err: string | null; busy: boolean; asking: boolean; reason: string;
@@ -19,7 +19,7 @@ export function StopPanelView({ stops, err, busy, asking, reason, onAsk, onReaso
       {open.length === 0 ? <p className="plain">Nothing is stopped. Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it.</p> : null}
       {open.map((s) => (
         <div key={s.id} className="stoprow">
-          <p className="plain">{stopSentence(s)} ({where(s)}, {ago(s.at)}).</p>
+          <p className="plain"><span title={s.at}>{stopSentence(s)}</span> ({where(s)}).</p>
           <details>
             <summary>What it reached</summary>
             <p className="plain">Reached {s.reached.gates} gates, {s.reached.boxes} boxes and {s.reached.items} queue items.</p>
@@ -53,10 +53,11 @@ export function StopPanel({ tick = 0 }: { tick?: number }) {
   const [again, setAgain] = useState(0);
   useEffect(() => {
     let alive = true;
-    getStops().then((r) => { if (alive) { setStops(r.stops); setErr(null); } }, () => { if (alive) setStops(null); }); // an older Hub has no /v1/stop: no panel
+    getStops().then((r) => { if (alive) setStops(r.stops); }, () => { if (alive) setStops(null); }); // an older Hub has no /v1/stop: no panel
     return () => { alive = false; };
   }, [tick, again]);
-  const done = (p: Promise<unknown>): void => { setBusy(true); setErr(null); p.catch((e: unknown) => setErr((e as Error).message)).finally(() => { setBusy(false); setAsking(false); setReason(""); setAgain((n) => n + 1); }); };
+  // a stop that was refused stopped nothing: what was refused and the reason that was typed stay until the next try
+  const done = (p: Promise<unknown>): void => { setBusy(true); setErr(null); p.then(() => { setAsking(false); setReason(""); }, (e: unknown) => setErr((e as Error).message)).finally(() => { setBusy(false); setAgain((n) => n + 1); }); };
   if (stops === null && !err) return null;
-  return <StopPanelView stops={stops} err={err} busy={busy} asking={asking} reason={reason} onAsk={() => setAsking(true)} onReason={setReason} onCancel={() => { setAsking(false); setReason(""); }} onGo={() => done(postStop("all", reason.trim()))} onLift={(id) => done(liftStopById(id))} />;
+  return <StopPanelView stops={stops} err={err} busy={busy} asking={asking} reason={reason} onAsk={() => setAsking(true)} onReason={setReason} onCancel={() => { setAsking(false); setReason(""); setErr(null); }} onGo={() => done(postStop("all", reason.trim()))} onLift={(id) => done(liftStopById(id))} />;
 }

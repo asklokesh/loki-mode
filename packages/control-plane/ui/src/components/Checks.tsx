@@ -163,7 +163,7 @@ function nextLine(r: CheckRow, t: CheckText, checked: boolean): ReactNode {
   if (r.state === "NOT_PROVEN" || r.state === "NO_PROOF") return "To have it proven, give Loki a test that fails without this change and passes with it:";
   if (r.state !== "NONE" || r.pr.check) return null;
   return checked ? "Push a commit, or close and reopen the pull request, and the check runs."
-    : <>If this repository does not run the check yet, <a href={href.repo(r.repo)}>set it up on its page</a>. If it does, push a commit, or close and reopen the pull request.</>;
+    : <>If this repository does not run the check yet, <a href={href.repo(r.repo, "checks")}>set it up on its page</a>. If it does, push a commit, or close and reopen the pull request.</>;
 }
 
 function Detail({ r, checked, now, at }: { r: CheckRow; checked: boolean; now: number; at: string }) {
@@ -291,7 +291,7 @@ export function ChecksView({ known, knownError = null, listing = false, narrow =
   else if (all.length === 0) body = failed.size >= 1 && got.every((g) => !g?.answer) ? null : <div className="empty" style={FG2}>No open pull request{where || " in these repositories"}.{missed}</div>;
   else body = (
     <>
-      {!some && settled ? <p className="note info">None of these pull requests has a Loki verify check. <a href={href.repo(all[0]!.repo)} style={{ textDecoration: "underline" }}>Set it up on a repository's page.</a></p> : null}
+      {!some && settled ? <p className="note info">None of these pull requests has a Loki verify check. <a href={href.repo(all[0]!.repo, "checks")} style={{ textDecoration: "underline" }}>Set it up on a repository's page.</a></p> : null}
       {rows.length === 0 ? (
         <div className="empty" style={FG2}>{show === "needs" ? (settled ? (some ? clear : "") : "Nothing needs a look so far.") : `No pull request here has this result.${missed}`}
           <div className="btns" style={{ justifyContent: "center" }}><button className="btn" onClick={() => onFilter?.({ show: "all" })}>{all.length === 1 ? "Show the open pull request" : `Show all ${all.length} open pull requests`}</button></div></div>

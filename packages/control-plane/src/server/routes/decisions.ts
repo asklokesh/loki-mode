@@ -32,6 +32,7 @@ import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
 import { defaultGh, notLocalSentence, runFolderOf, type GhRunner } from "../repos.ts";
+import { noNewStart } from "../result_lines.ts";
 import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFacts } from "../runs.ts";
 import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
@@ -239,7 +240,9 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const v = runView(db, k.source, k.run);
     if (!v) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const st = itemState(sql, v), ready = sql.query("select * from run_ready where source_id = ? and run_id = ? and receipt_sha256 = ?").get(k.source, k.run, v.receipt ?? "") as ReadyRow | null;
+    const noSendBack = noNewStart(db, k.source, k.run);
     return c.json({
+      ...(noSendBack ? { no_send_back: `${noSendBack}.` } : {}),
       source_id: v.source, run_id: v.run, display_label: v.label, decidable: v.ended && v.label === DISPLAY_READY && v.receipt !== null, receipt_sha256: v.receipt,
       pr_url: v.prUrl, items: st.items, all_fair: st.all_fair, decisions: decisionsOf(sql, k.source, k.run, v.receipt),
       ready: ready ? { by: ready.actor, at: ready.created_at, pr_url: ready.pr_url, head_sha: ready.head_sha, comment_posted: ready.comment_posted === 1, status_set: ready.status_set === 1 } : null,
@@ -278,7 +281,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     }
     const st = itemState(sql, v);
     const body: Record<string, unknown> = { ok: true, existing, decision: { id: row.id, item_id: row.item_id, item_kind: row.item_kind, item_file: row.item_file, decision: row.decision, note: row.note, by: row.actor, at: row.created_at, receipt_sha256: row.receipt_sha256 }, all_fair: st.all_fair };
-    if (decision === "not_fair") body.retry = retryPayload(k.source, k.run, it, note);
+    const noSendBack = decision === "not_fair" ? noNewStart(db, k.source, k.run) : null;
+    if (decision === "not_fair") Object.assign(body, noSendBack ? { no_send_back: `${noSendBack}.` } : { retry: retryPayload(k.source, k.run, it, note) });
     return done(200, existing ? "unchanged" : "ok", body, `${decision} item ${it.id} (${it.kind.slice(0, 80)}) receipt ${v.receipt.slice(0, 12)}`);
   });
 

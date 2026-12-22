@@ -11,7 +11,7 @@
 import { inOwnFolder } from "../runner/providers.ts";
 import { instructionProblem } from "../util/redact.ts";
 import { mintRunToken } from "../../../packages/control-plane/src/db/tenancy.ts";
-import { closeSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { processStartTime } from "../util/run_pid.ts";
@@ -531,11 +531,12 @@ export function queueStartArgs(ref: string, pr: boolean): string[] {
   return ["start", ref, pr ? "--pr" : "--no-pr"];
 }
 
-/** Writes what a child reads once and closes this end, so the child sees the end of it. A child that is gone already reads nothing. The pipe takes 8 KiB at a
- *  time on macOS and says EAGAIN when it is full, so the rest is written as the child reads. */
+/** Writes what a child reads once: one line, whose end tells the child that it has everything. The descriptor stays Bun's, which closes it with the child: closed here as
+ *  well, its number may by then belong to another file or connection of this worker, and closing that ended the whole worker. A child that is gone already reads
+ *  nothing. The pipe takes 8 KiB at a time on macOS and says EAGAIN when it is full, so the rest is written as the child reads. */
 export async function handTo(fd: unknown, handed: Record<string, string>, gone: () => boolean): Promise<void> {
   if (typeof fd !== "number") return;
-  const all = Buffer.from(JSON.stringify(handed));
+  const all = Buffer.from(`${JSON.stringify(handed)}\n`);
   for (let at = 0; at < all.length;) {
     try {
       at += writeSync(fd, all, at);
@@ -544,7 +545,6 @@ export async function handTo(fd: unknown, handed: Record<string, string>, gone: 
       await Bun.sleep(5);
     }
   }
-  try { closeSync(fd); } catch { /* closed with the child */ }
 }
 export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_ROOT, "bin", "loki")): QueueDeps["runner"] {
   return async (ref, opts) => {
