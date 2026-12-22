@@ -1,7 +1,7 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { choicesOf, type FilterChoices } from "../components/FilterBar";
-import { getNeeds, getRepoIssues, getStartRequest, getWork, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type NeedsAnswer, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { getNeeds, getRepoIssues, getStartRequest, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type Need, type NeedsAnswer, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
 import { hubGet } from "./pages";
@@ -285,7 +285,7 @@ export function rowLine(i: Pick<WorkItem, "label" | "bucket" | "odd" | "lines" |
 }
 
 /** The Needs you page's reading of GET /v1/needs: loaded again when tick changes or retry is called, a page more on request. A late answer to an older request is dropped. */
-export function useNeeds(tick: unknown): { a: NeedsAnswer | null; error: string | null; loading: boolean; retry: () => void; more: () => void } {
+export function useNeeds(tick: unknown, f: { repo?: string | null; person?: string | null } = {}): { a: NeedsAnswer | null; error: string | null; loading: boolean; retry: () => void; more: () => void } {
   const [a, setA] = useState<NeedsAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -294,15 +294,62 @@ export function useNeeds(tick: unknown): { a: NeedsAnswer | null; error: string 
   useEffect(() => {
     const my = ++turn.current;
     setLoading(true);
-    getNeeds().then((x) => { if (my === turn.current) { setA(x); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
-  }, [tick, again]);
+    getNeeds(null, f).then((x) => { if (my === turn.current) { setA(x); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
+  }, [tick, again, f.repo, f.person]); // eslint-disable-line react-hooks/exhaustive-deps -- f is read by its two values
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   const more = (): void => {
     const my = turn.current;
     setLoading(true);
-    getNeeds(a?.next_cursor ?? null).then((x) => {
-      if (my === turn.current) setA((had) => (had ? { ...x, items: [...had.items, ...x.items.filter((i) => !had.items.some((o) => o.id === i.id))] } : x));
+    getNeeds(a?.next_cursor ?? null, f).then((x) => {
+      const add = (had: Need[], now: Need[]): Need[] => [...had, ...now.filter((i) => !had.some((o) => o.id === i.id))];
+      if (my === turn.current) setA((had) => (had ? { ...x, items: add(had.items, x.items), ...(x.queue ? { queue: add(had.queue ?? [], x.queue) } : {}) } : x));
     }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
   };
   return { a, error, loading, retry, more };
 }
+
+/** The list of work the new Work page draws: the first page and then, as the person scrolls, the next ones by cursor, never the whole store. The counts by state and the total are the
+ *  server's for the filters asked; the rows are only those loaded. A refresh reads the pages loaded so far again, and an answer to an older question is dropped. */
+export interface WorkIndexState { data: WorkIndexResponse | null; rows: WorkItem[]; error: string | null; loading: boolean; hasMore: boolean; more: () => void; retry: () => void }
+export function useWorkIndex(q: WorkIndexQuery, refresh: unknown): WorkIndexState {
+  const [data, setData] = useState<WorkIndexResponse | null>(null);
+  const [rows, setRows] = useState<WorkItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [again, setAgain] = useState(0);
+  const turn = useRef(0), loaded = useRef(0), key = JSON.stringify(q), lastKey = useRef(key);
+  useEffect(() => {
+    const my = ++turn.current, keep = Math.max(loaded.current, 1);
+    if (lastKey.current !== key) { lastKey.current = key; loaded.current = 0; setRows([]); setData(null); }
+    setLoading(true);
+    (async (): Promise<void> => {
+      const out = new Map<string, WorkItem>();
+      let first: WorkIndexResponse | null = null, cursor: string | null = null;
+      for (let pages = 0; pages < keep; pages++) {
+        const r: WorkIndexResponse = await getWorkIndex({ ...q, cursor });
+        first ??= r;
+        for (const w of r.work) out.set(w.id, w);
+        cursor = r.next_cursor;
+        if (!cursor) break;
+      }
+      if (my !== turn.current) return;
+      loaded.current = Math.max(1, pageCount(out.size, q.limit));
+      setData({ ...first!, next_cursor: cursor }); setRows([...out.values()]); setError(null);
+    })().catch((e: unknown) => { if (my === turn.current) setError((e as Error).message || "Could not load the work list."); })
+      .finally(() => { if (my === turn.current) setLoading(false); });
+  }, [key, refresh, again]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
+  const more = useCallback((): void => {
+    const my = turn.current, cursor = data?.next_cursor;
+    if (!cursor) return;
+    setLoading(true);
+    getWorkIndex({ ...q, cursor }).then((r) => {
+      if (my !== turn.current) return;
+      loaded.current += 1;
+      setRows((had) => [...had, ...r.work.filter((w) => !had.some((o) => o.id === w.id))]);
+      setData((had) => (had ? { ...had, states: r.states, total: r.total, next_cursor: r.next_cursor } : r));
+    }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
+  }, [data?.next_cursor, key]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
+  const retry = useCallback((): void => setAgain((n) => n + 1), []);
+  return { data, rows, error, loading, hasMore: !!data?.next_cursor, more, retry };
+}
+const pageCount = (rows: number, size = 100): number => Math.ceil(rows / Math.max(size, 1));

@@ -4,6 +4,7 @@
 // Every route is read-only. A scoped token sees only its organisation's repositories (the same repos list /v1/runs uses; the checks route is
 // checked by tenancyGuard through runInOrg). /v1/work counts every run in scope and pages the list by cursor, with a fixed number of queries per request, never one per run.
 import { and, asc, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
+import type { Context } from "hono";
 import { realpathSync } from "node:fs";
 import { basename, sep } from "node:path";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
@@ -599,7 +600,7 @@ export function mount(ctx: RouteCtx): void {
   const readPrs = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => probeAllowed(ctx, c) && !!ctx.prs?.read().checking;
   const SORT_DIRS = ["asc", "desc"];
   /** The list the new pages draw: from the work index, by state, sort and direction, in pages by cursor, with counts by state that add up to the whole. */
-  const listIndexed = (c: Parameters<RouteCtx["peerIsLoopback"]>[0] & { json: (b: unknown, s?: number) => Response; text: (b: string, s: number, h: Record<string, string>) => Response }, q: Record<string, string>) => {
+  const listIndexed = (c: Context, q: Record<string, string>) => {
     if (q.state !== undefined && q.state !== "all" && !(STATES as readonly string[]).includes(q.state)) return c.json({ error: `state must be all or one of ${STATES.join(", ")}` }, 400);
     if (q.sort !== undefined && !(SORTS as readonly string[]).includes(q.sort)) return c.json({ error: `sort must be one of ${SORTS.join(", ")}` }, 400);
     if (q.dir !== undefined && !SORT_DIRS.includes(q.dir)) return c.json({ error: "dir must be asc or desc" }, 400);
@@ -623,7 +624,7 @@ export function mount(ctx: RouteCtx): void {
   };
   app.get("/v1/work", (c) => {
     const q = c.req.query();
-    if (q.state !== undefined || q.sort !== undefined || q.dir !== undefined || q.format !== undefined || q.person !== undefined || q.proof !== undefined) return listIndexed(c as never, q);
+    if (q.state !== undefined || q.sort !== undefined || q.dir !== undefined || q.format !== undefined || q.person !== undefined || q.proof !== undefined) return listIndexed(c, q);
     if (q.label !== undefined && !Object.hasOwn(LABELS, q.label)) return c.json({ error: `label must be ${Object.keys(LABELS).join(", ")}` }, 400);
     if (q.bucket !== undefined && !BUCKETS.has(q.bucket)) return c.json({ error: "bucket must be needs, running, delivered, history or all" }, 400);
     if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);

@@ -423,7 +423,15 @@ export interface WorkItem {
   lines?: ResultLines | null; odd?: Odd | null; app: AppRef | null; trust: "not_trusted" | null;
   /** The queue holds it for a person (held, unknown) or comes back to it by itself (not_now). */
   queue?: { ending: "held" | "unknown" | "not_now"; item: string; why: string; since: string; until: string | null } | null;
+  /** From the work index (rows of an indexed list): the one state, the proof with its count, who asked, and when it last changed. */
+  state?: PieceState; closed_because?: ClosedBecause | null; proof?: WorkProof; asked_by?: string | null; started_at?: string | null; updated_at?: string; state_since?: string; risk?: "high" | "medium" | "low" | null; harm?: "record" | "refused" | "secret" | null; due_at?: string | null; goal_id?: string | null;
 }
+/** The six words of a piece of work (PLAN 5.2), one for one state, everywhere. The six counts add up to all. */
+export type PieceState = "queued" | "running" | "waiting" | "ready" | "merged" | "closed";
+export const PIECE_STATES: readonly PieceState[] = ["queued", "running", "waiting", "ready", "merged", "closed"];
+export type ClosedBecause = "stopped" | "done" | "given_up" | "pr_closed" | "seen";
+export type ProofLabel = "verified" | "tested" | "not_proven" | "failed" | "not_checked";
+export interface WorkProof { label: ProofLabel; proven: number; total: number }
 export type WorkCounts = Record<WorkBucket, number> & { held_deploys?: number; odd?: number };
 /** The pieces of work of a period and what they came to: the one count of what was verified. cost_per_verified_usd is what all finished, fully priced work cost over the pieces of it that were verified, cost_per_verified_n says how many. */
 export interface WorkResults { since: string | null; pieces: number; ended: number; running: number; verified: number; /** say VERIFIED, with a signature this Hub did not check: not counted as verified */ unchecked: number; spend_usd: number; unpriced: number; cost_per_verified_usd: number | null; cost_per_verified_n: number }
@@ -456,6 +464,25 @@ export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
   if (w.limit) q.set("limit", String(w.limit));
   const s = q.toString();
   return get<WorkResponse>(`/v1/work${s ? `?${s}` : ""}`);
+}
+/** What the list of work is asked for by state, sort and direction (GET /v1/work, answered from the work index). */
+export type WorkSort = "updated" | "started" | "cost" | "attempts" | "age" | "risk";
+export interface WorkIndexQuery { state?: PieceState | "all"; sort?: WorkSort; dir?: "asc" | "desc"; repo?: string | null; person?: string | null; proof?: ProofLabel | null; q?: string; since?: string; include_hidden?: boolean; limit?: number; cursor?: string | null }
+export interface WorkIndexResponse { work: WorkItem[]; /** by state, under the filters but the state: all is their sum */ states: Record<PieceState | "all", number>; total: number; next_cursor: string | null; hidden: { count: number }; facets?: { repos: { value: string; n: number }[]; people: { value: string; n: number }[] }; checking?: boolean; caps?: WorkCaps }
+const indexQs = (w: WorkIndexQuery): string => {
+  const q = new URLSearchParams({ state: w.state ?? "all" });
+  for (const k of ["sort", "dir", "repo", "person", "proof", "since", "cursor"] as const) if (w[k]) q.set(k, w[k]!);
+  if (w.q && w.q.trim()) q.set("q", w.q.trim());
+  if (w.include_hidden !== undefined) q.set("include_hidden", w.include_hidden ? "1" : "0");
+  if (w.limit) q.set("limit", String(w.limit));
+  return q.toString();
+};
+export const getWorkIndex = (w: WorkIndexQuery = {}): Promise<WorkIndexResponse> => get<WorkIndexResponse>(`/v1/work?${indexQs(w)}`);
+/** The filtered list as CSV text, every piece the filters keep, in the order asked. */
+export async function getWorkCsv(w: WorkIndexQuery = {}): Promise<string> {
+  const r = await fetch(`${base()}/v1/work?${indexQs({ ...w, cursor: null, limit: undefined })}&format=csv`, { headers: authHeaders() });
+  await failIfNotOk(r);
+  return r.text();
 }
 /** Mark a piece of work as seen: the run id is the attempt on screen, so a newer one is never marked unseen (409 newer_attempt). */
 export const ackWork = (id: string, runId: string): Promise<{ ok: boolean; by: string; at: string }> => postJson(`/v1/work/${encodeURIComponent(id)}/ack`, { run_id: runId });
@@ -653,17 +680,26 @@ export interface Need {
   lines?: ResultLines | null; actions?: NeedAction[]; odd?: Odd | null; steps: string[]; app: AppRef | null;
   /** recurring jobs this card is about, each with its own buttons, and old schedules that became none */ jobs?: { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }[]; left_out?: { repo: string; name: string; why: string }[];
   /** the stored reading of a finished run (routes/needs.ts riskOf); null when the run has none: no reading is never "routine" */ risk?: RiskView | null;
+  /** The group it stands in, the one order of the queue (server needsQueue); repeats of one cause in one repository are one row that stands for that many, with its members. */
+  group?: NeedGroup; cause_key?: string | null; repeats?: number; members?: { id: string; title: string; at: string | null }[];
+  asked_by?: string | null; owner?: string | null; stale?: boolean; due_at?: string | null; /** why it waits, in at most eight words */ short?: string; promises?: { proven: number; total: number } | null;
 }
+export type NeedGroup = "harm" | "questions" | "yes" | "review" | "stopped" | "old";
+export const NEED_GROUPS: readonly NeedGroup[] = ["harm", "questions", "yes", "review", "stopped", "old"];
+export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could cause harm", questions: "Questions", yes: "Waiting for your yes", review: "Ready to review", stopped: "Stopped", old: "Older than 14 days" };
 /** How closely a change should be read (server risk_reading.ts). Copied from the engine's reading; the page never decides a tier. */
 export interface RiskView {
   tier: "high" | "medium" | "low"; reading: "look" | "routine"; reasons: string[]; look: { path: string; line: number | null; why: string; href: string | null }[]; not_checked: string[]; kind: string;
   record: { kind: string; calls: number; wrong: number }; mine: "too_high" | "too_low" | null; wrong_call: NeedAction;
 }
-export interface NeedsAnswer { /** the finished changes that have a reading, in the server's order; sent whole on the first page only */ changes?: Need[]; items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean; /** may start work from this page; absent on an older server */ start?: boolean }; others: number; odd?: Need[] }
+export interface NeedsAnswer { /** the page of the queue in the server's order over the whole queue, repeats folded, each with its group; absent on an older server */ queue?: Need[]; /** every item of each group (a folded row counts its repeats); they add up to count */ groups?: Record<NeedGroup, number>; /** the one number named Needs you: the badge, the groups and the tile of Montrics */ count?: number; /** the finished changes that have a reading, in the server's order; sent whole on the first page only */ changes?: Need[]; items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean; /** may start work from this page; absent on an older server */ start?: boolean }; others: number; odd?: Need[] }
 /** Where a question's address leads (GET /v1/notices/question): waiting, or the sentence that says who answered or that nothing waits. */
 export interface QuestionState { state: "waiting" | "answered" | "gone"; by: string | null; at: string | null; say: string }
 export const getQuestionState = (source: string, run: string): Promise<QuestionState> => get<QuestionState>(`/v1/notices/question${filterQs({}, { source, run })}`);
-export const getNeeds = (cursor: string | null = null): Promise<NeedsAnswer> => get<NeedsAnswer>(`/v1/needs${filterQs({}, { cursor })}`);
+export const getNeeds = (cursor: string | null = null, f: { repo?: string | null; person?: string | null } = {}): Promise<NeedsAnswer> => get<NeedsAnswer>(`/v1/needs${filterQs({}, { cursor, repo: f.repo, person: f.person })}`);
+/** Many stopped or old pieces of work marked as seen at once, and the same ids put back (the undo). The answer says which were marked and which were not, and why. */
+export const markSeen = (ids: readonly string[]): Promise<{ ok: boolean; marked: { id: string; run_id: string }[]; skipped: { id: string; why: string }[] }> => postJson("/v1/needs/seen", { ids });
+export const undoSeen = (ids: readonly string[]): Promise<{ ok: boolean; back: string[] }> => sendJson("DELETE", "/v1/needs/seen", { ids });
 /** One action on a long goal (server routes/programs.ts). repo names its folder, because the same goal may be open in two. */
 export const actOnGoal = (id: string, verb: "steer" | "answer" | "stop", repo: string, body: object): Promise<{ applies?: string; effect?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/${verb}`, { ...body, repo });
 

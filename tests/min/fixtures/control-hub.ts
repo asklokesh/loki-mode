@@ -1453,6 +1453,124 @@ await leg("JOIN goals: a goal and its parts are one row and one count on the goa
   who = { kind: "service", label: "x", orgId: "acme", tokenId: "", userId: null, role: "viewer", scopes: ["runs:read"], repos: [], teams: [] }; eq((await get()).goals, [], "a scoped token"); t.close();
 });
 
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// Hub look, lane S1 / S2 / S12 (2026-12-22): the work index, Needs you in groups, and roles for the acts. Written with the change and not run as part of a suite: the test thread runs them.
+// Planted faults to prove them red (each alone, then restored): work_index.ts stateOf returns running for every open piece (the state legs); queryIndex counts with the state filter
+// (the counts leg); needs.ts needsQueue sorts the groups by age only (the order leg); needs.ts markable lets a question through (the seen leg); decisions.ts mayAct lets a viewer answer
+// (the roles leg), or counts a service token as a person for approve (the person leg).
+const indexed = async (t: App, qs: string, tok?: string) => {
+  const headers: Record<string, string> = { host: "127.0.0.1" };
+  if (tok) headers.authorization = `Bearer ${tok}`;
+  const r = await t.app.fetch(new Request(`http://127.0.0.1/v1/work?${qs}`, { headers }), LOOP);
+  const text = await r.text();
+  let json: any = {};
+  try { json = JSON.parse(text); } catch { /* csv */ }
+  return { status: r.status, text, json };
+};
+const send = async (t: App, method: string, path: string, body: unknown, tok?: string) => {
+  const headers: Record<string, string> = { host: "127.0.0.1", "content-type": "application/json" };
+  if (tok) headers.authorization = `Bearer ${tok}`;
+  const r = await t.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers, body: JSON.stringify(body) }), LOOP);
+  const text = await r.text();
+  let json: any = {};
+  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: r.status, text, json };
+};
+
+await leg("work index: the six states add up to all, sort and cursor pages visit each piece once, person and request text are found, the CSV holds the filtered list, and it follows new events and a mark", async () => {
+  const t = mk();
+  await put(t, "s1", "x-a1", { repo: "acme/api", issue: "acme/api#1", title: "Add paging", verdict: "FAILED", started: { actor: "ann" } });
+  await put(t, "s1", "x-a2", { repo: "acme/api", issue: "acme/api#1", title: "Add paging", verdict: "FAILED", started: { actor: "ann" } });
+  await put(t, "s1", "x-b1", { repo: "acme/api", issue: "acme/api#2", title: "Fix search", running: true, started: { actor: "bob" } });
+  await put(t, "s1", "x-c1", { repo: "acme/web", task: "rebuild the pagination in words", verdict: "STOPPED", started: { actor: "ann" } });
+  await put(t, "s1", "x-d1", { repo: "acme/web", title: "Third", verdict: "FAILED", started: { actor: "cy" } });
+  const all = await indexed(t, "state=all");
+  eq(all.status, 200, "status");
+  const sum = ["queued", "running", "waiting", "ready", "merged", "closed"].reduce((n, k) => n + all.json.states[k], 0);
+  eq([sum, all.json.states.all, all.json.total, all.json.work.length], [4, 4, 4, 4], "the six states add up to all");
+  eq([all.json.states.running, all.json.states.closed, all.json.states.waiting], [1, 1, 2], "counts by state");
+  const waiting = await indexed(t, "state=waiting");
+  eq([waiting.json.total, waiting.json.states.all], [2, 4], "a state keeps the counts of the others");
+  const seen: string[] = [];
+  let cursor = "";
+  for (let i = 0; i < 6; i++) {
+    const page = await indexed(t, `state=all&sort=cost&dir=asc&limit=1${cursor ? `&cursor=${cursor}` : ""}`);
+    seen.push(...page.json.work.map((w: any) => w.id));
+    if (!page.json.next_cursor) break;
+    cursor = page.json.next_cursor;
+  }
+  eq([seen.length, new Set(seen).size], [4, 4], "cursor pages visit each piece once");
+  eq((await indexed(t, "state=all&sort=nope")).status, 400, "a bad sort is a 400");
+  eq((await indexed(t, "state=nope")).status, 400, "a bad state is a 400");
+  eq((await indexed(t, "state=all&person=bob")).json.work.map((w: any) => w.title), ["Fix search"], "person");
+  eq((await indexed(t, "state=all&q=pagination")).json.work.map((w: any) => w.state), ["closed"], "the text of the request");
+  const one = (await indexed(t, "state=closed")).json.work[0];
+  eq([one.closed_because, one.proof.label, one.asked_by], ["stopped", "not_checked", "ann"], "closed says why, proof and who asked");
+  const csv = await indexed(t, "state=all&format=csv");
+  eq([csv.status, csv.text.split("\n")[0]!.startsWith('"State"'), csv.text.trim().split("\n").length], [200, true, 5], "the CSV holds every piece the filters keep");
+  await put(t, "s1", "x-b2", { repo: "acme/api", issue: "acme/api#2", title: "Fix search", verdict: "FAILED", started: { actor: "bob" } });
+  eq((await indexed(t, "state=all")).json.states.running, 0, "a new event moves the piece");
+  const ack = await send(t, "POST", `/v1/work/${encodeURIComponent("issue:acme/api#2")}/ack`, { run_id: "x-b2" });
+  eq(ack.status, 200, "ack");
+  eq((await indexed(t, "state=closed")).json.work.map((w: any) => w.closed_because).sort(), ["seen", "stopped"], "a mark closes it as seen");
+  eq((await send(t, "DELETE", `/v1/work/${encodeURIComponent("issue:acme/api#2")}/ack`, {})).status, 200, "undo");
+  eq((await indexed(t, "state=closed")).json.work.length, 1, "and the undo opens it again");
+  t.close();
+});
+
+await leg("needs: the queue is in six groups in one order over the whole queue, repeats are one row with a count, the groups add up to the count, and many are marked as seen and put back", async () => {
+  const t = mk();
+  const needs = await import(join(CP, "server/routes/needs.ts"));
+  const { Hono } = await import(join(ROOT, "packages/control-plane/node_modules/hono/dist/index.js"));
+  await put(t, "s1", "n-q1", { repo: "acme/api", issue: "acme/api#7", title: "Which region?", verdict: "SPEC_CONFLICT" });
+  for (const k of [1, 2, 3]) await put(t, "s1", `n-f${k}`, { repo: "acme/tools", task: `start ${k}`, verdict: "FAILED" });
+  await put(t, "s1", "n-e1", { repo: "acme/api", issue: "acme/api#8", title: "Edited", verdict: "VERIFIED", sealed: true });
+  const dir = join(T, `needs-${++n}`);
+  mkdirSync(dir, { recursive: true });
+  const app = new Hono();
+  const ctx = { app, act: app, db: t.db, sqlite: t.db.$client, repoDir: dir, peerIsLoopback: () => true, local: () => true };
+  const now = Date.UTC(2026, 11, 1, 1, 0, 0);
+  const q = needs.needsQueue(ctx, {}, {}, now);
+  eq(Object.values(q.groups).reduce((a: number, b: any) => a + b, 0), q.count, "the groups add up to the count");
+  eq(q.slots.map((s: any) => s.group).filter((g: string, i: number, all: string[]) => all.indexOf(g) === i), ["harm", "questions", "stopped"].filter((g) => q.groups[g] > 0), "groups in the order of the queue");
+  const folded = q.slots.find((s: any) => s.repeats === 3);
+  ok(folded, "three starts that stopped for one cause in one repository are one row");
+  eq(folded.members.length, 3, "and the row lists its members");
+  eq(needs.needsQueue(ctx, {}, { repo: "acme/tools" }, now).count, 3, "a repository filter counts what it keeps");
+  eq(needs.needsQueue(ctx, {}, {}, now + 30 * 86_400_000).groups.old, q.count - q.groups.harm, "after 14 days everything but a harm is in the last group");
+  eq(needs.markable(q.slots.find((s: any) => s.group === "questions").row, now), false, "a question is never marked as seen at once");
+  const ids = folded.members.map((m: any) => m.id);
+  const marked = await send(t, "POST", "/v1/needs/seen", { ids: [...ids, "nope"] });
+  eq([marked.status, marked.json.marked.length, marked.json.skipped.length], [200, 3, 1], "many marked at once");
+  eq(needs.needsQueue(ctx, {}, {}, now).count, q.count - 3, "and no longer counted");
+  eq((await send(t, "DELETE", "/v1/needs/seen", { ids })).json.back.length, 3, "the undo");
+  eq(needs.needsQueue(ctx, {}, {}, now).count, q.count, "puts them back");
+  eq((await send(t, "POST", "/v1/needs/seen", { ids: [] })).status, 400, "no ids is a 400");
+  t.close();
+});
+
+await leg("roles: a viewer does none of the acts, a member answers and decides, an operator also stops and puts back, an admin also publishes and decides a deploy, and a token no person holds never gives a yes", async () => {
+  const dec = await import(join(CP, "server/routes/decisions.ts"));
+  const as = (role: string, userId: string | null) => ({ kind: userId ? "user" : "service", label: `${userId ? "user" : "service"}:x@acme`, orgId: "acme", tokenId: "", userId, role, scopes: [], repos: null, company: null });
+  const allowed = (a: any) => dec.ACTS.filter((act: string) => dec.mayAct(a, act).ok);
+  eq(allowed(null), [...dec.ACTS], "the owner on this machine keeps every act");
+  eq(allowed(as("viewer", "v")), [], "a viewer does none");
+  eq(allowed(as("member", "m")), ["answer", "approve", "see"], "a member");
+  eq(allowed(as("operator", "o")), ["answer", "approve", "stop", "retry", "see"], "an operator");
+  eq(allowed(as("admin", "a")), [...dec.ACTS], "an admin");
+  eq(allowed(as("admin", null)), ["answer", "stop", "retry", "see"], "a token with no person never approves, publishes or decides a deploy");
+  const t = mk();
+  const before = (t.db.$client.query("select count(*) n from actions where kind = 'act.stop'").get() as { n: number }).n;
+  eq(dec.actRefusal(t.db, "stop", "q-1"), null, "the owner is not refused");
+  const { actorStore } = await import(join(CP, "server/actor.ts"));
+  const no = actorStore.run(as("viewer", "v"), () => dec.actRefusal(t.db, "stop", "q-1"));
+  eq([no.status, no.body.code], [403, "role_cannot"], "a viewer is refused");
+  const row = t.db.$client.query("select actor, result, detail from actions where kind = 'act.stop' order by id desc limit 1").get() as { actor: string; result: string; detail: string };
+  eq([row.result, row.actor, row.detail.includes("viewer")], ["refused", "user:x@acme", true], "the refusal is kept with the person and the role");
+  eq((t.db.$client.query("select count(*) n from actions where kind = 'act.stop'").get() as { n: number }).n, before + 1, "only the refusal is written");
+  t.close();
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

@@ -29,7 +29,7 @@ import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { refreshRuns, syncWork, waitingRows, type IndexRow } from "../work_index.ts";
 import { goalInRepo } from "./programs.ts";
-import { actRefusal } from "./decisions.ts";
+import { actRefusal, mayAct } from "./decisions.ts";
 import { probeAllowed } from "./index.ts";
 
 /** question: something only a person can say. approval: a yes. hold: Loki stopped and a person has to look or do something elsewhere. */
@@ -204,7 +204,7 @@ export const mayDistrust = (): boolean => { const a = currentActor(); return !a 
 /** Why this viewer cannot put an item back in the queue or take it out from here; null when they can (auth.ts: work:start, and never an agent's or a service's credential). */
 export const noQueue = (ctx: Pick<RouteCtx, "queue">): string | null => {
   const a = currentActor();
-  if (a && a.kind !== "owner" && (a.kind === "service" || !a.scopes.includes("work:start"))) return "A person who may start work on this Hub puts it back in the queue or takes it out.";
+  if (a && a.kind !== "owner" && (a.kind === "service" || !a.scopes.includes("work:start") || !mayAct(a, "retry").ok)) return "A person who may start work on this Hub puts it back in the queue or takes it out.";
   return ctx.queue ? null : "The queue of this Hub is off, so nothing can be put back from here.";
 };
 
