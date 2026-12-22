@@ -543,7 +543,7 @@ export function keepRunFiles(from: string, to: string): string[] {
   }
   return kept;
 }
-export interface ProofRerun { /** The reviewer's hostile rows this run was given (#689). */ rows?: string; facts?:{ repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string }
+export interface ProofRerun { /** The reviewer's hostile rows this run was given (#689). */ rows?: string; facts?:{ repo: string; base: string }; refused?: string; exit: number | null; seconds: number; proved: number; failed: number; tail: string; script_chars: number; stopped: number; left: number; lines: Record<string, { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string }>; checks?: ProofCheck[]; restored?: string[]; dropped?: string[]; reused?: true; measured_at?: string; /** RUN-SPEED: checks of this run that could not run on this machine (notRunNames), counted in `failed` too; absent when none */ not_run?: number; not_run_names?: string[] }
 /** One run of a proof script by Loki: a new scratch directory, the helper with a token that exists only in this run, an empty directory as the argument,
  *  the user's own database settings blanked, and the ownership cleanup afterwards. `plan` gets the scratch directory and names the script and where it runs
  *  (null: nothing is run). Null when no scratch directory could be made. Never throws. */
@@ -583,6 +583,7 @@ export async function rerunProof(repoDir: string, runDir: string, signal?: Abort
   if (!r) return { exit: null, seconds: 0, proved: 0, failed: 0, tail: "Loki could not create a scratch directory for its own re-run", script_chars: scriptChars, stopped: 0, left: 0, lines: {} };
   const lines = tallyProof(r.results, r.token, repoDir, fns), vals = Object.values(lines); // from the result file when it has lines, else from the output
   const out: ProofRerun = { ...(rows ? { rows } : {}), exit: r.exit, seconds: r.seconds, proved: vals.reduce((a, v) => a + v.proved, 0), failed: vals.reduce((a, v) => a + v.failed, 0), tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-TAIL_CHARS), script_chars: scriptChars, stopped: r.stopped, left: r.left, lines, checks: proofChecks(r.results, r.token, repoDir, fns), ...(restored.length ? { restored } : {}), ...(() => { const f = recordedBase(repoDir, runDir); return f ? { facts: f } : {}; })(), ...(() => { const d = Object.values(lines).flatMap((v) => (v.inert && v.first_inert ? [v.first_inert.slice(0, 160)] : [])).slice(0, 20); return d.length ? { dropped: d } : {}; })() };
+  { const nr = r.timedOut || signal?.aborted ? [] : notRunNames(out.checks ?? [], r.text); if (nr.length) { out.not_run = nr.length; out.not_run_names = [...new Set(nr)]; } } // RUN-SPEED
   if (!r.timedOut && !signal?.aborted) saveRerun(repoDir, runDir, out, proofTestRuns(r.results, r.token, repoDir)); // a run that was cut is no result of this tree
   return out;
 }
@@ -830,6 +831,25 @@ export const ownProofOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^
  *  the last three lines it printed), so a command that greps for one of these messages reads as a start failure too, the safe side. */
 const STEP_START_RE = /command not found|: not found(?:$|\s)|No such file or directory|ENOENT|Cannot find (?:package|module)|MODULE_NOT_FOUND|ModuleNotFoundError|No module named|ImportError|cannot import name|Could not resolve|does not provide an export|is not exported|has no attribute|AttributeError|NameError|ReferenceError|is not defined|is not a (?:function|constructor)|NoSuchMethod|NoSuchField|NoClassDefFound|ClassNotFound|cannot find symbol|undefined (?:reference|method|function|symbol|variable)|undeclared|unresolved (?:import|reference|external)|no member named|does not exist on type|error TS\d+|SyntaxError|unknown (?:sub)?command|unrecognized (?:sub)?command|no such (?:sub)?command|invalid choice|unknown (?:option|flag|argument)|unrecognized (?:option|argument|arguments)|is not a [a-z-]+ command/i;
 export const stepStartFailure = (c: ProofCheck): boolean => !c.ok && (c.exit === 126 || c.exit === 127 || STEP_START_RE.test(c.out ?? ""));
+/** RUN-SPEED: a failed check that could not run on this machine, as opposed to one that ran and failed. Only the shell that runs Loki's own copy of the proof
+ *  script says so: it prints "<the script or the helper>: line N: <name>: command not found" for a step. A command the product or a child shell cannot find
+ *  prints another prefix ("sh: <name>: command not found", "bash: line 1: ...") and is a failure of the product, and exit 127 alone is never used. */
+const OWN_SHELL_NOT_FOUND = /(?:^|[\s/])(?:loki-proof|loki-check)\.sh: line \d+: ([A-Za-z0-9_.+-]+): command not found/;
+export const checkCouldNotRun = (c: ProofCheck): string | null => (c.ok ? null : OWN_SHELL_NOT_FOUND.exec(c.out ?? "")?.[1] ?? null);
+/** The run ended before its first check on the helper's own line that a throwaway database or cache is not installed or did not start. */
+const SERVICE_NOT_STARTED = /^loki_(pg|redis)_start: .*(?:not installed on this machine|did not start)/m;
+/** The names of what Loki's own run could not run: one per failed check that could not run, or the one throwaway service that could not start when no check ran. */
+export function notRunNames(checks: readonly ProofCheck[], output: string): string[] {
+  const named = checks.flatMap((c) => checkCouldNotRun(c) ?? []);
+  if (named.length || checks.length) return named;
+  const m = SERVICE_NOT_STARTED.exec(output);
+  return m ? [m[1] === "pg" ? "PostgreSQL" : "redis-server"] : [];
+}
+/** What the prover is told when Loki's own run of its script could not run some of its checks: put the script right, never what a check asks. */
+export function notRunBrief(r: Pick<ProofRerun, "not_run" | "not_run_names">): string {
+  const names = [...new Set(r.not_run_names ?? [])].join(", ");
+  return `Loki ran your script itself and ${r.not_run === 1 ? "one step" : `${r.not_run} steps`} could not run on this machine: ${names} ${/,/.test(names) ? "were" : "was"} not found, or did not start. A step that could not run is not a pass, and Loki counts it as failed. Make your script find the command itself or start what it needs itself, or make it stop with a clear message that names what is missing. Do not change what any check asks.`;
+}
 /** Whether a step's command names this repository file: a word of the command that is the repo-relative path, an absolute path ending in it, or a
  *  cwd-relative path with at least one directory that the file's path ends with at a "/". Never the bare file name: two test files in different directories
  *  share one (tests/unit/test_utils.py against a step that ran tests/integration/test_utils.py). */
@@ -1219,6 +1239,7 @@ const treeChanged = (repo: string, base: string): boolean | null => { const d = 
  *  maskOutbound before the cut (the rows reach the receipt and the pull request); the counts and the stored lines stay raw. */
 export function ruleStatus(asks: string[], r: ProofRerun | null, base?: ProofBase | null, read?: NamesRead): { line: string; status: "met" | "unmet"; evidence?: string; reason?: string; optional?: true; question?: string; check?: string; exit?: number | null; output?: string }[] {
   const empty = new Set(provesNothing(asks, r, base)), homeless = unplacedProducts(asks, read), first = homeless.length ? asks.findIndex((l) => !LOKI_LINE.test(l) && !optionalAsk(l)) : -1;
+  const unrun = (i: number): string[] => [...new Set((r?.checks ?? []).filter((c) => c.item === String(i + 1)).flatMap((c) => checkCouldNotRun(c) ?? []))];
   return asks.map((line, i) => {
     const e = r?.lines[String(i + 1)], opt = optionalAsk(line) ? { optional: true as const } : {}, counted = e ? e.proved - (e.inert ?? 0) : 0;
     const ev = (): string => `Loki's own run: ${counted} passing check${counted === 1 ? "" : "s"}; first: ${maskOutbound(e!.first_counted ?? e!.first_proved ?? "")}`.slice(0, 300);
@@ -1226,6 +1247,6 @@ export function ruleStatus(asks: string[], r: ProofRerun | null, base?: ProofBas
     if (e && e.proved > 0 && e.failed === 0 && empty.has(i + 1)) return { line, status: "unmet" as const, reason: provesNothingReason(base!, i + 1), ...opt };
     if (e && e.proved > 0 && e.failed === 0 && r?.facts) { const f = outsideFacts(r.facts.repo, r.facts.base, line, asks, read, i === first ? homeless : []), hold = f ? outsideHold({ line, ...f, http: e.http ?? 0 }) : null; if (hold) return treeChanged(r.facts.repo, r.facts.base) === true ? { line, status: "met" as const, evidence: ev(), question: maskOutbound(hold).slice(0, 400), ...opt } : { line, status: "unmet" as const, reason: hold.slice(0, 400), ...opt }; } // OUTSIDE-QUESTION (#770): passing checks on a changed tree are met; the text rule asks the person instead
     if (e && e.proved > 0 && e.failed === 0) return { line, status: "met" as const, evidence: ev(), ...opt };
-    return { line, status: "unmet" as const, reason: (!r ? "there is no proof script for Loki to run" : r.refused ? `Loki did not run the proof script: ${r.refused}` : r.exit === null ? "Loki's own run of the proof did not finish" : e && e.failed > 0 ? `a check failed in Loki's own run: ${maskOutbound(e.first_failed ?? "")}` : "Loki's own run has no passing check for this line").slice(0, 300), ...opt, ...(r && !r.refused && r.exit !== null && e && e.failed > 0 ? ((ff) => { const xm = / \| exit (\d+) \| cmd: /.exec(ff); return { check: maskOutbound(ff.split(/ \| (?:exit \d|wanted |no result after )/)[0] ?? "").slice(0, 200), exit: xm ? Number(xm[1]) : null, output: RERUN_CACHE }; })(e.first_failed ?? "") : {}) }; // FAILED-CHECK FIELDS (#770): the failed step, its exit (a cmd step) and the run-dir file holding its output
+    return { line, status: "unmet" as const, reason: (!r ? "there is no proof script for Loki to run" : r.refused ? `Loki did not run the proof script: ${r.refused}` : r.exit === null ? "Loki's own run of the proof did not finish" : e && e.failed > 0 && unrun(i).length ? `Loki's own run could not start a check of this line: ${unrun(i).join(", ")} was not found on this machine` : e && e.failed > 0 ? `a check failed in Loki's own run: ${maskOutbound(e.first_failed ?? "")}` : !e && r.not_run_names?.length ? `Loki's own run could not start: ${r.not_run_names.join(", ")} is not installed or did not start on this machine` : "Loki's own run has no passing check for this line").slice(0, 300), ...opt, ...(r && !r.refused && r.exit !== null && e && e.failed > 0 ? ((ff) => { const xm = / \| exit (\d+) \| cmd: /.exec(ff); return { check: maskOutbound(ff.split(/ \| (?:exit \d|wanted |no result after )/)[0] ?? "").slice(0, 200), exit: xm ? Number(xm[1]) : null, output: RERUN_CACHE }; })(e.first_failed ?? "") : {}) }; // FAILED-CHECK FIELDS (#770): the failed step, its exit (a cmd step) and the run-dir file holding its output
   });
 }

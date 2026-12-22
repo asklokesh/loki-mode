@@ -3716,6 +3716,21 @@ case "$TWF" in *" pa=script rounds=2 "*" undone=false "*" reruns=3 last=0/0 "*)
     [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ -n "$TWFIX" ] && [ ! -e "$TWDIR/author-saw-proof" ] && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$TWFIX" && grep -qF 'item 1: multiply(2, 3) returns 6' "$TWDIR/prompts/$TWFIX" \
         && ok "THIN-WRAP stub run 9: a failing check gives one author turn (its text names the line, and the proof script is out of its scratch directory), then one prover resume, then a passing run of Loki's copy; no second author turn" || bad "THIN-WRAP stub run 9 sessions: '$TWSESS', fix prompt '$TWFIX'" ;;
     *) bad "THIN-WRAP stub run 9 gave: $TWF (sessions '$TWSESS')" ;; esac
+# Cell 9b (RUN-SPEED): the first change is wrong, and the prover's script calls a command that does not exist for item 1, so Loki's own run could not run that check. The author hears nothing from it
+# (no -impl-pf prompt, no author-fix session), the prover is resumed once with what is missing (its prompt names the command and is the -rn resume), the first proof.rerun event holds not_run 1,
+# and the check is never a pass: the run is not VERIFIED. Plant: drop the not-run test from the T4 line of thinProof (the sessions then read "author prover author-fix prover-resume").
+tw_cfg; echo wrong > "$TWD/cfg/first"; echo fixit > "$TWD/cfg/fix"; tw_script proof.sh 'loki-nosuch-tool calc.ts' 'grep -q "export function multiply" calc.ts'
+tw_engine notrun; TWF="$(tw_facts)"; TWFIX="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf$' | head -1)"; TWRN="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-prv-rn$' | head -1)"
+TWNR="$(python3 -I - "$TWRUN" <<'TWNRPY'
+import json, os, sys
+ev = [json.loads(l) for l in open(os.path.join(sys.argv[1], "events.jsonl"))]
+d = [e["data"] for e in ev if e["type"] == "proof.rerun"]
+print(d[0].get("not_run"), ",".join(d[0].get("not_run_names") or []), len(d) >= 2)
+TWNRPY
+)"
+case "$TWF" in VERIFIED*) bad "THIN-WRAP stub run 9b: a check that could not run left the run VERIFIED: $TWF" ;;
+    *) [ "$TWSESS" = "author prover prover-resume " ] && [ -z "$TWFIX" ] && [ -n "$TWRN" ] && grep -qF 'loki-nosuch-tool' "$TWDIR/prompts/$TWRN" && grep -qF 'Do not change what any check asks' "$TWDIR/prompts/$TWRN" && [ "$TWNR" = "1 loki-nosuch-tool True" ] \
+        && ok "THIN-WRAP stub run 9b: a check that could not run sends nothing to the author, resumes the prover once with the missing command named, is counted in the first proof.rerun event (not_run 1), and the run is not VERIFIED" || bad "THIN-WRAP stub run 9b sessions: '$TWSESS', fix prompt '$TWFIX', resume prompt '$TWRN', event '$TWNR', facts: $TWF" ;; esac
 # Cell 10: the author's one fix turn breaks a check that passed. The turn is undone, fix_turn.undone is true, the finding handed back is still open, and the run is NOT PROVEN held by review open.
 tw_cfg; echo break > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "multiply-docs" calc.ts'
 tw_engine undo LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; TWF="$(tw_facts)"

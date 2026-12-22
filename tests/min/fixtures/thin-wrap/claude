@@ -41,7 +41,7 @@ if [ "$st" = prove ]; then
       [ -f "$cfg/proof.sh" ] && [ -n "${LOKI_SCRATCH:-}" ] && cp "$cfg/proof.sh" "$LOKI_SCRATCH/loki-proof.sh"
       if [ -f "$cfg/prover_edit" ]; then printf '// prover was here\n' >> calc.ts; printf 'made by the prover\n' > prover-made.txt; fi
       tlog prover end ;;
-    *-prv-r) logit prover-resume
+    *-prv-r | *-prv-rn) logit prover-resume # -rn: the resume after Loki's own run could not run a check (RUN-SPEED)
       [ -f "$cfg/proof2.sh" ] && [ -n "${LOKI_SCRATCH:-}" ] && cp "$cfg/proof2.sh" "$LOKI_SCRATCH/loki-proof.sh" ;;
     *) logit prove-other; exec "$real" "$@" ;;
   esac

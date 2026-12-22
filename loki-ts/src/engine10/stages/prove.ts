@@ -524,6 +524,7 @@ export interface ProofAuthorOpts {
   scratch: SessionScratch; pathAppend?: string[]; limitS: number; signal: AbortSignal;
   hasAuthor?: boolean; // an author session exists to repair what the proof finds; false on --seal-existing, which keeps the 11.193.0 brief
   prior?: { opts: SessionRunOptions; session: SessionResult }; // a later round: one resume of this same prover session, never a new one
+  suffix?: string; // the resume's iteration suffix, "-r" unless a second resume of the same session needs its own
 }
 export interface ProofAuthorRun { iterationId: string; ran: boolean; script: boolean; restored: string[]; created: string[]; seconds: number; opts: SessionRunOptions; session: SessionResult }
 /** The paths changed since `pre`, put back: `restored` were edited or deleted (they are there again), `created` were new (they are removed). */
@@ -542,7 +543,7 @@ export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promi
   let opts: SessionRunOptions, session: SessionResult, iterationId: string, ran = true;
   if (o.prior) {
     opts = o.prior.opts;
-    const r = o.signal.aborted ? null : await resumeForProve(ctx, o.prior.opts, o.prior.session, brief, "-r");
+    const r = o.signal.aborted ? null : await resumeForProve(ctx, o.prior.opts, o.prior.session, brief, o.suffix ?? "-r");
     if (r) { iterationId = r.iterationId; session = r.reply; } else { ran = false; iterationId = o.prior.opts.iterationId; session = o.prior.session; }
   } else {
     opts = { stage: "prove", brief, tier: "development", iterationId: `${ctx.runId}-prv`, limitS: o.limitS, signal: o.signal, cwd: ctx.repoDir, ...checkerPin("proof-session", ctx.provider, ctx.model), ...(o.pathAppend?.length ? { pathAppend: o.pathAppend } : {}), sessionEnv: scratchSessionEnv(o.scratch) };
