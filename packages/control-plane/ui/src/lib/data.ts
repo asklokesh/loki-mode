@@ -1,7 +1,7 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { choicesOf, type FilterChoices } from "../components/FilterBar";
-import { getPrState, getRepoIssues, getStartRequest, getWork, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { getNeeds, getPrState, getRepoIssues, getStartRequest, getWork, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type NeedsAnswer, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { repoName, startView, tenancyFrom, type GoalRow, type PrView } from "./model";
 import { hubGet, isRedCheck, type CheckLike } from "./pages";
 
@@ -303,4 +303,36 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
     }
   };
   return { busy, said, act };
+}
+
+/** The one line under a work row: the server's own words only. Odd work says what is odd, running work says its stage in plain words, finished work says what comes next
+ *  (ResultLines.next). Nothing is made up when the server sent nothing. Pure. */
+export function rowLine(i: Pick<WorkItem, "bucket" | "odd" | "lines" | "latest">): string {
+  if (i.odd?.kind === "paused") return "Paused by Loki";
+  if (i.odd?.kind === "edited") return "Record edited, do not merge";
+  if (i.bucket === "running") return i.latest.current_stage ? i.latest.current_stage.replace(/_/g, " ") : "Running";
+  return i.lines?.next ?? "";
+}
+
+/** The Needs you page's reading of GET /v1/needs: loaded again when tick changes or retry is called, a page more on request. A late answer to an older request is dropped. */
+export function useNeeds(tick: unknown): { a: NeedsAnswer | null; error: string | null; loading: boolean; retry: () => void; more: () => void } {
+  const [a, setA] = useState<NeedsAnswer | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [again, setAgain] = useState(0);
+  const turn = useRef(0);
+  useEffect(() => {
+    const my = ++turn.current;
+    setLoading(true);
+    getNeeds().then((x) => { if (my === turn.current) { setA(x); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
+  }, [tick, again]);
+  const retry = useCallback((): void => setAgain((n) => n + 1), []);
+  const more = (): void => {
+    const my = turn.current;
+    setLoading(true);
+    getNeeds(a?.next_cursor ?? null).then((x) => {
+      if (my === turn.current) setA((had) => (had ? { ...x, items: [...had.items, ...x.items.filter((i) => !had.items.some((o) => o.id === i.id))] } : x));
+    }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
+  };
+  return { a, error, loading, retry, more };
 }

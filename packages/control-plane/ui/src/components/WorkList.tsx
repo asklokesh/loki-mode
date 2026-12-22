@@ -7,10 +7,10 @@ import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { goalLine, goalTitle, type GoalRow, type ListView } from "../lib/model";
 import { choicesOf, FilterBar, filterValues, viewSpecs } from "./FilterBar";
 import { useEffect, useRef, useState } from "react";
-import { inFolder, readGoals, useWork, WORK_PAGE, type GoalsState } from "../lib/data";
+import { inFolder, readGoals, rowLine, useWork, WORK_PAGE, type GoalsState } from "../lib/data";
 import { NOT_HERE } from "./Goals";
 import {
-  ago, attemptsText, workHref, builtBy, chipText, hiddenText, holdCause, prWords, tone, workChipClass, untitled, workLabelText, workMoney, workReason, workSub, workTitle, workTone, WORK_FILTERS, type Tone, type WorkFilter,
+  ago, workHref, chipText, hiddenText, safeHttpsHref, tone, workChipClass, workLabelText, workSub, workTitle, workTone, WORK_FILTERS, type Tone, type WorkFilter,
 } from "../lib/model";
 import { Icon, type IconId } from "./Icon";
 
@@ -29,9 +29,14 @@ const EMPTY: Record<ListView, string> = {
   history: "Nothing failed, was stopped or was closed.",
   all: "No work recorded yet. New work starts from the button at the top.",
 };
+/** The pills over the one list, in order; each is a bucket of GET /v1/work and its count is the server's. */
+const PILLS: readonly [Exclude<ListView, "needs">, string][] = [["running", "Running"], ["delivered", "Delivered"], ["history", "History"], ["all", "All"]];
+const pillHref = (k: string, q: Readonly<Record<string, string>>): string => withQuery(k === "all" ? "#work" : `#work/${k}`, q);
 const GOAL_TONE: Record<WorkItem["bucket"], Tone> = { needs: "warn", running: "run", delivered: "idle", history: "idle" };
 
 type Props = {
+  /** The filters in the address, kept when a pill is picked. */
+  query?: Readonly<Record<string, string>>;
   title: string; sub: string; selected: string | null; filter: string | null; onClearFilter: () => void;
   /** The list to show. */
   bucket: ListView;
@@ -85,7 +90,7 @@ export function WorkList(p: Props) {
   const w = useWork({ bucket: p.bucket, repo: fv.repo ?? p.filter, q: sent, include_hidden: hidden, label: f === "all" ? undefined : f, runner: fv.runner, actor: fv.actor, model: fv.model, since: fv.since }, p.tick, want);
   const facets = useRef(w.data?.facets); if (w.data?.facets) facets.current = w.data.facets; // the choices stay while another list loads
   const specs = viewSpecs(choicesOf(facets.current), keys);
-  return <Work {...p} {...{ q, setQ, hidden, setHidden, f, setF, w }} onMore={() => setWant((n) => n + WORK_PAGE)} bar={<details className="ffold"><summary>{Object.keys(fv).length ? `Filters: ${Object.keys(fv).length} set` : "Filters"}</summary><FilterBar specs={specs} values={fv} onChange={setQuery} /></details>} />;
+  return <Work {...p} query={route.query ?? {}} {...{ q, setQ, hidden, setHidden, f, setF, w }} onMore={() => setWant((n) => n + WORK_PAGE)} bar={<details className="ffold"><summary>{Object.keys(fv).length ? `Filters: ${Object.keys(fv).length} set` : "Filters"}</summary><FilterBar specs={specs} values={fv} onChange={setQuery} /></details>} />;
 }
 
 function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { title: string; sub: string; q: string; setQ: (s: string) => void; filter: string | null; onClearFilter: () => void; children?: React.ReactNode }) {
@@ -101,41 +106,25 @@ function Header({ title, sub, q, setQ, filter, onClearFilter, children }: { titl
 }
 
 /** The list as drawn, pure in its props: w is the server's answer. */
-export function Work({ title, sub, selected, selectedWork = null, selectedGoal = null, filter, onClearFilter, bucket, q, setQ, hidden, setHidden, f, setF, w, folders = {}, bar = null, goalsState, onMore }: Props & {
+export function Work({ title, sub, query = {}, selected, selectedWork = null, selectedGoal = null, filter, onClearFilter, bucket, q, setQ, hidden, setHidden, f, setF, w, folders = {}, bar = null, goalsState, onMore }: Props & {
   q: string; setQ: (s: string) => void; hidden: boolean; setHidden: (b: boolean) => void; f: WorkFilter; setF: (f: WorkFilter) => void; w: ReturnType<typeof useWork>; bar?: React.ReactNode; onMore: () => void;
 }) {
-  const [openId, setOpenId] = useState<string | null>(null);
   const items = (w.data?.work ?? []).map((i) => inFolder(i, i.latest.source_id, folders)), goals = w.data?.goals ?? [];
   const total = w.data?.total ?? 0, searching = q.trim() !== "" || f !== "all";
   const line = w.data ? workSub(total, w.data.runs ?? total, searching ? "Nothing found." : sub, goals.length) : w.loading ? "Loading" : sub;
   const key = (s: { source_id: string; run_id: string }): string => `${s.source_id}/${s.run_id}`;
 
   const row = (i: WorkItem) => {
-    const lk = key(i.latest), earlier = i.runs.filter((r) => key(r) !== lk);
-    const open = openId === i.id || earlier.some((r) => key(r) === selected);
-    const t = workTone(i.label), pr = prWords(i.pr), why = workReason(i) ?? (bucket === "needs" ? i.waiting?.why : null) ?? (holdCause(i.label, null) || null);
-    const where = i.issue_ref ?? (i.origin_repo ?? i.folder ? `${i.origin_repo ?? i.folder} · brief` : "brief");
+    const lk = key(i.latest), pr = safeHttpsHref(i.pr?.url), line = rowLine(i);
     return (
       <div key={i.id} className="wg">
         <a className="row" href={workHref(i)} aria-current={selected === lk || (!!selectedWork && (selectedWork === i.change_id || selectedWork === i.id)) ? "true" : undefined} data-run={lk}>
           <span className="ic"><Dot t={dotTone(i.label)} /></span>
           <span className="t">{workTitle(i)}</span>
-          <span className="r"><WorkChip label={i.label} /><small>{workMoney(i.cost_usd_total)}</small></span>
-          <span className="m">
-            {where} · {attemptsText(i.attempts)}{t === "run" && i.latest.current_stage ? ` · ${i.latest.current_stage.replace(/_/g, " ")}` : ""} · {ago(i.latest.started_at)} · {builtBy(i.latest)}
-            {pr ? <> · <span className={`prmark ${i.pr?.state ?? "unknown"}`}>{pr}</span></> : null}{i.ack ? ` · marked as seen by ${i.ack.by}` : ""}{untitled(i) ? ` · ${i.latest.run_id}` : ""}
-          </span>
-          {why ? <span className="m" style={{ gridColumn: "2/-1", whiteSpace: "normal", color: "var(--fg2)", fontSize: 13, marginTop: 4 }}>{why}</span> : null}
+          <span className="r"><WorkChip label={i.label} /></span>
+          {line ? <span className="m" style={{ gridColumn: "2/-1", whiteSpace: "normal" }}>{line}</span> : null}
         </a>
-        {earlier.length > 0 ? <button className="attempts" aria-expanded={open} onClick={() => setOpenId(open ? null : i.id)}>{open ? "Hide" : "Show"} {earlier.length} earlier attempt{earlier.length === 1 ? "" : "s"}</button> : null}
-        {open ? earlier.map((r) => (
-          <a key={key(r)} className="row sub" href={href.run(r.source_id, r.run_id)} aria-current={selected === key(r) ? "true" : undefined} data-run={key(r)}>
-            <span className="ic"><Dot t={dotTone(r.label)} /></span>
-            <span className="t">Attempt from {ago(r.started_at) || "an unknown time"}</span>
-            <span className="r"><WorkChip label={r.label} /><small>{typeof r.cost_usd === "number" ? `$${r.cost_usd.toFixed(2)}` : "unpriced"}</small></span>
-            <span className="m">{r.run_id} · {builtBy(r)}</span>
-          </a>
-        )) : null}
+        {pr ? <a className="rowpr" href={pr} target="_blank" rel="noopener noreferrer">Pull request{i.pr?.state ? ` (${i.pr.state})` : ""}</a> : null}
       </div>
     );
   };
@@ -152,7 +141,9 @@ export function Work({ title, sub, selected, selectedWork = null, selectedGoal =
   return (
     <section className="list" aria-label="Work" aria-busy={w.loading}>
       <Header title={title} sub={line} q={q} setQ={setQ} filter={filter} onClearFilter={onClearFilter}>
-        {bucket === "needs" && items.length + goals.length > 0 ? <a className="partof" href={href.hub("needs")}>Answer them on one page</a> : null}
+        <nav className="pills lchips" aria-label="Which work">
+          {PILLS.map(([k, word]) => <a key={k} className="lchip" href={pillHref(k, query)} aria-current={bucket === k ? "page" : undefined} aria-pressed={bucket === k}>{word}{w.data ? <span className="sub"> {w.data.counts[k]}</span> : null}</a>)}
+        </nav>
         {bar}
         {bucket !== "running" && (items.length > 0 || f !== "all") ? (
           <div className="filters" role="group" aria-label="Filter by label">
