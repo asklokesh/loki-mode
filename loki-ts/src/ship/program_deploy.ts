@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { contractOf, HOME_REPO } from "../knowledge/change_order.ts";
-import type { ProgramComposite, ProgramStep } from "../util/composite_seal.ts";
+import { programHolds, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
 import { commitOf } from "./change.ts";
 import { linesFor, moveTo, placeOf, prepare, rollBack, type MoveEnd, type Place } from "./environments.ts";
 import { actIds, appendShip, newShipId, standings, type Environment } from "./ledger.ts";
@@ -37,6 +37,7 @@ async function readProgram(home: string, a: Ask, env: NodeJS.ProcessEnv): Promis
   const v = await verifyReceipt(file);
   if (v.verdict !== "VERIFIED") return no(`the statement of program ${a.program} is ${v.verdict === "UNSIGNED" ? "not signed" : v.verdict === "TAMPERED" ? "changed after it was signed" : "not checked"}${v.reasons[0] ? `: ${v.reasons[0]}` : ""}`);
   const statement = JSON.parse(readFileSync(file, "utf8")) as ProgramComposite;
+  if (statement.run_id !== a.program && statement.run_id !== `prog-${a.program}`) return no(`the statement kept for program ${a.program} is about another one (${statement.run_id})`); // a good signature on somebody else's order
   walk.statement = statement;
   let rec: { repos?: Record<string, { path?: string }> } = {};
   try { rec = JSON.parse(readFileSync(join(home, ".loki", "milestones", `${a.program}.json`), "utf8")); } catch { rec = {}; }
@@ -61,17 +62,23 @@ function record(home: string, a: Ask, m: ProgramMove, reverse: boolean, env: Nod
   const p = placeOf(home, env);
   const row = (x: ProgramStepMove): { step: string; ship: string | null; end: string } => ({ step: x.step, ship: x.ship_id, end: x.end });
   appendShip(p.recordDir, { id: newShipId(p.now()), kind: "program", at: p.now().toISOString(), target: a.target, environment: a.environment, commit: null, by: a.by,
-    data: { program: a.program, order: m.order, moved: m.moved.map(row), rolled_back: m.rolled_back.map(row), reverse, rehearsal: m.rehearsal, ok: m.ok, ids: actIds(env) } });
+    data: { program: a.program, order: m.order, moved: m.moved.map(row), rolled_back: m.rolled_back.map(row), reverse, rehearsal: m.rehearsal, ok: m.ok, ids: actIds(env, { goal: a.program, work: `program-${a.program}`, run: `prog-${a.program}` }) } });
 }
+
+/** The repository a step changes: its contract step is the same repository. */
+const repoOf = (s: ProgramStep): string => { const r = contractOf(s.name) ?? s.name; return r === "home" ? HOME_REPO : r; };
 
 /** Moves every step to the environment in the order of the statement. The first step that does not end accepted stops the walk, and what moved is taken back in reverse. */
 export async function deployProgram(homeDir: string, a: Ask, env: NodeJS.ProcessEnv = process.env): Promise<ProgramMove> {
   const walk = await readProgram(homeDir, a, env);
   if (!walk.statement) return result(a, walk, { ok: false });
   const steps = walk.statement.steps;
+  if (a.environment === "production") for (const why of programHolds(walk.statement)) walk.refused.push(`production needs a VERIFIED program: ${why}`);
   for (const s of steps) {
     const p = walk.places.get(s.name);
     if (!p) continue;
+    // each build has to be the one that is healthy in the environment before when it moves on, and one place holds one build at a time
+    if (a.environment !== "preview" && steps.some((x) => x !== s && repoOf(x) === repoOf(s))) { walk.refused.push(`${words(s)}: this repository changes in two steps, so past preview move each of them by itself, in the order of the program: loki deploy to ${a.environment} --target ${a.target} --commit ${s.head.slice(0, 12)}`); continue; }
     if (s.label !== "VERIFIED") walk.refused.push(`${words(s)} is not VERIFIED (it is ${s.label}), so it is not deployed`);
     if (!s.head || !commitOf(p.repoDir, s.head)) { walk.refused.push(`${words(s)} has no build to deploy: its head ${s.head ? s.head.slice(0, 12) : "is empty"} is not a commit of its checkout`); continue; }
     const t = p.policy.targets.find((x) => x.name === a.target);
@@ -122,6 +129,8 @@ export async function rollBackProgram(homeDir: string, a: Ask & { reason: string
     if (t.provider === "rehearsal") walk.rehearsal = true;
     const now = standings(linesFor(p.lines, t)).find((x) => x.target === a.target && x.environment === a.environment);
     if (!now?.commit) walk.refused.push(`${words(s)}: nothing Loki put there is in ${a.environment} of ${a.target}`);
+    // the first step of a repository in the reverse order is the build that has to be there now: a later build is not this program's to take back
+    else if (order.find((x) => repoOf(x) === repoOf(s)) === s && now.commit !== s.head) walk.refused.push(`${words(s)}: ${a.environment} of ${a.target} holds ${now.commit.slice(0, 12)}, not this program's build ${s.head.slice(0, 12)}, so it is not taken back`);
   }
   if (order.length === 0 && !walk.refused.length) walk.refused.push("the statement names no repository to take back");
   if (walk.refused.length) return result(a, walk, { ok: false, rolled_back: order.map((s) => stepMove(s, walk, "refused")) });

@@ -9,7 +9,7 @@ import type { HoldClass } from "./holds.ts";
 
 export interface PipelineSpec { workflow: string; ref?: string; repo?: string; watch_s?: number; poll_s?: number }
 export interface DatabaseSpec { provider: string /* a name of DATABASE_ADAPTERS (adapters/index.ts); the open default is postgres */; project?: string; database?: string; role?: string }
-export interface KubernetesSpec { namespace: string; deployment: string; container?: string; image: string /* holds {commit} */; context?: string; rollout_s?: number }
+export interface KubernetesSpec { namespace: string; deployment: string; container?: string; image: string /* holds {commit}; {environment} in any of these is the environment of the move */; context?: string; rollout_s?: number }
 export interface ErrorsSpec { url: string; field: string; window_s?: number; max_new?: number }
 export interface TargetSpec {
   name: string;
@@ -35,7 +35,7 @@ export function productionPolicy(repoDir: string): ProductionPolicy {
   const load = createRequire(ENGINE);
   const { PolicyEngine } = load(ENGINE) as { PolicyEngine: new (dir: string) => { production(): ProductionPolicy | null } };
   const got = new PolicyEngine(repoDir).production() ?? { targets: [], approvers: [], merge_without_review: [], team: null };
-  for (const t of got.targets) if (t.database && !t.database.provider) t.database.provider = "postgres"; // a target that names a database and no provider gets the open default
+  for (const t of got.targets) if (t.database && !t.database.provider) t.database.provider = t.provider === "rehearsal" ? "rehearsal" : "postgres"; // a target that names a database and no provider gets the open default, a rehearsal the stand-in
   return got;
 }
 

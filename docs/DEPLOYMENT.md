@@ -523,12 +523,12 @@ The default deploy target is Kubernetes and the default database is Postgres, bo
 
 | `provider` of a target | What it does |
 |---|---|
-| `kubernetes` | Sets the image of one deployment to the commit's image and waits for the rollout with `kubectl`; a rollback sets the image of the earlier commit. Needs a `kubernetes` block: `namespace`, `deployment`, `image` (with `{commit}` in it) and optionally `container`, `context`, `rollout_s`. A kubeconfig is a secret of step `deploy`. |
+| `kubernetes` | Sets the image of one deployment to the commit's image and waits for the rollout with `kubectl`; a rollback sets the image of the earlier commit. Needs a `kubernetes` block: `namespace`, `deployment`, `image` (with `{commit}` in it) and optionally `container`, `context`, `rollout_s`. A target with more than one environment must hold `{environment}` in its namespace, deployment or context, so a preview never replaces production. A kubeconfig is a secret of step `deploy`. |
 | `pipeline` | Starts a workflow of your own pipeline and watches it. |
 | `cli` | Runs your host's own command line tool in this folder (below). |
 | `rehearsal` | The stand-in: nothing leaves this machine. `rehearsal/faults.json` in the repository record (`fail`, `slow_ms`, `forget`) makes it fail, wait and lose what it kept. |
 
-A target that names a database and no database provider gets `postgres`. Postgres is reached through the secret `POSTGRES_ADMIN_URL` of step `migrations`; the database of an environment, its snapshots and its copies are made with `CREATE DATABASE ... TEMPLATE`. The other database providers are `neon` (hosted) and `rehearsal`. A new provider joins by implementing the two contracts in `loki-ts/src/ship/providers.ts`, is listed in `loki-ts/src/ship/adapters/index.ts`, and is judged by `deployConformance` and `databaseConformance`.
+A target that names a database and no database provider gets `postgres`. Postgres is reached through the secret `POSTGRES_ADMIN_URL` of step `migrations`; the database of an environment, its snapshots and its copies are made with `CREATE DATABASE ... TEMPLATE`. Each database belongs to a login of its own with a new password, and the `DATABASE_URL` the app gets is that login, never the admin address, so one environment cannot read another and row level security holds. Postgres copies a database only while nobody is connected to it: when the app is, the snapshot is refused, the schema change does not start and Loki says so. The other database providers are `neon` (hosted) and `rehearsal`. A new provider joins by implementing the two contracts in `loki-ts/src/ship/providers.ts`, is listed in `loki-ts/src/ship/adapters/index.ts`, and is judged by `deployConformance` and `databaseConformance`.
 
 ### Your host's own tool
 

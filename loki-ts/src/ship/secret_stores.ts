@@ -104,7 +104,8 @@ function commandStore(env: NodeJS.ProcessEnv, standIn: boolean): SecretStore {
     standIn,
     read: (key) => tried<string | null>("command", env, () => {
       const r = run("get", key, "");
-      return r.code === 0 ? { done: r.out === "" ? null : r.out } : r.code === 3 ? { done: null } : { again: r.err };
+      if (r.code === 0 && r.out === "") return { again: "it answered with nothing; exit 3 says a key is not there" }; // read as "not there", the next write would lose what is kept
+      return r.code === 0 ? { done: r.out } : r.code === 3 ? { done: null } : { again: r.err };
     }),
     write: (key, doc) => tried<void>("command", env, () => {
       const r = run("put", key, doc);
@@ -123,7 +124,7 @@ const secretName = (key: string): string => `loki-${createHash("sha256").update(
 function kubernetesStore(env: NodeJS.ProcessEnv, standIn: boolean): SecretStore {
   const ns = env["LOKI_SECRET_NAMESPACE"] || "loki";
   const kubectl = (args: string[], input: string): Called => call(["kubectl", "-n", ns, ...args], input, env);
-  const gone = (r: Called): boolean => /NotFound|not found/i.test(r.err);
+  const gone = (r: Called): boolean => /\(NotFound\)/.test(r.err); // kubectl's own word for it, never a login helper that was "not found"
   return {
     name: "kubernetes",
     standIn,

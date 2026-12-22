@@ -2,7 +2,7 @@
 // "migrations"; a database of an environment is made, copied and dropped with CREATE DATABASE ... TEMPLATE and DROP DATABASE, so a snapshot is a template.
 // The app's own DATABASE_URL goes back through create(). Facts are computed by the database itself, so no row leaves it.
 import { SQL } from "bun";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseFacts, DatabasePlace, DatabaseProvider } from "../providers.ts";
 
 export const POSTGRES_ADMIN_KEY = "POSTGRES_ADMIN_URL";
@@ -26,19 +26,27 @@ export async function postgresFacts(sql: SQL): Promise<DatabaseFacts> {
   return out;
 }
 
-
 const ident = (s: string): string => `"${s.replace(/"/g, '""')}"`;
-const safeName = (s: string): string => s.toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 40);
+const literal = (s: string): string => `'${s.replace(/'/g, "''")}'`;
 const mark = (): string => randomBytes(3).toString("hex");
+/** One name for each target, environment and repository, whatever their length: Postgres cuts a name at 63 letters, and a cut one could be another's. */
+function nameOf(p: DatabasePlace): string {
+  const own = createHash("sha256").update([p.recordDir, p.target.name, p.environment].join("\0")).digest("hex").slice(0, 8);
+  return `loki_${p.target.name.toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 20)}_${p.environment}_${own}`;
+}
 
 function adminOf(p: DatabasePlace): string {
   const url = p.secrets[POSTGRES_ADMIN_KEY];
   if (!url) throw new Error(`no ${POSTGRES_ADMIN_KEY} is stored for ${p.environment}: loki deploy secrets form --target ${p.target.name} --environment ${p.environment} --name ${POSTGRES_ADMIN_KEY} --step migrations --expires 1h`);
   return url;
 }
-function addressOf(admin: string, name: string): string {
+function addressOf(admin: string, name: string, login?: { user: string; password: string }): string {
   const u = new URL(admin);
   u.pathname = `/${name}`;
+  if (login) {
+    u.username = login.user;
+    u.password = login.password;
+  }
   return u.toString();
 }
 async function using<T>(address: string, f: (sql: SQL) => Promise<T>): Promise<T> {
@@ -52,34 +60,69 @@ async function using<T>(address: string, f: (sql: SQL) => Promise<T>): Promise<T
 
 export function postgresDatabase(): DatabaseProvider {
   const admin = <T>(p: DatabasePlace, f: (sql: SQL) => Promise<T>): Promise<T> => using(adminOf(p), f);
-  const made = async (p: DatabasePlace, name: string, template: string | null): Promise<string> => {
+  /** The login a database belongs to, or null when there is no such database. */
+  const ownerOf = async (sql: SQL, name: string): Promise<string | null> => ((await sql.unsafe(`select pg_get_userbyid(datdba) as o from pg_database where datname = ${literal(name)}`)) as { o: string }[])[0]?.o ?? null;
+  /** A copy of `from` that belongs to the same login. Postgres refuses it while somebody is connected to `from`, and that sentence is the answer. */
+  const copied = async (p: DatabasePlace, name: string, from: string): Promise<string> => {
     await admin(p, async (sql) => {
-      await sql.unsafe(`CREATE DATABASE ${ident(name)}${template ? ` TEMPLATE ${ident(template)}` : ""}`);
+      const owner = await ownerOf(sql, from);
+      if (!owner) throw new Error(`there is no database ${from}`);
+      try {
+        await sql.unsafe(`CREATE DATABASE ${ident(name)} OWNER ${ident(owner)} TEMPLATE ${ident(from)}`);
+      } catch (e) {
+        if (!/being accessed by other users/.test((e as Error).message)) throw e;
+        throw new Error(`Postgres copies a database only while nobody is connected to it, and ${from} is in use: stop the app in ${p.environment}, then do this again`);
+      }
+      await sql.unsafe(`REVOKE CONNECT, TEMPORARY ON DATABASE ${ident(name)} FROM PUBLIC`);
     });
     return name;
   };
-  const gone = (p: DatabasePlace, name: string): Promise<void> => admin(p, async (sql) => {
-    await sql.unsafe(`DROP DATABASE IF EXISTS ${ident(name)} WITH (FORCE)`);
-  });
+  const gone = (sql: SQL, name: string): Promise<unknown> => sql.unsafe(`DROP DATABASE IF EXISTS ${ident(name)} WITH (FORCE)`);
   return {
     name: "postgres",
     rehearsal: false,
+    // The app gets a login of its own that owns this one database: never the admin address, which reaches every environment and passes row level security.
     async create(p) {
-      const id = await made(p, safeName(`loki_${p.target.name}_${p.environment}`), null);
-      return { id, secrets: { DATABASE_URL: addressOf(adminOf(p), id) } };
+      const id = nameOf(p);
+      const password = randomBytes(24).toString("hex");
+      await admin(p, async (sql) => {
+        if (await ownerOf(sql, id)) throw new Error(`the server already has a database ${id}, and Loki did not touch it`);
+        const known = ((await sql.unsafe(`select 1 as n from pg_roles where rolname = ${literal(id)}`)) as unknown[]).length > 0;
+        await sql.unsafe(`${known ? "ALTER" : "CREATE"} ROLE ${ident(id)} LOGIN PASSWORD ${literal(password)}`);
+        await sql.unsafe(`GRANT ${ident(id)} TO CURRENT_USER`); // an admin that is not a superuser may then hand it the database and act as it
+        await sql.unsafe(`CREATE DATABASE ${ident(id)} OWNER ${ident(id)}`);
+        await sql.unsafe(`REVOKE CONNECT, TEMPORARY ON DATABASE ${ident(id)} FROM PUBLIC`);
+      });
+      return { id, secrets: { DATABASE_URL: addressOf(adminOf(p), id, { user: id, password }) } };
     },
-    snapshot: (p, id) => made(p, `${id}_snap_${mark()}`, id),
-    copyOf: (p, snapshot) => made(p, `${snapshot}_copy_${mark()}`, snapshot),
-    drop: (p, id) => gone(p, id),
+    snapshot: (p, id) => copied(p, `${id.slice(0, 50)}_s${mark()}`, id),
+    copyOf: (p, snapshot) => copied(p, `${snapshot.slice(0, 50)}_c${mark()}`, snapshot),
+    drop: (p, id) => admin(p, async (sql) => {
+      const owner = await ownerOf(sql, id);
+      await gone(sql, id);
+      if (owner !== id) return; // a snapshot or a copy: the login still has its own database
+      try {
+        await sql.unsafe(`DROP ROLE IF EXISTS ${ident(id)}`);
+      } catch {
+        // a snapshot still belongs to it: the login stays with it
+      }
+    }),
+    // as the owner of the database, so what a schema change makes belongs to the app's login and not to the admin
     run: (p, id, text) => using(addressOf(adminOf(p), id), async (sql) => {
+      const owner = await ownerOf(sql, id);
       await sql.begin(async (tx) => {
+        if (owner) await tx.unsafe(`SET LOCAL ROLE ${ident(owner)}`);
         await tx.unsafe(text);
       });
     }),
     facts: (p, id) => using(addressOf(adminOf(p), id), postgresFacts),
+    // the copy is whole before the database it replaces goes away
     async restore(p, id, snapshot) {
-      await gone(p, id);
-      await made(p, id, snapshot);
+      const next = await copied(p, `${id.slice(0, 50)}_r${mark()}`, snapshot);
+      await admin(p, async (sql) => {
+        await gone(sql, id);
+        await sql.unsafe(`ALTER DATABASE ${ident(next)} RENAME TO ${ident(id)}`);
+      });
     },
   };
 }

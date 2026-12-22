@@ -275,6 +275,7 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
   for (const id of ids) asks[id] = skipped ? { exit: "skipped", tail: "" } : outcomeOf(out, `ask-${id}`);
   return { setup: outcomeOf(out, "setup"), asks, teardown: outcomeOf(out, "teardown"), cut, endpoints, skipped, leftovers };
 }
+const MASK_MAX = 200_000_000;
 /** Every regular file under `roots` written since `since` with each of `values` replaced by [NAME] (ship/secrets.ts maskValues). */
 function maskWritten(roots: string[], since: number, values: Record<string, string>): void {
   if (!Object.keys(values).length) return;
@@ -282,8 +283,15 @@ function maskWritten(roots: string[], since: number, values: Record<string, stri
     let names: string[] = []; try { names = readdirSync(d); } catch { return; }
     for (const n of names) {
       const f = join(d, n); let st; try { st = lstatSync(f); } catch { continue; }
-      if (st.isDirectory()) walk(f);
-      else if (st.isFile() && st.mtimeMs >= since - 1000 && st.size < 20_000_000) { try { const t = readFileSync(f, "utf8"), m = maskValues(t, values); if (m !== t) writeFileSync(f, m); } catch { /* unreadable: left as it is */ } }
+      if (st.isDirectory()) { walk(f); continue; }
+      if (!st.isFile() || st.mtimeMs < since - 1000) continue;
+      try {
+        if (st.size > MASK_MAX) { writeFileSync(f, `[this file was ${st.size} bytes, too large to look through for secret values, so it was not kept]\n`); continue; }
+        const raw = readFileSync(f), binary = raw.subarray(0, 8000).includes(0);
+        if (binary && !Object.values(values).some((v) => raw.includes(v))) continue; // a picture or an archive without a value stays byte for byte
+        const as = binary ? "latin1" as const : "utf8" as const, t = raw.toString(as), m = maskValues(t, values);
+        if (m !== t) writeFileSync(f, m, as);
+      } catch { /* unreadable: left as it is */ }
     }
   };
   for (const r of roots) walk(r);

@@ -438,6 +438,14 @@ done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" -eq "$(wc -w <<< "${RUNNER_LEGS:-restart survivor answered away give stop chat}" | tr -d ' ')" ] || bad "runner: not every leg passed or ran: $(grep -v '^PASS\|^    ' <<< "$res" | tail -3 | tr '\n' ' ')"
 
 
+# ---- What a person says from chat or the terminal (approve a deploy, stop one goal): driver tests/min/fixtures/say.ts, a stand-in Hub and chat ----
+mkdir -p "$T/say" "$T/say-home"
+res="$(HOME="$T/say-home" bun "$ROOT/tests/min/fixtures/say.ts" "$ROOT" "$T/say" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "say: ${l#PASS }" ;; FAIL\ *) bad "say: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "say driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # RELEASE B: the Hub shows what a run without its own acceptance list promised before the build (runs.ts promiseView, from the plan stage event, else the
 # judge event of a cut plan stage: intake-promise before Release A, understand after it), apart from acceptance; and a skipped stage on the strip says why (detail.ts timelineOf, the plan's reason
 # before the Wall's default one). Plants B-P1 to B-P4 are listed in the header.

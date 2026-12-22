@@ -7,6 +7,7 @@ import type { Context } from "hono";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
+import { tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { runCollect } from "../spawn.ts";
 import { originOk } from "./start.ts";
@@ -73,7 +74,18 @@ export function mount(ctx: RouteCtx): void {
         if (!NAME.test(by) || !NAME.test(via)) return refuse(400, { error: "Say who says yes (by) and where it was said (via)." }, "bad by or via", name);
         if (commit && !/^[0-9a-f]{7,40}$/i.test(commit)) return refuse(400, { error: "The commit is 7 to 40 hex characters." }, "bad commit", name);
       }
-      const folder = repositories(ctx.repoDir, repo)[0]?.dir;
+      const caller = currentActor(), named = repositories(ctx.repoDir, repo);
+      if (kind === "yes") {
+        // Only the owner's own credential, which the entry from chat holds, may pass on another person's yes (as routes/decisions.ts does). Anyone else who
+        // signed in says yes as themselves, for a repository of their own organisation; a service says it for nobody.
+        if (caller && caller.kind !== "owner") {
+          if (caller.kind !== "user" || !caller.userId) return refuse(403, { error: "A service cannot say yes for a person.", code: "agent_refused" }, "service credential", name);
+          if (by !== caller.userId) return refuse(403, { error: `You are signed in as ${caller.userId}, so you can say yes only under that name.`, code: "not_you" }, "another person's name", name);
+          for (let i = named.length - 1; i >= 0; i--) if (tenantOf(ctx.db, named[i]!.key.split("/").slice(1).join("/")) !== caller.orgId) named.splice(i, 1);
+        }
+        if (named.length > 1) return refuse(409, { error: `More than one repository here is called ${repo}. Name it in full: ${named.map((r) => r.key).join(" or ")}.`, code: "repo_ambiguous" }, "ambiguous repository", name);
+      }
+      const folder = named[0]?.dir;
       if (!folder) return refuse(404, { error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, "repo not local", name);
       const actor = actorLabel(), who = kind === "yes" ? by : personOf(actor).startsWith("error:") ? userInfo().username : actor;
       const base = [ctx.startBin ?? "loki", "deploy"];

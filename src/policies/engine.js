@@ -724,6 +724,17 @@ function textMapErrors(map, allowed, needed, at) {
   return errors;
 }
 
+// One deployment serves one environment: without {environment} in its address a build moved to preview would replace the one in production.
+const KUBE_NAME = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
+function kubernetesErrors(k, environments, at) {
+  const errors = [];
+  ['namespace', 'deployment', 'container'].forEach(function (f) { if (k[f] !== undefined && !KUBE_NAME.test(String(k[f]).split('{environment}').join('x'))) errors.push(at + '.' + f + ' must be a Kubernetes name (a-z 0-9 - .), and may hold {environment}'); });
+  ['context', 'image'].forEach(function (f) { if (isText(k[f]) && /^-|\s/.test(k[f])) errors.push(at + '.' + f + ' must not start with a dash or hold a space'); });
+  if (isText(k.image) && k.image.indexOf('{commit}') === -1) errors.push(at + '.image must hold {commit}, so each build has an image of its own');
+  if (Array.isArray(environments) && environments.length > 1 && !['namespace', 'deployment', 'context'].some(function (f) { return isText(k[f]) && k[f].indexOf('{environment}') !== -1; })) errors.push(at + ': this target has ' + environments.length + ' environments, so put {environment} in its namespace, deployment or context; otherwise each of them would replace the others');
+  return errors;
+}
+
 function targetErrors(t, at) {
   if (!isMap(t)) return [at + ' must be a map'];
   const errors = unknownKeys(t, TARGET_KEYS, at);
@@ -734,12 +745,13 @@ function targetErrors(t, at) {
   else if (t.provider === 'pipeline') errors.push(at + '.pipeline is required: it names the workflow file of your own pipeline');
   if (t.kubernetes !== undefined) textMapErrors(t.kubernetes, ['namespace', 'deployment', 'container', 'image', 'context', 'rollout_s'], ['namespace', 'deployment', 'image'], at + '.kubernetes').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'kubernetes') errors.push(at + '.kubernetes is required: it names the namespace, the deployment and the image (with {commit} in it)');
+  if (isMap(t.kubernetes)) kubernetesErrors(t.kubernetes, t.environments, at + '.kubernetes').forEach(function (e) { errors.push(e); });
   if (t.url !== undefined) textMapErrors(t.url, ENVIRONMENTS, [], at + '.url').forEach(function (e) { errors.push(e); });
   if (isMap(t.url)) ENVIRONMENTS.forEach(function (e) { if (t.url[e] !== undefined && !/^https?:\/\/[^\s/@]+(\/[^\s]*)?$/.test(t.url[e])) errors.push(at + '.url.' + e + ' must be an http or https address with no user name in it'); });
   if (t.health_path !== undefined && !(isText(t.health_path) && t.health_path[0] === '/')) errors.push(at + '.health_path must start with /');
   if (t.database !== undefined) textMapErrors(t.database, ['provider', 'project', 'database', 'role'], [], at + '.database').forEach(function (e) { errors.push(e); });
   if (isMap(t.database) && t.database.provider !== undefined && ['postgres', 'neon', 'rehearsal'].indexOf(t.database.provider) === -1) errors.push(at + '.database.provider must be postgres, neon or rehearsal');
-  if (isMap(t.database) && (t.database.provider === 'rehearsal') !== (t.provider === 'rehearsal')) errors.push(at + '.database.provider: a rehearsal goes with a rehearsal, and a real provider with a real one');
+  if (isMap(t.database) && t.database.provider !== undefined && (t.database.provider === 'rehearsal') !== (t.provider === 'rehearsal')) errors.push(at + '.database.provider: a rehearsal goes with a rehearsal, and a real provider with a real one');
   if (t.read_only_checks !== undefined && !isTextList(t.read_only_checks)) errors.push(at + '.read_only_checks must be a list of script paths');
   if (t.errors !== undefined) textMapErrors(t.errors, ['url', 'field', 'window_s', 'max_new'], ['url', 'field'], at + '.errors').forEach(function (e) { errors.push(e); });
   return errors;

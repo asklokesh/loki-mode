@@ -86,7 +86,7 @@ const mkRepo = async (name: string, builds: number, p = policy(GOOD), seed = tru
 interface Made { home: string; program: string; repos: Record<string, { dir: string; before: string; heads: string[] }> }
 const step = (name: string, head: string, label = "VERIFIED"): Record<string, unknown> => ({ name, title: name, origin: null, branch: `loki/${name}`, base: null, head, label, owners: [], proofs: [] });
 /** A library (expand, then contract) and two callers, with the program's signed statement: expand, callers, contract. */
-const program = async (o: { label?: string; failCaller?: boolean; sign?: "yes" | "no" | "changed"; noTarget?: boolean } = {}): Promise<Made> => {
+const program = async (o: { label?: string; failCaller?: boolean; sign?: "yes" | "no" | "changed"; noTarget?: boolean; about?: string } = {}): Promise<Made> => {
   const id = `prog-${++n}`;
   const lib = await mkRepo("lib", 2);
   const a = await mkRepo("caller-a", 1);
@@ -96,7 +96,7 @@ const program = async (o: { label?: string; failCaller?: boolean; sign?: "yes" |
   const dir = join(lib.dir, ".loki", "milestones");
   mkdirSync(join(dir, `${id}.composite`), { recursive: true });
   writeFileSync(join(dir, `${id}.json`), JSON.stringify({ repos: { "caller-a": { path: a.dir }, "caller-b": { path: b.dir } } }));
-  const sealed = sealProgramComposite({ run_id: id, goal_sha256: "0".repeat(64), steps, rollback_order: ["home~contract", "caller-b", "caller-a", "."], calls: [], interface_tests: [] });
+  const sealed = sealProgramComposite({ run_id: o.about ?? id, goal_sha256: "0".repeat(64), steps, rollback_order: ["home~contract", "caller-b", "caller-a", "."], calls: [], interface_tests: [] });
   const body = o.sign === "no" ? Object.fromEntries(Object.entries(sealed).filter(([k]) => k !== "verification")) : o.sign === "changed" ? { ...sealed, steps: steps.map((s) => ({ ...s, label: "VERIFIED", head: "f".repeat(40) })) } : sealed;
   writeFileSync(join(dir, `${id}.composite`, "composite.json"), `${JSON.stringify(body, null, 2)}\n`);
   return { home: lib.dir, program: id, repos: { lib, a, b } };
@@ -118,7 +118,7 @@ await leg("P1 stand-in pass: a library and two callers deploy expand, callers, c
   eq([at(m.repos["lib"]!.dir), at(m.repos["a"]!.dir), at(m.repos["b"]!.dir)], [m.repos["lib"]!.heads[1], m.repos["a"]!.heads[0], m.repos["b"]!.heads[0]], "what is on preview");
   const line = ledger.readShip(envs.placeOf(m.home).recordDir).findLast((l: { kind: string }) => l.kind === "program");
   yes(line?.trusted, "the program line is signed");
-  eq([line.target, line.environment, line.commit, line.by, line.data.reverse, line.data.rehearsal, line.data.ids.goal], ["web", "preview", null, "Dana", false, true, "goal-order-1"], "line");
+  eq([line.target, line.environment, line.commit, line.by, line.data.reverse, line.data.rehearsal, line.data.ids.goal, line.data.ids.run], ["web", "preview", null, "Dana", false, true, m.program, `prog-${m.program}`], "line");
   eq(line.data.moved.map((x: { step: string }) => x.step), r.order, "the line names the order");
 });
 
@@ -132,6 +132,20 @@ await leg("P2 stand-in pass: a planted failure at the second step takes the firs
   eq(at(m.repos["b"]!.dir), m.repos["b"]!.before, "the third was never touched");
   const line = ledger.readShip(envs.placeOf(m.home).recordDir).findLast((l: { kind: string }) => l.kind === "program");
   eq([line.data.ok, line.data.moved.length, line.data.rolled_back.length], [false, 4, 1], "one line holds all of it");
+});
+
+await leg("P2b stand-in pass: a signed statement of another program is refused, and a later build is not taken back", async () => {
+  const other = await program({ about: "prog-somebody-else" });
+  const no = await deployProgram(other.home, ask(other));
+  yes(!no.ok && no.refused.join(" ").includes("about another one"), `another program's statement: ${JSON.stringify(no.refused)}`);
+  nothingMoved(other);
+  const m = await program();
+  yes((await deployProgram(m.home, ask(m))).ok, "deployed");
+  const later = commitFile(m.repos["a"]!.dir, "// a later build\n");
+  eq((await envs.moveTo(envs.placeOf(m.repos["a"]!.dir), { target: "web", environment: "preview", commit: later })).end, "accepted", "the later build");
+  const back = await rollBackProgram(m.home, { ...ask(m), reason: "bad" });
+  yes(!back.ok && back.refused.join(" ").includes("so it is not taken back"), `the later build: ${JSON.stringify(back.refused)}`);
+  eq(at(m.repos["a"]!.dir), later, "the later build stays");
 });
 
 await leg("P3 stand-in pass: --rollback walks the reverse order and the line says it is a rollback", async () => {

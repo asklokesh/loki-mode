@@ -121,6 +121,7 @@ export function zoektSearch(dir: string, env: NodeJS.ProcessEnv): TextSearch {
       if (r.error || r.status !== 0) throw new Error(`${SEARCH_INDEX.bin}: ${(r.stderr ?? "").trim().split("\n").at(-1) || "it wrote no index"}`);
     },
     remove(sourceId) {
+      rmSync(join(dir, "zoekt", sourceId), { recursive: true, force: true }); // the folder of its own that a connected checkout had before
       for (const f of existsSync(shards) ? readdirSync(shards).filter((x) => x.startsWith(`${sourceId}_`)) : []) rmSync(join(shards, f), { force: true });
     },
     search(ids, query, limit) {

@@ -29,6 +29,7 @@ import { DECIDE_ANSWER } from "../../../../../loki-ts/src/engine10/events.ts";
 import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked_answer.ts";
 import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.ts";
 import { programRecordPath, programRunIds, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
+import { actIds } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { registeredCheckouts } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";
@@ -322,14 +323,14 @@ export function registerPrograms(ctx: RouteCtx): void {
 
   action("plan", async ({ id, f, body, done }) => {
     const words = body.go === true ? "go" : typeof body.change === "string" ? body.change.trim() : "";
-    const ids = JSON.stringify({ ids: { goal: id, work: `program-${id}`, run: `prog-${id}`, session: null } });
+    const whose = actIds({}, { goal: id, work: `program-${id}`, run: `prog-${id}` }), ids = JSON.stringify({ ids: whose });
     if (!lineChanges(words).length) return done(400, "refused", { error: `Loki did not read a change in that. Write one of: ${PLAN_HOW.join(" | ")}`, code: "not_a_change" }, ids);
     if (built(f.rec as unknown as ProgramRecord)) return done(409, "refused", { error: "The build has started, so a line can no longer be changed before it. Use the message box: the next round reads it.", code: "plan_not_waiting" }, ids);
     const no = unheard(f, id, "answer"); if (no) return done(409, "refused", no, ids);
     const r = await recordProgramAnswer(f.dir, words, "the plan step of the Loki Hub");
     if (typeof r === "string") return done(500, "error", { error: "Your words could not be written in the goal's record, so nothing was sent. Send them again.", code: "write_failed" }, ids);
     status.forget(f.dir);
-    return done(200, "ok", { ok: true, applies: driving(f, id) ? "Read within 5 seconds: a changed line makes Loki plan again and the time starts over, and go builds now." : IDLE("answer") }, JSON.stringify({ ids: { goal: id, work: `program-${id}`, run: `prog-${id}`, session: null }, preview: redactSecrets(words).slice(0, 200) }));
+    return done(200, "ok", { ok: true, applies: driving(f, id) ? "Read within 5 seconds: a changed line makes Loki plan again and the time starts over, and go builds now." : IDLE("answer") }, JSON.stringify({ ids: whose, preview: redactSecrets(words).slice(0, 200) }));
   });
 
   action("answer", async ({ id, f, body, done }) => {

@@ -207,6 +207,7 @@ export class CodeIndex {
   /** Fills the built-in text index for the changed files (all when `changed` is null), and zoekt too when it is here. */
   private textIndex(sourceId: string, dir: string, changed: readonly string[] | null): EngineLine {
     try {
+      if (changed === null) this.zoekt.remove(sourceId); // read whole: nothing of an earlier index stays behind
       this.builtIn.index(sourceId, dir, changed);
     } catch (e) {
       return { part: "Text search", state: "failed", note: (e as Error).message };

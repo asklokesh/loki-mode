@@ -1195,14 +1195,17 @@ export function stopAllPrograms(env: NodeJS.ProcessEnv, d: UnattendedDeps & { go
     if (setProgramFields(p.path, p.rec.spec_sha256, { wanted: "stopped", stop_reason: why })) { n++; if (one) stopDriver(folder, `prog-${one}`, out); } else failed++;
   }
   if (one) {
-    if (!found) { out(`loki control: no open goal ${one} in the registered checkouts, so nothing was stopped.\n`); return 1; }
+    if (!found) { out(`loki control: no open goal ${one} in the registered checkouts, so nothing was stopped on this machine.\n`); return NO_GOAL_HERE; }
     out(`loki control: goal ${one} ${n ? "marked stopped" : left ? "was already stopped or held (left as it was)" : "could not be written"}.\n`);
-    return failed ? 1 : 0;
+    return failed ? 3 : 0;
   }
   out(`loki control: stop marker set (${stopMarkerPath(env)}); ${n} open program${n === 1 ? "" : "s"} marked stopped${left ? `, ${left} already stopped or held (left as they were)` : ""}${failed ? `, ${failed} could not be written` : ""}.\n`);
   out("The unattended helper starts nothing until: loki control unattended resume\n");
   return failed ? 1 : 0;
 }
+
+/** The exit code of a stop for a goal this machine has no open record of. With --fleet the goal may still run at the Hub, and then this is no failure. */
+const NO_GOAL_HERE = 1;
 
 /** SIGTERM to the process that holds this folder's run record, only when the record names this run and its start time still matches (never by name). */
 function stopDriver(folder: string, runId: string, out: (s: string) => void): void {
@@ -1248,6 +1251,8 @@ export async function fleetStop(args: string[], env: NodeJS.ProcessEnv, d: Fleet
   let code = 0;
   if (all) code = await (d.killSwitch ?? ((e: NodeJS.ProcessEnv) => killSwitch(e)))(env);
   if (goal) code = (d.stopGoal ?? stopOneGoal)(env, goal, reason);
+  const here = all || (goal !== undefined && code === 0); // what the sentences below may say was stopped on this machine
+  if (goal && code === NO_GOAL_HERE) code = 0; // it may run at the Hub only
   const url = baseUrl(env), f = d.fetchImpl ?? fetch;
   const path = lift ? `/v1/stop/${encodeURIComponent(lift)}/lift` : "/v1/stop";
   const body = lift ? {} : { scope: all ? "all" : goal ? "goal" : org ? "org" : "run", ...(org || run || goal ? { target: org ?? run ?? goal } : {}), ...(reason ? { reason } : {}) };
@@ -1255,10 +1260,10 @@ export async function fleetStop(args: string[], env: NodeJS.ProcessEnv, d: Fleet
   try {
     const r = await f(`${url}${path}`, { method: "POST", headers: { "content-type": "application/json", ...hubHeaders(env, url) }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) }); // the Hub answers once it has been to every gate and box
     const j = (await r.json().catch(() => ({}))) as { stop?: StopSeen; error?: string };
-    if (!r.ok || !j.stop) { err(`loki control stop: the Hub at ${url} refused (${r.status}): ${j.error ?? "no reason given"}. ${all || goal ? "The local stop was done." : "Nothing was stopped."}\n`); return 1; }
+    if (!r.ok || !j.stop) { err(`loki control stop: the Hub at ${url} refused (${r.status}): ${j.error ?? "no reason given"}. ${here ? "The local stop was done." : "Nothing was stopped."}\n`); return 1; }
     seen = j.stop;
   } catch (e) {
-    err(`loki control stop: the Hub at ${url} could not be reached (${(e as Error).message}). ${all || goal ? "The local stop was done; the Hub's runners and boxes were not told." : "Nothing was stopped."}\n`);
+    err(`loki control stop: the Hub at ${url} could not be reached (${(e as Error).message}). ${here ? "The local stop was done; the Hub's runners and boxes were not told." : "Nothing was stopped."}\n`);
     return 1;
   }
   let local: { gates: number; boxes: number; failed: string[] } | null = null;

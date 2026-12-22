@@ -27,6 +27,7 @@ import { run } from "../util/shell.ts";
 import { saveWorkRecord, workRefOf } from "../util/work_record.ts";
 import { originSlug, testCommand } from "../features/speed/run_group.ts";
 import { EventLog } from "../engine10/events.ts";
+import { actIds } from "../ship/ledger.ts";
 import { applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
 import { inScope, scopesOverlap, workspaceOf, withWorkspaceOrder, type Workspace, type WorkOrder } from "./orders.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
@@ -414,7 +415,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
      *  A number: the driver ends with it. "again": lines changed, so plan again. */
     let rewait = false; // a changed line made the plan again, and the time starts once more
     const planEvent = (type: string, data: Record<string, unknown>): void => { // an event with ids is the span; the log is the goal's own, kept beside its record
-      try { new EventLog(join(jdir, "events.jsonl"), progId).append(type, null, { ...data, ids: { goal: env["LOKI_GOAL_ID"] ?? null, work: env["LOKI_CHANGE_ID"] ?? null, run: progId, session: null } }); } catch { /* the record holds it all */ }
+      try { new EventLog(join(jdir, "events.jsonl"), progId).append(type, null, { ...data, ids: actIds(env, { goal: key, work: `program-${key}`, run: progId }) }); } catch { /* the record holds it all */ }
     };
     const showPlan = async (seen: R.GoalPlan["shown"]): Promise<number | null | "again"> => {
       const rec = p!.rec, plan = rec.plan;

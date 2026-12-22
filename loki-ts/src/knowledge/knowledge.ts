@@ -324,11 +324,8 @@ export class Knowledge {
       const code = allowed.filter((a) => a.source.kind === "code");
       const waiting = unread(this.store);
       const hits = what === "facts" ? [] : what === "text" ? this.textHits(code, q, limit) : this.symbolHits(what, code, q, limit);
-      // a note is built only for a repository that answered or that is waiting for a push to be read
-      const heard = new Set(hits.map((h) => h.source_id));
-      const noted = code.filter((a) => heard.has(a.source.id) || waiting.has(a.source.id));
-      const reports = this.index.reports(noted.map((a) => a.source.id));
-      const notes = shortened(noted.flatMap((a) => this.engineNotes(a.source, what, waiting, reports.get(a.source.id) ?? null)));
+      const reports = this.index.reports(code.map((a) => a.source.id)); // a repository that did not answer is noted too: it may be the one that is not read yet
+      const notes = shortened(code.flatMap((a) => this.engineNotes(a.source, what, waiting, reports.get(a.source.id) ?? null)));
       const names = new Map(allowed.map((a) => [a.source.id, a.source.name]));
       const facts = what === "facts" || what === "text" ? this.factRows(allowed, q.split(/\s+/), limit, o.all === true) : [];
       const answer: Answer = {

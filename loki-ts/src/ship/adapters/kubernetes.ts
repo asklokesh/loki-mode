@@ -11,15 +11,19 @@ async function setImage(r: DeployRequest, going: string): Promise<DeployResult> 
   const no = (note: string, more: Partial<DeployResult> = {}): DeployResult => ({ ok: false, ref: null, url: null, note, ...more });
   const k = r.target.kubernetes;
   if (!k) return no(`target ${r.target.name} names no kubernetes block (namespace, deployment, image) in .loki/policies.json`);
-  const image = k.image.replace(/\{commit\}/g, r.commit);
-  const base = ["kubectl", ...(k.context ? ["--context", k.context] : []), "-n", k.namespace];
+  if (!k.image.includes("{commit}")) return no(`the image of target ${r.target.name} does not hold {commit}, so this build has no image of its own`);
+  const here = (s: string): string => s.replaceAll("{environment}", r.environment);
+  const image = here(k.image).replaceAll("{commit}", r.commit);
+  const deployment = here(k.deployment);
+  const namespace = here(k.namespace);
+  const base = ["kubectl", ...(k.context ? ["--context", here(k.context)] : []), "-n", namespace];
   const seconds = k.rollout_s ?? ROLLOUT_S;
   const run = (argv: string[], timeoutMs: number) => runStep(argv, { cwd: r.repoDir, secrets: r.secrets, timeoutMs, env: r.env });
-  const set = await run([...base, "set", "image", `deployment/${k.deployment}`, `${k.container ?? k.deployment}=${image}`], 60_000);
+  const set = await run([...base, "set", "image", `deployment/${deployment}`, `${k.container ? here(k.container) : deployment}=${image}`], 60_000);
   if (set.code !== 0) return no(`kubectl could not set the image: ${line(set.stderr || set.stdout) || `exit ${set.code}`}`, { exit: set.code });
-  const seen = await run([...base, "rollout", "status", `deployment/${k.deployment}`, `--timeout=${seconds}s`], (seconds + 30) * 1000);
+  const seen = await run([...base, "rollout", "status", `deployment/${deployment}`, `--timeout=${seconds}s`], (seconds + 30) * 1000);
   if (seen.code !== 0) return no(`the image was set and the rollout did not finish: ${line(seen.stderr || seen.stdout) || `exit ${seen.code}`}. What the cluster did is not known`, { exit: seen.code, unsure: true });
-  return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${going} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${k.deployment} rolled out in ${k.namespace}`, exit: 0 };
+  return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${going} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${deployment} rolled out in ${namespace}`, exit: 0 };
 }
 
 export const kubernetesDeploy: DeployProvider = {

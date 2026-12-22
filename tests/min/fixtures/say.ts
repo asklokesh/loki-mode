@@ -88,6 +88,14 @@ const legs: Record<string, () => Promise<void>> = {
     const agent = { kind: "service", label: "agent:r1/s1 for ada", orgId: "", tokenId: "", userId: null, role: "viewer", scopes: ["runs:read"], item: "r1", repos: null, company: null };
     const r = await actorStore.run(agent, () => app.request("/v1/ship/yes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: "acme/calc", target: "web", environment: "production", by: "Ada Lovelace", via: "slack:U1" }) }));
     eq(r.status, 403, "the route refuses an agent credential");
+    // a person who signed in says yes as themselves and for their own organisation; only the owner's credential (the chat entry) passes on another's yes
+    const say = async (actor: Record<string, unknown>, by: string): Promise<[number, string | undefined]> => {
+      const res = await actorStore.run({ ...agent, kind: "user", label: "bo", orgId: "org-b", userId: "bo", role: "member", scopes: ["runs:write"], item: null, ...actor }, () => app.request("/v1/ship/yes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: "acme/calc", target: "web", environment: "production", by, via: "slack:U1" }) }));
+      return [res.status, ((await res.json()) as { code?: string }).code];
+    };
+    eq(await say({}, "Ada Lovelace"), [403, "not_you"], "a member cannot say yes under another name");
+    eq(await say({ kind: "service", userId: null }, "Ada Lovelace"), [403, "agent_refused"], "a service token says yes for nobody");
+    eq(await say({}, "bo"), [404, "repo_not_local"], "a repository that is not theirs reads as not there");
   },
 };
 

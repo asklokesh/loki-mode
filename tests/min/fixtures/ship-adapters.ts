@@ -85,6 +85,20 @@ await leg("T6 kubernetes sets the image and waits for the rollout, with a stand-
   yes(text.includes(`-n shop set image deployment/web web=registry.example.test/web:${"a".repeat(40)}`) && text.includes("-n shop rollout status deployment/web"), text);
   const back = await adapters.DEPLOY_ADAPTERS.kubernetes.rollback(request(fresh(), { target: k, env, commit: "b".repeat(40) }));
   yes(back.ok && readFileSync(log, "utf8").includes(`web:${"b".repeat(40)}`), "rollback sets the earlier image");
+  const each = { ...k, environments: ["preview", "production"], kubernetes: { ...k.kubernetes, namespace: "shop-{environment}" } };
+  yes((await adapters.DEPLOY_ADAPTERS.kubernetes.deploy(request(fresh(), { target: each, env }))).note.includes("shop-staging"), "{environment} is filled in");
+  // the policy refuses a target whose environments would all roll the same deployment, and one whose builds share an image
+  const { policyRefusal } = await import(src("ship/targets.ts"));
+  const held = (t: unknown): string | null => {
+    const dir = fresh();
+    mkdirSync(join(dir, ".loki"), { recursive: true });
+    writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [t] } }));
+    return policyRefusal(dir, { target: "web", environment: "preview", commit: "a".repeat(40) });
+  };
+  yes(held(k)?.includes("{environment}"), `one deployment for three environments: ${held(k)}`);
+  yes(held({ ...each, kubernetes: { ...each.kubernetes, image: "registry.example.test/web:latest" } })?.includes("{commit}"), "an image without {commit}");
+  yes(held({ ...each, kubernetes: { ...each.kubernetes, context: "--server=x" } })?.includes("dash"), "a context that is an option");
+  eq(held(each), null, "a target with {environment} is taken");
   const none = await adapters.DEPLOY_ADAPTERS.kubernetes.deploy(request(fresh(), { env }));
   yes(!none.ok && none.note.includes("kubernetes block"), "a target with no kubernetes block is refused in a sentence");
 });
