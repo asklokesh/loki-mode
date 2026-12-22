@@ -94,7 +94,7 @@ export async function runNetworkReport(args: string[]): Promise<number> {
   const run = at.id, sums = eventsOf(join(at.dir, "events.jsonl")).filter((e) => e.type === "network.summary"), last = sums[sums.length - 1]?.data;
   const log = readOutside(repoDir, run), sum = networkSummary(log.lines);
   const proxy = sums.some((e) => e.data["source"] === "proxy");
-  const vouched = !!last && log.head === last["log_sha256"];
+  const vouched = !!last && (log.head ?? ZERO) === last["log_sha256"]; // a run whose sessions left nothing to log has no file, and its summary vouches for the empty chain
   const intact = log.intact && (last ? vouched : log.lines.length === 0);
   const source = proxy ? "proxy" : "none";
   if (json) { console.log(JSON.stringify({ run, source, intact, ...sum }, null, 2)); return intact ? 0 : 1; }
@@ -104,7 +104,7 @@ export async function runNetworkReport(args: string[]): Promise<number> {
     console.log(`Hosts reached: ${sum.reached.length ? sum.reached.map((h) => `${h.host} x${h.count} (${h.bytes} bytes)`).join(", ") : "none"}`);
     console.log(`Hosts refused: ${sum.refused.length ? sum.refused.map((h) => `${h.host} x${h.count}`).join(", ") : "none"}`);
   }
-  console.log(`Commands run: ${sum.commands}. Denied by Loki: ${sum.denied}.`);
-  console.log(!last && log.lines.length === 0 ? "Log: nothing to check." : intact ? "Log intact: it matches the last network.summary in the event log." : "Log NOT intact: the outside log was edited, cut, or does not match the event log.");
+  console.log(`Commands on the log: ${sum.commands} (only the longest of each session). Denied by Loki: ${sum.denied}.`);
+  console.log(log.lines.length === 0 && intact ? "Log: nothing was logged, and the event log says the same." : intact ? "Log intact: it matches the last network.summary in the event log." : "Log NOT intact: the outside log was edited, cut, or does not match the event log.");
   return intact ? 0 : 1;
 }
