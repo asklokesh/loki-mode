@@ -126,13 +126,16 @@ export async function runLines(at: ProofAt | null, live: string | null, logs: st
       say("not_run", "it writes, so it is not run on the live app");
       continue;
     }
-    const door = readOnlyDoor(live);
+    let door: ReturnType<typeof readOnlyDoor> | null = null;
     try {
+      door = readOnlyDoor(live);
       const r = await rerunLine(at.runDir, l, door.url, { dir: logs });
       if (door.refused()) say("not_run", "it tried to write and was refused, so it says nothing about the live app");
       else say(r.state, r.reason);
+    } catch (e) { // the build is out there already: its record must still be written
+      say("not_runnable", (e as Error).message);
     } finally {
-      door.close();
+      door?.close();
     }
   }
   const ran = lines.filter((l) => l.state !== "not_run");

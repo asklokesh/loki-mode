@@ -4,16 +4,17 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { appProbe, stopApp } from "../util/app_probe.ts";
 import { lokiDir } from "../util/paths.ts";
 import { readPromise } from "../util/intent_card.ts";
 import { roleModel } from "../util/claude_model.ts";
 import { consultCallFor } from "../features/opus_consult.ts";
 import { APP_PROOF_DIR, proofText, proveLines, readRecord, recordNotStarted, recordProblem, rerunLive, type AppProof, type ProveOptions } from "../features/app_proof.ts";
-import { databaseHostsOf, safetyCheck, safetyText, type SafetyFinding, type SafetyResult } from "../features/app_safety.ts";
-import { acceptFinding, asAccepted, personOf, sessionProblem } from "../ship/ledger.ts";
+import { databaseHostsOf, findingId, safetyCheck, safetyText, type SafetyFinding, type SafetyResult } from "../features/app_safety.ts";
+import { acceptancesOf, acceptFinding, asAccepted, personOf, sessionProblem } from "../ship/ledger.ts";
 import { redactSecrets } from "../util/redact.ts";
+import { shellWord } from "../util/shell.ts";
 import { allRunDirs } from "../util/repo_record.ts";
 
 export const APP_PROOF_HELP = `loki app-proof - show that an app does what its acceptance lines say, by using the running app
@@ -35,6 +36,7 @@ safety   The fixed list run before any preview is published: a secret in what th
 accept   A named person takes one finding of the safety list on purpose, for this app and with a reason: a route that is meant to be public, a database with
          no row level rules, or a check that could not find out. The safety list prints the name of each finding. The yes is signed, is shown on the
          statement of a preview and on the proof page, and lapses when the route or the file it is about changes. An agent session cannot give it.
+         With --dir or --url the list is read anew; without, the newest reading kept here is used. --withdraw needs no running app.
 rerun    Runs the kept scripts again against a live link. A line that held locally and not there is "not shown on the live link" and holds the label.
 show     Prints the record of a run.
 
@@ -70,20 +72,22 @@ export async function startFresh(repoDir: string, head: string, runDir: string, 
   return { url: ok ? probe.url : null, command, result, database, dir, stop: () => stopApp(dir, { ownProject }) };
 }
 
-/** A finding by its name: from a new reading when an address was given, else from the newest reading kept here (a preview that was stopped, or the app proof of a
- *  run), else from a new reading of the folder. */
-async function findingNamed(dir: string, id: string, fresh: () => Promise<SafetyResult>, given: boolean): Promise<SafetyFinding | null> {
-  const named = (r: SafetyResult | null | undefined): SafetyFinding | undefined => r?.findings.find((f) => f.id === id);
-  if (!given) {
+/** The findings with this name in the first reading that has one: more than one when the same file was read in two folders and differs. A new reading comes first when
+ *  the person named a folder or an address, as the safety command prints it; else the newest reading kept here (a preview that was stopped, or a run's app proof). */
+async function findingsNamed(dir: string, id: string, fresh: () => Promise<SafetyResult>, given: boolean): Promise<SafetyFinding[]> {
+  const named = (r: SafetyResult | null | undefined): SafetyFinding[] => (r?.findings ?? []).filter((f, i, all) => f.id === id && findingId(f) === id && all.findIndex((x) => x.id === id && x.of === f.of) === i);
+  const kept = async (): Promise<SafetyFinding[]> => {
     const { listPreviews } = await import("../ship/preview.ts");
-    const kept = [
-      ...listPreviews(dir).map(({ state }) => ({ at: state.created_at, safety: state.safety })),
-      ...allRunDirs(dir).flatMap((d) => { const p = readRecord(d); return p ? [{ at: p.made_at, safety: p.safety }] : []; }),
+    const readings = [
+      ...listPreviews(dir).filter((p) => p.signed).map(({ state }) => ({ at: state.created_at, safety: state.safety })),
+      ...allRunDirs(dir).flatMap((d) => { const p = readRecord(d); return p && recordProblem(d, basename(d), p) === null ? [{ at: p.made_at, safety: p.safety }] : []; }),
     ].sort((a, b) => b.at.localeCompare(a.at));
-    const hit = kept.map((k) => named(k.safety)).find((f) => f !== undefined);
-    if (hit) return hit;
-  }
-  return named(await fresh()) ?? null;
+    return readings.map((k) => named(k.safety)).find((f) => f.length > 0) ?? [];
+  };
+  const read = async (): Promise<SafetyFinding[]> => named(await fresh());
+  const first = given ? await read() : await kept();
+  if (first.length) return first;
+  return given ? kept() : read();
 }
 async function runAccept(ids: readonly string[], opt: Record<string, string>, withdraw: boolean, cwd: string, out: (s: string) => void, err: (s: string) => void): Promise<number> {
   const session = sessionProblem();
@@ -96,16 +100,24 @@ async function runAccept(ids: readonly string[], opt: Record<string, string>, wi
   let read: Promise<SafetyResult> | null = null;
   const fresh = (): Promise<SafetyResult> => (read ??= safetyCheck({ dir, url: opt["--url"] ?? null }));
   const found: SafetyFinding[] = [];
+  const said = withdraw ? acceptancesOf(dir) : [];
   for (const id of ids) {
-    const f = await findingNamed(dir, id, fresh, opt["--url"] !== undefined);
-    if (!f) { err(`loki app-proof accept: no reading of ${dir} has a finding named ${id}, so nothing was accepted. Read the list again with: loki app-proof safety --url <the running app>, and give the same --url here\n`); return 1; }
-    if (!f.of) { err(`loki app-proof accept: this reading cannot tell when ${f.where} changes, so nothing was accepted. Read the list again first: loki app-proof safety\n`); return 1; }
-    found.push(f);
+    if (withdraw) { // the record says what was accepted: the app need not run, and the finding may be gone
+      const yes = said.findLast((x) => x.id === id);
+      if (!yes) { err(`loki app-proof accept: nobody accepted a finding named ${id} for the app in ${dir}, so there is nothing to take back\n`); return 1; }
+      found.push(yes.finding);
+      continue;
+    }
+    const named = await findingsNamed(dir, id, fresh, opt["--url"] !== undefined || opt["--dir"] !== undefined);
+    if (!named.length) { err(`loki app-proof accept: no reading of ${dir} has a finding named ${id}, so nothing was accepted. Read the list again with: loki app-proof safety --url <the running app>, and give the same --url here\n`); return 1; }
+    const loose = named.find((f) => !f.of);
+    if (loose) { err(`loki app-proof accept: this reading cannot tell when ${loose.where} changes, so nothing was accepted. Read the list again first: loki app-proof safety\n`); return 1; }
+    found.push(...named);
   }
   try {
     for (const f of found) {
       acceptFinding(dir, f, { by, reason, withdraw });
-      out(withdraw ? `Taken back by ${by}: ${f.plain}. It counts again.\n` : `Accepted by ${by}: ${f.plain}.\n  Reason: ${reason}\n  It holds for this app until ${f.where} changes. Take it back with: loki app-proof accept ${f.id} --withdraw --by "${by}"\n`);
+      out(withdraw ? `Taken back by ${by}: ${f.plain}. It counts again.\n` : `Accepted by ${by}: ${f.plain}.\n  Reason: ${reason}\n  It holds for this app until ${f.where} changes. Take it back with: loki app-proof accept ${f.id} --withdraw --by "${by}"${opt["--dir"] ? ` --dir ${shellWord(opt["--dir"])}` : ""}\n`);
     }
   } catch (e) {
     err(`loki app-proof accept: ${(e as Error).message}\n`);
@@ -131,7 +143,7 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
   const cwd = d.cwd ?? process.cwd(), lokiRoot = lokiDir(), runs = join(lokiRoot, "runs");
   if (sub === "safety") {
     const dir = resolve(cwd, pos[0] ?? "."), r = asAccepted(dir, await safetyCheck({ dir, url: opt["--url"] ?? null }));
-    for (const l of safetyText(r, `${pos[0] ? ` --dir ${pos[0]}` : ""}${opt["--url"] ? ` --url ${opt["--url"]}` : ""}`)) out(`${l}\n`);
+    for (const l of safetyText(r, ` --dir ${shellWord(pos[0] ?? ".")}${opt["--url"] ? ` --url ${shellWord(opt["--url"])}` : ""}`)) out(`${l}\n`);
     return r.ok ? 0 : 1;
   }
   if (sub === "accept") return runAccept(pos, opt, flags.has("--withdraw"), cwd, out, err);

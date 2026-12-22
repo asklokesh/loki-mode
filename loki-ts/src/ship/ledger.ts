@@ -128,24 +128,26 @@ const appOf = (dir: string): string => {
   const r = safeGitSpawn(dir, ["rev-parse", "--show-prefix"], { encoding: "utf8" });
   return r.status === 0 ? r.stdout.trim().replace(/\/$/, "") : "";
 };
-/** The safety result as the people of this machine left it: each finding of this app that a named person accepted says so. Reads only, and never throws. */
-export function asAccepted(dir: string, r: SafetyResult, env: NodeJS.ProcessEnv = process.env): SafetyResult {
-  let list: Acceptance[] = [];
+/** Every yes to a safety finding of this app that was not taken back, each with the finding it was said to. Reads only, and never throws. */
+export function acceptancesOf(dir: string, env: NodeJS.ProcessEnv = process.env): (Acceptance & { finding: SafetyFinding })[] {
+  let list: (Acceptance & { finding: SafetyFinding })[] = [];
   try {
     const app = appOf(dir);
     for (const l of readShip(recordDirOf(repoId(dir), env))) {
-      const d = l.data as { app?: unknown; finding?: { id?: unknown; of?: unknown }; reason?: unknown; withdrawn?: unknown };
+      const d = l.data as { app?: unknown; finding?: SafetyFinding; reason?: unknown; withdrawn?: unknown };
       if (l.kind !== "accept" || !l.trusted || l.by === null || !d.finding || d.app !== app) continue;
       const id = String(d.finding.id);
       const of = String(d.finding.of);
       list = list.filter((x) => x.id !== id || (d.withdrawn !== true && x.of !== of)); // the last word counts, and one that takes it back ends every yes to it
-      if (d.withdrawn !== true) list.push({ id, of, by: l.by, at: l.at, reason: String(d.reason) });
+      if (d.withdrawn !== true) list.push({ id, of, by: l.by, at: l.at, reason: String(d.reason), finding: d.finding });
     }
   } catch {
     // no record of this repository: nobody accepted anything
   }
-  return withAccepted(r, list);
+  return list;
 }
+/** The safety result as the people of this machine left it: each finding of this app that a named person accepted says so. */
+export const asAccepted = (dir: string, r: SafetyResult, env: NodeJS.ProcessEnv = process.env): SafetyResult => withAccepted(r, acceptancesOf(dir, env));
 /** Signs a named person's yes to one finding of the app in `dir`, or takes it back. The caller checked that a person asks (sessionProblem) and who it is (personOf). */
 export function acceptFinding(dir: string, f: SafetyFinding, a: { by: string; reason: string; withdraw: boolean }, env: NodeJS.ProcessEnv = process.env): void {
   const now = new Date();

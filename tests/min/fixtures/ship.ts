@@ -866,6 +866,15 @@ await leg("D8 a redirect the live app makes to its own address stays behind the 
   void moved.stop(true);
 });
 
+await leg("D9 a line that cannot be started after the deploy is recorded as that, and the deploy still gets its record", async () => {
+  const dir = mkRepo();
+  const id = seal(dir);
+  prove(dir, id, [{ line: "The page greets a visitor", routes: ["GET /hello"], script: READS_PAGE }]);
+  put(dir, { "not-a-folder": "x" });
+  const r = await after.runLines({ runDir: join(dir, ".loki", "runs", id), head: JSON.parse(readFileSync(join(dir, ".loki", "runs", id, "receipt.json"), "utf8")).head_sha }, "http://127.0.0.1:9", join(dir, "not-a-folder", "logs"));
+  eq([r.lines.map((l: { state: string }) => l.state), after.failedLines(r).length], [["not_runnable"], 1], JSON.stringify(r));
+});
+
 // ---------- P: the company's pipeline (#1013) ----------
 const piped = target({ provider: "pipeline", pipeline: { workflow: "deploy.yml", repo: "acme/shop", watch_s: 1, poll_s: 1 } });
 await leg("P1 production starts and watches the company's workflow with a short-lived token given to that step only", async () => {

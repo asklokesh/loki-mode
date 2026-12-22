@@ -192,9 +192,10 @@ async function openRoutes(o: SafetyOptions): Promise<Part> {
   if (!o.url) return { findings: [{ check: "open_route", where: "the running app", plain: "the app's address was not given, so it is not known whether any route hands out data to a visitor who has not signed in", of: madeOf(o.dir, app()) }], note: "no running app address given", ran: false };
   const named = (o.routes ?? []).flatMap((r) => { const m = /^\s*(?:GET\s+)?(\/\S*)\s*$/i.exec(r); return m ? [m[1]!.split("?")[0]!] : []; });
   const f = o.fetchFn ?? fetch, findings: RawFinding[] = [], base = o.url;
-  const blind = (plain: string): Part => ({ findings: [...findings, { check: "open_route", where: "the running app", plain, of: madeOf(o.dir, app()) }], note: plain, ran: false });
+  const blind = (plain: string, where = "the running app"): Part => ({ findings: [...findings, { check: "open_route", where, plain, of: madeOf(o.dir, app()) }], note: plain, ran: false });
   if (src.server.length && src.paths.size === 0 && named.length === 0) return blind("this app has a server but no route could be read from its source, so it is not known whether any route hands out data to a visitor who has not signed in");
-  let asked = 0, answered = 0, silent = 0;
+  let asked = 0, answered = 0;
+  const silent: string[] = [];
   for (const p of [...new Set([...src.paths.keys(), ...named])].sort()) {
     if (PUBLIC_PATH.test(p)) continue;
     for (const prefix of ["", ...src.mounts]) { // a route written on a router answers under the part the router is mounted at
@@ -209,10 +210,10 @@ async function openRoutes(o: SafetyOptions): Promise<Part> {
           const files = src.paths.get(p);
           findings.push({ check: "open_route", where: `GET ${at}`, plain: `GET ${at} returns data to a visitor who has not signed in`, of: madeOf(o.dir, files ? withImports(o.dir, files) : app()) });
         }
-      } catch { silent++; }
+      } catch { silent.push(`GET ${at}`); }
     }
   }
-  if (silent > 0) return blind(answered === 0 ? `the app did not answer at ${base}, so it is not known whether any route hands out data to a visitor who has not signed in` : `${silent} of ${asked} routes did not answer, so it is not known whether they hand out data to a visitor who has not signed in`);
+  if (silent.length > 0) return answered === 0 ? blind(`the app did not answer at ${base}, so it is not known whether any route hands out data to a visitor who has not signed in`) : blind(`${silent.length} of ${asked} routes did not answer (${silent.join(", ")}), so it is not known whether they hand out data to a visitor who has not signed in`, silent.join(", ")); // which ones: a yes to one route that is silent is none to another
   if (asked === 0) { try { await f(base, { signal: AbortSignal.timeout(8000) }); } catch { return blind(`the app did not answer at ${base}, so it is not known whether any route hands out data to a visitor who has not signed in`); } }
   return { findings, note: `asked ${asked} route${asked === 1 ? "" : "s"} with no sign-in`, ran: true };
 }

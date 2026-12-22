@@ -37,6 +37,8 @@ loki app-proof accept 1a2b3c4d --by Dana --reason "the price list is public"
 loki app-proof accept 1a2b3c4d --by Dana --withdraw     # take it back
 ```
 
+The name is looked up in the newest reading kept here (a preview that was stopped, or a run's app proof). With `--dir` or `--url`, as the command `loki app-proof safety` prints it, the list is read anew first. Taking a yes back needs no reading and no running app.
+
 Several names on one line are several findings, each accepted and recorded by itself. A finding that means a check could not find out is accepted the same way.
 
 The yes is a signed line in the ship record of the repository on this machine (`loki deploy history` lists it). It is shown on the statement of the preview, in `loki app-proof show`, and on the proof page. The page says what was accepted, why and when, not by whom.
