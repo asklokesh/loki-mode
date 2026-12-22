@@ -121,7 +121,6 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
   const primary = phase === "listing" ? "Listing" : phase === "adding" ? "Adding" : fresh && phase !== "done" && left > 0 ? (tight ? `Go on and add ${left}` : phase === "stopped" ? `Continue adding ${left}` : `Add ${left}`) : "List them";
   return (
     <form className="lk-sect" onSubmit={submit}>
-      <h2>Add many</h2>
       <TextField label="A folder that holds your checkouts, or the address of your organisation on your code host" value={place} onChange={(e) => setPlace(e.target.value)} placeholder="https://github.com/acme" autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={phase === "adding"} />
       {news.filter((n) => n.new_rows.length > 0).map((n) => (
         <Note key={n.place} tone="ok" icon="plus">{n.new_rows.length === 1 ? "1 new repository" : `${n.new_rows.length} new repositories`} at {n.place}. <Button small disabled={busy} onClick={() => { setPlace(n.place); void list(n.place, []); }}>Add them</Button></Note>

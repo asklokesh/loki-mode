@@ -87,7 +87,7 @@ const compare = (a: RepoCount, b: RepoCount, key: SortKey): number => {
 /** loading, error and onRetry are the read of the repository list; until App passes them the list is taken as read. */
 export function Repos({ repos, tick, onHandIn, loading = false, error = null, onRetry = () => undefined }: { repos: string[]; tick: number; onHandIn: (repo: string) => void; loading?: boolean; error?: string | null; onRetry?: () => void }) {
   const [work, setWork] = useState<WorkItem[] | null>(null), [caps, setCaps] = useState<WorkCaps | null>(null), [err, setErr] = useState<string | null>(null);
-  const [added, setAdded] = useState<string[]>([]), [dlg, setDlg] = useState(false), [q, setQ] = useState(""), [again, setAgain] = useState(0);
+  const [added, setAdded] = useState<string[]>([]), [dlg, setDlg] = useState(false), [many, setMany] = useState(false), [q, setQ] = useState(""), [again, setAgain] = useState(0);
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" } | null>(null);
   useEffect(() => {
     let live = true;
@@ -111,7 +111,7 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
     { key: "running", label: "Running", w: 96, num: true, sortable: true, from: 1280, cell: (r) => r.running },
     { key: "merged30", label: "Merged (30 d)", w: 128, num: true, sortable: true, from: 1280, cell: (r) => r.merged30 },
     { key: "all", label: "All work", w: 96, num: true, sortable: true, from: 1400, cell: (r) => r.all },
-    { key: "spent30", label: "Spent (30 d)", w: 128, num: true, sortable: true, from: 1280, cell: (r) => <Money usd={r.spent30} missing="not measured" /> },
+    { key: "spent30", label: "Spent (30 d)", w: 128, num: true, sortable: true, from: 1280, cell: (r) => (r.all === 0 ? "" : <Money usd={r.spent30} missing="not measured" />) },
     { key: "last", label: "Last work", w: 112, sortable: true, cell: (r) => <Time at={r.last} /> },
     { key: "act", label: "", w: 80, num: true, cell: (r) => <span className="lk-late"><Button small onClick={() => onHandIn(r.repo)} aria-label={`Start work in ${r.repo}`}>Start</Button></span> },
   ];
@@ -122,7 +122,7 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
     <>
       {repoTabs("repos", rows.length || undefined)}
       <>
-          <FilterBar filters={[]} search={{ value: q, onChange: setQ, placeholder: "Search in list" }} right={add} />
+          <FilterBar filters={[]} search={{ value: q, onChange: setQ, placeholder: "Search in list" }} right={<><Button onClick={() => setMany(true)}>Add many</Button>{add}</>} />
           <div className="lk-scroll" tabIndex={0} aria-label="List of repositories">
             <DataTable label="Repositories" columns={cols} rows={rows} rowId={(r) => r.repo} sort={sort ?? { key: "waiting", dir: "desc" }} onSort={onSort} hrefOf={(r) => href.repo(r.repo)}
               loading={(waiting || loading) && rows.length === 0 && !failed}
@@ -131,7 +131,7 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
               summary={(r) => ({ icon: "repo", title: r.repo, facts: `${r.waiting} waiting · ${r.all} work · ${r.last ? "last work " : "no work yet"}${r.last ? new Date(r.last).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""}`, href: href.repo(r.repo) })} />
           </div>
       </>
-      <ReposAddMany caps={caps} onAdded={() => window.dispatchEvent(new Event("loki-hub-changed"))} />
+      {many ? <Dialog title="Add many repositories" onClose={() => setMany(false)}><ReposAddMany caps={caps} onAdded={() => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }} /></Dialog> : null}
       {dlg ? <AddDialog caps={caps} onClose={() => setDlg(false)} onAdded={(r) => setAdded((o) => [r, ...o.filter((x) => x !== r)])} /> : null}
     </>
   );

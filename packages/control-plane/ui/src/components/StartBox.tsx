@@ -162,7 +162,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         </div>
       ) : null}
       <div className="lk-sect">
-        <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>
+        {wide ? null : <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>}
         {newApp && words && !wide ? <TextField label="Folder name" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
         <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={(v) => { setGoal(v); if (v) setWide(false); }} />
         <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</p>
@@ -171,7 +171,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         {wide ? <TextField label="Text to look for (optional)" help="Empty: Loki works it out from what you wrote." value={sign} onChange={(e) => setSign(e.target.value)} placeholder="For example: oldlog.write(" autoComplete="off" /> : null}
         {wide ? (
           <div className="lk-fields">
-            <Select label="An example (optional): a commit where it was already done by hand, an issue, or a file" value={exKind} onChange={(v) => setExKind(v as "commit" | "issue" | "file")} options={[{ value: "commit", label: "A commit" }, { value: "issue", label: "An issue" }, { value: "file", label: "A file" }]} />
+            <Field label="An example already done by hand (optional)">{(p) => <Select id={p.id} label="An example already done by hand (optional)" value={exKind} onChange={(v) => setExKind(v as "commit" | "issue" | "file")} options={[{ value: "commit", label: "A commit" }, { value: "issue", label: "An issue" }, { value: "file", label: "A file" }]} />}</Field>
             <TextField label={exKind === "commit" ? "Repository and commit" : exKind === "issue" ? "Repository and issue number" : "Repository and file path"} value={exRef} onChange={(e) => setExRef(e.target.value)} placeholder={exKind === "commit" ? "payments@3f2a9c1" : exKind === "issue" ? "payments#42" : "payments:src/log.ts"} autoComplete="off" />
           </div>
         ) : null}

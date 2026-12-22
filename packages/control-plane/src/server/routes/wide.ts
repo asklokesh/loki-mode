@@ -109,7 +109,7 @@ function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
   const stop = whole ? [needAction("stop", "Stop the change", false, `/v1/wide/${rec.id}/stop`, { reason: "Stopped from Needs you." }, null)] : [];
   if (rec.stage === "scope_waiting") {
     const unsure = n.unsure > 0 ? ` ${n.unsure} ${n.unsure === 1 ? "is" : "are"} not sure yet and need${n.unsure === 1 ? "s" : ""} your word.` : "";
-    return [{ ...base, kind: "approval", why: `Loki found ${n.in} of ${n.read} repositories it read that need this change.${unsure} ${whole ? "Look at the list, then say go." : "Look at the list."}`, actions: [look, ...stop] }];
+    return [{ ...base, kind: "approval", why: `Loki found ${n.in} of ${n.read} repositories it read that need this change.${unsure} ${whole ? "Look at the list, then start it." : "Look at the list."}`, actions: [look, ...stop] }];
   }
   if (rec.stage === "way_waiting") return [{ ...base, kind: "approval", why: "The first repositories are done. Loki wrote down what they showed. Read it and approve it before the rest start.", actions: [look, ...stop] }];
   if (seen.held?.kind === "waits_merge" && !whole) return []; // nothing went wrong and it is not theirs to decide

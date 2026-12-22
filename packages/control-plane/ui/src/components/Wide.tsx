@@ -225,7 +225,7 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
   const openItem = open ? r.items.find((i) => i.repo === open) ?? null : null;
   const columns: Column<WideItem>[] = [
     { key: "repo", label: "Repository", cell: (i) => <Button kind="plain" small aria-expanded={open === i.repo} onClick={() => setOpen(open === i.repo ? null : i.repo)}>{i.repo}</Button> },
-    { key: "place", label: "Place", w: 140, cell: (i) => <>{PLACE_WORD[i.place]}{i.place === "in" && i.hits_total ? <Hint> ({i.hits_total}{i.hits_more ? "+" : ""})</Hint> : null}</> },
+    { key: "place", label: "Place", w: 190, cell: (i) => <>{PLACE_WORD[i.place]}{i.place === "in" && i.hits_total ? <Hint> ({i.hits_total}{i.hits_more ? "+" : ""})</Hint> : null}</> },
     { key: "owner", label: "Owner", w: 160, cell: (i) => owned(i.owners) },
     ...(early(v)
       ? [{ key: "found", label: "What was found", cell: (i: WideItem) => <>{i.hits[0] ? <span className="lk-mono lk-sm">{i.hits[0].path}:{i.hits[0].line} {i.hits[0].text}</span> : <Hint>{i.reason || "Nothing."}</Hint>}{i.hits_total > 1 ? <Hint> and {i.hits_more ? "at least " : ""}{i.hits_total - 1} more</Hint> : null}</> }]
@@ -380,7 +380,7 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
       {repos.length ? <Grid label="Repositories that need a decision" columns={columns} rows={repos} rowId={(x) => x} /> : null}
       {can ? (
         <div className="lk-acts">
-          {repos.length > 1 ? <Select label="Same for all" value="" options={ChoiceOptions("Choose")} onChange={(d) => all(d as AfterEnd | "")} /> : null}
+          {repos.length > 1 ? <Select label="Same for all" value="" options={ChoiceOptions("Same for all")} onChange={(d) => all(d as AfterEnd | "")} /> : null}
           <Button kind="main" disabled={busy || undecided.length > 0} onClick={() => void act(async () => { await letGo(id, { items: repos.map((x) => ({ repo: x, do: pick[x]!.do as AfterEnd, ...(pick[x]!.do === "again" && pick[x]!.note.trim() ? { note: pick[x]!.note.trim() } : {}) })) }); setPick({}); return "Let it go on."; })}>Go on</Button>
         </div>
       ) : <p className="lk-f2 lk-sm">{cannot}</p>}

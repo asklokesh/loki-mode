@@ -569,7 +569,10 @@ export async function step(rec: WideRecord, deps: WideDeps): Promise<boolean> {
     case "done": {
       let changed = await refresh(rec, deps);
       // a pull request merged or closed since the last search: the list of what is left says so without a new search
-      if (changed && rec.left) for (const r of rec.left.repos) if (r.what !== "new") r.what = whyLeft(rec.items.find((i) => i.repo === r.repo));
+      for (const r of rec.left?.repos ?? []) {
+        const what = r.what === "new" ? "new" : whyLeft(rec.items.find((i) => i.repo === r.repo));
+        if (what !== r.what) { r.what = what; changed = true; }
+      }
       if (await tellOwners(rec, deps)) changed = true;
       const answered = await answerPass(rec, deps);
       if (answered.changed) changed = true;
