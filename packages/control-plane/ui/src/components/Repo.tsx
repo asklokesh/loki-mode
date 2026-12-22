@@ -14,6 +14,7 @@ import { Knowledge } from "./Knowledge";
 import { Moves } from "./Moves";
 import { IssuesCard } from "./RepoIssues";
 import { VerifySetup } from "./VerifySetup";
+import { WideForRepo } from "./Wide";
 
 const ROWS = 25;
 export type RepoTab = "work" | "issues" | "checks" | "knowledge" | "moves";
@@ -53,7 +54,7 @@ function knowledgeCard(d: RepoData): ReactNode {
 
 const TAB_LEDE: Record<string, string> = { issues: "The open issues of", checks: "The pull requests and the checks of", knowledge: "What Loki can use about", moves: "Old code being moved in" };
 /** The repository page, pure in its props, so a test can draw it from fixed data. issues is the Open issues card (IssuesCard, or IssuesView in a test). */
-export function RepoView({ name, d, onShowWork, onHandIn, issues, onMore, tab = "work", checks, knowledge, moves }: { name: string; d: RepoData; onMore?: () => void; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode; tab?: RepoTab; checks?: ReactNode; knowledge?: ReactNode; moves?: ReactNode }) {
+export function RepoView({ name, d, onShowWork, onHandIn, issues, onMore, tab = "work", checks, knowledge, moves, wide }: { name: string; d: RepoData; onMore?: () => void; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode; tab?: RepoTab; checks?: ReactNode; knowledge?: ReactNode; moves?: ReactNode; /** wide changes that include this repository (WideForRepo) */ wide?: ReactNode }) {
   const w = d.work, res = w?.results, runs = w?.runs ?? 0, left = w ? w.total - w.work.length : 0;
   const nav = (
     <nav className="tabs" aria-label="Repository">
@@ -78,6 +79,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, onMore, tab = 
         <p className="lede">Every piece of work Loki has recorded in {name}, with its attempts and what it cost.</p>
         {nav}
         {issues ?? null}
+        {wide ?? null}
         <div className="btns">
           {onHandIn ? <button className="btn pri" onClick={() => onHandIn(name)}><Icon id="plus" />Hand in work</button> : null}
           <button className="btn" onClick={() => onShowWork(name)}>Show its runs in All work</button>
@@ -136,6 +138,6 @@ export function Repo({ name, folder = false, onShowWork, onHandIn, tick = 0, tab
   }, [name]);
   useEffect(() => { if (!name) return; let alive = true; getRunners({ repo: name, include_gone: "1" }).then((r) => { if (alive) setD((o) => ({ ...o, runners: r.runners })); }).catch(() => { if (alive) setD((o) => ({ ...o, runners: null })); }); return () => { alive = false; }; }, [name, tick]); // HUB FILTERS R2
   return <RepoView name={name} d={{ ...d, work: w.data, workErr: w.data ? null : w.error }} onMore={() => setWant((n) => n + ROWS)} onShowWork={onShowWork} onHandIn={onHandIn} tab={tab}
-    checks={tab === "checks" && !folder ? <Checks tick={tick} repo={name} /> : null} knowledge={tab === "knowledge" ? <Knowledge repo={name} /> : null} moves={tab === "moves" ? <Moves repo={name} /> : null}
+    checks={tab === "checks" && !folder ? <Checks tick={tick} repo={name} /> : null} knowledge={tab === "knowledge" ? <Knowledge repo={name} /> : null} moves={tab === "moves" ? <Moves repo={name} /> : null} wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
     issues={folder ? <div className="card"><h3>Open issues</h3><p className="plain">Loki recorded no GitHub repository for this folder, so it has no issues to list.</p></div> : issuesCard(name)} />;
 }

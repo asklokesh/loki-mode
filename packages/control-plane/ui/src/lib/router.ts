@@ -1,12 +1,12 @@
 // Hash routes. Six pages: #needs, #work[/running|delivered|history|all], #repos (and #repo/<name>[/work|issues|checks|knowledge|moves]), #deploys, #montrics[?period=&org=&team=&repo=&by=&open=<rows address>], #settings[/hub|connections|runners|people|access|real|start].
 // Every older address still opens its page (contract 6): #results and its tabs, #spend, #causes, #org/company and #deploys?tab=scorecard open Montrics at the figure they were about, #needs/answer, #running #delivered #history #all, #checks #knowledge #moves (under Repositories), #spend, #causes, #deploys?tab=scorecard, #org/<tab>, #setup, #runners.
-// #run/<source>/<run>[/<section>] (also #runs/..., the link the CLI prints), #work/<change_id>[/<section>] (one piece of work) and #goal/<id> are unchanged. A hash that names no page opens Needs you.
+// #run/<source>/<run>[/<section>] (also #runs/..., the link the CLI prints), #work/<change_id>[/<section>] (one piece of work) and #goal/<id> are unchanged. #wide and #wide/<id> open one change in every repository, under Work. A hash that names no page opens Needs you.
 // A page sets route.hub (and route.repo for #repo); a #work list sets route.show; view stays a list view so every older consumer keeps working.
 import { useEffect, useState } from "react";
 import { isOrgTab, isSection, type ListView, type OrgTab, type RunSection, type View } from "./model";
 
-export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves" | "repos" | "montrics" | "settings";
-export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves", repos: "Repositories", montrics: "Montrics", settings: "Settings" };
+export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves" | "repos" | "montrics" | "settings" | "wide";
+export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves", repos: "Repositories", montrics: "Montrics", settings: "Settings", wide: "Wide change" };
 const HUB_SET = new Set<string>(["checks", "knowledge", "moves", "deploys", "repos", "montrics", "results", "settings"]);
 const SHOWS = new Set<string>(["running", "delivered", "history", "all"]);
 const REPO_TABS = new Set<string>(["work", "issues", "checks", "knowledge", "moves"]);
@@ -15,7 +15,7 @@ export const montricsRows = (measure: string): string => `/v1/montrics/rows?meas
 const RESULT_OPENS: Record<string, string | null> = { spend: "spent", failures: "not_delivered", delivery: "standing_known", company: null };
 const SETTINGS_TABS = new Set<string>(["hub", "connections", "runners", "people", "access", "real", "start"]);
 
-export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string;
+export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string; /** #wide/<id>: one change in every repository (hub is "wide"); null: the page of all of them */ wide?: string | null;
   /** #work/<pill>: which list the Work page shows (default all) */ show?: ListView;
   /** the tab of #repo or #settings; a name the page does not have is dropped (the page opens its first tab) */ tab?: string;
   /** RELEASE C: list filters after the path, #all?repo=a%2Fb&runner=rn_x, so a filtered list can be linked. Absent when the hash has no "?". */
@@ -54,6 +54,7 @@ function parsePath(hash: string): Route {
   // A repository name may hold a slash (owner/name): href.repo encodes it as one segment, and a hand-typed #repo/owner/name joins the rest. A last part that names a tab is the tab.
   if (a === "repo" && b) { const last = p.length > 2 ? p[p.length - 1]! : ""; const tab = REPO_TABS.has(last) ? last : undefined; return page("repo", tab, { repo: p.slice(1, tab ? -1 : undefined).join("/") }); }
   if (a === "goal" && b) return { view: "all", run: null, hub: "goals", goal: b };
+  if (a === "wide") return page("wide", undefined, { wide: b ?? null });
   if (a === "needs") return { view: "needs", run: null, hub: "needs" };
   if (a === "runners") return page("settings", "runners");
   if (a === "spend") return page("montrics", "spend");
@@ -82,6 +83,8 @@ export const href = {
   montrics: (open?: string): string => withQuery("#montrics", { open }),
   settings: (tab: string = "hub"): string => `#settings/${tab}`,
   goal: (id: string): string => `#goal/${encodeURIComponent(id)}`,
+  /** one change in every repository, or the page of all of them */
+  wide: (id?: string): string => (id ? `#wide/${encodeURIComponent(id)}` : "#wide"),
 };
 /** Rewrites the current hash's filters, keeping its path (a list's filter bar calls this). */
 export function setQuery(q: Readonly<Record<string, string | null | undefined>>): void { location.hash = withQuery(location.hash || "#", q); }

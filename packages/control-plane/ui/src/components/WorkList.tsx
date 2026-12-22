@@ -9,6 +9,7 @@ import { choicesOf, FilterBar, filterValues, viewSpecs } from "./FilterBar";
 import { useEffect, useRef, useState } from "react";
 import { inFolder, readGoals, rowLine, useWork, WORK_PAGE, type GoalsState } from "../lib/data";
 import { NOT_HERE } from "./Goals";
+import { WideRows } from "./Wide";
 import {
   ago, workHref, chipText, hiddenText, safeHttpsHref, tone, workChipClass, workLabelText, workSub, workTitle, workTone, WORK_FILTERS, type Tone, type WorkFilter,
 } from "../lib/model";
@@ -161,6 +162,7 @@ export function Work({ title, sub, query = {}, selected, selectedWork = null, se
       </Header>
       {w.error && w.data ? <div className="err" role="alert">Could not refresh: {w.error} <button className="btn" onClick={w.retry}>Try again</button></div> : null}
       <GoalsNotes g={goalsState} />
+      <WideRows />
       <GoalRows goals={goals} selected={selectedGoal} />
       {body}
       {w.data?.next_cursor && items.length < total ? <button className="more" disabled={w.loading} onClick={onMore}>{w.loading ? "Loading" : `Show ${Math.min(WORK_PAGE, total - items.length)} more of ${total - items.length}`}</button> : null}

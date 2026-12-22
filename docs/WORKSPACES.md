@@ -28,7 +28,6 @@ loki workspace show shop
 loki workspace run shop acme/api#12
 loki start --workspace shop "<brief>"   # same runner, from the primary command
 loki workspace infer shop        # print suggested after: edges
-loki workspace affected shop "rename customer id"   # print which repos the goal touches
 loki workspace status            # every recorded run, one row per repo
 loki workspace status <run-id>
 ```
@@ -52,8 +51,9 @@ loki workspace status <run-id>
 
 ## Let the goal pick the repos
 
+To see which repositories a change touches before a run, ask the knowledge layer with `loki wide "<change>"` (see docs/wide-change.md). It replaces `loki workspace affected`.
+
 ```bash
-loki workspace affected shop "rename customer id everywhere"      # print-only, no model call, writes nothing
 LOKI_WORKSPACE_AFFECTED=1 loki workspace run shop "rename customer id everywhere"
 loki start --workspace shop "<goal>"                              # with LOKI_WORKSPACE_AFFECTED=1 or `affected: true`
 ```
