@@ -120,6 +120,7 @@ def sessions_env(mode, env, tmp):
     env["LOKI_E10_INVOKER"] = "cli"
     env["LOKI_NO_CAPTURE"] = "1"
     env["LOKI_CONTROL"] = "0"
+    env["LOKI_ALLOW_UNPINNED_AGENT"] = "1"  # the stand-in claude is not the program Loki was tested with (13.0 pin check); no model runs, so there is nothing to pin
     env["LOKI_RECEIPT_SIGNING_KEY_FILE"] = str(tmp / "receipt-key.pem")
     if mode == "stub":
         env["H2H_PATH_PREFIX"] = str(STUB_BIN)
