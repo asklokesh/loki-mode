@@ -661,3 +661,25 @@ dialog.mrows .stack{width:100%;border-collapse:collapse;margin-top:8px;font-size
   .mon .printonly{display:block}
   .mon .graphs{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Wide change page (components/Wide.tsx): a flat, dense table and one progress line. Nothing here is used by another page. */
+.wide h2{font-size:18px;font-weight:700;overflow-wrap:anywhere}
+.wide .wsec{margin-top:28px}
+.wide .wsec>h3{font-size:15px;font-weight:700;margin:0 0 6px}
+.wide .tw{box-shadow:none;border:1px solid var(--line);border-radius:10px;padding:0;margin-top:8px}
+.wide th,.wide td{padding:8px 12px}
+.wide .wprog{display:flex;height:6px;border-radius:3px;overflow:hidden;background:var(--sunk);margin-top:12px}
+.wide .wprog i{display:block;height:100%}
+.wide .wprog .g{background:var(--ok)}.wide .wprog .r{background:var(--run)}.wide .wprog .b{background:var(--bad)}
+.wide .wname{font-weight:600;color:var(--fg);display:inline-flex;gap:6px;overflow-wrap:anywhere}
+.wide .wx td{background:var(--bg);font-weight:400;white-space:normal}
+.wide .wev>p{margin:0 0 6px}.wide .wev ul,.wide .wsec ul{margin:6px 0;padding-left:18px}
+.wide .hit{font:12px/1.5 var(--mono);color:var(--fg2);overflow-wrap:anywhere}
+.wide .wf,.wide .wbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
+.wide .wf select,.wide .wf input,.wide td select,.wide td input,.wide .wedit input{border:1px solid var(--line2);border-radius:8px;padding:6px 10px;background:var(--panel);min-width:0}
+.wide .wedit{display:grid;gap:6px;margin-top:10px;max-width:560px}.wide .wedit label{display:grid;gap:4px;font-size:12.5px;color:var(--fg3)}
+.wide .wayt{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--sunk);border-radius:10px;padding:12px 14px;font:13px/1.55 var(--mono);margin:8px 0}
+.wide .wsub{font-size:13px;margin:14px 0 4px}
+.wide .wsec ul.wwaves{list-style:none;padding:0}.wide .wwaves li{padding:6px 0;border-top:1px solid var(--line)}.wide .wwaves li:first-child{border-top:0}
+.wide.wrows{margin-bottom:14px}
+.page.wide>.dwrap>h2{margin:10px 0 0}.page.wide>.dwrap>.lede{margin:4px 0 0}
