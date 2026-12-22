@@ -6963,6 +6963,6 @@ console.log(had, again, i.priorProof(run) !== null, fs.readFileSync(run + "/loki
 # NOTICES (lane notices): one notifier, four channels, against stand-ins on this machine (a loopback receiver, a mail catcher on a socket, a stand-in chat address).
 NT="$T/notifier"; mkdir -p "$NT/home"
 o="$(env HOME="$NT/home" bun "$ROOT/tests/min/fixtures/notifier.ts" "$ROOT" "$NT" 2>&1)"
-[ "$(grep -c '^ok ' <<< "$o")" = 14 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
+[ "$(grep -c '^ok ' <<< "$o")" = 18 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
 
 finish
