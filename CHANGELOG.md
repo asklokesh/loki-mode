@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.1.0 - Any model with no agent program, proof as files on the pull request, and numbers that count every run
+
+This release went out before its full tests. Everything marked "code only, not run" has been built and read, not proven on real work.
+
+### What is better
+- **Loki has a loop of its own.** `loki start --provider loki --model <id>` builds on any model behind an OpenAI-style or Anthropic-style API, your own server included, with no agent program installed. It runs in a container, and your key stays outside it. No run on a real model has been finished yet. [evidence: code only, not run]
+- **The proof as files.** `loki receipt files <run id>` writes a readable page, the signed statement and the pictures. The GitHub workflows upload them, and the pull request links to them. They never go on the branch. [evidence: code only, not run]
+- **You can accept a safety finding on purpose,** with your name and a reason, so an app with a public page can get a preview. The yes lapses when that code changes. An agent cannot give it. [evidence: code only, not run]
+- **After a deploy, the app's own read-only checks run on the live address.** A named person can accept a held deploy. [evidence: code only, not run]
+- **Stats, cost and estimates count every run again.** 13.0 gave each run its own copy of the repository, and these commands missed those runs. [evidence: code only, not run]
+- **People in an organisation can read its stats and costs in the Hub,** and only theirs. [evidence: code only, not run]
+- **Knowledge finds pushes nobody reported,** about every 15 minutes, and shows what it has not read yet as stale. [evidence: code only, not run]
+- **The list of allowed model endpoints also covers `loki address` and `loki issues run`.** [evidence: code only, not run]
+
+### Upgrading: what changes for you
+- A deploy where one of the app's own checks fails on the live address is held. Without deploy targets, `loki deploy --execute` ends with exit code 4 and the deploy stays up. [evidence: code only, not run]
+- `loki address` and `loki issues run` stop with exit code 3 when your organisation does not allow the model endpoint. [evidence: code only, not run]
+
+### Truth meter
+- Truth meter: not measured on this candidate (64b91512a); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (64b91512a).
+- False VERIFIED set: not run on this candidate (64b91512a).
+- Blind score: not run on this candidate (64b91512a).
+- Prediction file: yes, 4 gate(s) with their bars written as counts, committed on 64b91512a; bars still owed for gate C1, C2, app.
+- Real runs: not run on this candidate (none recorded for v13.1.0).
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release.
+
 ## v13.0.1 - The 13.0 Docker images
 
 ### What is better
