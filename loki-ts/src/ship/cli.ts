@@ -12,14 +12,14 @@ import { createDatabase } from "./database.ts";
 import { acceptHeld, actAt, baseOf, linesFor, moveTo, placeOf, prepare, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
-import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
+import { allowAlone, aloneState, branchRule, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
 import { deployProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { repoId } from "../util/repo_record.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { namedSecretValues } from "./secret_stores.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, stepSecrets, storeFile, STEPS, type Step } from "./secrets.ts";
-import type { TargetSpec } from "./targets.ts";
+import { productionPolicy, type TargetSpec } from "./targets.ts";
 
 const HELP = `loki deploy: moving a proven build to production
 
@@ -59,11 +59,15 @@ Steps: ${STEPS.join(", ")}. A production secret needs --expires, at most 24h, an
 `;
 const MERGE_HELP = `loki merge policy: which VERIFIED changes may merge without a reviewer
 
-  loki merge policy [--json]                  The kinds you allow, each with its record from the scorecard
-  loki merge policy allow KIND... | none      Set them (${CATEGORIES.join(", ")})
+  loki merge policy [--json]                  Each kind, whether it may merge alone, and the record behind it
+  loki merge policy allow KIND... --by NAME   Allow kinds (${CATEGORIES.join(", ")})
+  loki merge policy take-back KIND --by NAME  That kind needs a reviewer again
+  loki merge policy none --by NAME            Every kind needs a reviewer again
+  loki merge policy log [--json]              Who allowed or took back what, and why
   loki merge policy check [--base B] [--head H | --pr N] [--post]    Exit 0: may merge without a reviewer; 1: needs one, and why. --post reports it on the commit
   loki merge policy rule [--branch main]      The GitHub branch rule that makes the code host enforce it
 
+The bar: of the newest ${EARN_BAR.window} settled changes of a kind by Loki here, ${EARN_BAR.kept} merged as delivered and stayed and none taken back.
 Loki does not merge: your branch rule does. ${NO_ENGINEERS}
 `;
 
@@ -496,7 +500,7 @@ function gh(args: string[], env: NodeJS.ProcessEnv): string {
 }
 
 export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  const a = argsOf(argv, ["--base", "--head", "--pr", "--branch", "--dir"]);
+  const a = argsOf(argv, ["--base", "--head", "--pr", "--branch", "--dir", "--by"]);
   const verb = a.words[0] ?? "show";
   if (a.bad) return usage(a.bad);
   if (a.has("--help") || verb === "help") {
@@ -505,31 +509,41 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
   }
   try {
     const dir = a.get("--dir") ?? process.cwd();
-    if (verb === "allow" || verb === "none") {
+    if (verb === "allow" || verb === "none" || verb === "take-back") {
       byPerson(env);
-      const set = setCategories(dir, verb === "none" ? [] : a.words.slice(1));
-      out(set.length ? `VERIFIED ${set.join(", ")} changes may merge without a reviewer. Nothing merges until your branch rule asks for it: loki merge policy rule` : "Every change needs a reviewer.");
-      return 0;
+      const by = person(a, env);
+      let kinds = a.words.slice(1);
+      if (verb === "none") kinds = [...(await aloneState(dir, env)).kinds.filter((k) => k.allowed).map((k) => k.category as string), ...productionPolicy(dir).merge_without_review];
+      else if (!kinds.length || (verb === "take-back" && kinds.length > 1)) return usage(`merge policy ${verb} takes ${verb === "allow" ? "one or more kinds" : "one kind"} of change (${CATEGORIES.join(", ")})`);
+      const unknown = kinds.filter((k) => !(CATEGORIES as readonly string[]).includes(k));
+      if (verb !== "none" && unknown.length) throw new Error(`unknown kind of change: ${unknown.join(", ")} (there are: ${CATEGORIES.join(", ")})`);
+      let code = 0;
+      for (const kind of new Set(kinds)) {
+        const r = verb === "allow" ? await allowAlone(dir, kind, by, env) : await takeBackAlone(dir, kind, { by, why: "taken back by a person" }, env);
+        if (r.ok) out(r.say);
+        else {
+          err(`loki merge policy: ${r.say}`);
+          code = 1;
+        }
+      }
+      if (verb === "none" && code === 0) out("Every change needs a reviewer.");
+      if (verb === "allow" && code === 0) out("Nothing merges until your branch rule asks for it: loki merge policy rule");
+      return code;
     }
     if (verb === "rule") {
       out(JSON.stringify(branchRule(a.get("--branch") ?? "main"), null, 2));
       err("Save it to a file and add it with: gh api --method POST repos/OWNER/NAME/rulesets --input FILE. Then turn on auto-merge in the repository.");
       return 0;
     }
-    const p = placeOf(dir, env);
-    if (verb === "show") {
-      const allowed = p.policy.merge_without_review;
-      const { scorecard } = await import("../metrics/scorecard.ts");
-      const lines = (await scorecard(dir, env))?.lines ?? [];
-      const record = (c: string): string => {
-        const l = lines.find((x) => x.category === c);
-        return l ? `${l.closed} closed, ${l.stayed.n} of ${l.stayed.of} stayed, ${l.revert.loki.reverted} reverted; ${l.revert.say}` : "no record yet";
-      };
-      if (a.has("--json")) out(JSON.stringify({ merge_without_review: allowed, categories: CATEGORIES.map((c) => ({ category: c, allowed: allowed.includes(c), record: lines.find((x) => x.category === c) ?? null })) }));
-      else for (const c of CATEGORIES) out(`${c.padEnd(15)} ${allowed.includes(c) ? "may merge without a reviewer when VERIFIED and not held" : "needs a reviewer"}\n${" ".repeat(16)}record: ${record(c)}`);
+    if (verb === "show" || verb === "log") {
+      const state = await aloneState(dir, env);
+      if (a.has("--json")) out(JSON.stringify(verb === "log" ? state.log : state));
+      else if (verb === "show") out([state.say, ...state.kinds.map((k) => `  ${k.say}`)].join("\n"));
+      else out(state.log.map((l) => `${l.at.slice(0, 16).replace("T", " ")}  ${l.act === "allow" ? "allowed" : "taken back"}  ${l.category}  by ${l.by ?? "Loki"}${l.why ? `: ${l.why}` : ""}${l.pr_url ? ` ${l.pr_url}` : ""}`).join("\n") || "Nothing was allowed or taken back here.");
       return 0;
     }
     if (verb !== "check") return usage(`unknown: merge policy ${verb}`);
+    const p = placeOf(dir, env);
     const pr = a.get("--pr") ? (JSON.parse(gh(["pr", "view", a.get("--pr")!, "--json", "headRefOid,baseRefOid"], env)) as { headRefOid: string; baseRefOid: string }) : null;
     const answer = await mergeAnswer(p, commit(p, pr?.baseRefOid ?? a.get("--base") ?? "origin/HEAD"), commit(p, pr?.headRefOid ?? a.get("--head")));
     if (a.has("--json")) out(JSON.stringify(answer));
