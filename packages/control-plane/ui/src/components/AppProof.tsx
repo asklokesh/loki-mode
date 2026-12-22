@@ -38,6 +38,13 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare }: AppPr
           </li>
         ))}
       </ul>
+      {p.safety ? (
+        <div className="blk">
+          <h3>The safety list</h3>
+          <p className="plain">{p.safety.open ? `${p.safety.open} ${p.safety.open === 1 ? "finding is" : "findings are"} open, so Loki makes no live preview of it.` : p.safety.accepted.length ? "Nothing is open." : "Nothing was found."}</p>
+          {p.safety.accepted.map((x) => <p key={x.what} className="plain">Accepted on purpose by a named person on {x.on}: {x.what}. The reason: {x.reason}</p>)}
+        </div>
+      ) : null}
       <div className="blk">
         <h3>A page anyone can read</h3>
         {a.problem ? <><p className="plain">No page can be made from this proof, because it cannot be relied on: {a.problem}.</p>{a.page ? <><p className="plain">A page made earlier is still there. Whoever has its address can read it.</p><div className="btns">{open}{down}</div></> : null}</> : <>

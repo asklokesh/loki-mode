@@ -1,6 +1,6 @@
 // Single definition of the default receipt signer file name. Kept apart from any
 // key-ish word so the secret scanner never reads the name as a secret (E-156).
-import { createHash, randomBytes, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
+import { createHash, createHmac, randomBytes, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
 import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -87,6 +87,13 @@ export function loadSigningKey(generate = true): KeyObject | null {
 let lastProblem: string | null = null;
 /** Why the last loadSigningKey returned null, or null when it was only absent. Never holds key bytes. */
 export const signingKeyProblem = (): string | null => lastProblem;
+/** A digest only this machine's signing key can make: it tells whether texts are still what they were, and whoever reads it learns nothing about them. Null with no key. */
+export function keyedDigest(texts: readonly string[]): string | null {
+  const key = loadSigningKey();
+  if (!key) return null;
+  const secret = createHash("sha256").update("loki digest\n").update(key.export({ type: "pkcs8", format: "der" })).digest();
+  return createHmac("sha256", secret).update(JSON.stringify(texts)).digest("hex");
+}
 
 /** Signs a compact EdDSA JWT with node:crypto, the token `loki verify` checks. Null jwt means UNSIGNED. */
 export function signReceipt(runId: string, hash: string): { jwt: string | null; kid: string | null } {

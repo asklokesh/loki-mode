@@ -563,10 +563,24 @@ production secret does, so give your pipeline its own copy.
 
 ### After a deploy
 
-Loki asks the health address, runs your read-only scripts against the live address, and reads your error count before and after a watch window. A script
+Loki asks the health address, runs the lines of the build's own [app proof](app-proof.md) and your read-only scripts against the live address, and reads your
+error count before and after a watch window. The lines are the scripts `loki app-proof run` kept: only those that held before the deploy and only read are run,
+and the record names each line that was left out and why. A build with no app proof is recorded as that. A script of yours
 gets the address in `LOKI_LIVE_URL`; only reads pass through it, so a script that writes is refused and does not pass. A model then says accept, hold or
-roll back from those findings, and may not accept when the app does not answer, a script failed or errors passed your limit. With no model, a fixed rule
+roll back from those findings, and may not accept when the app does not answer, a line or a script failed or errors passed your limit. With no model, a fixed rule
 decides. What was not connected is recorded as not known, never as good.
+
+A build that is held waits for a person. When you looked at it and it is good enough, accept it with a reason, and the next environment opens:
+
+```bash
+loki deploy accept --target web --environment staging --by Dana --reason "the total is right, the script reads an old label"
+```
+
+The app is asked once more, and one that does not answer is not accepted. The deploy's own statement stays as it was; the acceptance is signed by itself and
+names what it was held for. An agent session is refused it. A line on a page that sends its writes to another address is not covered by the read-only door.
+
+`loki deploy --execute` with no targets runs the lines too. It has nothing to hold, so a line that fails is printed, kept in the deploy record, and ends the
+command with exit 4; the deploy stays.
 
 A rollback puts the earlier build back, then takes back every schema change made since that build with its proven reversal. When somebody wrote to the
 database since, a copy of it is kept first, and the record names the copy and says how many rows went with the reversal. When a reversal fails, the

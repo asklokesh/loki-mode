@@ -17,6 +17,7 @@ import type { DeployProvider, DeployResult } from "./providers.ts";
 import { maskValues } from "./secrets.ts";
 import { sessionProblem, type Environment } from "./ledger.ts";
 import { BOLD, clearProvenance, domainStep, GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, recordOnChange, RED, writeDeployRecord, writeProvenance, YELLOW } from "./record.ts";
+import type { LineAfter, LinesResult } from "./after_deploy.ts";
 import type { PreviewResult } from "./preview.ts";
 
 export interface DeployOpts {
@@ -401,6 +402,21 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
     } else if (autoRollback) err(`  No automatic rollback ran: ${rbNote || "no allowlisted rollback command"}.`);
     else if (rbCmd) err(`  Re-run with --auto-rollback to roll back automatically, or run: ${rbCmd}`);
   }
+  // The lines of the build's own app proof, read-only, beside the health probe. A target's move does this in moveTo, where a line that fails holds the deploy.
+  let lines: LinesResult | undefined;
+  let failed: LineAfter[] = [];
+  if (!to && rc === 0 && healthStatus !== "FAILED_HEALTH" && deployedUrl) {
+    const after = await import("./after_deploy.ts");
+    const found = await after.runLines(after.proofAtReceipt(rp), deployedUrl, join(dirname(rp), "app-proof", "after-deploy"));
+    if (found.run_id) {
+      lines = found;
+      failed = after.failedLines(found);
+      out(`App proof: ${found.note}.`);
+      for (const l of found.lines.filter((x) => x.state === "not_run")) out(`  Line ${l.n} was not run there: ${l.reason}.`);
+      for (const l of failed) err(`${RED}  ${after.lineWords(l)}${NC}`);
+      if (failed.length) err(`  The deploy is there and was not taken back.${rbCmd ? ` To take it back: ${rbCmd}` : ""}`);
+    }
+  }
   // --domain: only after a deploy that exited 0 and did not fail its health probe.
   let dom = { status: "", tls: "unchecked", notAfter: "", provenance: "", rc: 0 } as { status: string; tls: string; notAfter: string; provenance: string; rc: number };
   if (o.domain && rc === 0 && healthStatus !== "FAILED_HEALTH") {
@@ -411,7 +427,7 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
     command: execDisp, exitCode: rc, runId: runId || "unknown", anchor: anchor || "unknown", healthStatus, healthUrl, rollbackAttempted: rbAttempted, rollbackExit: rbExit,
     receiptSha, startedAt, finishedAt: nowZ(), target: command.split(" ")[0]!, canary: o.canary, postRollbackHealth: postRb, healthHttpCode: hcode, healthMatch: o.healthMatch,
     treeSha, destination: o.destination, deployedUrl, healthUrlSource: healthSrc, envKeys: envPairs.map((p) => p[0]), envSource: o.envFile, domain: o.domain,
-    domainStatus: dom.status, tlsStatus: dom.tls, tlsNotAfter: dom.notAfter, domainProvenance: dom.provenance, liveBinding,
+    domainStatus: dom.status, tlsStatus: dom.tls, tlsNotAfter: dom.notAfter, domainProvenance: dom.provenance, liveBinding, ...(lines ? { lines } : {}),
   }, env);
   out("");
   if (rc === 0) out(`${GREEN}Deploy command exited 0.${NC}`);
@@ -426,7 +442,7 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
     err("  Record this yourself: a deploy with no record of itself is unevidenced.");
   }
   if (rec && !to) await recordOnChange(dir, rec, env); // a target's deploy is put on its Change by moveTo, with its own statement
-  const ended = rc !== 0 ? rc : healthStatus === "FAILED_HEALTH" ? (postRb === "FAILED_HEALTH" ? 5 : 4) : dom.rc !== 0 ? 6 : 0;
+  const ended = rc !== 0 ? rc : healthStatus === "FAILED_HEALTH" ? (postRb === "FAILED_HEALTH" ? 5 : 4) : dom.rc !== 0 ? 6 : failed.length ? 4 : 0;
   return { rc: ended, ran: true, url: deployedUrl, unhealthy: healthStatus === "FAILED_HEALTH", tookBack: rbAttempted && rbExit === 0 };
 }
 

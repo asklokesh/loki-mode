@@ -2,7 +2,7 @@
 // One host (Vercel, docs/DEPLOY-PLAN.md) and one Postgres provider (Neon). Each preview gets a new, empty database of its own, made with the preview and
 // removed with it. A preview may be made of any committed build that starts, proven or not, because the build is checked against it; one of a build that has
 // not earned VERIFIED says so on its link page, in its statement and in the Hub. Before anything is published the app is started from the commit and the safety
-// list (features/app_safety.ts) is run on it: any finding stops the preview. Once it is live, the lines of the run's app proof are run again on the link. It is never production: no custom domain, no data moved, no rollback of data.
+// list (features/app_safety.ts) is run on it: any finding a named person did not accept stops the preview. Once it is live, the lines of the run's app proof are run again on the link. It is never production: no custom domain, no data moved, no rollback of data.
 // New file: deploy.ts owns the deploy of a proven build; nothing owned a preview's life (make, look, remove). The state of one preview is
 // .loki/previews/<id>.json, signed with the receipt key, so `loki deploy down` removes only what Loki made.
 
@@ -13,8 +13,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { readEvents } from "../engine10/events.ts";
-import { type AppProof, readRecord, recordProblem, rerunLive } from "../features/app_proof.ts";
-import { safetyCheck, safetyText, type SafetyResult } from "../features/app_safety.ts";
+import { type AppProof, proofOfRun, rerunLive } from "../features/app_proof.ts";
+import { openFindings, safetyCheck, safetyText, safetyWords, type SafetyResult } from "../features/app_safety.ts";
 import { signatureHolds } from "../integrations/delivery.ts";
 import { pubFor, signDeployRecord } from "../util/receipt_signer.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
@@ -23,6 +23,7 @@ import { changeOf } from "./change.ts";
 import { providerEnv } from "./credentials.ts";
 import { askTargetYes, authorizingReceipt, bindingReceipts, deploysDir, noYes, policyRefusal, targetOf, targetYes, treeDirty } from "./gate.ts";
 import { holdsOf, holdWords } from "./holds.ts";
+import { asAccepted } from "./ledger.ts";
 import { commandOnPath, detectType, optionsForType, provenanceRoot } from "./providers.ts";
 import { GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, RED, recordOnChange, writeDeployRecord, writeProvenance, YELLOW, type PreviewFacts } from "./record.ts";
 import { maskValues } from "./secrets.ts";
@@ -173,12 +174,6 @@ export function typeAt(dir: string, at: string): string {
   try { return detectType(co.app); } finally { rmSync(co.root, { recursive: true, force: true }); }
 }
 
-/** The app proof of the run that made this commit, when it can be relied on: signed here, of this run, this receipt and this commit. */
-function appProofOf(runDir: string, runId: string, head: string): AppProof | null {
-  const p = runDir ? readRecord(runDir) : null;
-  return p && p.head_sha === head && recordProblem(runDir, runId, p) === null ? p : null;
-}
-
 const freePort = (): Promise<number | null> => new Promise((done) => {
   const s = createServer();
   s.on("error", () => done(null));
@@ -189,7 +184,7 @@ const COMPOSED = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "c
 /** The safety list (#912) on the app as this commit runs it: started from a clean checkout, with the preview's own database when it has one. The environment files of
  *  the person's folder are read too, and are not given to the app. An app proof of this same build whose list found nothing is that reading already. */
 async function safetyBefore(dir: string, head: string, proof: AppProof | null, database: string): Promise<SafetyResult> {
-  if (proof?.safety?.ok && !database) return proof.safety;
+  if (proof?.safety?.ok && proof.safety.findings.length === 0 && !database) return proof.safety;
   const { startFresh } = await import("../commands/app_proof.ts");
   const work = mkdtempSync(join(realpathSync(tmpdir()), "loki-safety-"));
   try {
@@ -309,7 +304,7 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
   const head = git(dir, ["rev-parse", at]);
   const tree = git(dir, ["rev-parse", `${at}^{tree}`]);
   const runDir = receipt ? dirname(receipt) : "";
-  const appProof = appProofOf(runDir, runId, head);
+  const appProof = proofOfRun(runDir, head);
   const id = `pv-${nowZ().replace(/[^0-9]/g, "")}-${randomBytes(3).toString("hex")}`;
   const state: PreviewState = {
     schema: PREVIEW_SCHEMA, id, state: "creating", label: proven ? LABEL_PROVEN : LABEL_UNPROVEN, proven,
@@ -348,10 +343,11 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
   }
 
   out("Starting the app from the commit to check the safety list before anything is published.");
-  const safe = state.safety = await step("check the safety list", () => safetyBefore(dir, head, appProof, uri));
+  const safe = state.safety = await step("check the safety list", async () => asAccepted(dir, await safetyBefore(dir, head, appProof, uri), env));
   if (!safe.ok) {
     for (const l of safetyText(safe)) err(l);
-    return await undo(`the safety list has ${safe.findings.length} finding${safe.findings.length === 1 ? "" : "s"}`, 1);
+    const open = openFindings(safe).length;
+    return await undo(`the safety list has ${open} finding${open === 1 ? "" : "s"} nobody accepted`, 1);
   }
 
   const ship = await step("check out the commit", () => cleanCheckout(dir, head));
@@ -419,7 +415,7 @@ export function statement(s: PreviewState): string[] {
     `  Host: ${plain(s.host)}`,
     `  Health: ${HEALTH_WORDS[s.health.status]?.(plain(s.health.code)) ?? "not checked"}`,
     `  Database: ${plain(databaseWords(s.database))}`,
-    `  Safety list: ${s.safety?.ok ? `nothing found (${plain(s.safety.checked.map((c) => c.note).join("; "))})` : "not checked"}`,
+    `  Safety list: ${plain(safetyWords(s.safety))}${s.safety ? ` (${plain(s.safety.checked.map((c) => c.note).join("; "))})` : ""}`,
     `  App proof lines on the live link: ${s.live_lines ? `${s.live_lines.shown} of ${s.live_lines.of} shown` : "none: this build has no app proof (loki app-proof run)"}`,
     ...(s.before_production.length ? [`  Before production, a person you name answers for: ${plain(s.before_production.join("; "))}`] : []),
     `  Link page to share: ${plain(s.link_page)}`,
@@ -430,7 +426,7 @@ export function statement(s: PreviewState): string[] {
 }
 
 function previewRecord(dir: string, s: PreviewState, f: { command: string; exitCode: number; startedAt: string; treeSha: string; envKeys: string[]; envSource: string; healthMatch: string; liveBinding: string; removed: boolean }, env: NodeJS.ProcessEnv): string {
-  const facts: PreviewFacts = { id: s.id, label: s.label, proven: s.proven, why: s.why, host: s.host, database: s.database ? { provider: s.database.provider, project_id: s.database.project_id, name: s.database.name } : null, removed: f.removed, safety: s.safety?.ok === true ? "nothing found" : "not checked", live_lines: s.live_lines ? `${s.live_lines.shown} of ${s.live_lines.of} shown` : null, before_production: s.before_production };
+  const facts: PreviewFacts = { id: s.id, label: s.label, proven: s.proven, why: s.why, host: s.host, database: s.database ? { provider: s.database.provider, project_id: s.database.project_id, name: s.database.name } : null, removed: f.removed, safety: safetyWords(s.safety), live_lines: s.live_lines ? `${s.live_lines.shown} of ${s.live_lines.of} shown` : null, before_production: s.before_production };
   const health = f.removed ? "unchecked" : s.health.status === "answers" ? "healthy" : s.health.status === "does not answer" ? "FAILED_HEALTH" : "unchecked";
   return writeDeployRecord(dir, {
     command: f.command, exitCode: f.exitCode, runId: s.run_id || "unknown", anchor: s.head_sha, healthStatus: health, healthUrl: f.removed ? "" : s.url, rollbackAttempted: false, rollbackExit: null,

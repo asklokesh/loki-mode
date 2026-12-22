@@ -14,7 +14,8 @@
 - A target you list under `production.targets` in the same file is allowed by that list, so it is not asked for again: `loki deploy to preview --target web`, or
   `--target web` beside `--execute --destination preview`. Production of a listed target still needs a named person's yes for the build (`loki deploy yes`).
 - Before a preview is published, Loki starts the app from the commit, with the preview's own new database, and runs the safety list on it (docs/app-proof.md). Any
-  finding, or a check that could not find out, stops the preview, and the database made for it is removed.
+  finding, or a check that could not find out, stops the preview, and the database made for it is removed. A named person can accept one finding on purpose
+  (`loki app-proof accept`) for as long as what it was read from does not change; what was accepted, by whom and why is on the statement.
 - When the run it shows has an app proof (`loki app-proof run`), its lines are run again on the live link. A line that fails there makes it a preview of an unproven build.
 - The statement names what a person you choose must answer for before production: sign-in, payments, personal data, permissions, infrastructure, production data.
 - Previews run on one host, Vercel. An app that reads `DATABASE_URL` or `POSTGRES_URL`, or uses a Postgres client package, gets its own Neon project for each preview:

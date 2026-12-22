@@ -622,7 +622,7 @@ export async function startIssues(body: StartIssuesBody): Promise<StartIssuesRes
 export type LineState = "shown" | "not_shown" | "not_runnable";
 export interface ProofResult { state: LineState; reason: string; transcript: string | null; video: string | null; video_kept_back: boolean }
 export interface ProofLine { n: number; line: string; state: LineState; reason: string; here: ProofResult; live: ProofResult | null }
-export interface AppProofView { app: string; run_id: string; made_at: string; commit: string | null; label: string; label_version: string | null; unproven: string | null; live_url: string | null; lines: ProofLine[] }
+export interface AppProofView { app: string; run_id: string; made_at: string; commit: string | null; label: string; label_version: string | null; unproven: string | null; live_url: string | null; lines: ProofLine[]; /** null: the safety list was not run; missing on a page made before 13.1 */ safety?: { open: number; accepted: { what: string; reason: string; on: string }[] } | null }
 /** current: the page says what this run's proof says now. problem: why the proof cannot be relied on, so no page is made from it. videos: how many were recorded. reach: whether the page's address answers on other machines. */
 export interface AppProofAnswer { proof: AppProofView | null; problem: string | null; videos: number; page: { id: string; path: string; run_id: string; videos: boolean; shared_at: string; current: boolean } | null; reach: "this_computer" | "network" }
 export const getAppProof = (source: string, run: string): Promise<AppProofAnswer> => get<AppProofAnswer>(runPath(source, run, "app-proof"));
@@ -654,11 +654,11 @@ export const syncKnowledge = (source: string | null): Promise<{ results: unknown
 // ---- What was put where, and how it held (server routes/ship.ts, #1016; the records of this machine, so the owner's). ----
 export type ShipEnvironment = "preview" | "staging" | "production";
 export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null }
-export interface DeployChecks { health: { status: string; url: string | null; note: string }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null } }
+export interface DeployChecks { health: { status: string; url: string | null; note: string }; /** the app proof's own lines on the live address */ lines?: { run_id: string | null; note: string; lines: { n: number; line: string; state: LineState | "not_run"; reason: string }[] }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null } }
 /** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
 export interface ShipLine {
-  id: string; kind: "deploy" | "rollback" | "yes" | "approval" | "database" | "incident"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
-  data: { end?: string; verified?: boolean; rehearsal?: boolean; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; note?: string; link?: string };
+  id: string; kind: "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
+  data: { end?: string; verified?: boolean; rehearsal?: boolean; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; note?: string; link?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean };
 }
 export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[] }
 export const getShipHistory = (): Promise<{ repos: ShipRepo[] }> => get("/v1/ship/history");

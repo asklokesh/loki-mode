@@ -1,9 +1,11 @@
-// Checks after a deploy (#1014): the health probe, the read-only acceptance scripts against the live address, and a watch on the company's own error
-// count. What each found is measured by code; whether to accept, hold or roll back is one question to a model that reads those findings, with a fixed
+// Checks after a deploy (#1014): the health probe, the lines of the build's own app proof and the company's read-only scripts against the live address, and
+// a watch on the company's own error count. What each found is measured by code; whether to accept, hold or roll back is one question to a model that reads those findings, with a fixed
 // rule when no model answers. New file: record.ts has the health probe only.
-import { existsSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { proofOfRun, rerunLine, type LineState } from "../features/app_proof.ts";
 import { judge, type JudgeCtx } from "../features/opus_consult.ts";
+import { bindingReceipts } from "./gate.ts";
 import type { Environment } from "./ledger.ts";
 import { probeHealth as probe } from "./record.ts";
 import { maskValues, runStep } from "./secrets.ts";
@@ -12,7 +14,11 @@ import type { ErrorsSpec, TargetSpec } from "./targets.ts";
 export interface HealthResult { status: "healthy" | "FAILED_HEALTH" | "unchecked"; url: string | null; http: number | null; attempts: number; note: string }
 export interface ScriptResult { script: string; ok: boolean; exit: number; writes_refused: number; note: string }
 export interface ErrorsResult { state: "watched" | "not connected" | "not read"; before: number | null; after: number | null; new_errors: number | null; allowed: number | null; window_s: number | null; note: string }
-export interface AfterDeploy { health: HealthResult; scripts: ScriptResult[]; errors: ErrorsResult }
+/** One line of the app proof on the live address. not_run: it says nothing about the live app, and why. */
+export interface LineAfter { n: number; line: string; state: LineState | "not_run"; reason: string }
+export interface LinesResult { run_id: string | null; lines: LineAfter[]; note: string }
+/** lines is missing in a record made before 13.1. */
+export interface AfterDeploy { health: HealthResult; lines?: LinesResult; scripts: ScriptResult[]; errors: ErrorsResult }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 /** Asks the address until it answers 2xx, a bounded number of times (record.ts probeHealth). With no address the health is unchecked, never healthy. */
@@ -29,7 +35,8 @@ const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 export function readOnlyDoor(live: string): { url: string; refused: () => number; close: () => void } {
   let refused = 0;
   const base = new URL(live);
-  const server = Bun.serve({
+  const under = base.pathname.replace(/\/$/, "");
+  const server: ReturnType<typeof Bun.serve> = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
@@ -38,7 +45,7 @@ export function readOnlyDoor(live: string): { url: string; refused: () => number
         return new Response("refused: only reads reach the live app from an acceptance script\n", { status: 405 });
       }
       const asked = new URL(req.url);
-      const to = new URL(base.pathname.replace(/\/$/, "") + asked.pathname + asked.search, base);
+      const to = new URL(under + asked.pathname + asked.search, base);
       const headers = new Headers(req.headers);
       headers.delete("host");
       try {
@@ -46,6 +53,12 @@ export function readOnlyDoor(live: string): { url: string; refused: () => number
         const back = new Headers(r.headers);
         back.delete("content-encoding");
         back.delete("content-length");
+        const location = back.get("location") ?? "";
+        const next = /^(https?:)?\/\//i.test(location) ? URL.parse(location, String(to)) : null;
+        if (next?.origin === base.origin) { // a redirect to the app itself stays behind the door
+          const path = under && next.pathname.startsWith(under) ? next.pathname.slice(under.length) : next.pathname;
+          back.set("location", `http://127.0.0.1:${server.port}${path}${next.search}`);
+        }
         return new Response(r.body, { status: r.status, headers: back });
       } catch {
         return new Response("the live app did not answer\n", { status: 502 });
@@ -77,6 +90,58 @@ export async function runReadOnly(repoDir: string, live: string | null, scripts:
   }
   return out;
 }
+
+/** Where the app proof of a build is, and the commit that proof names. */
+export interface ProofAt { runDir: string; head: string }
+/** The app proof of a commit whose build has no receipt that proves it: the newest run that sealed exactly this commit. */
+export function proofAtCommit(repoDir: string, commit: string, env: NodeJS.ProcessEnv = process.env): ProofAt | null {
+  const receipt = bindingReceipts(repoDir, env, commit)[0];
+  return receipt ? proofAtReceipt(receipt) : null;
+}
+/** The same for a receipt that was checked already. A run seals the commit its proof was made of, which may be another one with the same files. */
+export function proofAtReceipt(receipt: string): ProofAt | null {
+  try {
+    const head = (JSON.parse(readFileSync(receipt, "utf8")) as { head_sha?: unknown }).head_sha;
+    return typeof head === "string" ? { runDir: dirname(receipt), head } : null;
+  } catch {
+    return null;
+  }
+}
+
+const readsOnly = (route: string): boolean => READS.has(/^([A-Z]+)\s/.exec(route)?.[1] ?? "GET");
+/** Runs each kept line script of the build's app proof against the live address, behind the read-only door. The scripts were written by a model, so they get no
+ *  secret and no write reaches the app. A line that has to write, or was not shown before the deploy, is not run and is never counted as passed. */
+export async function runLines(at: ProofAt | null, live: string | null, logs: string): Promise<LinesResult> {
+  const proof = at ? proofOfRun(at.runDir, at.head) : null;
+  if (!at || !proof) return { run_id: null, lines: [], note: "this build has no app proof, so none of its own lines were checked (loki app-proof run)" };
+  if (!live) return { run_id: basename(at.runDir), lines: [], note: "no live address to check the app's own lines against" };
+  const lines: LineAfter[] = [];
+  for (const l of proof.lines) {
+    const say = (state: LineAfter["state"], reason: string): void => void lines.push({ n: l.n, line: l.line, state, reason });
+    if (l.local.state !== "shown" || l.stub_out.result !== "fails") {
+      say("not_run", "it was not shown before the deploy");
+      continue;
+    }
+    if (!l.routes.every(readsOnly)) {
+      say("not_run", "it writes, so it is not run on the live app");
+      continue;
+    }
+    const door = readOnlyDoor(live);
+    try {
+      const r = await rerunLine(at.runDir, l, door.url, { dir: logs });
+      if (door.refused()) say("not_run", "it tried to write and was refused, so it says nothing about the live app");
+      else say(r.state, r.reason);
+    } finally {
+      door.close();
+    }
+  }
+  const ran = lines.filter((l) => l.state !== "not_run");
+  const left = lines.length - ran.length;
+  return { run_id: basename(at.runDir), lines, note: `${ran.filter((l) => l.state === "shown").length} of ${ran.length} lines shown on the live address${left ? `; ${left} not run there` : ""}` };
+}
+/** The lines that ran and did not hold, or could not be run although they ran before the deploy. */
+export const failedLines = (r: LinesResult | undefined): LineAfter[] => (r?.lines ?? []).filter((l) => l.state === "not_shown" || l.state === "not_runnable");
+export const lineWords = (l: LineAfter): string => `line ${l.n} (${l.line.slice(0, 120)}) ${l.state === "not_shown" ? "does not hold on the live address" : l.state === "shown" ? "holds" : "could not be run on the live address"}: ${l.reason}`;
 
 /** One reading of the company's error count: a JSON answer and the field in it (dots go deeper). Null when it cannot be read as a whole number. */
 async function errorCount(spec: ErrorsSpec, secrets: Record<string, string>): Promise<number | null> {
@@ -111,13 +176,14 @@ export async function watchErrors(spec: ErrorsSpec | undefined, secrets: Record<
 export const liveUrl = (t: TargetSpec, environment: Environment, deployed: string | null): string | null => t.url?.[environment] ?? deployed;
 export const healthUrl = (t: TargetSpec, live: string | null): string | null => (live ? live.replace(/\/$/, "") + (t.health_path ?? "") || live : null);
 
-/** All three checks, in order. The scripts and the window run only when the app answers. */
-export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv }): Promise<AfterDeploy> {
+/** Every check, in order. The lines, the scripts and the window run only when the app answers. logs: where what the lines print is kept. */
+export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv }): Promise<AfterDeploy> {
   const env = a.env ?? process.env;
   const health = await probeHealth(healthUrl(a.target, a.live), env);
-  if (health.status === "FAILED_HEALTH") return { health, scripts: [], errors: { ...NOT_CONNECTED, state: "not read", note: "the app did not answer, so errors were not watched" } };
+  if (health.status === "FAILED_HEALTH") return { health, lines: { run_id: null, lines: [], note: "the app did not answer, so its own lines were not checked" }, scripts: [], errors: { ...NOT_CONNECTED, state: "not read", note: "the app did not answer, so errors were not watched" } };
+  const lines = await runLines(a.proof, a.live, a.logs);
   const scripts = await runReadOnly(a.repoDir, a.live, a.target.read_only_checks ?? [], a.secrets, env);
-  return { health, scripts, errors: await a.errors() };
+  return { health, lines, scripts, errors: await a.errors() };
 }
 
 export const ACTIONS = ["accept", "hold", "roll_back"] as const;
@@ -127,7 +193,9 @@ export interface AfterDecision { action: AfterAction; reason: string; by: "model
 /** What the checks say with no model: a dead app goes back, a failed line or more errors than allowed is held, the rest is accepted. */
 export function ruleDecision(c: AfterDeploy): AfterDecision {
   const failed = c.scripts.filter((s) => !s.ok);
+  const line = failedLines(c.lines)[0];
   if (c.health.status === "FAILED_HEALTH") return { action: "roll_back", reason: `the app ${c.health.note}`, by: "rule" };
+  if (line) return { action: "hold", reason: lineWords(line), by: "rule" };
   if (failed.length) return { action: "hold", reason: `${failed[0]!.script}: ${failed[0]!.note}`, by: "rule" };
   if (c.errors.state === "watched" && c.errors.new_errors! > c.errors.allowed!) return { action: "roll_back", reason: c.errors.note, by: "rule" };
   if (c.errors.state === "not read") return { action: "hold", reason: c.errors.note, by: "rule" };
@@ -142,7 +210,7 @@ export async function decideAfter(ctx: JudgeCtx, c: AfterDeploy, env: NodeJS.Pro
   const answer = await judge(ctx, {
     key: "after-deploy",
     question: 'A build was just deployed. From the measured checks below, should it be accepted, held for a person, or rolled back? Roll back when users are likely hurt now, hold when a person must look, accept when nothing measured speaks against it. Answer {"action":"accept|hold|roll_back","reason":"<one plain sentence naming the check>"}.',
-    evidence: [`Health probe:\n${JSON.stringify(c.health)}`, `Read-only acceptance scripts:\n${JSON.stringify(c.scripts)}`, `New errors:\n${JSON.stringify(c.errors)}`],
+    evidence: [`Health probe:\n${JSON.stringify(c.health)}`, `Lines of the app's own proof, run again on the live address:\n${JSON.stringify(c.lines ?? null)}`, `Read-only acceptance scripts:\n${JSON.stringify(c.scripts)}`, `New errors:\n${JSON.stringify(c.errors)}`],
     schema: (v) => {
       const a = v as { action?: unknown; reason?: unknown } | null;
       if (!(ACTIONS as readonly unknown[]).includes(a?.action) || typeof a?.reason !== "string" || !a.reason.trim()) return null;
@@ -150,10 +218,12 @@ export async function decideAfter(ctx: JudgeCtx, c: AfterDeploy, env: NodeJS.Pro
     },
   }, env);
   if (!answer) return rule;
-  const failed = c.health.status === "FAILED_HEALTH" || c.scripts.some((s) => !s.ok) || (c.errors.new_errors ?? 0) > (c.errors.allowed ?? Infinity);
+  const failed = c.health.status === "FAILED_HEALTH" || failedLines(c.lines).length > 0 || c.scripts.some((s) => !s.ok) || (c.errors.new_errors ?? 0) > (c.errors.allowed ?? Infinity);
   if (answer.action === "accept" && failed) return rule;
   return { ...answer, by: "model" };
 }
 
+/** Where what the lines of an app proof printed after a deploy is kept. */
+export const linesDir = (recordDir: string, id: string): string => join(recordDir, "deploys", `${id}.lines`);
 /** Where a deploy's judgments are kept. */
 export const judgeDir = (recordDir: string, id: string): string => join(recordDir, "deploys", `${id}.judge`);

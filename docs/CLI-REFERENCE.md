@@ -26,6 +26,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy yes` | Say yes to a target, by a named person |
 | `loki deploy holds` | What a named person must answer for in a change |
 | `loki deploy approve` | Answer a hold, as the approver named for it |
+| `loki deploy accept` | Take a build that is held in an environment, by a named person with a reason |
 | `loki deploy secrets` | Values a deploy needs, kept outside every agent session |
 | `loki deploy database` | Create the database of an environment |
 | `loki deploy rollback` | Take the last deploy of an environment back, code and data |

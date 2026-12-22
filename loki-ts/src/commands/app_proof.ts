@@ -1,5 +1,5 @@
 // `loki app-proof`: show that an app does what its acceptance lines say, by using the running app (features/app_proof.ts), check the safety list that blocks a
-// publish (features/app_safety.ts), and run the kept line scripts again on a live link. New file: this is the one command over those two modules; the run
+// publish (features/app_safety.ts), accept one of its findings on purpose, and run the kept line scripts again on a live link. New file: this is the one command over those two modules; the run
 // engine (engine10) is not touched, so a record is made after a run, beside its receipt, and cites the receipt's hash.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -11,13 +11,18 @@ import { readPromise } from "../util/intent_card.ts";
 import { roleModel } from "../util/claude_model.ts";
 import { consultCallFor } from "../features/opus_consult.ts";
 import { APP_PROOF_DIR, proofText, proveLines, readRecord, recordNotStarted, recordProblem, rerunLive, type AppProof, type ProveOptions } from "../features/app_proof.ts";
-import { databaseHostsOf, safetyCheck, safetyText } from "../features/app_safety.ts";
+import { databaseHostsOf, safetyCheck, safetyText, type SafetyFinding, type SafetyResult } from "../features/app_safety.ts";
+import { acceptFinding, asAccepted, personOf, sessionProblem } from "../ship/ledger.ts";
+import { redactSecrets } from "../util/redact.ts";
+import { allRunDirs } from "../util/repo_record.ts";
 
 export const APP_PROOF_HELP = `loki app-proof - show that an app does what its acceptance lines say, by using the running app
 
 Usage:
   loki app-proof run [<run-id>] [--url URL] [--live-url URL] [--lines FILE] [--brief TEXT] [--no-safety]
   loki app-proof safety [<folder>] [--url URL]
+  loki app-proof accept <finding>... --by NAME --reason TEXT [--dir FOLDER] [--url URL]
+  loki app-proof accept <finding>... --by NAME --withdraw [--dir FOLDER]
   loki app-proof rerun [<run-id>] --live-url URL
   loki app-proof show [<run-id>]
 
@@ -26,7 +31,10 @@ run      Starts the app from a clean checkout of the run's commit with its docum
          script that still passes there proves nothing), and writes .loki/runs/<run-id>/app-proof.json beside the receipt. Each line ends shown, not shown or
          not runnable, with the reason; the label follows the lines only. Exit 0 when every line is shown, 1 otherwise.
 safety   The fixed list run before any preview is published: a secret in what the browser downloads, a route that returns data to a visitor who has not
-         signed in (needs --url), row level security off on a Postgres database, a development database pointed at production. Exit 1 on any finding.
+         signed in (needs --url), row level security off on a Postgres database, a development database pointed at production. Exit 1 on any finding nobody accepted.
+accept   A named person takes one finding of the safety list on purpose, for this app and with a reason: a route that is meant to be public, a database with
+         no row level rules, or a check that could not find out. The safety list prints the name of each finding. The yes is signed, is shown on the
+         statement of a preview and on the proof page, and lapses when the route or the file it is about changes. An agent session cannot give it.
 rerun    Runs the kept scripts again against a live link. A line that held locally and not there is "not shown on the live link" and holds the label.
 show     Prints the record of a run.
 
@@ -62,35 +70,82 @@ export async function startFresh(repoDir: string, head: string, runDir: string, 
   return { url: ok ? probe.url : null, command, result, database, dir, stop: () => stopApp(dir, { ownProject }) };
 }
 
+/** A finding by its name: from a new reading when an address was given, else from the newest reading kept here (a preview that was stopped, or the app proof of a
+ *  run), else from a new reading of the folder. */
+async function findingNamed(dir: string, id: string, fresh: () => Promise<SafetyResult>, given: boolean): Promise<SafetyFinding | null> {
+  const named = (r: SafetyResult | null | undefined): SafetyFinding | undefined => r?.findings.find((f) => f.id === id);
+  if (!given) {
+    const { listPreviews } = await import("../ship/preview.ts");
+    const kept = [
+      ...listPreviews(dir).map(({ state }) => ({ at: state.created_at, safety: state.safety })),
+      ...allRunDirs(dir).flatMap((d) => { const p = readRecord(d); return p ? [{ at: p.made_at, safety: p.safety }] : []; }),
+    ].sort((a, b) => b.at.localeCompare(a.at));
+    const hit = kept.map((k) => named(k.safety)).find((f) => f !== undefined);
+    if (hit) return hit;
+  }
+  return named(await fresh()) ?? null;
+}
+async function runAccept(ids: readonly string[], opt: Record<string, string>, withdraw: boolean, cwd: string, out: (s: string) => void, err: (s: string) => void): Promise<number> {
+  const session = sessionProblem();
+  if (session) { err(`loki app-proof accept: ${session}\n`); return 1; }
+  const by = personOf(opt["--by"] ?? null), reason = redactSecrets((opt["--reason"] ?? "").replace(/\s+/g, " ").trim()).slice(0, 300);
+  if (by.startsWith("error:")) { err(`loki app-proof accept: ${by.slice(7)}\n`); return 2; }
+  if (!ids.length) { err("loki app-proof accept: name the finding (loki app-proof safety prints the name of each)\n"); return 2; }
+  if (!reason && !withdraw) { err("loki app-proof accept: --reason is needed: say why this is meant to be so\n"); return 2; }
+  const dir = resolve(cwd, opt["--dir"] ?? ".");
+  let read: Promise<SafetyResult> | null = null;
+  const fresh = (): Promise<SafetyResult> => (read ??= safetyCheck({ dir, url: opt["--url"] ?? null }));
+  const found: SafetyFinding[] = [];
+  for (const id of ids) {
+    const f = await findingNamed(dir, id, fresh, opt["--url"] !== undefined);
+    if (!f) { err(`loki app-proof accept: no reading of ${dir} has a finding named ${id}, so nothing was accepted. Read the list again with: loki app-proof safety --url <the running app>, and give the same --url here\n`); return 1; }
+    if (!f.of) { err(`loki app-proof accept: this reading cannot tell when ${f.where} changes, so nothing was accepted. Read the list again first: loki app-proof safety\n`); return 1; }
+    found.push(f);
+  }
+  try {
+    for (const f of found) {
+      acceptFinding(dir, f, { by, reason, withdraw });
+      out(withdraw ? `Taken back by ${by}: ${f.plain}. It counts again.\n` : `Accepted by ${by}: ${f.plain}.\n  Reason: ${reason}\n  It holds for this app until ${f.where} changes. Take it back with: loki app-proof accept ${f.id} --withdraw --by "${by}"\n`);
+    }
+  } catch (e) {
+    err(`loki app-proof accept: ${(e as Error).message}\n`);
+    return 1;
+  }
+  out("It is signed by this machine's key; it shows who said it here, not that a second person looked.\n");
+  return 0;
+}
+
 export async function runAppProof(args: readonly string[], d: Inject = {}): Promise<number> {
   const out = d.out ?? ((s: string) => void process.stdout.write(s)), err = d.err ?? ((s: string) => void process.stderr.write(s));
   const sub = args[0] ?? "";
   if (sub === "" || sub === "--help" || sub === "-h" || sub === "help" || args.includes("--help")) { out(APP_PROOF_HELP); return sub === "" ? 2 : 0; }
-  if (!["run", "safety", "rerun", "show"].includes(sub)) { err(`Unknown subcommand: ${sub}\nRun 'loki app-proof --help' for usage.\n`); return 2; }
+  if (!["run", "safety", "accept", "rerun", "show"].includes(sub)) { err(`Unknown subcommand: ${sub}\nRun 'loki app-proof --help' for usage.\n`); return 2; }
   const opt: Record<string, string> = {}, pos: string[] = [], flags = new Set<string>();
   for (let i = 1; i < args.length; i++) {
     const a = args[i]!;
-    if (["--url", "--live-url", "--lines", "--brief"].includes(a)) { const v = args[++i]; if (!v || v.startsWith("--")) { err(`loki app-proof: ${a} needs a value\n`); return 2; } opt[a] = v; }
-    else if (a === "--no-safety") flags.add(a);
+    if (["--url", "--live-url", "--lines", "--brief", ...(sub === "accept" ? ["--by", "--reason", "--dir"] : [])].includes(a)) { const v = args[++i]; if (!v || v.startsWith("--")) { err(`loki app-proof: ${a} needs a value\n`); return 2; } opt[a] = v; }
+    else if (a === "--no-safety" || (sub === "accept" && a === "--withdraw")) flags.add(a);
     else if (a.startsWith("--")) { err(`Unknown option: ${a}\nRun 'loki app-proof --help' for usage.\n`); return 2; }
     else pos.push(a);
   }
   const cwd = d.cwd ?? process.cwd(), lokiRoot = lokiDir(), runs = join(lokiRoot, "runs");
   if (sub === "safety") {
-    const r = await safetyCheck({ dir: resolve(cwd, pos[0] ?? "."), url: opt["--url"] ?? null });
-    for (const l of safetyText(r)) out(`${l}\n`);
+    const dir = resolve(cwd, pos[0] ?? "."), r = asAccepted(dir, await safetyCheck({ dir, url: opt["--url"] ?? null }));
+    for (const l of safetyText(r, `${pos[0] ? ` --dir ${pos[0]}` : ""}${opt["--url"] ? ` --url ${opt["--url"]}` : ""}`)) out(`${l}\n`);
     return r.ok ? 0 : 1;
   }
+  if (sub === "accept") return runAccept(pos, opt, flags.has("--withdraw"), cwd, out, err);
   const id = pos[0] ?? newestRun(runs);
   if (!id || !existsSync(join(runs, id))) { err(id ? `No run ${id} in ${runs}\n` : "No run with a receipt in this folder; pass a run id.\n"); return 66; }
   const runDir = join(runs, id), noProof = `No app proof for run ${id}. Make one with: loki app-proof run ${id}\n`;
+  const say = (p: AppProof): void => { for (const l of proofText({ ...p, safety: p.safety && asAccepted(cwd, p.safety) })) out(`${l}\n`); }; // what people accepted since the record was made counts
   const cannotRely = (why: string): string => `The app proof of run ${id} cannot be relied on: ${why}. Make a new one with: loki app-proof run ${id}\n`;
   if (sub === "show") {
     const p = readRecord(runDir);
     if (!p) { err(noProof); return 66; }
     const bad = recordProblem(runDir, id, p);
     if (bad) { err(cannotRely(bad)); return 1; }
-    for (const l of proofText(p)) out(`${l}\n`);
+    say(p);
     return p.label === "VERIFIED" ? 0 : 1;
   }
   if (sub === "rerun") {
@@ -99,7 +154,7 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
     if (bad) { err(cannotRely(bad)); return 1; } // a record that was edited is never run again and signed anew
     const p = await rerunLive(runDir, opt["--live-url"]);
     if (!p) { err(noProof); return 66; }
-    for (const l of proofText(p)) out(`${l}\n`);
+    say(p);
     return p.label === "VERIFIED" ? 0 : 1;
   }
   // run
@@ -131,7 +186,7 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
     const call = d.call ?? consultCallFor(model, lokiRoot, process.env, 180_000, { maxTokens: 12_000, thinking: "off", role: "test" });
     const at = url, here = spawnSync("git", ["-C", cwd, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 10_000 }).stdout?.trim();
     const code = app && head !== "HEAD" && here !== head ? { dir: app.dir, envDir: cwd } : { dir: cwd, ...(app ? { builtDir: app.dir } : {}) }; // the run may have worked elsewhere: its own code is then read, with this folder's environment files
-    const p: AppProof = await proveLines({ ...head0, brief, lines: useLines, url, liveUrl: opt["--live-url"] ?? null, call, ...(flags.has("--no-safety") ? {} : { safety: (routes) => safetyCheck({ ...code, url: at, routes }) }) }); // the person's own folder holds the environment files; the checkout holds what this start built
+    const p: AppProof = await proveLines({ ...head0, brief, lines: useLines, url, liveUrl: opt["--live-url"] ?? null, call, ...(flags.has("--no-safety") ? {} : { safety: async (routes) => asAccepted(cwd, await safetyCheck({ ...code, url: at, routes })) }) }); // the person's own folder holds the environment files; the checkout holds what this start built
     for (const l of proofText(p)) out(`${l}\n`);
     out(`Record: ${join(runDir, "app-proof.json")}\n`);
     return p.label === "VERIFIED" ? 0 : 1;

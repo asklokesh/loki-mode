@@ -122,6 +122,15 @@ const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, un
     eq([low.label, low.unproven], ["TESTED", "Every line was shown, and other checks of the build did not pass, so its label is TESTED."], "a lower label");
     eq(publicProof(proof([line(1)]), { label: null, label_version: null }, plain).label, "NOT PROVEN", "a run with no label");
   });
+  await leg("912: the page says what a named person accepted and why, never who, and of open findings only how many", () => {
+    const finding = (plain: string, more: Record<string, unknown> = {}) => ({ check: "open_route", where: "GET /x", id: "0a1b2c3d", of: "d", plain, ...more });
+    const safety = { schema: "loki.app_safety/1", ok: false, checked: [], findings: [finding("GET /api/prices returns data to a visitor who has not signed in", { accepted: { by: "dana@example.com", at: "2026-12-20T10:00:00Z", reason: "the price list is public" } }), finding("table public.staff has row level security off")] };
+    const p = publicProof(proof([line(1)], { safety }), { label: "VERIFIED", label_version: "1" }, plain);
+    const t = text(proofHtml(p, () => null));
+    for (const w of ["The safety list 1 finding is open.", "GET /api/prices returns data to a visitor who has not signed in Accepted on purpose by a named person on 2026-12-20. The reason: the price list is public"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+    ok(!t.includes("dana") && !t.includes("public.staff"), "who accepted it, or which finding is open, reached the page");
+    ok(!text(proofHtml({ ...p, safety: undefined }, () => null)).includes("The safety list"), "a page made earlier says nothing about it");
+  });
   await leg("925 redaction: no secret, token, private path or local address reaches the page, from any field", () => {
     const dirty = `key ${KEY} and ${GH} in ${HOME}/app/.env, /Users/sam/secret/notes.txt, C:\\Users\\sam\\x.txt, http://sam:pw123456@internal.example.com/x and http://localhost:4100/api`;
     const l = line(1, { line: dirty, local: seen("shown", dirty, "app-proof/line-1.local.log"), live: seen("shown", dirty, "app-proof/line-1.live.log"), reason: dirty });
@@ -419,11 +428,13 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
     line("ship-3", "rollback", { end: "rolled back", reason: "prices were wrong", rolled_back: { ok: true, to: "bbbbbbb222" } }, { by: "ana" }),
     line("ship-4", "yes", {}, { trusted: false, by: "eve" }),
     line("ship-5", "approval", { class: "production-data" }, { target: null, environment: null, by: "sam" }),
+    line("ship-8", "accept", { finding: { plain: "GET /api/prices returns data to a visitor who has not signed in" }, reason: "the price list is public" }, { target: null, environment: null, commit: null, by: "sam" }),
+    line("ship-9", "accept", { end: "accepted", held_for: "the total is wrong", reason: "the script reads an old label" }, { environment: "preview", by: "ana" }),
   ];
   const now = { target: "web", environment: "production", commit: "bbbbbbb222", state: "live", healthy: true, url: "https://shop.example.com", at: "2026-12-20T10:00:00Z", verified: true, rehearsal: false, database: null };
   const html = draw(DeploysView, { ...on, repos: [{ repo: "github.com/acme/shop", environments: [now, { ...now, environment: "preview", state: "held" }], history }] });
   const t = text(html);
-  for (const w of ["acme/shop Production of web LIVE It answered when it was last checked. Build bbbbbbb, shipped with a VERIFIED receipt, there since 2026-12-20.", "ROLLED BACK", "The app answered 500. It went back to aaaaaaa.", "Does it answer: answered 500", "No acceptance script ran against it.", "Data: The deploy changed no data.", "Taken back by ana: prices were wrong. It went back to bbbbbbb.", "ACCEPTED", "1 of 1 acceptance script passed against it.", "Errors after it: 0 new errors in 300 seconds (2 allowed)", "signed statement: deploys/ship-1.json", "This line is not signed by this computer, so nothing relies on it.", "Preview of web ON HOLD A build is there and nobody has accepted it.", "Approvals", "Approved production data by sam."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  for (const w of ["acme/shop Production of web LIVE It answered when it was last checked. Build bbbbbbb, shipped with a VERIFIED receipt, there since 2026-12-20.", "ROLLED BACK", "The app answered 500. It went back to aaaaaaa.", "Does it answer: answered 500", "No acceptance script ran against it.", "Data: The deploy changed no data.", "Taken back by ana: prices were wrong. It went back to bbbbbbb.", "ACCEPTED", "1 of 1 acceptance script passed against it.", "Errors after it: 0 new errors in 300 seconds (2 allowed)", "signed statement: deploys/ship-1.json", "This line is not signed by this computer, so nothing relies on it.", "Preview of web ON HOLD A build is there and nobody has accepted it.", "loki deploy accept --target web --environment preview", "Accepted by ana: the script reads an old label. It was held because: The total is wrong.", "A safety finding was accepted by sam: GET /api/prices returns data to a visitor who has not signed in. The reason: The price list is public.", "Approvals", "Approved production data by sam."]) ok(t.includes(w), `missing: ${w} in ${t}`);
   const over = draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-6", "deploy", { end: "held", checks: checks({ errors: { state: "watched", note: "7 new errors", new_errors: 7, allowed: 2 } }) })] }] });
   ok(/class="st bad"[^>]*><\/span><span>Errors after it: 7 new errors/.test(over) && !/class="st bad"/.test(draw(DeploysView, { ...on, repos: [{ repo: "r", environments: [], history: [line("ship-7", "deploy", { end: "accepted", checks: checks() })] }] })), "more errors than allowed look like a pass");
   ok(t.indexOf("Taken back by ana") < t.indexOf("The app answered 500"), "the newest first");

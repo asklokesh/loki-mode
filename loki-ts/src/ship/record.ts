@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { signDeployRecord, signProvenance } from "../util/receipt_signer.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
+import type { LinesResult } from "./after_deploy.ts";
 import { deploysDir, runSelf } from "./gate.ts";
 
 export const RED = "\x1b[0;31m", GREEN = "\x1b[0;32m", YELLOW = "\x1b[1;33m", BOLD = "\x1b[1m", NC = "\x1b[0m";
@@ -79,6 +80,8 @@ export interface DeployFacts {
   rollbackAttempted: boolean; rollbackExit: number | null; receiptSha: string; startedAt: string; finishedAt: string; target: string; canary: boolean;
   postRollbackHealth: string; healthHttpCode: string; healthMatch: string; treeSha: string; destination: string; deployedUrl: string; healthUrlSource: string;
   envKeys: string[]; envSource: string; domain: string; domainStatus: string; tlsStatus: string; tlsNotAfter: string; domainProvenance: string; liveBinding: string;
+  /** The lines of the build's app proof on the live address (after_deploy.ts runLines); absent when the build has no app proof. */
+  lines?: LinesResult;
   /** A live preview's own facts (ship/preview.ts): written only for --destination preview. */
   preview?: PreviewFacts;
 }
@@ -99,6 +102,7 @@ export function writeDeployRecord(dir: string, f: DeployFacts, env: NodeJS.Proce
     health_url_source: f.healthUrlSource, env_keys: [...f.envKeys].sort(), env_source: f.envSource, domain: f.domain, domain_status: f.domainStatus,
     tls_status: f.tlsStatus || "unchecked", tls_not_after: f.tlsNotAfter, domain_provenance: f.domainProvenance, live_binding: f.liveBinding || "unchecked",
     health_http_code: /^[0-9]+$/.test(f.healthHttpCode) ? Number(f.healthHttpCode) : null,
+    ...(f.lines ? { app_proof_lines: f.lines } : {}),
     ...(f.preview ? { preview: f.preview } : {}),
   };
   try {

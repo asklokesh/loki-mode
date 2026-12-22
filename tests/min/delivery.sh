@@ -383,6 +383,8 @@ has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "per
 # Not yet planted (written from a reading of the code, never seen red): environments.ts yesLine: drop takenBack -> R8, drop same() -> E12; baseOf: standing()
 # as it was -> M8; rollBack: no start line -> R9; ledger.ts settled: count unsigned lines -> R9; migrations.ts reverseData: always restore -> R3, no copy -> R7;
 # applyMigrations: restore instead of left -> M7; deploy.ts runDeploy: ask sessionProblem with --target only -> E8; pipeline.ts: drop unsure -> P2.
+# Not yet planted (13.1): after_deploy.ts runLines: ignore door.refused() -> D5, run lines whose routes write -> D5; decideAfter without failedLines -> D6; environments.ts
+# acceptHeld: no health probe -> D7; layersOf: count deploys only -> D7; readOnlyDoor: leave location alone -> D8
 # Not yet planted (the join of 13.0 with deploy.ts): deploy.ts executeForTarget: call execute() directly -> P4; providerIo: mask never -> P4
 mkdir -p "$T/ship/home"
 res="$(HOME="$T/ship/home" bun "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T/ship" 2>&1)"
@@ -508,6 +510,12 @@ R="$(serving "$(mkrepo d17s)")"; : > "$STUB_NEON_LOG"; run "$R" DEST=preview "${
 R="$(mkapp d17safe 'if (path === "/api/notes") { r.setHeader("content-type", "application/json"); return r.end("[{\"id\":1}]"); }')"; : > "$STUB_NEON_LOG"; : > "$STUB_ARGS_LOG"; run "$R" DEST=preview "${HE[@]}"
 [ "$RC" = 1 ] && [ ! -s "$STUB_ARGS_LOG" ] && grep -q "GET /api/notes returns data to a visitor who has not signed in" <<< "$ERR" && grep -q "projects delete" "$STUB_NEON_LOG" && ! ls "$R"/.loki/deploys/*.json >/dev/null 2>&1 \
     && ok "D17 a route open to a visitor who has not signed in stops the preview: nothing is uploaded, and its database is removed" || bad "D17 safety list: rc $RC $ERR $(cat "$STUB_ARGS_LOG")"
+# #912 (13.1): the same app once a named person accepted that route: it gets its preview, and the statement and the signed record say what was accepted, by whom and why
+KEYNAME="$(sed -n 's/.*loki app-proof accept \([0-9a-f]\{8\}\) .*/\1/p' <<< "$ERR" | sed -n 1p)"
+o="$(cd "$R" && bun "$LOKI_TS_ENTRY" app-proof accept "$KEYNAME" --by Dana --reason "the notes are public" 2>&1)"; rc=$?
+run "$R" DEST=preview "${HE[@]}"
+[ "$rc" = 0 ] && [ "$RC" = 0 ] && grep -q "Safety list: nothing open; GET /api/notes returns data to a visitor who has not signed in (accepted on purpose by Dana on .*: the notes are public)" <<< "$OUT" && grep -q "accepted on purpose by Dana" "$(ls "$R"/.loki/deploys/*.json | sed -n 1p)" \
+    && ok "D17 a public app gets its preview once a named person accepted the route, and the statement and the record say so" || bad "D17 accepted finding: accept rc $rc $o; preview rc $RC $(mask "$OUT") $ERR"
 # after a start: the run put the checkout back on main, so the build is on the run's branch and main still holds the code from before it
 R="$(serving "$(mkrepo d17start)")"; RID=e10-20261221T090000Z-ab12; git -C "$R" checkout -q -b "loki/$RID"; printf 'export const url = process.env.DATABASE_URL;\n' > "$R/built.js"; git -C "$R" add built.js; git -C "$R" commit -qm build
 BUILT="$(git -C "$R" rev-parse HEAD)"; git -C "$R" checkout -q -

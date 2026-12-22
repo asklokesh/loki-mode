@@ -5,6 +5,7 @@
 ```bash
 loki app-proof run [<run-id>]       # start the app from a clean checkout, prove each line, write .loki/runs/<run-id>/app-proof.json
 loki app-proof safety [<folder>] --url <running app>
+loki app-proof accept <finding> --by <name> --reason "<why>"
 loki app-proof rerun [<run-id>] --live-url <preview link>
 loki app-proof show [<run-id>]
 ```
@@ -25,12 +26,29 @@ The scripts are written by a model. Loki runs each one with node, in the run's `
 
 ## The safety list
 
-`loki deploy --execute --destination preview` runs this list before it publishes: it starts the app from the commit and any finding stops the preview. `loki app-proof safety` runs it by hand (it exits 1 on a finding). A check that could not find out is a finding too, never a pass. It checks for: a secret in what the browser downloads (the built client folders, the page and scripts the running app serves, and a secret-named variable with a browser-exposed prefix such as `VITE_` or `NEXT_PUBLIC_`); a route that returns data to a visitor who has not signed in (it needs the running address and says it did not run without one, which also blocks); row level security off on a Postgres database (tables made in SQL files whose last word is not `enable row level security`; with no SQL file it is unknown); and a development database pointed at production (an environment file on the production file's host, or a host or database named as production). It is not a full security review.
+`loki deploy --execute --destination preview` runs this list before it publishes: it starts the app from the commit and any finding nobody accepted stops the preview. `loki app-proof safety` runs it by hand (it exits 1 on such a finding). A check that could not find out is a finding too, never a pass. It checks for: a secret in what the browser downloads (the built client folders, the page and scripts the running app serves, and a secret-named variable with a browser-exposed prefix such as `VITE_` or `NEXT_PUBLIC_`); a route that returns data to a visitor who has not signed in (it needs the running address and says it did not run without one, which also blocks); row level security off on a Postgres database (tables made in SQL files whose last word is not `enable row level security`; with no SQL file it is unknown); and a development database pointed at production (an environment file on the production file's host, or a host or database named as production). It is not a full security review.
+
+### Accepting a finding on purpose
+
+Some findings are meant to be so: a page that is public, or a Postgres database only your own server reaches, with no row level rules. The list prints a short name for each finding. A named person accepts it for this app, with a reason:
+
+```bash
+loki app-proof accept 1a2b3c4d --by Dana --reason "the price list is public"
+loki app-proof accept 1a2b3c4d --by Dana --withdraw     # take it back
+```
+
+Several names on one line are several findings, each accepted and recorded by itself. A finding that means a check could not find out is accepted the same way.
+
+The yes is a signed line in the ship record of the repository on this machine (`loki deploy history` lists it). It is shown on the statement of the preview, in `loki app-proof show`, and on the proof page. The page says what was accepted, why and when, not by whom.
+
+It lapses when what the finding was read from changes, and the list then says who accepted it before. For a route that is the file that holds it and the files of the app that file imports by a relative path (JavaScript and TypeScript; in another language, the route's own file). For a table it is every SQL file that names the table, for an environment file or a built file that file, and for a check that could not find out the code that could have told it. A route whose answer changes only through its data does not lapse, so do not accept a route that may one day hand out something private.
+
+An agent session cannot accept a finding. That holds for a session that keeps to its rules, as for every yes in Loki.
 
 ## The live link
 
 `loki app-proof rerun --live-url <link>` runs the kept scripts again against the live preview. The result is recorded beside the local one. A script that was changed or removed since the record was made is not run, and its line does not hold. A line that holds locally and fails on the link is "not shown on the live link" and the label goes to NOT PROVEN. A live preview does this by itself when the run it shows has an app proof, and one with a line that fails there is labelled a preview of an unproven build.
 
-## What is not built yet
+## After a deploy
 
-The Hub has no app proof page; it shows the record through the artifact route. A route that is public on purpose still counts as a finding, and there is no way yet to accept one, so such an app gets no live preview from Loki.
+`loki deploy to` and `loki deploy --execute` run the lines again on the live address after the health probe, behind a door that lets only reads through. A line whose routes write, or whose script tries to write, is not run there and is never counted as passed. The scripts get no secret. See [After a deploy](DEPLOYMENT.md#after-a-deploy).

@@ -1,22 +1,25 @@
-// The ship record (#1006): one line for every deploy, rollback, yes, approval, database and incident of a repository, in the order they happened.
+// The ship record (#1006): one line for every deploy, rollback, yes, approval, acceptance, database and incident of a repository, in the order they happened.
 // New file: the repository record (util/repo_record.ts) owns runs and outcomes, and no module owned what was put where.
 //   ~/.loki/repos/<repo>/ship.jsonl        one signed line per event
-//   ~/.loki/repos/<repo>/deploys/<id>.json the signed statement of one deploy or rollback (loki.deploy/1, checked by `loki verify <file>`)
+//   ~/.loki/repos/<repo>/deploys/<id>.json the signed statement of one deploy, rollback or acceptance of a held deploy (loki.deploy/1, checked by `loki verify <file>`)
 // A line opens a gate only when its signature holds against a key this machine has: a line somebody typed into the file reads as untrusted.
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { signatureHolds } from "../integrations/delivery.ts";
 import type { Obj } from "../engine10/types.ts";
+import { withAccepted, type Acceptance, type SafetyFinding, type SafetyResult } from "../features/app_safety.ts";
 import { DEPLOY_SCHEMA, pubFor, signDeployRecord, signingKeyProblem } from "../util/receipt_signer.ts";
-import { appendLine, ensureSub, repoRecord, writeAtomic } from "../util/repo_record.ts";
+import { appendLine, ensureSub, recordDir as recordDirOf, repoId, repoRecord, writeAtomic } from "../util/repo_record.ts";
+import { safeGitSpawn } from "../util/safe_git.ts";
 
 export const ENVIRONMENTS = ["preview", "staging", "production"] as const;
 export type Environment = (typeof ENVIRONMENTS)[number];
 export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as readonly unknown[]).includes(v);
 
-export type ShipKind = "deploy" | "rollback" | "yes" | "approval" | "database" | "incident";
-const KINDS: readonly string[] = ["deploy", "rollback", "yes", "approval", "database", "incident"];
+/** accept: a named person took something Loki held. With a target it is the build held there; with none it is one finding of an app's safety list. */
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident"];
 
 export interface ShipLine {
   v: 1;
@@ -91,7 +94,8 @@ export const nowOf = (l: ReadLine): Now | null => {
   const n = l.data["now"] as Now | undefined;
   return n && typeof n === "object" && ["live", "held", "unknown"].includes(n.state) ? n : null;
 };
-export const isMove = (l: ReadLine): boolean => l.trusted && (l.kind === "deploy" || l.kind === "rollback") && l.target !== null && l.environment !== null;
+/** A line that says what is in an environment. An acceptance is one: the same build is there, and it is not held any more. */
+export const isMove = (l: ReadLine): boolean => l.trusted && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept") && l.target !== null && l.environment !== null;
 
 /** What is in each environment of each target now: the newest signed move of each. */
 export function standings(lines: readonly ReadLine[]): Standing[] {
@@ -104,7 +108,8 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
   }
   for (const l of lines.filter(isMove)) {
     const n = nowOf(l);
-    if (n) out.set(`${l.target} ${l.environment}`, { ...n, target: l.target!, environment: l.environment!, deploy: l.id, at: l.at, verified: shippedVerified(lines, n.commit), rehearsal: l.data["rehearsal"] === true, database: databases.get(`${l.target} ${l.environment}`) ?? null });
+    const taken = l.kind === "accept" ? out.get(`${l.target} ${l.environment}`) : undefined; // the deploy that put it there stays the one it is known by
+    if (n) out.set(`${l.target} ${l.environment}`, { ...n, target: l.target!, environment: l.environment!, deploy: taken?.deploy ?? l.id, at: taken?.at ?? l.at, verified: shippedVerified(lines, n.commit), rehearsal: l.data["rehearsal"] === true, database: databases.get(`${l.target} ${l.environment}`) ?? null });
   }
   return [...out.values()].sort((a, b) => a.target.localeCompare(b.target) || ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment));
 }
@@ -116,7 +121,39 @@ export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: reado
   return lines.filter((l) => l.data["end"] !== "started" || !ended.has(l.id));
 };
 
-/** Writes the signed statement of one deploy or rollback and returns its path. `loki verify <path>` checks it offline. */
+// ---------- safety findings a person accepted (#912) ----------
+
+/** Which app of its repository a folder is: its path from the top, "" for the repository itself. A yes for one app says nothing about another. */
+const appOf = (dir: string): string => {
+  const r = safeGitSpawn(dir, ["rev-parse", "--show-prefix"], { encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim().replace(/\/$/, "") : "";
+};
+/** The safety result as the people of this machine left it: each finding of this app that a named person accepted says so. Reads only, and never throws. */
+export function asAccepted(dir: string, r: SafetyResult, env: NodeJS.ProcessEnv = process.env): SafetyResult {
+  let list: Acceptance[] = [];
+  try {
+    const app = appOf(dir);
+    for (const l of readShip(recordDirOf(repoId(dir), env))) {
+      const d = l.data as { app?: unknown; finding?: { id?: unknown; of?: unknown }; reason?: unknown; withdrawn?: unknown };
+      if (l.kind !== "accept" || !l.trusted || l.by === null || !d.finding || d.app !== app) continue;
+      const id = String(d.finding.id);
+      const of = String(d.finding.of);
+      list = list.filter((x) => x.id !== id || (d.withdrawn !== true && x.of !== of)); // the last word counts, and one that takes it back ends every yes to it
+      if (d.withdrawn !== true) list.push({ id, of, by: l.by, at: l.at, reason: String(d.reason) });
+    }
+  } catch {
+    // no record of this repository: nobody accepted anything
+  }
+  return withAccepted(r, list);
+}
+/** Signs a named person's yes to one finding of the app in `dir`, or takes it back. The caller checked that a person asks (sessionProblem) and who it is (personOf). */
+export function acceptFinding(dir: string, f: SafetyFinding, a: { by: string; reason: string; withdraw: boolean }, env: NodeJS.ProcessEnv = process.env): void {
+  const now = new Date();
+  const finding = { id: f.id, check: f.check, where: f.where, plain: f.plain, of: f.of };
+  appendShip(shipRecordDir(dir, env), { id: newShipId(now), kind: "accept", at: now.toISOString(), target: null, environment: null, commit: null, by: a.by, data: { app: appOf(dir), finding, reason: a.reason, ...(a.withdraw ? { withdrawn: true } : {}) } });
+}
+
+/** Writes the signed statement of one deploy, rollback or acceptance and returns its path. `loki verify <path>` checks it offline. */
 export function writeStatement(recordDir: string, id: string, fields: Obj): string {
   const path = join(ensureSub(recordDir, "deploys"), `${id}.json`);
   writeAtomic(path, `${JSON.stringify(signed({ schema: DEPLOY_SCHEMA, ...fields }), null, 2)}\n`);
