@@ -7,8 +7,7 @@ import { dirname, isAbsolute, join, normalize } from "node:path";
 import { httpFailure, secureUrl, thrownFailure, type AdapterResult } from "../integrations/adapter.ts";
 import { canonicalJson } from "../util/receipt_signer.ts";
 import { run } from "../util/shell.ts";
-import { sendable, type Ecosystem, type FileRead, type LockText, type Pkg, type PrivateNames } from "./lock_read.ts";
-import { isManifestPath } from "./supply_guard.ts";
+import { isDepFile, sendable, type Ecosystem, type FileRead, type LockText, type Pkg, type PrivateNames } from "./lock_read.ts";
 
 export type Severity = "critical" | "high" | "moderate" | "low" | "unknown";
 /** One hole in one copy of a package. group: one name for an alias group, its smallest CVE id, else its smallest GHSA id, else its smallest id.
@@ -35,6 +34,8 @@ export type ScanResult = { ok: true; value: ScanAnswer } | (Extract<AdapterResul
 export interface HoleScanner { readonly name: string; describe(): { reads: string; sends: string; needs: string }; scan(ask: ScanAsk, priv: PrivateNames, env: NodeJS.ProcessEnv): Promise<ScanResult> }
 /** An advisory id anywhere in a text. Global, so use it with match, matchAll or replace, never test. */
 export const HOLE_ID: RegExp = /\b(?:GHSA(?:-[0-9a-z]{4}){3}|CVE-\d{4}-\d{4,}|PYSEC-\d{4}-\d+|GO-\d{4}-\d{4,}|RUSTSEC-\d{4}-\d{4,})\b/gi;
+/** An advisory id in the case the advisory data writes it; any other text as it is. */
+export const normId = (s: string): string => { const u = s.toUpperCase(); return /^GHSA-/.test(u) ? `GHSA-${u.slice(5).toLowerCase()}` : /^(?:CVE|PYSEC|GO|RUSTSEC)-/.test(u) ? u : s; };
 
 const ECOSYSTEMS: readonly Ecosystem[] = ["npm", "PyPI", "Go", "crates.io"];
 const SEVERITIES: readonly Severity[] = ["unknown", "low", "moderate", "high", "critical"];
@@ -121,7 +122,7 @@ function itemOf(v: Record<string, unknown>, e: Ecosystem, name: string): Item | 
   const mine = arr(v["affected"]).map(obj).filter((a): a is Record<string, unknown> => !!a && obj(a["package"])?.["ecosystem"] === e && nameOf(e, str(obj(a["package"])?.["name"])) === nameOf(e, name));
   const fixed: string[] = [], symbols: Item["symbols"] = [];
   for (const a of mine) {
-    for (const r of arr(a["ranges"]).map(obj)) if (r && (r["type"] === "SEMVER" || r["type"] === "ECOSYSTEM")) for (const ev of arr(r["events"]).map(obj)) if (ev && str(ev["fixed"])) fixed.push(str(ev["fixed"]));
+    for (const r of arr(a["ranges"]).map(obj)) if (r && (r["type"] === "SEMVER" || r["type"] === "ECOSYSTEM")) for (const ev of arr(r["events"]).map(obj)) if (ev && str(ev["fixed"])) fixed.push(e === "Go" ? `v${str(ev["fixed"]).replace(/^v/, "")}` : str(ev["fixed"])); // go.mod and the go tool write the v, the service does not
     for (const im of arr(obj(a["ecosystem_specific"])?.["imports"]).map(obj)) if (im && str(im["path"])) symbols.push({ path: str(im["path"]), names: strs(im["symbols"]) });
   }
   const label = LABEL[str(obj(v["database_specific"])?.["severity"]).toUpperCase()];
@@ -135,14 +136,17 @@ function itemOf(v: Record<string, unknown>, e: Ecosystem, name: string): Item | 
 
 // ---- what is asked ---------------------------------------------------------------------------------------------------------------
 interface Plan { keys: PkgRef[]; asked: Set<Pkg>; held: Pkg[]; withheld: number; versions: PkgRef[] }
-/** Only a sendable package with a version is asked about. A candidate version only when every copy of that package is sendable. */
+/** Only a sendable package with a version is asked about. A name that is private in one copy, in any file of either side, is private in all of them, and so is
+ *  every name of its npm scope: a lockfile that does not record where a package came from must not give away what another one shows. A candidate version only when every copy of that package is sendable. */
 function planOf(ask: ScanAsk, priv: PrivateNames): Plan {
   const all = [...ask.head.packages, ...(ask.base?.packages ?? [])], asked: Pkg[] = [], held: Pkg[] = [], keys = new Map<string, PkgRef>(), versions: PkgRef[] = [];
-  for (const p of all) (p.version !== "" && sendable(p, priv) ? asked : held).push(p);
+  const own = (e: Ecosystem, n: string): string => `${e}|${e === "npm" && n.startsWith("@") ? n.split("/")[0]! : n}`, hidden = new Set(all.filter((p) => p.origin === "private").map((p) => own(p.ecosystem, p.name)));
+  const may = (p: Pkg): boolean => p.version !== "" && !hidden.has(own(p.ecosystem, p.name)) && sendable(p, priv);
+  for (const p of all) (may(p) ? asked : held).push(p);
   for (const p of asked) keys.set(keyOf(p), { ecosystem: p.ecosystem, name: p.name, version: p.version });
   for (const r of ask.versions) {
     const copies = all.filter((p) => p.ecosystem === r.ecosystem && p.name === r.name);
-    if (r.version !== "" && copies.length > 0 && copies.every((p) => p.version !== "" && sendable(p, priv))) { keys.set(keyOf(r), { ecosystem: r.ecosystem, name: r.name, version: r.version }); versions.push(r); }
+    if (r.version !== "" && copies.length > 0 && copies.every(may)) { keys.set(keyOf(r), { ecosystem: r.ecosystem, name: r.name, version: r.version }); versions.push(r); }
   }
   return { keys: [...keys.values()], asked: new Set(asked), held, withheld: new Set(held.map((p) => `${p.ecosystem}|${p.name}`)).size, versions };
 }
@@ -204,10 +208,11 @@ function osv(o?: { fetch?: typeof fetch }): HoleScanner {
             const chunk = pending.slice(at, at + OSV_BATCH), results = obj(await call(f, `${url}/v1/querybatch`, { queries: chunk.map((c) => c.q) }))?.["results"];
             if (!Array.isArray(results) || results.length !== chunk.length) throw bad("the advisory service answered for a different number of packages");
             results.forEach((r, n) => {
-              const c = chunk[n]!, k = keyOf(plan.keys[c.i]!), set = ids.get(k) ?? new Set<string>();
-              for (const v of arr(obj(r)?.["vulns"])) { const id = str(obj(v)?.["id"]); if (id) set.add(id); }
+              const c = chunk[n]!, k = keyOf(plan.keys[c.i]!), set = ids.get(k) ?? new Set<string>(), one = obj(r), list = one?.["vulns"] ?? [], tok = one?.["next_page_token"] ?? "";
+              // a clean package answers {}; anything else that is not a list of ids is a package nobody answered for
+              if (!one || !Array.isArray(list) || typeof tok !== "string" || (one["vulns"] === undefined && Object.keys(one).some((x) => x !== "next_page_token"))) throw bad("the advisory service did not answer for every package");
+              for (const v of list) { const id = str(obj(v)?.["id"]); if (id === "") throw bad("the advisory service named a hole with no id"); set.add(id); }
               ids.set(k, set);
-              const tok = str(obj(r)?.["next_page_token"], 2000);
               if (tok) next.push({ i: c.i, q: { ...c.q, page_token: tok } });
             });
           }
@@ -216,7 +221,7 @@ function osv(o?: { fetch?: typeof fetch }): HoleScanner {
         const detail = new Map<string, Record<string, unknown>>(), todo = [...new Set([...ids.values()].flatMap((s) => [...s]))];
         await Promise.all(Array.from({ length: Math.min(OSV_PARALLEL, todo.length) }, async () => {
           try {
-            for (let id = todo.pop(); id !== undefined; id = todo.pop()) { const d = obj(await call(f, `${url}/v1/vulns/${encodeURIComponent(id)}`)); if (!d || str(d["id"]) === "") throw bad("the advisory service sent a record with no id"); detail.set(id, d); }
+            for (let id = todo.pop(); id !== undefined; id = todo.pop()) { const d = obj(await call(f, `${url}/v1/vulns/${encodeURIComponent(id)}`)); if (!d || str(d["id"]) !== id) throw bad("the advisory service sent another record than the one asked for"); detail.set(id, d); }
           } catch (e) { todo.length = 0; throw e; }
         }));
         for (const k of plan.keys) hits.set(keyOf(k), [...(ids.get(keyOf(k)) ?? [])].map((id) => itemOf(detail.get(id)!, k.ecosystem, k.name)).filter((x): x is Item => x !== null));
@@ -270,7 +275,7 @@ function readFileRead(x: unknown): FileRead | null {
   return { path: str(o["path"]), ecosystem: ECOSYSTEMS.includes(eco as Ecosystem) ? (eco as Ecosystem) : null, state, why: str(o["why"]), packages: Number(o["packages"]) || 0, withheld: Number(o["withheld"]) || 0 };
 }
 function readRec(x: unknown, withPackage: boolean): Rec & Partial<Hole> | null {
-  const o = obj(x), ids = strs(o?.["ids"]), severity = sevOf(o?.["severity"]);
+  const o = obj(x), ids = [...new Set(strs(o?.["ids"]).map(normId))], severity = sevOf(o?.["severity"]);
   if (!o || !ids.length || !severity || !str(o["group"])) return null;
   const base = { group: str(o["group"]), ids, severity, fixed: strs(o["fixed"]) };
   if (!withPackage) return base;
@@ -288,7 +293,7 @@ function readAnswer(text: string, ask: ScanAsk, plan: Plan): ScanAnswer | string
     if (!o || !Array.isArray(o["holes"])) return null;
     const holes = o["holes"].map((h) => readRec(h, true));
     if (holes.some((h) => h === null)) return null;
-    const reads = arr(o["reads"]).map(readFileRead).filter((r): r is FileRead => r !== null);
+    const known = new Map(given.map((g) => [g.path, g.ecosystem])), reads = arr(o["reads"]).map(readFileRead).filter((r): r is FileRead => r !== null).map((r) => ({ ...r, ecosystem: known.get(r.path) ?? r.ecosystem }));
     for (const g of given) if (!reads.some((r) => r.path === g.path)) reads.push({ ...g, state: "unread", why: "the scanner did not say it read this file" });
     return { reads, holes: holes as Hole[] };
   };
@@ -297,7 +302,7 @@ function readAnswer(text: string, ask: ScanAsk, plan: Plan): ScanAnswer | string
   const versions: Record<string, VersionHole[]> = {}, vs = obj(j["versions"]) ?? {};
   for (const [k, list] of Object.entries(vs)) {
     const recs = arr(list).map((v) => readRec(v, false));
-    if (!/^[^|]+\|.+\|[^|]*$/.test(k) || !ECOSYSTEMS.includes(k.slice(0, k.indexOf("|")) as Ecosystem) || recs.some((r) => r === null)) return "the scanner program's answer has a version it cannot read";
+    if (!Array.isArray(list) || !/^[^|]+\|.+\|[^|]*$/.test(k) || !ECOSYSTEMS.includes(k.slice(0, k.indexOf("|")) as Ecosystem) || recs.some((r) => r === null)) return "the scanner program's answer has a version it cannot read";
     versions[k] = recs as VersionHole[];
   }
   const g = regroup(head.holes, base?.holes ?? null, versions);
@@ -307,7 +312,7 @@ function readAnswer(text: string, ask: ScanAsk, plan: Plan): ScanAnswer | string
 /** Dependency files only, under head/ or base/. An ignore file or a scanner setting never reaches the folder; a path that leaves it is skipped. */
 function put(dir: string, side: string, f: LockText): void {
   const rel = normalize(f.path);
-  if (f.text === null || !isManifestPath(f.path) || isAbsolute(rel) || rel.split(/[\\/]/).includes("..") || rel.includes("\0")) return;
+  if (f.text === null || !isDepFile(f.path) || isAbsolute(rel) || rel.split(/[\\/]/).includes("..") || rel.includes("\0")) return;
   const to = join(dir, side, rel);
   mkdirSync(dirname(to), { recursive: true });
   writeFileSync(to, f.text);

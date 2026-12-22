@@ -377,11 +377,42 @@ const reach = (p: unknown, h: unknown = H()) => R.reachOf(T, h, p);
   ok("reachOf: Go, a module nobody imports", reach(pkg("Go", "example.invalid/none", "1", "go/go.mod")).reach === "not imported");
   ok("reachOf: Go standard library: cannot tell", reach(pkg("Go", "stdlib", "1.21", "go/go.mod")).reach === "cannot tell");
 }
+
+// The whole road with the real reader, scanner contract and version order: a lockfile's text, one scan by the stand-in, findings, candidates asked in turn, the
+// plan, the edit, gone. Planted faults (seen red, then restored): the pre-release preference and the "nothing worse" filter dropped from plan; the older-line
+// filter dropped from reconcile's fixed.
 {
-  let real: string;
-  try { real = String(L.cmpVersion("npm", "1.2.3", "1.10.0")); } catch (e) { real = `skipped: ${(e as Error).message}`; }
-  if (real.startsWith("skipped")) console.log(`  SKIP: default ordering from lock_read.ts (${real})`);
-  else ok("default ordering from lock_read.ts orders 1.2.3 below 1.10.0", real === "-1", real);
+  const S = await src("scanner.ts"), file = join(TMP!, "road.json"), env = { LOKI_HOLE_STANDIN: file };
+  const priv = await L.privateNames(join(TMP!, "no-such-folder"), { HOME: join(TMP!, "no-home") }, null, { goEnv: {} });
+  const adv = (ids: string[], versions: string[], fixed: string[], severity: string) => ({ ids, ecosystem: "npm", name: "lodash", versions, fixed, severity });
+  writeFileSync(file, JSON.stringify({ advisories: [
+    adv(["GHSA-aaaa-aaaa-aaa1", "CVE-2099-1"], ["4.17.15", "3.10.1"], ["4.17.21"], "high"), adv(["PYSEC-2099-1", "CVE-2099-1"], ["4.17.15", "3.10.1"], ["4.17.21"], "critical"),
+    adv(["GHSA-aaaa-aaaa-aaa2"], ["4.17.15"], ["3.9.0", "4.18.0"], "moderate"), adv(["GHSA-aaaa-aaaa-aaa3"], ["4.18.0"], ["4.18.1"], "low") ] }));
+  const lock = (top: string, nested: string): string => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { lodash: "^4", old: "1" } }, "node_modules/lodash": { version: top }, "node_modules/old": { version: "1.0.0", dependencies: { lodash: "^3" } }, "node_modules/old/node_modules/lodash": { version: nested } } });
+  const side = (text: string) => { const files = [{ path: "package-lock.json", text }]; return { files, ...L.readDeps(files, priv) }; };
+  const scan = async (text: string, versions: unknown[] = []) => { const head = side(text), r = await S.holeScanner("standin").scan({ head, base: null, versions }, priv, env); return { head, r }; };
+  const keep = (prev: unknown[], x: { head: { packages: unknown[] }; r: { value: unknown } }, at: string) => F.reconcile(prev, { repo: "r", commit: `c${at}`, at, answer: x.r.value, packages: x.head.packages, reach: {}, exploited: {} }, null);
+  const one = await scan(lock("4.17.15", "3.10.1")), first = keep([], one, AT);
+  ok("road: two copies and aliases from two databases: three rows of the scan, two findings", one.r.ok && one.r.value.head.holes.length === 3 && first.next.length === 2 && same(first.next.map((f: any) => [f.group, f.severity, f.versions]).sort(), [["CVE-2099-1", "critical", ["3.10.1", "4.17.15"]], ["GHSA-aaaa-aaaa-aaa2", "moderate", ["4.17.15"]]]), first.next);
+  ok("road: a fix for an older line than every copy is not shown as a fix", same(first.next.find((f: any) => f.group === "GHSA-aaaa-aaaa-aaa2").fixed, ["4.18.0"]));
+  let known: Record<string, unknown[]> = {}; const rounds: string[] = [];
+  for (let i = 0; i < 9; i++) { const c = F.candidateVersions(first.next, known); if (!c.length) break; rounds.push(c.map((x: any) => x.version).join("+")); known = { ...known, ...(await scan(lock("4.17.15", "3.10.1"), c)).r.value.versions }; }
+  const [g] = F.plan(first.next, known);
+  ok("road: a candidate with a hole of its own leads to the next one", same(rounds, ["4.17.21+4.18.0", "4.18.1"]), rounds);
+  ok("road: each copy has its step; the copy a major behind makes the group wait for a person", g.kind === "breaking" && same(g.steps.map((s: any) => [s.from, s.to, s.kind]), [["3.10.1", "4.17.21", "breaking"], ["4.17.15", "4.17.21", "safe"]]), g.steps);
+  const brief = F.fixBrief(g, 8000), back = F.parseBrief(brief.brief);
+  ok("road: the brief names what it asks, and the ids it names are found again in the scan", back.asked.length === 2 && back.asked.every((a: any) => one.r.value.head.holes.some((h: any) => S.sameHole(h.ids, [a.id]) && S.holeAt({ ...h, group: a.id }) === `${a.id}|npm|lodash|package-lock.json`)), back);
+  const half = keep(first.next, await scan(lock("4.17.21", "3.10.1")), AT2);
+  ok("road: one copy fixed and one left: the hole both had stays, the other is gone", half.gone.length === 1 && half.next.find((f: any) => f.group === "CVE-2099-1").gone_at === null && same(half.next.find((f: any) => f.group === "CVE-2099-1").versions, ["3.10.1"]), half);
+  const cut = await scan(lock("4.17.21", "4.17.21").replace(/"node_modules\/lodash":\{[^}]*\},/, "")), lost = keep(first.next, cut, AT2);
+  ok("road: a lockfile that lost a package it names closes nothing", cut.head.reads[0].state === "partial" && lost.gone.length === 0 && lost.not_judged.length === 2, [cut.head.reads, lost.gone]);
+  const done = keep(first.next, await scan(lock("4.17.21", "4.17.21")), AT3);
+  ok("road: both copies moved: both holes gone, with the commit", done.gone.length === 2 && done.next.every((f: any) => f.gone_commit === `c${AT3}`), done);
+  const f0 = { ...first.next[0], versions: ["1.0.0"], group: "G1", ids: ["G1"], severity: "low" }, p1 = (fixed: string[], k: Record<string, unknown[]>) => F.plan([{ ...f0, fixed }], k)[0].steps[0];
+  ok("plan: a clean release is taken before a clean pre-release, and a pre-release alone waits for a person", p1(["1.1.0-beta.1", "1.1.0"], { "npm|lodash|1.1.0-beta.1": [], "npm|lodash|1.1.0": [] }).to === "1.1.0" && p1(["1.1.0-beta.1"], { "npm|lodash|1.1.0-beta.1": [] }).kind === "breaking");
+  const worse = [{ group: "G2", ids: ["G2"], severity: "critical", fixed: [] }];
+  ok("plan: a version that brings something worse than it clears is no step", p1(["1.1.0"], { "npm|lodash|1.1.0": worse }).to === null);
+  ok("stateOf: with a fix named and no better version known, it says so and not that no fix is known", /names 1\.1\.0 as fixed/.test(F.stateOf({ ...f0, fixed: ["1.1.0"] }, { decision: null, step: "no fix", change: null, running: false }, AT).say));
 }
 
 console.log(`FINDINGS-DONE ${pass} ${fail}`);

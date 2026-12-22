@@ -2,10 +2,10 @@
 // time. Pure: no file, no network, no clock but the one passed in.
 import { createHash } from "node:crypto";
 import type { ExploitedEntry } from "./exploited.ts";
-import { breaking, cmpVersion } from "./lock_read.ts";
+import { breaking, cmpVersion, isPreRelease } from "./lock_read.ts";
 import type { Ecosystem, Pkg } from "./lock_read.ts";
 import type { Reach } from "./reach.ts";
-import { HOLE_ID } from "./scanner.ts";
+import { HOLE_ID, holeAt, normId, sameHole } from "./scanner.ts";
 import type { Hole, PkgRef, ScanAnswer, Severity } from "./scanner.ts";
 
 /** One hole of one package in one file. key: given once, at first sight, and kept; a later scan matches by repo, file, ecosystem, name and sameHole(ids), so
@@ -29,9 +29,6 @@ const lt = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const sortUniq = (a: Iterable<string>): string[] => [...new Set(a)].sort(lt);
 const byVersion = (o: Order, e: Ecosystem) => (a: string, b: string): number => o.cmp(e, a, b) ?? lt(a, b);
 const hash = (x: unknown, n: number): string => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, n);
-// Same text as holeAt and sameHole in scanner.ts; swap for those two when lane 1 lands.
-const holeKey = (h: { group: string; ecosystem: string; name: string; file: string }): string => `${h.group}|${h.ecosystem}|${h.name}|${h.file}`;
-const shares = (a: readonly string[], b: readonly string[]): boolean => { const s = new Set(a); return b.some((x) => s.has(x)); };
 const one = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
 
 /** The one hash of a rule: Finding.rule_sha and the Hub's stored rule both come from here. Key order and prefix order do not change it. */
@@ -70,14 +67,14 @@ export function reconcile(prev: readonly Finding[], scan: ScanRecord, rule: Rule
   const ord = o?.order ?? REAL;
   const mine = prev.filter((f) => f.repo === scan.repo);
   const items = new Map<string, Hole[]>();
-  for (const h of scan.answer.head.holes) { const k = holeKey(h); const l = items.get(k); if (l) l.push(h); else items.set(k, [h]); }
+  for (const h of scan.answer.head.holes) { const k = holeAt(h); const l = items.get(k); if (l) l.push(h); else items.set(k, [h]); }
 
   const claimed = new Set<Finding>(), merged = new Set<Finding>(), updated = new Map<Finding, Finding>();
   const fresh: Finding[] = [], found: string[] = [], back: string[] = [];
   for (const k of [...items.keys()].sort(lt)) {
     const holes = items.get(k)!;
     const h0 = holes[0]!;
-    const hits = mine.filter((f) => !claimed.has(f) && f.file === h0.file && f.ecosystem === h0.ecosystem && f.name === h0.name && shares(f.ids, holes.flatMap((h) => h.ids)))
+    const hits = mine.filter((f) => !claimed.has(f) && f.file === h0.file && f.ecosystem === h0.ecosystem && f.name === h0.name && sameHole(f.ids, holes.flatMap((h) => h.ids)))
       .sort((a, b) => Number(a.gone_at !== null) - Number(b.gone_at !== null) || lt(a.first_seen, b.first_seen) || lt(a.key, b.key));
     for (const x of hits) claimed.add(x);
     for (const x of hits.slice(1)) merged.add(x);
@@ -88,14 +85,14 @@ export function reconcile(prev: readonly Finding[], scan: ScanRecord, rule: Rule
     const vc = byVersion(ord, h0.ecosystem);
     const versions = sortUniq(holes.map((h) => h.version)).sort(vc);
     const pk = scan.packages.filter((x) => x.ecosystem === h0.ecosystem && x.name === h0.name && x.file === h0.file && versions.includes(x.version));
-    const R = scan.reach[holeKey(h0)];
+    const R = scan.reach[holeAt(h0)];
     const ex = ids.map((i) => scan.exploited[i]).filter((e): e is ExploitedEntry => !!e).sort((a, b) => lt(a.added, b.added))[0];
     const base = {
       key: p ? p.key : `hf_${hash([scan.repo, h0.file, h0.ecosystem, h0.name, h0.group], 16)}`,
       repo: scan.repo, file: h0.file, ecosystem: h0.ecosystem, name: h0.name, versions, group: h0.group, ids, severity: sev,
       first_severity: p ? p.first_severity : sev,
       score: holes.filter((h) => h.severity === sev).map((h) => h.score).find((s) => s !== null) ?? null,
-      fixed: sortUniq(holes.flatMap((h) => h.fixed)).sort(vc),
+      fixed: sortUniq(holes.flatMap((h) => h.fixed)).filter((v) => versions.some((c) => (ord.cmp(h0.ecosystem, c, v) ?? -1) < 0)).sort(vc), // a fix for an older line is no fix for these copies
       reach: R ? R.reach : ("cannot tell" as Reach), reach_at: R ? R.at.slice(0, 5) : [],
       direct: pk.some((x) => x.direct === true) ? true : pk.length > 0 && pk.every((x) => x.direct === false) ? false : null,
       dev: pk.some((x) => x.dev === false) ? false : pk.length > 0 && pk.every((x) => x.dev === true) ? true : null,
@@ -180,8 +177,8 @@ export interface FixStep { ecosystem: Ecosystem; name: string; file: string; fro
 /** key: the same for the same work on the next call. findings: keys. */
 export interface FixGroup { key: string; repo: string; kind: StepKind; steps: FixStep[]; findings: string[] }
 
-/** to: the lowest candidate above the copy with no known hole; if none is clean, the least dangerous one that clears something, with stays and comes filled;
- *  else null. A candidate missing from `known`, or one that cannot be ordered against the copy, is never chosen. Copies of one package in one file stay in
+/** to: the lowest candidate above the copy with no known hole, a pre-release only when nothing else is clean; if none is clean, the least dangerous one that
+ *  clears something and brings nothing worse than what it clears, with stays and comes filled; else null. A candidate missing from `known`, or one that cannot be ordered against the copy, is never chosen. Copies of one package in one file stay in
  *  one group, the breaking one when any of them breaks: a hole is gone from a file only when every copy is. All safe steps of a repository are one group,
  *  each breaking package is its own, and the steps with no fix are one. Findings not judged or already gone are left out. `known` must hold the answers for
  *  the candidates (run candidateVersions and scan until it returns nothing new); a version nobody answered for reads as "no fix". */
@@ -207,15 +204,16 @@ export function plan(fs: readonly Finding[], known: ScanAnswer["versions"], o?: 
       const at = (v: string) => known[`${e}|${f0.name}|${v}`]!;
       const kindOf = (to: string): StepKind => (ord.breaking(e, c, to) === false ? "safe" : "breaking");
       const step = (to: string | null, kind: StepKind, clears: string[], stays: string[], comes: string[]): FixStep => ({ ecosystem: e, name: f0.name, file: f0.file, from: c, to, kind, direct, clears: sortUniq(clears), stays: sortUniq(stays), comes: sortUniq(comes) });
-      const clean = above.find((v) => at(v).length === 0);
+      const none = above.filter((v) => at(v).length === 0), final = isPreRelease(e, c) ? none : none.filter((v) => !isPreRelease(e, v));
+      const clean = final[0] ?? none[0]; // a pre-release only when nothing else is clean
       if (clean !== undefined) { steps.push(step(clean, kindOf(clean), fc.map((f) => f.group), [], [])); continue; }
       const scored = above.map((v) => {
         const hs = at(v);
-        const stays = F.filter((f) => hs.some((h) => shares(f.ids, h.ids)));
-        const comes = hs.filter((h) => !F.some((f) => shares(f.ids, h.ids)));
-        const clears = fc.filter((f) => !hs.some((h) => shares(f.ids, h.ids)));
+        const stays = F.filter((f) => hs.some((h) => sameHole(f.ids, h.ids)));
+        const comes = hs.filter((h) => !F.some((f) => sameHole(f.ids, h.ids)));
+        const clears = fc.filter((f) => !hs.some((h) => sameHole(f.ids, h.ids)));
         return { v, stays, comes, clears, worst: Math.max(0, ...hs.map((h) => RANK[h.severity])) };
-      }).filter((s) => s.clears.length > 0).sort((a, b) => a.worst - b.worst || a.stays.length + a.comes.length - (b.stays.length + b.comes.length) || vc(a.v, b.v));
+      }).filter((s) => s.clears.length > 0 && Math.max(0, ...s.comes.map((h) => RANK[h.severity])) <= Math.max(...s.clears.map((f) => RANK[f.severity]))).sort((a, b) => a.worst - b.worst || a.stays.length + a.comes.length - (b.stays.length + b.comes.length) || vc(a.v, b.v));
       const best = scored[0];
       if (best) steps.push(step(best.v, kindOf(best.v), best.clears.map((f) => f.group), best.stays.map((f) => f.group), best.comes.map((h) => h.group)));
       else steps.push(step(null, "no fix", [], fc.map((f) => f.group), []));
@@ -290,7 +288,6 @@ export function fixBrief(g: FixGroup, max: number): { brief: string; steps: FixS
   return taken.length ? { brief: render(taken), steps: taken.flat(), waiting } : { brief: "", steps: [], waiting };
 }
 
-const normId = (s: string): string => { const u = s.toUpperCase(); return u.startsWith("GHSA-") ? `GHSA-${u.slice(5).toLowerCase()}` : u; };
 const lineOf = (task: string, head: string): unknown[] | null => {
   const l = task.split(/\r?\n/).find((x) => x.startsWith(head));
   if (l === undefined) return null;
@@ -346,7 +343,7 @@ export function stateOf(f: Finding, j: Joined, now: string): { state: HoleState;
   if ((ch && ch.pr_state === "closed" && ch.reverted !== true) || (d && holds && d.kind === "declined_reason")) return R("declined", `The pull request was closed without merging${d && d.kind === "declined_reason" ? `, and ${d.by} gave a reason` : ""}.`);
   if (!f.judged) return R("not judged", `The last scan could not read ${f.file} in full, so it cannot say whether ${what} still has this hole.`);
   if (f.back > 0) return R("came back", `This hole was fixed and is listed again in ${what}.${tail}`);
-  if (j.step === "no fix") return R("no fix yet", `No fixed version of ${f.name} is known yet.${tail}`);
+  if (j.step === "no fix") return R("no fix yet", f.fixed.length ? `The advisory names ${f.fixed.join(" or ")} as fixed, but no version is known that is better than ${what}.${tail}` : `No fixed version of ${f.name} is known yet.${tail}`);
   if (j.step === "breaking" && !(d && holds && d.kind === "go_breaking")) return R("waits on a person", `The fix for ${what} is a breaking step and waits for a person to say go.${tail}`);
   return R("open", `${what} has a ${sev} hole${f.fixed.length ? `, fixed in ${f.fixed.join(" or ")}` : ""}.${tail}`);
 }

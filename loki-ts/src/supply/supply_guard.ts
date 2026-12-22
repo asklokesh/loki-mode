@@ -100,8 +100,8 @@ export const defaultResolver: Resolver = async (dep, cwd) => {
   } catch { return { status: "unproven" }; } // tool absent or timed out
 };
 
-const PUBLIC_HOSTS = new Set(["registry.npmjs.org", "registry.npmjs.com", "registry.yarnpkg.com", "npmjs.com", "npmjs.org", "pypi.org", "pypi.python.org", "files.pythonhosted.org", "crates.io", "index.crates.io", "static.crates.io", "proxy.golang.org", "golang.org", "pkg.go.dev"]);
-const hostOf = (u: string): string => u.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, "").split(/[/?#\s]/)[0]!.replace(/^[^@]*@/, "").replace(/:\d+$/, "");
+export const PUBLIC_HOSTS = new Set(["registry.npmjs.org", "registry.npmjs.com", "registry.yarnpkg.com", "npmjs.com", "npmjs.org", "pypi.org", "pypi.python.org", "files.pythonhosted.org", "crates.io", "index.crates.io", "static.crates.io", "proxy.golang.org", "golang.org", "pkg.go.dev"]);
+export const hostOf = (u: string): string => u.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, "").split(/[/?#\s]/)[0]!.replace(/^[^@]*@/, "").replace(/:\d+$/, "");
 const privateUrl = (u: string): boolean => /[a-z0-9]/i.test(u) && !PUBLIC_HOSTS.has(hostOf(u));
 const readSmall = (p: string): string => { try { return statSync(p).size <= MAX_FILE_BYTES ? readFileSync(p, "utf8") : ""; } catch { return ""; } };
 
@@ -133,17 +133,25 @@ const privateUrlList = (v: string[]): boolean => v.some((x) => x.split(/\s+/).so
 /** Go module path matched by GOPRIVATE / GONOPROXY (comma-separated globs on path prefixes). */
 export function goPrivate(d: DeclaredDep, env: NodeJS.ProcessEnv): boolean {
   if (d.ecosystem !== "go") return false;
-  const pats = `${env["GOPRIVATE"] ?? ""},${env["GONOPROXY"] ?? ""}`.split(",").map((x) => x.trim()).filter(Boolean);
+  const pats = `${env["GOPRIVATE"] ?? ""},${env["GONOPROXY"] ?? ""}`.split(",").map((x) => x.trim().replace(/\/+$/, "")).filter(Boolean); // the go tool ignores a trailing slash too
   const parts = d.name.split("/");
   return pats.some((pat) => { const n = pat.split("/").length; const re = new RegExp(`^${pat.split("/").map((seg) => seg.replace(/[.+^${}()|\\[\]]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")).join("/")}$`); return re.test(parts.slice(0, n).join("/")); });
 }
 
-async function readGoEnv(cwd: string): Promise<Record<string, string>> {
+/** The go tool's own settings, `go env -w` values included. With no go tool here, the file those values are kept in, under the environment. */
+export async function readGoEnv(cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<Record<string, string>> {
   try {
-    const r = await run(["go", "env", "-json", "GOPRIVATE", "GONOPROXY", "GOPROXY"], { cwd, timeoutMs: 10000 });
+    const clean = Object.fromEntries(Object.entries(env).filter((kv): kv is [string, string] => typeof kv[1] === "string"));
+    const r = await run(["go", "env", "-json", "GOPRIVATE", "GONOPROXY", "GOPROXY"], { cwd, timeoutMs: 10000, env: clean });
     const j = JSON.parse(r.stdout) as Record<string, unknown>;
     return Object.fromEntries(Object.entries(j).map(([k, v]) => [k, String(v)]));
-  } catch { return {}; }
+  } catch {
+    const home = env["HOME"] ?? "", out: Record<string, string> = {};
+    const kept = [env["GOENV"] ?? "", env["XDG_CONFIG_HOME"] ? join(env["XDG_CONFIG_HOME"], "go", "env") : "", ...(home ? [join(home, ".config", "go", "env"), join(home, "Library", "Application Support", "go", "env")] : [])];
+    for (const l of kept.filter(Boolean).map(readSmall).join("\n").split("\n")) { const m = /^(GOPRIVATE|GONOPROXY|GOPROXY)=(.*)$/.exec(l.trim()); if (m) out[m[1]!] ??= m[2]!; }
+    for (const k of ["GOPRIVATE", "GONOPROXY", "GOPROXY"]) if (env[k]) out[k] = env[k]!;
+    return out;
+  }
 }
 
 let injected: Resolver | null = null;

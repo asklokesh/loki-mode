@@ -1,11 +1,11 @@
-bun/bun.lock partial npm 6 1 | bun lockfile v1: 1 package from a git, file, link or address source are not asked about; 1 name not asked about (private or of unknown origin)
+bun/bun.lock partial npm 6 1 | bun lockfile v1: 1 package from a git, file, link or address source is not asked about; 1 name not asked about (private or of unknown origin)
   @scope/a@1.0.0 D-P
   b@2.0.1 D-P
   c@1.0.0 D-R
   d@1.0.0 i-P via @scope/a
   d@2.1.0 i-P via b
   typescript@5.6.2 DtP
-cargo/Cargo.lock partial crates.io 3 1 | Cargo lockfile v3: 1 package from a git, file, link or address source are not asked about; 1 name not asked about (private or of unknown origin)
+cargo/Cargo.lock partial crates.io 3 1 | Cargo lockfile v3: 1 package from a git, file, link or address source is not asked about; 1 name not asked about (private or of unknown origin)
   internal@0.2.0 D?R
   serde@1.0.130 D?P
   serde_derive@1.0.130 i?P via serde
@@ -25,7 +25,7 @@ npm1/package-lock.json read npm 5 0 | npm lockfile v1, 5 packages
   ms@2.0.0 i-P via express
   qs@6.7.0 i-P via express
 npm1/package.json read npm 0 0 | the packages come from the lockfile
-npm3/package-lock.json partial npm 7 1 | npm lockfile v3: 1 package from a git, file, link or address source are not asked about; 1 name not asked about (private or of unknown origin)
+npm3/package-lock.json partial npm 7 1 | npm lockfile v3: 1 package from a git, file, link or address source is not asked about; 1 name not asked about (private or of unknown origin)
   @corp/ui@1.2.0 D-R
   chalk@2.4.2 D-P
   left-pad@1.3.0 D-P
@@ -34,7 +34,7 @@ npm3/package-lock.json partial npm 7 1 | npm lockfile v3: 1 package from a git, 
   minimist@1.2.5 D-P via mocha
   mocha@8.4.0 DtP
 npm3/package.json read npm 0 0 | the packages come from the lockfile
-pnpm5/pnpm-lock.yaml partial npm 3 0 | pnpm lockfile v5.4: 1 package from a git, file, link or address source are not asked about
+pnpm5/pnpm-lock.yaml partial npm 3 0 | pnpm lockfile v5.4: 1 package from a git, file, link or address source is not asked about
   lodash@4.17.21 D-P
   minimist@1.2.6 itP via mocha
   mocha@9.2.2 DtP
@@ -43,13 +43,13 @@ pnpm6/pnpm-lock.yaml read npm 4 0 | pnpm lockfile v6.0, 4 packages
   lodash@4.17.21 D-P
   peer@2.0.0 i-P via @scope/pkg
   typescript@5.2.2 DtP
-pnpm9/pnpm-lock.yaml partial npm 5 0 | pnpm lockfile v9.0: 1 package from a git, file, link or address source are not asked about
+pnpm9/pnpm-lock.yaml partial npm 5 0 | pnpm lockfile v9.0: 1 package from a git, file, link or address source is not asked about
   @babel/code-frame@7.0.0 itP via mocha
   lodash@4.17.21 D-P
   mocha@10.2.0 DtP
   react@18.2.0 i-P via react-dom
   react-dom@18.2.0 D-P
-poetry/poetry.lock partial PyPI 5 0 | poetry lockfile v2.1: 1 package from a git, file, link or address source are not asked about
+poetry/poetry.lock partial PyPI 5 0 | poetry lockfile v2.1: 1 package from a git, file, link or address source is not asked about
   asgiref@3.4.1 i-P via django
   attrs@21.4.0 itP via pytest
   django@3.2.5 D-P
@@ -71,18 +71,18 @@ unread/package.json unread npm 0 0 | no lockfile beside it
 unread/pom.xml unread - 0 0 | Loki does not read this kind of file
 unread-bin/bun.lockb unread npm 0 0 | a binary lockfile; Loki reads bun.lock, the text form
 unread-bin/package.json read npm 0 0 | the packages come from the lockfile
-uv/uv.lock partial PyPI 5 1 | uv lockfile v1: 1 package from a git, file, link or address source are not asked about; 1 name not asked about (private or of unknown origin)
+uv/uv.lock partial PyPI 5 1 | uv lockfile v1: 1 package from a git, file, link or address source is not asked about; 1 name not asked about (private or of unknown origin)
   idna@3.4 i-P via requests
   internal-lib@0.3.0 D-R
   pytest@7.4.0 DtP
   requests@2.31.0 D-P
   urllib3@1.26.5 i-P via requests
 yarn1/package.json read npm 0 0 | the packages come from the lockfile
-yarn1/yarn.lock partial npm 3 0 | yarn lockfile v1: 1 package from a git, file, link or address source are not asked about
+yarn1/yarn.lock partial npm 3 0 | yarn lockfile v1: 1 package from a git, file, link or address source is not asked about
   @scope/a@1.1.0 D-P
   b@2.0.1 DtP
   c@3.1.0 i-P via @scope/a+b
-yarn2/yarn.lock partial npm 4 0 | yarn lockfile v6: 1 package from a git, file, link or address source are not asked about
+yarn2/yarn.lock partial npm 4 0 | yarn lockfile v6: 1 package from a git, file, link or address source is not asked about
   @types/node@18.19.1 D?P
   left-pad@1.3.0 D?P
   typescript@5.2.2 D?P

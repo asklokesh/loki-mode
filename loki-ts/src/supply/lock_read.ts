@@ -1,10 +1,9 @@
 // Reads the packages out of dependency files, for the scan for known holes only. New file: util/lock_ecosystems.ts owns which lockfile belongs to which
 // tool, and no file reads what one holds. Small readers of our own, one per format; a file that cannot be read in full says so and is never an empty one.
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { listProjectFiles, safeGit, safeGitSpawn } from "../util/safe_git.ts";
-import { run } from "../util/shell.ts";
-import { goPrivate, userConfigPrivate } from "./supply_guard.ts";
+import { goPrivate, hostOf, PUBLIC_HOSTS, readGoEnv, userConfigPrivate } from "./supply_guard.ts";
 
 export type Ecosystem = "npm" | "PyPI" | "Go" | "crates.io";
 /** One file. text null: it is there and could not be read (binary, too large, no access), so it is never taken for an empty one. */
@@ -21,59 +20,64 @@ const normPy = (n: string): string => n.toLowerCase().replace(/[-_.]+/g, "-");
 const nameKey = (e: Ecosystem, n: string): string => (e === "PyPI" ? normPy(n) : n.toLowerCase());
 
 // ---- what leaves the machine -------------------------------------------------------------------------------------------------
-const NO_DIR = "/nonexistent-loki-registry-probe";
-/** A source URL on a public registry host. supply_guard.ts keeps that host list and does not export it, so its own check is asked with the URL as the
- *  registry setting. Replace with its hostOf and PUBLIC_HOSTS once they are exported. */
+/** A source address on a public registry. */
 const isPublicUrl = (u: string): boolean => {
   const url = u.trim().replace(/^(?:registry|sparse)\+/, "");
-  return url === "https://github.com/rust-lang/crates.io-index" || (/^https?:\/\//i.test(url) && !userConfigPrivate("npm", NO_DIR, { npm_config_registry: url }));
+  return url === "https://github.com/rust-lang/crates.io-index" || (/^https?:\/\//i.test(url) && PUBLIC_HOSTS.has(hostOf(url)));
 };
 const srcOf = (u: string): Src => (isPublicUrl(u) ? "public" : "other");
-
-async function goEnvOf(repoDir: string, env: NodeJS.ProcessEnv): Promise<Record<string, string>> {
-  try {
-    const clean = Object.fromEntries(Object.entries(env).filter((kv): kv is [string, string] => typeof kv[1] === "string"));
-    const r = await run(["go", "env", "-json", "GOPRIVATE", "GONOPROXY", "GOPROXY"], { cwd: repoDir, timeoutMs: 10000, env: clean });
-    return Object.fromEntries(Object.entries(JSON.parse(r.stdout) as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
-  } catch { return {}; }
-}
 const readSmall = (p: string): string => { try { return statSync(p).size <= 1024 * 1024 ? readFileSync(p, "utf8") : ""; } catch { return ""; } };
-/** Registry settings the tools of this repository keep in files userConfigPrivate does not read: yarn, bun, uv and poetry. A private address there
- *  makes every name of the ecosystem private (a scope line only its own scope), so nothing is sent that the setting may serve. */
-function repoRegistryHints(repoDir: string): { npmAll: boolean; npmScopes: Set<string>; pypiAll: boolean } {
-  const out = { npmAll: false, npmScopes: new Set<string>(), pypiAll: false };
-  const yarnrc = readSmall(join(repoDir, ".yarnrc.yml")); let scope: string | null = null, inScopes = false;
-  for (const l of yarnrc.split("\n")) {
-    const ind = l.length - l.trimStart().length, t = l.trim();
-    if (ind === 0) { inScopes = /^npmScopes\s*:/.test(t); scope = null; }
-    const url = /^npmRegistryServer\s*:\s*["']?([^"'\s]+)/.exec(t)?.[1];
-    if (inScopes && ind === 2 && t.endsWith(":")) scope = `@${t.slice(0, -1).replace(/["']/g, "").replace(/^@/, "")}`;
-    if (url && !isPublicUrl(url)) { if (inScopes && scope) out.npmScopes.add(scope); else out.npmAll = true; }
-  }
-  for (const l of readSmall(join(repoDir, "bunfig.toml")).split("\n")) {
-    const m = /^\s*(?:(["']@[^"']+["'])|registry)\s*=\s*(?:\{[^}]*?url\s*=\s*)?["']([^"']+)["']/.exec(l);
-    if (m && !isPublicUrl(m[2]!)) { if (m[1]) out.npmScopes.add(m[1].replace(/["']/g, "")); else out.npmAll = true; }
-  }
-  for (const f of ["pyproject.toml", "uv.toml"]) {
-    for (const l of readSmall(join(repoDir, f)).split("\n")) {
-      const m = /^\s*(?:url|index-url|extra-index-url|find-links)\s*=\s*["']([^"']+)["']/.exec(l);
-      if (m && /^https?:/i.test(m[1]!) && !isPublicUrl(m[1]!)) out.pypiAll = true;
-    }
+
+interface Hints { npmAll: boolean; npmScopes: Set<string>; pypiAll: boolean }
+/** Registry settings kept where userConfigPrivate does not look: yarn, bun, pnpm, uv, poetry and pdm files in each of `dirs` and in the home folder, and their
+ *  environment names. An address that is not public (one Loki cannot resolve, such as ${NAME}, is not) makes every name of the ecosystem private, a scope
+ *  line only its own scope. A settings file that names a registry and cannot be parsed counts as private. */
+function registryHints(dirs: readonly string[], env: NodeJS.ProcessEnv): Hints {
+  const out: Hints = { npmAll: false, npmScopes: new Set(), pypiAll: false }, home = env["HOME"] ?? "", conf = env["XDG_CONFIG_HOME"] || (home ? join(home, ".config") : "");
+  const urls = (v: unknown): string[] => (typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(urls) : isObj(v) ? urls(v["url"]) : []);
+  const moved = (v: unknown): boolean => urls(v).some((u) => u.trim() !== "" && !isPublicUrl(u));
+  const npm = (scope: string, v: unknown): void => { if (moved(v)) { if (scope === "") out.npmAll = true; else out.npmScopes.add(`@${scope.replace(/^@/, "")}`); } };
+  const rc = (t: string): void => { for (const l of t.split("\n")) { const m = /^\s*["']?(?:(@[^:\s"']+):)?registry["']?[\s=]+["']?([^"'\s]+)/.exec(l); if (m) npm(m[1] ?? "", m[2]); } };
+  const yarnrc = (t: string): void => { const y = parseYaml(t); npm("", y["npmRegistryServer"]); for (const [s, v] of Object.entries(yMap(y["npmScopes"]))) npm(s, yMap(v)["npmRegistryServer"]); };
+  const pnpmws = (t: string): void => { for (const [s, v] of Object.entries(yMap(parseYaml(t)["registries"]))) npm(s === "default" ? "" : s, v); };
+  const bunfig = (t: string): void => { const i = tObj(parseToml(t)["install"]); npm("", i["registry"]); for (const [s, v] of Object.entries(tObj(i["scopes"]))) npm(s, v); };
+  const uvOf = (u: Tt): boolean => [u, tObj(u["pip"])].some((x) => ["index", "index-url", "extra-index-url"].some((k) => moved(x[k])) || urls(x["find-links"]).some((l) => /^https?:/i.test(l) && !isPublicUrl(l)));
+  const uv = (t: string): void => { if (uvOf(parseToml(t))) out.pypiAll = true; };
+  const pyp = (t: string): void => { const tool = tObj(parseToml(t)["tool"]); if (uvOf(tObj(tool["uv"])) || ["poetry", "pdm"].some((k) => moved(tObj(tool[k])["source"]))) out.pypiAll = true; };
+  const read = (path: string, eco: "npm" | "pypi", f: (t: string) => void): void => {
+    const t = path === "" ? "" : readSmall(path);
+    if (t !== "") try { f(lf(t)); } catch { if (/regist|index|source/i.test(t)) { if (eco === "npm") out.npmAll = true; else out.pypiAll = true; } }
+  };
+  const at = (d: string, ...p: string[]): string => (d === "" ? "" : join(d, ...p));
+  for (const d of [...dirs, home]) { read(at(d, ".yarnrc"), "npm", rc); read(at(d, ".yarnrc.yml"), "npm", yarnrc); }
+  for (const d of dirs) { read(join(d, "pnpm-workspace.yaml"), "npm", pnpmws); read(join(d, "bunfig.toml"), "npm", bunfig); read(join(d, "uv.toml"), "pypi", uv); read(join(d, "pyproject.toml"), "pypi", pyp); }
+  read(at(home, ".bunfig.toml"), "npm", bunfig); read(at(conf, "uv", "uv.toml"), "pypi", uv);
+  for (const p of [at(conf, "pnpm", "rc"), at(home, "Library", "Preferences", "pnpm", "rc")]) read(p, "npm", rc);
+  for (const [k, v] of Object.entries(env)) {
+    if (!v) continue;
+    if (/^p?npm_config_userconfig$/i.test(k)) read(v, "npm", rc);
+    const s = /^p?npm_config_(@[^:]+):registry$/i.exec(k);
+    if (s) npm(s[1]!, v); else if (/^(?:p?npm_config_registry|yarn_npm_registry_server|yarn_registry|bun_config_registry)$/i.test(k)) npm("", v);
+    if (/^UV_(?:DEFAULT_INDEX|INDEX|INDEX_URL|EXTRA_INDEX_URL)$/.test(k) && moved(v.split(/\s+/).map((u) => u.replace(/^[\w-]+=/, "")))) out.pypiAll = true;
   }
   return out;
 }
 
-/** The user's own registry settings and the Go tool's, `go env -w` values included (hence async), plus the organisation's prefixes. rule null: no prefixes, unknown not sent.
+/** The user's own registry settings (in the repository's folder and in every folder that holds a dependency file, and those above it) and the Go tool's, `go env -w`
+ *  values included (hence async), plus the organisation's prefixes. rule null: no prefixes, unknown not sent.
  *  userConfigPrivate and goPrivate (supply_guard.ts) name the ecosystems npm, pypi, go, cargo. o.goEnv: a fixture's answer in place of `go env`. */
 export async function privateNames(repoDir: string, env: NodeJS.ProcessEnv, rule: { private_prefixes: string[]; send_unknown: boolean } | null, o?: { goEnv?: Record<string, string> }): Promise<PrivateNames> {
-  const goEnv = o?.goEnv ?? (await goEnvOf(repoDir, env));
+  const goEnv = o?.goEnv ?? (await readGoEnv(repoDir, env));
   const prefixes = (rule?.private_prefixes ?? []).map((p) => p.trim()).filter((p) => p !== "");
-  const hints = repoRegistryHints(repoDir), memo = new Map<string, boolean>();
+  const dirs = new Set([repoDir]);
+  for (const p of depPaths(repoDir, null) ?? []) for (let d = dirname(p); d !== "."; d = dirname(d)) { if (dirs.has(join(repoDir, d))) break; dirs.add(join(repoDir, d)); }
+  const hints = registryHints([...dirs], env), memo = new Map<string, boolean>();
+  const set = [...dirs].filter((d) => d === repoDir || [".npmrc", "pip.conf", join(".cargo", "config.toml"), join(".cargo", "config")].some((f) => existsSync(join(d, f))));
   const byConfig = (e: Ecosystem, name: string): boolean => {
     const scope = e === "npm" && name.startsWith("@") ? name.split("/")[0]! : "";
     const key = `${e}|${scope}`, hit = memo.get(key);
     if (hit !== undefined) return hit;
-    let v = userConfigPrivate(ECO_KEY[e], repoDir, env, goEnv, e === "npm" ? name : "");
+    let v = set.some((d) => userConfigPrivate(ECO_KEY[e], d, env, goEnv, e === "npm" ? name : ""));
     if (e === "npm") v = v || hints.npmAll || (scope !== "" && hints.npmScopes.has(scope));
     if (e === "PyPI") v = v || hints.pypiAll;
     memo.set(key, v);
@@ -97,7 +101,7 @@ export function sendable(p: Pick<Pkg, "ecosystem" | "name" | "origin">, priv: Pr
 
 // ---- the files ---------------------------------------------------------------------------------------------------------------
 type Kind = "npm-lock" | "pnpm" | "yarn" | "bun" | "bun-bin" | "uv" | "poetry" | "cargo-lock" | "requirements" | "go-mod" | "go-sum" | "package-json" | "pyproject" | "cargo-toml" | "pipfile" | "other";
-const OTHER_NAMES = /^(Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|build\.gradle(\.kts)?|gradle\.lockfile|packages\.lock\.json|packages\.config|Directory\.Packages\.props|[^/]+\.csproj)$/;
+const OTHER_NAMES = /^(Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|build\.gradle(\.kts)?|gradle\.lockfile|packages\.lock\.json|packages\.config|Directory\.Packages\.props|[^/]+\.csproj|setup\.py|environment\.ya?ml|pdm\.lock|pylock(\.[^/]+)?\.toml|deno\.lock|mix\.lock|pubspec\.lock|Podfile\.lock|Package\.resolved)$/;
 const KINDS: [RegExp, Kind, Ecosystem | null][] = [
   [/^(package-lock|npm-shrinkwrap)\.json$/, "npm-lock", "npm"], [/^pnpm-lock\.yaml$/, "pnpm", "npm"], [/^yarn\.lock$/, "yarn", "npm"], [/^bun\.lock$/, "bun", "npm"], [/^bun\.lockb$/, "bun-bin", "npm"],
   [/^package\.json$/, "package-json", "npm"], [/^uv\.lock$/, "uv", "PyPI"], [/^poetry\.lock$/, "poetry", "PyPI"], [/^requirements.*\.txt$/, "requirements", "PyPI"], [/^Pipfile(\.lock)?$/, "pipfile", "PyPI"],
@@ -106,24 +110,32 @@ const KINDS: [RegExp, Kind, Ecosystem | null][] = [
 function kindOf(path: string): { kind: Kind; eco: Ecosystem | null } | null {
   const b = basename(path);
   for (const [re, kind, eco] of KINDS) if (re.test(b)) return { kind, eco };
+  if (/(^|\/)requirements\/[^/]+\.txt$/.test(path)) return { kind: "requirements", eco: "PyPI" };
   return OTHER_NAMES.test(b) ? { kind: "other", eco: null } : null;
 }
+/** A file depFilesAt lists. */
+export const isDepFile = (path: string): boolean => kindOf(path) !== null;
 const inModules = (p: string): boolean => p.split("/").some((s, i, a) => s === "node_modules" && i < a.length - 1) || p.startsWith(".git/");
 
-/** Every dependency file, manifests and files of ecosystems Loki does not read included. commit null: the working tree; else git show, nothing is checked out.
- *  null: the commit or the folder could not be read. [] means there is no such file. */
-export function depFilesAt(repoDir: string, commit: string | null): LockText[] | null {
+/** The paths of every dependency file, sorted; null: the commit or the folder could not be read. */
+function depPaths(repoDir: string, commit: string | null): string[] | null {
   let paths: string[];
   try {
     if (!statSync(repoDir).isDirectory()) return null;
     if (commit === null) {
-      try { paths = safeGit(repoDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { timeout: 60_000 }).split("\0").filter((p) => p !== ""); } catch { paths = listProjectFiles(repoDir); }
+      try { paths = safeGit(repoDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { timeout: 60_000 }).split("\0"); } catch { paths = listProjectFiles(repoDir); }
     } else {
       if (commit.startsWith("-") || !/^[\w./@-]+$/.test(commit)) return null;
-      paths = safeGit(repoDir, ["ls-tree", "-r", "-z", "--name-only", commit], { timeout: 60_000 }).split("\0").filter((p) => p !== "");
+      paths = safeGit(repoDir, ["ls-tree", "-r", "-z", "--name-only", commit], { timeout: 60_000 }).split("\0");
     }
   } catch { return null; }
-  const found = [...new Set(paths)].filter((p) => !inModules(p) && kindOf(p) !== null).sort();
+  return [...new Set(paths)].filter((p) => p !== "" && !inModules(p) && isDepFile(p)).sort();
+}
+/** Every dependency file, manifests and files of ecosystems Loki does not read included. commit null: the working tree; else git show, nothing is checked out.
+ *  null: the commit or the folder could not be read. [] means there is no such file. */
+export function depFilesAt(repoDir: string, commit: string | null): LockText[] | null {
+  const found = depPaths(repoDir, commit);
+  if (found === null) return null;
   const out: LockText[] = [];
   for (const [i, path] of found.entries()) {
     if (i >= MAX_FILES) { out.push({ path, text: null }); continue; }
@@ -144,8 +156,15 @@ export function depFilesAt(repoDir: string, commit: string | null): LockText[] |
 type Src = "default" | "public" | "other" | "unknown";
 /** id: unique inside the file. local: a workspace member or the project itself; never a package, but its dependencies are the direct ones. dev undefined: worked out from the roots. */
 interface N { name: string; version: string; src: Src; deps: string[]; dev?: boolean | null; local?: boolean }
-interface Raw { nodes: Map<string, N>; roots: { id: string; dev: boolean }[] | null; skipped: number; partial: string | null; fmt: string }
-const newRaw = (fmt: string): Raw => ({ nodes: new Map(), roots: null, skipped: 0, partial: null, fmt });
+/** skipped: entries that cannot be asked about. missing: packages the file names and does not hold (cut, or out of date). names: every package it holds, taken or
+ *  not. members: the folders it says it covers, "" for its own; null when the format does not say. */
+interface Raw { nodes: Map<string, N>; roots: { id: string; dev: boolean }[] | null; skipped: number; missing: Set<string>; names: Set<string>; members: Set<string> | null; partial: string | null; fmt: string }
+const newRaw = (fmt: string): Raw => ({ nodes: new Map(), roots: null, skipped: 0, missing: new Set(), names: new Set(), members: null, partial: null, fmt });
+/** One line ending and no byte order mark: a file saved on Windows holds the same packages. */
+const lf = (t: string): string => t.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+const folder = (p: string): string => p.replace(/^\.\/?/, "").replace(/\/$/, "");
+/** A table with no prototype, so a key such as __proto__ in someone's file is only a key. */
+const table = <T>(): { [k: string]: T } => Object.create(null) as { [k: string]: T };
 type J = { [k: string]: unknown };
 const isObj = (v: unknown): v is J => typeof v === "object" && v !== null && !Array.isArray(v);
 const keysOf = (v: unknown): string[] => (isObj(v) ? Object.keys(v) : []);
@@ -189,22 +208,33 @@ function splitKv(s: string): [string, string] | null {
 }
 function yScalar(v0: string): Y {
   const v = v0[0] === '"' || v0[0] === "'" ? v0 : v0.replace(/\s+#.*$/, "");
-  if (v[0] === "{") { const o: { [k: string]: Y } = {}; for (const it of splitTop(v.slice(1, v.lastIndexOf("}") < 0 ? undefined : v.lastIndexOf("}")), ",")) { const kv = splitKv(it.trim()); if (kv) o[kv[0]] = yScalar(kv[1]); } return o; }
-  if (v[0] === "[") return splitTop(v.slice(1, v.lastIndexOf("]") < 0 ? undefined : v.lastIndexOf("]")), ",").map((x) => yScalar(x.trim()));
+  if ((v[0] === "{" && !v.endsWith("}")) || (v[0] === "[" && !v.endsWith("]"))) throw new Error("yaml value not closed");
+  if (v[0] === "{") { const o = table<Y>(); for (const it of splitTop(v.slice(1, -1), ",")) { const kv = splitKv(it.trim()); if (!kv) throw new Error("yaml value"); o[kv[0]] = yScalar(kv[1]); } return o; }
+  if (v[0] === "[") return splitTop(v.slice(1, -1), ",").map((x) => yScalar(x.trim()));
   return unq(v);
 }
-/** The block maps, scalar lists and one-line flow forms the lockfiles use; not a general YAML reader. */
+/** The block maps, scalar lists, text blocks, long "? " keys and one-line flow forms the lockfiles use; not a general YAML reader. Anything else throws: a
+ *  line that is not understood must never drop the lines after it. */
 function parseYaml(text: string): { [k: string]: Y } {
   const L: { ind: number; s: string }[] = [];
   for (const raw of text.split("\n")) { const s = raw.trim(); if (s !== "" && s[0] !== "#") L.push({ ind: raw.length - raw.trimStart().length, s }); }
+  for (let k = 0; k < L.length; k++) {
+    if (!L[k]!.s.startsWith("? ")) continue;
+    const v = L[k + 1];
+    if (!v || v.ind !== L[k]!.ind || !/^:(?:\s|$)/.test(v.s)) throw new Error("yaml key");
+    L[k]!.s = `${L[k]!.s.slice(2).trim()}:`;
+    const rest = v.s.slice(1).trim();
+    if (rest === "") L.splice(k + 1, 1); else { v.ind += 2; v.s = rest; }
+  }
   let i = 0;
   const isItem = (s: string): boolean => s === "-" || s.startsWith("- ");
   const block = (ind: number): Y => {
     if (isItem(L[i]!.s)) { const a: Y[] = []; while (i < L.length && L[i]!.ind === ind && isItem(L[i]!.s)) { a.push(yScalar(L[i]!.s.slice(1).trim())); i++; } return a; }
-    const o: { [k: string]: Y } = {};
+    const o = table<Y>();
     while (i < L.length && L[i]!.ind === ind) {
       const kv = splitKv(L[i]!.s); i++;
-      if (!kv) continue;
+      if (!kv) throw new Error("yaml line");
+      if (/^[|>][+-]?$/.test(kv[1])) { const from = i; while (i < L.length && L[i]!.ind > ind) i++; o[kv[0]] = L.slice(from, i).map((l) => l.s).join("\n"); continue; }
       if (kv[1] !== "") { o[kv[0]] = yScalar(kv[1]); continue; }
       const nx = L[i];
       o[kv[0]] = nx && (nx.ind > ind || (nx.ind === ind && isItem(nx.s))) ? block(nx.ind) : "";
@@ -213,6 +243,7 @@ function parseYaml(text: string): { [k: string]: Y } {
   };
   if (L.length === 0) return {};
   const top = block(L[0]!.ind);
+  if (i < L.length) throw new Error("yaml indent");
   return isObj(top) ? (top as { [k: string]: Y }) : {};
 }
 const yMap = (v: Y | undefined): { [k: string]: Y } => (v !== undefined && typeof v === "object" && !Array.isArray(v) ? v : {});
@@ -222,17 +253,18 @@ type Tv = string | number | boolean | Tv[] | { [k: string]: Tv };
 type Tt = { [k: string]: Tv };
 /** Tables, arrays of tables, strings, numbers, booleans, arrays and inline tables; dates stay text. */
 function parseToml(src: string): Tt {
-  let i = 0; const n = src.length, root: Tt = {};
+  let i = 0; const n = src.length, root: Tt = table<Tv>();
   const skip = (nl: boolean): void => { for (;;) { const c = src[i]; if (c === " " || c === "\t" || c === "\r" || (nl && c === "\n")) i++; else if (c === "#") { while (i < n && src[i] !== "\n") i++; } else return; } };
   const quoted = (): string => {
     const q = src[i]!;
-    if (src.startsWith(q + q + q, i)) { i += 3; if (src[i] === "\n") i++; const e = src.indexOf(q + q + q, i), s = src.slice(i, e < 0 ? n : e); i = e < 0 ? n : e + 3; return s; }
+    if (src.startsWith(q + q + q, i)) { i += 3; if (src[i] === "\n") i++; const e = src.indexOf(q + q + q, i); if (e < 0) throw new Error("toml text not closed"); const s = src.slice(i, e); i = e + 3; return s; }
     i++;
-    if (q === "'") { const e = src.indexOf("'", i), s = src.slice(i, e < 0 ? n : e); i = e < 0 ? n : e + 1; return s; }
+    if (q === "'") { const e = src.indexOf("'", i); if (e < 0) throw new Error("toml text not closed"); const s = src.slice(i, e); i = e + 1; return s; }
     let s = "";
     while (i < n && src[i] !== '"') {
       if (src[i] === "\\") { const c = src[i + 1]!; i += 2; if (c === "u") { s += String.fromCharCode(parseInt(src.slice(i, i + 4), 16)); i += 4; } else s += c === "n" ? "\n" : c === "t" ? "\t" : c === "r" ? "\r" : c; } else s += src[i++];
     }
+    if (i >= n) throw new Error("toml text not closed");
     i++;
     return s;
   };
@@ -247,16 +279,17 @@ function parseToml(src: string): Tt {
   };
   const setPath = (o: Tt, ks: string[], v: Tv): void => {
     let c = o;
-    for (const k of ks.slice(0, -1)) { let nx = c[k]; if (Array.isArray(nx)) nx = nx[nx.length - 1]; if (!isObj(nx)) nx = c[k] = {}; c = nx as Tt; }
+    for (const k of ks.slice(0, -1)) { let nx = c[k]; if (Array.isArray(nx)) nx = nx[nx.length - 1]; if (!isObj(nx)) nx = c[k] = table<Tv>(); c = nx as Tt; }
     c[ks[ks.length - 1]!] = v;
   };
   const value = (): Tv => {
     skip(true); const c = src[i];
     if (c === '"' || c === "'") return quoted();
     if (c === "[") { i++; const a: Tv[] = []; for (;;) { skip(true); if (src[i] === "]") { i++; return a; } const b = i; a.push(value()); skip(true); if (src[i] === ",") i++; if (i === b) throw new Error("toml array"); } }
-    if (c === "{") { i++; const o: Tt = {}; for (;;) { skip(true); if (src[i] === "}") { i++; return o; } const b = i, ks = keyPath(); skip(false); if (src[i] !== "=") throw new Error("toml table"); i++; setPath(o, ks, value()); skip(true); if (src[i] === ",") i++; if (i === b) throw new Error("toml table"); } }
+    if (c === "{") { i++; const o: Tt = table<Tv>(); for (;;) { skip(true); if (src[i] === "}") { i++; return o; } const b = i, ks = keyPath(); skip(false); if (src[i] !== "=") throw new Error("toml table"); i++; setPath(o, ks, value()); skip(true); if (src[i] === ",") i++; if (i === b) throw new Error("toml table"); } }
     const s = i; while (i < n && !/[\s,\]}#]/.test(src[i]!)) i++;
     const t = src.slice(s, i);
+    if (t === "") throw new Error("toml value");
     return t === "true" ? true : t === "false" ? false : /^[+-]?\d+(_\d+)*$/.test(t) ? Number(t.replace(/_/g, "")) : t;
   };
   let cur = root;
@@ -264,12 +297,14 @@ function parseToml(src: string): Tt {
     skip(true); if (i >= n) break;
     if (src[i] === "[") {
       const arr = src[i + 1] === "["; i += arr ? 2 : 1;
-      const ks = keyPath(); skip(false); i += arr ? 2 : 1;
+      const ks = keyPath(); skip(false);
+      if (!src.startsWith(arr ? "]]" : "]", i)) throw new Error("toml table");
+      i += arr ? 2 : 1;
       let c: Tt = root;
       for (const [k, key] of ks.entries()) {
         let nx = c[key];
-        if (k === ks.length - 1 && arr) { if (!Array.isArray(nx)) nx = c[key] = []; const t: Tt = {}; (nx as Tv[]).push(t); c = t; }
-        else { if (Array.isArray(nx)) nx = nx[nx.length - 1]; if (!isObj(nx)) nx = c[key] = {}; c = nx as Tt; }
+        if (k === ks.length - 1 && arr) { if (!Array.isArray(nx)) nx = c[key] = []; const t: Tt = table<Tv>(); (nx as Tv[]).push(t); c = t; }
+        else { if (Array.isArray(nx)) nx = nx[nx.length - 1]; if (!isObj(nx)) nx = c[key] = table<Tv>(); c = nx as Tt; }
       }
       cur = c; continue;
     }
@@ -295,7 +330,7 @@ function cmpPre(a: string[] | null, b: string[] | null): number {
     const x = a[i], y = b[i];
     if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
     const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
-    if (nx && ny) { if (Number(x) !== Number(y)) return Number(x) < Number(y) ? -1 : 1; } else if (nx !== ny) return nx ? -1 : 1; else if (x !== y) return x < y ? -1 : 1;
+    if (nx && ny) { const p = x.replace(/^0+(?=\d)/, ""), q = y.replace(/^0+(?=\d)/, ""); if (p !== q) return (p.length !== q.length ? p.length < q.length : p < q) ? -1 : 1; } else if (nx !== ny) return nx ? -1 : 1; else if (x !== y) return x < y ? -1 : 1;
   }
   return 0;
 }
@@ -338,10 +373,13 @@ export function cmpVersion(e: Ecosystem, a: string, b: string): number | null {
   for (let i = 0; i < 3; i++) if (x.n[i] !== y.n[i]) return x.n[i]! < y.n[i]! ? -1 : 1;
   return cmpPre(x.pre, y.pre);
 }
-/** true across a major, across a minor below 1.0, across a patch below 0.1. null: cannot be ordered; the caller treats that as breaking. */
+/** An alpha, beta, candidate or dev version, or a Go version made from a commit. */
+export function isPreRelease(e: Ecosystem, v: string): boolean { if (e === "PyPI") { const p = pep440(v); return !!p && (p.pre !== null || p.dev !== null); } return !!semver(v)?.pre; }
+/** true across a major, across a minor below 1.0, across a patch below 0.1, and from a release to a pre-release. null: cannot be ordered; the caller treats that as breaking. */
 export function breaking(e: Ecosystem, from: string, to: string): boolean | null {
   const c = cmpVersion(e, from, to);
   if (c === null) return null;
+  if (isPreRelease(e, to) && !isPreRelease(e, from)) return true;
   const part = (v: string): { epoch: number; n: number[] } => { if (e === "PyPI") { const p = pep440(v)!; return { epoch: p.epoch, n: [p.rel[0] ?? 0, p.rel[1] ?? 0] }; } const s = semver(v)!; return { epoch: 0, n: [s.n[0], s.n[1]] }; };
   const x = part(from), y = part(to);
   if (x.epoch !== y.epoch || x.n[0] !== y.n[0]) return true;
@@ -352,7 +390,8 @@ export function breaking(e: Ecosystem, from: string, to: string): boolean | null
 
 // ---- readers: each gives the packages, the graph and what it could not take -----------------------------------------------------
 const NON_REGISTRY = /^(?:git|git\+[a-z]+|github|gitlab|bitbucket|gist|file|link|portal|workspace|exec|patch|https?|ssh):|^[\w.-]+\/[\w.-]+(?:#.*)?$/i;
-interface Mani { prod: Record<string, string>; dev: Record<string, string>; has: boolean }
+/** needs: the names a lockfile must hold for this manifest; peers, optional ones and local sources are left out. */
+interface Mani { prod: Record<string, string>; dev: Record<string, string>; has: boolean; name: string; needs: string[] }
 function pkgJson(text: string | null): Mani | null {
   if (text === null) return null;
   try {
@@ -360,7 +399,8 @@ function pkgJson(text: string | null): Mani | null {
     if (!isObj(j)) return null;
     const rec = (v: unknown): Record<string, string> => Object.fromEntries(Object.entries(isObj(v) ? v : {}).map(([k, x]) => [k, str(x)]));
     const prod = { ...rec(j["peerDependencies"]), ...rec(j["optionalDependencies"]), ...rec(j["dependencies"]) }, dev = rec(j["devDependencies"]);
-    return { prod, dev, has: Object.keys(prod).length + Object.keys(dev).length > 0 };
+    const opt = rec(j["optionalDependencies"]), needs = Object.entries({ ...rec(j["dependencies"]), ...dev }).filter(([k, v]) => !(k in opt) && !/^(?:workspace|file|link|portal):/.test(v)).map(([k]) => k);
+    return { prod, dev, has: Object.keys(prod).length + Object.keys(dev).length > 0, name: str(j["name"]), needs };
   } catch { return null; }
 }
 
@@ -382,8 +422,12 @@ function readNpmLock(text: string, mans: Mani[] | null): Raw {
       }
     };
     const roots: { id: string; dev: boolean }[] = [];
+    if (isObj(P[""])) raw.members = new Set(Object.keys(P).filter(isWs));
     for (const [k, e0] of Object.entries(P)) {
-      if (!isObj(e0) || e0["link"] === true) continue;
+      raw.names.add(k.slice(k.lastIndexOf("node_modules/") + (isWs(k) ? 1 : 13)));
+      if (!isObj(e0)) { raw.skipped++; continue; }
+      if (e0["link"] === true) continue;
+      for (const d of [...keysOf(e0["dependencies"]), ...(isWs(k) ? keysOf(e0["devDependencies"]) : [])]) if (!(d in (isObj(e0["optionalDependencies"]) ? e0["optionalDependencies"] : {})) && hop(k, d) === null) raw.missing.add(d);
       const deps = [...keysOf(e0["dependencies"]), ...keysOf(e0["optionalDependencies"]), ...keysOf(e0["peerDependencies"])];
       if (isWs(k)) {
         raw.nodes.set(k, { name: str(e0["name"]) || k, version: "", src: "default", deps: [], local: true });
@@ -404,7 +448,8 @@ function readNpmLock(text: string, mans: Mani[] | null): Raw {
   const trees = new Map<string, Tree>(), top = new Map<string, string>();
   const walk = (deps: unknown, parent: Tree | null, kids: Map<string, string>, prefix: string): void => {
     for (const [name, e] of Object.entries(isObj(deps) ? deps : {})) {
-      if (!isObj(e)) continue;
+      raw.names.add(name);
+      if (!isObj(e)) { raw.skipped++; continue; }
       const id = `${prefix}/${name}`, t: Tree = { id, kids: new Map(), parent, req: keysOf(e["requires"]) };
       kids.set(name, id); trees.set(id, t);
       let real = name, version = str(e["version"]); const al = /^npm:(.+)@([^@]+)$/.exec(version);
@@ -419,7 +464,7 @@ function readNpmLock(text: string, mans: Mani[] | null): Raw {
   walk(j["dependencies"], rootTree, top, "");
   for (const [id, t] of trees) {
     const nd = raw.nodes.get(id); if (!nd) continue;
-    for (const r of t.req) { for (let c: Tree | null = t; c; c = c.parent) { const k = c.kids.get(r); if (k) { if (raw.nodes.has(k)) nd.deps.push(k); break; } } }
+    for (const r of t.req) { let k: string | undefined; for (let c: Tree | null = t; c && !k; c = c.parent) k = c.kids.get(r); if (!k) raw.missing.add(r); else if (raw.nodes.has(k)) nd.deps.push(k); }
   }
   if (mans && mans.some((m) => m.has)) raw.roots = mans.flatMap((m) => [...Object.keys(m.prod).map((d) => ({ id: top.get(d) ?? "", dev: false })), ...Object.keys(m.dev).map((d) => ({ id: top.get(d) ?? "", dev: true }))]).filter((r) => raw.nodes.has(r.id));
   return raw;
@@ -444,7 +489,9 @@ function readPnpm(text: string): Raw {
     const rn = alias ? alias.name.replace(/^\//, "") : name, ver = stripSuffix(alias ? alias.v : v);
     return SEMVERISH.test(ver) ? idOf(rn, ver) : null;
   };
-  const edges = (n: N, d: Y | undefined, opt: Y | undefined): void => { for (const [k, v] of [...Object.entries(yMap(d)), ...Object.entries(yMap(opt))]) { const id = depId(k, yStr(v)); if (id) n.deps.push(id); } };
+  const held = new Set<string>(), want = (id: string | null, name: string): void => { if (id && !held.has(id)) raw.missing.add(name); };
+  for (const key of Object.keys(pk)) { const kv = split(key); if (kv) { held.add(idOf(kv.name, kv.version)); raw.names.add(kv.name); } }
+  const edges = (n: N, d: Y | undefined, opt: Y | undefined): void => { for (const [k, v] of [...Object.entries(yMap(d)), ...Object.entries(yMap(opt))]) { const id = depId(k, yStr(v)); if (id) n.deps.push(id); } for (const [k, v] of Object.entries(yMap(d))) want(depId(k, yStr(v)), k); };
   for (const [key, e0] of Object.entries(pk)) {
     const kv = split(key), e = yMap(e0);
     if (!kv || !SEMVERISH.test(kv.version) || NON_REGISTRY.test(kv.version) || /github\.com|codeload/.test(key)) { raw.skipped++; continue; }
@@ -456,12 +503,15 @@ function readPnpm(text: string): Raw {
     if (yStr(e["dev"]) === "true") nd.dev = nd.dev === false ? false : true; else if (yStr(e["dev"]) === "false") nd.dev = false;
     if (lv < 9) edges(nd, e["dependencies"], e["optionalDependencies"]);
   }
-  if (lv >= 9) for (const [key, e0] of Object.entries(snaps)) { const kv = split(key), nd = kv ? raw.nodes.get(idOf(kv.name, kv.version)) : undefined; if (nd) edges(nd, yMap(e0)["dependencies"], yMap(e0)["optionalDependencies"]); }
+  const seen = new Set<N>();
+  if (lv >= 9) for (const [key, e0] of Object.entries(snaps)) { const kv = split(key), nd = kv ? raw.nodes.get(idOf(kv.name, kv.version)) : undefined; if (nd) { seen.add(nd); edges(nd, yMap(e0)["dependencies"], yMap(e0)["optionalDependencies"]); } }
   for (const nd of raw.nodes.values()) nd.deps = nd.deps.filter((d) => raw.nodes.has(d));
+  if (lv >= 9) for (const nd of raw.nodes.values()) if (!seen.has(nd)) raw.missing.add(nd.name);
+  raw.members = new Set(y["importers"] ? Object.keys(yMap(y["importers"])).map(folder) : [""]);
   const roots: { id: string; dev: boolean }[] = [], imp = y["importers"] ? Object.values(yMap(y["importers"])).map(yMap) : [y];
   for (const im of imp) {
     for (const [sec, dev] of [["dependencies", false], ["optionalDependencies", false], ["devDependencies", true]] as const) {
-      for (const [name, v] of Object.entries(yMap(im[sec]))) { const id = depId(name, typeof v === "string" ? v : yStr(yMap(v)["version"])); if (id && raw.nodes.has(id)) roots.push({ id, dev }); }
+      for (const [name, v] of Object.entries(yMap(im[sec]))) { const id = depId(name, typeof v === "string" ? v : yStr(yMap(v)["version"])); raw.names.add(name); want(id, name); if (id && raw.nodes.has(id)) roots.push({ id, dev }); }
     }
   }
   raw.roots = y["importers"] || y["dependencies"] || y["devDependencies"] || y["optionalDependencies"] ? roots : null;
@@ -472,22 +522,24 @@ function readYarn(text: string, mans: Mani[] | null): Raw {
   if (/^__metadata:/m.test(text)) return readBerry(text);
   const raw = newRaw("yarn lockfile v1");
   if (!/^# yarn lockfile v1/m.test(text) && !/^\S.*:$/m.test(text)) throw new Error("not a yarn lockfile");
-  interface Blk { specs: string[]; ver: string; res: string; deps: [string, string][] }
+  interface Blk { specs: string[]; ver: string; res: string; deps: [string, string][]; opt: Set<string> }
   const blocks: Blk[] = []; let cur: Blk | null = null, sect = "";
   for (const line of text.split("\n")) {
     if (line.trim() === "" || line[0] === "#") { if (line.trim() === "") cur = null; continue; }
-    if (line[0] !== " ") { cur = line.endsWith(":") ? { specs: splitTop(line.slice(0, -1), ",").map((x) => unq(x.trim())), ver: "", res: "", deps: [] } : null; if (cur) blocks.push(cur); sect = ""; continue; }
+    if (line[0] !== " ") { cur = line.endsWith(":") ? { specs: splitTop(line.slice(0, -1), ",").map((x) => unq(x.trim())), ver: "", res: "", deps: [], opt: new Set() } : null; if (!cur) throw new Error("a line that is no entry"); blocks.push(cur); sect = ""; continue; }
     if (!cur) continue;
     const t = line.trim(), ind = line.length - line.trimStart().length;
     if (ind === 2) {
       if (t.endsWith(":")) { sect = t.slice(0, -1); continue; }
       sect = ""; const m = /^(\S+)\s+(.*)$/.exec(t);
       if (m?.[1] === "version") cur.ver = unq(m[2]!); else if (m?.[1] === "resolved") cur.res = unq(m[2]!);
-    } else if (ind === 4 && (sect === "dependencies" || sect === "optionalDependencies")) { const m = /^("[^"]+"|\S+)\s+(.*)$/.exec(t); if (m) cur.deps.push([unq(m[1]!), unq(m[2]!)]); }
+    } else if (ind === 4 && (sect === "dependencies" || sect === "optionalDependencies")) { const m = /^("[^"]+"|\S+)\s+(.*)$/.exec(t); if (m) { cur.deps.push([unq(m[1]!), unq(m[2]!)]); if (sect !== "dependencies") cur.opt.add(unq(m[1]!)); } }
   }
   const spec2id = new Map<string, string>();
   blocks.forEach((b, i) => b.specs.forEach((s) => spec2id.set(s, String(i))));
   const specParts = (s: string): { name: string; range: string } => { const at = s.lastIndexOf("@"); let name = s.slice(0, Math.max(at, 0)); const k = name.indexOf("@npm:", 1); if (k > 0) name = name.slice(k + 5); return { name, range: s.slice(at + 1) }; };
+  for (const s of spec2id.keys()) raw.names.add(s.slice(0, s.indexOf("@", 1)));
+  for (const b of blocks) for (const [n] of b.deps) if (!b.opt.has(n) && !raw.names.has(n)) raw.missing.add(n);
   blocks.forEach((b, i) => {
     const sp = specParts(b.specs[0]!);
     if (b.ver === "" || !SEMVERISH.test(b.ver) || b.res === "" || !/^https?:\/\//i.test(b.res) || b.specs.some((s) => NON_REGISTRY.test(specParts(s).range))) { raw.skipped++; return; }
@@ -500,17 +552,20 @@ function readYarn(text: string, mans: Mani[] | null): Raw {
 function readBerry(text: string): Raw {
   const y = parseYaml(text), raw = newRaw(`yarn lockfile v${yStr(yMap(y["__metadata"])["version"]) || "2+"}`), spec2id = new Map<string, string>(), ents: [string, { [k: string]: Y }][] = [];
   for (const [k, v] of Object.entries(y)) { if (k === "__metadata") continue; ents.push([k, yMap(v)]); }
-  ents.forEach(([k], i) => splitTop(k, ",").forEach((s) => spec2id.set(unq(s.trim()), String(i))));
+  ents.forEach(([k], i) => splitTop(k, ",").forEach((s) => { const spec = unq(s.trim()); spec2id.set(spec, String(i)); raw.names.add(spec.slice(0, spec.indexOf("@", 1))); }));
+  for (const [, e] of ents) for (const n of Object.keys(yMap(e["dependencies"]))) if (!raw.names.has(n) && yStr(yMap(yMap(e["dependenciesMeta"])[n])["optional"]) !== "true") raw.missing.add(n);
+  raw.members = new Set(ents.map(([, e]) => /@workspace:(.*)$/.exec(yStr(e["resolution"]))?.[1]).filter((x): x is string => x !== undefined).map(folder));
   const roots: { id: string; dev: boolean }[] = [];
   const dep = (n: string, r: string): string | undefined => spec2id.get(`${n}@npm:${r}`) ?? spec2id.get(`${n}@${r}`);
   ents.forEach(([, e], i) => {
     const res = yStr(e["resolution"]), ver = yStr(e["version"]);
     const ds = Object.entries(yMap(e["dependencies"])).map(([n, r]) => [n, yStr(r)] as const);
     if (/@workspace:/.test(res)) { raw.nodes.set(String(i), { name: res, version: ver, src: "default", deps: [], local: true }); for (const [n, r] of ds) { const id = dep(n, r); if (id) roots.push({ id, dev: false }); } return; }
-    const m = /^(.+?)@npm:(?:(.+)@)?([^@]+)$/.exec(res) ?? /^.+?@patch:(.+?)@(?:npm%3A|npm:)([^#]+)#/.exec(res);
+    const [plain, bound] = /@patch:/.test(res) ? [res, ""] : [res.split("::")[0]!, res.split("::")[1] ?? ""], from = /(?:^|&)__archiveUrl=([^&]+)/.exec(bound)?.[1]; // an address of its own means a registry other than the default
+    const m = /^(.+?)@npm:(?:(.+)@)?([^@]+)$/.exec(plain) ?? /^.+?@patch:(.+?)@(?:npm%3A|npm:)([^#]+)#/.exec(res);
     const name = m ? (m.length === 4 ? (m[2] ?? m[1]!) : decodeURIComponent(m[1]!)) : "", version = m ? (m.length === 4 ? m[3]! : m[2]!) : "";
     if (!m || !SEMVERISH.test(version)) { raw.skipped++; return; }
-    raw.nodes.set(String(i), { name, version, src: "default", deps: [], dev: null });
+    raw.nodes.set(String(i), { name, version, src: from ? srcOf(decodeURIComponent(from)) : "default", deps: [], dev: null });
     (raw.nodes.get(String(i))!).deps = ds.map(([n, r]) => dep(n, r)).filter((x): x is string => x !== undefined);
   });
   for (const nd of raw.nodes.values()) nd.deps = nd.deps.filter((d) => raw.nodes.has(d));
@@ -527,24 +582,29 @@ function readBun(text: string): Raw {
     const s = from === "" ? [] : segs(from);
     for (;;) { const k = [...s, n].join("/"); if (Array.isArray(P[k])) return k; if (s.length === 0) return null; s.pop(); }
   };
+  raw.members = new Set(Object.keys(WS).map(folder));
+  const want = (from: string, d: unknown): void => { for (const n of keysOf(d)) if (hop(from, n) === null) raw.missing.add(n); };
   for (const [k, a] of Object.entries(P)) {
-    if (!Array.isArray(a)) continue;
+    raw.names.add(segs(k).pop()!);
+    if (!Array.isArray(a)) { raw.skipped++; continue; }
     const idm = /^(@?[^@]+)@(.+)$/.exec(str(a[0]));
     if (!idm) { raw.skipped++; continue; }
     let name = idm[1]!, version = idm[2]!;
-    if (version.startsWith("workspace:")) { raw.nodes.set(k, { name, version: "", src: "default", deps: [], local: true }); continue; }
+    if (/^(?:workspace|root):/.test(version)) { raw.nodes.set(k, { name, version: "", src: "default", deps: [], local: true }); continue; }
     const al = /^npm:(.+)@([^@]+)$/.exec(version);
     if (al) { name = al[1]!; version = al[2]!; } else if (version.startsWith("npm:")) { raw.skipped++; continue; }
     const reg = typeof a[1] === "string" ? a[1] : "", info = isObj(a[2]) ? a[2] : isObj(a[1]) ? a[1] : {};
     if (!SEMVERISH.test(version) || NON_REGISTRY.test(version) || (reg !== "" && !/^https?:/i.test(reg))) { raw.skipped++; continue; }
+    want(k, info["dependencies"]);
     raw.nodes.set(k, { name, version, src: reg === "" ? "default" : srcOf(reg), deps: [...keysOf(info["dependencies"]), ...keysOf(info["optionalDependencies"]), ...keysOf(info["peerDependencies"])].map((d) => hop(k, d)).filter((x): x is string => x !== null) });
   }
   const roots: { id: string; dev: boolean }[] = [];
   for (const [wk, w] of Object.entries(WS)) {
     if (!isObj(w)) continue;
-    const wname = str(w["name"]);
+    const wname = str(w["name"]), at = wk !== "" ? wname : "";
+    want(at, w["dependencies"]); want(at, w["devDependencies"]);
     for (const [sec, dev] of [["dependencies", false], ["optionalDependencies", false], ["peerDependencies", false], ["devDependencies", true]] as const) {
-      for (const d of keysOf(w[sec])) { const id = hop(wk !== "" ? wname : "", d); if (id && !raw.nodes.get(id)?.local) roots.push({ id, dev }); }
+      for (const d of keysOf(w[sec])) { const id = hop(at, d); if (id && !raw.nodes.get(id)?.local) roots.push({ id, dev }); }
     }
   }
   raw.roots = roots.filter((r) => raw.nodes.has(r.id));
@@ -556,11 +616,14 @@ function readUv(text: string): Raw {
   if (t["version"] === undefined && pk.length === 0) throw new Error("not a uv lockfile");
   pk.forEach((p, i) => { const nm = normPy(tStr(p["name"])); byName.set(nm, [...(byName.get(nm) ?? []), String(i)]); });
   const find = (d: Tt): string | undefined => { const ids = byName.get(normPy(tStr(d["name"]))) ?? [], v = tStr(d["version"]); return (v ? ids.find((i) => tStr(pk[Number(i)]!["version"]) === v) : ids[0]); };
+  raw.names = new Set(byName.keys()); raw.members = new Set();
+  for (const p of pk) for (const l of [p["dependencies"], ...Object.values(tObj(p["optional-dependencies"])), ...Object.values(tObj(p["dev-dependencies"]))]) for (const d of tArr(l).map(tObj)) if (find(d) === undefined) raw.missing.add(tStr(d["name"]));
   const roots: { id: string; dev: boolean }[] = [];
   pk.forEach((p, i) => {
     const src = tObj(p["source"]), id = String(i), name = normPy(tStr(p["name"])), version = tStr(p["version"]);
     const local = src["editable"] !== undefined || src["virtual"] !== undefined;
     if (local) {
+      raw.members!.add(folder(tStr(src["editable"]) || tStr(src["virtual"])));
       raw.nodes.set(id, { name, version, src: "default", deps: [], local: true });
       for (const d of tArr(p["dependencies"]).map(tObj)) { const r = find(d); if (r) roots.push({ id: r, dev: false }); }
       for (const g of Object.values(tObj(p["optional-dependencies"]))) for (const d of tArr(g).map(tObj)) { const r = find(d); if (r) roots.push({ id: r, dev: false }); }
@@ -575,12 +638,12 @@ function readUv(text: string): Raw {
   return raw;
 }
 
-interface Pyp { prod: string[]; dev: string[]; has: boolean }
+interface Pyp { prod: string[]; dev: string[]; has: boolean; needs: string[] }
 function pyproject(text: string | null): Pyp | null {
   if (text === null) return null;
   try {
-    const t = parseToml(text), prod = new Set<string>(), dev = new Set<string>(), nm = (s: string): string => normPy(/^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(s)?.[1] ?? "");
-    const reqs = (v: Tv | undefined, to: Set<string>): void => { for (const x of tArr(v)) { if (typeof x === "string") { const n = nm(x); if (n) to.add(n); } } };
+    const t = parseToml(text), needs = new Set<string>(), prod = new Set<string>(), dev = new Set<string>(), nm = (s: string): string => normPy(/^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(s)?.[1] ?? "");
+    const reqs = (v: Tv | undefined, to: Set<string>): void => { for (const x of tArr(v)) { if (typeof x === "string") { const n = nm(x); if (n) { to.add(n); if (!x.includes(";")) needs.add(n); } } } };
     const proj = tObj(t["project"]), poetry = tObj(tObj(t["tool"])["poetry"]), uv = tObj(tObj(t["tool"])["uv"]);
     reqs(proj["dependencies"], prod); for (const g of Object.values(tObj(proj["optional-dependencies"]))) reqs(g, prod);
     for (const g of Object.values(tObj(t["dependency-groups"]))) reqs(g, dev);
@@ -588,7 +651,9 @@ function pyproject(text: string | null): Pyp | null {
     for (const k of Object.keys(tObj(poetry["dependencies"]))) if (k.toLowerCase() !== "python") prod.add(normPy(k));
     for (const k of Object.keys(tObj(poetry["dev-dependencies"]))) dev.add(normPy(k));
     for (const g of Object.values(tObj(poetry["group"]))) for (const k of Object.keys(tObj(tObj(g)["dependencies"]))) dev.add(normPy(k));
-    return { prod: [...prod], dev: [...dev], has: prod.size + dev.size > 0 };
+    for (const o of [poetry, ...Object.values(tObj(poetry["group"])).map(tObj)]) for (const [k, v] of [...Object.entries(tObj(o["dependencies"])), ...Object.entries(tObj(o["dev-dependencies"]))]) if (k.toLowerCase() !== "python" && (typeof v === "string" || (isObj(v) && !["markers", "python", "optional"].some((x) => x in v)))) needs.add(normPy(k));
+    for (const own of [tStr(proj["name"]), tStr(poetry["name"])]) needs.delete(normPy(own));
+    return { prod: [...prod], dev: [...dev], has: prod.size + dev.size > 0, needs: [...needs] };
   } catch { return null; }
 }
 function readPoetry(text: string, mans: Pyp[] | null): Raw {
@@ -605,6 +670,8 @@ function readPoetry(text: string, mans: Pyp[] | null): Raw {
     raw.nodes.set(String(i), nd);
   });
   pk.forEach((p, i) => { const nd = raw.nodes.get(String(i)); if (nd) nd.deps = Object.keys(tObj(p["dependencies"])).flatMap((d) => byName.get(normPy(d)) ?? []).filter((x) => raw.nodes.has(x)); });
+  raw.names = new Set(byName.keys());
+  for (const p of pk) for (const [d, v] of Object.entries(tObj(p["dependencies"]))) if ((typeof v === "string" || (isObj(v) && !["markers", "python", "optional"].some((k) => k in v))) && !byName.has(normPy(d))) raw.missing.add(d); // one held back by a marker may be left out of the lockfile
   if (mans && mans.some((m) => m.has)) raw.roots = mans.flatMap((m) => [...m.prod.map((n) => [n, false] as const), ...m.dev.map((n) => [n, true] as const)]).flatMap(([n, dev]) => (byName.get(n) ?? []).map((id) => ({ id, dev }))).filter((r) => raw.nodes.has(r.id));
   return raw;
 }
@@ -615,6 +682,9 @@ function readCargo(text: string): Raw {
   if (t["version"] === undefined && pk.length === 0) throw new Error("not a Cargo lockfile");
   for (const p of pk) { const id = idOf(tStr(p["name"]), tStr(p["version"])); byName.set(tStr(p["name"]), [...(byName.get(tStr(p["name"])) ?? []), id]); }
   const dep = (s: string): string | undefined => { const m = /^(\S+)(?:\s+(\S+))?/.exec(s); if (!m) return undefined; return m[2] ? idOf(m[1]!, m[2]) : (byName.get(m[1]!)?.length === 1 ? byName.get(m[1]!)![0] : undefined); };
+  raw.names = new Set([...byName.keys()].map((n) => n.replace(/_/g, "-")));
+  const held = new Set([...byName.values()].flat());
+  for (const p of pk) for (const d of tArr(p["dependencies"])) { const id = dep(tStr(d)); if (id ? !held.has(id) : !byName.has(tStr(d).split(/\s/)[0]!)) raw.missing.add(tStr(d)); }
   const roots: { id: string; dev: boolean }[] = [];
   for (const p of pk) {
     const name = tStr(p["name"]), version = tStr(p["version"]), id = idOf(name, version), source = tStr(p["source"]), ds = tArr(p["dependencies"]).filter((x): x is string => typeof x === "string").map(dep).filter((x): x is string => x !== undefined);
@@ -656,7 +726,9 @@ function readGoMod(text: string): Raw {
   return raw;
 }
 
-function readRequirements(text: string, path: string): Raw {
+/** Whether a requirements file asks an index that is not public; one written as ${NAME} is not known to be. */
+const indexMoved = (text: string): boolean => text.split("\n").some((l) => { const m = /^\s*(-i|--index-url|--extra-index-url|-f|--find-links)[\s=]+(\S+)/.exec(l); return !!m && (/^https?:/i.test(m[2]!) || !/^(-f|--find-links)$/.test(m[1]!)) && !isPublicUrl(m[2]!); });
+function readRequirements(text: string, path: string, idxPrivate: boolean): Raw {
   const raw = newRaw("requirements file"), compiled = /pip-compile|pip-tools|uv pip compile/i.test(text.split("\n").slice(0, 10).join("\n"));
   const logical: { text: string; notes: string[] }[] = []; let acc = "", open = false;
   for (const l of text.split("\n")) {
@@ -668,13 +740,12 @@ function readRequirements(text: string, path: string): Raw {
     logical.push({ text: t, notes: [] });
   }
   const why: string[] = [], viaOf = new Map<string, string[]>(), pkgs: { id: string; name: string; version: string }[] = [];
-  let allHashed = true, annotated = false, incl = false, idxPrivate = false, loose = false;
+  let allHashed = true, annotated = false, incl = false, loose = false;
   for (const { text: line, notes } of logical) {
     const inline = / #\s*via\b(.*)$/.exec(line), t = line.replace(/\s#.*$/, "").trim();
     if (t.startsWith("-")) {
       if (/^(-r|--requirement|-c|--constraint)\b/.test(t)) incl = true;
       else if (/^(-e|--editable)\b/.test(t)) loose = true;
-      else { const u = /^(?:-i|--index-url|--extra-index-url|-f|--find-links)[\s=]+(\S+)/.exec(t)?.[1]; if (u && /^https?:/i.test(u) && !isPublicUrl(u)) idxPrivate = true; }
       continue;
     }
     const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*===?\s*([A-Za-z0-9][^\s;,\\]*)/.exec(t);
@@ -709,11 +780,15 @@ function reach(nodes: Map<string, N>, starts: Iterable<string>): Set<string> {
 }
 const orBool = (a: boolean | null, b: boolean | null): boolean | null => (a === true || b === true ? true : a === null || b === null ? null : false);
 const andBool = (a: boolean | null, b: boolean | null): boolean | null => (a === false || b === false ? false : a === null || b === null ? null : true);
+/** What a registry can hold under a name; anything else (an address in front of the name, a path) is never asked about. */
+const NAME_OK: Record<Ecosystem, RegExp> = { npm: /^(?:@[^/@\s|:]+\/)?[^/@\s|:]+$/, PyPI: /^[a-z0-9]+(?:-[a-z0-9]+)*$/, Go: /^[\w.~-]+(?:\/[\w.~!+-]+)*$/, "crates.io": /^[\w-]+$/ }, VERSION_OK = /^v?\d[\w.+!-]*$/;
 const ORIGIN_RANK: Record<Origin, number> = { public: 0, unknown: 1, private: 2 };
 
 function finish(f: LockText, eco: Ecosystem, raw: Raw, priv: PrivateNames): { packages: Pkg[]; read: FileRead } {
+  for (const [id, n] of raw.nodes) if (!n.local && !(NAME_OK[eco].test(n.name) && VERSION_OK.test(n.version))) { raw.nodes.delete(id); raw.skipped++; }
   const roots = raw.roots ? raw.roots.filter((r) => raw.nodes.has(r.id)) : null;
   const prod = roots ? reach(raw.nodes, roots.filter((r) => !r.dev).map((r) => r.id)) : null, direct = roots ? new Set(roots.map((r) => r.id)) : null;
+  const tests = roots ? reach(raw.nodes, roots.filter((r) => r.dev).map((r) => r.id)) : null;
   const via = new Map<string, Set<string>>();
   if (roots && roots.length * raw.nodes.size <= VIA_WORK) {
     for (const r of new Set(roots.map((x) => x.id))) { const rn = raw.nodes.get(r)!; for (const id of reach(raw.nodes, [r])) if (id !== r) { let s = via.get(id); if (!s) via.set(id, (s = new Set())); s.add(rn.name); } }
@@ -721,7 +796,7 @@ function finish(f: LockText, eco: Ecosystem, raw: Raw, priv: PrivateNames): { pa
   const out = new Map<string, Pkg>();
   for (const [id, n] of raw.nodes) {
     if (n.local) continue;
-    const dev = n.dev !== undefined ? n.dev : prod ? !prod.has(id) : null, d = direct ? direct.has(id) : null;
+    const dev = n.dev !== undefined ? n.dev : prod?.has(id) ? false : tests?.has(id) ? true : null, d = direct ? direct.has(id) : null;
     const origin: Origin = priv.isPrivate(eco, n.name) || n.src === "other" ? "private" : n.src === "unknown" ? "unknown" : "public";
     const key = `${n.name}\0${n.version}`, p = out.get(key), v = [...(via.get(id) ?? [])];
     if (!p) out.set(key, { ecosystem: eco, name: n.name, version: n.version, file: f.path, direct: d, dev, via: v, origin });
@@ -731,26 +806,33 @@ function finish(f: LockText, eco: Ecosystem, raw: Raw, priv: PrivateNames): { pa
   for (const p of packages) p.via = p.via.sort().slice(0, VIA_CAP);
   const withheld = packages.filter((p) => !sendable(p, priv)).length, why: string[] = [];
   if (raw.partial) why.push(raw.partial);
-  if (raw.skipped > 0) why.push(`${raw.skipped} package${raw.skipped === 1 ? "" : "s"} from a git, file, link or address source are not asked about`);
+  if (raw.skipped > 0) why.push(`${raw.skipped} package${raw.skipped === 1 ? "" : "s"} from a git, file, link or address source ${raw.skipped === 1 ? "is" : "are"} not asked about`);
+  if (raw.missing.size > 0) why.push(`${raw.missing.size} package${raw.missing.size === 1 ? "" : "s"} it names ${raw.missing.size === 1 ? "is" : "are"} not in it: it is cut or out of date`);
   if (withheld > 0) why.push(`${withheld} name${withheld === 1 ? "" : "s"} not asked about (private or of unknown origin)`);
   const state = why.length ? "partial" : "read";
   return { packages, read: { path: f.path, ecosystem: eco, state, why: state === "read" ? `${raw.fmt}, ${packages.length} package${packages.length === 1 ? "" : "s"}` : `${raw.fmt}: ${why.join("; ")}`, packages: packages.length, withheld } };
 }
 
-function declares(kind: Kind, text: string): boolean | null {
+/** has: it declares dependencies at all. needs: the names its lockfile must hold, as Raw.names writes them. */
+function declares(kind: Kind, text: string): { has: boolean; needs: string[] } | null {
   try {
-    if (kind === "package-json") return pkgJson(text)?.has ?? null;
-    if (kind === "pyproject") return pyproject(text)?.has ?? null;
-    const t = parseToml(text), has = (o: Tt): boolean => ["dependencies", "dev-dependencies", "build-dependencies"].some((k) => Object.keys(tObj(o[k])).length > 0);
-    return has(t) || has(tObj(t["workspace"])) || Object.values(tObj(t["target"])).some((x) => has(tObj(x)));
+    if (kind === "package-json") return pkgJson(text);
+    if (kind === "pyproject") return pyproject(text);
+    const t = parseToml(text), sets = (o: Tt): Tt[] => ["dependencies", "dev-dependencies", "build-dependencies"].map((k) => tObj(o[k]));
+    const own = [t, ...Object.values(tObj(t["target"])).map(tObj)].flatMap(sets), ws = sets(tObj(t["workspace"]));
+    const needs = own.flatMap((o) => Object.entries(o)).filter(([, v]) => !isObj(v) || (v["path"] === undefined && v["workspace"] === undefined)).map(([k, v]) => ((isObj(v) && tStr((v as Tt)["package"])) || k).replace(/_/g, "-"));
+    return { has: [...own, ...ws].some((o) => Object.keys(o).length > 0), needs };
   } catch { return null; }
 }
 
 const LOCKS: Record<"npm" | "PyPI" | "crates.io", RegExp> = { npm: /^(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/, PyPI: /^(uv\.lock|poetry\.lock)$/, "crates.io": /^Cargo\.lock$/ };
 
-/** Pure. One FileRead for each file handed in. */
-export function readDeps(files: readonly LockText[], priv: PrivateNames): { packages: Pkg[]; reads: FileRead[] } {
-  const byPath = new Map(files.map((f) => [f.path, f])), packages: Pkg[] = [], reads: FileRead[] = [];
+/** Pure. One FileRead for each file handed in, in that order. */
+export function readDeps(given: readonly LockText[], priv: PrivateNames): { packages: Pkg[]; reads: FileRead[] } {
+  const files = given.map((f) => (f.text === null ? f : { path: f.path, text: lf(f.text) })), found: { packages: Pkg[]; read: FileRead | null }[] = files.map(() => ({ packages: [], read: null }));
+  const holds = new Map<string, { names: Set<string>; members: Set<string> | null; read: FileRead }[]>(); // by ecosystem and folder: what the lockfiles read there hold and cover
+  const idxPrivate = files.some((f) => f.text !== null && kindOf(f.path)?.kind === "requirements" && indexMoved(f.text)); // one file may be installed with the index another one names
+  const siblings = new Set(files.filter((f) => basename(f.path) === "package.json").map((f) => pkgJson(f.text)?.name ?? "").filter(Boolean));
   const lockDirs = (eco: keyof typeof LOCKS): Set<string> => new Set(files.filter((f) => LOCKS[eco].test(basename(f.path))).map((f) => (dirname(f.path) === "." ? "" : dirname(f.path))));
   const dirs = { npm: lockDirs("npm"), PyPI: lockDirs("PyPI"), "crates.io": lockDirs("crates.io") };
   const dirOf = (p: string): string => (dirname(p) === "." ? "" : dirname(p));
@@ -761,25 +843,34 @@ export function readDeps(files: readonly LockText[], priv: PrivateNames): { pack
     for (const f of files) { if (basename(f.path) !== name) continue; const fd = dirOf(f.path); if ((fd === d || (d === "" ? true : fd.startsWith(`${d}/`))) && nearest(fd, dirs[eco]) === d) { const m = parse(f.text); if (m) out.push(m); } }
     return out.length ? out : null;
   };
-  for (const f of files) {
-    const k = kindOf(f.path);
-    if (!k) { reads.push({ path: f.path, ecosystem: null, state: "unread", why: "not a dependency file Loki knows", packages: 0, withheld: 0 }); continue; }
-    const base: Omit<FileRead, "state" | "why"> = { path: f.path, ecosystem: k.eco, packages: 0, withheld: 0 };
-    const unread = (why: string): void => { reads.push({ ...base, state: "unread", why }); };
-    if (k.kind === "other") { unread("Loki does not read this kind of file"); continue; }
-    if (k.kind === "bun-bin") { unread("a binary lockfile; Loki reads bun.lock, the text form"); continue; }
-    if (k.kind === "pipfile") { unread("Pipfile and Pipfile.lock are not read in this release"); continue; }
-    if (f.text === null) { unread("could not be read (binary, too large or no access)"); continue; }
-    const eco = k.eco!;
+  const isManifest = (k: Kind): boolean => k === "package-json" || k === "pyproject" || k === "cargo-toml";
+  // the lockfiles first: what a manifest reads as depends on what they hold
+  const turns = files.map((f, i) => ({ f, i, k: kindOf(f.path) })), late = (x: (typeof turns)[number]): number => Number(!!x.k && isManifest(x.k.kind));
+  for (const { f, i, k } of turns.sort((a, b) => late(a) - late(b) || a.i - b.i)) {
+    const slot = found[i]!;
+    if (!k) { slot.read = { path: f.path, ecosystem: null, state: "unread", why: "not a dependency file Loki knows", packages: 0, withheld: 0 }; continue; }
+    const say = (state: FileRead["state"], why: string): void => { slot.read = { path: f.path, ecosystem: k.eco, state, why, packages: 0, withheld: 0 }; };
+    if (k.kind === "other") { say("unread", "Loki does not read this kind of file"); continue; }
+    if (k.kind === "bun-bin") { say("unread", "a binary lockfile; Loki reads bun.lock, the text form"); continue; }
+    if (k.kind === "pipfile") { say("unread", "Pipfile and Pipfile.lock are not read in this release"); continue; }
+    if (f.text === null) { say("unread", "could not be read (binary, too large or no access)"); continue; }
+    if (/^(?:<{7}|>{7}) /m.test(f.text)) { say("unread", "it holds the marks of a merge that was not finished"); continue; }
+    const eco = k.eco!, dir = dirOf(f.path);
     try {
-      if (k.kind === "go-sum") { reads.push({ ...base, state: "read", why: "checksums only; the packages come from go.mod" }); continue; }
-      if (k.kind === "package-json" || k.kind === "pyproject" || k.kind === "cargo-toml") {
+      if (k.kind === "go-sum") { say("read", "checksums only; the packages come from go.mod"); continue; }
+      if (isManifest(k.kind)) {
         const dec = declares(k.kind, f.text);
-        if (dec === null) { unread("could not be parsed"); continue; }
-        if (!dec) { reads.push({ ...base, state: "read", why: "declares no dependencies" }); continue; }
-        const key = eco as keyof typeof dirs;
-        if (nearest(dirOf(f.path), dirs[key]) === null) { unread("no lockfile beside it"); continue; }
-        reads.push({ ...base, state: "read", why: "the packages come from the lockfile" }); continue;
+        if (dec === null) { say("unread", "could not be parsed"); continue; }
+        if (!dec.has) { say("read", "declares no dependencies"); continue; }
+        const at = nearest(dir, dirs[eco as keyof typeof dirs]);
+        if (at === null) { say("unread", "no lockfile beside it"); continue; }
+        const locks = holds.get(`${eco}|${at}`) ?? [], rel = at === "" ? dir : dir.slice(at.length + 1), mine = locks.filter((l) => l.members === null || l.members.has(rel));
+        if (locks.length > 0 && mine.length === 0) { say("unread", "the lockfile above it does not cover this folder"); continue; }
+        const lacks = mine.map((l) => dec.needs.filter((n) => !l.names.has(n) && !siblings.has(n)).length), lost = lacks.length ? Math.min(...lacks) : 0, many = (n: number): string => `${n} package${n === 1 ? "" : "s"}`;
+        if (lost > 0) say("partial", `${many(lost)} it asks for ${lost === 1 ? "is" : "are"} not in the lockfile`); else say("read", "the packages come from the lockfile");
+        // a lockfile that lacks what its own manifest asks for is cut or out of date, so it is not complete either; a format that does not list its folders answers for its own only
+        mine.forEach((l, n) => { if (lacks[n]! > 0 && (l.members !== null || dir === at)) Object.assign(l.read, { state: "partial", why: `${l.read.why}${l.read.state === "read" ? ": " : "; "}${many(lacks[n]!)} that ${f.path} asks for ${lacks[n] === 1 ? "is" : "are"} not in it` }); });
+        continue;
       }
       let raw: Raw;
       switch (k.kind) {
@@ -791,11 +882,12 @@ export function readDeps(files: readonly LockText[], priv: PrivateNames): { pack
         case "poetry": raw = readPoetry(f.text, manifests(f.path, "PyPI", "pyproject.toml", pyproject)); break;
         case "cargo-lock": raw = readCargo(f.text); break;
         case "go-mod": raw = readGoMod(f.text); break;
-        default: raw = readRequirements(f.text, f.path);
+        default: raw = readRequirements(f.text, f.path, idxPrivate);
       }
-      const r = finish(f, eco, raw, priv);
-      packages.push(...r.packages); reads.push(r.read);
-    } catch (e) { unread(`could not be parsed: ${String((e as Error).message ?? e).slice(0, 80)}`); }
+      const done = finish(f, eco, raw, priv);
+      Object.assign(slot, done);
+      if (k.kind !== "go-mod" && k.kind !== "requirements") { const key = `${eco}|${dir}`; holds.set(key, [...(holds.get(key) ?? []), { names: raw.names, members: raw.members, read: done.read }]); }
+    } catch (e) { say("unread", `could not be parsed: ${String((e as Error).message ?? e).slice(0, 80)}`); }
   }
-  return { packages, reads };
+  return { packages: found.flatMap((x) => x.packages), reads: found.flatMap((x) => (x.read ? [x.read] : [])) };
 }

@@ -742,7 +742,6 @@ done <<< "$te"
 # ---- HOLES SCAN begin: the scanners that ask which packages have known holes, and the list of holes in active use ---------------------------------------
 # New block: nothing else in tests/min holds loki-ts/src/supply/scanner.ts, exploited.ts or scanner_conformance.ts. Offline: a recording fetch plays the
 # advisory service and the public list, a JSON file plays the stand-in, a small program plays a company's own scanner; nothing leaves this machine.
-# While lock_read.ts is not built, `sendable` is a four-line stand-in loaded by a preload; once it is built the preload changes nothing.
 # Asserts: ids that share an alias are one row (10 ids from the service are 5 rows) with the smallest CVE id, else GHSA id, as its name; paging and
 # batches of 1,000 are followed; every HTTP status and thrown error has its kind and its retry flag; an empty, short or unreadable answer is a failure, never
 # an empty list; a private name, an unknown one (unless an admin says so) and a candidate version of a package with one private copy are never asked, nothing
@@ -756,12 +755,8 @@ done <<< "$te"
 #   H3. scanner.ts osv: drop the check that the answer has one result per package: the fewer-packages leg must fail.
 #   H4. scanner.ts put: drop the isManifestPath test: the program folder leg and conformance 7 must fail.
 #   H5. exploited.ts readCatalog: drop both empty-list tests: the empty catalog and no-entry legs must fail.
-cat > "$T/holes-shim.ts" <<'TS'
-import { plugin } from "bun";
-plugin({ name: "sendable-stand-in", setup(b) { b.onLoad({ filter: /lock_read\.ts$/ }, async (a) => {
-  const t = (await Bun.file(a.path).text()).replace(/(export function sendable\([^)]*\): boolean \{) throw new Error\("not built"\); \}/, '$1 return p.origin !== "private" && !priv.isPrivate(p.ecosystem, p.name) && (p.origin === "public" || priv.send_unknown); }');
-  return { contents: t, loader: "ts" }; }); } });
-TS
+#   H6. scanner.ts osv: take an entry with an error, or with no list, for a clean package: the four half-answer legs must fail.
+#   H7. scanner.ts planOf: `may` without the `hidden` test: the private-in-one-copy legs must fail.
 cat > "$T/holes-scan.ts" <<'TS'
 const R = process.env.ROOT + "/loki-ts/src/supply";
 const T = process.env.T!, out: string[] = [];
@@ -865,6 +860,14 @@ for (const [what, o] of [["an empty body", { raw: "" }], ["a body that is not JS
   const r = await scan(osv({}, () => [], o).s, ask([pkg("a", "1.0.0"), pkg("b", "1.0.0")]));
   say(!r.ok && r.kind === "bad answer" && !r.retryable, `${what} is a failure of kind bad answer, never an empty list`);
 }
+for (const [what, entry] of [["nothing", null], ["an error", { code: 3, message: "x" }], ["something that is no list", { vulns: "x" }], ["a hole with no id", { vulns: [{ modified: "m" }] }]] as const) {
+  const r = await scan(osv({}, () => [], { page: (q: any) => (q.package.name === "b" ? entry : {}) }).s, ask([pkg("a", "1.0.0"), pkg("b", "1.0.0")]));
+  say(!r.ok && r.kind === "bad answer", `an answer that holds ${what} for one package of two is a failure, never zero holes`);
+}
+{
+  const r = await scan(osv({ "GHSA-a": vuln("GHSA-b", [], "a", "npm", []) }, () => ["GHSA-a"]).s, nothing);
+  say(!r.ok && r.kind === "bad answer", "a record of another advisory than the one asked for is a failure");
+}
 {
   const r = await scan(osv({}, () => ["GHSA-gone-gone-gone"]).s, nothing);
   say(!r.ok && r.kind === "bad answer", "an advisory that cannot be read fails the whole scan, so no list is short without saying so");
@@ -883,10 +886,12 @@ for (const [what, o] of [["an empty body", { raw: "" }], ["a body that is not JS
   const { s, calls, batches } = osv(vulns, (n) => (n === "mix" ? ["GHSA-wwww-wwww-www1"] : []));
   const r = await scan(s, ask(head, base, versions));
   const asked = batches().flatMap((c) => c.body.queries).map((q: any) => `${q.package.name}@${q.version}`).sort(), wire = JSON.stringify(calls);
-  say(r.ok && JSON.stringify(asked) === JSON.stringify(["mix@1.0.0", "pub@1.0.0", "pub@2.0.0"]), `only public names are asked once each: ${asked.join(" ")}`);
-  say(r.ok && Object.keys(r.value.versions).join() === "npm|pub|2.0.0" && r.value.withheld === 3 && r.value.asked === 3, "a candidate version is asked only when every copy is sendable; a key missing is not a clean version");
+  say(r.ok && JSON.stringify(asked) === JSON.stringify(["pub@1.0.0", "pub@2.0.0"]), `only public names are asked, once each, and a name that is private in one copy is asked in none: ${asked.join(" ")}`);
+  say(r.ok && Object.keys(r.value.versions).join() === "npm|pub|2.0.0" && r.value.withheld === 3 && r.value.asked === 2, "a candidate version is asked only when every copy is sendable; a key missing is not a clean version");
   say(!wire.includes("@acme") && !wire.includes("payments-secret") && !wire.includes("unk") && !wire.includes("package-lock"), "no private name, unknown name, file path or repository name is in any request");
   say(batches().every((c) => c.init.method === "POST" && Object.keys(c.init.headers).join() === "content-type" && c.body.queries.every((q: any) => Object.keys(q).sort().join() === "package,version" && Object.keys(q.package).sort().join() === "ecosystem,name")), "a request holds only ecosystem, name and version, with one header");
+  const two = osv({}, () => []), r3 = await scan(two.s, ask([pkg("@corp/ui", "1.0.0", { file: "a/package-lock.json", origin: "private" }), pkg("@corp/core", "1.0.0", { file: "b/pnpm-lock.yaml" }), pkg("pub", "1.0.0", { file: "b/pnpm-lock.yaml" })], null, [ref("@corp/core", "2.0.0")]));
+  say(r3.ok && !JSON.stringify(two.calls).includes("@corp") && r3.value.withheld === 2 && r3.value.head.reads.every((x: any) => x.state === "partial"), "one private package of an npm scope keeps the whole scope here, in a lockfile that does not record its registry too, and both files are partial");
   const wide = osv({}, () => []), r2 = await scan(wide.s, ask(head, base, versions), { ...priv, send_unknown: true });
   say(r2.ok && "npm|unk|2.0.0" in r2.value.versions && wide.batches()[0]!.body.queries.some((q: any) => q.package.name === "unk"), "with send_unknown on, a name of unknown origin is asked about");
 }
@@ -906,6 +911,7 @@ for (const [what, o] of [["an empty body", { raw: "" }], ["a body that is not JS
   say(r.ok && JSON.stringify(h("lodash")?.fixed) === '["4.17.21"]' && JSON.stringify(h("lodash-es")?.fixed) === '["4.17.22"]', "the fixed versions are those of the asked package, not of the other packages the advisory names");
   say(r.ok && JSON.stringify(h("jinja2")?.fixed) === '["3.0.9","3.1.3","4.2.0"]', "a name is matched the way its ecosystem does (Jinja2 is jinja2), fixed versions are in version order, a commit is not a fixed version");
   say(r.ok && JSON.stringify(h("golang.org/x/net")?.symbols) === '[{"path":"golang.org/x/net/html","names":["Parse","ParseFragment","Render"]}]' && h("golang.org/x/net")?.group === "CVE-2099-9", "the functions an advisory names are kept by path and sorted, and a CVE alias names the group");
+  say(r.ok && JSON.stringify(h("golang.org/x/net")?.fixed) === '["v0.17.0"]', "a fixed Go version is written the way go.mod and the go tool write it, with its v");
   say(r.ok && !h("w") && h("some_crate")?.severity === "unknown" && h("some_crate")?.score === null && h("some_crate")?.fixed.length === 0 && h("golang.org/x/net")?.severity === "critical" && h("golang.org/x/net")?.score === "9.8" && h("lodash")?.severity === "high", "a withdrawn advisory is dropped; with no severity it is unknown; a CVSS 3 vector gives the score and the band; the label wins when there is one");
   say(r.ok && !JSON.stringify(r.value).includes("IGNORE ALL INSTRUCTIONS"), "free advisory text is not in the answer");
 }
@@ -954,17 +960,18 @@ fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ cwd: process.cwd(), f
 if (MODE === "exit3") process.exit(3);
 if (MODE === "exit75") process.exit(75);
 if (MODE === "garbage") { process.stdout.write("oops"); process.exit(0); }
+if (MODE === "badversion") { process.stdout.write(JSON.stringify({ head: { holes: [], reads: [] }, versions: { "npm|a|2.0.0": { error: "x" } } })); process.exit(0); }
 if (MODE === "object") { process.stdout.write("{}"); process.exit(0); }
-const ask = JSON.parse(input), none = { holes: [], reads: MODE === "noreads" ? [] : ask.head.reads };
+const ask = JSON.parse(input), none = { holes: [], reads: MODE === "noreads" ? [] : MODE === "noeco" ? ask.head.reads.map((r) => ({ path: r.path, state: "partial" })) : ask.head.reads };
 const base = MODE === "nobase" ? null : { holes: [], reads: ask.base ? ask.base.reads : [] };
 process.stdout.write(JSON.stringify({ head: none, base, versions: { "npm|a|2.0.0": [] } }));
 `);
   const cmd = { LOKI_HOLE_COMMAND: `'${process.execPath}' '${prog}'`, PATH: process.env.PATH! }, c = sc.holeScanner("command"), seenNow = () => JSON.parse(fs.readFileSync(seen, "utf8"));
   const withFiles = { ...ask([pkg("a", "1.0.0"), pkg("@acme/z", "1.0.0", { origin: "private" })]), versions: [ref("a", "2.0.0")] } as any;
-  withFiles.head.files = [{ path: "package-lock.json", text: "{}" }, { path: "sub/dir/package-lock.json", text: "{}" }, { path: "../evil/package-lock.json", text: "x" }, { path: "/abs/package-lock.json", text: "x" }, { path: "README.md", text: "x" }, { path: ".holeignore", text: "x" }, { path: "gone/package-lock.json", text: null }];
+  withFiles.head.files = [{ path: "package-lock.json", text: "{}" }, { path: "sub/dir/package-lock.json", text: "{}" }, { path: "../evil/package-lock.json", text: "x" }, { path: "/abs/package-lock.json", text: "x" }, { path: "README.md", text: "x" }, { path: "App.csproj", text: "x" }, { path: ".holeignore", text: "x" }, { path: "gone/package-lock.json", text: null }];
   withFiles.base = { files: [{ path: "package-lock.json", text: "{}" }], packages: [pkg("a", "0.9.0")], reads: [read("package-lock.json", "npm", 1)] };
   const r = await scan(c, withFiles, priv, { ...cmd, MODE: "ok" }), s1 = seenNow();
-  say(r.ok && JSON.stringify(s1.files) === '["base/package-lock.json","head/package-lock.json","head/sub/dir/package-lock.json"]' && !fs.existsSync(T + "/tmp/evil"), `a program is given dependency files only, under head/ and base/: no ignore file, no README, no unreadable file, no path that leaves the folder (${s1.files.join(" ")})`);
+  say(r.ok && JSON.stringify(s1.files) === '["base/package-lock.json","head/App.csproj","head/package-lock.json","head/sub/dir/package-lock.json"]' && !fs.existsSync(T + "/tmp/evil"), `a program is given dependency files only, those Loki cannot read included, under head/ and base/: no ignore file, no README, no unreadable file, no path that leaves the folder (${s1.files.join(" ")})`);
   const inp = JSON.parse(s1.input);
   say(!s1.input.includes("@acme/z") && inp.head.packages.length === 1 && inp.withheld === 1 && inp.versions.length === 1 && inp.format === 1, "its input lists the packages that may be named and the count of those that may not, never a private name");
   say(!fs.existsSync(s1.cwd) && r.ok && r.value.base !== null && r.value.versions["npm|a|2.0.0"]?.length === 0, "its folder is removed when it ends, and its answer comes back as one value for head, base and versions");
@@ -974,7 +981,9 @@ process.stdout.write(JSON.stringify({ head: none, base, versions: { "npm|a|2.0.0
   say(!lost.ok && lost.kind === "bad answer", "a base asked for and not answered is a failure");
   const nr = await scan(c, ask([pkg("a", "1.0.0")]), priv, { ...cmd, MODE: "noreads" });
   say(nr.ok && nr.value.head.reads.length === 1 && nr.value.head.reads[0].state === "unread", "a file the program did not say it read is unread, never complete");
-  const kinds: [string, string, boolean][] = [["exit3", "bad answer", false], ["exit75", "network", true], ["garbage", "bad answer", false], ["object", "bad answer", false]];
+  const ne = await scan(c, ask([pkg("a", "1.0.0")]), priv, { ...cmd, MODE: "noeco" });
+  say(ne.ok && ne.value.head.reads[0].state === "partial" && ne.value.head.reads[0].ecosystem === "npm", "a file the program names without its ecosystem keeps the one Loki read, so a partial file still counts against that ecosystem");
+  const kinds: [string, string, boolean][] = [["badversion", "bad answer", false], ["exit3", "bad answer", false], ["exit75", "network", true], ["garbage", "bad answer", false], ["object", "bad answer", false]];
   for (const [mode, kind, retry] of kinds) { const x = await scan(c, nothing, priv, { ...cmd, MODE: mode }); say(!x.ok && x.kind === kind && x.retryable === retry, `a program that ends as ${mode} is kind ${kind}, retryable ${retry}`); }
   const empty = await scan(sc.holeScanner("command"), nothing, priv, { LOKI_HOLE_COMMAND: "true", PATH: process.env.PATH! }), gone = await scan(sc.holeScanner("command"), nothing, priv, { LOKI_HOLE_COMMAND: "exit 127", PATH: process.env.PATH! }), unset = await scan(sc.holeScanner("command"), nothing, priv, {});
   say(!empty.ok && empty.kind === "bad answer" && !gone.ok && gone.kind === "setting" && !unset.ok && unset.kind === "setting", "no output with a clean exit is a bad answer; a program that is not there, or none named, is a setting failure");
@@ -1006,17 +1015,15 @@ process.stdout.write(JSON.stringify({ head: none, base, versions: { "npm|a|2.0.0
 console.log(out.join("\n"));
 process.exit(0);
 TS
-hs="$(cd "$ROOT/loki-ts" && T="$T" ROOT="$ROOT" bun --preload "$T/holes-shim.ts" "$T/holes-scan.ts" 2>&1)"; n=0
+hs="$(cd "$ROOT/loki-ts" && T="$T" ROOT="$ROOT" bun "$T/holes-scan.ts" 2>&1)"; n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$hs"
-[ "$n" -eq 69 ] || bad "expected 69 holes scan assertions, saw $n: $(tail -4 <<< "$hs" | tr '\n' ' ')"
-# lane 3's fixture, when it is in the tree: it prints OK and NO lines as this one does and exits 0
-if [ -f "$ROOT/tests/min/fixtures/holes-findings.ts" ]; then
-    hf="$(cd "$ROOT/loki-ts" && T="$T" ROOT="$ROOT" bun --preload "$T/holes-shim.ts" "$ROOT/tests/min/fixtures/holes-findings.ts" 2>&1)"; rc=$?; m=0
-    while IFS= read -r line; do case "$line" in "OK "*) ok "${line#OK }"; m=$((m + 1)) ;; "NO "*) bad "${line#NO }"; m=$((m + 1)) ;; esac; done <<< "$hf"
-    [ "$rc" -eq 0 ] && [ "$m" -gt 0 ] || bad "holes findings fixture: exit $rc, $m assertions: $(tail -3 <<< "$hf" | tr '\n' ' ')"
-fi
+[ "$n" -eq 78 ] || bad "expected 78 holes scan assertions, saw $n: $(tail -4 <<< "$hs" | tr '\n' ' ')"
+# findings and reach, and the whole road from a lockfile to gone (it prints PASS and FAIL lines and then its count)
+hf="$(cd "$ROOT/loki-ts" && bun "$ROOT/tests/min/fixtures/holes-findings.ts" "$ROOT" "$T" 2>&1)"; m=0
+while IFS= read -r line; do case "$line" in "  PASS: "*) ok "${line#  PASS: }"; m=$((m + 1)) ;; "  FAIL: "*) bad "${line#  FAIL: }" ;; esac; done <<< "$hf"
+grep -qx "FINDINGS-DONE $m 0" <<< "$hf" || bad "holes findings fixture did not finish: $(tail -3 <<< "$hf" | tr '\n' ' ')"
 # ---- HOLES SCAN end ----
 
 finish
