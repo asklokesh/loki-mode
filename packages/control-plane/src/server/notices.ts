@@ -1,4 +1,4 @@
-// One notice per question, to where the person chose, with the record kept (13.13.0). New file: no Hub file sent anything or kept what was delivered.
+// One notice per question, to where the person chose, with the record kept (13.12.0). New file: no Hub file sent anything or kept what was delivered.
 // The sending itself is loki-ts util/notify.ts (sendOnce: one channel at a time, the first that delivers ends it). Here: who is told, the unique row rule
 // (a channel that took a question once is not asked again), every try kept, and the sentence behind an old link.
 // The notice text is data: nothing in it picks a person, a channel or an address.

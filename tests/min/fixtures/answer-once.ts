@@ -1,4 +1,4 @@
-// One notice per question, to where the person chose, with the record kept (13.13.0): util/notify.ts sendOnce and the Hub's notices.ts and routes.
+// One notice per question, to where the person chose, with the record kept (13.12.0): util/notify.ts sendOnce and the Hub's notices.ts and routes.
 // Every receiver is a local stand-in (a signed address, a mail catcher, a chat stand-in), and each record names it: stand_in is true. No model, no real address.
 // Legs (a leg turns red only on its own plant):
 //   A1 a question is delivered once, and the record names the stand-in

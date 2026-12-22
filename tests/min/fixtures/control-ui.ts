@@ -1611,7 +1611,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(!shell({}).includes("with a failing test") && shell({ redChecks: 2 }).includes('2<span class="sr"> with a failing test</span>'), "shown only when known");
   });
 
-  // ---- Release 13.13.0: four things drawn on the pages that exist (changes to look at, the app door with its plan, lines, tell me here), each from fixed data. Plants (written, not run):
+  // ---- Release 13.12.0: four things drawn on the pages that exist (changes to look at, the app door with its plan, lines, tell me here), each from fixed data. Plants (written, not run):
   // Change draws an approve button (D15); triedLine words "not run" as a pass (D16); usd null drawn as $0.00 (D17); the person's order is sorted by name (D18). ----
   {
     const ne = await import(join(ui, "components/NeedsYou.tsx")), ad = await import(join(ui, "components/AppDoor.tsx")), ln = await import(join(ui, "components/Lines.tsx")), cx = await import(join(ui, "components/Connect.tsx"));

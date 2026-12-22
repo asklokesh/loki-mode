@@ -218,7 +218,7 @@ export function mount(ctx: RouteCtx): void {
     } catch (e) { return err(c, e); }
   });
 
-  // One notice per question (13.13.0). Rule 1 (no agent answers or approves for a person) on every state-changing route but send, which answers nothing and
+  // One notice per question (13.12.0). Rule 1 (no agent answers or approves for a person) on every state-changing route but send, which answers nothing and
   // approves nothing; rule 2 (every query held to the caller's organisation) on all. A record of another organisation answers 404, never 403.
   const mine = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
   const orgKey = (): string => mine() ?? ownerOrg(ctx.db) ?? "";
