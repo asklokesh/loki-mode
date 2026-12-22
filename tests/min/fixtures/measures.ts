@@ -50,7 +50,7 @@ function tries(first: string, n: number, last: Partial<Record<string, unknown>> 
       model: idx % 2 ? "medium model" : "large model", person: idx % 3 ? "ana" : "ben", usd: unpriced ? null : DEAR.has(idx) ? 2.45 : 1.5, partial_usd: unpriced ? 0.25 : 0, agent_sessions: 3, trace_id: null, cause: null, whose: null, ...(final ? last : {}) };
   });
 }
-const pr = (state: string | null, merged: string | null, extra: Record<string, unknown> = {}) => ({ url: `https://x/pr/${merged ?? state}`, state, merged_at: merged, reverted: null, stayed: null, checked_at: NOW, ...extra });
+const pr = (state: string | null, merged: string | null, extra: Record<string, unknown> = {}) => ({ url: `https://x/pr/${merged ?? state}`, state, merged_at: merged, reverted: null, stayed: null, edited: null, checked_at: NOW, ...extra });
 const piece = (id: string, repo: string | null, first: string, n: number, last: Record<string, unknown>, prr: unknown = null, waiting: unknown = null): any =>
   ({ id, title: `Piece ${id}`, org: "acme", teams: id === "p1" ? ["web"] : [], repo, asked_at: first, goal_id: null, tries: tries(first, n, last, id), pr: prr, waiting });
 const merged = (id: string, repo: string, mergedAt: string, hoursToMerge: number, n: number, prExtra: Record<string, unknown>) =>
@@ -89,6 +89,7 @@ leg("M3 sessions are 25, one per try", fig("sessions").n === 25, fig("sessions")
 leg("M4 spent is 35.65 and 3 are unpriced", fig("spent").value === 35.65 && fig("spent").text === "$35.65" && fig("unpriced").n === 3 && /3 without a full price/.test(fig("spent").note), [fig("spent"), fig("unpriced").n]);
 leg("M5 every figure's n equals its rows, for all 19 measures", IDS.every((id) => fig(id).n === rows(id).length), IDS.filter((id) => fig(id).n !== rows(id).length));
 leg("M6 still standing is 3 of 4, 1 taken back, 2 too early", fig("standing_known").text === "3 of 4" && fig("taken_back").n === 1 && fig("too_early").n === 2, [fig("standing_known").text, fig("taken_back").n, fig("too_early").n]);
+leg("M6b still standing is a list of rows and no longer one of the six lead numbers", !SIX.includes("standing_known") && SIX[1] === "kept" && rows("standing_known").length === 4, SIX);
 leg("M7 time to delivered: median 8 hours, slowest tenth over 2.1 days", fig("time_to_delivered").text === "8 hours" && /slowest tenth over 2.1 days/.test(fig("time_to_delivered").note), fig("time_to_delivered"));
 {
   // the record of a goal may not say since when it waits: the figure says that, and the first sentence leaves the clause out
@@ -124,11 +125,46 @@ leg("M23 the other scopes keep n equal to the rows", ["org", "team", "model", "p
 const two = { ...facts, pieces: [{ ...pieces[9], id: "again", waiting: null, tries: [{ ...pieces[9].tries[0], run_id: "a1", model: "small", label: "FAILED", ended_at: "2026-12-20T09:00:00Z" }, { ...pieces[9].tries[0], run_id: "a2", n: 2, model: "medium", label: "UNKNOWN", state: "running", ended_at: null, last_heard_at: NOW }] }] };
 const byModel = C.split(two, {}, P, "model", addr), inModel = (id: string, model: string): number => fig(id, { model }, P, two).n;
 leg("M23b work that failed on one model and runs on another is not delivered by neither", byModel.length === 2 && byModel.every((r: any) => r.not_delivered.n === 0) && inModel("running", "medium") === 1 && inModel("running", "small") === 0 && inModel("sessions", "small") === 1 && /newest try/.test(C.splitNote("model")) && fig("not_delivered", {}, P, two).n === 0, byModel.map((r: any) => [r.key, r.not_delivered.n]));
-leg("M24 the stay period is imported, not copied", !/STAY_DAYS\s*=\s*14/.test(readFileSync(join(root, "loki-ts/src/measures/defs.ts"), "utf8")) && /from "\.\.\/metrics\/scorecard\.ts"/.test(readFileSync(join(root, "loki-ts/src/measures/defs.ts"), "utf8")), null);
+leg("M24 the stay period is imported, not copied", !/STAY_DAYS\s*=\s*14/.test(readFileSync(join(root, "loki-ts/src/measures/defs.ts"), "utf8")) && /from "\.\/kept\.ts"/.test(readFileSync(join(root, "loki-ts/src/measures/defs.ts"), "utf8")), null);
 leg("M25 a try whose record was edited leaves its money out and is named", (() => { const f2 = structuredClone(facts); f2.pieces[0].tries[0].label = "TAMPERED"; const g = fig("spent", {}, P, f2); return g.value === 34.15 && /edited/.test(g.note); })(), null);
 const throwaway = join(process.env["TMPDIR"] ?? "/tmp", `loki-measures-${process.pid}`);
 const local = (await import("node:fs")).mkdirSync(throwaway, { recursive: true }) && localFacts(throwaway, at(NOW));
 leg("M26 a machine with no runs and no Hub gives sentences", local.pieces.length === 0 && C.figure("delivered", local, {}, P, addr).text === "Nothing recorded yet", local);
 (await import("node:fs")).rmSync(throwaway, { recursive: true, force: true });
+// ---- the one number (13.22.0): of the settled changes, how many were merged as delivered and stayed
+const K = await m("kept.ts");
+const outcome = (edit: Record<string, unknown> = {}, o: Record<string, unknown> = {}): any => ({ state: "merged", merged_at: "2026-11-01T00:00:00Z", read_at: NOW, reverted: false, edit: { kind: "as-delivered", commits: 0, base_merges: 0, ...edit }, ...o });
+const ruled = (o: any): boolean => K.keptAsDelivered(K.settledOf(o, K.stayedOf(o, at(NOW))));
+leg("K1 kept counts only merged, not edited and stayed", JSON.stringify([ruled(outcome()), ruled(outcome({ kind: "edited", commits: 1 })), ruled(outcome({}, { reverted: { sha: "a" } })), ruled(outcome({}, { merged_at: "2026-12-20T00:00:00Z" })), ruled(outcome({}, { state: "open" }))]) === JSON.stringify([true, false, false, false, false]), null);
+leg("K2 a merge of the base after delivery is not an edit", ruled(outcome({ kind: "edited", commits: 1, base_merges: 1 })) && !ruled(outcome({ kind: "edited", commits: 2, base_merges: 1 })), null);
+const shut = K.settledOf(outcome({ kind: "unknown", commits: null }, { state: "closed", merged_at: null }), false);
+leg("K3 closed without a merge is settled and not kept", K.isSettled(shut) && !K.keptAsDelivered(shut), shut);
+const made = (n: number, extra: Record<string, unknown> = {}): any => ({ ...facts, deploys: [], pieces: Array.from({ length: n }, (_, i) => merged(`k${i}`, "acme/k", "2026-11-02T10:00:00Z", 4, 1, { stayed: true, edited: false, ...extra })) });
+leg("K4 under 10 settled the text says so", fig("kept", {}, P, made(3)).text === "Not enough yet: 3 of 3 settled (10 are needed)" && fig("kept", {}, P, made(0, {})).text === "Nothing recorded yet" && K.keptText(0, 0) === "Not enough yet: no change has settled" && C.costPerKeptText(made(3), {}, P) === "Not enough yet" && fig("kept", {}, P, made(10)).text === "10 of 10 (100%)", [fig("kept", {}, P, made(3)).text]);
+leg("K5 the figure's n equals its rows and of equals the settled rows", fig("kept").n === rows("kept").length && fig("kept").of === rows("settled").length && rows("settled").length > 0, [fig("kept"), rows("settled").length]);
+const long = C.weeks(made(3), {}, 13), sum = (key: string): number => long.reduce((n: number, w: any) => n + w[key], 0);
+leg("K6 the weeks carry settled and kept and they add up to the figure", long.every((w: any) => typeof w.settled === "number" && typeof w.kept === "number") && sum("kept") === 3 && sum("settled") === 3, long);
+const unsure = made(1, { edited: null });
+leg("K9 a piece whose edit is not known is settled, not kept, and named in the note", fig("settled", {}, P, unsure).n === 1 && fig("kept", {}, P, unsure).n === 0 && /1 not compared/.test(fig("kept", {}, P, unsure).note), fig("kept", {}, P, unsure));
+{
+  // K7: a checkout with one read pull request and one the record never read
+  const fsx = await import("node:fs"), rr = await import(join(root, "loki-ts/src/util/repo_record.ts"));
+  const dir = join(process.env["TMPDIR"] ?? "/tmp", `loki-kept-${process.pid}`), home = `${dir}-home`, was = process.env["HOME"];
+  fsx.mkdirSync(home, { recursive: true });
+  process.env["HOME"] = home;
+  for (const [n, run] of [[1, "read"], [2, "unread"]] as const) {
+    fsx.mkdirSync(join(dir, ".loki/runs", run), { recursive: true });
+    const ev = (seq: number, type: string, data: unknown) => JSON.stringify({ v: 1, seq, ts: "2026-11-01T10:00:00Z", run, type, stage: null, data });
+    fsx.writeFileSync(join(dir, ".loki/runs", run, "events.jsonl"), [ev(0, "run.started", { issue_ref: `a/b#${n}`, task_source: "issue" }), ev(1, "pr.opened", { url: `https://github.com/a/b/pull/${n}` }), ev(2, "run.completed", { verdict: "VERIFIED", pr_url: `https://github.com/a/b/pull/${n}` })].join("\n") + "\n");
+  }
+  const rec = rr.recordDir(rr.repoId(dir));
+  fsx.mkdirSync(rec, { recursive: true });
+  fsx.writeFileSync(join(rec, "outcomes.jsonl"), `${JSON.stringify({ v: 1, run_id: "read", pr_url: "https://github.com/a/b/pull/1", read_at: NOW, verdict: "VERIFIED", state: "merged", merged_at: "2026-11-02T00:00:00Z", delivered_head: null, final_head: null, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: null })}\n`);
+  const lf = localFacts(dir, at(NOW));
+  leg("K7 local facts read the record's outcomes and an unread pull request is never kept", C.rowsOf("kept", lf, {}, P).length === 1 && C.rowsOf("pr_not_read", lf, {}, P).length === 1, lf.pieces);
+  process.env["HOME"] = was;
+  fsx.rmSync(dir, { recursive: true, force: true });
+  fsx.rmSync(home, { recursive: true, force: true });
+}
 const same = readFileSync(join(root, "docs/montrics.md"), "utf8") === docText();
 leg("M27 docs/montrics.md is exactly what MEASURES prints", same, "regenerate: bun tests/min/fixtures/measures.ts <root> doc > docs/montrics.md");

@@ -3,7 +3,7 @@
 // (loki-ts/src/measures), which counts it. Nothing here counts a measure: a figure and the rows behind it come from the same rowsOf call (routes/montrics.ts).
 import { and, eq, inArray } from "drizzle-orm";
 import type { CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
-import { STAY_DAYS } from "../../../../loki-ts/src/metrics/scorecard.ts";
+import { settledOf, STAY_DAYS } from "../../../../loki-ts/src/measures/kept.ts";
 import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { causeOf } from "../../../../loki-ts/src/measures/compute.ts";
 import type { Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "../../../../loki-ts/src/measures/types.ts";
@@ -35,10 +35,10 @@ const repoOf = (r: Run): string | null => {
   return m ? m[1]!.toLowerCase() : null;
 };
 
-/** What the scorecard rows and the accuracy ledger say became of each pull request: reverted and stayed, by the pull request's address. The ledger's rule (routes/stats.ts
+/** What the scorecard rows and the accuracy ledger say became of each pull request: reverted, stayed and edited, by the pull request's address. The ledger's rule (routes/stats.ts
  *  ledgerRows) leads: a person's override decides, then a revert either of them knows, because a card made before the revert cannot know of it. */
-function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Map<string, { reverted: boolean | null; stayed: boolean | null }> {
-  const out = new Map<string, { reverted: boolean | null; stayed: boolean | null }>();
+function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Map<string, { reverted: boolean | null; stayed: boolean | null; edited: boolean | null }> {
+  const out = new Map<string, { reverted: boolean | null; stayed: boolean | null; edited: boolean | null }>();
   const want = new Set(urls);
   const cards = view ? (view.orgs.length ? db.select().from(scorecards).where(inArray(scorecards.orgId, [...view.orgs])).all() : []) : db.select().from(scorecards).all();
   for (const c of cards) {
@@ -46,7 +46,7 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
     try { parts = JSON.parse(c.body) as CardParts; } catch { continue; }
     for (const r of parts.rows ?? []) {
       if (!want.has(r.pr_url) || r.outcome?.state !== "merged") continue; // a card's stayed is false for a pull request that never merged; only a merge says anything here
-      out.set(r.pr_url, { reverted: typeof r.outcome.reverted === "boolean" ? r.outcome.reverted : null, stayed: r.stayed });
+      out.set(r.pr_url, { reverted: typeof r.outcome.reverted === "boolean" ? r.outcome.reverted : null, stayed: r.stayed, edited: r.outcome.edit ? settledOf(r.outcome, r.stayed).edited : null });
     }
   }
   for (const part of chunk([...want])) {
@@ -60,7 +60,7 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
         const readAt = said ? o.overrideAt : o.revertCheckedAt;
         if (stayed === null && merged && reverted === false && o.mergedAt && readAt && Date.parse(readAt) - Date.parse(o.mergedAt) >= STAY_DAYS * DAY_MS) stayed = true;
       }
-      out.set(o.prUrl, { reverted, stayed });
+      out.set(o.prUrl, { reverted, stayed, edited: have?.edited ?? null }); // the ledger knows nothing of edits
     }
   }
   return out;
@@ -133,7 +133,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     const seen = url ? prs.get(url) : undefined, state = seen?.state ?? null;
     const pr: Pr | null = url ? {
       url, state: state === "merged" || state === "open" || state === "closed" ? state : null, merged_at: seen?.merged_at ?? null,
-      reverted: outcome.get(url)?.reverted ?? null, stayed: state === "merged" ? outcome.get(url)?.stayed ?? null : null, checked_at: seen?.checked_at ?? null,
+      reverted: outcome.get(url)?.reverted ?? null, stayed: state === "merged" ? outcome.get(url)?.stayed ?? null : null, edited: outcome.get(url)?.edited ?? null, checked_at: seen?.checked_at ?? null,
     } : null;
     const verdict = (r: Run): string => String(effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) ?? "UNKNOWN");
     const sayOutcome = outcomes.get(keyOf(latest)) ?? null;

@@ -127,6 +127,12 @@ for (const [who, token] of askers) {
   }
 }
 
+// ---- K8: the one number on the route ----
+{
+  const page = (await call(a, "GET", "/v1/montrics", "owner-token")).body, split = (await call(a, "GET", "/v1/montrics/split?by=repo", "owner-token")).body;
+  say("K8 six[1] is kept, cost_per_kept is there, every week and split row carries it", page.six?.[1]?.id === "kept" && typeof page.cost_per_kept === "string" && page.weeks.every((w: any) => typeof w.settled === "number" && typeof w.kept === "number") && split.rows.length > 0 && split.rows.every((r: any) => r.kept?.id === "kept"), [page.six?.[1], page.cost_per_kept]);
+}
+
 // ---- M2: one organisation never sees another's rows ----
 {
   const seen: Record<string, Set<string>> = {};
