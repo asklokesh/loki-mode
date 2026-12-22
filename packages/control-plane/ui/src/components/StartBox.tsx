@@ -2,14 +2,16 @@
 // An issue link or owner/name#N picks its own repository; words with no repository named and none chosen start a new app in a new folder. The second
 // button shows what Loki promises and what it should cost before anything is spent. These are the fields POST /v1/start takes (server/spawn.ts planStart),
 // plus new_app; POST /v1/contract takes the same input for the preview and POST /v1/repos/add puts a repository on this machine.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { Button, Checkbox, Dialog, Field, Fold, Select, TextArea, TextField } from "./Controls";
+import { Empty } from "./Status";
 import { getRepos, getWorkCaps, previewContract, sendJson, startContract, type ContractView, type StartAck, type WorkCaps } from "../api";
 import { canDo, startQueueLine } from "../lib/model";
 import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data";
 import { noteStarted, startedFrom, type Started } from "../lib/started";
 import { StartedLine } from "./Started";
 import { appNameFrom, dollarText, plainRefusal, readStartText, startLine } from "../lib/issues";
-import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, type RunChoice } from "./RunChoices";
+import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, pickRoles, type RunChoice } from "./RunChoices";
 import { PriceQuote } from "./RunCost";
 
 /** The Details line of a start's answer: the command and pid of a start on this machine, or the queue item a runner will take. */
@@ -21,31 +23,41 @@ export function initialRepo(choices: readonly RepoChoice[], want: string | null)
   return { value: hit?.value ?? choices[0]?.value ?? "", missing: want && !hit ? want : null };
 }
 
+export { pickRoles, ROLES };
+export { normalizeTarget } from "../lib/issues";
+
 const MERGE_WORD = { yes: "The branch merges into", no: "The branch does not merge cleanly into", unknown: "Whether the branch merges is not known yet" } as const;
 
 /** What Loki promises, from a dry run: what the run will hold itself to, before anything is spent. Pure in its props. */
 export function ContractCard({ c, busy, onStart, onChange, startOff = null, queueLine = null }: { c: ContractView; busy: boolean; onStart: () => void; onChange: () => void; startOff?: string | null; queueLine?: string | null }) {
   const m = c.merges, st = (m?.state ?? "unknown") as keyof typeof MERGE_WORD;
+  const [more, setMore] = useState(false);
   return (
-    <div className="card contract" role="region" aria-label="What Loki promises">
-      <h3>What Loki promises</h3>
-      <p className="plain">For <b>{c.input}</b> in {c.repo}. Nothing has run and nothing is spent.</p>
-      <div className="blk">
-        <h4>It will hold itself to <span>{c.acceptance.length} line{c.acceptance.length === 1 ? "" : "s"}</span></h4>
-        {c.acceptance.length ? <ul className="checks">{c.acceptance.map((a, i) => <li key={i}><span className="st idle" /><span>{a.line} <span className="dim">from the {a.source}</span></span></li>)}</ul>
-          : <p className="plain">No acceptance line yet. Loki writes them from the task when the run starts.</p>}
+    <div role="region" aria-label="What Loki promises" data-testid="contract">
+      <div className="lk-sect">
+        <h2>What Loki promises</h2>
+        <p>For <b>{c.input}</b> in {c.repo}. Nothing has run and nothing is spent.</p>
       </div>
-      <div className="grid2">
-        <div className="fact"><div className="k">Merge</div><div className="s">{m ? (st === "unknown" ? MERGE_WORD.unknown : `${MERGE_WORD[st]} ${m.target ?? "its target"}`) : MERGE_WORD.unknown}.{m?.line ? ` ${m.line}` : ""}</div></div>
+      <div className="lk-sect">
+        <h2>It will hold itself to {c.acceptance.length} line{c.acceptance.length === 1 ? "" : "s"}</h2>
+        {c.acceptance.length ? <ul>{c.acceptance.map((a, i) => <li key={i}>{a.line} <span className="lk-f3">from the {a.source}</span></li>)}</ul>
+          : <p>No acceptance line yet. Loki writes them from the task when the run starts.</p>}
+      </div>
+      <div className="lk-sect">
+        <h2>Merge and cost</h2>
+        <p>{m ? (st === "unknown" ? MERGE_WORD.unknown : `${MERGE_WORD[st]} ${m.target ?? "its target"}`) : MERGE_WORD.unknown}.{m?.line ? ` ${m.line}` : ""}</p>
         <PriceQuote c={c} />
       </div>
-      {c.cannot.length ? <div className="blk"><h4>What it cannot do</h4><ul className="plainlist">{c.cannot.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null}
-      <div className="btns">
-        <button type="button" className="btn pri" disabled={busy || startOff !== null} title={startOff ?? undefined} onClick={onStart}>{busy ? "Starting" : "Start with this"}</button>
-        <button type="button" className="btn" disabled={busy} onClick={onChange}>Change something</button>
+      {c.cannot.length ? <div className="lk-sect"><h2>What it cannot do</h2><ul>{c.cannot.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null}
+      <div className="lk-sect">
+        <div className="lk-acts">
+          <Button onClick={onChange} disabled={busy}>Change something</Button>
+          <Button kind="main" busy={busy} disabled={startOff !== null} reason={startOff ?? undefined} onClick={onStart}>{busy ? "Starting" : "Start with this"}</Button>
+        </div>
+        {startOff ? <p className="lk-note" role="status">{startOff}</p> : queueLine ? <p className="lk-note">{queueLine}</p> : null}
+        <Fold label="Details" open={more} onToggle={() => setMore(!more)} />
+        {more ? <pre className="lk-code">{`loki ${c.command}\npreview ${c.id}, kept until ${c.expires_at.slice(0, 16).replace("T", " ")} UTC${m?.action ? `\nmerge action: ${m.action}` : ""}${c.estimate?.source ? `\ncost from: ${c.estimate.source}` : ""}`}</pre> : null}
       </div>
-      {startOff ? <p className="msg" role="status">{startOff}</p> : queueLine ? <p className="note">{queueLine}</p> : null}
-      <details><summary>Details</summary><pre className="checkout">{`loki ${c.command}\npreview ${c.id}, kept until ${c.expires_at.slice(0, 16).replace("T", " ")} UTC${m?.action ? `\nmerge action: ${m.action}` : ""}${c.estimate?.source ? `\ncost from: ${c.estimate.source}` : ""}`}</pre></details>
     </div>
   );
 }
@@ -62,15 +74,14 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [more, setMore] = useState(false);
   const [contract, setContract] = useState<ContractView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [caps, setCaps] = useState<WorkCaps | null>(null); // start and start_who: an older server sends neither
-  const box = useRef<HTMLTextAreaElement>(null);
   const loadChoices = (): Promise<void> => getRepos().then((r) => { const c = startChoices(r, origins); setChoices(c); setPick((p) => p || (choiceFor(c, defaultRepo)?.value ?? "")); })
     .catch((e: unknown) => { setChoices([]); setErr(plainRefusal((e as Error).message)); });
   useEffect(() => { getWorkCaps().then(setCaps).catch(() => setCaps(null)); }, []);
   useEffect(() => { setPick(""); void loadChoices(); }, [defaultRepo, origins.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (autoFocus) box.current?.focus(); }, [autoFocus]);
 
   const list = choices ?? [];
   const chosen = list.find((c) => c.value === pick) ?? null;
@@ -123,53 +134,56 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     try { await sendJson("POST", "/v1/repos/add", { repo: read.repo }); await loadChoices(); } catch (e) { fail(e); } finally { setAdding(false); }
   };
 
-  if (caps && caps.start === false) return <p className="msg startbox" role="status">{caps.start_who ?? "You cannot start work from this page."}</p>;
+  if (caps && caps.start === false) return <Empty icon="lock" title="You cannot start work here">{caps.start_who ?? "You cannot start work from this page."}</Empty>;
   if (contract) return (
-    <div className="startbox">
+    <div className="startbox" data-testid="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => { setContract(null); setErr(null); }} startOff={can.ok ? null : can.why} queueLine={queueLine} />
-      {err ? <p className="msg bad" role="alert">{err}</p> : null}
+      {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
     </div>
   );
   return (
-    <form className="startbox" style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-      <div>
-        <label className="f" style={{ marginTop: 0 }} htmlFor={`${ids}-text`}>What should Loki build or fix</label>
-        <textarea id={`${ids}-text`} ref={box} className="inp" value={text} aria-describedby={`${ids}-line`} onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
-          placeholder="Write an idea, paste an issue link, or say owner/name#123" />
-      </div>
-      {text.trim() ? (
-        <div id={`${ids}-line`} role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px", minWidth: 0 }}>
-          <span className="plain" style={{ margin: 0, overflowWrap: "anywhere" }}>{line}</span>
-          {needsAdd ? <button type="button" className="btn" disabled={adding} onClick={() => void addIt()}>{adding ? "Adding" : `Add ${read.repo} to this machine`}</button> : null}
-          {asIssue && !read.known && !needsAdd && read.repo ? <span className="note">{read.repo} is not on this machine. Write owner/name#{read.target.split("#")[1]} to add it.</span> : null}
+    <form className="startbox" data-testid="startbox" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <TextArea label="What should Loki build or fix" value={text} autoFocus={autoFocus} onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
+        placeholder="Write an idea, paste an issue link, or say owner/name#123" help={text.trim() ? line : undefined} />
+      {text.trim() && (needsAdd || (asIssue && !read.known && read.repo)) ? (
+        <div className="lk-sect">
+          {needsAdd ? <Button busy={adding} onClick={() => void addIt()}>{adding ? "Adding" : `Add ${read.repo} to this machine`}</Button> : <p className="lk-note">{read.repo} is not on this machine. Write owner/name#{read.target.split("#")[1]} to add it.</p>}
         </div>
-      ) : <span id={`${ids}-line`} />}
-      {newApp && words ? <label className="f" style={{ marginTop: 0 }}>Folder name<input className="inp" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" style={{ marginTop: 4 }} /></label> : null}
-      <label style={{ display: "grid", gridTemplateColumns: "18px minmax(0,1fr)", gap: "2px 10px", fontSize: 14, cursor: "pointer" }}>
-        <input type="checkbox" checked={goal} onChange={(e) => setGoal(e.target.checked)} aria-describedby={`${ids}-goal`} style={{ width: 16, height: 16, marginTop: 3 }} /> Work on it in parts (a long goal)
-        <span id={`${ids}-goal`} className="hint" style={{ gridColumn: 2, color: "var(--fg2)" }}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</span>
-      </label>
-      {goalIssue ? <p className="msg bad" role="alert" style={{ marginTop: 0 }}>A long goal is written in words, not as an issue link. Say above what should be true when it is done.</p> : null}
-      <details onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) onMore?.(); }}>
-        <summary>More options</summary>
-        <div className="fields" style={{ marginTop: 12 }}>
-          <label>Where
-            <select value={pick} disabled={asIssue && read.own} onChange={(e) => setPick(e.target.value)}><option value="">A new app</option>{list.map((c) => <option key={c.value} value={c.value}>{c.label === c.value ? c.label : `${c.label} (${c.value})`}</option>)}</select>
-          </label>
-          <label>Stop at this cost (USD)<input inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="No cap" /></label>
-          <label>Model for the build<ModelField role="dev" name="Model for the build" value={choice} onChange={setChoice} /></label>
-          <RunChoices value={choice} onChange={setChoice} roles={ROLES.filter((r) => r.key !== "dev")} />
-          <label><input type="checkbox" checked={split && !goal} disabled={goal} onChange={(e) => setSplit(e.target.checked)} /> Split one run into parallel pieces</label>
-        </div>
-      </details>
-      <div className="btns" style={{ marginTop: 0 }}>
-        <button type="submit" className="btn pri" disabled={!idle || !can.ok} title={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : goal ? "Start the goal" : "Start"}</button>
-        {goal ? null : <button type="button" className="btn" disabled={!idle} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</button>}
+      ) : null}
+      <div className="lk-sect">
+        <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>
+        {newApp && words ? <TextField label="Folder name" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
+        <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={setGoal} />
+        <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</p>
+        {goalIssue ? <p className="lk-note lk-bad" role="alert">A long goal is written in words, not as an issue link. Say above what should be true when it is done.</p> : null}
       </div>
-      {!can.ok ? <p className="msg" role="status">{can.why}</p> : queueLine ? <p className="note">{queueLine}</p> : null}
-      {err ? <p className="msg bad" role="alert">{err}</p> : null}
-      <StartedLine onFollow={onFollow} />
+      <div className="lk-sect">
+        <Fold label="More options" open={more} onToggle={() => { if (!more) onMore?.(); setMore(!more); }} />
+        {more ? (
+          <div className="fields">
+            <TextField label="Stop at this cost (USD)" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="No cap" />
+            <label>Model for the build<ModelField role="dev" name="Model for the build" value={choice} onChange={setChoice} /></label>
+            <RunChoices value={choice} onChange={setChoice} roles={ROLES.filter((r) => r.key !== "dev")} />
+            <Checkbox label="Split one run into parallel pieces" checked={split && !goal} disabled={goal} onChange={setSplit} />
+          </div>
+        ) : null}
+      </div>
+      <div className="lk-sect">
+        <div className="lk-acts">
+          {goal ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
+          <Button kind="main" type="submit" busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : goal ? "Start the goal" : "Start"}</Button>
+        </div>
+        {!can.ok ? <p className="lk-note" role="status">{can.why}</p> : queueLine ? <p className="lk-note">{queueLine}</p> : null}
+        {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
+        <StartedLine onFollow={onFollow} />
+      </div>
     </form>
   );
+}
+
+/** New work: the start box in a dialog. */
+export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { open: boolean; onClose: () => void; origins: string[]; defaultRepo: string | null; onStarted: () => void }) {
+  if (!open) return null;
+  return <Dialog title="New work" onClose={onClose}><StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" /></Dialog>;
 }

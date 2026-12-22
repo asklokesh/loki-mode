@@ -3,8 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Loading, RepoUnknown, Shell, SignIn } from "./components/Shell";
 import { WorkList, WorkPills } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
-import { NewWork } from "./components/NewWork";
-import { StartBox } from "./components/StartBox";
+import { NewWork, StartBox } from "./components/StartBox";
 import { Montrics } from "./components/Montrics";
 import { Settings, type SettingsTab } from "./components/Settings";
 import { Repos } from "./components/Repos";
@@ -177,7 +176,7 @@ export function App() {
       theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={me?.kind === "user" ? () => void signOut() : undefined}>
       {main}
       <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={actions} />
-      {keysOpen ? <Dialog title="Keys" slim onClose={() => setKeysOpen(false)}><FactList items={actions.filter((a) => a.group === "Keys").map((a) => [a.cli, a.label])} /></Dialog> : null}
+      {keysOpen ? <Dialog title="Keys" slim onClose={() => setKeysOpen(false)}><FactList items={actions.filter((a) => a.group === "Keys").map((a) => [a.cli ?? "", a.label])} /></Dialog> : null}
       <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />
     </Shell>
   );
