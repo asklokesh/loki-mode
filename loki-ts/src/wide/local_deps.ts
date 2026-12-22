@@ -107,9 +107,13 @@ const logSaid = (log: string): string => { try { return tidy(readFileSync(log, "
 
 /** The folder a run may start in, read again from the knowledge layer at the moment of the start: the source must still be a code source on this machine, and
  *  its folder must still be the one the scope found. A copy Loki keeps is a place a run starts from, like any checkout. The folder never comes from anything else. */
-async function folderToStart(item: WideItem, env: NodeJS.ProcessEnv): Promise<{ folder: string } | { refused: string }> {
+async function folderToStart(item: WideItem, env: NodeJS.ProcessEnv): Promise<{ folder: string } | { refused: string; busy?: boolean }> {
   if (item.folder === null) return { refused: `${item.repo} has no checkout on this machine, so nothing can be started in it.` };
-  const layer = await openLayer(env, { create: false }).catch(() => null);
+  let layer: Awaited<ReturnType<typeof openLayer>>;
+  try { layer = await openLayer(env, { create: false }); } catch (e) {
+    const said = (e as Error).message; // another process holds the store for a moment: the item waits for the next pass, no try is used up
+    return { refused: `The list of connected repositories could not be read: ${said.slice(0, 200)}`, ...(/database (table )?is locked|SQLITE_BUSY/i.test(said) ? { busy: true } : {}) };
+  }
   if (!layer) return { refused: "Nothing is connected to Loki's knowledge layer any more. Connect the repositories again with loki knowledge add <folder>." };
   try {
     const row = layer.k.store.source(item.source_id);
