@@ -31,13 +31,13 @@ export type Role = (typeof ROLES)[number];
 // receiver holds instead of the owner token. No other role gains it.
 // #860: `work:start` (start and cancel work for the organisation's repositories, on a Hub that hands work to runners) belongs to operator, admin and owner;
 // `org:provision` (/scim/v2 only) to the one role `provisioner`: what an identity provider holds to keep people and groups.
-export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "work:start", "org:provision", "runs:ingest", "queue:work", "queue:stats", "queue:enqueue", "machine"] as const;
+export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "work:start", "org:provision", "runs:ingest", "queue:work", "queue:stats", "queue:enqueue", "fleet:stop", "machine"] as const;
 export type Scope = (typeof SCOPES)[number];
 /** The most a role allows. A token's scopes are always intersected with its role's, so demoting a member narrows their tokens at once. */
 export const ROLE_SCOPES: Readonly<Record<Role, readonly Scope[]>> = {
-  owner: ["runs:read", "runs:write", "org:read", "work:start", "org:admin"],
-  admin: ["runs:read", "runs:write", "org:read", "work:start", "org:admin"],
-  operator: ["runs:read", "runs:write", "org:read", "work:start"],
+  owner: ["runs:read", "runs:write", "org:read", "work:start", "org:admin", "fleet:stop"],
+  admin: ["runs:read", "runs:write", "org:read", "work:start", "org:admin", "fleet:stop"],
+  operator: ["runs:read", "runs:write", "org:read", "work:start", "fleet:stop"],
   member: ["runs:read", "runs:write", "org:read"],
   viewer: ["runs:read", "org:read"],
   worker: ["queue:work", "queue:stats"], // #828: a queue worker's service token: create it with --role worker
