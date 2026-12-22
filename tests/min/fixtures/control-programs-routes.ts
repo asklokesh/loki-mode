@@ -193,7 +193,7 @@ await leg("P6 stop marks the goal stopped and changes nothing else: every other 
 await leg("P7 only this machine's owner: every goal route refuses another machine, another site and an API token, and a Hub open to the network has none", async () => {
   const d = folder("far"), p = goalIn(d); says(d, p); register([d]);
   const t = mk(), routes = (auth.ROUTE_SCOPES as [string, string, string][]).filter(([, x]) => x.startsWith("/v1/programs")), mounted = (t.app.routes as { method: string; path: string }[]).filter((x) => x.path.startsWith("/v1/programs")).map((x) => `${x.method} ${x.path}`).sort();
-  eq(mounted, routes.map(([m, x]) => `${m} ${x}`).sort(), "every mounted goal route is declared"); ok(mounted.length === 5 && routes.every((x) => x[2] === "machine"), "and each is the owner's");
+  eq(mounted, routes.map(([m, x]) => `${m} ${x}`).sort(), "every mounted goal route is declared"); ok(mounted.length === 7 && routes.every((x) => x[2] === "machine"), "and each is the owner's");
   const before = onDisk(p), far = asked().length;
   for (const [m, x] of routes) {
     const at = x.replace(":id", p.id), body = { text: "hello", run_id: "e10-a3" };
