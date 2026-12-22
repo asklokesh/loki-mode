@@ -7248,4 +7248,10 @@ console.log(`${out.join(",")} | ${same.join(",")} | ${code.length ? JSON.stringi
 want='none,none,none,none,add,total,url+add | true,false,true,false | none,true | 1001'
 [ "$r" = "$want" ] && ok "comments only: a comment, a trailing comment and a doc block credit nothing; a code edit, a re-indent and a changed string do; a build tag, a marker a check reads and a // inside a text are code; a quiet search of a file counts only where file readers count, a quiet program never" || bad "comments only gave: $r (want $want)"
 
+# RISK READER (13.12.0): the reader reads the lines of a change and only raises. A new package (twice), a removed sign-in check, a removed owner check, a price times 0, a dropped unique rule, a data migration,
+# a CI file and a secret are none low and none routine; a typo in a document and a renamed local variable stay low and routine; an unreadable file reads look; every look place is a line in the change; a
+# hand-made file list with no text reads look; no tier is below the tier the paths alone gave.
+r="$(cd "$ROOT/loki-ts" && env HOME="$T/risk-home" ROOT="$ROOT" bun "$ROOT/tests/min/fixtures/risk-planted.ts" 2>&1 | tail -1)"
+case "$r" in ok*) ok "risk reader: the planted changes are raised or marked look, the plain ones stay routine ($r)" ;; *) bad "risk reader gave: $r" ;; esac
+
 finish
