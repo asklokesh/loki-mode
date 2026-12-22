@@ -943,7 +943,7 @@ tgt '{"action":"deploy","subject":"c","target":"web","environment":"staging"}'
 [ "$RC" = 1 ] && has "allow list: a listed target in another environment is refused" "$(field "$OUT" reason)" "target web is not allowed in staging" || bad "allow list: other environment rc $RC"
 tgt '{"action":"deploy","subject":"c"}'
 [ "$RC" = 1 ] && [ "$(field "$OUT" record.rule)" = production.targets ] && has "allow list: a deploy that names no target is refused, actions.deploy allow or not" "$(field "$OUT" reason)" "names no target" || bad "allow list: no target rc $RC"
-has "allow list: loki deploy --execute is refused by the same list, so it is no way around it" "$(dep "$T/deploy-new.sh" "$AL")" "names no target"
+has "allow list: loki deploy --execute is refused by the same list, so it is no way around it" "$(dep ts "$AL")" "names no target"
 tgt '{"action":"merge","subject":"c"}'
 [ "$RC" = 0 ] && ok "allow list: it judges deploys only, a merge is decided as before" || bad "allow list: merge rc $RC"
 badt=0
