@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_CALLS, HOST_CALL_WORDS, httpFailure, originRefusal, secureUrl, signedBy, unsupported } from "./adapter.ts";
-import type { AdapterResult, HostAsk, HostCall, HostCan, OpenPrInput, SourceControlAdapter } from "./adapter.ts";
+import type { AdapterResult, HostAsk, HostCall, HostCan, Listed, OpenPrInput, SourceControlAdapter } from "./adapter.ts";
 import { remoteAddress } from "./host_names.ts";
 
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
@@ -23,6 +23,9 @@ const NO_FORGE: Record<Exclude<HostCall, "openOrUpdatePr">, string> = {
   listChanges: "Plain git has no list of open changes.",
   event: "Plain git sends no events to Loki.",
 };
+
+/** What a host with no list of an owner's repositories says to a person who asked for one. Plain git has no listRepositories, so the registry asks for this sentence. */
+export const NO_LIST = "This host gives no list of repositories. Give a folder that holds the checkouts, or a file with one address per line.";
 
 /** Branch names no run pushes to, whatever the host says its default is. */
 const MAIN_NAMES = new Set(["main", "master", "head"]);
@@ -325,4 +328,69 @@ export function standInForge(dir: string): StandInForge {
     },
   };
   return { adapter, bare, file, read, write };
+}
+
+// ---- the stand-in company (a host that lists an owner's repositories) ----
+export interface CompanyRepo { name: string; archived?: boolean; fork?: boolean; empty?: boolean; size_kb?: number }
+export interface StandInCompany {
+  /** Plain git in every call but one: listRepositories reads company.json. It owns https://<host>/. */
+  adapter: SourceControlAdapter;
+  host: string; owner: string;
+  /** The owner's address, https://<host>/<owner>: what a person gives to loki knowledge add. */
+  address: string;
+  dir: string; file: string;
+  /** Add one repository to the company: its bare repository now, and its row in company.json. */
+  add(r: string | CompanyRepo): void;
+}
+const STAND_IN_HOST = "standin.test";
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** Bare repositories under `dir/<owner>/<name>.git` (one commit each, an empty one with none) and one JSON file with what a host would say about each: archived,
+ *  fork, empty and size. A test double for the list call, with no network: the address of a repository is a file:// address of its bare repository. */
+export function standInCompany(dir: string, repos: readonly (string | CompanyRepo)[], o: { owner?: string; host?: string } = {}): StandInCompany {
+  const owner = o.owner ?? "acme", host = o.host ?? STAND_IN_HOST;
+  if (!NAME.test(owner)) throw new Error("the stand-in owner is not a plain name");
+  mkdirSync(join(dir, owner), { recursive: true });
+  const file = join(dir, "company.json"), seed = join(dir, ".seed");
+  const state = (): { owner: string; repos: Required<CompanyRepo>[] } => { try { return JSON.parse(readFileSync(file, "utf8")) as ReturnType<typeof state>; } catch { return { owner, repos: [] }; } };
+  const save = (f: ReturnType<typeof state>): void => { const tmp = `${file}.tmp`; writeFileSync(tmp, JSON.stringify(f, null, 2)); renameSync(tmp, file); };
+  const g = (args: string[], cwd?: string): void => {
+    const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "ignore" });
+    if (r.status !== 0) throw new Error(`git ${args[0]} failed while making the stand-in company`);
+  };
+  const makeSeed = (): void => {
+    if (existsSync(join(seed, ".git"))) return;
+    mkdirSync(seed, { recursive: true });
+    g(["init", "--quiet", "-b", "main"], seed);
+    writeFileSync(join(seed, "README.md"), "a stand-in repository\n");
+    g(["add", "README.md"], seed); g(["commit", "--quiet", "-m", "one"], seed);
+  };
+  const add = (r: string | CompanyRepo): void => {
+    const c = typeof r === "string" ? { name: r } : r;
+    if (!NAME.test(c.name)) throw new Error("the stand-in repository name is not a plain name");
+    const f = state();
+    if (f.repos.some((x) => x.name === c.name)) return;
+    const bare = join(dir, owner, `${c.name}.git`);
+    rmSync(bare, { recursive: true, force: true });
+    if (c.empty === true) g(["init", "--bare", "--quiet", "-b", "main", bare]);
+    else { makeSeed(); g(["clone", "--bare", "--quiet", seed, bare]); }
+    f.repos.push({ name: c.name, archived: c.archived === true, fork: c.fork === true, empty: c.empty === true, size_kb: c.size_kb ?? 100 });
+    save(f);
+  };
+  if (!existsSync(file)) save({ owner, repos: [] });
+  for (const r of repos) add(r);
+  const base = plainGit();
+  const adapter: SourceControlAdapter = {
+    ...base,
+    system: "stand-in-company",
+    standIn: true,
+    owns: (remote) => remote.startsWith(`https://${host}/`),
+    async listRepositories(a): Promise<AdapterResult<Listed[]>> {
+      if (a.host.toLowerCase() !== host) return { ok: false, reason: "this stand-in company does not answer for that host", retryable: false };
+      const f = state();
+      if (a.owner !== f.owner) return { ok: false, reason: `this host has no owner named ${a.owner} that this sign-in can see`, retryable: false };
+      return { ok: true, value: f.repos.map((x) => ({ name: `${f.owner}/${x.name}`, address: `file://${dir}/${f.owner}/${x.name}.git`, folder: null, archived: x.archived, fork: x.fork, empty: x.empty, size_kb: x.size_kb })) };
+    },
+  };
+  return { adapter, host, owner, address: `https://${host}/${owner}`, dir, file, add };
 }

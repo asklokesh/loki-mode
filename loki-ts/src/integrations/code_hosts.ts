@@ -3,7 +3,8 @@
 import { HOST_CALLS } from "./adapter.ts";
 import type { HostCall, SourceControlAdapter } from "./adapter.ts";
 import { githubAdapter, realGh } from "./github.ts";
-import { plainGit } from "./git_plain.ts";
+import { NO_LIST, plainGit } from "./git_plain.ts";
+import { ghHost, loginCommand } from "../util/code_host.ts";
 import { OTHER_HOSTS, otherHostFor } from "./other_hosts.ts";
 import { runCodeHostConformance } from "./code_host_conformance.ts";
 
@@ -15,10 +16,21 @@ export function codeHost(remote: string, env: NodeJS.ProcessEnv = process.env): 
   return CODE_HOSTS.find((h) => !OTHER_HOSTS.includes(h) && h.owns(remote)) ?? otherHostFor(remote, env) ?? PLAIN;
 }
 
-/** What the host for this remote can and cannot do, one plain sentence for each call it cannot. */
-export async function codeHostSays(remote: string, env: NodeJS.ProcessEnv = process.env): Promise<{ system: string; can: string[]; cannot: { call: HostCall; why: string }[] }> {
+/** What the host for this remote can and cannot do, one plain sentence for each call it cannot. `lists`: whether it can list an owner's repositories (the one
+ *  optional call, outside HOST_CALLS), true or the sentence a person is given instead. */
+export async function codeHostSays(remote: string, env: NodeJS.ProcessEnv = process.env): Promise<{ system: string; can: string[]; cannot: { call: HostCall; why: string }[]; lists: true | string }> {
   const h = codeHost(remote, env), can = await h.can(remote, env);
-  return { system: h.system, can: HOST_CALLS.filter((c) => can[c] === true), cannot: HOST_CALLS.flatMap((c) => (can[c] === true ? [] : [{ call: c, why: String(can[c]) }])) };
+  return { system: h.system, can: HOST_CALLS.filter((c) => can[c] === true), cannot: HOST_CALLS.flatMap((c) => (can[c] === true ? [] : [{ call: c, why: String(can[c]) }])), lists: h.listRepositories ? true : NO_LIST };
+}
+
+/** The host among `hosts` that lists an owner's repositories on this host name, or null. By format only; no network. */
+export function ownerLister(host: string, owner: string, hosts: readonly SourceControlAdapter[] = CODE_HOSTS): SourceControlAdapter | null {
+  return hosts.find((h) => h.listRepositories !== undefined && h.owns(`https://${host}/${owner}/x`)) ?? null;
+}
+
+/** The host tool's own sign-in command for this remote, to put in a sentence. */
+export function signInCommand(remote: string, env: NodeJS.ProcessEnv = process.env): string {
+  return codeHost(remote, env).system === "github" ? loginCommand(ghHost(env)) : "sign git in to that host, with a credential helper or an ssh key";
 }
 
 /** One host's own test, by name ("git", "github", "gitlab" or "forgejo"). Plain git runs its conformance list against a local bare repository. For GitHub it asks only whether the gh

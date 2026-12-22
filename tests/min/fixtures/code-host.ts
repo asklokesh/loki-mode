@@ -132,7 +132,7 @@ export async function runHostConformance(kind: "gitlab" | "forgejo", adapter: So
 
 
 const out: string[] = [], say = (ok: boolean, d: string): void => { out.push(`${ok ? "OK" : "NO"} ${d}`); };
-for (const kind of ["git", "stand-in"] as const) for (const r of await runCodeHostConformance(kind)) say(r.ok, `${kind}: ${r.check}${r.ok ? "" : ` (${r.note})`}`);
+for (const kind of ["git", "stand-in", "company"] as const) for (const r of await runCodeHostConformance(kind)) say(r.ok, `${kind}: ${r.check}${r.ok ? "" : ` (${r.note})`}`);
 
 for (const kind of ["gitlab", "forgejo"] as const) for (const r of (await runHostConformance(kind)).rows) say(r.ok, `${kind}: ${r.check}${r.ok ? "" : ` (${r.note})`}`);
 

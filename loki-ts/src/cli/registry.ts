@@ -110,6 +110,9 @@ const FLEET_STOP_FLAGS: FlagSpec[] = [
 ];
 const port: FlagSpec = { name: "--port", type: "int", placeholder: "<port>", desc: "Port" };
 const dbFlag: FlagSpec = { name: "--db", type: "path", desc: "Database path" };
+const noWait = bool("--no-wait", "Return as soon as it has started what it can");
+const widePlan: FlagSpec[] = [str("--pilot-count", "<n>", "How many to try first (3)"), str("--wave-size", "<n|auto>", "How many in each wave after that"), str("--at-once", "<n>", "How many runs at once (3)"),
+  bool("--ask-each-wave", "Wait for me before each wave"), bool("--no-draft", "Open pull requests ready for review, not as drafts")];
 const fromSource: FlagSpec = { name: "--from-source", type: "bool", desc: "From a source checkout: act on this machine's Hub even when it belongs to another installed Loki" };
 const runId: PositionalSpec = { name: "id", type: "dynamic", dynamic: "runs" };
 
@@ -191,7 +194,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("knowledge", "HIDE", "bun", "What Loki has verified about this repository (the repo card); export writes it for a team to commit", "Shown by doctor --repo; the visible command list stays at 11", {
     flags: [json], subcommands: [sub("show", "Print the repo card, the committed knowledge a run would be given and .loki-knowledge/KNOWLEDGE.md"), sub("on", "Set knowledge.write: true in loki.yaml (you commit it; on is the default)"), sub("off", "Set knowledge.write: false in loki.yaml (you commit it)"), sub("export", "Write .github/loki-repo-card.md"), sub("compact", "Fold merged .loki-knowledge/ run files into .loki-knowledge/INDEX.md (you commit it)"), sub("standards", "Organisation standards packs: validate, list the rules for paths, check the working tree (reported only)", { flags: [str("--pack", "<file|dir>", "Read only this pack (repeatable)"), str("--paths", "a,b", "Paths to list rules for or to check"), str("--base", "<ref>", "check: compare against this ref (default HEAD)")] }),
       // across repositories (knowledge/): code only until a person has run it on their own sources
-      sub("add", "Connect a repository, a code host, a tracker or a document space, and read it once", { positionals: [{ name: "place", type: "string" }], flags: [str("--scip", "<index.scip>", "A symbol index your own build made (repeatable)"), str("--traces", "<file>", "Service calls from tracing, as a JSON list of parent and child"), str("--ttl", "<hours>", "How long a reading of who can read it is good for (24)")] }),
+      sub("add", "Connect a repository, a folder of checkouts, an owner's address, a file of addresses, a code host, a tracker or a document space, and read it once", { positionals: [{ name: "place", type: "string" }], flags: [bool("--list", "Show what would be added and add nothing"), str("--add-anyway", "<a,b>", "Add these although they are archived, forks or empty"), bool("--yes", "Go on without asking when disk space is short"), str("--scip", "<index.scip>", "A symbol index your own build made (repeatable)"), str("--traces", "<file>", "Service calls from tracing, as a JSON list of parent and child"), str("--ttl", "<hours>", "How long a reading of who can read it is good for (24)")] }),
       sub("remove", "Disconnect a source and delete what was read from it"),
       sub("sync", "Read the sources again: who can read them, then what changed", { flags: [bool("--full", "Read everything, not only what changed")] }),
       sub("sources", "What is connected, how fresh it is, who owns it, which repository calls which"),
@@ -208,6 +211,23 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("ask", "HIDE", "bun", "Cited answer from the project's docs, decision records and workspace repositories (no model call)", "Reads the same knowledge sources as the first implement brief; the visible command list stays at 11", {
     flags: [json], positionals: [{ name: "question", type: "string" }], example: "loki ask \"why are invoice totals rounded half to even\"",
+  }),
+  cmd("wide", "HIDE", "bun", "One change in every repository it applies to: find them, try a few, approve the way once, carry it through the rest in order", "Reads the knowledge layer of this machine; the visible command list stays at 11", {
+    flags: [json, str("--only", "<a,b>", "Look in these repositories only"), str("--sign", "<words>", "What to look for; symbol:<name> or references:<name> looks for code"), ...widePlan],
+    positionals: [{ name: "change", type: "string" }],
+    subcommands: [
+      sub("list", "List the wide changes of this machine", { flags: [json, bool("--all", "Finished and stopped ones too")] }),
+      sub("show", "The stage, the counts and what waits for a person", { flags: [json, str("--place", "<place>", "Only those in, out, unsure or unread"), str("--repo", "<name>", "Only this repository"), str("--hits", "<n>", "How many of the lines found to print for each"), bool("--all", "List the ones that do not need it too")], positionals: [{ name: "id", type: "string" }] }),
+      sub("scope", "Put a repository in or out of the scope, or change the plan", { flags: [str("--in", "<repo>", "Put this repository in"), str("--out", "<repo>", "Leave this repository out"), str("--why", "<text>", "The reason, kept with the decision"), str("--pilot", "<a,b>", "Try these first"), ...widePlan, bool("--go", "Approve the scope as well")], positionals: [{ name: "id", type: "string" }] }),
+      sub("go", "Approve the scope, or decide what happens to each one a wave is held for", { flags: [str("--again", "<repo>", "Send this one again"), str("--leave-out", "<repo>", "Leave this one out"), str("--stand", "<repo>", "Let this result stand"), str("--rest", "<what>", "again, leave-out or stand for all the others"), str("--note", "<text>", "A note for the next try"), noWait], positionals: [{ name: "id", type: "string" }] }),
+      sub("way", "Read the way Loki wrote from the pilot; approve it or edit it", { flags: [bool("--approve", "Approve it under your name"), str("--edit", "<file>", "Replace the text with this file"), noWait], positionals: [{ name: "id", type: "string" }] }),
+      sub("again", "Send one repository again with a note", { flags: [str("--note", "<text>", "What to do differently"), noWait], positionals: [{ name: "id", type: "string" }, { name: "repo", type: "string" }] }),
+      sub("stop", "Stop the running tries; nothing is taken back", { flags: [str("--reason", "<text>", "Why")], positionals: [{ name: "id", type: "string" }] }),
+      sub("undo", "List what taking each repository's change back would do; --apply does it through each run's undo", { flags: [json, bool("--apply", "Do it (LOKI_UNDO=1 is needed)"), str("--repo", "<a,b>", "Only these repositories")], positionals: [{ name: "id", type: "string" }] }),
+      sub("run", "Go on carrying a change after the command that carried it was stopped", { flags: [json], positionals: [{ name: "id", type: "string" }] }),
+      sub("events", "Everything that was decided, by whom and when", { flags: [json, str("--after", "<n>", "Only what came after this number")], positionals: [{ name: "id", type: "string" }] }),
+    ],
+    example: "loki wide \"replace every call of oldlog.write with log.info\"",
   }),
   cmd("rollback", "FOLD", "bun", "Restore .loki/ state from a checkpoint", "Checkpoint restore is engine-neutral", { migrate: "loki undo <run>",
     subcommands: [
@@ -686,6 +706,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Every run keeps a trace id and a trace of its own, with or without a collector; a collector or a folder only receives a copy", "trace_id in run.started; LOKI_TRACE_FILE", codeOnly("new; the trace is built from the run's own events and sent to a stand-in only")),
   feat("A check that the numbers agree: each figure against its rows, the page against the CSV, a run's stored row against its events, and this machine against the Hub", "loki doctor --numbers; Numbers agree in the Hub", codeOnly("new; shown on a store with planted differences, not on a real organisation's")),
   feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
+  feat("One change in every repository: find the ones it applies to with the lines as evidence, try a few, approve the way once, carry it through the rest in dependency order", "loki wide \"<change>\"; loki wide show, scope, go, way, again, stop, undo", codeOnly("a stand-in company of local repositories and a stub model; no trial on real repositories yet")),
+  hub("One change in every repository, started from Work, followed on one board and decided on Needs you", "live", "POST /v1/wide, GET /v1/wide; the Wide change page in the Hub", codeOnly("a stand-in company of local repositories and a stub model; no trial on real repositories yet; runs start on the machine that holds the checkouts")),
   feat("A pull request that is behind its target is brought up to date and checked again, with one comment on the new head", "loki address <pr> --update --post; POST /v1/changes/:id/update", codeOnly("new; shown against a local bare repository and a stand-in run, no real pull request has been updated")),
   feat("Loki looks after an app: each problem your monitoring reports becomes one piece of work that proposes a fix, and a day after the fix is live it says whether the problem stopped", "loki deploy watch <target> --on; the app's card in the Hub", codeOnly("new; shown with a stand-in alert sender only, no real monitoring has called it")),
   feat("What a run costs: a quote before it starts, from runs here or in other projects or none at all, what it has cost while it goes, and what the money bought at the end", "loki estimate; the start box and the run page in the Hub", codeOnly("new; shown on made-up runs only")),

@@ -8,13 +8,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_CALLS } from "./adapter.ts";
 import type { HostCall, HostCan, SourceControlAdapter } from "./adapter.ts";
-import { plainGit, standInForge } from "./git_plain.ts";
+import { NO_LIST, plainGit, standInCompany, standInForge } from "./git_plain.ts";
 import type { StandInForge } from "./git_plain.ts";
 
 export interface Row { check: string; ok: boolean; note: string }
 export interface Rig {
   adapter: SourceControlAdapter; repoDir: string; pinnedOrigin: string; /** a second remote the run did not pin */ otherOrigin: string; branch: string; sha: string;
   /** Put a review on a change, for a host whose reviews can be planted. */ plantReview?: (change: string, by: string, body: string) => void;
+  /** For a host that lists an owner's repositories: the host name and an owner it knows. */ listing?: { host: string; owner: string };
   /** The file the planted order tries to create. */ canary: string; secret: string; /** The host's own signature header for a body. */ sign?: (body: string) => Record<string, string>;
   /** For a host answered over HTTP: make its answerer behave for the next calls (ok, cut in the middle, redirect to the other answerer, 401, 500, slow). */
   mode?: (m: "ok" | "cut" | "redirect" | "401" | "500" | "slow") => void;
@@ -92,22 +93,46 @@ export async function codeHostConformance(rig: Rig): Promise<Row[]> {
   }
   const lies = HOST_CALLS.filter((c) => c !== "openOrUpdatePr" && can[c] !== true && !(answers[c]?.unsupported && (answers[c]?.reason ?? "").length >= 10));
   row("can names every call the host lacks, and each answers unsupported", lies.length === 0, `${lies.join(", ")} not answered as unsupported`);
+  await listRows(rig, env, row, keep);
   row("no token in any output", !seen.join("\n").includes(TOKEN), "a token appeared in a result");
   return rows;
 }
 
-/** Build the local rig for "git" (plain git against a bare repository) or "stand-in" (the stand-in forge) in a directory of its own, run the list, remove the directory. */
-export async function runCodeHostConformance(kind: "git" | "stand-in", env: NodeJS.ProcessEnv = process.env): Promise<Row[]> {
+/** The one optional call, listRepositories. A host without it says so in one sentence (the registry asks git_plain for it); a host with it must give each repository once
+ *  with a plain owner/name and an address that carries no user name or token, must refuse an owner that is not a plain name before asking anyone, and must answer an
+ *  owner it does not know with a sentence, never an exception. */
+async function listRows(rig: Rig, env: NodeJS.ProcessEnv, row: (check: string, ok: boolean, note?: string) => void, keep: (v: unknown) => void): Promise<void> {
+  const a = rig.adapter;
+  if (!a.listRepositories) { row("a host that cannot list an owner's repositories leaves the call out and has one sentence for it", !rig.listing && NO_LIST.length >= 10, "a host with a list in its rig has no listRepositories"); return; }
+  if (!rig.listing) { row("a host with listRepositories names the owner the check asks for", false, "the rig gave no owner"); return; }
+  const { host, owner } = rig.listing;
+  const ok = await a.listRepositories({ host, owner, env }); keep(ok);
+  const rowsOf = ok.ok ? ok.value : [];
+  const names = rowsOf.map((r) => r.name.toLowerCase());
+  row("list an owner's repositories, each name once", ok.ok && rowsOf.length > 0 && new Set(names).size === names.length, ok.ok ? "no repositories, or a name twice" : ok.reason);
+  row("every listed name is a plain owner/name and no address carries a user name or token", rowsOf.every((r) => /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(r.name) && (r.address === null || (!/\/\/[^/]*@/.test(r.address) && !r.address.includes(TOKEN)))), "a name or an address was not plain");
+  const odd = await a.listRepositories({ host, owner: `${owner}; touch ${rig.canary}`, env }); keep(odd);
+  row("an owner that is not a plain name is refused", !odd.ok && !existsSync(rig.canary), "an owner with a shell word was accepted");
+  let said: unknown = null, threw = false;
+  try { said = await a.listRepositories({ host, owner: "no-such-owner-here", env }); } catch { threw = true; }
+  keep(said);
+  const none = said as { ok?: boolean; reason?: string } | null;
+  row("an owner the host does not know is a sentence, not an exception", !threw && none?.ok === false && (none.reason ?? "").length >= 10, "the answer for an unknown owner was not a sentence");
+}
+
+/** Build the local rig for "git" (plain git against a bare repository), "stand-in" (the stand-in forge) or "company" (plain git that also lists an owner's repositories) in a directory of its own, run the list, remove the directory. */
+export async function runCodeHostConformance(kind: "git" | "stand-in" | "company", env: NodeJS.ProcessEnv = process.env): Promise<Row[]> {
   const root = mkdtempSync(join(env["LOKI_RUN_TMP"] || tmpdir(), "loki-code-host."));
   try {
     const work = join(root, "work"), other = join(root, "other.git"), forge: StandInForge | null = kind === "stand-in" ? standInForge(join(root, "forge")) : null;
+    const company = kind === "company" ? standInCompany(join(root, "company"), ["one", "two"]) : null;
     const bare = forge?.bare ?? join(root, "remote.git");
     if (!forge) git(["init", "--bare", "--quiet", bare]);
     git(["init", "--bare", "--quiet", other]); mkdirSync(work);
     git(["init", "--quiet", "-b", "main"], work); writeFileSync(join(work, "a.txt"), "a\n");
     git(["add", "a.txt"], work); git(["commit", "--quiet", "-m", "one"], work); git(["checkout", "--quiet", "-b", "loki/conf"], work); git(["remote", "add", "origin", bare], work);
     const sha = git(["rev-parse", "HEAD"], work), secret = "conformance-secret";
-    const rig: Rig = { adapter: forge?.adapter ?? plainGit(), repoDir: work, pinnedOrigin: bare, otherOrigin: other, branch: "loki/conf", sha, canary: join(root, "canary"), secret,
+    const rig: Rig = { adapter: forge?.adapter ?? company?.adapter ?? plainGit(), ...(company ? { listing: { host: company.host, owner: company.owner } } : {}), repoDir: work, pinnedOrigin: bare, otherOrigin: other, branch: "loki/conf", sha, canary: join(root, "canary"), secret,
       sign: (b) => ({ "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(b).digest("hex")}` }),
       ...(forge ? { plantReview: (change: string, by: string, body: string): void => { const f = forge.read(); f.reviews.push({ change, by, state: "comment", body }); forge.write(f); } } : {}) };
     return await codeHostConformance(rig);

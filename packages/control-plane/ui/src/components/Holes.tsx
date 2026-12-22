@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { get, sendJson } from "../api";
 import { Button, Dialog, PageHead, Segmented, Select, Switch, TextField } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
+import { repoTabs } from "./Repos";
 import { DataTable, type Column } from "./Table";
 import { Count, Empty, ErrorNote, FactList, Loading, Note, Tag, Time } from "./Status";
 
@@ -131,11 +132,16 @@ export function Holes({ repo }: { repo?: string }) {
   ];
   return (
     <section aria-label="Known holes">
-      <PageHead title="Known holes" facts={lede(a.counts)} actions={<>
+      {repo ? null : repoTabs("holes")}
+      {repo ? <div className="lk-head"><div className="lk-grow"><p className="lk-facts">{lede(a.counts)}</p></div><div className="lk-acts">
         {a.can?.scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
         {repo ? null : <Button kind="main" disabled={!safe.length} reason="No safe step is waiting" busy={busy === "all"} onClick={() => fix(safe.map((g) => g.key), "all")}>Fix all safe ones</Button>}
         <Button href={`/v1/holes/report?format=csv${repo ? `&repo=${encodeURIComponent(repo)}` : ""}`} icon="get">Report</Button>
-      </>} />
+      </div></div> : <PageHead title="Known holes" facts={lede(a.counts)} actions={<>
+        {a.can?.scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
+        {repo ? null : <Button kind="main" disabled={!safe.length} reason="No safe step is waiting" busy={busy === "all"} onClick={() => fix(safe.map((g) => g.key), "all")}>Fix all safe ones</Button>}
+        <Button href={`/v1/holes/report?format=csv${repo ? `&repo=${encodeURIComponent(repo)}` : ""}`} icon="get">Report</Button>
+      </>} />}
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
       {a.repos.filter((r) => !r.scanned_at || r.not_read.length || r.names_not_asked_about).map((r) => (
         <Note key={r.repo} tone="warn" icon="alert">

@@ -429,6 +429,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runWorkspaceCli(rest);
     }
 
+    case "wide": {
+      const { runWide } = await import("./commands/wide.ts");
+      return runWide(rest);
+    }
+
     case "verify": {
       const { isReceiptForm, runVerify } = await import("./verify/command.ts");
       if (!isReceiptForm(rest)) return runVerify(rest);

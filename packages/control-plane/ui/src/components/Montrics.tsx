@@ -21,27 +21,27 @@ const plural = (n: number, one: string, many: string): string => (n === 1 ? one 
 /** A figure's text when it is a bare number: the noun is added; any other text (already a sentence) is printed as sent. */
 const withNoun = (text: string, one: string, many: string): string => (/^\d+$/.test(text) ? `${text} ${plural(Number(text), one, many)}` : text);
 
-export interface Asked { period: string; from: string; to: string; org: string; team: string; repo: string; by: string; open: string }
+export interface Asked { period: string; from: string; to: string; org: string; team: string; repo: string; /** a long goal or a wide change: only its own work */ goal: string; by: string; open: string }
 /** The filters out of the address; anything the page does not know is dropped. */
 export function askedOf(q: Readonly<Record<string, string>> | undefined): Asked {
   const g = (k: string): string => q?.[k] ?? "";
   const period = ["7", "30", "90", "dates"].includes(g("period")) ? g("period") : "30";
   const by = ["repo", "team", "model", "person"].includes(g("by")) ? g("by") : "repo";
   const open = g("open").startsWith("/v1/montrics/rows?") ? g("open") : "";
-  return { period, from: g("from"), to: g("to"), org: g("org"), team: g("team"), repo: g("repo"), by, open };
+  return { period, from: g("from"), to: g("to"), org: g("org"), team: g("team"), repo: g("repo"), goal: /^[A-Za-z0-9._-]{1,128}$/.test(g("goal")) ? g("goal") : "", by, open };
 }
 /** The period as the Hub is asked for it: UTC, from inclusive and to exclusive. 7, 30 and 90 days end at the end of today, so the question does not change all day. */
 export function periodOf(a: Pick<Asked, "period" | "from" | "to">, now = Date.now()): { from: string; to: string } {
   if (a.period === "dates" && /^\d{4}-\d{2}-\d{2}$/.test(a.from) && /^\d{4}-\d{2}-\d{2}$/.test(a.to)) return { from: `${a.from}T00:00:00.000Z`, to: new Date(Date.parse(`${a.to}T00:00:00.000Z`) + DAY).toISOString() };
   return lastDays(Number(a.period) || 30, now);
 }
-const scopeOf = (a: Asked): Record<string, string> => ({ org: a.org, team: a.team, repo: a.repo });
-/** The question the Hub is asked: the period and the three filters. */
+const scopeOf = (a: Asked): Record<string, string> => ({ org: a.org, team: a.team, repo: a.repo, goal: a.goal });
+/** The question the Hub is asked: the period, the three filters and the one goal or wide change, when the address names one. */
 export const questionOf = (a: Asked, now = Date.now()): Record<string, string> => ({ ...periodOf(a, now), ...scopeOf(a) });
 /** A rows address for the page's own scope and a given period: the address a week's column opens. */
 export function rowsAt(measure: MeasureId, q: Record<string, string>, from: string, to: string): string {
   const sp = new URLSearchParams({ measure }); sp.set("from", from); sp.set("to", to);
-  for (const k of ["org", "team", "repo"]) if (q[k]) sp.set(k, q[k]!);
+  for (const k of ["org", "team", "repo", "goal"]) if (q[k]) sp.set(k, q[k]!);
   return `/v1/montrics/rows?${sp.toString()}`;
 }
 /** An address that names no period (an older link) gets the page's own period and filters. */
@@ -50,7 +50,7 @@ export function withScope(address: string, q: Record<string, string>): string {
   const at = address.indexOf("?"), sp = new URLSearchParams(address.slice(at + 1));
   if (!sp.has("from")) sp.set("from", q["from"]!);
   if (!sp.has("to")) sp.set("to", q["to"]!);
-  for (const k of ["org", "team", "repo"]) if (q[k] && !sp.has(k)) sp.set(k, q[k]!);
+  for (const k of ["org", "team", "repo", "goal"]) if (q[k] && !sp.has(k)) sp.set(k, q[k]!);
   return `${address.slice(0, at)}?${sp.toString()}`;
 }
 /** What the page was asked for, in words, for the line a printed copy carries. */
@@ -142,6 +142,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
         {said ? <p className={`lk-sm ${said.bad ? "lk-bad" : "lk-f2"}`} role="status">{said.t}</p> : null}
         <p className="lk-sr">{printLine(page)}</p>
         <FilterBar filters={filters} />
+        {asked.goal ? <Note tone="ok">Only the work of {asked.goal.startsWith("wc-") ? <a href={`#wide/${encodeURIComponent(asked.goal)}`}>one change in every repository</a> : "one long goal"} ({asked.goal}). <Button onClick={() => onFilter("goal", "")}>Show all work</Button></Note> : null}
         {asked.period === "dates" ? (
           <div className="lk-bar lk-even">
             <TextField label="From" type="date" value={asked.from || page.period.from.slice(0, 10)} onChange={(e) => onFilter("from", e.target.value)} />
@@ -223,7 +224,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   };
   const share = (): void => {
     // fixed dates, so the same link shows the same numbers tomorrow
-    const p = periodOf(asked), link = `${location.origin}${location.pathname}${withQuery("#montrics", { period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1), org: asked.org, team: asked.team, repo: asked.repo, by: asked.by === "repo" ? "" : asked.by })}`;
+    const p = periodOf(asked), link = `${location.origin}${location.pathname}${withQuery("#montrics", { period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1), org: asked.org, team: asked.team, repo: asked.repo, goal: asked.goal, by: asked.by === "repo" ? "" : asked.by })}`;
     (navigator.clipboard?.writeText(link) ?? Promise.reject(new Error("no clipboard"))).then(() => setSaid({ t: "Link copied. It holds the dates in full.", bad: false }), () => setSaid({ t: link, bad: false }));
   };
   const csv = (): void => { downloadMontricsCsv(`/v1/montrics.csv?${new URLSearchParams(Object.entries(q).filter(([, v]) => v))}`).catch((e: Error) => setSaid({ t: e.message, bad: true })); };

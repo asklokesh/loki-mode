@@ -11,6 +11,8 @@ import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data
 import { noteStarted, startedFrom, type Started } from "../lib/started";
 import { StartedLine } from "./Started";
 import { appNameFrom, dollarText, plainRefusal, readStartText, startLine } from "../lib/issues";
+import { createWide } from "../lib/wide";
+import { href } from "../lib/router";
 import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, pickRoles, type RunChoice } from "./RunChoices";
 import { PriceQuote } from "./RunCost";
 
@@ -71,6 +73,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [budget, setBudget] = useState("");
   const [split, setSplit] = useState(false);
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts
+  const [sign, setSign] = useState(""); // for a wide change: the text a repository that needs it contains; empty, Loki works it out
+  const [wide, setWide] = useState(false); // the third choice: one change, in every repository it applies to (POST /v1/wide)
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -90,7 +94,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const repoValue = asIssue ? read.choice?.value ?? null : read.kind === "idea" ? chosen?.value ?? null : null;
   const newApp = read.kind === "idea" && !chosen;
   const appName = newApp ? (app.trim() || appNameFrom(text)) : "";
-  const goalIssue = goal && asIssue; // a long goal is written in words
+  const goalIssue = (goal || wide) && asIssue; // a long goal, and a change in every repository, are written in words
   const words = read.kind !== "repository" && read.kind !== "pull" && text.trim() !== "";
   const can = canDo("start", caps), queueLine = startQueueLine(caps);
   const needsAdd = (asIssue || read.kind === "repository") && !read.known && !!read.repo && read.repo.includes("/");
@@ -107,6 +111,11 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     if (!idle || !can.ok || contract) return;
     setBusy(true); setErr(null);
     try {
+      if (wide) { // nothing is built here: Loki reads the repositories it knows and the page of the change waits for the person
+        const w = await createWide({ text: text.trim(), ...(sign.trim() ? { signs: [{ id: "s1", kind: "text" as const, query: sign.trim(), why: "given by the person who asked" }] } : {}) });
+        setText(""); setWide(false); setSign(""); onStarted(); onFollow?.(); location.hash = href.wide(w.id);
+        return;
+      }
       const r = await sendJson<StartAck>("POST", "/v1/start", body());
       noted(r, kindOf()); setText(""); setApp(""); setGoal(false); onStarted();
       if (goal) for (const ms of [3000, 8000, 20000]) setTimeout(() => readGoals(true), ms);
@@ -146,17 +155,20 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       <TextArea label="What should Loki build or fix" value={text} autoFocus={autoFocus} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
         placeholder="Write an idea, paste an issue link, or say owner/name#123" help={text.trim() ? line : undefined} />
-      {text.trim() && (needsAdd || (asIssue && !read.known && read.repo)) ? (
+      {text.trim() && !wide && (needsAdd || (asIssue && !read.known && read.repo)) ? (
         <div className="lk-sect">
           {needsAdd ? <Button busy={adding} onClick={() => void addIt()}>{adding ? "Adding" : `Add ${read.repo} to this machine`}</Button> : <p className="lk-note">{read.repo} is not on this machine. Write owner/name#{read.target.split("#")[1]} to add it.</p>}
         </div>
       ) : null}
       <div className="lk-sect">
         <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>
-        {newApp && words ? <TextField label="Folder name" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
-        <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={setGoal} />
+        {newApp && words && !wide ? <TextField label="Folder name" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
+        <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={(v) => { setGoal(v); if (v) setWide(false); }} />
         <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</p>
-        {goalIssue ? <p className="lk-note lk-bad" role="alert">A long goal is written in words, not as an issue link. Say above what should be true when it is done.</p> : null}
+        <Checkbox label="In every repository it applies to" checked={wide} onChange={(v) => { setWide(v); if (v) setGoal(false); }} />
+        <p className="lk-help" id={`${ids}-wide`}>Loki reads the repositories connected to this machine, shows which ones need this change and the lines that say so, and waits for you before anything is built.</p>
+        {wide ? <TextField label="Text to look for (optional)" help="Empty: Loki works it out from what you wrote." value={sign} onChange={(e) => setSign(e.target.value)} placeholder="For example: oldlog.write(" autoComplete="off" /> : null}
+        {goalIssue ? <p className="lk-note lk-bad" role="alert">{wide ? "A change in every repository is written in words, not as an issue link. Say above what should change." : "A long goal is written in words, not as an issue link. Say above what should be true when it is done."}</p> : null}
       </div>
       <div className="lk-sect">
         <Fold label="More options" open={more} onToggle={() => { if (!more) onMore?.(); setMore(!more); }} />
@@ -171,8 +183,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       </div>
       <div className="lk-sect">
         <div className="lk-acts">
-          {goal ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
-          <Button kind="main" type="submit" busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : goal ? "Start the goal" : "Start"}</Button>
+          {goal || wide ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
+          <Button kind="main" type="submit" busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : wide ? "Find the repositories" : goal ? "Start the goal" : "Start"}</Button>
         </div>
         {!can.ok ? <p className="lk-note" role="status">{can.why}</p> : queueLine ? <p className="lk-note">{queueLine}</p> : null}
         {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}

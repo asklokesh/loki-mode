@@ -1,0 +1,72 @@
+// Add many repositories in one act (server routes/knowledge.ts, /v1/knowledge/connect). New file: api.ts holds the routes of runs and goals and is edited
+// elsewhere; the words of the list live here so they are pure and a leg can draw each state from fixed data.
+import { sendJson } from "../api";
+import { hubGet } from "./pages";
+
+// The shapes of knowledge/connect_many.ts as the server sends them (a row's folder is always null here: the page never gets a path). Written out, not
+// imported: that file reaches server code the page build does not compile.
+export type ManyState = "to_add" | "added" | "already" | "skipped" | "failed" | "waiting";
+export interface ManyRow { name: string; address: string | null; folder: null; archived: boolean; fork: boolean; empty: boolean; size_kb: number | null; state: ManyState; why: string | null }
+export interface ManyRecord { schema: 1; id: string; place: string; kind: "folder" | "owner" | "file"; org: string | null; by: string; at: string; listed: number; rows: ManyRow[]; need_kb: number | null; free_kb: number; said: string | null; done_at: string | null }
+export type ManyCounts = Record<ManyState, number>;
+/** A list as the server answers it for one id: the record, its counts, and whether this Hub is adding it now. */
+export type ManyView = ManyRecord & { counts?: ManyCounts; running?: boolean; /** why the last add stopped, when it did */ error?: string | null };
+export interface ManyOpen { id: string; place: string; listed: number; counts: ManyCounts; done_at: string | null; running: boolean }
+export interface ManyNew { place: string; new_rows: ManyRow[] }
+export interface ManyOpenAnswer { open: ManyOpen[]; new: ManyNew[]; looked_at: string | null }
+
+export const listMany = (place: string, addAnyway: readonly string[]): Promise<ManyRecord> => sendJson("POST", "/v1/knowledge/connect", { place, ...(addAnyway.length ? { add_anyway: addAnyway } : {}) });
+export const addMany = (id: string): Promise<{ id: string }> => sendJson("POST", "/v1/knowledge/connect", { go: true, id });
+export const getMany = (id: string): Promise<ManyView> => hubGet(`/v1/knowledge/connect/${encodeURIComponent(id)}`);
+export const getManyOpen = (): Promise<ManyOpenAnswer> => hubGet("/v1/knowledge/connect");
+
+export function countsOf(rows: readonly ManyRow[]): ManyCounts {
+  const c: ManyCounts = { to_add: 0, added: 0, already: 0, skipped: 0, failed: 0, waiting: 0 };
+  for (const r of rows) c[r.state]++;
+  return c;
+}
+
+/** "41 GB", "820 MB", "300 KB": sizes as the host gave them in kilobytes. */
+export function sizeText(kb: number): string {
+  const mb = kb / 1024, gb = mb / 1024;
+  if (gb >= 1) return `${gb >= 10 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`;
+  if (mb >= 1) return `${Math.round(mb)} MB`;
+  return `${Math.max(1, Math.round(kb))} KB`;
+}
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/** "19 skipped (11 archived, 6 forks, 2 empty)": the skipped rows named by the reason each carries. */
+export function skippedText(rows: readonly ManyRow[]): string {
+  const s = rows.filter((r) => r.state === "skipped");
+  if (s.length === 0) return "";
+  const by = new Map<string, number>();
+  for (const r of s) by.set(r.why ?? "no reason given", (by.get(r.why ?? "no reason given") ?? 0) + 1);
+  const word = (why: string, n: number): string => (why === "a fork" ? plural(n, "fork", "forks") : `${n} ${why}`);
+  return `${s.length} skipped (${[...by].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([w, n]) => word(w, n)).join(", ")})`;
+}
+
+/** The one sentence over the table. Before the add: "312 listed. 287 to add, 19 skipped (11 archived, 6 forks, 2 empty), 6 already here."
+ *  While and after: "Added 120 of 287." with what failed or waits. */
+export function headline(rec: Pick<ManyRecord, "listed" | "rows">, adding = false): string {
+  const c = countsOf(rec.rows), todo = c.to_add + c.added + c.failed + c.waiting;
+  const tail = [c.failed ? `${c.failed} could not be added` : "", c.waiting ? `${c.waiting} wait` : ""].filter(Boolean);
+  if (adding || c.added > 0 || c.failed > 0 || c.waiting > 0) {
+    return [`Added ${c.added} of ${todo}.`, tail.length ? `${tail.join(", ")}.` : "", c.skipped ? `${skippedText(rec.rows)}.` : "", c.already ? `${c.already} already here.` : ""].filter(Boolean).join(" ");
+  }
+  const parts = [plural(c.to_add, "to add", "to add"), skippedText(rec.rows), c.already ? `${c.already} already here` : ""].filter(Boolean);
+  return `${rec.listed} listed. ${parts.join(", ")}.`;
+}
+
+/** The disk sentence of a list, or null when the host gave no sizes. */
+export function diskText(rec: Pick<ManyRecord, "need_kb" | "free_kb">): string | null {
+  if (rec.need_kb === null) return null;
+  return rec.need_kb > rec.free_kb
+    ? `This needs about ${sizeText(rec.need_kb)} and ${sizeText(rec.free_kb)} is free. Loki adds what fits and the rest waits.`
+    : `About ${sizeText(rec.need_kb)} to add, ${sizeText(rec.free_kb)} free.`;
+}
+
+/** What Loki does with a row, in words. */
+export const DOES: Record<ManyState, string> = { to_add: "Will add", added: "Added", already: "Already here", skipped: "Skipped", failed: "Could not add", waiting: "Waits" };
+const ORDER: ManyState[] = ["failed", "waiting", "skipped", "to_add", "added", "already"];
+/** Rows with what needs a person first: failed, waiting, skipped, then the rest. Stable by name. */
+export const orderRows = (rows: readonly ManyRow[]): ManyRow[] => [...rows].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || a.name.localeCompare(b.name));

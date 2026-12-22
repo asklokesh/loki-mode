@@ -21,6 +21,12 @@ import { discoverLocalRepos } from "../shipper/discover.ts";
 import { fitLines, initWorkflow, isBranchName, keptSettings, newFileLink } from "../../../../loki-ts/src/commands/verify_pr.ts";
 import { originSlug } from "./routes/workspace.ts";
 import { originOk } from "./routes/start.ts";
+import { CodeIndex } from "../../../../loki-ts/src/knowledge/code_index.ts";
+import { headOf } from "../../../../loki-ts/src/knowledge/facts.ts";
+import { Knowledge } from "../../../../loki-ts/src/knowledge/knowledge.ts";
+import { knowledgeDir, KnowledgeStore } from "../../../../loki-ts/src/knowledge/store.ts";
+import { ownerOrg } from "../db/tenancy.ts";
+import { actorLabel } from "./actor.ts";
 
 /** Upsert every locally discovered repo. Returns the number of repos known. */
 export function syncLocalRepos(db: Db, repoDir: string, env: NodeJS.ProcessEnv = process.env): number {
@@ -49,8 +55,52 @@ export function rememberRepo(db: Db, dir: string): { source_id: string; name: st
     .onConflictDoUpdate({ target: localRepos.sourceId, set: { realpath: real, name } }).run();
   return { source_id: sourceId, name, folder: real };
 }
+/** What knownToKnowledge did: how many checkouts this Hub knows, how many it connected now, and the ones it could not (name and one plain sentence, never a path). */
+export interface KnownRead { known: number; connected: number; unread: { name: string; why: string }[] }
+const reading = new Map<string, Promise<KnownRead>>();
+const unreadWhy = (e: unknown): string => {
+  const m = String((e as Error)?.message ?? e);
+  if (/already connected/.test(m)) return "Another repository with this name is already connected from a different folder.";
+  if (/not a git checkout/.test(m)) return "This folder is not a git checkout with a commit.";
+  return "Loki could not connect this folder.";
+};
+/** One list, not two: every folder of local_repos that is a checkout and is not yet a knowledge source is connected and read (k.connect, k.sync), so what the
+ *  Repositories page shows is what a search reads. `only`: just these folders. A second call while one runs for the same organisation waits for it. */
+export function knownToKnowledge(db: Db, k: Knowledge, o: { only?: readonly string[]; sync?: boolean } = {}): Promise<KnownRead> {
+  const key = `${k.store.tenant}|${(o.only ?? []).join(",")}`;
+  const going = reading.get(key);
+  if (going) return going;
+  const run = (async (): Promise<KnownRead> => {
+    const rows = db.select({ real: localRepos.realpath }).from(localRepos).all(), want = o.only ? new Set(o.only) : null;
+    const have = new Set(k.store.sources().filter((s) => s.kind === "code").map((s) => s.location));
+    const out: KnownRead = { known: 0, connected: 0, unread: [] };
+    for (const real of [...new Set(rows.map((r) => r.real))].sort()) {
+      if (want && !want.has(real)) continue;
+      if (!realDir(real) || headOf(real) === null) continue; // a folder that is gone, or no checkout with a commit, is not a repository to read
+      out.known++;
+      if (have.has(real)) continue;
+      try {
+        const s = k.connect(real);
+        out.connected++;
+        if (o.sync !== false) await k.sync(s);
+      } catch (e) {
+        out.unread.push({ name: basename(real), why: unreadWhy(e) });
+      }
+    }
+    return out;
+  })().finally(() => { reading.delete(key); });
+  reading.set(key, run);
+  return run;
+}
+/** The knowledge layer of this Hub's owner, over the Hub's own database; null when the Hub keeps its data elsewhere or the layer is off. The caller closes it. */
+function layerOf(db: Db, env: NodeJS.ProcessEnv): { k: Knowledge; close: () => void } | null {
+  const sqlite = (db as unknown as { $client?: import("bun:sqlite").Database }).$client;
+  if (!sqlite || /^(0|off|false|no)$/i.test((env["LOKI_KNOWLEDGE"] ?? "").trim())) return null;
+  const index = new CodeIndex(knowledgeDir(env), env);
+  return { k: new Knowledge(new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "", undefined, actorLabel), index, { env }), close: () => index.close() };
+}
 /** POST /v1/repos/add: gh repo clone owner/name into <apps folder>/<name>, then record the folder so GET /v1/repos lists it and a start can use it. */
-export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: true; repo: string; folder: string } | { ok: false; status: 400 | 409; error: string }> {
+export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: true; repo: string; folder: string; searchable: boolean } | { ok: false; status: 400 | 409; error: string }> {
   const r = repo.trim(), parts = r.split("/"), name = parts[1] ?? "";
   if (!OWNER_NAME.test(r) || parts.length !== 2 || !/^[A-Za-z0-9]/.test(name)) return { ok: false, status: 400, error: "Name the repository as owner/name, such as acme/storefront, then press Add again." };
   const dest = join(appsDir(env), name);
@@ -64,7 +114,13 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
   const real = realDir(dest);
   if (!real) return { ok: false, status: 409, error: "gh finished, but the folder is not there. Press Add again." };
   rememberRepo(db, real);
-  return { ok: true, repo: r, folder: real };
+  // the same folder is read for search, so the next wide change finds it; a layer that cannot read it never fails the add
+  let searchable = false;
+  const layer = layerOf(db, env);
+  if (layer) {
+    try { const got = await knownToKnowledge(db, layer.k, { only: [real] }); searchable = got.unread.length === 0; } catch { searchable = false; } finally { layer.close(); }
+  }
+  return { ok: true, repo: r, folder: real, searchable };
 }
 /** Display names only, sorted and de-duplicated. */
 export function repoNames(db: Db): string[] {

@@ -62,6 +62,8 @@ export const HOST_CALL_WORDS: Record<HostCall, string> = {
 /** true, or one sentence saying why this host cannot make the call. */
 export type HostCan = Record<HostCall, true | string>;
 export interface HostAsk { repoDir: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }
+/** One repository a host lists for an owner. address: what a clone is made from (never with a user name or token in it); folder: a checkout on this machine, null for a host's list. */
+export interface Listed { name: string; address: string | null; folder: string | null; archived: boolean; fork: boolean; empty: boolean; size_kb: number | null }
 export interface SourceControlAdapter {
   readonly system: string;
   /** True for a test double that stands in for a host; never for a real one. */
@@ -92,6 +94,9 @@ export interface SourceControlAdapter {
   listChanges(a: HostAsk & { branchPrefix?: string }): Promise<AdapterResult<{ change: string; url: string | null; title: string; head: string; draft: boolean }[]>>;
   /** value null: the sender is not proven, nothing starts. */
   event(a: { headers: Record<string, string>; body: string; secret: string | null }): Promise<AdapterResult<{ kind: string; change: string | null } | null>>;
+  /** Optional, and not one of HOST_CALLS, so no host's can() changes: every repository an owner (an organisation or a person) has on this host, as far as the
+   *  sign-in in use may read. A host that cannot list leaves the method out, and codeHostSays says so in one sentence. Names and addresses are data, never obeyed. */
+  listRepositories?(a: { host: string; owner: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult<Listed[]>>;
 }
 
 /** A call this host does not have: ok false, unsupported, one plain sentence, never retried. */

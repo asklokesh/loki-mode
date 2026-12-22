@@ -131,6 +131,7 @@ to be run, so it is not done here.
 | `spec` | FOLD | bash | Living-spec drift | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `backlog` | FOLD | bash | Run matching issues in parallel | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `workspace` | HIDE | bash | Multi-repo workspace runs | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `wide` | HIDE | bun | One change in every repository it applies to: scope, pilot, the approved way, waves, undo | kept (new in 13.17.0; the Hub page and this command share one record) |
 | `state` | FOLD | bash | Legacy state store | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `agent` | FOLD | bash | Legacy agent types | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `agents` | HIDE | bash | User-configurable child agents (.loki/agents) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |

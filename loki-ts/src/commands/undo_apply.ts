@@ -10,6 +10,13 @@ import { durableWriteThenRename } from "../util/atomic.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import type { GitRunner, UndoPlan } from "./undo.ts";
 
+/** Whether an undo would change anything, read from the plan as JSON: a commit on the default branch to revert, or a local branch holding the run's commits to
+ *  delete. The plan's action lines are never empty (they also say what stays), so they do not tell. */
+export function takesBack(plan: unknown): boolean {
+  const p = plan as { commits?: unknown; branch_local?: unknown } | null, commits = Array.isArray(p?.commits) ? (p.commits as { state?: unknown }[]) : [];
+  return commits.some((c) => c?.state === "on-default") || (commits.length > 0 && p?.branch_local === true);
+}
+
 export type ApplyGit = (repoDir: string, args: readonly string[]) => { status: number; stdout: string; stderr: string };
 
 /** Subcommands apply may run. The mutating ones are only worktree, revert and update-ref, each used in a fixed shape below. */

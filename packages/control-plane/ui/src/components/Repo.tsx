@@ -17,9 +17,11 @@ import { useFrame } from "./Shell";
 import { Empty, ErrorNote, Money, Note, Proof, StateMark, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
 import { VerifySetup } from "./VerifySetup";
+import { Holes } from "./Holes";
+import { WideForRepo } from "./Wide";
 
-export type RepoTab = "work" | "issues" | "checks" | "knowledge" | "moves";
-export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issues", "Issues"], ["checks", "Checks"], ["knowledge", "Knowledge"], ["moves", "Moves"]];
+export type RepoTab = "work" | "issues" | "checks" | "knowledge" | "moves" | "holes";
+export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issues", "Issues"], ["checks", "Checks"], ["knowledge", "Knowledge"], ["moves", "Moves"], ["holes", "Known holes"]];
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 
 /** work: this repository's pieces of work, newest first, all of them; null while they load. */
@@ -63,7 +65,7 @@ const columns: Column<WorkItem>[] = [
 const inLast30 = (w: WorkItem, now: number): boolean => { const t = Date.parse(w.updated_at ?? w.latest.started_at ?? ""); return Number.isFinite(t) && now - t <= DAY30; };
 
 /** The repository page, pure in its props, so a test can draw it from fixed data. issues is the Issues tab (IssuesCard, or IssuesView in a test). */
-export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", checks, knowledge, moves, onRetry }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode; tab?: RepoTab; checks?: ReactNode; knowledge?: ReactNode; moves?: ReactNode; onRetry?: () => void }) {
+export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", checks, knowledge, moves, wide, onRetry }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode; tab?: RepoTab; checks?: ReactNode; knowledge?: ReactNode; moves?: ReactNode; /** wide changes that include this repository (WideForRepo) */ wide?: ReactNode; onRetry?: () => void }) {
   useFrame({ repo: name, ownMain: !!onHandIn });
   const work = d.work, now = Date.now();
   const waiting = work?.filter((w) => w.state === "waiting").length, running = work?.filter((w) => w.state === "running").length;
@@ -97,13 +99,17 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
         : tab === "checks" ? <>{name ? <VerifySetup key={name} repo={name} /> : null}{checks ?? null}</>
         : tab === "knowledge" ? <>{knowledgeCard(d)}{knowledge ?? null}</>
         : tab === "moves" ? moves ?? null
+        : tab === "holes" ? <Holes repo={name} />
         : (
+          <>
+          {wide ?? null}
           <div className="lk-scroll" tabIndex={0} aria-label="Work of this repository">
             <DataTable label="Work" columns={columns} rows={work ?? []} rowId={(w) => w.id} hrefOf={workHref} loading={!work && !d.workErr}
               error={d.workErr ? <ErrorNote title="The work could not be read" what={d.workErr} action={onRetry ? <Button onClick={onRetry}>Try again</Button> : undefined} /> : undefined}
               empty={<Empty icon="work" title="No work from this repository yet" action={onHandIn ? <Button onClick={() => onHandIn(name)}>Start work</Button> : undefined}>This Hub has recorded no work in it.</Empty>}
               summary={(w) => ({ icon: w.state === "running" ? "running" : w.state === "merged" ? "merged" : w.state === "closed" ? "closed" : w.state === "ready" ? "ready" : w.state === "waiting" ? "needs" : "queued", title: workTitle(w), facts: `${w.state ?? "work"} · ${w.attempts} attempt${w.attempts === 1 ? "" : "s"}`, href: workHref(w) })} />
-          </div>)}
+          </div>
+          </>)}
       {d.runners === null && tab === "work" ? <Note tone="warn">The runners of this repository could not be read.</Note> : null}
     </>
   );
@@ -130,6 +136,6 @@ export function Repo({ name, folder = false, onShowWork, onHandIn, tick = 0, tab
   }, [name]);
   useEffect(() => { if (!name) return; let alive = true; getRunners({ repo: name, include_gone: "1" }).then((r) => { if (alive) setD((o) => ({ ...o, runners: r.runners })); }).catch(() => { if (alive) setD((o) => ({ ...o, runners: null })); }); return () => { alive = false; }; }, [name, tick]);
   return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} tab={tab} onRetry={() => setAgain((n) => n + 1)}
-    checks={tab === "checks" && !folder ? <Checks tick={tick} repo={name} /> : null} knowledge={tab === "knowledge" ? <Knowledge repo={name} /> : null} moves={tab === "moves" ? <Moves repo={name} /> : null}
+    checks={tab === "checks" && !folder ? <Checks tick={tick} repo={name} /> : null} knowledge={tab === "knowledge" ? <Knowledge repo={name} /> : null} moves={tab === "moves" ? <Moves repo={name} /> : null} wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
     issues={folder ? <Empty icon="list" title="No issues to list">Loki recorded no GitHub repository for this folder, so it has no issues to list.</Empty> : issuesCard(name)} />;
 }

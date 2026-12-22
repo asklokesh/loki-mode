@@ -9,6 +9,7 @@ import { Button, Dialog, TextField, Tabs } from "./Controls";
 import { Empty, ErrorNote, Money, NotAllowed, Note, Time, type ProofLabel as ProofWord } from "./Status";
 import { DataTable, FilterBar, type Column, type FilterDef } from "./Table";
 import { ownerName } from "./VerifySetup";
+import { ReposAddMany } from "./ReposAddMany";
 
 export const PROOF_WORD: Record<ProofLabel, ProofWord> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
 export const DAY30 = 30 * 86_400_000;
@@ -66,9 +67,9 @@ function AddDialog({ caps, onClose, onAdded }: { caps: WorkCaps | null; onClose:
   );
 }
 
-export type RepoTop = "repos" | "checks" | "knowledge" | "moves";
+export type RepoTop = "repos" | "checks" | "knowledge" | "moves" | "holes";
 export const repoTabs = (current: RepoTop, n?: number) => (
-  <Tabs label="Repository lists" current={current} tabs={[{ id: "repos", label: "Repositories", href: href.hub("repos"), count: n }, { id: "checks", label: "Checks", href: href.hub("checks") }, { id: "knowledge", label: "Knowledge", href: href.hub("knowledge") }, { id: "moves", label: "Moves", href: href.hub("moves") }]} />
+  <Tabs label="Repository lists" current={current} tabs={[{ id: "repos", label: "Repositories", href: href.hub("repos"), count: n }, { id: "checks", label: "Checks", href: href.hub("checks") }, { id: "knowledge", label: "Knowledge", href: href.hub("knowledge") }, { id: "moves", label: "Moves", href: href.hub("moves") }, { id: "holes", label: "Known holes", href: href.hub("holes") }]} />
 );
 
 /** The filter buttons of a list whose filters live in the address: each spec reads its value from the query and writes it back. */
@@ -126,6 +127,7 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
               summary={(r) => ({ icon: "repo", title: r.repo, facts: `${r.waiting} waiting · ${r.all} work · ${r.last ? "last work " : "no work yet"}${r.last ? new Date(r.last).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""}`, href: href.repo(r.repo) })} />
           </div>
       </>
+      <ReposAddMany caps={caps} onAdded={() => window.dispatchEvent(new Event("loki-hub-changed"))} />
       {dlg ? <AddDialog caps={caps} onClose={() => setDlg(false)} onAdded={(r) => setAdded((o) => [r, ...o.filter((x) => x !== r)])} /> : null}
     </>
   );

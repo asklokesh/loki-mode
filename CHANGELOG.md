@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.17.0 - One change, every repository
+
+### New: say a change once, and Loki carries it to every repository that needs it
+- Write the change on Work and tick "In every repository it applies to", or run `loki wide "<what to change>"`.
+- Loki reads the repositories you connected and shows which need the change, with the file and line that say so, which it is not sure about, which do not need it and which it could not read. You decide the unsure ones. Nothing is built before you say go.
+- It tries the change on a few repositories first, then writes down how it was done and what those few did not show. You edit and approve that once, and every later run reads exactly that text.
+- The rest follow in groups, each repository after the ones it depends on. When one does not come out good, Loki stops and asks: send it again with a note, leave it out, or let it stand.
+- Each repository gets its own run, its own label and its own pull request, opened as a draft unless you change that.
+- One page follows all of it, Needs you shows a card when it waits for you, and Montrics can show that change alone.
+- Stop it at any time. "Take it back" first shows what it would do in each repository, and does it only where `LOKI_UNDO=1` is set.
+- Approving, letting go, leaving out, stopping and taking back are for people. An agent's credential is refused.
+
+### New: add all your repositories in one go
+- On Repositories, "Add many" takes a folder that holds your checkouts, or the address of your organisation on GitHub. The same from a terminal: `loki knowledge add <folder or address>`. A file with one address per line works too.
+- You see the whole list first: what will be added, what is skipped and why (archived, a fork, empty), and the disk space it needs. Anything skipped can be added anyway.
+- If it is interrupted, the sign-in runs out or the disk fills up, do the same again and it goes on where it stopped. Nothing is added twice.
+- `loki knowledge sync` tells you when a new repository has appeared in a place you added.
+
+### What changes on upgrade
+- `loki workspace affected` is gone. Use `loki wide`, which finds the repositories by itself.
+
+### Known limits
+- Begin with a small change: this is new and has only been used on made-up repositories so far.
+- A change runs only in folders of checkouts on the machine that runs Loki. Repositories added by address can be searched, not changed yet.
+- Loki finds repositories by words. One that does the same thing under another name can be missed, so look at the list and at the words it searched for.
+- A repository goes on when the one it depends on came out good, not when that one is merged.
+- Every pull request is reviewed by itself; similar ones are not grouped.
+- Taking back never pushes and leaves pull requests open.
+
+## v13.16.0 - Look after a live app, update a waiting change, and work with GitLab and Forgejo
+
+### New
+- **Look after this app.** One switch on an app's card in Deploys. An alert in the open Alertmanager format becomes one piece of work for each problem, however often it fires. After the fix goes live the card says whether the problem stopped, still happens, or cannot be told. `loki deploy watch <target>` says the same in a terminal.
+- **Update on main and check again.** A waiting change that fell behind is brought up to date with a merge and gets a new receipt, from the button on the work page or with `loki address <change> --update`. It is never rebased and never force pushed. When it cannot be done, the branch stays as it was and the page says why.
+- **GitLab and Forgejo.** Loki opens, updates and marks changes there, on any address, your own server included. `loki doctor --repo` says what Loki can and cannot do on that host.
+- **The price first.** Before a first run you see a range from runs of that size, and where it comes from. While it runs you see the pace, and at the end what each finished line and each merged change cost. When the records do not support a number, Loki says so and shows none.
+- **Who steps in.** The Providers card in Settings shows, for each role, which model takes over when one stops. A model on another host waits for your yes.
+- **A Hub that sleeps can still run its recurring jobs.** The Kubernetes chart has a job that wakes it. It is off until you turn it on.
+
+### Better
+- `loki modernize` goes on for parts that are programs and shell scripts, which it used to hold.
+- `loki modernize` judges new code in a copy without the old code, its history and the recorded tests, so new code that leans on any of them is refused.
+- A program that hangs while `loki modernize` compares it is stopped together with what it started.
+- `loki start --resume <run>` works from the folder you are in.
+- Alert text is shown in quotes and never chooses a repository, a command or a person.
+
+### What changes on upgrade
+- A change on gitlab.com needs `LOKI_GITLAB_TOKEN`. It is checked before a run spends anything.
+- A GitLab or Forgejo server of your own is named once, with `loki doctor --repo --name-host gitlab` (or `forgejo`), or with `LOKI_CODE_HOSTS`.
+- When a model stops, the next model in your policy file's list for that role takes over first. `LOKI_FAILOVER_PROVIDERS` still works when no list is set.
+- To let a model on another host step in, say yes in Settings or with `loki doctor --model <name or address> --yes-stand-in`.
+- Turning on Look after this app adds a job file under `loki/jobs`. Commit it.
+- `GET /v1/changes/:id` has a new block, `update`.
+
+### Removed
+- The separate GitLab push script. GitLab goes through the same way as every other host.
+- The second list of model hosts.
+
+### Known limits
+- The receipt comment and labels are not written on GitLab and Forgejo. The statement is in the text of the change.
+- Azure DevOps and Bitbucket are not supported.
+- The order of stand-in models is changed in the policy file, not on the page.
+
 ## v13.15.0 - The Hub says the same thing on every page
 
 ### Fixed in the Hub

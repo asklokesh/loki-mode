@@ -20,6 +20,7 @@ import { Knowledge } from "./components/Knowledge";
 import { Deploys } from "./components/Deploys";
 import { Moves } from "./components/Moves";
 import { Holes } from "./components/Holes";
+import { Wide } from "./components/Wide";
 import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
 import { getHealth, getService, getWorkCaps, signOut } from "./api";
@@ -121,14 +122,15 @@ export function App() {
   if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
-  else if (hub === "repo") main = <div className="body"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
+  else if (hub === "repo") main = <div className="body"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves" | "holes"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
   else if (hub === "repos") main = <div className="body"><Repos repos={repos} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
   else if (hub === "needs" && fresh) main = freshHub;
   else if (hub === "needs") main = <div className="body"><NeedsYou tick={tick} top={<StartedLine />} /></div>;
   else if (hub === "knowledge") main = <div className="body"><Knowledge /></div>;
   else if (hub === "deploys") main = <div className="body"><Deploys /></div>;
-  else if (hub === "holes") main = <div className="body"><section className="page"><div className="dwrap"><Holes /></div></section></div>;
+  else if (hub === "holes") main = <div className="body"><Holes /></div>;
   else if (hub === "moves") main = <div className="body"><Moves /></div>;
+  else if (hub === "wide") main = <div className="body"><Wide id={route.wide ?? null} /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
   else if (hub === "montrics") main = <div className="body"><Montrics who={tenancy.who} /></div>;
   else if (hub === "settings") main = <div className="body"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;

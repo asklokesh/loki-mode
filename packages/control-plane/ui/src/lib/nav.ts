@@ -24,7 +24,7 @@ export const menuOf = (r: Route): MenuId => {
     case "deploys": return "deploys";
     case "montrics": return "montrics";
     case "settings": case "runners": return "settings";
-    case "goals": return "work";
+    case "goals": case "wide": return "work";
     default: return r.view === "needs" ? "needs" : "work";
   }
 };
