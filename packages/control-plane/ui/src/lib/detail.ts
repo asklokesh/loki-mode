@@ -230,6 +230,12 @@ const isBlindCheck = (name: string, sealed: readonly string[]): boolean => {
   const file = name.slice(name.indexOf(":") + 1).split(" ")[0]!;
   return SENT_KIND_HIDDEN.test(name) || sealed.some((f) => f === file || f.endsWith(`/${file}`) || name.includes(f));
 };
+/** What went back, by name: a signature also holds the first lines a test printed, which are not a name ("vitest:tests/a.test.ts Error: ...", "full suite: api FAIL ..."). */
+const sentName = (signature: string): string => {
+  const suite = /^full suite: (\S+)/.exec(signature);
+  if (suite) return `The whole test suite of ${suite[1]}`;
+  return (/^[a-z][\w.-]*:\S+/i.exec(signature)?.[0] ?? signature).slice(0, 160);
+};
 const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
 /** The rounds of a run in order. A round begins when work goes back to the builder (stage fix starts), so what is spent on checking a round is in it. The
  *  output of a failing test is never read here: a round names what went back, and counts what was withheld. Fields an older or newer Loki does not write are left empty. */
@@ -267,7 +273,13 @@ export function roundsOf(events: readonly RunEvent[]): Round[] {
     } else if (e.type === "fix.round") {
       const groups = rows(d.groups);
       const hidden = groups.filter((g) => g.blind === true || isBlindCheck(str(g.signature) ?? "", sealed));
-      now.sent_back = groups.filter((g) => !hidden.includes(g)).flatMap((g) => { const name = str(g.signature); return name ? [{ name, count: n(g.count) ?? 1 }] : []; });
+      const back = new Map<string, number>();
+      for (const g of groups) {
+        const signature = str(g.signature);
+        if (!signature || hidden.includes(g)) continue;
+        back.set(sentName(signature), (back.get(sentName(signature)) ?? 0) + (n(g.count) ?? 1));
+      }
+      now.sent_back = [...back].map(([name, count]) => ({ name, count }));
       now.withheld = hidden.length + (n(d.withheld) ?? 0);
       const before = now.model ?? out[out.length - 2]?.model ?? null;
       now.model = str(d.model) ?? now.model;
