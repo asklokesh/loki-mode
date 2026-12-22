@@ -20,12 +20,14 @@
 #  10b. ship_require_calibration: drop proof_rerun.ts or mutation_proof.ts from its file list (CAL8 reads 0).
 #  11. scripts/release.sh run_ship: call ship_evidence_section on the notes (TM6 fails).
 #  12. scripts/release.sh ship_require_false_verified: change `[ "$rc" = 0 ] ||` to `true ||` (FV1 reads 0).
+#  13. ship_require_false_verified: drop the count-line test (FV2 reads 0).
 #  14. ship_require_false_verified: drop the known-gaps log_info line (FV1 and FV3 miss the gaps).
-#  15. scripts/release.sh run_ship: drop the ship_require_evidence call, or keep LOKI_RELEASE_FV_CMD from being cleared, or call
-#      ship_require_false_verified there unconditionally (FV4 fails).
+#  15. scripts/release.sh run_ship: drop the ship_require_false_verified call, put it behind a condition, or keep LOKI_RELEASE_FV_CMD from
+#      being cleared (FV4 fails).
 #  16. ship_require_false_verified: drop the ship_record_false_verified call (FV5 finds no record).
 #  17. ship_evidence_section: drop the same() test on the record's commit (FV7 reads yes for a commit whose loki-ts/src differs).
-#  18. ship_required_evidence: ignore the default file (FV8 file leg reads 0; EV4 reads 0).
+#  18. ship_required_evidence: ignore the default file (EV4 reads 0), or take false-verified back into SHIP_EVIDENCE_KINDS (FV8 fails).
+#  18b. ship_require_false_verified: drop the waiver, its record or its line in ship_evidence_lines (FV9 fails).
 #  19. ship_evidence_lines: drop the suite branch's records() call (always "not run"): EV1 misses its suite yes.
 #  20. ship_evidence_lines records(): drop the dirty == "no" test (EV2 reads the dirty suite record as yes).
 #  21. ship_evidence_lines: compare len(mine) >= need - 1 (EV3 passes real-run with 4 rows).
@@ -180,19 +182,19 @@ printf '%s\n' "$FV_FAKE_OUT"
 echo "FALSE-VERIFIED-GAPS: G9 K99 (fake)"
 exit "$FV_FAKE_RC"
 FVFAKE
-fv_run() { # fv_run <fake output> <fake exit> <notes>: prints "<exit> <refusal code or none>", keeps the output in $T/fv.out
-    local rc; (cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$T/ev" LOKI_RELEASE_EVIDENCE_REPO="$tr_repo" FV_FAKE_OUT="$1" FV_FAKE_RC="$2" LOKI_RELEASE_FV_CMD="bash $fv_fake" bash scripts/release.sh --check-false-verified --notes "$3" > "$T/fv.out" 2>&1); rc=$?
+fv_run() { # fv_run <fake output> <fake exit>: prints "<exit> <refusal code or none>", keeps the output in $T/fv.out
+    local rc; (cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$T/ev" LOKI_RELEASE_EVIDENCE_REPO="$tr_repo" FV_FAKE_OUT="$1" FV_FAKE_RC="$2" LOKI_RELEASE_FV_CMD="bash $fv_fake" bash scripts/release.sh --check-false-verified > "$T/fv.out" 2>&1); rc=$?
     printf '%s %s\n' "$rc" "$(grep -oE 'SHIP_FALSE_VERIFIED[A-Z_]*' "$T/fv.out" | sed -n 1p)"
 }
-fv_notes="$T/fv-notes.md"; printf '## v9.9.9 (2026-01-01)\n\n### Fixed\n\n- A real fix.\n' > "$fv_notes"
 fv_notes_s="$T/fv-notes-s.md"; printf '## v9.9.9 (2026-01-01)\n\n### Fixed\n\n- A real fix.\n- S\n' > "$fv_notes_s"
-r="$(fv_run '  FAIL: FALSE VERIFIED K3 reads VERIFIED, Outcome VERIFIED (not a named gap)' 1 "$fv_notes_s")"
+r="$(fv_run '  FAIL: FALSE VERIFIED K3 reads VERIFIED, Outcome VERIFIED (not a named gap)' 1)"
 [ "$r" = "4 SHIP_FALSE_VERIFIED" ] && grep -q 'FALSE VERIFIED K3' "$T/fv.out" && grep -q 'known gaps: G9 K99' "$T/fv.out" && ok "release false-verified FV1: a wrong change caught before that now reads VERIFIED refuses (SHIP_FALSE_VERIFIED), names the row and prints the known gaps" || bad "release false-verified FV1: got '$r' (want 4 SHIP_FALSE_VERIFIED with the row and the gaps): $(tr '\n' ' ' < "$T/fv.out" | cut -c1-400)"
-r="$(fv_run 'FALSE-VERIFIED-SET: S' 0 "$fv_notes")"
-[ "$r" = "0 " ] && ok "release false-verified FV2: a passing set asks for no sentence in the notes" || bad "release false-verified FV2: got '$r' (want 0)"
-r="$(fv_run 'FALSE-VERIFIED-SET: S' 0 "$fv_notes_s")"
-[ "$r" = "0 " ] && grep -q 'known gaps: G9 K99' "$T/fv.out" && ok "release false-verified FV3: a passing set still prints the known gaps" || bad "release false-verified FV3: got '$r' (want 0 with the gaps)"
-awk '/^run_ship\(\)/{f=1} f && /^}/{exit} f && /LOKI_RELEASE_FV_CMD='"''"' ship_require_evidence "\$notes"/{v=NR} f && /ship_require_false_verified/{u=NR} f && /ship_phase "bump version files"/{b=NR} END{exit !(v && b && v < b && !u)}' "$ROOT/scripts/release.sh" && ok "release false-verified FV4: --ship runs the set only through the required-evidence check (command override cleared), before its first write, never unconditionally" || bad "release false-verified FV4: run_ship does not call ship_require_evidence (override cleared) before the bump, or calls ship_require_false_verified directly"
+r="$(fv_run 'nothing counted' 0)"
+[ "$r" = "4 SHIP_FALSE_VERIFIED" ] && grep -q 'printed no count line' "$T/fv.out" && ok "release false-verified FV2: a run that ends well and counted nothing refuses" || bad "release false-verified FV2: got '$r' (want 4 SHIP_FALSE_VERIFIED)"
+r="$(fv_run 'FALSE-VERIFIED-SET: S' 0)"
+[ "$r" = "0 " ] && grep -q 'known gaps: G9 K99' "$T/fv.out" && ok "release false-verified FV3: a passing set passes, asks for no notes and no sentence in them, and still prints the known gaps" || bad "release false-verified FV3: got '$r' (want 0 with the gaps)"
+# the call stands on its own line in run_ship, before the first write: no evidence list, file or value is asked
+awk -v want="    LOKI_RELEASE_FV_CMD='' ship_require_false_verified" '/^run_ship\(\)/{f=1} f && /^}/{exit} f && $0 == want {v=NR} f && /ship_phase "bump version files"/{b=NR} END{exit !(v && b && v < b)}' "$ROOT/scripts/release.sh" && ok "release false-verified FV4: every --ship runs the set before its first write, with the test-only command cleared" || bad "release false-verified FV4: run_ship does not run the set unconditionally before the version bump"
 # EVIDENCE (GitHub issue 776). FV1 to FV3 recorded into $T/ev against $tr_repo (HEAD = B). The '### Evidence' section reads the
 # newest clean record whose commit has runtime files identical to HEAD.
 fv_rec="$(ls "$T/ev/false-verified/"*.txt 2>/dev/null | sed -n 1p)"
@@ -210,12 +212,15 @@ mkdir -p "$T/ev7/false-verified"; printf 'commit=%s\ntime=2026-12-10T20:00:00Z\n
 printf 'commit=%s\ntime=2026-12-10T21:00:00Z\nexit=0\ndirty=yes\nset=S\ngaps=G\n' "$tr_b" > "$T/ev7/false-verified/b.txt"
 r="$(ev_run "$T/ev7")"
 [ "$r" = "0 " ] && grep -q -- "- False VERIFIED set: not run on this candidate (${tr_b:0:9})." "$T/ev.out" && ok "release evidence FV7: a record on a commit whose runtime files differ, or on a dirty tree, reads not run on this candidate" || bad "release evidence FV7: got '$r': $(tr '\n' ' ' < "$T/ev.out" | cut -c1-400)"
-r="$(EV_FAKE_OUT='  FAIL: FALSE VERIFIED K3' EV_FAKE_RC=1 ev_run "$T/ev8" --require-evidence false-verified)"
-printf 'false-verified # founder default\n' > "$T/ev-req"
-r2="$(EV_REQ_FILE="$T/ev-req" EV_FAKE_OUT='  FAIL: FALSE VERIFIED K3' EV_FAKE_RC=1 ev_run "$T/ev8")"
-r3="$(EV_FAKE_OUT='  FAIL: FALSE VERIFIED K3' EV_FAKE_RC=1 ev_run "$T/ev8b")"
-r4="$(ev_run "$T/ev8c" --require-evidence nonsense)"
-[ "$r $r2 $r3 $r4" = "4 SHIP_FALSE_VERIFIED 4 SHIP_FALSE_VERIFIED 0  4 SHIP_EVIDENCE_UNKNOWN" ] && ok "release evidence FV8: false-verified required by the flag or by the default file runs the set and refuses on a failed row; with nothing required the set does not run and the release is not refused; an unknown kind refuses ($r / $r2 / $r3 / $r4)" || bad "release evidence FV8: got '$r / $r2 / $r3 / $r4' (want '4 SHIP_FALSE_VERIFIED / 4 SHIP_FALSE_VERIFIED / 0  / 4 SHIP_EVIDENCE_UNKNOWN')"
+r="$(ev_run "$T/ev8" --require-evidence false-verified)"; r2="$(ev_run "$T/ev8" --require-evidence nonsense)"
+[ "$r $r2" = "4 SHIP_EVIDENCE_UNKNOWN 4 SHIP_EVIDENCE_UNKNOWN" ] && ok "release evidence FV8: false-verified is no kind a list can name or leave out, and an unknown kind refuses" || bad "release evidence FV8: got '$r' '$r2'"
+# FV9: the one way round is the flag with its reason. The record kept on this machine says so (TM6: the notes never do); it needs --ship and a reason.
+fv9="$(cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$T/ev9" LOKI_RELEASE_EVIDENCE_REPO="$tr_repo" LOKI_TRUTH_DIR="$T/no-such-scores" LOKI_LEVER_DB="$T/no-such-db" LOKI_RELEASE_FV_CMD=false FV9="$fv_notes_s" bash -c 'source scripts/release.sh; parse_args --ship --notes "$FV9" --without-false-verified-set "the stub is broken" && ship_require_false_verified >&2 && ship_evidence_lines 9.9.9' 2> "$T/fv9.err")"
+fv9n=0; for a in "--ship --notes $fv_notes_s --without-false-verified-set" "patch --without-false-verified-set reason" "--ship --notes $fv_notes_s --without-false-verified-set --verbose"; do
+    # shellcheck disable=SC2086 # an argument list on purpose
+    (cd "$ROOT" && bash -c 'source scripts/release.sh; parse_args "$@"' _ $a >/dev/null 2>&1) || fv9n=$((fv9n + 1)); done
+grep -qF -- 'False VERIFIED set: NOT RUN, waived by --without-false-verified-set: the stub is broken' <<< "$fv9" && grep -qx 'exit=waived' "$T/ev9/false-verified/"*.txt && [ "$fv9n" = 3 ] \
+    && ok "release false-verified FV9: --without-false-verified-set skips the set, and the evidence record of the release carries its reason; without a reason or without --ship it is refused" || bad "release false-verified FV9: refused $fv9n of 3, record: $(tr '\n' ' ' <<< "$fv9" | cut -c1-300), $(tr '\n' ' ' < "$T/fv9.err" | cut -c1-300)"
 
 # EVIDENCE, the other kinds (GitHub issue 776): a full local suite record, a blind score, real runs in the lever.py userrun ledger.
 ev_rec() { mkdir -p "$1/$2"; printf 'commit=%s\ntime=%s\nexit=0\ndirty=%s\ntests=37\nset=S\ngaps=G\n' "$3" "$4" "$5" > "$1/$2/$4.txt"; }
@@ -225,10 +230,10 @@ ev_ledger() { # ev_ledger <db dir> <version> <rows>
 }
 ev_rec "$T/e1" suite "$tr_b" 2026-12-10T22:00:00Z no; ev_rec "$T/e1" false-verified "$tr_b" 2026-12-10T22:01:00Z no
 mkdir -p "$T/e1s"; tr_score "$T/e1s/a.json" "$tr_b" 2026-12-10T21:40:00Z "Truth meter (head score): Loki merge-ready 2/6."; ev_ledger "$T/e1db" 9.9.9 5
-r="$(EV_TRUTH="$T/e1s" EV_DB="$T/e1db" ev_run "$T/e1" --require-evidence suite,false-verified,score,real-run)"
+r="$(EV_TRUTH="$T/e1s" EV_DB="$T/e1db" ev_run "$T/e1" --require-evidence suite,score,real-run)"
 [ "$r" = "0 " ] && grep -qxF -- "- Full local suite: yes, 37 tests passed on ${tr_b:0:9} at 2026-12-10T22:00:00Z." "$T/ev.out" && grep -q -- '- False VERIFIED set: yes, ' "$T/ev.out" \
     && grep -qxF -- "- Blind score: yes, set S1, on ${tr_b:0:9} at 2026-12-10T21:40:00Z: Truth meter (head score): Loki merge-ready 2/6." "$T/ev.out" && grep -qxF -- '- Real runs: yes, 5 recorded for v9.9.9 (a version, not a commit).' "$T/ev.out" \
-    && ok "release evidence EV1: with a clean suite record, a false VERIFIED record, a score on the candidate and 5 real runs for the version, every kind reads yes with where, and requiring all four ships" || bad "release evidence EV1: got '$r': $(tr '\n' ' ' < "$T/ev.out" | cut -c1-600)"
+    && ok "release evidence EV1: with a clean suite record, a false VERIFIED record, a score on the candidate and 5 real runs for the version, every kind reads yes with where, and requiring the three of the list ships" || bad "release evidence EV1: got '$r': $(tr '\n' ' ' < "$T/ev.out" | cut -c1-600)"
 ev_rec "$T/e2" suite "$tr_b" 2026-12-10T22:00:00Z yes; ev_rec "$T/e2" suite "$tr_a" 2026-12-10T21:00:00Z no; ev_ledger "$T/e2db" 9.9.8 6
 mkdir -p "$T/e2s"; tr_score "$T/e2s/a.json" "$tr_a" 2026-12-10T21:40:00Z "Truth meter (old score): 1/6."
 r="$(EV_TRUTH="$T/e2s" EV_DB="$T/e2db" ev_run "$T/e2")"
@@ -288,7 +293,7 @@ ga5="$(cd "$ROOT" && bash -c 'source scripts/release.sh; SHIP=true; REQUIRE_EVID
 r="$(ga_run "$T/ga-none" "$T/ga-none-s" "$T/ga-none-db" --require-evidence none)"
 [ "$ga5rc" = 0 ] && [ -z "$ga5" ] && [ "$r" = "0 " ] && ! grep -qi 'went out before its' "$T/ga.out" \
     && ok "release gate GA5: 'none' requires nothing" || bad "release gate GA5: rc $ga5rc '$ga5', dry run '$r': $(tr '\n' ' ' < "$T/ga.out" | cut -c1-300)"
-awk '/^run_ship\(\)/{f=1} f && /ship_require_evidence "\$notes"/{v=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(v && b && v < b)}' "$ROOT/scripts/release.sh" && ok "release gate GA6: --ship runs the gate rows before its first write (the version bump)" || bad "release gate GA6: run_ship does not call ship_require_evidence before the bump"
+awk '/^run_ship\(\)/{f=1} f && /ship_require_evidence "\$new"/{v=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(v && b && v < b)}' "$ROOT/scripts/release.sh" && ok "release gate GA6: --ship runs the gate rows before its first write (the version bump)" || bad "release gate GA6: run_ship does not call ship_require_evidence before the bump"
 
 # NO TEST STATUS IN NOTES (scripts/release-notes.sh; founder, 2026-12-22). From 13.8.0 notes that say how the release was checked are refused;
 # sections already published keep their text. Planted faults (each seen red, then restored): the version floor dropped (NS5 reads refused);

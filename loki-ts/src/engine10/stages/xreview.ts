@@ -19,7 +19,8 @@ import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { capToSessionPin } from "../../runner/model_rank.ts";
 import { isClaudeModel, labelSessionModel, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel } from "../../util/claude_model.ts"; import { policyInForce } from "../../runner/router/policy.ts";
 import { cleanQuoted } from "../../util/redact.ts";
-import { backstopS, type RunContext, type Verdict } from "../types.ts";
+import { backstopS, type RunContext, type Verdict, type Wanted } from "../types.ts";
+import type { Verified } from "../../util/label_gate.ts";
 export type ReviewLevel = "pass" | "flag" | "block" | "not_run";
 /** E10 label trust (#717): the kind a reviewer gives each reason. Only DEFECT and UNMET hold the label; LIMIT (a coverage limit, something it could not check) and INFO (an observation that states no defect) are recorded as notes. A reason with no kind, or one this build does not know, holds (fail-safe). */
 export type ReviewKind = "DEFECT" | "UNMET" | "LIMIT" | "INFO" | "QUESTION";
@@ -58,12 +59,12 @@ export const modelReviewRan = (xr: CrossReview | null | undefined): xr is CrossR
 const COMPILED_PATHS: RegExp[] = [/(^|\/)__pycache__\//, /\.py[co]$/, /\.class$/, /\.(o|obj)$/];
 /** Deterministic hygiene check over paths ADDED by the run (so artifacts already tracked never count). `ignored` = the subset the repo's ignore rules ignore. No model call. */
 export const hygieneFindings = (paths: string[], ignored: ReadonlySet<string> = new Set()): string[] => paths.filter((f) => !f.startsWith(".loki/") && (COMPILED_PATHS.some((re) => re.test(f)) || ignored.has(f)));
-const RANK: Record<Verdict, number> = { FAILED: 0, SPEC_CONFLICT: 0, NOT_PROVEN: 1, ALREADY_SATISFIED: 2, VERIFIED: 2 };
+const RANK: Record<Exclude<Wanted, Verified>, number> = { FAILED: 0, SPEC_CONFLICT: 0, NOT_PROVEN: 1, ALREADY_SATISFIED: 2, VERIFIED: 2 };
 export { MAX_NOTES }; // closure.ts owns the number (a leaf: importing this file there is an import cycle through util/run_summary.ts that breaks hold_labels.ts at load); the review reads the same diff the acceptance check does (lineCheckDiff, LINE_CHECK_DIFF_MAX): cut at 60,000 characters it never saw the frontend half of a 99,370-character change and reported "no frontend component or page is in the diff" for a UI that was there
 /** The never-upgrade rule: returns the lower of the verdict and the review's ceiling. A review can only lower a verdict. */
 export function minVerdict(verdict: Verdict, review: CrossReview | null): Verdict {
-  const ceiling: Verdict = review?.level === "block" ? "NOT_PROVEN" : verdict;
-  return RANK[ceiling] < RANK[verdict] ? ceiling : verdict;
+  const word = verdict as Exclude<Wanted, Verified>, ceiling = review?.level === "block" ? "NOT_PROVEN" as const : word;
+  return RANK[ceiling] < RANK[word] ? "NOT_PROVEN" : verdict;
 }
 /** Exactly what review ran, for the receipt: a model verdict (fast-tier when pinned), the deterministic check alone, or none. */
 export const reviewRanWording = (xr: CrossReview | null | undefined): string => (modelReviewRan(xr) ? (xr.reviewer_model ? `reviewer (${xr.reviewer_model})` : "reviewer") + (xr.carried_from ? `, of this same change in run ${xr.carried_from}` : xr.reused ? ", read during the run" : "") : (xr as CrossReview | null | undefined)?.reviewed_by === "deterministic" ? "deterministic check" : "none"); // the guard's false branch narrows xr to never, so the cast restores the real type
@@ -435,7 +436,7 @@ export const reviewLead = (agentPrompt?: string, env: NodeJS.ProcessEnv = proces
  *  first review now runs beside the prover for minutes, and a cancel then would leave its reviewer running with no parent. Never throws. */
 const LIVE_REVIEWS = new Set<AbortController>();
 export function cancelReviews(): void { for (const c of [...LIVE_REVIEWS]) { try { c.abort(); } catch { /* best effort */ } LIVE_REVIEWS.delete(c); } }
-export async function crossReview(ctx: RunContext, verdict: Verdict, head: string, signal?: AbortSignal, early = false, follow?: { from: string; earlier: string[]; n?: number; answers?: ReadonlyMap<number, string> }, costTag = ""): Promise<CrossReview | null> {
+export async function crossReview(ctx: RunContext, verdict: Wanted, head: string, signal?: AbortSignal, early = false, follow?: { from: string; earlier: string[]; n?: number; answers?: ReadonlyMap<number, string> }, costTag = ""): Promise<CrossReview | null> {
   // early: no risk record exists yet (verify writes it), so the reviewer is the configured one, else the run's own CLI; `head` is a tree of the uncommitted change
   const agent = configuredReviewer(ctx.repoDir), picked = pickReviewer(ctx, agent), earlyP = early && !picked.p && ctx.provider === "claude" && !isOff(process.env["LOKI_REVIEW_PROVIDER"]) ? (ctx.provider as ReviewProvider) : null;
   const p = picked.p ?? earlyP, dflt = picked.p ? picked.dflt : earlyP !== null; if (!p) return null; // a configured reviewer/council agent turns the default review on

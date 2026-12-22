@@ -469,7 +469,7 @@ step install "$W/agent" LOKI_VERSION=${PIN_V}
 # The workflow never sets LOKI_SPLIT_ONE_PR, so under --no-pr the slices are not combined (the engine's run is the same
 # as a plain `loki owner/repo#N --no-pr`): no branch, no pull request, and the comment lists the slices.
 world large "Implement Advanced Search and Filtering with Full-Text Search Support" "$EPIC_BODY"
-SPLIT='{"slices":[{"id":"s1","title":"search backend","acceptance":["full-text search returns ranked rows"],"depends_on":[],"files":["calc.ts"]},{"id":"s2","title":"search UI","acceptance":["the search box shows ranked results"],"depends_on":["s1"],"files":["calc.ts"]}]}'
+SPLIT='{"slices":[{"id":"s1","title":"search backend","acceptance":["slice_s1() returns \"s1\""],"depends_on":[],"files":["calc.ts"]},{"id":"s2","title":"search UI","acceptance":["slice_s2() returns \"s2\""],"depends_on":["s1"],"files":["calc.ts"]}]}'
 agent_job E2E_STUB_MODE=slice E2E_STUB_SPLIT="$SPLIT" LOKI_ISSUE_WHOLE_FIRST=0  # this leg tests the split path; a large issue runs whole by default since 11.143.0
 grep -E '^(#7 split|Outcome:|Combined:|Cost:)' "$W/run.out" | sed 's/^/    large: /'
 P="$W/runner-a/loki-out"
@@ -482,7 +482,7 @@ echo "    large: loki rc $(cat "$P/rc" 2>/dev/null); result $(cat "$P/result.jso
 publish_job 700
 C="$(comment)"
 printf '%s\n' "$C" | sed 's/^/    large comment: /'
-# Each slice is VERIFIED: on the work road (the suites' default since 11.231.0) the stub's proof script shows slice_<id>() fails without the change.
+# Each slice is VERIFIED: its acceptance line names slice_<id>() and what it returns, and the stub's proof script fails without the change on that value.
 WANT="$(printf '%s\n' '<!-- loki-status -->' '### Loki: split into 2 slices, no pull request' '' \
   "The issue was large, so Loki ran it as 2 slices (s1 VERIFIED, s2 VERIFIED). This workflow does not combine slices into one change, so no single pull request was opened and the slices' changes were not published. The run log names each slice and its result." \
   'Cost: not reported by this workflow for a split issue (the run log has the Cost line).' 'Run log: https://github.com/acme/calc/actions/runs/700' '' 'To run again, remove the `loki` label and add it back.')"

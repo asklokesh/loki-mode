@@ -73,9 +73,11 @@ GATES:
     spec_drift         the spec against its lock (loki spec lock)
 
 VERDICT:
-    VERIFIED   no finding, a change that is not empty, every gate conclusive
-    CONCERNS   findings under the blocking severity, or a gate that applied and
-               could not finish
+    VERIFIED   no finding, a change that is not empty, every gate conclusive, and a
+               test that fails on the code before the change and passes on it
+    CONCERNS   findings under the blocking severity, a gate that applied and
+               could not finish, or no test that shows the change (the line
+               "Shown by" says why)
     BLOCKED    a finding at or above the blocking severity
 
     A gate that does not apply is skipped and changes nothing. Only commits count:

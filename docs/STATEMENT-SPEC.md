@@ -136,6 +136,7 @@ receipts sealed by Loki 13.0 or later.
 | `failure_classes` | Optional. Failing tests sorted into `introduced`, `pre_existing` and `unknown`. |
 | `could_not_run` | Optional. Checks that could not run on either commit and did not hold the label. |
 | `own_proof` | Optional. The proof script run again with the change taken out: how many steps failed without it. |
+| `proof` | Optional. The record the label rests on: every check that was run both without the change and with it (`candidates`: who wrote it, how it ended on each side, the statement that failed, the names it rests on), whether one of them stands (`stands`, `by`) and `why`. A label built from other receipts lists their records under `children`. A reader judges the checks again and never takes `stands` as said. |
 | `mutation_proof` | Optional. Whether a test fails without the change, in words. |
 | `mutation_outcome` | Optional. The same as one word: `yes`, `no` or `inconclusive`. |
 | `mutation_before` | Optional. What those tests printed without the change. |

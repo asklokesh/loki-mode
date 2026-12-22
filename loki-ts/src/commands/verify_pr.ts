@@ -25,7 +25,8 @@ import { failureClassOf, failureLines } from "../util/check_result.ts";
 import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween } from "../features/runner_config.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { stubLanguage, stubsFor } from "../util/base_stubs.ts";
-import { addedByPr, type BaseFailure, baseFailures, type ChangeAuthors, type CheckSource, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence, type TextVersion, usableLines } from "../contrib/verify_pr_f2p.ts";
+import { type Candidate, label, notCounted, partsOf, type ProofBlock, proofBlock, readProof, type Verified, whyNot } from "../util/label_gate.ts";
+import { addedByPr, type BaseFailure, baseFailures, type ChangeAuthors, type CheckSource, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, taskChecks, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence, type TextVersion, usableLines } from "../contrib/verify_pr_f2p.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
@@ -154,7 +155,9 @@ export interface LabelV2Reading {
 export interface VerifyPrResult {
   label_v2?: LabelV2Reading;
   /** VERIFIED: a check from a trusted linked issue failed on base and passed on head, with tests the pull request did not write or change. TESTED: no such check, and the pull request's own tests failed on base and passed on head (not independent proof). */
-  verdict: "VERIFIED" | "TESTED" | "NOT PROVEN";
+  verdict: Verified | "TESTED" | "NOT PROVEN";
+  /** The last rule's record (util/label_gate.ts), one part per check of the issue. Whoever reads a stored result judges it again. */
+  proof?: ProofBlock;
   reasons: string[];
   pr: PrRef;
   base: string | null;
@@ -1380,7 +1383,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     if (suites) return read(least === "NOT PROVEN" ? "NOT PROVEN" : "TESTED", shown, [suites.reasons.at(-1) ?? "a package suite does not hold"]);
     const intended = intendedChange(prep);
     if (intended) return read(least === "NOT PROVEN" ? "NOT PROVEN" : "TESTED", shown, [intended]);
-    return read("VERIFIED", shown, [...flaky, `${shown.length} test(s) the base commit already has fail there ${BASE_ROUTE_RUNS} times and pass on the pull request ${BASE_ROUTE_RUNS} times: ${few(shown.map(testCode))}`]);
+    return read(label("VERIFIED", shown.map((id): Candidate => ({ id, reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null })), "NOT PROVEN"), shown, [...flaky, `${shown.length} test(s) the base commit already has fail there ${BASE_ROUTE_RUNS} times and pass on the pull request ${BASE_ROUTE_RUNS} times: ${few(shown.map(testCode))}`]);
   };
 
   if (why !== null) return ownTestsPath(`no trusted issue check: ${why}`);
@@ -1412,6 +1415,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   if (tests.length > 0) res.notes.push(`the linked issue's check ran on the pull request with the test-side files it changes set back to the base commit: ${few(tests)}`);
   if (depFiles.length > 0) res.notes.push(`the linked issue's check ran on the pull request with the base commit's dependencies and package manifests, because the pull request changes ${few(depFiles)}`);
   if (old.length > 0) res.notes.push(`the pull request's branch is behind its base commit, so the linked issue's check took the base commit's version of ${few(old)}`);
+  const proofs: ProofBlock[] = [];
   for (const c of res.checks) {
     const cmd = reported.get(c)!, base = timed("base_s", () => deps.sandbox(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => deps.sandbox(checkHead, cmd, { image: prep.image, deps: prep.base }));
     const lh = loadHit(booted.has(c), head, kept);
@@ -1419,7 +1423,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     const red = base.status === "COMPLETED" && base.exit_code !== 0 && head.status === "COMPLETED" && head.exit_code === 0;
     const stub = red && usesNewNames(head, checkHead) ? stubRun(cmd, co.baseDir, prep.base, prep.image) : null;
     const o = judgeF2p(c, base, head, added, stub);
-    if (red) noteFailures(baseFailures(base, head, stub, added));
+    const rows = red ? baseFailures(base, head, stub, added) : [], shown = proofBlock(taskChecks(c, rows));
+    noteFailures(rows.map((f, k) => ({ ...f, counted: whyNot(shown.candidates[k]!) === "" })));
     if (!o.ok && o.onlyNew) return ownTestsPath(`no independent check: ${o.reason}`, true);
     if (!o.ok && !o.blocked && base.status === "COMPLETED" && base.exit_code !== 0 && reverted.length > 0) {
       // Does it pass with the pull request's own files and dependencies? Then it is the pull request's proof; if not, the trusted check failed.
@@ -1431,6 +1436,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing check is not proof: ${c}`);
     const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));
     if (ran.length > 0) return ownTestsPath(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
+    if (!shown.stands) return ownTestsPath(`no independent check: ${shown.why}`, true);
+    proofs.push(shown);
   }
   const sr = runSuites(prep) ?? mergeCheck(prep, res.checks.flatMap((c) => { const rc = reportedCheck(c); return "reason" in rc ? [] : [rc.cmd]; }), ours(reverted));
   if (sr) return sr;
@@ -1440,7 +1447,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     res.limit = meta.sideBase === null ? "the branch the pull request targets could not be read, so it is not known to be the default branch" : `the pull request targets ${meta.sideBase}, not the default branch`;
     res.notes.push(`${res.limit}: the tests on the branch it targets count as the base commit's, so check who put them there; the "Loki verify" check is neutral, because the pull request could be pointed at another branch later without a new commit`);
   }
-  return { ...res, verdict: "VERIFIED" };
+  return { ...res, verdict: label("VERIFIED", { children: proofs }, "NOT PROVEN"), proof: proofBlock({ children: proofs }) };
 }
 
 export const EXPLAIN_MAX_LINES = 60;
@@ -1519,7 +1526,8 @@ export function readResultFile(text: string): VerifyPrResult | null {
   const durations = j["durations"] && typeof j["durations"] === "object" ? Object.fromEntries(Object.entries(j["durations"] as object).filter(([, v]) => typeof v === "number")) : undefined;
   const firstError = typeof j["firstError"] === "string" ? cleanLine(j["firstError"]) : "", firstErrorTest = firstError && typeof j["firstErrorTest"] === "string" ? testName(j["firstErrorTest"]) : "";
   const nameOr = (v: unknown): string => (firstError && typeof v === "string" && /^[\w@./+-]{1,200}$/.test(v) ? v : ""), notInstalled = nameOr(j["notInstalled"]), removedName = nameOr(j["removedName"]);
-  return { verdict: j["verdict"] as VerifyPrResult["verdict"], reasons: strs(j["reasons"]), pr: { repo: pr.repo, number: pr.number as number, ...(pr.host === undefined || pr.host === GITHUB ? {} : { host: pr.host as string }) }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
+  const proof = readProof(j), verdict = label(j["verdict"] as "VERIFIED" | "TESTED" | "NOT PROVEN", partsOf([j]), "NOT PROVEN");
+  return { verdict, ...(proof ? { proof } : {}), reasons: verdict === j["verdict"] ? strs(j["reasons"]) : [`the result says VERIFIED, and ${notCounted(j) ?? "it is not counted"}`], pr: { repo: pr.repo, number: pr.number as number, ...(pr.host === undefined || pr.host === GITHUB ? {} : { host: pr.host as string }) }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
     blocked: j["blocked"] === true, noProof: j["noProof"] === true, ...(j["failed"] === true ? { failed: true as const } : {}), ...(j["suiteUnjudged"] === true ? { suiteUnjudged: true as const } : {}), ...(j["onlyNew"] === true ? { onlyNew: true as const } : {}), ...(firstError ? { firstError } : {}), ...(firstErrorTest ? { firstErrorTest } : {}), ...(notInstalled ? { notInstalled } : {}), ...(removedName ? { removedName } : {}), issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
     suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined,
     suggestedTest: (() => { const t = j["suggestedTest"] as { path?: unknown; content?: unknown } | undefined; return t && typeof t.path === "string" && typeof t.content === "string" && PASTE_PATH.test(t.path) && Buffer.byteLength(t.content) <= FENCE_FILE_BYTES ? { path: t.path, content: t.content } : undefined; })(), image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };

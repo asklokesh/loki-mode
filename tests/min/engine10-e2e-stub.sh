@@ -1161,7 +1161,7 @@ print(len(pr), bool(pr and pr[0]["data"].get("draft")), sum(e.get("type") == "de
 PY
 }
 
-run_pr block none LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=BLOCK LOKI_E10_ONE_ROAD=0 # L003 is the plain road's count: the work road adds a review during the build
+run_pr block none LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=BLOCK LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update # the change brings its own test, the check that can show it on this road; L003 is the plain road's count: the work road adds a review during the build
 f="$(pr_facts)"; set -- $f
 [ "$1" = 1 ] && [ "$3" = 1 ] && ok "medium PR run: PR opened and deep verify ran" || { bad "medium PR run facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$5" = 0 ] && ok "no result-cost file or event carries a -council iteration" || bad "council iteration found after the run ($5)"
@@ -1179,7 +1179,7 @@ run_pr highrev none LOKI_RISK_TIER=high E2E_STUB_REVIEW=FLAG LOKI_PR_DRAFT=1
 grep -q 'cross-review flag (claude): stub reviewer concern' "$RUNDIR/receipt.json" && ok "high-risk default-model run: the cross-review ran (no --model label passed to the CLI)" || bad "high-risk default-model run: cross-review did not run (reviewer got the provider-default label as --model?)"
 grep -q 'cross-review not run: claude exited' "$RUNDIR/receipt.json" && bad "high-risk run: reviewer exited non-zero" || ok "high-risk run: reviewer exit clean"
 
-run_pr flag none LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG LOKI_PR_DRAFT=1 LOKI_E10_ONE_ROAD=0
+run_pr flag none LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG LOKI_PR_DRAFT=1 LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update
 f="$(pr_facts)"; set -- $f
 [ "$4" = 1 ] && [ "$5" = 0 ] && ok "FLAG run: one review session, no council" || bad "FLAG run facts: $f"
 grep -q 'cross-review flag (claude): stub reviewer concern' "$RUNDIR/receipt.json" && ok "reviewer FLAG finding lands on the receipt as NOT PROVEN" || bad "FLAG finding missing from the receipt"
@@ -1515,7 +1515,7 @@ console.log([j(n("issue", 6, null, env, true)) === j([pr.NO_INDEPENDENT_PROOF_NO
 # G5 SKIP-NOTE end to end (oc63960): a full suite red only on base ids must seal without the "fix round skipped" note holding it; the same run with one
 # new failing id in that suite is held by it. Plant G5-10: util/check_result.ts suiteSkipHolds always false: the new-id run seals without the note.
 snote() { python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("verdict"), any(str(n).startswith("fix round skipped: only full-suite failures remained") for n in r.get("not_proven", [])))' "$RUNDIR/receipt.json" 2>/dev/null || echo no-receipt; }
-run_pr stable stable LOKI_PR_DRAFT=1 LOKI_E10_ONE_ROAD=0
+run_pr stable stable LOKI_PR_DRAFT=1 LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update
 f="$(pr_facts)"; set -- $f
 [ "$8" = success ] && ok "deep full suite red only on base-red ids: status success" || bad "base-red full suite gave status $8 ($f)"
 grep -q '"base_red": true' "$RUNDIR/receipt-addendum-1.json" && ok "addendum marks the base-red suite" || bad "addendum lacks base_red"
@@ -3153,7 +3153,7 @@ rung = "%s:%s:%s" % (rg.get("level"), ";".join(sorted(set(n.get("reason", "") fo
 print("%s|%s|%d|%s|%s|%s" % (st.get("task_source", "none"), st.get("issue_ref"), gh, issue, outcome, rung))' "$d"
 }
 W1="$(o765_words ref start --brief 'acme/x#5')"; W2="$(o765_words fix start --brief 'fix #12')"; W3="$(o765_words typed start 'fix #12')"
-[ "$W1" = "text|None|0|words|VERIFIED|0:no pull request was asked for:quiet" ] && [ "$W2" = "text|None|0|words|VERIFIED|0:no pull request was asked for:quiet" ] && ok "#765 words: --brief \"acme/x#5\" and --brief \"fix #12\" run as text in the engine too (no issue fetched) and end VERIFIED on the stub, with no push probe (rungs L0, no pull request was asked for, nothing printed)" || bad "#765 words: --brief runs gave '$W1' and '$W2'"
+[ "$W1" = "text|None|0|words|NOT|0:no pull request was asked for:quiet" ] && [ "$W2" = "text|None|0|words|NOT|0:no pull request was asked for:quiet" ] && ok "#765 words: --brief \"acme/x#5\" and --brief \"fix #12\" run as text in the engine too (no issue fetched) and end NOT PROVEN on the stub, whose change adds a function neither text names, with no push probe (rungs L0, no pull request was asked for, nothing printed)" || bad "#765 words: --brief runs gave '$W1' and '$W2'"
 case "$W3" in *"|"[1-9]*"|issue|"*) ok "#765 words: a typed \"fix #12\" is still read as an issue of the checkout (read as acme/x#12, gh asked for it: $W3)" ;; *) bad "#765 words: the typed fix #12 gave '$W3'" ;; esac
 # ---- end #765 OUTPUT ----
 
@@ -3334,6 +3334,8 @@ printf '%s\n\n## Problem\n\n%s\n' "$RW_HEAD" "$RW_PROBLEM" > "$RWD/prose.md"
 printf '# Calculator product\n\n%s\n\n## Requirements\n\n- a multiply function\n- a divide function\n- a subtract function\n- a power function\n\n## Acceptance criteria\n\n- [ ] multiply works\n- [ ] divide works\n- [ ] subtract works\n- [ ] power works\n' "$RW_PROBLEM" > "$RWD/spec.md"
 python3 -I -c 'import json, sys; json.dump({"title": "Add a multiply(a, b) function to calc.ts", "body": "## Problem\n\n" + sys.argv[2] + "\n\n## Acceptance criteria\n\n- multiply(2, 3) returns 6\n- multiply(-2, 3) returns -6\n"}, open(sys.argv[1], "w"))' "$RWD/issue.json" "$RW_PROBLEM"
 printf 'MET 1: the diff adds multiply to calc.ts\nMET 2: the diff adds multiply to calc.ts\n' > "$RWD/met.txt"
+# FN_M1, FN_M2: checks of what multiply() gives. A run held by the last rule makes no review session at the seal, so a leg that reads the seal's own review proves its change with these.
+FN_M1="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(2, 3) !== 6) process.exit(1);'"; FN_M2="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(-2, 3) !== -6) process.exit(1);'"
 rw_proof() { # rw_proof <check for item 1> <check for item 2 or -> [second check for item 2]: the session's proof script for the next run; rw_proof - removes it
     rm -f "$RWD/cfg/proof.sh" "$RWD/cfg/shrink" "$RWD/cfg/turnedit"; [ "$1" = "-" ] && return 0
     { printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\n' "$1"; [ "${2:--}" = "-" ] || printf 'loki_cmd 2 "item two" %s\n' "$2"; [ -z "${3:-}" ] || printf 'loki_cmd 2 "item two, second check" %s\n' "$3"; } > "$RWD/cfg/proof.sh"
@@ -3448,22 +3450,19 @@ case "$E1H" in "receipt=0 md=0 events=0 cache=0 without=start failure") ok "E1 h
 # FN-STEPS (#714) on the stub run: the same two bun checks once written as direct loki_cmd steps and once moved into functions of the proof script. Both runs have an
 # own proof on the receipt, with the same label, acceptance facts and own-proof outcomes: a wrapped step counts exactly as the direct one. (With
 # LOKI_E10_FN_STEPS=0 the wrapped run has no counted step, so no own proof: that is the 11.197.0 reading the leg guards against.) Without the change bun prints
-# "SyntaxError: Export named 'multiply' not found" above its last three lines. The task asks for multiply, so that is not a hidden start failure (#742, which
-# takes out only a symbol the change invented and the task does not name): both steps count as on 11.245.0, and the receipt has no hidden_start and no line
-# for it (scope-and-fix FN18 and FN23 pin the invented case).
-FN_M1="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(2, 3) !== 6) process.exit(1);'"; FN_M2="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(-2, 3) !== -6) process.exit(1);'"
+# "SyntaxError: Export named 'multiply' not found" above its last three lines. The task asks for multiply, so both steps count (scope-and-fix FN18 and FN23 pin
+# the name the change made up).
 fn_own() { python3 -I -c 'import json, os, sys
 try: r = json.load(open(os.path.join(sys.argv[1], "receipt.json")))
 except Exception: print("no receipt"); sys.exit(0)
 o = r.get("own_proof")
-hs = sum(1 for x in r.get("not_proven", []) if "step(s) of the own proof failed without the change only where a symbol the change invented is missing" in x and "not counted as proof" in x)
-print("own=none" if not o else "own=%s steps=%d without=%s hidden_start=%s hidden_line=%d" % (o.get("ok"), len(o.get("steps") or []), ",".join(str(x.get("outcome")) for x in (o.get("without_checks") or [])), o.get("hidden_start", 0), hs))' "$RWRUN"; }
+print("own=none" if not o else "own=%s steps=%d without=%s" % (o.get("ok"), len(o.get("steps") or []), ",".join(str(x.get("outcome")) for x in (o.get("without_checks") or []))))' "$RWRUN"; }
 printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\nloki_cmd 2 "item two" %s\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
 rw_engine fndirect "$RWD/list.md"; FN_D="$(rw_facts) $(fn_own)"
 printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nm1() { %s; }\nm2() { %s; }\nloki_cmd 1 "item one" m1\nloki_cmd 2 "item two" m2\n' "$FN_M1" "$FN_M2" > "$RWD/cfg/proof.sh"
 rw_engine fnwrapped "$RWD/list.md"; FN_W="$(rw_facts) $(fn_own)"
 rm -f "$RWD/cfg/proof.sh"
-case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *" own=True steps=2 "*" hidden_start=0 hidden_line=0") ;; *) bad "HIDDEN-START stub run: the direct leg's own proof drops a step whose missing symbol the task names, or the receipt carries a hidden_start line ($FN_D)" ;; esac
+case "$FN_D" in *" own=none"*|"no "*) bad "FN-STEPS stub run: the direct leg has no own proof ($FN_D)" ;; *" own=True steps=2 "*) ;; *) bad "FN-STEPS stub run: the direct leg's own proof drops a step whose missing symbol the task names ($FN_D)" ;; esac
 case "$FN_D" in *" own=none"*|"no "*) ;; *) [ "$FN_W" = "$FN_D" ] && ok "FN-STEPS stub run: checks moved into functions of the proof script give the direct steps' label, facts and own proof ($FN_W)" || bad "FN-STEPS stub run: wrapped '$FN_W', direct '$FN_D'" ;; esac
 # COST-REPORT unit: reviewUsd reads the reviewer's own result-cost file onto its review.early event; no figure, no file, no cost id or an unreadable file
 # gives no usd key (never 0). Plant: return { usd: 0 } on a miss (the "none" cases go red).
@@ -3489,7 +3488,7 @@ RFPY
 # REVIEW-CLOSES stub-run leg (written, not run by its author; the lead runs it after the bundle is rebuilt on the merged tree). The stub reviewer gives one verdict on every call (no block-then-pass
 # sequence), so with BLOCK the first review is handed back once (LOKI_E10_REVIEW_FOLLOW_MAX, default 1) and the fix is read once: exactly two review.early events, with follow 0, 1, and no line check
 # before the second of them (REVIEW-HOLDS: findings of the follow-up are not handed back). The stub also changes the tree in the -rv self review turn, so a third read, the closing one (closing true, follow 2), follows by rule 1(b). Needs a stub that changes the tree in the -pf hand-back session; if it does not, the second review.early never appears and this leg reads fewer than three.
-rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'; : > "$RWD/cfg/turnedit"
+rw_proof "$FN_M1" "$FN_M2"; : > "$RWD/cfg/turnedit"
 rw_engine reviewcloses "$RWD/list.md" LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=BLOCK LOKI_E10_SEAL_REVIEW_REUSE=0 # SEAL-REUSE off: this leg pins the seal that runs its own review and line check (the reuse legs follow the REVIEW-HOLDS legs)
 RCS="$(python3 -I - "$RWRUN" <<'RCPY'
 import json, os, sys
@@ -3505,7 +3504,7 @@ RCPRE="${RWSTAGES%%linecheck*}"
 [ "$RCS" = "early=3 follow=0,1,2 closing=2" ] && [ "$(grep -o review <<< "$RCPRE" | wc -l | tr -d ' ')" = 4 ] && ok "REVIEW-CLOSES stub run: three review.early (the first, follow 1 the bound, then the closing read of the -rv self review turn the stub changes the tree in, #698 rule 1b), and no loop line check (the seal's own review is the fourth review before the first line check)" || bad "REVIEW-CLOSES stub run gave: $RCS (sessions '$RWSTAGES')"
 # REVIEW-HOLDS stub-run leg (written, not run by its author; the lead runs it after the bundle is rebuilt on the merged tree). (a) The reviewer flags with two findings (the stub concern and a second
 # line) and every follow-up says `STILL OPEN: 2`: two review.early events (follow absent, then 1), exactly one -pf hand-back session, no loop line check (three reviews before the first line check: two in the loop and the seal's own), a NOT PROVEN receipt held by "review open".
-rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'; : > "$RWD/cfg/turnedit"
+rw_proof "$FN_M1" "$FN_M2"; : > "$RWD/cfg/turnedit"
 rw_engine reviewholds "$RWD/list.md" LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG "E2E_STUB_REVIEW_EXTRA=STILL OPEN: 2"
 RHS="$(python3 -I - "$RWRUN" <<'RHPY'
 import json, os, sys
@@ -3560,9 +3559,9 @@ rw_engine guard "$RWD/list.md"; RWF="$(rw_facts)"
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=met,unmet own=1 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
     && ok "RW-02 guard: a session that cuts its copy of the acceptance lines to one and proves only that one still faces both lines and is not VERIFIED" || bad "RW-02 guard gave: $RWF"
 rw_proof 'grep -q "export function multiply" calc.ts' -
-rw_engine prose "$RWD/prose.md" LOKI_E10_ONE_ROAD=0; RWF="$(rw_facts)" # RELEASE B2: prose takes the work road by default; the plain road is now the opt-out
-[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" && [ "$RWSTAGES" = "implement implement " ] \
-    && ok "RW-02 prose, LOKI_E10_ONE_ROAD=0: a text task with no list on the opt-out stays on the plain road: no lines, no proof brief, no plan, cap unchanged, the two sessions it had ($RWSTAGES)" || bad "RW-02 prose gave: $RWF; sessions '$RWSTAGES'"
+rw_engine prose "$RWD/prose.md" LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)" # RELEASE B2: prose takes the work road by default; the plain road is now the opt-out
+[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" && [ "$RWSTAGES" = "implement " ] \
+    && ok "RW-02 prose, LOKI_E10_ONE_ROAD=0: a text task with no list on the opt-out stays on the plain road: no lines, no proof brief, no plan, cap unchanged, one session ($RWSTAGES)" || bad "RW-02 prose gave: $RWF; sessions '$RWSTAGES'"
 rw_engine prose-all "$RWD/prose.md" LOKI_E10_ONE_ROAD=all; RWF="$(rw_facts)"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22. R2-5: the proof script only reads calc.ts (a change to code), so the run reads NOT PROVEN.
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=0 receipt=met own=1 reruns=yes noscript=no plan=skipped src=title cap=2400" ] && ! grep -q plan <<< "$RWSTAGES" \
@@ -3572,16 +3571,16 @@ rw_engine prose-all-off "$RWD/prose.md" LOKI_E10_ONE_ROAD=all LOKI_E10_TITLE_ACC
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=0 receipt=none own=0 reruns=yes noscript=no plan=skipped src=None cap=2400" ] \
     && ok "RW-02 prose, =all: LOKI_E10_TITLE_ACCEPTANCE=0 gives no stand-in line" || bad "RW-02 prose (=all, stand-in off) gave: $RWF"
 rw_proof -
-rw_engine prose-all-noscript "$RWD/prose.md" LOKI_E10_ONE_ROAD=all; RWF="$(rw_facts)"
+rw_engine prose-all-noscript "$RWD/prose.md" LOKI_E10_ONE_ROAD=all E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"
 [ "$RWF" = "VERIFIED road=work source=text lines=0 receipt=met own=0 reruns=no noscript=no plan=skipped src=title cap=2400" ] \
     && ok "RW-02 prose, =all, no proof script: a stand-in line never holds the label; the run keeps the label its checks gave it" || bad "RW-02 prose (=all, no script) gave: $RWF"
 rw_proof -
-rw_engine short "add a multiply(a, b) function to calc.ts" LOKI_E10_ONE_ROAD=0; RWF="$(rw_facts)" # RELEASE B2: as prose above
+rw_engine short "add a multiply(a, b) function to calc.ts" LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)" # RELEASE B2: as prose above
 [ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" \
     && ok "RW-02 short, LOKI_E10_ONE_ROAD=0: a task under the small bar on the opt-out keeps the fast road: no lines, no proof brief, no plan, cap unchanged, VERIFIED as before" || bad "RW-02 short gave: $RWF"
 rw_engine spec "$RWD/spec.md"; RWF="$(rw_facts)"
 case "$RWF" in "NOT_PROVEN road=work source=text lines=8 "*" noscript=yes plan=ran src=issue cap=2400") grep -q 'loki-proof.sh' "$RWP.implement0" && ok "RW-02 spec (RELEASE A): a file that sizes large by structure takes the work road: its 8 lines are read, the plan session runs, the proof brief is sent, the issue cap applies, and with no proof script it is not VERIFIED" || bad "RW-02 spec: the implement brief lacks the proof instructions" ;; *) bad "RW-02 spec gave: $RWF" ;; esac
-rw_engine off "$RWD/list.md" LOKI_E10_ONE_ROAD=0; RWF="$(rw_facts)"
+rw_engine off "$RWD/list.md" LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"
 [ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ok "RW-02 off: LOKI_E10_ONE_ROAD=0 keeps a text task on the plain road" || bad "RW-02 off gave: $RWF"
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 rw_engine json-file "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue.json" LOKI_E10_THIN_WRAP=0; RWF="$(rw_facts)" # THIN-WRAP: this leg pins the 11.185.0 issue route (its stub writes the proof in the author session)
@@ -3602,12 +3601,12 @@ rw_engine json-prose "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json"
 [ "$RWF" = "NOT_PROVEN road=issue source=issue lines=0 receipt=met own=1 reruns=yes noscript=no plan=skipped src=title cap=2400" ] && ! grep -q plan <<< "$RWSTAGES" \
     && ok "RW-02 issue json, prose: an issue file with no list has its title as the one line, with no plan session added, and Loki's own passing check is counted for it (NOT_PROVEN: the script only reads calc.ts)" || bad "RW-02 issue json (prose) gave: $RWF"
 rw_proof -
-rw_engine json-prose-noscript "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json"; RWF="$(rw_facts)"; RWS_ON="$RWSTAGES"
-rw_engine json-prose-off "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json" LOKI_E10_TITLE_ACCEPTANCE=0; RWF0="$(rw_facts)"; RWS_OFF="$RWSTAGES"
+rw_engine json-prose-noscript "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json" E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"; RWS_ON="$RWSTAGES"
+rw_engine json-prose-off "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json" LOKI_E10_TITLE_ACCEPTANCE=0 E2E_STUB_TEST_EDIT=update; RWF0="$(rw_facts)"; RWS_OFF="$RWSTAGES"
 [ "$RWF" = "VERIFIED road=issue source=issue lines=0 receipt=met own=0 reruns=no noscript=no plan=skipped src=title cap=2400" ] && [ "$RWF0" = "VERIFIED road=issue source=issue lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=2400" ] \
-    && [ "$RWS_ON" = "implement implement implement linecheck " ] && [ "$RWS_OFF" = "implement implement implement " ] \
+    && [ "$RWS_ON" = "implement implement linecheck " ] && [ "$RWS_OFF" = "implement implement " ] \
     && ok "RW-02 issue json, prose, no proof script: the stand-in line is read by the acceptance check and never holds the label; it adds one check call to the run ($RWS_ON against $RWS_OFF)" || bad "RW-02 issue json (prose, no script) gave: on '$RWF' [$RWS_ON] off '$RWF0' [$RWS_OFF]"
-rw_engine prove-off "$RWD/list.md" LOKI_E10_PROVE_BY_RUNNING=0; RWF="$(rw_facts)"
+rw_engine prove-off "$RWD/list.md" LOKI_E10_PROVE_BY_RUNNING=0 E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"
 [ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" \
     && ok "RW-02 prove-by-running off: a run that is never asked for a proof script is not on the road, gets no lines and is not held for leaving none" || bad "RW-02 prove-by-running off gave: $RWF"
 # resume: a road run cut by a usage limit in implement, then started again, is still on the road in the resumed worker (lines counted, cap rule, VERIFIED on
@@ -3862,7 +3861,7 @@ TWSPY
 }
 # Leg 14, default: the first reviewer call overlaps the prover (it starts before the prover ends and ends after the prover starts), one early read, review.early after proof.rerun round 1 with beside true, one cost id; the label and
 # the receipt's review fields equal the knob-off run's (leg 15). Leg 18 rides on it: one verify.steps event whose laps sum to verify's duration_s.
-tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'; : > "$TWD/cfg/timing"
+tw_cfg; tw_script proof.sh "$FN_M1" "$FN_M2"; : > "$TWD/cfg/timing"
 tw_engine beside LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=PASS; TWS14="$(tw_speed)"; TWF14="$(tw_facts)"
 tw_engine beside-off LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=PASS LOKI_E10_REVIEW_BESIDE_PROOF=0; TWS15="$(tw_speed)"; TWF15="$(tw_facts)"
 case "$TWS14" in *" beside=true order=rerun-first overlap=beside "*" discarded=0 early_ids=claude-early vsteps=1 vsum=ok vdata=yes "*)
@@ -5152,7 +5151,7 @@ const q = d.items.filter((i) => i.kind === "review question");
 console.log([q.length, q.map((i) => i.class).join(","), q.every((i) => i.todo === h.QUESTION_TODO), d.items.some((i) => /QUESTION: /.test(i.raw) && /run loki start on this task again to finish it/i.test(i.todo))].join(" "));' "$TWRUN" 2>&1); }
 CV_ASK='multiply(-2, 3) returns -6'
 cv_cfg() { # cv_cfg <fix reply or -> <follow reply or ->: the first read hands back an UNMET on line 2; the seal read files the same UNMET again
-    tw_cfg; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
+    tw_cfg; tw_script proof.sh "$FN_M1" "$FN_M2"
     printf 'VERDICT: FLAG\n- UNMET: %s. The change has no guard for negative input, which the issue note asks for\n' "$CV_ASK" > "$TWD/cfg/review_first"
     [ "$1" != - ] && printf '%s\n' "$1" > "$TWD/cfg/fix_reply"
     [ "$2" != - ] && printf '%s\n' "$2" > "$TWD/cfg/review_follow"
@@ -5295,7 +5294,7 @@ dr_run wrong E2E_STUB_MODE=wrong; DRF="$(rw_facts)"
 case "$DRF" in VERIFIED*|ALREADY_SATISFIED*) bad "DR-2 default road: a wrong multiply() with the same proof script reads $DRF" ;; *" road=work "*"receipt=unmet "*) ok "DR-2 default road: a wrong multiply() with the same proof script is held, its line unmet ($DRF)" ;; *) bad "DR-2 default road gave: $DRF" ;; esac
 dr_run noproof E2E_STUB_PROOF=off; DRF="$(rw_facts)"
 case "$DRF" in "NOT_PROVEN road=work "*) ok "DR-3 default road: with no proof script (E2E_STUB_PROOF=off) the right change is NOT PROVEN, never VERIFIED ($DRF)" ;; *) bad "DR-3 default road gave: $DRF" ;; esac
-dr_run optout LOKI_E10_ONE_ROAD=0; DRF="$(rw_facts)"
+dr_run optout LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update; DRF="$(rw_facts)"
 case "$DRF" in "VERIFIED road=text "*) ok "DR-4 opt-out: LOKI_E10_ONE_ROAD=0 keeps the plain road and its VERIFIED, with the stub's proof on ($DRF)" ;; *) bad "DR-4 opt-out gave: $DRF" ;; esac
 # ---- DEFAULT ROAD end ----
 
@@ -6243,7 +6242,7 @@ console.log("MASK", ["DB_PASS=abc1234", "PASSWORD=ab;cdEFgh12345", "machine api.
 const ev = f.checkEvidence({ verify: { checks: [{ name: "bun:a.test.ts", result: "fail", ids: ["a > b"], first_error: "expected 5 to be 6" }, { name: "lint:x", result: "pass" }, { name: "bun:c.test.ts", result: "not_run", reason: "no tests executed" }], pre_red_checks: [] } }, { lines: { "2": { proved: 1, failed: 1, first_failed: "the export has 3 rows | exit 1" } } } as never);
 const it = f.openItemsOf([{ kind: "check fails", detail: "bun:a.test.ts", cause: "change" }]), ask = f.openItemsAsk("t", it, ev, []), v = f.judgmentsOf({ items: [{ n: 1, outcome: "fix", reason: "r", instruction: "i", confidence: 1 }] }, it)!;
 console.log("HC5", ev.length, ask.evidence.join(" ").includes("expected 5 to be 6"), ask.evidence.join(" ").includes("line 2 of the request"), ask.evidence.join(" ").includes("the export has 3 rows"), JSON.stringify(ask.eventData(v).read));
-process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", typeof m.mutationStrict, s.needsChangeProof(true, "VERIFIED", 1), s.needsChangeProof(true, "VERIFIED", 0));
+process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", typeof m.mutationStrict, (await import("./src/util/label_gate.ts")).label("VERIFIED", []));
 console.log("HC7", s.typedSubject("Add a search box."), "|", s.typedSubject("Fixes crash on login"), "|", s.typedSubject("API key page"));
 ' 2>&1)"
 RU="$(cd "$ROOT/loki-ts" && bun -e '
@@ -6255,7 +6254,7 @@ has "hold cause HC-3: a block holds on its findings; what the reviewer says abou
 has "hold cause HC-4: a failed scan shows the line it matched with the value masked" "$HCU" 'HC4 secret match: a.ts:1 (const first = ***), a.ts:12 (const twelfth = ***); secure-scan: eval: b.ts:4'
 has "hold cause HC-4: a short password, the text after it and a second secret on the line never show" "$HCU" 'MASK DB_PASS=*** ~ PASSWORD=*** ~ machine api.example.com login bot password *** ~ API_KEY=*** ~ login bot:*** ~ mysql *** ~ Authorization: ***'
 has "hold cause HC-5: the judge reads the failing tests, the first error and the line a proof did not show, never what the proof runs, and the log names what it read" "$HCU" 'HC5 3 true true false ["bun:a.test.ts: fails on the change","bun:c.test.ts: did not run","line 2 of the request: 1 step(s) of an independent proof failed in Loki'"'"'s own run (their content is withheld)"]'
-has "hold cause HC-6: what VERIFIED asks of a change is the same whatever the environment says" "$HCU" "HC6 undefined true false"
+has "hold cause HC-6: what VERIFIED asks of a change is the same whatever the environment says" "$HCU" "HC6 undefined NOT_PROVEN"
 has "commit hook: the typed form of Loki's subject" "$HCU" "HC7 feat: add a search box | fix: fixes crash on login | feat: API key page"
 # FRESH INSTALL: the line Loki adds in a repository with a database does not judge a change that touches only tests or text. Plants: seal.ts `freshCan = true`; drop installText from freshCan.
 fi_prep() { printf '{"name":"calc","private":true,"dependencies":{"pg":"8.0.0"}}\n' > "$1/package.json"; printf 'services:\n  db:\n    image: postgres:16\n' > "$1/docker-compose.yml"; printf 'psycopg2==2.9.9\n' > "$1/requirements.txt"; git -C "$1" add -A; git -C "$1" commit -q -m db; }
@@ -6376,13 +6375,13 @@ case "$SV" in *SV7*) ;; *) printf '%s\n' "$SV" | tail -6 | cut -c1-300 | sed 's/
 E2E_STUB_FIX=noprogress run_engine wrong; SV5="$(python3 -I -c 'import json,sys; d=sys.argv[1]; r=json.load(open(d+"/receipt.json")); x=json.load(open(d+"/result.json")); print(r["verdict"], sum(h["detail"].startswith("not addressed: ") for h in r["held_by"]), sum(h["kind"]=="check fails" for h in r["held_by"]) > 0, x["left"][0]["kind"], x["who"])' "$RUNDIR" 2>&1 | tail -1)"
 # 13.0 (#932 to #934): the stub fix rounds stall on the last model the policy allows, a held "no stronger model allowed" that only a person can lift, so the turn is the person's ("you").
 [ "$SV5" = "FAILED 1 True acceptance line not addressed you" ] && ok "what is left SV5: a requirement that is not met is an open item also when a failing check already holds the label" || bad "what is left SV5: $SV5 (want FAILED 1 True acceptance line not addressed you)"
-# SV8: a whole run. The change comes with a test that reads its database address; the receipt says what that test did on the code before the change. (bun's own
-# output never counts as the proof, so the line alone is read here; what counts is SV1's.)
+# SV8: a whole run. The change comes with a test that reads its database address; the receipt says what that test did on the code before the change. It
+# asserts on multiply(), which the task names, and fails there with a stand-in for it, so it is the change's proof.
 cp -R "$FIX" "$SVD/fix"; mv "$SVD/fix/bin/claude" "$SVD/real-claude"; cp "$SVD/bin/"* "$SVD/fix/bin/"
 printf '#!/bin/bash\n"%s" "$@"; rc=$?\n[ "${LOKI_E10_STAGE:-}" = implement ] && cp "%s/store.test.ts" store.test.ts\nexit $rc\n' "$SVD/real-claude" "$SVD" > "$SVD/fix/bin/claude"; chmod +x "$SVD/fix/bin/claude"
 printf 'import { expect, test } from "bun:test";\nconst u = process.env.ORDERS_DATABASE_URL;\ntest.skipIf(!u)("multiply is stored", async () => { const c: any = await import("./calc"); expect(c.multiply?.(2, 3)).toBe(6); });\n' > "$SVD/store.test.ts"
 FIX0="$FIX"; FIX="$SVD/fix"; run_engine done; FIX="$FIX0"
-SV8="$(python3 -I -c 'import json,sys; t=open(sys.argv[1]).read(); r=json.loads(t); c=next((c for c in r["checks"] if c["name"].endswith("store.test.ts")), {}); print(c.get("result"), "a test fails on the base code" in t, "did not execute to a result" in t)' "$RUNDIR/receipt.json" 2>&1 | tail -1)"
+SV8="$(python3 -I -c 'import json,sys; t=open(sys.argv[1]).read(); r=json.loads(t); c=next((c for c in r["checks"] if c["name"].endswith("store.test.ts")), {}); print(c.get("result"), "test fails without the fix: yes (store.test.ts)" in t, "did not execute to a result" in t)' "$RUNDIR/receipt.json" 2>&1 | tail -1)"
 [ "$SV8" = "pass True False" ] && ok "served test SV8: in a whole run the same test gets a database on the code before the change too, and the receipt says it fails there" || bad "served test SV8: $SV8 (want pass True False)"
 # ---- LANE 3 legs (12.0.0) end ----
 

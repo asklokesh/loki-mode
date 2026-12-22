@@ -3,18 +3,20 @@
 # committed Bun bundle -> engine10 on the stub provider (tests/min/fixtures/e2e/bin/claude, mode
 # "stack"), on tiny sample repos under tests/min/fixtures/stacks, with NO environment variable that
 # names a stack or a command. Asserts, per stack:
-#   real tool on PATH:   the run reaches "Outcome: VERIFIED" through the real mvn / gradle / dotnet.
+#   (The sample's one test is the old one, which passes without the change as well, so a run that could test reads
+#   NOT PROVEN with that reason; VERIFIED needs a check that fails without the change, util/label_gate.ts.)
+#   real tool on PATH:   the tests run and pass through the real mvn / gradle / dotnet.
 #                        Needs the tool and its package registry; otherwise it prints SKIP, and
 #                        LOKI_STACKS_REQUIRE=1 (set it on a machine that has all three tools) turns a
 #                        SKIP into a failure.
 #   tool missing:        a PATH with no mvn / gradle / dotnet / javac: the outcome is not VERIFIED and
 #                        the output names the missing tool and how to install it. Always runs.
-#   repo wrapper:        no mvn / gradle on PATH but a repo mvnw / gradlew: VERIFIED through ./mvnw
+#   repo wrapper:        no mvn / gradle on PATH but a repo mvnw / gradlew: tested through ./mvnw
 #                        and ./gradlew with the arguments the engine builds (the wrappers here are
 #                        recording stand-ins, so this leg proves selection and arguments, not Maven).
 #   committed command:   loki.yaml verify.test_command is what verify runs (no env var).
-#   dotnet stand-in:     a fake dotnet that prints VSTest output: VERIFIED when it reports a pass,
-#                        not VERIFIED when it reports a failure.
+#   dotnet stand-in:     a fake dotnet that prints VSTest output: the check passes when it reports a pass,
+#                        and the run is not VERIFIED when it reports a failure.
 #   parsers:             dotnetSummary and stack detection, unit-level.
 #   up-front line (FR05): a run that cannot test prints "loki: cannot run this repo's tests on this machine: ..."
 #                        before any session (all tool-missing legs, plus an unsupported stack, ruby); every leg
@@ -122,9 +124,9 @@ diag() {
 tail_out() { diag; }
 receipt_cmds() { [ -n "$RECEIPT" ] && python3 -I -c 'import json,sys; [print(c.get("cmd","")) for c in json.load(open(sys.argv[1])).get("checks",[]) if c.get("result")=="pass"]' "$RECEIPT"; }
 
-expect_verified() { # expect_verified <label> <cmd needle>
+expect_checked() { # expect_checked <label> <cmd needle>: the stack's own command ran and passed. The sample's one test passes without the change too, so the run says that and reads NOT PROVEN
     local o; o="$(outcome)"
-    if [ "$o" = "VERIFIED" ]; then ok "$1: Outcome VERIFIED"; else bad "$1: Outcome was '${o}' (rc $RC)"; tail_out; fi
+    if [ "$o" = "NOT_PROVEN" ] && grep -q "it also passes without the change" "${RECEIPT:-/dev/null}"; then ok "$1: Outcome NOT PROVEN, and the receipt says the test also passes without the change"; else bad "$1: Outcome was '${o}' (rc $RC)"; tail_out; fi
     case "$(receipt_cmds)" in *"$2"*) ok "$1: a passing check ran '$2'" ;; *) bad "$1: no passing receipt check ran '$2' (checks: $(receipt_cmds | tr '\n' ';'))" ;; esac
 }
 
@@ -168,7 +170,7 @@ for spec in maven:mvn gradle:gradle dotnet:dotnet; do
             dotnet) DIAG_RERUN='dotnet --info | head -20; PATH="'"$REALPATH_ENV"'" dotnet test Calc.Tests/Calc.Tests.csproj --filter FullyQualifiedName~CalculatorTests --nologo --logger "console;verbosity=normal"' ;;
             *) DIAG_RERUN="" ;;
         esac
-        expect_verified "$stack real $tool" "$tool"
+        expect_checked "$stack real $tool" "$tool"
         expect_no_untestable "$stack real $tool"
         DIAG_RERUN=""
     fi
@@ -226,7 +228,7 @@ for spec in maven:mvnw gradle:gradlew; do
     write_wrapper "$stack" "$REPO/$w" "$T/wrapper-$stack/wrapper.log"
     git -C "$REPO" add "$w"; git -C "$REPO" commit -q -m "add $w"
     run_loki "$stack" "wrapper-$stack" "$FIX/bin:$CLEAN"
-    expect_verified "$stack repo wrapper (no $stack on PATH)" "./$w"
+    expect_checked "$stack repo wrapper (no $stack on PATH)" "./$w"
     expect_no_untestable "$stack repo wrapper (no $stack on PATH)"
     [ -s "$T/wrapper-$stack/wrapper.log" ] && ok "$stack wrapper was invoked by the engine" || bad "$stack wrapper was never invoked"
 done
@@ -246,7 +248,7 @@ EOF
 printf 'verify:\n  test_command: bash ci/test.sh\n' > "$REPO/loki.yaml"
 git -C "$REPO" add ci/test.sh loki.yaml; git -C "$REPO" commit -q -m "committed test command"
 run_loki maven "config-maven" "$FIX/bin:$CLEAN"
-expect_verified "maven committed verify.test_command" "ci/test.sh"
+expect_checked "maven committed verify.test_command" "ci/test.sh"
 expect_no_untestable "maven committed verify.test_command"
 [ -s "$T/config-maven/ci.log" ] && ok "the committed command ran" || bad "the committed command never ran"
 
@@ -268,7 +270,7 @@ EOF
 chmod +x "$T/fakedotnet-pass/dotnet" "$T/fakedotnet-fail/dotnet"
 new_repo dotnet "fake-dotnet-pass"
 run_loki dotnet "fake-dotnet-pass" "$T/fakedotnet-pass:$FIX/bin:$CLEAN"
-expect_verified "dotnet stand-in reporting a pass" "dotnet test Calc.Tests/Calc.Tests.csproj"
+expect_checked "dotnet stand-in reporting a pass" "dotnet test Calc.Tests/Calc.Tests.csproj"
 expect_no_untestable "dotnet stand-in reporting a pass"
 new_repo dotnet "fake-dotnet-fail"
 run_loki dotnet "fake-dotnet-fail" "$T/fakedotnet-fail:$FIX/bin:$CLEAN"

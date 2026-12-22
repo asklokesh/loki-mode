@@ -30,7 +30,7 @@
 #                    tests/min/fixtures/triage/linear-issues.json) asks for one team's open items and its
 #                    items triage the same way; `loki backlog linear:TEAM` names LINEAR_API_KEY when unset.
 #   direct run:      triage never stops or refuses `loki "<goal>"`: when the rules read it as spec or human, a
-#                    spec-class and a human-class goal both RUN to VERIFIED and carry the triage block in
+#                    spec-class and a human-class goal both RUN to the end (NOT PROVEN: the stub adds multiply(), which neither names) and carry the triage block in
 #                    the receipt; a backlog child's class lands in the signed receipt, the run events and
 #                    the PR line; a clear goal is untouched (no triage key, receipt shape unchanged).
 #
@@ -374,14 +374,14 @@ lnokey="$(cd "$REPO" && env -u LINEAR_API_KEY ${TO[@]+"${TO[@]}"} bash "$ROOT/bi
 # 5. direct runs through the engine (stub provider, headless): triage records, never stops
 goal() { # goal <repo-name> <text> -> OUT, RC, REPO
     mkrepo "$1"; git -C "$REPO" remote remove origin
-    OUT="$(cd "$REPO" && E2E_STUB_MODE=done E2E_STUB_LOG="$T/stub-$1.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
+    OUT="$(cd "$REPO" && E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=update E2E_STUB_LOG="$T/stub-$1.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$2" </dev/null 2>&1)"; RC=$?
 }
 receipt_key() { python3 -I -c 'import glob,json,sys; r=[json.load(open(f)) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/receipt.json")]; print(json.dumps(r[0].get("triage")) if r else "NO_RECEIPT")' "$1"; }
 receipt_class() { python3 -I -c 'import glob,json,sys; r=[json.load(open(f)) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/receipt.json")]; t=(r[0].get("triage") or {}) if r else {}; print("%s:%s" % (t.get("class"), "reason" if t.get("reason") else "noreason") if r else "NO_RECEIPT")' "$1"; }
 direct() { # direct <name> <class> <goal>: the direct run must not stop, must implement, and must record the class
     goal "$1" "$3"
-    [ "$RC" -eq 0 ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "direct $2 goal: runs to VERIFIED (exit 0), not stopped by triage" || { bad "direct $2 goal: exit $RC, not VERIFIED"; printf '%s\n' "$OUT" | grep -E '^(Outcome|Reason)' | sed 's/^/    | /'; }
+    [ "$RC" -eq 6 ] && grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$OUT" && ok "direct $2 goal: runs to its end, not stopped by triage, and a change that adds a function the goal never names is NOT PROVEN by its own test (exit 6)" || { bad "direct $2 goal: exit $RC, want 6 and NOT PROVEN"; printf '%s\n' "$OUT" | grep -E '^(Outcome|Reason)' | sed 's/^/    | /'; }
     grep -q implement "$T/stub-$1.log" 2>/dev/null && ok "direct $2 goal: the implement session ran" || bad "direct $2 goal: no implement session"
     [ -z "$(find "$REPO/.loki/specs" -name '*.md' 2>/dev/null)" ] && ok "direct $2 goal: no spec drafted" || bad "direct $2 goal: drafted a spec"
     [ "$(receipt_class "$REPO")" = "$2:reason" ] && ok "direct $2 goal: receipt carries triage class $2 with a reason" || bad "direct $2 goal: receipt triage is $(receipt_class "$REPO")"

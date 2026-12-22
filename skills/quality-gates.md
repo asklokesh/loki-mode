@@ -96,15 +96,13 @@ round.
 
 ## The proof road
 
-- **Agent-independent proof** (`stages/seal.ts`): VERIFIED needs a check Loki
-  executed that ran at least one test and passed, and whose provenance is
-  neither agent-authored nor a model judge (`util/check_result.ts`
-  hasExogenousProof). With no Wall, the change's own proof can stand in:
-  a test the change added or edited fails on the base commit and passes on the
-  change, or, failing that, the kept proof script passes on the change and
-  fails with the non-test files put back to the base commit
-  (`LOKI_E10_OWN_PROOF`, on by default). `LOKI_EXOGENOUS_PROOF=0` accepts any
-  executed pass, and the receipt says so.
+- **The last rule** (`util/label_gate.ts`): VERIFIED needs one check that fails
+  without the change on what it asserts and passes with it. A test that was there
+  before, a Wall test, a separate prover's step or the issue's own check counts by
+  that alone. A test or proof step the change's author wrote counts only when the
+  statement that failed rests on something the code already had or the task names,
+  and on nothing the change made up. A check that also passes without the change
+  shows nothing. The receipt lists the checks and why one stands or none does.
 - **Mutation proof**: after a VERIFIED with Wall tests, Loki checks they fail
   without the fix. With a "no" and a plan that declared a behavior change the
   label is NOT PROVEN.

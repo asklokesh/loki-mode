@@ -2,6 +2,7 @@
 // body read it. Class a: closable by more checking with no model. Class b: closable by the session. Class c: not closable in the run (a person, the
 // environment, or a fault of Loki's own). This file owns the classification only; it never changes a verdict.
 import { defaultBudgetsOn } from "./types.ts";
+import type { Candidate } from "../util/label_gate.ts";
 
 /** The lead of every reason whose cause is Loki's own (a check it could not run, its own limit, an internal error), never the change failing a check. */
 export const LOKI_OWN_LEAD = "Loki could not finish checking: ";
@@ -126,13 +127,9 @@ export interface StampInput {
   ownProof: { ok: boolean; steps: number } | null;
   ftp: { ok: boolean; files: string[] } | null;
   alreadyOk: boolean;
-  exoProof: boolean;
-  noWall: boolean;
-  strictProof: boolean;
-  executed: boolean;
-  proof: boolean; // seal's own proof value: no proof, no proved_by
+  there: boolean; // the work was already there and a test no agent of this run wrote passes
+  by: Candidate | null; // the check that stands for the last rule (util/label_gate.ts): none, no proved_by
   review?: string; // the review that ran and who ran it, or that none did
-  wallPassed: boolean; // verify's wall_passed === true: only then did a Wall test prove the change
 }
 export function verificationStamp(i: StampInput): VerificationStamp {
   const ran: string[] = [], done = (c: { result: string }): boolean => c.result === "pass" || c.result === "fail";
@@ -147,14 +144,12 @@ export function verificationStamp(i: StampInput): VerificationStamp {
   if (i.ownProof) ran.push(`proof script without the change (${i.ownProof.steps} step(s) counted)`);
   if (i.ftp) ran.push("the change's own tests on the base commit");
   if (i.review) ran.push(i.review);
-  const proved_by = !i.proof ? "none"
-    : i.alreadyOk ? "Loki's re-run of the kept proof script on the unchanged tree"
-    : !i.noWall && i.exoProof && i.wallPassed ? "a Wall test written from the issue before the code"
-    : i.exoProof ? "an agent-independent passing test"
-    : i.ftp?.ok ? `a test that fails on the base commit and passes on the change: ${i.ftp.files.join(", ")}`
-    : i.ownProof?.ok ? "a proof script step that fails without the change and passes with it"
-    : !i.strictProof && i.executed ? "executed tests (LOKI_EXOGENOUS_PROOF=0)"
-    : "none";
+  const proved_by = i.by === null ? (i.alreadyOk ? "Loki's re-run of the kept proof script on the unchanged tree" : i.there ? "an agent-independent passing test" : "none")
+    : i.by.reading === "wall" ? "a Wall test written from the issue before the code"
+    : i.by.reading === "own-test" && i.ftp?.ok ? `a test that fails on the base commit and passes on the change: ${i.ftp.files.join(", ")}`
+    : i.by.reading === "own-step" || i.by.reading === "separate-step" ? "a proof script step that fails without the change and passes with it"
+    : i.by.reading === "own-test" ? `a test that fails on the base commit and passes on the change: ${i.by.id}`
+    : `a test the change did not touch, which fails on the base commit and passes on the change: ${i.by.id}`;
   return { ran: ran.length ? ran : ["none"], proved_by };
 }
 type V2Outputs = Partial<Record<string, Record<string, unknown>>>;

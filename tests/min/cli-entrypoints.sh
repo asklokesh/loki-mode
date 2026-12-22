@@ -287,9 +287,14 @@ printf 'const { test } = require("node:test");\nconst assert = require("node:ass
 vcc base; git -C "$VC" checkout -qb feat
 vcv main >/dev/null; [ $? = 3 ] && ok "VC1 an empty change exits 3, never VERIFIED" || bad "VC1 an empty change: $(tail -2 "$T/vc.err")"
 printf 'module.exports = 1;\n' > "$VC/src/one.js"; vcc one
+vcv main --no-llm > "$T/vc.none"; vc_rc=$?
+[ "$vc_rc" = 1 ] && [ "$(vcf 'd["verdict"], g["tests"]["status"], d["proof"]["stands"]')" = "('CONCERNS', 'pass', False)" ] && grep -q 'no check was run both without the change and with it\|no check shows the change' "$T/vc.none" \
+    && ok "VC1b a change whose tests pass and that no test fails without reads CONCERNS (1) and says why" || bad "VC1b rc $vc_rc: $(tail -4 "$T/vc.none")"
+git -C "$VC" checkout -q main; mkdir -p "$VC/src"; printf 'exports.add = (a, b) => a - b;\n' > "$VC/src/add.js"; vcc "base add"; git -C "$VC" checkout -q -B feat main
+printf 'exports.add = (a, b) => a + b;\n' > "$VC/src/add.js"; printf 'const { test } = require("node:test");\nconst assert = require("node:assert");\nconst { add } = require("../src/add.js");\ntest("adds two and three", () => { assert.equal(add(2, 3), 5); });\n' > "$VC/test/add.test.js"; vcc fix
 vc_out="$(vcv main --no-llm)"; vc_rc=$?
 [ "$vc_rc" = 0 ] && grep -q '^VERDICT: VERIFIED (scoped: ' <<< "$vc_out" && [ "$(vcf 'd["verdict"], d["exit_code"], g["tests"]["status"], g["tests"]["runner"], d["llm_review"]["status"], d["verification"]["execution"]["status"]')" = "('VERIFIED', 0, 'pass', 'node-test', 'skipped', 'fresh')" ] && [ -f "$VC/.loki/verify/report.md" ] \
-    && ok "VC2 a sound change is VERIFIED (0), its label names what did not run, and both documents are written" || bad "VC2 rc $vc_rc: $(tail -4 <<< "$vc_out")"
+    && ok "VC2 a sound change with a test that fails without it is VERIFIED (0), its label names what did not run, and both documents are written" || bad "VC2 rc $vc_rc: $(tail -4 <<< "$vc_out")"
 vc_json="$(vcv main --no-llm --json --explain | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["verdict"])' 2>&1)"
 [ "$vc_json" = VERIFIED ] && grep -q '^VERDICT: ' "$T/vc.err" && ok "VC2b --json prints the document alone on stdout, --explain and the verdict line on stderr" || bad "VC2b --json gave: $vc_json"
 vcv --check-fresh > "$T/vc.fresh"; vc_a=$?; printf 'x\n' > "$VC/src/new.txt"; vcv --check-fresh >> "$T/vc.fresh"; vc_b=$?; rm "$VC/src/new.txt"; vcv --check-fresh --out "$T/none" >> "$T/vc.fresh"; vc_c=$?
