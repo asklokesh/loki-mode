@@ -380,7 +380,7 @@ const blank = await call("POST", "/v1/wide", "owner-token", { text: "   " });
 say("R7 an empty change is refused", blank.status === 400, blank);
 const unconnected = createApp({ dbPath: join(scratch, "bare.db"), token: "owner-token", loopbackOnly: true, owner: "me", repoDir: join(REPOS, "svc-01"), startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any;
 const nothing = await call("POST", "/v1/wide", "owner-token", { text: TEXT }, unconnected);
-say("R6 with nothing connected the route answers 409 nothing_connected with the sentence", nothing.status === 409 && nothing.body?.code === "nothing_connected" && /Connect repositories first: loki knowledge add/.test(nothing.body?.error ?? ""), nothing);
+say("R6 with nothing connected the route answers 409 nothing_connected with the sentence", nothing.status === 409 && nothing.body?.code === "nothing_connected" && /Add repositories first: open Repositories and press Add many/.test(nothing.body?.error ?? ""), nothing);
 const edited = await call("POST", `/v1/wide/${wid}/scope`, "owner-token", { text: "another sentence" });
 const after2 = rec_.load({ id: wid, org: null }) as Rec | null;
 say("R7 the text of a change is not an input of any route", after2?.text === TEXT && edited.status !== 500, [edited.status, after2?.text]);

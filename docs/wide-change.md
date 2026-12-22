@@ -6,7 +6,7 @@ A single one is called a wide change. Command: `loki wide`. Hub: Work, then "In 
 
 ## What it needs
 
-The repositories must be connected to the knowledge layer of the machine (`loki knowledge add <folder or address>`). A wide change reads that layer and nothing else, so a repository that is not connected is not found. With nothing connected, creating one answers "Connect repositories first: loki knowledge add <folder or address>".
+The repositories must be connected to the knowledge layer of the machine (`loki knowledge add <folder or address>`). A wide change reads that layer and nothing else, so a repository that is not connected is not found. With nothing connected, creating one says how to add them: "Add many" on Repositories in the Hub, `loki knowledge add <a folder that holds your checkouts>` from a terminal.
 
 A run can only start in a checkout on the machine that runs it. A repository Loki cloned for its own index is kept as a copy to read, not a checkout to work in, so it is listed as unread with the cause. To include it, run `loki knowledge remove <name>`, then `loki knowledge add <folder>`.
 
