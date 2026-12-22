@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { secretShapedName } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { egressDown, egressPlan, egressUp, registryEnv } from "./container_network.ts";
+import { BOX_LABEL, installId, labelArgs } from "./box/labels.ts";
 import { containerAsked, IN_SESSION_CONTAINER_ENV, sandboxHardeningFlags, sandboxImage } from "./providers.ts";
 
 /** Said by a check that a container could not run, so a hold it causes is counted as the sandbox's (hold_labels.ts "sandbox"). */
@@ -19,6 +20,15 @@ export const sandboxRefused = (out: string, exitCode: number | null): boolean =>
 /** The run's label on every container Loki starts for it: what is left when the run ends is removed by it. */
 export const RUN_LABEL = "loki.run";
 export const runLabel = (env: NodeJS.ProcessEnv = process.env): string => `${RUN_LABEL}=${env["LOKI_E10_RUN_ID"] || `pid-${process.pid}`}`;
+/** How long a session or check container's loki.end label reaches: a ceiling the age sweep reads (it also needs the run to be known and ended), not a time limit. */
+const LABEL_END_SECONDS = 86_400;
+/** The labels a box carries besides the run's: install, org, attempt, role and end (box/labels.ts). org is "local" and attempt "0" until a Hub gives them. */
+export function extraLabelArgs(role: "box" | "check", env: NodeJS.ProcessEnv = process.env, given: { org?: string; attempt?: string } = {}): string[] {
+  const all = labelArgs({ install: installId(env), org: given.org ?? "local", run: env["LOKI_E10_RUN_ID"] || `pid-${process.pid}`, attempt: given.attempt ?? "0", role }, Math.floor(Date.now() / 1000) + LABEL_END_SECONDS);
+  const out: string[] = [];
+  for (let i = 0; i < all.length; i += 2) if (!all[i + 1]!.startsWith(`${BOX_LABEL.run}=`)) out.push(all[i]!, all[i + 1]!); // the run's own label is runLabel's, unchanged
+  return out;
+}
 /** True when this run's checks go in a container: its sessions do (the supervisor settled LOKI_ISOLATION), and this process is not in one already. */
 export const checksInContainer = (env: NodeJS.ProcessEnv = process.env): boolean => containerAsked(env) && env[IN_SESSION_CONTAINER_ENV] !== "1";
 
@@ -157,7 +167,7 @@ export function checkRunArgv(o: { cmd: string; args: readonly string[]; cwd: str
   const limit = o.timeoutMs !== undefined && Number.isFinite(o.timeoutMs) && o.timeoutMs > 0 ? ["timeout", "-k", "2", String(Math.ceil(o.timeoutMs / 1000) + 5)] : [];
   const ordered = [...mounts].sort(([a], [b]) => a.length - b.length);
   const clientEnv: NodeJS.ProcessEnv = { ...(o.clientEnv ?? dockerClientEnv()), ...Object.fromEntries(names.map((k) => [k, o.env[k]])) };
-  const args = ["run", "--rm", "--init", ...(o.stdin ? ["--interactive"] : []), "--name", o.name, "--label", o.label, "--log-driver", "none", ...o.hardening, "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777",
+  const args = ["run", "--rm", "--init", ...(o.stdin ? ["--interactive"] : []), "--name", o.name, "--label", o.label, ...extraLabelArgs("check"), "--log-driver", "none", ...o.hardening, "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777",
     "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, "--network", "none", "--workdir", cwd,
     ...ordered.flatMap(([dst, m]) => ["--mount", `type=bind,src=${m.src},dst=${dst}${m.ro ? ",readonly" : ""}`]),
     ...memory.flatMap((dst) => ["--mount", `type=tmpfs,dst=${dst},tmpfs-mode=1777`]),

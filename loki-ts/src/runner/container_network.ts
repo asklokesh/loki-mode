@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
+import { installId, labelArgs } from "./box/labels.ts";
 import type { EgressLine } from "../util/safe_types.ts";
 
 /** The public package registries, by ecosystem. */
@@ -123,7 +124,8 @@ const script = (args: string[], env: NodeJS.ProcessEnv): { status: number | null
 /** Starts the proxy and the internal network of session `name`; the docker run fragments the session needs. Throws when either cannot start: a session never
  *  runs with an open network instead. */
 export function egressUp(name: string, plan: EgressPlan, image: string, env: NodeJS.ProcessEnv = process.env): { args: string[]; proxy: string } {
-  const r = script(["session-egress-up", name], {
+  const labels = labelArgs({ install: installId(env), org: "local", run: env["LOKI_E10_RUN_ID"] || `pid-${process.pid}`, attempt: "0", role: "gate" }, Math.floor(Date.now() / 1000) + 86_400); // the proxy container carries the box labels, role gate, so a stop finds it first
+  const r = script(["session-egress-up", name, ...labels], {
     ...env, LOKI_SANDBOX_IMAGE: image, LOKI_SANDBOX_ALLOW_HOSTS: plan.hosts.join(","), LOKI_EGRESS_ENDPOINT: plan.endpoint,
     LOKI_EGRESS_UPSTREAMS: JSON.stringify(Object.fromEntries(plan.logins.map((l) => [l.name, { url: l.url, auth: l.auth }]))),
     LOKI_EGRESS_MODEL: plan.gateway ? JSON.stringify(plan.gateway) : "",
