@@ -746,18 +746,34 @@ while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "
 [ "$(grep -c '^PASS ' <<< "$od_res")" = 8 ] || bad "odd input: expected 8 legs: $(tail -6 <<< "$od_res")"
 # ---- odd input legs end ----
 
-# THE EARNED MERGE IS GONE (13.22.0). R-T1: `loki trust` says so and exits 2. R-T2: with LOKI_EARNED_MERGE=1 the merge gate asks `loki merge policy check`
-# (a stub loki beside a copy of the script) and refuses on its exit 1 with the first reason. Planted: the gate passes on any exit; `trust` routed back.
+# THE EARNED MERGE IS GONE (13.22.0). R-T1: `loki trust` says so and exits 2. R-T2 (13.23.0): the delivery gate of `loki merge pr` (a stub loki beside a copy
+# of the script) asks `loki merge policy check` only where delivery is on, and refuses on its exit 1 with the first reason. Planted: the gate passes on any exit.
 rt_out="$("$ROOT/bin/loki" trust 2>"$T/rt1.err")"; rt_rc=$?
 [ "$rt_rc" = 2 ] && [ -z "$rt_out" ] && [ "$(cat "$T/rt1.err")" = "loki trust is gone: loki merge policy shows the record of each kind of change" ] && ok "R-T1 loki trust exits 2 with its line" || bad "R-T1 loki trust: rc $rt_rc '$rt_out' $(head -3 "$T/rt1.err")"
 mkdir -p "$T/rt2/autonomy" "$T/rt2/bin"
-printf '#!/bin/sh\necho "$*" >> "%s"\nprintf "Needs a reviewer:\\n  - docs changes need a reviewer\\n  - second reason\\n"\nexit "${RT_RC:-1}"\n' "$T/rt2/calls" > "$T/rt2/bin/loki"
+printf '#!/bin/sh\n[ "$1" = deliver ] && { printf "{\\"ok\\":true,\\"on\\":%%s}\\n" "${RT_ON:-true}"; exit 0; }\necho "$*" >> "%s"\nprintf "Needs a reviewer:\\n  - docs changes need a reviewer\\n  - second reason\\n"\nexit "${RT_RC:-1}"\n' "$T/rt2/calls" > "$T/rt2/bin/loki"
 chmod +x "$T/rt2/bin/loki"
-sed -n '/^_pr_trust_refusal()/,/^}/p' "$ROOT/autonomy/loki" > "$T/rt2/gate.sh"
-rt_why="$(_LOKI_SCRIPT_DIR="$T/rt2/autonomy" bash -c '. "$1"; _pr_trust_refusal 5' _ "$T/rt2/gate.sh" 2>&1)"; rt_rc=$?
-RT_RC=0 _LOKI_SCRIPT_DIR="$T/rt2/autonomy" bash -c '. "$1"; _pr_trust_refusal 5' _ "$T/rt2/gate.sh" >/dev/null 2>&1; rt_yes=$?
-[ "$rt_rc" = 1 ] && [ "$rt_yes" = 0 ] && [ "$rt_why" = "docs changes need a reviewer" ] && [ "$(head -1 "$T/rt2/calls")" = "merge policy check --pr 5" ] && grep -q 'trust_why="$(_pr_trust_refusal "$pr")"' "$ROOT/autonomy/loki" \
-    && ok "R-T2 the earned merge gate asks loki merge policy check and refuses on exit 1" || bad "R-T2: rc $rt_rc yes $rt_yes why '$rt_why' calls '$(cat "$T/rt2/calls" 2>/dev/null)'"
+sed -n '/^_pr_delivery_gate()/,/^}/p' "$ROOT/autonomy/loki" > "$T/rt2/gate.sh"
+rt_gate() { _LOKI_SCRIPT_DIR="$T/rt2/autonomy" bash -c '_pr_record_merge() { :; }; . "$1"; _pr_delivery_gate 5' _ "$T/rt2/gate.sh" 2>&1; }
+rt_why="$(rt_gate)"; rt_rc=$?
+RT_RC=0 rt_gate >/dev/null; rt_yes=$?
+RT_ON=false rt_gate >/dev/null; rt_off=$?
+[ "$rt_rc" = 1 ] && [ "$rt_yes" = 0 ] && [ "$rt_off" = 0 ] && [ "$rt_why" = "5: not merged, gate: delivery (docs changes need a reviewer); PR left open" ] && [ "$(grep -c . "$T/rt2/calls")" = 2 ] && [ "$(head -1 "$T/rt2/calls")" = "merge policy check --pr 5" ] && grep -q '_pr_delivery_gate "$pr" || return 1' "$ROOT/autonomy/loki" \
+    && ok "R-T2 where delivery is on, the merge gate asks loki merge policy check and refuses on exit 1" || bad "R-T2: rc $rt_rc yes $rt_yes off $rt_off why '$rt_why' calls '$(cat "$T/rt2/calls" 2>/dev/null)'"
+
+# DELIVERED CHANGES (13.23.0). DV1: acts by a person per delivered change equals the acts of its rows over its rows. DV2: a taken-back change is not
+# counted as live. Planted: divide by all delivered facts; count taken-back changes.
+dv="$(cd "$ROOT" && HOME="$T/home-dv" bun --no-env-file -e '
+import { figure, rowsOf } from "./loki-ts/src/measures/compute.ts";
+const d = (id, acts, live, back) => ({ id, piece_id: null, org: null, repo: "o/r", change: id, title: id, run_id: null, opened_at: "2026-01-01T00:00:00Z", live_at: live, acts, taken_back: back });
+const f = { now: "2026-01-10T00:00:00Z", pieces: [], deploys: [], read_at: { runs: "", prs: null }, late: [], removed_runs: 0, delivered: [d("a", 1, "2026-01-02T00:00:00Z", false), d("b", 2, "2026-01-03T00:00:00Z", false), d("c", 9, "2026-01-04T00:00:00Z", true), d("e", 0, null, false)] };
+const p = { from: "2026-01-01T00:00:00Z", to: "2026-01-10T00:00:00Z" };
+const rows = rowsOf("person_acts", f, {}, p), a = figure("person_acts", f, {}, p, () => ""), none = figure("person_acts", { ...f, delivered: [] }, {}, p, () => "");
+console.log(a.value === rows.reduce((t, r) => t + r.n, 0) / rows.length && a.value === 1.5 && none.value === null && none.text === "not measured" ? "sum-ok" : "sum-bad");
+console.log(rows.map((r) => r.id).sort().join() === "a,b" && figure("opened_to_live", f, {}, p, () => "").n === 2 ? "back-ok" : "back-bad");
+' 2>&1)"
+grep -qx "sum-ok" <<<"$dv" && ok "DV1 acts per delivered change is the acts of its rows over its rows" || bad "DV1: $dv"
+grep -qx "back-ok" <<<"$dv" && ok "DV2 a taken-back change is not counted as live" || bad "DV2: $dv"
 
 # LEARNING (13.22.0): one fixture per lane.
 for k in follow earn hub; do

@@ -11176,6 +11176,11 @@ main() {
             fi
             cmd_merge "$@"
             ;;
+        journeys|deliver)
+            _loki_bun_delegate internal "$command" "$@"
+            echo "loki $command needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2
+            return 1
+            ;;
         policy)
             cmd_policy "$@"
             ;;
@@ -12815,15 +12820,16 @@ _pr_record_merge() {
     return 0
 }
 
-# _pr_trust_refusal <pr>: LOKI_EARNED_MERGE=1 (off by default) lets `loki merge pr` merge only what the merge policy allows without a reviewer
-# (`loki merge policy check`). Returns 0 to go on; 1 with the first reason on stdout to leave the pull request open.
-_pr_trust_refusal() {
-    local pr="$1" out="" why="" rc=0
-    out="$("$_LOKI_SCRIPT_DIR/../bin/loki" merge policy check --pr "$pr" 2>&1)" || rc=$?
+# _pr_delivery_gate <pr>: where delivery is on, `loki merge pr` merges only what the one rule allows without a reviewer.
+_pr_delivery_gate() {
+    local out="" rc=0 loki="$_LOKI_SCRIPT_DIR/../bin/loki"
+    out="$("$loki" deliver status --json 2>/dev/null)" || true
+    grep -Eq '"on"[[:space:]]*:[[:space:]]*true' <<<"$out" || return 0
+    out="$("$loki" merge policy check --pr "$1" 2>&1)" || rc=$?
     [ "$rc" != "0" ] || return 0
-    why="$(printf '%s\n' "$out" | sed -n 's/^  - //p' | head -n 1)"
-    [ -n "$why" ] || why="$(printf '%s\n' "$out" | sed -n '/./{p;q;}')"
-    echo "${why:-the merge policy could not be checked (exit $rc)}"
+    out="$(sed -n 's/^  - //p' <<<"$out" | head -n 1)"
+    echo "$1: not merged, gate: delivery (${out:-the merge policy could not be checked, exit $rc}); PR left open" >&2
+    _pr_record_merge "$1" "blocked:delivery" "delivery"
     return 1
 }
 
@@ -12971,14 +12977,7 @@ _merge_pr_gated() {
             return 1
         fi
     fi
-    if [ "${LOKI_EARNED_MERGE:-0}" = "1" ]; then
-        local trust_why=""
-        trust_why="$(_pr_trust_refusal "$pr")" || {
-            echo "$pr: not merged, gate: trust ($trust_why); PR left open" >&2
-            _pr_record_merge "$pr" "blocked:trust" "trust"
-            return 1
-        }
-    fi
+    _pr_delivery_gate "$pr" || return 1
     rc=0; _pr_checks_wait "$pr" || rc=$?
     if [ "$rc" != "0" ]; then
         echo "$pr: not merged, gate: checks (gh pr checks rc=$rc); PR left open" >&2

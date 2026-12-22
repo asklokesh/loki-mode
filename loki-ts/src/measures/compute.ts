@@ -28,7 +28,8 @@ export function scoped(f: Facts, s: Scope): Facts {
     if (s.team) return repos.has(d.repo?.toLowerCase() ?? null);
     return true;
   };
-  const facts = { ...f, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) };
+  const delivered = f.delivered?.filter((d) => same(d.org, s.org) && same(d.repo?.toLowerCase() ?? null, s.repo) && (!(s.model || s.person || s.goal) || (d.piece_id !== null && ids.has(d.piece_id))) && (!s.team || repos.has(d.repo?.toLowerCase() ?? null)));
+  const facts = { ...f, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
   lastScope.set(f, { key, facts });
   return facts;
 }
@@ -108,7 +109,7 @@ export function costPerKeptText(f: Facts, s: Scope, p: Period): string {
 export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Address): Figure {
   const m = MEASURES[id], sf = scoped(f, s), rows = m.rows(sf, s, p), n = rows.length;
   const base = { id, name: m.name, n, of: null as number | null, rows: address(id), change: null as string | null };
-  if (f.pieces.length === 0 && f.deploys.length === 0) return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
+  if (f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live") return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
   const other = (x: MeasureId): Row[] => MEASURES[x].rows(sf, s, p);
   let value: number | null = n, text = String(n), note = "", unmeasured: string | null = null;
   switch (id) {
@@ -154,6 +155,20 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       value = median(ms);
       text = value === null ? "Nothing delivered" : durText(value);
       note = value === null ? "no time to show" : `middle case; slowest tenth over ${durText(slowestTenth(ms))}`;
+      break;
+    }
+    case "person_acts": {
+      value = n === 0 ? null : rows.reduce((t, r) => t + r.n!, 0) / n;
+      text = value === null ? "not measured" : String(Math.round(value * 10) / 10);
+      note = n === 0 ? "" : `over ${n} ${plural(n, "change")} that went live`;
+      if (n === 0) unmeasured = m.unmeasured;
+      break;
+    }
+    case "opened_to_live": {
+      value = median(rows.map((r) => r.ms!));
+      text = durText(value);
+      note = value === null ? "" : "middle case";
+      if (value === null) unmeasured = m.unmeasured;
       break;
     }
     case "spent": {
