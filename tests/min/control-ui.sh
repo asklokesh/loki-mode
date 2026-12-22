@@ -540,17 +540,18 @@ RSY="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, ui = R + "/packages/control-plane/ui", { renderToStaticMarkup } = await import(ui + "/node_modules/react-dom/server.js"), { createElement: h } = await import(ui + "/node_modules/react/index.js");
 const { Rounds } = await import(ui + "/src/components/Rounds.tsx"), { storyOf, roundsOf } = await import(ui + "/src/lib/detail.ts");
 const seal = (story: unknown) => [{ seq: 1, ts: "2026-12-22T10:00:00Z", type: "stage.completed", stage: "seal", data: story === undefined ? {} : { story } }];
-const full = { rounds: { line: "Work went back to the builder 2 times (1 after review, 1 to close open items): 3 findings raised, 2 closed, 1 declined.", rounds: [{ loop: "review", n: 1, raised: 2, closed: 1, declined: 1, again: ["a.ts"], size: { files: 3, added: 10, removed: 2 }, kept: true }, { loop: "closure", n: 1, raised: 1, closed: null, declined: 0, again: [], size: null, kept: false }] },
+const full = { rounds: { line: "After review and to close open items, work went back to the builder 2 times (1 after review, 1 to close open items): 3 findings raised, 2 closed, 1 declined.", rounds: [{ loop: "review", n: 1, raised: 2, closed: 1, declined: 1, again: ["a.ts"], size: { files: 3, added: 10, removed: 2 }, kept: true }, { loop: "closure", n: 1, raised: 1, closed: null, declined: 0, again: [], size: null, kept: false }] },
   findings: [{ n: 1, text: "The total ignores tax.", says: "src/cart.ts:12, no line quoted", path: "src/cart.ts", line: 12 }, { n: 2, text: "A case is missing.", says: "names no place", path: null, line: null }],
   asked: { read: true, say: "A reader holds 1 thing: asked average, and nothing in the change does it.", held: [{ kind: "MISSING", n: 1, asked: "average", changed: null, words: "nothing does average", why_not: null }], said: [], unsure: ["could not tell about line 2"] },
   odd_input: { text: "1 call reported 709,665 input tokens for 4,120 characters sent" } };
 const run = { model: "m", adapter: null, pr_url: "https://github.com/o/r/pull/7" };
 const draw = (ev: unknown[]) => renderToStaticMarkup(h(Rounds, { rounds: roundsOf([]), built: run, running: false, cut: false, story: storyOf(ev as never) }));
+const fixed = roundsOf([{ seq: 1, ts: "2026-12-22T09:00:00Z", type: "stage.started", stage: "implement", data: {} }, { seq: 2, ts: "2026-12-22T09:10:00Z", type: "stage.started", stage: "fix", data: {} }] as never), both = renderToStaticMarkup(h(Rounds, { rounds: fixed, built: run, running: false, cut: false, story: storyOf(seal(full) as never) })); // the page counts repairs of a failed check, the engine its own rounds: both are said
 const a = draw(seal(full)), none = draw(seal(undefined)), older = draw([]);
 const nored = draw(seal({ asked: { read: false, why: "the change was read in parts", say: "x" } }));
 console.log([
   storyOf(seal(undefined) as never) === null && storyOf(seal({ rounds: 5, findings: "x", asked: [] }) as never) === null,
-  a.includes("Work went back to the builder 2 times (1 after review") && !a.includes("It was built in one round"),
+  a.includes("work went back to the builder 2 times (1 after review") && !a.includes("It was built in one round") && !a.includes("The list below") && both.includes("work went back to the builder 2 times (1 after review") && both.includes("The list below shows the one time it went back to repair a failed check"),
   /Each round[\s\S]*After review[\s\S]*closed not measured[\s\S]*Undone/.test(a),
   /Findings that hold this change[\s\S]*The total ignores tax\.[\s\S]*href="https:\/\/github\.com\/o\/r\/pull\/7\/files"[\s\S]*src\/cart\.ts:12[\s\S]*names no place/.test(a),
   /Is this what was asked[\s\S]*A reader holds 1 thing/.test(a) && a.includes("could not tell about line 2"),

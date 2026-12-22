@@ -402,7 +402,7 @@ export function followBlock(earlier: string[], answers: ReadonlyMap<number, stri
 /** REVIEW-CONVERGE: what the implement loop recorded as questions for the person (review_state.questions), as the seal review reads them. */
 export interface ReviewQuestion { finding: string; answer: string | null; question: string; lines: number[]; choices?: string[]; judged?: true } // JUDGE: choices and judged when the adjudicator (implement.ts) made the question
 export const reviewQuestionsOf = (rs: unknown): ReviewQuestion[] => { const q = (rs as { questions?: unknown } | null | undefined)?.questions; return Array.isArray(q) ? q.filter((x): x is ReviewQuestion => !!x && typeof (x as ReviewQuestion).finding === "string" && typeof (x as ReviewQuestion).question === "string").map((x) => ({ ...x, lines: Array.isArray(x.lines) ? x.lines.filter((n) => Number.isInteger(n)) : [] })) : []; };
-/** The acceptance lines (1-based) a text names (quoted.ts askedLineOf: "line N", or the line's first 60 characters, case folded). Pure. */
+/** The acceptance lines (1-based) a text names (quoted.ts askedLineOf: "acceptance line N", or the line's first 60 characters, case folded). Pure. */
 export const linesNamed = (text: string, asks: readonly string[]): number[] => askedLineOf(text, asks);
 /** The seal review's block for the questions the run already asked: the finding, the author's reason and the question, so the review judges the reason and never files the same point as unfinished work. After the prefix. Pure. */
 export function askedBlock(qs: readonly ReviewQuestion[]): string[] {
@@ -508,15 +508,16 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const parsed = { ...tag(merged), cost_iteration: costId };
   const out = asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
   const fin = !early && !follow ? await sealAdjudicate(ctx, out, signal) : out;
-  return withPlaces(fin, { changed: changedAll, diff: d.stdout, file: (p) => worktreeFile(ctx.repoDir, p), asks: reviewAcceptance(ctx) });
+  const written = new Map(outs.flatMap((o) => reviewFlagLines(replyText(p, o.stdout)).map((r) => [clean(r), r] as const))); // each finding as the reviewer wrote it, by its text in the notes, which has lost its backticks
+  return withPlaces(fin, { written, changed: changedAll, diff: d.stdout, file: (p) => worktreeFile(ctx.repoDir, p), asks: reviewAcceptance(ctx) });
 }
 /** A file of the worktree as text, or null when it is not a readable file inside it. */
 function worktreeFile(root: string, path: string): string | null {
   try { const full = resolve(root, path); if (full !== root && !full.startsWith(root + sep)) return null; return statSync(full).isFile() ? readFileSync(full, "utf8") : null; } catch { return null; }
 }
 /** Where each finding that can hold the change points (DEFECT, UNMET or no kind), on the review as it is returned. A record only: level, notes and kinds are never changed here. Pure but for src.file. */
-export function withPlaces(xr: CrossReview, src: Parameters<typeof placeOf>[2]): CrossReview {
-  const places = xr.notes.flatMap((note, i) => { const k = xr.kinds?.[i] ?? null; if (!/^cross-review \w+ \([^)]*\):/.test(note) || (k !== null && k !== "DEFECT" && k !== "UNMET")) return []; const p = placeOf(i + 1, note.replace(/^cross-review \w+ \([^)]*\):\s*/, ""), src); return [p.quote === null ? p : { ...p, quote: maskOutbound(p.quote) }]; });
+export function withPlaces(xr: CrossReview, src: Parameters<typeof placeOf>[2] & { written?: ReadonlyMap<string, string> }): CrossReview {
+  const places = xr.notes.flatMap((note, i) => { const k = xr.kinds?.[i] ?? null; if (!/^cross-review \w+ \([^)]*\):/.test(note) || (k !== null && k !== "DEFECT" && k !== "UNMET")) return []; const text = note.replace(/^cross-review \w+ \([^)]*\):\s*/, ""), p = placeOf(i + 1, src.written?.get(text) ?? text, src); return [p.quote === null ? p : { ...p, quote: maskOutbound(p.quote) }]; });
   return places.length ? { ...xr, places } : xr;
 }
 /** The review's note for one part of a diff reviewed in parts (#827). Pure. */

@@ -1059,7 +1059,7 @@ parts_d="$(ht "$T/parts" 'HOME="'"$T"'/parts/home" LOKI_PARTS_ROOT="'"$T"'/parts
 # Plant: in loki-ts/src/commands/control.ts make mayOwnHub return { ok: true } first; the no-start and no-stop legs fail.
 mkdir -p "$T/hubguard/other" "$T/hubguard/home-a/.loki/control" "$T/hubguard/home-b" "$T/hubguard/home-c"
 cat > "$T/hubguard/leg.ts" <<'TS'
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const [root, base] = process.argv.slice(2) as [string, string];
 const ctl = await import(join(root, "loki-ts/src/commands/control.ts"));
@@ -1089,11 +1089,20 @@ try { await ctl.ensureControlPlane(envOf(join(base, "home-b")), { cwd: root, wai
 leg("HG7 no record on the machine starts as before", starts === 2 && !fresh.startsWith("This is a source checkout"), { starts, fresh });
 const helpRc = await ctl.runControl(["serve", "--help"], envOf(join(base, "home-c")));
 leg("HG8 control serve --help prints help, exits 0 and leaves no instance file", helpRc === 0 && !existsSync(join(base, "home-c/.loki/control/instance.json")) && starts === 2, { helpRc });
+// the installed Hub was stopped: its record is gone, and service.json still names it. Then the checkout may not end the stop the person asked for.
+const homeD = join(base, "home-d"), svc = join(homeD, ".loki/control/service.json"), stopped = `${JSON.stringify({ stopped: { at: "2026-12-22T10:00:00Z", by: "person" }, failed: null, restarts: [], install_path: join(base, "other") })}\n`;
+mkdirSync(join(homeD, ".loki/control"), { recursive: true }); writeFileSync(svc, stopped);
+leg("HG9 a stopped Hub of another install is still that install's", ctl.mayOwnHub(envOf(homeD), false).ok === false && ctl.mayOwnHub(envOf(homeD), true).ok === true);
+const kept = await ctl.keepControlPlane(envOf(homeD), { repoDir: root, why: "start", throwaway: false, waitMs: 150, startImpl: stub }), left = readFileSync(svc, "utf8") === stopped;
+const openRc = ctl.mayOwnHub(envOf(homeD), false).ok ? -1 : await ctl.runControl(["open", "--no-open"], envOf(homeD)); // asked only when it is refused: it would start a real Hub
+leg("HG10 a refused open or start leaves the stop the person asked for", openRc === 2 && left && starts === 2 && readFileSync(svc, "utf8") === stopped, { openRc, left, starts, kept });
+const has = (p: string): boolean => p.endsWith("/.git"), clone = join(homeD, ".claude/skills/loki-mode");
+leg("HG11 the documented clone at the skill path is an install, a clone anywhere else is a checkout", ctl.isSourceCheckout(clone, has, homeD) === false && ctl.isSourceCheckout(join(homeD, "git/loki-mode"), has, homeD) === true);
 console.log(out.join("\n"));
 TS
 hg_res="$(HOME="$T/hubguard/home-c" bun --no-env-file "$T/hubguard/leg.ts" "$ROOT" "$T/hubguard" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$hg_res"
-[ "$(grep -c '^PASS ' <<< "$hg_res")" = 9 ] || bad "hub guard: expected 9 legs: $(tail -6 <<< "$hg_res")"
+[ "$(grep -c '^PASS ' <<< "$hg_res")" = 12 ] || bad "hub guard: expected 12 legs: $(tail -6 <<< "$hg_res")"
 # ---- hub guard legs end ----
 
 finish

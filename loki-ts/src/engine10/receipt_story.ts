@@ -1,13 +1,11 @@
 // The receipt's story lines: rounds, place, reader and odd cost, told in the same words on every surface. seal.ts joins these in one line each so it stays short.
-// It reads <runDir>/rounds.json as plain JSON by its stored shape (no import from rounds_record.ts) and prints stored sentences (line, says, say, text) as stored, never rebuilt.
+// The rounds and their sentence come from rounds_record.ts readRounds; the other stored sentences (says, say, text) are printed as stored.
 // Nothing here can raise a label: askedRows only turns a met row to unmet, and every disclosed line ends "(disclosed, does not cap)".
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { maskOutbound } from "../util/redact.ts";
-import { askedNotes, type AskedResult } from "./quoted.ts";
+import { askedNotes, NO_LINE_CHECK, type AskedResult } from "./quoted.ts";
+import { readRounds } from "./rounds_record.ts";
 
 const DISCLOSED = "(disclosed, does not cap)", TEXT_CUT = 300;
-interface RoundsStored { v: number; rounds: unknown[]; line: string }
 interface OddStored { text: string }
 export interface PlaceStored { n: number; path: string | null; line: number | null; says: string }
 export interface StoryFinding { n: number; text: string; says: string; path: string | null; line: number | null }
@@ -19,17 +17,6 @@ export function maskAsked(r: AskedResult): AskedResult {
   return { ...r, held: r.held.map(one), said: r.said.map(one), unsure: r.unsure.map(maskOutbound), say: maskOutbound(r.say) };
 }
 
-/** The stored rounds record, or null when no round ran or the file cannot be read. */
-export function storedRounds(runDir: string | null | undefined): RoundsStored | null {
-  if (!runDir) return null;
-  const p = join(runDir, "rounds.json");
-  if (!existsSync(p)) return null;
-  try {
-    const j = JSON.parse(readFileSync(p, "utf8")) as RoundsStored;
-    return j && j.v === 1 && Array.isArray(j.rounds) && j.rounds.length > 0 && typeof j.line === "string" && j.line !== "" ? j : null;
-  } catch { return null; }
-}
-
 /** cost.records.odd_input as the cost reader stored it, or null. */
 export const storedOdd = (records: unknown): (OddStored & Record<string, unknown>) | null => {
   const o = (records as { odd_input?: unknown } | null | undefined)?.odd_input as (OddStored & Record<string, unknown>) | undefined;
@@ -38,7 +25,7 @@ export const storedOdd = (records: unknown): (OddStored & Record<string, unknown
 
 /** The disclosed lines of the story. Each part is optional so the lines known before the cost is read and the one known after can be added by two calls (a Set drops a repeat). */
 export function storyNotes(a: { runDir?: string | null; asked?: AskedResult | null; odd?: unknown }): string[] {
-  const r = storedRounds(a.runDir), odd = storedOdd({ odd_input: a.odd });
+  const r = readRounds(a.runDir), odd = storedOdd({ odd_input: a.odd });
   return [
     ...(r ? [`rounds: ${r.line} ${DISCLOSED}`] : []),
     ...(odd ? [`cost: ${odd.text}; the total is unchanged ${DISCLOSED}`] : []),
@@ -46,22 +33,24 @@ export function storyNotes(a: { runDir?: string | null; asked?: AskedResult | nu
   ];
 }
 
-/** Receipt body keys: rounds as stored and the reader's result when it read. Empty object when there is nothing to say. */
+/** The reader's result as the receipt and the Hub keep it: also why it did not read, unless there was nothing for it to read. */
+const askedKept = (a: AskedResult | null | undefined): { asked?: AskedResult } => (a && (a.read || a.why !== NO_LINE_CHECK) ? { asked: a } : {});
+/** Receipt body keys: the rounds and the reader's result. Empty object when there is nothing to say. */
 export function storyBody(runDir: string | null | undefined, asked: AskedResult | null | undefined): { rounds?: unknown; asked?: AskedResult } {
-  const r = storedRounds(runDir);
-  return { ...(r ? { rounds: r } : {}), ...(asked?.read ? { asked } : {}) };
+  const r = readRounds(runDir);
+  return { ...(r ? { rounds: r } : {}), ...askedKept(asked) };
 }
 
 /** The story key of the seal stage's data: the review notes that hold with their places, the reader's result, the rounds and the odd input count. Absent when it would be empty. */
 export function storyFacts(a: { runDir?: string | null; held?: readonly string[]; notes?: readonly string[]; places?: readonly PlaceStored[]; asked?: AskedResult | null; odd?: unknown }): { story?: Story } {
-  const r = storedRounds(a.runDir), odd = storedOdd({ odd_input: a.odd }), notes = a.notes ?? [], used = new Set<number>();
+  const r = readRounds(a.runDir), odd = storedOdd({ odd_input: a.odd }), notes = a.notes ?? [], used = new Set<number>();
   const findings: StoryFinding[] = (a.held ?? []).flatMap((text) => {
     const i = notes.findIndex((n, k) => n === text && !used.has(k));
     if (i >= 0) used.add(i);
     const place = i >= 0 ? (a.places ?? []).find((p) => p.n === i + 1) : undefined;
     return [{ n: i + 1, text: maskOutbound(text).slice(0, TEXT_CUT), says: place?.says ?? "place not recorded", path: place?.path ?? null, line: place?.line ?? null }];
   });
-  const story: Story = { ...(r ? { rounds: r } : {}), ...(findings.length ? { findings } : {}), ...(a.asked?.read ? { asked: a.asked } : {}), ...(odd ? { odd_input: odd } : {}) };
+  const story: Story = { ...(r ? { rounds: r } : {}), ...(findings.length ? { findings } : {}), ...askedKept(a.asked), ...(odd ? { odd_input: odd } : {}) };
   return Object.keys(story).length ? { story } : {};
 }
 

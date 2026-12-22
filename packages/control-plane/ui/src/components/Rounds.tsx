@@ -97,7 +97,7 @@ export function Rounds({ rounds, built, running, cut, story = null }: { rounds: 
       <div className="card lead">
         <h3>Why it took what it took</h3>
         {engine ? (
-          <p className="plain">{engine}{moves === 0 ? "" : ` It moved to a stronger model ${moves === 1 ? "once" : `${moves} times`}.`}</p>
+          <p className="plain">{engine}{back < 1 ? "" : ` The list below shows the ${back === 1 ? "one time" : `${back} times`} it went back to repair a failed check or close an open item.`}{moves === 0 ? "" : ` It moved to a stronger model ${moves === 1 ? "once" : `${moves} times`}.`}</p>
         ) : (
           <p className="plain">{back === 0 ? (running ? "Nothing has gone back to the builder so far." : "It was built in one round. Nothing went back to the builder.") : `Work went back to the builder ${back === 1 ? "once" : `${back} times`}.`} {moves === 0 ? "It stayed on one model." : `It moved to a stronger model ${moves === 1 ? "once" : `${moves} times`}.`}</p>
         )}

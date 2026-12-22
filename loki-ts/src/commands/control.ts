@@ -165,21 +165,24 @@ export function recordFile(env: NodeJS.ProcessEnv, o: { alive?: (pid: number) =>
   return main;
 }
 
-/** This install is a source checkout (a git work tree), not a packaged install. */
-export const isSourceCheckout = (root: string = REPO_ROOT, exists: (p: string) => boolean = existsSync): boolean => exists(join(root, ".git"));
+/** This install is a source checkout (a git work tree), not a packaged install. The clone docs/alternative-installations.md makes, at the skill path itself, is an install. */
+export const isSourceCheckout = (root: string = REPO_ROOT, exists: (p: string) => boolean = existsSync, home: string = homedir()): boolean => {
+  let real = home; try { real = realpathSync(home); } catch { /* no such home: as given */ }
+  return exists(join(root, ".git")) && ![home, real].some((h) => root === join(h, ".claude", "skills", "loki-mode"));
+};
 
-/** The install path the Hub record of this machine names, when it is not this install and still exists; else null. (`file` is for a caller that already chose a record.) */
+/** The install path the Hub record of this machine names, when it is not this install and still exists; else null. With no record (a stop removes it) the packaged
+ *  install that ran the Hub last (service.json) is named. (`file` is for a caller that already chose a record.) */
 export function hubOfAnotherInstall(env: NodeJS.ProcessEnv, o: { exists?: (p: string) => boolean; file?: string } = {}): string | null {
-  try {
-    const r = JSON.parse(readFileSync(o.file ?? instancePath(env), "utf8")) as { install_path?: unknown };
-    return typeof r.install_path === "string" && r.install_path !== REPO_ROOT && (o.exists ?? existsSync)(r.install_path) ? r.install_path : null;
-  } catch { return null; }
+  let p: unknown = null;
+  try { p = (JSON.parse(readFileSync(o.file ?? instancePath(env), "utf8")) as { install_path?: unknown }).install_path; } catch { if (o.file === undefined) p = readService(join(dirname(instancePath(env)), "service.json")).install_path; }
+  return typeof p === "string" && p !== REPO_ROOT && (o.exists ?? existsSync)(p) ? p : null;
 }
 
 /** From a source checkout, while the Hub of this machine belongs to another install, Loki uses a live Hub and nothing more. By name
  *  (LOKI_CONTROL_FROM_SOURCE=1 or --from-source) a checkout runs a Hub as before. A machine with no other install recorded is as before. */
 export function mayOwnHub(env: NodeJS.ProcessEnv, byName: boolean, o: { exists?: (p: string) => boolean; root?: string } = {}): { ok: true } | { ok: false; say: string } {
-  if (byName || env.LOKI_CONTROL_FROM_SOURCE === "1" || !isSourceCheckout(o.root, o.exists)) return { ok: true };
+  if (byName || env.LOKI_CONTROL_FROM_SOURCE === "1" || !isSourceCheckout(o.root, o.exists, env.HOME || homedir())) return { ok: true };
   const other = hubOfAnotherInstall(env, o);
   return other === null ? { ok: true } : { ok: false, say: `This is a source checkout, and the Hub on this machine belongs to the Loki installed at ${other}, so it is left alone. To run a Hub from here, add --from-source.` };
 }
@@ -632,14 +635,14 @@ export function openBrowser(url: string, env: NodeJS.ProcessEnv, o: Parameters<t
   } catch { if (page) rmSync(page, { force: true }); return false; }
 }
 
-const OPEN_USAGE = "Usage: loki control open [--no-open]   (also: loki dashboard)\n\nOpens the dashboard (the Control Plane) in your browser and prints its URL. Starts it first when it is not running.\n  --no-open   print the URL only (LOKI_NO_BROWSER=1 does the same)\n";
+const OPEN_USAGE = "Usage: loki control open [--no-open] [--from-source]   (also: loki dashboard)\n\nOpens the dashboard (the Control Plane) in your browser and prints its URL. Starts it first when it is not running.\n  --no-open   print the URL only (LOKI_NO_BROWSER=1 does the same)\n  --from-source   from a source checkout, use this machine's Hub even when it belongs to another installed Loki\n";
 
 /** `loki control open` (and `loki dashboard`): the dashboard's home page, started first when needed. Always prints the URL. */
 async function open(argv: string[], envIn: NodeJS.ProcessEnv): Promise<number> {
   const args = argv.filter((a) => a !== FROM_SOURCE), env = args.length !== argv.length ? { ...envIn, LOKI_CONTROL_FROM_SOURCE: "1" } : envIn;
   const bad = args.find((a) => a !== "--no-open");
   if (bad !== undefined) { process.stderr.write(`loki control open: unexpected argument '${bad}'\n${OPEN_USAGE}`); return 2; }
-  clearStop(env); // an explicit start: a stop or a give-up recorded earlier ends here
+  if (mayOwnHub(env, false).ok) clearStop(env); // an explicit start: a stop or a give-up recorded earlier ends here
   let cp: { url: string; started: boolean };
   try { cp = await ensureControlPlane(env, { cwd: process.cwd() }); } catch (e) {
     const own = mayOwnHub(env, false);
@@ -803,7 +806,7 @@ async function serve(argv: string[], envIn: NodeJS.ProcessEnv): Promise<number> 
         mkdirSync(dirname(inst), { recursive: true, mode: 0o700 });
         writeFileSync(inst, `${JSON.stringify({ pid: process.pid, port: Number(m[2]), url, version: installedVersion(), install_path: REPO_ROOT, db: storeLabel(db), supervised: true, state_file: svc, ...(published ? { published: { ...published, port: Number(m[2]) } } : {}) })}\n`, { mode: 0o600 });
         chmodSync(inst, 0o600); // an existing file keeps its old mode through writeFileSync
-        writeService(svc, { pending: null });
+        writeService(svc, { pending: null, ...(isSourceCheckout() ? {} : { install_path: REPO_ROOT }) });
         buf = "";
         // CP-INGEST: backfill this repo and every registered project, then tail .loki/runs so live runs appear with no setup. One watcher at a time.
         if (env.LOKI_CONTROL_AUTOINGEST !== "0") {
@@ -945,7 +948,7 @@ export async function keepControlPlane(env: NodeJS.ProcessEnv, o: KeepOpts): Pro
       if (st.stopped) return { action: "refused", reason: "stopped by you" };
       if (st.failed) return { action: "refused", reason: `it gave up: ${st.failed.reason}` };
       if ((o.starts ?? 0) >= 3) return { action: "refused", reason: "this run already started it 3 times" };
-    } else clearStop(env, o);
+    } else if (mayOwnHub(env, false, o).ok) clearStop(env, o);
     const rf = recordFile(env, o);
     let rec: { pid?: unknown; url?: unknown; install_path?: unknown; supervised?: unknown; state_file?: unknown } | null = null;
     try { rec = JSON.parse(readFileSync(rf, "utf8")); } catch { /* none */ }

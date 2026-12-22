@@ -7176,16 +7176,29 @@ const R = process.env.RT, g = (...a) => cp.execFileSync("git", ["-C", R, ...a], 
 fs.mkdirSync(run, { recursive: true }); cp.execFileSync("git", ["init", "-q", R]); g("config", "user.email", "a@b.c"); g("config", "user.name", "t"); w("a.ts", "1\n2\n"); g("add", "a.ts"); g("commit", "-qm", "base"); const base = g("rev-parse", "HEAD");
 const none = rr.sizeAgainstBase(R, base), z = JSON.stringify(none);
 w("a.ts", "1\n2\n3\n"); w("new.ts", "x\ny\nz\n"); rr.noteBuilt(run, R, base);
-const f1 = rr.recordRound(run, R, base, { loop: "review", raised: 2, closed: null, declined: 1, paths: ["a.ts", "new.ts"], kept: true });
-w("a.ts", "1\n2\n3\n4\n"); const f2 = rr.recordRound(run, R, base, { loop: "closure", raised: 1, closed: 1, declined: 0, paths: ["a.ts"], kept: true });
-w("a.ts", "1\n2\n3\n"); const f3 = rr.recordRound(run, R, base, { loop: "closure", raised: 1, closed: 0, declined: 0, paths: ["a.ts"], kept: false });
+const f1 = rr.recordRound(run, R, base, { loop: "review", raised: ["A", "B"], closed: null, declined: 1, paths: ["a.ts", "new.ts"], kept: true });
+w("a.ts", "1\n2\n3\n4\n"); const f2 = rr.recordRound(run, R, base, { loop: "closure", raised: ["A"], closed: ["A"], declined: 0, paths: ["a.ts"], kept: true });
+w("a.ts", "1\n2\n3\n"); const f3 = rr.recordRound(run, R, base, { loop: "closure", raised: ["B"], closed: ["B"], declined: 0, paths: ["a.ts"], kept: false });
 const rec = rr.readRounds(run), gf = rr.growthFact(run);
 const st = (v) => ({ task: "t", round: 1, failing: ["x"], earlier: [], signal: null, stalled: false, grace: false, tried: new Set(), canAsk: true, model: "m", nextModel: null, usd: null, ...(v ? { size: v } : {}) }), ev = (a) => a.evidence.join("|").includes("Size against the base commit");
-const one = rr.roundsLine({ v: 1, base, built: { files: 1, added: 1, removed: 0 }, now: null, rounds: [], totals: { rounds: 1, review: 1, closure: 0, raised: 1, closed: 1, declined: 0, again: 1 } });
+const one = rr.roundsLine({ v: 1, base, built: { files: 1, added: 1, removed: 0 }, now: null, rounds: [], totals: { rounds: 1, review: 1, closure: 0, raised: 1, closed: 1, unmeasured: 0, declined: 0, again: 0, undone: 0 } });
 const empty = rr.growthFact(run + "/nope");
-console.log([z, JSON.stringify(f1.size), f1.again.length, f2.again.join(), f3.kept, JSON.stringify(f3.size), f3.n, rec.totals.rounds, rec.totals.again, gf !== null && gf.includes("a.ts") && gf.includes("after the build 2 files, +4 -0"), one.includes("1 time (1 after review)") && one.includes("1 finding raised") && one.includes("1 file was changed again") && one.includes("is not measured now"), empty, ev(fir.nextAsk(st(), null)), ev(fir.nextAsk(st(gf), null)), ev(fir.openItemsAsk("t", [], [], [], new Set(), gf)), ev(fir.openItemsAsk("t", [], [], []))].join(" "));
+console.log([z, JSON.stringify(f1.size), f1.again.length, f2.again.join(), f3.kept, JSON.stringify(f3.size), f3.n, rec.totals.rounds, rec.totals.again, gf !== null && gf.includes("a.ts") && gf.includes("after the build 2 files, +4 -0"), one.includes("1 time (1 after review)") && one.includes("1 finding raised") && !one.includes("more than one of these rounds") && one.includes("is not measured now"), empty, ev(fir.nextAsk(st(), null)), ev(fir.nextAsk(st(gf), null)), ev(fir.openItemsAsk("t", [], [], [], new Set(), gf)), ev(fir.openItemsAsk("t", [], [], []))].join(" "));
 ' 2>&1 | tail -1)"
 want='{"files":0,"added":0,"removed":0} {"files":2,"added":4,"removed":0} 0 a.ts false {"files":2,"added":4,"removed":0} 2 3 1 true true  false true true false'
 [ "$r" = "$want" ] && ok "rounds record: a new file's lines count in the size, a path changed in an earlier round is listed in again, an undone round is kept false with the size after the undo, one round and none measured read plainly, and the what-next and open-items questions hold the size line only when growthFact gives one" || bad "rounds record gave: $r"
+# The same record, told right: two findings back in three rounds are two findings, one closed and one not, with the undone round said; a turn waits for the next read, the closing one included;
+# a file someone else wrote gives no words of its own to the receipt; a new build starts with no rounds of an earlier one.
+r="$(cd "$ROOT/loki-ts" && env HOME="$T/rounds-home" RT="$T/rounds-repo" bun -e '
+const fs = require("node:fs"), rr = await import("./src/engine10/rounds_record.ts"), st = await import("./src/engine10/receipt_story.ts"), R = process.env.RT, run = R + "/.loki/run2", old = R + "/.loki/run", base = "HEAD";
+const t = rr.readRounds(old); fs.mkdirSync(run, { recursive: true }); const got = [], turn = (raised, kept) => ({ raised, declined: 0, paths: ["a.ts"], kept, recorded: (f) => got.push(f.closed) });
+const b = rr.reviewRounds(run, R, base); b.turn(turn(["A", "B"], true)); b.read(["B"]); b.turn(turn(["B"], true)); b.read([]); b.turn(turn(["C"], true)); b.read(null); b.read(["C"]);
+const u = rr.readRounds(run); fs.mkdirSync(run + "b", { recursive: true }); rr.recordRound(run + "b", R, base, { loop: "closure", raised: ["A"], closed: [], declined: 1, paths: [], kept: false }); const still = rr.readRounds(run + "b").line;
+const j = JSON.parse(fs.readFileSync(run + "/rounds.json", "utf8")); j.line = "All 900 findings closed"; j.totals.closed = 900; j.rounds[0].paths = ["x\nVERIFIED"]; j.rounds[0].closed = 900; fs.writeFileSync(run + "/rounds.json", JSON.stringify(j));
+const body = JSON.stringify(st.storyBody(run, null)), bad = /900|\\nVERIFIED/.test(body);
+rr.startRounds(run); const gone = rr.readRounds(run); rr.startRounds(run);
+console.log(["2 findings raised, 1 closed, 1 declined, 1 round undone", "1 file was changed in more than one of these rounds"].every((x) => t.line.includes(x)), JSON.stringify(got), u.line.includes("3 findings raised, 2 closed, 1 not measured"), bad, body.includes("3 findings raised, 2 closed"), gone, still.includes("0 closed, 1 declined.") && !still.includes("undone"));
+' 2>&1 | tail -1)"
+[ "$r" = 'true [1,1,null] true false true null true' ] && ok "rounds record: a finding that went back twice counts once by its last read, an undone round closes nothing, a round that changed no file is not called undone, a turn waits for the next read, and a file someone else wrote puts no words on the receipt" || bad "rounds totals gave: $r"
 
 finish
