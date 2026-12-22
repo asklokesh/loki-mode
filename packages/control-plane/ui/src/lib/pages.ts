@@ -69,9 +69,9 @@ export const GLOSSARY: [string, string][] = [
   ["TESTED", "Every line asked for has a check that passed. A short list of things still needs a person, such as an edited test."],
   ["NOT PROVEN", "Work is unfinished or unproven. The reason says what, for example how many acceptance lines are not met."],
   ["FAILED", "The change broke something, or Loki could not produce one."],
-  ["SPEC_CONFLICT", "Loki stopped on a question about the request. Answer it to let the run go on."],
-  ["ALREADY_SATISFIED", "What was asked is already true on the target branch, so nothing was built."],
-  ["TAMPERED", "The run's files no longer match its signed receipt. Nothing it says can be trusted."],
+  ["NEEDS ANSWER", "Loki stopped on a question about the request. Answer it to let the run go on."],
+  ["ALREADY DONE", "What was asked is already true on the target branch, so nothing was built."],
+  ["STOPPED", "A person stopped the run. It did not fail."],
 ];
 
 export type RealState = FeatureState;

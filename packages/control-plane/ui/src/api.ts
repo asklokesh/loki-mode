@@ -150,7 +150,7 @@ export async function failIfNotOk(res: Response): Promise<void> {
   throw new HttpError(res.status, await explainHttp(res.status, str(j.error), str(j.code), str(j.repo)), str(j.code));
 }
 
-async function get<T>(path: string): Promise<T> {
+export async function get<T>(path: string): Promise<T> {
   const res = await fetch(`${base()}${path}`, { headers: authHeaders() });
   await failIfNotOk(res);
   return (await res.json()) as T;
@@ -168,17 +168,6 @@ export const restartService = (): Promise<{ ok: true; pid: number }> => postJson
 /** Stop the service; it stays down until the next `loki start` or `loki dashboard`. */
 export const stopService = (): Promise<{ ok: true; pid: number }> => postJson("/v1/service/stop", {});
 
-export function listRuns(f: RunFilters = {}): Promise<RunsResponse> {
-  const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(f)) if (v) q.set(k, v);
-  const s = q.toString();
-  return get<RunsResponse>(`/v1/runs${s ? `?${s}` : ""}`);
-}
-
-export function getRun(source: string, run: string): Promise<RunDetailResponse> {
-  return get<RunDetailResponse>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`);
-}
-
 /** POST the answer to a BLOCKED run; resolves with the file it was written to. queued: true when a runner takes it, a sentence when it could not be sent to one. */
 export async function postAnswer(source: string, run: string, answer: string | { decide: true } | { choose: number }): Promise<{ path: string; resume: string; queued: boolean | string }> { // #746: { decide: true } is Let Loki decide
   const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : answer) });
@@ -192,7 +181,7 @@ export interface RunAnswer { id: number; by: string; at: string; answer: string 
 export interface RunAnswers { question: string | null; answers: RunAnswer[]; conflict: boolean }
 export const getAnswers = (source: string, run: string): Promise<RunAnswers> => get<RunAnswers>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answers`);
 
-async function sendJson<T>(method: "POST" | "PUT" | "DELETE", path: string, body: unknown): Promise<T> {
+export async function sendJson<T>(method: "POST" | "PUT" | "DELETE", path: string, body: unknown): Promise<T> {
   const res = await fetch(`${base()}${path}`, { method, headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
   await failIfNotOk(res);
   return (await res.json().catch(() => ({}))) as T;
@@ -430,8 +419,10 @@ export interface WorkItem {
   holds?: HoldRef[] | null;
   /** The list it is on, decided by the server (routes/work.ts waitingOf); waiting says on what and why in one sentence, null when it waits on nobody; ack is who marked the newest attempt as seen. */
   bucket: Exclude<WorkBucket, "all">; waiting?: { on: string; why: string } | null; ack?: { by: string; at: string } | null; pr?: WorkPr | null; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
+  /** The engine's four lines for a finished run (rows of the page only), and the odd thing about it (an edited record, a pause, refused requests). */
+  lines?: ResultLines | null; odd?: Odd | null;
 }
-export type WorkCounts = Record<WorkBucket, number>;
+export type WorkCounts = Record<WorkBucket, number> & { held_deploys?: number; odd?: number };
 /** The pieces of work of a period and what they came to: the one count of what was verified. cost_per_verified_usd is what all finished, fully priced work cost over the pieces of it that were verified, cost_per_verified_n says how many. */
 export interface WorkResults { since: string | null; pieces: number; ended: number; running: number; verified: number; /** say VERIFIED, with a signature this Hub did not check: not counted as verified */ unchecked: number; spend_usd: number; unpriced: number; cost_per_verified_usd: number | null; cost_per_verified_n: number }
 /** Every person, model, runner and repository the store holds (more: the store holds more than it lists). */
@@ -577,7 +568,6 @@ export interface ContractView {
 /** POST /v1/contract { input, repo?, options? }: only those three keys; options only provider, model, budget, roles. A failed dry run is a 422 with the reason. */
 export const previewContract = (input: string, repo: string | undefined, options: ContractOptions = {}): Promise<ContractView> =>
   postJson("/v1/contract", { input, ...(repo ? { repo } : {}), ...(Object.keys(options).length ? { options } : {}) });
-export const getContract = (id: string): Promise<ContractView> => get<ContractView>(`/v1/contract/${encodeURIComponent(id)}`);
 /** POST /v1/contract/:id/start {}: starts exactly the previewed plan through POST /v1/start. */
 export const startContract = (id: string): Promise<{ ok: true; pid: number; command: string; contract_id: string; already_started?: boolean }> => postJson(`/v1/contract/${encodeURIComponent(id)}/start`, {});
 
@@ -629,13 +619,36 @@ export const getAppProof = (source: string, run: string): Promise<AppProofAnswer
 export const shareAppProof = (source: string, run: string, videos: boolean): Promise<AppProofAnswer> => sendJson("POST", runPath(source, run, "app-proof/page"), { videos });
 export const unshareAppProof = (source: string, run: string): Promise<AppProofAnswer> => sendJson("DELETE", runPath(source, run, "app-proof/page"), {});
 
+
+// ---- The engine's four lines for a piece of work, and what the server says a person can do about it (13.5.0 contract, server S/result_lines.ts, routes/needs.ts). ----
+export type Who = "you" | "loki" | "nobody";
+export interface ResultLines {
+  label: string; done: string; left: string; who: Who; next: string; command: string | null;
+  left_items: { id: string; what: string; question: string | null }[]; left_count: number; can_rerun: boolean;
+  ended: "finished" | "stopped" | "not_started" | "unfinished";
+}
+export interface Odd { kind: "edited" | "paused" | "refused"; say: string }
+export interface NeedAction {
+  id: "go_on" | "stop" | "start_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
+  body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
+}
+/** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
+export const getResult = (source: string, run: string): Promise<{ lines: ResultLines | null; odd: Odd | null; actions: NeedAction[] }> => get(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/result`);
+/** Take one action the server offered: POST its path with its body and what the page asked for; resolves with the sentence to show. A LINK is opened by the page, never here. */
+export async function doAction(a: NeedAction, asked: Record<string, string>): Promise<string> {
+  if (a.method === "LINK") return "";
+  const j = await sendJson<{ say?: string; message?: string; ok?: boolean }>("POST", a.path, { ...(a.body ?? {}), ...asked });
+  return j.say ?? j.message ?? "Done.";
+}
+
 // ---- What waits on the person who is signed in (server routes/needs.ts, #959). ----
 export type NeedKind = "question" | "approval" | "hold";
 export interface Need {
   id: string; kind: NeedKind; title: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
   question: QuestionCard | null; items: { id: string; plain: string; file: string | null }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
+  lines?: ResultLines | null; actions?: NeedAction[]; odd?: Odd | null;
 }
-export interface NeedsAnswer { items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean }; others: number }
+export interface NeedsAnswer { items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean }; others: number; odd?: Need[] }
 export const getNeeds = (cursor: string | null = null): Promise<NeedsAnswer> => get<NeedsAnswer>(`/v1/needs${filterQs({}, { cursor })}`);
 /** One action on a long goal (server routes/programs.ts). repo names its folder, because the same goal may be open in two. */
 export const actOnGoal = (id: string, verb: "steer" | "answer" | "stop", repo: string, body: object): Promise<{ applies?: string; effect?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/${verb}`, { ...body, repo });

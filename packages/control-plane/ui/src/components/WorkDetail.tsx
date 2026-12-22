@@ -1,15 +1,16 @@
-// The work detail: one run of a piece of work, the result first (Overview: what happened, the one next step, what holds it, the pull request), then one
-// tab at a time: To check, Promised, Change, Proof, Rounds, Cost and time, Attempts. Every tab has an address (#work/<id>/<section>). A running run shows its timeline with
-// the current stage lit, what it is doing now from the live event stream, promised and spend so far, and Stop. Everything drawn comes from the run
-// detail, its events and stream, its checks and the piece of work; a route an older server does not serve leaves its part out.
+// The work detail: one run of a piece of work. The top of Overview answers four questions (what is done, what is left, who does it, what next) from the
+// engine's lines, with one main button taken from the actions the server sent; everything else sits under one Details fold. Four tabs: Overview, To check
+// (with what was promised), Change, Proof (with the signed record). Every old section address still opens (lib/model.ts tabOf). A running run shows its
+// timeline and what it is doing now; a paused one says so with its reason and Go on and Stop. Everything drawn comes from the run detail, its events and
+// stream, its checks, its result lines and the piece of work; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ackWork, continueRun, deleteRun, getDecisions, getPreviews, getRunChecks, getRunDetail, getWorkItem, HttpError, publishRun, stopRun, unackWork, type CheckItem, type Preview, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, statusSentence, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, holdCause, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { ackWork, continueRun, deleteRun, doAction, getDecisions, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, publishRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, tabOf, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, holdCause, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
-import { GLOSSARY } from "../lib/pages";
+import { labelClass, labelText } from "../lib/pages";
+import { applyUndo, planUndo } from "../lib/ship";
+import { FourLines } from "./FourLines";
 import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
-import { Chip } from "./WorkList";
-import { PartOfGoal } from "./Shell";
 import { Icon } from "./Icon";
 import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
@@ -17,8 +18,10 @@ import { Rounds } from "./Rounds";
 import { Timeline } from "./Timeline";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
-import { useStartWatch, type StartWatch } from "../lib/data";
+import { useAct, useStartWatch, type StartWatch } from "../lib/data";
 import { Steer } from "./Steer";
+import { Safety } from "./Safety";
+import { Loading, PartOfGoal, Said } from "./Shell";
 import { DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
@@ -37,6 +40,7 @@ const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s ===
 const GROUP_PAGE = 25, FILE_ROWS = 200;
 const num = (n: number | null | undefined): string => (typeof n === "number" ? n.toLocaleString("en-US") : "not recorded");
 
+type Result = { lines: ResultLines | null; odd: Odd | null; actions: NeedAction[] };
 /** GET /v1/work/:id as the work page holds it; checking: the Hub is reading pull requests from GitHub, so the page reads it again. */
 interface WorkView { work: WorkItem; caps: WorkCaps | null; checking: boolean; /** a newer attempt was found when the person marked the older one as seen */ newer?: boolean; /** the work changed on the server: read it again */ onSeen?: (newer: boolean) => void }
 /** workView: the work page (#work/<change_id>) passes the piece of work it read (GET /v1/work/:id) and its caps; source and run are its latest
@@ -54,7 +58,14 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
   const [work, setWork] = useState<WorkItem | null>(null);
   const [dec, setDec] = useState<RunDecisions | null>(null);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
-  useEffect(() => { setD(null); setErr(null); setEvents(null); setChecks(null); setWork(null); setDec(null); setPreviews([]); }, [source, run]);
+  const [again, setAgain] = useState(0); // an action was taken: read the run and its result again
+  const [result, setResult] = useState<Result | null | undefined>(undefined); // undefined: not read yet; null: this Hub does not serve the route
+  useEffect(() => { setD(null); setErr(null); setEvents(null); setChecks(null); setWork(null); setDec(null); setPreviews([]); setResult(undefined); }, [source, run]);
+  useEffect(() => {
+    let live = true;
+    getResult(source, run).then((x) => { if (live) setResult(x); }).catch(() => { if (live) setResult(null); });
+    return () => { live = false; };
+  }, [source, run, tick, again, workView?.checking, d?.verdict ?? null]); // and again when the run ends
   useEffect(() => {
     let live = true;
     getPreviews(source, run).then((x) => { if (live) setPreviews(x.previews); }).catch(() => { if (live) setPreviews([]); }); // an older server, or one on another machine
@@ -64,7 +75,7 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
     let live = true;
     getRunDetail(source, run).then((x) => { if (live) { setD(x); setErr(null); } }).catch((e: Error) => { if (live) setErr(e.message); });
     return () => { live = false; };
-  }, [source, run, tick, workView?.checking]); // and once the Hub has read the pull request from GitHub
+  }, [source, run, tick, again, workView?.checking]); // and once the Hub has read the pull request from GitHub
 
   const r: RunDetail | RunRow | null = d ?? row;
   const running = r ? isRunning(r) : false;
@@ -111,10 +122,10 @@ export function WorkDetail({ row, source, run, section, tick, onGone, onBack, ba
   }, [source, run, known, changeId, workView, tick]);
 
   const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
-  if (!r) return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
+  if (!r) return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <Loading what="this work" />}</div></section>;
   const base = workView ? (s: RunSection): string => href.work(workView.work.change_id ?? workView.work.id, s) : undefined;
   return <RunPage r={r} d={d} err={err} section={section} back={back} onGone={onGone} events={events} eventsCut={eventsCut} previews={previews} checks={checks} work={work} checking={workView?.checking ?? false} decisions={dec}
-    caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
+    result={result ?? null} resultKnown={result !== undefined} onChanged={() => setAgain((n) => n + 1)} caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
 }
 
 /** The work page (#work/<change_id>): reads the piece of work (GET /v1/work/:id) on every tick and draws its latest attempt in full with WorkDetail,
@@ -140,7 +151,7 @@ export function WorkPage({ id, section, tick, rows, onGone, onBack, backLabel, b
   const onStartedRun = (): void => { setAgain((n) => n + 1); for (const ms of [2000, 5000]) setTimeout(() => setAgain((n) => n + 1), ms); };
   if (!w) {
     const back = <a className="back" href={backHref} onClick={(e) => { e.preventDefault(); onBack(); }}><Icon id="back" />{backLabel}</a>;
-    return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <div className="empty">Loading</div>}</div></section>;
+    return <section className="detail"><div className="dwrap">{back}{err ? <div className="err">{err}</div> : <Loading what="this work" />}</div></section>;
   }
   const l = w.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
   return <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone} onBack={onBack} backLabel={backLabel} backHref={backHref}
@@ -158,9 +169,9 @@ function fileOfRaw(raw: string, plain: string): string | null {
 /** caps: what this Hub can do (canDo draws a control that cannot succeed as disabled, with the reason). base: tab addresses (the work page keeps
  *  them on #work/<id>). workPage: this is the latest attempt of the work page, so the newer-attempt banner is never drawn and the earlier attempts
  *  and total cost are. onStarted: a start from this page began a run (the work page reads the work again and shows the new attempt in place). */
-export function RunPage({ r, d, err, section, back, onGone, events = null, eventsCut = false, previews = [], checks = null, work = null, checking = false, decisions = null, caps = null, base, workPage = false, onStarted, newer: arrived = false, onSeen }: {
+export function RunPage({ r, d, err, section, back, onGone, events = null, eventsCut = false, previews = [], checks = null, work = null, checking = false, decisions = null, result = null, resultKnown = true, onChanged = () => undefined, caps = null, base, workPage = false, onStarted, newer: arrived = false, onSeen }: {
   r: RunDetail | RunRow; d: RunDetail | null; err: string | null; section: RunSection; back: React.ReactNode; onGone: () => void;
-  events?: RunEvent[] | null; eventsCut?: boolean; previews?: readonly Preview[]; checks?: RunChecks | null; work?: WorkItem | null; checking?: boolean; decisions?: RunDecisions | null;
+  events?: RunEvent[] | null; eventsCut?: boolean; previews?: readonly Preview[]; checks?: RunChecks | null; work?: WorkItem | null; checking?: boolean; decisions?: RunDecisions | null; result?: Result | null; resultKnown?: boolean; onChanged?: () => void;
   caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void; newer?: boolean; onSeen?: WorkView["onSeen"];
 }) {
   const [decAbsent, setDecAbsent] = useState(false);
@@ -200,10 +211,14 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const why: { k: string; t: string }[] = [...(d?.stop_reason ? [{ k: "STOP", t: d.stop_reason }] : []), ...(r.integrity_reasons ?? []).map((t) => ({ k: "INTEGRITY", t }))];
   const files = r.diff_stat?.files ?? [];
   const rounds = useMemo(() => roundsOf(events ?? []), [events]);
-  const has: Record<RunSection, boolean> = { overview: true, promised: acc.length > 0 || !!promise || !!d?.split_note, open: open.length > 0 || items.length > 0, change: files.length > 0, cost: true, rounds: rounds.length > 0, proof: !!(d?.proof || d?.receipt), history: !!work && work.runs.length > 0, record: workPage && !!work };
-  const shown: RunSection = has[section] ? section : "overview";
+  // The engine's four lines, what is odd about the run (an edited record, a pause) and the actions the server offers this viewer. An edited record
+  // offers Not trusted only. The four tabs are always drawn; a tab with nothing to show says so in one sentence.
+  const lines = result?.lines ?? work?.lines ?? null;
+  const odd = result?.odd ?? work?.odd ?? null;
+  const edited = odd?.kind === "edited", paused = odd?.kind === "paused" && running;
+  const actions = (result?.actions ?? []).filter((a) => !edited || a.id === "not_trusted");
+  const at = tabOf(section), shown: RunSection = at.tab;
   const to = (s: RunSection): string => (base ? base(s) : href.run(r.source_id, r.run_id, s));
-  const reason = reasonLine(r, d, acc.length, proven, holding, holdingLine(hg));
   // The actions this page offers on a finished run, each with whether the server would take it (a disabled button says why).
   const label = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ");
   const fixItems = fixableItems(items).length; // only the items a new attempt can help (the advice may say another run cannot)
@@ -227,8 +242,9 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
     else location.hash = work?.change_id ? workHref(work) : href.run(v.run.source_id, v.run.run_id);
   });
   const fc = canDo("fix", caps, { running, issue: !!r.issue_ref });
+  const rerun = fc.ok && lines?.can_rerun !== false && !edited; // another run helps only when the engine says it does
   const fix: FixAction = {
-    can: fc.ok, whyNot: fc.why, busy: sw.busy, onFix: retry,
+    can: rerun, whyNot: fc.ok ? (edited ? "This record was changed after it was signed, so nothing is started from it." : "Another run will not help here.") : fc.why, busy: sw.busy, onFix: retry,
     note: fixNote({ can: fc.ok, whyNot: fc.why, prUrl: prNow, prDraft: r.pr_draft ?? null, prState: r.pr_state?.state ?? null, issue: !!r.issue_ref, n: fixItems }),
   };
   const canReady = !!decisions && decisions.decidable && decisions.all_fair && decisions.ready === null;
@@ -239,26 +255,19 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   // a measured fact and is shown as measured.
   const cont = continuesOf(events, d);
   const contLine = cont && proven === 0 && (running || acc.every((a) => a.status === "waiting")) ? continuesLine(cont) : null;
-  // The one calm status sentence on the header, from the item groups (never a count that mixes notes in). "Ready to merge" needs an open pull
-  // request whose branch is not known to conflict.
-  const prOpen = !!prNow && r.pr_state?.state !== "merged" && r.pr_state?.state !== "closed";
-  const pinned = !workPage && !!work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id);
-  const status = statusSentence({ items, running, loaded: d !== null, label, cut, allFair: !!decisions?.all_fair, mergeable: prOpen && d?.merge?.state !== false, pinned });
   const tabs: RunTab[] = [
     { key: "overview", label: "Overview", href: to("overview") },
-    ...(has.open ? [{ key: "open", label: "To check", count: holding, hot: holding > 0, href: to("open") }] : []),
-    ...(has.promised ? [{ key: "promised", label: "Promised", count: promise ? `${promise.lines.length}` : contLine ? null : `${proven}/${acc.length}`, hot: unmet > 0, href: to("promised") }] : []),
-    ...(has.change ? [{ key: "change", label: "Change", count: files.length, href: to("change") }] : []),
-    ...(has.proof ? [{ key: "proof", label: "Proof", href: to("proof") }] : []),
-    ...(has.rounds ? [{ key: "rounds", label: "Rounds", count: rounds.length, href: to("rounds") }] : []),
-    { key: "cost", label: "Cost and time", href: to("cost") },
-    ...(has.history && work ? [{ key: "history", label: "Attempts", count: work.attempts, href: to("history") }] : []),
-    ...(has.record ? [{ key: "record", label: "Signed record", href: to("record") }] : []),
+    { key: "open", label: "To check", count: holding || null, hot: holding > 0, href: to("open") },
+    { key: "change", label: "Change", count: files.length || null, href: to("change") },
+    { key: "proof", label: "Proof", href: to("proof") },
   ];
   const eyebrow = [running ? "Running" : null, r.issue_ref ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
   const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
   const newer = !workPage && work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id) ? work : null;
   const tl = stages.length > 0 || running ? <Timeline stages={timelineOf(folded, running, r.pr_url)} current={running ? now.name : null} /> : null;
+
+  const chip = running ? (paused ? <span className="chip warn">PAUSED</span> : <span className="chip run">{now.name}</span>)
+    : <span className={labelClass(lines ? lines.label : labelOf(r))}>{labelText(lines ? lines.label : labelOf(r))}</span>;
 
   return (
     <section className="detail">
@@ -268,20 +277,17 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
           <div className="eyebrow">{eyebrow}</div>
           <h2 className="h-title">{r.title_full ?? runTitle(r)}</h2>
           <div className="meta">
-            {running ? <span className="chip run">{now.name}</span> : <Chip r={r} />}
+            {chip}
+            {edited ? <span className="chip bad">Do not merge</span> : null}
             {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<span title={unpricedWhy(r) ?? undefined}>{liveSpend(events)?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</span>{r.last_event_at ? <span>last heard from {ago(r.last_event_at)}</span> : null}</>
               : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
             {r.pr_url && (running || !d) ? (prSafe ? <a href={prSafe} target="_blank" rel="noopener noreferrer">{r.pr_draft ? "draft pull request" : "pull request"}{prNum ? ` #${prNum}` : ""} on {hostOf(prSafe)}</a> : <span className="clip">{r.pr_draft ? "draft pull request" : "pull request"}: {r.pr_url.slice(0, 200)}</span>) : null}
-            {d?.merge?.state === true && d.merge.target ? <span>merges into {d.merge.target}</span> : null}
-            {d ? <span title="What built this run, from its statement">{builtBy(d)}</span> : null}
-            {workPage && work ? <a href={to("history")}>{attemptsText(work.attempts)}, {workMoney(work.cost_usd_total)}</a> : null}
           </div>
-          {status ? <p className="plain" role="status">{status}.</p> : null}
           {workPage && work && onSeen ? <Seen work={work} newer={arrived} onChange={onSeen} /> : null}
           {goalIdOf(r.change_id ?? d?.change_id) ? <p className="plain"><PartOfGoal changeId={r.change_id ?? d?.change_id} /></p> : null}
-          {d?.asked ? (() => { const a = d.asked, lines = a.split("\n"), long = lines.length > 4 || a.length > 360, head = long && !askedOpen ? `${lines.slice(0, 4).join("\n").slice(0, 360).replace(/\s+\S*$/, "")}...` : a; // CLEAN-TITLE: the whole request, under its short title
-            return <div className="card"><div className="eyebrow">What was asked</div><p className="plain" style={{ whiteSpace: "pre-wrap" }}>{head}</p>{long ? <button className="more" onClick={() => setAskedOpen((o) => !o)}>{askedOpen ? "Show less" : "Show more"}</button> : null}</div>; })() : null}
-          <RunTabs tabs={tabs} active={shown} run={{ source: r.source_id, run: r.run_id, tick: r.last_seq }} />
+          {d?.asked ? (() => { const a = d.asked, ls = a.split("\n"), long = ls.length > 4 || a.length > 360, head = long && !askedOpen ? `${ls.slice(0, 4).join("\n").slice(0, 360).replace(/\s+\S*$/, "")}...` : a; // CLEAN-TITLE: the whole request, under its short title
+            return <div className="card"><div className="eyebrow">Things asked for</div><p className="plain" style={{ whiteSpace: "pre-wrap" }}>{head}</p>{long ? <button className="more" onClick={() => setAskedOpen((o) => !o)}>{askedOpen ? "Show less" : "Show more"}</button> : null}</div>; })() : null}
+          <RunTabs tabs={tabs} active={shown} />
         </div>
       </div>
       <div className="dwrap dbody">
@@ -291,33 +297,42 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
         {shown === "overview" && running ? (
           <>
             {tl}
-            <div className="grid2">
-              <div className="card lead">
-                <h3>What it is doing now</h3>
-                <p className="plain">{now.sentence}</p>
-                {events ? <Feed events={events} /> : null}
+            {paused ? (
+              <div className="card lead" role="status">
+                <h3>Loki paused this run</h3>
+                <details open><summary>Why it paused</summary><p className="plain">{odd?.say}</p></details>
+                <Buttons actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} />
               </div>
-              <div>
-                <div className="card"><h3>Promised</h3>
-                  {d?.split_note ? <p className="sub">{d.split_note}</p> : null}
-                  <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : promise ? <><b>{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"} promised before the build.</b> {PROMISE_NOT_PROVED}</> : promiseNone ? `No promise list was written: ${promiseNone}.` : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
-                <div className="card"><h3>Spend so far</h3>
-                  {(() => { const live = liveSpend(events); return live ? <p className="plain"><b>{live.now}</b>{live.quote ? ` ${live.quote}` : ""}{earlierRange(work, r.run_id)}</p>
-                    : <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "No dollar price."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p>; })()}</div>
+            ) : (
+              <div className="grid2">
+                <div className="card lead">
+                  <h3>What it is doing now</h3>
+                  <p className="plain">{now.sentence}</p>
+                  {events ? <Feed events={events} /> : null}
+                </div>
+                <div>
+                  <div className="card"><h3>What was promised</h3>
+                    {d?.split_note ? <p className="sub">{d.split_note}</p> : null}
+                    <p className="plain">{contLine ?? (acc.length ? <><b>{acc.length} line{acc.length === 1 ? "" : "s"} to prove.</b> {proven ? `${proven} proven so far.` : "None is checked yet, which is normal: checking happens in Verify."}</> : promise ? <><b>{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"} promised before the build.</b> {PROMISE_NOT_PROVED}</> : promiseNone ? `No promise list was written: ${promiseNone}.` : "The promise list is set before the build starts. It is not recorded yet.")}</p></div>
+                  <div className="card"><h3>Spend so far</h3>
+                    {(() => { const live = liveSpend(events); return live ? <p className="plain"><b>{live.now}</b>{live.quote ? ` ${live.quote}` : ""}{earlierRange(work, r.run_id)}</p>
+                      : <p className="plain"><b>{money(r) !== "unpriced" ? `${money(r)}.` : "Not measured."}</b>{unpricedWhy(r) ? ` ${unpricedWhy(r)}` : ""}{earlierRange(work, r.run_id)}</p>; })()}</div>
+                </div>
               </div>
-            </div>
-            <Actions r={r} d={d} running reason={null} items={[]} why={[]} onGone={onGone} steer={<Steer source={r.source_id} run={r.run_id} events={events} />} caps={caps} sw={sw} onRetry={retry} />
+            )}
+            {!paused ? <RunningActions r={r} onGone={onGone} caps={caps} onChanged={onChanged} steer={<Steer source={r.source_id} run={r.run_id} events={events} />} /> : null}
           </>
         ) : null}
 
         {shown === "overview" && !running ? (
           <>
-            <Actions r={r} d={d} running={false} reason={reason} items={items} holding={holding} why={why} onGone={onGone} openHref={to("open")} next={next} fix={fixItems > 0 ? fix : null} caps={caps} sw={sw} onRetry={retry} briefPr={prOpen && !(r.issue_ref ?? "").trim() ? safeHttpsHref(prNow) : null} />
-            {d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={next === "publish"} /> : null}
+            {odd && odd.kind !== "paused" ? <div className={`card ${odd.kind === "edited" ? "lead bad" : ""}`} role={odd.kind === "edited" ? "alert" : "status"}>{odd.kind === "edited" ? <h3>Do not merge</h3> : null}<p className="plain">{odd.say}</p></div> : null}
+            <MainCard r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} />
+            {d && !edited ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={false} /> : null}
             <PreviewCard previews={previews} />
-            <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} />
+            {!edited ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
             {tl}
-            <Disclosed rest={rest} openHref={to("open")} />
+            <DetailsFold r={r} d={d} work={work} lines={lines} edited={edited} rounds={rounds} events={events} eventsCut={eventsCut} folded={folded} why={why} rest={rest} openHref={to("open")} caps={caps} onGone={onGone} open={at.details} workPage={workPage} />
           </>
         ) : null}
 
@@ -326,50 +341,48 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
             {!running && labelOf(r) === "TESTED" && !decAbsent ? (
               <div className="card lead">
                 <div className="verdict">{holding} thing{holding === 1 ? "" : "s"} to check.</div>
-                <p className="plain">{holding === 1 ? "This is the only reason" : "These are the only reasons"} the label is not verified. Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
-                <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fixItems > 0 ? fix : null} primaryFix={next === "fix"} start={sw.view} />
+                <p className="plain">Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
+                <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fixItems > 0 && rerun ? fix : null} primaryFix={next === "fix"} start={sw.view} />
               </div>
             ) : items.length > 0 ? (
               <div className="card lead">
                 <div className="verdict">{onlyAdds(items) ? "Every edit only adds. Nothing was taken out." : `${holding} thing${holding === 1 ? "" : "s"} to check.`}</div>
-                <p className="plain">{holdingLine(hg)} {holding === 1 ? "This is the only reason" : "These are the only reasons"} the label is not verified.</p>
-                <ItemSections items={items} full fix={fixItems > 0 ? fix : null} decideOff={decideOff} primaryFix={next === "fix"} start={sw.view} />
+                <p className="plain">{holdingLine(hg)}</p>
+                <ItemSections items={items} full fix={fixItems > 0 && rerun ? fix : null} decideOff={decideOff} primaryFix={next === "fix"} start={sw.view} />
                 {cut ? <p className="msg">{cut} more {cut === 1 ? "item holds" : "items hold"} the label and {cut === 1 ? "is" : "are"} not listed here.</p> : null}
               </div>
-            ) : null}
+            ) : <div className="card"><p className="plain">{running ? "Nothing is checked yet. Checking happens in Verify." : "Nothing is waiting to be checked."}</p></div>}
             {rest.length > 0 ? (
               <details className="blk">
                 <summary><h4 style={{ display: "inline" }}>Notes <span>{rest.reduce((s, g) => s + g.items.length, 0)} for your information, holding nothing</span></h4></summary>
                 {rest.map((g) => <Group key={g.key} g={g} open={false} />)}
               </details>
             ) : null}
+            {d?.split_note ? <div className="card"><p className="sub">{d.split_note}</p></div> : null}
+            {promise ? (
+              <div className="card">
+                <h3>What Loki promises, from before the build</h3>
+                <p className="sub">{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"}, {promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. {PROMISE_NOT_PROVED}</p>
+                <ul className="checks">
+                  {promise.lines.map((l, i) => (<li key={i}><span className="st idle" /><span>{l.line} <span className="dim">{PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified}</span></span></li>))}
+                </ul>
+              </div>
+            ) : acc.length > 0 ? (
+              <div className="card">
+                <h3>What was promised, and whether it was kept</h3>
+                <p className="sub">{acc.length} line{acc.length === 1 ? "" : "s"}{d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. {acc.some((a) => typeof a.checks === "number") ? `${acc.reduce((s, a) => s + (a.checks || 0), 0)} checks in all. ` : ""}{contLine ?? `${promisedText(proven, acc.length)}.`}</p>
+                <ul className="checks">
+                  {acc.map((a, i) => (
+                    <li key={i}>
+                      {a.status === "met" ? <Icon id="done" /> : <span className={`st ${a.status === "unmet" ? "warn" : "idle"}`} />}
+                      <span>{a.line} <span className="dim">{[typeof a.checks === "number" ? `${a.checks} check${a.checks === 1 ? "" : "s"}` : "", a.status === "met" ? "" : lineWord(a.status, running).toLowerCase()].filter(Boolean).join(", ")}</span>
+                        {a.reason ? <> <ReasonLine reason={a.reason} /></> : null}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : <div className="card"><p className="plain">No promise list was recorded for this run.</p></div>}
           </>
-        ) : null}
-
-        {shown === "promised" && d?.split_note ? <div className="card"><p className="sub">{d.split_note}</p></div> : null}
-        {shown === "promised" && promise ? (
-          <div className="card">
-            <h3>What it promised before the build</h3>
-            <p className="sub">{promise.lines.length} line{promise.lines.length === 1 ? "" : "s"}, {promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. {PROMISE_NOT_PROVED}</p>
-            <ul className="checks">
-              {promise.lines.map((l, i) => (<li key={i}><span className="st idle" /><span>{l.line} <span className="dim">{PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified}</span></span></li>))}
-            </ul>
-          </div>
-        ) : null}
-        {shown === "promised" && !promise ? (
-          <div className="card">
-            <h3>What it promised, and whether it kept it</h3>
-            <p className="sub">{acc.length} line{acc.length === 1 ? "" : "s"}{d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. {acc.some((a) => typeof a.checks === "number") ? `${acc.reduce((s, a) => s + (a.checks || 0), 0)} checks in all. ` : ""}{contLine ?? `${promisedText(proven, acc.length)}.`}</p>
-            <ul className="checks">
-              {acc.map((a, i) => (
-                <li key={i}>
-                  {a.status === "met" ? <Icon id="done" /> : <span className={`st ${a.status === "unmet" ? "warn" : "idle"}`} />}
-                  <span>{a.line} <span className="dim">{[typeof a.checks === "number" ? `${a.checks} check${a.checks === 1 ? "" : "s"}` : "", a.status === "met" ? "" : lineWord(a.status, running).toLowerCase()].filter(Boolean).join(", ")}</span>
-                    {a.reason ? <> <ReasonLine reason={a.reason} /></> : null}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
         ) : null}
 
         {shown === "change" && r.diff_stat ? (
@@ -391,15 +404,16 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
             {prSafe ? <div className="btns"><a className="btn" href={`${prSafe.replace(/\/+$/, "")}/files`} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open the diff on {hostOf(prSafe)}</a></div> : null}
           </div>
         ) : null}
+        {shown === "change" && !r.diff_stat ? <div className="card"><p className="plain">{running ? "The change is not measured until the run finishes." : "No change was recorded for this run."}</p></div> : null}
 
-        {shown === "proof" ? <><AppProof source={r.source_id} run={r.run_id} /><Proof r={r} d={d} /></> : null}
+        {shown === "proof" ? (
+          <>
+            <AppProof source={r.source_id} run={r.run_id} />
+            <Proof r={r} d={d} />
+            {workPage && work ? <div className="card"><h3>Decisions, approvals and deploys</h3><Record ids={recordIds(work)} tick={r.last_seq} /></div> : null}
+          </>
+        ) : null}
 
-        {shown === "rounds" ? <Rounds rounds={rounds} built={d ?? r} running={running} cut={eventsCut} /> : null}
-
-        {shown === "cost" ? <Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={running} /> : null}
-
-        {shown === "history" && work ? <Attempts work={work} current={r} /> : null}
-        {shown === "record" && work ? <div className="card"><h3>Decisions, approvals and deploys</h3><Record ids={recordIds(work)} tick={r.last_seq} /></div> : null}
         {sw.view && shown !== "overview" && shown !== "open" ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
       </div>
     </section>
@@ -456,67 +470,137 @@ export function Group({ g, open }: { g: HoldGroup; open: boolean }) {
   );
 }
 
-/** The lead verdict sentence for a finished run, from its label, its promised lines (unmet, and waiting: not checked) and what holds it. Only
- *  TESTED says the work is done; a label with nothing else to say reads its glossary sentence, never the bare label. */
-export function leadSentence(r: RunRow, holding: number, unmet: number, waiting = 0): string {
-  const v = String(verdictOf(r) ?? "").toUpperCase(), shown = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ").trim();
-  if (v === "TAMPERED") return "The receipt no longer matches what Loki signed.";
-  if (v === "VERIFIED" || v === "ALREADY_SATISFIED") return v === "VERIFIED" ? "Verified. Nothing needs your eyes." : "Already done. Nothing was built.";
-  if (v.startsWith("FAILED")) return "This attempt did not deliver a change Loki can stand behind.";
-  if (v.startsWith("SPEC_CONFLICT") || v.startsWith("BLOCKED")) return "Loki stopped because the task contradicts itself.";
-  const eyes = holding > 0 ? ` ${holding === 1 ? "One thing needs" : `${holding} things need`} your eyes.` : "";
-  if (unmet > 0) return `${unmet} promise${unmet === 1 ? " was" : "s were"} not met.${eyes}`;
-  if (waiting > 0) return `${waiting} promise${waiting === 1 ? " was" : "s were"} not checked, so this is not verified.${eyes}`;
-  if (holding > 0) return shown === "TESTED" ? `The work is done.${eyes}` : `Not verified yet.${eyes}`;
-  const g = GLOSSARY.find(([k]) => k === labelWord(shown));
-  return g ? g[1].split(". ")[0]!.replace(/\.?$/, ".") : "Finished, not verified.";
+/** One action the server offered. A LINK opens a page; a POST asks for what the server said it needs (a reason), confirms when it says so, and says what came of it.
+ *  Start again is the retry route, watched on this screen. instead: the server's sentence for a viewer who cannot do it here, drawn in place of the button. */
+function ActionBtn({ a, primary, onChanged, openHref, sw, onRetry }: { a: NeedAction; primary: boolean; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void }) {
+  const [asking, setAsking] = useState(false), [vals, setVals] = useState<Record<string, string>>({});
+  const { busy, said, act } = useAct(onChanged);
+  if (a.instead) return <p className="msg">{a.instead}</p>;
+  const cls = `btn${primary ? " pri" : ""}`;
+  if (a.method === "LINK") {
+    const ext = /^https?:/i.test(a.path), h = ext ? safeHttpsHref(a.path) : a.path.startsWith("#") ? a.path : openHref;
+    return h ? <a className={cls} href={h} {...(ext ? { target: "_blank", rel: "noopener noreferrer" } : {})}>{a.label}</a> : null;
+  }
+  if (a.id === "start_again") return <button type="button" className={cls} disabled={sw.busy} onClick={onRetry}>{a.label}</button>;
+  const ready = a.ask.every((f) => !f.required || (vals[f.name] ?? "").trim() !== "");
+  const go = (): void => void act(() => doAction(a, vals)).then(() => setAsking(false));
+  if (!asking && (a.ask.length > 0 || a.confirm)) return <><button type="button" className={cls} onClick={() => setAsking(true)}>{a.label}</button><Said said={said} /></>;
+  if (!asking) return <><button type="button" className={cls} disabled={busy} onClick={go}>{a.label}</button><Said said={said} /></>;
+  return (
+    <div className="blk">
+      {a.confirm ? <p className="plain">{a.confirm}</p> : null}
+      {a.ask.map((f) => (
+        <label key={f.name} className="sub">{f.label}<textarea className="inl" value={vals[f.name] ?? ""} maxLength={500} onChange={(e) => setVals((v) => ({ ...v, [f.name]: e.target.value }))} /></label>
+      ))}
+      <div className="btns"><button type="button" className={cls} disabled={busy || !ready} onClick={go}>{a.label}</button><button type="button" className="btn" disabled={busy} onClick={() => setAsking(false)}>Cancel</button></div>
+      <Said said={said} />
+    </div>
+  );
 }
 
-function Actions({ r, d, running, reason, items, holding = items.length, why, onGone, openHref, steer = null, next = null, fix = null, caps = null, sw, onRetry, briefPr = null }: {
-  r: RunRow; d: RunDetail | null; running: boolean; reason: string | null; items: CheckItem[]; holding?: number; why: { k: string; t: string }[]; onGone: () => void; openHref?: string; steer?: React.ReactNode;
-  next?: NextAction; fix?: FixAction | null; caps?: WorkCaps | null; sw: StartWatch; onRetry: () => void;
-  /** The open pull request of a brief (no issue to continue from): Start again would begin from nothing and open a second one. */
-  briefPr?: string | null;
+/** The server's actions as buttons: the primary one first and drawn as the main button, the rest beside it. */
+function Buttons({ actions, onChanged, openHref, sw, onRetry }: { actions: NeedAction[]; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void }) {
+  if (actions.length === 0) return null;
+  const main = actions.find((a) => a.primary) ?? actions[0]!;
+  const ordered = [main, ...actions.filter((a) => a !== main)];
+  return <div className="btns">{ordered.map((a) => <ActionBtn key={a.id} a={a} primary={a === main} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />)}</div>;
+}
+
+/** The top of a finished run's Overview: the label and the four lines, then the one main button the server offered. Without lines the page says so and
+ *  names the Details; with a question it is the Answer card. */
+function MainCard({ r, d, lines, resultKnown, actions, onChanged, openHref, sw, onRetry, edited }: {
+  r: RunRow; d: RunDetail | null; lines: ResultLines | null; resultKnown: boolean; actions: NeedAction[]; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void; edited: boolean;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
-  const [confirm, setConfirm] = useState<"delete" | "stop" | null>(null);
-  useEffect(() => { setMsg(null); setConfirm(null); }, [r.source_id, r.run_id]);
-  const act = async (f: () => Promise<unknown>, ok: string): Promise<void> => {
-    setBusy(true);
-    try { await f(); setMsg({ t: ok, bad: false }); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setConfirm(null); }
-  };
-  const card = cardOf(d?.question, d?.blocked_question), q = card !== null;
-  const unmet = (d?.acceptance ?? []).filter((a) => a.status === "unmet").length, waiting = (d?.acceptance ?? []).filter((a) => a.status === "waiting").length;
-  const v = String(verdictOf(r) ?? "").toUpperCase();
-  const stopC = canDo("stop", caps), delC = canDo("delete", caps), againC = canDo(canContinue(r) ? "continue" : "again", caps, { running, issue: !!r.issue_ref });
-  const again = !running && !canContinue(r) && !!((r.issue_ref ?? "").trim() || d?.asked || r.title) && v !== "VERIFIED" && v !== "ALREADY_SATISFIED" && !q && !briefPr; // an issue or a brief: the retry starts the recorded task again
+  const card = cardOf(d?.question, d?.blocked_question);
   return (
-    <div className={running ? "card" : "card lead"}>
-      {card ? <QuestionCard card={card} source={r.source_id} run={r.run_id} />
-        : running ? <><h3>Step in</h3><p className="plain">You do not have to. Stopping ends the run; usage so far is kept and any work stays on its branch.</p>{steer}</>
-        : <><div className="verdict">{leadSentence(r, holding, unmet, waiting)}</div>{reason ? <p className="plain">{reason}</p> : null}</>}
-      {why.length > 0 ? <div className="blk"><h4>Why this label</h4>{why.map((w, i) => <div className="find" key={i}><span className="k LIMIT">{w.k}</span><span>{w.t}</span></div>)}</div> : null}
-      {items.length > 0 ? <ItemSections items={items} full={false} fix={fix} primaryFix={next === "fix"} start={null} /> : null}
-      <div className="btns">
-        {running ? (confirm === "stop"
-          ? <><button className="btn bad" disabled={busy || !stopC.ok} title={stopC.why ?? undefined} onClick={() => void act(() => stopRun(r.source_id, r.run_id), "Stop requested.")}>Stop this run now</button><button className="btn" onClick={() => setConfirm(null)}>Keep running</button></>
-          : <button className="btn" disabled={!stopC.ok} title={stopC.why ?? undefined} onClick={() => setConfirm("stop")}><Icon id="pause" />Stop</button>) : null}
-        {!running && next === "ready" && openHref ? <a className="btn pri" href={openHref}>Mark the pull request ready</a> : null}
-        {!running && items.length > 0 && openHref ? <a className={`btn${next === "check" ? " pri" : ""}`} href={openHref}>Check {holding === 1 ? "the one thing" : `the ${holding} things`}</a> : null}
-        {canContinue(r) && !fix ? <button className={`btn${next === null ? " pri" : ""}`} disabled={busy || sw.busy || !againC.ok} title={againC.why ?? "Runs loki start on the issue again: it builds on this draft's branch, takes its open holds as the task and updates the same pull request"} onClick={onRetry}>Continue draft</button> : null}
-        {briefPr && !running ? <a className="btn" href={briefPr} target="_blank" rel="noopener noreferrer">Open on GitHub</a> : null}
-        {again && !fix ? <button className={`btn${next === null ? " pri" : ""}`} disabled={busy || sw.busy || !againC.ok} title={againC.why ?? (r.issue_ref ? `Runs loki start ${r.issue_ref} again in this repository` : "Starts the recorded task again in this repository")} onClick={onRetry}>Start again</button> : null}
-        {!running ? (confirm === "delete"
-          ? <><button className="btn bad" disabled={busy} onClick={() => void (async () => { setBusy(true); try { await deleteRun(r.source_id, r.run_id); onGone(); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); setConfirm(null); } finally { setBusy(false); } })()}>Delete for good</button><button className="btn" onClick={() => setConfirm(null)}>Cancel</button></>
-          : <button className="btn ghost" disabled={!delC.ok} title={delC.why ?? undefined} onClick={() => setConfirm("delete")}>Delete run</button>) : null}
-      </div>
-      {!r.pr_url && !running && tone(r) !== "ok" && r.issue_ref ? <p className="msg">To start this task again from a terminal, run <code className="cmd">loki start {r.issue_ref}</code> in the repository.</p> : null}
-      {briefPr && !running ? <p className="msg">Start again would begin from nothing and open a second pull request, so work on this one on GitHub.</p> : null}
-      {!againC.ok && (canContinue(r) || again) && !fix && !running ? <p className="msg">{againC.why}</p> : null}
+    <div className="card lead">
+      {lines ? <FourLines lines={lines} /> : resultKnown ? <p className="plain">This Hub did not send the result for this run. What it recorded is under Details.</p> : <Loading what="the result" rows={2} />}
+      {card && !edited ? <QuestionCard card={card} source={r.source_id} run={r.run_id} /> : <Buttons actions={actions} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />}
+      {lines && !card && actions.length === 0 && lines.who === "you" && !edited ? <p className="msg">{lines.next}</p> : null}
       {sw.view ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
+    </div>
+  );
+}
+
+/** A running run that is not paused: Step in (Steer) and Stop, as before. */
+function RunningActions({ r, onGone, caps, steer, onChanged }: { r: RunRow; onGone: () => void; caps: WorkCaps | null; steer: React.ReactNode; onChanged: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  const { busy, said, act } = useAct(onChanged);
+  const stopC = canDo("stop", caps);
+  useEffect(() => { setConfirm(false); }, [r.source_id, r.run_id]);
+  void onGone;
+  return (
+    <div className="card">
+      <h3>Step in</h3><p className="plain">You do not have to. Stopping ends the run; usage so far is kept and any work stays on its branch.</p>{steer}
+      <div className="btns">
+        {confirm
+          ? <><button className="btn bad" disabled={busy || !stopC.ok} title={stopC.why ?? undefined} onClick={() => void act(async () => { await stopRun(r.source_id, r.run_id); return "Stop requested."; }).then(() => setConfirm(false))}>Stop this run now</button><button className="btn" onClick={() => setConfirm(false)}>Keep running</button></>
+          : <button className="btn" disabled={!stopC.ok} title={stopC.why ?? undefined} onClick={() => setConfirm(true)}><Icon id="pause" />Stop</button>}
+      </div>
+      <Said said={said} />
+    </div>
+  );
+}
+
+/** Undo this change: the plan first, Apply only when the server says it can be applied here, else the command the server returned. */
+function UndoThis({ source, run }: { source: string; run: string }) {
+  type Plan = { files: number | null; lines: string[]; can_apply: boolean; why_not: string | null; command: string };
+  const [plan, setPlan] = useState<Plan | null>(null), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null), [busy, setBusy] = useState(false);
+  useEffect(() => { setPlan(null); setMsg(null); }, [source, run]);
+  const go = async (f: () => Promise<void>): Promise<void> => { setBusy(true); setMsg(null); try { await f(); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); } };
+  return (
+    <div className="blk">
+      <h4>Undo this change</h4>
+      {!plan ? <div className="btns"><button type="button" className="btn" disabled={busy} onClick={() => void go(async () => { setPlan((await planUndo(source, run)).plan as Plan); })}>Show what undoing would do</button></div> : (
+        <>
+          <p className="plain">{plan.files === null ? "Undoing would take this change out." : `Undoing would touch ${plan.files} file${plan.files === 1 ? "" : "s"}.`}</p>
+          {plan.lines.length > 0 ? <div className="raw">{plan.lines.join("\n")}</div> : null}
+          {plan.can_apply
+            ? <div className="btns"><button type="button" className="btn bad" disabled={busy} onClick={() => void go(async () => { await applyUndo(source, run); setMsg({ t: "The change was undone.", bad: false }); setPlan(null); })}>Apply the undo</button></div>
+            : <p className="msg">{plan.why_not ? `${plan.why_not} ` : ""}To do it yourself, run <code className="cmd">{plan.command}</code></p>}
+        </>
+      )}
       {msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null}
     </div>
+  );
+}
+
+/** Everything that is not one of the four answers: what built the run and where, its ids and signature, the raw reason, the notes that hold nothing, rounds, cost and time,
+ *  attempts, what the run reached, undo and delete. One fold, closed unless an old address (rounds, cost, history) asked for it. */
+function DetailsFold({ r, d, work, lines, edited, rounds, events, eventsCut, folded, why, rest, openHref, caps, onGone, open, workPage }: {
+  r: RunRow; d: RunDetail | null; work: WorkItem | null; lines: ResultLines | null; edited: boolean; rounds: ReturnType<typeof roundsOf>; events: RunEvent[] | null; eventsCut: boolean;
+  folded: ReturnType<typeof foldStages>; why: { k: string; t: string }[]; rest: HoldGroup[]; openHref: string; caps: WorkCaps | null; onGone: () => void; open: boolean; workPage: boolean;
+}) {
+  const [confirm, setConfirm] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null), [busy, setBusy] = useState(false);
+  useEffect(() => { setConfirm(false); setMsg(null); }, [r.source_id, r.run_id]);
+  const ro = ranOn(r), delC = canDo("delete", caps), sha = d?.receipt?.sha256 ?? null;
+  return (
+    <details className="card details" open={open || undefined}>
+      <summary><h3 style={{ display: "inline" }}>Details</h3></summary>
+      <dl className="kv" style={{ marginTop: 12 }}>
+        <dt>Built by</dt><dd>{builtBy(r)}</dd>
+        {ro ? <><dt>Runner</dt><dd>{ro.href ? <a href={ro.href}>{ro.name}</a> : ro.name}, {ro.detail}; started by {ro.by}</dd></> : null}
+        <dt>Run</dt><dd className="mono">{r.run_id}</dd>
+        {work ? <><dt>Work</dt><dd className="mono">{work.change_id ?? work.id}</dd></> : null}
+        {d?.merge?.state === true && d.merge.target ? <><dt>Merges into</dt><dd>{d.merge.target}</dd></> : null}
+        <dt>Receipt sha256</dt><dd className="mono clip">{sha ?? "not recorded"}</dd>
+      </dl>
+      {why.length > 0 ? <div className="blk"><h4>The raw line</h4>{why.map((w, i) => <div className="find" key={i}><span className="k LIMIT">{w.k}</span><span>{w.t}</span></div>)}</div> : null}
+      <Disclosed rest={rest} openHref={openHref} />
+      {rounds.length > 0 ? <details className="blk"><summary><h4 style={{ display: "inline" }}>Rounds</h4></summary><Rounds rounds={rounds} built={d ?? r} running={false} cut={eventsCut} /></details> : null}
+      <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Cost and time</h4></summary><Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={false} /></details>
+      {workPage && work && work.runs.length > 0 ? <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Attempts</h4></summary><Attempts work={work} current={r} /></details> : null}
+      <Safety source={r.source_id} run={r.run_id} tick={r.last_seq} />
+      {!edited && lines ? <UndoThis source={r.source_id} run={r.run_id} /> : null}
+      {!edited ? (
+        <div className="btns">
+          {confirm
+            ? <><button className="btn bad" disabled={busy} onClick={() => void (async () => { setBusy(true); try { await deleteRun(r.source_id, r.run_id); onGone(); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); setConfirm(false); } finally { setBusy(false); } })()}>Delete for good</button><button className="btn" onClick={() => setConfirm(false)}>Cancel</button></>
+            : <button className="btn ghost" disabled={!delC.ok} title={delC.why ?? undefined} onClick={() => setConfirm(true)}>Delete run</button>}
+        </div>
+      ) : null}
+      {msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null}
+    </details>
   );
 }
 
@@ -654,16 +738,4 @@ export function Seen({ work, newer = false, onChange }: { work: WorkItem; /** th
       {bad ? <p className="msg bad" role="alert">{bad}</p> : null}
     </div>
   );
-}
-
-/** One plain sentence on why the run is where it is, from the data the run carries; null when there is nothing to say. */
-export function reasonLine(r: RunRow, d: RunDetail | null, total: number, proven: number, holding = 0, holdLine = ""): string | null {
-  if (d?.blocked_question) return null;
-  if (isRunning(r)) return runningStage(r.current_stage, d?.stages ?? []).sentence;
-  const v = String(verdictOf(r) ?? "").trim();
-  // A NOT PROVEN run with its items grouped names them (holdLine, lib/model.ts holdingLine) instead of a second count in other words.
-  const shown = String(labelOf(r) ?? "").trim(), why = v === "NOT_PROVEN" && r.display_reason && !(holdLine && holding > 0) ? ` (${r.display_reason})` : "";
-  const parts = [v ? `Loki labelled this ${labelWord(shown || v)}${why}.` : "", d?.stop_reason ?? "", total > 0 ? `${promisedText(proven, total)}.` : "", holding > 0 && v === "NOT_PROVEN" ? (holdLine || `${holding} open item${holding === 1 ? " keeps" : "s keep"} it from VERIFIED.`) : ""].filter(Boolean);
-  if (v && parts.length === 1 && !why) parts.push(holdCause(shown || v, r.display_reason)); // a hold always says its cause, even when nothing else was recorded
-  return parts.filter(Boolean).length ? parts.filter(Boolean).join(" ") : null;
 }

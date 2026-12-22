@@ -230,8 +230,18 @@ export function restartsLine(rs: { at: string; exit: number | null; signal: stri
 
 // ---- Run page sections and grouping (the run page shows the big picture first; each section has its own address) ----
 export type RunSection = "overview" | "promised" | "open" | "change" | "proof" | "rounds" | "cost" | "history" | "record";
-export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["promised", "Promised"], ["open", "Open items"], ["change", "Change"], ["proof", "Proof"], ["rounds", "Rounds"], ["cost", "Cost and time"], ["history", "Attempts"], ["record", "Signed record"]];
-export const isSection = (s: string | undefined): s is RunSection => SECTIONS.some(([k]) => k === s);
+/** The four tabs a work page draws. */
+export const SECTIONS: [RunSection, string][] = [["overview", "Overview"], ["open", "To check"], ["change", "Change"], ["proof", "Proof"]];
+const OLD_SECTIONS: readonly string[] = ["overview", "promised", "open", "change", "proof", "rounds", "cost", "history", "record"];
+/** Every address ever drawn still opens: the nine old names are accepted, and tabOf folds them onto the four. */
+export const isSection = (s: string | undefined): s is RunSection => !!s && OLD_SECTIONS.includes(s);
+/** The tab an address opens, and whether it also unfolds Details (rounds, cost and attempts live there now). promised opens To check, record opens Proof. */
+export function tabOf(s: RunSection): { tab: RunSection; details: boolean } {
+  if (s === "promised") return { tab: "open", details: false };
+  if (s === "record") return { tab: "proof", details: false };
+  if (s === "rounds" || s === "cost" || s === "history") return { tab: "overview", details: true };
+  return { tab: s, details: false };
+}
 
 export interface HoldItem { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }
 export interface HoldGroup { key: string; title: string; note: string; holds: "yes" | "no" | "unknown"; items: { text: string; h: HoldItem }[] }
@@ -455,7 +465,7 @@ export function workTone(label: string | null | undefined): WorkTone {
 /** A work label in the one spelling the chip shows: one of the four labels (labelWord), RUNNING, or "" when the server sent none. */
 export function workLabelText(label: string | null | undefined): string { return labelWord(label); }
 /** The chip class for a work label: ok, warn, bad, run and idle are the run chip's classes; TESTED uses the accent (c-rev). */
-export const workChipClass = (label: string | null | undefined): string => { const t = workTone(label); return t === "rev" ? "chip c-rev" : `chip ${t}`; };
+export const workChipClass = (label: string | null | undefined): string => { const t = workTone(label); return t === "rev" ? "chip c-rev" : `chip ${t}`; }; // WORD_TONE gives one colour per label word, the same as labelClass (lib/pages.ts)
 
 /** The label pills over a list, as GET /v1/work takes them (label=). */
 export type WorkFilter = "all" | "review" | "work" | "verified";
@@ -548,19 +558,6 @@ export function advisedGroups<T extends { kind: string; class?: string; raw?: st
 }
 /** The "Loki can fix" items a new attempt can help: the advice did not say another run cannot. These are what the fix button and its count use. */
 export const fixableItems = <T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(items: readonly T[]): T[] => advisedGroups(items).fix;
-
-/** The one calm status sentence of a finished run, from its item groups (advisedGroups). Notes are never counted; every item decided fair (allFair)
- *  leaves nothing open. Null while the run is running, before its detail loads, when items are cut from the list, or on an earlier attempt
- *  (pinned). "Ready to merge" only when nothing is open, the label is VERIFIED or TESTED, and there is an open pull request whose branch is
- *  not known to conflict (mergeable); otherwise nothing is said rather than a sentence that could be false. */
-export function statusSentence<T extends { kind: string; class?: string; raw?: string; plain?: string; advice?: unknown }>(o: { items: readonly T[]; running: boolean; loaded: boolean; label: string | null | undefined; cut?: number; allFair?: boolean; mergeable?: boolean; pinned?: boolean }): string | null {
-  if (o.running || !o.loaded || o.pinned || (o.cut ?? 0) > 0) return null;
-  const g = advisedGroups(o.items), fix = o.allFair ? 0 : g.fix.length, ask = o.allFair ? 0 : g.decide.length;
-  if (fix > 0) return `${fix} thing${fix === 1 ? "" : "s"} Loki can still fix`;
-  if (ask > 0) return `Ready for your review: ${ask} question${ask === 1 ? "" : "s"}`;
-  const l = String(o.label ?? "").toUpperCase().replace(/_/g, " ");
-  return (l === "VERIFIED" || l === "TESTED") && o.mergeable === true ? "Ready to merge" : null;
-}
 
 /** The note under the fix button, worded from the real pull request state. */
 export function fixNote(o: { can: boolean; whyNot: string | null; prUrl: string | null; prDraft: boolean | null; prState: "open" | "merged" | "closed" | null; issue: boolean; n: number }): string {
