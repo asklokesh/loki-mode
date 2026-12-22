@@ -74,7 +74,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["DELETE", "/v1/work/:id/ack", "runs:write"],
   ["GET", "/v1/runners", "runs:read"],
   ["GET", "/v1/runs/:source/:run/checks", "runs:read"],
-  // safe at scale (13.2.0): grants (routes/grants.ts), the trust mark (routes/trust.ts) and what a run reached and who acted in it (routes/safety.ts).
+  // safe at scale (13.3.0): grants (routes/grants.ts), the trust mark (routes/trust.ts) and what a run reached and who acted in it (routes/safety.ts).
   // An agent's credential holds runs:read alone, so it reads its own run and is refused every one of the writes here.
   ["GET", "/v1/grants", "runs:read"],
   ["POST", "/v1/grants", "work:start"],

@@ -2,9 +2,8 @@
 // Selection is ranked by sha256(seed:id): no clock, file order or RNG. Held files live outside the repo (the implementer's cwd).
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
-import { sealedWallDir } from "./check_result.ts";
+import { blindRoot, dropWithheld, withheldPath } from "./withheld.ts";
 
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 
@@ -27,12 +26,20 @@ export function holdoutSplit(seed: string, ids: string[], opts: { ratio: number;
 /** A verify check that runs a held-out test (holdout:N) or reports a bad store (holdout:store). Its text, name and command must never reach fix-stage input. */
 export const isHoldoutCheck = (name: string): boolean => name.startsWith("holdout:");
 
-/** The one exact store path for a run (never a glob). */
-export const holdoutDirFor = (runId: string, repoDir: string): string => join(tmpdir(), `loki-e10-holdout-${sha(`${runId}:${repoDir}`).slice(0, 16)}`);
-/** Where the authored Wall's sealed copies wait, outside the repo tree, until the install step before verify (an implement session must not be able to read them from <repo>/.loki/runs). */
-export const sealStageDir = (runId: string, repoDir: string): string => join(tmpdir(), `loki-e10-wallseal-${sha(`${runId}:${repoDir}`).slice(0, 16)}`);
-/** Install step: moves the staged sealed copies to <runDir>/wall, where seal and mutation proof read them. Returns false when nothing was staged (the caller names the reason). */
-export function publishSealed(runId: string, repoDir: string, runDir: string): boolean { const from = sealStageDir(runId, repoDir); if (!existsSync(from)) return false; mkdirSync(runDir, { recursive: true }); rmSync(sealedWallDir(runDir), { recursive: true, force: true }); cpSync(from, sealedWallDir(runDir), { recursive: true }); rmSync(from, { recursive: true, force: true }); return true; }
+/** The one exact store path for a run (never a glob), in the folder no build session may read (util/withheld.ts). */
+const stagedDir = (kind: string, runId: string, repoDir: string): string => join(blindRoot(), "staged", `${kind}-${sha(`${runId}:${repoDir}`).slice(0, 16)}`);
+export const holdoutDirFor = (runId: string, repoDir: string): string => stagedDir("holdout", runId, repoDir);
+/** Where the authored Wall's sealed copies wait until the install step before verify, where an implement session cannot read them either. */
+export const sealStageDir = (runId: string, repoDir: string): string => stagedDir("wallseal", runId, repoDir);
+/** Install step: moves the staged sealed copies to the run's withheld files, where seal and mutation proof read them (check_result.ts sealedWallDir). Returns false when nothing was staged (the caller names the reason). */
+export function publishSealed(runId: string, repoDir: string, runDir: string): boolean {
+  const from = sealStageDir(runId, repoDir);
+  if (!existsSync(from)) return false;
+  dropWithheld(runDir, "wall");
+  cpSync(from, withheldPath(runDir, "wall"), { recursive: true });
+  rmSync(from, { recursive: true, force: true });
+  return true;
+}
 /** Run-end cleanup: removes only this run's stores. */
 export function removeHoldout(runId: string, repoDir: string): void { rmSync(holdoutDirFor(runId, repoDir), { recursive: true, force: true }); rmSync(sealStageDir(runId, repoDir), { recursive: true, force: true }); }
 
@@ -42,7 +49,7 @@ const MANIFEST = "manifest.json";
 /** Wall holdout is active only with 5 or more eligible Wall checks (D99 item 4), so the implementer keeps at least 4 visible ones. */
 export const WALL_HOLDOUT_MIN = 5;
 
-/** Moves the held-out subset of srcDir's files out of the Wall author dir into a private dir under the OS tmp (never the repo), with a manifest. Returns the dir and the held names, or null when nothing is held. */
+/** Moves the held-out subset of srcDir's files out of the Wall author dir into a private dir (holdoutDirFor), with a manifest. Returns the dir and the held names, or null when nothing is held. */
 export function stashHoldout(o: { runId: string; repoDir: string; srcDir: string; targetDir: string; names: string[]; runnerOf: (name: string) => string | null }): { dir: string; names: Set<string> } | null {
   const eligible = o.names.filter((n) => o.runnerOf(n) !== null);
   const held = holdoutSplit(o.runId, eligible, { ratio: wallHoldoutRatio(), min: WALL_HOLDOUT_MIN });
@@ -73,8 +80,8 @@ export function stageHoldout(dir: string, repoDir: string): { tests: { runner: s
   return { tests, missing, cleanup: () => { for (const p of put) rmSync(p, { force: true }); } };
 }
 
-/** C-C4b-c-b: private triage channel. The real reason a holdout check or store failed goes to <runDir>/holdout-triage.jsonl (0600), never to an event, a stage result or any agent-visible record. An operator reads it from .loki state. Best effort: a write failure never affects the run. */
+/** C-C4b-c-b: private triage channel. The real reason a holdout check or store failed goes to holdout-triage.jsonl among the run's withheld files (0600), never to an event, a stage result or any agent-visible record. Best effort: a write failure never affects the run. */
 export const HOLDOUT_TRIAGE_FILE = "holdout-triage.jsonl";
 export function recordHoldoutTriage(runDir: string, entry: { check: string; result: string; reason: string }): void {
-  try { mkdirSync(runDir, { recursive: true }); appendFileSync(join(runDir, HOLDOUT_TRIAGE_FILE), JSON.stringify(entry) + "\n", { mode: 0o600 }); } catch { /* triage is best effort */ }
+  try { appendFileSync(withheldPath(runDir, HOLDOUT_TRIAGE_FILE), JSON.stringify(entry) + "\n", { mode: 0o600 }); } catch { /* triage is best effort */ }
 }

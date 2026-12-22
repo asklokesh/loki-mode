@@ -146,3 +146,60 @@ to be run, so it is not done here.
 | `demo` | FOLD | bash | Build the sample todo app | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `run` | FOLD | bash | Deprecated alias of start | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `serve` | FOLD | bash | Deprecated alias of api start | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+
+## 13.1: the old verifiers (`verify.sh` in autonomy, `proof-verify.py` and `fast_verify.py` in autonomy/lib)
+
+Written before the deletion, from the code, on 2026-12-21. "Now" names the TypeScript file that does it (`loki-ts/src/verify/` unless another path is given).
+The two verdicts, the evidence document, the report, the scan note, the setup recipe and `--fast --json` were compared field by field, old against new, on two
+small made-up repositories (one with a planted key, a made-up order list, broken Python and shell and a failing test; one with an app that is booted) and, for
+`--fast`, on this repository. No real project was compared.
+
+### `loki verify [<base>]` on a change
+
+| What a user can do | Now |
+| --- | --- |
+| Name the base as an argument or with `--base`; without one, `main` then `master`, `origin/` first; the change is merge-base..HEAD | `change.ts` |
+| `--out`, `--block-on`, `--no-llm`, `--json`, `--explain`, `--check-fresh`, `--hosted`, `--allow-unsigned` (accepted, no effect), `--`, `-h` | `change.ts`, `help.ts` |
+| Exit 0 VERIFIED, 1 CONCERNS, 2 BLOCKED or not a repository, 3 not completed or an empty change, 64 usage | `change.ts` `verdictOf` |
+| Read `evidence.json` (schema 1.0: subject, produced_by, deterministic_gates, llm_review, findings, suppressed, scope, verification, and hosted) and `report.md` | `change.ts` |
+| Build gate: npm `build`, go, cargo | `gates.ts` `buildGate` |
+| Test gate: vitest, jest, mocha, any other `npm test`, pytest, unittest, go test, cargo test, node --test; a suite that ran no test and a timeout are inconclusive | `gates.ts` `testsGate`, `ranNoTests` |
+| Syntax of the changed JavaScript, TypeScript, Python and shell files | `gates.ts` `staticGate` |
+| Made-up data rendered as real, with its note in `.loki/verification/nomock-scan.json`; `LOKI_PROOF_NOMOCK=0` | `mock_scan.ts` |
+| Secrets in the changed files: gitleaks, else the built-in patterns | `gates.ts` `secretGate`, on `autonomy/lib/secret-scan.sh`, the matcher the push gate uses |
+| `npm audit` and `pip-audit`, with what is shipped told apart from what is for development | `gates.ts` `dependencyGate` |
+| Boot an HTTP app, ask for a page, take a picture when the project has playwright, stop it, a hidden daemon included; `LOKI_RUNTIME_GATE`, `LOKI_RUNTIME_BOOT_TIMEOUT`, `LOKI_RUNTIME_HEALTH_PATH`, `LOKI_APP_COMMAND`, `LOKI_APP_PORT`; `.loki/setup-recipe.json`, `runtime/runtime.json`, `runtime/boot.log` | `boot_gate.ts` |
+| The spec against its lock | `gates.ts` `specGate`, on the hook in `autonomy/spec.sh` |
+| How large the change is, as advice: `LOKI_SCOPE_SOFT_FILES`, `LOKI_SCOPE_SOFT_NET_LINES`, `LOKI_SCOPE_MAX_FILES`, `LOKI_SCOPE_MAX_NET_LINES` | `change.ts` `scopeOf` |
+| A model's reading that decides nothing: `LOKI_VERIFY_LLM_MODEL`, `LOKI_VERIFY_LLM_DIFF_BYTES`, `LOKI_VERIFY_LLM_TIMEOUT_S`; the whole answer in `llm-review.json` | `change.ts` `review` |
+| The verification record: commit and tree the checks ran on, each check's state, requirement coverage, modified tests, the scoped label and the lines under it | `record.ts`, `tree_digest.ts` |
+| Time limit of a build or a suite: `LOKI_GATE_TIMEOUT` | `gate_run.ts` |
+| A receipt, a composite, a deploy record or an attestation given to the same command | `command.ts` hands it to `loki-ts/src/engine10/verify_cmd.ts`, as before |
+
+### `loki verify --fast`, the `loki_verify_fast` MCP tool, `loki edit --verify`
+
+| What a user can do | Now |
+| --- | --- |
+| Check every tracked file, a folder (`ROOT` or `--path`) or only what differs from a ref (`--diff-base`), with no model and no network | `fast.ts` |
+| Rules: a made-up list rendered with no data source in the file; a skipped test; a test with no assertion | `fast.ts` |
+| Exit 0 PASS, 1 FAIL, 2 no such folder, 3 INCONCLUSIVE, 64 unknown option; the same JSON fields | `fast.ts` |
+| Kept answers in `~/.loki/cache/fast-verify` (`LOKI_FAST_VERIFY_CACHE_DIR`), signed with a secret of the user; `--no-cache` | `fast.ts` |
+
+### `proof-verify.py` run by hand
+
+`python3 proof-verify.py <proof.json> [repo]` (in autonomy/lib) checked a `proof.json` of the previous engine (hash, gpg signature, headline, cost, drift against git), and
+`label`, `summary` and `json` printed its record. No command, hook, plugin, package or workflow called these (`git grep` on the day of the deletion), and the
+engine has written `receipt.json` since 11.0. Not ported: it stays runnable from the v13.0.1 tag, with `tree_digest.py` and `workspace_diff.py` beside it.
+
+### What is different on purpose
+
+- With no working bun, `loki verify` says so and exits 2. The shell verifier could check a change without one.
+- The gates no longer need `timeout` (coreutils): the boot check used to be inconclusive without it, and `npm run build` failed.
+- The built-in secret patterns are the push gate's, so Hugging Face, SendGrid, Twilio and Azure storage keys are found too.
+- A changed file with an accent in its name is checked; git used to hand its name over in quotes, and no gate found the file.
+- Typed in a folder further down, the changed files of the whole repository are read; the secret check used to find none of them and pass.
+- An audit whose answer holds no count (no network, a registry error) is inconclusive; it used to pass with 0.
+- When another program already listens on the app's port, the boot check is inconclusive; that program's answer used to count as the app's.
+- The Python syntax check writes no `__pycache__` into the project.
+- With `--json`, the lines of `--explain` and `--hosted` go to stderr; they used to land in the middle of the JSON.
+- `--base`, `--out` or `--block-on` with no value is a usage error (64); it used to loop forever.

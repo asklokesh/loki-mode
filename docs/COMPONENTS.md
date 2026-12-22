@@ -45,7 +45,7 @@ management.
   and containerized runs.
 - `hooks/` - Lifecycle hooks: `migration-hooks.sh` (healing safety gates),
   `quality-gate.sh`, `store-episode.sh`, `track-metrics.sh`, `validate-bash.sh`.
-- `lib/` - Helper library: proof verification (`proof-verify.py`, `proof-pr.sh`,
+- `lib/` - Helper library: proof text (`proof-pr.sh`,
   `proof_redact.py`), crash redaction (`crash_capture.py`, `crash_redact.py`),
   claude flags, MCP config and launch kit.
 - `issue-parser.sh`, `issue-providers.sh` - GitHub issue import.

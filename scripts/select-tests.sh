@@ -524,8 +524,8 @@ all_test_files() {
 }
 
 # Extra needles for a changed .py source file: python tests here import the
-# bare module name (sys.path-appended, e.g. "from workspace_diff import x" or
-# "import fast_verify"), never the file path or the ".py" suffix, and
+# bare module name (sys.path-appended, e.g. "from outcome_contract import x" or
+# "import os_sandbox"), never the file path or the ".py" suffix, and
 # sometimes the dotted package form ("import pkg.mod" / "from pkg.mod import
 # x" / "from pkg import mod"). The stem alone already covers all of the
 # observed forms including "from pkg import mod"; the dotted form is added
@@ -587,10 +587,9 @@ grep_word_and_emit() {
     local match emit_kind
     # Boundary excludes letters/digits only, NOT underscore: this repo's own
     # naming convention wraps a referenced module/function in a snake_case
-    # prefix or suffix (moat's "case_fast_verify" for fast_verify.py, "test_"
+    # prefix or suffix ("case_os_sandbox" for os_sandbox.py, "test_"
     # for a bare module). A strict \b (underscore counts as a word char)
-    # would reject exactly that, real-commit-verified against
-    # tests/moat/p2-honest-verdict.sh's "case_fast_verify". This still blocks
+    # would reject exactly that. This still blocks
     # a generic stem like "state" from matching inside "statement" (still
     # alnum-adjacent) while matching it inside "auth_state" or "state_test".
     while IFS= read -r match; do

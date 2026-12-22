@@ -1,4 +1,4 @@
-// Trace export (13.2.0 contract section 8): the run's events as OTLP spans over HTTP JSON, to the endpoint a person set. Nothing is sent and nothing is read
+// Trace export (13.3.0 contract section 8): the run's events as OTLP spans over HTTP JSON, to the endpoint a person set. Nothing is sent and nothing is read
 // when LOKI_TRACE_ENDPOINT is unset. The endpoint and its headers are outer-only, so no session gets them and none can send or change a span.
 import { createHash } from "node:crypto";
 import type { EventEnvelope } from "../engine10/types.ts";

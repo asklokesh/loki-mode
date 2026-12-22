@@ -1,4 +1,4 @@
-// 13.2.0 grants: what a person has allowed a goal's runs to do on their own, for a while, in named places. The shapes and the pure checks live here;
+// 13.3.0 grants: what a person has allowed a goal's runs to do on their own, for a while, in named places. The shapes and the pure checks live here;
 // the Hub keeps the table (packages/control-plane/src/server/routes/grants.ts) and the engine asks it through askGrant. Imports only builtins and small utils.
 
 export const GRANT_ACTION_RE = /^(pr\.open|deploy\.preview|package\.add|merge:[a-z0-9_-]{1,40})$/;

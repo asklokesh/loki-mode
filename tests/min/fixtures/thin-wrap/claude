@@ -59,6 +59,8 @@ if [ "$st" = implement ]; then
       case "$prompt" in *"CHECK WRONG <item number>"*) ;; *) logit implement-other; exec "$real" "$@" ;; esac # only the thin route's fix turns carry this line (REVIEW-ROUNDS: -pf-pf is the next one)
       logit author-fix
       [ -f "${LOKI_SCRATCH:-/nonexistent}/loki-proof.sh" ] && [ -n "${TW_LOG:-}" ] && : > "$(dirname "$TW_LOG")/author-saw-proof" # the proof an independent session wrote is never in the author's reach
+      twl="$(grep -m1 '^loki_' "$cfg/proof.sh" 2>/dev/null)" # nor is a line of it in the checkout: the run folder, the event log and a session's log included
+      [ -n "$twl" ] && [ -n "${TW_LOG:-}" ] && grep -rqF -- "$twl" "$PWD/.loki" "${LOKI_SCRATCH:-/nonexistent}" 2>/dev/null && : > "$(dirname "$TW_LOG")/author-saw-proof"
       fixcfg="$cfg/fix"; case "${LOKI_ITERATION:-}" in *-pf-pf) [ -f "$cfg/fix2" ] && fixcfg="$cfg/fix2" ;; esac
       case "$(cat "$fixcfg" 2>/dev/null)" in
         fixit) python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:]) if i >= 0 else None' ;;

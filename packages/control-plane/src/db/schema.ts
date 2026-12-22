@@ -640,7 +640,7 @@ export const knowledgePushes = sqliteTable("knowledge_pushes", {
   note: text("note"),
 }, (t) => [primaryKey({ columns: [t.tenant, t.sourceId] }), index("knowledge_pushes_state").on(t.state, t.receivedAt)]);
 
-// ---- Safe at scale (13.2.0). A grant is leave a person gives one goal to take named actions on named repositories until a date or a count
+// ---- Safe at scale (13.3.0). A grant is leave a person gives one goal to take named actions on named repositories until a date or a count
 // (routes/grants.ts); actions, repos and targets hold JSON arrays as text. run_trust is a person's mark that a run is not to be trusted (routes/trust.ts).
 export const grants = sqliteTable("grants", {
   id: text("id").primaryKey(),

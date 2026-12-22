@@ -6,7 +6,8 @@
 // New file: proof_rerun.ts runs any proof and xreview.ts asks any reviewer; nothing owned what a hostile input is.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { withheldFile, withheldPath } from "../util/withheld.ts";
 import { join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
@@ -61,18 +62,18 @@ export function hostileRowsOf(reply: string): string[] {
 }
 /** Keeps a reviewer's rows for Loki's next run of the proof. Returns how many are new. */
 export function saveHostileRows(runDir: string, reply: string): number {
-  const file = join(runDir, HOSTILE_ROWS);
+  const file = withheldFile(runDir, HOSTILE_ROWS);
   let had: string[] = [];
   try { had = readFileSync(file, "utf8").split("\n").filter(Boolean); } catch { /* none yet */ }
   const fresh = hostileRowsOf(reply).filter((r) => !had.includes(r)).slice(0, Math.max(0, 2 * MAX_ROWS - had.length));
-  if (fresh.length) { try { appendFileSync(file, `${fresh.join("\n")}\n`, { mode: 0o600 }); } catch { return 0; } }
+  if (fresh.length) { try { writeFileSync(withheldPath(runDir, HOSTILE_ROWS), `${[...had, ...fresh].join("\n")}\n`, { mode: 0o600 }); } catch { return 0; } }
   return fresh.length;
 }
 
 /** The rows a reviewer asked for that Loki's own run left out: asked for after it began (`ran`: the rows it was given), or the script has several tables. */
 export function unrunRows(runDir: string, ran: string, script: string): string[] {
   let rows: string[] = [];
-  try { rows = readFileSync(join(runDir, HOSTILE_ROWS), "utf8").split("\n").filter(Boolean); } catch { /* none */ }
+  try { rows = readFileSync(withheldFile(runDir, HOSTILE_ROWS), "utf8").split("\n").filter(Boolean); } catch { /* none */ }
   const tables = script.split("\n").filter((l) => !/^\s*#/.test(l) && /loki_hostile\s/.test(l)).length;
   const given = new Set(tables > 1 ? [] : ran.split("\n"));
   return rows.filter((r) => !given.has(r));

@@ -159,7 +159,7 @@ _cmd_edit_run() {
 
     local start_s out rc
     start_s="$(date +%s)"
-    out="$(LOKI_NO_BROWSER=1 claude "${args[@]}" 2>&1)"
+    out="$(LOKI_NO_BROWSER=1 bash "$(dirname "${BASH_SOURCE[0]}")/lib/bun-entry.sh" internal model-call claude "${args[@]}" </dev/null 2>&1)"
     rc=$?
     local elapsed=$(( $(date +%s) - start_s ))
 
@@ -218,13 +218,7 @@ print("%s|%s|%s" % (c,err,(d.get("result") or "").strip().replace("\n"," ")[:400
 
     local vrc=0
     if [ "$do_verify" = true ]; then
-        local fv="${_LOKI_SCRIPT_DIR:-$(dirname "${BASH_SOURCE[0]}")}/lib/fast_verify.py"
-        if [ -f "$fv" ]; then
-            python3 "$fv" || vrc=$?
-        else
-            echo "loki edit: fast_verify not found at $fv" >&2
-            vrc=2
-        fi
+        bash "$(dirname "${BASH_SOURCE[0]}")/lib/bun-entry.sh" verify --fast || vrc=$?
         if [ "$vrc" -eq 0 ]; then echo "verify: pass"; else echo "verify: FAILED (exit $vrc)" >&2; fi
     fi
 

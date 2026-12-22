@@ -1,4 +1,4 @@
-// Who made what a run keeps (13.2.0 trust): an append-only ledger under outsideRoot, where no session can reach it. A fact, lesson or note made by a run that
+// Who made what a run keeps (13.3.0 trust): an append-only ledger under outsideRoot, where no session can reach it. A fact, lesson or note made by a run that
 // read text from outside the team starts unproven and is not given to a later run until a check that ran or a person confirms it. Marking a run not trusted
 // withdraws everything it made and names the runs that used any of it. Plain data: nothing here changes a verdict, label or test selection.
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";

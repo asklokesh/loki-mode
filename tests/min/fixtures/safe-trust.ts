@@ -1,4 +1,4 @@
-// 13.2.0 trust: a false fact from a run that read outside text stays out of a later run until confirmed, and goes out again when the run is distrusted.
+// 13.3.0 trust: a false fact from a run that read outside text stays out of a later run until confirmed, and goes out again when the run is distrusted.
 // Prints ok/bad lines, exits 1 on any bad. Throwaway HOME: the ledger lives under it.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";

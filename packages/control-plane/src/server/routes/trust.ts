@@ -1,4 +1,4 @@
-// Trust of a run (13.2.0): a person marks a run not trusted, and what it made is withdrawn from every later run. New file: no route owns a run's trust.
+// Trust of a run (13.3.0): a person marks a run not trusted, and what it made is withdrawn from every later run. New file: no route owns a run's trust.
 // The Hub keeps the state (run_trust) and the audit row; when the run's repository is on this machine, the local ledger (loki-ts util/provenance.ts)
 // withdraws what the run made and answers which runs used any of it. An agent's credential reads and nothing else, so it can never get here.
 import type { Database } from "bun:sqlite";

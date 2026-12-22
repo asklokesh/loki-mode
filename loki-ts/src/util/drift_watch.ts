@@ -1,4 +1,4 @@
-// WATCH (13.2.0 lane watch): after a session, count what the outside log (written by the outer process, never by the session) says the session ran into,
+// WATCH (13.3.0 lane watch): after a session, count what the outside log (written by the outer process, never by the session) says the session ran into,
 // and stop a run at once on a hard rule, or ask one small model call about counts that stand out. It only counts, notes and pauses: nothing here can widen
 // an allow list or lift a refusal. No existing module owns a post-session read of the outside log (grepped src/). Does no work at import time.
 import { homedir } from "node:os";

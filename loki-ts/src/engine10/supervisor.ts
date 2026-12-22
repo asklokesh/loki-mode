@@ -17,7 +17,7 @@ import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.t
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
 import { cleanHost, ghHost, loginCommand } from "../util/code_host.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
-import { withholdGithubTokens } from "../runner/github_token.ts"; import { outcomesOn, refreshOutcomes } from "../util/receipt_record.ts"; import { ALIVE_BEAT_MS, claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
+import { withholdGithubTokens } from "../runner/github_token.ts"; import { closeProcView } from "../util/credential_env.ts"; import { outcomesOn, refreshOutcomes } from "../util/receipt_record.ts"; import { ALIVE_BEAT_MS, claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
 import { writeStandardsStartLines } from "../util/knowledge.ts";
 import { EventLog, changeIdFor, changeLinkFromEnv, fold, partialCost, recordChangeEvent, endedCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
 import { disclosureLine } from "../providers/provider_guard.ts";
@@ -237,6 +237,8 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const originRepo = githubRepoFromUrl(origin), issueRefStarted = opts.started?.["issue_ref"];
   const workerEnv: NodeJS.ProcessEnv = { ...env }; withholdGithubTokens(workerEnv); // withholdGithubTokens mutates its argument: always a copy, never env itself
   for (const k of outer.outerOnlyEnv) delete workerEnv[k]; // only this process sends a trace: the worker, and so the checks it runs from the changed repository, never hold the collector's address or login
+  delete workerEnv["LOKI_CONTROL_TOKEN"]; // #955: only this process talks to the Hub for the run, and a session could read what the worker was started with
+  await closeProcView(); // this process holds the GitHub token and the Hub's: no session of the run may read them from its /proc entry
   if (opts.resume) for (const f of [RESULT_FILE, "receipt-addendum-1.json", ADVICE_FILE]) rmSync(join(aliveDir, f), { force: true }); // what the earlier end said is over: the run goes on, and its new end says it again
   log.append(opts.resume ? "run.resumed" : "run.started", null, { ...opts.started, ...ranUnder(opts.repoDir, typeof startedProvider === "string" ? startedProvider : "claude", workerEnv, typeof opts.started?.["model"] === "string" ? opts.started["model"] : undefined), ...(opts.resume ? { phase: "stage", ...(lastAlive ? { last_alive_ts: new Date(lastAlive).toISOString() } : {}) } : {}), origin_repo: originRepo,
     ...(!opts.resume && traceOn(process.env) ? { trace_id: traceIdFor(process.env, opts.runId) } : {}),

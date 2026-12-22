@@ -228,6 +228,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "  sdk-text        (v8) The free-form (no-schema) sibling of sdk-judge for",
           "                  prose sites (grill). Prints raw text; same",
           "                  fail-closed contract.",
+          "  model-call      Start claude or opencode with the arguments given, every text it",
+          "                  sends to the model masked. Every shell and Python command of Loki",
+          "                  that asks a model goes through it (autonomy/lib/bun-entry.sh).",
           "  triage          Classify work items (JSON on stdin) as implement, spec",
           "                  or human with a one-line reason. Driven by loki backlog.",
           "  tracker-list    List the open items of a Jira project or Linear team",
@@ -296,6 +299,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         // Prints raw text; same fail-closed contract (non-zero + no stdout).
         const { runInternalSdkText } = await import("./commands/internal_sdk_judge.ts");
         return runInternalSdkText(rest.slice(1));
+      }
+      if (subcmd === "model-call") {
+        // The one way a shell or Python command of Loki starts a model program (#741): what it sends is masked, the rest is the program's own.
+        const { modelCall } = await import("./runner/sdk_invoker.ts");
+        return modelCall(rest.slice(1));
       }
       if (subcmd === "role-preview") {
         // ROLE-MODELS: the role part of `loki start <owner/repo#N> --dry-run`. autonomy/route.sh calls it before it prints the route, with the
@@ -412,6 +420,14 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runWorkspaceCli(rest);
     }
 
+    case "verify": {
+      const { isReceiptForm, runVerify } = await import("./verify/command.ts");
+      if (!isReceiptForm(rest)) return runVerify(rest);
+      const asked = ["engine10", "verify", ...rest];
+      await followRun(asked);
+      return dispatch(asked);
+    }
+
     case "verify-pr": {
       // VPR-2: PR code runs only through the VPR-1 container sandbox.
       const { runVerifyPr } = await import("./commands/verify_pr.ts");
@@ -493,6 +509,7 @@ const RUN_VERBS: ReadonlySet<string> = new Set(["status", "intent", "pause", "re
 /** These read a run's record and nothing else of its worktree, and take file and folder names typed in this folder: they stay in it. */
 const FILE_VERBS: ReadonlySet<string> = new Set(["proof", "receipt", "verify", "export-sarif", "app-proof"]);
 async function followRun(argv: readonly string[]): Promise<void> {
+  if (argv[0] === "verify") return; // the change in this folder; a run's receipt is asked for as `engine10 verify`
   const [first, ...rest] = argv, args = first === "engine10" || first === "internal" ? rest : argv, verb = args[0] ?? "";
   const asks = RUN_VERBS.has(verb) || (verb === "runner" && args[1] === "give"); // the run to hand over is where it worked
   if (verb === "app-proof" && ["safety", "accept"].includes(args[1] ?? "")) return; // about this folder's app, not about a run
@@ -517,6 +534,10 @@ process.on("SIGTERM", () => { if (!ownsStop()) process.exit(143); });
 // crashes are caught by the uncaughtException / unhandledRejection handlers
 // installed above, which capture + exit 1 themselves. So the terminal exit is
 // left unwrapped on purpose.
+if (!["completion", "version", "internal"].includes(Bun.argv[2] ?? "")) { // bin/loki asks these on its way to the command: the pipe is read once and is the command's
+  const { takeHandedOver } = await import("./util/credential_env.ts"), lost = takeHandedOver(); // #955: what this process may not show in its environment comes over a pipe
+  if (lost !== null) process.stderr.write(`loki: ${lost}\n`);
+}
 await followRun(Bun.argv.slice(2));
 const code = await dispatch(Bun.argv.slice(2));
 process.exit(code);

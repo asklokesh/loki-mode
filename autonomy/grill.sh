@@ -5,8 +5,8 @@
 # equivalent, no Loki equivalent). It applies a Devil's-Advocate /
 # anti-sycophancy posture as a standalone PRE-build interrogation of a spec.
 #
-# What it does: invokes the provider ONCE (claude -p, single-shot and
-# non-interactive) with a Devil's-Advocate prompt that produces the 10-15
+# What it does: invokes the provider ONCE (single-shot, non-interactive, through
+# lib/bun-entry.sh `internal model-call`, which masks what is sent) with a Devil's-Advocate prompt that produces the 10-15
 # hardest questions exposing ambiguities, missing acceptance criteria, unstated
 # assumptions, and security/scale blind spots. Output is a structured markdown
 # report at .loki/grill/report.md. With --apply it appends a "Grill findings"
@@ -266,7 +266,8 @@ grill_invoke_provider() {
             # (not a bare VAR=val prefix) because the call goes through
             # _grill_with_timeout, where the first token is exec'd as the command.
             out="$(printf '%s' "$prompt" \
-                | _grill_with_timeout "${LOKI_GRILL_TIMEOUT:-180}" env "SHELL=$_gr_shell" CAVEMAN_DEFAULT_MODE=off claude "${_gr_argv[@]}" -p - 2>/dev/null)"
+                | _grill_with_timeout "${LOKI_GRILL_TIMEOUT:-180}" env "SHELL=$_gr_shell" CAVEMAN_DEFAULT_MODE=off \
+                    bash "$(dirname "${BASH_SOURCE[0]}")/lib/bun-entry.sh" internal model-call claude "${_gr_argv[@]}" -p - 2>/dev/null)"
             if [ "$_gr_ledger" = true ] && [ -n "$out" ]; then
                 loki_child_ledger_append "$role" "$out" >/dev/null 2>&1 || true
                 out="$(printf '%s' "$out" | python3 -I -c 'import json,sys
@@ -306,7 +307,7 @@ sys.stdout.write(str(d.get("result", "")) if isinstance(d, dict) else raw)' 2>/d
                 # bare prefix) because _grill_with_timeout execs its first token.
                 out="$(_grill_with_timeout "${LOKI_GRILL_TIMEOUT:-180}" \
                     env CAVEMAN_DEFAULT_MODE=off \
-                    "${_LOKI_INVOKE_ARGV[@]+"${_LOKI_INVOKE_ARGV[@]}"}" 2>/dev/null)"
+                    "${_LOKI_INVOKE_ARGV[@]+"${_LOKI_INVOKE_ARGV[@]}"}" </dev/null 2>/dev/null)"
                 if [ -z "$out" ]; then
                     _grill_err "provider returned no output (timeout or invocation error)"
                     return $GRILL_EXIT_ERROR

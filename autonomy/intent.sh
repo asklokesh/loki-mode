@@ -33,7 +33,7 @@
 # WHAT ALREADY EXISTED (checked before building, not assumed). Two of the
 # things this was scoped to do are already shipped and are NOT rebuilt here:
 #   - ASSUMED-BUT-NOT-STATED    -> spec-interrogation.sh:284 (.loki/assumptions/)
-#   - spec-vs-built divergence  -> spec.sh + verify.sh:2161 (spec.lock, drift gate)
+#   - spec-vs-built divergence  -> spec.sh + the spec gate of loki verify (spec.lock)
 # This file references the assumption store by id. A second store would drift
 # from the first.
 

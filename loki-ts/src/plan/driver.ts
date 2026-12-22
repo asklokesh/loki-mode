@@ -5,6 +5,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { hubToken } from "../util/credential_env.ts";
+import { withheldFile, withheldKey } from "../util/withheld.ts";
 import { checkoutBase, copyRun, EXIT_WAIT, finishManaged, freshRunId, ISOLATED, makeWorktrees, managedIdentity, oneLineText, PRESET_RUN_ENV, RECORD_END_ENV, secs } from "../commands/issues_run.ts";
 import { makeDefaultRunner, type QueueDeps, type RunResult } from "../commands/queue.ts";
 import { groupEnv } from "../e10ext/budget_cap.ts";
@@ -461,7 +463,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const failedInstall = (await landDeps(iwt, wt ?? iwt, x.touched ?? [], runId).catch(() => [])).filter((i) => i.result !== "pass").map((i) => `${i.cmd}${i.reason ? ` (${i.reason})` : ""}`);
         const also = failedInstall.length ? `; its dependencies could not be installed there: ${failedInstall.join(", ")}` : "";
         for (const c1 of cmds) { const r = await runCommand(iwt, c1, runCheck); if (r.exitCode !== 0) { red = r; return { ok: false, why: `${redLine(r)} on the merged tree${also}` }; } }
-        if (existsSync(join(proofDir, "loki-proof.sh"))) {
+        if (existsSync(withheldFile(proofDir, "loki-proof.sh"))) {
           const rr = await reprove(iwt, proofDir), bad = met.filter((m) => !spans(m.id)).filter((m) => { const e = rr && !rr.refused ? rr.lines[String(m.k)] : undefined; return !(e && e.proved > 0 && e.failed === 0); });
           if (!rr || rr.refused) return { ok: false, why: `its kept proof could not run on the merged tree${rr?.refused ? `: ${rr.refused}` : ""}` };
           if (bad.length) return { ok: false, why: `its proof no longer passes on the merged tree for ${bad.map((b) => b.id).join(", ")}` };
@@ -611,7 +613,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
       } finally { remoteLive.delete(x.id); }
       if (item.state !== "done") return notRun(x, runId, `the remote attempt ended ${item.state} on the Hub${item.last_error ? `: ${item.last_error}` : ""}`);
-      const fa = await gi.fetchAttempt(o.repoDir, rm.origin, names, runId, join(mb.record, "remote", runId), env);
+      const fa = await gi.fetchAttempt(o.repoDir, rm.origin, names, runId, join(mb.record, "remote", runId), env, withheldKey(hubToken(env, hub!.url), runId));
       if ("why" in fa) return notRun(x, runId, fa.why);
       const receipt = join(fa.runDir, "receipt.json"), reg = await registeredKeys(), v = await verifyRemote(receipt, reg.keys ? { trustedKids: reg.keys } : {});
       let rj: Record<string, unknown> = {}; try { rj = JSON.parse(readFileSync(receipt, "utf8")) as Record<string, unknown>; } catch { /* no readable receipt: not VERIFIED below */ }

@@ -8,8 +8,9 @@
 //   - GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never, so nothing falls back to a prompt.
 // Measured with gh on this host: GH_CONFIG_DIR alone leaves `gh auth token` exit 0 (keyring); the sentinel alone leaves a
 // direct hosts.yml read; both together make `gh auth status` report a failed login. The pure-git leg needs the helper reset.
-import { existsSync, chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, lstatSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, lstatSync, readdirSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { blindPaths } from "./withheld.ts";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -280,7 +281,8 @@ export async function claudeCallOverlay(): Promise<Record<string, string>> {
 // The list itself is autonomy/lib/secret-paths.json (its home rules), which the permission rules, the bash-side sandbox and the conformance suite's
 // planted tokens read too. ~/.config/loki-mode/settings.json is on it for session.keep_env (SESSION-KEEP), so a session can neither read nor widen it.
 export const HOME_CREDENTIAL_STORES: readonly string[] = (secretPaths.rules as { kind: string; path?: string }[]).flatMap((r) => (r.kind === "home" && r.path ? [r.path] : []));
-/** The credential paths for this env (HOME, the receipt key file, the Claude config dir, the Hub database) plus the run's own Hub token file under cwd.
+/** The credential paths for this env (HOME, the receipt key file, the Claude config dir, the Hub database) plus the run's own Hub token file under cwd and
+ *  what a build session may not open (util/withheld.ts).
  *  Each path also by its real path when that differs, since a deny rule does not follow links. */
 export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?: string): string[] {
   const home = env["HOME"] || homedir(), out = new Set<string>();
@@ -294,8 +296,7 @@ export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?:
   if (env["CLAUDE_CONFIG_DIR"]) add(join(env["CLAUDE_CONFIG_DIR"], ".credentials.json"));
   add(env["LOKI_CONTROL_DB"]?.trim());
   if (cwd) add(join(resolve(cwd), ".loki", "dashboard", "control-token"));
-  const blind = join(home, ".loki", "blind"); // #935: the blind tests and what they said, closed to every session; absent until label version 2 is measured once
-  if (existsSync(blind)) add(blind);
+  for (const p of blindPaths(env)) add(p); // #935, #931: the tests and the proof an independent session wrote, and what they printed
   return [...out];
 }
 
@@ -361,3 +362,58 @@ export function hubToken(env: NodeJS.ProcessEnv, url: string): string | undefine
 }
 /** hubToken as the request header every Hub call spreads in. */
 export const hubHeaders = (env: NodeJS.ProcessEnv, url: string): Record<string, string> => { const t = hubToken(env, url); return t ? { authorization: `Bearer ${t}` } : {}; };
+
+// SECRETS OUT OF /proc (#955). A process shows the environment it was started with to every other process of its user (/proc/<pid>/environ, `ps -E`), whatever
+// it does with it afterwards, and a build session is a process of the same user. So what an always-on runner holds is not in the environment it and its runs
+// are started with: it comes over a pipe (descriptor HANDED_FD_ENV names) that is read once, and lives in this process's memory only.
+/** The descriptor a process reads the rest of its environment from, once, as one JSON object. */
+export const HANDED_FD_ENV = "LOKI_HANDED_FD";
+/** An environment in two parts: what the child may be started with, and what it reads from the pipe. */
+export function splitForHandOver(env: NodeJS.ProcessEnv): { open: NodeJS.ProcessEnv; handed: Record<string, string> } {
+  const open: NodeJS.ProcessEnv = {}, handed: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined || name === HANDED_FD_ENV) continue;
+    if (secretShapedName(name, value) || (GITHUB_TOKEN_VARS as readonly string[]).includes(name) || name === "LOKI_CONTROL_TOKEN") handed[name] = value;
+    else open[name] = value;
+  }
+  return { open, handed };
+}
+/** Reads what was handed over into `env`; a name the process was started with keeps its value. Says why when the pipe held nothing that can be read. */
+export function takeHandedOver(env: NodeJS.ProcessEnv = process.env): string | null {
+  const fd = Number(env[HANDED_FD_ENV]);
+  if (env[HANDED_FD_ENV] === undefined) return null;
+  delete env[HANDED_FD_ENV];
+  if (!Number.isInteger(fd) || fd < 3) return `${HANDED_FD_ENV} does not name a descriptor`;
+  try {
+    const got = JSON.parse(readFileSync(fd, "utf8")) as Record<string, unknown>;
+    for (const [name, value] of Object.entries(got)) if (env[name] === undefined && typeof value === "string") env[name] = value;
+    return null;
+  } catch {
+    return "the settings that were handed to this process could not be read";
+  } finally {
+    try { closeSync(fd); } catch { /* the read closed it */ }
+  }
+}
+/** Closes this process's own /proc entry (its first environment, its memory, its descriptors) to every other process of its user, for as long as it runs.
+ *  Linux only; false anywhere else and where the call is not possible. A child it starts is not covered: that one's environment has to be clean. */
+export async function closeProcView(): Promise<boolean> {
+  if (process.platform !== "linux") return false;
+  const { dlopen } = await import("bun:ffi");
+  const PR_SET_DUMPABLE = 4, arch = process.arch === "arm64" ? "aarch64" : "x86_64";
+  for (const lib of ["libc.so.6", `libc.musl-${arch}.so.1`]) {
+    try {
+      const c = dlopen(lib, { prctl: { args: ["i32", "u64", "u64", "u64", "u64"], returns: "i32" } });
+      const ok = c.symbols.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) === 0;
+      c.close();
+      return ok;
+    } catch { /* another libc */ }
+  }
+  return false;
+}
+/** The processes of this user, other than this one, that show `secret` in the environment they were started with (Linux). */
+export function shownInProc(secret: string, proc: string = "/proc"): number[] {
+  let pids: string[] = [];
+  if (secret === "") return [];
+  try { pids = readdirSync(proc).filter((n) => /^\d+$/.test(n) && Number(n) !== process.pid); } catch { return []; }
+  return pids.filter((p) => { try { return readFileSync(join(proc, p, "environ"), "latin1").includes(secret); } catch { return false; } }).map(Number);
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Safe at scale (13.2.0): runs one fixture per lane. Each fixture is a bun script that prints ok/bad lines and exits 1 on any bad.
+# Safe at scale (13.3.0): runs one fixture per lane. Each fixture is a bun script that prints ok/bad lines and exits 1 on any bad.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 for k in netlog watch grants identity trust trace hub; do

@@ -26,7 +26,7 @@ export function jsonTooDeep(v: unknown): boolean {
 }
 /** The shape and depth gate every verify entry shares: null, non-object (array, number, string) or over-nested input is damaged, not a tamper finding. */
 export function receiptShapeProblem(v: unknown): string | null {
-  if (v === null || typeof v !== "object" || Array.isArray(v)) return "receipt.json is not a JSON object"; // same contract as proof-verify.py
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return "receipt.json is not a JSON object";
   return jsonTooDeep(v) ? "receipt.json cannot be hashed (nested too deeply)" : null;
 }
 /** Python json.dumps(obj, sort_keys=True, separators=(",", ":")), ensure_ascii=True

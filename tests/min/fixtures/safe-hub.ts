@@ -1,4 +1,4 @@
-// Fixture for the Hub part of 13.2.0 "Safe at scale": an agent's own credential (lka_) reads and nothing else, a run paused by the watch is a hold that
+// Fixture for the Hub part of 13.3.0 "Safe at scale": an agent's own credential (lka_) reads and nothing else, a run paused by the watch is a hold that
 // ends when the run resumes, and the safety read sums a run's network.summary events. Prints "ok <leg>" or "bad <leg>: <why>"; exit 1 on any bad.
 // New file: each lane of the train owns one safe-<lane>.ts. In-process on a throwaway HOME and a SQLite file under it: nothing is bound or spawned.
 // Usage: bun tests/min/fixtures/safe-hub.ts   (run from the repository root)

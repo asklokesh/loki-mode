@@ -640,7 +640,7 @@ export const getNeeds = (cursor: string | null = null): Promise<NeedsAnswer> => 
 /** One action on a long goal (server routes/programs.ts). repo names its folder, because the same goal may be open in two. */
 export const actOnGoal = (id: string, verb: "steer" | "answer" | "stop", repo: string, body: object): Promise<{ applies?: string; effect?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/${verb}`, { ...body, repo });
 
-// ---- Safety of a run, and what a goal was given leave to do (server routes/safety.ts, trust.ts, grants.ts; shapes as in the 13.2.0 contract) ----
+// ---- Safety of a run, and what a goal was given leave to do (server routes/safety.ts, trust.ts, grants.ts; shapes as in the 13.3.0 contract) ----
 export interface WatchCounts { refused_hosts: number; refused_requests: number; denied_commands: number; credential_reads: number; far_edits: number }
 export interface RunSafety {
   trace: { id: string | null; link: string | null };

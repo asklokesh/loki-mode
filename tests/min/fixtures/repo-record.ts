@@ -426,6 +426,40 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     eq(go("false", "acme"), [`Closed ${old}; ${now} replaces it`, true], "ready"); yes(readFileSync(log, "utf8").includes(`${now} replaces this pull request: the issue was started over.`), "the comment links the new one");
     eq(go("true", "acme"), [`Closed ${old}; ${now} replaces it`, true], "draft"); eq([ir.closeReplaced({ repoDir: d, runDir: rd, now }), (ir.noteReplaces(rd, old), ir.closeReplaced({ repoDir: d, runDir: rd, now: null }))], [null, null], "closed once, and not before its own is open"); eq(go("false", "someone"), [`${old} is still open (someone else opened it). Next: close it there`, false], "someone else's"); eq(go("false", "acme", "pr-close"), ["left", false], "a run's own end closes a draft only");
   });
+  // #955, #779. Planted defects (each turns this leg red): sendRun without claimForRunner; asClaim reading a handed claim's age against LEASE_TTL_MS; takeClaim taking
+  // a handed claim of this machine; sendWork without the key (the proof script does not arrive); evidenceCommit adding the store as it is (it is in git).
+  await leg("K15 an issue's run handed to a runner takes its claim, its work and its proof along: nobody else can start the issue while it waits, the runner goes on under the same run id, and git holds no word of the proof", async () => {
+    const { giveRun, readGiven } = await import(join(ROOT, "loki-ts/src/commands/runner.ts")), { EventLog } = await import(join(ROOT, "loki-ts/src/engine10/events.ts")), wh = await import(join(ROOT, "loki-ts/src/util/withheld.ts")), work = await import(join(ROOT, "loki-ts/src/util/runner_work.ts"));
+    const o = mkOrigin("k15o"), D = cloneOf(o, "k15d"), other = cloneOf(o, "k15e"), id = "e10-20261220T000000Z-a15a", rd = runDirOf(D, id), b0 = g(D, "rev-parse", "HEAD"), PROOF = "loki_cmd 1 \"the page counts votes\" curl /votes";
+    for (const [k, v] of [["user.name", "t"], ["user.email", "t@e"]]) g(D, "config", k!, v!);
+    g(D, "checkout", "-q", "-b", `loki/${id}`); const head = commit(D, "votes.txt", "half done\n"); g(D, "checkout", "-q", "main");
+    writeFileSync(join(rd, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 15, title: "Count votes", body: "b" }));
+    const log = new EventLog(join(rd, "events.jsonl"), id);
+    log.append("run.started", null, { issue_ref: "acme/fixture#15", provider: "claude", model: "m" }); log.append("stage.completed", "intake", { task: "Count votes", source: "issue", base_sha: b0 });
+    log.append("run.completed", null, { verdict: "FAILED", cancelled: true, signal: "request", outcome: "CANCELLED", pr_url: null, not_proven: [], cost_usd: null, wall_s: 1 });
+    writeFileSync(wh.withheldPath(rd, "loki-proof.sh"), PROOF);
+    const sent: any[] = [], said: string[] = [], hub = (async (u: string, init: RequestInit = {}) => {
+      if (String(u).endsWith("/v1/queue/stats")) return Response.json({});
+      sent.push(JSON.parse(String(init.body))); return Response.json({ item: { id: "q1" } }, { status: 201 });
+    }) as unknown as typeof fetch, env = { ...process.env, LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: "hub-token-of-the-leg", LOKI_RECEIPT_SIGNING_KEY_FILE: join(T, "k15.pem") }, write = process.stdout.write;
+    process.stdout.write = ((x: string) => { said.push(String(x)); return true; }) as never;
+    let rc = 1; try { rc = await giveRun([id], env, D, hub); } finally { process.stdout.write = write; }
+    eq([rc, sent.length, sent[0]?.ref, sent[0]?.request?.resume?.head, readGiven(rd)?.item_id], [0, 1, `run:${id}`, head, "q1"], `handed over: ${said.join("")}`); yes(!JSON.stringify(sent).includes("votes\\"), "the item holds none of the proof");
+    const c = ir.readClaimRef(15, ir.claimSh(D, o)), later = new Date(Date.now() + 3 * 3600_000); eq([c.run, c.handed], [id, true], "the claim waits for the runner");
+    eq([take(other, o, 15, "e10-20261220T000001Z-bbbb", { now: later }).kind, take(D, o, 15, "e10-20261220T000001Z-cccc", { leaseHeld: true }).kind], ["held", "held"], "three hours later nobody else takes the issue, on this machine either");
+    const blobs = spawnSync("sh", ["-c", `git --git-dir "${o}" cat-file --batch-all-objects --batch`], { encoding: "latin1", maxBuffer: 1 << 28 }).stdout; yes(blobs.includes("withheld.enc") && !blobs.includes("the page counts votes"), "git holds the proof in plain text, or not at all");
+    const over = await work.takeOver(join(T, "k15runner"), work.resumeOf({ ref: sent[0].ref, request: sent[0].request }), env, env.LOKI_CONTROL_TOKEN); yes("cwd" in over, `taken over: ${JSON.stringify(over)}`);
+    const there = join(over.cwd, ".loki", "runs", id); eq([g(over.cwd, "branch", "--show-current"), readFileSync(wh.withheldFile(there, "loki-proof.sh"), "utf8"), existsSync(join(there, "loki-proof.sh")), wh.withheldAt(there) !== wh.withheldAt(rd)], [`loki/${id}`, PROOF, false, true], "the runner's copy");
+    eq(take(over.cwd, o, 15, id).kind, "claimed", "the runner goes on under the same claim"); eq(ir.readClaimRef(15, ir.claimSh(D, o)).handed, undefined, "and it is the runner's own now");
+    // a later run of issue 16 ended with its result: the older one that was stopped is not handed over (planted defect: runOfIssue without the receipt.json line)
+    const F = cloneOf(o, "k15f"), old = runDirOf(F, "e10-20261220T000000Z-d16a"), done = runDirOf(F, "e10-20261221T000000Z-d16b");
+    for (const d of [old, done]) writeFileSync(join(d, "issue.json"), JSON.stringify({ provider: "github", repo: "acme/fixture", number: 16, title: "Count votes", body: "b" }));
+    const stopped = new EventLog(join(old, "events.jsonl"), "e10-20261220T000000Z-d16a"); stopped.append("run.started", null, { issue_ref: "acme/fixture#16", provider: "claude", model: "m" }); stopped.append("stage.completed", "intake", { task: "Count votes", source: "issue", base_sha: b0 });
+    stopped.append("run.completed", null, { verdict: "FAILED", cancelled: true, signal: "request", outcome: "CANCELLED", pr_url: null, not_proven: [], cost_usd: null, wall_s: 1 });
+    writeFileSync(join(done, "receipt.json"), "{}");
+    process.stdout.write = (() => true) as never; try { rc = await giveRun(["acme/fixture#16"], env, F, hub); } finally { process.stdout.write = write; }
+    eq([rc, sent.length, sent[1]?.ref], [0, 2, "acme/fixture#16"], "the issue goes to the runner, not its older stopped run");
+  });
   await leg("K9 every merge Loki makes passes the head it checked (gh --match-head-commit, so a moved head is refused by the server)", () => {
     const src = readFileSync(join(ROOT, "autonomy/loki"), "utf8"), calls = src.split("\n").filter((l) => /gh pr [m]erge /.test(l) && !/^\s*(#|echo)/.test(l.trim()) && !l.includes('echo "'));
     yes(calls.length >= 1 && calls.every((l) => l.includes("--match-head-commit")), `merge calls: ${JSON.stringify(calls)}`);

@@ -1,4 +1,4 @@
-// 13.2.0 grants: what a person has allowed a goal's runs to do alone, for a while, in named places. Raw SQL on the `grants` table (drizzle 0030).
+// 13.3.0 grants: what a person has allowed a goal's runs to do alone, for a while, in named places. Raw SQL on the `grants` table (drizzle 0030).
 // Give and take-back are for a person only: a run token, an agent credential or a service token (kind "service") never makes, widens or renews one.
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";

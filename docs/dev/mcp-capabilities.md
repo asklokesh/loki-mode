@@ -33,7 +33,7 @@ Read-only column: offered by `loki mcp --read-only` (the 20 tools of the former 
 | loki_v10_status | run | yes | .loki/runs/<id>/events.jsonl | kept |
 | loki_v10_verify | run | no | bin/loki verify | kept |
 | loki_seal_diff | run | no | bin/loki --seal-existing on a scratch clone | kept |
-| loki_verify_fast | run | no | python3 autonomy/lib/fast_verify.py (kept until the 13.0 diet moves it) | kept |
+| loki_verify_fast | run | no | loki-ts/src/verify/fast.ts, the code of `loki verify --fast` | kept |
 | loki_code_search | code | yes | a ChromaDB container and the chromadb Python client (tools/index-codebase.py builds the index) | kept, outside system |
 | loki_code_search_stats | code | no | a ChromaDB container and the chromadb Python client | kept, outside system |
 | loki_graph_query | code | no | the graphify command and graphify-out/graph.json | kept |
@@ -82,7 +82,6 @@ These tools are ported, so the count stays 43, but what stands behind them is th
   search installs it (`python3 -m pip install 'chromadb>=1.5.9,<2.0.0'`), and the tool says so when it is missing.
 - `loki mcp --yes` and `--` (flags of the Python launcher) are accepted and do nothing, so an older client config still starts the server.
 - `loki_start_project` extracts a PDF or DOCX spec in-process with the same extractor `loki start` uses (the Python tool ran `loki internal spec-text`).
-- `loki_verify_fast` still runs `python3 autonomy/lib/fast_verify.py` (488 lines, also called by `autonomy/verify.sh`); it leaves with the 13.0 diet line.
 - The HTTP transport is stateless: a server and transport per request, loopback only, `/mcp`, bearer token from `LOKI_MCP_AUTH_TOKEN`. A request whose Host or Origin is not a loopback name is refused with 403, so a web page cannot reach it.
 
 ## Language-server proxy (`loki mcp lsp`)

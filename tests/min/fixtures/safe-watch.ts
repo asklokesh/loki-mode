@@ -1,4 +1,4 @@
-// Fixture for the 13.2.0 watch lane (loki-ts/src/util/drift_watch.ts). Prints "ok ..." or "bad ..." lines, exits 1 on any bad.
+// Fixture for the 13.3.0 watch lane (loki-ts/src/util/drift_watch.ts). Prints "ok ..." or "bad ..." lines, exits 1 on any bad.
 // New file: no fixture owns the drift watch. No model, no network: the model call is the deps.ask stub. Runs under a throwaway HOME made here.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

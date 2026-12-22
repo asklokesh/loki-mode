@@ -1,4 +1,4 @@
-// Trace export (13.2.0 section 8). Usage: bun safe-trace.ts <repo root>. Run with a throwaway HOME. Prints ok or bad lines; exit 1 on any bad.
+// Trace export (13.3.0 section 8). Usage: bun safe-trace.ts <repo root>. Run with a throwaway HOME. Prints ok or bad lines; exit 1 on any bad.
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 const root = process.argv[2] ?? process.cwd();
