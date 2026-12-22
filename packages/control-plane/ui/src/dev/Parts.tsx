@@ -1,7 +1,7 @@
 // The parts page: every shared part in every state, with made-up data. Dev build only (served at /parts.html, never built into the Hub). Not used by any page of the Hub.
 // ?only=marks|buttons|menu|fields|tabs|table|overlays|run|numbers|states|frame shows one section. ?view=frame shows the frame with the Work list, ?view=frame&page=needs&open=1 the Needs you list with its panel: these are the pictures compared with the draft.
 import { useEffect, useState, type ReactNode } from "react";
-import { Button, Checkbox, ConfirmDialog, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type NavEntry } from "../components/Controls";
+import { Button, Checkbox, ConfirmDialog, ReorderList, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type NavEntry } from "../components/Controls";
 import { Columns, Bars, Tile, Tiles } from "../components/Chart";
 import { Icon, Sprite } from "../components/Icon";
 import { ChangeView, LogView, PromiseList, StageLine, type ChangeFile, type DiffLine, type LogGroup } from "../components/Run";
@@ -52,7 +52,7 @@ function workColumns(_select: boolean): Column<W>[] {
   ];
   return cols;
 }
-const tabs = (cur: string): ReactNode => <Tabs label="State" current={cur} tabs={[{ id: "all", label: "All", href: "#work", count: 123 }, { id: "queued", label: "Queued", href: "#work/queued", count: 3 }, { id: "running", label: "Running", href: "#work/running", count: 4 }, { id: "waiting", label: "Waiting", href: "#work/needs", count: 15 }, { id: "ready", label: "Ready to merge", href: "#work/ready", count: 5 }, { id: "merged", label: "Merged", href: "#work/merged", count: 90 }, { id: "closed", label: "Closed", href: "#work/closed", count: 6 }, { id: "rec", label: "Recurring", href: "#work/recurring", count: 3 }]} />;
+const tabs = (cur: string): ReactNode => <Tabs label={`State ${cur}`} current={cur} tabs={[{ id: "all", label: "All", href: "#work", count: 123 }, { id: "queued", label: "Queued", href: "#work/queued", count: 3 }, { id: "running", label: "Running", href: "#work/running", count: 4 }, { id: "waiting", label: "Waiting", href: "#work/needs", count: 15 }, { id: "ready", label: "Ready to merge", href: "#work/ready", count: 5 }, { id: "merged", label: "Merged", href: "#work/merged", count: 90 }, { id: "closed", label: "Closed", href: "#work/closed", count: 6 }, { id: "rec", label: "Recurring", href: "#work/recurring", count: 3 }]} />;
 const FILTERS = (): { key: string; label: string; options: { value: string; label: string }[]; value: string[]; onChange: (v: string[]) => void }[] => ["Repository", "Person", "Proof", "Age"].map((l) => ({ key: l, label: l, options: [{ value: "a", label: "First" }, { value: "b", label: "Second" }], value: [], onChange: () => undefined }));
 
 function WorkPage({ compactBar }: { compactBar?: boolean }) {
@@ -103,6 +103,7 @@ function NeedsState({ open, children }: { open: boolean; children: (view: ReactN
       <FilterBar compact={!!cur} filters={FILTERS().slice(0, 2)} search={{ value: "", onChange: () => undefined }} />
       <div className="lk-scroll" tabIndex={0} aria-label="What waits">
           <DataTable label="Needs you" columns={cols} rows={[]} rowId={(n) => n.id} openId={openId} onPeek={(n) => setOpenId(n.id)} select={{ ids: new Set(), onChange: () => undefined, canSelect: (n) => n.g === "stop" }}
+            summary={(n) => ({ icon: n.g === "alert" ? "alert" : n.g === "ask" ? "ask" : n.g === "clock" ? "clock" : n.g === "pr" ? "pr" : "stop", tone: n.g === "alert" ? "bad" : n.g === "ask" || n.g === "clock" ? "warn" : "f2", title: n.title, facts: `${n.repo} · ${ageText(at(n.m), NOW, false)}` })}
             groups={NEEDS.map((g) => ({ id: g.g, label: g.label, note: g.note, count: g.rows.length, rows: g.rows, action: g.g === "stop" ? <Button small kind="plain">Mark all 6 as seen</Button> : undefined }))} />
       </div>
     </>
@@ -134,7 +135,7 @@ function FrameView({ page, open }: { page: string; open: boolean }) {
 function NeedsOrWork({ page, open, folded, setFolded }: { page: string; open: boolean; folded: boolean; setFolded: (v: boolean) => void }) {
   const frame = (view: ReactNode, panel?: ReactNode): ReactNode => (
       <Frame panel={panel} folded={folded} side={<Side current={page === "needs" ? "needs" : "work"} folded={folded} onFold={() => setFolded(!folded)} />}
-        top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} onStart={() => undefined} unfold={folded ? () => setFolded(false) : undefined} />}
+        top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} onStart={() => undefined} quietStart={page === "needs" && open} unfold={folded ? () => setFolded(false) : undefined} />}
         phone={<PhoneBar current={page === "needs" ? "needs" : "work"} entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!, { id: "more", label: "More", icon: "more", href: "#more" }]} />}>
         {view}
       </Frame>);
@@ -165,6 +166,12 @@ export function Parts() {
   return <><Sprite />{q.get("view") === "frame" ? <FrameView page={q.get("page") ?? "work"} open={q.get("open") === "1"} /> : <All />}</>;
 }
 
+function Reorderable() {
+  const [ids, setIds] = useState(["a", "b", "c", "d"]);
+  const name: Record<string, string> = { a: "Read the task", b: "Plan", c: "Build", d: "Check" };
+  return <ReorderList label="Order of the steps" items={ids.map((id) => ({ id, label: name[id]! }))} onChange={setIds} />;
+}
+
 function All() {
   const [theme, setTheme] = useState(document.documentElement.dataset["theme"] ?? "light"), [density, setDensity] = useState(document.documentElement.dataset["density"] ?? "comfortable");
   const [dialog, setDialog] = useState<"start" | "confirm" | "typed" | null>(new URLSearchParams(location.search).get("show") === "dialog" ? "confirm" : null);
@@ -180,7 +187,7 @@ function All() {
     if (show === "toast") { toast({ text: "Marked 3 as seen", undo: () => undefined }); toast({ text: "The Hub could not reach GitHub", error: true }); }
   }, []);
   return (
-    <div className="pp lk-base">
+    <main className="pp lk-base">
       <h1>Loki Hub parts</h1>
       <div className="row"><Segmented label="Theme" value={theme} options={[{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} onChange={(v) => set("theme", v)} />
         <Segmented label="Density" value={density} options={[{ value: "comfortable", label: "Comfortable" }, { value: "compact", label: "Compact" }]} onChange={(v) => set("density", v)} />
@@ -219,6 +226,10 @@ function All() {
             <Button kind="main" onClick={(e) => { if (!focusFirstInvalid((e.currentTarget as HTMLElement).closest(".grid2"))) toast({ text: "Nothing is missing" }); }}>Save (focuses the first missing field)</Button></div></div>
       </S>
 
+      <S id="reorder" title="Reorder" text="A drag handle on each row. With keys: Space lifts, the arrows move, Space drops, Escape puts it back.">
+        <div className="box w"><Reorderable /></div>
+      </S>
+
       <S id="tabs" title="Tabs, filter bar, bulk bar" text="Underlined words with a Count. A tab with nothing in it is not drawn. A filter bar is one row; under 1280 px it becomes Filters.">
         <div className="box">{tabs("running")}</div>
         <div className="box"><FilterBar filters={FILTERS()} search={{ value: "", onChange: () => undefined }} lead={<ViewMenu label="All work" views={[{ id: "a", label: "All work", href: "#", current: true }, { id: "b", label: "Mine", href: "#" }]} />} right={<><ColumnsMenu columns={[{ key: "a", label: "Attempts", on: true }]} onToggle={() => undefined} /><Button kind="plain" icon="get">Export</Button></>} /></div>
@@ -240,17 +251,17 @@ function All() {
       <S id="overlays" title="Side panel, dialog, toast" text="The panel stands beside a list from 1280 px and is a sheet on a phone. Dialogs trap focus, Escape cancels and focus returns.">
         <div className="row"><Button onClick={() => setDialog("start")}>Dialog</Button><Button onClick={() => setDialog("confirm")}>Confirm a harm act</Button><Button kind="harm" onClick={() => setDialog("typed")}>Type the name</Button>
           <Button onClick={() => toast({ text: "Marked 3 as seen", undo: () => undefined })}>Toast with Undo</Button><Button onClick={() => toast({ text: "The Hub could not reach GitHub", error: true })}>Error toast</Button><Button onClick={() => setPanel(!panel)}>{panel ? "Close" : "Open"} the panel</Button></div>
-        <div className="box t"><div className="lk-page"><div className="lk-view"><p className="lk-pad lk-f3">The list stands here.</p></div>{panel ? <SidePanel title="Could cause harm" full="#x" onClose={() => setPanel(false)} foot={<><Button kind="main">Open the change</Button><Button>Mark as seen</Button></>}><p className="lk-say">Rotate the staging database password with a script</p><FactList items={[["Repository", "ops-tooling"], ["Updated", "3h ago"]]} /></SidePanel> : null}</div></div>
+        <div className="box t"><div className="lk-page"><div className="lk-view"><p className="lk-pad lk-f3">The list stands here.</p></div>{panel ? <SidePanel label="Panel of the overlay demo" title="Could cause harm" full="#x" onClose={() => setPanel(false)} foot={<><Button kind="main">Open the change</Button><Button>Mark as seen</Button></>}><p className="lk-say">Rotate the staging database password with a script</p><FactList items={[["Repository", "ops-tooling"], ["Updated", "3h ago"]]} /></SidePanel> : null}</div></div>
         {dialog === "start" ? <Dialog title="Start" onClose={() => setDialog(null)} foot={<><Button onClick={() => setDialog(null)}>Cancel</Button><Button kind="main" onClick={() => setDialog(null)}>Start</Button></>}><TextArea label="What should Loki do?" placeholder="Describe it in your own words" /><Select label="Repository" value={null} placeholder="Choose" onChange={() => undefined} options={[{ value: "a", label: "ledger-api" }, { value: "b", label: "storefront-web" }]} /></Dialog> : null}
         {dialog === "confirm" ? <ConfirmDialog title="Take back billing-api from production?" say="The previous build goes live again. Work that ran on this build is not changed." verb="Take back" onClose={() => setDialog(null)} onConfirm={() => setDialog(null)} /> : null}
         {dialog === "typed" ? <ConfirmDialog title="Stop everything?" say="Every running piece of work on this Hub stops at once." verb="Stop everything" typeName="fennelwick" onClose={() => setDialog(null)} onConfirm={() => setDialog(null)} /> : null}
       </S>
 
       <S id="run" title="Stage line, log, change" text="The five steps in plain words. Engine names stay in the raw log.">
-        <div className="col"><StageLine steps={[{ name: "Read the task", state: "done", seconds: 19 }, { name: "Plan", state: "done", seconds: 48 }, { name: "Build", state: "now", seconds: 353 }, { name: "Check", state: "idle" }, { name: "Hand over", state: "idle" }]} attempt={{ n: 3, of: 3, items: [{ label: "Attempt 1" }, { label: "Attempt 2" }] }} />
+        <div className="col"><StageLine steps={[{ name: "Read the task", state: "done", seconds: 19 }, { name: "Plan", state: "done", seconds: 48 }, { name: "Build", state: "now", seconds: 353 }, { name: "Check", state: "skipped" }, { name: "Hand over", state: "idle" }]} attempt={{ n: 3, of: 3, items: [{ label: "Attempt 1" }, { label: "Attempt 2" }] }} />
           <StageLine steps={[{ name: "Read the task", state: "done", seconds: 19 }, { name: "Plan", state: "done", seconds: 48 }, { name: "Build", state: "done", seconds: 300 }, { name: "Check", state: "broke", seconds: 90 }, { name: "Hand over", state: "idle" }]} /></div>
         <LogView groups={LOGS} running name="Log" />
-        <ChangeView files={FILES} pr={{ href: "#pr", label: "Open the pull request" }} />
+        <ChangeView files={FILES} pr={{ href: "#pr", label: "Open the pull request", short: "Pull request" }} />
       </S>
 
       <S id="numbers" title="Tiles and charts" text="Four tiles in a row at 1440, six from 1920, two on a phone. A chart has a fixed height and its labels stay 12 px.">
@@ -274,6 +285,6 @@ function All() {
         <div className="box w"><PhoneBar current="work" entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!, { id: "more", label: "More", icon: "more", href: "#more" }]} /></div>
       </S>
       <ToastHost />
-    </div>
+    </main>
   );
 }

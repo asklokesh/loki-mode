@@ -10,12 +10,14 @@
 // Field {label, help?, error?, width?: "s"|"m", children: (p: {id, "aria-describedby", "aria-invalid"}) => node}   label above, help and error below. TextField {label, help?, error?, width?, ...input props}, TextArea {same}.
 // Checkbox {label, checked, indeterminate?, onChange, disabled?}, Radio {label, checked, onChange, name}, Switch {label, checked, onChange, disabled?}, Segmented {label, value, options, onChange}.
 // focusFirstInvalid(root): focuses the first aria-invalid field, returns true when there was one (a form's main button stays active and does this when pressed too early).
+// ReorderList {label, items: {id, label}[], onChange(ids)}   a list with a drag handle on each row; with keys Space lifts a row, the arrows move it, Space drops it, Escape puts it back.
+// useMedia(query)   true while the window matches the query (the frame uses it to fold the side bar under 1024 px).
 // Tabs {label, tabs: {id, label, href, count?, hot?, hide?}[], current, inPage?}   underlined links, a Count after the word, a tab with hide is not drawn.
 // Dialog {title, onClose, slim?, foot?, children}   native modal dialog: focus is trapped, Escape closes, focus goes back to the button that opened it. Foot is the actions, main last.
 // ConfirmDialog {title, say, verb, onConfirm, onClose, typeName?, busy?}   the harm confirm: names the thing, one sentence, a filled red verb; typeName makes the person type it.
 // SidePanel {title, onClose, full?, foot?, children, label?}   480 px (640 from 2560) beside a list from 1280 px; Escape closes and focus returns to where it was; a sheet with a back arrow on a phone.
 // toast({text, undo?, error?}) and <ToastHost />: bottom left, 6 s (an error stays), three at most, role=status.
-// Frame {folded, side, top, phone, panel?, children}, SideBar, TopBar, PhoneBar, PageHead {title, state?, facts?, actions?}: the frame of every page. vars({"--w": n}) is the one allowed inline style: a custom property that carries a number.
+// Frame {folded, side, top, phone, panel?, children}, SideBar, TopBar {crumbs, onSearch, onStart, canStart, quietStart}: quietStart when the page holds its own main button (at most one filled button), SideBar, PhoneBar, PageHead {title, state?, facts?, actions?}: the frame of every page. vars({"--w": n}) is the one allowed inline style: a custom property that carries a number.
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type InputHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Icon, Logo, type IconId } from "./Icon";
@@ -94,8 +96,9 @@ function Menu({ anchor, items, onClose, align = "start", search, matchWidth, lab
     }
   };
   const node = (
-    <div ref={box} className="lk-menu lk-base" role="menu" aria-label={label} onKeyDown={key} data-testid="menu">
+    <div ref={box} className="lk-menu lk-base" onKeyDown={key} data-testid="menu">
       {withSearch ? <input className="lk-in" type="search" placeholder="Search" aria-label="Search the list" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "ArrowDown") { e.preventDefault(); focusables()[0]?.focus(); } }} /> : null}
+      <div role="menu" aria-label={label}>
       {shown.map((it, i) => {
         if (it === "line") return <hr key={i} />;
         if (!isItem(it)) return <p key={i} className="lk-group">{it.group}</p>;
@@ -106,9 +109,10 @@ function Menu({ anchor, items, onClose, align = "start", search, matchWidth, lab
           : <button key={i} type="button" role={role} aria-checked={radio ? !!it.checked : undefined} aria-disabled={it.disabled || undefined} tabIndex={-1} className={it.harm ? "lk-harm" : undefined} onClick={() => { if (!it.disabled) done(); }}>{body}</button>;
       })}
       {shown.length === 0 ? <p className="lk-f3 lk-sm">Nothing matches.</p> : null}
+      </div>
     </div>
   );
-  return createPortal(node, (anchor.closest("dialog") as HTMLElement | null) ?? document.body);
+  return createPortal(node, (anchor.closest("dialog, main") as HTMLElement | null) ?? document.body);
 }
 export function MenuButton({ label, icon, items, kind = "plain", small, align = "start", ariaLabel, bare, children, search, chevron = !!label && !icon }: { label?: string; icon?: IconId; items: MenuItem[]; kind?: ButtonKind; small?: boolean; align?: "start" | "end"; ariaLabel?: string; bare?: string; children?: ReactNode; search?: boolean; chevron?: boolean }) {
   const [open, setOpen] = useState(false), ref = useRef<HTMLButtonElement>(null);
@@ -175,6 +179,47 @@ export function Segmented({ label, value, options, onChange }: { label: string; 
   return <div className="lk-seg" role="group" aria-label={label}>{options.map((o) => <button key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}>{o.label}</button>)}</div>;
 }
 
+/* ---------- reorder ---------- */
+export function useMedia(query: string): boolean {
+  const [on, setOn] = useState(() => typeof matchMedia === "function" && matchMedia(query).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return;
+    const m = matchMedia(query), f = (): void => setOn(m.matches);
+    f(); m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
+  }, [query]);
+  return on;
+}
+export function ReorderList({ label, items, onChange }: { label: string; items: { id: string; label: string }[]; onChange: (ids: string[]) => void }) {
+  const [lifted, setLifted] = useState<string | null>(null), [drag, setDrag] = useState<string | null>(null), [say, setSay] = useState(""), was = useRef<string[]>([]), grips = useRef<Record<string, HTMLButtonElement | null>>({});
+  const ids = items.map((i) => i.id);
+  const move = (id: string, to: number): void => {
+    const at = ids.indexOf(id), next = ids.filter((x) => x !== id);
+    if (to < 0 || to >= ids.length || at === to) return;
+    next.splice(to, 0, id);
+    onChange(next);
+    setSay(`${items.find((i) => i.id === id)?.label ?? ""}, position ${to + 1} of ${ids.length}`);
+    requestAnimationFrame(() => grips.current[id]?.focus());
+  };
+  const key = (e: React.KeyboardEvent, id: string): void => {
+    if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (lifted === id) { setLifted(null); setSay("Dropped"); } else { setLifted(id); was.current = ids; setSay("Lifted. Use the arrow keys to move it, Space to drop it."); } }
+    else if (lifted === id && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); move(id, ids.indexOf(id) + (e.key === "ArrowUp" ? -1 : 1)); }
+    else if (lifted === id && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onChange(was.current); setLifted(null); setSay("Put back"); }
+  };
+  return (
+    <div data-testid="reorder">
+      <ul className="lk-reorder" aria-label={label}>
+        {items.map((it) => (
+          <li key={it.id} className={lifted === it.id || drag === it.id ? "is-lifted" : undefined} draggable onDragStart={() => setDrag(it.id)} onDragEnd={() => setDrag(null)} onDragOver={(e) => { e.preventDefault(); if (drag && drag !== it.id) move(drag, ids.indexOf(it.id)); }}>
+            <button ref={(el) => { grips.current[it.id] = el; }} type="button" className="lk-btn lk-plain lk-icon lk-small" aria-label={`Move ${it.label}`} aria-pressed={lifted === it.id} onKeyDown={(e) => key(e, it.id)} onBlur={() => lifted === it.id && setLifted(null)}><Icon id="grip" /></button>
+            <span className="lk-cut lk-grow">{it.label}</span>
+          </li>))}
+      </ul>
+      <span className="lk-sr" role="status" aria-live="assertive">{say}</span>
+    </div>
+  );
+}
+
 /* ---------- tabs ---------- */
 export interface TabItem { id: string; label: string; href: string; count?: number; hot?: boolean; hide?: boolean }
 export function Tabs({ label, tabs, current, inPage }: { label: string; tabs: TabItem[]; current: string; inPage?: boolean }) {
@@ -207,7 +252,7 @@ export function ConfirmDialog({ title, say, verb, onConfirm, onClose, typeName, 
   return (
     <Dialog title={title} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" full busy={busy} disabled={locked} reason={locked ? `Type ${typeName} to go on` : undefined} onClick={onConfirm}>{verb}</Button></>}>
       <p>{say}</p>
-      {typeName ? <TextField label={`Type ${typeName} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
+      {typeName ? <TextField autoFocus label={`Type ${typeName} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
     </Dialog>
   );
 }
@@ -225,7 +270,7 @@ export function SidePanel({ title, onClose, full, foot, children, label = "The o
     <aside ref={ref} className="lk-panel" aria-label={label} tabIndex={-1} data-testid="side-panel">
       <header><span className="lk-phoneonly"><IconButton label="Back" icon="back" onClick={onClose} /></span><h2 className="lk-cut lk-grow">{title}</h2>
         {full ? <IconButton label="Open full page" icon="ext" href={full} /> : null}<span className="lk-phonehide"><IconButton label="Close" icon="x" onClick={onClose} /></span></header>
-      <div className="lk-pbody">{children}</div>
+      <div className="lk-pbody" tabIndex={0}>{children}</div>
       {foot ? <footer>{foot}</footer> : null}
     </aside>
   );
@@ -280,7 +325,7 @@ export function SideBar({ entries, current, views = [], recent = [], org, runner
     </aside>
   );
 }
-export function TopBar({ crumbs, onSearch, onStart, canStart = true, hint = "/", unfold }: { crumbs: { label: string; href?: string }[]; onSearch?: () => void; onStart?: () => void; canStart?: boolean; hint?: string; unfold?: () => void }) {
+export function TopBar({ crumbs, onSearch, onStart, canStart = true, quietStart = false, hint = "/", unfold }: { crumbs: { label: string; href?: string }[]; onSearch?: () => void; onStart?: () => void; canStart?: boolean; quietStart?: boolean; hint?: string; unfold?: () => void }) {
   const last = crumbs.length - 1;
   return (
     <header className="lk-top" data-testid="top-bar">
@@ -292,7 +337,7 @@ export function TopBar({ crumbs, onSearch, onStart, canStart = true, hint = "/",
         </nav>)}
       <span className="lk-grow" />
       {onSearch ? <><button type="button" className="lk-find lk-phonehide" onClick={onSearch} data-testid="search-field"><Icon id="search" /><span className="lk-grow">Search</span><kbd className="lk-kbd">{hint}</kbd></button><span className="lk-phoneonly"><IconButton label="Search" icon="search" onClick={onSearch} /></span></> : null}
-      {canStart ? <Button kind="main" icon="plus" aria-label="Start" onClick={onStart}><span className="lk-phonehide">Start</span></Button> : null}
+      {canStart ? <Button kind={quietStart ? "quiet" : "main"} icon="plus" aria-label="Start" onClick={onStart}><span className="lk-phonehide">Start</span></Button> : null}
     </header>
   );
 }
@@ -300,7 +345,8 @@ export function PhoneBar({ entries, current }: { entries: NavEntry[]; current: s
   return <nav className="lk-phone" aria-label="Main" data-testid="phone-bar">{entries.map((e) => <a key={e.id} href={e.href} aria-current={current === e.id ? "page" : undefined}><Icon id={e.icon} /><span>{e.label}</span>{e.count ? <Count n={e.count} hot={e.hot} /> : null}</a>)}</nav>;
 }
 export function Frame({ folded, side, top, phone, panel, children }: { folded?: boolean; side: ReactNode; top: ReactNode; phone?: ReactNode; panel?: ReactNode; children: ReactNode }) {
-  return <div className={cx("lk-app lk-base", folded && "is-folded")}>{side}<div className="lk-body">{top}<main className="lk-page"><div className="lk-view">{children}</div>{panel}</main></div>{phone}</div>;
+  const narrow = useMedia("(max-width:1023px)");
+  return <div className={cx("lk-app lk-base", (folded || narrow) && "is-folded")}>{side}<div className="lk-body">{top}<main className="lk-page"><div className="lk-view">{children}</div>{panel}</main></div>{phone}</div>;
 }
 /** A page about one thing: the title (two lines at most), its state, a line of quiet facts, then at most one main, two quiet and a more menu. Harm acts go in the menu, last. */
 export function PageHead({ title, state, facts, actions }: { title: string; state?: WorkState; facts?: ReactNode; actions?: ReactNode }) {

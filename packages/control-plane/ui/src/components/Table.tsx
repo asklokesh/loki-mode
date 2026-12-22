@@ -11,7 +11,7 @@
 //   summary(r): {icon, title, facts, right?, href?} the same row as a two-line list row; used under 620 px instead of the table.
 //   Keys (on the scroll area): j and k move, Enter opens, x selects, Shift x selects a range, o opens in the panel. Arrow keys only scroll.
 // ListRows / ListRow {href?, onClick?, icon, tone?, spin?, title, facts?, right?}: 60 px on a phone, two lines of name at most, one line of facts split by " · ". ListGroup {label, count?} heads a group.
-// FilterBar {lead?, filters, search?, right?, compact?}: lead (the view menu) is not drawn on a phone; filters: {key, label, options: {value, label}[], value: string[], onChange(values)}[]; search: {value, onChange, placeholder?}.
+// FilterBar {lead?, filters, search?, right?, compact?}: lead (the view menu) is not drawn on a phone; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
 // ViewMenu {label, views: {id, label, href, current?}[], onSave?, onCopy?}: the saved views menu. BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
 // ColumnsMenu {columns: {key, label, on}[], onToggle(key)}. usePhone(): true under 620 px.
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
@@ -155,18 +155,18 @@ const Skeleton = (): ReactNode => <div className="lk-skel" role="status"><span c
 
 /* ---------- list rows ---------- */
 export function ListRows({ label, children }: { label: string; children: ReactNode }) {
-  return <div className="lk-rows" role="list" aria-label={label} data-testid="list-rows">{children}</div>;
+  return <div className="lk-rows" data-testid="list-rows" data-label={label}>{children}</div>;
 }
 export const ListGroup = ({ label, count }: { label: string; count?: number }) => <h2>{label}{count !== undefined ? <> <span className="lk-f3">{count}</span></> : null}</h2>;
 export function ListRow({ href, onClick, icon, tone, spin, title, facts, right }: { href?: string; onClick?: () => void; icon: IconId; tone?: Tone; spin?: boolean; title: string; facts?: string; right?: ReactNode }) {
   const body = <><Icon id={icon} tone={tone} spin={spin} /><span className="lk-grow"><span className="lk-name lk-two2">{title}</span>{facts ? <span className="lk-xs lk-f3">{facts}</span> : null}</span>{right ?? (href || onClick ? <Icon id="right" /> : null)}</>;
-  if (href) return <a role="listitem" className="lk-row" href={href} data-testid="list-row">{body}</a>;
-  if (onClick) return <button type="button" role="listitem" className="lk-row" onClick={onClick} data-testid="list-row">{body}</button>;
-  return <div role="listitem" className="lk-row" data-testid="list-row">{body}</div>;
+  if (href) return <a className="lk-row" href={href} data-testid="list-row">{body}</a>;
+  if (onClick) return <button type="button" className="lk-row" onClick={onClick} data-testid="list-row">{body}</button>;
+  return <div className="lk-row" data-testid="list-row">{body}</div>;
 }
 
 /* ---------- toolbar ---------- */
-export interface FilterDef { key: string; label: string; options: { value: string; label: string }[]; value: string[]; onChange: (v: string[]) => void }
+export interface FilterDef { key: string; label: string; options: { value: string; label: string }[]; value: string[]; onChange: (v: string[]) => void; total?: number }
 export function FilterBar({ lead, filters, search, right, compact }: { lead?: ReactNode; filters: FilterDef[]; search?: { value: string; onChange: (v: string) => void; placeholder?: string }; right?: ReactNode; compact?: boolean }) {
   const [dlg, setDlg] = useState(false), phone = usePhone();
   const small = compact ?? phone, on = filters.filter((f) => f.value.length);
@@ -180,7 +180,7 @@ export function FilterBar({ lead, filters, search, right, compact }: { lead?: Re
       {small ? <Button icon="filter" onClick={() => setDlg(true)}>Filters{on.length ? <Count n={on.length} /> : null}</Button>
         : filters.map((f) => (f.value.length
           ? <span key={f.key} className="lk-token">{f.label}: {nameOf(f)}<button type="button" aria-label={`Remove the filter ${f.label}`} onClick={() => f.onChange([])}><Icon id="x" /></button></span>
-          : <MenuButton key={f.key} label={f.label} kind="plain" items={f.options.map((o) => ({ label: o.label, checked: false, onSelect: () => f.onChange([o.value]) }))} />))}
+          : <MenuButton key={f.key} label={f.label} kind="plain" items={[...(f.total && f.total > f.options.length ? [{ group: `Showing ${f.options.length} of ${f.total}. Search to find the rest.` }] : []), ...f.options.map((o) => ({ label: o.label, checked: false, onSelect: () => f.onChange([o.value]) }))]} />))}
       {field}
       {small ? null : <><span className="lk-grow" />{right}</>}
       {dlg ? (

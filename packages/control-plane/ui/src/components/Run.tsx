@@ -4,7 +4,7 @@
 // LogView {groups, running?, name?}   groups: {id, step, state, seconds?, lines: {text, time?, tone?: "bad"|"ok"|"warn"}[]}[]. Sticky head: search in the log, Follow (on while running, off when the person scrolls up),
 //   Wrap, Copy, Download. Groups fold; a group that is running or failed starts open. Past 2000 lines only the lines on screen are drawn. The server already hides secrets.
 // ChangeView {files, pr?, onOpenFile?, empty?}   files: {path, added, removed, mark?: "promise"|"risk", patch?: DiffLine[] | null}[]; patch undefined means loading, null means this Hub holds no patch.
-//   DiffLine: {n: number | string | null, sign: "+" | "-" | " ", text}. List sorts by size, risk or name. Unified by default, side by side from 1440 px by a switch; quiet stretches fold ("Show 20 more lines").
+//   pr.short is the word on a phone ("Pull request"). DiffLine: {n: number | string | null, sign: "+" | "-" | " ", text}. List sorts by size, risk or name. Unified by default, side by side from 1440 px by a switch; quiet stretches fold ("Show 20 more lines").
 //   onOpenFile(i) is called when a file is opened or scrolled to, so a page loads it then. pr {href, label}: "Open the pull request". Copy patch copies the open file.
 // PromiseList {items: {text, state: "proven"|"not"|"failed"|"unchecked"}[]}   the promises of a piece of work, the ones not proven first, each with its mark and word.
 // TraceTimeline {source, run, tick?}, TraceView {t, runId}: the bars of a run's spans on one scale (agent, model call, outside act).
@@ -13,12 +13,13 @@ import { getRunTrace, type RunTrace } from "../api";
 import { safeHttpsHref } from "../lib/model";
 import { Button, IconButton, MenuButton, Segmented, vars, type MenuItem } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
+import { usePhone } from "./Table";
 import { Empty, ErrorNote, Loading, durText } from "./Status";
 
 export const STEP_NAMES = ["Read the task", "Plan", "Build", "Check", "Hand over"] as const;
-export type StepState = "done" | "now" | "broke" | "idle";
+export type StepState = "done" | "now" | "broke" | "idle" | "skipped";
 export interface Step { name: string; state: StepState; seconds?: number | null }
-const STEP_ICON: Record<StepState, [IconId, Tone, boolean]> = { done: ["check", "f2", false], now: ["running", "ac", true], broke: ["x", "bad", false], idle: ["queued", "f3", false] };
+const STEP_ICON: Record<StepState, [IconId, Tone, boolean]> = { done: ["check", "f2", false], now: ["running", "ac", true], broke: ["x", "bad", false], idle: ["queued", "f3", false], skipped: ["dash", "f3", false] };
 
 export function StageLine({ steps, onSelect, attempt }: { steps?: Step[]; onSelect?: (i: number) => void; attempt?: { n: number; of: number; items?: MenuItem[] } }) {
   const list: Step[] = steps ?? STEP_NAMES.map((name) => ({ name, state: "idle" as StepState }));
@@ -28,9 +29,9 @@ export function StageLine({ steps, onSelect, attempt }: { steps?: Step[]; onSele
         {list.map((s, i) => {
           const [icon, tone, spin] = STEP_ICON[s.state];
           return (
-            <button key={s.name} type="button" className={s.state === "idle" ? undefined : `is-${s.state}`} aria-current={s.state === "now" ? "step" : undefined} onClick={() => onSelect?.(i)}>
+            <button key={s.name} type="button" className={s.state === "idle" || s.state === "skipped" ? undefined : `is-${s.state}`} aria-current={s.state === "now" ? "step" : undefined} onClick={() => onSelect?.(i)}>
               <Icon id={icon} tone={tone} spin={spin} /><span>{s.name}</span>
-              <span className="lk-took">{s.seconds ? `${durText(s.seconds)}${s.state === "now" ? " so far" : ""}` : "Not reached"}</span>
+              <span className="lk-took">{s.seconds ? `${durText(s.seconds)}${s.state === "now" ? " so far" : ""}` : s.state === "skipped" ? "Skipped" : "Not reached"}</span>
             </button>
           );
         })}
@@ -156,7 +157,8 @@ function Side({ lines }: { lines: DiffLine[] }) {
       <div className={`lk-dl${b?.sign === "+" ? " is-add" : ""}`}><span>{b?.n ?? ""}</span><span>{b?.sign === "+" ? "+" : ""}</span><span>{b?.text ?? ""}</span></div>
     </div>))}</>;
 }
-export function ChangeView({ files, pr, onOpenFile }: { files: ChangeFile[]; pr?: { href: string; label: string }; onOpenFile?: (i: number) => void }) {
+export function ChangeView({ files, pr, onOpenFile }: { files: ChangeFile[]; pr?: { href: string; label: string; short?: string }; onOpenFile?: (i: number) => void }) {
+  const phone = usePhone();
   const [sort, setSort] = useState<"size" | "risk" | "name">("size"), [cur, setCur] = useState(0), [mode, setMode] = useState("unified");
   const order = useMemo(() => files.map((f, i) => ({ f, i })).sort((a, b) => sort === "name" ? a.f.path.localeCompare(b.f.path) : sort === "risk" ? (b.f.mark === "risk" ? 1 : 0) - (a.f.mark === "risk" ? 1 : 0) || (b.f.added + b.f.removed) - (a.f.added + a.f.removed) : (b.f.added + b.f.removed) - (a.f.added + a.f.removed)), [files, sort]);
   const f = files[Math.min(cur, files.length - 1)], add = files.reduce((a, x) => a + x.added, 0), del = files.reduce((a, x) => a + x.removed, 0);
@@ -165,9 +167,9 @@ export function ChangeView({ files, pr, onOpenFile }: { files: ChangeFile[]; pr?
   const copy = (): void => { try { void navigator.clipboard?.writeText((f.patch ?? []).map((l) => `${l.sign}${l.text}`).join("\n")); } catch { /* clipboard refused */ } };
   return (
     <div data-testid="change-view">
-      <div className="lk-line"><b className="lk-name lk-cut">{files.length} file{files.length === 1 ? "" : "s"}</b><span className="lk-ok">+{add}</span><span className="lk-bad">-{del}</span><span className="lk-grow" />
+      <div className="lk-line"><b className="lk-name">{files.length} file{files.length === 1 ? "" : "s"}</b><span className="lk-ok">+{add}</span><span className="lk-bad">-{del}</span><span className="lk-grow" />
         <span className="lk-wideonly"><Segmented label="Layout" value={mode} options={[{ value: "unified", label: "Unified" }, { value: "side", label: "Side by side" }]} onChange={setMode} /></span>
-        {pr ? <Button icon="ext" href={pr.href} target="_blank" rel="noopener noreferrer">{pr.label}</Button> : null}<IconButton label="Copy the patch" icon="copy" kind="quiet" onClick={copy} /></div>
+        {pr ? <Button icon="ext" href={pr.href} target="_blank" rel="noopener noreferrer">{phone && pr.short ? pr.short : pr.label}</Button> : null}<IconButton label="Copy the patch" icon="copy" kind="quiet" onClick={copy} /></div>
       <div className="lk-diff">
         <div>
           <MenuButton kind="plain" small label={`Sort by ${sort}`} items={(["size", "risk", "name"] as const).map((k) => ({ label: k[0]!.toUpperCase() + k.slice(1), checked: sort === k, onSelect: () => setSort(k) }))} />

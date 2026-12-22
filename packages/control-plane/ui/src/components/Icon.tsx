@@ -5,7 +5,7 @@
 export type IconId =
   | "inbox" | "work" | "repo" | "get" | "ship" | "chart" | "gear" | "search" | "plus" | "down" | "right" | "back" | "more" | "copy" | "filter" | "cols" | "panel" | "fold" | "ext"
   | "up" | "dn" | "x" | "check" | "lock" | "alert" | "ask" | "clock" | "stop" | "pr" | "user" | "play" | "sun" | "file" | "key" | "save" | "move"
-  | "queued" | "running" | "needs" | "ready" | "merged" | "closed" | "half" | "dash" | "coin" | "pause" | "moon" | "org" | "menu" | "list" | "server" | "book" | "plug"
+  | "queued" | "running" | "needs" | "ready" | "merged" | "closed" | "half" | "dash" | "coin" | "grip" | "pause" | "moon" | "org" | "menu" | "list" | "server" | "book" | "plug"
   | "run" | "done" | "all" | "why" | "change" | "arrow";
 export type Tone = "f2" | "f3" | "ok" | "warn" | "bad" | "ac";
 
@@ -59,6 +59,7 @@ export function Sprite() {
       <symbol id="i-half" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 2.25a5.75 5.75 0 0 1 0 11.5z" fill="currentColor" stroke="none"/></symbol>
       <symbol id="i-dash" viewBox="0 0 16 16"><path d="M4.5 8h7"/></symbol>
       <symbol id="i-coin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M9.9 6.4C9.6 5.8 8.9 5.4 8 5.4c-1.1 0-1.9.5-1.9 1.3s.8 1.1 1.9 1.3 1.9.6 1.9 1.3-.8 1.3-1.9 1.3c-.9 0-1.6-.4-1.9-1M8 4v1.4M8 10.6V12"/></symbol>
+      <symbol id="i-grip" viewBox="0 0 16 16"><path d="M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01" strokeWidth="2"/></symbol>
       <symbol id="i-pause" viewBox="0 0 16 16"><path d="M6 3.5v9M10 3.5v9"/></symbol>
       <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.5 9.6A5.7 5.7 0 1 1 6.4 2.5a4.6 4.6 0 0 0 7.1 7.1z"/></symbol>
       <symbol id="i-org" viewBox="0 0 16 16"><circle cx="6" cy="5.5" r="2.3"/><path d="M1.8 13a4.2 4.2 0 0 1 8.4 0M10.8 3.4a2.3 2.3 0 0 1 0 4.2M12.4 8.4a4.2 4.2 0 0 1 1.8 4.6"/></symbol>
