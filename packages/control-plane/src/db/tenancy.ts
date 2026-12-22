@@ -144,6 +144,12 @@ export function tenantOf(db: Db, repo: string | null | undefined): string | null
     return held ?? ownerOrg(db);
   } catch { return null; }
 }
+/** True when a record of this tenant is not one the run token of this queue item (mintRunToken) speaks for: the item is of another organisation. An item
+ *  that is gone, or a tenant nobody knows, says nothing. */
+export function outsideItem(db: Db, item: string, tenant: string | null): boolean {
+  const own = db.select({ o: queueItems.orgId }).from(queueItems).where(eq(queueItems.id, item)).get()?.o;
+  return !!own && !!tenant && own !== tenant;
+}
 /** Puts every run, change and queue item in the tenant of its repository again, after a repository moved into or out of an organisation. */
 export function restampTenants(db: Db): void {
   const owner = ownerOrg(db);
@@ -266,8 +272,8 @@ export interface ScopedActor { kind: "user" | "service"; label: string; orgId: s
 
 /** RUN TOKEN (#792): what a queue worker hands the run it starts, in place of its own Hub token: lkr_<item id>.<expiry, epoch seconds>.<mac>, where mac is
  *  HMAC-SHA256 over "lkr1|<item>|<expiry>" keyed by the sha256 of the owner token, so the server needs only that hash, never the raw token, and no row is
- *  stored. It holds the one scope runs:ingest. Limits: the guard checks routes, not which run the token belongs to (the item id is on the actor so that
- *  can be enforced later), and a run token cannot be revoked before it expires, except by changing the owner token. */
+ *  stored. It holds the one scope runs:ingest. Limits: the guard checks routes; ingest (server/ingest.ts strayRun) refuses a run of
+ *  another organisation than the item's, but not another run of the same one; and a run token cannot be revoked before it expires, except by changing the owner token. */
 export const RUN_TOKEN_PREFIX = "lkr_";
 const RUN_TOKEN_RE = /^lkr_([A-Za-z0-9-]{1,64})\.(\d{10})\.([A-Za-z0-9_-]{43})$/;
 const runMac = (ownerSha256: string, item: string, exp: string): Buffer => createHmac("sha256", ownerSha256).update(`lkr1|${item}|${exp}`).digest();

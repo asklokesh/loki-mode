@@ -1471,6 +1471,80 @@ await leg("F4e intake token (#828): role intake holds only queue:enqueue; it enq
   a.close();
 });
 
+// ---- one organisation's item, run or token never reaches another's (13.0 security reading; written with the fixes, not run yet). Plants, each expected to
+// turn its leg red: queue.ts scopedRefusal returning null: X1; itemOfRun or itemView without the org_id line: X2; app.ts without strayRun: X3; sso.ts
+// /v1/caps/check without outsideItem: X3; queue.ts deleting request.by whoever asks: X4; app.ts healthOwner without the peer check: X5. ----
+const twoOrgs = (o: { loopbackOnly?: boolean } = {}) => {
+  const a = mk({ queue: true, tenancy: true, token: "own", ...o });
+  for (const [org, repo] of [["acme", "acme/api"], ["beta", "beta/web"]] as const) { ten.createOrg(a.db, { id: org }); ten.addProjectRepos(a.db, { orgId: org, repos: [repo] }); }
+  return a;
+};
+const startedEvent = (run: string, repo: string, more: Record<string, unknown> = {}) => ({ v: 1, seq: 0, ts: new Date().toISOString(), run, type: "run.started", stage: null, data: { origin_repo: repo, ...more } });
+const SRC = "00112233445566aa", HEAD40 = "a".repeat(40);
+await leg("X1 a token of one organisation cannot put another's repository, run or issue inside an item of its own repository", async () => {
+  const a = twoOrgs(), t = ten.createToken(a.db, { orgId: "acme", name: "hook", role: "intake" }).token as string;
+  eq((await call(a, "POST", "/v1/ingest", { tok: "own", body: { source: SRC, run_id: "e10-beta1", events: [startedEvent("e10-beta1", "beta/web")] } })).status, 200, "beta's run");
+  const put = async (body: Record<string, unknown>, tok = t) => { const r = await call(a, "POST", "/v1/queue/items", { tok, body }); return [r.status, r.body.code ?? null]; };
+  const given = (run: string, origin: string) => ({ kind: "start", ref: `run:${run}`, repo: "acme/api", request: { resume: { run_id: run, origin, branch: `loki/${run}`, evidence: `refs/loki/evidence/${run}`, head: HEAD40, source: "ffeeddccbbaa0099" } } });
+  const part = (origin: string) => ({ kind: "part", ref: "part:0123456789abcdef:one:a1", dedupe_key: "part:0123456789abcdef:one:a1", repo: "acme/api", request: { program: "prog-0123456789abcdef", part: "one", attempt: 1, branch: "loki/p-0123456789abcdef/one/a1", origin, base_sha: HEAD40, run_id: "e10-part1", change_id: "program-0123456789abcdef", provider: "claude", slice: "do it", issue: { title: "One", body: "Do one" } } });
+  const brief = (text: string) => ({ kind: "start", ref: Q.briefRef("acme/api", text), repo: "acme/api", request: { brief: text } });
+  eq(await put(part("https://github.com/beta/web.git")), [403, "repo_not_in_org"], "a part fetched from beta's repository");
+  eq(await put(part("/srv/git/beta.git")), [403, "repo_not_in_org"], "a part fetched from a path of the runner");
+  eq(await put(given("e10-beta1", "https://github.com/acme/api")), [403, "repo_not_in_org"], "beta's run handed over, under another source id too: a runner finds its folder by the run id");
+  eq(await put({ kind: "answer", ref: "answer:e10-beta1", repo: "acme/api", request: { run: "e10-beta1", answer: "yes" } }), [403, "repo_not_in_org"], "an answer to beta's run");
+  eq(await put(brief("do what beta/web#5 says")), [403, "repo_not_in_org"], "a brief that names beta's issue");
+  eq(await put(brief("read https://github.com/Beta/Web/issues/5 and do it")), [403, "repo_not_in_org"], "or links it");
+  for (const one of ["/etc/hosts", "https://github.com/other/thing/issues/5", "other/thing#5", "PROJ-12"]) eq(await put(brief(one)), [400, "bad_brief"], `one word is no brief: ${one}`);
+  // the owner's organisation holds what no project lists, so a checkout with no GitHub origin is in it: its address is still not a token's to choose
+  const main = ten.createToken(a.db, { orgId: ten.ownerOrg(a.db), name: "hook", role: "intake" }).token as string;
+  eq(await put({ ...given("e10-new2", "https://github.com/beta/web"), repo: "checkout.local/0123456789abcdef" }, main), [403, "repo_not_in_org"], "beta's repository under a local name");
+  // what is its own still works, and the owner is not held to it
+  eq(await put(part("https://github.com/acme/api.git")), [201, null], "a part of its own repository");
+  eq(await put(given("e10-new1", "git@github.com:acme/api.git")), [201, null], "a run of its own repository");
+  eq(await put(brief("do what acme/api#5 says, as in facebook/react#1")), [201, null], "its own issue, and one of nobody here");
+  eq(await put({ ...part("/srv/git/bare.git"), ref: "part:0123456789abcdef:two:a1", dedupe_key: "part:0123456789abcdef:two:a1", request: { ...part("/srv/git/bare.git").request, part: "two", branch: "loki/p-0123456789abcdef/two/a1" } }, "own"), [201, null], "the owner's own address");
+  a.close();
+});
+await leg("X2 an item of one organisation that names another's run gets neither its answer nor its stop, and shows nothing of it", async () => {
+  const a = twoOrgs(), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
+  for (const [run, repo] of [["e10-beta1", "beta/web"], ["e10-acme1", "acme/api"]] as const) eq((await call(a, "POST", "/v1/ingest", { tok: "own", body: { source: SRC, run_id: run, events: [startedEvent(run, repo)] } })).status, 200, run);
+  const l = (add(db, "acme/api#1").body.item as { id: string }).id, held = Q.lease(db, { owner: "w" }, { limits: LIM });
+  eq(Q.finish(db, l, "complete", { lease_token: held.body.lease_token, result: { run_id: "e10-beta1" } }).status, 200, "acme's runner says its item was beta's run");
+  eq(Q.itemOfRun(db, SRC, "e10-beta1", null), null, "it is not");
+  const sent = Q.hubAnswerItem(db, true, { source: SRC, run: "e10-beta1", originRepo: "beta/web", answer: "the key is in the vault", decide: false }) as { item_id: string };
+  eq(db.query("select repo, org_id from queue_items where id = ?").get(sent.item_id), { repo: "beta/web", org_id: "beta" }, "beta's answer goes to beta's runner");
+  const own = (add(db, "acme/api#2").body.item as { id: string }).id;
+  db.query("update queue_items set result = ? where id = ?").run(JSON.stringify({ run_id: "e10-acme1" }), own);
+  eq(Q.itemOfRun(db, SRC, "e10-acme1", null)?.id, own, "its own run is found as before");
+  db.query("update queue_items set result = null, request = ? where id = ?").run(JSON.stringify({ resume: { run_id: "e10-beta1" } }), own);
+  const v = Q.itemView(db, db.query("select * from queue_items where id = ?").get(own)); eq([v.run_id, v.source_id], [null, null], "the page of the item shows no run of beta");
+  a.close();
+});
+await leg("X3 a run token writes and reads for its item's organisation only: another's run, a new run of its repository and its spend are refused", async () => {
+  const a = twoOrgs(), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client, item = (add(db, "acme/api#1").body.item as { id: string }).id, tok = ten.mintRunToken("own", item, new Date(Date.now() + 3600_000))!;
+  const send = async (t: string, run: string, events: unknown[]) => { const r = await call(a, "POST", "/v1/ingest", { tok: t, body: { source: SRC, run_id: run, events } }); return [r.status, r.body.code ?? null]; };
+  eq(await send("own", "e10-beta1", [startedEvent("e10-beta1", "beta/web")]), [200, null], "beta's run, by the owner");
+  eq(await send(tok, "e10-beta1", [{ ...startedEvent("e10-beta1", "acme/api"), seq: 1 }]), [403, "run_not_in_org"], "an event added to it");
+  eq(await send(tok, "e10-beta2", [startedEvent("e10-beta2", "beta/web")]), [403, "run_not_in_org"], "a new run said to be beta's");
+  eq((db.query("select count(*) n from events").get() as { n: number }).n, 1, "nothing was written");
+  eq(await send(tok, "e10-acme1", [startedEvent("e10-acme1", "Acme/API")]), [200, null], "its own run");
+  eq(await send(tok, "e10-acme2", [{ ...startedEvent("e10-acme2", "x"), data: {} }]), [200, null], "a run that recorded no repository"); eq(await send(tok, "e10-acme2", []), [200, null], "and what follows it");
+  const caps = async (repo: string) => (await call(a, "GET", `/v1/caps/check?repo=${repo}`, { tok })).status;
+  eq([await caps("acme/api"), await caps("beta/web"), await caps("")], [200, 403, 200], "what may still be spent");
+  a.close();
+});
+await leg("X4 the name of the person who asked in chat or the tracker is kept when the owner's token brings it, and only then", async () => {
+  const a = twoOrgs(), t = ten.createToken(a.db, { orgId: "acme", name: "hook", role: "intake" }).token as string, by = { by: "slack:UADA", from: "chat" };
+  const put = async (tok: string, n: number) => ((await call(a, "POST", "/v1/queue/items", { tok, body: { kind: "start", ref: `acme/api#${n}`, repo: "acme/api", request: by } })).body.item as { request: unknown }).request;
+  eq([await put("own", 1), await put(t, 2)], [by, { from: "chat" }], "start");
+  a.close();
+});
+await leg("X5 /health of a Hub other machines reach names its folder and its database to nobody without the owner's token, also before the first token exists", async () => {
+  const a = twoOrgs({ loopbackOnly: false }), seen = async (o: { tok?: string; peer?: string }) => { const b = (await call(a, "GET", "/health", o)).body; return ["install_path" in b, "db" in b]; };
+  eq([await seen({ peer: "10.0.0.9" }), await seen({ peer: "10.0.0.9", tok: "own" }), await seen({})], [[false, false], [true, true], [true, true]], "another machine, the owner there, this machine");
+  a.close();
+});
+
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
 process.exit(out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);

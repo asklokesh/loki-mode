@@ -11,9 +11,9 @@ import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
-import { dropMember, getProvider, giveRole, mayTakeIn, providerOrgs, readSecret, removeProvider, setProvider, signIn, type Assertion, type Provider, type ProviderIn } from "../../db/people.ts";
+import { dropMember, getProvider, GIVEN_ROLES, giveRole, mayTakeIn, providerOrgs, readSecret, removeProvider, setProvider, signIn, type Assertion, type Provider, type ProviderIn } from "../../db/people.ts";
 import { ssoRequests } from "../../db/schema.ts";
-import { ownerOrg, TenancyError } from "../../db/tenancy.ts";
+import { outsideItem, ownerOrg, tenantOf, TenancyError } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
 import { checkCaps, listCaps, setCap } from "../../db/caps.ts";
@@ -121,10 +121,12 @@ export function mount(ctx: RouteCtx): void {
     return b ? change(c, "sign_in.set", org, org, () => { setProvider(db, org, b as ProviderIn); return shown(org); }) : c.json({ error: "a JSON object is required" }, 400);
   });
   app.delete("/v1/org/sign-in", (c) => { const org = orgAsked(c); return change(c, "sign_in.remove", org, org, () => { if (!removeProvider(db, org)) throw new TenancyError("this organisation has no sign-in set up"); }); });
-  // An admin gives and takes roles; only the Hub's owner makes or removes an owner.
+  // An admin gives and takes roles; only the Hub's owner makes or removes an owner, or gives a role made for a service (worker, intake, provisioner): those
+  // hold scopes no admin has, and a person given one would sign in with them.
   const ownersOnly = (org: string, user: string, role: string | null): void => {
     const a = currentActor(), now = ctx.sqlite!.query("select role from memberships where org_id = ? and user_id = ?").get(org, user) as { role: string } | null;
     if (a && a.kind !== "owner" && (role === "owner" || now?.role === "owner")) throw new TenancyError("only the Hub's owner makes or changes an owner");
+    if (a && a.kind !== "owner" && role !== null && !(GIVEN_ROLES as readonly string[]).includes(role)) throw new TenancyError(`role must be one of ${GIVEN_ROLES.join(", ")}`);
     if (a && a.kind !== "owner" && !mayTakeIn(db, org, user)) throw new TenancyError(`no user ${user}`); // another organisation's person, answered as one nobody knows
   };
   app.put("/v1/org/members/:user", async (c) => {
@@ -141,7 +143,12 @@ export function mount(ctx: RouteCtx): void {
     const b = await json(c), org = orgAsked(c);
     return b ? change(c, "cap.set", org, `${String(b.scope)} ${String(b.subject)}`.slice(0, 300), () => { setCap(db, org, b, actorLabel()); return listCaps(db, org); }) : c.json({ error: "a JSON object is required" }, 400);
   });
-  app.get("/v1/caps/check", (c) => c.json(checkCaps(db, { person: c.req.query("person") || null, repo: c.req.query("repo") || null })));
+  app.get("/v1/caps/check", (c) => {
+    const repo = c.req.query("repo") || null, a = currentActor();
+    // a run token asks for the run of its own item; what another organisation spent is not its to read
+    if (repo && a && a.kind !== "owner" && a.item && outsideItem(db, a.item, tenantOf(db, repo))) return c.json({ error: "this run token is for another organisation's work", code: "repo_not_in_org" }, 403);
+    return c.json(checkCaps(db, { person: c.req.query("person") || null, repo }));
+  });
   // ---- retention (#992) ----
   app.get("/v1/org/retention", (c) => { const org = orgAsked(c); return c.json({ org, retention: getRetention(ctx.sqlite!, org) }); });
   app.put("/v1/org/retention", async (c) => {

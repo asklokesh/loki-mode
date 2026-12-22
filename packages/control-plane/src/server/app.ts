@@ -5,7 +5,7 @@ import { Hono, type Context } from "hono";
 import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { isPgUrl, openDb, storeLabel } from "../db/migrate.ts";
 import { runs } from "../db/schema.ts";
-import { ingest } from "./ingest.ts";
+import { ingest, strayRun } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail, runFilterQuery } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
@@ -83,8 +83,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const startVersion = process.env.LOKI_CONTROL_VERSION || readInstalled();
   // ui: whether the dashboard page this server answers "/" with is on disk now (false once the install it was started from was removed).
   // keeper_pid: the `loki control serve` wrapper that owns this server (null when not started by loki); a stop checks it equals the recorded PID.
-  // tenancy: install_path is this machine's layout (and part of a checkout's source id), so once the store holds an API token only the owner gets it.
-  const healthOwner = (c: Context): boolean => !opts.tenancy || !anyToken(db) || (!!opts.token && tokenMatches(c.req.header("authorization"), opts.token));
+  // tenancy: install_path is this machine's layout (and part of a checkout's source id), so once the store holds an API token only the owner gets it; nor does
+  // another machine without the owner's token, which would read the host of a team's database here.
+  const healthOwner = (c: Context): boolean => ((!opts.tenancy || !anyToken(db)) && (!!opts.loopbackOnly || peerIsLoopback(c))) || (!!opts.token && tokenMatches(c.req.header("authorization"), opts.token));
   // db: the store this server uses (owner only, as install_path; never a password), so a second start on the same store finds this one and uses it.
   const dbFile = opts.dbPath === ":memory:" || isPgUrl(opts.dbPath) ? null : resolve(opts.dbPath), store = opts.dbPath === ":memory:" ? null : storeLabel(opts.dbPath);
   // whether people can sign in here; a store that does not answer never fails /health
@@ -100,6 +101,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (text.length > MAX_BODY) return c.json({ error: "body over 1 MB" }, 413);
     let body: unknown;
     try { body = JSON.parse(text); } catch { return c.json({ error: "invalid JSON" }, 400); }
+    const a = currentActor();
+    if (opts.tenancy && a && a.kind !== "owner" && a.item && strayRun(db, a.item, body)) return c.json({ error: "this run token is for another organisation's work", code: "run_not_in_org" }, 403);
     const r = ingest(db, body);
     return c.json(r.body, r.status);
   });

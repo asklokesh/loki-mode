@@ -16,7 +16,7 @@ import { actorLabel, currentActor } from "../actor.ts";
 import { recordAction } from "../audit.ts";
 import { reachedRepos } from "../../db/caps.ts";
 import { dbOf } from "../../db/migrate.ts";
-import { tenantOf } from "../../db/tenancy.ts";
+import { repoOrgOf, tenantOf } from "../../db/tenancy.ts";
 import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import type { RouteCtx } from "./index.ts";
@@ -186,6 +186,25 @@ function capRefusal(sqlite: Database, repo: string | null): QueueResult | null {
   return n < max ? null : { status: 429, body: { error: `organisation ${org} caps open queue items at ${max} and ${n} are open; retry when some finish`, code: "queue_quota", org, max_open: max } };
 }
 
+/** What a token of one organisation may not put in an item of its own repository, or null: the address, the run or the words of another's. A runner takes work
+ *  of every organisation with one git and GitHub sign-in, so the repository of the item alone does not hold it to its organisation. The owner may. */
+function scopedRefusal(sqlite: Database, org: string, kind: string, ref: string, repo: string, rq: Record<string, unknown>): QueueResult | null {
+  const no: QueueResult = { status: 403, body: { error: `this token may start work only for organisation ${org}'s repositories`, code: "repo_not_in_org" } }, db = dbOf(sqlite);
+  const resume = kind === "start" && RUN_REF_RE.test(ref) ? rq.resume as { origin: string; run_id: string } | undefined : undefined;
+  const origin = kind === "part" ? rq.origin as string : resume?.origin, run = kind === "part" ? rq.run_id : kind === "answer" ? rq.run : resume?.run_id;
+  if (origin !== undefined && normRepo(githubRepoFromUrl(origin) ?? "") !== repo) return no;
+  // by the run's id alone: that is how a runner finds the folder it goes on in
+  if (typeof run === "string" && sqlite.query("select 1 x from runs where run_id = ? and coalesce(org_id, '') != ? limit 1").get(run, org)) return no;
+  const said = kind === "trigger.job" ? rq.spec : kind === "start" && BRIEF_REF_RE.test(ref) ? rq.brief : undefined;
+  if (typeof said !== "string") return null;
+  for (const m of said.matchAll(/([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})(?:#|\/(?:issues|pull)\/)[0-9]/g)) {
+    const held = repoOrgOf(db, normRepo(m[1]!));
+    if (held && held !== org) return no;
+  }
+  // one word is no brief: `loki start` reads it as an issue, a link or a file of the runner
+  return kind === "start" && !/\s/.test(said.trim()) ? bad("say in a few words what should be built or fixed; name an issue as owner/repo#N", "bad_brief") : null;
+}
+
 export type EnqueueIn = { kind?: unknown; ref?: unknown; repo?: unknown; request?: unknown; dedupe_key?: unknown; priority?: unknown; max_attempts?: unknown };
 export type QueueResult = { status: 200 | 201 | 400 | 403 | 404 | 409 | 429 | 503; body: Record<string, unknown> };
 const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400, body: { error, code } });
@@ -201,8 +220,9 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   if (repo === undefined) return bad("repo must be owner/repo or null");
   if (b.request !== undefined && (b.request === null || typeof b.request !== "object" || Array.isArray(b.request))) return bad("request must be a JSON object");
   const request: Record<string, unknown> = { ...(b.request as Record<string, unknown> | undefined) }, asking = currentActor();
-  // #862: the signed-in person who asked, said by the Hub and never by the request; the worker's run is theirs, so it counts toward their spend cap
-  delete request.by;
+  // #862: the signed-in person who asked, said by the Hub and never by the request; the worker's run is theirs, so it counts toward their spend cap. Only the
+  // owner's token may name somebody else (chat and the tracker hold it, #956), as for a stop (stopOf)
+  if (asking && asking.kind !== "owner") delete request.by;
   if (asking?.kind === "user" && asking.userId) request.by = asking.userId;
   const sk = secretKey(request);
   if (sk) return bad(`request field '${sk}' looks like a credential or a reply address; the queue never stores one`, "secret_refused");
@@ -268,6 +288,7 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     const jobId = (request as { job_id?: unknown }).job_id;
     if (typeof jobId !== "string" || !/^[A-Za-z0-9_-]{16}$/.test(jobId) || key !== `trigger:${jobId}`) return bad("a trigger.job request needs the trigger server's job_id (16 of A-Z a-z 0-9 _ -) and dedupe_key trigger:<job_id>", "bad_job_id");
   }
+  if (o.org && repo) { const no = scopedRefusal(sqlite, o.org, kind, ref, repo, request); if (no) return no; }
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
     // Retention first, so a refused enqueue (a replay, a conflict, a full queue) still removes old rows (review N1): finished items
@@ -633,7 +654,7 @@ export function itemView(sqlite: Database, r: Row, now: Date = new Date()): { st
   }
   const res = parseJson(r.result) as { run_id?: unknown } | null, given = (parseJson(r.request) as { resume?: { run_id?: unknown } } | null)?.resume?.run_id;
   // while it works: the run that says this item started it, or the run that was handed over in it
-  const at = sqlite.query("select source_id, run_id from runs where started_by = ? or run_id = ? order by started_at desc limit 1").get(`queue:${r.id}`, typeof given === "string" ? given : null) as { source_id: string; run_id: string } | null;
+  const at = sqlite.query("select source_id, run_id from runs where (started_by = ? or run_id = ?) and coalesce(org_id, '') = coalesce((select org_id from queue_items where id = ?), org_id, '') order by started_at desc limit 1").get(`queue:${r.id}`, typeof given === "string" ? given : null, r.id) as { source_id: string; run_id: string } | null;
   return { state: r.state, position, age_s: Math.max(0, Math.round((now.getTime() - Date.parse(r.created_at)) / 1000)), runner: r.lease_owner, run_id: typeof res?.run_id === "string" ? res.run_id : at?.run_id ?? null, source_id: at?.source_id ?? null, stage: r.state === "leased" ? stageOf(sqlite, r.id) : null };
 }
 
@@ -733,10 +754,12 @@ export function hubStartIssues(ctx: RouteCtx, body: unknown): QueueResult | null
 }
 
 /** #955, #958: the newest item that ran, runs or will run this run on a runner: the one that says so (a run handed over names its run, a finished item
- *  has it in its result, an answer names it), else the start item of its change. */
-export function itemOfRun(sqlite: Database, run: string, change: string | null, open = false): { id: string; kind: string; state: string } | null {
+ *  has it in its result, an answer names it), else the start item of its change. Those names come from whoever queued or ran the item, so an item of another
+ *  organisation than the run's is never it: the run's answer would go to that organisation's runner, and its stop would end nothing. */
+export function itemOfRun(sqlite: Database, source: string, run: string, change: string | null, open = false): { id: string; kind: string; state: string } | null {
   return sqlite.query(`select id, kind, state from queue_items where (ref = ? or json_extract(request, '$.resume.run_id') = ? or json_extract(result, '$.run_id') = ? or (change_id = ? and kind = 'start'))
-    and kind in ('start', 'answer')${open ? ` and state in ${OPEN}` : ""} order by created_at desc, rowid desc limit 1`).get(`answer:${run}`, run, run, change) as { id: string; kind: string; state: string } | null;
+    and coalesce(org_id, '') = coalesce((select org_id from runs where source_id = ? and run_id = ?), org_id, '')
+    and kind in ('start', 'answer')${open ? ` and state in ${OPEN}` : ""} order by created_at desc, rowid desc limit 1`).get(`answer:${run}`, run, run, change, source, run) as { id: string; kind: string; state: string } | null;
 }
 const changeOf = (ctx: Pick<RouteCtx, "db">, source: string, run: string): string | null => {
   const started = loadEvents(ctx.db, source, run).find((e) => e.type === "run.started")?.data as { change_id?: unknown } | undefined;
@@ -747,7 +770,7 @@ const changeOf = (ctx: Pick<RouteCtx, "db">, source: string, run: string): strin
  *  its branch. null when no open item matches (the caller answers as before). */
 export function hubCancelRun(ctx: RouteCtx, source: string, run: string, stop: StopOrder = stopOf(null)): QueueResult | null {
   if (!ctx.queue || !ctx.sqlite) return null;
-  const open = itemOfRun(ctx.sqlite, run, changeOf(ctx, source, run), true);
+  const open = itemOfRun(ctx.sqlite, source, run, changeOf(ctx, source, run), true);
   if (!open) return null;
   const r = cancel(ctx.sqlite, open.id, { stop });
   if (r.status !== 200) return r;
@@ -759,7 +782,7 @@ export function hubCancelRun(ctx: RouteCtx, source: string, run: string, stop: S
  *  queue is off or the run is local (its answer file is read here, as before); else the item or the reason it could not be queued. */
 export function hubAnswerItem(sqlite: Database | undefined, queueOn: boolean, a: { source: string; run: string; originRepo: string | null; answer?: string; decide: boolean; by?: StopOrder }): { item_id: string; deduped: boolean } | { error: string; code: string } | null {
   if (!queueOn || !sqlite) return null;
-  const held = itemOfRun(sqlite, a.run, null); // #955: a run handed to a runner is answered there, also when its first folder is on this machine
+  const held = itemOfRun(sqlite, a.source, a.run, null); // #955: a run handed to a runner is answered there, also when its first folder is on this machine
   if (!held && sqlite.query("select 1 from local_repos where source_id = ?").get(a.source)) return null;
   const itemRepo = held ? (sqlite.query("select repo from queue_items where id = ?").get(held.id) as { repo: string | null }).repo : null;
   const repo = itemRepo ?? (a.originRepo ? normRepo(a.originRepo.replace(/^https?:\/\/github\.com\//i, "")) : "");

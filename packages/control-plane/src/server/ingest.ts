@@ -6,7 +6,7 @@ import { redactEnvelope } from "../../../../loki-ts/src/util/redact.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, localRepos, runs, sources } from "../db/schema.ts";
 import { pastRetention } from "../db/prune.ts";
-import { tenantOf } from "../db/tenancy.ts";
+import { outsideItem, tenantOf } from "../db/tenancy.ts";
 import { TEST_RUN_ID, tempRoots, underTemp } from "../db/fixture-cleanup.ts";
 import { rebuildRun } from "./runs.ts";
 
@@ -16,6 +16,16 @@ export type IngestResult =
   | { status: 200; body: { accepted: number; duplicate: number; conflict: number; last_seq: number; /** events of a run the organisation keeps no longer: taken and dropped */ expired?: number } }
   | { status: 400; body: { error: string } }
   | { status: 409; body: { accepted: number; duplicate: number; conflict: number; last_seq: number; error: string } };
+
+/** True when a run token sends events of a run that is another organisation's than its item: one this Hub already holds there, or a new one whose start names
+ *  a repository held there. A run that recorded no repository is in the owner's organisation whoever ran it, so it is not told apart here. */
+export function strayRun(db: Db, item: string, body: unknown): boolean {
+  const b = body as { source?: unknown; source_id?: unknown; run_id?: unknown; events?: unknown } | null, source = b?.source ?? b?.source_id;
+  if (typeof source !== "string" || typeof b?.run_id !== "string") return false;
+  const known = db.select({ org: runs.orgId, repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, b.run_id))).get();
+  if (known?.repo) return outsideItem(db, item, known.org);
+  return (Array.isArray(b.events) ? b.events : []).some((e: { type?: unknown; data?: { origin_repo?: unknown } } | null) => e?.type === "run.started" && typeof e.data?.origin_repo === "string" && outsideItem(db, item, tenantOf(db, e.data.origin_repo)));
+}
 
 /** Body: {source, run_id, events: EventEnvelope[]}. Event id = source:run:seq; same id and same hash is a no-op, a different hash is a 409 that flags the run and never overwrites. */
 export function ingest(db: Db, body: unknown): IngestResult {
