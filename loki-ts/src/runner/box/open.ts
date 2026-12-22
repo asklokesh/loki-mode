@@ -39,3 +39,9 @@ export function openDriver(env: NodeJS.ProcessEnv = process.env): BoxDriver | nu
   return kubernetesDriver({ install, api, token: () => readFileSync(tokenFile, "utf8").trim(), namespace, runtimeClass: env["LOKI_BOX_RUNTIME_CLASS"] || null, fetchImpl: kubeFetch(env),
     ...(selector && typeof selector === "object" ? { nodeSelector: selector as Record<string, string> } : {}), ...(Array.isArray(tolerations) ? { tolerations } : {}), ...(env["LOKI_BOX_SANDBOX_API"] ? { sandboxApi: env["LOKI_BOX_SANDBOX_API"] } : {}) });
 }
+/** LOKI_BOX_END_MINUTES: a whole number from 1 to 1440, else 15. A session's box is renewed while Loki watches it. */
+export function boxEndMinutes(env: NodeJS.ProcessEnv = process.env): number {
+  const v = (env["LOKI_BOX_END_MINUTES"] ?? "").trim();
+  const n = /^\d{1,4}$/.test(v) ? Number(v) : NaN;
+  return Number.isInteger(n) && n >= 1 && n <= 1440 ? n : 15;
+}
