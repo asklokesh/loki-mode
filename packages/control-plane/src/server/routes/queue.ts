@@ -93,7 +93,7 @@ export const itemOut = (r: Row) => ({
   created_at: r.created_at, updated_at: r.updated_at, leased_at: r.leased_at, finished_at: r.finished_at, last_error: r.last_error === null ? null : redactSecrets(r.last_error), result: parseJson(r.result),
   held_reason: r.held_reason ?? null, held_cause: r.held_cause ?? null, held_at: r.held_at ?? null, not_now_since: r.not_now_since ?? null,
   not_before: r.state === "queued" ? r.lease_expires_at : null, losses: r.losses ?? 0,
-  ending: (r.held_reason ?? null) !== null ? "held" : r.state === "queued" && r.lease_expires_at !== null && Date.parse(r.lease_expires_at) > Date.now() ? "not_now" : null,
+  ending: r.state === "queued" && (r.held_reason ?? null) !== null ? "held" : r.state === "queued" && r.lease_expires_at !== null && Date.parse(r.lease_expires_at) > Date.now() ? "not_now" : null,
 });
 export type QueueItemOut = ReturnType<typeof itemOut>;
 
@@ -439,7 +439,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && !hasRepo ? full : []), ...capped, ...(o.org !== undefined ? [o.org] : []), now];
     const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
     if (!pick) {
-      const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""}${notCapped} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...capped);
+      const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""}${notCapped}${hasEndings(sqlite) ? " and held_reason is null" : ""} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...capped);
       out = { status: 200, body: { item: null, reason: waiting ? "limit_repo" : capped.length ? "spend_cap" : "empty" } };
       return;
     }
@@ -596,7 +596,7 @@ export function unhold(sqlite: Database, id: string, o: { now?: Date; by?: strin
   sqlite.transaction(() => {
     const r = sqlite.query("select * from queue_items where id = ?").get(id) as Row | null;
     if (!r) { out = { status: 404, body: { error: "queue item not found", code: "item_not_found" } }; return; }
-    if ((r.held_reason ?? null) === null) { out = { status: 409, body: { error: "the item is not held", code: "not_held", state: r.state } }; return; }
+    if (r.state !== "queued" || (r.held_reason ?? null) === null) { out = { status: 409, body: { error: "the item is not held", code: "not_held", state: r.state } }; return; }
     sqlite.query("update queue_items set held_reason = null, held_cause = null, held_at = null, not_now_since = null, losses = 0, lease_expires_at = null, updated_at = ? where id = ?").run(now, id);
     record(sqlite, now, "unhold", id, "queued", { by: o.by ?? actorLabel(), was: r.held_cause, at: now });
     out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
@@ -739,7 +739,7 @@ export function mount(ctx: RouteCtx): void {
   app.post("/v1/queue/items/:id/fail", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "fail", b))));
   app.post("/v1/queue/items/:id/release", async (c) => send(c, await guard(c, (b) => release(sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/hold", async (c) => send(c, await guard(c, (b) => hold(sqlite, c.req.param("id"), b))));
-  app.post("/v1/queue/items/:id/unhold", async (c) => send(c, await guard(c, () => (itemHere(c.req.param("id")) ? unhold(sqlite, c.req.param("id"), { by: actorLabel() }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
+  app.post("/v1/queue/items/:id/unhold", async (c) => send(c, await guard(c, () => (currentActor()?.kind === "service" ? { status: 403, body: { error: "only a person can put a held item back", code: "person_only" } } : itemHere(c.req.param("id")) ? unhold(sqlite, c.req.param("id"), { by: actorLabel() }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
   app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, (b) => (itemHere(c.req.param("id")) ? cancel(sqlite, c.req.param("id"), { stop: stopOf(b) }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
   // HUB-QUEUE: on a non-loopback Hub the start actions exist only as enqueues (the loopback router that spawns is never registered there), behind the
   // same guard as the queue: the owner token (tokenGuard; auth.ts declares each `machine`, so a scoped token gets 403), no browser Origin, JSON only.
@@ -770,8 +770,8 @@ export const stageOf = (sqlite: Database, id: string): string | null => (sqlite.
 /** What the UI shows for one item: state, place in line (queued only, 1 = next), age in seconds, the worker holding it, the run it made and the stage its worker reported. */
 export function itemView(sqlite: Database, r: Row, now: Date = new Date()): { state: string; position: number | null; age_s: number; runner: string | null; run_id: string | null; source_id: string | null; stage: string | null } {
   let position: number | null = null;
-  if (r.state === "queued") {
-    const ahead = sqlite.query(`select count(*) n from queue_items where state = 'queued' and kind = ? and (priority > ? or (priority = ? and (created_at < ? or (created_at = ? and rowid < (select rowid from queue_items where id = ?)))))`)
+  if (r.state === "queued" && (r.held_reason ?? null) === null) { // a held item has no place in line and takes nobody's
+    const ahead = sqlite.query(`select count(*) n from queue_items where state = 'queued'${hasEndings(sqlite) ? " and held_reason is null" : ""} and kind = ? and (priority > ? or (priority = ? and (created_at < ? or (created_at = ? and rowid < (select rowid from queue_items where id = ?)))))`)
       .get(r.kind, r.priority, r.priority, r.created_at, r.created_at, r.id) as { n: number };
     position = ahead.n + 1;
   }

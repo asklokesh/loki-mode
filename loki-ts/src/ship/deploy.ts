@@ -367,7 +367,8 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
       const res = await (await import("../engine10/acts.ts")).deployAct(actx, { step: "deploy", target, release: anchor, live: () => null,
         send: async () => { got = await io.stream(deployArgv); if (got.rc !== 0) throw new Error(`the deploy command exited ${got.rc}`); } });
       if (!got && res.outcome !== "done") err(`${YELLOW}The deploy to ${target} was not sent again: an earlier try of it has no result. ${res.outcome === "unknown" ? res.why : ""}${NC}`);
-      r = got ?? { rc: 1, text: "" };
+      if (!got && res.outcome === "done") out(`This run already deployed ${anchor} to ${target}; it was not sent again.`);
+      r = got ?? { rc: res.outcome === "done" ? 0 : 1, text: "" };
     }
     rc = r.rc;
     if (rc === 0) {

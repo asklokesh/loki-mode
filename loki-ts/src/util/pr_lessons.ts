@@ -1453,7 +1453,7 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
         const { commentAct } = await import("../engine10/acts.ts");
         const r = await commentAct(ctx, { act: e.kind === "thread" ? "pr.reply" : "pr.comment", step: "address", target: `${pr.repo}#${pr.num}/${e.id}`, body: e.reply,
           send: (b) => ghText(gh, ["api", "-X", "POST", path, "-f", `body=${b}`]),
-          bodies: async () => { const out: string[] = []; for (const q of [`repos/${pr.repo}/issues/${pr.num}/comments?per_page=100`, `repos/${pr.repo}/pulls/${pr.num}/comments?per_page=100`]) out.push(...(JSON.parse(await ghText(gh, ["api", q])) as { body?: string }[]).map((x) => String(x.body ?? ""))); return out; } });
+          bodies: async () => { const out: string[] = []; let full = false; for (const q of [`repos/${pr.repo}/issues/${pr.num}/comments?per_page=100`, `repos/${pr.repo}/pulls/${pr.num}/comments?per_page=100`]) { const page = (JSON.parse(await ghText(gh, ["api", q])) as { body?: string }[]).map((x) => String(x.body ?? "")); out.push(...page); if (page.length >= 100) full = true; } if (full) throw new Error("there are more comments than one page shows"); return out; } });
         if (r.outcome !== "done") throw new GhError(`the reply on ${pr.repo}#${pr.num} ${r.outcome === "unknown" ? "may not have been posted" : "was not posted"}: ${r.why}`);
       }
       e.posted = true;

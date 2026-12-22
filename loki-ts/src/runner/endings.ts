@@ -27,9 +27,9 @@ export function spreadMs(tries: number, rand: () => number = Math.random): numbe
   return Math.round(base * (0.5 + r));
 }
 
-// The status of an answer from the code host or the model endpoint, as their own tools print it. A bare number in the output is never read (it is ordinary test text).
-const HOST = /(?:api\.github\.com|github\.com|gitlab\.com|bitbucket\.org|api\.anthropic\.com|openrouter\.ai|anthropic)/i;
-const STATUS_AFTER_HOST = new RegExp(`${HOST.source}[^\\n]{0,160}?\\b(401|403|404)\\b`, "i");
+// The status of an answer from the code host or the model endpoint, as their own tools print it. A bare number in the output is never read (it is ordinary test text, or the number of a pull request in an address).
+const HOST = /(?:api\.github\.com|github\.com|gitlab\.com|bitbucket\.org|api\.anthropic\.com|openrouter\.ai|anthropic|\bgithub api\b)/i;
+const STATUS_AFTER_HOST = new RegExp(`${HOST.source}[^\\n]{0,160}?\\b(?:HTTP(?:/[\\d.]+)?|status(?: code)?|error|code)[ :=]{1,3}(401|403|404)\\b`, "i");
 const GH_STATUS = /\(HTTP (401|403|404)\)|\bHTTP\/[12](?:\.\d)? (401|403|404)\b|"status":\s*(401|403|404)\b[^\n]{0,80}"type":\s*"(?:authentication_error|permission_error|not_found_error)"/;
 const GIT_REFUSED = /remote: (?:Permission to [^\n]* denied|Repository not found)|fatal: (?:Authentication failed|repository '[^']*' not found)|The requested URL returned error: (401|403|404)/;
 const GIT_LOGIN = /fatal: Authentication failed|could not read Username|Bad credentials/i;
@@ -47,7 +47,9 @@ export function endingOf(f: EndFacts, now: Date, tries = 0, rand: () => number =
   if ((f.openIntents ?? 0) > 0) return { ending: "unknown", reason: "Something was being sent when the run ended, and Loki cannot tell whether it arrived.", cause: "unknown_act", not_before: null, counts: false };
   if (f.rc === 0) return { ending: "done", reason: "The run finished and its checks passed.", cause: null, not_before: null, counts: false };
   const text = f.text ?? "";
-  const status = f.httpStatus ?? statusOfText(text);
+  // A run that reached a verdict below VERIFIED was judged: what its checks printed ("connection refused", a 404 page) is about the project, not about Loki's hosts.
+  const judged = f.verdict !== null && f.verdict !== "" && !f.verdict.startsWith("VERIFIED");
+  const status = f.httpStatus ?? (judged ? null : statusOfText(text));
   if (status === 401 || status === 403 || status === 404) {
     const login = status === 401 || GIT_LOGIN.test(text);
     return { ending: "held", reason: login ? "The login was refused. Someone needs to sign in again." : "The code host or the model refused access. Someone needs to check the permissions.", cause: login ? "login_expired" : "access_refused", not_before: null, counts: false };
@@ -59,7 +61,7 @@ export function endingOf(f: EndFacts, now: Date, tries = 0, rand: () => number =
     const from = Number.isFinite(at) && at > now.getTime() ? at - now.getTime() : 0;
     return { ending: "not_now", reason: "The provider's usage limit was reached. It will try again after the reset.", cause: null, not_before: later(from + spreadMs(tries, rand)), counts: false };
   }
-  const away = status !== null && (status === 429 || status >= 500) || HOST_AWAY.test(text) || classifyFailure(text).reason === "transient_marker";
+  const away = status !== null && (status === 429 || status >= 500) || !judged && (HOST_AWAY.test(text) || classifyFailure(text).reason === "transient_marker");
   if (away) return { ending: "not_now", reason: "The provider or the code host is not answering right now.", cause: null, not_before: later(spreadMs(tries, rand)), counts: false };
   if (f.boxLost) return { ending: "not_now", reason: "The box the work ran in was lost. It will start again.", cause: null, not_before: later(spreadMs(tries, rand)), counts: false };
   return { ending: "failed", reason: f.verdict ? "It ran and the checks said no." : "It ran and did not finish.", cause: null, not_before: null, counts: true };

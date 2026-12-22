@@ -729,11 +729,10 @@ export function issueStatusProjector(o: { pushSh: string; env: NodeJS.ProcessEnv
     const ctx = (await import("../engine10/acts.ts")).actCtxOf(dirname(dirname(dirname(o.runDir))), env);
     let ok: boolean, skipped: boolean;
     if (!ctx || ctx.runDir !== o.runDir) [ok, skipped] = await sendIt();
-    else { // with a run: intent before, result after; the script keeps one comment, so the marker is not added and a failed send that cannot be looked at is unknown
+    else { // with a run: intent before, result after; the script keeps one comment and writes over it, so it is safe to send again
       let got: [boolean, boolean] = [false, false];
-      const r = await (await import("../engine10/acts.ts")).commentAct(ctx, { act: "issue.comment", step: "issue-status", target: o.issueRef, body,
-        send: async () => { got = await sendIt(); if (!got[0]) throw new Error("the comment script failed"); },
-        bodies: () => { throw new Error("the issue comments are read by the script only"); } });
+      const r = await (await import("../engine10/acts.ts")).commentUpdateAct(ctx, { step: "issue-status", target: o.issueRef, body,
+        send: async () => { got = await sendIt(); if (!got[0]) throw new Error("the comment script failed"); } });
       ok = r.outcome === "done"; skipped = got[1];
     }
     if (ok) last = body;

@@ -27,6 +27,9 @@ try {
     ["a usage limit with a reset", { rc: 1, verdict: null, text: "", usageWait: { resetsAt: "2026-12-21T14:00:00.000Z" } }, "not_now", false, null],
     ["a 503", { rc: 1, verdict: null, text: "", httpStatus: 503 }, "not_now", false, null],
     ["a refused connection", { rc: 1, verdict: null, text: "curl: connect ECONNREFUSED 127.0.0.1:443" }, "not_now", false, null],
+    ["a pull request numbered 404 in an address", { rc: 1, verdict: null, text: "see https://github.com/a/b/pull/404 for the change" }, "failed", true, null],
+    ["a judged run whose tests print a refused connection", { rc: 1, verdict: "NOT_PROVEN", text: "connect ECONNREFUSED 127.0.0.1:5432" }, "failed", true, null],
+    ["a judged run whose tests print a 404", { rc: 1, verdict: "FAILED", text: "GET /x (HTTP 404)" }, "failed", true, null],
     ["an open intent", { rc: 0, verdict: "VERIFIED", text: "", openIntents: 1 }, "unknown", false, "unknown_act"],
     ["a lost box", { rc: 137, verdict: null, text: "", boxLost: true }, "not_now", false, null],
   ];

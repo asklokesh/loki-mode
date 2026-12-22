@@ -35,6 +35,11 @@ export async function commentAct(c: ActCtx, o: { act: "issue.comment" | "pr.comm
     look: async (): Promise<ActOutcome> => { const all = await o.bodies(); return all.some((b) => b.includes(marker)) ? "done" : "not_done"; } });
 }
 
+/** A comment the script keeps as one and writes over (the issue status, the receipt): safe to send again, so a failed one never stops a run or holds an item. */
+export async function commentUpdateAct(c: ActCtx, o: { step: string; target: string; body: string; send: () => Maybe<unknown> }): Promise<ActResult<unknown>> {
+  return publish({ ...base(c), act: "comment.update", step: o.step, intent: `${o.target}|${sha(o.body)}`, target: o.target, send: o.send, look: (): ActOutcome => "unknown" });
+}
+
 export async function labelAct(c: ActCtx, o: { step: string; target: string; label: string; on: boolean; send: () => Maybe<unknown>; labels: () => Maybe<string[]> }): Promise<ActResult<unknown>> {
   const has = async (): Promise<boolean> => (await o.labels()).includes(o.label) === o.on;
   let already = false;
@@ -53,16 +58,16 @@ export async function mergeAct(c: ActCtx, o: { step: string; target: string; hea
 }
 
 export async function deployAct(c: ActCtx, o: { step: string; target: string; release: string; send: () => Maybe<unknown>; live: () => Maybe<string | null> }): Promise<ActResult<unknown>> {
-  return publish({ ...base(c), act: "deploy.run", step: o.step, intent: `${o.target}|${o.release}`, target: o.target, send: o.send,
+  return publish({ ...base(c), act: "deploy.run", step: o.step, intent: `${o.target}|${o.release}`, target: o.target, send: o.send, limitMs: Infinity,
     look: async (): Promise<ActOutcome> => { const l = await o.live(); return l === null ? "unknown" : l === o.release ? "done" : "not_done"; } });
 }
 
 const SENT: Record<string, (t: string) => string> = {
-  "issue.comment": (t) => `Comment posted on ${t}.`, "pr.comment": (t) => `Comment posted on ${t}.`,
+  "issue.comment": (t) => `Comment posted on ${t}.`, "pr.comment": (t) => `Comment posted on ${t}.`, "comment.update": (t) => `Comment posted on ${t}.`,
   "label.set": (t) => { const i = t.lastIndexOf("#"); return i > 0 ? `Label ${t.slice(i + 1)} set on ${t.slice(0, i)}.` : `Label set on ${t}.`; }, "pr.reply": (t) => `Reply sent to ${t}.`, "chat.reply": (t) => `Reply sent to ${t}.`,
   "pr.merge": (t) => `${t} merged.`, "deploy.run": (t) => `Deployed to ${t}.`,
 };
-const NAME: Record<string, string> = { "issue.comment": "comment", "pr.comment": "comment", "label.set": "label change", "pr.reply": "reply", "chat.reply": "reply", "pr.merge": "merge", "deploy.run": "deploy", "branch.push": "push", "pr.open": "pull request", "status.set": "status" };
+const NAME: Record<string, string> = { "issue.comment": "comment", "pr.comment": "comment", "comment.update": "comment", "label.set": "label change", "pr.reply": "reply", "chat.reply": "reply", "pr.merge": "merge", "deploy.run": "deploy", "branch.push": "push", "pr.open": "pull request", "status.set": "status" };
 const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
 export function actionPlain(r: { act: string; target: string; state: ActionView["state"] }): string {

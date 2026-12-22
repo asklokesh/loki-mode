@@ -9,7 +9,7 @@ import { maskOutbound } from "../util/redact.ts";
 import { fullFlush } from "../util/full_flush.ts";
 
 export type ActKind = "read" | "repeat_safe" | "takes_key" | "can_undo" | "cannot_undo";
-export const ACTS = { "branch.push": "repeat_safe", "pr.open": "takes_key", "comment.post": "takes_key", "label.set": "repeat_safe", "status.set": "repeat_safe", "issue.comment": "takes_key", "pr.comment": "takes_key", "pr.reply": "takes_key", "chat.reply": "takes_key", "pr.merge": "takes_key", "deploy.run": "cannot_undo" } as const;
+export const ACTS = { "branch.push": "repeat_safe", "pr.open": "takes_key", "comment.post": "takes_key", "label.set": "repeat_safe", "status.set": "repeat_safe", "issue.comment": "takes_key", "comment.update": "repeat_safe", "pr.comment": "takes_key", "pr.reply": "takes_key", "chat.reply": "takes_key", "pr.merge": "takes_key", "deploy.run": "cannot_undo" } as const;
 export type ActOutcome = "done" | "not_done" | "unknown";
 export interface LedgerRow { v: 1; key: string; act: string; kind: ActKind; step: "intent" | "result"; run: string; target: string; at: string; outcome?: ActOutcome; detail?: Record<string, unknown> }
 
@@ -38,7 +38,7 @@ export function openIntents(runDir: string): LedgerRow[] {
   return [...last.values()].filter((e) => e.intent && (!e.result || e.result.outcome === "unknown")).map((e) => e.intent!);
 }
 
-export interface ActPlan<T> { run: string; runDir: string; act: string; step: string; intent: string; target: string; check: () => string | null; send: () => Promise<T> | T; look: () => Promise<ActOutcome> | ActOutcome; flush?: (fd: number) => void; emit?: (type: "act.intent" | "act.result", data: Record<string, unknown>) => void }
+export interface ActPlan<T> { run: string; runDir: string; act: string; step: string; intent: string; target: string; check: () => string | null; send: () => Promise<T> | T; look: () => Promise<ActOutcome> | ActOutcome; flush?: (fd: number) => void; /** Milliseconds the send may take; Infinity when the send has its own end (a deploy command). Default SEND_LIMIT_MS. */ limitMs?: number; emit?: (type: "act.intent" | "act.result", data: Record<string, unknown>) => void }
 export type ActResult<T> = { outcome: "done"; value: T | null; repeated: boolean } | { outcome: "not_done"; why: string } | { outcome: "unknown"; why: string };
 
 export const SEND_LIMIT_MS = 120_000;
@@ -51,6 +51,7 @@ function append(file: string, row: LedgerRow, flush: (fd: number) => void): void
 }
 
 async function timed<T>(f: () => Promise<T> | T, ms: number): Promise<T> {
+  if (!Number.isFinite(ms)) return await f();
   let t: ReturnType<typeof setTimeout> | undefined;
   try { return await Promise.race([Promise.resolve().then(f), new Promise<never>((_, no) => { t = setTimeout(() => no(new Error(`send timed out after ${ms} ms`)), ms); })]); } finally { if (t) clearTimeout(t); }
 }
@@ -71,8 +72,8 @@ export async function publish<T>(p: ActPlan<T>): Promise<ActResult<T>> {
   const hadIntent = prior.some((r) => r.step === "intent"), lastResult = [...prior].reverse().find((r) => r.step === "result");
   if (hadIntent) {
     // This key was tried before: the real system is asked first, and a done act is never sent twice.
-    const s = await seen(p);
-    if (s === "done") { finish("done", { repeated: true }); return { outcome: "done", value: null, repeated: true }; }
+    const s = await seen(p), wasDone = lastResult?.outcome === "done" && prior[prior.length - 1]?.step === "result" && kind !== "repeat_safe" && kind !== "read";
+    if (s === "done" || (wasDone && (s === "unknown" || kind === "cannot_undo"))) { finish("done", { repeated: true }); return { outcome: "done", value: null, repeated: true }; }
     const crashed = !lastResult || lastResult.outcome === "unknown";
     // An act that takes a key (one pull request per head, one comment per run marker) may go again once the real system was read and does not hold it;
     // a look that could not tell, and any act without a key, is never sent again by itself.
@@ -88,7 +89,7 @@ export async function publish<T>(p: ActPlan<T>): Promise<ActResult<T>> {
   if (hold) { finish("not_done", { why: say(hold), refused_by: "check" }); return { outcome: "not_done", why: hold }; }
 
   let value: T | null = null, failure = "";
-  try { value = await timed(p.send, SEND_LIMIT_MS); } catch (e) { failure = say(e); }
+  try { value = await timed(p.send, p.limitMs ?? SEND_LIMIT_MS); } catch (e) { failure = say(e); }
   const s = await seen(p);
   if (!failure) { finish("done", { looked: s }); return { outcome: "done", value, repeated: false }; }
   if (s === "done") { finish("done", { send_failed: failure, looked: s }); return { outcome: "done", value: null, repeated: false }; }

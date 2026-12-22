@@ -424,6 +424,11 @@ export function textOnlyItems(items: readonly DisplayItem[]): DisplayItem[] {
   const one: DisplayItem = { kind: "text only", class: first.class, what: TEXT_ONLY_WHAT, file: null, todo: TEXT_ONLY_TODO, raw: first.raw };
   return [...items.filter((i) => !TEXT_ONLY_KINDS.includes(i.kind)), one];
 }
+/** The same sentence for a reader that shows the receipt's lines one by one (the Hub's run page). The first such line gets it, the others keep their own words. Only that sentence changes: every line stays with its kind, its raw text and whether it holds the label, so a person still decides each. */
+export function textOnlyPlain(lines: readonly PlainHold[]): PlainHold[] {
+  const first = lines.findIndex((p) => p.holds === "yes" && TEXT_ONLY_KINDS.includes(p.kind));
+  return lines.map((p, i) => (i === first ? { ...p, plain: TEXT_ONLY_WHAT } : p));
+}
 /** One line per holding item: "<what>: <file>. <todo>" (or "<what>. <todo>" when it names no file). */
 const lineOf = (i: DisplayItem): string => `${i.what.replace(/\.$/, "")}${i.file ? `: ${i.file}` : ""}. ${i.todo.replace(/\.$/, "")}`;
 /** Lane F1's fact: does the run's branch merge cleanly into its target. null (unknown) until F1 records it; unknown never demotes a label. */

@@ -177,15 +177,14 @@ export function postReceiptComment(a: {
   }
 }
 
-/** postReceiptComment through the action ledger (intent before, result after) when the run is named; the caller in engine10/stages/pr.ts moves to this one. */
+/** postReceiptComment through the action ledger (intent before, result after) when the run is named. */
 export async function postReceiptCommentLedgered(a: Parameters<typeof postReceiptComment>[0]): Promise<string | null> {
-  const { actCtxOf, commentAct } = await import("../engine10/acts.ts");
+  const { actCtxOf, commentUpdateAct } = await import("../engine10/acts.ts");
   const num = prNumberFromUrl(a.url), ctx = num ? actCtxOf(dirname(dirname(dirname(a.runDir))), a.env) : null;
   if (!num || !ctx || ctx.runDir !== a.runDir) return postReceiptComment(a);
   let miss: string | null = null;
-  const r = await commentAct(ctx, { act: "pr.comment", step: "receipt", target: a.url, body: a.comment,
-    send: () => { miss = postReceiptComment(a); if (miss) throw new Error(miss); },
-    bodies: () => { throw new Error("the pull request comments are read by the script only"); } });
+  const r = await commentUpdateAct(ctx, { step: "receipt", target: a.url, body: a.comment,
+    send: () => { miss = postReceiptComment(a); if (miss) throw new Error(miss); } });
   return r.outcome === "done" ? null : miss ?? `receipt comment not posted (${r.why})`;
 }
 

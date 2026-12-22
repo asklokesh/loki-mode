@@ -79,6 +79,13 @@ try {
   const lone = importBundle(bytes, { bareDir: join(work, "lone.git") });
   say(!lone.ok && !lone.why.includes("\n"), "a bundle whose prerequisite is missing is refused with one line", lone.ok ? "accepted" : lone.why);
 
+  // the run folder is ignored by git in most repositories, and exists
+  const ig = join(work, "ig");
+  git(work, "clone", "-q", a, ig);
+  writeFileSync(join(ig, ".gitignore"), ".loki/\n"); mkdirSync(join(ig, ".loki")); writeFileSync(join(ig, ".loki", "f"), "x\n"); writeFileSync(join(ig, ".env"), "K=v\n"); writeFileSync(join(ig, "new.txt"), "n\n");
+  const igTree = git(ig, "ls-tree", "-r", "--name-only", snapshotCommit(ig, "ignored", [join(ig, ".env")])).split("\n");
+  say(igTree.includes("new.txt") && !igTree.some((p) => p.startsWith(".loki") || p === ".env"), "a snapshot works with an ignored .loki, and leaves out what it is told to hide", igTree.join(","));
+
   // a hostile tree: a .git path and a link that leaves the folder
   const h = join(work, "h");
   git(work, "clone", "-q", a, h);

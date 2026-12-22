@@ -11,15 +11,21 @@ const DEFAULT_MAX = 2 * 1024 * 1024 * 1024;
 const g = (dir: string, args: string[], env: NodeJS.ProcessEnv = {}): string => safeGit(dir, ["--no-pager", ...args], { env: { ...process.env, ...IDENTITY, ...env }, timeout: 300_000 });
 const gs = (dir: string, args: string[], env: NodeJS.ProcessEnv = {}) => safeGitSpawn(dir, ["--no-pager", ...args], { env: { ...process.env, ...IDENTITY, ...env }, timeout: 300_000 });
 
-/** A commit whose tree is the folder's tracked and new (not ignored) files, parent HEAD, made with a temp index. HEAD, the branch and the real index do not move. */
-export function snapshotCommit(workDir: string, label: string): string {
+const holds = (dir: string, p: string): boolean => p === dir || p.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+/** A commit whose tree is the folder's tracked and new (not ignored) files, parent HEAD, made with a temp index. HEAD, the branch and the real index do not move.
+ *  hide: absolute paths of files and folders the snapshot must not hold. */
+export function snapshotCommit(workDir: string, label: string, hide: readonly string[] = []): string {
   const tmp = mkdtempSync(join(tmpdir(), "loki-snap-"));
   try {
     const env = { GIT_INDEX_FILE: join(tmp, "index") };
     let head = "";
     try { head = g(workDir, ["rev-parse", "-q", "--verify", "HEAD^{commit}"]).trim(); } catch { head = ""; }
     if (head) g(workDir, ["read-tree", head], env);
-    g(workDir, ["add", "-A", "--", ".", ":(exclude).loki"], env);
+    const ignored = gs(workDir, ["check-ignore", "-q", ".loki"]).status === 0; // git add refuses a pathspec that names an ignored folder, also to leave it out
+    g(workDir, ["add", "-A", "--", ".", ...(ignored ? [] : [":(exclude).loki"])], env);
+    if (ignored) g(workDir, ["rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", ".loki"], env);
+    const root = resolve(workDir), out = hide.map((p) => resolve(p)).filter((p) => p !== root && holds(root, p)).map((p) => `:(literal)${p.slice(root.length + 1)}`);
+    for (let i = 0; i < out.length; i += 200) g(workDir, ["rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", ...out.slice(i, i + 200)], env);
     const tree = g(workDir, ["write-tree"], env).trim();
     return g(workDir, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-m", label.slice(0, 200) || "checkpoint"], env).trim();
   } finally { rmSync(tmp, { recursive: true, force: true }); }
@@ -36,7 +42,12 @@ export function makeBundle(workDir: string, commit: string, base: string | null)
   } finally { try { g(workDir, ["update-ref", "-d", ref]); } catch { /* the ref is gone or never was */ } }
 }
 
-const objectsDirOf = (p: string): string => (existsSync(join(p, "objects")) ? join(p, "objects") : existsSync(join(p, ".git", "objects")) ? join(p, ".git", "objects") : p);
+/** p is an objects folder already, or a checkout: git names its objects folder, since a linked worktree's .git is a file. */
+const objectsDirOf = (p: string): string => {
+  if (existsSync(join(p, "pack")) && existsSync(join(p, "info"))) return p;
+  const r = gs(p, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+  return r.status === 0 && String(r.stdout).trim() ? String(r.stdout).trim() : p;
+};
 function addAlternate(bareDir: string, alt: string): void {
   const f = join(bareDir, "objects", "info", "alternates"), line = objectsDirOf(alt);
   mkdirSync(dirname(f), { recursive: true });
@@ -79,11 +90,12 @@ export function importBundle(bytes: Uint8Array, o: { bareDir: string; alternates
 }
 
 const badSegment = (s: string): boolean => s === "" || s === "." || s === ".." || s.toLowerCase().replace(/[ .]+$/, "") === ".git" || /^git~\d+$/i.test(s);
-/** The folder's files become the commit's tree. HEAD, the branch and the index do not move. A .git path, a path that leaves the folder or a changed submodule pointer refuses the whole commit before anything is written. */
-export function applyCommit(workDir: string, bareDir: string, commit: string): { ok: true } | { ok: false; why: string } {
+/** The folder's files become the commit's tree. With from (the snapshot the work started at) only what changed between the two is written, so work done here in
+ *  the meantime stays. keep: absolute paths that are never written or removed. HEAD, the branch and the index do not move. A .git path, a path that leaves the folder or a changed submodule pointer refuses the whole commit before anything is written. */
+export function applyCommit(workDir: string, bareDir: string, commit: string, o: { from?: string; keep?: readonly string[] } = {}): { ok: true } | { ok: false; why: string } {
   try {
     addAlternate(bareDir, workDir);
-    const now = g(workDir, ["rev-parse", `${snapshotCommit(workDir, "before restore")}^{tree}`]).trim(), want = g(bareDir, ["rev-parse", `${commit}^{tree}`]).trim();
+    const now = g(workDir, ["rev-parse", `${o.from ?? snapshotCommit(workDir, "before restore")}^{tree}`]).trim(), want = g(bareDir, ["rev-parse", `${commit}^{tree}`]).trim();
     const raw = g(bareDir, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", now, want]).split("\0");
     const ch: { st: string; mode: string; blob: string; path: string }[] = [];
     for (let i = 0; i + 1 < raw.length; i += 2) {
@@ -93,9 +105,10 @@ export function applyCommit(workDir: string, bareDir: string, commit: string): {
       ch.push({ st: st!, mode: nm!, blob: ns!, path });
     }
     const root = resolve(workDir), inside = (p: string): boolean => { const r = resolve(root, p); return r === root || r.startsWith(root + sep); };
-    const plan: (() => void)[] = [];
+    const plan: (() => void)[] = [], kept = (o.keep ?? []).map((p) => resolve(p));
     for (const c of ch) {
       const to = resolve(root, c.path);
+      if (kept.some((k) => holds(k, to))) continue;
       if (!inside(c.path) || normalize(c.path).startsWith("..")) return { ok: false, why: `the checkpoint holds a path that leaves the folder (${c.path.slice(0, 80)}); it was not applied` };
       if (c.st === "D") { plan.push(() => { try { if (!lstatSync(to).isDirectory()) unlinkSync(to); } catch { /* already gone */ } }); continue; }
       if (!["100644", "100755", "120000"].includes(c.mode)) return { ok: false, why: `the checkpoint holds a file kind that is not allowed (${c.path.slice(0, 80)}); it was not applied` };
@@ -123,6 +136,8 @@ export function applyCommit(workDir: string, bareDir: string, commit: string): {
   } catch (e) { return { ok: false, why: `the checkpoint could not be applied: ${String((e as Error).message).split("\n")[0]}` }; }
 }
 
+/** The file name of a hit that means the scan itself did not finish. */
+export const UNREAD = "(whole checkpoint)";
 /** The scanner stages/pr.ts scanBeforePush already uses; no second rule set. A hit names the file and never the secret. A scan that could not finish is never clean.
  *  Async, unlike the contract's text: scanBeforePush is async and cannot be made synchronous. */
 export async function scanCommit(bareDir: string, commit: string, base: string | null): Promise<{ clean: true } | { clean: false; hits: { file: string; rule: string }[] }> {
@@ -135,6 +150,6 @@ export async function scanCommit(bareDir: string, commit: string, base: string |
     if (res === "pass") return { clean: true };
     const ms = Array.isArray(r.check["secret_matches"]) ? (r.check["secret_matches"] as unknown[]).filter((x): x is string => typeof x === "string") : [];
     if (res === "fail") return { clean: false, hits: (ms.length ? ms : ["(where it matched was not recorded)"]).map((m) => ({ file: m.replace(/:\d+$/, "").replace(/:.*$/, "") || "(unknown)", rule: "secret scan" })) };
-    return { clean: false, hits: [{ file: "(whole checkpoint)", rule: "the secret scan could not finish" }] };
-  } catch { return { clean: false, hits: [{ file: "(whole checkpoint)", rule: "the secret scan could not run" }] }; }
+    return { clean: false, hits: [{ file: UNREAD, rule: "the secret scan could not finish" }] };
+  } catch { return { clean: false, hits: [{ file: UNREAD, rule: "the secret scan could not run" }] }; }
 }

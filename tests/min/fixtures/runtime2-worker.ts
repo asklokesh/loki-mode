@@ -26,7 +26,7 @@ function hub(epochs: number[]) {
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
     const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
     if (method === "GET" && path === "/v1/queue/stats") return json(200, { states: { queued: 0, leased: 0, done: 0, failed: 0, cancelled: 0 } });
-    if (method === "GET") return json(200, { items: [] });
+    if (method === "GET") return json(200, { items: [{ id: "item-1", kind: "start", repo: "acme/api", ref: "acme/api#1", state: "queued", lease_expires_at: null }] }); // a worker asks what waits before it leases
     calls.push({ seq: ++seq, path, body });
     events.push(path);
     if (path === "/v1/queue/lease") {
@@ -56,7 +56,7 @@ try {
   {
     const h = hub([3]);
     const rc = await once(h, join(TMP, "a"), async () => { await new Promise((r) => setTimeout(r, 40)); return { rc: 0, output: "" }; });
-    const later = h.calls.filter((c) => c.path !== "/v1/queue/lease");
+    const later = h.calls.filter((c) => c.path.startsWith("/v1/queue/items/"));
     say(rc === 0 && later.length >= 2 && later.every((c) => c.body.lease_epoch === 3 && c.body.lease_token === "tok"), "every call after the lease carries the epoch", JSON.stringify({ rc, later }));
     say(after(h, "/complete").length === 1, "rc 0 completes", h.events.join(","));
   }

@@ -3,28 +3,35 @@
 // comes back as a bundle that is checked into a bare repository before it touches the work folder. A box lives for one session.
 // New file: no file owned a session that runs through the driver; engine10/session.ts launches this through `loki engine10 box-session`.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { applyCommit, importBundle, makeBundle, snapshotCommit } from "../ckpt/bundle.ts";
 import { saveCheckpoint } from "../ckpt/save.ts";
 import { openCheckpointStore } from "../ckpt/open.ts";
 import type { CheckpointStore } from "../ckpt/types.ts";
+import { harnessOutputs } from "../../util/config_fence.ts";
+import type { BoxLimits } from "./container.ts";
 import { boxIdFor, installId } from "./labels.ts";
 import { boxEndMinutes, isolationRefusal, openDriver, requiredIsolation } from "./open.ts";
 import { probesLine, wallProbes } from "./probes.ts";
 import type { BoxDriver, CpuKind, Job } from "./types.ts";
 
-export const BOX_WORK = "/work";
-const BOX_IN = "/tmp/loki-in", BOX_OUT = "/tmp/loki-out";
-const MAX_FILE = 64 * 1024 * 1024, LAST_SNAPSHOT_MS = 60_000;
+/** The checkout in the box: a folder of its own under the disk, so its name can be told apart in a text and changed back. */
+export const BOX_WORK = "/work/checkout";
+const BOX_IN = "/tmp/loki-in", BOX_OUT = "/tmp/loki-out", BOX_SCRATCH = "/tmp/loki-scratch", BOX_DENIED = `${BOX_OUT}/denied.jsonl`;
+const MAX_FILE = 64 * 1024 * 1024, LAST_SNAPSHOT_MS = 60_000, PULSE_MS = 20_000, SCRATCH_FILE = 8 * 1024 * 1024, SCRATCH_FILES = 2000;
 
-export interface BoxSessionPlan { run: string; attempt: string; org: string; sessionId: string; image: string; workDir: string; runDir: string | null; command: string[]; env: Record<string, string>; network: "none" | { gate: string }; endMinutes: number; checkpointEveryMs: number; size?: { cpu: number; memory_mb: number } }
-export interface BoxRow { v: 1; type: "box.created" | "box.probed" | "box.renewed" | "box.ended" | "checkpoint.saved" | "checkpoint.held"; run: string; at: string; data: Record<string, unknown> }
+export interface BoxSessionPlan { run: string; attempt: string; org: string; sessionId: string; image: string; workDir: string; runDir: string | null; command: string[]; env: Record<string, string>; network: "none" | { gate: string }; endMinutes: number; checkpointEveryMs: number; size?: { cpu: number; memory_mb: number }; limits?: BoxLimits;
+  /** Absolute paths the box must not get and may not write: the checkout's untracked secret files and the paths closed to this session. */
+  hide?: string[] }
+export interface BoxRow { v: 1; type: "box.created" | "box.probed" | "box.renewed" | "box.ended" | "checkpoint.saved" | "checkpoint.held"; run: string; session: string; at: string; data: Record<string, unknown> }
 /** head: the commit whose files are now in the work folder (the last bundle's, else the last checkpoint's); null when none came back. */
 export interface BoxSessionResult { exit: number | null; state: "exited" | "lost" | "stopped" | "refused"; why: string | null; head: string | null; box: string }
 export const boxKey = (p: Pick<BoxSessionPlan, "run" | "attempt" | "sessionId">): string => `${p.run}/${p.attempt}/${p.sessionId}`;
 export const boxRowsFile = (runDir: string): string => join(runDir, "box.jsonl");
+/** One line that changes when the checkout in the box changes: the work folder here stays still while a box works, so the engine's watchdog reads this too. */
+export const boxPulseFile = (runDir: string, sessionId: string): string => join(runDir, "box", `pulse-${sessionId}`);
 
 // ---- tar: a small ustar writer and a reader that only names regular files; nothing a box sends is ever extracted by a tar program ----
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -62,8 +69,8 @@ function tarOf(files: { name: string; data: Uint8Array; mode?: number }[]): { ta
 }
 const cstr = (b: Uint8Array): string => { const i = b.indexOf(0); return dec.decode(i < 0 ? b : b.subarray(0, i)); };
 /** Regular files only: links, devices and folders are skipped. A body over limit bytes ends the reading (null). */
-function untar(bytes: Uint8Array, limit: number): { name: string; data: Uint8Array }[] | null {
-  const out: { name: string; data: Uint8Array }[] = [];
+function untar(bytes: Uint8Array, limit: number): { name: string; data: Uint8Array; run: boolean }[] | null {
+  const out: { name: string; data: Uint8Array; run: boolean }[] = [];
   let at = 0, longName: string | null = null;
   while (at + 512 <= bytes.length) {
     const h = bytes.subarray(at, at + 512);
@@ -80,23 +87,28 @@ function untar(bytes: Uint8Array, limit: number): { name: string; data: Uint8Arr
     }
     const prefix = cstr(h.subarray(345, 500)), own = cstr(h.subarray(0, 100)), name = longName ?? (prefix ? `${prefix}/${own}` : own);
     longName = null;
-    if (type === "0") out.push({ name, data: body.slice() });
+    if (type === "0") out.push({ name, data: body.slice(), run: (parseInt(cstr(h.subarray(100, 108)).trim() || "0", 8) & 0o100) !== 0 });
   }
   return out;
 }
 
 // ---- what runs inside the box: plain sh, git only ----
 const PRELUDE = 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"; ';
-// $1 = the input folder, $2 = the snapshot commit, $3 = the base: the box sees the same uncommitted work as the folder outside.
-const CLONE = `set -e; mkdir -p ${BOX_WORK}; cd ${BOX_WORK}; git init -q; git bundle unbundle "$1/work.bundle" >/dev/null; git checkout -q -f --detach "$2"; git reset -q --mixed "$3"; if [ -d "$1/files" ]; then cp -R "$1/files/." ${BOX_WORK}/; fi; mkdir -p ${BOX_WORK}/.loki`;
+// $1 = the input folder, $2 = the snapshot commit, $3 = the base, the rest = folders the session expects to find: the box sees the same uncommitted work as the folder outside.
+const CLONE = `set -e; mkdir -p ${BOX_WORK}; cd ${BOX_WORK}; git init -q; git bundle unbundle "$1/work.bundle" >/dev/null; git checkout -q -f --detach "$2"; git reset -q --mixed "$3"; if [ -d "$1/files" ]; then cp -R "$1/files/." ${BOX_WORK}/; fi; mkdir -p ${BOX_WORK}/.loki ${BOX_SCRATCH} ${BOX_OUT}; if [ -d "$1/scratch" ]; then cp -R "$1/scratch/." ${BOX_SCRATCH}/; fi; : > ${BOX_DENIED}; shift 3; for d in "$@"; do mkdir -p "$d"; done`;
 // $1 = the output folder, $2 = the base, $3 = a private index file: a snapshot with a temp index; the box's HEAD, branch and index do not move.
 const SNAP = `cd ${BOX_WORK} || exit 1; mkdir -p "$1"; export GIT_INDEX_FILE="$3"; rm -f "$GIT_INDEX_FILE"; git add -A . || exit 1; git rm -r -q --cached --ignore-unmatch -- .loki || exit 1; t=$(git write-tree) || exit 1; c=$(git -c user.name=loki -c user.email=loki@localhost commit-tree "$t" -p HEAD -m "loki box snapshot") || exit 1; git update-ref refs/loki/snap "$c" || exit 1; git bundle create "$1/snap.bundle" refs/loki/snap "^$2" >/dev/null 2>&1`;
-// The session's own outputs only, regular files not over 64 MB, copied to one folder that is then fetched.
-const OUTPUTS = `mkdir -p "$1/dot-loki"; cd ${BOX_WORK}/.loki 2>/dev/null || exit 0; for f in iteration-*.log bounds-*.jsonl metrics/result-cost-*.json metrics/partial-usage-*.json sessions/e10-session-*.json runs/*/e10-session-*.json; do if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le ${MAX_FILE} ]; then mkdir -p "$1/dot-loki/$(dirname "$f")" && cp "$f" "$1/dot-loki/$f"; fi; done; exit 0`;
+// $1 = the output folder, the rest = files under .loki the stage asked for. The session's own outputs only, regular files not over 64 MB, copied to one folder that is then fetched.
+const OUTPUTS = `o=$1; shift; mkdir -p "$o/dot-loki"; cd ${BOX_WORK}/.loki 2>/dev/null || exit 0; for f in "$@" iteration-*.log bounds-*.jsonl metrics/result-cost-*.json metrics/partial-usage-*.json sessions/e10-session-*.json runs/*/e10-session-*.json; do if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le ${MAX_FILE} ]; then mkdir -p "$o/dot-loki/$(dirname "$f")" && cp "$f" "$o/dot-loki/$f"; fi; done; exit 0`;
+// What the session left in its scratch folder (its proof script and what it printed): regular files not over 8 MB, no packages.
+const SCRATCH_OUT = `cd ${BOX_SCRATCH} 2>/dev/null || exit 1; find . -type f -size -16384 ! -path "*/node_modules/*" ! -path "*/.git/*" | head -n ${SCRATCH_FILES} | tar -cf "$1" -T -`;
+// $1 = the output folder, $2 = the session: what it runs now, its provider session, and one line that changes with the checkout.
+const PULSE = `mkdir -p "$1"; cd ${BOX_WORK} || exit 1; for f in .loki/runs/*/e10-running-"$2".json .loki/sessions/e10-running-"$2".json .loki/runs/*/e10-session-"$2".json .loki/sessions/e10-session-"$2".json; do if [ -f "$f" ] && [ ! -L "$f" ]; then mkdir -p "$1/$(dirname "$f")" && cp "$f" "$1/$f"; fi; done; { git diff --shortstat HEAD; git status --porcelain; } 2>/dev/null | cksum; exit 0`;
 // Runs the session: its pid is kept so an abort can stop it by pid.
 const WRAP = `cd ${BOX_WORK} && mkdir -p ${BOX_OUT} && echo $$ > ${BOX_OUT}/session.pid && exec "$@"`;
 const STOP = `p=$(cat ${BOX_OUT}/session.pid 2>/dev/null) || exit 0; kill -TERM "$p" 2>/dev/null; sleep 2; kill -KILL "$p" 2>/dev/null; exit 0`;
 const OUTPUT_OK = /^(iteration-[\w.-]+\.log|bounds-[\w.-]+\.jsonl|metrics\/result-cost-[\w.-]+\.json|metrics\/partial-usage-[\w.-]+\.json|sessions\/e10-session-[\w.-]+\.json|runs\/[\w.-]+\/e10-session-[\w.-]+\.json)$/;
+const PULSE_OK = /^(runs\/[\w-][\w.-]*|sessions)\/e10-(running|session)-[\w.-]+\.json$/;
 
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const plain = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
@@ -105,28 +117,68 @@ function withLimit<T>(p: Promise<T>, ms: number): Promise<T> {
   let t: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([p, new Promise<T>((_, no) => { t = setTimeout(() => no(new Error(`took longer than ${Math.round(ms / 1000)} seconds`)), ms); })]).finally(() => clearTimeout(t));
 }
+const esc = (t: string): string => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Changes whole paths in a text: "/a/repo" and "/a/repo/x", never "/a/repo-2" or "/b/a/repo". */
+const swapPaths = (text: string, pairs: readonly (readonly [string, string])[]): string => pairs.reduce((t, [from, to]) => t.replace(new RegExp(`(?<![\\w.-])${esc(from)}(?![\\w-]|\\.\\w)`, "g"), () => to), text);
+const isText = (b: Uint8Array): boolean => b.length <= 4 * 1024 * 1024 && !b.includes(0);
+/** Writes a file a box sent under root. A name that leaves root or runs through a link is not written. */
+function putUnder(root: string, rel: string, data: Uint8Array, mode = 0o600): boolean {
+  const parts = rel.split("/");
+  if (rel === "" || parts.some((x) => x === "" || x === "." || x === "..")) return false;
+  let cur = root;
+  for (const [i, seg] of parts.entries()) {
+    cur = join(cur, seg);
+    let st;
+    try { st = lstatSync(cur); } catch { st = null; }
+    if (i < parts.length - 1 && !st) mkdirSync(cur, { mode: 0o700 });
+    if (st && (st.isSymbolicLink() || st.isDirectory() !== (i < parts.length - 1))) return false;
+  }
+  writeFileSync(cur, data, { mode });
+  return true;
+}
+/** The regular files of the scratch folder that go in: no links, no packages, nothing over 8 MB. */
+function scratchFiles(dir: string): { name: string; data: Uint8Array; mode: number }[] {
+  const out: { name: string; data: Uint8Array; mode: number }[] = [];
+  const walk = (rel: string): void => {
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const at = rel ? `${rel}/${e.name}` : e.name;
+      if (out.length >= SCRATCH_FILES || e.name === "node_modules" || e.name === ".git") continue;
+      if (e.isDirectory()) { walk(at); continue; }
+      if (!e.isFile()) continue;
+      const st = lstatSync(join(dir, at));
+      if (st.size <= SCRATCH_FILE) out.push({ name: `scratch/${at}`, data: new Uint8Array(readFileSync(join(dir, at))), mode: st.mode & 0o700 });
+    }
+  };
+  try { walk(""); } catch { /* what could be read goes in */ }
+  return out;
+}
 const gitOut = (cwd: string, args: string[]): string | null => {
   const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] });
   return r.status === 0 ? r.stdout.trim() : null;
 };
 
-export interface BoxIo { out: (chunk: string) => void; err: (line: string) => void; signal: AbortSignal; store?: CheckpointStore | null; note?: (row: BoxRow) => void; now?: () => number; sleep?: (ms: number) => Promise<void> }
+export interface BoxIo { out: (chunk: string) => void; err: (line: string) => void; signal: AbortSignal; store?: CheckpointStore | null; note?: (row: BoxRow) => void;
+  /** False when nobody waits for this session any more: its work is then kept as a checkpoint and not written into the folder. */
+  mayApply?: () => boolean;
+  /** Given the promise of the box being stopped and deleted, for a caller that is about to exit. */
+  ending?: (gone: Promise<void>) => void; now?: () => number; sleep?: (ms: number) => Promise<void> }
 
 export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Promise<BoxSessionResult> {
   const now = io.now ?? Date.now, sleep = io.sleep ?? realSleep, store = io.store ?? null;
   const key = boxKey(p), id = boxIdFor(key), workDir = resolve(p.workDir);
   const iso = (ms: number): string => new Date(ms).toISOString();
-  const note = (type: BoxRow["type"], data: Record<string, unknown>): void => { try { io.note?.({ v: 1, type, run: p.run, at: iso(now()), data }); } catch { /* a record that cannot be written never ends a session */ } };
+  const note = (type: BoxRow["type"], data: Record<string, unknown>): void => { try { io.note?.({ v: 1, type, run: p.run, session: p.sessionId, at: iso(now()), data }); } catch { /* a record that cannot be written never ends a session */ } };
   const result = (state: BoxSessionResult["state"], exit: number | null, why: string | null, head: string | null): BoxSessionResult => ({ exit, state, why, head, box: id });
-  const ownBare = p.runDir === null;
-  const bareDir = p.runDir ? join(p.runDir, "box", "import.git") : mkdtempSync(join(tmpdir(), "loki-box-import-"));
+  const bareDir = p.runDir ? join(p.runDir, "box", `import-${id.slice(-20)}.git`) : mkdtempSync(join(tmpdir(), "loki-box-import-"));
+  const hide = (p.hide ?? []).map((x) => resolve(x));
   let created = false;
   const finish = async (r: BoxSessionResult): Promise<BoxSessionResult> => {
     if (created) {
       note("box.ended", { box: id, state: r.state, exit: r.exit });
-      void d.stop(id).catch(() => undefined).then(() => d.delete(id)).catch(() => undefined); // not waited for: the end time and the sweep find what is left
+      const gone = d.stop(id).catch(() => undefined).then(() => d.delete(id)).catch(() => undefined); // not waited for: the end time and the sweep find what is left
+      io.ending?.(gone);
     }
-    if (ownBare) { try { rmSync(bareDir, { recursive: true, force: true }); } catch { /* temp */ } }
+    try { rmSync(bareDir, { recursive: true, force: true }); } catch { /* temp */ } // the bundles are kept in checkpoints/
     return r;
   };
   // a. the folder as it is, without moving HEAD
@@ -134,44 +186,63 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   try {
     base = gitOut(workDir, ["rev-parse", "HEAD"]);
     if (base === null) return await finish(result("refused", null, "the work folder is not a git checkout with a commit, so there is nothing to send to a box", null));
-    snap = snapshotCommit(workDir, `box ${key}`);
+    snap = snapshotCommit(workDir, `box ${key}`, hide);
     bundle = makeBundle(workDir, snap, null);
   } catch (e) {
     return await finish(result("refused", null, `the work folder could not be packed for the box: ${plain(e)}`, null));
   }
-  // b. the record first, then the box
-  const endMs = p.endMinutes * 60_000;
-  const endTime = iso(now() + endMs);
-  note("box.created", { box: id, driver: d.name, key, end_time: endTime });
-  // the session's environment: a path under the work folder moves to /work and a file it names goes in with the work; a host path outside it is dropped and named
-  const env: Record<string, string> = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*" };
-  const files: { name: string; data: Uint8Array }[] = [{ name: "work.bundle", data: bundle }];
-  const dropped: string[] = [];
-  for (const [k, v] of Object.entries(p.env)) {
-    const path = v.startsWith("/") && !/[\n\0]/.test(v) && !v.includes(":");
-    if (!path || !within(v, workDir)) {
-      if (path && k.startsWith("LOKI_")) { dropped.push(k); continue; } // a host path the box cannot see, as containerRunArgv drops it
-      env[k] = v;
-      continue;
-    }
-    const rel = relative(workDir, v);
-    env[k] = rel === "" ? BOX_WORK : `${BOX_WORK}/${rel}`;
-    try {
-      const st = lstatSync(v);
-      if (rel === "" || rel.startsWith(".git/") || !st.isFile() || st.size > MAX_FILE) continue;
-      files.push({ name: `files/${rel}`, data: new Uint8Array(readFileSync(v)) });
-    } catch { /* a path that is not there is still rewritten */ }
-  }
-  if (dropped.length > 0) io.err(`these settings name a path outside the work folder and were not sent to the box: ${dropped.sort().join(", ")}`);
-  let cpu: CpuKind = "x86_64";
+  // b. what the driver offers, then the record, then the box
+  let cpu: CpuKind = "x86_64", isolation = "";
   try {
     const f = await d.capabilities();
     cpu = f.cpu_kinds[0] ?? cpu;
+    isolation = f.isolation;
     const refusal = isolationRefusal(f.isolation, requiredIsolation());
     if (refusal) return await finish(result("refused", null, refusal, null));
   } catch (e) {
     return await finish(result("refused", null, plain(e), null));
   }
+  const endMs = p.endMinutes * 60_000;
+  const endTime = iso(now() + endMs);
+  note("box.created", { box: id, driver: d.name, isolation, key, end_time: endTime });
+  // the session's environment: a path under the work folder or the scratch folder becomes the box's own path, also inside a longer value, and a file it names
+  // goes in with the work; any other host path is dropped and named
+  const real = ((): string => { try { return realpathSync(workDir); } catch { return workDir; } })();
+  const scratch = ((v): string | null => { try { return v.startsWith("/") && !within(v, workDir) && lstatSync(v).isDirectory() ? v : null; } catch { return null; } })(p.env["LOKI_SCRATCH"] ?? "");
+  const denied = ((v): string | null => (v.startsWith("/") && !within(v, workDir) ? v : null))(p.env["LOKI_E10_FENCE_DENYLOG"] ?? "");
+  const there: [string, string][] = [...(denied ? [[denied, BOX_DENIED] as [string, string]] : []), ...(scratch ? [[scratch, BOX_SCRATCH] as [string, string]] : []), [workDir, BOX_WORK], ...(real !== workDir ? [[real, BOX_WORK] as [string, string]] : [])];
+  const back: [string, string][] = [[BOX_WORK, workDir], ...(scratch ? [[BOX_SCRATCH, scratch] as [string, string]] : [])];
+  const textBack = (b: Uint8Array): Uint8Array => (isText(b) ? enc.encode(swapPaths(dec.decode(b), back)) : b);
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*" };
+  const files: { name: string; data: Uint8Array; mode?: number }[] = [{ name: "work.bundle", data: bundle }, ...(scratch ? scratchFiles(scratch) : [])];
+  const dropped: string[] = [], folders = new Set<string>();
+  const dotLoki = join(workDir, ".loki");
+  if (p.runDir && within(resolve(p.runDir), dotLoki)) folders.add(relative(workDir, resolve(p.runDir)));
+  for (const [k, v] of Object.entries(p.env)) {
+    const path = v.startsWith("/") && !/[\n\0:]/.test(v);
+    env[k] = swapPaths(v, there);
+    if (!path) continue;
+    if (env[k] === v) {
+      if (k.startsWith("LOKI_")) { delete env[k]; dropped.push(k); } // a host path the box cannot see, as containerRunArgv drops it
+      continue;
+    }
+    if (!within(v, workDir)) continue;
+    const rel = relative(workDir, v);
+    if (rel === "" || rel === ".git" || rel.startsWith(".git/")) continue;
+    folders.add(dirname(rel));
+    if (hide.some((h) => within(resolve(v), h))) continue;
+    try {
+      const st = lstatSync(v);
+      if (st.isDirectory()) folders.add(rel);
+      if (!st.isFile() || st.size > MAX_FILE) continue;
+      const data = new Uint8Array(readFileSync(v));
+      files.push({ name: `files/${rel}`, data: k === "LOKI_E10_BRIEF_FILE" ? enc.encode(swapPaths(dec.decode(data), there)) : data });
+    } catch { /* a path that is not there is still rewritten */ }
+  }
+  const asked = harnessOutputs(workDir, p.env).map((f) => relative(dotLoki, f));
+  if (p.env["LOKI_CMD_BOUNDS_LOG"] && within(p.env["LOKI_CMD_BOUNDS_LOG"], dotLoki)) asked.push(relative(dotLoki, p.env["LOKI_CMD_BOUNDS_LOG"]));
+  for (const f of asked) folders.add(join(".loki", dirname(f)));
+  if (dropped.length > 0) io.err(`these settings name a path outside the work folder and were not sent to the box: ${dropped.sort().join(", ")}`);
   try {
     await d.create({ key, image: p.image, size: p.size ?? { cpu: 2, memory_mb: 4096 }, cpu_kind: cpu, labels: { install: installId(), org: p.org, run: p.run, attempt: p.attempt, role: "box" }, end_time: endTime, env, network: p.network });
     created = true;
@@ -207,7 +278,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   };
   try {
     await d.put(id, packed.tar, BOX_IN);
-    const c = await step(CLONE, [BOX_IN, snap, base], 5 * 60_000);
+    const c = await step(CLONE, [BOX_IN, snap, base, ...[...folders].sort().map((f) => `./${f}`)], 5 * 60_000);
     if (c.code !== 0) return await finish(result("refused", null, `the box could not take the work: ${c.out.trim().split("\n").pop()?.slice(0, 160) || "its setup step failed"}`, null));
   } catch (e) {
     return await finish(result("refused", null, `the box could not take the work: ${plain(e)}`, null));
@@ -220,7 +291,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     return await finish(result("refused", null, `the session could not start in the box: ${plain(e)}`, null));
   }
   const alternates = ((): string | undefined => { const o = gitOut(workDir, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]); return o ?? undefined; })();
-  let offset = 0, lastCommit: string | null = null, n = 0, ck: { job: Job; dir: string } | null = null, bad = 0;
+  let offset = 0, lastCommit: string | null = null, n = 0, ck: { job: Job; dir: string } | null = null, bad = 0, lostSeen = 0, nextPulse = now() + PULSE_MS;
   const renewEveryMs = Math.max(1, p.endMinutes / 3) * 60_000;
   let nextRenew = now() + renewEveryMs, nextCk = p.checkpointEveryMs > 0 ? now() + p.checkpointEveryMs : Infinity;
   const drain = async (): Promise<void> => {
@@ -243,6 +314,18 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     lastCommit = got.commit;
     note(row.held ? "checkpoint.held" : "checkpoint.saved", row as unknown as Record<string, unknown>);
   };
+  // What the engine watches from outside: the running tool, the provider's session id and whether the checkout moves.
+  const pulse = async (): Promise<void> => {
+    const dir = `${BOX_OUT}/pulse`, t = await step(PULSE, [dir, p.sessionId], 15_000);
+    for (const f of untar(await d.fetch(id, dir), SCRATCH_FILE) ?? []) {
+      const rel = f.name.replace(/^\.?\/?pulse\/\.loki\//, "");
+      if (PULSE_OK.test(rel) && rel.includes(`-${p.sessionId}.json`)) putUnder(dotLoki, rel, f.data);
+    }
+    if (p.runDir) {
+      mkdirSync(join(p.runDir, "box"), { recursive: true });
+      writeFileSync(boxPulseFile(p.runDir, p.sessionId), t.out.replace(/\s+/g, " ").slice(0, 200), { mode: 0o600 });
+    }
+  };
   let state: BoxSessionResult["state"] = "exited", exit: number | null = null;
   for (;;) {
     if (io.signal.aborted) { state = "stopped"; break; }
@@ -251,7 +334,8 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       const s = await d.status(job);
       bad = 0;
       if (s.state === "exited") { await drain(); exit = s.exit_code; break; }
-      if (s.state === "lost") { state = "lost"; break; }
+      if (s.state !== "lost") lostSeen = 0;
+      else if (++lostSeen >= 3) { state = "lost"; break; } // one failed look at the box is not a lost box
     } catch (e) {
       if (++bad >= 5) { io.err(`the box stopped answering: ${plain(e)}`); state = "lost"; break; }
     }
@@ -288,6 +372,10 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       ck = null;
       io.err(`a checkpoint was not taken: ${plain(e)}`);
     }
+    if (now() >= nextPulse && lostSeen === 0) {
+      try { await pulse(); } catch { /* the next one may answer */ }
+      nextPulse = now() + PULSE_MS;
+    }
     await sleep(1000);
   }
   // f. the end
@@ -311,18 +399,27 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     head = lastCommit;
     if (!lastCommit) whyNot = "no work came back from the box";
   }
+  if (head && io.mayApply?.() === false) {
+    whyNot = "the run that started this session is gone, so its work is kept as a checkpoint and was not written into the folder";
+    head = null;
+  }
   if (head) {
-    const ap = applyCommit(workDir, bareDir, head);
+    const ap = applyCommit(workDir, bareDir, head, { from: snap, keep: hide }); // only what the box changed, and never a file it was not shown
     if (!ap.ok) { whyNot = `the work from the box was not applied: ${ap.why}`; head = null; }
   }
   try {
-    const o = await withLimit(step(OUTPUTS, [`${BOX_OUT}/outputs`], 30_000).then(() => d.fetch(id, `${BOX_OUT}/outputs/dot-loki`)), 30_000);
-    for (const f of untar(o, MAX_FILE) ?? []) {
+    const o = await withLimit(step(OUTPUTS, [`${BOX_OUT}/outputs`, ...asked], 30_000).then(() => d.fetch(id, `${BOX_OUT}/outputs/dot-loki`)), 30_000);
+    for (const f of io.mayApply?.() === false ? [] : untar(o, MAX_FILE) ?? []) {
       const rel = f.name.replace(/^\.?\/?dot-loki\//, "");
-      if (rel.includes("..") || !OUTPUT_OK.test(rel) || f.data.length > MAX_FILE) continue;
-      const to = join(workDir, ".loki", rel);
-      mkdirSync(dirname(to), { recursive: true });
-      writeFileSync(to, f.data, { mode: 0o600 });
+      if (rel.includes("..") || !(OUTPUT_OK.test(rel) || asked.includes(rel)) || hide.some((h) => within(join(dotLoki, rel), h))) continue;
+      putUnder(workDir, join(".loki", rel), asked.includes(rel) ? textBack(f.data) : f.data);
+    }
+    if (scratch || denied) {
+      const t = await withLimit(step(SCRATCH_OUT, [`${BOX_OUT}/scratch.tar`], 30_000).then(async () => [await d.fetch(id, `${BOX_OUT}/scratch.tar`).catch(() => null), await d.fetch(id, BOX_DENIED).catch(() => null)] as const), 30_000);
+      const inner = t[0] ? untar(t[0], 2 * 1024 * 1024 * 1024)?.[0]?.data : undefined;
+      if (scratch && inner && existsSync(scratch)) for (const f of untar(inner, SCRATCH_FILE) ?? []) putUnder(scratch, f.name.replace(/^\.\//, ""), textBack(f.data), f.run ? 0o700 : 0o600);
+      const log = t[1] ? untar(t[1], MAX_FILE)?.[0]?.data : undefined;
+      if (denied && log && log.length > 0) writeFileSync(denied, textBack(log), { mode: 0o600 });
     }
   } catch (e) {
     io.err(`the session's own files could not be fetched: ${plain(e)}`);
@@ -337,17 +434,19 @@ export async function boxSessionMain(_args: string[]): Promise<number> {
   const file = process.env["LOKI_BOX_PLAN_FILE"] ?? "";
   let plan: BoxSessionPlan;
   try { plan = JSON.parse(readFileSync(file, "utf8")) as BoxSessionPlan; } catch { process.stderr.write("box session refused: no readable plan\n"); return 1; }
-  const d = openDriver({ ...process.env, LOKI_BOX_DRIVER: "container" });
+  const d = openDriver({ ...process.env, LOKI_BOX_DRIVER: "container" }, plan.limits);
   if (!d) { process.stderr.write("box session refused: no box driver\n"); return 1; }
   plan.endMinutes = plan.endMinutes >= 1 ? plan.endMinutes : boxEndMinutes();
-  const ac = new AbortController();
+  const ac = new AbortController(), parent = process.ppid;
+  let gone: Promise<void> | null = null;
   for (const s of ["SIGTERM", "SIGINT"] as const) process.on(s, () => ac.abort());
   const rows = plan.runDir ? boxRowsFile(plan.runDir) : null;
   if (rows) { mkdirSync(dirname(rows), { recursive: true }); if (!existsSync(rows)) writeFileSync(rows, "", { mode: 0o600 }); chmodSync(rows, 0o600); }
   const r = await runInBox(d, plan, {
-    out: (c) => { process.stdout.write(c); }, err: (l) => { process.stderr.write(`${l}\n`); }, signal: ac.signal, store: openCheckpointStore(),
+    out: (c) => { process.stdout.write(c); }, err: (l) => { process.stderr.write(`${l}\n`); }, signal: ac.signal, store: openCheckpointStore(), mayApply: () => process.ppid === parent, ending: (g) => { gone = g; },
     note: (row) => { if (rows) appendFileSync(rows, `${JSON.stringify(row)}\n`); },
   });
+  if (gone) await Promise.race([(gone as Promise<void>).then(() => realSleep(500)), realSleep(5000)]); // the box's end was asked for; give the client a moment to pass it on
   if (r.why) process.stderr.write(`box session ${r.state}: ${r.why}\n`);
   if (r.state === "stopped") return 143;
   if (r.state === "exited") return r.exit ?? 1;

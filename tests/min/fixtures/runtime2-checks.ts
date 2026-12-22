@@ -98,6 +98,13 @@ try {
   say(row(restored, 7).result === "pass" && process.env[canary.env] === undefined, "restore: check 7 passes again and the planted variable is gone", JSON.stringify(row(restored, 7)));
 
   // the text-only label
+  const linesOf = (raw: string[]) => raw.map((l) => labels.plainHold(l, { verdict: "NOT_PROVEN", heldByKinds: [] }));
+  const was = linesOf(["PR not opened: x", "no tests executed", "only agent-authored tests executed (no agent-independent proof)"]), now = labels.textOnlyPlain(was);
+  const kept = (p: { kind: string; raw: string; holds: string }) => [p.kind, p.raw, p.holds];
+  say(now[1].plain === TEXT_ONLY_WHAT && now[0].plain === was[0].plain && now[2].plain === was[2].plain && JSON.stringify(now.map(kept)) === JSON.stringify(was.map(kept)), "the Hub's lines for a text-only change: one sentence changes, every line stays", JSON.stringify(now));
+  const { textOnlyChange } = await import(src("engine10/stages/seal.ts"));
+  const raw = (...files: string[]) => files.flatMap((f) => [":100644 100644 a b M", f]);
+  say(textOnlyChange(raw("README.md", "docs/a.rst")) && !textOnlyChange(raw("README.md", "app/main.rb")) && !textOnlyChange(raw("deploy.yaml")) && !textOnlyChange(raw("requirements.txt")) && !textOnlyChange([]), "only prose files make a change text only: a Ruby, YAML or requirements change does not");
   const notProven = ["no tests executed"], docsHeld = [{ kind: "no tests executed", detail: "no tests executed" }, { kind: "no agent-independent proof", detail: "only agent-authored tests executed (no agent-independent proof)" }, { kind: "no fail-then-pass test", detail: "test fails without the fix: not shown" }];
   const receipt = (extra: Record<string, unknown>) => ({ verdict: "NOT_PROVEN", not_proven: notProven, held_by: docsHeld, ...extra });
   const code = displayLabel(displayFactsOf([], receipt({}), "NOT_PROVEN"));

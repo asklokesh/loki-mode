@@ -3,7 +3,7 @@
 // Usage: bun runtime2-session.ts <repo root>. Prints "ok <name>" / "bad <name>" lines and exits 1 on any bad.
 // New file: the session lane's own fixture; no existing fixture owns the box session. Every pass here is a stand-in pass: no Docker daemon, no cluster, no model.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -51,7 +51,7 @@ function standIn(name: "container" | "kubernetes", log: string[], o: { chunk?: n
   const calls = { create: [] as any[], renew: [] as string[], deleted: [] as string[], stopped: [] as string[], fetched: [] as string[] };
   const procs: ChildProcess[] = [];
   let spec: any = null, gone = false, fetchHook: (p: string) => void = () => undefined, seq = 0;
-  const map = (s: string): string => s.replace(/\/(work|tmp\/loki-in|tmp\/loki-out)(?![\w.-])/g, (_m, g: string) => `${base}/${g === "work" ? "work" : g === "tmp/loki-in" ? "in" : "out"}`);
+  const map = (s: string): string => s.replace(/\/(work|tmp\/loki-in|tmp\/loki-out|tmp\/loki-scratch)(?![\w.-])/g, (_m, g: string) => `${base}/${g === "work" ? "work" : g.slice("tmp/loki-".length)}`);
   const real = (p: string): string => map(p);
   const ours = (c: string[]): boolean => c[0] === "sh" && c[1] === "-c" && /^(export GIT_CONFIG|cd \/work)/.test(c[2] ?? "");
   const tar = (args: string[], input?: Uint8Array): { code: number | null; out: Buffer } => { const r = spawnSync("tar", args, { input: input ? Buffer.from(input) : undefined, maxBuffer: 1 << 28, env: { ...process.env, COPYFILE_DISABLE: "1" } }); return { code: r.status, out: r.stdout }; };
@@ -149,6 +149,30 @@ try {
     check("note: the rows are created, probed, renewed, ended", ["box.created", "box.probed", "box.renewed", "box.ended"].every((t) => rows.some((x) => x.type === t)), rows.map((x) => x.type).join(","));
     check("box: stopped and deleted at the end", log.includes("delete") && s.calls.deleted.length === 1);
     check("plan: boxRowsFile names box.jsonl in the run folder", boxRowsFile("/x/run") === "/x/run/box.jsonl");
+  }
+  // (i) what the box is not shown, what it hands back, and work done here in the meantime
+  {
+    const dir = repo(join(work, "repo-i")), scratch = join(work, "scratch-i"), runDir = join(dir, ".loki", "runs", "e10-test"), asked = join(runDir, "plan-output.txt"), denied = join(work, "denied-i.jsonl"), log: string[] = [], s = standIn("container", log), clk = clockFor();
+    mkdirSync(scratch); mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(scratch, "acceptance.txt"), "one\n");
+    writeFileSync(join(dir, ".env"), "KEY=mine\n");
+    writeFileSync(denied, "");
+    const script = `[ -e .env ] && echo seen > leaked.txt; cat "$LOKI_SCRATCH/acceptance.txt" > got.txt; printf 'cd %s\\n' "$PWD" > "$LOKI_SCRATCH/loki-proof.sh"; chmod 700 "$LOKI_SCRATCH/loki-proof.sh"; echo box > .env; echo plan > .loki/runs/e10-test/plan-output.txt; echo no > .loki/runs/e10-test/receipt.json; echo '{"path":"x"}' > "$LOKI_E10_FENCE_DENYLOG"; echo done > after.txt; sleep 0.6`;
+    const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", script], hide: [join(dir, ".env")], env: { LOKI_SCRATCH: scratch, LOKI_E10_FENCE_DENYLOG: denied, LOKI_E10_WRITE_OUTPUTS: JSON.stringify([asked]), NOTE: `work in ${dir}, not ${dir}-2`, LOKI_ELSEWHERE: "/somewhere/else" } }), {
+      out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: async (ms: number) => { writeFileSync(join(dir, "tracked.txt"), "changed here\n"); await clk.sleep(ms); },
+    });
+    const env = (s.calls.create[0]?.env ?? {}) as Record<string, string>;
+    check("hidden: a secret file is not in the box and the one here is not written over", r.state === "exited" && existsSync(join(dir, "after.txt")) && !existsSync(join(dir, "leaked.txt")) && readFileSync(join(dir, ".env"), "utf8") === "KEY=mine\n", JSON.stringify(r));
+    check("apply: a change made here while the box worked stays", readFileSync(join(dir, "tracked.txt"), "utf8") === "changed here\n");
+    check("scratch: goes in, comes back with its mode", readFileSync(join(dir, "got.txt"), "utf8") === "one\n" && (statSync(join(scratch, "loki-proof.sh")).mode & 0o100) !== 0);
+    check("outputs: the file the stage asked for and the refused writes come back, a run record does not", readFileSync(asked, "utf8") === "plan\n" && readFileSync(denied, "utf8").includes("path") && !existsSync(join(runDir, "receipt.json")));
+    check("env: paths inside a value become the box's own, a sibling's does not, an outside one is dropped", env["NOTE"] === `work in /work/checkout, not ${dir}-2` && !("LOKI_ELSEWHERE" in env), JSON.stringify(env));
+    check("pulse: the engine can see the checkout move", existsSync(join(runDir, "box", "pulse-s1")));
+  }
+  {
+    const dir = repo(join(work, "repo-j")), log: string[] = [], s = standIn("container", log), clk = clockFor();
+    const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", "echo late > late.txt"] }), { out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep, mayApply: () => false });
+    check("orphan: work of a session nobody waits for is kept, not written", !existsSync(join(dir, "late.txt")) && r.exit === 1 && /kept as a checkpoint/.test(r.why ?? ""), JSON.stringify(r));
   }
   // (d) abort
   {

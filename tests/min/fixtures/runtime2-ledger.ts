@@ -63,6 +63,18 @@ try {
     const o = { step: "s", target: "prod", release: "v1", send: () => { sends++; throw new Error("died"); }, live: () => null };
     eq((await A.deployAct(c, o)).outcome, "unknown", "first"); eq((await A.deployAct(c, o)).outcome, "unknown", "second"); eq(sends, 1, "sent once");
   });
+  await leg("deploy: one that worked is not sent a second time in the same run", async () => {
+    const c = ctx(); let sends = 0;
+    const o = { step: "s", target: "prod", release: "v3", send: () => { sends++; }, live: () => null };
+    await A.deployAct(c, o); const r = await A.deployAct(c, o); eq([r.outcome, sends], ["done", 1], "done, sent once");
+  });
+  await leg("comment.update: a failed one may be sent again and holds nothing", async () => {
+    const c = ctx(); let sends = 0;
+    const o = { step: "s", target: "o/r#9", body: "x", send: () => { sends++; if (sends === 1) throw new Error("away"); } };
+    await A.commentUpdateAct(c, o);
+    eq(P.openIntents(c.runDir).filter((i: { kind: string }) => i.kind !== "repeat_safe").length, 0, "nothing for a person");
+    eq([(await A.commentUpdateAct(c, o)).outcome, sends], ["done", 2], "sent again");
+  });
   await leg("actionsOf: one view per key, right state and sentence", async () => {
     const c = ctx();
     await A.commentAct(c, { act: "issue.comment", step: "s", target: "o/r#7", body: "a", bodies: () => [], send: () => {} });
@@ -80,7 +92,7 @@ try {
   const { createApp } = await import(join(CP, "server/app.ts"));
   const ten = await import(join(CP, "db/tenancy.ts"));
   mkdirSync(join(T, "hub/repo"), { recursive: true });
-  const t = createApp({ dbPath: join(T, "hub/control.db"), repoDir: join(T, "hub/repo"), answerDir: join(T, "hub/answers"), loopbackOnly: true, token: "owner-r2-ledger", tenancy: true });
+  const t = createApp({ dbPath: join(T, "hub/control.db"), repoDir: join(T, "hub/repo"), answerDir: join(T, "hub/answers"), loopbackOnly: true, token: "owner-r2-ledger", tenancy: true, queue: true } as never);
   const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
   const get = async (path: string, tok: string) => { const r = await t.app.fetch(new Request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1", authorization: `Bearer ${tok}` } }), LOOP); return { status: r.status, json: await r.json().catch(() => null) as Record<string, unknown> | null }; };
   ten.createOrg(t.db, { id: "acme", name: "Acme" }); ten.createOrg(t.db, { id: "beta", name: "Beta" });
@@ -115,6 +127,17 @@ try {
   await leg("route: a run of another organisation is refused", async () => {
     const r = await get("/v1/runs/srcA/ra1/outside", bob.token);
     eq([r.status, r.json?.code], [404, "run_not_found"], "refused");
+  });
+  await leg("unhold: a service login, another organisation and an item that is not held are refused; a person of the organisation puts it back", async () => {
+    const send = async (path: string, tok: string, body: unknown) => { const r = await t.app.fetch(new Request(`http://127.0.0.1${path}`, { method: "POST", headers: { host: "127.0.0.1", authorization: `Bearer ${tok}`, "content-type": "application/json" }, body: JSON.stringify(body) }), LOOP); return { status: r.status, json: await r.json().catch(() => null) as any }; };
+    const own = "owner-r2-ledger", robot = ten.createToken(t.db, { orgId: "acme", name: "robot", role: "admin" });
+    await send("/v1/queue/items", own, { kind: "start", repo: "acme/api", ref: "acme/api#1" });
+    const l = await send("/v1/queue/lease", own, { owner: "w" }), id = l.json.item.id as string, back = `/v1/queue/items/${id}/unhold`;
+    eq((await send(`/v1/queue/items/${id}/hold`, own, { lease_token: l.json.lease_token, lease_epoch: l.json.lease_epoch, reason: "Someone needs to sign in again.", cause: "login_expired" })).json?.item?.ending, "held", "held");
+    const robotSays = await send(back, robot.token, {}), bobSays = await send(back, bob.token, {});
+    eq([robotSays.status, bobSays.status], [403, 404], "refused");
+    eq((await send(back, ada.token, {})).status, 200, "ada puts it back");
+    eq((await send(back, ada.token, {})).status, 409, "not held any more");
   });
   (t as { close?: () => void }).close?.();
 } finally {

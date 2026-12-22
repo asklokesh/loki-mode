@@ -6,6 +6,8 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Context } from "hono";
 import { actionsOf, type ActionView } from "../../../../../loki-ts/src/engine10/acts.ts";
 import { ACTS, ledgerFile, readLedger, type ActKind, type LedgerRow } from "../../../../../loki-ts/src/engine10/publisher.ts";
+import { probesLine, type ProbeReport } from "../../../../../loki-ts/src/runner/box/probes.ts";
+import { checkpointLine, type CheckpointRow } from "../../../../../loki-ts/src/runner/ckpt/types.ts";
 import { events, localRepos, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
 import { runInOrg } from "../auth.ts";
@@ -24,21 +26,6 @@ export interface RunOutside {
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
-const ageOf = (iso: string, now: Date): string => {
-  const m = Math.max(0, Math.round((now.getTime() - Date.parse(iso)) / 60_000));
-  return m >= 120 ? `${Math.floor(m / 60)} hours` : `${m} minutes`;
-};
-// Local plain lines. They say what runner/ckpt/save.ts checkpointLine and runner/box/probes.ts probesLine say; the merge build may swap these for those two.
-export function checkpointPlain(c: { at: string; stored_at: string | null; store: string | null; held: string | null }, now: Date): string {
-  const age = ageOf(c.at, now);
-  if (c.held) return `Last checkpoint ${age} ago, kept on this machine: ${c.held}.`;
-  if (c.stored_at && c.store) return `Last checkpoint ${age} ago, kept at ${c.store}.`;
-  if (c.store) return `Last checkpoint ${age} ago; not saved off this machine since ${c.at}.`;
-  return `Last checkpoint ${age} ago, on this machine only.`;
-}
-export function probesPlain(at: string, probes: readonly ProbeRow[]): string {
-  return `Wall probes at ${at}: ${probes.map((p) => `${p.name} ${p.result === "not_run" ? "not run" : p.result}`).join(", ")}`;
-}
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
@@ -79,20 +66,26 @@ export function mount(ctx: RouteCtx): void {
 
     const now = new Date();
     let checkpoint: RunOutside["checkpoint"] = null;
+    const kept: CheckpointRow[] = [];
     for (const r of rows) {
       if (r.type !== "checkpoint.saved" && r.type !== "checkpoint.held") continue;
       const d = (r.data ?? {}) as Record<string, unknown>;
-      const row = { n: Number(d["n"]) || 0, commit: str(d["commit"]) ?? "", at: str(d["at"]) ?? r.ts, stored_at: str(d["stored_at"]), store: str(d["store"]), held: str(d["held"]) };
-      checkpoint = { ...row, plain: checkpointPlain(row, now) };
+      const row: CheckpointRow = { v: 1 as const, run, attempt: str(d["attempt"]) ?? "0", n: Number(d["n"]) || 0, commit: str(d["commit"]) ?? "", bytes: Number(d["bytes"]) || 0, at: str(d["at"]) ?? r.ts, local: "", stored_at: str(d["stored_at"]), store: str(d["store"]), held: str(d["held"]) };
+      kept.push(row);
+      checkpoint = { n: row.n, commit: row.commit, at: row.at, stored_at: row.stored_at, store: row.store, held: row.held, plain: checkpointLine(kept, now, null) };
     }
-    let box: RunOutside["box"] = null;
+    let box: RunOutside["box"] = null, probedAt = "";
     for (const r of rows) {
       const d = (r.data ?? {}) as Record<string, unknown>;
+      if (r.type === "box.created") probedAt = "";
       if (r.type === "box.created") box = { driver: str(d["driver"]) ?? "unknown", isolation: str(d["isolation"]), state: "running", created_at: r.ts, ended_at: null, end_time: str(d["end_time"]), probes: [], plain: "" };
-      else if (box && r.type === "box.probed" && Array.isArray(d["probes"])) box.probes = (d["probes"] as Record<string, unknown>[]).map((p) => ({ name: String(p["name"] ?? ""), result: p["result"] === "closed" || p["result"] === "open" ? p["result"] : "not_run" }));
+      else if (box && r.type === "box.probed" && Array.isArray(d["probes"])) {
+        probedAt = str(d["at"]) ?? r.ts;
+        box.probes = (d["probes"] as Record<string, unknown>[]).map((p) => ({ name: String(p["name"] ?? ""), result: p["result"] === "closed" || p["result"] === "open" ? p["result"] : "not_run" }));
+      }
       else if (box && r.type === "box.ended") { box.state = "ended"; box.ended_at = r.ts; }
     }
-    if (box) box.plain = `Ran in a ${box.driver} box${box.isolation ? ` with ${box.isolation} isolation` : ""}.${box.probes.length ? ` ${probesPlain(box.created_at, box.probes)}.` : ""}`;
+    if (box) box.plain = `Ran in a ${box.driver} box${box.isolation ? ` with ${box.isolation} isolation` : ""}.${box.probes.length ? ` ${probesLine({ at: probedAt, ms: 0, probes: box.probes as ProbeReport["probes"] })}.` : ""}`;
 
     const answer: RunOutside = { actions, unknown: actions.filter((a) => a.state === "unknown").length, source: from, checkpoint, box };
     return c.json(answer);

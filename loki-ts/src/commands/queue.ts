@@ -1105,7 +1105,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         const qs = new URLSearchParams({ state: "queued,leased", ...(o.task ? { kind: leaseKind } : {}), limit: "50", ...(repo && !anyRepo ? { repo } : {}) });
         const w = await cp.call("GET", `/v1/queue/items?${qs}`);
         const nowIso = new Date().toISOString();
-        if (w.status === 200) waiting = ((w.body.items as CpItem[]) ?? []).some((it) => leaseKinds.includes(it.kind) && (it.state === "queued" || (it.lease_expires_at !== null && it.lease_expires_at <= nowIso))) || Number(w.body.total) > 50;
+        if (w.status === 200) waiting = ((w.body.items as CpItem[]) ?? []).some((it) => leaseKinds.includes(it.kind) && !it.held_reason && (it.state === "queued" || (it.lease_expires_at !== null && it.lease_expires_at <= nowIso))) || Number(w.body.total) > 50;
       } catch { /* the lease below reports a store that does not answer */ }
       if (!waiting) {
         if (o.drain || once) break;
@@ -1417,13 +1417,13 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       // section 3 and 4: the end of an item is decided by rule from what the run left: a run that is done completes, one that failed fails, one that
       // could not go on for now is handed back with a time, one a person must look at is held. Only a failed one counts against the three tries.
       const tail = res.output.replace(ANSI_RE, "").trim().split("\n").slice(-12).join("\n").slice(-2000);
-      const dec = endingOf({ rc: res.rc, verdict: res.verdict ?? null, text: tail, openIntents: endRunDir ? openIntents(endRunDir).length : 0 }, d.now(), item.attempts);
+      const dec = endingOf({ rc: res.rc, verdict: res.verdict ?? null, text: tail, openIntents: endRunDir ? openIntents(endRunDir).filter((i) => i.kind !== "repeat_safe").length : 0 }, d.now(), item.attempts);
       const how = dec.ending === "done" ? "complete" : dec.ending === "failed" ? "fail" : dec.ending === "not_now" ? "release" : "hold";
       const ending = how === "complete" ? leased(token, epoch, { result })
         : how === "fail" ? leased(token, epoch, { result, error: res.verdict ? verdict : `${verdict}: ${why}` })
         : how === "release" ? leased(token, epoch, { ending: "not_now", reason: dec.reason, ...(dec.not_before ? { not_before: dec.not_before } : {}) })
         : leased(token, epoch, { reason: dec.reason, cause: dec.cause ?? "unknown_act" });
-      if (dec.ending !== "done" && dec.ending !== "failed") d.err(`loki queue ${name}: ${item.ref} (${item.id}): ${ENDING_PLAIN[dec.ending]}: ${dec.reason}\n`);
+      if (dec.ending !== "done" && dec.ending !== "failed") d.err(`loki queue ${name}: ${item.ref} (${item.id}): ${ENDING_PLAIN[dec.ending]} ${dec.reason}\n`);
       // #828: a Hub that is away when the work ends is told when it is back, however long that takes; until then the end is kept beside the item, so a restart
       // tells it too and the finished work is never done a second time. `--once` and the older queue modes stop asking after three times, as before.
       const patient = !o.task && !o.drain && !once;

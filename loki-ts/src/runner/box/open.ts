@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { containerDriver } from "./container.ts";
+import { containerDriver, type BoxLimits } from "./container.ts";
 import { boxNamespace, kubeFetch } from "./cluster_view.ts";
 import { kubernetesDriver } from "./kubernetes.ts";
 import { installId } from "./labels.ts";
@@ -24,13 +24,13 @@ export function isolationRefusal(have: Isolation, need: Isolation | null): strin
   return need !== null && RANK[have] < RANK[need] ? `this box gives ${have} isolation and the run needs ${need} or better (LOKI_BOX_REQUIRE_ISOLATION); nothing was started` : null;
 }
 /** null for the host. Kubernetes: the address, the token file and the namespace come from the names in LOKI_KUBE_API, LOKI_KUBE_TOKEN_FILE, LOKI_BOX_NAMESPACE. */
-export function openDriver(env: NodeJS.ProcessEnv = process.env): BoxDriver | null {
+export function openDriver(env: NodeJS.ProcessEnv = process.env, limits?: BoxLimits): BoxDriver | null {
   const name = boxDriverName(env);
   if (name === "host") return null;
   const install = installId(env);
   if (name === "container") {
     const runtime = (env["LOKI_BOX_RUNTIME_CLASS"] ?? "").trim();
-    return containerDriver({ install, stateDir: join(env["HOME"] || homedir(), ".loki", "box"), ...(runtime ? { runtime } : {}) });
+    return containerDriver({ install, stateDir: join(env["HOME"] || homedir(), ".loki", "box"), ...(runtime ? { runtime } : {}), ...(limits ? { limits } : {}) });
   }
   const tokenFile = env["LOKI_KUBE_TOKEN_FILE"] || "/var/run/secrets/kubernetes.io/serviceaccount/token";
   const api = env["LOKI_KUBE_API"] || "https://kubernetes.default.svc", namespace = boxNamespace(env);
