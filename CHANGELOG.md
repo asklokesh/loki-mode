@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.7.0 - A smaller Loki: about 29,000 lines gone, memory without Python, and six unused commands removed
+
+This release went out before its full tests, which run beside the releases. The set of known-wrong changes ran on it first, and one real run finished with the packed build.
+
+### What is better
+- **Loki is free, and the code now says so.** The unused `LOKI_TIER` and `LOKI_LICENSE_KEY` settings, the checks behind them and the plan page are gone. They never limited anything. [evidence: code only, not run]
+- **`loki memory` needs no Python.** List, show, search, stats, timeline, consolidate, retrieve, ingest, lessons and brief run in the same engine as the rest. The memory tools and the Hub's memory page read the same files as before. [evidence: code only, not run]
+- **The Python memory and learning folders are deleted**, and the npm package and Docker images no longer carry them. [evidence: code only, not run]
+- **`loki memory`, `rollback`, `crash` and `trust` have one copy each** in place of two that could disagree. [evidence: code only, not run]
+- **Asking a Hub command for help only shows help.** `loki control serve --help` used to start a Hub, and `loki control stop --help` ended with an error. [evidence: code only, not run]
+
+### Upgrading: what changes for you
+- `loki backup`, `restore`, `next`, `why`, `failover` and `test` are removed. Each prints one line that says what to use and exits 2. The task suggestions of `loki next --suggest` have no replacement. [evidence: code only, not run]
+- `loki memory economics`, `vectors`, `namespace`, `replay`, `enable-hook` and `disable-hook` are removed, each with a line that says what to use. So is storing a whole Claude Code transcript with `loki memory ingest --from-claude-transcript`. [evidence: code only, not run]
+- `loki memory clear` without a type now needs `LOKI_AUTO_CONFIRM=true`. [evidence: code only, not run]
+- `loki memory`, `rollback`, `crash` and `trust` need Bun. Without it they say so and exit 1. [evidence: code only, not run]
+- If an older Loki added its session-end hook to your Claude settings, the hook still runs and now does nothing. You can delete the entry. [evidence: code only, not run]
+
+### Not in this release
+- The rest of the old Python dashboard folder, the trigger server and the shell commands a document still uses stay for now, each with the caller that keeps it written down. [evidence: code only, not run]
+- One page of the wiki still describes the old dashboard's memory routes. [evidence: code only, not run]
+
+### Truth meter
+- Truth meter: not measured on this candidate (ba87a5581); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (ba87a5581).
+- False VERIFIED set: not run on this candidate (ba87a5581).
+- Blind score: not run on this candidate (ba87a5581).
+- Prediction file: yes, 4 gate(s) with their bars written as counts, committed on ba87a5581; bars still owed for gate C1, C2, app.
+- Real runs: not run on this candidate (none recorded for v13.7.0).
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release.
+
 ## v13.6.0 - A simpler Hub: six menu entries, one box to start anything, and one page for what needs you
 
 This release went out before its full tests, which run beside the releases. The new pages were opened in a browser with made-up data, on a computer and at phone width. No real deploy, undo or new app was run from them.
