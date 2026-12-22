@@ -5,13 +5,13 @@ import { labelClass, labelText } from "../lib/pages";
 
 const WHO: Record<Who, string> = { you: "You", loki: "Loki", nobody: "Nobody, it is finished" };
 
-/** compact: one line "Next: ..." with the label chip, for a row. Full: Done, Left, Who and Next as a list. */
-export function FourLines({ lines, compact = false }: { lines: ResultLines; compact?: boolean }) {
+/** chip false: the label is already beside the title. compact: one line "Next: ..." with the label chip, for a row. Full: Done, Left, Who and Next as a list. */
+export function FourLines({ lines, compact = false, chip: withChip = true }: { lines: ResultLines; compact?: boolean; chip?: boolean }) {
   const chip = <span className={labelClass(lines.label)}>{labelText(lines.label)}</span>;
   if (compact) return <span className="fourlines compact">{chip} <span>Next: {lines.next}</span></span>;
   return (
     <div className="fourlines">
-      <div className="fl-chip">{chip}</div>
+      {withChip ? <div className="fl-chip">{chip}</div> : null}
       <dl className="kv">
         <dt>Done</dt><dd>{lines.done}</dd>
         <dt>Left</dt><dd>{lines.left}</dd>

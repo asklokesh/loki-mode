@@ -44,7 +44,7 @@ const Figures = ({ lines, columns, since }: { lines: [string, FigureSet][]; colu
 
 /** The page, pure in its props, so a test can draw it. */
 export function CompanyView({ data: d, err, rows, rowsErr, open, since }: { data: CompanyFigures | null; err: string | null; rows: FigureRows | null; rowsErr: string | null; open: string | null; since: string | null }) {
-  if (err) return <div className="ask" role="status"><h3>Not available to this sign-in</h3><p>{err}</p></div>;
+  if (err) return <div className="ask" role="status"><h3>No company figures here</h3><p>{err.charAt(0).toUpperCase() + err.slice(1)}{/[.!?]$/.test(err) ? "" : "."}</p></div>;
   if (!d) return <Loading what="Reading the figures of the company" />;
   const lines: [string, FigureSet][] = [["Whole company", d.total], ...d.organisations.map((o): [string, FigureSet] => [o.org, o])];
   const card = d.total.scorecard;

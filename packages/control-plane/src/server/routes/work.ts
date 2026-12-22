@@ -21,7 +21,7 @@ import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { unnamedFolders } from "./workspace.ts";
 import { resultLines, whoOf, type ResultLines } from "../result_lines.ts";
-import { actionsOf, heldDeployNeeds } from "./needs.ts";
+import { actionsOf, heldDeployNeeds, mayDistrust } from "./needs.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
 export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
@@ -73,7 +73,7 @@ export const LABELS: Record<string, (label: string) => boolean> = {
  *  repo: owner/name, or the name of a folder whose runs name no repository. label: one of LABELS.
  *  goals: the long goals the caller may see. A goal's row stands for its part runs: they are left out of the list and the counts, and the goal is counted on its own
  *  list. A runner, person, model or period picks runs, so under one of those the parts are listed as work and the goals are not. */
-export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; view?: View; change?: string; limit?: number; cursor?: string; /** deploys held for a yes on this machine, for its owner: counted in needs (the caller reads them) */ heldDeploys?: number; /** also list what is odd (at most 100), for Needs you */ withOdd?: boolean }
+export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; view?: View; change?: string; limit?: number; cursor?: string; /** the repositories (host/owner/name) of the deploys held for a yes on this machine, one entry for each, for its owner: counted in needs (the caller reads them) */ heldDeploys?: readonly string[]; /** also list what is odd (at most 100), for Needs you */ withOdd?: boolean }
 const changeOf = (r: Row): string => r.changeId ?? r.runId;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const asEnv = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
@@ -98,6 +98,9 @@ export interface Waiting { on: "answer" | "review" | "decide" | "start_again" | 
 /** Something stands out about a run: its record was edited after it was signed, the watch paused it, or Loki refused requests it made. */
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string }
 export const EDITED_SAY = "This run's record was changed after Loki signed it. Do not merge it.";
+export const UNSIGNED_SAY = "This run says it is done, but its record is not signed, so nothing here shows that it is. Do not merge it on this record alone.";
+/** What stands out about a record that does not hold: changed after it was signed, or never signed. */
+export const recordSay = (verdict: string): string => (verdict.toUpperCase().startsWith("UNVERIFIED") ? UNSIGNED_SAY : EDITED_SAY);
 export const refusedSay = (n: number): string => `Loki refused ${n} ${n === 1 ? "request" : "requests"} to places it was not allowed to reach.`;
 const OK_VERDICT = /^(VERIFIED|ALREADY_SATISFIED)/, INTEGRITY_VERDICT = /^(TAMPERED|UNVERIFIED)/, STOPPED_VERDICT = /^(STOPPED|CANCELLED)/;
 /** The one rule for what waits on a person, over the newest attempt of a piece of work (and nothing a browser remembers), in this order:
@@ -106,7 +109,7 @@ const OK_VERDICT = /^(VERIFIED|ALREADY_SATISFIED)/, INTEGRITY_VERDICT = /^(TAMPE
  *  A later attempt replaces the work's newest attempt, and a person's acknowledgement (stored with who and when) holds for that attempt only. */
 export function waitingOf(a: { verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: { command?: unknown; ended?: unknown; next?: unknown; label?: unknown } | null; paused?: string | null }): { bucket: "needs" | "delivered" | "history"; waiting: Waiting | null } {
   const v = a.verdict.toUpperCase(), who = whoOf(a);
-  if (INTEGRITY_VERDICT.test(v)) return { bucket: "needs", waiting: { on: "check", why: EDITED_SAY } };
+  if (INTEGRITY_VERDICT.test(v)) return { bucket: "needs", waiting: { on: "check", why: recordSay(v) } };
   if (a.paused) return { bucket: "needs", waiting: { on: "paused", why: a.paused } };
   if (v.startsWith("SPEC_CONFLICT")) return { bucket: "needs", waiting: { on: "answer", why: "Loki has one question for you." } };
   if (a.hasPr && a.pr === "merged") return { bucket: "delivered", waiting: null };
@@ -122,12 +125,13 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
 
 /** A run the watch paused (event watch.paused) that nobody has resumed or finished since, newest first, at most 100: the one reading of it, for the list and for Needs you.
  *  A pause holds a live run at its next stage, and going on writes no run.resumed: the next stage that starts is what says it went on. Only the newest pause of a run
- *  counts. A person of one organisation sees the runs of theirs. */
+ *  counts, and only while the run is alive: one whose process is gone cannot go on (reconcile.ts ends it). A person of one organisation sees the runs of theirs. */
 export interface PausedRun { source_id: string; run_id: string; at: string; why: string | null }
 export function pausedRuns(db: Db, actor: ReturnType<typeof currentActor>): PausedRun[] {
   const rows = db.$client.query(`select p.source_id s, p.run_id r, p.ts ts, p.data d from events p where p.type = 'watch.paused'
     and p.seq = (select max(x.seq) from events x where x.source_id = p.source_id and x.run_id = p.run_id and x.type = 'watch.paused')
     and not exists (select 1 from events y where y.source_id = p.source_id and y.run_id = p.run_id and y.seq > p.seq and y.type in ('run.resumed', 'run.completed', 'stage.started'))
+    and not exists (select 1 from runs z where z.source_id = p.source_id and z.run_id = p.run_id and z.ended_at is not null)
     order by p.ts desc limit 100`).all() as { s: string; r: string; ts: string; d: string }[];
   const out: PausedRun[] = [];
   for (const x of rows) {
@@ -224,7 +228,7 @@ export function listWork(db: Db, q: WorkQuery) {
       if (waiting && a && a.runId === latest.runId) { bucket = "history"; waiting = null; ack = { by: a.actor, at: a.at }; }
     }
     const refused = refusedBy.get(keyOf(latest)) ?? 0;
-    const odd: Odd | null = waiting?.on === "check" || (latest.endedAt && INTEGRITY_VERDICT.test(verdictOf(latest))) ? { kind: "edited", say: EDITED_SAY } : pausedSaid ? { kind: "paused", say: pausedSaid } : refused > 0 ? { kind: "refused", say: refusedSay(refused) } : null;
+    const odd: Odd | null = waiting?.on === "check" || (latest.endedAt && INTEGRITY_VERDICT.test(verdictOf(latest))) ? { kind: "edited", say: recordSay(verdictOf(latest)) } : pausedSaid ? { kind: "paused", say: pausedSaid } : refused > 0 ? { kind: "refused", say: refusedSay(refused) } : null;
     items.push({ id, list, latest, bucket, waiting, ack, odd, hidden: list.length === 1 && hiddenRun(latest, titles.get(keyOf(latest)) ?? null, sealed.has(keyOf(latest))) });
   }
   const hiddenItems = items.filter((w) => w.hidden), shown = q.include_hidden ? items : items.filter((w) => !w.hidden);
@@ -233,9 +237,14 @@ export function listWork(db: Db, q: WorkQuery) {
   const partOf = (w: Item, of: readonly GoalView[]): boolean => { const id = goalOfChange(w.latest.changeId); return !!id && of.some((g) => g.program_id === id); };
   const counts = { needs: 0, running: 0, delivered: 0, history: 0, all: 0, held_deploys: 0, odd: 0 };
   for (const w of [...shown.filter((x) => !partOf(x, goals)), ...goals]) { counts[w.bucket]++; counts.all++; }
+  // a paused run waits for a person also when it is a part of a goal, an older attempt or not listed: Needs you shows each of them, so each is counted
+  const pausedCounted = new Set(shown.filter((w) => w.waiting?.on === "paused" && !partOf(w, goals)).map((w) => keyOf(w.latest)));
+  counts.needs += [...groups.values()].flat().filter((r) => pausedBy.has(keyOf(r)) && !pausedCounted.has(keyOf(r))).length;
   const oddItems = shown.filter((x) => x.odd && !partOf(x, goals));
   counts.odd = oddItems.length;
-  counts.held_deploys = Math.max(0, q.heldDeploys ?? 0);
+  // a deploy is nobody's run: under a runner, person, model or period it is not counted, as the goals are not
+  const asked = q.repo?.toLowerCase();
+  counts.held_deploys = by || q.since ? 0 : (q.heldDeploys ?? []).filter((k) => !asked || k.toLowerCase() === asked || k.toLowerCase().endsWith(`/${asked}`)).length;
   counts.needs += counts.held_deploys;
 
   // How much was verified, and what that cost: stats.ts outcomeClass and costPerVerified, the ones every report uses, over pieces of work instead of runs. A piece is its
@@ -282,7 +291,7 @@ export function listWork(db: Db, q: WorkQuery) {
     const latest = w.latest, lp = parseRun(latest), l = label(latest), costs = w.list.map((r) => r.costUsd), prRun = prOf(w.list), pr = prRun?.prUrl ? prs.get(prRun.prUrl) : undefined;
     return {
       id: w.id, change_id: changeOf(latest), issue_ref: latest.issueRef, title: titleFor(w), origin_repo: w.list.map((r) => r.originRepo).find((o) => !!o) ?? null,
-      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, ack: w.ack, odd: w.odd, lines: latest.endedAt ? resultLines(db, latest.sourceId, latest.runId) : null, attempts: w.list.length,
+      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, ack: w.ack, odd: w.odd, lines: latest.endedAt ? resultLines(db, latest.sourceId, latest.runId, prRun ? pr?.state ?? null : null) : null, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
       pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {
@@ -404,7 +413,7 @@ export function mount(ctx: RouteCtx): void {
     if (asked instanceof Response) return asked;
     // the goals are this machine's own: a list asked for by organisation or company counts what the company page counts, and nothing beside it
     const view = asked.view, checking = !q.cursor && readPrs(c);
-    const held = view || !ownerHere(ctx, c) ? 0 : heldDeployNeeds(ctx).length;
+    const held = view || !ownerHere(ctx, c) ? [] : heldDeployNeeds(ctx).map((n) => n.repo ?? "");
     return c.json({ checking, ...listWork(db, { heldDeploys: held, goals: view ? [] : goalsSeenBy(ctx, c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", view, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, view) }), caps: capsOf(c, null) });
   });
   // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
@@ -449,11 +458,11 @@ export function mount(ctx: RouteCtx): void {
     const source = c.req.param("source"), run = c.req.param("run"), a = currentActor();
     if (a && a.kind !== "owner" && !runInOrg(db, source, run, a)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!runDetail(db, source, run)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
-    const lines = resultLines(db, source, run);
     const w = listWork(db, { include_hidden: true, view: ownView(), change: run }).work[0];
-    const mine = w && w.latest.run_id === run ? w : null;
+    const mine = w && w.latest.run_id === run && w.latest.source_id === source ? w : null;
+    const lines = mine ? mine.lines : resultLines(db, source, run);
     const odd = mine?.odd ?? null;
-    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c) }) });
+    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? lines : null, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust() }) });
   });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the
   // bearer token is the gate or the peer is loopback (probeAllowed, as the spawning reads); a scoped token gets the items with diff null.

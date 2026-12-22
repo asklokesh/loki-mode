@@ -231,7 +231,7 @@ NAMED="add a del(p) helper next to the api client in frontend/src/lib/api.ts"
 
 # ---- 1-3: help and quoted commands --------------------------------------------
 names="$( (cd "$ROOT/loki-ts" && bun -e 'import { REGISTRY, allNames } from "./src/cli/registry.ts"; console.log(REGISTRY.flatMap((c) => allNames(c)).join("\n"))'); \
-    awk '/^    case "\$command" in$/ { n++ } n == 3 && /^        [a-z_][a-zA-Z0-9_|.-]*\)$/ { sub(/^ +/, ""); sub(/\)$/, ""); print }' "$ROOT/autonomy/loki" | tr '|' '\n')"
+    awk '/^    case "\$command" in$/ { n++ } n == 3 && /^    esac$/ { n = 4 } n == 3 && /^        [a-z_][a-zA-Z0-9_|.-]*\)$/ { sub(/^ +/, ""); sub(/\)$/, ""); print }' "$ROOT/autonomy/loki" | tr '|' '\n')"
 names="$(printf '%s\n' "$names" | grep -v '^-' | grep -v '^$' | sort -u)"
 count="$(printf '%s\n' "$names" | wc -l | tr -d ' ')"
 [ "$count" -ge 100 ] && ok "collected $count registered commands and aliases" || bad "only $count command names collected"
@@ -2547,8 +2547,8 @@ console.log([items.length, `${items.map((i) => i.class).join("")}|${plan.blocked
   `${c.closureStop(inf, { rounds: 99, elapsedS: 9e9, usd: 9e9, tokens: 9e9 })}|${c.closureStop({ ...inf, usd: 5 }, { rounds: 0, elapsedS: 0, usd: 5, tokens: 0 })}|${c.closureStop({ ...inf, usd: 5 }, { rounds: 0, elapsedS: 0, usd: null, tokens: 0 })}|${c.closureStop({ ...inf, rounds: 2 }, { rounds: 2, elapsedS: 0, usd: 0, tokens: 0 })}`,
   c.CLOSURE_ROUNDS_BUILT && c.verifiedReceiptBlock({ LOKI_VERIFIED: "1" }).verified_mode.rounds.length === 1 && c.verifiedReceiptBlock({}).verified_mode === undefined,
   m.includes("if (todo[0] === \"seal\" && CLOSURE_ROUNDS_BUILT && (verifiedOn() || !judgeOff()) && !jumped && !capHit && !fatal") && m.includes("if (\"failed\" in ev) { sealKept = null; return false; }"),
-  f.includes("if (defaultBudgetsOn() && !replan && !closure && priorRound >= MAX_FIX_ROUNDS") && f.includes("round >= 2 && !closure && !signal.aborted") && m.includes("if (legacy.blocked !== null)") && brief.includes("1. no fail-then-pass test\n   w1") && brief.trimEnd().endsWith(FINISH_LINE.trimEnd()),
-  ((c) => c.includes("\"revert\", \"--no-edit\", head1]") && c.includes("[\"reset\", \"-q\", \"--soft\", head0]") && !c.includes("flatGoOn") && c.includes("if (!moved || !read) break;"))(m.slice(m.indexOf("const closeOpenItems"), m.indexOf("if (judged.size)")))].join(","));' 2>&1)"
+  f.includes("if (defaultBudgetsOn() && !stepBack && !movedUp && !closure && priorRound >= MAX_FIX_ROUNDS") && f.includes("round >= 2 && !closure && !signal.aborted") && m.includes("if (legacy.blocked !== null)") && brief.includes("1. no fail-then-pass test\n   w1") && brief.trimEnd().endsWith(FINISH_LINE.trimEnd()),
+  ((c) => c.includes("\"revert\", \"--no-edit\", head1]") && c.includes("[\"reset\", \"-q\", \"--soft\", head0]") && !c.includes("flatGoOn") && c.includes("again = await nextStep(\"seal\", { round: roundsRun") && c.includes("if (again.next === \"hold\")"))(m.slice(m.indexOf("const closeOpenItems"), m.indexOf("if (judged.size)")))].join(","));' 2>&1)"
 [ "$CR" = '2,ba|open choice the issue does not decide|1null,false/true/true/false,null|dollar limit ($5.00)|null|round limit (2),true,true,true,true' ] \
     && ok "closure rounds: a round works on class a and b holds only, once each, and not at all while a hold only a person can close is open; a reviewer note is not a hold; it is kept only when the label reaches VERIFIED or fewer holds stay open; bounds stop it only when set, dollars only when priced; the receipt records the rounds; nothing runs with neither --verified nor the judge; a closure session is not cut by the fix-round limit, which applies only with budgets on; the undo is a soft reset with a revert fallback, and with no budgets a flat round that was undone cleanly is followed by another up to noProgressRounds()" \
     || bad "closure rounds gave: $CR"
@@ -3140,4 +3140,12 @@ cdv1="$(cdv | head -1)"; cdv2="$(cdv ./copy-receipt.json | sed -n 's/^verdict: /
 [ "$cdv1" = "run: $(basename "$cda_wt")" ] && [ -n "$cdv2" ] && [ "$cdv2" != UNCHECKED ] && ok "container: loki verify typed in the checkout reads the newest run, and a receipt file by the path typed there" || bad "container, verify: '$cdv1' '$cdv2'"
 cda_n="$(cd "$ROOT/loki-ts" && HOME="$CD/home" CDA="$CD/a" bun -e 'const r = await import("./src/util/repo_record.ts"); console.log(r.allRunDirs(process.env.CDA).map((d) => d.split("/").pop()).join(" "))' 2>&1)"
 [[ " $cda_n " == *" $(basename "$cda_wt") "* ]] && ok "container: an audit archive looks at the runs that worked in worktrees of their own" || bad "container, audit: $cda_n"
+# DEPLOY LOGIN (13.0, ship/credentials.ts): a start with no --deploy still never hands a deploy login to a check command; the check's child sees the plain toolchain names and not VERCEL_TOKEN.
+# Mutation: check_result.ts plainTestEnv without its !isDeployCredential(k) test (the child prints the token and its value).
+dpl="$(cd "$ROOT/loki-ts" && VERCEL_TOKEN=vt-secret-1 NETLIFY_AUTH_TOKEN=nt-secret-2 LOKI_KEEP_PROBE=keepme bun -e '
+const { plainTestEnv } = await import("./src/util/check_result.ts"), cp = await import("node:child_process");
+const e = { ...plainTestEnv(), LOKI_KEEP_PROBE: "keepme" };
+const r = cp.spawnSync("/bin/sh", ["-c", "env"], { env: e, encoding: "utf8" });
+console.log(!/VERCEL_TOKEN|vt-secret-1|NETLIFY_AUTH_TOKEN|nt-secret-2/.test(r.stdout), /LOKI_KEEP_PROBE=keepme/.test(r.stdout), /(^|\n)PATH=/.test(r.stdout));' 2>&1)"
+[ "$dpl" = "true true true" ] && ok "deploy login: a check command started with no --deploy sees no VERCEL_TOKEN or other deploy login, and still gets PATH and the plain test names" || bad "deploy login leaked to a check command or the plain env lost a name: $dpl"
 finish

@@ -1,4 +1,4 @@
-// Settings: one page with tabs (13.5.0). This Hub (#743: version, Restart and Stop; the process ids sit under Details; the providers on this machine; sign out),
+// Settings: one page with tabs. This Hub (#743: version, Restart and Stop; the process ids sit under Details; the providers on this machine; sign out),
 // Runners (the one place that says how to add a runner), People and limits and Access and audit (only with tenancy on and for an admin), What is real today,
 // and Start here (the Get started screen App passes in). Each repository's project knowledge moved to its own page (Repo.tsx, Knowledge tab).
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -34,7 +34,7 @@ export function ServiceFacts({ info }: { info: ServiceInfo }) {
 export function ProvidersTable({ rows }: { rows: ProviderRow[] | null }) {
   return (
     <>
-      <div className="tw"><table><thead><tr><th>Provider</th><th>Installed</th><th>API key</th><th>Planning</th><th>Development</th><th>Fast</th></tr></thead>
+      <div className="tw anyw"><table><thead><tr><th>Provider</th><th>Installed</th><th>API key</th><th>Planning</th><th>Development</th><th>Fast</th></tr></thead>
         <tbody>{rows === null ? <tr><td colSpan={6} className="load-cell"><Loading what="Asking each provider on this machine" rows={2} /></td></tr>
           : rows.map((p) => <tr key={p.id}><td>{p.id}</td><td>{p.in_image ? `in the sandbox image${p.version ? ` (${p.version})` : ""}` : p.installed ? (p.version ?? "yes") : "no"}</td><td>{p.auth_present ? "set" : "not set"}</td><td>{p.tiers.planning ?? ""}</td><td>{p.tiers.development ?? ""}</td><td>{p.tiers.fast ?? ""}</td></tr>)}</tbody></table></div>
       <p className="note">A provider signed in through its own login needs no API key here. This page cannot see such a login.</p>

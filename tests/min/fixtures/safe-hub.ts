@@ -89,6 +89,20 @@ try {
   say((await needsHave()) !== null, "a second pause is a hold again");
   put("run.resumed", {});
   say((await needsHave()) === null, "the hold leaves after run.resumed");
+  put("watch.paused", { session_id: "it2", agent_id: `${RUN}/it2`, why: "Once more", counts, decided_by: "model" });
+  sqlite.query("update runs set ended_at = ? where source_id = ? and run_id = ?").run("2026-12-21T11:00:00.000Z", SRC, RUN);
+  say((await needsHave()) === null, "a paused run whose process is gone is not offered to go on");
+  // the four lines never say more than the record shows: an unsigned success is not a success, and an edited record is never one to merge
+  put("receipt.sealed", { verdict: "VERIFIED", not_proven: [] });
+  put("run.completed", { verdict: "VERIFIED", not_proven: [] });
+  rebuildRun(db, SRC, RUN);
+  const { resultLines } = await import(join(CP, "server/result_lines.ts"));
+  const read = (tampered: number, attested: number, signed: number): { label: string; can_rerun: boolean } | null => {
+    sqlite.query("update runs set tampered = ?, attested = ?, sig_checked = ? where source_id = ? and run_id = ?").run(tampered, attested, signed, SRC, RUN);
+    return resultLines(db, SRC, RUN);
+  };
+  const said = [read(0, 1, 1), read(0, 1, 0), read(0, 0, 0), read(1, 0, 0)];
+  say(said[0]?.label === "VERIFIED" && said[1]?.label === "VERIFIED (signature not checked)" && said[2]?.label === "UNVERIFIED" && said[3]?.label === "TAMPERED" && said[2]?.can_rerun === false && said[3]?.can_rerun === false, "the four lines carry the label the record supports", JSON.stringify(said));
   // with organisations on, an agent's credential names none: its own run answers, no other run and no list does
   const tenant = new Hono();
   tenant.use("/v1/*", apiGuard({ db, token: OWNER, owner: "owner", tenancy: true }));

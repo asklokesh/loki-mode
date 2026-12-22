@@ -406,7 +406,7 @@ export function Checks({ tick, repo }: { tick: number; repo?: string }) {
   // because the open row may be under a closed filter.
   useEffect(() => {
     const on = (e: KeyboardEvent): void => {
-      if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open], .app.nav-open")) return; // a dialog or the menu drawer is in front
+      if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open]")) return; // a dialog or the menu drawer is in front
       const step = { j: 1, k: -1 }[e.key];
       if (step) {
         const links = [...document.querySelectorAll<HTMLAnchorElement>(".list a.row")], i = links.findIndex((a) => a.getAttribute("aria-current") === "true");

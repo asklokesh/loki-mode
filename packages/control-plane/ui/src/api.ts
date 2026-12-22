@@ -644,7 +644,7 @@ export async function doAction(a: NeedAction, asked: Record<string, string>): Pr
 // ---- What waits on the person who is signed in (server routes/needs.ts, #959). ----
 export type NeedKind = "question" | "approval" | "hold";
 export interface Need {
-  id: string; kind: NeedKind; title: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
+  id: string; kind: NeedKind; title: string; about?: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
   question: QuestionCard | null; items: { id: string; plain: string; file: string | null }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
   lines?: ResultLines | null; actions?: NeedAction[]; odd?: Odd | null;
 }

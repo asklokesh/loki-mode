@@ -15,6 +15,7 @@ export const TABLE: Record<string, { module: string; fn: string }> = { // export
   // Hidden subcommands spawned by the supervisor.
   worker: { module: "worker.ts", fn: "main" },
   session: { module: "session.ts", fn: "main" },
+  "box-session": { module: "../runner/box/session_box.ts", fn: "boxSessionMain" },
   "deep-worker": { module: "stages/deep.ts", fn: "deepWorker" },
   "deep-post": { module: "stages/deep.ts", fn: "deepPost" },
 };

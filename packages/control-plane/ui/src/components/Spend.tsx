@@ -42,7 +42,7 @@ export function SpendView({ work: w, err, runs, prs, onMore, bar = null }: { wor
             : (
               <>
                 <div className="tw"><table>
-                  <thead><tr><th>Work</th><th>Result now</th><th className="num">Attempts</th><th className="num">Spent</th><th className="num">Last attempt</th></tr></thead>
+                  <thead><tr><th>Work</th><th>Result now</th><th className="num">Attempts</th><th className="num">Spent</th><th className="num">Last attempt cost</th></tr></thead>
                   <tbody>{w.work.map((w) => (
                     <tr key={w.id}>
                       <td><a className="lnk" href={workHref(w)}>{workTitle(w)}</a>{w.issue_ref || w.origin_repo ? <div className="sub">{w.issue_ref ?? w.origin_repo}</div> : null}</td>

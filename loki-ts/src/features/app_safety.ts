@@ -219,15 +219,15 @@ async function openRoutes(o: SafetyOptions): Promise<Part> {
 }
 
 // ---- 3. row level security off on the database ----
-function postgresApp(dir: string): boolean {
+function postgresApp(dir: string, envDirs: readonly string[] = [dir]): boolean {
   if (existsSync(join(dir, "supabase"))) return true;
   const pkg = read(dir, "package.json"), py = read(dir, "requirements.txt") + read(dir, "pyproject.toml");
   if (/"(pg|postgres|@supabase\/supabase-js|@neondatabase\/serverless)"/.test(pkg) || /psycopg|asyncpg|supabase/i.test(py)) return true;
   if (walk(dir, (r) => /(^|\/)schema\.prisma$/.test(r)).some((r) => /provider\s*=\s*"postgresql"/.test(read(dir, r)))) return true;
-  return walk(dir, (r) => /(^|\/)\.env[\w.-]*$/.test(r)).some((r) => /postgres(ql)?:\/\//i.test(read(dir, r)));
+  return envDirs.some((d) => walk(d, (r) => /(^|\/)\.env[\w.-]*$/.test(r)).some((r) => /postgres(ql)?:\/\//i.test(read(d, r)))); // the person's own folder holds environment files the clean checkout has not (envRoots)
 }
 function rlsOff(o: SafetyOptions): Part {
-  if (!postgresApp(o.dir)) return { findings: [], note: "no Postgres database found in this app", ran: true };
+  if (!postgresApp(o.dir, envRoots(o))) return { findings: [], note: "no Postgres database found in this app", ran: true };
   const files = walk(o.dir, (r) => r.endsWith(".sql")), created = new Map<string, string>(), enabled = new Set<string>();
   const nameOf = (raw: string): string => { const name = raw.replace(/"/g, "").toLowerCase(); return name.includes(".") ? name : `public.${name}`; };
   for (const f of files) {

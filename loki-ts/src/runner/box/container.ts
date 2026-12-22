@@ -46,7 +46,9 @@ const parseLabels = (s: unknown): Record<string, string> => {
 const isolationOf = (runtime: string | undefined): Isolation => (runtime && /runsc|gvisor/i.test(runtime) ? "user-space-kernel" : runtime && /kata/i.test(runtime) ? "microvm" : "container");
 const stateOf = (s: string): Box["state"] => (s === "running" ? "running" : s === "created" || s === "restarting" ? "starting" : "stopped");
 
-export function containerDriver(o: { install: string; stateDir: string; exec?: Exec; bin?: string; runtime?: string; jobDir?: string }): BoxDriver {
+/** What the shared hardening list adds to a box: the seccomp profile, and the process and swap limits when they are tighter than the driver's own. */
+export interface BoxLimits { seccomp?: string; pids?: number; swap?: string }
+export function containerDriver(o: { install: string; stateDir: string; exec?: Exec; bin?: string; runtime?: string; jobDir?: string; limits?: BoxLimits }): BoxDriver {
   const exec = o.exec ?? spawnExec, bin = o.bin ?? "docker", jobDir = o.jobDir ?? JOB_DIR, stateDir = resolve(o.stateDir);
   const ctlOf = (id: string): string => join(stateDir, "boxes", id, "ctl");
   const call = (args: string[], x?: { stdin?: Uint8Array; env?: NodeJS.ProcessEnv }) => exec([bin, ...args], { ...(x?.stdin ? { stdin: x.stdin } : {}), ...(x?.env ? { env: x.env } : {}), timeoutMs: 120_000 });
@@ -111,7 +113,7 @@ export function containerDriver(o: { install: string; stateDir: string; exec?: E
       const disk = diskIdFor(id), keyLabel = ["--label", `${BOX_LABEL.key}=${id.slice("loki-box-".length)}`];
       await must(["volume", "create", ...labelArgs(labels, end), ...keyLabel, disk]); // the disk carries the end too, so one a box left behind is found by age
       const network = spec.network && spec.network !== "none" ? spec.network.gate : "none";
-      const argv = ["run", "-d", "--rm", "--init", "--name", id, ...labelArgs(labels, end), ...keyLabel, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512",
+      const argv = ["run", "-d", "--rm", "--init", "--name", id, ...labelArgs(labels, end), ...keyLabel, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", ...(o.limits?.seccomp ? ["--security-opt", o.limits.seccomp] : []), "--pids-limit", String(o.limits?.pids ?? 512), ...(o.limits?.swap ? ["--memory-swap", o.limits.swap] : []),
         "--cpus", String(spec.size.cpu), "--memory", `${spec.size.memory_mb}m`, ...(o.runtime ? ["--runtime", o.runtime] : []), "--network", network,
         "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=1g,mode=1777", "--workdir", "/work",
         "--mount", `type=bind,src=${ctlOf(id)},dst=${CTL_DIR},readonly`, "--mount", `type=volume,src=${disk},dst=/work`,
