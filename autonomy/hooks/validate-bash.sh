@@ -980,6 +980,8 @@ if credential:
     print("LOKI_HOST_GUARD: refusing a command that names " + credential + ": a Loki session never reads the receipt signing key, the Hub token or the user's credential stores.")
 elif reason == STASH_REASON:
     print("LOKI_STASH_GUARD: git stash is refused in a Loki session: a session that is stopped between the stash and the pop leaves its whole change outside the work tree, and the run then delivers nothing. To see the code without your change use git diff, git show HEAD:<file>, or a temporary copy of the file under $TMPDIR.")
+elif reason == "host process control":
+    print("LOKI_HOST_GUARD: refusing host process control. Nothing in this command ran. Run its other steps again without the kill.")
 elif reason:
     print("LOKI_HOST_GUARD: refusing " + reason + ". Use the platform sandbox and lifecycle APIs instead.")
 PY
