@@ -420,7 +420,7 @@ loki verify --url https://todo.example.com
 
 - `loki start` runs first. Only a start that exits 0 reaches the deploy; a non-zero start prints `not deploying` and returns its own code. The exception is
   `--destination preview`: a build that ended FAILED, at a cap, stalled or NOT PROVEN gets a preview that says it is unproven, and the start still returns its own code.
-- Each deploy target needs your yes once (`loki policy approve deploy:vercel-preview`); Loki asks for it on a terminal. The rule for previews is in `docs/DEPLOY-PLAN.md`.
+- Each deploy target needs your yes once (`loki policy approve deploy:web-preview`); Loki asks for it on a terminal. The rule for previews is in `docs/DEPLOY-PLAN.md`.
 - `--deploy` runs `loki deploy --execute` with `--destination`, `--canary`, `--env-file`, `--domain`, `--health-url`, `--health-match` and `--auto-rollback` passed through. The deploy still refuses without a VERIFIED receipt for this exact HEAD.
 - The deploy is its own step in TypeScript (`loki-ts/src/ship`). It starts after the build and every check session has ended. Provider logins in the environment (`VERCEL_TOKEN`, `FLY_API_TOKEN`, `NETLIFY_AUTH_TOKEN`, `CLOUDFLARE_API_TOKEN`, `WRANGLER_*` tokens and the like) are taken out of the environment before the build starts, so no model session and no check command of the run can read them, and they come back only in the environment of the provider command the deploy step starts. They are not written to any record. Loki does not mint a short-lived token for the provider; if you want one, set it for the one command (`FLY_API_TOKEN=$(fly tokens create deploy -x 1h) loki start ... --deploy`).
 - `--workspace` and `--deploy` can be combined: see `docs/WORKSPACES.md`.
@@ -464,7 +464,7 @@ Everything is in `.loki/policies.json`, under `production`. A target or an envir
         "pipeline": { "workflow": "deploy.yml" },
         "url": { "preview": "https://preview.example.com", "staging": "https://staging.example.com", "production": "https://www.example.com" },
         "health_path": "/health",
-        "database": { "provider": "neon", "project": "PROJECT", "database": "shop", "role": "shop_owner" },
+        "database": { "provider": "postgres" },
         "read_only_checks": ["checks/orders.sh"],
         "errors": { "url": "https://monitor.example.com/api/errors", "field": "data.count", "window_s": 300, "max_new": 0 }
       }
@@ -517,6 +517,19 @@ on:
 
 A run that fails, or that cannot be found, is never read as deployed.
 
+### Where it deploys and which database
+
+The default deploy target is Kubernetes and the default database is Postgres, both of which run anywhere. Everything else is an adapter beside them, chosen by `provider` on the target and on its database. No price or plan is part of Loki.
+
+| `provider` of a target | What it does |
+|---|---|
+| `kubernetes` | Sets the image of one deployment to the commit's image and waits for the rollout with `kubectl`; a rollback sets the image of the earlier commit. Needs a `kubernetes` block: `namespace`, `deployment`, `image` (with `{commit}` in it) and optionally `container`, `context`, `rollout_s`. A kubeconfig is a secret of step `deploy`. |
+| `pipeline` | Starts a workflow of your own pipeline and watches it. |
+| `cli` | Runs your host's own command line tool in this folder (below). |
+| `rehearsal` | The stand-in: nothing leaves this machine. `rehearsal/faults.json` in the repository record (`fail`, `slow_ms`, `forget`) makes it fail, wait and lose what it kept. |
+
+A target that names a database and no database provider gets `postgres`. Postgres is reached through the secret `POSTGRES_ADMIN_URL` of step `migrations`; the database of an environment, its snapshots and its copies are made with `CREATE DATABASE ... TEMPLATE`. The other database providers are `neon` (hosted) and `rehearsal`. A new provider joins by implementing the two contracts in `loki-ts/src/ship/providers.ts`, is listed in `loki-ts/src/ship/adapters/index.ts`, and is judged by `deployConformance` and `databaseConformance`.
+
 ### Your host's own tool
 
 With `"provider": "cli"`, `loki deploy to staging --target web` runs the tool of your host (Vercel, Fly.io, Netlify or Cloudflare) in this folder, and
@@ -541,7 +554,7 @@ loki deploy secrets list --target web --environment production
 loki deploy secrets run --target web --environment preview -- npm test     # tests that need a service
 ```
 
-A production secret must have an end, at most 24 hours away, and is never given to tests. `PIPELINE_TOKEN` starts your pipeline, `NEON_API_KEY` manages
+A production secret must have an end, at most 24 hours away, and is never given to tests. `PIPELINE_TOKEN` starts your pipeline, `POSTGRES_ADMIN_URL` (step `migrations`) or, with the hosted provider, `NEON_API_KEY` manages
 the database, `MONITOR_TOKEN` (step `checks`) reads your error count. Your own `gh` sign-in is not used.
 
 The values are safe from a session that keeps to its rules and from the records. A program that runs as you, outside a container, could still read what

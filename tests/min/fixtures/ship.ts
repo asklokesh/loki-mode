@@ -26,6 +26,7 @@ const mig = await import(src("ship/migrations.ts"));
 const prov = await import(src("ship/providers.ts"));
 const after = await import(src("ship/after_deploy.ts"));
 const db = await import(src("ship/database.ts"));
+const neonAdapter = await import(src("ship/adapters/neon.ts"));
 const merge = await import(src("ship/merge_policy.ts"));
 const ship = await import(src("ship/after_ship.ts"));
 const { runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
@@ -993,7 +994,7 @@ await leg("B3 the adopted provider is asked with the calls its reference documen
     },
   });
   const p = { recordDir: T, target: { ...target(), database: { provider: "neon", project: "prj", database: "shop", role: "owner" } }, environment: "staging", secrets: { NEON_API_KEY: "k" } };
-  const provider = db.neonDatabase(`http://127.0.0.1:${neon.port}`);
+  const provider = neonAdapter.neonDatabase(`http://127.0.0.1:${neon.port}`);
   eq(await provider.create(p), { id: "br-1", secrets: { DATABASE_URL: "postgresql://u:p@host/db" } }, "create");
   await provider.restore(p, "br-1", "br-0");
   await provider.drop(p, "br-2");

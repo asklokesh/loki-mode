@@ -7,7 +7,7 @@ import { join, sep } from "node:path";
 import { and, asc, eq, gt } from "drizzle-orm";
 import type { Context } from "hono";
 import { events, localRepos, runs } from "../../db/schema.ts";
-import { listPreviews } from "../../../../../loki-ts/src/ship/preview.ts";
+import { listPreviews } from "../../../../../loki-ts/src/ship/adapters/hosted_preview.ts";
 import type { RouteCtx } from "./index.ts";
 
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024;

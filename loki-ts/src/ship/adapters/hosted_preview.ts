@@ -1,5 +1,5 @@
 // A live preview (#913, #915): `loki deploy --execute --destination preview`, and the step `loki start "<brief>" --deploy --destination preview` ends in.
-// One host (Vercel, docs/DEPLOY-PLAN.md) and one Postgres provider (Neon). Each preview gets a new, empty database of its own, made with the preview and
+// The hosted preview adapter: one hosted host and one hosted Postgres provider, beside the open defaults (docs/DEPLOY-PLAN.md). Each preview gets a new, empty database of its own, made with the preview and
 // removed with it. A preview may be made of any committed build that starts, proven or not, because the build is checked against it; one of a build that has
 // not earned VERIFIED says so on its link page, in its statement and in the Hub. Before anything is published the app is started from the commit and the safety
 // list (features/app_safety.ts) is run on it: any finding a named person did not accept stops the preview. Once it is live, the lines of the run's app proof are run again on the link. It is never production: no custom domain, no data moved, no rollback of data.
@@ -12,22 +12,23 @@ import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { readEvents } from "../engine10/events.ts";
-import { type AppProof, proofOfRun, rerunLive } from "../features/app_proof.ts";
-import { openFindings, safetyCheck, safetyText, safetyWords, type SafetyResult } from "../features/app_safety.ts";
-import { signatureHolds } from "../integrations/delivery.ts";
-import { pubFor, signDeployRecord } from "../util/receipt_signer.ts";
-import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
-import { safeGitSpawn } from "../util/safe_git.ts";
-import { changeOf } from "./change.ts";
-import { providerEnv } from "./credentials.ts";
-import { askTargetYes, authorizingReceipt, bindingReceipts, deploysDir, noYes, policyRefusal, targetOf, targetYes, treeDirty } from "./gate.ts";
-import { holdsOf, holdWords } from "./holds.ts";
-import { asAccepted } from "./ledger.ts";
-import { commandOnPath, detectType, optionsForType, provenanceRoot } from "./providers.ts";
-import { GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, RED, recordOnChange, writeDeployRecord, writeProvenance, YELLOW, type PreviewFacts } from "./record.ts";
-import { maskValues } from "./secrets.ts";
-import type { DeployOpts, ForTarget } from "./deploy.ts";
+import { readEvents } from "../../engine10/events.ts";
+import { type AppProof, proofOfRun, rerunLive } from "../../features/app_proof.ts";
+import { openFindings, safetyCheck, safetyText, safetyWords, type SafetyResult } from "../../features/app_safety.ts";
+import { signatureHolds } from "../../integrations/delivery.ts";
+import { pubFor, signDeployRecord } from "../../util/receipt_signer.ts";
+import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../../util/redact.ts";
+import { safeGitSpawn } from "../../util/safe_git.ts";
+import { changeOf } from "../change.ts";
+import { providerEnv } from "../credentials.ts";
+import { askTargetYes, authorizingReceipt, bindingReceipts, deploysDir, noYes, policyRefusal, targetOf, targetYes, treeDirty } from "../gate.ts";
+import { holdsOf, holdWords } from "../holds.ts";
+import { asAccepted } from "../ledger.ts";
+import { commandOnPath, detectType, provenanceRoot } from "../providers.ts";
+import { optionsForType } from "./host_cli.ts";
+import { GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, RED, recordOnChange, writeDeployRecord, writeProvenance, YELLOW, type PreviewFacts } from "../record.ts";
+import { maskValues } from "../secrets.ts";
+import type { DeployOpts, ForTarget } from "../deploy.ts";
 
 export const PREVIEW_SCHEMA = "loki.preview/1";
 export const LABEL_PROVEN = "preview of a VERIFIED build";
@@ -185,7 +186,7 @@ const COMPOSED = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "c
  *  the person's folder are read too, and are not given to the app. An app proof of this same build whose list found nothing is that reading already. */
 async function safetyBefore(dir: string, head: string, proof: AppProof | null, database: string): Promise<SafetyResult> {
   if (proof?.safety?.ok && proof.safety.findings.length === 0 && !database) return proof.safety;
-  const { startFresh } = await import("../commands/app_proof.ts");
+  const { startFresh } = await import("../../commands/app_proof.ts");
   const work = mkdtempSync(join(realpathSync(tmpdir()), "loki-safety-"));
   try {
     const port = git(dir, ["ls-tree", "--name-only", head, "--", ...COMPOSED]) !== "" ? null : await freePort(); // a container publishes the port its own file names
