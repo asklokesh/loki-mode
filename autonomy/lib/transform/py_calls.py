@@ -8,6 +8,10 @@ It runs unmodified on CPython 2.7 and 3.x.
 
   py_calls.py --root DIR --cases IN --out OUT [--files a.py,b.py]
   py_calls.py --root DIR --check IN      compares with the recorded results; exits 1 and names what differs
+  py_calls.py --root DIR --check IN --program FILE --runner NAME --switch VAR --new FILE
+                                         the same for a program: runs FILE with VAR=new, once for each recorded run in IN
+                                         (the lines with no entry), and compares exit code, standard output and files.
+                                         Exits 1 when FILE (the switch) or the new program is missing or cannot be executed.
 
 IN has one JSON object per line: {"case": id, "entry": "path/file.py:function", "args": [tagged],
 "kwargs": {name: tagged}}. OUT starts with one header line {"runtime", "branches", "took"} and then
@@ -44,8 +48,10 @@ import os
 import select
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 from decimal import Decimal
 
@@ -474,8 +480,85 @@ def differences(root, cases_file):
     return out
 
 
+def plain_text(data):
+    """Bytes as text when they are UTF-8, else tagged as bytes (the paths are made the same by the caller, not here)."""
+    try:
+        return {"t": "text", "v": data.decode("utf-8")}
+    except UnicodeDecodeError:
+        return {"t": "bytes", "v": base64.b64encode(data).decode("ascii")}
+
+
+def run_program(root, runner, program, case, switch):
+    """One recorded run of a program: its exit code, standard output and every file in its folder, or the reason it has none."""
+    folder = os.path.realpath(tempfile.mkdtemp(prefix="loki-run-"))
+    try:
+        for rel, body in sorted(case.get("files", {}).items()):
+            path = os.path.realpath(os.path.join(folder, rel))
+            if not path.startswith(folder + os.sep):
+                return None, "the input file %s is outside the case's folder" % rel
+            if not os.path.isdir(os.path.dirname(path)):
+                os.makedirs(os.path.dirname(path))
+            with open(path, "wb") as fh:
+                fh.write(body.encode("utf-8"))
+        env = dict(os.environ, TZ="UTC", LANG="C.UTF-8", LC_ALL="C.UTF-8", PYTHONHASHSEED="0", PYTHONDONTWRITEBYTECODE="1")
+        env[switch] = "new"
+        argv = [sys.executable if runner == "python" else runner, os.path.join(root, program)] + [a.encode("utf-8") if PY2 else a for a in case.get("args", [])]
+        try:
+            proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=os.setsid)
+        except OSError as exc:
+            return None, "%s: %s" % (runner, exc)
+        late = []
+        timer = threading.Timer(CASE_SECONDS, lambda: (late.append(1), os.killpg(proc.pid, signal.SIGKILL)))  # its children too: they hold its output open
+        timer.start()
+        try:
+            out, _err = proc.communicate((case.get("stdin") or "").encode("utf-8"))
+        finally:
+            timer.cancel()
+        if late:
+            return None, "no result after %d seconds" % CASE_SECONDS
+        if proc.returncode < 0:
+            return None, "the program was stopped by signal %d" % -proc.returncode
+        files = {}
+        for base, _dirs, names in os.walk(folder):
+            for name in names:
+                full = os.path.join(base, name)
+                if not os.path.isfile(full):
+                    continue  # a link to nothing or a pipe: not compared, as in replay.ts
+                with open(full, "rb") as fh:
+                    files[os.path.relpath(full, folder).replace(os.sep, "/")] = plain_text(fh.read())
+        got = canon({"exit": proc.returncode, "stdout": plain_text(out), "files": files})
+        return json.loads(got.replace(canon(root)[1:-1], "{tree}").replace(canon(folder)[1:-1], "{cwd}")), None  # the paths as JSON writes them
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def program_differences(root, cases_file, runner, program, switch, new):
+    """The recorded runs of a program whose result is another one with the new program, for the tests a command slice leaves in the repository.
+    The switch is always set to the new side, and a missing or not executable new program is a difference: the old program never stands in for it."""
+    root = os.path.realpath(root)
+    for rel in (program, new):
+        path = os.path.join(root, rel)
+        if not os.path.isfile(path):
+            return ["%s is missing" % rel]
+        if rel == new and not os.access(path, os.X_OK):
+            return ["%s cannot be executed" % rel]
+    with open(cases_file) as fh:
+        cases = [case for case in (json.loads(line) for line in fh if line.strip()) if not case.get("entry")]
+    out = []
+    for case in cases:
+        got, error = run_program(root, runner, program, case, switch)
+        shape = by_content if case.get("python2") else (lambda v: v)
+        if got is None or canon(shape(got)) != canon(shape(case["want"])):
+            out.append("%s with %s gave %s, the old program gave %s" % (program, canon(case.get("args", [])), error or canon(got), canon(case["want"])))
+    return out
+
+
 def main(argv):
     opts = dict(zip(argv[0::2], argv[1::2]))
+    if "--check" in opts and "--program" in opts:
+        found = program_differences(opts["--root"], opts["--check"], opts["--runner"], opts["--program"], opts["--switch"], opts["--new"])
+        print("\n".join(found))
+        return 1 if found else 0
     if "--check" in opts:
         found = differences(opts["--root"], opts["--check"])
         print("\n".join(found))
