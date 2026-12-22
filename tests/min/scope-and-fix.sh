@@ -4878,7 +4878,7 @@ console.log([[0, 1, 2].map((i) => at.attemptModel(i, "sess", e)).join(","), at.a
   at.attemptsReviewModel({}), at.attemptsReviewModel({ LOKI_E10_SELECT_REVIEW_MODEL: "opus" }), at.attemptsReviewModel({ LOKI_E10_ATTEMPTS_REVIEW_MODEL: "opus" }), at.attemptsReviewModel({ LOKI_E10_SELECT_REVIEW_MODEL: "sonnet", LOKI_E10_ATTEMPTS_REVIEW_MODEL: "opus" }),
   at.attemptsReceiptLines(r, 2, ["claude-haiku-5-5", "claude-sonnet-5-5"])[1], at.attemptsReceiptLines(r, 2)[1]].join(" | "));' 2>&1)"
 [ "$CAS" = "claude-haiku-5-5,claude-sonnet-5-6,claude-sonnet-5-6 | sess | 0 | claude-sonnet-5-5 | claude-opus-5-5 | claude-opus-5-5 | claude-sonnet-5-5 | attempt 2 (x1) on claude-sonnet-5-5: verify green, 0 NOT PROVEN, 4 changed lines | attempt 2 (x1): verify green, 0 NOT PROVEN, 4 changed lines" ] && ok "cascade: LOKI_E10_ATTEMPT_MODELS gives attempt i its entry (the last reused past the list, aliases resolved), unset keeps the session model; the tie reviewer defaults to Sonnet, LOKI_E10_SELECT_REVIEW_MODEL=opus picks Opus and wins over the older name; the receipt names the model only with the list set" || bad "cascade gave: $CAS"
-grep -qF 'firstAttemptModel = attemptsK(devPin ?? ctx.model) > 0 && (!devPin || attemptsNamed) ? attemptModels()[0] : undefined' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -qF 'model: downgrade.to } : firstAttemptModel ? { model: firstAttemptModel,' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q '(attemptModel(i, deps.model) ? { model: attemptModel(i, deps.model) } : {})' "$ROOT/loki-ts/src/features/attempts.ts" && ok "cascade wiring: the first attempt's implement session runs on entry 1 when attempts are on, each extra attempt on its own entry" || bad "cascade wiring missing in implement.ts or attempts.ts"
+grep -qF 'firstAttemptModel = attemptsK(startModel) > 0 && (!devPin || attemptsNamed) ? attemptModels()[0] : undefined' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -qF '...(firstAttemptModel ? { model: firstAttemptModel,' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q '(attemptModel(i, deps.model) ? { model: attemptModel(i, deps.model) } : {})' "$ROOT/loki-ts/src/features/attempts.ts" && ok "cascade wiring: the first attempt's implement session runs on entry 1 when attempts are on, each extra attempt on its own entry" || bad "cascade wiring missing in implement.ts or attempts.ts"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -5966,7 +5966,7 @@ res("buildFixBrief carries the hints when given and is unchanged when not", fb.i
 const rb = buildFixResumeBrief([], null, null, 0, [], h), rb0 = buildFixResumeBrief([], null, null, 0, []);
 res("buildFixResumeBrief carries the hints when given and is unchanged when not", rb.includes(h) && !rb0.includes(h) && rb.replace(`${h}\n\n`, "") === rb0);
 const cr = readFileSync(root + "/loki-ts/src/util/conflict_resume.ts", "utf8"), fx = readFileSync(root + "/loki-ts/src/engine10/stages/fix.ts", "utf8");
-res("wiring: resumeForCoverage appends siteHints to the coverage brief (claim or plain) and fix.ts passes siteHints to both briefs", /const hints = siteHints\(ctx\), base = claims \? COVERAGE_CLAIM_BRIEF : COVERAGE_BRIEF, r = await resumeWith\(ctx, capped, firstSession, hints \? `\$\{base\}/.test(cr) && /const hints = siteHints\(ctx\);/.test(fx) && /holdoutFailed, hintsPlus\)/.test(fx) && /\), hintsPlus\)\); \/\/ one session/.test(fx) && /const hintsPlus = \[hints, /.test(fx));
+res("wiring: resumeForCoverage appends siteHints to the coverage brief (claim or plain) and fix.ts passes siteHints to both briefs", /const hints = siteHints\(ctx\), base = claims \? COVERAGE_CLAIM_BRIEF : COVERAGE_BRIEF, r = await resumeWith\(ctx, capped, firstSession, hints \? `\$\{base\}/.test(cr) && /const hints = siteHints\(ctx\);/.test(fx) && /withheld, hintsPlus\)/.test(fx) && /\), hintsPlus\)\); \/\/ one session/.test(fx) && /const hintsPlus = \[hints, /.test(fx));
 const im = readFileSync(root + "/loki-ts/src/engine10/stages/implement.ts", "utf8");
 res("wiring: the plan-skipped implement brief adds coverageFoldLines right after FOLD_PLAN_INSTRUCTION, and fold mode runs only the claim check on the implement session (no -c turn)", /\.\.\.\(plan \? \[\] : \[FOLD_PLAN_INSTRUCTION, \.\.\.coverageFoldLines\(\)\]\)/.test(im) && /else if \(coverageMode\(\) === "fold" && !plan\) \{/.test(im) && /const r = await reaskFoldedClaims\(ctx, /.test(im) && /if \(coverageResumeEnabled\(\) && !plan\)/.test(im));
 const inF1 = readFileSync(root + "/loki-ts/src/engine10/stages/intake.ts", "utf8");
@@ -7140,7 +7140,7 @@ grep -q '^EXIT 0$' <<< "$out" || bad "L5 scope unit script crashed or exited non
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = 31 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 31"
+[ "$(grep -c '^OK ' <<< "$out")" = 35 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 35" # 31 plus the four line check votes legs of #934
 # L5 end
 
 # ---- LANE 1 legs (12.0.0) begin ----
