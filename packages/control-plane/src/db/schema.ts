@@ -756,3 +756,75 @@ export const connections = sqliteTable("connections", {
   removedBy: text("removed_by"),
   updatedAt: text("updated_at").notNull(),
 });
+
+// Lines (routes/lines.ts): a line file read from a repository, and each time it fired. One firing per line and due time.
+export const lines = sqliteTable("lines", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id"),
+  repo: text("repo").notNull(),
+  name: text("name").notNull(),
+  file: text("file").notNull(),
+  spec: text("spec").notNull(),
+  specSha256: text("spec_sha256").notNull(),
+  off: integer("off").notNull().default(0),
+  offBy: text("off_by"),
+  offAt: text("off_at"),
+  movedFrom: text("moved_from"),
+  firstReadAt: text("first_read_at").notNull(),
+  readAt: text("read_at").notNull(),
+}, (t) => [uniqueIndex("lines_repo_name").on(t.repo, t.name)]);
+
+export const lineFirings = sqliteTable("line_firings", {
+  id: text("id").primaryKey(),
+  lineId: text("line_id").notNull(),
+  orgId: text("org_id"),
+  dueAt: text("due_at").notNull(),
+  firedAt: text("fired_at"),
+  cause: text("cause").notNull(),
+  by: text("by"),
+  late: integer("late").notNull().default(0),
+  state: text("state").notNull(),
+  note: text("note"),
+  itemId: text("item_id"),
+  traceId: text("trace_id"),
+  sourceId: text("source_id"),
+  runId: text("run_id"),
+}, (t) => [uniqueIndex("line_firings_once").on(t.lineId, t.dueAt)]);
+
+// A person's choice of channels for notices (routes/connections.ts); [] in channels = tell me nowhere.
+export const noticeChoices = sqliteTable("notice_choices", {
+  orgId: text("org_id").notNull().default(""),
+  person: text("person").notNull(),
+  channels: text("channels").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.person] })]);
+
+// Every try to tell a person about a question: one row per question, person and channel.
+export const noticeRecord = sqliteTable("notice_record", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orgId: text("org_id"),
+  questionKey: text("question_key").notNull(),
+  person: text("person").notNull(),
+  channel: text("channel").notNull(),
+  outcome: text("outcome").notNull(),
+  note: text("note"),
+  standIn: integer("stand_in").notNull().default(0),
+  at: text("at").notNull(),
+  sourceId: text("source_id"),
+  runId: text("run_id"),
+  traceId: text("trace_id"),
+}, (t) => [uniqueIndex("notice_record_once").on(t.questionKey, t.person, t.channel)]);
+
+// A person's say that Loki read a change wrongly (server/risk_reading.ts). It changes no label and no run.
+export const riskCalls = sqliteTable("risk_calls", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orgId: text("org_id"),
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  kind: text("kind").notNull(),
+  tier: text("tier").notNull(),
+  said: text("said").notNull(),
+  note: text("note"),
+  actor: text("actor").notNull(),
+  at: text("at").notNull(),
+}, (t) => [uniqueIndex("risk_calls_once").on(t.sourceId, t.runId, t.actor)]);
