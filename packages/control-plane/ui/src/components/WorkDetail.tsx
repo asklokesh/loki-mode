@@ -3,7 +3,7 @@
 // (lib/model.ts tabOf). Everything drawn comes from the run detail, its events and stream, its checks, its result lines and the piece of work; a route an older
 // server does not serve leaves its part out.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ackWork, continueRun, deleteRun, doAction, get, getDecisions, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { applyUndo, planUndo } from "../lib/ship";
@@ -21,7 +21,7 @@ import { RunCost } from "./RunCost";
 import { RepoDoor } from "./AppDoor";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 import { Button, ConfirmDialog, Fold, MenuButton, PageHead, TextArea, Tabs, vars, type MenuItem, type TabItem } from "./Controls";
-import { Empty, ErrorNote, FactList, Loading, Money, Note, Proof, Time, durText, type ProofLabel as ProofWord, type WorkState } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Proof, Time, durText, type ProofLabel as ProofWord, type WorkState } from "./Status";
 import { ListRow, ListRows, DataTable, type Column } from "./Table";
 import { ChangeView, LogView, StageLine, TraceTimeline, type ChangeFile, type DiffLine, type LogGroup, type Step, type StepState } from "./Run";
 import { Icon, type IconId } from "./Icon";
@@ -133,7 +133,7 @@ export function WorkDetail({ row, source, run, section, tick, onGone, workView =
   if (!r) return <div className="lk-pad" data-testid="detail-wait">{err && !fresh ? <ErrorNote what={err} who="The Hub admin can look at the run." /> : <Loading what={fresh ? "Loki has just started this. Its first steps show here in a moment." : "Reading this work"} />}</div>;
   const base = workView ? (s: RunSection): string => href.work(workView.work.change_id ?? workView.work.id, s) : undefined;
   return <RunPage r={r} d={d} err={err} section={section} onGone={onGone} events={events} eventsCut={eventsCut} previews={previews} checks={checks} work={work} checking={workView?.checking ?? false} decisions={dec}
-    result={result ?? null} resultKnown={result !== undefined} onChanged={() => setAgain((n) => n + 1)} caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
+    shipped={r.pr_url ? <DeliverySteps repo={repoName(r).replace(/^github\.com\//, "")} prUrl={r.pr_url} tick={tick} /> : null} result={result ?? null} resultKnown={result !== undefined} onChanged={() => setAgain((n) => n + 1)} caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
 }
 
 /** The work page (#work/<change_id>): reads the piece of work (GET /v1/work/:id) on every tick and draws its latest attempt in full with WorkDetail,
@@ -272,10 +272,10 @@ const Raw = ({ children }: { children: string }) => <pre className="lk-code lk-p
 /** caps: what this Hub can do (canDo draws a control that cannot succeed as disabled, with the reason). base: tab addresses (the work page keeps
  *  them on #work/<id>). workPage: this is the latest attempt of the work page, so the newer-attempt banner is never drawn and the earlier attempts
  *  and total cost are. onStarted: a start from this page began a run (the work page reads the work again and shows the new attempt in place). */
-export function RunPage({ r, d, err, section, onGone, events = null, eventsCut = false, previews = [], checks = null, work = null, checking = false, decisions = null, result = null, resultKnown = true, onChanged = () => undefined, caps = null, base, workPage = false, onStarted, newer: arrived = false, onSeen }: {
+export function RunPage({ r, d, err, section, onGone, events = null, eventsCut = false, previews = [], checks = null, work = null, checking = false, decisions = null, result = null, resultKnown = true, onChanged = () => undefined, caps = null, base, workPage = false, onStarted, newer: arrived = false, onSeen, shipped = null }: {
   r: RunDetail | RunRow; d: RunDetail | null; err: string | null; section: RunSection; onGone: () => void;
   events?: RunEvent[] | null; eventsCut?: boolean; previews?: readonly Preview[]; checks?: RunChecks | null; work?: WorkItem | null; checking?: boolean; decisions?: RunDecisions | null; result?: Result | null; resultKnown?: boolean; onChanged?: () => void;
-  caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void; newer?: boolean; onSeen?: WorkView["onSeen"];
+  caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void; newer?: boolean; onSeen?: WorkView["onSeen"]; /** what Loki did with this pull request (DeliverySteps) */ shipped?: ReactNode;
 }) {
   const [decAbsent, setDecAbsent] = useState(false);
   const sw = useStartWatch();
@@ -479,6 +479,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     <>
       <Section title={running ? "What it is doing now" : "Result"}>{resultBody}{!running && sentenceCount ? <p className="lk-f2 lk-sm">{sentenceCount}</p> : null}{!running && lines?.left_raw && bareText(lines.left_raw) !== bareText(lines.left) ? <Folded label="Details"><Raw>{lines.left_raw}</Raw></Folded> : null}</Section>
       <Section title="What to do now">{todo}</Section>
+      {shipped}
     </>
   );
 
@@ -569,6 +570,56 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {ask ? <ConfirmDialog title={ask === "stop" ? "Stop this run?" : "Delete this run?"} say={ask === "stop" ? "Stopping ends the run. Usage so far is kept and any work stays on its branch." : "This takes the run and its record off this Hub for good. It cannot be undone."} verb={ask === "stop" ? "Stop this run now" : "Delete for good"} busy={asked.busy} onConfirm={doAsk} onClose={() => setAsk(null)} /> : null}
     </>
   );
+}
+
+/** What the confirm says each undo does. */
+export const UNDO_SAYS: Record<DeliverUndo, string> = {
+  disarm: "Loki takes back its request to merge, so this change is not merged by itself.",
+  revert: "Loki opens a pull request that takes this change out again.",
+  take_back_preview: "Loki puts preview back to what ran before this change.",
+  take_back_staging: "Loki puts staging back to what ran before this change.",
+  take_back_production: "Loki puts production back to what ran before this change.",
+};
+
+/** What Loki did with one pull request, one line a step, pure in its props. Undo shows only where the server says can_undo. */
+export function DeliveryStepsView({ change, busy = false, said = null, onRetry, onUndo }: { change: DeliveryChangeView; busy?: boolean; said?: { t: string; bad: boolean } | null; onRetry: () => void; onUndo: (step: number) => void }) {
+  const [asked, setAsked] = useState<number | null>(null);
+  const cur = change.steps.find((s) => s.n === asked && s.can_undo && s.undo) ?? null;
+  return (
+    <Section title="Delivery">
+      <p>{change.say}</p>
+      {change.steps.length ? <ul className="lk-left" data-testid="delivery-steps">{change.steps.map((s) => (
+        <li key={s.n}>
+          <Icon id={s.ok ? "check" : "half"} tone={s.ok ? "ok" : "warn"} />
+          <span><span className="lk-f3 lk-sm"><Time at={s.at} /> </span>{s.say} <span className="lk-f3 lk-sm">{s.by ?? "Loki"}{s.undone ? ", undone" : ""}</span></span>
+          {s.can_undo && s.undo ? <Button small busy={busy} onClick={() => setAsked(s.n)}>Undo</Button> : <span />}
+        </li>
+      ))}</ul> : <Empty title="No step yet" action={<Button onClick={onRetry}>Read again</Button>} />}
+      <Say said={said} />
+      {cur ? <ConfirmDialog title="Undo this step?" say={UNDO_SAYS[cur.undo!]} verb="Undo" busy={busy} onClose={() => setAsked(null)} onConfirm={() => { setAsked(null); onUndo(cur.n); }} /> : null}
+    </Section>
+  );
+}
+
+/** Loads the delivery of the repository and draws the one change that is this pull request; a pull request Loki does not deliver, or a Hub without the route, draws nothing. */
+function DeliverySteps({ repo, prUrl, tick }: { repo: string; prUrl: string; tick: number }) {
+  const [got, setGot] = useState<{ change: DeliveryChangeView | null } | null>(null);
+  const [err, setErr] = useState<{ status: number; message: string } | null>(null);
+  const [again, setAgain] = useState(0);
+  const retry = (): void => setAgain((n) => n + 1);
+  useEffect(() => {
+    let live = true;
+    if (!repo.includes("/")) return;
+    getDelivery(repo).then((v) => { if (live) { setGot({ change: v.changes.find((c) => c.pr_url === prUrl) ?? null }); setErr(null); } }, (e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+    return () => { live = false; };
+  }, [repo, prUrl, tick, again]);
+  const { busy, said, act } = useAct(retry);
+  if (!repo.includes("/") || err?.status === 404) return null;
+  if (err?.status === 403) return <Section title="Delivery"><NotAllowed>You are not allowed to read what Loki did with this pull request. Ask an admin of this Hub.</NotAllowed></Section>;
+  if (err && !got) return <Section title="Delivery"><ErrorNote title="Delivery could not be read" what={err.message} action={<Button onClick={retry}>Try again</Button>} /></Section>;
+  if (!got) return <Section title="Delivery"><Loading what="Reading what Loki did with this pull request" rows={2} /></Section>;
+  const c = got.change;
+  return c ? <DeliveryStepsView change={c} busy={busy} said={said} onRetry={retry} onUndo={(n) => { if (!busy) void act(() => deliveryUndo(repo, c.change, n)); }} /> : null;
 }
 
 const bareText = (t: string): string => t.toLowerCase().replace(/[.\s]+/g, " ").trim();
