@@ -8,6 +8,7 @@
 //   X1 proof_page.ts publicText: drop MACHINE_PATH (925 redaction). X2 labelOf: return VERIFIED when only the lines hold (925 label).
 //   R1 lib/detail.ts roundsOf: read a group's sample into sent_back (949 rounds). R2 isBlindCheck returns false (949 rounds). R3 a cost with no price counted as 0 (949 rounds).
 //   N1 needs.ts: the viewer check dropped (959 role). N2 the open items not filtered by decision (959 queue). N3 runner_entry.ts: waiting() left out of one message (959 messages).
+//   L1 Goals.tsx LedgerRow: a proposed drop drawn as left out (974 lines). L2 the statement link dropped (974 lines).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -289,6 +290,28 @@ await leg("959 messages: every chat and ticket message that needs a person links
   eq([ticket({ phase: "blocked" }), ticket({ phase: "failed" }), ticket({ verdict: "NOT_PROVEN" }), ticket({ prUrl: "https://x/pull/1" }), ticket({}), ticket({ phase: "started" })], [true, true, true, true, false, false], "a ticket comment");
   const { needsYouLink } = await import(join(CP, "shipper/discover.ts"));
   eq([await needsYouLink({ LOKI_CONTROL_PUBLIC_URL: "https://hub.example/" }), await needsYouLink({ HOME }), await needsYouLink({ LOKI_CONTROL: "0", LOKI_CONTROL_PUBLIC_URL: "https://hub.example" })], [page, null, null], "the address");
+});
+
+// ---- #974: the goal page, from the ledger ----
+await leg("974 lines: a goal shows each line in every state with its orders and statement, what is left, who is needed now, and the way to everything that waits", async () => {
+  const { GoalsView } = await view("Goals.tsx");
+  const part = (id: string, title: string, state: string, ran = true) => ({ id, wave: 1, title, state, run_id: ran ? `e10-${id}` : null, receipt: `.loki/runs/e10-${id}/receipt.json`, note: null, label: "VERIFIED", run: ran ? { source_id: "s", run_id: `e10-${id}`, label: state === "done" ? "VERIFIED" : "RUNNING" } : null });
+  const lines = [
+    { id: "L1", text: "An owner can invite a person", state: "shown", shown_by: { order: "p1", statement: ".loki/runs/e10-p1/receipt.json", statement_sha256: "x", tree: null }, carried_by: ["p1"] },
+    { id: "L2", text: "The page shows who joined", state: "open", carried_by: ["p2", "p3"] },
+    { id: "L3", text: "An invite works by text message", state: "open", proposed_drop: "this project sends no text messages", carried_by: [] },
+    { id: "L4", text: "Old invites are deleted", state: "open", carried_by: [] },
+    { id: "L5", text: "The page is in two languages", state: "dropped", dropped: { reason: "one language is enough for now", agreed_by: "ana", at: "2026-12-19T09:00:00Z" }, carried_by: [] },
+  ];
+  const ledger = { lines, shown: 1, open: 3, dropped: 1, asks: { total: 1, open: [{ id: "Q1", kind: "drop", text: "drop L3" }] }, days: 1.5 };
+  const g = goalRow({ goal: "Let teams share one account.", state: "running", record: ".loki/milestones/x.json", wave: 1, parts: [part("p1", "Invites by email", "done"), part("p2", "The people page", "running"), part("p3", "Dates on the page", "not started", false)], acceptance: { proven: 1, total: 5, open: 3, dropped: [] }, answers: 0, usd_so_far: 2, cost_measured: 1, cost_runs: 1, elapsed_s: 60, opened_by: { host: "studio", pid: 1, this_host: true, alive: true }, next: "x", ledger });
+  const read = { data: g, error: null, status: 200, loading: false, at: 0 };
+  const html = draw(GoalsView, { list: { ...read, data: { read_at: "", programs: [g], skipped: [] } }, id: g.program_id, one: read, codeOnly: false, back: { href: "#needs", label: "Needs you" } });
+  const t = text(html);
+  for (const w of ["Who is needed now You. 1 line Loki wants to leave out.", "Everything waiting on you", "The goal, line by line 1 of 5 shown 3 lines are left, and 1 was left out with agreement.", "An owner can invite a person Shown Shown by Invites by email ( its statement )", "The page shows who joined Not shown yet The people page is being built now ; Dates on the page has not started", "An invite works by text message Needs you Loki proposes to leave it out: this project sends no text messages. It stays until you agree.", "Old invites are deleted Not shown yet No order carries it yet.", "The page is in two languages Left out Why: one language is enough for now. Agreed by ana on 2026-12-19."]) ok(t.includes(w), `missing: ${w} in ${t.slice(0, 1600)}`);
+  ok(html.includes('href="#needs/answer"') && html.includes('href="#run/s/e10-p1/proof"'), "the links");
+  const quiet = { ...g, ledger: { ...ledger, lines: lines.slice(0, 1), shown: 1, open: 0, dropped: 0, asks: { total: 0, open: [] } } };
+  ok(text(draw(GoalsView, { list: { ...read, data: { read_at: "", programs: [quiet], skipped: [] } }, id: g.program_id, one: { ...read, data: quiet }, codeOnly: false, back: { href: "#needs", label: "Needs you" } })).includes("Who is needed now Nobody. It goes on by itself."), "nobody is needed");
 });
 
 console.log(out.join("\n"));
