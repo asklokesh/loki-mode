@@ -1,6 +1,6 @@
 # What every release must show in the Hub before it ships
 
-New file: no other document owns what a Hub page must do before a release. One page, ten rules. The Hub's source is
+New file: no other document owns what a Hub page must do before a release. One page, thirteen rules. The Hub's source is
 `packages/control-plane/ui/src`; its legs are in `tests/min/control-ui.sh`.
 
 1. **A place.** Every result a person gets from the command line can be read in the Hub, or the release notes say where it
@@ -24,6 +24,14 @@ New file: no other document owns what a Hub page must do before a release. One p
 10. **Seen by a person.** Before the release, someone opens the page on the release build at desktop and phone width, in
     light and dark, and does the job the page is for. `LOKI_UI_SHOTS=<folder> bash tests/min/control-ui.sh` writes
     pictures of the frame at both widths and in both themes as a start; it does not replace that person.
+
+11. **Six entries.** The menu is Needs you, Work, Repositories, Deploys, Results, Settings, in that order (`MENU` in
+    `lib/nav.ts`), and Needs you carries the only badge (`counts.needs`). A page is added only when no page can hold it: a new
+    thing is a tab, a pill or a card on one of the six, and every address that ever opened a page keeps opening it
+    (`parse` in `lib/router.ts`).
+12. **Buttons come from the server's actions.** A button is drawn only when the server said the action exists for this viewer
+    (`NeedAction`, `caps`, or `lines.can_rerun`); otherwise the sentence says what to do instead. No dead button.
+13. **Phone has a bottom bar.** Under 620 px the six entries are a bottom bar of icons with words; there is no drawer.
 
 Two more things every list page holds to. Which list a piece of work is on, why it waits on a person, how many there are, what the filters offer and which goal stands for
 its parts is decided once, on the server: `waitingOf` and `listWork` in `packages/control-plane/src/server/routes/work.ts`, and `goalBucket` in `routes/programs.ts` for a long
