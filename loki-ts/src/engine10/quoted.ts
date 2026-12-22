@@ -83,7 +83,7 @@ export interface AskedReading { findings: AskedFinding[]; unsure: string[] }
 export interface AskedResult { read: boolean; why?: string; votes: number; held: AskedFinding[]; said: AskedFinding[]; unsure: string[]; say: string }
 
 const WORDS_MAX = 300;
-const tidy = (s: string): string => s.replace(/[\x00-\x1f\x7f`]+/g, " ").replace(/\s+/g, " ").trim().slice(0, WORDS_MAX);
+const tidy = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, WORDS_MAX);
 const LEAD = String.raw`^\s*(?:[-*+]\s+)?\**READER`;
 const R_MISSING = new RegExp(String.raw`${LEAD}\s+MISSING\**\s+(\d{1,3})\s*:\s*"(.*)"\s+--\s+(.*)$`, "i");
 const R_CHANGED = (kind: string): RegExp => new RegExp(String.raw`${LEAD}\s+${kind}\**\s+(\d{1,3})\s*:\s*"(.*?)"\s+\|\|\s+"(.*)"\s+--\s+(.*)$`, "i");
@@ -122,6 +122,15 @@ export function readAsked(reply: string, marks: { met: number[]; unmet: number[]
 /** The extra paragraph of the line check and what to do with each reply. */
 export function askedReader(asks: readonly string[], diff: string, isTest: (path: string) => boolean): LineCheckExtra {
   return { block: ASKED_READER_BLOCK, read: (reply, marks) => readAsked(reply, marks, asks, diff, isTest) };
+}
+
+/** The reader's result an earlier receipt holds, for a run that only checks the same change again: a hold stays until the change or the asked line moves. Null when the
+ *  receipt has none, or when a held finding no longer quotes the line it names (the lines are then read again). Pure. */
+export function askedCarried(v: unknown, asks: readonly string[]): AskedResult | null | "read again" {
+  const r = v as AskedResult | null | undefined, list = (x: unknown): x is AskedFinding[] => Array.isArray(x) && x.every((f) => !!f && typeof f === "object" && typeof (f as AskedFinding).asked === "string" && Number.isInteger((f as AskedFinding).n));
+  if (!r || typeof r !== "object" || r.read !== true) return null;
+  if (!list(r.held) || !list(r.said) || !Array.isArray(r.unsure) || typeof r.say !== "string") return "read again";
+  return r.held.every((f) => quoteIn(asks[f.n - 1] ?? "", f.asked)) ? r : "read again";
 }
 
 const isReading = (x: unknown): x is AskedReading => !!x && typeof x === "object" && Array.isArray((x as AskedReading).findings) && Array.isArray((x as AskedReading).unsure);

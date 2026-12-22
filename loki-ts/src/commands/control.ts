@@ -46,6 +46,9 @@ Commands:
   serve [--port N] [--db STORE]  Run the control plane + UI on 127.0.0.1 (default port ${DEFAULT_PORT}, 0 = any free port). One per
                                  database: when it already runs, its URL is printed. It never moves to another port by itself
   open [--no-open]               Open the dashboard in your browser and print its URL; starts it first when needed (also: loki dashboard)
+  serve, stop, open --from-source
+                                 From a source checkout: act on this machine's Hub even when it belongs to another installed Loki
+                                 (left alone by default; LOKI_CONTROL_FROM_SOURCE=1 does the same)
   backfill [DIR]                 Ship DIR/.loki/runs (default: current directory) to the control plane
   prune --repo OWNER/NAME | --before ISO_DATE [--dry-run] [--db PATH]
                                  Delete matching runs, their events and orphaned sources (works with the server up or down)
@@ -540,10 +543,10 @@ function takeStartLock(lock: string, maxAgeMs: number, alive: (pid: number) => b
 export async function ensureControlPlane(env: NodeJS.ProcessEnv, o: EnsureOpts = {}): Promise<{ url: string; started: boolean }> {
   const live = await liveControlPlane(env, o);
   if (live) return { url: live, started: false };
-  const own = mayOwnHub(env, false, o);
-  if (!own.ok) throw new Error(own.say);
   if (env.LOKI_CONTROL === "0") throw new Error("the Control Plane is off (LOKI_CONTROL=0)");
   if (env.LOKI_CONTROL_URL) throw new Error(`nothing answers at ${env.LOKI_CONTROL_URL}`);
+  const own = mayOwnHub(env, false, o);
+  if (!own.ok) throw new Error(own.say);
   const entry = [join(REPO_ROOT, "loki-ts/dist/loki.js"), join(REPO_ROOT, "loki-ts/src/cli.ts")].find((p) => existsSync(p));
   if (!entry || !serverCmd()) throw new Error("this install has no Control Plane server");
   const dir = join(env.HOME || homedir(), ".loki", "control"), log = join(dir, "serve.log"), alive = o.alive ?? pidAlive, wait = o.waitMs ?? (Number(env.LOKI_CONTROL_START_WAIT_MS) || 5000); // the env knob is for slow machines and CI
@@ -640,7 +643,7 @@ async function open(argv: string[], envIn: NodeJS.ProcessEnv): Promise<number> {
   let cp: { url: string; started: boolean };
   try { cp = await ensureControlPlane(env, { cwd: process.cwd() }); } catch (e) {
     const own = mayOwnHub(env, false);
-    if (!own.ok) { process.stderr.write(`loki control: ${own.say}\n`); return 2; }
+    if (!own.ok && own.say === (e as Error).message) { process.stderr.write(`loki control: ${own.say}\n`); return 2; }
     process.stderr.write(`loki control: could not start the dashboard: ${(e as Error).message}; run \`loki control serve\`\n`);
     return 1;
   }
@@ -725,8 +728,8 @@ const cutSleep = (ms: number, cut: () => boolean): Promise<void> => new Promise(
   step();
 });
 
-async function serve(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
-  const args = argv.filter((a) => a !== FROM_SOURCE), own = mayOwnHub(env, args.length !== argv.length);
+async function serve(argv: string[], envIn: NodeJS.ProcessEnv): Promise<number> {
+  const args = argv.filter((a) => a !== FROM_SOURCE), env = args.length !== argv.length ? { ...envIn, LOKI_CONTROL_FROM_SOURCE: "1" } : envIn, own = mayOwnHub(env, false); // the env carries it on to the port claim
   if (!own.ok) { process.stderr.write(`loki control: ${own.say}\n`); return 2; }
   for (const f of ["--port", "--db"]) {
     if (missingValue(args, f)) { process.stderr.write(`loki control serve: ${f} needs a value\nUsage: loki control serve [--port N] [--db PATH]\n`); return 2; }

@@ -2,7 +2,7 @@
 // round and in total (#949). New file: the Cost tab (WorkDetail.tsx) splits money by stage, which says nothing about rounds. Drawn from the run's events
 // (lib/detail.ts roundsOf) and its statement; a test's own content is never here, only that it did not pass.
 import type { RunDetail, RunRow, RunStatement } from "../api";
-import { NEXT_STEP, roundMoney, roundTotal, type Round, type RoundMove, type Story, type StoryAskedItem, type StoryRound } from "../lib/detail";
+import { NEXT_STEP, prNumber, roundMoney, roundTotal, type Round, type RoundMove, type Story, type StoryAskedItem, type StoryRound } from "../lib/detail";
 import { safeHttpsHref } from "../lib/model";
 import { firstSentence } from "./QuestionCard";
 
@@ -51,7 +51,7 @@ function Held({ f }: { f: StoryAskedItem }) { return <li className="clip">{f.wor
 
 /** The story of how the change was argued over: each round on expand, the findings that hold it and where they point, and what the asked reader said. */
 function Argument({ story, prUrl }: { story: Story; prUrl: string | null }) {
-  const files = safeHttpsHref(prUrl ? `${prUrl.replace(/\/+$/, "")}/files` : null);
+  const files = safeHttpsHref(prUrl && prNumber(prUrl) ? `${prUrl.replace(/[/?#]*$/, "")}/files` : prUrl);
   const a = story.asked;
   return (
     <>
@@ -61,9 +61,9 @@ function Argument({ story, prUrl }: { story: Story; prUrl: string | null }) {
       {story.findings.length > 0 ? (
         <div className="blk">
           <h4>Findings that hold this change</h4>
-          <ul className="plainlist">{story.findings.map((f) => {
+          <ul className="plainlist">{story.findings.map((f, i) => {
             const at = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : null;
-            return <li key={f.n}>{f.text} {at ? (files ? <a className="lnk mono" href={files} target="_blank" rel="noopener noreferrer">{at}</a> : <span className="mono">{at}</span>) : <span>{f.says}</span>}</li>;
+            return <li key={i}>{f.text} {at ? (files ? <a className="lnk mono" href={files} target="_blank" rel="noopener noreferrer">{at}</a> : <span className="mono">{at}</span>) : <span>({f.says})</span>}</li>;
           })}</ul>
         </div>
       ) : null}

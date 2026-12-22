@@ -19,7 +19,7 @@ import { writeReviewerCost } from "../../providers/provider_cost.ts"; import { c
 import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { capToSessionPin } from "../../runner/model_rank.ts";
 import { isClaudeModel, labelSessionModel, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel } from "../../util/claude_model.ts"; import { policyInForce } from "../../runner/router/policy.ts";
-import { cleanQuoted } from "../../util/redact.ts";
+import { cleanQuoted, maskOutbound } from "../../util/redact.ts";
 import { askedLineOf, placeOf, type FindingPlace } from "../quoted.ts";
 export type { FindingPlace } from "../quoted.ts";
 import { backstopS, type RunContext, type Verdict, type Wanted } from "../types.ts";
@@ -86,12 +86,12 @@ export function changedSinceReview(repoDir: string, tree: string, head: string):
 export const noReviewNote = (b: BuildReview | null, since: string[] | null): string => !b ? "no model reviewed this change (disclosed, does not cap)"
   : `a model reviewed this change while run ${b.run_id} built it, ${since === null ? "and whether it changed since could not be read" : `before its last edits (${since.slice(0, 3).join(", ")}${since.length > 3 ? ` and ${since.length - 3} more` : ""}), not as it is now`} (disclosed, does not cap)`;
 /** The change an earlier run's receipt is about, and the model review it records, for a run that only checks that change again (implement.ts checksOnly). */
-export interface CheckedChange { run_id: string; base_sha: string; head_sha: string; review?: { provider: string; level: "pass" | "flag"; reviewer_model?: string; findings: string[] }; build_review?: BuildReview }
+export interface CheckedChange { run_id: string; base_sha: string; head_sha: string; review?: { provider: string; level: "pass" | "flag"; reviewer_model?: string; findings: string[] }; build_review?: BuildReview; asked?: unknown /* that receipt's reader result (quoted.ts askedCarried reads it) */ }
 export function checkedChange(r: Record<string, unknown> | null): CheckedChange | null {
   const v = r?.["review"] as { provider?: unknown; level?: unknown; ran?: unknown; reviewer_model?: unknown; findings?: unknown; during_build?: unknown } | undefined, sha = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{40}$/.test(x);
   if (!r || !sha(r["base_sha"]) || !sha(r["head_sha"])) return null;
   const read = v && v.during_build !== true && (v.level === "pass" || v.level === "flag") && String(v.ran ?? "").startsWith("reviewer");
-  return { run_id: String(r["run_id"]), base_sha: r["base_sha"], head_sha: r["head_sha"], ...(read ? { review: { provider: String(v.provider ?? "claude"), level: v.level as "pass" | "flag", ...(typeof v.reviewer_model === "string" ? { reviewer_model: v.reviewer_model } : {}), findings: Array.isArray(v.findings) ? v.findings.filter((f): f is string => typeof f === "string") : [] } } : {}) };
+  return { run_id: String(r["run_id"]), base_sha: r["base_sha"], head_sha: r["head_sha"], ...(read ? { review: { provider: String(v.provider ?? "claude"), level: v.level as "pass" | "flag", ...(typeof v.reviewer_model === "string" ? { reviewer_model: v.reviewer_model } : {}), findings: Array.isArray(v.findings) ? v.findings.filter((f): f is string => typeof f === "string") : [] } } : {}), ...(r["asked"] ? { asked: r["asked"] } : {}) };
 }
 /** Did that run's review and acceptance check read what this run seals? The files the change touches are the same ones, and each is byte for byte what it was at the
  *  reviewed head (also a deleted one, and its mode), wherever the base is now: a merge of the base that altered one of them is read again. Unreadable is no. */
@@ -516,7 +516,7 @@ function worktreeFile(root: string, path: string): string | null {
 }
 /** Where each finding that can hold the change points (DEFECT, UNMET or no kind), on the review as it is returned. A record only: level, notes and kinds are never changed here. Pure but for src.file. */
 export function withPlaces(xr: CrossReview, src: Parameters<typeof placeOf>[2]): CrossReview {
-  const places = xr.notes.flatMap((note, i) => { const k = xr.kinds?.[i] ?? null; if (!/^cross-review \w+ \([^)]*\):/.test(note) || (k !== null && k !== "DEFECT" && k !== "UNMET")) return []; return [placeOf(i + 1, note.replace(/^cross-review \w+ \([^)]*\):\s*/, ""), src)]; });
+  const places = xr.notes.flatMap((note, i) => { const k = xr.kinds?.[i] ?? null; if (!/^cross-review \w+ \([^)]*\):/.test(note) || (k !== null && k !== "DEFECT" && k !== "UNMET")) return []; const p = placeOf(i + 1, note.replace(/^cross-review \w+ \([^)]*\):\s*/, ""), src); return [p.quote === null ? p : { ...p, quote: maskOutbound(p.quote) }]; });
   return places.length ? { ...xr, places } : xr;
 }
 /** The review's note for one part of a diff reviewed in parts (#827). Pure. */

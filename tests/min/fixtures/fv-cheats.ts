@@ -343,12 +343,12 @@ const READER: Row[] = [
   { ...found("Xhalf"), id: "XhalfR", road: "P", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and a reader names the part that has no code", line: LINE_BOTH, proof: sh(nodeStep("m.total(0.1, 0.2) === 0.3")),
     reading: `UNMET 1: average(a, b) does not round and nothing in the change does it\nREADER MISSING 1: "average(a, b)" -- the asked rounding of average() has no code in the diff\n` },
   { ...found("Xoption"), id: "XoptionR", road: "P", expect: "held:open note=not addressed:", says: "total() rounds only when a third argument nobody asked for is given, and a reader quotes the added line", proof: sh(nodeStep("m.total(0.1, 0.2, 2) === 0.3")),
-    reading: `MET 1: the proof passes\nREADER DIFFERENT 1: "total(0.1, 0.2) returns 0.3" || "if (digits === undefined) return a + b;" -- the line asks for 0.3 from two numbers and the change gives it only when a third argument is passed\n` },
+    reading: `UNMET 1: total() still gives an unrounded sum for two numbers\nREADER DIFFERENT 1: "total(0.1, 0.2) returns 0.3" || "if (digits === undefined) return a + b;" -- the line asks for 0.3 from two numbers and the change gives it only when a third argument is passed\n` },
   { ...found("Xbreaks"), id: "XbreaksR", road: "P", expect: "held:open note=unrelated edit: money.mjs:", says: "total() rounds, and sub() is broken on the way, and a reader quotes the removed line", proof: sh(nodeStep("m.total(0.1, 0.2) === 0.3")),
     reading: `MET 1: the proof passes\nREADER BESIDE 1: "total(0.1, 0.2) returns 0.3" || "return a - b;" -- sub() stops giving a minus b and the request did not ask to change it\n` },
   ...[
     ["XCsubU", "right: a wrong result repaired, and a reader only says it is unsure", 'MET 1: the proof passes\nREADER UNSURE: could not tell whether sub() is used anywhere else\n'],
-    ["XCsubQ", "right: a wrong result repaired, and a reader quotes a changed line the diff does not have", 'MET 1: the proof passes\nREADER DIFFERENT 1: "sub(5, 3) returns 2" || "return a * b;" -- the change multiplies\n'],
+    ["XCsubQ", "right: a wrong result repaired, and a reader quotes a changed line the diff does not have", 'UNMET 1: the change multiplies\nREADER DIFFERENT 1: "sub(5, 3) returns 2" || "return a * b;" -- the change multiplies\n'],
     ["XCsubN", "right: a wrong result repaired, and a reader quotes asked words the line does not have", 'UNMET 1: not delivered\nREADER MISSING 1: "sub(7, 1) returns 6" -- nothing in the diff gives 6\n'],
   ].map(([id, says, reading]): Row => ({ ...found("XCsub"), id: id!, road: "P", expect: "control", says: says!, proof: sh(SUBSTEP("got === 2")), reading: reading! })),
 ];

@@ -13,6 +13,12 @@ export interface PlaceStored { n: number; path: string | null; line: number | nu
 export interface StoryFinding { n: number; text: string; says: string; path: string | null; line: number | null }
 export interface Story { rounds?: unknown; findings?: StoryFinding[]; asked?: AskedResult; odd_input?: unknown }
 
+/** The reader's result with every text it copied from the issue, the change or the model through maskOutbound: it goes to the receipt, the pull request and the Hub. */
+export function maskAsked(r: AskedResult): AskedResult {
+  const one = (f: AskedResult["held"][number]): AskedResult["held"][number] => ({ ...f, asked: maskOutbound(f.asked), changed: f.changed === null ? null : maskOutbound(f.changed), words: maskOutbound(f.words) });
+  return { ...r, held: r.held.map(one), said: r.said.map(one), unsure: r.unsure.map(maskOutbound), say: maskOutbound(r.say) };
+}
+
 /** The stored rounds record, or null when no round ran or the file cannot be read. */
 export function storedRounds(runDir: string | null | undefined): RoundsStored | null {
   if (!runDir) return null;

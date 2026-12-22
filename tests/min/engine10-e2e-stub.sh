@@ -5086,7 +5086,7 @@ impl = next((e["data"] for e in ev if e["type"] == "stage.completed" and e.get("
 rr = impl.get("review_rounds") or []
 reads = [e["data"] for e in ev if e["type"] == "review.early"]
 rs = impl.get("review_state") or {}
-print("rounds=%s undone=%s reads=%d follows=%d closing=%d fix_undone=%s" % (len(rr), ",".join(str(r.get("undone")).lower() for r in rr) or "-", len(reads), sum(1 for d in reads if d.get("follow")), sum(1 for d in reads if d.get("closing")), str((impl.get("fix_turn") or {}).get("undone", "none")).lower())
+print("rounds=%s undone=%s reads=%d follows=%d closing=%d fix_undone=%s" % (len(rr), ",".join(str(not r.get("kept")).lower() for r in rr) or "-", len(reads), sum(1 for d in reads if d.get("follow")), sum(1 for d in reads if d.get("closing")), str((impl.get("fix_turn") or {}).get("undone", "none")).lower())
       + ("" if not rs.get("still_open") else " open=%s full=%s" % (rs.get("still_open"), rs.get("still_open_full"))))
 DEPY
 }
@@ -7014,8 +7014,17 @@ t("the reader knob", [q.askedReaderOn({}), q.askedReaderOn({ LOKI_E10_ASKED_READ
 const base = x.lineCheckPrompt(["a"], "d", [], [], "r"), withX = x.lineCheckPrompt(["a"], "d", [], [], "r", [], undefined, [0], "EXTRA PARAGRAPH");
 t("the default line check prompt is unchanged, extra sits directly before the changed files", [base === x.lineCheckPrompt(["a"], "d", [], [], "r", [], undefined, [0], undefined), withX.includes("EXTRA PARAGRAPH\n\nChanged files:"), withX.replace("EXTRA PARAGRAPH\n\n", "") === base], [true, true, true]);
 t("majorityOf joins readings and leaves them out with none", (() => { const r = (k) => ({ model: "m", outcome: "ok", usd: null, calls: 1, input_chars: 1, diff_cut: [], diff_truncated: false, marks: { met: [1], unmet: [] }, evidence: { 1: "e" }, reasons: {}, ...(k ? { readings: [k] } : {}) }); return [x.majorityOf([r("a"), r("b")], 1).readings, x.majorityOf([r(), r()], 1).readings]; })(), [["a", "b"], undefined]);
+const tick = ["`average(a, b)` returns the mean"], tr = q.askedReader(tick, diff, () => false), tf = tr.read("READER MISSING 1: \"`average(a, b)`\" -- no average", at);
+t("a quote with backticks is there as it stands in the asked line", tf.findings[0].quoted, true);
+const st = await import("./src/engine10/receipt_story.ts"), held = q.askedResult([tf, tf]);
+t("a second look at the same change keeps the hold the receipt recorded, and reads again once the asked line moved", [q.askedCarried(JSON.parse(JSON.stringify(held)), tick), q.askedCarried(held, ["another line"]), q.askedCarried(undefined, tick), q.askedCarried({ read: true, held: 1 }, tick)].map((r) => (r && r.held ? r.held.length : r)), [1, "read again", null, "read again"]);
+t("checkedChange carries it", x.checkedChange({ run_id: "r", base_sha: "a".repeat(40), head_sha: "b".repeat(40), asked: held }).asked.held.length, 1);
+const key = "sk-ant-api03-" + "Ab1".repeat(12), sec = st.maskAsked({ ...held, held: [{ ...held.held[0], changed: "k = " + key, words: key }], unsure: [key], say: key });
+t("no key a reader copied leaves in the result", JSON.stringify(sec).includes(key), false);
+const sl = await import("./src/engine10/stages/seal.ts"), pv = { ...withP, reviewed_by: "model" }, fr = { provider: "claude", level: "flag", notes: [notes[0]], kinds: ["DEFECT"], reviewed_by: "model", still_open: [3], places: [{ ...withP.places[0] }] }, mg = sl.followMerged(pv, fr);
+t("a follow-up read keeps each place beside its own note", [mg.notes.length, mg.places.map((p) => p.n)], [2, [1, 2]]);
 console.log(out.join("\n"));
 ' 2>&1)"
-[ "$(grep -c '^ok ' <<< "$QT")" = 34 ] && ! grep -q '^NO ' <<< "$QT" && ok "quoted: one test of a quote, five says forms of a place, a place never moves a hold, and the reader holds only what it quotes (two readings hold, one alone is said)" || bad "quoted gave: $QT"
+[ "$(grep -c '^ok ' <<< "$QT")" = 39 ] && ! grep -q '^NO ' <<< "$QT" && ok "quoted: one test of a quote, five says forms of a place, a place never moves a hold, and the reader holds only what it quotes (two readings hold, one alone is said)" || bad "quoted gave: $QT"
 
 finish

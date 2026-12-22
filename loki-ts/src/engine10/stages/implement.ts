@@ -298,6 +298,7 @@ export interface ThinProofDeps {
   /** REVIEW-ROUNDS: a follow-up review of what the last author turn changed; the findings to hand back (its DEFECT and UNMET findings plus the earlier ones it
    *  lists as still open), [] when none or when no model review read the tree before. extraRounds: how many such turns (reviewExtraRounds). */
   follow?: (tree: string) => Promise<string[]>; extraRounds?: number;
+  stillNamed?: () => string[] | null; // the earlier findings the last follow-up read still names, declined ones too; null when it did not run or did not say
 }
 export interface ThinProofResult {
   proof_author: { status: "script" | "no script" | "not run"; reason?: string; reused_from?: string; reuse_failed?: string; iteration_ids: string[]; restored: string[]; created: string[]; rounds: number };
@@ -417,7 +418,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   let best = handFound.length, still = 0;
   for (let k = 0; k < (d.extraRounds ?? 0) && d.follow && d.author && fix && !fix.undone && !signal.aborted && ctx.overCap?.() !== true; k++) {
     const t = await worktreeTree(ctx.repoDir); if (!t || signal.aborted) break;
-    const again = await d.follow(t); flush(again); if (!again.length || signal.aborted || ctx.overCap?.() === true) break; // the follow-up read itself costs: check the cap again before the author turn
+    const again = await d.follow(t); const named = d.stillNamed ? d.stillNamed() : again; flush(named === null ? null : [...named, ...again]); if (!again.length || signal.aborted || ctx.overCap?.() === true) break; // the follow-up read itself costs: check the cap again before the author turn
     if (again.length < best) { best = again.length; still = 0; } else if (++still >= noProgressRounds()) break;
     const text = thinHandBack(again, ""), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), before = pr2 ?? pr1;
     if (!text || !(await toAuthor(again, "", text))) break;
@@ -675,6 +676,7 @@ export const implementStage: Stage = {
     const earlyDeps: EarlyReviewDeps | undefined = reviewBesideProofOn() ? { read: (tree) => crossReview(ctx, "VERIFIED", tree, signal, true), use: (xr, tree) => reviewRecord(xr, tree, true), discard: (xr) => { if (xr?.cost_iteration) discardedCosts.push(xr.cost_iteration); } } : undefined;
     // A follow-up review of what the last fix turn changed (reviewedTree..tree); the earlier findings are named so the reviewer says which are still open. It ends when it finds nothing (lastFound is then empty).
     const fullOf = new Map<string, string>(), keepFull = (xs: readonly string[]): void => { for (const x of xs) fullOf.set(x.slice(0, 300), x); }; // DELIVER-ENG: review_state.still_open keeps 300 characters (what seal reads); the whole finding is kept beside it
+    let stillNamed: string[] | null = null; // ROUNDS: the earlier findings the last follow-up read still names; null when it did not run or did not say
     const noteFollow = (xr: CrossReview, earlier: string[], found: string[], tree: string): ReviewQuestion[] => { keepFull(earlier); // the follow-up read's record for review_state: which earlier findings it listed as open (null: it gave no STILL OPEN line; [] when there was nothing earlier to list)
       reviewedTree = tree; pendingFollow = false;
       // REVIEW-CONVERGE: an earlier finding the read keeps open that the builder declined with a reason (or that the continued draft already held) is a question for the person, never handed back again
@@ -682,12 +684,12 @@ export const implementStage: Stage = {
       // The next read numbers this read's findings and the earlier ones it kept open by number only (as followOpen does): a STILL OPEN line is not a finding, so without them a later read could not keep them open
       lastReadFound = [...found, ...sp.open.map((k) => earlier[k - 1]!).filter((x) => !found.some((f) => f.slice(0, 300) === x.slice(0, 300)))];
       for (const q of sp.questions) if (!questions.some((x) => x.finding === q.finding)) questions.push(q);
-      flushRound(xr.still_open == null ? null : sp.open.map((k) => earlier[k - 1]!));
+      stillNamed = xr.still_open == null ? null : xr.still_open.flatMap((k) => earlier[k - 1] ?? []); flushRound(stillNamed); // a finding the builder declined and the read still names is not closed
       addDisclosed(disclosed, xr); lastRead = { level: xr.level, findings: rawFindings(xr), follow: true, still_open: earlier.length === 0 ? [] : xr.still_open == null ? null : sp.open.map((k) => earlier[k - 1]!.slice(0, 300)), tree, read: readOf(xr) };
       return sp.questions;
     };
     const followFound = async (tree: string, round: number): Promise<string[]> => {
-      const n = ++followUps, earlier = lastReadFound;
+      const n = ++followUps, earlier = lastReadFound; stillNamed = null;
       const answers = lastAnswers, xr = await crossReview(ctx, "VERIFIED", tree, signal, true, { from: reviewedTree, earlier, n, answers }); if (xr?.cost_iteration) followCosts.push(xr.cost_iteration);
       const found = handBackReasons(xr), raw = rawFindings(xr);
       lastReviewRan = modelReviewRan(xr); lastFound = found; const asked = lastReviewRan ? noteFollow(xr!, earlier, found, tree) : [];
@@ -724,12 +726,12 @@ export const implementStage: Stage = {
     };
     const handBackTurn = async (found: string[], unmetText: string, round: number, given?: string): Promise<boolean> => { // given: the thin route's own text (thinHandBack)
       const text = given ?? combinedHandBack(found, unmetText); if (!text) return false; keepFull(found);
-      flushRound(null); const pre = !given && found.length ? (noteBuilt(ctx.runDir, ctx.repoDir, ctx.baseSha), snapshotDiff(ctx.repoDir, ctx.baseSha)) : null;
+      flushRound(null); const pre = !(thin && given !== undefined) && found.length ? (noteBuilt(ctx.runDir, ctx.repoDir, ctx.baseSha), snapshotDiff(ctx.repoDir, ctx.baseSha)) : null;
       const r3 = await resumeForProofScript(ctx, { ...unchained(), iterationId: ids[ids.length - 1]! }, session, text);
       if (r3.iterationId !== ids[ids.length - 1]) ids.push(r3.iterationId); else return false;
       costPhases.set(r3.iterationId, { phase: given ? "judged_fix" : found.length && unmetText ? "review_and_unmet_lines" : found.length ? "review_findings" : unmetText ? "unmet_lines" : "proof_missing", items: found.length }); // IMPLEMENT-COST: every hand-back is "-pf"; the reason is kept here
-      if (found.length) { handBacks++; pendingFollow = true; lastAnswers = declinedLines(r3.session.summary ?? ""); }
-      if (pre) roundPend = { raised: found, declined: lastAnswers.size, paths: turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)) }; // REVIEW-CONVERGE: this turn's own reply only, numbered as the hand-back numbered the findings
+      if (found.length) { handBacks++; pendingFollow = true; lastAnswers = declinedLines(r3.session.summary ?? ""); } // REVIEW-CONVERGE: this turn's own reply only, numbered as the hand-back numbered the findings
+      if (pre) roundPend = { raised: found, declined: lastAnswers.size, paths: turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)) };
       const tag = found.length && unmetText ? `after the independent review and Loki's acceptance check, round ${round + 1}` : unmetText ? `after Loki's acceptance check, round ${round + 1}` : "after the independent review";
       if (r3.session.summary) session = { ...session, summary: `${session.summary ?? ""}\n\n[${tag}]\n${r3.session.summary}` };
       return true;
@@ -774,7 +776,7 @@ export const implementStage: Stage = {
     let thinRec: ThinProofResult | null = null; // THIN-WRAP T1 to T7 in place of the proof loop; the loop below is unchanged for every other route
     if (thin) thinRec = scratch && !signal.aborted && !session.killed && session.exit === 0 && !session.markers.specConflict && !session.markers.alreadyDone && !treeIsEmpty(ctx)
       ? await thinProof(ctx, signal, { scratch, issue: task, cardLine: card?.line ?? null, knownText: known?.text ?? null, ...(card?.pathAppend.length ? { pathAppend: card.pathAppend } : {}), limitS: implementStage.limitS, proofRounds,
-          review: reviewFound, ...(earlyDeps ? { early: earlyDeps } : {}), mayHand: () => mayHandBack({ handBacks, max: followMax() }), author: (found, failing, text) => handBackTurn(found, failing, 0, text), reply: () => session.summary ?? "", follow: followOpen, extraRounds: reviewExtraRounds() })
+          review: reviewFound, ...(earlyDeps ? { early: earlyDeps } : {}), mayHand: () => mayHandBack({ handBacks, max: followMax() }), author: (found, failing, text) => handBackTurn(found, failing, 0, text), reply: () => session.summary ?? "", follow: followOpen, stillNamed: () => stillNamed, extraRounds: reviewExtraRounds() })
       : thinNotRun(session.killed ? "the implement session was stopped" : session.exit !== 0 ? "the implement session did not end cleanly" : session.markers.specConflict ? "the implement session ended with a spec conflict" : session.markers.alreadyDone ? "the implement session said the work was already done" : "the change is empty");
     else for (let round = 0; (!noBudget || proofStill < noProgressRounds()) && proofFails < proofLoopMax() && scratch && proofRerunOn() && existsSync(join(scratch.dir, PROOF_SCRIPT)) && !signal.aborted && !session.killed && session.exit === 0 && !session.markers.specConflict && !session.markers.alreadyDone; round++) {
       if (!keepProofScript(scratch.dir, ctx.runDir)) break;
