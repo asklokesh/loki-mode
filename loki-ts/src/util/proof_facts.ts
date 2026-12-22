@@ -106,10 +106,9 @@ const MISSING: readonly RegExp[] = [
   /([\w$.]+)\)? is not (?:a (?:function|constructor)|defined)\b/g, /\bundefined: ([\w.]+)/g, /has no field or method (\w+)/g, /symbol:\s+(?:method|class|variable) (\w+)/g,
   /cannot find (?:function|value|type|method)[^`'"\n]*[`'"](\w+)/g, /No module named ['"]?([\w.]+)/g, /Cannot find (?:module|package) ['"]([^'"]+)['"]/g,
   /(?:unknown|unrecognized|no such) (?:sub)?command:? ['"`]?([\w:-]+)/gi, /invalid choice: ['"]?([\w:-]+)/gi, /(?:unknown|unrecognized) (?:option|flag|arguments?):? ['"`]?-*([\w:-]+)/gi,
-  ...CALL_DOES_NOT_FIT,
 ];
 /** The names a failure says are not there. */
-export const missingNames = (text: string): string[] => [...new Set(MISSING.flatMap((re) => [...text.matchAll(re)].map((m) => m[1]!.split(/[./]/).filter((x) => x !== "" && !/^[jt]sx?$/.test(x)).pop() ?? "")).filter((x) => x !== ""))];
+export const missingNames = (text: string): string[] => [...new Set([...MISSING, ...CALL_DOES_NOT_FIT /* read when called: check_result.ts and this file load each other */].flatMap((re) => [...text.matchAll(re)].map((m) => m[1]!.split(/[./]/).filter((x) => x !== "" && !/^[jt]sx?$/.test(x)).pop() ?? "")).filter((x) => x !== ""))];
 
 // ---- the names of the change -----------------------------------------------------------------------------------------------------------------------------
 /** The kinds of thing a sentence names: a word beside one of them is a name of code. */
