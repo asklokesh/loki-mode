@@ -4,9 +4,10 @@
 // plus new_app; POST /v1/contract takes the same input for the preview and POST /v1/repos/add puts a repository on this machine.
 import { useEffect, useRef, useState } from "react";
 import { getRepos, getWorkCaps, sendJson, startContract, type ContractView, type StartAck, type WorkCaps } from "../api";
-import { canDo, QUEUED_TEXT, startQueueLine } from "../lib/model";
-import { choiceFor, readGoals, startChoices, useStartWatch, type RepoChoice } from "../lib/data";
-import { href } from "../lib/router";
+import { canDo, startQueueLine } from "../lib/model";
+import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data";
+import { noteStarted, startedFrom, type Started } from "../lib/started";
+import { StartedLine } from "./Started";
 import { appNameFrom, dollarText, plainRefusal, readStartText, startLine } from "../lib/issues";
 import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, type RunChoice } from "./RunChoices";
 
@@ -49,7 +50,7 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
   );
 }
 
-export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void }) {
+export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void }) {
   const [text, setText] = useState("");
   const [choices, setChoices] = useState<RepoChoice[] | null>(null);
   const [pick, setPick] = useState(""); // the repository the person chose (a folder name); "" is none: words then start a new app
@@ -63,9 +64,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [adding, setAdding] = useState(false);
   const [contract, setContract] = useState<ContractView | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [ok, setOk] = useState<{ command: string; goal?: boolean; folder?: string } | null>(null);
-  const [caps, setCaps] = useState<WorkCaps | null>(null);
-  const sw = useStartWatch();
+  const [caps, setCaps] = useState<(WorkCaps & { start?: boolean; start_who?: string | null }) | null>(null); // start and start_who: an older server sends neither
   const box = useRef<HTMLTextAreaElement>(null);
   const loadChoices = (): Promise<void> => getRepos().then((r) => { const c = startChoices(r, origins); setChoices(c); setPick((p) => p || (choiceFor(c, defaultRepo)?.value ?? "")); })
     .catch((e: unknown) => { setChoices([]); setErr(plainRefusal((e as Error).message)); });
@@ -74,14 +73,14 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   useEffect(() => { if (autoFocus) box.current?.focus(); }, [autoFocus]);
 
   const list = choices ?? [];
-  const read = readStartText(text, list);
   const chosen = list.find((c) => c.value === pick) ?? null;
+  const read = readStartText(text, list, chosen);
   const asIssue = read.kind === "issue";
   const repoValue = asIssue ? read.choice?.value ?? null : read.kind === "idea" ? chosen?.value ?? null : null;
   const newApp = read.kind === "idea" && !chosen;
   const appName = newApp ? (app.trim() || appNameFrom(text)) : "";
   const goalIssue = goal && asIssue; // a long goal is written in words
-  const words = read.kind !== "repository" && text.trim() !== "";
+  const words = read.kind !== "repository" && read.kind !== "pull" && text.trim() !== "";
   const can = canDo("start", caps), queueLine = startQueueLine(caps);
   const needsAdd = (asIssue || read.kind === "repository") && !read.known && !!read.repo && read.repo.includes("/");
   const idle = !busy && !checking && !adding && words && !goalIssue && (!asIssue || read.known) && choices !== null;
@@ -89,21 +88,22 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
 
   const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true } : split ? { split: true } : {}) });
   const body = () => ({ target: read.target, ...(repoValue ? { repo: repoValue } : {}), ...(newApp ? { new_app: appName } : {}), ...options() });
+  const noted = (r: StartAck & { folder?: string }, kind: Started["kind"]): void => noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo }));
+  const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
   const fail = (e: unknown): void => setErr(plainRefusal((e as Error).message));
 
   const submit = async (): Promise<void> => {
     if (!idle || !can.ok || contract) return;
-    setBusy(true); setErr(null); setOk(null);
+    setBusy(true); setErr(null);
     try {
       const r = await sendJson<StartAck & { folder?: string }>("POST", "/v1/start", body());
-      setOk({ command: ackLine(r), goal, folder: r.folder }); setText(""); setApp(""); setGoal(false); onStarted();
-      void sw.run(() => Promise.resolve(r));
+      noted(r, kindOf()); setText(""); setApp(""); setGoal(false); onStarted();
       if (goal) for (const ms of [3000, 8000, 20000]) setTimeout(() => readGoals(true), ms);
       if (newApp) void loadChoices(); // the new folder is a repository from now on
     } catch (e) { fail(e); } finally { setBusy(false); }
   };
   const showPromise = async (): Promise<void> => {
-    setChecking(true); setErr(null); setOk(null); setContract(null);
+    setChecking(true); setErr(null); setContract(null);
     try {
       const { target, repo, new_app, ...o } = body() as { target: string; repo?: string; new_app?: string };
       setContract(await sendJson<ContractView>("POST", "/v1/contract", { input: target, ...(repo ? { repo } : {}), ...(new_app ? { new_app } : {}), ...(Object.keys(o).length ? { options: o } : {}) }));
@@ -111,10 +111,10 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   };
   const startFromPromise = async (): Promise<void> => {
     if (!contract) return;
-    setBusy(true); setErr(null); setOk(null);
+    setBusy(true); setErr(null);
     try {
-      const r = await startContract(contract.id);
-      setOk({ command: ackLine(r as StartAck) }); setContract(null); setText(""); setApp(""); onStarted(); void sw.run(() => Promise.resolve(r as StartAck));
+      const r = await startContract(contract.id) as StartAck & { folder?: string };
+      noted(r, kindOf()); setContract(null); setText(""); setApp(""); onStarted();
     } catch (e) { fail(e); } finally { setBusy(false); }
   };
   const addIt = async (): Promise<void> => {
@@ -123,13 +123,13 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     try { await sendJson("POST", "/v1/repos/add", { repo: read.repo }); await loadChoices(); } catch (e) { fail(e); } finally { setAdding(false); }
   };
 
+  if (caps && caps.start === false) return <p className="msg startbox" role="status">{caps.start_who ?? "You cannot start work from this page."}</p>;
   if (contract) return (
     <div className="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => { setContract(null); setErr(null); }} startOff={can.ok ? null : can.why} queueLine={queueLine} />
       {err ? <p className="msg bad" role="alert">{err}</p> : null}
     </div>
   );
-  const following = sw.view?.phase === "refused" || sw.view?.phase === "exited";
   return (
     <form className="startbox" style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <div>
@@ -142,7 +142,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         <div id="sb-line" role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px", minWidth: 0 }}>
           <span className="plain" style={{ margin: 0, overflowWrap: "anywhere" }}>{line}</span>
           {needsAdd ? <button type="button" className="btn" disabled={adding} onClick={() => void addIt()}>{adding ? "Adding" : `Add ${read.repo} to this machine`}</button> : null}
-          {asIssue && !read.known && !needsAdd ? <span className="note">{read.repo} is not on this machine. Write owner/name#{read.target.split("#")[1]} to add it.</span> : null}
+          {asIssue && !read.known && !needsAdd && read.repo ? <span className="note">{read.repo} is not on this machine. Write owner/name#{read.target.split("#")[1]} to add it.</span> : null}
         </div>
       ) : <span id="sb-line" />}
       {newApp && words ? <label className="f" style={{ marginTop: 0 }}>Folder name<input className="inp" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" style={{ marginTop: 4 }} /></label> : null}
@@ -155,7 +155,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         <summary>More options</summary>
         <div className="fields" style={{ marginTop: 12 }}>
           <label>Where
-            <select value={pick} disabled={asIssue} onChange={(e) => setPick(e.target.value)}><option value="">A new app</option>{list.map((c) => <option key={c.value} value={c.value}>{c.label === c.value ? c.label : `${c.label} (${c.value})`}</option>)}</select>
+            <select value={pick} disabled={asIssue && read.own} onChange={(e) => setPick(e.target.value)}><option value="">A new app</option>{list.map((c) => <option key={c.value} value={c.value}>{c.label === c.value ? c.label : `${c.label} (${c.value})`}</option>)}</select>
           </label>
           <label>Stop at this cost (USD)<input inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="No cap" /></label>
           <label>Model for the build<ModelField role="dev" name="Model for the build" value={choice} onChange={setChoice} /></label>
@@ -169,12 +169,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       </div>
       {!can.ok ? <p className="msg" role="status">{can.why}</p> : queueLine ? <p className="note">{queueLine}</p> : null}
       {err ? <p className="msg bad" role="alert">{err}</p> : null}
-      {ok ? (
-        <div role="status">
-          <p className={`msg${following ? " bad" : ""}`}>{ok.goal && !following && sw.view?.phase !== "queued" ? <>Starting. Loki plans the first parts, then works on them. <a href={href.view("running")} style={{ textDecoration: "underline" }}>Follow it under Work</a>.</> : sw.view?.phase === "running" ? "Running. It shows under Work in a few seconds." : sw.view?.phase === "queued" ? QUEUED_TEXT : sw.view ? sw.view.text : "Starting. It shows under Work in a few seconds."}</p>
-          <details><summary>Details</summary><pre className="checkout">{ok.folder ? `${ok.command}\nfolder ${ok.folder}` : ok.command}</pre></details>
-        </div>
-      ) : null}
+      <StartedLine onFollow={onFollow} />
     </form>
   );
 }
