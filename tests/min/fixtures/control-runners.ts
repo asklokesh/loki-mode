@@ -416,5 +416,22 @@ await leg("R2 filters: stats, outcomes, causes, changes and the audit log filter
   a.close();
 });
 
+await leg("RN-S8 the list says how many runners are live, quiet and gone whatever the state filter or the hidden gone rows, and each runner names the work running on it now", async () => {
+  const a = mk();
+  await ingest(a, SRC, "run-s8");
+  eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident(), source: SRC, run_id: "run-s8" } })).status, 200, "report live");
+  for (const [id, ago] of [["rn_BBBBBBBBBBBBBBBBBBBBBB", 3600_000], ["rn_CCCCCCCCCCCCCCCCCCCCCC", 3 * 24 * 3600_000]] as const) {
+    eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident({ id, name: id.slice(3, 5) }) } })).status, 200, `report ${id}`);
+    sq(a).query("update runners set last_heard_at = ? where id = ?").run(new Date(Date.now() - ago).toISOString(), id);
+  }
+  const all = (await call(a, "GET", "/v1/runners")).body, onlyLive = (await call(a, "GET", "/v1/runners?state=live")).body;
+  eq([all.counts, onlyLive.counts, (all.runners as unknown[]).length, all.hidden_gone, (onlyLive.runners as unknown[]).length], [{ live: 1, quiet: 1, gone: 1 }, { live: 1, quiet: 1, gone: 1 }, 2, 1, 1], "counts hold under the filter and the hidden rows");
+  const live = (all.runners as { id: string; running: number; work_now: { run_id: string; source_id: string }[] }[]).find((r) => r.id === ID)!;
+  eq([live.running, live.work_now.map((w) => w.run_id), live.work_now[0]?.source_id], [1, ["run-s8"], SRC], "work now");
+  const quiet = (all.runners as { id: string; work_now: unknown[] }[]).find((r) => r.id === "rn_BBBBBBBBBBBBBBBBBBBBBB")!;
+  eq(quiet.work_now, [], "a runner with none running says none");
+  a.close();
+});
+
 process.stdout.write(out.join("\n") + "\n");
 process.exit(0);
