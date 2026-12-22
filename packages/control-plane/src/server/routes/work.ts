@@ -4,8 +4,10 @@
 // Every route is read-only. A scoped token sees only its organisation's repositories (the same repos list /v1/runs uses; the checks route is
 // checked by tenancyGuard through runInOrg). /v1/work counts every run in scope and pages the list by cursor, with a fixed number of queries per request, never one per run.
 import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
+import { realpathSync } from "node:fs";
+import { basename, sep } from "node:path";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
-import { events, prState, runs, workAcks } from "../../db/schema.ts";
+import { events, localRepos, prState, runs, runTrust, workAcks } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
@@ -15,6 +17,8 @@ import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
 import { displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { effectiveVerdict } from "../integrity.ts";
+import { answerStands } from "../answers.ts";
+import { appsDir } from "../spawn.ts";
 import { runFolderOf } from "../repos.ts";
 import { DISPLAY_TYPES, displayFacts, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
@@ -94,9 +98,11 @@ function eventsOf(db: Db, rows: Row[], where: ReturnType<typeof and>): Map<strin
 }
 
 /** Who a piece of work waits on, and why in one sentence. Null: nobody. */
-export interface Waiting { on: "answer" | "review" | "decide" | "start_again" | "next_step" | "check" | "paused"; why: string }
+export interface Waiting { on: "answer" | "review" | "decide" | "start_again" | "next_step" | "check" | "paused" | "look"; why: string }
+/** A new app this Hub made: its folder's own name and the full path on the machine that runs the Hub. */
+export interface AppRef { name: string; folder: string }
 /** Something stands out about a run: its record was edited after it was signed, the watch paused it, or Loki refused requests it made. */
-export interface Odd { kind: "edited" | "paused" | "refused"; say: string }
+export interface Odd { kind: "edited" | "paused" | "refused"; say: string; /** with kind edited: which of the two it is */ record?: "edited" | "unsigned"; /** with kind paused or refused: the places that were refused, at most 20 */ places?: string[] }
 export const EDITED_SAY = "This run's record was changed after Loki signed it. Do not merge it.";
 export const UNSIGNED_SAY = "This run says it is done, but its record is not signed, so nothing here shows that it is. Do not merge it on this record alone.";
 /** What stands out about a record that does not hold: changed after it was signed, or never signed. */
@@ -106,11 +112,14 @@ const OK_VERDICT = /^(VERIFIED|ALREADY_SATISFIED)/, INTEGRITY_VERDICT = /^(TAMPE
 /** The one rule for what waits on a person, over the newest attempt of a piece of work (and nothing a browser remembers), in this order:
  *  a record that was edited or is unverified, a run the watch paused, a question, a merged or closed pull request (ends the wait), a pull request a person has to review,
  *  TESTED items to decide, a turn that is Loki's (it waits in Needs you because nobody else will press it), a stop by a person, and a finished run with nothing left.
- *  A later attempt replaces the work's newest attempt, and a person's acknowledgement (stored with who and when) holds for that attempt only. */
-export function waitingOf(a: { verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: { command?: unknown; ended?: unknown; next?: unknown; label?: unknown } | null; paused?: string | null }): { bucket: "needs" | "delivered" | "history"; waiting: Waiting | null } {
+ *  A later attempt replaces the work's newest attempt, and a person's acknowledgement (stored with who and when) holds for that attempt only.
+ *  A record a person marked as not trusted no longer waits; a question with an answer that stands is being worked on; a finished new app of this Hub waits to be looked at. */
+export function waitingOf(a: { verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: { command?: unknown; ended?: unknown; next?: unknown; label?: unknown } | null; paused?: string | null; app?: boolean; distrusted?: boolean; answered?: boolean }): { bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null } {
   const v = a.verdict.toUpperCase(), who = whoOf(a);
+  if (a.distrusted && INTEGRITY_VERDICT.test(v)) return { bucket: "history", waiting: null };
   if (INTEGRITY_VERDICT.test(v)) return { bucket: "needs", waiting: { on: "check", why: recordSay(v) } };
   if (a.paused) return { bucket: "needs", waiting: { on: "paused", why: a.paused } };
+  if (v.startsWith("SPEC_CONFLICT") && a.answered) return { bucket: "running", waiting: null };
   if (v.startsWith("SPEC_CONFLICT")) return { bucket: "needs", waiting: { on: "answer", why: "Loki has one question for you." } };
   if (a.hasPr && a.pr === "merged") return { bucket: "delivered", waiting: null };
   if (a.hasPr && a.pr === "closed") return { bucket: "history", waiting: null };
@@ -118,9 +127,45 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (who === "you") return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
   if (who === "loki") return { bucket: "needs", waiting: { on: "start_again", why: "Loki's turn. Start it again; it works on what is left." } };
   if (STOPPED_VERDICT.test(v) || a.outcome?.ended === "stopped") return { bucket: "history", waiting: null };
+  if (OK_VERDICT.test(v) && !a.hasPr && a.app) return { bucket: "needs", waiting: { on: "look", why: "Your app is built and its checks pass. Open it and try it, then mark it as seen." } };
   if (OK_VERDICT.test(v) && !a.hasPr) return { bucket: "delivered", waiting: null };
   if (typeof a.outcome?.command === "string" && a.outcome.command) return { bucket: "needs", waiting: { on: "next_step", why: typeof a.outcome.next === "string" && a.outcome.next ? a.outcome.next : "The run ended with a step Loki can take." } };
   return { bucket: "history", waiting: null };
+}
+
+/** One thing a goal waits for. kind question: asked in words (a part's question carries its run); approval: lines Loki proposes to drop; hold: a stop that needs a person elsewhere. */
+export interface GoalWait { id: string; kind: "question" | "approval" | "hold"; why: string; asked: string | null; run_id: string | null; lines: string[] }
+const goalText = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
+const goalSentence = (s: string): string => { const said = s.trim().replace(/[.\s]+$/, ""); return `${said.charAt(0).toUpperCase()}${said.slice(1)}${/[?!]$/.test(said) ? "" : "."}`; };
+/** The one decision of what a goal waits for: each open question of its parts, each ask of its ledger nobody answered, and what holds it when nothing else does.
+ *  The badge, the sentence and the cards of Needs you all count these, so they are one number. Never empty. */
+export function goalWaits(g: GoalView): GoalWait[] {
+  const out: GoalWait[] = [];
+  for (const q of (Array.isArray(g.questions) ? g.questions : []) as Record<string, unknown>[]) {
+    const run_id = goalText(q.run_id), asked = goalText(q.question);
+    if (!run_id || !asked) continue;
+    out.push({ id: `goal:${g.program_id}:${run_id}`, kind: "question", why: "A part of this goal stopped on a question. The other parts go on.", asked, run_id, lines: [] });
+  }
+  const ledger = g.ledger as { asks?: { open?: unknown }; lines?: { id: string; text: string; proposed_drop?: string }[] } | undefined;
+  const asks = (ledger?.asks?.open ?? []) as Record<string, unknown>[];
+  for (const a of Array.isArray(asks) ? asks : []) {
+    const said = goalText(a.text);
+    if (!said || a.kind === "repository" || a.kind === "hold") continue; // what holds the goal is said once, below
+    if (a.kind === "drop") {
+      for (const l of (ledger?.lines ?? []).filter((x) => x.proposed_drop)) {
+        if (out.some((n) => n.lines[0] === l.id)) continue;
+        out.push({ id: `goal:${g.program_id}:${l.id}`, kind: "approval", why: `Loki proposes to leave a line out: ${goalSentence(l.text)} Its reason: ${goalSentence(l.proposed_drop!)}`, asked: null, run_id: null, lines: [l.id] });
+      }
+      continue;
+    }
+    out.push({ id: `goal:${g.program_id}:${String(a.id)}`, kind: "question", why: "Loki asked this about the goal itself.", asked: goalSentence(said), run_id: null, lines: [] });
+  }
+  if (out.length === 0) {
+    const waits = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason;
+    const why = goalText(g.held) ?? (waits === "login" ? "Sign in to your AI provider again, then it goes on" : goalText(g.stop_reason) ?? "It waits for a person");
+    out.push({ id: `goal:${g.program_id}`, kind: "hold", why: goalSentence(why), asked: null, run_id: null, lines: [] });
+  }
+  return out;
 }
 
 /** A run the watch paused (event watch.paused) that nobody has resumed or finished since, newest first, at most 100: the one reading of it, for the list and for Needs you.
@@ -143,15 +188,23 @@ export function pausedRuns(db: Db, actor: ReturnType<typeof currentActor>): Paus
   return out;
 }
 const pausedSay = (why: string | null): string => { const t = (why ?? "The watch saw something that stands out and paused the run").trim().replace(/[.\s]+$/, ""); return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[?!]$/.test(t) ? "" : "."}`; };
-/** Runs whose sessions had requests refused in the last 30 days (event network.summary), with how many: newest first, at most 500. */
-function refusedRuns(db: Db): Map<string, number> {
+/** Runs whose sessions had requests refused in the last 30 days (event network.summary), with how many and which places: newest first, at most 500 runs, 20 places each. */
+export function refusedRuns(db: Db): Map<string, { n: number; places: string[] }> {
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const out = new Map<string, number>();
+  const out = new Map<string, { n: number; places: string[] }>();
   try {
-    const rows = db.$client.query(`select e.source_id s, e.run_id r, sum(coalesce((select sum(coalesce(json_extract(j.value, '$.count'), 1)) from json_each(case when json_valid(e.data) and json_type(e.data, '$.refused') = 'array' then json_extract(e.data, '$.refused') else '[]' end) j), 0)) n
-      from events e where e.type = 'network.summary' and e.ts >= ? group by e.source_id, e.run_id having n > 0 order by max(e.ts) desc limit 500`).all(since) as { s: string; r: string; n: number }[];
-    for (const x of rows) out.set(`${x.s}/${x.r}`, x.n);
+    const rows = db.$client.query(`select e.source_id s, e.run_id r, json_extract(j.value, '$.host') h, sum(coalesce(json_extract(j.value, '$.count'), 1)) n
+      from events e, json_each(case when json_valid(e.data) and json_type(e.data, '$.refused') = 'array' then json_extract(e.data, '$.refused') else '[]' end) j
+      where e.type = 'network.summary' and e.ts >= ? group by e.source_id, e.run_id, h order by max(e.ts) desc limit 5000`).all(since) as { s: string; r: string; h: string | null; n: number }[];
+    for (const x of rows) {
+      const k = `${x.s}/${x.r}`, v = out.get(k) ?? (out.size < 500 ? { n: 0, places: [] } : null);
+      if (!v) continue;
+      v.n += x.n;
+      if (typeof x.h === "string" && x.h && v.places.length < 20 && !v.places.includes(x.h)) v.places.push(x.h);
+      out.set(k, v);
+    }
   } catch { /* a store without the table reads as nothing refused */ }
+  for (const [k, v] of out) if (v.n <= 0) out.delete(k);
   return out;
 }
 
@@ -212,8 +265,13 @@ export function listWork(db: Db, q: WorkQuery) {
   const outcomeOf = (r: Row): Record<string, unknown> | null => (outcomes.get(keyOf(r))?.findLast((e) => e.type === "outcome")?.data as Record<string, unknown> | undefined) ?? null;
   const pausedBy = new Map(pausedRuns(db, currentActor()).map((p) => [`${p.source_id}/${p.run_id}`, pausedSay(p.why)]));
   const refusedBy = refusedRuns(db);
+  // what a person marked as not trusted, and the folders this Hub made for new apps: one read each, for every piece of work
+  const distrusted = new Set((db.select({ s: runTrust.sourceId, r: runTrust.runId }).from(runTrust).where(eq(runTrust.state, "not_trusted")).all()).map((x) => `${x.s}/${x.r}`));
+  const appRoot = ((): string => { try { return realpathSync(appsDir()); } catch { return appsDir(); } })();
+  const homes = new Map(db.select({ s: localRepos.sourceId, p: localRepos.realpath }).from(localRepos).all().map((x) => [x.s, x.p]));
+  const appOf = (r: Row): AppRef | null => { const p = homes.get(r.sourceId); return p && !r.originRepo && p.startsWith(`${appRoot}${sep}`) ? { name: basename(p), folder: p } : null; };
 
-  interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; odd: Odd | null; hidden: boolean }
+  interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; odd: Odd | null; hidden: boolean; app: AppRef | null; trust: "not_trusted" | null }
   const items: Item[] = [];
   for (const [id, list] of groups) {
     const latest = list[0]!, prUrl = prOf(list)?.prUrl, pr = prUrl ? prs.get(prUrl) : undefined;
@@ -222,21 +280,23 @@ export function listWork(db: Db, q: WorkQuery) {
     if (!latest.endedAt && !pausedSaid) bucket = "running";
     else if (pausedSaid) { bucket = "needs"; waiting = { on: "paused", why: pausedSaid }; }
     else {
-      const w = waitingOf({ verdict: verdictOf(latest), pr: pr?.state, hasPr: !!prUrl, outcome: outcomeOf(latest) });
+      const verdict = verdictOf(latest);
+      const w = waitingOf({ verdict, pr: pr?.state, hasPr: !!prUrl, outcome: outcomeOf(latest), app: !!appOf(latest), distrusted: distrusted.has(keyOf(latest)), answered: verdict.toUpperCase().startsWith("SPEC_CONFLICT") && answerStands(db, latest.sourceId, latest.runId) });
       bucket = w.bucket; waiting = w.waiting;
       const a = acks.get(id);
       if (waiting && a && a.runId === latest.runId) { bucket = "history"; waiting = null; ack = { by: a.actor, at: a.at }; }
     }
-    const refused = refusedBy.get(keyOf(latest)) ?? 0;
-    const odd: Odd | null = waiting?.on === "check" || (latest.endedAt && INTEGRITY_VERDICT.test(verdictOf(latest))) ? { kind: "edited", say: recordSay(verdictOf(latest)) } : pausedSaid ? { kind: "paused", say: pausedSaid } : refused > 0 ? { kind: "refused", say: refusedSay(refused) } : null;
-    items.push({ id, list, latest, bucket, waiting, ack, odd, hidden: list.length === 1 && hiddenRun(latest, titles.get(keyOf(latest)) ?? null, sealed.has(keyOf(latest))) });
+    const refused = refusedBy.get(keyOf(latest)), distrust = distrusted.has(keyOf(latest));
+    const record = verdictOf(latest).toUpperCase().startsWith("UNVERIFIED") ? "unsigned" : "edited";
+    const odd: Odd | null = distrust ? null : waiting?.on === "check" || (latest.endedAt && INTEGRITY_VERDICT.test(verdictOf(latest))) ? { kind: "edited", say: recordSay(verdictOf(latest)), record } : pausedSaid ? { kind: "paused", say: pausedSaid, ...(refused ? { places: refused.places } : {}) } : refused ? { kind: "refused", say: refusedSay(refused.n), places: refused.places } : null;
+    items.push({ id, list, latest, bucket, waiting, ack, odd, app: appOf(latest), trust: distrust ? "not_trusted" : null, hidden: list.length === 1 && hiddenRun(latest, titles.get(keyOf(latest)) ?? null, sealed.has(keyOf(latest))) });
   }
   const hiddenItems = items.filter((w) => w.hidden), shown = q.include_hidden ? items : items.filter((w) => !w.hidden);
   // A goal and its parts are one thing on every list and in every count: the goal's row stands for the part runs, whatever list they would be on.
   const goals = by || q.since ? [] : (q.goals ?? []).filter((g) => !q.repo || goalInRepo(g, q.repo));
   const partOf = (w: Item, of: readonly GoalView[]): boolean => { const id = goalOfChange(w.latest.changeId); return !!id && of.some((g) => g.program_id === id); };
   const counts = { needs: 0, running: 0, delivered: 0, history: 0, all: 0, held_deploys: 0, odd: 0 };
-  for (const w of [...shown.filter((x) => !partOf(x, goals)), ...goals]) { counts[w.bucket]++; counts.all++; }
+  for (const w of [...shown.filter((x) => !partOf(x, goals)), ...goals]) { if ("program_id" in w && w.bucket === "needs") counts.needs += goalWaits(w).length; else counts[w.bucket]++; counts.all++; }
   // a paused run waits for a person also when it is a part of a goal, an older attempt or not listed: Needs you shows each of them, so each is counted
   const pausedCounted = new Set(shown.filter((w) => w.waiting?.on === "paused" && !partOf(w, goals)).map((w) => keyOf(w.latest)));
   counts.needs += [...groups.values()].flat().filter((r) => pausedBy.has(keyOf(r)) && !pausedCounted.has(keyOf(r))).length;
@@ -257,13 +317,18 @@ export function listWork(db: Db, q: WorkQuery) {
   };
 
   const needle = (q.q ?? "").trim().toLowerCase();
+  // words that find a run by what stands out about it: paused, refused (and each place), a record that was edited or is not signed
+  const searchWords = (w: Item): string[] => {
+    const refused = refusedBy.get(keyOf(w.latest));
+    return [...(w.waiting?.on === "paused" || w.odd?.kind === "paused" ? ["paused"] : []), ...(refused ? ["refused", ...refused.places] : []), ...(w.odd?.kind === "edited" ? [w.odd.record === "unsigned" ? "not signed" : "edited"] : [])];
+  };
   if (needle) readTitles(shown.flatMap((w) => w.list));
   const titleFor = (w: Item): string => w.list.map((r) => titles.get(keyOf(r)) ?? null).find((t) => !!t) ?? w.latest.issueRef ?? w.latest.runId;
   const listed = !q.bucket || q.bucket === "all" ? null : q.bucket;
   const goalsFound = goals.filter((g) => !needle || `${g.goal} ${g.repo} ${g.origin ?? ""}`.toLowerCase().includes(needle)); // a part is listed as work when the search finds it and not its goal
   let matched = shown
     .filter((w) => (!listed || w.bucket === listed) && !partOf(w, goalsFound))
-    .filter((w) => !needle || [titleFor(w), w.latest.issueRef ?? "", w.latest.originRepo ?? "", w.latest.runId].some((s) => s.toLowerCase().includes(needle)));
+    .filter((w) => !needle || [titleFor(w), w.latest.issueRef ?? "", w.latest.originRepo ?? "", w.latest.runId, ...searchWords(w)].some((s) => s.toLowerCase().includes(needle)));
   const labelled = q.label ? LABELS[q.label] : undefined;
   if (labelled) {
     const ends = matched.map((w) => w.latest).filter((r) => r.endedAt), evs = eventsOf(db, ends.filter((r) => verdictOf(r) === "NOT_PROVEN"), inArray(events.type, DISPLAY_TYPES));
@@ -291,7 +356,7 @@ export function listWork(db: Db, q: WorkQuery) {
     const latest = w.latest, lp = parseRun(latest), l = label(latest), costs = w.list.map((r) => r.costUsd), prRun = prOf(w.list), pr = prRun?.prUrl ? prs.get(prRun.prUrl) : undefined;
     return {
       id: w.id, change_id: changeOf(latest), issue_ref: latest.issueRef, title: titleFor(w), origin_repo: w.list.map((r) => r.originRepo).find((o) => !!o) ?? null,
-      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, ack: w.ack, odd: w.odd, lines: latest.endedAt ? resultLines(db, latest.sourceId, latest.runId, prRun ? pr?.state ?? null : null) : null, attempts: w.list.length,
+      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines: latest.endedAt ? resultLines(db, latest.sourceId, latest.runId, prRun ? pr?.state ?? null : null) : null, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
       pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {
@@ -384,7 +449,7 @@ const fileOfLine = (kind: string, raw: string): string | null => (kind !== "othe
 /** What this Hub can do from the page that asked: act (the run action routes are registered here and the caller is on this machine), queue (the
  *  work queue routes are on) and, for one attempt, repo_local (its repository folder is on this machine; null when no attempt was named). The UI's
  *  canDo reads these to draw a control that cannot succeed as disabled, with the reason. */
-export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null }
+export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null; /** this viewer may start work from this page */ start: boolean; /** when start is false: one line that says who can */ start_who: string | null }
 /** What the caller may read of their own organisation, undefined for the owner, who sees every one. The marks of /ack are written in it, so a company's
  *  reader makes none in another. */
 export const ownView = (): View | undefined => viewOf(currentActor()) ?? undefined;
@@ -397,9 +462,10 @@ export const ownerHere = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"
 export const goalsSeenBy = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): readonly GoalView[] => (ownerHere(ctx, c) ? ctx.goals?.rows ?? [] : []);
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
-  const capsOf = (c: Parameters<RouteCtx["peerIsLoopback"]>[0], at: { source_id: string; run_id: string } | null): WorkCaps => ({
-    act: ctx.act === ctx.app && ctx.peerIsLoopback(c), queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null,
-  });
+  const capsOf = (c: Parameters<RouteCtx["peerIsLoopback"]>[0], at: { source_id: string; run_id: string } | null): WorkCaps => {
+    const act = ctx.act === ctx.app && ctx.peerIsLoopback(c), who = currentActor(), start = act || (!!ctx.queue && (!who || who.kind === "owner" || who.scopes.includes("work:start")));
+    return { act, queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null, start, start_who: start ? null : "Only the owner of this Hub, on the machine that runs it, or a person who was given leave to start work can start it." };
+  };
   // Reading the list is what keeps its pull requests true, on a shared Hub too: no page has to ask for that on the machine that runs Loki.
   const readPrs = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => probeAllowed(ctx, c) && !!ctx.prs?.read().checking;
   app.get("/v1/work", (c) => {
