@@ -161,12 +161,15 @@ jobs:
           TIP=""
           BODY_SRC=""
           RECEIPT=""
+          PROOF=0
           EPIC="$(ls -d .loki/runs/e10-*/epic.json 2>/dev/null | sort | tail -n 1 || true)"
           if [ -z "$EPIC" ]; then
             RUN_DIR="$(ls -d .loki/runs/e10-* 2>/dev/null | sort | tail -n 1 || true)"
             if [ -n "$RUN_DIR" ] && [ -f "$RUN_DIR/receipt.json" ]; then
               RECEIPT="$RUN_DIR/receipt.json"
               BODY_SRC="$RUN_DIR/receipt.md"
+              # The proof page, the signed statement and the sealed pictures, as files of this run (never on the branch).
+              if loki receipt files "$(basename "$RUN_DIR")" --out "$RUNNER_TEMP/loki-proof" >/dev/null 2>&1; then PROOF=1; else echo "::warning::No proof files were written for this run."; fi
               HS="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("head_sha",""))' "$RECEIPT" 2>/dev/null || true)"
               case "$HS" in
                 *[!0-9a-f]*|'') ;;
@@ -222,6 +225,7 @@ jobs:
               echo ""
               echo "Receipt digest (sha256): ${SHA:-unavailable}"
               echo "Check it: download the loki-patch artifact of this run and run \`loki verify receipt.json\`."
+              if [ "$PROOF" = 1 ]; then echo "The proof page, the signed statement and the pictures are files in the loki-proof artifact of [this workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."; fi
             else
               echo "Evidence receipt: unavailable for this run (no receipt under .loki/runs/)."
             fi
@@ -240,6 +244,15 @@ jobs:
           path: ${{ runner.temp }}/loki-out/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Hand the proof files to the reviewer
+        if: always() && steps.collect.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: loki-proof
+          path: ${{ runner.temp }}/loki-proof/
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Stop when the model key is missing
         if: steps.key.outputs.state != 'ok'

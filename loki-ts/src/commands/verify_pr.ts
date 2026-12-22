@@ -1705,6 +1705,8 @@ ${QUEUE_SCRIPT}
 `;
 }
 const CALLER = ".github/workflows/loki-verify.yml";
+/** The line that points a check's summary at the workflow run's files (loki-verify-pr.yml uploads them as the loki-proof artifact); "" for anything but an https address. */
+export const proofFilesLine = (url: string | undefined): string => (/^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/.test(url ?? "") ? `The readable proof page and the result it was made from are files in the loki-proof artifact of [this workflow run](${url}). A signed statement is in the loki-statement artifact when the workflow signs.` : "");
 /** GitHub's own page for a new file, with this file's path and contents filled in. `content` undefined: the path only. */
 export const newFileLink = (host: string, repo: string, branch: string, content?: string): string =>
   `https://${host}/${repo}/new/${branch.split("/").map(encodeURIComponent).join("/")}?filename=${encodeURIComponent(CALLER)}${content === undefined ? "" : `&value=${encodeURIComponent(content)}`}`;
@@ -1990,6 +1992,8 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     if (post && res.pr.host && res.pr.host !== host) return (err(`loki verify-pr: the result is for a pull request on ${res.pr.host}, and GH_HOST is ${host}, so nothing was posted: set GH_HOST=${res.pr.host} to post it\n`), 2);
     const run = checkRunFor(res, head || undefined), status = receiptStatus(res), short = need && run.conclusion !== "success";
     if (short) { run.conclusion = "failure"; run.output.summary = `VERIFIED on the default branch is required here, so this check fails.\n\n${run.output.summary}`; } // GitHub lets a neutral check satisfy a required one
+    const files = proofFilesLine(env["LOKI_PROOF_FILES_URL"]); // #849: the page and the result are files of the workflow run
+    if (files) run.output.summary = `${run.output.summary}\n\n${files}`;
     mkdirSync(outDir, { recursive: true });
     writeFileSync(join(outDir, "loki-verify-check.json"), `${JSON.stringify(run, null, 2)}\n`);
     writeFileSync(join(outDir, "loki-verify-summary.md"), `## Loki verify: ${run.output.title}\n\n${run.output.summary}\n`);

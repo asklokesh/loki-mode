@@ -9,7 +9,7 @@
 // installed; the bash cmd_proof (autonomy/loki) hands these subcommands to this
 // file and keeps only releases, passport and chain.
 
-import { existsSync, readdirSync, statSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, statSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -23,6 +23,8 @@ import { currentLabel } from "../engine10/types.ts";
 import { runIdGuard } from "../features/receipt_dsse.ts";
 import { buildAuditBundle, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
 import { runSecureScan } from "../util/secure_scan.ts";
+import { buildProofFolder } from "../util/receipt_surface.ts";
+import { buildPassport } from "../util/receipt_bundle.ts";
 
 const HELP = `${BOLD}loki receipt${NC} (also loki proof) - the signed proof of a run
 
@@ -48,6 +50,10 @@ Subcommands:
   open <run-id>        Open the receipt file
   share <run-id>       Publish the receipt bundle (receipt, event log, public key,
                        VERIFY.md) as a GitHub Gist after a secret scan (opt-in)
+  files <run-id> [--out <dir>]
+                       Write the proof as files a reviewer opens: the readable page, the signed
+                       statement and the pictures and recordings the run sealed. Never on the
+                       branch; --out copies the folder (a CI workflow uploads it as an artifact)
   md <run-id>          Paste-able Markdown summary for a PR comment or Slack
   badge <run-id>       Print a copy-paste markdown badge with the receipt's label
   bundle <run-id>      Write a portable receipt bundle for offline verification
@@ -305,6 +311,36 @@ async function printRunBadge(receiptPath: string): Promise<number> {
 }
 
 // `loki receipt bundle <run-id> [--out <dir>]`: package a sealed run for verification elsewhere.
+// `loki receipt files <run-id> [--out <dir>]`: the proof folder of a sealed run (receipt_surface.ts buildProofFolder).
+async function filesProof(argv: readonly string[]): Promise<number> {
+  const oi = argv.indexOf("--out");
+  const out = oi >= 0 ? argv[oi + 1] : undefined;
+  const rest = argv.filter((_, i) => oi < 0 || (i !== oi && i !== oi + 1));
+  if ((oi >= 0 && (out === undefined || out.startsWith("-"))) || rest.length !== 1) {
+    process.stderr.write("Usage: loki receipt files <run-id> [--out <dir>]\n");
+    return 64;
+  }
+  const rp = receiptOr(rest[0], 64, 66);
+  if (typeof rp === "number") return rp;
+  const runDir = dirname(rp);
+  let receipt: Record<string, unknown> | null = null;
+  try { receipt = JSON.parse(readFileSync(rp, "utf8")) as Record<string, unknown>; } catch { /* the folder says there is no record */ }
+  const folder = buildProofFolder(runDir, receipt, await buildPassport(runDir, process.env, { anyVerdict: true }));
+  if (folder.files.length === 0) {
+    process.stderr.write(`${RED}No proof files:${NC} ${folder.left.join("; ") || "the run has no sealed record"}\n`);
+    return 1;
+  }
+  let where = folder.dir;
+  if (out !== undefined) {
+    const to = resolve(out);
+    mkdirSync(to, { recursive: true });
+    cpSync(folder.dir, to, { recursive: true });
+    where = to;
+  }
+  process.stdout.write(`Proof files for ${rest[0]} in ${where}:\n${folder.files.map((f) => `  ${f}`).join("\n")}\n${folder.left.map((l) => `Left out: ${l}\n`).join("")}`);
+  return 0;
+}
+
 async function bundleProof(argv: readonly string[]): Promise<number> {
   let id = "";
   let out = "";
@@ -533,6 +569,8 @@ export async function runProof(argv: readonly string[]): Promise<number> {
       return bundleProof(rest);
     case "md":
       return mdProof(rest[0]);
+    case "files":
+      return filesProof(rest);
     default:
       // releases, passport and chain live in the bash CLI; delegate rather than
       // reject so a subcommand that exists never reads "Unknown subcommand".
