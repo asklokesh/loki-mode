@@ -1,34 +1,41 @@
 // What a wide change needs from this Hub: starts, run rows, pull requests, undo, the reading rights of the person who asked, and the driver that goes on
 // after a restart. New file: lines_keeper.ts starts recurring jobs and follows none of them.
-import { realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import { takesBack } from "../../../../loki-ts/src/commands/undo_apply.ts";
-import { signedIn, type Who as Reader } from "../../../../loki-ts/src/knowledge/access.ts";
+import { allowedSources, signedIn, type Who as Reader } from "../../../../loki-ts/src/knowledge/access.ts";
 import { CodeIndex } from "../../../../loki-ts/src/knowledge/code_index.ts";
 import { Knowledge } from "../../../../loki-ts/src/knowledge/knowledge.ts";
-import { isKept } from "../../../../loki-ts/src/knowledge/pushes.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, LOCAL } from "../../../../loki-ts/src/knowledge/store.ts";
 import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { readEvents } from "../../../../loki-ts/src/engine10/events.ts";
+import { codeHost } from "../../../../loki-ts/src/integrations/code_hosts.ts";
+import { githubRepoFromUrl, readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
+import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
 import { liveRun, stopOrderOf, stopRunNow } from "../../../../loki-ts/src/util/run_control.ts";
 import { runOwnerAlive } from "../../../../loki-ts/src/util/run_pid.ts";
 import { askModel, findRun, GONE, rememberStart, startOf } from "../../../../loki-ts/src/wide/local_deps.ts";
 import { step } from "../../../../loki-ts/src/wide/machine.ts";
-import { allRefs, appendEvent, changeIdOf, load, locked, save, type WideRef } from "../../../../loki-ts/src/wide/record.ts";
+import { allRefs, appendEvent, changeIdOf, load, locked, save, wideDir, type WideRef } from "../../../../loki-ts/src/wide/record.ts";
+import * as scopeLane from "../../../../loki-ts/src/wide/scope.ts";
 import { readScope } from "../../../../loki-ts/src/wide/scope.ts";
+import * as wayLane from "../../../../loki-ts/src/wide/way.ts";
+import { asData } from "../../../../loki-ts/src/wide/way.ts";
 import { emitSpan } from "../../../../loki-ts/src/wide/trace.ts";
-import { LOKI, type Followed, type RunStory, type Started, type UndoLine, type WideDeps, type WideEvent, type WideItem, type WideRecord } from "../../../../loki-ts/src/wide/types.ts";
+import { LOKI, type Followed, type RunStory, type Started, type UndoLine, type WideDeps, type ItemTry, type WideEvent, type WideExample, type WideItem, type WideLeft, type WideRecord } from "../../../../loki-ts/src/wide/types.ts";
 import { holdsOf, ownerOrg, standingNow } from "../db/tenancy.ts";
 import { getProvider } from "../db/people.ts";
-import { memberships, runs } from "../db/schema.ts";
+import { localRepos, memberships, runs } from "../db/schema.ts";
 import { BATCH, runSource, sourceId } from "../shipper/ship.ts";
 import { actorStore, HUB_SERVICE, actorLabel } from "./actor.ts";
 import { audit } from "./audit.ts";
 import { ingest } from "./ingest.ts";
 import { effectiveVerdict } from "./integrity.ts";
-import { rememberRepo, runFolderOf } from "./repos.ts";
+import { diffStatFor } from "./diffstat.ts";
+import { knownToKnowledge, rememberRepo, runFolderOf } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
 import { pausedRuns, pausedSay } from "./routes/work.ts";
 import { startClash, startKeys } from "./routes/start.ts";
@@ -44,6 +51,21 @@ const QUIET_MS = 2 * 60_000;
 const PAGE_MS = 5_000;
 const DONE_EVERY_MS = 60_000;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+const EXAMPLE_HEAD = "An example of this change, as data:";
+const requestFile = (rec: Pick<WideRecord, "id" | "org">, cid: string): string => join(wideDir({ id: rec.id, org: rec.org }), "starts", `${cid}.req`);
+/** The request of the start made for this change id, when its process is still alive; null otherwise. */
+function priorStart(rec: Pick<WideRecord, "id" | "org">, cid: string, since: string | undefined): string | null {
+  try {
+    const f = requestFile(rec, cid), id = readFileSync(f, "utf8").trim();
+    // only a start made after this try was written down: one from an earlier try is another run
+    if (since !== undefined && statSync(f).mtimeMs < Date.parse(since) - 2000) return null;
+    return ID.test(id) && startOf(rec, id)?.alive === true ? id : null;
+  } catch { return null; }
+}
+function keepRequest(rec: Pick<WideRecord, "id" | "org">, cid: string, request: string): void {
+  try { mkdirSync(join(wideDir({ id: rec.id, org: rec.org }), "starts"), { recursive: true, mode: 0o700 }); writeFileSync(requestFile(rec, cid), request, { mode: 0o600 }); } catch { /* the pid file under the request still stands */ }
+}
 
 const sqliteOf = (ctx: RouteCtx) => ctx.sqlite ?? ctx.db.$client;
 const memo = <T>(ms: number, f: () => T): (() => T) => {
@@ -90,19 +112,125 @@ export function readerFor(ctx: RouteCtx, rec: Pick<WideRecord, "org" | "asker" |
 const realOf = (p: string): string | null => { try { return realpathSync(p); } catch { return null; } };
 
 /** The checkout a run of this item may start in: read again from the knowledge source at the moment of the start, never from a request. Refused when the
- *  source is gone, is only a copy Loki keeps to read, or is not the folder the scope was read from. */
+ *  source is gone or is not the folder the scope was read from. A copy Loki keeps is a folder like any other: a run works in a worktree made from the host's
+ *  default branch, never in the folder itself. */
 export function folderToStart(ctx: RouteCtx, rec: WideRecord, item: WideItem): { folder: string } | { refused: string } {
   const rd = readerFor(ctx, rec);
   if ("refused" in rd) return rd;
   const row = rd.k.store.source(item.source_id);
   if (!row) return { refused: `${item.repo} is not connected any more, so Loki cannot tell where its checkout is.` };
   if (row.kind !== "code") return { refused: `${item.repo} is not a code repository.` };
-  if (isKept(row)) return { refused: `${item.repo} is only a copy Loki keeps to read, not a checkout to change. Run loki knowledge remove ${row.name}, then loki knowledge add <folder>.` };
   if (rd.who.repos && !rd.who.repos.includes(item.repo.toLowerCase())) return { refused: `${item.repo} is not one of the repositories ${rec.asked_by.id} may read.` };
   const at = realOf(row.location);
   if (!at) return { refused: `The folder of ${item.repo} is not on this machine any more.` };
   if (item.folder === null || (at !== item.folder && at !== realOf(item.folder))) return { refused: `The folder of ${item.repo} is not the one the scope was read from. Read the scope again.` };
   return { folder: at };
+}
+
+
+// ---- what a Hub's own reading of the repositories needs ----
+/** Every folder this Hub knows that is a checkout is connected to the knowledge layer and read, so the scope reads what the Repositories page lists. Opens its
+ *  own index: with no source yet the shared one is a throwaway in memory. Null when the layer is off or cannot be opened. */
+export async function connectKnown(ctx: RouteCtx, tenant: string, by: string): Promise<{ connected: number; unread: number } | null> {
+  if (/^(0|off|false|no)$/i.test((process.env["LOKI_KNOWLEDGE"] ?? "").trim())) return null;
+  let index: CodeIndex | null = null;
+  try {
+    index = new CodeIndex(knowledgeDir());
+    const got = await knownToKnowledge(ctx.db, new Knowledge(new KnowledgeStore(sqliteOf(ctx), knowledgeDir(), tenant, undefined, () => by), index));
+    return { connected: got.connected, unread: got.unread.length };
+  } catch { return null; } finally { index?.close(); }
+}
+/** Whether this Hub knows any repository at all: a connected code source, or a checkout it has found on this machine. */
+export function knowsAnyRepo(ctx: RouteCtx, tenant: string, by: string): boolean {
+  try {
+    if (new KnowledgeStore(sqliteOf(ctx), knowledgeDir(), tenant, undefined, () => by).sources().some((s) => s.kind === "code")) return true;
+    return ctx.db.select({ s: localRepos.sourceId }).from(localRepos).limit(1).all().length > 0;
+  } catch { return false; }
+}
+
+// ---- the example a person gave, read once, redacted, kept beside the record ----
+export const EXAMPLE_MAX = 60_000;
+const exampleFile = (rec: Pick<WideRecord, "id" | "org">): string => join(wideDir({ id: rec.id, org: rec.org }), "example.txt");
+/** The example's text as it was kept at creation; null when none was kept or the file no longer matches its hash. */
+export function exampleKept(rec: Pick<WideRecord, "id" | "org" | "example">): string | null {
+  if (!rec.example) return null;
+  try {
+    const t = readFileSync(exampleFile(rec), "utf8");
+    return createHash("sha256").update(t).digest("hex") === rec.example.text_sha256 ? t : null;
+  } catch { return null; }
+}
+export function keepExample(rec: Pick<WideRecord, "id" | "org">, text: string): string {
+  mkdirSync(wideDir({ id: rec.id, org: rec.org }), { recursive: true, mode: 0o700 });
+  writeFileSync(exampleFile(rec), text, { mode: 0o600 });
+  return createHash("sha256").update(text).digest("hex");
+}
+export type ExampleRead = { ok: true; ex: Pick<WideExample, "kind" | "ref">; text: string; cut: boolean } | { ok: false; status: 400; code: "not_yours" | "bad_example"; error: string };
+const NOT_YOURS = "That is not a repository you may read.";
+const SHA = /^[0-9a-f]{7,40}$/i;
+const cutAt = (s: string): { text: string; cut: boolean } => (Buffer.byteLength(s, "utf8") > EXAMPLE_MAX ? { text: Buffer.from(s, "utf8").subarray(0, EXAMPLE_MAX).toString("utf8").replace(/\uFFFD$/, ""), cut: true } : { text: s, cut: false });
+const safePath = (p: string): boolean => p !== "" && p.length <= 500 && !p.startsWith("/") && !/[\\\0]/.test(p) && p.split("/").every((x) => x !== ".." && x !== "" && x !== ".");
+
+/** One example of the change: a commit (repo@sha), an issue (repo#n) or a file (repo:path), of a repository the asker may read now. Read once; its text is
+ *  redacted and cut at 60 kB with the cut said. A repository the asker may not read and one that does not exist get the same words, so no name is given away. */
+export async function readExample(ctx: RouteCtx, rec: Pick<WideRecord, "org" | "asker" | "asked_by">, kind: unknown, ref: unknown): Promise<ExampleRead> {
+  const bad = (error: string): ExampleRead => ({ ok: false, status: 400, code: "bad_example", error });
+  const no: ExampleRead = { ok: false, status: 400, code: "not_yours", error: NOT_YOURS };
+  if (kind !== "commit" && kind !== "issue" && kind !== "file") return bad("An example is a commit, an issue or a file.");
+  if (typeof ref !== "string" || ref.trim() === "" || ref.length > 600) return bad("Say where the example is, as repository@commit, repository#number or repository:path.");
+  const rd = readerFor(ctx, rec);
+  if ("refused" in rd) return no;
+  let list;
+  try { list = allowedSources(rd.k.store, rd.who).map((a) => a.source).filter((s) => s.kind === "code"); } catch { return no; }
+  const sep = kind === "commit" ? "@" : kind === "issue" ? "#" : ":", low = ref.trim().toLowerCase();
+  const src = list.filter((s) => low.startsWith(`${s.name.toLowerCase()}${sep}`)).sort((a, b) => b.name.length - a.name.length)[0];
+  if (!src) return no;
+  const rest = ref.trim().slice(src.name.length + 1), folder = realOf(src.location);
+  if (!folder) return bad("That repository is not on this machine, so its example cannot be read.");
+  let text = "";
+  try {
+    if (kind === "commit") {
+      if (!SHA.test(rest)) return bad("A commit is written repository@sha.");
+      text = safeGit(folder, ["show", "--stat", "--patch", "--no-color", "--no-ext-diff", `${rest}^{commit}`, "--"], { timeout: 20_000, maxBuffer: 8 * 1024 * 1024 });
+    } else if (kind === "file") {
+      if (!safePath(rest)) return bad("A file is written repository:path, a path inside the repository.");
+      text = safeGit(folder, ["show", `HEAD:${rest}`], { timeout: 20_000, maxBuffer: 8 * 1024 * 1024 });
+    } else {
+      const n = Number(rest);
+      if (!Number.isInteger(n) || n < 1) return bad("An issue is written repository#number.");
+      const origin = readOriginUrl(folder);
+      if (!origin) return bad("That repository has no origin to read an issue from.");
+      const r = await codeHost(origin).readIssue({ repoDir: folder, pinnedOrigin: origin, number: n });
+      if (!r.ok) return bad("That issue could not be read. Check the number and that the host is signed in.");
+      text = `${r.value.title}\n\n${r.value.body}`;
+    }
+  } catch { return bad("That example could not be read. Check the name, the commit or the path."); }
+  const c = cutAt(redactSecrets(text));
+  if (c.text.trim() === "") return bad("That example is empty.");
+  return { ok: true, ex: { kind, ref: `${src.name}${sep}${rest}` }, text: c.text, cut: c.cut };
+}
+
+// ---- the diff of one run, from the base and head its receipt sealed ----
+const GIT_ENV = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" });
+/** The whole change a run made, redacted, cut at 60 kB with the cut said; null when the run's folder or its receipt is not on this machine. */
+export function runDiff(ctx: RouteCtx, source: string, run: string): { diff: string; cut: boolean } | null {
+  if (!ID.test(source) || !ID.test(run)) return null;
+  const stat = diffStatFor(ctx.db, source, run), folder = runFolderOf(ctx.db, source, run);
+  if (!stat || !folder) return null;
+  try {
+    const out = safeGit(folder, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--"], { env: GIT_ENV(), timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+    const c = cutAt(redactSecrets(out));
+    return { diff: c.text, cut: c.cut };
+  } catch { return null; }
+}
+/** The names a run's change took out of its lines: in a removed line and in no added line, most often first. */
+export function removedNames(diff: string): string[] {
+  const gone = new Map<string, number>(), came = new Set<string>();
+  for (const l of diff.split("\n")) {
+    const minus = l.startsWith("-") && !l.startsWith("---"), plus = l.startsWith("+") && !l.startsWith("+++");
+    if (!minus && !plus) continue;
+    for (const w of l.slice(1).match(/[A-Za-z_$][A-Za-z0-9_$]{3,}/g) ?? []) { if (plus) came.add(w); else gone.set(w, (gone.get(w) ?? 0) + 1); }
+  }
+  return [...gone].filter(([w]) => !came.has(w)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([w]) => w).slice(0, 200);
 }
 
 // ---- words for the audit log ----
@@ -164,15 +292,28 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       try { emitSpan(rec, e); } catch { /* a span never breaks the change */ }
     },
     async scope(rec) {
+      // the Repositories page and the search are one list: what this Hub knows as a checkout is connected before anything is read (the machine's owner only)
+      let first: { connected: number; unread: number } | null = null;
+      if (rec.asker === null) first = await connectKnown(ctx, ownerOrg(ctx.db) ?? "", rec.asked_by.id);
       const rd = readerFor(ctx, rec);
       if ("refused" in rd) throw new Error(rd.refused);
+      if (first && (first.connected > 0 || first.unread > 0)) {
+        rec.seq += 1;
+        deps.emit(rec, { seq: rec.seq, at: deps.now(), kind: "wide.scope.read", by: LOKI, data: { read_first: first.connected, not_read: first.unread } });
+      }
       return readScope(rd.k, rd.who, rec, (role, prompt) => askModel(role, prompt));
     },
     async start(rec, item, brief, env): Promise<Started> {
       if (ctx.act !== ctx.app) return { refused: STARTS_ELSEWHERE };
       const at = folderToStart(ctx, rec, item);
       if ("refused" in at) return { refused: at.refused };
-      const plan = planStart({ target: brief, repo: at.folder }, [at.folder], bin);
+      const cid = changeIdOf(rec.id, item.repo);
+      // a start made just before a kill, whose request this record never kept, is the same try: it is taken up, never started a second time
+      const prior = priorStart(rec, cid, item.tries[item.tries.length - 1]?.started_at);
+      if (prior) return { request_id: prior };
+      const kept = exampleKept(rec);
+      const full = kept !== null && !brief.includes(EXAMPLE_HEAD) ? `${brief}\n\n${EXAMPLE_HEAD}\n${asData("example", kept)}` : brief;
+      const plan = planStart({ target: full, repo: at.folder }, [at.folder], bin);
       if (!plan.ok) return { refused: plan.error };
       const keys = startKeys(undefined, plan.cwd), free = (): void => { for (const k of keys) inflight.delete(k); };
       if (startClash(keys, inflight)) return { refused: `Another run is starting or running in ${item.repo} from this Hub. It starts when that one ends.`, busy: true };
@@ -180,11 +321,22 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       if (live) return { refused: `Run ${live.id} is still working in ${item.repo}. This one starts when that one ends.`, busy: true };
       for (const k of keys) inflight.add(k);
       rememberRepo(ctx.db, plan.cwd);
-      const req = requests.open({ kind: "run.start", target: brief.slice(0, 300), cwd: plan.cwd, issues: [] });
+      const req = requests.open({ kind: "run.start", target: full.slice(0, 300), cwd: plan.cwd, issues: [] });
       const by = `hub:${rec.asked_by.id.replace(/[^\w@.:-]+/g, "-").slice(0, 60)}`;
+      const began = Date.now() - 2000;
       const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...env, LOKI_STARTED_BY: by }, free);
       if ("error" in r) { free(); return { refused: r.error }; }
-      rememberStart(rec, req.id, r.view.pid);
+      const pid = r.view.pid;
+      // Nothing is told to the machine until the child can be found again: its pid is kept at once, under the request and under the change id.
+      rememberStart(rec, req.id, pid);
+      rememberStart(rec, cid, pid);
+      keepRequest(rec, cid, req.id);
+      if (typeof pid === "number" && pid > 1 && startOf(rec, req.id) === null) {
+        // the pid could not be kept: the child counts only once its own run shows itself
+        let seen = false;
+        for (let i = 0; i < 20 && !seen; i++) { seen = (await findRun(plan.cwd, cid, new Date(began).toISOString())) !== null; if (!seen) await new Promise((x) => setTimeout(x, 500)); }
+        if (!seen) { try { process.kill(pid, "SIGTERM"); } catch { /* it ended already */ } free(); return { refused: `Loki could not keep a record of the run it started in ${item.repo}, so it stopped that run. It starts again on the next pass.`, busy: true }; }
+      }
       return { request_id: req.id };
     },
     async follow(rec, item, t): Promise<Followed> {
@@ -268,7 +420,65 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       return line(`Done: ${what}${tail}`, true, null);
     },
     ask: (role, prompt) => askModel(role, prompt),
+    /** What the runs that ended on this Hub cost and took, newest first: the forecast's own figures, never a price of Loki. */
+    past(rec) {
+      try {
+        const rows = ctx.db.select({ c: runs.costUsd, s: runs.startedAt, e: runs.endedAt }).from(runs)
+          .where(rec.org ? and(isNotNull(runs.endedAt), isNotNull(runs.costUsd), eq(runs.orgId, rec.org)) : and(isNotNull(runs.endedAt), isNotNull(runs.costUsd)))
+          .orderBy(desc(runs.endedAt)).limit(20).all();
+        return rows.flatMap((r) => {
+          const m = (Date.parse(r.e ?? "") - Date.parse(r.s ?? "")) / 60_000;
+          return r.c !== null && Number.isFinite(m) && m >= 0 ? [{ usd: r.c, minutes: m }] : [];
+        });
+      } catch { return []; }
+    },
+    /** What a pilot run's change took out of the lines, from its own diff. */
+    async removed(_rec, _item, t) {
+      if (!t.source_id || !t.run_id) return [];
+      const d = runDiff(ctx, t.source_id, t.run_id);
+      return d ? removedNames(d.diff) : [];
+    },
   };
+  // The parts the other lanes of this release own are used when they are there, and skipped without an error when they are not.
+  const sc = scopeLane as unknown as {
+    widen?: (rec: WideRecord, k: Knowledge, who: Reader, from: "found" | "pilot", extra: string[], ask: WideDeps["ask"]) => Promise<{ signs: unknown[]; moved: string[] }>;
+    lookAgain?: (rec: WideRecord, k: Knowledge, who: Reader) => Promise<WideLeft>;
+  };
+  if (typeof sc.widen === "function") {
+    const widen = sc.widen;
+    deps.widen = async (rec, from, extra) => {
+      const rd = readerFor(ctx, rec);
+      if ("refused" in rd) return { moved: [] };
+      return { moved: (await widen(rec, rd.k, rd.who, from, extra, (role, prompt) => askModel(role, prompt))).moved };
+    };
+  }
+  if (typeof sc.lookAgain === "function") {
+    const look = sc.lookAgain;
+    deps.look = async (rec) => {
+      const rd = readerFor(ctx, rec);
+      if ("refused" in rd) throw new Error(rd.refused);
+      return look(rec, rd.k, rd.who);
+    };
+  }
+  const way = wayLane as unknown as { ownerText?: (rec: WideRecord, item: WideItem, t: ItemTry) => string };
+  if (typeof way.ownerText === "function") {
+    const text = way.ownerText;
+    deps.tell = async (rec, item, t) => {
+      // the owners hear nothing until a person has approved the way, and only once on one pull request
+      if (rec.way === null || rec.way.approved_at === null) return { told: false, said: "The way is not approved yet." };
+      const n = /\/pull\/(\d+)$/.exec(t.pr_url ?? "")?.[1];
+      if (!n || !t.pr_url) return { told: false, said: "There is no pull request to write on." };
+      if (!item.folder) return { told: false, said: `${item.repo} has no checkout on this machine to post from.` };
+      const origin = readOriginUrl(item.folder);
+      if (!origin) return { told: false, said: `${item.repo} has no origin, so nothing could be posted.` };
+      const slug = githubRepoFromUrl(origin), prSlug = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\//.exec(t.pr_url)?.[1];
+      if (slug && prSlug && slug.toLowerCase() !== prSlug.toLowerCase()) return { told: false, said: `The pull request is not in the repository ${item.repo} is connected to, so nothing was posted.` };
+      const host = codeHost(origin), can = await host.can(origin);
+      if (can.comment !== true) return { told: false, said: `The code host of ${item.repo} cannot take a comment, so the owners were not told. ${String(can.comment)}`.trim() };
+      const r = await host.comment({ repoDir: item.folder, pinnedOrigin: origin, change: n, marker: "loki-wide", body: redactSecrets(text(rec, item, t)) });
+      return r.ok ? { told: true, said: null } : { told: false, said: r.reason };
+    };
+  }
   return deps;
 }
 
