@@ -9,6 +9,9 @@ delete process.env["LOKI_OUTCOMES"];
 process.env["LOKI_RECORD_LOOKUP"] = "0";
 process.env["LOKI_CONTROL_ALLOW_TMP"] = "1"; // the repositories here are made in a temporary folder
 
+// the switch is stood in for: a repository is on when this set names its folder
+const on = new Set<string>();
+(globalThis as unknown as { __on: Set<string> }).__on = on;
 // takeBackOnBad is replaced by a stub that writes down what reached it (F6)
 const took: string[] = [];
 (globalThis as unknown as { __took: string[] }).__took = took;
@@ -17,7 +20,8 @@ Bun.plugin({
   setup(b) {
     b.onLoad({ filter: /ship\/merge_policy\.ts$/ }, (a) => ({
       loader: "ts",
-      contents: `${readFileSync(a.path, "utf8").replace("export async function takeBackOnBad(", "async function takeBackOnBadReal(")}
+      contents: `${readFileSync(a.path, "utf8").replace("export async function takeBackOnBad(", "async function takeBackOnBadReal(").replace("export function deliverState(", "function deliverStateReal(")}
+export function deliverState(dir: string) { return { on: (globalThis as any).__on.has(dir), by: null, targets: [], until: null, limit_usd: null, spent_usd: 0 }; }
 export async function takeBackOnBad(_dir: string, o: { run_id: string; reverted: unknown }): Promise<string[]> { (globalThis as any).__took.push(o.run_id + (o.reverted ? " reverted" : "")); return []; }\n`,
     }));
   },
@@ -163,6 +167,23 @@ await leg("F7 the far app starts no follower", async () => {
   const [near, far] = [await seen(false), await seen(true)];
   globalThis.setInterval = real;
   eq([near > 0, far], [true, 0], "near reads, far does not");
+});
+
+await leg("F9 the delivery pass steps only a repository whose delivery is on, and Stop everything turns it off", async () => { // plant: step every listed repository
+  const { deliveryPass } = await import(cp("server/follow.ts"));
+  const { stopIo } = await import(cp("server/routes/stop.ts"));
+  const a = checkout("delivers").dir, h9 = hub([a, checkout("quiet").dir]);
+  on.add(a);
+  const ran: [string, string][] = [];
+  const run = async (argv: string[], cwd: string) => (ran.push([argv.slice(1, 3).join(" "), cwd]), { exit: 0, stdout: `{"ok":true,"say":"done","steps":[]}\n`, stderr: "" });
+  eq(await deliveryPass(h9.db, { run }), { repos: 1, steps: 0 }, "pass");
+  stopIo.run = run;
+  const res = await h9.app.request("/v1/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scope: "all" }) });
+  eq([res.status, ((await res.json()) as { delivery: { off: string[] } }).delivery.off], [200, ["acme/delivers"]], "stop");
+  eq(ran, [["deliver step", a], ["deliver off", a]], "commands");
+  eq(await deliveryPass(h9.db, { run }), { repos: 0, steps: 0 }, "a stop covers it");
+  on.delete(a);
+  h9.close();
 });
 
 process.exit(bad ? 1 : 0);
