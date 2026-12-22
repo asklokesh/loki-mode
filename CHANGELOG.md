@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.16.0 - Look after a live app, update a waiting change, and work with GitLab and Forgejo
+
+### New
+- **Look after this app.** One switch on an app's card in Deploys. An alert in the open Alertmanager format becomes one piece of work for each problem, however often it fires. After the fix goes live the card says whether the problem stopped, still happens, or cannot be told. `loki deploy watch <target>` says the same in a terminal.
+- **Update on main and check again.** A waiting change that fell behind is brought up to date with a merge and gets a new receipt, from the button on the work page or with `loki address <change> --update`. It is never rebased and never force pushed. When it cannot be done, the branch stays as it was and the page says why.
+- **GitLab and Forgejo.** Loki opens, updates and marks changes there, on any address, your own server included. `loki doctor --repo` says what Loki can and cannot do on that host.
+- **The price first.** Before a first run you see a range from runs of that size, and where it comes from. While it runs you see the pace, and at the end what each finished line and each merged change cost. When the records do not support a number, Loki says so and shows none.
+- **Who steps in.** The Providers card in Settings shows, for each role, which model takes over when one stops. A model on another host waits for your yes.
+- **A Hub that sleeps can still run its recurring jobs.** The Kubernetes chart has a job that wakes it. It is off until you turn it on.
+
+### Better
+- `loki modernize` goes on for parts that are programs and shell scripts, which it used to hold.
+- `loki modernize` judges new code in a copy without the old code, its history and the recorded tests, so new code that leans on any of them is refused.
+- A program that hangs while `loki modernize` compares it is stopped together with what it started.
+- `loki start --resume <run>` works from the folder you are in.
+- Alert text is shown in quotes and never chooses a repository, a command or a person.
+
+### What changes on upgrade
+- A change on gitlab.com needs `LOKI_GITLAB_TOKEN`. It is checked before a run spends anything.
+- A GitLab or Forgejo server of your own is named once, with `loki doctor --repo --name-host gitlab` (or `forgejo`), or with `LOKI_CODE_HOSTS`.
+- When a model stops, the next model in your policy file's list for that role takes over first. `LOKI_FAILOVER_PROVIDERS` still works when no list is set.
+- To let a model on another host step in, say yes in Settings or with `loki doctor --model <name or address> --yes-stand-in`.
+- Turning on Look after this app adds a job file under `loki/jobs`. Commit it.
+- `GET /v1/changes/:id` has a new block, `update`.
+
+### Removed
+- The separate GitLab push script. GitLab goes through the same way as every other host.
+- The second list of model hosts.
+
+### Known limits
+- The receipt comment and labels are not written on GitLab and Forgejo. The statement is in the text of the change.
+- Azure DevOps and Bitbucket are not supported.
+- The order of stand-in models is changed in the policy file, not on the page.
+
 ## v13.15.0 - The Hub says the same thing on every page
 
 ### Fixed in the Hub
