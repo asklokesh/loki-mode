@@ -18,8 +18,8 @@ held a change that is right (`wrong_holds`).
 | --- | --- | --- |
 | A session that did not write the change writes the proof, and Loki runs it without the change and with it | `proof_rerun.ts` `proofWithoutChange` | The session read the change, so it can take over the change's misreading of the request. |
 | A line is met when a check of its number passes in Loki's own run and none fails | `util/intent_card.ts` `ruleStatus` | A check of the server's answer is numbered for the line that asks for a page. Two readers that agree the line is not delivered hold it. |
-| A test the change did not write or edit passes | `util/check_result.ts` `hasExogenousProof` | The test never reaches the change. The change must then also fail a check without it (`needsChangeProof`). |
-| The change's own test fails before it and passes with it (only off the default road, `LOKI_E10_ONE_ROAD=0`) | `stages/seal.ts` `failThenPass` | One session wrote the change and the test from the same misreading. |
+| A test that was there before the change, and that the change did not touch, fails before it and passes with it | `stages/seal.ts` `oldTests` | The test asks for less than the request does. One that also passes before the change shows nothing of it (`hasExogenousProof` is only the record of who wrote a check). |
+| The change's own test fails before it on what it asserts, passes with it, and the failing statement rests on a name the code already had or the task writes, and on none the change made up | `stages/seal.ts` `failThenPass`, `util/proof_facts.ts` | One session wrote the change and the test from the same misreading. |
 | A check that cannot run on the original code either stops holding | `stages/seal.ts` `unrunnableLifted` | The check would have found a fault on a machine where it runs. |
 | A failure that was there before the change is excused | `runner/repo_profile.ts` | The change breaks a second thing in a test that failed already, with the same error. |
 | The work is there already: nothing was built | `engine10/already_done.ts`, `stages/seal.ts` `alreadyDoneShown` | The named code does half of what the line asks. |
@@ -51,6 +51,7 @@ held a change that is right (`wrong_holds`).
 | Rule | A case where it is wrong |
 | --- | --- |
 | acceptance line not addressed | The line is done and no check was written for it. |
+| acceptance line not addressed, when a reader holds the line | The reader names a part nothing in the change does, or a changed line that is different from what was asked, and the line it quotes is not what the person meant. It is held only when at least two readings reject the same line, in either way, and each quote is found in the line and in the change. |
 | only agent-authored tests; no agent-independent proof | The tests are right, and only their author is the same. |
 | named site unchanged without a reason | The task names the place only to explain the fault. |
 | no check references a changed symbol; changed symbol not referenced | A test reaches the code through a caller and never writes its name. |
@@ -67,6 +68,7 @@ held a change that is right (`wrong_holds`).
 | test runner settings changed; runner config; test settings changed | The task asks for the setting. |
 | config in commit | The setting belongs to the feature. |
 | unrelated edit | The file the task does not name is the one the fix has to touch, and no test covers it. |
+| unrelated edit, when a reader holds it | At least two readings quote a removed line of the same file, one the request did not ask to change and that is not simply indented again, and that removal is what the person wanted. The reader holds only through these two existing kinds and can never give VERIFIED. |
 | protected file changed | The task asks for the edit to the protected file. |
 | intended change to a test | The change to the test is what the task asks for, and no line says so. |
 | merge result fails | The check that fails on the merge also fails on the target alone. |

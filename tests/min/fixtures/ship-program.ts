@@ -209,7 +209,8 @@ await leg("P8 stand-in pass: every act of a program deploy, its yes and its take
   // the goal record names the run that built a step, and that run's own log names the trace of the goal
   const tid = "ab".repeat(16), record = join(m.home, ".loki", "milestones", `${m.program}.json`), rec = JSON.parse(readFileSync(record, "utf8"));
   const statement = join(m.home, ".loki", "milestones", `${m.program}.composite`, "composite.json"), sealed = JSON.parse(readFileSync(statement, "utf8"));
-  const steps = sealed.steps.map((s: { name: string }, i: number) => ({ ...s, proofs: [{ part: `p${i}`, phase: null, verdict: "VERIFIED", receipt: `receipts/p${i}.json`, receipt_sha256: createHash("sha256").update(`{"part":${i},"verdict":"VERIFIED"}`).digest("hex") }] }));
+  const proof = { candidates: [{ id: "old.test.ts", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] }; // the record a VERIFIED part carries (util/label_gate.ts)
+  const steps = sealed.steps.map((s: { name: string }, i: number) => ({ ...s, proofs: [{ part: `p${i}`, phase: null, verdict: "VERIFIED", proof, receipt: `receipts/p${i}.json`, receipt_sha256: createHash("sha256").update(`{"part":${i},"verdict":"VERIFIED"}`).digest("hex") }] }));
   mkdirSync(join(statement, "..", "receipts"), { recursive: true });
   steps.forEach((_: unknown, i: number) => writeFileSync(join(statement, "..", "receipts", `p${i}.json`), `{"part":${i},"verdict":"VERIFIED"}`));
   writeFileSync(statement, JSON.stringify(sealProgramComposite({ run_id: m.program, goal_sha256: "0".repeat(64), steps, rollback_order: sealed.rollback_order, calls: [], interface_tests: [] })));

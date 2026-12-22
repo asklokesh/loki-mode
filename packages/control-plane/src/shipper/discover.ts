@@ -22,6 +22,8 @@ export interface ServiceState {
   restarts: { at: string; exit: number | null; signal: string | null; requested?: boolean }[];
   pending?: { at: string; pid: number } | null;
   replacing?: string | null;
+  /** the packaged install that last ran the Hub; it outlives instance.json, which a stop removes */
+  install_path?: string | null;
 }
 
 export function readService(file: string): ServiceState {
@@ -34,6 +36,7 @@ export function readService(file: string): ServiceState {
     restarts: Array.isArray(r.restarts) ? r.restarts.filter(obj).slice(-20) : [],
     pending: obj(r.pending) ? r.pending! : null,
     replacing: typeof r.replacing === "string" ? r.replacing : null,
+    ...(typeof r.install_path === "string" ? { install_path: r.install_path } : {}),
   };
 }
 

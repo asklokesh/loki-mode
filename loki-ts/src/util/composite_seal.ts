@@ -7,6 +7,7 @@ import { compositeVerdict, dirNames, ID_RE, isObj, readJson, sha, text, type Rec
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import type { VerifyDeps } from "../engine10/verify_cmd.ts";
+import { type Facts, label, notCounted, partsOf, type ProofBlock, proofBlock, type Verified } from "./label_gate.ts";
 
 // Composite receipt: one signed artifact over every child repo receipt of a workspace run.
 // Layout (written by `loki verify --seal-composite <run_dir>`): <run_dir>/composite.json next to integration.json,
@@ -17,7 +18,7 @@ import type { VerifyDeps } from "../engine10/verify_cmd.ts";
 export const COMPOSITE_SCHEMA = "loki.v10.composite/1";
 export interface CompositeChild { repo: string; run_id: string; receipt_path: string; receipt_file_sha256: string; receipt_sha256: string; head_sha: string; verdict: string }
 export interface CompositeIntegration { status: string; exit_code: number | null; log_sha256: string | null; heads: Record<string, string | null> }
-export interface CompositeBody { schema: string; workspace: string; run_id: string; integration_sha256: string; integration: CompositeIntegration; children: CompositeChild[]; verdict: string; label_definition_version?: number; toolchain?: Toolchain }
+export interface CompositeBody { schema: string; workspace: string; run_id: string; integration_sha256: string; integration: CompositeIntegration; children: CompositeChild[]; verdict: string; /** the last rule over the children that read VERIFIED, each judged again from its own receipt */ proof?: ProofBlock; label_definition_version?: number; toolchain?: Toolchain }
 export { collectToolchain, TOOLCHAIN_KEYS, type Toolchain }; // moved to receipt_signer.ts so the per-run receipt records it too
 /** Problem with a stated toolchain field (wrong shape), or null. */
 const toolchainProblem = (t: unknown): string | null =>
@@ -54,7 +55,7 @@ export function composeComposite(runDir: string, rh: RecHash, toolchain: Toolcha
   if (lprob) throw new Error(`${lprob}; no composite`);
   const heads = isObj(integ["heads"]) ? integ["heads"] : {};
   const order = Array.isArray(integ["order"]) ? (integ["order"] as unknown[]).map(String) : Object.keys(integ["outcomes"]).sort();
-  const children: CompositeChild[] = [];
+  const children: CompositeChild[] = [], receipts: Record<string, unknown>[] = [];
   for (const repo of order) {
     const outcome = String((integ["outcomes"] as Record<string, unknown>)[repo] ?? "");
     if (outcome !== "ok") throw new Error(`repo ${text(repo, 80)} did not finish (${text(outcome, 80) || "no outcome"}); no composite`);
@@ -70,12 +71,16 @@ export function composeComposite(runDir: string, rh: RecHash, toolchain: Toolcha
     if (typeof heads[repo] !== "string" || heads[repo] === "") throw new Error(`repo ${text(repo, 80)} has no integrated head in integration.json; no composite`);
     if (heads[repo] !== head) throw new Error(`repo ${text(repo, 80)} receipt head ${head} is not the integrated head ${String(heads[repo])} (stale receipt)`);
     children.push({ repo, run_id: String(r["run_id"] ?? id), receipt_path: `worktrees/${slugOf(repo)}/.loki/runs/${id}/receipt.json`, receipt_file_sha256: sha(bytes), receipt_sha256: r["receipt_sha256"], head_sha: head, verdict: String(r["verdict"] ?? "") });
+    receipts.push(r);
   }
   if (children.length === 0) throw new Error("workspace has no repos");
+  const facts = verifiedParts(receipts);
   return { schema: COMPOSITE_SCHEMA, workspace: basename(dirname(runDir)), run_id: basename(runDir), integration_sha256: sha(ibytes),
     integration: { status: String(integ["status"]), exit_code: typeof integ["exit_code"] === "number" ? integ["exit_code"] : null, log_sha256: typeof integ["log_sha256"] === "string" ? integ["log_sha256"] : null, heads: heads as Record<string, string | null> },
-    children, verdict: compositeVerdict(children.map((c) => c.verdict)), label_definition_version: LABEL_DEFINITION_VERSION, toolchain };
+    children, verdict: label(compositeVerdict(children.map((c) => c.verdict)), facts), proof: proofBlock(facts), label_definition_version: LABEL_DEFINITION_VERSION, toolchain };
 }
+/** The children whose word is VERIFIED: the others changed nothing, or lower the label by themselves. */
+const verifiedParts = (receipts: readonly Record<string, unknown>[]): Facts => partsOf(receipts.filter((r) => currentLabel(String(r["verdict"] ?? "")) === "VERIFIED"));
 /** Verify side for composite.json. Null problem means the composite body checks out against disk; `verdict` is the recomputed (capped) outcome. */
 export async function verifyComposite(receiptPath: string, receipt: Record<string, unknown>, rh: RecHash, verifyOne: VerifyOne, deps: VerifyDeps = {}): Promise<{ problem: { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null; verdict: string }> {
   if (receipt["schema"] === PROGRAM_COMPOSITE_SCHEMA) return verifyProgramComposite(receiptPath, receipt, rh);
@@ -107,7 +112,7 @@ export async function verifyComposite(receiptPath: string, receipt: Record<strin
   if (new Set(kidRepos).size !== kidRepos.length) return bad("children list a repo more than once");
   if (kidRepos.length !== order.length || kidRepos.some((r, i) => r !== order[i])) return bad("children do not cover the integrated repos in order (a repo is missing or extra)");
   let unchecked: string | null = null;
-  const verdicts: string[] = [];
+  const verdicts: string[] = [], receipts: Record<string, unknown>[] = [];
   for (const raw of kids as unknown[]) {
     const c = isObj(raw) ? raw : {}, repo = String(c["repo"] ?? ""), rel = String(c["receipt_path"] ?? "");
     if (!repo || !relOk(rel) || !rel.startsWith(`worktrees/${slugOf(repo)}/.loki/runs/`)) return bad(`child ${text(repo, 80) || "?"} has an invalid receipt path`);
@@ -121,7 +126,7 @@ export async function verifyComposite(receiptPath: string, receipt: Record<strin
     if (!isObj(sub) || sub["receipt_sha256"] !== c["receipt_sha256"] || rh(sub) !== c["receipt_sha256"]) return bad(`child ${repo} receipt hash does not recompute`);
     if (String(sub["verdict"] ?? "") !== c["verdict"]) return bad(`child ${repo} verdict differs from the composite`);
     if (String(sub["head_sha"] ?? "") !== c["head_sha"] || !c["head_sha"]) return bad(`child ${repo} head_sha differs from the composite`);
-    verdicts.push(String(c["verdict"]));
+    verdicts.push(String(c["verdict"])); receipts.push(sub);
     if (typeof heads[repo] !== "string" || heads[repo] === "") { if (stated !== undefined) return bad(`child ${repo} has no integrated head`); unchecked ??= `child ${repo} has no integrated head to compare (legacy composite, freshness not checked)`; }
     else if (heads[repo] !== c["head_sha"]) return bad(`child ${repo} head ${String(c["head_sha"])} is not the integrated head ${String(heads[repo])}`);
     const r = await verifyOne(rp, deps);
@@ -129,7 +134,7 @@ export async function verifyComposite(receiptPath: string, receipt: Record<strin
     if (r.verdict === "UNSIGNED" && signed) unchecked ??= `child ${repo} receipt is unsigned under a signed composite`;
     if (r.verdict === "UNCHECKED") unchecked ??= `child ${repo} not checked: ${r.reasons.join("; ")}`;
   }
-  const expect = compositeVerdict(verdicts);
+  const word = compositeVerdict(verdicts), expect: string = receipt["proof"] === undefined ? word /* sealed before a composite recorded its proof: read by the rule it was sealed under */ : label(word, verifiedParts(receipts));
   if (currentLabel(String(receipt["verdict"] ?? "")) !== expect) return bad(`recorded verdict ${String(receipt["verdict"])} differs from the children (${expect})`);
   return { problem: unchecked ? { verdict: "UNCHECKED", reason: `composite: ${unchecked}` } : null, verdict: expect };
 }
@@ -162,7 +167,7 @@ export interface ProgramStep {
   head: string;
   label: "VERIFIED" | "NOT_PROVEN" | "FAILED";
   owners: string[];
-  proofs: { part: string; phase: string | null; verdict: string | null; receipt: string; receipt_sha256: string }[];
+  proofs: { part: string; phase: string | null; verdict: string | null; receipt: string; receipt_sha256: string; /** the last rule's record in that receipt, null when it has none */ proof?: ProofBlock | null }[];
 }
 export interface ProgramComposite {
   schema: typeof PROGRAM_COMPOSITE_SCHEMA;
@@ -173,7 +178,7 @@ export interface ProgramComposite {
   rollback_order: string[];
   calls: { from: string; to: string; kind: string; name: string; path: string; line: number }[];
   interface_tests: { line: string; needs: string[]; passed: boolean }[];
-  verdict: "VERIFIED" | "NOT_PROVEN" | "FAILED";
+  verdict: Verified | "NOT_PROVEN" | "FAILED";
   label_definition_version: number;
 }
 /** Why the statement is not VERIFIED, from its own rows; [] when it is. */
@@ -182,16 +187,18 @@ export function programHolds(c: Pick<ProgramComposite, "steps" | "calls" | "inte
   if (c.steps.length === 0) out.push("no repository was changed");
   for (const s of c.steps) if (s.proofs.length === 0) out.push(`${s.title} has no proof of its own`);
   for (const s of c.steps) for (const p of s.proofs) if (p.verdict !== "VERIFIED") out.push(`the proof of part ${p.part} in ${s.title} is ${typeof p.verdict === "string" ? labelWords(p.verdict) : "not judged"}`);
+    else if (p.proof !== undefined) { const why = notCounted(p); if (why) out.push(`the proof of part ${p.part} in ${s.title} is not counted: ${why}`); }
   for (const t of c.interface_tests) if (!t.passed) out.push(`${t.line} did not pass with ${t.needs.join(" and ")} side by side`);
   const changed = new Set(c.steps.map((s) => s.name));
   const covered = (e: { from: string; to: string }): boolean => c.interface_tests.some((t) => t.needs.includes(e.from) && t.needs.includes(e.to));
   const open = c.calls.filter((e) => changed.has(e.from) && changed.has(e.to) && !covered(e)).map((e) => `no check ran with ${e.from} and ${e.to} side by side, and ${e.from} uses ${e.name}`);
   return [...out, ...new Set(open)];
 }
-export function programVerdict(c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests">): ProgramComposite["verdict"] {
+const programWord = (c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests">): "VERIFIED" | "NOT_PROVEN" | "FAILED" => {
   if (programHolds(c).length === 0) return "VERIFIED";
   return c.steps.length > 0 && c.steps.some((s) => s.label !== "FAILED") ? "NOT_PROVEN" : "FAILED";
-}
+};
+export const programVerdict = (c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests">): ProgramComposite["verdict"] => label(programWord(c), partsOf(c.steps.flatMap((s) => s.proofs)));
 /** The statement as it is written: hashed, and signed with the key every receipt of this machine is signed with. */
 export function sealProgramComposite(body: Omit<ProgramComposite, "schema" | "verdict" | "label_definition_version">): Record<string, unknown> & ProgramComposite {
   const full: ProgramComposite = { schema: PROGRAM_COMPOSITE_SCHEMA, ...body, verdict: programVerdict(body), label_definition_version: LABEL_DEFINITION_VERSION };
@@ -207,7 +214,7 @@ function verifyProgramComposite(path: string, receipt: Record<string, unknown>, 
   const c = receipt as unknown as ProgramComposite;
   const bad = (reason: string) => ({ problem: { verdict: "TAMPERED" as const, reason: `composite: ${reason}` }, verdict: "FAILED" });
   if (!programShapeOk(c)) return bad("body malformed");
-  const expect = programVerdict(c);
+  const expect: string = c.steps.some((s) => s.proofs.some((p) => p.proof !== undefined)) ? programVerdict(c) : programWord(c); // a statement sealed before its rows recorded their proof is read by the rule it was sealed under
   if (c.verdict !== expect) return bad(`recorded verdict ${text(c.verdict, 20)} differs from its own rows (${expect})`);
   let missing = 0;
   for (const p of c.steps.flatMap((s) => s.proofs)) {

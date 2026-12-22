@@ -43,7 +43,7 @@ async function loadSchemaTransform(): Promise<SchemaTransform | null> {
 }
 void loadSdk(); // eager, as the static import was: sync callers (sdkJudgeAvailable) see a client once the module settles
 import { estimateTokens } from "../providers/price_table.ts";
-import { appendChildLedger, type LedgerRecord, recordFromClaudeResult, recordFromUsage, sumChildLedger, unmeasuredRecord, withChildLedger } from "../util/child_ledger.ts";
+import { appendChildLedger, type LedgerRecord, recordFromClaudeResult, recordFromUsage, sumChildLedger, unmeasuredRecord, withCharsSent, withChildLedger } from "../util/child_ledger.ts";
 import { parseCapUsd } from "../e10ext/budget_cap.ts";
 import { clampThinkingForEffort } from "../providers/claude_flags.ts";
 import { oauthDevEnabled, readFreshOauthToken, OAUTH_BETA_HEADER } from "./oauth_dev.js";
@@ -128,15 +128,15 @@ function withPromptTokens<T extends LedgerRecord>(rec: T, pt?: PromptTokens): T 
 }
 
 /** COST-WALL: a judge call that threw may still have spent (timeout after the request was accepted): record an unmeasured line, a lower bound never a zero. No-op without params.ledger. */
-export function noteJudgeFailure(ledger: JudgeParams["ledger"], model: string, outcome = "transport", maxTokens?: number, pt?: PromptTokens): void {
+export function noteJudgeFailure(ledger: JudgeParams["ledger"], model: string, outcome = "transport", maxTokens?: number, pt?: PromptTokens, chars?: number): void {
   if (!ledger) return;
-  appendChildLedger(ledger.lokiDir, { ...withPromptTokens(unmeasuredRecord(ledger.phase, model, "sdk-judge"), pt), outcome, ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }), ...(ledger.thinkingClamp ? { thinking_clamp: ledger.thinkingClamp } : {}) });
+  appendChildLedger(ledger.lokiDir, { ...withCharsSent(withPromptTokens(unmeasuredRecord(ledger.phase, model, "sdk-judge"), pt), chars), outcome, ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }), ...(ledger.thinkingClamp ? { thinking_clamp: ledger.thinkingClamp } : {}) });
 }
 
 /** COST-WALL: one ledger line per SDK judge call, priced from the response usage (the API returns tokens, not dollars). No-op without params.ledger. */
-export function noteJudgeUsage(ledger: JudgeParams["ledger"], model: string, msg: { usage?: unknown } | null | undefined, outcome?: string, maxTokens?: number, pt?: PromptTokens): void {
+export function noteJudgeUsage(ledger: JudgeParams["ledger"], model: string, msg: { usage?: unknown } | null | undefined, outcome?: string, maxTokens?: number, pt?: PromptTokens, chars?: number): void {
   if (!ledger) return;
-  const rec = withPromptTokens(recordFromUsage(ledger.phase, model, (msg?.usage ?? null) as Record<string, unknown> | null), pt);
+  const rec = withCharsSent(withPromptTokens(recordFromUsage(ledger.phase, model, (msg?.usage ?? null) as Record<string, unknown> | null), pt), chars);
   if (outcome) rec.outcome = outcome;
   if (ledger.thinkingClamp) rec.thinking_clamp = ledger.thinkingClamp;
   if (maxTokens !== undefined) rec.max_tokens = maxTokens; // output_tokens against max_tokens shows a cap that truncated the answer
@@ -360,6 +360,7 @@ async function runJudge(asked: JudgeParams | TextParams, schema: Record<string, 
   const ledger = params.ledger && clamp ? { ...params.ledger, thinkingClamp: `${clamp.from}->${clamp.to}@${clamp.effort} (max ${clamp.max})` } : params.ledger;
 
   const pt = ledger ? await measurePromptTokens(c, model, prompt, system) : undefined;
+  const sent = (system ?? "").length + prompt.length;
   let max = judgeMaxTokens(effort, params.maxTokens);
   let retriedTruncation = false;
   let usedFallback = false;
@@ -390,21 +391,21 @@ async function runJudge(asked: JudgeParams | TextParams, schema: Record<string, 
       // A throw, unlike a stop_reason. If the fallback retry threw after a
       // refusal, the refusal is the real answer; do not downgrade it to transport.
       if (usedFallback && refused) {
-        noteJudgeFailure(ledger, model, describeJudgeOutcome(refused), max, pt);
+        noteJudgeFailure(ledger, model, describeJudgeOutcome(refused), max, pt, sent);
         return refused;
       }
       if (isContextOverflow(err)) {
-        noteJudgeFailure(ledger, model, "context_exceeded", max, pt);
+        noteJudgeFailure(ledger, model, "context_exceeded", max, pt, sent);
         return { kind: "context_exceeded" };
       }
-      noteJudgeFailure(ledger, model, "transport", max, pt);
+      noteJudgeFailure(ledger, model, "transport", max, pt, sent);
       fableFailure(model, err instanceof Error ? err.message : String(err));
       return { kind: "transport" };
     }
     const outcome = classifyStop(msg);
     if (outcome.kind === "refused") fableFailure(model, `refused${outcome.category ? ` (${outcome.category})` : ""}`);
     const billed = typeof msg.model === "string" && msg.model ? msg.model : model;
-    noteJudgeUsage(ledger, billed, msg, describeJudgeOutcome(outcome), max, pt);
+    noteJudgeUsage(ledger, billed, msg, describeJudgeOutcome(outcome), max, pt, sent);
 
     if (outcome.kind === "truncated" && !retriedTruncation && Math.min(max * 2, TRUNCATION_RETRY_CAP) > max) {
       retriedTruncation = true;
@@ -594,8 +595,8 @@ async function toolLessViaAgentSdkRetrying(p: ToolLessParams, ledger: ToolLessPa
   }
 }
 async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["ledger"], remaining: number | null, attempt = 1): Promise<ToolLessResult & { failure?: ToolLessFailure }> {
-  const started = Date.now(); let stderr = "", timedOut = false;
-  const fail = (e: unknown): ToolLessResult & { failure: ToolLessFailure } => { const failure = toolLessFailure(e, stderr, started, timedOut, attempt); if (ledger) appendChildLedger(ledger.lokiDir, { ...unmeasuredRecord(ledger.phase, p.model, "sdk-toolless"), outcome: classifyToolLessFailure(failure) === "output_cap" ? "truncated" : "transport", error: failure }); return { outcome: { kind: "transport" }, route: "agent-sdk", usd: null, thinkingTokens: null, failure }; };
+  const started = Date.now(), sent = (p.system ?? "").length + p.prompt.length; let stderr = "", timedOut = false;
+  const fail = (e: unknown): ToolLessResult & { failure: ToolLessFailure } => { const failure = toolLessFailure(e, stderr, started, timedOut, attempt); if (ledger) appendChildLedger(ledger.lokiDir, { ...withCharsSent(unmeasuredRecord(ledger.phase, p.model, "sdk-toolless"), sent), outcome: classifyToolLessFailure(failure) === "output_cap" ? "truncated" : "transport", error: failure }); return { outcome: { kind: "transport" }, route: "agent-sdk", usd: null, thinkingTokens: null, failure }; };
   try {
     const q = queryOverride ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as ToolLessQuery);
     const sdkExe = queryOverride ? null : await (await import("./agent_fetch.ts")).agentBinary(process.env); // #901: fetched once on first use when no binary is installed
@@ -625,7 +626,7 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
     const outcome: JudgeOutcome<string> = sub === "success" && result["is_error"] !== true
       ? (text.trim() || typeof result["result"] === "string" && (result["result"] as string).trim() ? { kind: "ok", value: text.trim() ? text : String(result["result"]) } : { kind: "malformed" })
       : sub === "error_max_budget_usd" ? { kind: "budget" } : { kind: "transport" };
-    if (rec && ledger) appendChildLedger(ledger.lokiDir, { ...rec, outcome: describeJudgeOutcome(outcome), max_tokens: maxTokens, ...(thinkingTokens !== null ? { thinking_tokens: thinkingTokens } : {}) });
+    if (rec && ledger) appendChildLedger(ledger.lokiDir, { ...withCharsSent(rec, sent), outcome: describeJudgeOutcome(outcome), max_tokens: maxTokens, ...(thinkingTokens !== null ? { thinking_tokens: thinkingTokens } : {}) });
     return { outcome, route: "agent-sdk", usd: rec && typeof rec.usd === "number" ? rec.usd : null, thinkingTokens };
   } catch (e) { return fail(e); }
 }
@@ -635,7 +636,7 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
 export async function toolLessViaCli(asked: { model: string; system: string; prompt: string; timeoutMs: number; signal?: AbortSignal; ledger: { lokiDir: string; phase: string } }): Promise<{ text: string | null; usd: number | null; outcome: "ok" | "failed" | "transport" }> {
   const p = outbound(asked); // #741: every text that leaves for a model is masked here
   try {
-    const r = await withChildLedger(run, p.ledger.lokiDir, p.ledger.phase, p.model)([process.env["LOKI_CLAUDE_CLI"] || "claude", "-p", p.prompt, "--output-format", "json", "--tools", "", "--model", p.model, "--system-prompt", p.system,
+    const r = await withChildLedger(run, p.ledger.lokiDir, p.ledger.phase, p.model, p.system.length + p.prompt.length)([process.env["LOKI_CLAUDE_CLI"] || "claude", "-p", p.prompt, "--output-format", "json", "--tools", "", "--model", p.model, "--system-prompt", p.system,
       "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'], { timeoutMs: p.timeoutMs, group: true, ...(p.signal ? { signal: p.signal } : {}), env: await claudeCallOverlay() });
     const j = JSON.parse(r.stdout) as { result?: unknown; is_error?: boolean; total_cost_usd?: number };
     const ok = r.exitCode === 0 && !j.is_error && typeof j.result === "string";

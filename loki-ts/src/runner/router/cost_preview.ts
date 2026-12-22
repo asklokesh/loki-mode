@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoKey } from "../../engine10/cache.ts";
 import { readEvents } from "../../engine10/events.ts";
+import { sumOddInput } from "../../util/child_ledger.ts";
 import { readOriginUrl } from "../../util/engine_origin.ts";
 import { repoRuns } from "../../util/repo_record.ts";
 import { resolveRunProvider } from "../state.ts";
@@ -20,7 +21,7 @@ const WINDOW = 50;
 export const GUESS_RUNS = 5, TRACK_LAST = 5, TRACK_HELD = 4;
 export const NOT_RECORDED = "NOT RECORDED";
 export type Env = Record<string, string | undefined>;
-export interface Estimate { from: "here" | "other-projects"; runs: number; usd: [number, number]; usd_mid: number; wall_s: [number, number] | null; wall_mid_s: number | null } // wall_s null: no run carries a time that can be trusted
+export interface Estimate { /** finished runs left out because one of their calls reported input tokens its characters cannot hold (oddInput); absent when none */ odd_left_out?: number; from: "here" | "other-projects"; runs: number; usd: [number, number]; usd_mid: number; wall_s: [number, number] | null; wall_mid_s: number | null } // wall_s null: no run carries a time that can be trusted
 /** by_size and size travel with the estimate from the start to the plan stage and the seal, so every surface quotes the same runs. */
 export type EstimateResult = { by_size?: Record<string, Estimate> /* here: the bands of this repository; ok false with no run here: the rows of other projects */; size?: string; track?: { n: number; within: number } /* #795: how many of the last quotes in this repository held */ } & ({ ok: true; est: Estimate } | { ok: false; reason: string; why: "no-runs" | "quotes-missed" | "no-row" });
 /** One row of data/run-costs.json: copied from measured costs stored in this repository (source names the file); no row is written for a size with fewer than OTHER_MIN runs. */
@@ -28,7 +29,7 @@ export interface CostRow { size: string; runs: number; usd: [number, number]; wa
 export const OTHER_MIN = 5;
 export const previewOn = (env: Env): boolean => env["LOKI_COST_PREVIEW"] !== "0";
 
-export interface FinishedRun { run: string; usd: number | null /* not measured */; wallS: number | null; size?: string }
+export interface FinishedRun { run: string; usd: number | null /* not measured */; wallS: number | null; size?: string; /** the receipt names an odd input count (cost.odd_input): its cost stays out of the quote */ odd?: true }
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
 /** One run folder as a finished run; null when it did not end, or ended because the work was already there: it built nothing, so it says nothing about a build. Its cost is the
  *  receipt's, else the one its last event carries (a stopped run has no receipt); both count the child calls, and neither holds a partial sum. Never throws. */
@@ -37,9 +38,9 @@ export function finishedRun(dir: string): FinishedRun | null {
     const ev = readEvents(join(dir, "events.jsonl")), start = ev.find((e) => e.type === "run.started"), end = ev.findLast((e) => e.type === "run.completed");
     if (!start || !end || (ev.some((e) => e.data["already_satisfied"] === true) && !ev.some((e) => e.type === "session.started" && e.stage === "implement"))) return null;
     if (ev.some((e) => e.type === "variant" && e.data["checks_only"] === true) && !ev.some((e) => e.type === "session.started")) return null; // it only ran checks again
-    const r = ((): { cost?: { usd?: unknown }; time?: { total_s?: unknown } } | null => { try { return JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8")); } catch { return null; } })(); // a stopped run has none
+    const r = ((): { cost?: { usd?: unknown; odd_input?: unknown }; time?: { total_s?: unknown } } | null => { try { return JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8")); } catch { return null; } })(); // a stopped run has none
     const usd = num(r?.cost?.usd) ?? num(end.data["cost_usd"]), size = ev.findLast((e) => e.type === "variant" && typeof e.data["size"] === "string")?.data["size"] as string | undefined;
-    return { run: start.run, usd, wallS: num(r?.time?.total_s) ?? (ev.some((e) => e.type === "run.resumed") ? null : num((Date.parse(end.ts) - Date.parse(start.ts)) / 1000)), ...(size ? { size } : {}) };
+    return { run: start.run, usd, wallS: num(r?.time?.total_s) ?? (ev.some((e) => e.type === "run.resumed") ? null : num((Date.parse(end.ts) - Date.parse(start.ts)) / 1000)), ...(size ? { size } : {}), ...(r?.cost?.odd_input ? { odd: true as const } : {}) };
   } catch { return null; }
 }
 /** The newest finished runs of a repository, those that worked in a worktree of their own included. */
@@ -47,10 +48,10 @@ export function finishedRuns(repoDir: string, env: Env = process.env): FinishedR
   return repoRuns(repoDir, undefined, env as NodeJS.ProcessEnv).slice(-WINDOW).flatMap((r) => finishedRun(r.dir) ?? []);
 }
 const median = (v: number[]): number => { const a = [...v].sort((x, y) => x - y), m = a.length >> 1; return a.length % 2 ? a[m]! : (a[m - 1]! + a[m]!) / 2; };
-export function bandOf(runs: readonly FinishedRun[]): Estimate | null {
-  const priced = runs.filter((r) => r.usd !== null), usd = priced.map((r) => r.usd!), wall = priced.flatMap((r) => r.wallS ?? []);
+export function bandOf(all: readonly FinishedRun[]): Estimate | null {
+  const runs = all.filter((r) => !r.odd), left = all.length - runs.length, priced = runs.filter((r) => r.usd !== null), usd = priced.map((r) => r.usd!), wall = priced.flatMap((r) => r.wallS ?? []);
   if (!usd.length) return null;
-  return { from: "here", runs: usd.length, usd: [Math.min(...usd), Math.max(...usd)], usd_mid: median(usd), wall_s: wall.length ? [Math.min(...wall), Math.max(...wall)] : null, wall_mid_s: wall.length ? median(wall) : null };
+  return { from: "here", ...(left > 0 ? { odd_left_out: left } : {}), runs: usd.length, usd: [Math.min(...usd), Math.max(...usd)], usd_mid: median(usd), wall_s: wall.length ? [Math.min(...wall), Math.max(...wall)] : null, wall_mid_s: wall.length ? median(wall) : null };
 }
 const SIZES = new Set(["small", "normal", "large"]);
 const pair = (v: unknown): [number, number] | null => (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number" && Number.isFinite(x) && x > 0) && (v[0] as number) <= (v[1] as number) ? [v[0] as number, v[1] as number] : null);
@@ -100,7 +101,7 @@ export function startText(r: EstimateResult, capUsd = 0): string {
   const { band: b, size } = f, few = r.size && !size && b.from === "here" ? `; ${r.by_size?.[r.size]?.runs ?? 0} of them ${r.size}, like this one` : "", w = b.wall_s;
   const span = (lo: string, hi: string, mid: string, unit = ""): string => (lo === hi ? `${lo}${unit}` : b.from === "here" ? `${lo} to ${hi}${unit}, typically ${mid}` : `${lo} to ${hi}${unit}`);
   const time = w ? `, in ${span(String(minutes(w[0])), String(minutes(w[1])), String(minutes(b.wall_mid_s ?? w[0])), " min")}` : "";
-  const behind = b.from === "here" ? `${b.runs} finished run${b.runs === 1 ? "" : "s"}, failed and stopped ones included${few}` : `from ${b.runs} runs of this size in other projects`;
+  const behind = b.from === "here" ? `${b.runs} finished run${b.runs === 1 ? "" : "s"}, failed and stopped ones included${few}${b.odd_left_out ? `; ${b.odd_left_out} left out: a call reported input tokens its characters cannot hold` : ""}` : `from ${b.runs} runs of this size in other projects`;
   return `estimate: ${size ? `${size} ` : ""}runs ${b.from === "here" ? "here " : ""}cost ${span(fmtUsd(b.usd[0]), fmtUsd(b.usd[1]), fmtUsd(b.usd_mid))}${time} (${behind})${guessNote(b)}${capUsd > 0 && b.usd[1] > capUsd ? `; WARNING the highest is above your cap of $${capUsd.toFixed(2)}` : ""}`;
 }
 
@@ -157,7 +158,8 @@ export function ranModel(implement: Record<string, unknown> | undefined, runMode
 export function recordRun(env: Env, repoDir: string, model: string, verdict: string, usd: number | null, unmetered: boolean, wallS: number | null, cacheRoot?: string, ident?: { runDir: string; runId: string }): boolean {
   if (!previewOn(env) || usd === null || unmetered || wallS === null || wallS <= 0) return false; // wallS null = the receipt time block did not reconcile: no history row
   const shape = shapeKeyForRepo(repoDir), row = shape === null ? null : outcomeFor(shape, model, verdict, usd, wallS);
-  return row !== null && appendRunOutcome(repoKey(readOriginUrl(repoDir), repoDir), { ...row, ...(ident ? { run: ident.runId } : {}) }, cacheRoot);
+  const odd = ident ? sumOddInput(join(repoDir, ".loki"), ident.runId) !== null : false; // a run with a call whose input tokens its characters cannot hold is marked, so the estimate leaves it out
+  return row !== null && appendRunOutcome(repoKey(readOriginUrl(repoDir), repoDir), { ...row, ...(ident ? { run: ident.runId } : {}), ...(odd ? { odd_input: true } : {}) } as RunOutcome, cacheRoot);
 }
 
 export interface QuoteAccuracy { n: number; within_range: number; median_abs_pct_error: number | null }

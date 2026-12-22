@@ -518,7 +518,7 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
 .steps{margin:10px 0 0;padding-left:22px;color:var(--fg2);max-width:66ch}
 .steps li{margin:3px 0}
 .ihead .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.plainlist{margin:6px 0 0;padding-left:18px;color:var(--fg2);font-size:14px}
+.plainlist{margin:6px 0 0;padding-left:18px;color:var(--fg2);font-size:14px;overflow-wrap:anywhere}
 .plainlist li{margin:4px 0}
 .steer{margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
 .steer>h4{font-size:15px;margin:0 0 4px;font-weight:600}

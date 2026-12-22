@@ -33,6 +33,7 @@ import type { IntentRevision } from "./steer.ts";
 import { REPO_ROOT } from "./paths.ts";
 import { actorOf, policyWords, type Actor } from "./run_identity.ts"; import { runIsolation } from "../providers/claude_flags.ts";
 import { getVersion } from "../version.ts";
+import { label, partsOf } from "./label_gate.ts";
 import { resolveClaudeModel } from "./claude_model.ts";
 import { currentLabel, LABEL_DEFINITION_VERSION, type EventEnvelope, type PushRefusal, type Verdict } from "../engine10/types.ts"; import { adapterIdentity } from "../runner/providers.ts";
 
@@ -485,7 +486,7 @@ async function signedReceiptFacts(runDir: string, runId: string, events: readonl
   const lastCancel = events.findLastIndex((e) => isCancelDone(e));
   if (lastCancel >= 0 && (jwt !== null || r["log_seal"] === true) && events[lastCancel + 1]?.type !== "log.sealed") return { problem: "the cancel run.completed is not followed by its log.sealed line; the seal was removed" };
   const v = currentLabel(String(r["verdict"] ?? "")), np = r["not_proven"];
-  return { receipt: r, trusted: (signed ? ck : sealedAt[0]!) + 1, verdict: v === "VERIFIED" || v === "NOT_PROVEN" || v === "ALREADY_SATISFIED" || v === "SPEC_CONFLICT" ? v : "FAILED", seal: { receipt_sha256: hash, head_sha: r["head_sha"], signed: jwt !== null, path: file, not_proven: Array.isArray(np) ? np.filter((x): x is string => typeof x === "string") : [] } };
+  return { receipt: r, trusted: (signed ? ck : sealedAt[0]!) + 1, verdict: v === "VERIFIED" ? label(v, partsOf([r])) /* a receipt sealed without the record of its check publishes as not proven */ : v === "NOT_PROVEN" || v === "ALREADY_SATISFIED" || v === "SPEC_CONFLICT" ? v : "FAILED", seal: { receipt_sha256: hash, head_sha: r["head_sha"], signed: jwt !== null, path: file, not_proven: Array.isArray(np) ? np.filter((x): x is string => typeof x === "string") : [] } };
 }
 
 /** The run branch must still sit on the sealed head_sha, or on commits that pass onlyWallPublish (this run's trailer, only sealed Wall files, byte-equal to the seal). Anything else was added after the seal.

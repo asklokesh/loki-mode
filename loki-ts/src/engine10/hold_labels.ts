@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { openItems, withoutOwnLead } from "./closure.ts";
+import { READER_LINE_LEAD, READER_SAYS } from "./quoted.ts";
 import { conflictReasonOf, questionOf } from "./events.ts";
 import { currentAttempt, outcomeOf, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type Outcome, type PrFailure } from "./output.ts";
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
@@ -308,10 +309,13 @@ export function measuredAcceptance(row: { status?: unknown; reason?: unknown } |
   const reason = typeof row?.reason === "string" ? row.reason.trim() : "";
   if (!row || row.status === "met" || !reason) return null;
   if (row.status === "not_checked" || NO_STEP_REASON.test(reason)) return { class: "proof", what: "not checked: no check was written for this requirement", todo: "Decide from the change itself whether this requirement is met; Loki has no measured result for it" };
+  if (reason.startsWith(READER_LINE_LEAD)) return { class: "work", what: `a reader thinks this requirement is not done: ${firstSentence(reason.slice(READER_LINE_LEAD.length), 200)}`, todo: "Look at the change for it; if it is done, decide the item fair, or run loki start on this task again" };
   const printed = firstSentence(reason.replace(/^a check failed in Loki's own run(?:: ?| \(what it runs is withheld\))/, ""), 160); // empty in a run's result, which is in session words (displayFactsOf)
   if (/^a check failed in Loki's own run/.test(reason)) return { class: "work", what: printed ? `${LINE_CHECK_FAILED} (${printed})` : LINE_CHECK_FAILED, todo: "Fix what the failing check shows, or run loki start on this task again" };
   return { class: "work", what: `this requirement's checks did not count: ${firstSentence(reason, 200)}`, todo: "Read the reason in the pull request; if it does not apply to this change, decide the item fair" };
 }
+/** The reader's hold on a line the change takes away (quoted.ts askedNotes): the path, and the line with why it matters. */
+const READER_EDIT = new RegExp(`^unrelated edit: (.+?): ${READER_SAYS}the change takes away ([\\s\\S]+)$`);
 function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>, acceptance?: DisplayFacts["acceptance"]): DisplayItem {
   if (detail.startsWith(QUESTION_OPEN)) return { kind: "review question", class: "decision", what: detail.startsWith(`${QUESTION_OPEN}${LOKI_ASKS}`) ? "Loki needs your answer to finish this" : "the reviewer and the builder disagree on what the issue asks, so Loki asks you", file: detail.slice(QUESTION_OPEN.length + (detail.startsWith(`${QUESTION_OPEN}${LOKI_ASKS}`) ? LOKI_ASKS.length : 0)).trim().slice(0, 400), todo: QUESTION_TODO, raw: detail };
   if (REVIEW_HOLD.test(detail)) return detail.startsWith(FINDING_OPEN)
@@ -322,6 +326,7 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
   if (detail.startsWith("no stronger model is allowed: ")) return { kind: "no stronger model allowed", class: "decision", what: "the work stalled and no stronger model is allowed", file: detail.slice("no stronger model is allowed: ".length, 400), todo: ALLOW_STRONGER, raw: detail };
   const refused = REFUSED_WORK.exec(detail); if (refused) return { kind: "commit hook refused", class: "work", what: lower1(BY_KIND.get("commit hook refused")!.plain), file: firstSentence(refused[1]!, 200), todo: `The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout, git cherry-pick -n ${refused[2]!} brings it back`, raw: detail };
   if (detail.startsWith("spec conflict the run settled itself")) kind0 = "open note"; // features/opus_consult.ts neverStopNotes: an open choice also where only the line is read, not the receipt's kind for it
+  const gone = READER_EDIT.exec(detail); if (gone) return { kind: "unrelated edit", class: "work", what: "a reader thinks this change takes away something you did not ask to change", file: `${gone[1]!}: ${gone[2]!}`.slice(0, 160), todo: "Look at that line in the change; if it may go, decide the item fair, or run loki start on this task again", raw: detail };
   const rule = openItems({ not_proven: [detail] })[0], ruled = rule && !rule.kind.startsWith("other: ") ? rule.kind : null;
   const exact = BY_KIND.get(detail.trim())?.kinds[0], kind = ruled ?? exact ?? (kind0 === "verify not proven" ? "other" : BY_KIND.get(kind0)?.kinds[0] ?? kind0), cls = holdClassOf(kind);
   const moved = /^task names (.+) but it exists only at (.+)$/.exec(detail), name = moved ? `${moved[1]} is at ${moved[2]}` : ruled && /^runner setup file changed: |^runner config changed: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).replace(/ \([^()]*(?:\([^()]*\)[^()]*)*\)$/, "") : ruled && /: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : !ruled && NAME_DETAIL.has(kind0) ? detail.trim().slice(0, 160) : null;

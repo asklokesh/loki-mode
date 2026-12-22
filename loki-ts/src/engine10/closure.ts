@@ -2,6 +2,7 @@
 // body read it. Class a: closable by more checking with no model. Class b: closable by the session. Class c: not closable in the run (a person, the
 // environment, or a fault of Loki's own). This file owns the classification only; it never changes a verdict.
 import { defaultBudgetsOn } from "./types.ts";
+import type { Candidate } from "../util/label_gate.ts";
 
 /** The lead of every reason whose cause is Loki's own (a check it could not run, its own limit, an internal error), never the change failing a check. */
 export const LOKI_OWN_LEAD = "Loki could not finish checking: ";
@@ -126,13 +127,9 @@ export interface StampInput {
   ownProof: { ok: boolean; steps: number } | null;
   ftp: { ok: boolean; files: string[] } | null;
   alreadyOk: boolean;
-  exoProof: boolean;
-  noWall: boolean;
-  strictProof: boolean;
-  executed: boolean;
-  proof: boolean; // seal's own proof value: no proof, no proved_by
+  there: boolean; // the work was already there and a test no agent of this run wrote passes
+  by: Candidate | null; // the check that stands for the last rule (util/label_gate.ts): none, no proved_by
   review?: string; // the review that ran and who ran it, or that none did
-  wallPassed: boolean; // verify's wall_passed === true: only then did a Wall test prove the change
 }
 export function verificationStamp(i: StampInput): VerificationStamp {
   const ran: string[] = [], done = (c: { result: string }): boolean => c.result === "pass" || c.result === "fail";
@@ -147,14 +144,12 @@ export function verificationStamp(i: StampInput): VerificationStamp {
   if (i.ownProof) ran.push(`proof script without the change (${i.ownProof.steps} step(s) counted)`);
   if (i.ftp) ran.push("the change's own tests on the base commit");
   if (i.review) ran.push(i.review);
-  const proved_by = !i.proof ? "none"
-    : i.alreadyOk ? "Loki's re-run of the kept proof script on the unchanged tree"
-    : !i.noWall && i.exoProof && i.wallPassed ? "a Wall test written from the issue before the code"
-    : i.exoProof ? "an agent-independent passing test"
-    : i.ftp?.ok ? `a test that fails on the base commit and passes on the change: ${i.ftp.files.join(", ")}`
-    : i.ownProof?.ok ? "a proof script step that fails without the change and passes with it"
-    : !i.strictProof && i.executed ? "executed tests (LOKI_EXOGENOUS_PROOF=0)"
-    : "none";
+  const proved_by = i.by === null ? (i.alreadyOk ? "Loki's re-run of the kept proof script on the unchanged tree" : i.there ? "an agent-independent passing test" : "none")
+    : i.by.reading === "wall" ? "a Wall test written from the issue before the code"
+    : i.by.reading === "own-test" && i.ftp?.ok ? `a test that fails on the base commit and passes on the change: ${i.ftp.files.join(", ")}`
+    : i.by.reading === "own-step" || i.by.reading === "separate-step" ? "a proof script step that fails without the change and passes with it"
+    : i.by.reading === "own-test" ? `a test that fails on the base commit and passes on the change: ${i.by.id}`
+    : `a test the change did not touch, which fails on the base commit and passes on the change: ${i.by.id}`;
   return { ran: ran.length ? ran : ["none"], proved_by };
 }
 type V2Outputs = Partial<Record<string, Record<string, unknown>>>;
@@ -221,7 +216,10 @@ export interface ReceiptView {
 }
 /** Lines that are on the receipt for disclosure and never hold the label. */
 const NO_CAP = /^could not run here|does not cap|disclosed, not blocking|informational|^n\/a|^pre red:|^flaky test:|^cost |^Wall failure output kept|kill blocking not enforced|^release note|^edited test kept uncapped|^value change|^repo identity unknown|receipt signing unavailable|^skipped by the repo|^lint red only in files|^linter not installed|^excused as red on base|^already failing on base|^not excused:|judge shares builder vendor|^cross-review skipped: low risk|^one reviewer|^new file nothing uses|^proof not compared with the base|ran no test in verify, runs in the proof script|^visual evidence skipped|^baseline: |^outside stated scope|^route\.|^full test command$|^full suite$|^security scan$|^test update reported/i;
+/** Lines Loki wrote around words of the task, the code or a reader: the lead says what they are, and no word after it changes that. */
+const LEAD_RULES: readonly (readonly [string, ItemClass, RegExp])[] = [["acceptance line not addressed", "b", /^not addressed: /], ["unrelated edit", "b", /^unrelated edit: /]];
 const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
+  ...LEAD_RULES,
   ["Loki could not finish checking", "c", /^Loki could not finish checking: /],
   ["no stronger model allowed", "c", /^no stronger model is allowed: /],
   ["verify stopped at its time limit", "a", /^verify stopped at its time limit/],
@@ -240,7 +238,6 @@ const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
   ["no check references a changed symbol", "b", /^no passing check references a changed symbol/],
   ["added public function not exercised", "b", /^no agent-independent passing test calls/],
   ["named spec site uncovered", "b", /^named site without a binding case/],
-  ["acceptance line not addressed", "b", /^not addressed: /],
   ["proof re-run did not pass", "b", /^Loki's own re-run of the session's proof script did not pass/],
   ["named site unchanged without a reason", "b", /named site.*unchanged|left unchanged/],
   ["review block or UNMET", "b", /^cross-review (block|flag) /],
@@ -249,7 +246,6 @@ const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
   ["test runner settings not read", "c", /^runner config unparseable/],
   ["test runner settings changed", "c", /^runner config changed: /],
   ["test settings changed", "b", /^test configuration changed/],
-  ["unrelated edit", "b", /^unrelated edit: /],
   ["protected file changed", "c", /^protected file changed: /],
   ["intended change to a test", "c", /^intended change: /],
   ["merge result fails", "b", /^merge result: .* fails? on the merge/],
@@ -286,7 +282,7 @@ export function openItems(r: ReceiptView): OpenItem[] {
   if (r.implement_limit) add("implement stopped at its limit", "b", null, "the session was stopped before it finished");
   if (typeof r.spec_conflict_reason === "string" && r.spec_conflict_reason) add("spec conflict", "c", null, r.spec_conflict_reason);
   for (const raw of r.not_proven ?? []) {
-    if (typeof raw !== "string" || raw === "" || NO_CAP.test(raw)) continue;
+    if (typeof raw !== "string" || raw === "" || (NO_CAP.test(raw) && !LEAD_RULES.some(([, , rx]) => rx.test(raw)))) continue;
     const rule = RULES.find(([, , rx]) => rx.test(raw));
     const kind = rule ? rule[0] : "other", cls: ItemClass = rule ? rule[1] : "c";
     const tried = kind === "proof re-run did not pass" && r.proof_rerun ? `Loki ran the proof script itself (exit ${r.proof_rerun.exit === null || r.proof_rerun.exit === undefined ? "none" : String(r.proof_rerun.exit)})`

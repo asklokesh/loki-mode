@@ -61,12 +61,12 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const js = 'import test from "node:test";\nimport assert from "node:assert";\nimport { multiply } from "./mul.mjs";\ntest("multiply", () => assert.equal(multiply(2, 3), 6));\n';
   const added = await proof(repo({ "package.json": '{"type":"module"}\n' }, { "mul.mjs": mod, "mul.test.mjs": js }), "node", "mul.test.mjs", [{ path: "mul.mjs", base: null, head: mod }]);
   expect("FB3 javascript: a module the change adds gets a stand-in file, and its test counts", added.outcome === "yes" && added.failed?.[0] === "mul.test.mjs", added);
-  expect("FB4 a language stubs are not written in has no stub, and the receipt's words for it are fixed", st.stubLanguage("calc_test.go") === null && st.stubsFor([{ path: "calc.go", base: "", head: "package calc\nfunc Mul() {}\n" }]).length === 0 && st.NO_STUB_LANGUAGE === "stub run not supported", st.stubLanguage("calc_test.go"));
+  expect("FB4 a language stubs are not written in has no stub, and the receipt's words for it are fixed", st.stubLanguage("tests/calc.rs") === null && st.stubsFor([{ path: "calc.rs", base: "", head: "pub fn mul() {}\n" }]).length === 0 && st.NO_STUB_LANGUAGE === "stub run not supported", st.stubLanguage("tests/calc.rs"));
   if (Bun.which("go")) {
     const goSrc = "package calc\n\nfunc Mul(a, b int) int { return a * b }\n";
     const goTest = 'package calc\n\nimport "testing"\n\nfunc TestMul(t *testing.T) {\n\tif Mul(2, 3) != 6 {\n\t\tt.Fatal("wrong")\n\t}\n}\n';
     const g = await proof(repo({ "go.mod": "module calc\n\ngo 1.20\n", "doc.go": "package calc\n" }, { "mul.go": goSrc, "mul_test.go": goTest }), "go", "mul_test.go", [{ path: "mul.go", base: null, head: goSrc }]);
-    expect("FB7 go: a missing name reads 'stub run not supported' and does not count", g.fail_before?.[0]?.class === "missing name" && g.fail_before?.[0]?.with_stubs === "stub run not supported" && !g.fail_before?.[0]?.counted && !(g.failed ?? []).length, g);
+    expect("FB7 go: a package gets a stand-in for the function the change adds, and its test counts by what it asserts", g.fail_before?.[0]?.class === "missing name" && g.fail_before?.[0]?.with_stubs === "assertion" && g.fail_before?.[0]?.counted === true && g.failed?.[0] === "mul_test.go", g);
   } else {
     console.log("  PASS: FB7 skipped: go is not on this machine");
   }

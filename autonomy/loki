@@ -720,6 +720,7 @@ _loki_control_ui() {
     local cli="$SKILL_DIR/loki-ts/dist/loki.js"
     [ -f "$cli" ] || cli="$SKILL_DIR/loki-ts/src/cli.ts"
     LOKI_CONTROL=1 LOKI_CONTROL_START_WAIT_MS="${LOKI_CONTROL_START_WAIT_MS:-10000}" bun --no-env-file --config=/dev/null "$cli" control open ${open_args[@]+"${open_args[@]}"} </dev/null && return 0
+    [ $? -ne 2 ] || return 1 # a refusal said why itself (a source checkout beside an installed Loki); nothing was started, so there is no log to read
     echo "loki: the Control Plane did not start (see ${HOME}/.loki/control/serve.log)." >&2
     return 1
 }
@@ -2677,6 +2678,7 @@ _loki_control_server_flags() {
                 return 2
                 ;;
             --no-open) _LOKI_CP_ARGS+=(--no-open); shift ;;
+            --from-source) export LOKI_CONTROL_FROM_SOURCE=1; shift ;;
             *) echo "loki: unknown option: $1" >&2; return 1 ;;
         esac
     done
@@ -2742,6 +2744,7 @@ cmd_dashboard() {
             # #743: the Control Plane's stop is recorded, so nothing automatic brings it back until the next loki start.
             # LOKI_CONTROL=0 skips it. A classic server an older install started is stopped by its PID file.
             if [ "${LOKI_CONTROL:-}" != "0" ] && command -v bun >/dev/null 2>&1; then
+                if [ "${2:-}" = "--from-source" ]; then export LOKI_CONTROL_FROM_SOURCE=1; fi
                 _loki_control_cli stop || true
             fi
             _loki_stop_classic_dashboard
@@ -2801,6 +2804,7 @@ cmd_dashboard_help() {
     echo "Options for 'start' and 'open':"
     echo "  --port PORT    Port for a Control Plane this command starts"
     echo "  --no-open      Print the URL instead of opening a browser"
+    echo "  --from-source  From a source checkout: run a Hub even when this machine's belongs to another installed Loki"
     echo ""
     echo "Options for 'url':"
     echo "  --format FMT   Output format: text (default) or json"
@@ -16929,6 +16933,8 @@ cmd_control() {
             echo "Commands:"
             echo "  serve [--port N] [--db PATH]   Run the control plane + UI on 127.0.0.1"
             echo "  open [--no-open]               Open the dashboard in your browser and print its URL; starts it first when needed (also: loki dashboard)"
+            echo "  serve, stop, open --from-source"
+            echo "                                 From a source checkout: act on this machine's Hub even when it belongs to another installed Loki"
             echo "  backfill [DIR]                 Ship DIR/.loki/runs to the control plane"
             echo "  prune --repo OWNER/NAME | --before ISO_DATE [--dry-run] [--db PATH]"
             echo "                                 Delete matching runs, their events and orphaned sources"

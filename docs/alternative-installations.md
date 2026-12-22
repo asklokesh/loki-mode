@@ -20,6 +20,8 @@ ln -sf ~/.claude/skills/loki-mode/bin/loki /usr/local/bin/loki
 
 **Limitation:** Does not install the `loki` CLI to PATH automatically. You must symlink or add to PATH manually.
 
+A clone anywhere else is a source checkout: it leaves the Hub of another installed Loki on this machine alone. Add `--from-source` to `loki control serve`, `stop` or `open` to use that Hub from the clone.
+
 ---
 
 ## Docker
