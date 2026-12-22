@@ -251,6 +251,12 @@ function assignmentsIn(code: string): Assigned[] {
   for (const m of code.matchAll(/\bwith\s+([\s\S]{1,300}?)\s+as\s+([A-Za-z_]\w*)\s*[,:)]/g)) out.push({ names: [m[2]!], from: m.index + m[0].indexOf(m[1]!), to: m.index + m[0].indexOf(m[1]!) + m[1]!.length });
   return out;
 }
+/** Whether an assignment inside one case or function sets a name other cases see: it is at the edge of the file, on the object of the class, or it declares nothing. */
+function setsOuter(s: Source, x: Assigned): boolean {
+  const lead = s.whole.slice(s.whole.lastIndexOf("\n", x.from - 1) + 1, x.from);
+  if (!/^\s/.test(lead) || /(?:^|[^\w$])(?:self|this|cls)\./.test(lead)) return true;
+  return s.path.endsWith(".py") ? x.names.some((n) => new RegExp(`^\\s+(?:global|nonlocal)\\b.*(?<![\\w])${escapeRegex(n)}(?![\\w])`, "m").test(s.whole)) : !/(?:^|[^\w$])(?:const|let|var|val|final|auto)\s|:=/.test(lead);
+}
 /** The lines of the function a file declares under `name`, or null. */
 function declared(s: Source, name: string): [number, number] | null {
   const n = escapeRegex(name), re = new RegExp(`(?:\\b(?:function\\s*\\*?|def|fn|fun|class)\\s+|\\bfunc\\s+(?:\\([^)]*\\)\\s*)?)${n}(?![\\w$])|^\\s+(?:[\\w<>\\[\\],.]+\\s+)+${n}\\s*\\([^;{}]*\\)\\s*(?:throws[\\w\\s,.]+)?\\{`);
@@ -283,6 +289,14 @@ function bindingsOf(path: string, text: string): Map<string, Binding> {
 const moduleName = (m: string): string => m.replace(/\.[cm]?[jt]sx?$/, "").split(/[./]/).filter(Boolean).pop() ?? m;
 const sharesModule = (f: ChangedFile, module: string): boolean => moduleToken(f.path) === moduleName(module);
 
+const MODULE_FILES = ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", "/index.ts", "/index.js", "/__init__.py"];
+/** The kept names a function of a file the change left alone uses by name: a check of that caller is a check of what it calls. One step, never a guess. */
+function throughCaller(reader: Reader, near: string, name: string, c: ChangeNames): string[] {
+  const src = MODULE_FILES.map((x) => reader.source(near + x)).find((x) => x !== null && !c.files.some((f) => f.path === x.path)), at = src ? declared(src, name) : null;
+  if (!src || !at) return [];
+  const used = new Set(src.code.slice(at[0] - 1, at[1]).join("\n").match(WORD) ?? []);
+  return c.kept.filter((k) => used.has(lastPart(k)) && [...src.bound].some(([local, b]) => c.files.some((f) => sharesModule(f, b.module)) && (local === lastPart(k) || b.name === null)));
+}
 /** The statement one failure stopped at and the names of the change it rests on. `places`: what the runner printed for the case; `said`: the failure's own text,
  *  for the names it says are missing; `reaches`: whether a text calls, through the change's own code, a kept symbol, and which. */
 export function restsOf(o: { test: string; places: readonly Frame[]; said?: string; change: ChangeNames; files: TestFiles; reaches: (text: string, test: string) => string[] }): Rests {
@@ -298,7 +312,7 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
   const own = stated.filter((p) => !stated.some((q) => q !== p && q.src === p.src && p.from <= q.from && q.to <= p.to && (p.from < q.from || q.to < p.to)));
   const first = own.find((p) => p.src.path === o.test) ?? own[0], missing = missingNames(o.said ?? "");
   if (!first && missing.length === 0) return { statement: null, rests_on: null, path: null };
-  const names = new Set<string>(missing), texts: string[] = [], invented = new Set<string>(), done = new Set<string>();
+  const names = new Set<string>(missing), caller = new Set<string>(), texts: string[] = [], invented = new Set<string>(), done = new Set<string>();
   const queue: { s: Source; code: string; raw: string; at: number; only?: "invented" }[] = [];
   const push = (s: Source, from: number, to: number, at: number): void => { queue.push({ s, code: s.code.slice(from - 1, to).join("\n"), raw: s.raw.slice(from - 1, to).join("\n"), at }); };
   for (const p of [...own, ...pieces]) push(p.src, p.from, p.to, p.at);
@@ -327,7 +341,8 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
       if (done.has(key)) continue;
       done.add(key);
       const here = all.filter((x) => x.names.includes(name) && x.from >= inRegion[0] && x.from <= inRegion[1]);
-      const given = here.length > 0 ? here : all.filter((x) => x.names.includes(name) && !others.some(([a, b]) => offset(a) <= x.from && x.from < offset(b + 1)));
+      const inOther = (x: Assigned): boolean => others.some(([a, b]) => offset(a) <= x.from && x.from < offset(b + 1));
+      const given = here.length > 0 ? here : all.filter((x) => x.names.includes(name) && (inOther(x) || s.path.endsWith(".py") ? setsOuter(s, x) : true));
       const lineAt = (off: number): number => whole.slice(0, off).split("\n").length;
       const b = bound.get(name);
       if (given.length > 0 && !(b && here.length === 0)) {
@@ -339,10 +354,11 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
       if (b) {
         if (b.name === null) { for (const f of o.change.files) if (sharesModule(f, b.module) && f.base === null && f.head !== null && !taskNames(o.change.task, moduleToken(f.path)) && !o.change.kept.some((k) => declaresName(f.path, f.head!, lastPart(k)))) invented.add(moduleToken(f.path)); productName(name, q.only); continue; }
         const near = b.module.startsWith(".") && !s.path.endsWith(".py") ? posix.join(posix.dirname(s.path), b.module) : b.module.replace(/^\.+/, "").replace(/\./g, "/");
-        const helper = ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", "/index.ts", "/index.js", "/__init__.py"].map((x) => reader.testSide(near + x)).find((x) => x && x.path !== s.path);
+        const helper = MODULE_FILES.map((x) => reader.testSide(near + x)).find((x) => x && x.path !== s.path);
         const body = helper ? declared(helper, b.name) ?? (() => { const v = helper.assigned.find((x) => x.names.includes(b.name!)); return v ? [helper.whole.slice(0, v.from).split("\n").length, helper.whole.slice(0, v.to).split("\n").length] as [number, number] : null; })() : null;
         if (helper) { if (body) push(helper, body[0], body[1], body[0]); continue; }
         const from = o.change.files.filter((f) => sharesModule(f, b.module));
+        if (from.length === 0 && !q.only) for (const k of throughCaller(reader, near, b.name, o.change)) caller.add(k);
         const real = b.name === "default" ? from.map((f) => /^[ \t]*export\s+default\s+(?:async\s+)?(?:function\s*\*?\s*|class\s+)?([A-Za-z_$][\w$]*)/m.exec(f.head ?? "")?.[1]).find(Boolean) ?? (from.some((f) => f.base === null) ? moduleName(b.module) : name) : b.name;
         productName(real, q.only);
         if (from.some((f) => newIn(o.change, f, real)) && !from.some((f) => f.base !== null && declaresName(f.path, f.base, real))) invented.add(real);
@@ -363,6 +379,7 @@ export function restsOf(o: { test: string; places: readonly Frame[]; said?: stri
   const kept = o.change.kept.filter((s) => names.has(lastPart(s)));
   kept.push(...missing.filter((n) => askedFor(o.change, n) === true));
   const src = first?.src;
+  if (kept.length === 0) kept.push(...caller);
   if (kept.length === 0) kept.push(...o.reaches(`${src ? src.raw.filter((l) => /^\s*(?:import|from)\b|\brequire\s*\(/.test(l)).join("\n") : ""}\n${texts.join("\n")}`, o.test));
   return {
     statement: first ? { text: first.src.raw.slice(first.from - 1, first.to).join("\n").trim(), line: first.at } : null,

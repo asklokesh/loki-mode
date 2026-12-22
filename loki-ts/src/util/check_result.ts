@@ -1325,12 +1325,13 @@ export const proofGoPkgOn = (env: NodeJS.ProcessEnv = process.env): boolean => !
  *  call closure plus every callee name of a covered node. Untouched callers are not followed in this version (callerFiles with the pub-gap bounds is the follow-up). */
 export function reachesChanged(targets: readonly string[], testSrc: string, files: readonly { path: string; src: string }[], onBase: ReadonlySet<string>, testPath?: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (targets.length === 0 || files.length === 0) return false;
-  const named = identifierSet(testSrc), imported = identifierSet(testSrc, true), byName = new Map<string, Set<string>[]>(), seeds: string[] = [];
+  const named = identifierSet(testSrc), imported = identifierSet(testSrc, true), byName = new Map<string, Set<string>[]>(), seeds: string[] = [], callable = new Set(files.flatMap((f) => { const ls = f.src.split("\n"); return symbolSpans(f.path, f.src).filter((x) => { const t = ls.slice(x.start - 1, x.end).join("\n"); return !/^\s*(?:export\s+|pub\s+)*(?:const|let|var|static)\b/.test(t) || /=>|\bfunc(?:tion)?\b|\bfn\b/.test(t); }).map((x) => x.name.split(".").pop()!); }));
+  const values = targets.filter((t) => !callable.has(t)); // a changed constant is read, never called
   const goDir = testPath !== undefined && testPath.endsWith(".go") && proofGoPkgOn(env) ? dirname(testPath) : null; // PROOF-GO-PKG: the test's own package directory
   for (const f of files) {
     const samePkg = goDir !== null && f.path.endsWith(".go") && dirname(f.path) === goDir, lines = f.src.split("\n"), viaImport = samePkg || imported.has(moduleToken(f.path));
     for (const x of symbolSpans(f.path, f.src)) {
-      const name = x.name.split(".").pop()!, called = calledNames(codeOnly(lines.slice(x.start - 1, x.end).join("\n"))); // the whole span, header line included (a one-line `def make(n): return Box(n)` holds its body there; start is 1-based), stripped on its own so a multi-line string never shifts it
+      const name = x.name.split(".").pop()!, body = lines.slice(x.start - 1, x.end).join("\n"), reads = values.length ? identifierSet(body) : null, called = new Set([...calledNames(codeOnly(body)), ...values.filter((v) => reads!.has(v))]); // the whole span, header line included (a one-line `def make(n): return Box(n)` holds its body there; start is 1-based), stripped on its own so a multi-line string never shifts it
       (byName.get(name) ?? byName.set(name, []).get(name)!).push(called);
       if (viaImport && (!x.name.includes(".") || samePkg) && named.has(name) && onBase.has(name)) seeds.push(name); // a Go method is a top-level declaration of the package, not a member inside a class span
     }
