@@ -250,7 +250,7 @@ const legs: Record<string, () => Promise<void>> = {
   async stop() {
     const w = await world("stop", {}, { HOME: join(T, "stop-hub-home") }), at = await entry(w); // the Hub is another machine: it finds no folder of the run here
     w.start();
-    for (const [from, who] of [["hub", "owner"], ["cli", "ada"], ["chat", "slack:UBOB"], ["tracker", "linear:lin-ada"]] as const) {
+    for (const [from, who] of [["hub", "service:hub-token"], ["cli", "ada"], ["chat", "slack:UBOB"], ["tracker", "linear:lin-ada"]] as const) {
       if (from === "chat") await at.send({ type: "app_mention", channel: "C1", user: "UADA", ts: "8.0", text: `<@UBOT> ${GOAL} (chat)` });
       else if (from === "tracker") await at.ticket({ type: "Issue", action: "create", actor: { id: "lin-ada" }, data: { identifier: "ENG-8", labels: [{ id: "l1", name: "loki" }] } });
       else await w.h.api("POST", "/v1/start", brief(`${GOAL} (${from})`));

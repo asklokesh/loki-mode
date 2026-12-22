@@ -44,8 +44,10 @@ export function mergeTargetOf(intake: Record<string, unknown> | undefined): stri
  *  result holds too). `run` false: only the merge itself is looked at, because the label is held already. Null when the run has no target. */
 export async function mergeResultCheck(ctx: RunContext, head: string, passed: readonly { name: string; provenance?: string }[], run: boolean, signal: AbortSignal): Promise<{ check: MergeCheck; notes: string[] } | null> {
   const intake = ctx.outputs().intake as Record<string, unknown> | undefined;
-  const target = mergeTargetOf(intake);
+  let target = mergeTargetOf(intake);
   if (target === null) return null;
+  // A run handed to another machine started on a branch this checkout holds only as origin/<branch>: the target is that one, which is also refreshed below.
+  if (target.startsWith("refs/heads/") && tipOf(ctx.repoDir, target) === null && tipOf(ctx.repoDir, `origin/${target.slice("refs/heads/".length)}`) !== null) target = `origin/${target.slice("refs/heads/".length)}`;
   const shown = nameOf(target).replace(/^refs\/heads\//, "");
   const refreshed = run && target.startsWith("origin/") ? fetchTarget(ctx.repoDir, target) : null;
   const ms = mergeState(ctx.repoDir, head, target);
