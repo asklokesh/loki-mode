@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.8.1 - Starting from a previewed contract works again
+
+### Fixed
+- **"Show me the contract first", then Start, starts the run again.** In 13.8.0 the Hub refused it and asked for a new preview each time. Starting without the preview was not affected.
+
 ## v13.8.0 - Montrics: one page for leaders, the same numbers everywhere, and a trace for every run
 
 ### What is better
