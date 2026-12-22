@@ -1818,7 +1818,6 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   const ask = async (path: string): Promise<any> => (await worked.app.request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1" } }, peer)).json();
   const { changeIdFor } = await import(join(ROOT, "loki-ts/src/engine10/events.ts")), issueChange = (issueRef: string): string => changeIdFor({ env: {}, issueRef, runId: "x" });
   const folderSource = sourceId(plain);
-  (await import(join(ROOT, "packages/control-plane/src/server/repos.ts"))).rememberRepo(worked.db, plain); // a start in a plain folder remembers it; the sync no longer adds a folder that is no checkout
   const work = async (source: string, run: string, hoursAgo: number, start: Record<string, unknown>, title: string, verdict: string): Promise<void> => {
     const at = new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), line = "The total is rounded to two decimals";
     const evs = [["run.started", null, { task_source: start.issue_ref ? "issue" : "text", provider: "claude", model: "a-model", ...start }], ["stage.completed", "intake", { title, task: title, issue_acceptance: [line] }],
@@ -1861,7 +1860,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       eq(repoNames(db, env), ["gone-noorigin", "idle", "main", "orphan-wt", "real"], "checkouts of their own, a deleted folder whose runs name no origin; not the fixture folder, the home folder, a linked worktree, a deleted folder, nor a deleted folder with an origin (listed by it)");
       eq(repoNames(db, { ...env, LOKI_CONTROL_ALLOW_TMP: "" }), [], "under the temp folder nothing is listed without LOKI_CONTROL_ALLOW_TMP=1, even a folder whose runs name no origin");
       syncLocalRepos(db, real, env);
-      eq((sq.query("select name n from local_repos order by 1").all() as { n: string }[]).map((x) => x.n), ["fixture-repo", "gone-noorigin", "gone-origin", "idle", "main", "orphan-wt", "real"], "removed: the home folder, the linked worktree and the deleted folder without runs; kept: every row that has a run");
+      eq((sq.query("select name n from local_repos order by 1").all() as { n: string }[]).map((x) => x.n), ["fixture-repo", "gone-noorigin", "gone-origin", "home", "idle", "linked", "main", "orphan-wt", "real"], "removed: the deleted folder without runs; kept: every folder that is here, so a run finds it, and every row that has a run");
       eq((sq.query("select count(*) n from runs").get() as { n: number }).n, 3, "no run removed");
       rm(idle, { recursive: true, force: true }); syncLocalRepos(db, real, env);
       eq((sq.query("select count(*) n from local_repos where source_id = 's-idle'").get() as { n: number }).n, 0, "a folder deleted since is dropped by the next sync");

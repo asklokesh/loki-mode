@@ -54,19 +54,18 @@ const isListed = (r: RepoRow, unnamed: ReadonlySet<string>, env: NodeJS.ProcessE
   return !!dir && dir !== realDir(env["HOME"] || homedir()) && ownCheckout(dir);
 };
 
-/** Upsert every locally discovered folder that is a repository to list, and drop a stored row that no longer is one (folder gone, a fixture folder, the home
- *  folder, a worktree), unless a run on this Hub has its source_id: runs, changes and events are never touched. Returns the number of repos found. */
+/** Upsert every locally discovered folder, so a run's folder is always found by its source_id, and drop the rows whose folder is gone and that no run on this Hub
+ *  names. What a page lists of them is listedRepos. Runs, changes and events are never touched. Returns the number of folders found. */
 export function syncLocalRepos(db: Db, repoDir: string, env: NodeJS.ProcessEnv = process.env): number {
   const now = new Date().toISOString();
-  const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
-  const found = discoverLocalRepos(repoDir, env).filter((r) => isListed(r, unnamed, env));
+  const found = discoverLocalRepos(repoDir, env);
   for (const r of found) {
     db.insert(localRepos).values({ sourceId: r.sourceId, realpath: r.realpath, name: r.name, discoveredAt: now })
       .onConflictDoUpdate({ target: localRepos.sourceId, set: { realpath: r.realpath, name: r.name } }).run();
   }
   const withRuns = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).all().map((x) => x.s));
-  for (const r of db.select({ sourceId: localRepos.sourceId, realpath: localRepos.realpath, name: localRepos.name }).from(localRepos).all()) {
-    if (!withRuns.has(r.sourceId) && !isListed(r, unnamed, env)) db.delete(localRepos).where(eq(localRepos.sourceId, r.sourceId)).run();
+  for (const r of db.select({ sourceId: localRepos.sourceId, realpath: localRepos.realpath }).from(localRepos).all()) {
+    if (!withRuns.has(r.sourceId) && !realDir(r.realpath)) db.delete(localRepos).where(eq(localRepos.sourceId, r.sourceId)).run();
   }
   return found.length;
 }
