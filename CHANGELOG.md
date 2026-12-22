@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.8.1 - Starting from a previewed contract works again
+
+### Fixed
+- **"Show me the contract first", then Start, starts the run again.** In 13.8.0 the Hub refused it and asked for a new preview each time. Starting without the preview was not affected.
+
+## v13.8.0 - Montrics: one page for leaders, the same numbers everywhere, and a trace for every run
+
+### What is better
+- **One page answers what a leader asks.** Montrics in the Hub shows what was delivered, what is still standing, what waits on people, what was not delivered and why, how long it took and what it cost.
+- **Every number opens the work behind it.** Click a figure to see its rows, and a row to see the run. You can split and filter by team, repository, person and model, and save it as CSV.
+- **The same numbers everywhere.** The page, `loki metrics`, the API and the CSV all count from one table of definitions, which is written out in `docs/montrics.md`.
+- **A number that was not measured says so.** It is never shown as 0, and a share of a small number is written as "8 of 9", not as a percent.
+- **Every run keeps its own trace.** The run page shows the stages, sessions, model calls and checks on one timeline, with or without a trace collector. The id stays the same through the queue and a resume.
+- **Traces reach your own tools.** Send them to an OpenTelemetry collector with `LOKI_TRACE_ENDPOINT`, or write them to a folder with `LOKI_TRACE_FILE`. What a collector could not take is sent at the next start. Task text, file paths and commands are never in a trace.
+- **Loki checks that its numbers agree.** `loki doctor --numbers` and "Numbers agree" in the Hub name each place where two records differ, and count again what can be counted again.
+- **Held work can be handled where you see it.** "Put it back in the queue" and "Take it out of the queue" are on the card.
+
+### Upgrading: what changes for you
+- Montrics replaces the Results, Spend, Why runs fail and Company pages. Their old addresses open Montrics.
+- The API addresses under `/v1/company/analytics` are gone. Use `/v1/montrics`.
+- `loki metrics` now prints the figures of Montrics. `--last`, `--save`, `--share` and `--public` are gone; use `--days`, `--from`, `--to`, `--csv` or `--json`.
+- "Still standing" means 14 days after the merge with no revert.
+- `LOKI_OTEL_ENDPOINT` still works and names the setting to use now, `LOKI_TRACE_ENDPOINT`.
+- Runs made before this release have no trace of their own, and their page says so.
+- Names of people stay hidden in the split by person until an admin turns them on.
+
+### Not in this release
+- The cost is what the models cost. People's review time and machines are not in it.
+- Needs you also lists held deploys, which Montrics counts in a row of their own.
+- `loki metrics` on a machine without a Hub cannot see pull requests, the queue or long goals, and says which figures need the Hub.
+
 ## v13.7.0 - A smaller Loki: about 29,000 lines gone, memory without Python, and six unused commands removed
 
 This release went out before its full tests, which run beside the releases. The set of known-wrong changes ran on it first, and one real run finished with the packed build.
