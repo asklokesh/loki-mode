@@ -1,0 +1,159 @@
+// Driver for the Hub's follower (packages/control-plane/src/server/follow.ts, 13.22.0), run by tests/min/outcome-metrics.sh with a HOME of its own.
+// No network: gh is a stub, the clock is passed in. Prints "ok <row>" or "bad <row>: why". Usage: bun learning-follow.ts <repo root> <workdir>
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const [ROOT, T] = process.argv.slice(2) as [string, string];
+delete process.env["LOKI_OUTCOMES"];
+process.env["LOKI_RECORD_LOOKUP"] = "0";
+
+// takeBackOnBad is replaced by a stub that writes down what reached it (F6)
+const took: string[] = [];
+(globalThis as unknown as { __took: string[] }).__took = took;
+Bun.plugin({
+  name: "take-back-stub",
+  setup(b) {
+    b.onLoad({ filter: /ship\/merge_policy\.ts$/ }, (a) => ({
+      loader: "ts",
+      contents: `${readFileSync(a.path, "utf8").replace("export async function takeBackOnBad(", "async function takeBackOnBadReal(")}
+export async function takeBackOnBad(_dir: string, o: { run_id: string; reverted: unknown }): Promise<string[]> { (globalThis as any).__took.push(o.run_id + (o.reverted ? " reverted" : "")); return []; }\n`,
+    }));
+  },
+});
+
+const cp = (p: string): string => join(ROOT, "packages/control-plane/src", p);
+const src = (p: string): string => join(ROOT, "loki-ts/src", p);
+const { followLocal, FOLLOW_EVERY_MS } = await import(cp("server/follow.ts"));
+const { createApp } = await import(cp("server/app.ts"));
+const schema = await import(cp("db/schema.ts"));
+const rr = await import(src("util/repo_record.ts"));
+const { refreshOutcomes } = await import(src("util/receipt_record.ts"));
+
+let bad = 0;
+const leg = async (name: string, f: () => void | Promise<void>): Promise<void> => {
+  try {
+    await f();
+    console.log(`ok ${name}`);
+  } catch (e) {
+    bad++;
+    console.log(`bad ${name}: ${(e as Error).message.slice(0, 600)}`);
+  }
+};
+const eq = (a: unknown, b: unknown, what: string): void => {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);
+};
+
+const checkout = (name: string): { dir: string; head: string } => {
+  const dir = join(T, name);
+  mkdirSync(dir, { recursive: true });
+  const g = (...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" }).stdout.trim();
+  g("init", "-q", "-b", "main");
+  g("remote", "add", "origin", `https://github.com/acme/${name}.git`);
+  writeFileSync(join(dir, "a.js"), `${name}\n`);
+  g("add", "a.js");
+  g("commit", "-qm", "start");
+  return { dir, head: g("rev-parse", "HEAD") };
+};
+const hub = (dirs: readonly string[]) => {
+  const made = createApp({ dbPath: ":memory:", repoDir: join(T, "no-such-folder") });
+  made.db.delete(schema.localRepos).run();
+  dirs.forEach((dir, i) => made.db.insert(schema.localRepos).values({ sourceId: `000000000000000${i + 1}`, realpath: dir, name: `r${i + 1}`, discoveredAt: new Date().toISOString() }).run());
+  return made;
+};
+const DAY = 86_400_000;
+const NOW = Date.now();
+
+await leg("F1 two local repositories are each read once, and not again inside 6 hours", async () => {
+  const h = hub([checkout("one").dir, checkout("two").dir]);
+  const read: string[] = [];
+  const o = { refresh: async (dir: string) => (read.push(dir), { read: 0, changed: [] }), parts: async () => null };
+  await followLocal(h.db, { ...o, now: NOW });
+  eq(read.length, 2, "first pass");
+  await followLocal(h.db, { ...o, now: NOW + FOLLOW_EVERY_MS - 1 });
+  eq(read.length, 2, "inside 6 hours");
+  await followLocal(h.db, { ...o, now: NOW + FOLLOW_EVERY_MS });
+  eq(read.length, 4, "after 6 hours");
+  h.close();
+});
+await leg("F2 LOKI_OUTCOMES=off reads nothing", async () => {
+  const h = hub([checkout("off").dir]);
+  let calls = 0;
+  const r = await followLocal(h.db, { env: { ...process.env, LOKI_OUTCOMES: "off" }, refresh: async () => (calls++, { read: 0, changed: [] }), parts: async () => (calls++, null) });
+  eq([calls, r], [0, { repos: 0, read: 0, changed: 0 }], "off");
+  h.close();
+});
+
+// ---------- one repository with one pull request ----------
+const made = checkout("followed");
+const record = rr.repoRecord(made.dir).dir as string;
+const url = "https://github.com/acme/followed/pull/1";
+mkdirSync(join(record, "runs", "r01"), { recursive: true });
+writeFileSync(join(record, "runs", "r01", "receipt.json"), JSON.stringify({ base_sha: made.head, head_sha: made.head }));
+rr.appendRun(record, { ev: "start", run_id: "r01", host_id: "h", source_id: "0000000000000001", path: made.dir, kind: "user", issue: null, branch: "b", started_at: new Date(NOW - 30 * DAY).toISOString() });
+rr.appendRun(record, { ev: "end", run_id: "r01", host_id: "h", ended_at: new Date(NOW - 30 * DAY).toISOString(), verdict: "VERIFIED", pr_url: url, pushed: true, worktree: "none", kept_reason: null, copy: "runs/r01" });
+rr.appendOutcome(record, { v: 1, run_id: "r01", pr_url: url, read_at: new Date(NOW - 29 * DAY).toISOString(), verdict: "VERIFIED", state: "open", merged_at: null, delivered_head: made.head, final_head: made.head, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: null, checks: null });
+
+const merged_at = new Date(NOW - 20 * DAY).toISOString();
+let revert = false;
+const gh = (args: string[]) => {
+  const path = args[5]!;
+  if (path.endsWith("/pulls/1")) return { ok: true, out: JSON.stringify({ s: "closed", d: false, m: merged_at, c: made.head, h: made.head, b: "main" }) };
+  if (path.includes("/commits?")) return { ok: true, out: JSON.stringify(revert ? [{ s: "f".repeat(40), m: `This reverts commit ${made.head}.` }] : []) };
+  return { ok: true, out: "[]" };
+};
+const refresh = (dir: string, o: object) => refreshOutcomes(dir, { ...o, gh });
+const h = hub([made.dir]);
+h.db.insert(schema.runs).values({ sourceId: "0000000000000001", runId: "r01", originRepo: "acme/followed", prUrl: url, traceId: "a".repeat(32), startedAt: new Date(NOW - 30 * DAY).toISOString(), endedAt: new Date(NOW - 30 * DAY).toISOString(), verdict: "VERIFIED", partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 0, tampered: 0 }).run();
+h.db.$client.query("insert into pr_state (pr_url, state, merged_at, checked_at) values (?, 'merged', ?, ?)").run(url, merged_at, new Date(NOW).toISOString());
+const acts = () => h.db.$client.query("select target, detail from actions where kind = 'outcome.changed'").all() as { target: string; detail: string }[];
+const card = () => (h.db.$client.query("select body from scorecards where repo = 'acme/followed'").get() as { body: string } | null)?.body ?? null;
+
+// planted fault: record() is called for every row on every pass, changed or not: F3 goes red
+await leg("F3 a pull request that went from open to merged writes exactly one outcome.changed row with the run's trace id, and a second pass writes none", async () => {
+  await followLocal(h.db, { now: NOW, refresh });
+  eq(acts().map((a) => [a.target, JSON.parse(a.detail).trace_id]), [["0000000000000001/r01", "a".repeat(32)]], "first pass");
+  await followLocal(h.db, { now: NOW + FOLLOW_EVERY_MS, refresh });
+  eq(acts().length, 1, "second pass");
+});
+await leg("F4 the rows are in scorecards and GET /v1/montrics counts them", async () => {
+  eq(JSON.parse(card()!).rows.map((r: { pr_url: string }) => r.pr_url), [url], "stored rows");
+  const res = await h.app.request("/v1/montrics");
+  eq(res.status, 200, "montrics");
+  const kept = ((await res.json()) as { six: { id: string; of: number | null }[] }).six.find((f) => f.id === "kept");
+  eq(kept?.of, 1, "settled changes counted");
+});
+await leg("F5 a refresh that throws keeps the old rows", async () => {
+  const before = card();
+  await followLocal(h.db, { now: NOW + 2 * FOLLOW_EVERY_MS, refresh: async () => { throw new Error("gh is down"); } });
+  eq(card(), before, "stored rows");
+});
+await leg("F6 a reverted outcome reaches takeBackOnBad", async () => {
+  revert = true;
+  took.length = 0;
+  await followLocal(h.db, { now: NOW + 3 * FOLLOW_EVERY_MS, refresh });
+  eq(took, ["r01 reverted"], "take back");
+});
+h.close();
+await leg("F7 the far app starts no follower", async () => {
+  const real = globalThis.setInterval;
+  const ticks: (() => void)[] = [];
+  globalThis.setInterval = ((f: () => void, ms: number) => {
+    if (ms === 60_000) ticks.push(f);
+    return real(() => {}, 1_000_000);
+  }) as unknown as typeof setInterval;
+  const seen = async (far: boolean): Promise<number> => {
+    const made2 = createApp({ dbPath: ":memory:", repoDir: checkout(far ? "far" : "near").dir, ...(far ? { far: { names: [], public_url: null } } : {}) });
+    made2.db.insert(schema.localRepos).values({ sourceId: "00000000000000ff", realpath: checkout(far ? "far2" : "near2").dir, name: "x", discoveredAt: new Date().toISOString() }).run();
+    ticks.at(-1)!();
+    await Bun.sleep(1500);
+    const n = (made2.db.$client.query("select count(*) n from scorecards").get() as { n: number }).n;
+    made2.close();
+    return n;
+  };
+  const [near, far] = [await seen(false), await seen(true)];
+  globalThis.setInterval = real;
+  eq([near > 0, far], [true, 0], "near reads, far does not");
+});
+
+process.exit(bad ? 1 : 0);

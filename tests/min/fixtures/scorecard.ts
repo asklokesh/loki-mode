@@ -93,7 +93,7 @@ const seed = (s: Seed): string => {
   const merged_at = state === "merged" ? s.merged ?? "2026-11-02T00:00:00Z" : null;
   rr.appendOutcome(record, {
     v: 1, run_id: s.id, pr_url: url, read_at: NOW.toISOString(), verdict: s.label, state, merged_at, delivered_head: sha, final_head: sha,
-    edit: { kind: s.edit ?? "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: state === "merged" ? (s.reverted ? { sha: "f".repeat(40) } : false) : null, checks: null,
+    edit: { kind: s.edit ?? "as-delivered", commits: s.edit === "edited" ? 1 : 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: state === "merged" ? (s.reverted ? { sha: "f".repeat(40) } : false) : null, checks: null,
     merge_sha: state === "merged" ? sha : null, merge_checks: state === "merged" ? { sha, passed: 1, failed: s.failedAfter ? 1 : 0, pending: 0, other: 0 } : null,
     after_deploy: s.after ? [{ kind: "rollback", at: "2026-11-20T00:00:00Z", id: "ship-x", environment: "production", commit: sha, link: null }] : [],
   });
@@ -128,8 +128,33 @@ await leg("SC3 per kind and label: merged as delivered, edited, not merged, reve
 await leg("SC4 a wrong hold is a held change people merged as delivered and that stayed; one they edited first is not", () => {
   eq(line("code").wrong_holds, { n: 1, of: 2 }, "wrong holds");
 });
-await leg("SC5 cost per change that stayed is all the money over the ones that stayed, and is not measured when any change has no cost", () => {
-  eq([line("code").cost_per_stayed_usd, line("docs").cost_per_stayed_usd, line("docs").unpriced], [3.33, null, 1], "cost");
+await leg("SC5 cost per change merged as delivered that stayed is the settled money over those, and is not measured when a settled change has no cost", () => {
+  eq([line("code").cost_per_kept_usd, line("docs").cost_per_kept_usd, line("docs").unpriced], [5, null, 1], "cost");
+});
+// planted fault: PICKS.kept counts an edited change (keptAsDelivered drops `edited === false`): SC-K1 goes red
+await leg("SC-K1 kept and settled on the made-up history: the edited one and the taken back ones are settled and not kept, the young one is neither", () => {
+  eq([line("all").kept, line("code").kept, line("docs").kept], [
+    { n: 3, of: 7, text: "Not enough yet: 3 of 7 settled (10 are needed)" },
+    { n: 2, of: 5, text: "Not enough yet: 2 of 5 settled (10 are needed)" },
+    { n: 1, of: 2, text: "Not enough yet: 1 of 2 settled (10 are needed)" },
+  ], "kept");
+});
+// planted fault: cardParts keeps `since` null with no row (people = []): SC-P1 goes red
+await leg("SC-P1 with no Loki row the card shows people's record of 180 days, marked as people's, and counts none of it as Loki's", async () => {
+  const at2 = join(T, "cold");
+  mkdirSync(at2, { recursive: true });
+  const g = (when: string, ...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: at2, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } }).stdout.trim();
+  g("2026-01-01T00:00:00Z", "init", "-q", "-b", "main");
+  g("2026-01-01T00:00:00Z", "remote", "add", "origin", "https://github.com/acme/cold.git");
+  for (const [when, msg] of [["2026-02-01T00:00:00Z", "too long ago"], ["2026-09-01T00:00:00Z", "a change"], ["2026-10-01T00:00:00Z", "another"]] as const) {
+    writeFileSync(join(at2, "a.js"), `${msg}\n`);
+    g(when, "add", "a.js");
+    g(when, "commit", "-qm", msg);
+  }
+  const cold = await sc.scorecard(at2, process.env, NOW);
+  eq([cold.closed, cold.lines, cold.people_record.merged, cold.people_record.reverted, cold.people_record.since.slice(0, 10)], [0, [], 2, 0, "2026-06-24"], "cold card");
+  const text = sc.renderScorecard(cold);
+  yes(text.includes("people's own record, not Loki's") && text.includes("Nothing of Loki's has settled here yet."), text);
 });
 await leg("SC6 questions per change and the median minutes to an answer come from the runs' own logs", () => {
   eq([line("code").asks_per_change, line("code").minutes_to_answer, line("docs").minutes_to_answer], [0.6, 30, null], "asks");

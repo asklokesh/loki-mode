@@ -23,6 +23,7 @@ import { backfill } from "../shipper/backfill.ts";
 import { applyRetention, removeRun } from "../db/prune.ts";
 import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
 import { reconcileDeadRuns } from "./reconcile.ts";
+import { followLocal } from "./follow.ts";
 import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
 import { holesTick } from "./routes/holes.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
@@ -59,8 +60,15 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     try { for (const p of applyRetention(sqlite)) process.stdout.write(`loki-control: retention removed ${Object.entries(p.removed).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ")} of ${p.org} from before ${p.before}\n`); } catch (err) { process.stderr.write(`loki-control: retention not applied: ${err instanceof Error ? err.message : String(err)}\n`); }
   };
   if (!far) keep();
+  let following = false; // one pass at a time: a slow forge never holds the timer
+  const follow = (): void => {
+    if (far || following) return;
+    following = true;
+    void followLocal(db).catch((err: unknown) => { process.stderr.write(`loki-control: pull requests not followed: ${err instanceof Error ? err.message : String(err)}\n`); }).finally(() => { following = false; });
+  };
   const reconciler = setInterval(() => {
     keep();
+    follow();
     try { reconcileDeadRuns(db); } catch { /* best effort */ }
     void accTick();
     try { holesTick(sqlite); } catch { /* best effort */ }
