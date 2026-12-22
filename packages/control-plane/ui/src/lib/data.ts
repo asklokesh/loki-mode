@@ -1,6 +1,5 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { choicesOf, type FilterChoices } from "../components/FilterBar";
 import { getMe, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
@@ -110,35 +109,6 @@ export function useRepoKnown(name: string | null, repos: readonly string[], load
   return named ? true : a && a.name === name ? a.known : null;
 }
 
-/** The one table rule's other half (styles/old.css, under 620 px): writes each cell's column name into data-label, and the table roles that a stacked layout
- *  would otherwise lose. A cell that spans columns, and one under an empty heading, gets no name. */
-export function labelTables(root: ParentNode): void {
-  const role = (e: Element, r: string): void => { if (e.getAttribute("role") !== r) e.setAttribute("role", r); };
-  for (const t of root.querySelectorAll<HTMLTableElement>(".tw table")) {
-    const heads = [...t.querySelectorAll("thead th")];
-    role(t, "table");
-    for (const g of t.querySelectorAll("thead,tbody")) role(g, "rowgroup");
-    for (const h of heads) role(h, "columnheader");
-    for (const tr of t.querySelectorAll("tr")) {
-      role(tr, "row");
-      let col = 0;
-      for (const c of tr.querySelectorAll<HTMLTableCellElement>("td")) {
-        const name = c.colSpan > 1 ? "" : heads[col]?.textContent?.trim() ?? "";
-        col += c.colSpan; role(c, "cell");
-        if (c.dataset.label !== name) c.dataset.label = name;
-      }
-    }
-  }
-}
-/** Keeps every table on the page labelled as pages come and go. */
-export function useTableLabels(): void {
-  useEffect(() => {
-    labelTables(document);
-    const o = new MutationObserver(() => labelTables(document));
-    o.observe(document.body, { childList: true, subtree: true });
-    return () => o.disconnect();
-  }, []);
-}
 /** One repository a new run can start in. value is what POST /v1/start and POST /v1/contract accept as repo: the folder name of the service's own
  *  directory (default_repo) or of a checkout this machine discovered (GET /v1/repos repos, the local_repos names that routes/start.ts and contract.ts
  *  resolve through repoPathsByName). An origin name such as owner/name is never sent: it has a slash, so the routes read it as a path and refuse it.
@@ -230,7 +200,6 @@ export function useStartWatch(): StartWatch {
 }
 
 /** The filter choices of a page that lists no work itself, from the facets GET /v1/work sends; empty until they load, never an error. */
-export function useFilterChoices(): FilterChoices { return choicesOf(useWork({ limit: 1 }, 0, 1).data?.facets); }
 
 /** The one reader of goals (GET /v1/programs, read through the CLI's own status in each checkout this machine knows). Everything that shows a goal reads here:
  *  the sidebar count, the Needs you rows, the Goals page. One answer is kept for the page's life; it is read again at most once a minute while a page is open

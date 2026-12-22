@@ -82,12 +82,12 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
   );
   return (
     <>
-      <PageHead title={name} facts={facts} actions={
+      <div className="lk-pad lk-nobot"><PageHead title={name} facts={facts} actions={
         <>
           {onHandIn ? <Button kind="main" icon="plus" onClick={() => onHandIn(name)}>Start</Button> : null}
           {github ? <Button icon="ext" href={github} target="_blank" rel="noreferrer">Open on GitHub</Button> : null}
           <MenuButton ariaLabel="More" items={[{ label: "Show its runs in All work", icon: "work", onSelect: () => onShowWork(name) }]} />
-        </>} />
+        </>} /></div>
       <Tiles>
         <Tile label="Needs you" state={work ? "value" : d.workErr ? "error" : "loading"} value={waiting} href={withQuery("#work/needs", { repo: name })} />
         <Tile label="Running" state={work ? "value" : d.workErr ? "error" : "loading"} value={running} href={withQuery("#work/running", { repo: name })} />

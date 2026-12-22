@@ -145,13 +145,13 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
 
   if (caps && caps.start === false) return <Empty icon="lock" title="You cannot start work here">{caps.start_who ?? "You cannot start work from this page."}</Empty>;
   if (contract) return (
-    <div className="startbox" data-testid="startbox">
+    <div className="lk-startbox" data-testid="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => { setContract(null); setErr(null); }} startOff={can.ok ? null : can.why} queueLine={queueLine} />
       {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
     </div>
   );
   return (
-    <form className="startbox" data-testid="startbox" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+    <form className="lk-startbox" data-testid="startbox" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <TextArea label="What should Loki build or fix" value={text} autoFocus={autoFocus} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
         placeholder="Write an idea, paste an issue link, or say owner/name#123" help={text.trim() ? line : undefined} />
@@ -173,7 +173,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       <div className="lk-sect">
         <Fold label="More options" open={more} onToggle={() => { if (!more) onMore?.(); setMore(!more); }} />
         {more ? (
-          <div className="fields">
+          <div className="lk-fields">
             <TextField label="Stop at this cost (USD)" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="No cap" />
             <label>Model for the build<ModelField role="dev" name="Model for the build" value={choice} onChange={setChoice} /></label>
             <RunChoices value={choice} onChange={setChoice} roles={ROLES.filter((r) => r.key !== "dev")} />

@@ -131,8 +131,9 @@ export function Holes({ repo }: { repo?: string }) {
     { key: "go", label: "Fix", w: 90, cell: (g) => !(g.actions ?? []).length ? null : <Button small kind="main" busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
   ];
   return (
-    <section aria-label="Known holes">
-      {repo ? null : repoTabs("holes")}
+    <>
+    {repo ? null : repoTabs("holes")}
+    <section className="lk-scroll" aria-label="Known holes"><div className="lk-pad">
       {repo ? <div className="lk-head"><div className="lk-grow"><p className="lk-facts">{lede(a.counts)}</p></div><div className="lk-acts">
         {a.can?.scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
         {repo ? null : <Button kind="main" disabled={!safe.length} reason="No safe step is waiting" busy={busy === "all"} onClick={() => fix(safe.map((g) => g.key), "all")}>Fix all safe ones</Button>}
@@ -161,6 +162,7 @@ export function Holes({ repo }: { repo?: string }) {
       </> : null}
       {rule ? <><Button icon={rulesOpen ? "up" : "down"} onClick={() => setRulesOpen(!rulesOpen)}>The rule</Button>{rulesOpen ? <RuleForm rule={rule} onSaved={setRule} /> : null}</> : null}
       {deciding ? <Decide row={deciding.row} kind={deciding.kind} onClose={() => setDeciding(null)} onDone={load} /> : null}
-    </section>
+    </div></section>
+    </>
   );
 }

@@ -63,7 +63,7 @@ export function labelWord(label: string | null | undefined): LabelWord | LiveWor
   if (/^(CANCELLED|BUDGET STOP|STOPPED)/.test(v)) return "STOPPED";
   return "NOT PROVEN";
 }
-/** The colour class for a four-label word, as the one chip rule (pages.ts labelClass) paints it. */
+/** The colour for a four-label word, one per label. */
 const WORD_TONE: Record<string, WorkTone> = { RUNNING: "run", ANSWERED: "run", PAUSED: "warn", HELD: "warn", WAITING: "idle", VERIFIED: "ok", TESTED: "rev", "NOT PROVEN": "warn", FAILED: "bad", "ALREADY DONE": "ok", "NEEDS ANSWER": "warn", STOPPED: "warn" };
 
 export function tone(r: RunRow): Tone {
@@ -402,7 +402,6 @@ export function workTone(label: string | null | undefined): WorkTone {
 /** A work label in the one spelling the chip shows: one of the four labels (labelWord), RUNNING, or "" when the server sent none. */
 export function workLabelText(label: string | null | undefined): string { return labelWord(label); }
 /** The chip class for a work label: ok, warn, bad, run and idle are the run chip's classes; TESTED uses the accent (c-rev). */
-export const workChipClass = (label: string | null | undefined): string => { const t = workTone(label); return t === "rev" ? "chip c-rev" : `chip ${t}`; }; // WORD_TONE gives one colour per label word, the same as labelClass (lib/pages.ts)
 
 /** The label pills over a list, as GET /v1/work takes them (label=). */
 export type WorkFilter = "all" | "review" | "work" | "verified";

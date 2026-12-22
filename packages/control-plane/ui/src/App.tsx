@@ -1,6 +1,6 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
 import { useEffect, useRef, useState } from "react";
-import { Loading, RepoUnknown, Shell, SignIn } from "./components/Shell";
+import { RepoUnknown, Shell, SignIn } from "./components/Shell";
 import { WorkList } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork, StartBox } from "./components/StartBox";
@@ -8,8 +8,8 @@ import { Montrics } from "./components/Montrics";
 import { Settings, type SettingsTab } from "./components/Settings";
 import { Repos } from "./components/Repos";
 import { Palette, paletteActions } from "./components/Palette";
-import { Dialog } from "./components/Controls";
-import { FactList } from "./components/Status";
+import { Button, Dialog } from "./components/Controls";
+import { ErrorNote, FactList, Loading } from "./components/Status";
 import { Checks } from "./components/Checks";
 import { Goals } from "./components/Goals";
 import { Lines } from "./components/Lines";
@@ -24,7 +24,7 @@ import { Wide } from "./components/Wide";
 import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
 import { getHealth, getService, getWorkCaps, signOut } from "./api";
-import { useData, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTableLabels, useTenancy, useViewer } from "./lib/data";
+import { useData, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTenancy, useViewer } from "./lib/data";
 import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf, viewLink } from "./lib/nav";
 import { usePulse } from "./lib/pulse";
@@ -88,7 +88,6 @@ export function App() {
   const repos = d.repos;
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
   const fresh = !d.loading && !d.error && d.runs.length === 0 && !allGoals?.length && needs === 0; // nothing has ever run and nothing waits (a held deploy does): one sentence and one first step, not empty lists
-  useTableLabels();
 
   const view = route.view;
   const menu = menuOf(route);
@@ -111,30 +110,30 @@ export function App() {
   const firstRepo = repos.find((r) => r.includes("/")) ?? repos[0] ?? null;
   // An empty Hub: the one box that starts work first (it draws the line of what was started itself), with Get started under it.
   const freshHub = (
-    <div className="body" style={{ overflow: "auto" }}><div style={{ gridColumn: "1/-1" }}>
-      <section className="page"><div className="dwrap narrow"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /><Lines quiet /></div></section>
+    <div className="lk-scroll"><div className="lk-pad">
+      <div className="lk-read"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /><Lines quiet /></div>
       <GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />
     </div></div>
   );
   const openNew = (): void => setNewOpen(true);
   // a button on the page always opens the dialog: for a viewer who may not start work it says who can, where a dead button would say nothing
   const handIn = (r: string): void => { setNewRepo(r); setNewOpenRaw(true); };
-  if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
+  if (hub === "repo" && repoKnown === null) main = <div className="lk-scroll"><div className="lk-pad"><Loading what="Looking for this repository" /></div></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
-  else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
-  else if (hub === "repo") main = <div className="body"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves" | "holes"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
-  else if (hub === "repos") main = <div className="body"><Repos repos={repos} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
+  else if (hub === "repo" && !repoKnown) main = <div className="lk-view"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
+  else if (hub === "repo") main = <div className="lk-view"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as "work" | "issues" | "checks" | "knowledge" | "moves" | "holes"} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
+  else if (hub === "repos") main = <div className="lk-view"><Repos repos={repos} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
   else if (hub === "needs" && fresh) main = freshHub;
-  else if (hub === "needs") main = <div className="body"><NeedsYou tick={tick} top={<StartedLine />} /></div>;
-  else if (hub === "knowledge") main = <div className="body"><Knowledge /></div>;
-  else if (hub === "deploys") main = <div className="body"><Deploys /></div>;
-  else if (hub === "holes") main = <div className="body"><Holes /></div>;
-  else if (hub === "moves") main = <div className="body"><Moves /></div>;
-  else if (hub === "wide") main = <div className="body"><Wide id={route.wide ?? null} /></div>;
-  else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
-  else if (hub === "montrics") main = <div className="body"><Montrics who={tenancy.who} /></div>;
-  else if (hub === "settings") main = <div className="body"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;
-  else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
+  else if (hub === "needs") main = <div className="lk-view"><NeedsYou tick={tick} top={<StartedLine />} /></div>;
+  else if (hub === "knowledge") main = <div className="lk-view"><Knowledge /></div>;
+  else if (hub === "deploys") main = <div className="lk-view"><Deploys /></div>;
+  else if (hub === "holes") main = <div className="lk-view"><Holes /></div>;
+  else if (hub === "moves") main = <div className="lk-view"><Moves /></div>;
+  else if (hub === "wide") main = <div className="lk-scroll"><Wide id={route.wide ?? null} /></div>;
+  else if (hub === "checks") main = <div className="lk-view"><Checks tick={d.tick} /></div>;
+  else if (hub === "montrics") main = <div className="lk-view"><Montrics who={tenancy.who} /></div>;
+  else if (hub === "settings") main = <div className="lk-view"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;
+  else if (d.error && d.runs.length === 0) main = <div className="lk-scroll"><div className="lk-pad"><ErrorNote what={d.error} action={<Button onClick={d.reload}>Try again</Button>} /></div></div>;
   else if (fresh && !route.run && !route.work && !route.goal) main = freshHub;
   else if (route.run) main = <div className="lk-scroll"><WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick}
     onGone={() => { location.hash = href.view(last); d.reload(); }} onBack={() => { location.hash = href.view(last); }} backLabel={TITLES[last]} backHref={href.view(last)} /></div>;

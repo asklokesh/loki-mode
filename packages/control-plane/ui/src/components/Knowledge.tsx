@@ -69,12 +69,14 @@ export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync,
   else if (sources.length === 0) body = <Empty icon="book" title="Nothing to learn from yet">Loki has not been connected to a folder or a place such as a code host to learn from. Connect one in Settings, Connections.</Empty>;
   else body = (
     <>
+      <div className="lk-pad">
       <Tiles flat>{measure("Stale facts given as true", facts.measured?.stale ?? null)}{measure("Facts shown to someone who may not read them", facts.measured?.leaks ?? null)}</Tiles>
       {facts.measured ? <p className="lk-f3 lk-xs">Measured <Time at={facts.measured.at} /> on cases Loki plants to catch itself. They say nothing about the facts below.</p> : null}
       {said}
       <Fold label="Where it comes from" open={fold} onToggle={() => setFold((o) => !o)} count={sources.length} />
       {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ icon: "book", title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
         <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
+      </div>
       {bar}
       <div className="lk-scroll" tabIndex={0} aria-label="What is known">
         <DataTable label="What is known" flush columns={factColumns} rows={facts.facts} rowId={(f) => f.id} wrap onNeedMore={facts.next_cursor && !loading ? onMore : undefined}

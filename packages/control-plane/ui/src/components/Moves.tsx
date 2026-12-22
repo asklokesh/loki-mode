@@ -70,7 +70,7 @@ export function MovesView({ moves, unread, err, onRetry, quiet = false, folder }
     </>
   );
   if (quiet) return <section aria-label="Moves"><h2>Moves</h2>{body}</section>;
-  return <>{folder ? null : repoTabs("moves")}{body}</>;
+  return <>{folder ? null : repoTabs("moves")}<div className="lk-scroll"><div className="lk-pad">{body}</div></div></>;
 }
 
 /** repo: one repository (its page draws this under its Moves tab). A move is kept by the name of its folder, so the ones of a folder with the repository's name are shown. */
