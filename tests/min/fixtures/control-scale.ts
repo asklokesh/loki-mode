@@ -109,8 +109,10 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   const refused = [await start("lkt_ended", "opencode", own), await start("lkt_ended", "claude")];
   git(repo, "remote", "set-url", "origin", "https://github.com/red/never-asked.git");
   const unknown = await start("lkt_ended", "claude", { LOKI_ENTERPRISE: "true" });
+  const hubOff = [await start("owner-token", "claude", { LOKI_ENTERPRISE: "true", LOKI_CONTROL: "0" }), await start("owner-token", "claude", { LOKI_CONTROL: "0" })]; // LOKI_CONTROL=0 turns the Hub off for this start; it must not turn off the company refusal
   git(repo, "remote", "set-url", "origin", "https://github.com/red/api.git");
   say("E8 a token the Hub refuses opens nothing: the last list holds, and a company install with no list does not start", refused[0]!.rc === null && refused[1]!.rc === 3 && unknown.rc === 3, [refused.map((r) => r.rc), unknown.rc]);
+  say("E8 LOKI_CONTROL=0 does not get a company install past the list no Hub gave; a start of any other install with the Hub off goes on", hubOff[0]!.rc === 3 && hubOff[1]!.rc === null, hubOff.map((r) => r.rc));
   away = true;
   const { claudeCallEnv } = await import(`${ts}/util/credential_env.ts`);
   const judge = async (env: Record<string, string | undefined>): Promise<string> => { try { await claudeCallEnv(env); return "sent"; } catch (e) { return (e as Error).message; } };

@@ -206,7 +206,7 @@ export async function holdToEndpoints(repoDir: string, env: NodeJS.ProcessEnv = 
   if (hub.policy === null && policy?.hosts) process.stderr.write(`loki: the Hub did not say which model endpoints ${policy.org} allows, so the list it gave last holds\n`);
   else if (!hub.answered && hub.named && policy === null) {
     if (/^(1|true|yes|on)$/i.test((env.LOKI_ENTERPRISE ?? "").trim())) return { hub, refused: "this is a company install (LOKI_ENTERPRISE) and the Hub did not say which model endpoints code may be sent to" };
-    process.stderr.write("loki: the Hub did not answer, or refused this token, so an admin's spend cap and endpoint list were not checked\n");
+    if (env.LOKI_CONTROL !== "0") process.stderr.write("loki: the Hub did not answer, or refused this token, so an admin's spend cap and endpoint list were not checked\n");
   }
   if (!policy?.hosts) return { hub, refused: null };
   const { modelEndpoint } = await import("../runner/providers.ts");
@@ -217,7 +217,7 @@ export async function holdToEndpoints(repoDir: string, env: NodeJS.ProcessEnv = 
 const told = (r: Response | null): boolean => r !== null && (r.ok || r.status === 404);
 interface HubSaid { /** a Hub was reached and said what it knows, an older one included */ answered: boolean; /** the person named it, or one that was found refused this run's token */ named: boolean; policy: import("../util/company_endpoints.ts").CompanyPolicy | null; stop: string | null; warnings: string[]; left: number | null }
 async function askHub(repoDir: string, repo: string, env: NodeJS.ProcessEnv, o: StartOpts): Promise<HubSaid> {
-  const said: HubSaid = { answered: false, named: !!env.LOKI_CONTROL_URL && env.LOKI_CONTROL !== "0", policy: null, stop: null, warnings: [], left: null };
+  const said: HubSaid = { answered: false, named: !!env.LOKI_CONTROL_URL, policy: null, stop: null, warnings: [], left: null };
   try {
     const url = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env);
     if (!url) return said;
