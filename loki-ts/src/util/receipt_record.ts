@@ -319,29 +319,43 @@ export async function outcomeRows(repoDir: string, env: NodeJS.ProcessEnv = proc
   } catch { return null; }
 }
 
+/** What became of a pull request, in one word. */
+export interface OutcomeChange { run_id: string; pr_url: string; was: string | null; now: "open" | "merged" | "closed" | "reverted" | "rolled back" | "incident" }
+const standingWord = (o: NonNullable<OutcomeRow["outcome"]>): OutcomeChange["now"] =>
+  o.after_deploy?.some((e) => e.kind === "rollback") ? "rolled back" : o.after_deploy?.length ? "incident" : o.reverted ? "reverted" : o.state === "draft" ? "open" : o.state;
+
 /** Reads the outcome of this repository's recent Loki pull requests and appends each to the record's outcomes.jsonl. Skips a pull request whose
  *  stored outcome is final (closed unmerged, or merged and read more than 14 days after the merge, past the revert window). At most `max` pull
  *  requests. A pull request gh cannot answer for is passed over and `failed` names it; when the first two in a row cannot be read gh itself is not
  *  answering, and the rest are not tried. It runs where gh has its token (the supervisor before a build session starts, `loki runs --outcomes`),
  *  never in a build session. { skipped } when this folder has no record. Never throws. */
-export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?: NodeJS.ProcessEnv; now?: Date; max?: number } = {}): Promise<{ read: number; failed?: string; skipped?: string }> {
+export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?: NodeJS.ProcessEnv; now?: Date; max?: number } = {}): Promise<{ read: number; changed: OutcomeChange[]; failed?: string; skipped?: string }> {
   const env = o.env ?? process.env, rec = await outcomeRows(repoDir, env);
-  if (!rec) return { read: 0, skipped: "this folder's repository has no Loki run record yet" };
+  if (!rec) return { read: 0, changed: [], skipped: "this folder's repository has no Loki run record yet" };
+  const changed: OutcomeChange[] = [];
+  const stored = async (before: OutcomeRow["outcome"], after: NonNullable<OutcomeRow["outcome"]>): Promise<void> => {
+    const was = before ? standingWord(before) : null, now = standingWord(after);
+    if (was !== now && !(was === null && now === "open")) changed.push({ run_id: after.run_id, pr_url: after.pr_url, was, now }); // a first read of an open one is no change
+    try {
+      const m = (await import("../ship/merge_policy.ts")) as unknown as { takeBackOnBad?: (repoDir: string, o: NonNullable<OutcomeRow["outcome"]>, env?: NodeJS.ProcessEnv) => Promise<string[]> }; // contract import
+      await m.takeBackOnBad?.(repoDir, after, env);
+    } catch { /* the outcome is stored; the policy is checked again when it is read */ }
+  };
   const rr = await import("./repo_record.ts"), gh = o.gh ?? realOutcomeGh(env), now = o.now ?? new Date();
   let read = 0;
   const { afterDeployOf } = await import("../ship/after_ship.ts"), later = (s: NonNullable<OutcomeRow["outcome"]>) => afterDeployOf(repoDir, rec.dir, s); // what happened to it in production
   for (const row of rec.rows) { // a rollback or an incident linked after the pull request was last read is recorded too, with no call to the forge
     const s = row.outcome, now_ = s ? later(s) : []; if (!s || now_.length <= (s.after_deploy?.length ?? 0)) continue;
-    row.outcome = { ...s, after_deploy: now_ }; try { rr.appendOutcome(rec.dir, row.outcome); } catch { /* an unwritable record: shown, not kept */ }
+    row.outcome = { ...s, after_deploy: now_ }; try { rr.appendOutcome(rec.dir, row.outcome); await stored(s, row.outcome); } catch { /* an unwritable record: shown, not kept */ }
   }
   const failed: number[] = [], due = rec.rows.slice(0, o.max ?? 8).filter(({ outcome: s }) => !(s && (s.state === "closed" || (s.state === "merged" && s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS))));
   const look = async (rows: OutcomeRow[]): Promise<void> => {
     const outs = await Promise.all(rows.map((row) => { const run = rec.runs.find((p) => p.start.run_id === row.run_id)!; return readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now }); }));
-    outs.forEach((out, i) => { const row = rows[i]!; if (!out) { failed.push(row.pr); return; } out.after_deploy = later(out); try { rr.appendOutcome(rec.dir, out); read++; row.outcome = out; } catch { /* an unwritable record: the run goes on without it */ } });
+    for (const [i, out] of outs.entries()) { const row = rows[i]!; if (!out) { failed.push(row.pr); continue; } out.after_deploy = later(out); try { rr.appendOutcome(rec.dir, out); read++; const before = row.outcome; row.outcome = out; await stored(before, out); } catch { /* an unwritable record: the run goes on without it */ } }
   };
   await look(due.slice(0, 2)); const dead = failed.length === 2; if (!dead) await look(due.slice(2)); // the first two show whether gh answers at all; the rest are read at the same time
-  if (!failed.length) return { read };
-  return { read, failed: `pull request${failed.length === 1 ? "" : "s"} ${failed.map((n) => `#${n}`).join(", ")} could not be read (gh gave no answer)${dead ? ", so the ones after were not tried" : ""}` };
+  if (!failed.length) return { read, changed };
+  return { read, changed, failed: `pull request${failed.length === 1 ? "" : "s"} ${failed.map((n) => `#${n}`).join(", ")} could not be read (gh gave no answer)${dead ? ", so the ones after were not tried" : ""}` };
 }
 
 /** Per label, how many pull requests (not runs) merged, were closed unmerged, were reverted, or are still open: what lets a label be shown to hold. Rows with no stored outcome are counted apart. */

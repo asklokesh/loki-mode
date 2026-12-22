@@ -7,6 +7,7 @@ import type { Context } from "hono";
 import type { CardParts, CardRow, HumanChange } from "../../../../../loki-ts/src/metrics/scorecard.ts";
 import { isOutcome } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { describeCompany, listCompanies, setCompanyMember, type CompanyPlace } from "../../db/company.ts";
+import type { Db } from "../../db/migrate.ts";
 import { scorecards } from "../../db/schema.ts";
 import { ROLE_SCOPES, TenancyError, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
@@ -44,9 +45,20 @@ export function readParts(v: unknown): CardParts | string {
   if (!Array.isArray(p.rows) || !p.rows.every(isRow)) return "rows must be the rows of loki report scorecard";
   if (!Array.isArray(p.people) || !p.people.every(isPeople)) return "people must be the changes loki report scorecard read";
   if (!count(p.unread) || !count(p.open)) return "unread and open must be whole numbers";
-  return { repo: p.repo.toLowerCase(), rows: p.rows, people: p.people, unread: p.unread, open: p.open, merge_without_review: Array.isArray(p.merge_without_review) ? p.merge_without_review.filter((k): k is string => typeof k === "string") : [] };
+  return { repo: p.repo.toLowerCase(), rows: p.rows, people: p.people, ...(typeof p.people_since === "string" ? { people_since: p.people_since } : {}), unread: p.unread, open: p.open, merge_without_review: Array.isArray(p.merge_without_review) ? p.merge_without_review.filter((k): k is string => typeof k === "string") : [] };
 }
 
+/** Keeps one repository's card: the route's and the Hub's own follower's (server/follow.ts). */
+export function storeParts(db: Db, p: CardParts, by: string): { org: string; repo: string; rows: number } {
+  const org = tenantOf(db, p.repo) ?? "";
+  const row = { orgId: org, repo: p.repo, body: JSON.stringify(p), sentAt: new Date().toISOString(), sentBy: by };
+  db.transaction((t) => {
+    // a repository that moved to another organisation takes its card along
+    t.delete(scorecards).where(eq(scorecards.repo, p.repo)).run();
+    t.insert(scorecards).values(row).run();
+  });
+  return { org, repo: p.repo, rows: p.rows.length };
+}
 
 export function mount(ctx: RouteCtx): void {
   if (!ctx.tenancy) return;
@@ -94,13 +106,8 @@ export function mount(ctx: RouteCtx): void {
     if (typeof p === "string") return c.json({ error: p, code: "bad_scorecard" }, 400);
     const org = tenantOf(db, p.repo) ?? "", a = currentActor();
     if (a && a.kind !== "owner" && a.orgId !== org) return c.json({ error: `${p.repo} is not a repository of your organisation`, code: "repo_not_in_org" }, 403);
-    const row = { orgId: org, repo: p.repo, body: JSON.stringify(p), sentAt: new Date().toISOString(), sentBy: actorLabel() };
-    db.transaction((t) => {
-      // a repository that moved to another organisation takes its card along
-      t.delete(scorecards).where(eq(scorecards.repo, p.repo)).run();
-      t.insert(scorecards).values(row).run();
-    });
+    const sent = storeParts(db, p, actorLabel());
     audit(db, { kind: "scorecard.send", target: p.repo, result: "ok", detail: `${p.rows.length} closed changes`, org: org || undefined });
-    return c.json({ ok: true, org, repo: p.repo, rows: p.rows.length });
+    return c.json({ ok: true, ...sent });
   });
 }

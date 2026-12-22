@@ -9,14 +9,16 @@ import { labelWords } from "../engine10/output.ts";
 import { byLabelVersion, currentLabel, labelVersionOf, labelVersionWords, type EventEnvelope } from "../engine10/types.ts";
 import { productionPolicy } from "../ship/targets.ts";
 import { categoryOf, type Category } from "../ship/change.ts";
+import { costPerKept, isSettled, keptAsDelivered, keptText, settledOf, STAY_DAYS, stayedOf } from "../measures/kept.ts";
 import { deliveredHeadOf, outcomeRows, outcomeWords, refreshOutcomes } from "../util/receipt_record.ts";
 import { listRuns, registeredCheckouts, repoId, type RunEnd, type RunOutcome, type RunStart } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { measures } from "./compare_arms.ts";
 
-/** A merge counts as stayed once this long has passed with no revert, rollback or incident. */
-export const STAY_DAYS = 14;
+export { STAY_DAYS } from "../measures/kept.ts";
+/** How far back people's own record is read for a repository with no closed change of Loki's. */
+export const COLD_DAYS = 180;
 /** The human baseline is quoted only from at least this many changes: a rate from a handful supports nothing. */
 export const HUMAN_MIN = 100;
 const DAY_MS = 86_400_000;
@@ -78,15 +80,6 @@ function categoryOfRun(repoDir: string, folder: string, o: RunOutcome): CardRow[
     return "unknown";
   }
 }
-
-/** Read when at least STAY_DAYS had passed since the merge, so "no revert" means something. */
-const oldEnough = (o: RunOutcome): boolean => o.merged_at !== null && Date.parse(o.read_at) - Date.parse(o.merged_at) >= STAY_DAYS * DAY_MS;
-const stayedOf = (o: RunOutcome, now: number): boolean | null => {
-  if (o.state !== "merged") return false;
-  if (o.reverted || o.after_deploy?.length) return false;
-  if (o.reverted === null || !o.merged_at) return null;
-  return now - Date.parse(o.merged_at) >= STAY_DAYS * DAY_MS && oldEnough(o) ? true : null;
-};
 
 /** One row per closed, labelled pull request, and how many closed or unread ones there are, so what was not read is visible. */
 export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<{ rows: CardRow[]; unread: number; open: number; loki: { shas: Set<string>; prs: Set<number> } } | null> {
@@ -205,15 +198,16 @@ export interface CardLine {
   closed: number;
   labels: Record<string, { closed: number; as_delivered: number; edited: number; closed_unmerged: number; reverted: number; failed_after_merge: number; after_deploy: number; stayed: number; too_early: number }>;
   stayed: { n: number; of: number; rate: number | null }; // of: merged long enough ago to know
+  kept: { n: number; of: number; text: string }; // merged as delivered and stayed, of the settled ones (measures/kept.ts)
   wrong_holds: { n: number; of: number }; // a change held below VERIFIED that people merged as delivered and that stayed
-  cost_per_stayed_usd: number | null;
+  cost_per_kept_usd: number | null;
   unpriced: number;
   asks_per_change: number | null;
   minutes_to_answer: number | null; // the median
   revert: Compared;
   merge_without_review: boolean; // the team's own policy for this kind (loki merge policy)
 }
-export interface Scorecard { repo: string; since: string | null; closed: number; outcomes_read: { n: number; of: number; rate: number | null }; open: number; stay_days: number; lines: CardLine[] }
+export interface Scorecard { repo: string; since: string | null; closed: number; outcomes_read: { n: number; of: number; rate: number | null }; open: number; stay_days: number; lines: CardLine[]; /** only with no closed change of Loki's */ people_record?: PeopleRecord }
 
 const median = (xs: readonly number[]): number | null => {
   if (!xs.length) return null;
@@ -223,7 +217,9 @@ const median = (xs: readonly number[]): number | null => {
 };
 const round = (x: number, d: number): number => Math.round(x * 10 ** d) / 10 ** d;
 
-const revertKnown = (r: CardRow): boolean => r.outcome.state === "merged" && r.outcome.reverted !== null && (!!r.outcome.reverted || oldEnough(r.outcome));
+// read STAY_DAYS or more after the merge, so "no revert" means something: the one rule, asked as of the day it was read and about reverts alone
+const revertKnown = (r: CardRow): boolean => r.outcome.state === "merged" && r.outcome.reverted !== null && (!!r.outcome.reverted || stayedOf({ ...r.outcome, after_deploy: [] }, Date.parse(r.outcome.read_at)) === true);
+const settledRow = (r: CardRow) => settledOf(r.outcome, r.stayed);
 /** Every count of the card, as the question it asks of one row. The card counts with these and the Hub's company view lists the rows with the same ones, so a
  *  number and its rows can never disagree. */
 export const PICKS = {
@@ -237,6 +233,8 @@ export const PICKS = {
   stayed: (r) => r.stayed === true,
   too_early: (r) => r.stayed === null,
   known: (r) => r.stayed !== null,
+  settled: (r) => isSettled(settledRow(r)),
+  kept: (r) => keptAsDelivered(settledRow(r)),
   held: (r) => HELD.has(r.label) && r.stayed !== null,
   wrong_holds: (r) => HELD.has(r.label) && r.stayed === true && r.outcome.edit.kind === "as-delivered",
   unpriced: (r) => r.usd === null,
@@ -255,6 +253,8 @@ export function cardLine(category: CardLine["category"], rows: readonly CardRow[
   const known = rows.filter(PICKS.known);
   const stayed = rows.filter(PICKS.stayed);
   const held = rows.filter(PICKS.held);
+  const settled = rows.filter(PICKS.settled);
+  const kept = rows.filter(PICKS.kept).length;
   const priced = rows.filter((r) => !PICKS.unpriced(r));
   const merged = rows.filter(PICKS.revert_known);
   const people = category === "all" ? human : human.filter((h) => h.category === category);
@@ -264,7 +264,8 @@ export function cardLine(category: CardLine["category"], rows: readonly CardRow[
     labels,
     stayed: { n: stayed.length, of: known.length, rate: known.length ? round(stayed.length / known.length, 4) : null },
     wrong_holds: { n: rows.filter(PICKS.wrong_holds).length, of: held.length },
-    cost_per_stayed_usd: stayed.length && priced.length === rows.length ? round(priced.reduce((n, r) => n + r.usd!, 0) / stayed.length, 2) : null,
+    kept: { n: kept, of: settled.length, text: keptText(kept, settled.length) },
+    cost_per_kept_usd: costPerKept(settled.some(PICKS.unpriced) ? null : settled.reduce((n, r) => n + r.usd!, 0), kept),
     unpriced: rows.length - priced.length,
     asks_per_change: rows.length ? round(rows.reduce((n, r) => n + r.asks, 0) / rows.length, 2) : null,
     minutes_to_answer: median(rows.flatMap((r) => r.answer_minutes)),
@@ -274,15 +275,21 @@ export function cardLine(category: CardLine["category"], rows: readonly CardRow[
 }
 
 /** All that a card is made of, so that a card can be made again somewhere else: a Hub adds those of an organisation up (packages/control-plane
- *  routes/company.ts). `people`: the changes people made since the first row, old enough to judge. */
-export interface CardParts { repo: string; rows: CardRow[]; people: HumanChange[]; unread: number; open: number; merge_without_review: string[] }
+ *  routes/company.ts). `people`: the changes people made since the first row, or in the last COLD_DAYS when there is no row, old enough to judge. */
+export interface CardParts { repo: string; rows: CardRow[]; people: HumanChange[]; people_since?: string; unread: number; open: number; merge_without_review: string[] }
 export async function cardParts(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<CardParts | null> {
-  const got = await cardRows(repoDir, env, now);
+  // a repository Loki never ran in has no record: it still has people's own record, when it has a remote to be named by
+  const got = (await cardRows(repoDir, env, now)) ?? (hasRemote(repoDir) ? { rows: [], unread: 0, open: 0, loki: { shas: new Set<string>(), prs: new Set<number>() } } : null);
   if (!got) return null;
-  const since = sinceOf(got.rows);
+  const since = sinceOf(got.rows) ?? new Date(now.getTime() - COLD_DAYS * DAY_MS).toISOString();
   // young ones are left out whether reverted or not: counting only the reverted ones would raise the rate Loki is held against
   const old = (h: HumanChange): boolean => now.getTime() - Date.parse(h.at) >= STAY_DAYS * DAY_MS;
-  const people = since ? humanChanges(repoDir, since, got.loki).filter(old) : [];
+  let people: HumanChange[] = [];
+  try {
+    people = humanChanges(repoDir, since, got.loki).filter(old);
+  } catch (e) {
+    if (got.rows.length) throw e; // with no row of Loki's, a checkout with no commit has no record of people either
+  }
   const merge_without_review = (() => {
     try {
       return productionPolicy(repoDir).merge_without_review;
@@ -290,7 +297,33 @@ export async function cardParts(repoDir: string, env: NodeJS.ProcessEnv = proces
       return [];
     }
   })();
-  return { repo: repoId(repoDir).key, rows: got.rows, people, unread: got.unread, open: got.open, merge_without_review };
+  return { repo: repoId(repoDir).key, rows: got.rows, people, people_since: since, unread: got.unread, open: got.open, merge_without_review };
+}
+const hasRemote = (repoDir: string): boolean => {
+  try {
+    return !repoId(repoDir).local;
+  } catch {
+    return false;
+  }
+};
+
+export interface PeopleRecord { since: string | null; merged: number; reverted: number; say: string }
+/** The repository's own record of the changes people made, never counted as Loki's. */
+export function peopleRecord(p: CardParts): PeopleRecord {
+  const since = p.people_since ?? p.people.map((h) => h.at).sort()[0] ?? null;
+  const merged = p.people.length;
+  const reverted = p.people.filter((h) => h.reverted).length;
+  const from = since ? ` since ${since.slice(0, 10)}` : "";
+  const say = merged
+    ? `People merged ${merged} change${merged === 1 ? "" : "s"} here${from} and reverted ${reverted} within ${STAY_DAYS} days. This is people's own record, not Loki's.`
+    : `No change by people${from} is old enough to judge here.`;
+  return { since, merged, reverted, say };
+}
+
+/** The parts as a Hub keeps them: the record's key without its host (how a Hub names a repository), and no name of a file a person edited. */
+export function hubParts(p: CardParts): CardParts {
+  const rows = p.rows.map((r) => ({ ...r, outcome: { ...r.outcome, edit: { ...r.outcome.edit, names: [] } } }));
+  return { ...p, repo: p.repo.split("/").slice(1).join("/").toLowerCase(), rows };
 }
 const sinceOf = (rows: readonly CardRow[]): string | null => rows.map((r) => r.outcome.merged_at ?? r.outcome.read_at).sort()[0] ?? null;
 
@@ -306,10 +339,11 @@ export function cardOf(p: CardParts): Scorecard & { rows: CardRow[] } {
     open: p.open,
     stay_days: STAY_DAYS,
     lines: rows.length ? [cardLine("all", rows, people, allowed), ...kinds.map((k) => cardLine(k, rows.filter((r) => r.category === k), people, allowed))] : [],
+    ...(rows.length ? {} : { people_record: peopleRecord(p) }),
     rows,
   };
 }
-/** The card of one repository, or null when it has no Loki record. */
+/** The card of one repository, or null when it has neither a Loki record nor a remote. */
 export async function scorecard(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<(Scorecard & { rows: CardRow[] }) | null> {
   const p = await cardParts(repoDir, env, now);
   return p && cardOf(p);
@@ -321,10 +355,9 @@ async function sendParts(p: CardParts, env: NodeJS.ProcessEnv): Promise<string> 
   const { hubHeaders } = await import("../util/credential_env.ts");
   const url = await discoverControlUrl(env);
   if (!url) return `${p.repo}: not sent: no Hub is running here, and LOKI_CONTROL_URL names none`;
-  const repo = p.repo.split("/").slice(1).join("/"); // the record's key without its host: how a Hub names a repository
-  const rows = p.rows.map((r) => ({ ...r, outcome: { ...r.outcome, edit: { ...r.outcome.edit, names: [] } } }));
-  const r = await fetch(`${url.replace(/\/+$/, "")}/v1/scorecards`, { method: "PUT", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: JSON.stringify({ ...p, repo, rows }), signal: AbortSignal.timeout(30_000) }).catch(() => null);
-  if (r?.ok) return `${p.repo}: ${rows.length} closed changes sent to the Hub`;
+  const body = hubParts(p);
+  const r = await fetch(`${url.replace(/\/+$/, "")}/v1/scorecards`, { method: "PUT", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) }).catch(() => null);
+  if (r?.ok) return `${p.repo}: ${body.rows.length} closed changes sent to the Hub`;
   const why = r ? ((await r.json().catch(() => null)) as { error?: string } | null)?.error ?? `the Hub answered ${r.status}` : "the Hub did not answer";
   return `${p.repo}: not sent: ${why}`;
 }
@@ -335,12 +368,12 @@ const money = (x: number | null): string => (x === null ? "not measured" : `$${x
 
 export function renderScorecard(c: Scorecard): string {
   const out = [`Scorecard for ${clean(c.repo)}: ${c.closed} closed changes with a label${c.since ? ` since ${c.since.slice(0, 10)}` : ""}, ${c.open} open`, `Outcomes read: ${share(c.outcomes_read.n, c.outcomes_read.of)}`];
-  if (!c.lines.length) out.push("Nothing has closed yet, so there is nothing to score.");
+  if (!c.lines.length) out.push(...(c.people_record ? [clean(c.people_record.say)] : []), "Nothing of Loki's has settled here yet.");
   for (const l of c.lines) {
     out.push("", `${l.category === "all" ? "All changes" : l.category}${l.merge_without_review ? " (your policy lets these merge without a reviewer)" : ""}`);
     for (const [label, x] of Object.entries(l.labels)) out.push(`  ${clean(labelWords(label))}: ${x.closed} closed; merged as delivered ${x.as_delivered}, edited first ${x.edited}, not merged ${x.closed_unmerged}; reverted ${x.reverted}, checks failed after the merge ${x.failed_after_merge}, rolled back or in an incident ${x.after_deploy}; stayed ${x.stayed}, too early to say ${x.too_early}`);
     out.push(`  stayed ${c.stay_days} days: ${share(l.stayed.n, l.stayed.of)}; wrong holds: ${share(l.wrong_holds.n, l.wrong_holds.of)}`);
-    out.push(`  cost per change that stayed: ${money(l.cost_per_stayed_usd)}${l.unpriced ? ` (${l.unpriced} changes have no measured cost)` : ""}; questions per change: ${l.asks_per_change ?? "none yet"}; minutes to an answer: ${l.minutes_to_answer === null ? "none asked" : Math.round(l.minutes_to_answer)}`);
+    out.push(`  merged as delivered and stayed: ${l.kept.text}; cost per such change: ${money(l.cost_per_kept_usd)}${l.unpriced ? ` (${l.unpriced} changes have no measured cost)` : ""}; questions per change: ${l.asks_per_change ?? "none yet"}; minutes to an answer: ${l.minutes_to_answer === null ? "none asked" : Math.round(l.minutes_to_answer)}`);
     out.push(`  reverted: Loki ${share(l.revert.loki.reverted, l.revert.loki.merged)}${l.revert.loki.upper === null ? "" : `, at most ${(l.revert.loki.upper * 100).toFixed(1)}% at 95%`}; people ${share(l.revert.human.reverted, l.revert.human.merged)}: ${l.revert.say}`);
   }
   return `${out.join("\n")}\n`;
@@ -351,7 +384,8 @@ const HELP = `loki report scorecard: what became of the changes Loki labelled, b
   loki report scorecard [--json] [--no-refresh]   This repository
   loki report scorecard --all [--json]            Every repository on this machine that Loki worked in
   loki report scorecard --sample N                N closed changes with their links and what was read, to check by hand
-  loki report scorecard --send [--all]            Send the rows to the Hub, for the figures of an organisation and a company (run it on a schedule)
+  loki report scorecard --send [--all]            Send the rows to the Hub, for the figures of an organisation and a company
+                                                  (a Hub reads the repositories of its own machine by itself)
 
 A change stayed when it was merged and ${STAY_DAYS} days passed with no revert, rollback or linked incident. "Not shown worse than the human baseline"
 is written only when the upper 95% bound of Loki's revert rate is at or below the rate of at least ${HUMAN_MIN} changes by people in the same time.
