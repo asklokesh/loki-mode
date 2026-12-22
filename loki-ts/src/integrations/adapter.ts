@@ -65,6 +65,10 @@ export interface SourceControlAdapter {
   readonly system: string;
   /** True for a test double that stands in for a host; never for a real one. */
   readonly standIn: boolean;
+  /** The names of the environment values this host reads its key from, never the values. */
+  readonly secretNames?: readonly string[];
+  /** Ask a server at this address whether it is this kind of host. No key is sent and no redirect is followed. */
+  probe?(base: string, fetchImpl?: typeof fetch): Promise<boolean>;
   /** Whether this remote belongs to this host, by its format only; no network. */
   owns(remote: string): boolean;
   can(remote: string, env?: NodeJS.ProcessEnv): Promise<HostCan>;
