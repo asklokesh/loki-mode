@@ -209,6 +209,21 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("ask", "HIDE", "bun", "Cited answer from the project's docs, decision records and workspace repositories (no model call)", "Reads the same knowledge sources as the first implement brief; the visible command list stays at 11", {
     flags: [json], positionals: [{ name: "question", type: "string" }], example: "loki ask \"why are invoice totals rounded half to even\"",
   }),
+  cmd("wide", "HIDE", "bun", "One change in every repository it applies to: find them, try a few, approve the way once, carry it through the rest in order", "Reads the knowledge layer of this machine; the visible command list stays at 11", {
+    flags: [json],
+    positionals: [{ name: "change", type: "string" }],
+    subcommands: [
+      sub("list", "List the wide changes of this machine", { flags: [json] }),
+      sub("show", "The stage, the counts and what waits for a person", { flags: [json], positionals: [{ name: "id", type: "string" }] }),
+      sub("scope", "Put a repository in or out of the scope", { flags: [str("--in", "<repo>", "Put this repository in"), str("--out", "<repo>", "Leave this repository out"), str("--why", "<text>", "The reason, kept with the decision")], positionals: [{ name: "id", type: "string" }] }),
+      sub("go", "Approve the scope, or let a held wave go on", { flags: [bool("--all", "Same decision for every item that waits"), str("--note", "<text>", "A note for the next try")], positionals: [{ name: "id", type: "string" }] }),
+      sub("way", "Read the way Loki wrote from the pilot; approve it or edit it", { flags: [bool("--approve", "Approve it under your name"), str("--edit", "<file>", "Replace the text with this file")], positionals: [{ name: "id", type: "string" }] }),
+      sub("again", "Send one repository again with a note", { flags: [str("--note", "<text>", "What to do differently")], positionals: [{ name: "id", type: "string" }, { name: "repo", type: "string" }] }),
+      sub("stop", "Stop the running tries; nothing is taken back", { flags: [str("--reason", "<text>", "Why")], positionals: [{ name: "id", type: "string" }] }),
+      sub("undo", "List what taking each repository's change back would do; --apply does it through each run's undo", { flags: [bool("--apply", "Do it (LOKI_UNDO=1 is needed)")], positionals: [{ name: "id", type: "string" }] }),
+    ],
+    example: "loki wide \"replace every call of oldlog.write with log.info\"",
+  }),
   cmd("rollback", "FOLD", "bun", "Restore .loki/ state from a checkpoint", "Checkpoint restore is engine-neutral", { migrate: "loki undo <run>",
     subcommands: [
       sub("list", "List checkpoints", { flags: [bool("--json", "Print the checkpoints as a JSON array")] }),
@@ -684,6 +699,8 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Every run keeps a trace id and a trace of its own, with or without a collector; a collector or a folder only receives a copy", "trace_id in run.started; LOKI_TRACE_FILE", codeOnly("new; the trace is built from the run's own events and sent to a stand-in only")),
   feat("A check that the numbers agree: each figure against its rows, the page against the CSV, a run's stored row against its events, and this machine against the Hub", "loki doctor --numbers; Numbers agree in the Hub", codeOnly("new; shown on a store with planted differences, not on a real organisation's")),
   feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
+  feat("One change in every repository: find the ones it applies to with the lines as evidence, try a few, approve the way once, carry it through the rest in dependency order", "loki wide \"<change>\"; loki wide show, scope, go, way, again, stop, undo", codeOnly("a stand-in company of local repositories and a stub model; no trial on real repositories yet")),
+  hub("One change in every repository, started from Work, followed on one board and decided on Needs you", "live", "POST /v1/wide, GET /v1/wide; the Wide change page in the Hub", codeOnly("a stand-in company of local repositories and a stub model; no trial on real repositories yet; runs start on the machine that holds the checkouts")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page

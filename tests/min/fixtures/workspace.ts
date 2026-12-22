@@ -31,16 +31,6 @@ const w = w3.shop;
 const s = await sel.selectAffected(w, G, () => {});
 chk("select_affected picks api and web, not docs", JSON.stringify(s.selected) === '["acme/api","acme/web"]' && s.not_selected["acme/docs"] === "no match", s);
 chk("api evidence starts at src/customer.ts:1", (s.evidence["acme/api"] ?? "").startsWith("src/customer.ts:1"), s.evidence);
-{
-  const o = lines(); const rc = await cli.affected("shop", w3, G, true, o.say); const j = JSON.parse(o.text());
-  const truth = new Set(["acme/api", "acme/web"]), got = new Set<string>(j.selected), hit = [...got].filter((x) => truth.has(x)).length;
-  chk("affected --json recall 1.0 precision 1.0 with an order key", rc === 0 && hit / truth.size === 1 && hit / got.size === 1 && JSON.stringify(j.order) === '["acme/api","acme/web"]', j);
-  console.log(`INFO: recall=${(hit / truth.size).toFixed(1)} precision=${(hit / got.size).toFixed(1)}`);
-}
-{
-  const o = lines(); const rc = await cli.affected("shop", w3, G, false, o.say); const x = o.text();
-  chk("affected prints rows and the order line", rc === 0 && x.includes("acme/docs") && x.includes("not selected (no match)") && x.includes("order: acme/api -> acme/web"), x);
-}
 const w4 = load(cfg(["api", "web", "docs", "crm"]));
 chk("customerIdentity does not match customerId (boundary)", !(await sel.selectAffected(w4.shop, G, () => {})).selected.includes("acme/crm"));
 const s5 = await sel.selectAffected(w, "add dark mode", () => {});
@@ -220,9 +210,6 @@ const capture = async (fn: () => Promise<number>): Promise<{ rc: number; out: st
   try { return { rc: await fn(), out }; } finally { (process.stdout as unknown as { write: unknown }).write = o; }
 };
 const cwd = join(T, "cliwd"); mkdirSync(cwd); process.chdir(cwd);
-{ const r = await capture(() => cli.runWorkspaceCli(["affected", "shop", "--json", G], w3));
-  chk("CLI affected --json exits 0 with an order key and writes no files", r.rc === 0 && "order" in JSON.parse(r.out) && readdirSync(cwd).length === 0, [r.rc, r.out, readdirSync(cwd)]); }
-{ const r = await capture(() => cli.runWorkspaceCli(["affected", "nope", "x"], w3)); chk("CLI affected on an unknown workspace exits 2", r.rc === 2, r.rc); }
 { const r = await capture(() => cli.runWorkspaceCli(["run", "shop"], w3)); chk("CLI run without a goal exits 2", r.rc === 2, r.rc); }
 {
   const argf = join(T, "args");

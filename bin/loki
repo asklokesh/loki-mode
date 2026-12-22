@@ -1032,7 +1032,7 @@ fi
 # rollback, crash and trust have no bash twin: with no bun they say so and exit 1.
 # The Bun dispatcher handles subcommand routing internally.
 case "${1:-}" in
-    version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|improve|completion|__complete|onboard|deploy|workspace|mcp|acp)
+    version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|trust|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|improve|completion|__complete|onboard|deploy|workspace|wide|mcp|acp)
         # v7.5.2: rollback added (wires loki-ts/src/commands/rollback.ts).
         # v7.5.3: internal added (hidden runtime hooks for Loki's own bash commands).
         # R4: trust added (the per-path record behind an earned merge).

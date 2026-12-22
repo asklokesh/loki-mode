@@ -9,6 +9,8 @@ import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data
 import { noteStarted, startedFrom, type Started } from "../lib/started";
 import { StartedLine } from "./Started";
 import { appNameFrom, dollarText, plainRefusal, readStartText, startLine } from "../lib/issues";
+import { createWide } from "../lib/wide";
+import { href } from "../lib/router";
 import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, type RunChoice } from "./RunChoices";
 
 /** The Details line of a start's answer: the command and pid of a start on this machine, or the queue item a runner will take. */
@@ -59,6 +61,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [budget, setBudget] = useState("");
   const [split, setSplit] = useState(false);
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts
+  const [wide, setWide] = useState(false); // the third choice: one change, in every repository it applies to (POST /v1/wide)
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -79,7 +82,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const repoValue = asIssue ? read.choice?.value ?? null : read.kind === "idea" ? chosen?.value ?? null : null;
   const newApp = read.kind === "idea" && !chosen;
   const appName = newApp ? (app.trim() || appNameFrom(text)) : "";
-  const goalIssue = goal && asIssue; // a long goal is written in words
+  const goalIssue = (goal || wide) && asIssue; // a long goal, and a change in every repository, are written in words
   const words = read.kind !== "repository" && read.kind !== "pull" && text.trim() !== "";
   const can = canDo("start", caps), queueLine = startQueueLine(caps);
   const needsAdd = (asIssue || read.kind === "repository") && !read.known && !!read.repo && read.repo.includes("/");
@@ -96,6 +99,11 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     if (!idle || !can.ok || contract) return;
     setBusy(true); setErr(null);
     try {
+      if (wide) { // nothing is built here: Loki reads the repositories it knows and the page of the change waits for the person
+        const w = await createWide({ text: text.trim() });
+        setText(""); setWide(false); onStarted(); onFollow?.(); location.hash = href.wide(w.id);
+        return;
+      }
       const r = await sendJson<StartAck>("POST", "/v1/start", body());
       noted(r, kindOf()); setText(""); setApp(""); setGoal(false); onStarted();
       if (goal) for (const ms of [3000, 8000, 20000]) setTimeout(() => readGoals(true), ms);
@@ -138,19 +146,23 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
           placeholder="Write an idea, paste an issue link, or say owner/name#123" />
       </div>
-      {text.trim() ? (
+      {text.trim() && !wide ? (
         <div id="sb-line" role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px", minWidth: 0 }}>
           <span className="plain" style={{ margin: 0, overflowWrap: "anywhere" }}>{line}</span>
           {needsAdd ? <button type="button" className="btn" disabled={adding} onClick={() => void addIt()}>{adding ? "Adding" : `Add ${read.repo} to this machine`}</button> : null}
           {asIssue && !read.known && !needsAdd && read.repo ? <span className="note">{read.repo} is not on this machine. Write owner/name#{read.target.split("#")[1]} to add it.</span> : null}
         </div>
       ) : <span id="sb-line" />}
-      {newApp && words ? <label className="f" style={{ marginTop: 0 }}>Folder name<input className="inp" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" style={{ marginTop: 4 }} /></label> : null}
+      {newApp && words && !wide ? <label className="f" style={{ marginTop: 0 }}>Folder name<input className="inp" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" style={{ marginTop: 4 }} /></label> : null}
       <label style={{ display: "grid", gridTemplateColumns: "18px minmax(0,1fr)", gap: "2px 10px", fontSize: 14, cursor: "pointer" }}>
-        <input type="checkbox" checked={goal} onChange={(e) => setGoal(e.target.checked)} aria-describedby="sb-goal" style={{ width: 16, height: 16, marginTop: 3 }} /> Work on it in parts (a long goal)
+        <input type="checkbox" checked={goal} onChange={(e) => { setGoal(e.target.checked); if (e.target.checked) setWide(false); }} aria-describedby="sb-goal" style={{ width: 16, height: 16, marginTop: 3 }} /> Work on it in parts (a long goal)
         <span id="sb-goal" className="hint" style={{ gridColumn: 2, color: "var(--fg2)" }}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</span>
       </label>
-      {goalIssue ? <p className="msg bad" role="alert" style={{ marginTop: 0 }}>A long goal is written in words, not as an issue link. Say above what should be true when it is done.</p> : null}
+      <label style={{ display: "grid", gridTemplateColumns: "18px minmax(0,1fr)", gap: "2px 10px", fontSize: 14, cursor: "pointer" }}>
+        <input type="checkbox" checked={wide} onChange={(e) => { setWide(e.target.checked); if (e.target.checked) setGoal(false); }} aria-describedby="sb-wide" style={{ width: 16, height: 16, marginTop: 3 }} /> In every repository it applies to
+        <span id="sb-wide" className="hint" style={{ gridColumn: 2, color: "var(--fg2)" }}>Loki reads the repositories connected to this machine, shows which ones need this change and the lines that say so, and waits for you before anything is built.</span>
+      </label>
+      {goalIssue ? <p className="msg bad" role="alert" style={{ marginTop: 0 }}>{wide ? "A change in every repository is written in words, not as an issue link. Say above what should change." : "A long goal is written in words, not as an issue link. Say above what should be true when it is done."}</p> : null}
       <details onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) onMore?.(); }}>
         <summary>More options</summary>
         <div className="fields" style={{ marginTop: 12 }}>
@@ -164,8 +176,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         </div>
       </details>
       <div className="btns" style={{ marginTop: 0 }}>
-        <button type="submit" className="btn pri" disabled={!idle || !can.ok} title={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : goal ? "Start the goal" : "Start"}</button>
-        {goal ? null : <button type="button" className="btn" disabled={!idle} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</button>}
+        <button type="submit" className="btn pri" disabled={!idle || !can.ok} title={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : wide ? "Find the repositories" : goal ? "Start the goal" : "Start"}</button>
+        {goal || wide ? null : <button type="button" className="btn" disabled={!idle} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</button>}
       </div>
       {!can.ok ? <p className="msg" role="status">{can.why}</p> : queueLine ? <p className="note">{queueLine}</p> : null}
       {err ? <p className="msg bad" role="alert">{err}</p> : null}

@@ -18,6 +18,7 @@ import { NeedsYou } from "./components/NeedsYou";
 import { Knowledge } from "./components/Knowledge";
 import { Deploys } from "./components/Deploys";
 import { Moves } from "./components/Moves";
+import { Wide } from "./components/Wide";
 import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
 import { getHealth, getService, getWorkCaps } from "./api";
@@ -143,6 +144,7 @@ export function App() {
   else if (hub === "knowledge") main = <div className="body"><Knowledge /></div>;
   else if (hub === "deploys") main = <div className="body"><Deploys /></div>;
   else if (hub === "moves") main = <div className="body"><Moves /></div>;
+  else if (hub === "wide") main = <div className="body"><Wide id={route.wide ?? null} /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
   else if (hub === "montrics") main = <div className="body"><Montrics who={tenancy.who} /></div>;
   else if (hub === "settings") main = <div className="body"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;

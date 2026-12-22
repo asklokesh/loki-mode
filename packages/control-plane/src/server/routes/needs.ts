@@ -21,6 +21,7 @@ import type { RouteCtx } from "./index.ts";
 import type { GoalView } from "./programs.ts";
 import type { QueueEnd } from "./queue.ts";
 import { repositories } from "./ship.ts";
+import { wideNeeds } from "./wide.ts";
 import { goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
 
 /** question: something only a person can say. approval: a yes. hold: Loki stopped and a person has to look or do something elsewhere. */
@@ -62,7 +63,7 @@ export interface Need {
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once";
+  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "leave_out";
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -145,6 +146,9 @@ export const heldDeployNeeds = (ctx: RouteCtx): Need[] => repositories(ctx.repoD
 /** The repositories of each card about recurring jobs, for the counts: the cards themselves are made once (routes/lines.ts). */
 export const jobRepos = (cards: readonly Need[]): string[][] => cards.map((n) => [...(n.jobs ?? []), ...(n.left_out ?? [])].map((x) => x.repo.toLowerCase()));
 
+/** The repository of each card about one change in every repository, for the counts: a card for several repositories has none, so only an unfiltered count holds it. */
+export const wideRepos = (cards: readonly Need[]): string[][] => cards.map((n) => (n.repo ? [n.repo.toLowerCase()] : []));
+
 /** A run the watch paused that nobody has resumed or finished since: a hold, in the watch's own sentence (work.ts pausedRuns reads them). */
 export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActor>, canAct = true): Need[] {
   const refused = refusedRuns(ctx.db);
@@ -178,8 +182,8 @@ export function mount(ctx: RouteCtx): void {
     const canAct = ownerHere(ctx, c), canDistrust = mayDistrust(), first = !c.req.query("cursor");
     // the ship records are files of this machine, so only its owner reads them; they are counted on every page and listed with the first
     const deploys = canAct ? heldDeployNeeds(ctx) : [];
-    const jobs = ctx.jobs?.needs(c) ?? [];
-    const w = listWork(db, { goals: goalsSeenBy(ctx, c), jobs: jobRepos(jobs), bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined, heldDeploys: deploys.map((n) => n.repo ?? ""), withOdd: first });
+    const jobs = ctx.jobs?.needs(c) ?? [], wide = wideNeeds(ctx, actor);
+    const w = listWork(db, { goals: goalsSeenBy(ctx, c), jobs: [...jobRepos(jobs), ...wideRepos(wide)], bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined, heldDeploys: deploys.map((n) => n.repo ?? ""), withOdd: first });
     const total = w.counts.needs;
     if (!answer) return c.json({ items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer, start }, others: total } satisfies NeedsAnswer);
     const card = (run: string): QuestionCard | null => {
@@ -187,7 +191,7 @@ export function mount(ctx: RouteCtx): void {
       return row ? blockedCard(loadEvents(db, row.s, run), "SPEC_CONFLICT") : null;
     };
     const items = w.goals.flatMap((g) => needsOfGoal(g, card));
-    if (first) items.push(...deploys, ...jobs);
+    if (first) items.push(...deploys, ...jobs, ...wide);
     // a run the watch paused is one hold, in the watch's sentence: it replaces the plain row work.ts lists for the same run
     const paused = first ? needsOfWatch(ctx, actor, canAct) : [];
     for (const n of paused) {
