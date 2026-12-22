@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.12.0 - Recurring jobs, and finished work you can open, ship and take back
+
+### What is better
+- **Recurring jobs.** Work can start by itself, at its time or on a signed web call. Each job is a file in `loki/jobs`, shown under Work with its next start, how it is doing, its last starts and its cost. A missed start turns it red. Make one with `loki control jobs add`.
+- **Nothing starts without your yes.** A new or changed job waits on Needs you until a person turns it on.
+- **Changes to look at.** Needs you says which finished changes to read closely, why, and where to look first. If Loki read the risk wrong, tell it under Details. That never changes a label or approves anything.
+- **From finished work to a running app.** Open your app, put it on staging, put it live or take it back, from the run, the goal or Deploys. You see the plan and the build before you say yes, and that build is the one that moves.
+- **Answer once.** Choose under Settings, Connections where Loki tells you and in which order. A question goes to the first channel that delivers it, once for each place, and is kept on record. An old link says when the question was already answered.
+
+### Upgrading: what changes for you
+- Schedules made with `loki trigger add schedule` become recurring jobs and arrive turned off. One card on Needs you names them, so you can turn on the ones you want, and lists any that were left out with the reason. Commit the new files in `loki/jobs`.
+- Jobs run while the Hub runs. No separate daemon is needed, so take `loki trigger daemon` out of cron.
+- A job opens draft pull requests unless its file says otherwise.
+- With more than one channel set, a question now goes to the first one that delivers, not to all of them. Finished and alarm notices still go to every channel.
+- `GET /v1/needs` has a new list, `changes`, and those cards are no longer in `items`.
+
+### Removed
+- `loki trigger list`, `add`, `remove` and `daemon`. Use `loki control jobs`.
+- `GET /v1/ship/scorecard`.
+
+### Not in this release
+- Adding or editing a job from the page. A job is a file, reviewed like code.
+- A signed web call needs a Hub token as well as its signature.
+- Each channel has one address per Hub, so two people who pick the same channel are told at the same place.
+- Loki lets no change through by itself. Every change still waits for a person.
+
 ## v13.11.0 - Loki's outside parts can be seen, tested and swapped
 
 ### What is better
