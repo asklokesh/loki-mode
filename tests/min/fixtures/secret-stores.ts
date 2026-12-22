@@ -1,0 +1,203 @@
+// Driver for the secrets broker's stores (#1007: loki-ts/src/ship/secret_stores.ts, secrets.ts testValues, the masking seam in engine10/stages/prove.ts).
+// New file: six lanes write their legs at once and tests/min/fixtures/ship.ts has one owner. Hermetic: a throwaway HOME, stand-in programs on the PATH
+// (a vault script, a kubectl), no real account. Every pass of a stand-in is named "stand-in". Prints "PASS <leg>", "FAIL <leg>: <why>" or "SKIP <leg>: <why>".
+// Usage: HOME=<tmp>/home bun secret-stores.ts <repo root> <tmp dir>
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const [ROOT, T] = process.argv.slice(2) as [string, string];
+const HOME = process.env["HOME"]!;
+if (!HOME.startsWith(T)) {
+  console.log(`FAIL home guard: ${HOME} is not under ${T}`);
+  process.exit(1);
+}
+delete process.env["LOKI_E10_STAGE"];
+const src = (p: string): string => join(ROOT, "loki-ts/src", p);
+const stores = await import(src("ship/secret_stores.ts"));
+const secrets = await import(src("ship/secrets.ts"));
+
+const lines: string[] = [];
+const leg = async (name: string, f: () => void | Promise<void>): Promise<void> => {
+  try {
+    await f();
+    lines.push(`PASS ${name}`);
+  } catch (e) {
+    lines.push(`FAIL ${name}: ${(e as Error).message.split("\n").slice(0, 3).join(" / ").slice(0, 600)}`);
+  }
+};
+const eq = (a: unknown, b: unknown, what: string): void => {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);
+};
+const yes = (c: unknown, what: string): void => {
+  if (!c) throw new Error(what);
+};
+const VALUE = `cnry-${randomBytes(9).toString("hex")}`; // made here, so no cached copy of this file holds it
+const read = (p: string): string => (existsSync(p) ? readFileSync(p, "utf8") : "");
+const git = (cwd: string, ...args: string[]): string => {
+  const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+let n = 0;
+const mkRepo = (): string => {
+  const dir = join(T, `repo-${++n}`);
+  mkdirSync(join(dir, ".loki"), { recursive: true });
+  git(dir, "init", "-q");
+  writeFileSync(join(dir, "app.js"), `// app ${n}\n`);
+  git(dir, "add", "app.js");
+  git(dir, "commit", "-qm", "first");
+  writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [{ name: "web", environments: ["preview", "staging", "production"], provider: "rehearsal" }] } }));
+  return dir;
+};
+const ledger = await import(src("ship/ledger.ts"));
+const box = (dir: string, environment = "preview") => ({ recordDir: ledger.shipRecordDir(dir), target: "web", environment });
+
+// ---- the stand-ins ----
+const BIN = join(T, "standin-bin");
+const STATE = join(T, "standin-state");
+mkdirSync(BIN, { recursive: true });
+mkdirSync(STATE, { recursive: true });
+/** A company vault of the command store's shape. fail: how many calls fail first; forget: a get after it finds nothing and drops the key. Each call waits a moment and records its own command line. */
+writeFileSync(join(BIN, "stand-in-vault"), `#!/usr/bin/env bash
+D="$LOKI_SECRET_STANDIN_DIR"; op="$1"; key="$2"; f="$D/v-$(printf %s "$key" | shasum | cut -c1-16)"
+echo "$op" >> "$D/calls"; ps -o args= -p $$ >> "$D/argv"; sleep 0.05
+if [ -s "$D/fail" ]; then c=$(cat "$D/fail"); if [ "$c" -gt 0 ]; then echo $((c - 1)) > "$D/fail"; echo "vault is sealed" >&2; exit 1; fi; fi
+case "$op" in
+  get) [ -f "$f" ] || exit 3; if [ -f "$D/forget" ]; then rm -f "$f"; exit 3; fi; cat "$f" ;;
+  put) cat > "$f" ;;
+  delete) rm -f "$f" ;;
+esac
+`);
+chmodSync(join(BIN, "stand-in-vault"), 0o755);
+/** A kubectl for the three verbs the kubernetes store uses; secrets are kept as files named by the secret's name. */
+writeFileSync(join(BIN, "kubectl"), `#!/usr/bin/env bun
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const D = process.env.LOKI_SECRET_STANDIN_DIR, a = process.argv.slice(2);
+appendFileSync(D + "/argv", spawnSync("ps", ["-o", "args=", "-p", String(process.pid)], { encoding: "utf8" }).stdout);
+const verb = a[2], name = a[verb === "apply" ? 99 : 4], f = (nm) => D + "/k-" + nm;
+if (existsSync(D + "/fail") && Number(readFileSync(D + "/fail", "utf8")) > 0) { writeFileSync(D + "/fail", String(Number(readFileSync(D + "/fail", "utf8")) - 1)); console.error("the connection to the server was refused"); process.exit(1); }
+if (verb === "apply") { const m = JSON.parse(await Bun.stdin.text()); writeFileSync(f(m.metadata.name), m.data.doc); console.log("secret/" + m.metadata.name + " configured"); }
+else if (verb === "get") { if (!existsSync(f(name))) { console.error('Error from server (NotFound): secrets "' + name + '" not found'); process.exit(1); } process.stdout.write(readFileSync(f(name), "utf8")); }
+else if (verb === "delete") { rmSync(f(name), { force: true }); }
+else process.exit(2);
+`);
+chmodSync(join(BIN, "kubectl"), 0o755);
+process.env["PATH"] = `${BIN}:${process.env["PATH"]}`;
+const fresh = (): string => {
+  const d = join(STATE, `s${++n}`);
+  mkdirSync(d, { recursive: true });
+  return d;
+};
+const withStore = (kind: string, d: string) => ({ ...process.env, LOKI_SECRET_STORE: kind, LOKI_SECRET_STAND_IN: "1", LOKI_SECRET_WAIT_MS: "10", LOKI_SECRET_STANDIN_DIR: d, LOKI_SECRET_COMMAND: join(BIN, "stand-in-vault") }) as NodeJS.ProcessEnv;
+
+await leg("S1 the file store conforms and keeps the layout and modes of the old file code", () => {
+  const dir = mkRepo();
+  const s = stores.secretStore(process.env);
+  eq([s.name, s.standIn, stores.secretStoreConformance(s)], ["file", false, []], "conformance");
+  secrets.putSecret(box(dir), { name: "API_KEY", value: VALUE, steps: ["tests"], by: "Dana", lifetime_s: null });
+  const f = secrets.storeFile(box(dir));
+  eq([f.startsWith(join(HOME, ".loki", "secrets")), statSync(f).mode & 0o777, statSync(join(f, "..")).mode & 0o777, read(f).includes(VALUE)], [true, 0o600, 0o700, false], "layout");
+  eq(secrets.secretsFor(box(dir), "tests"), { API_KEY: VALUE }, "the broker reads it back through the store");
+});
+await leg("S2 the command store (stand-in vault) conforms, retries a failing call, and fails closed with one sentence", () => {
+  const d = fresh();
+  const env = withStore("command", d);
+  const s = stores.secretStore(env);
+  eq([s.name, s.standIn], ["command", true], "named a stand-in");
+  eq(stores.secretStoreConformance(s), [], "conformance");
+  s.write("repo%2Fx/web.preview", "doc-1\n");
+  writeFileSync(join(d, "calls"), "");
+  writeFileSync(join(d, "fail"), "2");
+  eq(s.read("repo%2Fx/web.preview"), "doc-1\n", "two failures, the third try answers");
+  eq(read(join(d, "calls")).split("\n").filter(Boolean).length, 3, "three calls");
+  writeFileSync(join(d, "fail"), "99");
+  let said = "";
+  try { s.read("repo%2Fx/web.preview"); } catch (e) { said = (e as Error).message; }
+  yes(/did not answer after 3 tries, so no value was given/.test(said) && !said.includes("\n"), `the sentence: ${said}`);
+  const dir = mkRepo();
+  const putEnv = withStore("command", fresh());
+  secrets.putSecret(box(dir), { name: "API_KEY", value: VALUE, steps: ["tests"], by: "Dana", lifetime_s: null }, putEnv);
+  writeFileSync(join(putEnv["LOKI_SECRET_STANDIN_DIR"]!, "fail"), "99");
+  let gave: unknown = "something";
+  try { gave = secrets.secretsFor(box(dir), "tests", putEnv); } catch (e) { gave = (e as Error).message; }
+  yes(typeof gave === "string" && /no value was given/.test(gave), `the broker gave nothing and said why: ${JSON.stringify(gave)}`);
+});
+await leg("S3 the command store: a vault that forgets a key reads as nothing, not as an error", () => {
+  const d = fresh();
+  const s = stores.secretStore(withStore("command", d));
+  s.write("repo%2Fx/web.preview", "doc-2\n");
+  writeFileSync(join(d, "forget"), "1");
+  eq(s.read("repo%2Fx/web.preview"), null, "forgotten");
+  eq(s.read("repo%2Fx/other.preview"), null, "never had");
+});
+await leg("S4 the kubernetes store (stand-in kubectl on the PATH) conforms and retries", () => {
+  const d = fresh();
+  const s = stores.secretStore(withStore("kubernetes", d));
+  eq([s.name, s.standIn], ["kubernetes", true], "named a stand-in");
+  eq(stores.secretStoreConformance(s), [], "conformance");
+  s.write("repo%2Fx/web.preview", "doc-3\n");
+  writeFileSync(join(d, "fail"), "2");
+  eq(s.read("repo%2Fx/web.preview"), "doc-3\n", "two refusals, then the answer");
+  writeFileSync(join(d, "fail"), "99");
+  let said = "";
+  try { s.read("repo%2Fx/web.preview"); } catch (e) { said = (e as Error).message; }
+  yes(/did not answer after 3 tries, so no value was given/.test(said), `the sentence: ${said}`);
+});
+const keychainTool = process.platform === "darwin" ? "security" : "secret-tool";
+const keychainThere = spawnSync("sh", ["-c", `command -v ${keychainTool}`], { encoding: "utf8" }).status === 0;
+if (!keychainThere || (process.platform === "darwin" && process.env["LOKI_TEST_KEYCHAIN"] !== "1")) {
+  lines.push(`SKIP S5 keychain: ${keychainThere ? "security would write to the login keychain; set LOKI_TEST_KEYCHAIN=1 to run it" : `${keychainTool} is not installed here`}`);
+} else {
+  await leg("S5 the keychain store conforms where the tool is there", () => eq(stores.secretStoreConformance(stores.secretStore({ ...process.env, LOKI_SECRET_STORE: "keychain" })), [], "conformance"));
+}
+await leg("S6 a stored value and a document are never in the command line of the child, on any store", () => {
+  for (const kind of ["command", "kubernetes"]) {
+    const d = fresh(), env = withStore(kind, d), dir = mkRepo();
+    secrets.putSecret(box(dir), { name: "API_KEY", value: VALUE, steps: ["tests"], by: "Dana", lifetime_s: null }, env);
+    eq(secrets.secretsFor(box(dir), "tests", env), { API_KEY: VALUE }, `${kind} reads it back`);
+    const argv = read(join(d, "argv"));
+    yes(argv.length > 0, `${kind}: the stand-in recorded its command lines`);
+    yes(!argv.includes(VALUE) && !argv.includes("entries") && !argv.includes(Buffer.from(VALUE).toString("base64")), `${kind}: a command line held the value or the document: ${argv.slice(0, 200)}`);
+  }
+});
+const mkRepoNoPolicy = (): string => {
+  const dir = join(T, `repo-${++n}`);
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q");
+  return dir;
+};
+await leg("S7 testValues gives the tests-step values of preview and staging, never production", () => {
+  const dir = mkRepo();
+  const put = (environment: string, name: string, steps: string[], value: string, life: number | null) => secrets.putSecret(box(dir, environment), { name, value, steps, by: "Dana", lifetime_s: life });
+  put("preview", "PREVIEW_DB", ["tests"], `${VALUE}-p`, null);
+  put("staging", "STAGING_DB", ["tests", "checks"], `${VALUE}-s`, null);
+  put("preview", "DEPLOY_ONLY", ["deploy"], `${VALUE}-d`, null);
+  put("production", "PROD_KEY", ["deploy"], `${VALUE}-x`, 3600);
+  eq(secrets.testValues(dir), { PREVIEW_DB: `${VALUE}-p`, STAGING_DB: `${VALUE}-s` }, "preview and staging, tests step only");
+  let refused = "";
+  try { put("production", "PROD_TEST", ["tests"], `${VALUE}-t`, 3600); } catch (e) { refused = (e as Error).message; }
+  yes(refused.includes("never given to tests"), "a production secret for tests is refused");
+  eq(secrets.testValues(mkRepoNoPolicy()), {}, "no targets, no values");
+});
+await leg("S8 a check script that prints its value leaves only [NAME] in what the pass kept", async () => {
+  const { runPass } = await import(src("engine10/stages/prove.ts"));
+  const dir = mkRepo();
+  secrets.putSecret(box(dir), { name: "SERVICE_TOKEN", value: VALUE, steps: ["tests"], by: "Dana", lifetime_s: null });
+  const proof = join(T, `proof-${++n}`), out = join(T, `out-${n}`);
+  mkdirSync(proof, { recursive: true });
+  writeFileSync(join(proof, "setup.sh"), "exit 0\n");
+  writeFileSync(join(proof, "teardown.sh"), "exit 0\n");
+  writeFileSync(join(proof, "ask-q1.sh"), 'echo "token is $SERVICE_TOKEN"; echo "$SERVICE_TOKEN" > "$PROVE_DIR/kept.txt"; [ -n "$SERVICE_TOKEN" ] || exit 9\nexit 0\n');
+  const r = await runPass(dir, proof, out, ["q1"], new AbortController().signal, { scriptS: 20, passS: 60, runDir: proof });
+  eq(r.asks["q1"].exit, 0, "the script got the value");
+  const kept = [read(join(out, "ask-q1.log")), read(join(proof, "kept.txt")), r.asks["q1"].tail].join("\n");
+  yes(!kept.includes(VALUE), `the value is in what was kept: ${kept.slice(0, 200)}`);
+  yes(kept.includes("[SERVICE_TOKEN]"), `[NAME] is not there: ${kept.slice(0, 200)}`);
+  yes(!readdirSync(proof).some((f) => read(join(proof, f)).includes(VALUE)), "no file of the folder holds it");
+});
+
+console.log(lines.join("\n"));
+process.exit(lines.some((l) => l.startsWith("FAIL")) ? 1 : 0);

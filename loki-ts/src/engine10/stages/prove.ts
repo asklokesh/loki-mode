@@ -24,6 +24,7 @@ import { hostileFiles, hostileProofLine } from "../../features/hostile_input.ts"
 import { safeGit } from "../../util/safe_git.ts";
 import { missingServices, readEnvCardFile } from "../../util/stack_tools.ts";
 import { checkAsks, listBrief } from "./prove_list.ts";
+import { maskValues, testValues } from "../../ship/secrets.ts";
 import { resumeForProve } from "../../util/conflict_resume.ts";
 import { ISSUE_FINISH_LINE, STAGE_BUDGETS, taskBlock, taskWording, type Obj, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult } from "../types.ts";
 import { ENTRY_PATH_PROOF_LINE, entryPathProofOn, OLD_RECORD_PROOF_LINE, PROOF_SCRIPT_LINE } from "../../e10ext/context.ts";
@@ -237,7 +238,9 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
   for (const f of ["endpoints", "pids"]) rmSync(join(dir, f), { force: true });
   const scratch = createSessionScratch(o.runDir ?? join(dir, "..")), tmp = scratch.dir, since = Date.now(), // a harness scratch: short path, marker, the pass's nonce in every script's environment, recorded in the run dir
     scriptS = o.scriptS ?? scriptLimitS(), passS = o.passS ?? 480, teardownS = o.teardownS ?? TEARDOWN_S;
-  const base = plainTestEnv(), env = { ...base, ...(o.pathAppend?.length ? { PATH: [...(base["PATH"] ?? "").split(":").filter(Boolean), ...o.pathAppend].join(":") } : {}), ...scratchSessionEnv(scratch), PROVE_ROOT: root, PROVE_TMP: tmp, PROVE_DIR: dir }; // the env card's directories, appended as the implement session had them
+  let values: Record<string, string> = {}; // the test values of the repository's preview and staging places (ship/secrets.ts): this pass's scripts get them, the prover's model session never does
+  try { values = testValues(root); } catch { /* a store that cannot answer gives the scripts nothing */ }
+  const base = plainTestEnv(), env = { ...values, ...base, ...(o.pathAppend?.length ? { PATH: [...(base["PATH"] ?? "").split(":").filter(Boolean), ...o.pathAppend].join(":") } : {}), ...scratchSessionEnv(scratch), PROVE_ROOT: root, PROVE_TMP: tmp, PROVE_DIR: dir }; // the env card's directories, appended as the implement session had them
   const before = listeningPorts();
   const proc = Bun.spawn(withScratchMarker(scratch, ["bash", "-c", DRIVER, "loki-prove-driver", "pass", out, ...limArgs(scriptS), dir, ...ids.map((id) => `ask-${id}`)]), { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }); // #713: the pass's marker (runner/worker_proc.ts)
   const live: LivePass = { pgid: proc.pid, dir, root, tmp, out, env, since, scratch }; LIVE.add(live);
@@ -262,6 +265,7 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
     const tt = setTimeout(() => killGroup(t.pid, "SIGKILL"), (teardownS + 5) * 1000);
     try { await t.exited; } finally { clearTimeout(tt); killGroup(t.pid, "SIGKILL"); }
   }
+  maskWritten([out, tmp, dir], since, values); // before anything reads what the scripts wrote: a script that printed a value keeps only [NAME]
   // After teardown: what the pass started is stopped by proven ownership (the nonce in its environment, its directory or a command-line path in $PROVE_TMP, or an
   // owned parent; runner/worker_proc.ts), and $PROVE_TMP is removed only once nothing owned is alive. A pid in prove/pids that is not provably the pass's is
   // reported, never signalled.
@@ -270,6 +274,19 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
   const asks: Record<string, ScriptOutcome> = {};
   for (const id of ids) asks[id] = skipped ? { exit: "skipped", tail: "" } : outcomeOf(out, `ask-${id}`);
   return { setup: outcomeOf(out, "setup"), asks, teardown: outcomeOf(out, "teardown"), cut, endpoints, skipped, leftovers };
+}
+/** Every regular file under `roots` written since `since` with each of `values` replaced by [NAME] (ship/secrets.ts maskValues). */
+function maskWritten(roots: string[], since: number, values: Record<string, string>): void {
+  if (!Object.keys(values).length) return;
+  const walk = (d: string): void => {
+    let names: string[] = []; try { names = readdirSync(d); } catch { return; }
+    for (const n of names) {
+      const f = join(d, n); let st; try { st = lstatSync(f); } catch { continue; }
+      if (st.isDirectory()) walk(f);
+      else if (st.isFile() && st.mtimeMs >= since - 1000 && st.size < 20_000_000) { try { const t = readFileSync(f, "utf8"), m = maskValues(t, values); if (m !== t) writeFileSync(f, m); } catch { /* unreadable: left as it is */ } }
+    }
+  };
+  for (const r of roots) walk(r);
 }
 /** How one ask reads on head after a pass. */
 export function headVerdict(p: PassResult, id: string, scriptS = scriptLimitS()): { result: AskResult; reason: string } {
