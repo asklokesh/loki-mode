@@ -5718,7 +5718,7 @@ try {
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/u1ultra.ts" "$ROOT" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "U1 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 11 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 10"
+[ "$(grep -c '^OK ' <<< "$out")" = 13 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 10"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -6947,5 +6947,10 @@ const had = p.cachedRerun(R, run) !== null; fs.writeFileSync(run + "/loki-hostil
 fs.mkdirSync(S, { recursive: true }); fs.writeFileSync(S + "/loki-proof.sh", "true\n"); fs.writeFileSync(S + "/loki-hostile-rows.tsv", ""); p.keepProofScript(S, run);
 console.log(had, again, i.priorProof(run) !== null, fs.readFileSync(run + "/loki-hostile-rows.tsv", "utf8") === "absent\tx\ty\n");' "$ROOT" "$HR" 2>&1)"
 [ "$o" = "true true true true" ] && ok "hostile input: rows that came after a result was kept make Loki run the proof again, a later attempt can still reuse the script, and the session's scratch cannot empty the rows" || bad "hostile input, rows came later: $o"
+
+# NOTICES (lane notices): one notifier, four channels, against stand-ins on this machine (a loopback receiver, a mail catcher on a socket, a stand-in chat address).
+NT="$T/notifier"; mkdir -p "$NT/home"
+o="$(env HOME="$NT/home" bun "$ROOT/tests/min/fixtures/notifier.ts" "$ROOT" "$NT" 2>&1)"
+[ "$(grep -c '^ok ' <<< "$o")" = 13 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
 
 finish
