@@ -49,7 +49,7 @@ A token's scopes are always intersected with its role's at the moment of the req
 
 - The Hub's owner makes a company and puts organisations in it (`loki enterprise company create`, `company org`). An organisation is in one company at
   most. A company holds no record of its own.
-- A person held to teams or repositories keeps their role for those repositories only: runs, work, changes, the live stream, starting and cancelling
+- A person held to teams or repositories keeps their role for those repositories only: runs, work, what waits on a person, changes, the live stream, starting and cancelling
   work, and what is known. Any route that spans the organisation answers 403 with `code: whole_organisation`, and they have no company role meanwhile.
 - A team that is deleted, or a repository that leaves the organisation, takes the access away. It never widens. `--whole` gives the organisation back.
 - No fact crosses from one organisation to another, whatever a person's role in the company.
