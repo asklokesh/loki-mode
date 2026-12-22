@@ -29,7 +29,7 @@ import { hubHeaders, hubToken, hubTokenFile, hubUrl, keptToken } from "../util/c
 import { hubOwner } from "../util/run_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "lines", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -66,6 +66,10 @@ Commands:
   unattended <install|uninstall|status|resume>
                                  Opt-in login helper: open programs that should be running continue after a reboot, logout or
                                  closed terminal (\`loki control unattended help\`). Works with LOKI_CONTROL=0 too
+  lines list | off NAME | on NAME | run NAME | move [--json]
+                                 The lines of this Hub (work that starts by itself): when each runs, its lamp and why, its last run, cost and
+                                 pace, the same sentences the Lines page shows. off and on stop and restart one; run starts it once now;
+                                 move reads the old schedules file into line files
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
                                  The receipt keys Hub runners reported (runner, key id, claimed, trusted or revoked); trust or revoke one
                                  with the owner token. A program run with --hub counts a remote part only under a trusted key
@@ -1518,6 +1522,49 @@ export async function runnersCmd(rest: string[], env: NodeJS.ProcessEnv, fetchIm
   err(usage); return 2;
 }
 
+const LINES_USAGE = "Usage: loki control lines list [--json] | off <name> | on <name> | run <name> | move [--json]\n";
+interface LineRunView { due_at: string; fired_at: string | null; state: string; note: string | null; late: boolean; usd: number | null }
+interface LineViewOut { id: string; name: string; repo: string; when: string; what: string; leave: string; owner: string; off: boolean; lamp: string; lamp_why: string; runs: LineRunView[]; runs_total: number; usd_total: number | null; pace_say: string; next_due: string | null; moved_from: string | null }
+/** loki control lines: thin calls to the Hub's /v1/lines routes. The sentences are the server's own, so this command and the page cannot differ. */
+export async function linesCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch, out: (s: string) => void = (s) => void process.stdout.write(s), err: (s: string) => void = (s) => void process.stderr.write(s)): Promise<number> {
+  const json = rest.includes("--json"), args = rest.filter((a) => a !== "--json"), [act, name, ...extra] = args, url = baseUrl(env);
+  const headers = { ...hubHeaders(env, url), "content-type": "application/json" };
+  const call = async (method: string, path: string): Promise<{ status: number; body: Record<string, unknown> }> => {
+    try { const r = await fetchImpl(`${url}${path}`, { method, headers, ...(method === "POST" ? { body: "{}" } : {}), signal: AbortSignal.timeout(15_000) }); return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> }; }
+    catch (e) { return { status: 0, body: { error: e instanceof Error ? e.message : String(e) } }; }
+  };
+  const said = (r: { status: number; body: Record<string, unknown> }): string => r.status === 0 ? `nothing answered at ${url} (${String(r.body.error)})` : typeof r.body.error === "string" ? r.body.error : `HTTP ${r.status}`;
+  if (!["list", "off", "on", "run", "move"].includes(act ?? "") || extra.length || ((act === "off" || act === "on" || act === "run") && !name) || ((act === "list" || act === "move") && name)) { err(LINES_USAGE); return 2; }
+  if (act === "move") {
+    const r = await call("POST", "/v1/lines/read");
+    if (r.status !== 200) { err(`loki control lines move: ${said(r)}\n`); return 1; }
+    if (json) { out(`${JSON.stringify(r.body)}\n`); return 0; }
+    const moved = Array.isArray(r.body.moved) ? (r.body.moved as string[]) : [], skipped = Array.isArray(r.body.skipped) ? (r.body.skipped as { name: string; why: string }[]) : [];
+    out(moved.length ? `Moved: ${moved.join(", ")}\n` : "Nothing to move.\n");
+    for (const k of skipped) out(`Left out ${k.name}: ${k.why}\n`);
+    return 0;
+  }
+  const got = await call("GET", "/v1/lines");
+  if (got.status !== 200 || !Array.isArray(got.body.lines)) { err(`loki control lines ${act}: ${said(got)}\n`); return 1; }
+  const all = got.body.lines as LineViewOut[];
+  if (act === "list") {
+    if (json) { out(`${JSON.stringify(got.body)}\n`); return 0; }
+    if (!all.length) { out("No line is read yet. A line is a file in loki/lines/ of a repository.\n"); return 0; }
+    for (const l of all) {
+      const last = l.runs[0];
+      out(`${l.name}  (${l.repo})\n  when: ${l.when}\n  ${l.lamp}: ${l.lamp_why}\n  last run: ${last ? `${last.fired_at ?? last.due_at}, ${last.state}${last.note ? `, ${last.note}` : ""}${last.usd === null ? ", cost not measured" : `, ${last.usd} dollars`}` : "none yet"}\n  pace: ${l.pace_say}\n`);
+    }
+    for (const b of (got.body.bad as { repo: string; file: string; why: string }[] | undefined) ?? []) out(`Could not read ${b.repo} ${b.file}: ${b.why}\n`);
+    return 0;
+  }
+  const hits = all.filter((l) => l.name === name);
+  if (hits.length !== 1) { err(hits.length ? `loki control lines ${act}: ${name} is in more than one repository (${hits.map((l) => l.repo).join(", ")}); use the id from list --json\n` : `loki control lines ${act}: no line is named ${name}\n`); return 1; }
+  const r = await call("POST", `/v1/lines/${encodeURIComponent(hits[0]!.id)}/${act}`);
+  if (r.status !== 200) { err(`loki control lines ${act}: ${said(r)}\n`); return 1; }
+  out(`${typeof r.body.say === "string" ? r.body.say : act === "off" ? `${name} is off.` : act === "on" ? `${name} is on.` : `${name} was started once.`}\n`);
+  return 0;
+}
+
 // stop and status take no positional args; status takes only --json. Anything else is a typo, not something to ignore.
 const NOTIFY_USAGE = "Usage: loki control notify test [--channel NAME] [--json]\n";
 /** loki control notify test: one test notice through each channel that is set. Exit 0 only when at least one was delivered and none failed. */
@@ -1571,6 +1618,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "prune": return prune(rest, env);
     case "copy": return copy(rest, env);
     case "runners": return runnersCmd(rest, env);
+    case "lines": return linesCmd(rest, env);
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());
