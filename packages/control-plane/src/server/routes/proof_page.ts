@@ -140,7 +140,7 @@ const LABEL_MEANS: Record<PublicProof["label"], string> = {
   "NOT PROVEN": "Something is unfinished or was not shown to work.",
   FAILED: "The build broke something, or could not be made.",
 };
-// The Hub's own colours (ui/src/styles.css), written here because the page has to stand alone as one file.
+// The Hub's own colours (ui/src/styles/tokens.css), written here because the page has to stand alone as one file.
 const CSS = `:root{--bg:#F1F1F4;--panel:#fff;--line:#E6E6EC;--fg:#111018;--fg2:#4A4958;--sunk:#E9E9EF;--ac:#5B47F0;--ok:#0F7446;--okbg:#DDF5E8;--warn:#9A5B06;--warnbg:#FDEFD3;--bad:#C22F25;--badbg:#FDE5E2;--tbg:#ECE9FF;color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--bg:#121118;--panel:#1B1A24;--line:#2A2937;--fg:#F2F1F8;--fg2:#B3B2C2;--sunk:#252431;--ac:#9C8CFF;--ok:#5FD39A;--okbg:#143424;--warn:#F0B24A;--warnbg:#3A2A0E;--bad:#FF8A7F;--badbg:#42201C;--tbg:#2A2552}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}

@@ -1,0 +1,1 @@
+{ "name": "y1", "version": "1.0.0", "dependencies": { "@scope/a": "^1.0.0", "gitdep": "github:org/repo" }, "devDependencies": { "b": "^2.0.0" } }

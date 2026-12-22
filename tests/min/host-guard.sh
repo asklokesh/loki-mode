@@ -391,6 +391,15 @@ await compare("ls", W, { LOKI_PERMISSION_POLICY: "legacy" }, false, "allow");
   console.log(`stash_denied=${stashDenied.length} stash_allowed=${stashAllowed.length + stashNamedOnly.length}`);
 }
 // ---- STASH-GUARD end -------------------------------------------------------------------------------------------------
+// ---- RUN-SPEED refusal text: a refused kill says the whole command did not run and what to do, not an API nobody can use ----------------
+// Plant: validate-bash.sh prints the old sentence for the reason "host process control" (this block goes red).
+{
+  const refusal = async (c: string): Promise<string> => norm(await createHostGuardHook(W, process.env)({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: c }, cwd: W, tool_use_id: "t" })).reason;
+  const k = await refusal("kill 1234; echo x"), d = await refusal("docker ps");
+  ok(k.startsWith("LOKI_HOST_GUARD: refusing host process control.") && k.includes("Nothing in this command ran") && k.includes("without the kill") && !k.includes("platform sandbox"), `kill refusal reads ${JSON.stringify(k)}`);
+  ok(d.includes("host Docker access") && d.includes("platform sandbox and lifecycle APIs"), `docker refusal changed: ${JSON.stringify(d)}`);
+}
+// ---- RUN-SPEED refusal text end ---------------------------------------------------------------------------------------------------
 
 // ---- BARE-SESSION F1 begin: what a Bash-only session can write ---------------------------------------------------------------------------
 // A bare implement session (LOKI_E10_BARE_SESSION=1) has no Edit or Write tool, so every file it writes goes through this guard. The guard reads the body of a

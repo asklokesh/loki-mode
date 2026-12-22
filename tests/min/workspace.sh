@@ -138,4 +138,15 @@ acme/web
 acme/docs
   after: []'
 [ "$golden" = "$want" ] && ok "infer output is byte-identical to origin/main (golden)" || bad "infer golden differs: $golden"
+# Known holes on the Hub (routes/holes.ts): scans, state, organisations and held repositories, decisions by a person, the rule, the report, the queue (fixtures/control-holes.ts).
+mkdir -p "$T/holes"
+res="$(bun "$ROOT/tests/min/fixtures/control-holes.ts" "$ROOT" "$T/holes" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in
+        "PASS "*) ok "holes: ${l#PASS }" ;;
+        "FAIL "*) bad "holes: ${l#FAIL }" ;;
+    esac
+done <<< "$res"
+grep -q '^PASS ' <<< "$res" || bad "holes: the driver printed no legs: $res"
+
 finish

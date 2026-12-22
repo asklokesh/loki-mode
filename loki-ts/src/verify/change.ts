@@ -398,7 +398,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     await staticGate(c, f);
     mockDataGate(c, f);
     secretGate(c, f);
-    dependencyGate(c, f);
+    await dependencyGate(c, f);
     await bootGate(".", o.out, f);
   }
   specGate(".", f);

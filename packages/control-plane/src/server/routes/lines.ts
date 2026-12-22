@@ -8,14 +8,16 @@ import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { effectiveVerdict } from "../integrity.ts";
 import { stoppedFor } from "../stopper.ts";
-import { costedRuns, firingsOf, getLine, listLines, newestDue, runOfFiring, startsOf, turnOff, turnOn, undecided, usdOf, webhookSeen, type FiringRow, type LineRow } from "../../db/lines.ts";
+import { costedRuns, firingsOf, getLine, lineId, listLines, newestDue, runOfFiring, startsOf, turnOff, turnOn, undecided, usdOf, webhookSeen, type FiringRow, type LineRow } from "../../db/lines.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { dropFresh, noteAlert, setFiring, type ProblemRow } from "../../db/problems.ts";
-import { fireNow, folderOf, gateOf, outsideOrg, runsHere, specOf, startKeeper, type Keeper } from "../lines_keeper.ts";
+import { fireNow, folderOf, gateOf, orgOfKey, outsideOrg, runsHere, specOf, startKeeper, type Keeper } from "../lines_keeper.ts";
 import type { Need, NeedAction, NeedJob } from "./needs.ts";
 import { outcomeClass } from "./stats.ts";
 import type { RouteCtx } from "./index.ts";
 import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
-import { leaveEnded, mayOpenReady, oldRead, readLine, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
+import { leaveEnded, LINES_DIR, mayOpenReady, oldRead, parseLine, readLine, slug, writeLine, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
 import { trigger, type Trigger } from "../../../../../loki-ts/src/lines/trigger.ts";
 import { periodMs, lastDue } from "../../../../../loki-ts/src/lines/schedule.ts";
 
@@ -31,7 +33,8 @@ export interface LinesAnswer { jobs: LineView[]; bad: { repo: string; file: stri
 const WEEK_MS = 7 * 24 * 3600_000;
 /** Said as what it is: the one action a job's work is held to today. Anything else in the file is written there and gives no leave. */
 const OPENS = "may open pull requests", DRAFTS = "nothing beyond a draft";
-const money = (n: number): string => (Math.round(n * 100) / 100).toString();
+/** Money is written one way everywhere: a dollar sign and two places, "$2.55". */
+const money = (n: number): string => `$${(Math.round(n * 100) / 100).toFixed(2)}`;
 const orgOfCaller = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
 /** Rule 1: only a person changes a job. An agent's credential and a service are refused in the same words as everywhere. */
 const mayAct = (): boolean => { const a = currentActor(); return !a || (!isAgentActor(a) && a.kind !== "service" && (a.kind === "owner" || a.scopes.includes("work:start"))); };
@@ -47,7 +50,7 @@ export const leaveSentence = (l: LineSpec["leave"] | undefined): string => {
   if (asked.length) parts.push(`its file also names ${asked.join(", ")}, which the file alone does not allow`);
   if (l?.until) parts.push(`until ${l.until}`);
   if (typeof l?.limit === "number") parts.push(`up to ${l.limit} start${l.limit === 1 ? "" : "s"}`);
-  if (typeof l?.limit_usd === "number") parts.push(`up to ${money(l.limit_usd)} dollars a run`);
+  if (typeof l?.limit_usd === "number") parts.push(`up to ${money(l.limit_usd)} a run`);
   return parts.length ? parts.join("; ") : DRAFTS;
 };
 
@@ -142,7 +145,7 @@ export function mount(ctx: RouteCtx): void {
       id: line.id, name: line.name, repo: line.repo, file, sha256, when: t?.describe() ?? "Not a kind of start this Hub knows.", what: spec?.what ?? "", where: !spec || spec.where === "." ? "this repository" : spec.where,
       leave: leaveSentence(spec?.leave), owner: spec?.owner || "Nobody owns this job yet. Name an owner and a stand-in in its file.", stand_in: spec?.stand_in ?? "", off, off_by: off ? line.off_by : null, off_at: off ? line.off_at : null, waits, on_by: starting ? line.approved_by : null,
       next_due: starting && t?.next ? t.next(now.toISOString()) : null, lamp: lamp.lamp, lamp_word: LAMP_WORD[lamp.lamp], lamp_why: lamp.why, runs, runs_total: starts,
-      usd_total: total.n ? total.sum : null, usd_runs: total.n, pace_usd_week: pace, pace_say: pace !== null ? `about ${money(pace)} dollars a week at this pace` : "not measured",
+      usd_total: total.n ? total.sum : null, usd_runs: total.n, pace_usd_week: pace, pace_say: pace !== null ? `about ${money(pace)} a week at this pace` : "not measured",
       call: spec?.when.kind === "webhook" || spec?.when.kind === "alertmanager" ? `${new URL(c.req.url).origin}/v1/jobs/${line.id}/fire` : null, moved_from: line.moved_from, trace_id: f[0]?.trace_id ?? null, actions, failed: lamp.failed === true,
     };
   };
@@ -183,6 +186,31 @@ export function mount(ctx: RouteCtx): void {
   ctx.jobs = { needs };
 
   ctx.app.get("/v1/jobs", (c) => c.json(answer(c)));
+
+  // S10: make a recurring job from the Hub. It writes the one file, loki/jobs/<name>.json, in a repository on this machine and reads it back; the job then waits for its
+  // person's yes like any new file (waits "new"), and nothing starts until they turn it on. Only the person whose machine this is, from it: the folder is written here.
+  // A leave (a dollar limit, a number of starts, an end date) is set only when the person sent one.
+  ctx.app.post("/v1/jobs", async (c) => {
+    const no = noAgent(c); if (no) return no;
+    if (!atHome(c)) return c.json({ ok: false, error: NOT_HERE, code: "not_here" }, 403);
+    const b = await bodyOf(c), text = (k: string): string => (typeof b[k] === "string" ? (b[k] as string).trim() : "");
+    const repo = text("repo"), dir = repo ? folderOf(ctx, repo) : null, what = text("what"), by = actorLabel();
+    if (!dir) return c.json({ ok: false, error: "This repository is not on the machine that runs this Hub, so a job cannot be made in it.", code: "repo_not_local" }, 404);
+    const name = text("name") || slug(what.split(" ").slice(0, 5).join(" "));
+    const num = (k: string): number | undefined => (typeof b[k] === "number" ? (b[k] as number) : undefined), until = text("until");
+    const leave: LineSpec["leave"] = { actions: b["open_pull_requests"] === true ? ["pr.open"] : [], ...(until ? { until } : {}), ...(num("limit") !== undefined ? { limit: num("limit")! } : {}), ...(num("limit_usd") !== undefined ? { limit_usd: num("limit_usd")! } : {}) };
+    const zone = text("zone");
+    const spec = { version: 1, name, when: { kind: "schedule", cron: text("cron"), ...(zone ? { zone } : {}) }, what, where: text("where") || ".", leave, owner: text("owner") || by, stand_in: text("stand_in") || text("owner") || by };
+    // the file's own reader judges it, so a job made here is one the keeper reads as written
+    const read = parseLine(JSON.stringify(spec), `${name}.json`);
+    if (!read.ok) return c.json({ ok: false, error: `The job is not valid: ${read.why}.`, code: "bad_job" }, 400);
+    if (existsSync(join(dir, LINES_DIR, `${name}.json`))) return c.json({ ok: false, error: `${LINES_DIR}/${name}.json is there already. Choose another name.`, code: "job_exists" }, 409);
+    writeLine(dir, read.line);
+    await actorStore.exit(() => keeper.tick());
+    const line = lineOf(lineId(repo, name));
+    audit(ctx.db, { kind: "job.made", target: lineId(repo, name), result: "ok", org: orgOfKey(ctx, repo), detail: detail(`Job ${name} was made by ${by}. It is off until somebody turns it on.`) });
+    return c.json({ ok: true, say: `${name} is made. Nothing starts until you turn it on.`, ...(line ? { job: view(c, line) } : {}) }, 201);
+  });
 
   ctx.app.post("/v1/jobs/read", async (c) => {
     const no = noAgent(c); if (no) return no;

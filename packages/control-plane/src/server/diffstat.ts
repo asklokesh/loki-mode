@@ -109,13 +109,15 @@ export function mergeFor(db: Db, source: string, run: string): MergeFact | null 
   return { state: bm.state === true ? true : bm.state === false ? false : "unknown", target: typeof bm.target === "string" ? bm.target.slice(0, 200) : "", conflicts, behind };
 }
 
-/** One changed file's diff between the run's recorded base and head, for the checks view: at most DIFF_MAX_LINES lines and DIFF_MAX_BYTES bytes. */
+/** One changed file's diff between the run's recorded base and head, for the checks view: at most DIFF_MAX_LINES lines and DIFF_MAX_BYTES bytes
+ *  unless the caller asks for more lines (the change view's "show more"), which scales the byte cap with them. */
 export interface FileDiff { added: number; removed: number; truncated: boolean; lines: string[] }
 export const DIFF_MAX_LINES = 200, DIFF_MAX_BYTES = 20_000;
 const fileDiffCache = new Map<string, FileDiff>();
 /** A path is read only when it is relative, has no `..` segment, NUL or backslash, is one of the files git itself lists as changed between the
  *  receipt's base and head (diffStatFor), and, when it exists in the checkout, resolves inside the repository. Anything else is null (refused). */
-export function fileDiffFor(db: Db, source: string, run: string, file: string): FileDiff | null {
+export function fileDiffFor(db: Db, source: string, run: string, file: string, maxLines: number = DIFF_MAX_LINES): FileDiff | null {
+  const lineCap = Math.min(Math.max(Math.floor(maxLines) || DIFF_MAX_LINES, DIFF_MAX_LINES), 5000), byteCap = Math.max(DIFF_MAX_BYTES, lineCap * 100);
   if (typeof file !== "string" || !file || file.length > 500 || file.startsWith("/") || /[\\\0]/.test(file) || file.split("/").some((p) => p === ".." || p === "")) return null;
   const stat = diffStatFor(db, source, run);
   const entry = stat?.files.find((f) => f.path === file);
@@ -125,11 +127,11 @@ export function fileDiffFor(db: Db, source: string, run: string, file: string): 
   let onDisk: string | null = null;
   try { onDisk = realpathSync(join(loc.repoReal, file)); } catch { /* deleted at head or never checked out: git reads its objects */ }
   if (onDisk !== null && !onDisk.startsWith(loc.repoReal + sep)) return null;
-  const key = `${source}/${run}:${file}`;
+  const key = `${source}/${run}:${lineCap}:${file}`;
   const hit = fileDiffCache.get(key);
   if (hit) return hit;
   let out: string;
-  try { out = safeGit(loc.repoReal, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }); } catch { return null; }
+  try { out = safeGit(loc.repoReal, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }); } catch { return null; }
   const all = out.split("\n");
   const from = all.findIndex((l) => l.startsWith("@@"));
   const body = from < 0 ? [] : all.slice(from);
@@ -138,7 +140,7 @@ export function fileDiffFor(db: Db, source: string, run: string, file: string): 
   let bytes = 0;
   for (const l of body) {
     const size = Buffer.byteLength(l, "utf8") + 1;
-    if (lines.length >= DIFF_MAX_LINES || bytes + size > DIFF_MAX_BYTES) break;
+    if (lines.length >= lineCap || bytes + size > byteCap) break;
     lines.push(l); bytes += size;
   }
   const d: FileDiff = { added: entry.added ?? 0, removed: entry.removed ?? 0, truncated: lines.length < body.length, lines };

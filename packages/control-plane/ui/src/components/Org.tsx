@@ -1,313 +1,271 @@
-// The pages of an organisation's admin (#1003): the frame, the tabs, who may open them, and the loading of the open tab only. The pages are in Admin.tsx.
-// Shown only when the server reports tenancy on (GET /v1/whoami) and only to the Hub's owner or an admin; the server refuses everybody else as well. Each
-// tab loads and fails alone. The owner may open any organisation, an admin their own. The figures of the company are on Montrics.
-// Settings holds these pages. People and limits (PeopleLimits) is one table of who, role, spending cap, spent and leave given, where a role is changed and a person removed; Access and audit
-// (Access) holds the endpoints, retention, organisations, tokens and audit parts as folds, each read only when it is opened.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+// The three Settings pages that belong to an organisation's admin: People and limits (a table, a row panel and the Invite dialog), Access (who may do what,
+// the endpoints, how long records are kept, the organisations, the keys for programs) and the Audit log. Shown only when the server reports tenancy on and
+// only to the Hub's owner or an admin; the server refuses everybody else as well. Each part loads and fails alone. The figures of the company are on Montrics.
+// The parts of Access and of the audit are in Admin.tsx.
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
-  addTenant, addTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getMembers, getRetention, getTenants, getTokens, HttpError, listGrants, removeMember, sendJson, setEndpoint, setRetention, setRole, takeBackGrant,
-  type AllowedEndpoint, type AuditFilter, type AuditPage, type Grant, type Member, type Retention, type Tenant, type TokenRow, type WhoAmI,
+  addTenant, addTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getInvites, getMontrics, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setEndpoint, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
+  type AllowedEndpoint, type AuditFilter, type AuditPage, type AuditRecord, type Grant, type InviteRow, type Person, type Retention, type Tenant, type TokenRow, type WhoAmI,
 } from "../api";
-import { useAct } from "../lib/data";
-import { labelClass } from "../lib/pages";
-import { accessText, ago, day, goalTitle, mayAdminister, ORG_CLI, orgTabsOf, pageOf, tokenState, type OrgTab } from "../lib/model";
-import { href, setQuery, useRoute, withQuery } from "../lib/router";
-import { Audit, Endpoints, PAGE_ROWS, Pager, RemovePerson, RetentionForm, RoleChoice, ROLES, Tenants } from "./Admin";
-import { filterValues } from "./FilterBar";
-import { EmptyState, Loading, Said } from "./Shell";
+import { accessText, goalTitle, mayAdminister, ORG_CLI } from "../lib/model";
+import { setQuery, useRoute } from "../lib/router";
+import { Audit, auditKey, Endpoints, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
+import { Button, ConfirmDialog, Dialog, PageHead, Select, SidePanel, Switch, TextField } from "./Controls";
+import { Icon } from "./Icon";
+import { DataTable, type Column } from "./Table";
+import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Tag, Time } from "./Status";
 
 type Err = { status: number; code?: string; message?: string };
 const errOf = (e: unknown): Err => (e instanceof HttpError ? { status: e.status, code: e.code, message: e.message } : { status: 0, message: (e as Error)?.message });
 const ADMINS = "admins of the organisation and the owner of this Hub";
-/** The tabs drawn by OrgView; the members are on People and limits, the company on Montrics. */
-type AccessTab = Exclude<OrgTab, "company" | "members">;
-const WHAT: Record<AccessTab, string> = { endpoints: "the allowed endpoints", retention: "how long records are kept", tenants: "the organisations", tokens: "the API tokens", audit: "the audit list" };
-const STATE_TONE = { active: "ok", expired: "warn", revoked: "idle" } as const;
 
-export interface OrgData { tokens?: TokenRow[]; endpoints?: AllowedEndpoint[]; retention?: Retention; tenants?: Tenant[]; audit?: AuditPage; err?: Err | null }
-export interface OrgActs {
-  onEndpoint: (host: string, allowed: boolean) => Promise<void>; onRetention: (r: Partial<Retention>) => Promise<void>;
-  onTenant: (id: string, name: string) => Promise<void>; onRepo: (id: string, repo: string) => Promise<void>; onFilter: (f: Record<string, string>) => void; onOlder: () => void; onExport: (format: "csv" | "jsonl") => Promise<void>;
+/** Reads one thing and fails alone: the answer, the error and a way to read again. */
+function useRead<T>(read: () => Promise<T>, deps: unknown[]): { data: T | null; err: Err | null; again: () => void; set: (v: T) => void } {
+  const [data, setData] = useState<T | null>(null), [err, setErr] = useState<Err | null>(null), [n, setN] = useState(0);
+  useEffect(() => {
+    let live = true;
+    read().then((d) => { if (live) { setData(d); setErr(null); } }).catch((e: unknown) => { if (live) setErr(errOf(e)); });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, n]);
+  return { data, err, again: () => setN((x) => x + 1), set: setData };
 }
-const OrgTabs = ({ tab, who, at = href.org }: { tab: OrgTab; who: WhoAmI | null; at?: (k: OrgTab) => string }) => (
-  <nav className="tabs" aria-label="Organisation">
-    {orgTabsOf(who).map(([k, label], i) => <a key={k} href={at(k)} aria-current={tab === k ? "page" : undefined} title={`Press ${i + 1}`}>{label}</a>)}
-  </nav>
-);
 
-/** Who is signed in, in one sentence. */
-export const whoText = (w: WhoAmI | null): string =>
-  !w ? "Signed in with a token this page cannot describe." : w.kind === "owner" ? "Signed in as the owner of this Hub." : `Signed in as ${w.actor ?? w.kind}, role ${w.role ?? "unknown"}.`;
 /** What somebody who is no admin gets instead of these pages. */
 export function NotAdmin({ who }: { who: WhoAmI | null }) {
-  return <section className="page"><div className="dwrap"><EmptyState say={`These pages are for admins.${who?.role ? ` Your role here is ${who.role}.` : ""} Ask an admin of your organisation if you need them.`} next={<a className="btn" href={href.view("all")}>See all work</a>} /></div></section>;
+  return <Empty icon="lock" title="These pages are for admins">{`Ask an admin of your organisation if you need them.${who?.role ? ` Your role here is ${who.role}.` : ""}`}</Empty>;
 }
-
-function Tokens({ tokens, q, setQ, page, setPage }: { tokens: readonly TokenRow[]; q: string; setQ: (s: string) => void; page: number; setPage: (n: number) => void }) {
-  const words = q.trim().toLowerCase();
-  const hit = tokens.filter((t) => !words || `${t.name} ${t.user_id ?? ""} ${t.role ?? ""} ${t.scopes.join(" ")}`.toLowerCase().includes(words));
-  const p = pageOf(hit, page, PAGE_ROWS);
-  return <>
-    <input className="lfind" type="search" placeholder="Search tokens" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search tokens" />
-    {hit.length === 0 ? <div className="empty">{tokens.length ? "No token matches." : "This organisation has no API token yet."}</div> : (
-      <div className="tw" style={{ marginTop: 10 }}><table><thead><tr><th>Name</th><th>For</th><th>Role</th><th>Scopes</th><th>Created</th><th>Expires</th><th>Last used</th><th>State</th></tr></thead>
-        <tbody>{p.rows.map((t) => { const st = tokenState(t); return (
-          <tr key={t.id}><td className="mono">{t.name}</td><td>{t.user_id ?? "service"}</td><td>{t.role ?? "from membership"}</td><td className="mono">{t.scopes.join(" ")}</td>
-            <td>{day(t.created_at)}</td><td>{t.expires_at ? day(t.expires_at) : "never"}</td><td>{t.last_used_at ? ago(t.last_used_at) : "never"}</td><td><span className={`chip ${STATE_TONE[st]}`}>{st.toUpperCase()}</span></td></tr>); })}</tbody></table></div>
-    )}
-    <Pager at={p.page} pages={p.pages} total={hit.length} go={setPage} />
-    <p className="note">Token values are never shown: the Hub keeps only a hash, and a token is printed once, when it is created.</p>
-    <p className="note">To create a token, run <code className="cmd">{ORG_CLI.tokens}</code> on the Hub's machine. To revoke one, run <code className="cmd">loki control tenancy token revoke &lt;id|name&gt;</code>.</p>
-  </>;
+/** Why a part is not shown to this sign-in, and the command that does the same. */
+function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
+  const denied = err.status === 401 || err.status === 403 || err.status === 404 || err.code === "owner_no_org";
+  return denied
+    ? <NotAllowed>{accessText(what, ADMINS, err)}{cli ? ` On the Hub's machine: ${cli}` : ""}</NotAllowed>
+    : <ErrorNote what={`${what[0]!.toUpperCase()}${what.slice(1)} could not be read.`} who="Try again, and tell the person who runs this Hub if it keeps failing." details={err.message} action={<Button onClick={retry}>Try again</Button>} />;
 }
-
-export interface OrgViewProps {
-  tab: AccessTab; who: WhoAmI | null; data: OrgData; loading: boolean; page: number; setPage: (n: number) => void; q: string; setQ: (s: string) => void; acts: OrgActs; filter?: AuditFilter;
-  /** the organisation on screen and every one the owner may choose from; none for an admin, who has one */ org?: string; orgs?: readonly Tenant[]; onOrg?: (id: string) => void;
-  /** drawn inside Settings: no page frame, sentence or tab bar of its own */ embedded?: boolean;
-}
-function Frame({ embedded, who, tab, at, children }: { embedded: boolean; who: WhoAmI | null; tab: OrgTab; at: (k: OrgTab) => string; children: ReactNode }) {
-  return embedded ? <div>{children}</div> : <section className="page"><div className="dwrap"><p className="lede">{whoText(who)}</p><OrgTabs tab={tab} who={who} at={at} />{children}</div></section>;
-}
-/** The pages, pure in their props: the tab bar, then the open tab or the sentence saying what this sign-in may not see. */
-export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, acts, filter = {}, org, orgs = [], onOrg, embedded = false }: OrgViewProps) {
-  const owner = who?.kind === "owner";
-  const at = (k: OrgTab): string => withQuery(href.org(k), org && k !== "tenants" ? { org } : {});
-  const ready = !data.err && !loading;
-  return (
-    <Frame embedded={embedded} who={who} tab={tab} at={at}>
-        {owner && orgs.length > 1 && tab !== "tenants" && onOrg ? (
-          <div className="filter"><label>Organisation <select value={org ?? orgs.find((o) => o.owner)?.id ?? ""} onChange={(e) => onOrg(e.target.value)} aria-label="Organisation">{orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label></div>
-        ) : null}
-        <div className="card">
-          {data.err ? <div className="ask" role="status"><h3>Not available to this sign-in</h3><p>{accessText(WHAT[tab], ADMINS, data.err)}</p>{tab === "tokens" ? <p className="note">On the Hub's machine: <code className="cmd">{ORG_CLI[tab]}</code></p> : null}</div> : null}
-          {!data.err && loading && !data.audit ? <Loading what={`Reading ${WHAT[tab]}`} /> : null}
-          {ready && tab === "tokens" && data.tokens ? <Tokens tokens={data.tokens} q={q} setQ={setQ} page={page} setPage={setPage} /> : null}
-          {ready && tab === "endpoints" && data.endpoints ? <Endpoints endpoints={data.endpoints} onSet={acts.onEndpoint} /> : null}
-          {ready && tab === "retention" && data.retention ? <RetentionForm retention={data.retention} onSet={acts.onRetention} /> : null}
-          {ready && tab === "tenants" && data.tenants ? <Tenants tenants={data.tenants} onAdd={owner ? acts.onTenant : null} onRepo={owner ? acts.onRepo : null} /> : null}
-          {!data.err && tab === "audit" && data.audit ? <Audit page={data.audit} loading={loading} filter={filter} onFilter={acts.onFilter} onMore={acts.onOlder} onExport={acts.onExport} /> : null}
-        </div>
-    </Frame>
-  );
-}
-
-const AUDIT_KEYS = ["person", "action", "since"].map((key) => ({ key, label: key, options: [] }));
-function OrgPage({ tab, who, embedded = false }: { tab: AccessTab; who: WhoAmI | null; embedded?: boolean }) {
-  const [data, setData] = useState<OrgData>({});
-  const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(0);
-  const [q, setQ] = useState("");
+const orgPicker = (who: WhoAmI | null, orgs: readonly Tenant[], org: string | undefined, onChange: (id: string) => void): ReactNode =>
+  who?.kind === "owner" && orgs.length > 1 ? <Select label="Organisation" value={org ?? orgs.find((o) => o.owner)?.id ?? ""} options={orgs.map((o) => ({ value: o.id, label: o.name }))} onChange={onChange} /> : null;
+const useOrgs = (who: WhoAmI | null, may: boolean): Tenant[] => {
   const [orgs, setOrgs] = useState<Tenant[]>([]);
-  const route = useRoute();
-  const org = route.query?.["org"];
-  const filter = filterValues(AUDIT_KEYS, route.query, "run") as AuditFilter;
-  const key = JSON.stringify(filter);
-  const may = mayAdminister(who);
-  useEffect(() => { setPage(0); setQ(""); }, [tab, org]);
-  useEffect(() => { setPage(0); }, [q]);
   useEffect(() => { if (may && who?.kind === "owner") getTenants().then((r) => setOrgs(r.orgs)).catch(() => undefined); }, [may, who]);
-  /** Reads the open tab. */
-  const load = useCallback(async (): Promise<OrgData> => {
-    if (tab === "tokens") return { tokens: (await getTokens(org)).tokens };
-    if (tab === "endpoints") return { endpoints: (await getEndpoints(org)).endpoints };
-    if (tab === "retention") return { retention: (await getRetention(org)).retention };
-    if (tab === "tenants") return { tenants: (await getTenants()).orgs };
-    return { audit: await getAuditRecords(JSON.parse(key) as AuditFilter, null, org) };
-  }, [tab, org, key]);
-  useEffect(() => {
-    if (!may) return;
-    let live = true;
-    setLoading(true);
-    setData((had) => (tab === "audit" && had.audit ? had : {})); // the audit filters stay on screen while the records they pick are read
-    // typing a run id asks once it rests
-    const t = setTimeout(() => {
-      load().then((d) => { if (live) { setData(d); setLoading(false); } }).catch((e: unknown) => { if (live) { setData({ err: errOf(e) }); setLoading(false); } });
-    }, tab === "audit" ? 250 : 0);
-    return () => { live = false; clearTimeout(t); };
-  }, [may, tab, load]);
-  if (!may) return <NotAdmin who={who} />;
-  const acts: OrgActs = {
-    onEndpoint: async (host, allowed) => { setData({ endpoints: (await setEndpoint(org, host, allowed)).endpoints }); },
-    onRetention: async (r) => { setData({ retention: (await setRetention(org, r)).retention }); },
-    onTenant: async (id, name) => { const r = await addTenant(id, name); setOrgs(r.orgs); setData({ tenants: r.orgs }); },
-    onRepo: async (id, repo) => { const r = await addTenantRepo(id, repo); setOrgs(r.orgs); setData({ tenants: r.orgs }); },
-    onFilter: (f) => setQuery({ ...f, org, ...(embedded ? { open: tab } : {}) }),
-    onOlder: () => {
-      const from = data.audit?.next_cursor ?? null;
-      setLoading(true);
-      getAuditRecords(filter, from, org)
-        .then((x) => setData((had) => (had.audit && had.audit.next_cursor === from ? { audit: { ...x, facets: had.audit.facets, records: [...had.audit.records, ...x.records] } } : had)))
-        .catch((e: unknown) => setData({ err: errOf(e) })).finally(() => setLoading(false));
-    },
-    onExport: (format) => downloadAudit(format, filter, org),
-  };
-  return <OrgView tab={tab} who={who} data={data} loading={loading} page={page} setPage={setPage} q={q} setQ={setQ} acts={acts} filter={filter} org={org} orgs={orgs} embedded={embedded} onOrg={(id) => setQuery({ ...(filter as Record<string, string>), ...(embedded ? { open: tab } : {}), org: orgs.find((o) => o.id === id)?.owner ? null : id })} />;
-}
+  return orgs;
+};
 
-// ---- People and limits (Settings) ----
+// ---- People and limits ----
 interface CapRow { scope: string; subject: string; usd: number; warn_pct: number; spent_usd: number | null; reached: boolean | null }
-const money = (v: number): string => `$${v.toFixed(2)}`;
-/** 80 percent of a cap or more, counted from the two measured numbers; no chip when either is missing or the cap is nothing. */
+/** 80 percent of a cap or more, counted from the two measured numbers; nothing when either is missing or the cap is nothing. */
 export function nearLimit(cap: { usd: number | null; spent_usd: number | null } | null | undefined): boolean {
   return !!cap && typeof cap.usd === "number" && typeof cap.spent_usd === "number" && cap.usd > 0 && cap.spent_usd / cap.usd >= 0.8;
 }
 const same = (a: string | null | undefined, b: string | null | undefined): boolean => !!a && !!b && a.toLowerCase() === b.toLowerCase();
-const capOf = (m: Member, caps: readonly CapRow[]): CapRow | null => caps.find((c) => c.scope === "person" && (same(c.subject, m.user_id) || same(c.subject, m.email))) ?? null;
-const leaveOf = (m: Member, grants: readonly Grant[], now = Date.now()): Grant[] => grants.filter((g) => !g.taken_back_at && Date.parse(g.until) > now && (same(g.given_by, m.user_id) || same(g.given_by, m.email) || same(g.given_by, m.name)));
+const capOf = (m: Person, caps: readonly CapRow[]): CapRow | null => caps.find((c) => c.scope === "person" && (same(c.subject, m.user_id) || same(c.subject, m.email))) ?? null;
+const leaveOf = (m: Person, grants: readonly Grant[], now = Date.now()): Grant[] => grants.filter((g) => !g.taken_back_at && Date.parse(g.until) > now && (same(g.given_by, m.user_id) || same(g.given_by, m.email) || same(g.given_by, m.name)));
+const nameOf = (m: Person): string => m.name ?? m.user_id;
+const cap$ = (v: number): string => `$${v.toFixed(2)}`;
 
-/** What a button of the table does; each one reads the table again. */
-export interface PeopleActs { onRole: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onCap: (user: string, usd: number | null) => Promise<void>; onTakeBack: (id: string) => Promise<void> }
-function PersonRow({ m, cap, each, leave, onRole, onRemove, onCap, onTakeBack }: { m: Member; cap: CapRow | null; each: CapRow | null; leave: Grant[] } & PeopleActs) {
-  const [edit, setEdit] = useState(false);
-  const [usd, setUsd] = useState(cap ? String(cap.usd) : "");
-  const { busy, said, act } = useAct();
+function PersonPanel({ m, cap, each, leave, onClose, acts }: { m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs }) {
+  const [usd, setUsd] = useState(cap ? String(cap.usd) : ""), [ask, setAsk] = useState(false);
+  const { busy, run } = useDo();
   const value = Number(usd), okValue = usd.trim() !== "" && Number.isFinite(value) && value >= 0;
-  const shown = cap ?? each;
+  const kept = !givenRole(m.role);
   return (
-    <tr>
-      <td>{m.name ?? m.user_id}{m.name && m.name !== m.user_id ? <div className="sub mono">{m.user_id}</div> : null}{m.email && m.email !== m.name && m.email !== m.user_id ? <div className="sub">{m.email}</div> : null}</td>
-      <td><RoleChoice m={m} onRole={onRole} /></td>
-      <td>
-        {shown ? `${money(shown.usd)} a month${cap ? "" : " (each person)"}` : "no cap"}
-        {nearLimit(cap) ? <> <span className={labelClass("NOT PROVEN")}>near the limit</span></> : null}
-        {edit ? (
-          <form className="acts" onSubmit={(e) => { e.preventDefault(); if (okValue && !busy) void act(async () => { await onCap(m.user_id, value); setEdit(false); return `Cap for ${m.name ?? m.user_id} is ${money(value)} a month.`; }); }}>
-            <label className="sr" htmlFor={`cap-${m.user_id}`}>Monthly cap in dollars for {m.name ?? m.user_id}</label>
-            <input id={`cap-${m.user_id}`} className="inp" type="number" min="0" step="0.01" inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} style={{ width: 110 }} />
-            <button type="submit" className="btn pri" disabled={busy || !okValue}>Save</button>
-            {cap ? <button type="button" className="btn" disabled={busy} onClick={() => void act(async () => { await onCap(m.user_id, null); setEdit(false); return "Cap removed."; })}>Remove cap</button> : null}
-            <button type="button" className="btn" onClick={() => setEdit(false)}>Cancel</button>
-          </form>
-        ) : <div><button type="button" className="linkish" style={{ marginTop: 0 }} onClick={() => setEdit(true)} aria-label={`Change cap for ${m.name ?? m.user_id}`}>Change cap</button></div>}
-        <Said said={said} />
-      </td>
-      <td className="num">{cap && typeof cap.spent_usd === "number" ? money(cap.spent_usd) : "not measured"}</td>
-      <td>
-        {leave.length === 0 ? "none" : leave.map((g) => <LeaveLine key={g.id} g={g} onTakeBack={onTakeBack} />)}
-      </td>
-      <td><RemovePerson m={m} onRemove={onRemove} /></td>
-    </tr>
-  );
-}
-function LeaveLine({ g, onTakeBack }: { g: Grant; onTakeBack: (id: string) => Promise<void> }) {
-  const { busy, said, act } = useAct(), name = g.goal_words ? goalTitle(g.goal_words) : `A goal in ${g.repos.join(", ") || "no repository"}`;
-  return (
-    <div>
-      <span title={g.goal}>{name.replace(/\.$/, "")}</span>, {g.used} of {g.limit} used
-      <button type="button" className="linkish" style={{ marginTop: 0, marginLeft: 8 }} disabled={busy} onClick={() => void act(async () => { await onTakeBack(g.id); return "Taken back."; })} aria-label={`Take back leave for ${name}`}>Take back</button>
-      <Said said={said} />
-    </div>
+    <SidePanel title={nameOf(m)} onClose={onClose} label={`${nameOf(m)}, role and limit`}>
+      <FactList items={[["Person", m.user_id], ["Email", m.email && m.email !== m.user_id ? m.email : ""], ["Last seen", m.last_seen ? <Time at={m.last_seen} /> : ""], ["Spent this month", <Money key="s" usd={m.spent_usd} />]]} />
+      {m.unpriced_runs > 0 ? <p className="lk-f2 lk-sm">{m.unpriced_runs} run{m.unpriced_runs === 1 ? "" : "s"} this month had no price, so the sum may be low.</p> : null}
+      <section className="lk-sect"><h2>Role</h2>
+        {kept ? <p className="lk-f2">{m.role}. A role like this is kept on the command line: <code>{ORG_CLI.members}</code></p>
+          : <Select label={`Role of ${nameOf(m)}`} value={m.role} options={roleOptions} disabled={busy} onChange={(role) => void run(async () => { await acts.onRole(m.user_id, role); return `Now ${role}.`; })} />}
+      </section>
+      <section className="lk-sect"><h2>Monthly cap</h2>
+        <p className="lk-f2">{cap ? `${cap$(cap.usd)} a month.` : each ? `${cap$(each.usd)} a month, the same for each person.` : "No cap is set."}{nearLimit(cap) ? " This person is near the limit." : ""}</p>
+        <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (okValue && !busy) void run(async () => { await acts.onCap(m.user_id, value); return `Cap for ${nameOf(m)} is ${cap$(value)} a month.`; }); }}>
+          <TextField label="Dollars a month" type="number" min="0" step="0.01" inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} width="s" />
+          <Button type="submit" kind="main" disabled={busy || !okValue}>Save</Button>
+          {cap ? <Button disabled={busy} onClick={() => void run(async () => { await acts.onCap(m.user_id, null); setUsd(""); return "Cap removed."; })}>Remove cap</Button> : null}
+        </form>
+      </section>
+      <section className="lk-sect"><h2>Leave given to goals</h2>
+        {leave.length === 0 ? <p className="lk-f2">None.</p> : leave.map((g) => {
+          const name = (g.goal_words ? goalTitle(g.goal_words) : `A goal in ${g.repos.join(", ") || "no repository"}`).replace(/\.$/, "");
+          return <p key={g.id} className="lk-line"><span className="lk-grow lk-cut" title={g.goal}>{name}, {g.used} of {g.limit} used</span><Button small disabled={busy} aria-label={`Take back leave for ${name}`} onClick={() => void run(async () => { await acts.onTakeBack(g.id); return "Taken back."; })}>Take back</Button></p>;
+        })}
+      </section>
+      <section className="lk-sect"><h2>Access</h2>
+        {kept ? <p className="lk-f2">Kept on the command line.</p> : <div><Button kind="harm" onClick={() => setAsk(true)}>Remove {nameOf(m)}</Button></div>}
+      </section>
+      {ask ? <ConfirmDialog title={`Remove ${nameOf(m)}?`} say={`${nameOf(m)} loses access to this organisation. Their past work stays.`} verb="Remove" busy={busy} onClose={() => setAsk(false)} onConfirm={() => void run(async () => { await acts.onRemove(m.user_id); setAsk(false); onClose(); return `${nameOf(m)} is not in this organisation any more.`; })} /> : null}
+    </SidePanel>
   );
 }
 
-/** The one table, pure in its props: who is in the organisation, their role, spending cap, what they spent this month and the leave they gave to goals. An admin changes a role or removes a person in the row. */
-export function PeopleView({ members, caps, grants, q, setQ, page, setPage, acts }: { members: readonly Member[]; caps: readonly CapRow[]; grants: readonly Grant[]; q: string; setQ: (s: string) => void; page: number; setPage: (n: number) => void; acts: PeopleActs }) {
-  const each = caps.find((c) => c.scope === "person" && c.subject === "*") ?? null, words = q.trim().toLowerCase();
-  const hit = members.filter((m) => !words || `${m.user_id} ${m.name ?? ""} ${m.email ?? ""} ${m.role}`.toLowerCase().includes(words));
-  const p = pageOf(hit, page, PAGE_ROWS);
-  if (members.length === 0) return <EmptyState say="Nobody is in this organisation yet. Invite the first person above." />;
-  return <>
-    <input className="lfind" type="search" placeholder="Search people" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search people" />
-    {hit.length === 0 ? <div className="empty">Nobody matches.</div> : (
-      <div className="tw" style={{ marginTop: 10 }}><table>
-        <thead><tr><th>Who</th><th>Role</th><th>Spending cap</th><th className="num">Spent</th><th>Leave given to goals</th><th>Access</th></tr></thead>
-        <tbody>{p.rows.map((m) => <PersonRow key={m.user_id} m={m} cap={capOf(m, caps)} each={each} leave={leaveOf(m, grants)} {...acts} />)}</tbody>
-      </table></div>
-    )}
-    <Pager at={p.page} pages={p.pages} total={hit.length} go={setPage} />
-    <dl className="kv" style={{ marginTop: 18 }}>{ROLES.map(([r, may]) => <div key={r} style={{ display: "contents" }}><dt>{r}</dt><dd>{may}</dd></div>)}</dl>
-  </>;
+export interface PeopleActs { onRole: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onCap: (user: string, usd: number | null) => Promise<void>; onTakeBack: (id: string) => Promise<void> }
+
+/** Invite: a role and, with a company sign-in, the name or email that comes in through it; without one, a link the server made and the person copies. */
+function InviteDialog({ org, company, onClose, onDone }: { org: string | undefined; company: boolean | null; onClose: () => void; onDone: () => void }) {
+  const [user, setUser] = useState(""), [role, setRoleOf] = useState("member"), [url, setUrl] = useState<string | null>(null);
+  const { busy, run } = useDo();
+  const go = (): void => void run(async () => {
+    if (company) { const u = user.trim(); await setRole(org, u, role, true); onDone(); onClose(); return `${u} is ${role} now. They come in through the company sign-in, with this name.`; }
+    const made = await makeInvite(org, role); setUrl(made.url); onDone(); return "The link is made. It works once.";
+  });
+  const copy = (): void => { try { void navigator.clipboard?.writeText(url ?? ""); } catch { /* the page has nothing to say about a refused clipboard */ } };
+  return (
+    <Dialog title="Invite" slim onClose={onClose} foot={url ? <Button kind="main" onClick={onClose}>Done</Button> : <><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} disabled={company ? !user.trim() : false} onClick={go}>{company ? "Invite" : "Make a link"}</Button></>}>
+      {url ? (
+        <>
+          <p>Send this link to the person. It works once and ends on its own date. This Hub keeps only a hash, so it is not shown again.</p>
+          <TextField label="Invite link" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
+          <Button icon="copy" onClick={copy}>Copy the link</Button>
+        </>
+      ) : (
+        <>
+          {company ? <TextField label="Name or email" value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" help="They come in through the company sign-in, with this name." /> : <p className="lk-f2">This Hub has no company sign-in, so Loki makes a link for the person to open.</p>}
+          <Select label="Role" value={role} options={roleOptions} onChange={setRoleOf} />
+        </>
+      )}
+    </Dialog>
+  );
 }
-/** Why the table is not shown to this sign-in, and the command that does the same. */
-export const PeopleOff = ({ err }: { err: Err }) => <div className="ask" role="status"><h3>Not available to this sign-in</h3><p>{accessText("the member list", ADMINS, err)}</p><p className="note">On the Hub's machine: <code className="cmd">{ORG_CLI.members}</code></p></div>;
-/** Reads what the table shows and says what somebody who may not see it can do instead. */
+
+const INVITE_WORD: Record<InviteRow["state"], string> = { open: "Waiting", used: "Used", "taken back": "Taken back", ended: "Ended" };
+function Invites({ org, invites, again }: { org: string | undefined; invites: InviteRow[]; again: () => void }) {
+  const { busy, run } = useDo();
+  const cols: Column<InviteRow>[] = [
+    { key: "role", label: "Role", w: 120, cell: (i) => i.role },
+    { key: "by", label: "Made by", from: 1280, cell: (i) => i.invited_by },
+    { key: "made", label: "Made", w: 110, cell: (i) => <Time at={i.created_at} /> },
+    { key: "state", label: "State", w: 150, cell: (i) => <span className="lk-mark"><Icon id={i.state === "open" ? "clock" : i.state === "used" ? "check" : "closed"} tone={i.state === "used" ? "ok" : "f3"} />{INVITE_WORD[i.state]}{i.used_by ? <span className="lk-f3 lk-cut">{i.used_by}</span> : null}</span> },
+    { key: "do", label: "", w: 120, num: true, cell: (i) => (i.state === "open" ? <Button small disabled={busy} aria-label={`Take back the ${i.role} invite`} onClick={() => void run(async () => { await takeBackInvite(org, i.id); again(); return "The link no longer works."; })}>Take back</Button> : null) },
+  ];
+  if (invites.length === 0) return null;
+  return <section className="lk-sect" aria-label="Invites"><h2>Invites</h2><DataTable label="Invites" columns={cols} rows={invites} rowId={(i) => i.id} flush /></section>;
+}
+
+/** People and limits: who is in the organisation, their role, what they spent this month and their cap. The row opens a panel to change role and cap. */
 export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: number }) {
-  const route = useRoute(), org = route.query?.["org"], qs = org ? `?org=${encodeURIComponent(org)}` : "";
-  const [members, setMembers] = useState<Member[] | null>(null);
-  const [caps, setCaps] = useState<CapRow[] | null>(null);
-  const [grants, setGrants] = useState<Grant[] | null>(null);
-  const [err, setErr] = useState<Err | null>(null);
-  const [company, setCompany] = useState<boolean | null>(null);
-  const [orgs, setOrgs] = useState<Tenant[]>([]);
-  const [again, setAgain] = useState(0);
-  const [user, setUser] = useState("");
-  const [role, setRoleOf] = useState("member");
-  const [q, setQ] = useState(""), [page, setPage] = useState(0);
-  useEffect(() => { setPage(0); }, [q, org]);
-  const [gone, setGone] = useState<string | null>(null), goneAt = useRef<HTMLParagraphElement>(null);
-  useEffect(() => { if (gone) goneAt.current?.focus(); }, [gone, members]); // the row with the button leaves the table, so the focus goes to what came of it
-  const invite = useAct();
+  const route = useRoute(), org = route.query?.["org"], open = route.query?.["open"] ?? null, qs = org ? `?org=${encodeURIComponent(org)}` : "";
   const may = mayAdminister(who);
+  const people = useRead(() => (may ? getPeople(org).then((r) => r.people) : Promise.resolve([] as Person[])), [may, org, tick]);
+  const caps = useRead(() => (may ? get<{ caps: CapRow[] }>(`/v1/org/caps${qs}`).then((r) => r.caps).catch(() => [] as CapRow[]) : Promise.resolve([] as CapRow[])), [may, qs, tick]);
+  const grants = useRead(() => (may ? listGrants().catch(() => [] as Grant[]) : Promise.resolve([] as Grant[])), [may, tick]);
+  const invites = useRead(() => (may ? getInvites(org).then((r) => r.invites).catch(() => [] as InviteRow[]) : Promise.resolve([] as InviteRow[])), [may, org, tick]);
+  const company = useRead(() => (may ? get<{ provider: unknown }>(`/v1/org/sign-in${qs}`).then((r) => !!r.provider).catch(() => null) : Promise.resolve(null)), [may, qs]);
+  const orgs = useOrgs(who, may);
+  const [inviting, setInviting] = useState(false), [find, setFind] = useState("");
+  if (!may) return <NotAdmin who={who} />;
+  const reload = (): void => { people.again(); caps.again(); grants.again(); invites.again(); };
+  const rows = (people.data ?? []).filter((m) => !find.trim() || `${m.user_id} ${m.name ?? ""} ${m.email ?? ""} ${m.role}`.toLowerCase().includes(find.trim().toLowerCase()));
+  const each = (caps.data ?? []).find((c) => c.scope === "person" && c.subject === "*") ?? null;
+  const showSeen = (people.data ?? []).some((m) => m.last_seen);
+  const acts: PeopleActs = {
+    onRole: async (u, to) => { await setRole(org, u, to); reload(); },
+    onRemove: async (u) => { await removeMember(org, u); reload(); },
+    onCap: async (u, usd) => { await sendJson("PUT", `/v1/org/caps${qs}`, { scope: "person", subject: u, usd }); reload(); },
+    onTakeBack: async (id) => { await takeBackGrant(id); reload(); },
+  };
+  const cols: Column<Person>[] = [
+    { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span><b className="lk-name lk-cut">{nameOf(m)}</b>{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
+    { key: "role", label: "Role", w: 120, cell: (m) => m.role },
+    { key: "spent", label: "Spent this month", w: 150, num: true, cell: (m) => <Money usd={m.spent_usd} missing="Not measured" /> },
+    { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { const c = capOf(m, caps.data ?? []), shown = c ?? each; return <span>{shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{nearLimit(c) ? <> <Tag icon="alert" tone="warn">Near the limit</Tag></> : null}</span>; } },
+    ...(showSeen ? [{ key: "seen", label: "Last seen", from: 1280 as const, w: 110, num: true, cell: (m: Person) => (m.last_seen ? <Time at={m.last_seen} /> : <span className="lk-f3">Never</span>) }] : []),
+  ];
+  const openRow = people.data?.find((m) => m.user_id === open) ?? null;
+  const body = people.err ? <Refused what="the list of people" err={people.err} cli={ORG_CLI.members} retry={people.again} />
+    : people.data === null ? <Loading what="Reading people, caps and leave" rows={4} />
+    : <DataTable label="People and limits" columns={cols} rows={rows} rowId={(m) => m.user_id} openId={open} onPeek={(m) => setQuery({ org, open: m.user_id })} flush
+        summary={(m) => ({ icon: "user", title: nameOf(m), facts: `${m.role} · ${m.spent_usd === null ? "not measured" : cap$(m.spent_usd)} this month`, right: <Icon id="right" /> })}
+        empty={<Empty icon="user" title={find ? "Nobody matches" : "Nobody is in this organisation yet"} action={find ? <Button onClick={() => setFind("")}>Clear</Button> : <Button kind="main" onClick={() => setInviting(true)}>Invite the first person</Button>}>{find ? "Try fewer letters." : "Invite a person to give them a place here."}</Empty>} />;
+  return (
+    <>
+      <PageHead title="People and limits" facts={people.data ? <span>{people.data.length} {people.data.length === 1 ? "person" : "people"}</span> : undefined}
+        actions={<>{orgPicker(who, orgs, org, (id) => setQuery({ org: orgs.find((o) => o.id === id)?.owner ? null : id }))}<Button kind="main" icon="plus" onClick={() => setInviting(true)}>Invite</Button></>} />
+      <p className="lk-f2">Who is in this organisation, what each person spent this month and what each may spend. Spent is counted from the runs of this month.</p>
+      <div className="lk-bar"><span className="lk-local"><Icon id="search" /><input className="lk-in" type="search" placeholder="Search people" aria-label="Search people" value={find} onChange={(e) => setFind(e.target.value)} /></span></div>
+      {body}
+      {invites.data ? <Invites org={org} invites={invites.data} again={invites.again} /> : null}
+      <PeopleNames who={who} />
+      {inviting ? <InviteDialog org={org} company={company.data} onClose={() => setInviting(false)} onDone={reload} /> : null}
+      {openRow ? <PersonPanel key={openRow.user_id} m={openRow} cap={capOf(openRow, caps.data ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} onClose={() => setQuery({ org, open: null })} acts={acts} /> : null}
+    </>
+  );
+}
+
+/** One switch, off by default: whether Montrics names the people behind the work. For an organisation admin only; the reason is one sentence beside it. */
+export function PeopleNames({ who }: { who: WhoAmI | null }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const { busy, run } = useDo();
+  useEffect(() => { let live = true; getMontrics({}).then((m) => { if (live) setOn(m.people_names); }).catch(() => { if (live) setOn(null); }); return () => { live = false; }; }, []);
+  if (!mayAdminister(who)) return null;
+  const flip = (to: boolean): void => void run(async () => { await setPeopleNames(to); setOn(to); return to ? "Montrics now shows people by name." : "Montrics now shows no names."; });
+  return (
+    <section className="lk-sect" aria-label="Privacy">
+      <h2>Privacy</h2>
+      <p className="lk-line"><Switch label="Show people by name on Montrics" checked={on === true} disabled={busy || on === null} onChange={flip} /><span>Show people by name on Montrics</span></p>
+      <p className="lk-f2 lk-sm">Off by default, because a count of work per person can be read as a judgement of the person. Turn it on only if your organisation agrees to that.</p>
+    </section>
+  );
+}
+
+// ---- Access ----
+/** Four parts with their content in view, each read alone: places Loki may reach, how long records are kept, organisations, keys for programs; the roles on top. */
+export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number }) {
+  const route = useRoute(), org = route.query?.["org"], may = mayAdminister(who), owner = who?.kind === "owner";
+  const ends = useRead(() => (may ? getEndpoints(org).then((r) => r.endpoints) : Promise.resolve([] as AllowedEndpoint[])), [may, org, tick]);
+  const keep = useRead(() => (may ? getRetention(org).then((r) => r.retention) : Promise.resolve(null as unknown as Retention)), [may, org, tick]);
+  const tens = useRead(() => (may ? getTenants().then((r) => r.orgs) : Promise.resolve([] as Tenant[])), [may, tick]);
+  const toks = useRead(() => (may ? getTokens(org).then((r) => r.tokens) : Promise.resolve([] as TokenRow[])), [may, org, tick]);
+  const orgs = useOrgs(who, may);
+  if (!may) return <NotAdmin who={who} />;
+  const load = <T,>(r: { data: T | null; err: Err | null; again: () => void }, what: string, draw: (d: T) => ReactNode, cli?: string): ReactNode =>
+    r.err ? <section className="lk-sect"><Refused what={what} err={r.err} cli={cli} retry={r.again} /></section> : r.data === null ? <section className="lk-sect"><Loading what={`Reading ${what}`} rows={2} /></section> : draw(r.data);
+  return (
+    <>
+      <PageHead title="Access" facts={<span>{who?.kind === "owner" ? "Signed in as the owner of this Hub." : `Signed in as ${who?.actor ?? who?.kind}, role ${who?.role ?? "unknown"}.`}</span>}
+        actions={orgPicker(who, orgs, org, (id) => setQuery({ org: orgs.find((o) => o.id === id)?.owner ? null : id }))} />
+      <section className="lk-sect" aria-label="Roles"><h2>What each role may do</h2><RolesTable /></section>
+      {load(ends, "the allowed endpoints", (d) => <Endpoints endpoints={d} onSet={async (host, allowed) => { ends.set((await setEndpoint(org, host, allowed)).endpoints); }} />)}
+      {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify(d)} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
+      {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null} />)}
+      {load(toks, "the keys for programs", (d) => <Tokens tokens={d} />, ORG_CLI.tokens)}
+    </>
+  );
+}
+
+// ---- Audit log ----
+const AUDIT_KEYS = ["person", "action", "since", "run"] as const;
+export function AuditLog({ who }: { who: WhoAmI | null }) {
+  const route = useRoute(), org = route.query?.["org"], open = route.query?.["open"] ?? null, may = mayAdminister(who);
+  const filter = Object.fromEntries(AUDIT_KEYS.map((k) => [k, route.query?.[k] ?? ""]).filter(([, v]) => v)) as AuditFilter, key = JSON.stringify(filter);
+  const [page, setPage] = useState<AuditPage | null>(null), [err, setErr] = useState<Err | null>(null), [loading, setLoading] = useState(true), [n, setN] = useState(0);
   useEffect(() => {
     if (!may) return;
     let live = true;
-    getMembers(org).then((r) => { if (live) { setMembers(r.members); setErr(null); } }).catch((e: unknown) => { if (live) setErr(errOf(e)); });
-    get<{ caps: CapRow[] }>(`/v1/org/caps${qs}`).then((r) => { if (live) setCaps(r.caps); }).catch(() => { if (live) setCaps([]); });
-    listGrants().then((r) => { if (live) setGrants(r); }).catch(() => { if (live) setGrants([]); });
-    get<{ provider: unknown }>(`/v1/org/sign-in${qs}`).then((r) => { if (live) setCompany(!!r.provider); }).catch(() => { if (live) setCompany(null); });
-    return () => { live = false; };
-  }, [may, org, qs, tick, again]);
-  useEffect(() => { if (may && who?.kind === "owner") getTenants().then((r) => setOrgs(r.orgs)).catch(() => undefined); }, [may, who]);
+    setLoading(true);
+    const t = setTimeout(() => { getAuditRecords(JSON.parse(key) as AuditFilter, null, org).then((d) => { if (live) { setPage(d); setErr(null); setLoading(false); } }).catch((e: unknown) => { if (live) { setErr(errOf(e)); setLoading(false); } }); }, 250); // typing a run id asks once it rests
+    return () => { live = false; clearTimeout(t); };
+  }, [may, org, key, n]);
+  const more = useCallback((): void => {
+    const from = page?.next_cursor ?? null;
+    setLoading(true);
+    getAuditRecords(filter, from, org).then((x) => setPage((had) => (had && had.next_cursor === from ? { ...x, facets: had.facets, records: [...had.records, ...x.records] } : had))).catch((e: unknown) => setErr(errOf(e))).finally(() => setLoading(false));
+  }, [page, key, org]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { run } = useDo();
   if (!may) return <NotAdmin who={who} />;
-  const reload = (): void => setAgain((n) => n + 1);
-  const orgName = org ?? who?.org ?? "<org>";
-  const sentence = (u: string): string => (company ? "They come in through the company sign-in, with this name." : `Without a company sign-in, make them a token on the Hub's machine: loki control tenancy token create ${u || "<name>"} --org ${orgName} --user ${u || "<name>"}`);
-  const invited = async (): Promise<string> => { const u = user.trim(); await setRole(org, u, role, true); setUser(""); setGone(null); reload(); return `${u} is ${role} now. ${sentence(u)}`; };
+  const openRec: AuditRecord | null = open && page ? (page.records.find((r, i) => auditKey(r, i) === open) ?? null) : null;
   return (
-    <div className="card">
-      <h2>People and limits</h2>
-      <p className="plain">Who is in this organisation, what each person may spend in a month, and the leave they gave to goals. Spent is counted from the runs of this month.</p>
-      {who?.kind === "owner" && orgs.length > 1 ? (
-        <div className="filter"><label>Organisation <select value={org ?? orgs.find((o) => o.owner)?.id ?? ""} onChange={(e) => setQuery({ org: orgs.find((o) => o.id === e.target.value)?.owner ? null : e.target.value })} aria-label="Organisation">{orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label></div>
+    <>
+      <PageHead title="Audit log" facts={<span>Who did what, to what, and from where.</span>} />
+      {err && !page ? <Refused what="the audit list" err={err} retry={() => setN((x) => x + 1)} />
+        : page === null ? <Loading what="Reading the audit list" rows={5} />
+        : <Audit page={page} loading={loading} filter={filter} onFilter={(f) => setQuery({ ...f, org, open: null })} onMore={more} openId={open}
+            onOpen={(r) => setQuery({ ...(filter as Record<string, string>), org, open: auditKey(r, page.records.indexOf(r)) })}
+            onExport={async (f) => { await run(async () => { await downloadAudit(f, filter, org); return "Saved to your downloads."; }); }} />}
+      {openRec ? (
+        <SidePanel title={openRec.action ?? "A record"} onClose={() => setQuery({ ...(filter as Record<string, string>), org, open: null })} label="The open record">
+          <FactList items={[["When", <Time key="t" at={openRec.ts} />], ["Who", openRec.actor ?? "Not recorded"], ["Did what", openRec.action ?? ""], ["To what", openRec.target ?? ""], ["Result", openRec.result ?? ""], ["Detail", openRec.detail ?? ""], ["Repository", openRec.repo ?? ""], ["Issue", openRec.issue ?? ""], ["Started from", openRec.started_by ?? ""], ["Session", openRec.session ?? ""], ["Set off by", openRec.trigger ?? ""], ["Signed in with", openRec.login_kind ?? ""], ["Runner", openRec.runner ?? ""], ["Provider", openRec.provider ?? ""], ["Model", openRec.model ?? ""], ["Loki", openRec.loki_version ?? ""], ["Pull request", openRec.pr_url ?? ""], ["Cost in dollars", openRec.cost_usd === null ? "" : String(openRec.cost_usd)]]} rail />
+        </SidePanel>
       ) : null}
-      <form className="blk" onSubmit={(e) => { e.preventDefault(); if (user.trim() && !invite.busy) void invite.act(invited); }}>
-        <h3>Invite</h3>
-        <div className="fields" style={{ maxWidth: 560 }}>
-          <label>Name or email<input value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" /></label>
-          <label>Role<select value={role} onChange={(e) => setRoleOf(e.target.value)}>{ROLES.map(([r]) => <option key={r} value={r}>{r}</option>)}</select></label>
-        </div>
-        <div className="btns"><button type="submit" className="btn pri" disabled={invite.busy || !user.trim()}>Invite</button></div>
-        <Said said={invite.said} />
-        <p className="note">{sentence(user.trim())}</p>
-      </form>
-      {gone ? <p ref={goneAt} tabIndex={-1} className="msg" role="status">{gone} is not in this organisation any more.</p> : null}
-      {err ? <PeopleOff err={err} />
-        : members === null || caps === null || grants === null ? <Loading what="Reading people, caps and leave" rows={3} />
-        : <PeopleView members={members} caps={caps} grants={grants} q={q} setQ={setQ} page={page} setPage={setPage} acts={{
-            onRole: async (u, to) => { await setRole(org, u, to); setGone(null); reload(); },
-            onRemove: async (u) => { await removeMember(org, u); setGone(members.find((m) => m.user_id === u)?.name ?? u); reload(); },
-            onCap: async (u, usd) => { await sendJson("PUT", `/v1/org/caps${qs}`, { scope: "person", subject: u, usd }); reload(); },
-            onTakeBack: async (id) => { await takeBackGrant(id); reload(); },
-          }} />}
-    </div>
-  );
-}
-
-// ---- Access and audit (Settings) ----
-const PARTS: readonly [AccessTab, string, string][] = [
-  ["endpoints", "Places Loki may reach", "The model addresses this organisation's code may be sent to."],
-  ["retention", "How long records are kept", "How long runs and audit records stay on this Hub."],
-  ["tenants", "Organisations", "The organisations on this Hub and the repositories each holds."],
-  ["tokens", "Keys for programs", "Tokens made for programs and people, never shown again."],
-  ["audit", "Who did what", "Every change made here, with the person who made it."],
-];
-/** The five parts as folds; a fold reads its page only when opened. ?open=endpoints|retention|tenants|tokens|audit opens one from an address. */
-export function Access({ who }: { who: WhoAmI | null }) {
-  const route = useRoute(), asked = route.query?.["open"] ?? route.org; // #org/<part>, the older address, opens the same part
-  const [open, setOpen] = useState<string | null>(asked ?? null);
-  useEffect(() => { if (asked) setOpen(asked); }, [asked]);
-  if (!mayAdminister(who)) return <NotAdmin who={who} />;
-  return (
-    <div>
-      <p className="plain">{whoText(who)}</p>
-      {PARTS.map(([k, title, say]) => (
-        <details key={k} className="card" open={open === k} onToggle={(e) => { const on = (e.currentTarget as HTMLDetailsElement).open; setOpen((o) => (on ? k : o === k ? null : o)); }}>
-          <summary><b>{title}</b></summary>
-          <p className="note">{say}</p>
-          {open === k ? <OrgPage tab={k} who={who} embedded /> : null}
-        </details>
-      ))}
-    </div>
+      {err && page ? <Note tone="bad" icon="alert">{err.message}</Note> : null}
+    </>
   );
 }

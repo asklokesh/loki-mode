@@ -1,0 +1,64 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      lodash:
+        specifier: ^4.17.21
+        version: 4.17.21
+      react-dom:
+        specifier: ^18.0.0
+        version: 18.2.0(react@18.2.0)
+    devDependencies:
+      mocha:
+        specifier: ^10.0.0
+        version: 10.2.0
+
+packages:
+
+  '@babel/code-frame@7.0.0':
+    resolution: {integrity: sha512-x}
+
+  lodash@4.17.21:
+    resolution: {integrity: sha512-x}
+
+  mocha@10.2.0:
+    resolution: {integrity: sha512-x}
+    engines: {node: '>= 14.0.0'}
+    hasBin: true
+
+  react-dom@18.2.0:
+    resolution: {integrity: sha512-x}
+    peerDependencies:
+      react: ^18.2.0
+
+  react@18.2.0:
+    resolution: {integrity: sha512-x}
+    engines: {node: '>=0.10.0'}
+
+  somedep@https://codeload.github.com/x/y/tar.gz/abc:
+    resolution: {tarball: https://codeload.github.com/x/y/tar.gz/abc}
+    version: 1.0.0
+
+snapshots:
+
+  '@babel/code-frame@7.0.0': {}
+
+  lodash@4.17.21: {}
+
+  mocha@10.2.0:
+    dependencies:
+      '@babel/code-frame': 7.0.0
+
+  react-dom@18.2.0(react@18.2.0):
+    dependencies:
+      react: 18.2.0
+
+  react@18.2.0: {}
+
+  somedep@https://codeload.github.com/x/y/tar.gz/abc: {}

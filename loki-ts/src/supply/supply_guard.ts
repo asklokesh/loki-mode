@@ -1,7 +1,7 @@
 // T10 (redesign): supply-chain guard v2. The model DECLARES the new third-party registry dependencies it added
 // (.loki/supply-declared.json in the repo, bounded reader); the harness PROVES each one with the ecosystem's own resolver under the
 // user's config (npm view, pip index versions, cargo search, go list). The harness never parses manifest or
-// lockfile formats (FC-36). Only a declared registry dep that does not resolve is FAILED; everything the
+// lockfile formats (FC-36); the one exception is supply/lock_read.ts, which reads the packages out of a lockfile for the known-holes proof (hole_proof.ts). Only a declared registry dep that does not resolve is FAILED; everything the
 // tooling cannot answer is NOT PROVEN. The last part holds the agent itself to the version and checksum its adapter was tested with.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,11 +10,12 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { agentChecksums, agentPins } from "../util/claude_model.ts";
 import { run } from "../util/shell.ts";
+import { holeProof, type HoleProofBlock, type HoleProofAsk } from "./hole_proof.ts";
 
 export type SupplyStatus = "ok" | "nonexistent" | "too_new" | "allowlisted" | "unreachable" | "unsupported" | "capped";
 export interface SupplyEntry { ecosystem: string; name: string; version_spec: string; registry: string; status: SupplyStatus; age_days?: number }
-export interface SupplyBlock { guard: "v2"; warn_age_days: number; fail_age_days: number | null; declared: number; entries: SupplyEntry[] }
-export interface SupplyResult { block: SupplyBlock | null; notProven: string[]; blocked: boolean }
+export interface SupplyBlock { guard: "v2"; warn_age_days: number; fail_age_days: number | null; declared: number; entries: SupplyEntry[]; holes?: HoleProofBlock }
+export interface SupplyResult { block: SupplyBlock | null; notProven: string[]; blocked: boolean; lowers?: "NOT_PROVEN" | "FAILED" }
 export interface DeclaredDep { ecosystem: string; name: string; version_spec: string; registry: string }
 export type Resolution = { status: "exists"; firstPublish?: number } | { status: "missing" } | { status: "unproven" };
 export type Resolver = (dep: DeclaredDep, cwd: string, env: NodeJS.ProcessEnv) => Promise<Resolution>;
@@ -27,7 +28,7 @@ const MANIFESTS = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\
 /** A positive LOKI_SUPPLY_MIN_AGE_DAYS makes a younger package a hard fail; otherwise age only warns. */
 export function failAgeDays(env: NodeJS.ProcessEnv): number | null { const n = Number(env["LOKI_SUPPLY_MIN_AGE_DAYS"]); return Number.isFinite(n) && n > 0 ? n : null; }
 /** Only a nonexistent declared dependency (or an opted-in age fail) changes the verdict; VERIFIED becomes FAILED, nothing else moves. */
-export function supplyVerdict<V extends string>(verdict: V, r: SupplyResult): V { return r.blocked && verdict === "VERIFIED" ? ("FAILED" as V) : verdict; }
+export function supplyVerdict<V extends string>(verdict: V, r: SupplyResult): V { return verdict !== "VERIFIED" ? verdict : r.blocked || r.lowers === "FAILED" ? ("FAILED" as V) : r.lowers === "NOT_PROVEN" ? ("NOT_PROVEN" as V) : verdict; } // lowers comes from the known-holes proof (hole_proof.ts) and only ever lowers VERIFIED
 export function isManifestPath(path: string): boolean { return MANIFESTS.test(basename(path)); }
 
 const ECO: Record<string, string> = { npm: "npm", node: "npm", pypi: "pypi", pip: "pypi", python: "pypi", cargo: "cargo", crates: "cargo", go: "go", golang: "go" };
@@ -100,8 +101,8 @@ export const defaultResolver: Resolver = async (dep, cwd) => {
   } catch { return { status: "unproven" }; } // tool absent or timed out
 };
 
-const PUBLIC_HOSTS = new Set(["registry.npmjs.org", "registry.npmjs.com", "registry.yarnpkg.com", "npmjs.com", "npmjs.org", "pypi.org", "pypi.python.org", "files.pythonhosted.org", "crates.io", "index.crates.io", "static.crates.io", "proxy.golang.org", "golang.org", "pkg.go.dev"]);
-const hostOf = (u: string): string => u.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, "").split(/[/?#\s]/)[0]!.replace(/^[^@]*@/, "").replace(/:\d+$/, "");
+export const PUBLIC_HOSTS = new Set(["registry.npmjs.org", "registry.npmjs.com", "registry.yarnpkg.com", "npmjs.com", "npmjs.org", "pypi.org", "pypi.python.org", "files.pythonhosted.org", "crates.io", "index.crates.io", "static.crates.io", "proxy.golang.org", "golang.org", "pkg.go.dev"]);
+export const hostOf = (u: string): string => u.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, "").split(/[/?#\s]/)[0]!.replace(/^[^@]*@/, "").replace(/:\d+$/, "");
 const privateUrl = (u: string): boolean => /[a-z0-9]/i.test(u) && !PUBLIC_HOSTS.has(hostOf(u));
 const readSmall = (p: string): string => { try { return statSync(p).size <= MAX_FILE_BYTES ? readFileSync(p, "utf8") : ""; } catch { return ""; } };
 
@@ -133,23 +134,33 @@ const privateUrlList = (v: string[]): boolean => v.some((x) => x.split(/\s+/).so
 /** Go module path matched by GOPRIVATE / GONOPROXY (comma-separated globs on path prefixes). */
 export function goPrivate(d: DeclaredDep, env: NodeJS.ProcessEnv): boolean {
   if (d.ecosystem !== "go") return false;
-  const pats = `${env["GOPRIVATE"] ?? ""},${env["GONOPROXY"] ?? ""}`.split(",").map((x) => x.trim()).filter(Boolean);
+  const pats = `${env["GOPRIVATE"] ?? ""},${env["GONOPROXY"] ?? ""}`.split(",").map((x) => x.trim().replace(/\/+$/, "")).filter(Boolean); // the go tool ignores a trailing slash too
   const parts = d.name.split("/");
   return pats.some((pat) => { const n = pat.split("/").length; const re = new RegExp(`^${pat.split("/").map((seg) => seg.replace(/[.+^${}()|\\[\]]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")).join("/")}$`); return re.test(parts.slice(0, n).join("/")); });
 }
 
-async function readGoEnv(cwd: string): Promise<Record<string, string>> {
+/** The go tool's own settings, `go env -w` values included. With no go tool here, the file those values are kept in, under the environment. */
+export async function readGoEnv(cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<Record<string, string>> {
   try {
-    const r = await run(["go", "env", "-json", "GOPRIVATE", "GONOPROXY", "GOPROXY"], { cwd, timeoutMs: 10000 });
+    const clean = Object.fromEntries(Object.entries(env).filter((kv): kv is [string, string] => typeof kv[1] === "string"));
+    const r = await run(["go", "env", "-json", "GOPRIVATE", "GONOPROXY", "GOPROXY"], { cwd, timeoutMs: 10000, env: clean });
     const j = JSON.parse(r.stdout) as Record<string, unknown>;
     return Object.fromEntries(Object.entries(j).map(([k, v]) => [k, String(v)]));
-  } catch { return {}; }
+  } catch {
+    const home = env["HOME"] ?? "", out: Record<string, string> = {};
+    const kept = [env["GOENV"] ?? "", env["XDG_CONFIG_HOME"] ? join(env["XDG_CONFIG_HOME"], "go", "env") : "", ...(home ? [join(home, ".config", "go", "env"), join(home, "Library", "Application Support", "go", "env")] : [])];
+    for (const l of kept.filter(Boolean).map(readSmall).join("\n").split("\n")) { const m = /^(GOPRIVATE|GONOPROXY|GOPROXY)=(.*)$/.exec(l.trim()); if (m) out[m[1]!] ??= m[2]!; }
+    for (const k of ["GOPRIVATE", "GONOPROXY", "GOPROXY"]) if (env[k]) out[k] = env[k]!;
+    return out;
+  }
 }
 
 let injected: Resolver | null = null;
 
-export async function supplyGuard(repoDir: string, changedFiles: string[], declared: { deps: DeclaredDep[]; problem: string | null }, env: NodeJS.ProcessEnv, opts: { resolver?: Resolver; now?: number; goEnv?: Record<string, string> } = {}): Promise<SupplyResult> {
-  const none: SupplyResult = { block: null, notProven: [], blocked: false };
+export async function supplyGuard(repoDir: string, changedFiles: string[], declared: { deps: DeclaredDep[]; problem: string | null }, env: NodeJS.ProcessEnv, opts: { resolver?: Resolver; now?: number; goEnv?: Record<string, string>; holes?: Omit<HoleProofAsk, "repoDir" | "changed" | "env"> } = {}): Promise<SupplyResult> {
+  const holes = opts.holes ? await holeProof({ ...opts.holes, repoDir, changed: changedFiles, env }).catch(() => null) : null; // known holes: the proof that a fix worked and that nothing came with it
+  const held = holes && holes.lowers !== "none" ? { lowers: holes.lowers } : {}, holeNote = holes && holes.lowers !== "none" ? [`known holes ${holes.lowers === "FAILED" ? "FAILED" : "NOT PROVEN"}: ${holes.why}`] : [];
+  const none: SupplyResult = holes ? { block: { guard: "v2", warn_age_days: MIN_AGE_DAYS, fail_age_days: failAgeDays(env), declared: 0, entries: [], holes }, notProven: holeNote, blocked: false, ...held } : { block: null, notProven: [], blocked: false };
   const touched = changedFiles.filter(isManifestPath);
   if (touched.length === 0) return none; // the diff adds or changes no dependency file
   const resolver = opts.resolver ?? injected ?? defaultResolver, now = opts.now ?? Date.now(), failAge = failAgeDays(env);
@@ -159,7 +170,7 @@ export async function supplyGuard(repoDir: string, changedFiles: string[], decla
   if (declared.problem) notProven.push(`supply guard NOT PROVEN: ${declared.problem}`);
   if (declared.deps.length === 0) {
     if (!declared.problem) notProven.push(`supply guard WARNING: dependencies changed (${[...new Set(touched)].slice(0, 5).join(", ")}) but none declared; not checked`);
-    return { block: { guard: "v2", warn_age_days: MIN_AGE_DAYS, fail_age_days: failAge, declared: 0, entries: [] }, notProven, blocked: false };
+    return { block: { guard: "v2", warn_age_days: MIN_AGE_DAYS, fail_age_days: failAge, declared: 0, entries: [], ...(holes ? { holes } : {}) }, notProven: [...notProven, ...holeNote], blocked: false, ...held };
   }
   const allow = readAllowlist(repoDir), cache = new Map<string, Promise<Resolution>>();
   let checked = 0;
@@ -190,7 +201,7 @@ export async function supplyGuard(repoDir: string, changedFiles: string[], decla
     else if (e.status === "unsupported") notProven.push(`supply guard: not checked (ecosystem unsupported in v1): ${id}`);
     else if (e.status === "allowlisted") notProven.push(`supply guard: allowlisted, not checked: ${id}`);
   }
-  return { block: { guard: "v2", warn_age_days: MIN_AGE_DAYS, fail_age_days: failAge, declared: declared.deps.length, entries }, notProven, blocked };
+  return { block: { guard: "v2", warn_age_days: MIN_AGE_DAYS, fail_age_days: failAge, declared: declared.deps.length, entries, ...(holes ? { holes } : {}) }, notProven: [...notProven, ...holeNote], blocked, ...held };
 }
 
 // ---- the agent itself (#945) -------------------------------------------------------------------------------------------------

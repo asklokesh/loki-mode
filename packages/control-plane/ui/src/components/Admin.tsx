@@ -1,30 +1,27 @@
-// What an admin does in an organisation (#1003): a person's role and removal, the endpoints code may go to, how long records are kept, the organisations of this
-// Hub, and the audit records. New file: Org.tsx holds the frame, the tabs and the loading; these are the pages inside it, each pure in its props. Every
-// change goes to the route the command line's own changes are recorded beside, so both leave the same audit row; the server refuses whoever may not.
-import { useEffect, useRef, useState } from "react";
-import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Member, Retention, Tenant } from "../api";
-import { useAct } from "../lib/data";
-import { ago, day, pageOf } from "../lib/model";
-import { FilterBar, sinceOptions, type FilterSpec } from "./FilterBar";
-import { Said } from "./Shell";
+// The sections of Settings, Access and of the Audit log, each pure in its props: who may do what, the endpoints code may go to, how long records are kept,
+// the organisations of this Hub, the keys for programs and the audit records. Org.tsx loads them. Every change goes to the route the command line's own
+// changes are recorded beside, so both leave the same audit row; the server refuses whoever may not. useDo is the one way a button here says what came of it.
+import { useState } from "react";
+import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Retention, Tenant, TokenRow } from "../api";
+import { pulse } from "../lib/pulse";
+import { ago, day, ORG_CLI, tokenState } from "../lib/model";
+import { Button, TextField, toast } from "./Controls";
+import { DataTable, FilterBar, type Column } from "./Table";
+import { Empty, Note, Tag, Time } from "./Status";
 import { ownerName } from "./VerifySetup";
+import { Icon } from "./Icon";
 
 type Act = () => Promise<string>;
-const s = (n: number): string => (n === 1 ? "" : "s");
-export const PAGE_ROWS = 50;
-
-/** Pages of a list the server sends whole. */
-export function Pager({ at, pages, total, go }: { at: number; pages: number; total: number; go: (n: number) => void }) {
-  if (pages <= 1) return null;
-  return (
-    <div className="acts" style={{ justifyContent: "space-between", alignItems: "center" }}>
-      <small className="hint">{at * PAGE_ROWS + 1} to {Math.min(total, at * PAGE_ROWS + PAGE_ROWS)} of {total}</small>
-      <span style={{ display: "flex", gap: 8 }}><button className="btn" disabled={at === 0} onClick={() => go(at - 1)}>Previous</button><button className="btn" disabled={at >= pages - 1} onClick={() => go(at + 1)}>Next</button></span>
-    </div>
-  );
+/** One action: busy while it runs, then a toast says what came of it (the server's own sentence when it failed). */
+export function useDo(): { busy: boolean; run: (f: Act) => Promise<boolean> } {
+  const [busy, setBusy] = useState(false);
+  const run = async (f: Act): Promise<boolean> => {
+    setBusy(true);
+    try { toast({ text: await f() }); pulse(); return true; } catch (e) { toast({ text: (e as Error).message, error: true }); return false; } finally { setBusy(false); }
+  };
+  return { busy, run };
 }
 
-// ---- people and roles: the two controls of a person's row (Org.tsx PeopleView) ----
 /** The roles an admin gives, in the order of what they may do (packages/control-plane db/people.ts GIVEN_ROLES and tenancy.ts ROLE_SCOPES). */
 export const ROLES: [role: string, may: string][] = [
   ["viewer", "Reads work and who is here."],
@@ -33,30 +30,15 @@ export const ROLES: [role: string, may: string][] = [
   ["admin", "Also uses these pages."],
 ];
 /** A role an admin gives can be changed here; an owner's is kept on the command line. */
-const given = (m: Member): boolean => ROLES.some(([r]) => r === m.role);
-export function RoleChoice({ m, onRole }: { m: Member; onRole: (user: string, role: string) => Promise<void> }) {
-  const { busy, said, act } = useAct();
-  if (!given(m)) return <>{m.role}</>;
-  return <>
-    <select className="inp" style={{ margin: 0, padding: "6px 12px", width: "auto" }} aria-label={`Role of ${m.user_id}`} value={m.role} disabled={busy} onChange={(e) => { const role = e.target.value; void act(async () => { await onRole(m.user_id, role); return `Now ${role}.`; }); }}>
-      {ROLES.map(([r]) => <option key={r} value={r}>{r}</option>)}
-    </select>
-    <Said said={said} />
-  </>;
-}
-export function RemovePerson({ m, onRemove }: { m: Member; onRemove: (user: string) => Promise<void> }) {
-  const [sure, setSure] = useState(false), at = useRef<HTMLButtonElement>(null), moved = useRef(false);
-  const { busy, said, act } = useAct();
-  useEffect(() => { if (moved.current) at.current?.focus(); }, [sure]); // the button that was pressed is gone, so the focus goes to the one that took its place
-  const ask = (on: boolean): void => { moved.current = true; setSure(on); };
-  if (!given(m)) return <span className="sub">kept on the command line</span>;
-  return <>
-    {sure ? <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-      <button type="button" className="btn bad" ref={at} disabled={busy} onClick={() => void act(async () => { await onRemove(m.user_id); return "Removed."; })}>Remove {m.name ?? m.user_id}</button>
-      <button type="button" className="btn" disabled={busy} onClick={() => ask(false)}>Keep</button></span>
-      : <button type="button" className="btn ghost" ref={at} aria-label={`Remove ${m.user_id}`} onClick={() => ask(true)}>Remove</button>}
-    <Said said={said} />
-  </>;
+export const givenRole = (role: string): boolean => ROLES.some(([r]) => r === role);
+export const roleOptions = ROLES.map(([r, may]) => ({ value: r, label: `${r[0]!.toUpperCase()}${r.slice(1)}: ${may}` }));
+
+export function RolesTable() {
+  const cols: Column<[string, string]>[] = [
+    { key: "role", label: "Role", w: 140, cell: (r) => <b className="lk-name">{r[0]}</b> },
+    { key: "may", label: "What it may do", cell: (r) => r[1] },
+  ];
+  return <DataTable label="What each role may do" columns={cols} rows={[["owner", "Everything, including these pages and the command line."], ...ROLES]} rowId={(r) => r[0]} flush />;
 }
 
 // ---- allowed endpoints ----
@@ -64,30 +46,24 @@ export function RemovePerson({ m, onRemove }: { m: Member; onRemove: (user: stri
 const hostText = (t: string): string => /^https?:\/\/([^/?#\s]+)[^\s]*$/i.exec(t.trim())?.[1] ?? t.trim();
 export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEndpoint[]; onSet: (host: string, allowed: boolean) => Promise<void> }) {
   const [host, setHost] = useState("");
-  const { busy, said, act } = useAct();
-  const add: Act = async () => {
-    await onSet(hostText(host), true);
-    setHost("");
-    return "Saved. Runs that start from now on are held to this list.";
-  };
-  const drop = (h: string): Act => async () => {
-    await onSet(h, false);
-    return endpoints.length === 1 ? "Saved. With an empty list, code may go to any endpoint." : "Saved.";
-  };
-  return <>
-    <p className="plain">{endpoints.length ? "A run starts only when its model is behind one of these. Any other is stopped before it sends any code." : "No list is set, so a run may send code to whichever model it was given. Add an endpoint, and only listed ones are used from then on."}</p>
-    {endpoints.length ? (
-      <div className="tw" style={{ marginTop: 10 }}><table><thead><tr><th>Endpoint</th><th>Added by</th><th>When</th><th>Change</th></tr></thead>
-        <tbody>{endpoints.map((e) => <tr key={e.host}><td className="mono">{e.host}</td><td>{e.set_by}</td><td>{day(e.set_at)}</td><td><button type="button" className="btn ghost" disabled={busy} aria-label={`Remove ${e.host}`} onClick={() => void act(drop(e.host))}>Remove</button></td></tr>)}</tbody></table></div>
-    ) : null}
-    <form onSubmit={(e) => { e.preventDefault(); if (host.trim() && !busy) void act(add); }}>
-      <label className="f">Endpoint<input className="inp" style={{ maxWidth: 420 }} value={host} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setHost(e.target.value)} placeholder="api.example.com" aria-describedby="endpoint-help" /></label>
-      <p className="note" id="endpoint-help">The host only, with no https and no path. A star stands for every host under a name: *.example.com.</p>
-      <div className="btns"><button type="submit" className="btn pri" disabled={busy || !host.trim()}>Allow it</button></div>
-    </form>
-    <Said said={said} />
-    <p className="note">A run asks this Hub for the list when it starts, and every session and model call of that run is held to it. When this Hub does not answer, the last list it gave holds.</p>
-  </>;
+  const { busy, run } = useDo();
+  const cols: Column<AllowedEndpoint>[] = [
+    { key: "host", label: "Address", cell: (e) => <code>{e.host}</code> },
+    { key: "by", label: "Added by", from: 1280, cell: (e) => e.set_by },
+    { key: "at", label: "When", from: 1280, w: 110, cell: (e) => <Time at={e.set_at} /> },
+    { key: "do", label: "", w: 96, num: true, cell: (e) => <Button small kind="plain" disabled={busy} aria-label={`Remove ${e.host}`} onClick={() => void run(async () => { await onSet(e.host, false); return endpoints.length === 1 ? "Saved. With an empty list, code may go to any endpoint." : "Saved."; })}>Remove</Button> },
+  ];
+  return (
+    <section className="lk-sect" aria-label="Places Loki may reach">
+      <h2>Places Loki may reach</h2>
+      <p className="lk-f2">{endpoints.length ? "A run starts only when its model is behind one of these. Any other is stopped before it sends any code." : "No list is set, so a run may send code to whichever model it was given. Add an address, and only listed ones are used from then on."}</p>
+      <DataTable label="Allowed endpoints" columns={cols} rows={[...endpoints]} rowId={(e) => e.host} flush empty={<Empty icon="lock" title="No list is set">Code may go to any model address until you add one.</Empty>} />
+      <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (host.trim() && !busy) void run(async () => { await onSet(hostText(host), true); setHost(""); return "Saved. Runs that start from now on are held to this list."; }); }}>
+        <TextField label="Address" value={host} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setHost(e.target.value)} placeholder="api.example.com" help="The host only, with no https and no path. A star stands for every host under a name: *.example.com." width="m" />
+        <Button type="submit" disabled={busy || !host.trim()}>Allow it</Button>
+      </form>
+    </section>
+  );
 }
 
 // ---- retention ----
@@ -101,111 +77,121 @@ export function RetentionForm({ retention, onSet }: { retention: Retention; onSe
   const start = Object.fromEntries(KEPT.map(([k]) => [k, retention[k] === null ? "" : String(retention[k])])) as Record<keyof Retention, string>;
   const [days, setDays] = useState(start);
   const [sure, setSure] = useState(false);
-  const { busy, said, act } = useAct();
+  const { busy, run } = useDo();
   const changed = KEPT.map(([k]) => k).filter((k) => days[k].trim() !== start[k]);
   const wrong = changed.filter((k) => days[k].trim() !== "" && !/^[1-9]\d{0,4}$/.test(days[k].trim()));
   const shorter = changed.some((k) => days[k].trim() !== "" && (retention[k] === null || Number(days[k]) < retention[k]!));
-  const save: Act = async () => {
-    await onSet(Object.fromEntries(changed.map((k) => [k, days[k].trim() === "" ? null : Number(days[k])])));
-    return "Saved.";
-  };
+  const save: Act = async () => { await onSet(Object.fromEntries(changed.map((k) => [k, days[k].trim() === "" ? null : Number(days[k])]))); return "Saved."; };
   return (
-    <form onSubmit={(e) => { e.preventDefault(); if (!changed.length || wrong.length || busy) return; if (shorter && !sure) setSure(true); else { setSure(false); void act(save); } }}>
-      <p className="plain">How many days each kind of record is kept. Leave one empty and it is kept.</p>
-      <div className="tw" style={{ marginTop: 10 }}><table><thead><tr><th>Record</th><th>Days</th></tr></thead>
-        <tbody>{KEPT.map(([k, name, what]) => (
-          <tr key={k}><td>{name}<div className="sub">{what}</div></td>
-            <td><input className="inp" style={{ width: 130, margin: 0, padding: "8px 14px" }} inputMode="numeric" aria-label={`Days to keep: ${name}`} aria-invalid={wrong.includes(k) || undefined} value={days[k]} placeholder="Kept" onChange={(e) => { setSure(false); setDays({ ...days, [k]: e.target.value }); }} /></td></tr>
-        ))}</tbody></table></div>
-      {wrong.length ? <p className="msg bad" role="status">Write a whole number of days, such as 90, or leave it empty.</p> : null}
-      {sure ? <p className="note warn" role="alert">Records that are older than this are removed within the hour, and nobody can bring them back.</p> : null}
-      <div className="btns"><button type="submit" className={`btn ${sure ? "bad" : "pri"}`} disabled={busy || !changed.length || wrong.length > 0}>{sure ? "Remove the older records" : "Save"}</button>{sure ? <button type="button" className="btn" onClick={() => { setSure(false); setDays(start); }}>Leave it as it was</button> : null}</div>
-      <Said said={said} />
-    </form>
+    <section className="lk-sect" aria-label="How long records are kept">
+      <h2>How long records are kept</h2>
+      <p className="lk-f2">How many days each kind of record is kept. Leave one empty and it is kept.</p>
+      <form onSubmit={(e) => { e.preventDefault(); if (!changed.length || wrong.length || busy) return; if (shorter && !sure) setSure(true); else { setSure(false); void run(save); } }}>
+        {KEPT.map(([k, name, what]) => (
+          <TextField key={k} label={name} width="s" inputMode="numeric" help={what} placeholder="Kept" value={days[k]} error={wrong.includes(k) ? "Write a whole number of days, such as 90, or leave it empty." : undefined} onChange={(e) => { setSure(false); setDays({ ...days, [k]: e.target.value }); }} />
+        ))}
+        {sure ? <Note tone="warn" icon="alert">Records that are older than this are removed within the hour, and nobody can bring them back.</Note> : null}
+        <div className="lk-acts">
+          <Button type="submit" kind={sure ? "harm" : "main"} disabled={busy || !changed.length || wrong.length > 0}>{sure ? "Remove the older records" : "Save"}</Button>
+          {sure ? <Button onClick={() => { setSure(false); setDays(start); }}>Leave it as it was</Button> : null}
+        </div>
+      </form>
+    </section>
   );
 }
 
 // ---- organisations ----
-function TenantRow({ t, onRepo }: { t: Tenant; onRepo: ((id: string, repo: string) => Promise<void>) | null }) {
-  const [repo, setRepo] = useState("");
-  const { busy, said, act } = useAct();
-  const add: Act = async () => {
-    await onRepo!(t.id, ownerName(repo) ?? repo.trim());
-    setRepo("");
-    return "Added. Its work belongs to this organisation now.";
-  };
-  return (
-    <tr>
-      <td>{t.name}{t.name === t.id ? null : <div className="sub mono">{t.id}</div>}{t.owner ? <div className="sub">Yours: it holds every record no other organisation does.</div> : null}</td>
-      <td className="num">{t.people}</td>
-      <td>{t.repos.length ? t.repos.slice(0, 20).join(", ") : t.owner ? "every repository no other one has" : "none yet"}{t.repos.length > 20 ? ` and ${t.repos.length - 20} more` : ""}
-        {onRepo && !t.owner ? <form style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }} onSubmit={(e) => { e.preventDefault(); if (repo.trim() && !busy) void act(add); }}>
-          <input className="inp" style={{ margin: 0, padding: "8px 14px", width: 200 }} aria-label={`Add a repository to ${t.name}`} placeholder="owner/name" autoCapitalize="none" spellCheck={false} value={repo} onChange={(e) => setRepo(e.target.value)} />
-          <button type="submit" className="btn" disabled={busy || !repo.trim()}>Add</button></form> : null}
-        <Said said={said} /></td>
-    </tr>
-  );
-}
 /** onAdd and onRepo are null for an admin, who sees their own organisation; only the Hub's owner makes one. */
 export function Tenants({ tenants, onAdd, onRepo }: { tenants: readonly Tenant[]; onAdd: ((id: string, name: string) => Promise<void>) | null; onRepo: ((id: string, repo: string) => Promise<void>) | null }) {
   const [name, setName] = useState("");
-  const { busy, said, act } = useAct();
+  const [repos, setRepos] = useState<Record<string, string>>({});
+  const { busy, run } = useDo();
   const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
-  const add: Act = async () => {
-    await onAdd!(id, name.trim());
-    setName("");
-    return `${name.trim()} is there now. Add its repositories, then its people.`;
-  };
-  return <>
-    <p className="plain">Each organisation sees its own work, people and records, and nothing of another's. A repository belongs to one of them.</p>
-    <div className="tw" style={{ marginTop: 10 }}><table><thead><tr><th>Organisation</th><th className="num">People</th><th>Repositories</th></tr></thead><tbody>{tenants.map((t) => <TenantRow key={t.id} t={t} onRepo={onRepo} />)}</tbody></table></div>
-    {onAdd ? (
-      <form className="blk" onSubmit={(e) => { e.preventDefault(); if (id && !busy) void act(add); }}>
-        <h2>Add an organisation</h2>
-        <label className="f" style={{ marginTop: 10 }}>Name<input className="inp" style={{ maxWidth: 420 }} value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme" /></label>
-        {id && id !== name.trim() ? <p className="note">It is called {id} in addresses and commands.</p> : null}
-        <div className="btns"><button type="submit" className="btn pri" disabled={busy || !id}>Add it</button></div>
-        <Said said={said} />
-      </form>
-    ) : <p className="note">Only the owner of this Hub adds an organisation or moves a repository into one.</p>}
-  </>;
+  const cols: Column<Tenant>[] = [
+    { key: "name", label: "Organisation", w: 220, cell: (t) => <span className="lk-line"><b className="lk-name">{t.name}</b>{t.owner ? <Tag>Yours</Tag> : null}</span> },
+    { key: "people", label: "People", w: 90, num: true, cell: (t) => t.people },
+    { key: "repos", label: "Repositories", cell: (t) => <span className="lk-cut">{t.repos.length ? `${t.repos.slice(0, 6).join(", ")}${t.repos.length > 6 ? ` and ${t.repos.length - 6} more` : ""}` : t.owner ? "Every repository no other one has" : "None yet"}</span> },
+    { key: "add", label: "", w: 260, cell: (t) => (onRepo && !t.owner ? (
+      <form className="lk-line" onSubmit={(e) => { e.preventDefault(); const v = repos[t.id] ?? ""; if (v.trim() && !busy) void run(async () => { await onRepo(t.id, ownerName(v) ?? v.trim()); setRepos({ ...repos, [t.id]: "" }); return "Added. Its work belongs to this organisation now."; }); }}>
+        <input className="lk-in" aria-label={`Add a repository to ${t.name}`} placeholder="owner/name" autoCapitalize="none" spellCheck={false} value={repos[t.id] ?? ""} onChange={(e) => setRepos({ ...repos, [t.id]: e.target.value })} />
+        <Button small type="submit" disabled={busy || !(repos[t.id] ?? "").trim()}>Add</Button>
+      </form>) : null) },
+  ];
+  return (
+    <section className="lk-sect" aria-label="Organisations">
+      <h2>Organisations</h2>
+      <p className="lk-f2">Each organisation sees its own work, people and records, and nothing of another's. A repository belongs to one of them.</p>
+      <DataTable label="Organisations" columns={cols} rows={[...tenants]} rowId={(t) => t.id} flush wrap />
+      {onAdd ? (
+        <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (id && !busy) void run(async () => { await onAdd(id, name.trim()); setName(""); return `${name.trim()} is there now. Add its repositories, then its people.`; }); }}>
+          <TextField label="Add an organisation" value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme" width="m" help={id && id !== name.trim() ? `It is called ${id} in addresses and commands.` : undefined} />
+          <Button type="submit" disabled={busy || !id}>Add it</Button>
+        </form>
+      ) : <p className="lk-f2 lk-sm"><Icon id="lock" tone="f3" /> Only the owner of this Hub adds an organisation or moves a repository into one.</p>}
+    </section>
+  );
+}
+
+// ---- keys for programs ----
+const TOKEN_TONE = { active: "ok", expired: "warn", revoked: "f3" } as const;
+const TOKEN_WORD = { active: "Active", expired: "Expired", revoked: "Revoked" } as const;
+export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
+  const cols: Column<TokenRow>[] = [
+    { key: "name", label: "Name", cell: (t) => <code>{t.name}</code> },
+    { key: "for", label: "For", from: 1280, cell: (t) => t.user_id ?? "A service" },
+    { key: "role", label: "Role", from: 1280, w: 120, cell: (t) => t.role ?? "From membership" },
+    { key: "made", label: "Created", from: 1400, w: 110, cell: (t) => day(t.created_at) },
+    { key: "ends", label: "Expires", from: 1400, w: 110, cell: (t) => (t.expires_at ? day(t.expires_at) : "Never") },
+    { key: "used", label: "Last used", w: 110, cell: (t) => (t.last_used_at ? ago(t.last_used_at) : "Never") },
+    { key: "state", label: "State", w: 110, cell: (t) => { const s = tokenState(t); return <span className="lk-mark"><Icon id={s === "active" ? "check" : s === "expired" ? "clock" : "closed"} tone={TOKEN_TONE[s]} />{TOKEN_WORD[s]}</span>; } },
+  ];
+  return (
+    <section className="lk-sect" aria-label="Keys for programs">
+      <h2>Keys for programs</h2>
+      <p className="lk-f2">A key is shown once, when it is made. This Hub keeps only a hash of it. To make one, run <code>{ORG_CLI.tokens}</code> on the Hub's machine. To end one, run <code>loki control tenancy token revoke &lt;id|name&gt;</code> there. A Create button and a Revoke button join when the Hub has a route for them.</p>
+      <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush empty={<Empty icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
+    </section>
+  );
 }
 
 // ---- audit ----
-/** The filters of the audit page, from what the records hold: who, what (each action, and each group of them such as every one about runs), and since. Pure. */
-export function auditSpecs(f: AuditPage["facets"], now = Date.now()): FilterSpec[] {
-  const actions = f?.actions ?? [];
-  const groups = [...new Set(actions.filter((a) => a.includes(".")).map((a) => `${a.split(".")[0]}.`))].sort();
+const clip = (t: string | null, n = 120): string => (!t ? "" : t.length > n ? `${t.slice(0, n)}...` : t);
+/** What a record says beyond its row, each fact named; nothing for one that says no more. */
+export const moreOf = (r: AuditRecord): [string, string][] => ([["Repository", r.repo], ["Issue", r.issue], ["Started from", r.started_by], ["Session", r.session], ["Set off by", r.trigger], ["Signed in with", r.login_kind], ["Runner", r.runner], ["Provider", r.provider], ["Model", r.model], ["Loki", r.loki_version], ["Pull request", r.pr_url], ["Cost in dollars", r.cost_usd]] as [string, string | number | null][])
+  .filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) => [k, String(v)]);
+/** The three filters of the audit log, from what the records hold: who, what (each action and each group of them) and since. */
+export function auditFilters(f: AuditPage["facets"], values: AuditFilter, onFilter: (v: Record<string, string>) => void, now = Date.now()) {
+  const actions = f?.actions ?? [], groups = [...new Set(actions.filter((a) => a.includes(".")).map((a) => `${a.split(".")[0]}.`))].sort();
+  const day1 = 86_400_000, since = (n: number): string => new Date(now - n * day1).toISOString().slice(0, 10);
+  const set = (key: keyof AuditFilter) => (v: string[]): void => onFilter({ ...(values as Record<string, string>), [key]: v[0] ?? "" });
   return [
-    { key: "person", label: "Person", options: (f?.people ?? []).map((v) => ({ value: v, label: v })) },
-    { key: "action", label: "Action", options: [...groups.map((g) => ({ value: g, label: `everything about ${g.slice(0, -1).replace(/_/g, " ")}` })), ...actions.map((v) => ({ value: v, label: v }))] },
-    { key: "since", label: "Since", options: sinceOptions(now) },
+    { key: "person", label: "Person", options: (f?.people ?? []).map((v) => ({ value: v, label: v })), value: values.person ? [values.person] : [], onChange: set("person") },
+    { key: "action", label: "Did what", options: [...groups.map((g) => ({ value: g, label: `Everything about ${g.slice(0, -1).replace(/_/g, " ")}` })), ...actions.map((v) => ({ value: v, label: v }))], value: values.action ? [values.action] : [], onChange: set("action") },
+    { key: "since", label: "Since", options: [{ value: since(1), label: "Yesterday" }, { value: since(7), label: "7 days ago" }, { value: since(30), label: "30 days ago" }, { value: since(90), label: "90 days ago" }], value: values.since ? [values.since] : [], onChange: set("since") },
   ];
 }
-const clip = (t: string | null, n = 160): string => (!t ? "" : t.length > n ? `${t.slice(0, n)}...` : t);
-/** What a record says beyond its row, each fact named; nothing for one that says no more. */
-const moreOf = (r: AuditRecord): string => ([["repository", r.repo], ["issue", r.issue], ["started from", r.started_by], ["session", r.session], ["set off by", r.trigger], ["signed in with", r.login_kind], ["runner", r.runner], ["provider", r.provider], ["model", r.model], ["Loki", r.loki_version], ["pull request", r.pr_url], ["cost in dollars", r.cost_usd]] as const)
-  .filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) => `${k}: ${v}`).join("\n");
-export interface AuditProps { page: AuditPage; loading: boolean; filter: AuditFilter; onFilter: (f: Record<string, string>) => void; onMore: () => void; onExport: (format: "csv" | "jsonl") => Promise<void> }
-export function Audit({ page, loading, filter, onFilter, onMore, onExport }: AuditProps) {
-  const { busy, said, act } = useAct();
+export interface AuditProps { page: AuditPage; loading: boolean; filter: AuditFilter; onFilter: (f: Record<string, string>) => void; onMore: () => void; onExport: (format: "csv" | "jsonl") => Promise<void>; onOpen: (r: AuditRecord) => void; openId: string | null }
+export const auditKey = (r: AuditRecord, i: number): string => `${r.type}-${r.action}-${r.id}-${r.ts}-${i}`;
+export function Audit({ page, loading, filter, onFilter, onMore, onExport, onOpen, openId }: AuditProps) {
   const set = Object.values(filter).filter(Boolean).length;
-  const save = (format: "csv" | "jsonl"): void => void act(async () => { await onExport(format); return "Saved to your downloads."; });
-  return <>
-    <FilterBar specs={auditSpecs(page.facets)} values={filter as Record<string, string>} onChange={onFilter} textKey="run" textLabel="Run id" />
-    {page.records.length === 0 ? <div className="empty">{page.next_cursor ? "Nothing in the newest records matches. Older ones have not been looked through yet." : set ? "No record matches. Clear a filter to see more." : "Nothing has been recorded yet."}</div> : (
-      <div className="tw" style={{ marginTop: 10 }}><table><thead><tr><th>When</th><th>Person</th><th>Action</th><th>About</th><th>Result</th><th>Detail</th></tr></thead>
-        <tbody>{page.records.map((r, i) => { const more = moreOf(r); return (
-          <tr key={`${r.type}-${r.action}-${r.id}-${i}`}><td title={r.ts}>{ago(r.ts)}</td><td>{r.actor ?? "not recorded"}</td><td>{r.action}</td><td className="mono">{clip(r.target)}</td><td>{r.result}</td>
-            <td>{clip(r.detail)}{more ? <details><summary>Details</summary><div className="raw">{more}</div></details> : null}</td></tr>); })}</tbody></table></div>
-    )}
-    {page.next_cursor ? <button type="button" className="more" disabled={loading} onClick={onMore}>{loading ? "Loading" : "Show older records"}</button> : null}
-    <div className="blk">
-      <h2>Save them to a file</h2>
-      <p className="plain">{set ? `The file holds every record that matches the ${set} filter${s(set)} above, not only the ones on screen.` : "The file holds every record, the same rows loki audit export writes."}</p>
-      <div className="btns"><button type="button" className="btn" disabled={busy} onClick={() => save("csv")}>Save as a table</button><button type="button" className="btn" disabled={busy} onClick={() => save("jsonl")}>Save as JSON lines</button></div>
-      <Said said={said} />
-    </div>
-    <p className="note">Runs, what people and services did through the Hub, and policy decisions. Reading a page is not recorded. Nothing here can change a record.</p>
-  </>;
+  const rows = page.records.map((r, i) => ({ r, k: auditKey(r, i) }));
+  const cols: Column<{ r: AuditRecord; k: string }>[] = [
+    { key: "when", label: "When", w: 110, cell: ({ r }) => <Time at={r.ts} /> },
+    { key: "who", label: "Who", w: 170, cell: ({ r }) => r.actor ?? <span className="lk-f3">Not recorded</span> },
+    { key: "did", label: "Did what", cell: ({ r }) => r.action },
+    { key: "to", label: "To what", from: 1280, cell: ({ r }) => <code className="lk-cut">{clip(r.target)}</code> },
+    { key: "from", label: "From where", from: 1400, w: 150, cell: ({ r }) => r.runner ?? r.login_kind ?? "" },
+    { key: "result", label: "Result", from: 1400, w: 100, cell: ({ r }) => r.result },
+  ];
+  return (
+    <>
+      <FilterBar filters={auditFilters(page.facets, filter, onFilter)} search={{ value: filter.run ?? "", onChange: (v) => onFilter({ ...(filter as Record<string, string>), run: v }), placeholder: "Run id" }}
+        right={<><Button small icon="save" onClick={() => void onExport("csv")}>Save as a table</Button><Button small icon="save" onClick={() => void onExport("jsonl")}>Save as JSON lines</Button></>} />
+      <DataTable label="Audit log" columns={cols} rows={rows} rowId={(x) => x.k} openId={openId} onPeek={(x) => onOpen(x.r)} loading={loading && rows.length === 0}
+        summary={({ r }) => ({ icon: "list", title: `${r.actor ?? "Not recorded"}: ${r.action ?? ""}`, facts: `${ago(r.ts)}${r.result ? ` · ${r.result}` : ""}` })}
+        empty={<Empty icon="list" title={set ? "No record matches" : "Nothing has been recorded yet"}>{page.next_cursor ? "Nothing in the newest records matches. Older ones have not been looked through yet." : set ? "Clear a filter to see more." : "Changes made here and by the command line show up in this list."}</Empty>} />
+      {page.next_cursor ? <div className="lk-acts"><Button busy={loading} onClick={onMore}>Show older records</Button></div> : null}
+      <p className="lk-f2 lk-sm">Runs, what people and services did through the Hub, and policy decisions. Reading a page is not recorded. Nothing here can change a record.</p>
+    </>
+  );
 }

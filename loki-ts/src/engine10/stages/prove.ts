@@ -507,6 +507,9 @@ export const proofWriteLineOn = (env: NodeJS.ProcessEnv = process.env): boolean 
 /** RELEASE A: Loki counts a check as proof only when, run on the code without the change, it starts and reports a wrong result (proof_rerun.ts ownProofOf);
  *  a check that fails there only because something the change adds is missing proves nothing. The prover is told so, so its checks can count. */
 export const PROOF_WITHOUT_CHANGE_LINE = "Loki also runs your script on the code as it was before the change. A check proves the change only when it starts there, runs and reports a result the issue's line does not accept. A check that fails there only because something the change adds is missing (an import, a function, a command, a file or a route) proves nothing. So reach what is new through what already existed before the change wherever the issue allows it (an existing command, page, route or public function), and check the result the line asks for.";
+/** RUN-SPEED: Loki runs the whole script itself after the prover, so the prover's last whole run only repeats it. The script is one state machine (later checks read
+ *  what earlier requests made), so no part of it can be run alone; the saving is the last whole run. First round only. */
+export const PROOF_ONE_WHOLE_RUN_LINE = "Loki runs your whole script itself when you finish, on the change and on the code before it. Run the whole script yourself until one run has no failure of the script's own. After that run, when you change a check, do not start another whole run only to see the same result: Loki's run is that run.";
 export const PROOF_AUTHOR_CHANGE_RULE = "Change a check only when it is wrong against the issue's line or no longer reaches the product after this change; never to make it pass.";
 export const PROOF_AUTHOR_AGAIN_LEAD = "Loki ran your script again by itself. What changed since, and what it found:";
 /** The prover's brief. The first round quotes the issue exactly as the implement brief quotes it; a later round (a resume of the same session) carries what
@@ -514,13 +517,14 @@ export const PROOF_AUTHOR_AGAIN_LEAD = "Loki ran your script again by itself. Wh
 export function proofAuthorBrief(issueText: string, cardLine: string | null, knownText: string | null, firstRound: boolean, extra: string, env: NodeJS.ProcessEnv = process.env, hasAuthor = true, text = false): string {
   const w = (l: string): string => (text ? taskWording(l) : l); // RELEASE A: a text goal's prover reads "the task" in Loki's own lines; the quoted task and Loki's findings are never reworded
   if (!firstRound) return [PROOF_AUTHOR_AGAIN_LEAD, extra, w(PROOF_AUTHOR_CHANGE_RULE), w(PROOF_AUTHOR_RULES)].filter(Boolean).join("\n\n");
-  return [w(PROOF_AUTHOR_ROLE), taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(proofWriteLineOn(env) ? [PROOF_WRITE_LINE] : []), ...(repoCardOn(env) ? [SETUP_FIRST_LINE, ...(knownText?.includes(SETUP_FILE) ? [SETUP_REUSE_LINE] : [])] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, w(PROOF_WITHOUT_CHANGE_LINE), cardLine ?? "", knownText ?? "", w(PROOF_AUTHOR_RULES), extra].filter(Boolean).join("\n\n");
+  return [w(PROOF_AUTHOR_ROLE), taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, ...(proofWriteLineOn(env) ? [PROOF_WRITE_LINE] : []), ...(repoCardOn(env) ? [SETUP_FIRST_LINE, ...(knownText?.includes(SETUP_FILE) ? [SETUP_REUSE_LINE] : [])] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, w(PROOF_WITHOUT_CHANGE_LINE), w(PROOF_ONE_WHOLE_RUN_LINE), cardLine ?? "", knownText ?? "", w(PROOF_AUTHOR_RULES), extra].filter(Boolean).join("\n\n");
 }
 export interface ProofAuthorOpts {
   issue: string; cardLine: string | null; knownText: string | null; extra: string;
   scratch: SessionScratch; pathAppend?: string[]; limitS: number; signal: AbortSignal;
   hasAuthor?: boolean; // an author session exists to repair what the proof finds; false on --seal-existing, which keeps the 11.193.0 brief
   prior?: { opts: SessionRunOptions; session: SessionResult }; // a later round: one resume of this same prover session, never a new one
+  suffix?: string; // the resume's iteration suffix, "-r" unless a second resume of the same session needs its own
 }
 export interface ProofAuthorRun { iterationId: string; ran: boolean; script: boolean; restored: string[]; created: string[]; seconds: number; opts: SessionRunOptions; session: SessionResult }
 /** The paths changed since `pre`, put back: `restored` were edited or deleted (they are there again), `created` were new (they are removed). */
@@ -539,7 +543,7 @@ export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promi
   let opts: SessionRunOptions, session: SessionResult, iterationId: string, ran = true;
   if (o.prior) {
     opts = o.prior.opts;
-    const r = o.signal.aborted ? null : await resumeForProve(ctx, o.prior.opts, o.prior.session, brief, "-r");
+    const r = o.signal.aborted ? null : await resumeForProve(ctx, o.prior.opts, o.prior.session, brief, o.suffix ?? "-r");
     if (r) { iterationId = r.iterationId; session = r.reply; } else { ran = false; iterationId = o.prior.opts.iterationId; session = o.prior.session; }
   } else {
     opts = { stage: "prove", brief, tier: "development", iterationId: `${ctx.runId}-prv`, limitS: o.limitS, signal: o.signal, cwd: ctx.repoDir, ...checkerPin("proof-session", ctx.provider, ctx.model), ...(o.pathAppend?.length ? { pathAppend: o.pathAppend } : {}), sessionEnv: scratchSessionEnv(o.scratch) };

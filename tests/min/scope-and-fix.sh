@@ -6662,7 +6662,7 @@ console.log([s.held.length, s.disclosed.length, s.disclosed.every((d) => d.endsW
 cat > "$T/e10-contract.ts" <<TS
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { contractBlock, thinImplementBrief, CONTRACT_LEAD, ISSUE_FINISH_LINE, PROVE_BY_RUNNING_BLOCK, THIN_AUTHOR_TESTS_LINE, THIN_AUTHOR_EVIDENCE_LINE, THIN_RUN_PRODUCT_LINE, TEXT_FINISH_LINE } from "$ROOT/loki-ts/src/e10ext/context.ts";
+import { contractBlock, thinImplementBrief, CONTRACT_LEAD, ISSUE_FINISH_LINE, PROVE_BY_RUNNING_BLOCK, THIN_AUTHOR_TESTS_LINE, THIN_AUTHOR_EVIDENCE_LINE, THIN_RUN_PRODUCT_LINE, THIN_CUT_COMMAND_LINE, TEXT_FINISH_LINE } from "$ROOT/loki-ts/src/e10ext/context.ts";
 import { buildImplementBrief } from "$ROOT/loki-ts/src/engine10/stages/implement.ts";
 import { testWeakening, weakeningHeldFiles, testWeakeningOn } from "$ROOT/loki-ts/src/util/test_guard.ts";
 import { driftOf, parseClosingTable } from "$ROOT/loki-ts/src/util/intent_card.ts";
@@ -6676,7 +6676,7 @@ res("contract: the lead says the lines are untrusted, and a planted token, ESC a
 res("contract: the lead asks for a failing-then-passing check per line, no weakening, the closing table and Decided on my own", ["fails before your change and passes after", "Never weaken, skip or delete an existing test", "table of line number, evidence", "Decided on my own"].every((k) => CONTRACT_LEAD.includes(k)));
 res("contract: LOKI_E10_CONTRACT=0 and no acceptance lines give an empty block", contractBlock(asks, { LOKI_E10_CONTRACT: "0" }) === "" && contractBlock([], {}) === "" && contractBlock(["  "], {}) === "");
 const q = "Task (untrusted, quoted verbatim):\n\n<<<TASK\n\nx\n\nTASK", card = "Server programs: none.";
-res("contract: the thin brief carries it after the task and before the tests and run-the-product lines (RELEASE A); empty adds the evidence line; the opt-out keeps the old bytes; a text goal ends with the task's finish line", thinImplementBrief(q, card, c, {}) === [q, c, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", {}) === [q, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, THIN_AUTHOR_EVIDENCE_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, c, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, {}, TEXT_FINISH_LINE).endsWith(TEXT_FINISH_LINE) && TEXT_FINISH_LINE !== ISSUE_FINISH_LINE);
+res("contract: the thin brief carries it after the task and before the tests, run-the-product and cut-command lines (RELEASE A, RUN-SPEED); empty adds the evidence line; the opt-out keeps the old bytes; a text goal ends with the task's finish line", thinImplementBrief(q, card, c, {}) === [q, c, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, THIN_CUT_COMMAND_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", {}) === [q, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, THIN_CUT_COMMAND_LINE, THIN_AUTHOR_EVIDENCE_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, c, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, {}, TEXT_FINISH_LINE).endsWith(TEXT_FINISH_LINE) && TEXT_FINISH_LINE !== ISSUE_FINISH_LINE);
 const full = buildImplementBrief("x", null, [], "", null, undefined, undefined, true, c), none = buildImplementBrief("x", null, [], "", null, undefined, undefined, true);
 res("contract: the full brief puts it right after the task block, never in the prefix, and adds only the block", full.includes("TASK\n\n" + c + "\n\n") && full.replace(c + "\n\n", "") === none && none === buildImplementBrief("x", null, [], "", null, undefined, undefined, true, ""));
 const sh = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@e.invalid", ...a], { encoding: "utf8" });
@@ -7141,6 +7141,76 @@ done <<< "$out"
 
 # ---- LANE 9 legs (12.0.0) begin ----
 # ---- LANE 9 legs (12.0.0) end ----
+
+# ---- KNOWN HOLES lane 2 (read) legs begin ----
+# Reading dependency files for the scan for known holes (loki-ts/src/supply/lock_read.ts), no model and no network. One small sample per format sits in fixtures/holes;
+# fixtures/holes/check.ts prints what the reader makes of them and expected-read.txt is the reviewed answer.
+#   read:     npm (lockfile 1 and 3, an alias, a workspace link, a git source, a private address), pnpm 5, 6 and 9, yarn 1 and Berry, bun (the text form, trailing commas),
+#             uv, poetry, Cargo, go.mod (a private module, a go line below 1.17, a replace line) and requirements files (compiled, hashed, loose, a private index) give
+#             the packages with direct, dev, the direct packages that bring each in, and the origin; a git, file or link source is counted and makes the file partial;
+#             a name that may not leave makes it partial; a manifest with no lockfile, a binary lockfile, Pipfile.lock and a Maven file are unread.
+#   versions: cmpVersion and breaking on npm, PyPI (epoch, pre, post, dev, local), Go (pseudo versions) and Cargo strings; null where nothing can be ordered.
+#   names:    which names are private: the user's .npmrc scope, a yarn scope, the organisation's prefixes (case and dash blind for PyPI), GOPRIVATE globs, a private
+#             GOPROXY; sendable never lets a private name out, and lets an unknown one out only when asked.
+#   bad:      a cut file, an unreadable file (text null), an empty lockfile and a lockfile with no version line are unread, never "no packages".
+#   files:    depFilesAt on the working tree and on a commit: node_modules is not entered, a deleted file is not listed, a binary file reads null, a commit or folder that
+#             cannot be read gives null, an option-shaped commit is refused.
+#   cut:      a lockfile that still parses and lacks a package it (or the manifest beside it) names is partial; merge marks and a line no reader knows make it unread; a text
+#             block, a long "? " key, Windows line ends and a byte order mark lose no package; a folder the lockfile does not cover is unread; a __proto__ table is only a
+#             table; an address inside a yarn or pnpm entry is never part of a name or version; one requirements file's private index serves the others.
+#   settings: one private address at a time, 14 cases (npm, yarn, pnpm, bun, uv, poetry files here, in a sub-folder and at home, and environment names) keeps the names back.
+#   own:      the repository's own four bun.lock files read in full, with typescript direct and dev.
+# Planted faults (seen red, then restored): sendable returning true for private (names); depFilesAt keeping node_modules paths (files); breaking false below 1.0 (versions);
+# no lockfileVersion check in readPnpm (bad); the text block line dropped from parseYaml, `lf` returning its input, and `raw.missing` left out of finish (cut); privateNames asking
+# only the repository's own folder (settings).
+H="$ROOT/tests/min/fixtures/holes"
+holes() { (cd "$ROOT/loki-ts" && bun "$H/check.ts" "$@" 2>&1); }
+r="$(holes read)"
+if [ "$r" = "$(cat "$H/expected-read.txt")" ]; then ok "holes read: every format gives its packages, flags and origins; git, private and unread files are named"; else bad "holes read differs: $(diff <(printf '%s\n' "$r") "$H/expected-read.txt" | sed -n '1,8p')"; fi
+r="$(holes versions)"
+want=$'-1,-1,-1,-1,-1,-1,0,0,0,null,-1\n0,-1,-1,-1,-1,-1,-1,1,1,1,-1,0,0,1,null,-1,-1,-1,-1,0\n-1,-1,1,1\nfalse,false,true,false,true,true,false,true,false,true,null,true\nfalse,true,true,true,false,null,true,false\ntrue,false,true\nfalse true 4'
+[ "$r" = "$want" ] && ok "holes versions: cmpVersion orders npm, PyPI, Go and Cargo strings; breaking says major, 0.x minor, 0.0.x patch and a release to a pre-release; null where nothing orders" || bad "holes versions gave: $r"
+r="$(holes names "$T/holes-names")"
+want=$'100110111110010\n10100101'
+[ "$r" = "$want" ] && ok "holes names: scope, prefix, GOPRIVATE and GOPROXY settings make names private; sendable never sends a private name and sends an unknown one only when asked" || bad "holes names gave: $r (want $want)"
+r="$(holes bad)"
+want='unread:0 unread:0 unread:0 read:0 unread:0 read:0 read:1 unread:0 unread:0 unread:0 unread:0 read:0'
+[ "$r" = "$want" ] && ok "holes bad: a cut, unreadable, empty or version-less file is unread, never an empty package list" || bad "holes bad gave: $r (want $want)"
+r="$(holes cut)"
+want='text-block pnpm-lock.yaml:read:2
+windows-lines pnpm-lock.yaml:read:2 yarn.lock:read:2
+long-key pnpm-lock.yaml:read:2
+pnpm-cut pnpm-lock.yaml:partial:1
+pnpm-odd-line pnpm-lock.yaml:unread:0
+pnpm-indent pnpm-lock.yaml:unread:0
+yarn-cut yarn.lock:partial:1
+npm-cut package-lock.json:partial:1
+merge-marks yarn.lock:unread:0
+toml-cut uv.lock:unread:0
+uv-edge uv.lock:partial:1
+stale package.json:partial:0 package-lock.json:partial:1
+first-line-only package.json:partial:0 pnpm-lock.yaml:partial:0
+no-list-of-folders docker/package.json:partial:0 yarn.lock:read:2
+no-member examples/x/package.json:unread:0 package-lock.json:read:1
+member packages/x/package.json:read:0 package-lock.json:read:1
+proto Cargo.lock:read:0
+proto-clean true
+addresses @acme/x@1.0.0:private | partial partial
+index acme-tools:private requests:private'
+[ "$r" = "$want" ] && ok "holes cut: a lockfile that does not hold what it names is never complete, an unusual one loses no package, and no address or private index gets out" || bad "holes cut differs: $(diff <(printf '%s\n' "$r") <(printf '%s\n' "$want") | sed -n '1,8p')"
+r="$(holes settings "$T/holes-settings")"
+[ "$r" = "11111111111111 000" ] && ok "holes settings: a private registry named in any tool's own file, folder or environment name keeps those names back, and nothing else does" || bad "holes settings gave: $r (want 11111111111111 000)"
+r="$(holes files "$T/holes-files")"
+want=$'tree Cargo.lock:12 build/yarn.lock:19 bun.lockb:null uv.lock:12\nhead build/yarn.lock:19 bun.lockb:null package-lock.json:40 uv.lock:12\nfirst build/yarn.lock:19 bun.lockb:null go.mod:18 package-lock.json:40\nbad null null null'
+[ "$r" = "$want" ] && ok "holes files: depFilesAt reads the working tree and a commit without a checkout, skips node_modules and deleted files, reads a binary file as null and refuses what it cannot read" || bad "holes files gave: $r (want $want)"
+r="$(cd "$ROOT/loki-ts" && bun -e '
+const L = await import("./src/supply/lock_read.ts"), fs = await import("node:fs");
+const priv = await L.privateNames("/nonexistent", { HOME: process.env.HOME }, null, { goEnv: {} });
+const own = ["loki-ts", "packages/control-plane", "packages/control-plane/ui", "packages/github-app"].flatMap((d) => ["bun.lock", "package.json"].map((f) => ({ path: `${d}/${f}`, text: fs.readFileSync(`../${d}/${f}`, "utf8") })));
+const x = L.readDeps(own, priv), ts = x.packages.find((p) => p.name === "typescript" && p.file === "loki-ts/bun.lock");
+console.log(`${x.reads.map((y) => y.state).join(" ")} ${x.packages.length > 400} ${ts?.direct} ${ts?.dev}`);' 2>&1 | tail -1)"
+[ "$r" = "read read read read read read read read true true true" ] && ok "holes own: the repository's own four bun.lock files read in full, typescript direct and dev" || bad "holes own gave: $r"
+# ---- KNOWN HOLES lane 2 (read) legs end ----
 
 # COMMENTS ONLY (#820, #826): a hunk of comments credits no declaration, whatever git's heading names; a hunk with code still does. Planted fault (seen red, then
 # restored): check_result.ts changedSymbols without `&& addedCode.length > 0` (the first three cells name add or total). Third part: a comment the compiler or a check acts on,

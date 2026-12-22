@@ -2618,6 +2618,22 @@ loki_cmd 1 "the database answers" loki-pb-psql -c "select 1"
 EOF
 PB8="$(PB_ENV='{"LOKI_E10_PROOF_BASE":"0"}' pb_run)"; rm -f "$PBRUN/env-card.json"
 case "$PB8" in "1 0 off "*) ok "proof on base: Loki's own run finds the tools the environment card put on the sessions' PATH" ;; *) bad "Loki's own run without the card's directories: $PB8" ;; esac
+# RUN-SPEED: a check whose command the proof script's own shell cannot find could not run (not_run), and the line says so; a command that a child shell cannot find is a
+# failed check. Planted defects: classify exit 127 alone (the child-shell row reads not_run 1); drop the not_run field (the first row reads 0).
+pb_notrun() { ROOT="$ROOT" PBR="$PBR" PBRUN="$PBRUN" bun --no-env-file --config=/dev/null -e '
+const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), asks = ["Use the tool"];
+const r = await p.rerunProof(process.env.PBR, process.env.PBRUN, undefined, { ...process.env, LOKI_E10_PROOF_BASE: "0" }), s = p.ruleStatus(asks, r, null)[0];
+console.log([r.not_run ?? 0, (r.not_run_names ?? []).join(","), r.proved, r.failed, s.status, /could not start a check of this line: loki-pb-no-such-tool was not found on this machine/.test(s.reason ?? "") ? "named" : "plain", r.not_run ? (p.notRunBrief(r).includes("Do not change what any check asks") ? "brief" : "nobrief") : "-"].join(" "));' 2>&1 | tail -1; }
+pb_script <<'EOF'
+loki_cmd 1 "the tool answers" loki-pb-no-such-tool --version
+EOF
+PB9="$(pb_notrun)"
+case "$PB9" in "1 loki-pb-no-such-tool 0 1 unmet named brief") ok "run speed: a check whose command the proof script's own shell cannot find is counted as one that could not run, named, never passing, and its line reads unmet with that reason" ;; *) bad "a missing command in the proof script gave: $PB9" ;; esac
+pb_script <<'EOF'
+loki_cmd 1 "the tool answers" sh -c 'loki-pb-no-such-tool --version'
+EOF
+PB10="$(pb_notrun)"
+case "$PB10" in "0  0 1 unmet plain -") ok "run speed: a command a child shell cannot find is a failed check of the product, not one that could not run" ;; *) bad "a child shell's missing command gave: $PB10" ;; esac
 PBK="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), k = p.checkKey;
 const c = (item, what, ok) => ({ item, what: k(what), ok });

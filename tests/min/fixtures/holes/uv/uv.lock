@@ -1,0 +1,58 @@
+version = 1
+requires-python = ">=3.9"
+
+[[package]]
+name = "demo"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "fromgit" },
+    { name = "internal-lib" },
+    { name = "requests" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "requests" }]
+
+[[package]]
+name = "fromgit"
+version = "0.1.0"
+source = { git = "https://github.com/x/y?rev=abc#abc" }
+
+[[package]]
+name = "idna"
+version = "3.4"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "internal-lib"
+version = "0.3.0"
+source = { registry = "https://pypi.corp.example/simple" }
+
+[[package]]
+name = "pytest"
+version = "7.4.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "requests"
+version = "2.31.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "idna", marker = "python_version >= '3.0'" },
+    { name = "urllib3" },
+]
+
+[[package]]
+name = "urllib3"
+version = "1.26.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/x/urllib3-1.26.5.tar.gz", hash = "sha256:x" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/x/urllib3-1.26.5-py2.py3-none-any.whl", hash = "sha256:x" },
+]

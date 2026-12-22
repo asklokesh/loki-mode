@@ -1118,5 +1118,43 @@ hg_res="$(HOME="$T/hubguard/home-c" bun --no-env-file "$T/hubguard/leg.ts" "$ROO
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$hg_res"
 [ "$(grep -c '^PASS ' <<< "$hg_res")" = 12 ] || bad "hub guard: expected 12 legs: $(tail -6 <<< "$hg_res")"
 # ---- hub guard legs end ----
+# ---- known holes legs (lane 7): stand-in scanner and stand-in Hub, no network, a throwaway HOME ----
+mkdir -p "$T/holes/home" "$T/holes/repo"
+cat > "$T/holes/leg.ts" <<'TS'
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const root = process.argv[2]!, base = process.argv[3]!, home = join(base, "home"), repo = join(base, "repo");
+const h = await import(join(root, "loki-ts/src/commands/holes.ts")), pb = await import(join(root, "loki-ts/src/engine10/pr_body.ts"));
+const out: string[] = [], leg = (n: string, ok: boolean, why: unknown = ""): void => { out.push(`${ok ? "PASS" : "FAIL"} ${n}${ok ? "" : ` ${JSON.stringify(why)}`}`); };
+const env = { HOME: home, PATH: process.env["PATH"] ?? "", LOKI_HOLE_SCANNER: "none", LOKI_EXPLOITED_LIST: "none" } as NodeJS.ProcessEnv;
+const run = async (args: string[], e = env, extra = {}): Promise<{ rc: number; o: string; e: string }> => { let o = "", er = ""; const rc = await h.holesCmd(args, e, { out: (s: string) => { o += s; }, err: (s: string) => { er += s; }, cwd: repo, ...extra }); return { rc, o, e: er }; };
+mkdirSync(repo, { recursive: true }); Bun.spawnSync(["git", "init", "-q", repo]);
+writeFileSync(join(repo, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { "left-pad": "1.0.0" } }, "node_modules/left-pad": { version: "1.0.0" } } }));
+const help = await run([]);
+leg("KH1 help names the six commands", help.rc === 0 && ["scan", "list", "fix", "decide", "rule", "report"].every((w) => help.o.includes(`  ${w}`)), help.o);
+const none = await run(["list"]);
+leg("KH2 list with nothing kept says to scan and exits 1", none.rc === 1 && none.e.includes("holes scan"), none);
+const off = await run(["scan"]);
+leg("KH3 a scanner that is off is a failure, never zero holes", off.rc === 1 && /did not run/.test(off.e) && !/0 known hole/.test(off.o), off);
+const agent = await run(["decide", "hf_x", "accept", "--reason", "r", "--until", "2027-01-01"], { ...env, LOKI_AGENT_ROLE: "agent" }, { hub: { url: "http://stand-in", call: async () => ({ status: 200, body: {} }) } });
+leg("KH4 an agent's session cannot decide", agent.rc === 1 && /person/.test(agent.e), agent);
+let calls: string[] = [];
+const hub = { url: "http://stand-in", call: async (m: string, p: string) => { calls.push(`${m} ${p}`); return { status: 200, body: {} }; } };
+const dec = await run(["decide", "hf_x", "does-not-apply", "--reason", "not imported"], { ...env, LOKI_AGENT_ROLE: "" }, { hub });
+leg("KH5 a person's decision goes to the Hub route of that finding", dec.rc === 0 && calls.join() === "POST /v1/holes/hf_x/decide", { dec, calls });
+const needs = await run(["decide", "hf_x", "accept", "--reason", "r"], env, { hub });
+leg("KH6 accept without an end date is refused", needs.rc === 2, needs);
+calls = [];
+const item = await h.scanItem({ url: "http://stand-in", call: async (m: string, p: string) => { calls.push(`${m} ${p}`); return { status: 404, body: {} }; } }, repo, "o/r", env);
+leg("KH7 a scan item whose scanner cannot answer puts nothing to the Hub and fails with its kind", item.ok === false && !calls.some((c) => c.startsWith("PUT")), { item, calls });
+leg("KH8 no holes block gives no section", pb.holesSection(null) === "" && pb.holesSection({ supply: {} }) === "");
+const sec = pb.holesSection({ supply: { holes: { scanner: "standin", source_at: "2026-12-01T00:00:00Z", asked: ["CVE-2020-1"], gone: ["CVE-2020-1|npm|left-pad|package-lock.json"], stays: [], came: [], accepted: [], not_listed_before: [], unasked: [], moved_breaking: [], version_down: [], reads: { base: [], head: [{ path: "yarn.lock", state: "partial" }] }, only_dependency_files: true, stands: true, lowers: "none", why: "" } } });
+leg("KH9 the section names what is gone and what was not read in full", /Gone after this change: left-pad/.test(sec) && /Not read in full: yarn\.lock/.test(sec) && /scan stands/.test(sec), sec);
+console.log(out.join("\n"));
+TS
+kh_res="$(HOME="$T/holes/home" bun --no-env-file "$T/holes/leg.ts" "$ROOT" "$T/holes" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$kh_res"
+[ "$(grep -c '^PASS ' <<< "$kh_res")" = 9 ] || bad "known holes: expected 9 legs: $(tail -6 <<< "$kh_res")"
+# ---- known holes legs end ----
 
 finish

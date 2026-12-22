@@ -6,7 +6,9 @@
 import { useEffect, useRef, useState } from "react";
 import { askMove, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, type ProgramRow, type ShipEnvironment, type ShipProgram } from "../api";
 import { ago, dot, goalTitle } from "../lib/model";
-import { labelClass } from "../lib/pages";
+import { Button, Select, TextField } from "./Controls";
+import { type IconId, type Tone } from "./Icon";
+import { Note, Tag } from "./Status";
 import { Say } from "./Shell";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
@@ -17,15 +19,15 @@ const ENVS: readonly ShipEnvironment[] = ["preview", "staging", "production"];
 export const stamp = (iso: string): string => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 
 /** What a step's end means, in words, and the chip that carries it. */
-export const END: Record<string, [word: string, cls: string]> = {
-  accepted: ["Live", labelClass("VERIFIED")], held: ["On hold, waiting for a yes", labelClass("NOT_PROVEN")], failed: ["Failed", labelClass("FAILED")],
-  "rolled back": ["Taken back", labelClass("TESTED")], refused: ["Refused", labelClass("FAILED")], "not reached": ["Not reached", labelClass("")],
-  "not there": ["Was not there", labelClass("")],
-  "not passed": ["Did not pass, and its new build is not there", labelClass("FAILED")], // held, with the build before it back in place: nothing waits for a yes
+export const END: Record<string, [word: string, tone: Tone | undefined]> = {
+  accepted: ["Live", "ok"], held: ["On hold, waiting for a yes", "warn"], failed: ["Failed", "bad"],
+  "rolled back": ["Taken back", "f3"], refused: ["Refused", "bad"], "not reached": ["Not reached", undefined],
+  "not there": ["Nothing to take back", undefined],
+  "not passed": ["Did not pass, and its new build is not there", "bad"], // held, with the build before it back in place: nothing waits for a yes
 };
 /** What a step's place holds today, when that is not what the move left there. */
-const SINCE: Record<string, [word: string, cls: string]> = { gone: ["not there any more", labelClass("STOPPED")], held: ["on hold since", labelClass("NOT_PROVEN")], unknown: ["not known since", labelClass("NOT_PROVEN")], live: ["accepted since", labelClass("VERIFIED")] };
-const endOf = (e: string): [string, string] => END[e] ?? [cap(e), labelClass("")];
+const SINCE: Record<string, [word: string, tone: Tone | undefined]> = { gone: ["not there any more", "f3"], held: ["on hold since", "warn"], unknown: ["not known since", "warn"], live: ["accepted since", "ok"] };
+const endOf = (e: string): [string, Tone | undefined] => END[e] ?? [cap(e), undefined];
 
 export interface StepEnd { step: string; /** the step in words */ name: string; end: string; /** a step that was live and then taken back */ then: string | null; /** its place holds something else today (SINCE) */ since: string | null }
 /** A step in words. "." is the home repository, and names nothing on a page. */
@@ -76,7 +78,7 @@ export function wentThrough(p: ShipProgram, today: boolean): string {
   if (!today || !p.now || p.data.order.some((x) => !(x in p.now!))) return "Every step was live when it ended.";
   return off.length ? `Every step was live when it ended. Today ${off.map((x) => `${x.name} is ${SINCE[x.since!]?.[0] ?? x.since}`).join(", ")}.` : "Every step is live.";
 }
-const STAND: Record<Standing, [string, string]> = { changed: ["NOT ALL LIVE", labelClass("NOT_PROVEN")], waiting: ["WAITING", labelClass("NOT_PROVEN")], moving: ["MOVING", labelClass("RUNNING")], "cut off": ["CUT OFF", labelClass("FAILED")], live: ["LIVE", labelClass("VERIFIED")], "taken back": ["TAKEN BACK", labelClass("TESTED")], stopped: ["STOPPED", labelClass("NOT_PROVEN")], "take-back stopped": ["TAKE-BACK STOPPED", labelClass("FAILED")] };
+const STAND: Record<Standing, [string, Tone | undefined]> = { changed: ["Not all live", "warn"], waiting: ["Waiting", "warn"], moving: ["Moving", "ac"], "cut off": ["Cut off", "bad"], live: ["Live", "ok"], "taken back": ["Taken back", "f3"], stopped: ["Stopped", "warn"], "take-back stopped": ["Take-back stopped", "bad"] };
 
 export interface Change { program: string; lines: ShipProgram[]; latest: ShipProgram; /** the newest move of each place, by placeKey */ at: Map<string, ShipProgram> }
 interface Spot { target: string; environment: ShipEnvironment }
@@ -123,11 +125,16 @@ export function firstPlace(c: Change, kind: "live" | "back"): Spot {
   return (standingOf(c.latest) === "live" ? openFor(c).find((x) => x.target === c.latest.target) : undefined) ?? last ?? all[0]!;
 }
 
+const ICON: Partial<Record<Tone, IconId>> = { ok: "check", warn: "needs", bad: "alert", ac: "running", f3: "dash" };
+export const Chip = ({ word, tone }: { word: string; tone: Tone | undefined }) => <Tag icon={tone ? ICON[tone] ?? "dash" : "dash"} tone={tone}>{word}</Tag>;
+/** The standing of one change, as the chip a table cell and a panel head both draw. */
+export const StandChip = ({ p }: { p: ShipProgram }) => <Chip word={STAND[standingOf(p)][0]} tone={STAND[standingOf(p)][1]} />;
+
 function Steps({ steps }: { steps: readonly StepEnd[] }) {
   return (
-    <ol className="plainlist" style={{ listStyle: "none", paddingLeft: 0 }}>
-      {steps.map((x, i) => { const [w, cls] = endOf(x.end); return <li key={`${x.step}-${i}`} className="clip"><span className="lbl">{i + 1}</span> <b>{x.name}</b> <span className={cls}>{w}</span>{x.then ? <> then <span className={endOf(x.then)[1]}>{endOf(x.then)[0].toLowerCase()}</span></> : null}{x.since ? <> <span className={SINCE[x.since]?.[1] ?? labelClass("")}>{SINCE[x.since]?.[0] ?? x.since}</span></> : null}</li>; })}
-    </ol>
+    <div role="list" className="lk-sect" aria-label="Steps of the change">
+      {steps.map((x, i) => { const [w, tone] = endOf(x.end); return <div role="listitem" key={`${x.step}-${i}`} className="lk-line"><span className="lk-f3">{i + 1}</span><b className="lk-name lk-cut">{x.name}</b><Chip word={w} tone={tone} />{x.then ? <><span className="lk-f3">then</span><Chip word={endOf(x.then)[0]} tone={endOf(x.then)[1]} /></> : null}{x.since ? <Chip word={SINCE[x.since]?.[0] ?? x.since} tone={SINCE[x.since]?.[1]} /> : null}</div>; })}
+    </div>
   );
 }
 
@@ -135,13 +142,13 @@ function Steps({ steps }: { steps: readonly StepEnd[] }) {
 export function Answer({ a, titles }: { a: ProgramAnswer; titles?: Record<string, string> }) {
   const me = useRef<HTMLDivElement>(null);
   useEffect(() => { me.current?.focus(); }, [a]); // the button that sent it was disabled while it worked, so the focus goes to what came of it
-  if (a.ok && a.moving) return <div ref={me} tabIndex={-1} className="msg" role="status">It is moving now, one step after the other. This can take many minutes; it goes on when you leave this page.</div>;
+  if (a.ok && a.moving) return <div ref={me} tabIndex={-1}><Note tone="ok">It is moving now, one step after the other. This can take many minutes; it goes on when you leave this page.</Note></div>;
   const move: ProgramMove | null = a.move, rows = move ? [...move.moved, ...move.rolled_back] : [];
   return (
-    <div ref={me} tabIndex={-1} className={a.ok ? "msg" : "msg bad"} role={a.ok ? "status" : "alert"}>
-      <div>{a.ok ? (a.move.rehearsal ? "It went through. This was a rehearsal: nothing left this computer." : "It went through.") : a.error}</div>
-      {rows.length ? <ul className="plainlist">{rows.map((r, i) => <li key={`${r.step}-${i}`} className="clip"><b>{titles?.[r.step] ?? r.step}</b>: {endOf(r.end === "held" && !move?.rolled_back.includes(r) && move?.waits !== r.step ? "not passed" : r.end)[0].toLowerCase()}{r.say.length ? `. ${r.say.slice(0, 2).map((t) => dot(cap(t))).join(" ")}` : ""}</li>)}</ul> : null}
-      {!a.ok && a.command ? <p className="note">In a terminal: <Say text={`\`${a.command}\``} /></p> : null}
+    <div ref={me} tabIndex={-1} className="lk-sect">
+      <Note tone={a.ok ? "ok" : "bad"}>{a.ok ? (a.move.rehearsal ? "It went through. This was a rehearsal: nothing left this computer." : "It went through.") : a.error}</Note>
+      {rows.length ? <div role="list" className="lk-sect">{rows.map((r, i) => <div role="listitem" key={`${r.step}-${i}`}><b className="lk-name">{titles?.[r.step] ?? r.step}</b>: {endOf(r.end === "held" && !move?.rolled_back.includes(r) && move?.waits !== r.step ? "not passed" : r.end)[0].toLowerCase()}{r.say.length ? `. ${r.say.slice(0, 2).map((t) => dot(cap(t))).join(" ")}` : ""}</div>)}</div> : null}
+      {!a.ok && a.command ? <p className="lk-f2 lk-sm">In a terminal: <Say text={`\`${a.command}\``} /></p> : null}
     </div>
   );
 }
@@ -151,8 +158,6 @@ function MoveForm({ repo, c, kind, onDone, onClose }: { repo: string; c: Change;
   const spots = placesFor(c, kind), [at, setAt] = useState<string>(placeKey(firstPlace(c, kind))), { target, environment: env } = spots.find((x) => placeKey(x) === at) ?? spots[0]!, [reason, setReason] = useState(""), [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false), [answer, setAnswer] = useState<ProgramAnswer | null>(null), [bad, setBad] = useState<string | null>(null);
   const moving = answer?.ok && answer.moving ? answer.id : null;
-  const first = useRef<HTMLSelectElement>(null), id = `prog-${c.program}-${kind}`;
-  useEffect(() => { first.current?.focus(); }, []);
   const back = kind === "back", prod = env === "production", why = reason.trim();
   const dash = why.startsWith("-"), ready = !busy && moving === null && (!back || (why.length > 0 && why.length <= 300 && !dash)) && (!prod || typed === "production");
   useEffect(() => { // the move runs on its own: ask until it ended
@@ -172,30 +177,36 @@ function MoveForm({ repo, c, kind, onDone, onClose }: { repo: string; c: Change;
       .catch((e: unknown) => setBad((e as Error).message)).finally(() => setBusy(false));
   };
   return (
-    <form className="ask" aria-label={back ? "Take this change back" : "Put this change live"} onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}>
-      <h3>{back ? "Take this change back" : "Put this change live"}</h3>
-      <p className="plain">Plan first. {back ? "Every step that is there goes back, and each one is checked before it does." : "Every step is checked before the first one moves, and one refusal refuses all. The steps then move one after the other. If one fails, those that moved are taken back. If a new build is put on hold, the steps before it stay until you accept it or take the change back."}</p>
-      <ol className="plainlist" style={{ paddingLeft: 22 }}>{steps.map((x, i) => <li key={`${x}-${i}`} className="clip"><b>{nameOf(c.latest, x)}</b></li>)}</ol>
-      {back ? <p className="note">The signed statement gives the order. It is normally the reverse of how the change went live.</p> : null}
-      {c.latest.twice && !back ? <p className="note">This change moves one repository in two steps, so only preview takes all of it at once. Past preview, move each step by itself, in this order, with <Say text="`loki deploy to`" /> in a terminal.</p> : null}
-      <label className="f" htmlFor={`${id}-env`}>Where</label>
-      <select className="inp" id={`${id}-env`} ref={first} value={placeKey({ target, environment: env })} onChange={(e) => { setAt(e.target.value); setTyped(""); }}>{spots.map((x) => <option key={placeKey(x)} value={placeKey(x)}>{cap(placeKey(x))}</option>)}</select>
-      {back ? <><label className="f" htmlFor={`${id}-why`}>Why it is taken back</label><input className="inp" id={`${id}-why`} type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" aria-invalid={dash || undefined} aria-describedby={dash ? `${id}-dash` : undefined} />{dash ? <p className="msg bad" id={`${id}-dash`}>The reason must not start with a dash.</p> : null}</> : null}
-      {prod ? <><label className="f" htmlFor={`${id}-name`}>Type production to {back ? "take it back" : "put it live"}</label><input className="inp" id={`${id}-name`} type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /></> : null}
-      <div className="btns">
-        <button type="submit" className={back ? "btn bad" : "btn pri"} disabled={!ready}>{busy ? "Working" : moving !== null ? "Moving" : back ? `Take it back in ${env}` : `Put it live in ${env}`}</button>
-        <button type="button" className="btn" onClick={onClose}>{answer?.ok || moving !== null ? "Close" : "Cancel"}</button>
+    <form className="lk-sect" aria-label={back ? "Take this change back" : "Put this change live"} onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}>
+      <h2>{back ? "Take this change back" : "Put this change live"}</h2>
+      <p className="lk-f2">{back ? "Every step that is there goes back, and each one is checked before it does." : "Every step is checked before the first one moves, and one refusal refuses all. If one fails, those that moved are taken back."}</p>
+      <div role="list" className="lk-sect">{steps.map((x, i) => <div role="listitem" key={`${x}-${i}`}><b className="lk-name">{nameOf(c.latest, x)}</b></div>)}</div>
+      <details><summary>How it goes on from a hold</summary><p className="lk-f2 lk-sm">If a new build is put on hold, the steps before it stay until you accept it or take the change back.{back ? " The signed statement gives the order. It is normally the reverse of how the change went live." : ""}</p></details>
+      {c.latest.twice && !back ? <Note>This change moves one repository in two steps, so only preview takes all of it at once. Past preview, move each step by itself, in this order, with <Say text="`loki deploy to`" /> in a terminal.</Note> : null}
+      <Select label="Where" value={placeKey({ target, environment: env })} options={spots.map((x) => ({ value: placeKey(x), label: cap(placeKey(x)) }))} onChange={(v) => { setAt(v); setTyped(""); }} />
+      {back ? <TextField label="Why it is taken back" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus error={dash ? "The reason must not start with a dash." : undefined} /> : null}
+      {prod ? <TextField label={`Type production to ${back ? "take it back" : "put it live"}`} type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
+      <div className="lk-line">
+        <Button type="submit" kind={back ? "harm" : "main"} busy={busy || moving !== null} disabled={!ready}>{moving !== null ? "Moving" : back ? `Take back in ${env}` : `Put live in ${env}`}</Button>
+        <Button onClick={onClose}>{answer?.ok || moving !== null ? "Close" : "Cancel"}</Button>
       </div>
-      {bad ? <p className="msg bad" role="alert">{bad}</p> : null}
+      {bad ? <Note tone="bad">{bad}</Note> : null}
       {answer ? <Answer a={answer} titles={c.latest.titles} /> : null}
     </form>
   );
 }
 
-/** One change: what it is, where it stands in each environment, how its newest move ended step by step, and the button. */
-export function ChangeCard({ repo, c, canDecide, onDone }: { repo: string; c: Change; canDecide: boolean; onDone: () => void }) {
-  const [open, setOpen] = useState<"live" | "back" | null>(null), opener = useRef<HTMLButtonElement>(null);
-  const p = c.latest, d = p.data, steps = stepsOf(p), stopped = stoppedAt(p), { lead, other } = leadOf(c), earlier = c.lines.slice(0, -1).reverse();
+/** What a change is called: its goal in words, else how many steps it has. */
+export const changeName = (p: ShipProgram): string => (p.goal_words ? goalTitle(p.goal_words) : `A change in ${p.data.order.length} step${s(p.data.order.length)}`);
+/** The buttons a person has for one change (the ones the server's can_decide lets), and the places it stands in. */
+export function changeLabels(c: Change): { lead: "live" | "back" | null; other: "live" | "back" | null; label: (k: "live" | "back") => string } {
+  return { ...leadOf(c), label: (k) => (k === "back" ? "Take back" : standingOf(c.latest) === "live" ? `Put live in ${firstPlace(c, "live").environment} too` : "Put live") };
+}
+
+/** One change, read in a panel: what it is, where it stands in each environment, how its newest move ended step by step, and the buttons. */
+export function ChangeView({ repo, c, canDecide, onDone }: { repo: string; c: Change; canDecide: boolean; onDone: () => void }) {
+  const [open, setOpen] = useState<"live" | "back" | null>(null), opener = useRef<HTMLDivElement>(null);
+  const p = c.latest, d = p.data, steps = stepsOf(p), stopped = stoppedAt(p), { lead, other, label } = changeLabels(c), earlier = c.lines.slice(0, -1).reverse();
   const moving = standingOf(p) === "moving";
   useEffect(() => { // somebody's move, or this page's own after a reload: read the record again while it goes on
     if (!moving) return;
@@ -203,37 +214,30 @@ export function ChangeCard({ repo, c, canDecide, onDone }: { repo: string; c: Ch
     return () => clearInterval(t);
   }, [moving, onDone]);
   const toggle = (k: "live" | "back"): void => setOpen(open === k ? null : k);
-  const close = (): void => { setOpen(null); opener.current?.focus(); };
-  const label = (k: "live" | "back"): string => (k === "back" ? "Take it back" : standingOf(p) === "live" ? `Put it in ${firstPlace(c, "live").environment} too` : "Put it live"), what = `change in ${d.order.length} step${s(d.order.length)}`;
+  const close = (): void => { setOpen(null); opener.current?.querySelector("button")?.focus(); };
+  const kind = (k: "live" | "back"): "main" | "harm" | "quiet" => (k === "back" ? "harm" : k === lead ? "main" : "quiet");
   return (
-    <div className="card">
-      <div className="ihead" style={{ flexWrap: "wrap" }}><h3 className="clip">{p.goal_words ? goalTitle(p.goal_words) : `A ${what}`}</h3><span className={STAND[standingOf(p)][1]}>{STAND[standingOf(p)][0]}</span></div>
-      <p className="sub" title={`Change ${c.program}`}>{p.goal_words ? `A ${what}, ` : `Change ${c.program}, `}{p.environment} of {p.target}</p>
-      <p className="plain">
+    <div className="lk-pad" data-testid="change-view">
+      <div className="lk-line"><StandChip p={p} /><span className="lk-f3 lk-sm" title={`Change ${c.program}`}>{p.environment} of {p.target}</span></div>
+      <p className="lk-sect">
         {d.reverse ? "Taken back" : "Moved"}{p.by ? ` by ${p.by}` : ""}, <span title={p.at}>{ago(p.at)}</span>. {stopped ?? wentThrough(p, true)}
         {d.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}
       </p>
-      {c.at.size > 1 ? <p className="plain">{spotsOf(c).filter((x) => c.at.has(placeKey(x))).map((x) => `${cap(placeKey(x))}: ${STAND[standingOf(c.at.get(placeKey(x))!)][0].toLowerCase()}`).join(". ")}.</p> : null}
+      {c.at.size > 1 ? <p className="lk-f2 lk-sm">{spotsOf(c).filter((x) => c.at.has(placeKey(x))).map((x) => `${cap(placeKey(x))}: ${STAND[standingOf(c.at.get(placeKey(x))!)][0].toLowerCase()}`).join(". ")}.</p> : null}
       <Steps steps={steps} />
-      {p.trusted ? null : <p className="note warn">This line is not signed by this computer, so nothing relies on it.</p>}
+      {p.trusted ? null : <Note>This line is not signed by this computer, so nothing relies on it.</Note>}
       {canDecide ? (
-        <div className="btns">
-          {lead ? <button type="button" ref={opener} className={lead === "live" ? "btn pri" : "btn bad"} aria-expanded={open === lead} onClick={() => toggle(lead)}>{label(lead)}</button> : null}
-          {other ? <button type="button" className="btn" aria-expanded={open === other} onClick={() => toggle(other)}>{label(other)}</button> : null}
+        <div className="lk-line" ref={opener}>
+          {lead ? <Button kind={kind(lead)} active={open === lead} aria-expanded={open === lead} onClick={() => toggle(lead)}>{label(lead)}</Button> : null}
+          {other ? <Button kind={kind(other)} aria-expanded={open === other} onClick={() => toggle(other)}>{label(other)}</Button> : null}
         </div>
-      ) : <p className="plain"><Say text={`The person who runs this Hub decides this: \`loki deploy program ${c.program} --target ${p.target} --environment ${p.environment}\``} /></p>}
+      ) : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm"><Say text={`The person who runs this Hub decides this: \`loki deploy program ${c.program} --target ${p.target} --environment ${p.environment}\``} /></p></details>}
       {canDecide && open ? <MoveForm key={open} repo={repo} c={c} kind={open} onDone={onDone} onClose={close} /> : null}
       {earlier.length ? (
         <details><summary>Earlier moves ({earlier.length})</summary>
-          <ul className="plainlist">{earlier.map((e) => <li key={e.id} className="clip">{e.data.reverse ? "Taken back" : "Moved"} in {placeKey(e)}{e.by ? `, by ${e.by}` : ""}, {stamp(e.at)}: {stoppedAt({ ...e, now: undefined }) ?? wentThrough(e, false)}</li>)}</ul>
+          <div role="list" className="lk-sect">{earlier.map((e) => <div role="listitem" key={e.id}>{e.data.reverse ? "Taken back" : "Moved"} in {placeKey(e)}{e.by ? `, by ${e.by}` : ""}, {stamp(e.at)}: {stoppedAt({ ...e, now: undefined }) ?? wentThrough(e, false)}</div>)}</div>
         </details>
       ) : null}
     </div>
   );
-}
-
-/** The changes of one repository's record, as cards. Nothing is drawn when it holds none. */
-export function ProgramMoves({ repo, programs, canDecide, onDone }: { repo: string; programs: readonly ShipProgram[] | undefined; canDecide: boolean; onDone: () => void }) {
-  const changes = changesOf(programs ?? []);
-  return <>{changes.map((c) => <ChangeCard key={c.program} repo={repo} c={c} canDecide={canDecide} onDone={onDone} />)}</>;
 }

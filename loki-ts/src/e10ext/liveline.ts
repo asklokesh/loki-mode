@@ -104,7 +104,7 @@ export class LiveLine {
     const d = e.data ?? {}, num = (k: string): number | null => (typeof d[k] === "number" && Number.isFinite(d[k]) ? (d[k] as number) : null);
     let msg: string | null = null;
     if (e.type === "session.started" && e.stage === c.stage) { c.turns++; if (c.turns >= 2) msg = [`turn ${c.turns} started`, ...this.costBits()].join("  "); }
-    else if (e.type === "proof.rerun") { const p = num("proved"), f = num("failed"); if (p !== null && f !== null) msg = `Loki ran the proof: ${p} passed, ${f} failed`; }
+    else if (e.type === "proof.rerun") { const p = num("proved"), f = num("failed"); if (p !== null && f !== null) msg = `Loki ran the proof: ${p} passed, ${f} failed${num("not_run") ? `, ${num("not_run")} could not run on this machine` : ""}`; }
     else if (e.type === "acceptance.round") { const r = num("round"), m = num("met"), u = num("unmet"); if (r !== null && m !== null && u !== null) msg = `acceptance check, round ${r}: ${m} of ${m + u} lines met`; }
     else if (e.type === "review.early") { const n = num("findings"); if (typeof d["level"] === "string" && n !== null) msg = `independent review: ${safeLine(String(d["level"]), 40)}, ${n} finding${n === 1 ? "" : "s"}`; }
     else msg = decisionLine(e);

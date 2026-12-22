@@ -23,6 +23,16 @@ import type { QueueEnd } from "./queue.ts";
 import { repositories } from "./ship.ts";
 import { wideNeeds } from "./wide.ts";
 import { goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
+import { and, eq, inArray } from "drizzle-orm";
+import { within } from "../../db/company.ts";
+import { workAcks, workIndex } from "../../db/schema.ts";
+import { audit } from "../audit.ts";
+import { actorLabel } from "../actor.ts";
+import { refreshRuns, syncWork, waitingRows, type IndexRow } from "../work_index.ts";
+import { goalInRepo } from "./programs.ts";
+import { holeNeeds } from "./holes.ts";
+import { actRefusal, mayAct } from "./decisions.ts";
+import { probeAllowed } from "./index.ts";
 
 /** question: something only a person can say. approval: a yes. hold: Loki stopped and a person has to look or do something elsewhere. */
 export type NeedKind = "question" | "approval" | "hold";
@@ -59,15 +69,45 @@ export interface Need {
   left_out?: { repo: string; name: string; why: string }[];
   /** What the verify stage stored as its reading of the change; null when the need has no finished run or the run has no stored reading. */
   risk: RiskView | null;
+  /** The group of the queue it stands in (needsQueue): the one order every page reads. */
+  group?: NeedGroup;
+  /** The same cause in the same repository: the key under which they are one row, and how many pieces of work it stands for. */
+  cause_key?: string | null;
+  repeats?: number;
+  /** The pieces of work the row stands for when it stands for several, newest first. */
+  members?: { id: string; title: string; at: string | null }[];
+  /** Who asked for the work; the page writes a person only when it is somebody else. */
+  asked_by?: string | null;
+  owner?: string | null;
+  /** True when it waited more than 14 days: it is in the last group, folded shut. */
+  stale?: boolean;
+  /** When it goes on by itself; null when it waits for a person. */
+  due_at?: string | null;
+  /** Why it waits, in at most eight words. */
+  short?: string;
+  /** The promises of the change that are proven, of how many; null for what is not a change. */
+  promises?: { proven: number; total: number } | null;
 }
+/** The six groups of Needs you, in the order the queue stands in (PLAN 4.1). */
+export const NEED_GROUPS = ["harm", "questions", "yes", "review", "stopped", "old"] as const;
+export type NeedGroup = (typeof NEED_GROUPS)[number];
+export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could cause harm", questions: "Questions", yes: "Waiting for your yes", review: "Ready to review", stopped: "Stopped", old: "Older than 14 days" };
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "leave_out";
+  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "leave_out";
   label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
-export interface NeedsAnswer { items: Need[]; /** Needs with a finished run and a stored reading, taken out of items: risky first. First page only. */ changes: Need[]; /** Something odd: edited records, paused runs, runs with refused requests; the first two are also in items. */ odd: Need[]; total: number; next_cursor: string | null; /** what this person may do; a viewer may do neither */ can: { answer: boolean; start: boolean }; /** what waits on other people, for one who may answer nothing */ others: number }
+export interface NeedsAnswer {
+  /** The page of the queue in the server's order over the whole queue, repeats folded, each with its group. */
+  queue: Need[];
+  /** How many each group holds, every item counted (a folded row counts its repeats): they add up to count. */
+  groups: Record<NeedGroup, number>;
+  /** The one number named Needs you: the badge, the sum of the groups and what Montrics reads. */
+  count: number;
+  /** The same page for the pages that read the lists they had: items without a reading, changes with one (first page), and what is odd. */
+  items: Need[]; /** Needs with a finished run and a stored reading, taken out of items: risky first. First page only. */ changes: Need[]; /** Something odd: edited records, paused runs, runs with refused requests; the first two are also in items. */ odd: Need[]; total: number; next_cursor: string | null; /** what this person may do; a viewer may do neither */ can: { answer: boolean; start: boolean }; /** what waits on other people, for one who may answer nothing */ others: number }
 
 type Rec = Record<string, unknown>;
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
@@ -169,73 +209,235 @@ export const mayDistrust = (): boolean => { const a = currentActor(); return !a 
 /** Why this viewer cannot put an item back in the queue or take it out from here; null when they can (auth.ts: work:start, and never an agent's or a service's credential). */
 export const noQueue = (ctx: Pick<RouteCtx, "queue">): string | null => {
   const a = currentActor();
-  if (a && a.kind !== "owner" && (a.kind === "service" || !a.scopes.includes("work:start"))) return "A person who may start work on this Hub puts it back in the queue or takes it out.";
+  if (a && a.kind !== "owner" && (a.kind === "service" || !a.scopes.includes("work:start") || !mayAct(a, "retry").ok)) return "A person who may start work on this Hub puts it back in the queue or takes it out.";
   return ctx.queue ? null : "The queue of this Hub is off, so nothing can be put back from here.";
 };
 
-const PAGE = 50;
+const PAGE = 50, OLD_MS = 14 * 86_400_000;
 const TIER_RANK = { high: 0, medium: 1, low: 2 } as const;
+const PROOF_WORDS: Readonly<Record<string, string>> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
+const TIER_WORDS: Readonly<Record<string, string>> = { high: "High risk", medium: "Medium risk", low: "Low risk" };
+const proofSaid = (r: Pick<IndexRow, "proofLabel" | "proofProven" | "proofTotal">): string => `${PROOF_WORDS[r.proofLabel] ?? r.proofLabel}${r.proofTotal > 0 ? ` ${r.proofProven} of ${r.proofTotal}` : ""}`;
+const eight = (s: string): string => s.trim().replace(/[.\s]+$/, "").split(/\s+/).slice(0, 8).join(" ");
+const inTime = (ms: number): string => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))}m` : ms < 86_400_000 ? `${Math.round(ms / 3_600_000)}h` : `${Math.round(ms / 86_400_000)}d`);
+
+/** The group a piece of work that waits on a person stands in. A harm comes first whatever else it waits for; a question, a yes and a change to review follow what it waits for; the rest was stopped. */
+export const groupOfPiece = (r: Pick<IndexRow, "harm" | "waitingOn">): NeedGroup =>
+  r.harm ? "harm" : r.waitingOn === "answer" ? "questions" : r.waitingOn === "decide" ? "yes" : r.waitingOn === "review" || r.waitingOn === "look" ? "review" : "stopped";
+/** The group of a card that is not a piece of work: a question of a goal, a plan, a deploy, a paused run, what a job file asks. */
+export function groupOfNeed(n: Need): NeedGroup {
+  if (n.kind === "question") return "questions";
+  if (n.id.startsWith("job:")) return "stopped";
+  if (n.id.startsWith("hole:")) return n.kind === "hold" ? "harm" : "yes";
+  if (n.id.startsWith("goal:")) return n.kind === "hold" && !n.id.endsWith(":plan") ? "stopped" : "yes";
+  return "yes";
+}
+/** Why a piece waits, in at most eight words, from what the index holds. */
+function shortOfRow(r: IndexRow): string {
+  if (r.harm === "record") return "record changed after it was signed";
+  if (r.harm === "refused") return "asked for places it may not reach";
+  if (r.harm === "secret") return "secret in the change";
+  switch (r.waitingOn) {
+    case "answer": return "work is paused until you answer";
+    case "decide": return "items need your yes";
+    case "review": case "look": return eight([proofSaid(r), r.risk ? TIER_WORDS[r.risk] : null].filter(Boolean).join(" · "));
+    case "start_again": return "stopped, Loki can go on";
+    case "next_step": return "ended with a next step";
+    case "held": return "held for a person";
+    case "unknown": return "not known whether it went through";
+    default: return "do not merge it";
+  }
+}
+/** Why a card that is not a piece of work waits, in at most eight words. */
+function shortOfNeed(n: Need, now: number, due: string | null): string {
+  if (n.id.startsWith("deploy:")) return "build waits for your yes";
+  if (n.id.startsWith("watch:")) return "paused by the watch";
+  if (n.id.startsWith("job:")) return "a recurring job needs a look";
+  if (n.id.startsWith("hole:")) return n.kind === "approval" ? "a fix waits for your go" : "a known hole needs a look";
+  if (n.id.endsWith(":plan")) return due ? `builds by itself in ${inTime(Math.max(0, Date.parse(due) - now))}` : "plan waits for your go";
+  if (n.kind === "question") return n.goal?.run_id ? "other parts of the goal go on" : "the goal asks you";
+  if (n.kind === "approval") return "Loki proposes to leave a line out";
+  return eight(n.why);
+}
+
+/** One row of the queue before it is drawn: the group it stands in, the keys it is ordered by, and, for a piece of work, its index row. Repeats are already folded. */
+export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; members: { id: string; title: string; at: string | null }[]; row: IndexRow | null; need: Need | null }
+export interface NeedsQueue { /** every row, in the one order of the queue */ slots: NeedSlot[]; /** each group counts every item, a folded row for as many as it stands for */ groups: Record<NeedGroup, number>; /** the one number named Needs you: the badge, the sum of the groups, the tile of Montrics */ count: number }
+export interface NeedsFilter { repo?: string; person?: string }
+const sameRepo = (have: string | null, want: string): boolean => { const h = (have ?? "").toLowerCase(), w = want.toLowerCase(); return w.includes("/") ? h === w : h === w || h.endsWith(`/${w}`); };
+
+/** What waits on this person, in the one order, over the whole queue: the server decides it, never a page. The badge, the six groups and the count that Montrics reads all come from here.
+ *  Groups in order: harm, questions, waiting for a yes, ready to review, stopped, and what waited more than 14 days (folded shut). Inside a group: oldest first for the first two; for a yes, what
+ *  goes on by itself soonest, then oldest; for a change, riskiest then oldest; newest first for the last two. Pieces of work with the same cause in one repository stand in one row with a count. */
+export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0], f: NeedsFilter = {}, now = Date.now()): NeedsQueue {
+  const { db } = ctx, actor = currentActor(), canAct = ownerHere(ctx, c), view = ownView();
+  syncWork(db);
+  const slots: NeedSlot[] = [];
+  // the pieces of work, from the index; a paused run is the watch's own hold, below
+  const one = new Map<string, NeedSlot>();
+  for (const r of waitingRows(db, { view, repo: f.repo, person: f.person }).filter((x) => x.waitingOn !== "paused").sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
+    const old = now - Date.parse(r.stateSince) > OLD_MS, group: NeedGroup = old && !r.harm ? "old" : groupOfPiece(r);
+    const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, members: [{ id: r.id, title: r.title, at: r.stateSince }], row: r, need: null };
+    const key = group === "stopped" && r.cause ? `${group}|${(r.originRepo ?? "").toLowerCase()}|${r.cause}` : null, held = key ? one.get(key) : undefined;
+    if (held) { held.repeats++; held.members.push(...slot.members); continue; }
+    if (key) one.set(key, slot);
+    slots.push(slot);
+  }
+  // the cards of this machine and of the goals: a person filter keeps none of them, they are nobody's request
+  if (!f.person) {
+    const deploys = canAct ? heldDeployNeeds(ctx) : [], jobs = ctx.jobs?.needs(c) ?? [];
+    const card = (run: string): QuestionCard | null => {
+      const row = ctx.sqlite?.query("select source_id s from runs where run_id = ? order by started_at desc limit 1").get(run) as { s: string } | null | undefined;
+      return row ? blockedCard(loadEvents(db, row.s, run), "SPEC_CONFLICT") : null;
+    };
+    const goals = goalsSeenBy(ctx, c).filter((g) => g.bucket === "needs" && (!f.repo || goalInRepo(g, f.repo)));
+    const cards: { n: Need; due: string | null }[] = [
+      ...goals.flatMap((g) => needsOfGoal(g, card).map((n) => ({ n, due: n.id.endsWith(":plan") ? text((g as { plan_until?: unknown }).plan_until) : null }))),
+      ...deploys.map((n) => ({ n, due: null })), ...jobs.map((n) => ({ n, due: null })), ...wideNeeds(ctx, actor).map((n) => ({ n, due: null })), ...needsOfWatch(ctx, actor, canAct).map((n) => ({ n, due: null })),
+      ...(ctx.sqlite ? holeCards(ctx.sqlite, view, now) : []).map((n) => ({ n, due: null })),
+    ];
+    for (const { n, due } of cards) {
+      if (f.repo && !sameRepo(n.repo, f.repo) && !(n.jobs ?? n.left_out ?? []).some((x) => sameRepo(x.repo, f.repo!))) continue;
+      const at = n.at, old = at !== null && now - Date.parse(at) > OLD_MS;
+      slots.push({ id: n.id, group: old ? "old" : groupOfNeed(n), at, due, risk: 3, repo: n.repo, by: null, cause: null, repeats: 1, members: [{ id: n.id, title: n.title, at }], row: null, need: { ...n, short: shortOfNeed(n, now, due) } });
+    }
+  }
+  const rank = (g: NeedGroup): number => NEED_GROUPS.indexOf(g), when = (s: NeedSlot): number => (s.at ? Date.parse(s.at) || 0 : 0);
+  slots.sort((a, b) => {
+    if (a.group !== b.group) return rank(a.group) - rank(b.group);
+    switch (a.group) {
+      case "harm": case "questions": return when(a) - when(b) || a.id.localeCompare(b.id);
+      case "yes": return (a.due ? Date.parse(a.due) : Infinity) - (b.due ? Date.parse(b.due) : Infinity) || when(a) - when(b) || a.id.localeCompare(b.id);
+      case "review": return a.risk - b.risk || when(a) - when(b) || a.id.localeCompare(b.id);
+      default: return when(b) - when(a) || a.id.localeCompare(b.id);
+    }
+  });
+  const groups = Object.fromEntries(NEED_GROUPS.map((g) => [g, 0])) as Record<NeedGroup, number>;
+  for (const s of slots) groups[s.group] += s.repeats;
+  return { slots, groups, count: slots.reduce((n, s) => n + s.repeats, 0) };
+}
+
+/** The cards of known holes; a store that cannot be read for them leaves the page as it was. */
+function holeCards(sqlite: NonNullable<RouteCtx["sqlite"]>, view: ReturnType<typeof ownView>, now: number): Need[] {
+  try { return holeNeeds(sqlite, view, new Date(now)); } catch { return []; }
+}
+
+/** The ids a person may mark as seen at once: stopped or old pieces of work that still wait, never a harm and never a question or a yes. */
+export const markable = (r: IndexRow, now = Date.now()): boolean => (r.state === "waiting" || r.state === "ready") && !r.harm && (groupOfPiece(r) === "stopped" || now - Date.parse(r.stateSince) > OLD_MS);
+
+/** The card of one piece of work that waits on a person, from its row of the list. What the sentence says, what state it is in and the first button are one decision: a change that holds a
+ *  secret opens the change and offers nothing else (and says when it is not known whether it was pushed), and "review and merge" is said only when every promise is proven. */
+function needOfPiece(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number] | undefined, row: IndexRow, o: { canAct: boolean; canDistrust: boolean }): Need | null {
+  if (!x) return null;
+  const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = x.lines?.command === SIGN_IN_COMMAND;
+  const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app, risk: null };
+  const seen = { work: x.id, run_id: run.run_id };
+  const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct: o.canAct, link: base.link });
+  const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
+  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canAct, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx) });
+  // the button follows the proof: a change that is not proven is reviewed, and only one that is, is reviewed to be merged
+  const worded = (as: NeedAction[]): NeedAction[] => as.map((a) => (a.id === "open_pr" ? { ...a, label: row.state === "ready" ? "Review and merge" : "Review the change" } : a));
+  let n: Need;
+  if (x.waiting?.on === "answer") n = { ...base, kind: "question", question: blockedCard(loadEvents(db, run.source_id, run.run_id), "SPEC_CONFLICT"), actions: asked };
+  else {
+    // a TESTED run waits for a yes to each item; chat asks for the same ones
+    const v = x.waiting?.on === "decide" || x.waiting?.on === "review" ? runView(db, run.source_id, run.run_id) : null;
+    const state = v && v.receipt && v.label === DISPLAY_READY && ctx.sqlite ? itemState(ctx.sqlite, v) : null;
+    const left = state?.items.filter((i) => i.decision !== "fair") ?? [];
+    if (left.length > 0) n = { ...base, kind: "approval", why: `${left.length === 1 ? "One thing needs" : `${left.length} things need`} a yes from a person before it can be merged.`, items: left.map((i) => ({ id: i.id, plain: i.plain, file: i.file })), actions: open };
+    else if (state?.all_fair) n = { ...base, lines: null /* they were written before the items were approved */, kind: "approval", why: base.pr_url ? "Everything that held it is approved. Review the pull request, then merge it." : "Everything that held it is approved. Open its page to publish it.", actions: full };
+    else n = { ...base, kind: x.waiting?.on === "review" ? "approval" : "hold", actions: full };
+  }
+  n.actions = worded(n.actions);
+  if (row.harm === "secret") {
+    const known = /nothing has left this machine/i.test(x.lines?.next ?? "");
+    const go: NeedAction = { id: "open", label: "Open the change", primary: true, method: "LINK", path: base.link, body: null, ask: [], confirm: null, instead: null };
+    n.actions = [go, ...n.actions.filter((a) => a.id === "seen")];
+    return { ...n, short: known ? "take the secret out before you push" : "not known whether it was pushed" };
+  }
+  return n;
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   app.get("/v1/needs", (c) => {
     const actor = currentActor();
     const start = mayStart(ctx, c), answer = !actor || actor.kind === "owner" || actor.scopes.includes("runs:write");
-    const canAct = ownerHere(ctx, c), canDistrust = mayDistrust(), first = !c.req.query("cursor");
-    // the ship records are files of this machine, so only its owner reads them; they are counted on every page and listed with the first
-    const deploys = canAct ? heldDeployNeeds(ctx) : [];
-    const jobs = ctx.jobs?.needs(c) ?? [], wide = wideNeeds(ctx, actor);
-    const w = listWork(db, { goals: goalsSeenBy(ctx, c), jobs: [...jobRepos(jobs), ...wideRepos(wide)], bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined, heldDeploys: deploys.map((n) => n.repo ?? ""), withOdd: first });
-    const total = w.counts.needs;
-    if (!answer) return c.json({ items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer, start }, others: total } satisfies NeedsAnswer);
-    const card = (run: string): QuestionCard | null => {
-      const row = ctx.sqlite?.query("select source_id s from runs where run_id = ? order by started_at desc limit 1").get(run) as { s: string } | null | undefined;
-      return row ? blockedCard(loadEvents(db, row.s, run), "SPEC_CONFLICT") : null;
-    };
-    const items = w.goals.flatMap((g) => needsOfGoal(g, card));
-    if (first) items.push(...deploys, ...jobs, ...wide);
-    // a run the watch paused is one hold, in the watch's sentence: it replaces the plain row work.ts lists for the same run
-    const paused = first ? needsOfWatch(ctx, actor, canAct) : [];
-    for (const n of paused) {
-      const seen = w.odd_list.find((o) => o.run.source_id === n.run?.source_id && o.run.run_id === n.run?.run_id);
-      if (seen) n.about = seen.title;
+    const canAct = ownerHere(ctx, c), canDistrust = mayDistrust();
+    const q = c.req.query();
+    if ((q.repo ?? "").length > 200 || (q.person ?? "").length > 200) return c.json({ error: "repo and person are at most 200 characters" }, 400);
+    const now = Date.now(), queue = needsQueue(ctx, c, { repo: q.repo || undefined, person: q.person || undefined }, now), total = queue.count;
+    if (!answer) return c.json({ queue: [], groups: queue.groups, count: total, items: [], changes: [], odd: [], total: 0, next_cursor: null, can: { answer, start }, others: total } satisfies NeedsAnswer);
+    let offset = 0;
+    if (q.cursor) { try { offset = Math.max(0, Number((JSON.parse(Buffer.from(q.cursor, "base64url").toString("utf8")) as { o?: unknown }).o) || 0); } catch { offset = 0; } }
+    const first = offset === 0, page = queue.slots.slice(offset, offset + PAGE);
+    // the pieces of work of this page, read the way the list reads them, in one query
+    const read = new Map(listWork(db, { include_hidden: true, only: page.flatMap((s) => (s.row ? [s.row.id] : [])), limit: Math.max(page.length, 1) }).work.map((w) => [w.id, w]));
+    const out: Need[] = [];
+    for (const s of page) {
+      const n = s.row ? needOfPiece(ctx, read.get(s.row.id), s.row, { canAct, canDistrust }) : s.need;
+      if (!n) continue;
+      const row = s.row, ask = row?.askedBy ?? null;
+      out.push({
+        ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: `${s.repeats} starts stopped`, short: eight(shortOfRow(row!)) } : {}),
+        asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? eight(shortOfRow(row)) : n.short ?? shortOfRow(row), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
+      });
     }
-    items.push(...paused);
-    for (const x of w.work) {
-      if (x.waiting?.on === "paused") continue;
-      const run = { source_id: x.latest.source_id, run_id: x.latest.run_id };
-      const signIn = x.lines?.command === SIGN_IN_COMMAND;
-      const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app, risk: null };
-      const seen = { work: x.id, run_id: run.run_id };
-      const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct, link: base.link });
-      const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
-      const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct, canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx) });
-      if (x.waiting?.on === "answer") {
-        items.push({ ...base, kind: "question", question: blockedCard(loadEvents(db, run.source_id, run.run_id), "SPEC_CONFLICT"), actions: asked });
-        continue;
-      }
-      // a TESTED run waits for a yes to each item; chat asks for the same ones
-      const v = x.waiting?.on === "decide" || x.waiting?.on === "review" ? runView(db, run.source_id, run.run_id) : null;
-      const state = v && v.receipt && v.label === DISPLAY_READY && ctx.sqlite ? itemState(ctx.sqlite, v) : null;
-      const left = state?.items.filter((i) => i.decision !== "fair") ?? [];
-      if (left.length > 0) items.push({ ...base, kind: "approval", why: `${left.length === 1 ? "One thing needs" : `${left.length} things need`} a yes from a person before it can be merged.`, items: left.map((i) => ({ id: i.id, plain: i.plain, file: i.file })), actions: open });
-      else if (state?.all_fair) items.push({ ...base, lines: null /* they were written before the items were approved */, kind: "approval", why: base.pr_url ? "Everything that held it is approved. Review the pull request, then merge it." : "Everything that held it is approved. Open its page to publish it.", actions: full });
-      else items.push({ ...base, kind: x.waiting?.on === "review" ? "approval" : "hold", actions: full });
-    }
-    // something odd: each of them as a hold of its own, with the buttons its case has
-    // a record that is edited has its Do not trust button on its card in the list already: the same run does not offer it twice
-    const shown = new Set(items.filter((n) => n.run && n.actions.some((a) => a.id === "not_trusted")).map((n) => `${n.run!.source_id}/${n.run!.run_id}`));
-    const oddNeeds: Need[] = first ? w.odd_list.map((o) => {
-      const lines = resultLines(db, o.run.source_id, o.run.run_id);
-      return { id: `odd:${o.id}`, kind: "hold", title: o.title, repo: o.origin_repo, why: o.odd.say, at: o.at, link: `#run/${encodeURIComponent(o.run.source_id)}/${encodeURIComponent(o.run.run_id)}`, run: o.run, question: null, items: [], pr_url: null, goal: null,
-        lines, odd: o.odd, steps: [], app: null, risk: null, actions: actionsOf({ run: o.run, on: null, lines, odd: o.odd, prUrl: null, canAct, canDistrust, distrusted: shown.has(`${o.run.source_id}/${o.run.run_id}`) }) } satisfies Need;
-    }) : [];
     // a need with a finished run and a stored reading is a change to look at: the reading is read, never decided here
     const rank = (n: Need): number => (n.risk ? TIER_RANK[n.risk.tier] * 2 + (n.risk.reading === "look" ? 0 : 1) : 99);
-    for (const n of items) if (n.run && n.lines !== null) n.risk = riskOf(db, n.run.source_id, n.run.run_id, n.pr_url, actor);
-    const changes = first ? items.filter((n) => n.risk).sort((x, y) => rank(x) - rank(y) || (y.at ?? "").localeCompare(x.at ?? "")) : [];
-    const listed = first ? items.filter((n) => !n.risk) : items;
-    return c.json({ items: listed, changes, odd: oddNeeds, total, next_cursor: w.next_cursor, can: { answer, start }, others: 0 } satisfies NeedsAnswer);
+    for (const n of out) if (n.run && n.lines !== null) n.risk = riskOf(db, n.run.source_id, n.run.run_id, n.pr_url, actor);
+    const changes = first ? out.filter((n) => n.risk).sort((x, y) => rank(x) - rank(y) || (y.at ?? "").localeCompare(x.at ?? "")) : [];
+    const odd = first ? out.filter((n) => n.group === "harm" && n.odd).map((n) => ({ ...n, id: `odd:${n.id}` })) : [];
+    const next = offset + PAGE < queue.slots.length ? Buffer.from(JSON.stringify({ o: offset + PAGE })).toString("base64url") : null;
+    return c.json({ queue: out, groups: queue.groups, count: total, items: first ? out.filter((n) => !n.risk) : out.filter((n) => !n.risk), changes, odd, total, next_cursor: next, can: { answer, start }, others: 0 } satisfies NeedsAnswer);
   });
+
+  // Many pieces of work marked as seen at once, and the undo. Only stopped and old pieces may be (markable); each is marked for the attempt it stands on, as one at a time (POST /v1/work/:id/ack).
+  const body = async (c: { req: { header: (n: string) => string | undefined; json: () => Promise<unknown> } }): Promise<string[] | null> => {
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
+    const ids = ((await c.req.json().catch(() => null)) as { ids?: unknown } | null)?.ids;
+    return Array.isArray(ids) && ids.length > 0 && ids.every((x) => typeof x === "string" && x.length > 0 && x.length <= 300) ? [...new Set(ids as string[])] : null;
+  };
+  app.post("/v1/needs/seen", async (c) => {
+    if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
+    const no = actRefusal(db, "see", "needs");
+    if (no) return c.json(no.body, no.status);
+    const ids = await body(c);
+    if (!ids) return c.json({ error: "send JSON with ids: the pieces of work to mark as seen", code: "bad_ids" }, 400);
+    syncWork(db);
+    const view = ownView(), by = actorLabel(), at = new Date().toISOString(), marked: { id: string; run_id: string }[] = [], skipped: { id: string; why: string }[] = [];
+    for (const id of ids) {
+      const r = db.select().from(workIndex).where(and(eq(workIndex.id, id), view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined)).get();
+      if (!r) { skipped.push({ id, why: "No work with this id on this Hub." }); continue; }
+      if (!markable(r)) { skipped.push({ id, why: "Only stopped and old work is marked as seen at once." }); continue; }
+      const row = { workId: r.id, runId: r.latestRun, actor: by, at };
+      db.insert(workAcks).values(row).onConflictDoUpdate({ target: workAcks.workId, set: row }).run();
+      marked.push({ id: r.id, run_id: r.latestRun });
+    }
+    if (marked.length) {
+      audit(db, { kind: "work.ack", target: `${marked.length} pieces of work`, result: "ok", detail: marked.slice(0, 20).map((m) => m.run_id).join(" ") });
+      refreshRuns(db, marked.map((m) => ({ s: db.select({ s: workIndex.latestSource }).from(workIndex).where(eq(workIndex.id, m.id)).get()!.s, r: m.run_id })));
+    }
+    return c.json({ ok: true, marked, skipped, by, at });
+  });
+  app.delete("/v1/needs/seen", async (c) => {
+    if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
+    const no = actRefusal(db, "see", "needs");
+    if (no) return c.json(no.body, no.status);
+    const ids = await body(c);
+    if (!ids) return c.json({ error: "send JSON with ids: the pieces of work to put back", code: "bad_ids" }, 400);
+    syncWork(db);
+    const view = ownView(), back: string[] = [], runs: { s: string; r: string }[] = [];
+    for (const id of ids) {
+      const r = db.select().from(workIndex).where(and(eq(workIndex.id, id), view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined)).get();
+      if (!r) continue;
+      db.delete(workAcks).where(inArray(workAcks.workId, [r.id, `change:${r.changeId}`])).run();
+      back.push(r.id); runs.push({ s: r.latestSource, r: r.latestRun });
+    }
+    if (back.length) { audit(db, { kind: "work.unack", target: `${back.length} pieces of work`, result: "ok" }); refreshRuns(db, runs); }
+    return c.json({ ok: true, back });
+  });
+
   // A person says Loki read a change wrongly. Only the saying is kept (risk_reading.ts sayWrong): no tier, label, approval or run changes.
   app.post("/v1/needs/wrong-call", async (c) => {
     const a = currentActor();

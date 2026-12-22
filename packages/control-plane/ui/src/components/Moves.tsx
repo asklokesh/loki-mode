@@ -1,14 +1,17 @@
-// An old system moved slice by slice (#1024): for each slice, the tests recorded from the old code, whether the new code is proven equal, and which side each
-// target runs. New file: no page showed a transformation (loki-ts/src/transform/). Drawn from GET /v1/transforms. Nothing here cuts over: that is a
-// person's yes for one target, and a slice goes back the same way. Deploys draws it (quiet) only when a move exists.
-import { useCallback, useEffect, useState } from "react";
+// An old system moved slice by slice (#moves, and the Moves tab of one repository): for each slice, the tests recorded from the old code, whether the new code is proven equal,
+// and which side each target runs. Drawn from GET /v1/transforms. Nothing here cuts over: that is a person's yes for one target, and a slice goes back the same way.
+// Deploys draws it (quiet) only when a move exists.
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { getMoves, HttpError, type MoveOf, type MoveSlice } from "../api";
 import { day, safeHttpsHref } from "../lib/model";
-import { labelClass } from "../lib/pages";
-import { EmptyState, Loading, Say } from "./Shell";
+import { Button } from "./Controls";
+import { Icon, type IconId, type Tone } from "./Icon";
+import { repoTabs } from "./Repos";
+import { Empty, ErrorNote, Loading, Note } from "./Status";
+import { DataTable, type Column } from "./Table";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
-const STEP: Record<MoveSlice["step"], [word: string, cls: string]> = { planned: ["NOT STARTED", labelClass("")], captured: ["TESTS RECORDED", labelClass("TESTED")], held: ["ON HOLD", labelClass("NOT_PROVEN")], proven: ["PROVEN EQUAL", labelClass("VERIFIED")] };
+const STEP: Record<MoveSlice["step"], [word: string, icon: IconId, tone: Tone]> = { planned: ["Not started", "queued", "f3"], captured: ["Tests recorded", "check", "f2"], held: ["On hold", "half", "warn"], proven: ["Proven equal", "check", "ok"] };
 
 /** What is known about whether the new code does what the old code did. */
 function equalLine(x: MoveSlice): string {
@@ -19,18 +22,16 @@ function equalLine(x: MoveSlice): string {
 }
 const newOn = (x: MoveSlice): string[] => x.targets.filter((t) => t.side === "new").map((t) => t.target);
 
-function Row({ x }: { x: MoveSlice }) {
-  const more = x.held && x.held.reasons.length > 1 ? x.held.reasons.slice(1) : [];
-  const facts = [x.runtime ? `recorded with ${x.runtime}` : null, x.branch_pct === null ? null : `the tests reach ${Math.round(x.branch_pct)}% of the old code's branches`, x.held_out ? `${x.held_out} test${s(x.held_out)} kept from the session that writes the new code` : null, x.built?.run_id ? `built by run ${x.built.run_id}` : null].filter((f): f is string => f !== null);
-  return (
-    <tr>
-      <td>{x.slice.replace(/_/g, " ")}{facts.length || more.length ? <details><summary>Details</summary><div className="raw">{[...facts, ...more].join("\n")}</div></details> : null}</td>
-      <td className="num">{x.tests ?? "none yet"}</td>
-      <td><span className={STEP[x.step][1]}>{STEP[x.step][0]}</span><div className="sub">{equalLine(x)}</div></td>
-      <td>{x.targets.length === 0 ? "The old code everywhere" : x.targets.map((t) => <div key={t.target}>{t.target}: the {t.side} code since {day(t.at)}, by {t.by}</div>)}</td>
-    </tr>
-  );
-}
+const sliceColumns: Column<MoveSlice>[] = [
+  { key: "slice", label: "Slice", cell: (x) => {
+    const more = x.held && x.held.reasons.length > 1 ? x.held.reasons.slice(1) : [];
+    const facts = [x.runtime ? `recorded with ${x.runtime}` : null, x.branch_pct === null ? null : `the tests reach ${Math.round(x.branch_pct)}% of the old code's branches`, x.held_out ? `${x.held_out} test${s(x.held_out)} kept from the session that writes the new code` : null, x.built?.run_id ? `built by run ${x.built.run_id}` : null].filter((f): f is string => f !== null);
+    return <><span className="lk-name">{x.slice.replace(/_/g, " ")}</span>{facts.length || more.length ? <details><summary>Details</summary><pre className="lk-code">{[...facts, ...more].join("\n")}</pre></details> : null}</>;
+  } },
+  { key: "tests", label: "Tests recorded", w: 136, num: true, from: 1280, cell: (x) => x.tests ?? <span className="lk-f3" title="None yet">-</span> },
+  { key: "equal", label: "Equal", w: 340, cell: (x) => <><span className="lk-mark"><Icon id={STEP[x.step][1]} tone={STEP[x.step][2]} /><span>{STEP[x.step][0]}</span></span><span className="lk-f3 lk-xs lk-line">{equalLine(x)}</span></> },
+  { key: "runs", label: "Runs now", w: 260, from: 1400, cell: (x) => (x.targets.length === 0 ? "The old code everywhere" : x.targets.map((t) => <div key={t.target}>{t.target}: the {t.side} code since {day(t.at)}, by {t.by}</div>)) },
+];
 
 function Move({ m }: { m: MoveOf }) {
   const proven = m.slices.filter((x) => x.step === "proven").length;
@@ -38,16 +39,13 @@ function Move({ m }: { m: MoveOf }) {
   const live = m.slices.filter((x) => newOn(x).some((t) => t === "production" || t === "live")).length;
   const pr = safeHttpsHref(m.pr_url);
   return (
-    <div className="card">
-      <div className="ihead" style={{ flexWrap: "wrap" }}><h2>{m.repo} to {m.to}</h2><span className="sub">started {day(m.started_at)}</span></div>
-      <p className="plain">{m.slices.length === 0 ? "It is not cut into slices yet." : `${proven} of ${m.slices.length} slice${s(m.slices.length)} proven equal. ${over === 0 ? "None runs its new code anywhere yet." : `${over} ${over === 1 ? "runs its" : "run their"} new code somewhere, ${live} of them in production.`}`}</p>
-      {m.slices.length ? <div className="tw"><table>
-        <thead><tr><th>Slice</th><th className="num">Tests recorded</th><th>Equal</th><th>Runs now</th></tr></thead>
-        <tbody>{m.slices.map((x) => <Row key={x.slice} x={x} />)}</tbody>
-      </table></div> : null}
-      {pr ? <div className="btns"><a className="btn" href={pr} target="_blank" rel="noopener noreferrer">Open the pull request</a></div> : null}
-      <details><summary>Details</summary><div className="raw">{`${m.id}\nbranch ${m.branch}\nold code at ${m.old_commit}`}</div></details>
-    </div>
+    <section className="lk-sect" aria-label={`${m.repo} to ${m.to}`}>
+      <h2>{m.repo} to {m.to}</h2>
+      <p className="lk-f2">{m.slices.length === 0 ? "It is not cut into slices yet." : `${proven} of ${m.slices.length} slice${s(m.slices.length)} proven equal. ${over === 0 ? "None runs its new code anywhere yet." : `${over} ${over === 1 ? "runs its" : "run their"} new code somewhere, ${live} of them in production.`}`} Started {day(m.started_at)}.</p>
+      {m.slices.length ? <DataTable label={`Slices of ${m.repo}`} flush wrap columns={sliceColumns} rows={m.slices} rowId={(x) => x.slice} summary={(x) => ({ icon: STEP[x.step][1], tone: STEP[x.step][2], title: x.slice.replace(/_/g, " "), facts: `${STEP[x.step][0]} · ${x.tests ?? 0} tests` })} /> : null}
+      {pr ? <div><Button href={pr} icon="ext" target="_blank" rel="noopener noreferrer">Open the pull request</Button></div> : null}
+      <details><summary>Details</summary><pre className="lk-code">{`${m.id}\nbranch ${m.branch}\nold code at ${m.old_commit}`}</pre></details>
+    </section>
   );
 }
 
@@ -58,21 +56,21 @@ export function MovesView({ moves, unread, err, onRetry, quiet = false, folder }
   if (quiet && (err || !moves || (moves.length === 0 && unread.length === 0))) return null;
   const begun = (moves ?? []).filter((m) => m.slices.some((x) => x.step !== "planned"));
   const plans = (moves ?? []).filter((m) => !begun.includes(m));
-  let body: React.ReactNode;
-  if (err && (err.status === 403 || err.status === 404)) body = <EmptyState say="Moves are read from the folders of the computer that runs this Hub. Open the Hub there." next={<a className="btn" href="#all">See all work</a>} />;
-  else if (err) body = <div className="err" role="alert">{err.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div>;
+  let body: ReactNode;
+  if (err && (err.status === 403 || err.status === 404)) body = <Empty icon="lock" title="Not shown from here" action={<Button href="#work">See all work</Button>}>Moves are read from the folders of the computer that runs this Hub. Open the Hub there.</Empty>;
+  else if (err) body = <ErrorNote what={err.message} who="The Hub may be down." action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (!moves) body = <Loading what="Reading the moves on this computer" />;
-  else if (folder && moves.length === 0 && unread.length === 0) body = <EmptyState say={`No old system is being moved in a folder called ${folder} on this computer.`} next={<a className="btn" href="#moves">See every move</a>} />;
-  else if (moves.length === 0 && unread.length === 0) body = <EmptyState say="No old system is being moved on this computer." next={<p className="plain"><Say text="To see what a move would take, and change nothing, run `loki modernize . --to python3 --dry-run` in its folder." /></p>} />;
-  else body = <>
-    {unread.map((u) => <div key={u.id} className="note warn" role="status">A move in {u.repo} could not be read ({u.id}). Its log may be cut off.</div>)}
-    {begun.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />)}
-    {plans.length === 0 ? null : begun.length === 0 ? plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />) : <details><summary>{plans.length} plan{s(plans.length)} nobody went on with</summary>{plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />)}</details>}
-  </>;
-  const lede = <p className="lede">An old system moved in slices: each is proven to do what the old code did before anything runs it.</p>;
-  if (quiet) return <section aria-label="Moves"><h2>Moves</h2>{lede}{body}</section>;
-  if (folder) return <div>{lede}{body}</div>;
-  return <section className="page"><div className="dwrap">{lede}{body}</div></section>;
+  else if (folder && moves.length === 0 && unread.length === 0) body = <Empty icon="move" title="No move in this folder" action={<Button href="#moves">See every move</Button>}>{`No old system is being moved in a folder called ${folder} on this computer.`}</Empty>;
+  else if (moves.length === 0 && unread.length === 0) body = <Empty icon="move" title="No old system is being moved" action={<Button href="#repos">See the repositories</Button>}>A move is listed here when Loki starts to move an old system slice by slice on this computer.</Empty>;
+  else body = (
+    <>
+      {unread.map((u) => <Note key={u.id} tone="warn">A move in {u.repo} could not be read ({u.id}). Its log may be cut off.</Note>)}
+      {begun.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />)}
+      {plans.length === 0 ? null : begun.length === 0 ? plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />) : <details><summary>{plans.length} plan{s(plans.length)} nobody went on with</summary>{plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />)}</details>}
+    </>
+  );
+  if (quiet) return <section aria-label="Moves"><h2>Moves</h2>{body}</section>;
+  return <>{folder ? null : repoTabs("moves")}<div className="lk-scroll"><div className="lk-pad">{body}</div></div></>;
 }
 
 /** repo: one repository (its page draws this under its Moves tab). A move is kept by the name of its folder, so the ones of a folder with the repository's name are shown. */

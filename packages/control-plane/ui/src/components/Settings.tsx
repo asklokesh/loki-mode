@@ -1,46 +1,53 @@
-// Settings: one page with tabs. This Hub (#743: version, Restart and Stop; the process ids sit under Details; the providers on this machine; sign out),
-// Runners (the one place that says how to add a runner), People and limits and Access and audit (only with tenancy on and for an admin), What is real today,
-// and Start here (the Get started screen App passes in). Each repository's project knowledge moved to its own page (Repo.tsx, Knowledge tab).
+// Settings: a list of pages on the left in four groups (Organisation, Connections, Security, About) and the chosen page beside it; on a phone the same list is a row of tabs.
+// This Hub (version, Restart and Stop in a menu, the providers on this machine, who steps in, sign out), People and limits, Connections, Runners, Access, the Audit log,
+// What is real today and Start here (the screen App passes in). Every old address keeps opening its page (#settings/access still opens Access; the audit list moved to
+// #settings/audit). Each repository's project knowledge is on its own page (Repo.tsx, Knowledge tab).
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { getHealth, getMontrics, getProviders, getService, restartService, sendJson, setPeopleNames, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
-import { useAct } from "../lib/data";
+import { getHealth, getProviders, getService, restartService, sendJson, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
+import { href, setQuery, useRoute } from "../lib/router";
 import { Connect, ConnectNotAllowed } from "./Connect";
-import { Access, PeopleLimits } from "./Org";
+import { Button, ConfirmDialog, MenuButton, PageHead, SidePanel, Tabs, type TabItem } from "./Controls";
+import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Time } from "./Status";
+import { Icon } from "./Icon";
+import { Access, AuditLog, PeopleLimits } from "./Org";
 import { Real } from "./Real";
 import { Runners } from "./Runners";
-import { EmptyState, Loading, Said, Say } from "./Shell";
 import { StandIns } from "./StandIns";
+import { DataTable, usePhone, type Column } from "./Table";
+import { useDo } from "./Admin";
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
   const line = restartsLine(info.restarts), newer = releaseLine(info);
   return (
     <>
-      <dl className="kv" style={{ marginTop: 12 }}>
-        <dt>Version</dt><dd>{info.version === "unknown" ? "not known, because this Hub was not started by the loki command" : info.version}{info.installed_version !== "unknown" && info.installed_version !== info.version ? ` (installed: ${info.installed_version})` : ""}</dd>
-        <dt>Running since</dt><dd>{info.started_at ? new Date(info.started_at).toLocaleString() : "not known"}</dd>
-        {line ? <><dt>Restarts</dt><dd>{line}</dd></> : null}
-      </dl>
-      {newer ? <p className="plain">{newer}. To update, run <span className="cmd">npm i -g loki-mode</span> (or <span className="cmd">bun install -g loki-mode</span>), then restart this Hub.</p> : null}
-      <details><summary>Details</summary>
-        <dl className="kv" style={{ marginTop: 10 }}><dt>Process</dt><dd>pid {info.pid}{info.keeper_pid ? `, kept up by pid ${info.keeper_pid}` : ""}</dd></dl>
-      </details>
+      {newer ? <Note tone="warn" icon="alert">{newer}. To update, run <code>npm i -g loki-mode</code> (or <code>bun install -g loki-mode</code>), then restart this Hub.</Note> : null}
+      <FactList rail items={[
+        ["Version", `${info.version === "unknown" ? "Not known, because this Hub was not started by the loki command" : info.version}${info.installed_version !== "unknown" && info.installed_version !== info.version ? ` (installed: ${info.installed_version})` : ""}`],
+        ["Running since", info.started_at ? <Time key="t" at={info.started_at} /> : "Not known"],
+        ["Address", typeof location === "undefined" ? "" : location.origin],
+        ["Restarts", line],
+        ["Process", `pid ${info.pid}${info.keeper_pid ? `, kept up by pid ${info.keeper_pid}` : ""}`],
+      ]} />
     </>
   );
 }
 
-/** The providers on this machine, pure; null rows: still being read (asking each command its version takes seconds), shown as a loading row. The server
- *  sees only whether a key is set in its environment, so the page says that and no more: a provider signed in by its own login has no key here. */
-export function ProvidersTable({ rows }: { rows: ProviderRow[] | null }) {
-  return (
-    <>
-      <div className="tw anyw"><table><thead><tr><th>Provider</th><th>Installed</th><th>API key</th><th>Planning</th><th>Development</th><th>Fast</th></tr></thead>
-        <tbody>{rows === null ? <tr><td colSpan={6} className="load-cell"><Loading what="Asking each provider on this machine" rows={2} /></td></tr>
-          : rows.map((p) => <tr key={p.id}><td>{p.id}</td><td>{p.in_image ? `in the sandbox image${p.version ? ` (${p.version})` : ""}` : p.installed ? (p.version ?? "yes") : "no"}</td><td>{p.auth_present ? "set" : "not set"}</td><td>{p.tiers.planning ?? ""}</td><td>{p.tiers.development ?? ""}</td><td>{p.tiers.fast ?? ""}</td></tr>)}</tbody></table></div>
-      <p className="note">A provider signed in through its own login needs no API key here. This page cannot see such a login.</p>
-    </>
-  );
+/** The state of a provider, in the plan's three words. The server sees only a key in its own environment, so "Not signed in" means no key was seen. */
+export const providerState = (p: ProviderRow): { word: string; icon: "check" | "dash" | "x" } => (!p.installed && !p.in_image ? { word: "Not installed", icon: "x" } : p.auth_present || p.in_image ? { word: "Ready", icon: "check" } : { word: "Not signed in", icon: "dash" });
+
+/** The providers on this machine, pure; null rows: still being read (asking each command its version takes seconds). */
+export function ProvidersTable({ rows, open = null, onPeek = () => {} }: { rows: ProviderRow[] | null; open?: string | null; onPeek?: (r: ProviderRow) => void }) {
+  const cols: Column<ProviderRow>[] = [
+    { key: "id", label: "Provider", cell: (p) => <b className="lk-name">{p.id}</b> },
+    { key: "state", label: "State", w: 180, cell: (p) => { const s = providerState(p); return <span className="lk-mark"><Icon id={s.icon} tone={s.icon === "check" ? "ok" : s.icon === "x" ? "bad" : "f3"} />{s.word}</span>; } },
+    { key: "version", label: "Version", w: 130, cell: (p) => p.version ?? <span className="lk-f3">Not known</span> },
+  ];
+  const list = (rows ?? []).filter((p) => p.id !== "loki");
+  return <DataTable label="AI providers" columns={cols} rows={list} rowId={(p) => p.id} loading={rows === null} openId={open} onPeek={onPeek} flush
+    summary={(p) => ({ icon: providerState(p).icon, title: p.id, facts: `${providerState(p).word} · ${p.version ?? "no version"}`, right: <Icon id="right" /> })}
+    empty={<Empty icon="server" title="No provider was found">Install a model command on the machine that runs this Hub.</Empty>} />;
 }
 
 /** The service block. Restart: the service exits and its wrapper starts a new one on the same port; this page polls /health every 500 ms for up
@@ -79,104 +86,110 @@ function Dashboard({ tick }: { tick: number }) {
     try { await stopService(); setPhase("stopped"); setMsg(serviceText("stopped")); } catch (e) { setPhase("error"); setMsg(serviceText("error", { error: (e as Error).message })); }
   };
   const busy = phase === "restarting" || phase === "stopping" || phase === "stopped";
+  const more = info ? <MenuButton ariaLabel="More actions for this Hub" items={[{ label: "Restart", icon: "run", harm: true, disabled: busy || !info.supervised, hint: SERVICE_HINT, onSelect: () => void restart() }, { label: "Stop", icon: "stop", harm: true, disabled: busy || !info.supervised, onSelect: () => setConfirm(true) }]} /> : null;
   return (
-    <div className="card"><h2>This Hub</h2>
-      {err ? <div className="err">{err}</div> : info === null ? <Loading what="Reading this Hub's version" rows={2} /> : (
-        <>
-          <ServiceFacts info={info} />
-          <div className="acts">
-            <button className="btn pri" disabled={busy || !info.supervised} onClick={() => void restart()}>Restart</button>
-            {confirm
-              ? <><button className="btn" onClick={() => void stop()}>Stop it</button><button className="btn" onClick={() => setConfirm(false)}>Keep it running</button></>
-              : <button className="btn" disabled={busy || !info.supervised} onClick={() => setConfirm(true)}>Stop</button>}
-          </div>
-          <p className="hint" role="status" aria-live="polite" style={{ marginTop: 10 }}><Say text={!info.supervised ? serviceText("unsupervised") : msg || (confirm ? "Stop this Hub? It stays down until the next `loki start` or `loki dashboard`." : SERVICE_HINT)} /></p>
-        </>
-      )}
-    </div>
+    <>
+      <PageHead title="This Hub" actions={more} />
+      {err ? <ErrorNote what="This Hub's version could not be read." who={plainScope(err)} action={<Button onClick={() => void load()}>Try again</Button>} details={err} />
+        : info === null ? <Loading what="Reading this Hub's version" rows={2} />
+        : (
+          <>
+            <ServiceFacts info={info} />
+            {!info.supervised ? <NotAllowed>{serviceText("unsupervised")}</NotAllowed> : null}
+            {msg ? <Note tone={phase === "error" || phase === "timeout" ? "bad" : phase === "back" ? "ok" : "warn"}>{msg}</Note> : <p className="lk-f2 lk-sm">{SERVICE_HINT}</p>}
+          </>
+        )}
+      {confirm ? <ConfirmDialog title="Stop this Hub?" say="It stays down until the next loki start or loki dashboard. Runs keep going." verb="Stop it" onClose={() => setConfirm(false)} onConfirm={() => void stop()} /> : null}
+    </>
   );
 }
 
 /** Signs this browser out: the token it holds stops working (DELETE /v1/session). Drawn only for a person's sign-in; the Hub's owner holds no session to end. */
 function SignOut({ who }: { who: WhoAmI | null }) {
-  const { busy, said, act } = useAct();
+  const { busy, run } = useDo();
   if (!who || who.kind === "owner") return null;
   const out = (): Promise<string> => sendJson("DELETE", "/v1/session", {}).then(() => { try { sessionStorage.removeItem("loki-control-token"); } catch { /* storage blocked */ } setTimeout(() => location.reload(), 600); return "Signed out."; });
   return (
-    <div className="card"><h2>Sign out</h2>
-      <p className="plain">{who.actor ? `You are signed in as ${who.actor}.` : "You are signed in."} Signing out stops this sign-in from working on every device that holds it.</p>
-      <div className="acts"><button type="button" className="btn" disabled={busy} onClick={() => void act(out)}>Sign out</button></div>
-      <Said said={said} />
-    </div>
+    <section className="lk-sect" aria-label="Sign out">
+      <h2>Sign out</h2>
+      <p className="lk-f2">{who.actor ? `You are signed in as ${who.actor}.` : "You are signed in."} Signing out stops this sign-in from working on every device that holds it.</p>
+      <div><Button busy={busy} onClick={() => void run(out)}>Sign out</Button></div>
+    </section>
   );
 }
 
-/** One switch, off by default: whether Montrics names the people behind the work. For an organisation admin only; the reason is one sentence beside it. */
-function PeopleNames({ who }: { who: WhoAmI | null }) {
-  const [on, setOn] = useState<boolean | null>(null);
-  const { busy, said, act } = useAct();
-  useEffect(() => { let live = true; getMontrics({}).then((m) => { if (live) setOn(m.people_names); }).catch(() => { if (live) setOn(null); }); return () => { live = false; }; }, []);
-  if (!mayAdminister(who)) return null;
-  const flip = (to: boolean): void => void act(async () => { await setPeopleNames(to); setOn(to); return to ? "Montrics now shows people by name." : "Montrics now shows no names."; });
-  return (
-    <div className="card"><h2>Montrics</h2>
-      <label className="tick"><input type="checkbox" checked={on === true} disabled={busy || on === null} onChange={(e) => flip(e.target.checked)} /> Show people by name on Montrics</label>
-      <p className="sub">Off by default, because a count of work per person can be read as a judgement of the person; turn it on only if your organisation agrees to that.</p>
-      <Said said={said} />
-    </div>
-  );
-}
-
-export type SettingsTab = "hub" | "connections" | "runners" | "people" | "access" | "real" | "start";
-export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["connections", "Connections"], ["runners", "Runners"], ["people", "People and limits"], ["access", "Access and audit"], ["real", "What is real today"], ["start", "Start here"]];
-/** The tabs a viewer sees: the two admin tabs only with tenancy on and for an admin; Connections for an admin and for the owner, who on a Hub with no organisations is
- *  whoever opened it (the server names nobody there, so who is null). */
-export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" ? tenancy && mayAdminister(who) : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
-
-function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
-  const [rows, setRows] = useState<ProviderRow[] | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+function Providers({ who }: { who: WhoAmI | null }) {
+  const [rows, setRows] = useState<ProviderRow[] | null>(null), [err, setErr] = useState<string | null>(null), route = useRoute(), open = route.query?.["open"] ?? null;
   useEffect(() => { getProviders().then((p) => setRows(p.providers)).catch((e: Error) => setErr(e.message)); }, []);
+  const one = rows?.find((p) => p.id === open) ?? null;
   return (
     <>
-      <Dashboard tick={tick} />
-      <p className="plain">Runners report here when they work. <a href="#settings/runners">How to add a runner</a></p>
-      <div className="card"><h2>Providers</h2>
-        {err ? <div className="err">{plainScope(err)}</div> : <ProvidersTable rows={rows} />}
-        <StandIns who={who} />
-      </div>
-      <SignOut who={who} />
+      <section className="lk-sect" aria-label="AI providers">
+        <h2>AI providers</h2>
+        {err ? <ErrorNote what="The providers could not be read." who={plainScope(err)} details={err} /> : <ProvidersTable rows={rows} open={open} onPeek={(p) => setQuery({ open: p.id })} />}
+      </section>
+      <StandIns who={who} />
+      {one ? (
+        <SidePanel title={one.id} onClose={() => setQuery({ open: null })} label={`${one.id}, models`}>
+          <FactList rail items={[["State", providerState(one).word], ["Version", one.version ?? "Not known"], ["Where", one.in_image ? "In the sandbox image" : one.installed ? "On this machine" : "Not installed"], ["Planning", one.tiers.planning ?? ""], ["Development", one.tiers.development ?? ""], ["Fast", one.tiers.fast ?? ""]]} />
+          <p className="lk-f2 lk-sm">This page sees only a key set in this Hub's environment. A provider signed in through its own login needs no key here, and reads as not signed in until a run shows it works.</p>
+        </SidePanel>
+      ) : null}
     </>
   );
 }
 
+function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
+  return <><Dashboard tick={tick} /><Providers who={who} /><SignOut who={who} /></>;
+}
+
+export type SettingsTab = "hub" | "people" | "connections" | "runners" | "access" | "audit" | "real" | "start";
+/** The groups of the list on the left, in order; every page of Settings is in one of them. */
+export const SETTINGS_GROUPS: readonly [string, readonly [SettingsTab, string][]][] = [
+  ["Organisation", [["hub", "This Hub"], ["people", "People and limits"]]],
+  ["Connections", [["connections", "Connections"], ["runners", "Runners"]]],
+  ["Security", [["access", "Access"], ["audit", "Audit log"]]],
+  ["About", [["real", "What is real today"], ["start", "Start here"]]],
+];
+export const SETTINGS_TABS: readonly [SettingsTab, string][] = SETTINGS_GROUPS.flatMap(([, l]) => l);
+/** The pages a viewer sees: the admin pages only with tenancy on and for an admin; Connections for an admin and for the owner, who on a Hub with no organisations is
+ *  whoever opened it (the server names nobody there, so who is null). */
+export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" || k === "audit" ? tenancy && mayAdminister(who) : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
+
 /** tenancyState: whether the read of organisations has finished (cards-ui passes it from useTenancy); without it the answer is taken as read. error is its sentence, onRetry reads again. */
 export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "ready", tenancyError = null, onRetry = () => location.reload() }: { tab: SettingsTab; repos?: string[]; tick?: number; who: WhoAmI | null; tenancy: boolean; start: ReactNode; tenancyState?: "loading" | "ready" | "error"; tenancyError?: string | null; onRetry?: () => void }) {
-  const tabs = settingsTabsOf(tenancy, who);
-  const shown: SettingsTab = tabs.some(([k]) => k === tab) ? tab : "hub";
-  const away = tab !== shown && (tab === "people" || tab === "access");
+  const phone = usePhone();
+  const tabs = settingsTabsOf(tenancy, who), seen = new Set(tabs.map(([k]) => k));
+  const shown: SettingsTab = seen.has(tab) ? tab : "hub";
+  const away = tab !== shown && (tab === "people" || tab === "access" || tab === "audit");
   const noConnections = tab === "connections" && shown !== "connections";
   let body: ReactNode;
   if (away && tenancyState === "loading") body = <Loading what="Reading who may use this Hub" />;
-  else if (away && tenancyState === "error") body = <div><div className="err" role="alert">{plainScope(tenancyError ?? "Who may use this Hub could not be read.")}</div><div className="btns"><button type="button" className="btn" onClick={onRetry}>Try again</button></div></div>;
+  else if (away && tenancyState === "error") body = <ErrorNote what="Who may use this Hub could not be read." who={plainScope(tenancyError ?? "")} action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (noConnections) body = <ConnectNotAllowed />;
-  else if (away) body = <EmptyState say={tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
+  else if (away) body = <Empty icon="lock" title="These pages are for admins" action={<Button href={href.settings("hub")}>Go to This Hub</Button>}>{tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."}</Empty>;
   else if (shown === "hub") body = <Hub tick={tick} who={who} />;
   else if (shown === "connections") body = <Connect />;
   else if (shown === "runners") body = <Runners tick={tick} />;
-  else if (shown === "people") body = <><PeopleLimits who={who} tick={tick} /><PeopleNames who={who} /></>;
-  else if (shown === "access") body = <Access who={who} />;
-  else if (shown === "real") body = <div className="card"><h2>What is real today</h2><Real /></div>;
+  else if (shown === "people") body = <PeopleLimits who={who} tick={tick} />;
+  else if (shown === "access") body = <Access who={who} tick={tick} />;
+  else if (shown === "audit") body = <AuditLog who={who} />;
+  else if (shown === "real") body = <Real />;
   else body = <>{start}</>;
+  const narrow = away || noConnections || shown === "hub" || shown === "access" || shown === "start";
+  const items: TabItem[] = tabs.map(([k, label]) => ({ id: k, label, href: href.settings(k) }));
   return (
-    <section className="page">
-      <div className="dwrap">
-        <p className="lede">This Hub, who may use it, and what this machine offers for new work.</p>
-        <nav className="tabs" aria-label="Settings">
-          {tabs.map(([k, label]) => <a key={k} href={`#settings/${k}`} aria-current={shown === k ? "page" : undefined}>{label}</a>)}
-        </nav>
-        {body}
+    <div className="lk-set" data-testid="settings">
+      <nav className="lk-nav" aria-label="Settings">
+        {SETTINGS_GROUPS.map(([group, list]) => {
+          const mine = list.filter(([k]) => seen.has(k));
+          return mine.length ? <div key={group}><p className="lk-group">{group}</p>{mine.map(([k, label]) => <a key={k} className="lk-sub" href={href.settings(k)} aria-current={shown === k ? "page" : undefined}>{label}</a>)}</div> : null;
+        })}
+      </nav>
+      <div className="lk-view">
+        {phone ? <Tabs label="Settings" tabs={items} current={shown} /> : null}
+        <div className="lk-scroll"><div className="lk-pad"><div className={narrow ? "lk-read" : undefined}>{body}</div></div></div>
       </div>
-    </section>
+    </div>
   );
 }

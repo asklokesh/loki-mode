@@ -67,7 +67,7 @@ GATES:
     static_analysis    syntax of the changed files (node, tsc or bun, python, bash -n)
     nomock             a list or table whose rows are made up in the source
     secret_scan        gitleaks when it is installed, else Loki's own key patterns
-    dependency_audit   npm audit and pip-audit, when there is a lockfile
+    dependency_audit   known holes the change brings, from its dependency files
     runtime            a project that serves HTTP is started, asked for a page and
                        stopped. LOKI_RUNTIME_GATE=0 leaves it out.
     spec_drift         the spec against its lock (loki spec lock)

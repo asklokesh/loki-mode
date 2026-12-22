@@ -14,8 +14,11 @@ import { askedView } from "../auth.ts";
 import { within, type View } from "../../db/company.ts";
 import { changeFacts, type ChangeFact } from "../changes.ts";
 import { parseRun, runFilterQuery, runFilterSql } from "../runs.ts";
+import { diffStatFor, fileDiffFor, runDirFor } from "../diffstat.ts";
+import { listWork, ownView } from "./work.ts";
+import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { readRunnerBaseId } from "../../../../../loki-ts/src/e10ext/runner_report.ts";
-import type { RouteCtx } from "./index.ts";
+import { probeAllowed, type RouteCtx } from "./index.ts";
 
 type ChangeRow = typeof changes.$inferSelect;
 const prStates = (db: Db, urls: (string | null)[]): Map<string, { state: string; merged_at: string | null; checked_at: string }> => {
@@ -167,6 +170,32 @@ export function mount(ctx: RouteCtx): void {
     r.pid = ran.pid;
     audit(ctx.db, { actor: who, kind: UPDATE_KINDS[0], target: row.changeId, result: "ok", org: row.orgId, detail: ids(`Update of ${may.ref} started by ${who}.`) });
     return c.json({ ok: true, say: "Updating the branch now. It is merged with its target, checked again and pushed only if the check holds. The result shows here when it ends.", request: r.id });
+  });
+
+  // S4: the files of one piece of work and, for one file, its patch. Reads git in the folder of the attempt on this machine (diffstat.ts, the checks view's own reader);
+  // the Hub stores no patch. A folder that is not here answers here:false and no patch. Lines are masked with the same redactor as every log line. Only the owner on a
+  // machine the Hub trusts reads a patch (as GET /v1/runs/:source/:run/checks); anyone who may see the work reads its file list.
+  ctx.app.get("/v1/work/:id/diff", (c) => {
+    const id = c.req.param("id");
+    if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
+    const asked = askedView(c, ctx.db);
+    if (asked instanceof Response) return asked;
+    const w = listWork(ctx.db, { include_hidden: true, view: asked.view ?? ownView(), change: id }).work[0];
+    if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
+    const at = w.latest, here = runDirFor(ctx.db, at.source_id, at.run_id) !== null, stat = here ? diffStatFor(ctx.db, at.source_id, at.run_id) : null;
+    const base = { work_id: w.id, here, base: stat?.base ?? null, head: stat?.head ?? null };
+    const file = c.req.query("file");
+    if (file === undefined) {
+      const say = !here ? "The folder of this work is not on the machine that runs this Hub, so there is no patch here." : stat ? null : "This attempt did not record the two commits to compare, so there are no files to list.";
+      return c.json({ ...base, files: stat?.files ?? [], added: stat?.added ?? 0, removed: stat?.removed ?? 0, say, code: !here ? "no_patch_here" : stat ? null : "no_range" });
+    }
+    const a = currentActor();
+    if (a && a.kind !== "owner") return c.json({ ...base, file, patch: null, say: "A patch is shown only to the owner of this Hub.", code: "not_allowed" }, 403);
+    if (!here) return c.json({ ...base, file, patch: null, say: "The folder of this work is not on the machine that runs this Hub, so there is no patch here.", code: "no_patch_here" });
+    if (!probeAllowed(ctx, c)) return c.json({ ...base, file, patch: null, say: "A patch is read only on the machine that runs this Hub, or with the Hub's token.", code: "not_allowed" }, 403);
+    const more = Number.parseInt(c.req.query("lines") ?? "", 10), d = fileDiffFor(ctx.db, at.source_id, at.run_id, file, Number.isFinite(more) ? more : undefined);
+    if (!d) return c.json({ ...base, file, patch: null, say: "This file is not one of the files this attempt changed, or git could not read it.", code: "no_such_file" }, 404);
+    return c.json({ ...base, file, patch: { added: d.added, removed: d.removed, truncated: d.truncated, lines: d.lines.map((l) => redactSecrets(l)) }, say: null, code: null });
   });
 
   ctx.app.get("/v1/changes", (c) => {

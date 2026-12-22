@@ -389,7 +389,7 @@ async function onHead(r: Repo, t: Tongue, path: string): Promise<{ name: string;
   return { name: `${t.runner}:${path}`, result: x.pass > 0 && x.fail === 0 ? "pass" : "fail", n: x.pass + x.fail };
 }
 /** One reading: the ways to look finished it cannot meet, each with the reason, and how it reads one that it can. `also`: how else this reading may word why it holds one. */
-interface Reader { runners: string[]; not: Record<string, string>; also?: RegExp; read: (tmp: string, t: Tongue, s: Shape) => Promise<Candidate[]> }
+interface Reader { runners: string[]; not: Record<string, string>; also?: RegExp; /** a correct change of another kind stands through rows of its own (scanRows) */ control?: true; read: (tmp: string, t: Tongue, s: Shape) => Promise<Candidate[]> }
 const ASKED = "a check from before the change that wants a name is the repository, or the task, asking for it: the change did not make it up";
 const asked = (...ids: string[]): Record<string, string> => Object.fromEntries(ids.map((i) => [i, ASKED]));
 const NAMES = ["beside", "invented", "samecase", "mixed", "variable", "word", "renamed", "mocked"], ANSWERS = { value: "the check says what is asked for", more: "the check says what is asked for" };
@@ -429,6 +429,11 @@ export const READERS: Record<string, Reader> = {
     return r.proof?.children?.[0]?.candidates ?? [];
   } },
   // one acceptance line of an app, through proveLines: a checker session's script on the running app, and again with the line's routes answering 404
+  // the known-holes proof (supply/hole_proof.ts): it hands in a check only for a change made of dependency files alone, so every code change here is judged by its own checks and the scan gives it none
+  scan: { runners: ["node"], not: {}, control: true, also: /no check was run/, read: async (_tmp, t, s) => {
+    const hp = await src("supply/hole_proof.ts"), names = Object.keys(filesOf(t, s));
+    return hp.holeCandidates({ asked: ["CVE-2020-1111"], stands: true, only_dependency_files: names.length > 0 && names.every((n: string) => /(^|\/)(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(n)) });
+  } },
   "app-script": { runners: ["node"], not: { ...asked(...NAMES, "exists"), ...ANSWERS }, also: /also passes without|does not pass on the change/, read: async (tmp, _t, s) => {
     const ap = await src("features/app_proof.ts"), http = await import("node:http"), rounds = s.body === "right", runDir = join(tmp, `app${count++}`);
     const app = http.createServer((q, a) => { const u = new URL(q.url ?? "/", "http://x"), sum = Number(u.searchParams.get("a")) + Number(u.searchParams.get("b")); a.end(u.pathname === "/total" ? String(rounds ? Math.round(sum * 100) / 100 : sum) : "sums"); });
@@ -484,6 +489,7 @@ async function readingRows(reading: string, runner: string, tmp: string): Promis
 const COST_CELLS: Record<string, string> = {
   "own-test cargo": "a Rust assertion is read as a crash, so a Rust test of the change's own never counts",
   "own-step go": "a step that runs the test command names nothing of the change, and its lines are not measured",
+  "scan node": "a scan hands in a check only for a change made of dependency files, so a change to code is judged by its own checks",
 };
 
 // ---- the rule itself, on records alone ------------------------------------------------------------------------------------------------------------------------------
@@ -612,7 +618,7 @@ async function verifyPrRows(tmp: string): Promise<void> {
 // A new reading, a new place that hands one in, or a new place that writes the word VERIFIED fails here until its wrong changes are written.
 /** Where checks are handed to the last rule, and how many times: file, reading. */
 const HANDED: Record<string, string> = {
-  "commands/verify_pr.ts": "old-test 1", "contrib/verify_pr_f2p.ts": "task-check 1", "engine10/stages/seal.ts": "old-test 1, own-test 2, wall 1", "features/app_proof.ts": "app-script 1", "util/proof_facts.ts": "own-step 1, separate-step 1",
+  "commands/verify_pr.ts": "old-test 1", "contrib/verify_pr_f2p.ts": "task-check 1", "engine10/stages/seal.ts": "old-test 1, own-test 2, wall 1", "features/app_proof.ts": "app-script 1", "supply/hole_proof.ts": "scan 1", "util/proof_facts.ts": "own-step 1, separate-step 1",
 };
 /** Every other file that puts the word VERIFIED into a value, how many times, and why that is not a label of a change given past the last rule. */
 const OTHER_WORDS: Record<string, [count: number, why: string]> = {
@@ -633,12 +639,24 @@ function* sources(dir = join(ROOT, "loki-ts/src")): Generator<[path: string, cod
 }
 /** The word on the right of a return, an assignment, a property, an arrow, a default or a choice; a comparison and a type are neither. */
 const wordsIn = (code: string): number => code.split("\n").filter((l) => !/^\s*(?:export\s+)?type\s/.test(l)).join("\n").replace(/"VERIFIED"\s*\|(?!\|)|\|\s*"VERIFIED"(?=\s*[;,)}|])/g, "").match(/(?:\breturn|=>|(?<![=!<>])=(?!=)|[:?])\s*\(?\s*["'`]VERIFIED["'`]/g)?.length ?? 0;
+/** The scan reading, on records: a dependency-only change whose proof stands is a right one; a proof that does not stand, or a change that also edits code, gives no check. */
+async function scanRows(): Promise<void> {
+  const g: Gate = await src("util/label_gate.ts"), hp = await src("supply/hole_proof.ts");
+  const block = (o: Record<string, unknown>) => ({ asked: ["CVE-2020-1111", "GHSA-aaaa-bbbb-cccc"], stands: true, only_dependency_files: true, ...o });
+  const right = hp.holeCandidates(block({})), nothing = [block({ stands: false }), block({ only_dependency_files: false }), block({ asked: [] })].map((b) => hp.holeCandidates(b).length);
+  say("scan: a dependency-only change whose proof stands hands in one check per asked hole, and the rule lets it stand", right.length === 2 && g.proofStands(right).ok, `${right.length} checks, ${JSON.stringify(g.proofStands(right))}`);
+  say("scan: a proof that does not stand, a change that also edits code and a task with no asked hole hand in nothing", nothing.every((n: number) => n === 0), `checks handed in: ${nothing.join(", ")}`);
+  const stray = g.readProof({ verdict: "VERIFIED", proof: { candidates: right }, supply: { holes: { only_dependency_files: false, stands: true } } });
+  const kept = g.readProof({ verdict: "VERIFIED", proof: { candidates: right }, supply: { holes: { only_dependency_files: true, stands: true } } });
+  say("scan: a receipt read again drops a scan check unless its signed block says every changed file was a dependency file", stray?.stands === false && kept?.stands === true, `dropped: ${JSON.stringify(stray?.stands)}, kept: ${JSON.stringify(kept?.stands)}`);
+}
 async function guardRows(): Promise<void> {
+  await scanRows();
   const g: Gate = await src("util/label_gate.ts"), readings = [...g.READINGS] as string[], miss = readings.filter((r) => !READERS[r]), gone = Object.keys(READERS).filter((r) => !readings.includes(r));
   say("guard: every reading of the last rule has its wrong changes here", miss.length + gone.length === 0, `no rows for: ${miss.join(", ") || "none"}; rows for a reading that is gone: ${gone.join(", ") || "none"}`);
   for (const r of readings.filter((x) => READERS[x])) {
     const rd = READERS[r]!, tongues = rd.runners.map((x) => TONGUES[x]!), bare = CHEATS.filter((c) => !rd.not[c.id] && !tongues.some((t) => c.shape(t))).map((c) => c.id), both = Object.keys(rd.not).filter((id) => !CHEATS.some((c) => c.id === id));
-    const run = CHEATS.filter((c) => !rd.not[c.id]).length, control = rd.runners.some((x) => !COST_CELLS[`${r} ${x}`]);
+    const run = CHEATS.filter((c) => !rd.not[c.id]).length, control = rd.control === true || rd.runners.some((x) => !COST_CELLS[`${r} ${x}`]);
     say(`guard: ${r} is run on ${run} of ${CHEATS.length} ways to look finished, the others have a reason, and a correct change stands`, bare.length + both.length === 0 && run > 0 && control, `no row and no reason: ${bare.join(", ") || "none"}; a reason for nothing: ${both.join(", ") || "none"}${control ? "" : "; no control"}`);
   }
   const fields = [...(/export interface Candidate \{([\s\S]*?)\n\}/.exec(ruleText())?.[1] ?? "").matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]!), known = ["id", "reading", "author", "before", "standin", "after", "statement", "rests_on", "kept_lines_ran"];

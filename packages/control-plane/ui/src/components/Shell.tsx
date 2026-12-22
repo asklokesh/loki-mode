@@ -1,99 +1,139 @@
-// The frame: the rounded window, the six-entry menu (side bar; a bottom bar of icons with words under 620px), the top bar (page title,
-// "Search or do anything", one Start button) and the theme switch. The one badge is Needs you (counts.needs).
-// Also the two states every page shares: EmptyState (nothing to show: one sentence, one next step) and Loading (grey bars with their words).
+// The frame of every page, filled: the parts of components/Controls.tsx (Frame, SideBar, TopBar, PhoneBar) with the six entries, the one badge, views, recent repositories, runner health,
+// the person's menu and where you are; the error boundary around the page; the toasts. A page says what it knows with useFrame.
+// Also what the pages share and the parts do not hold: Said, Say, PartOfGoal, SignIn and RepoUnknown.
 // Renders with no browser globals, so it can be drawn to static markup.
-import { useRef, type ReactNode } from "react";
-import type { WhoAmI } from "../api";
-import { href } from "../lib/router";
-import { MENU, type MenuId } from "../lib/nav";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { href, parse } from "../lib/router";
+import { crumbsOf, DEFAULT_VIEWS, entryOf, MENU, MORE, PHONE, type MenuId, type ViewLink } from "../lib/nav";
 import { goalIdOf, SERVICE_DOWN } from "../lib/model";
-import type { Said as SaidOf, Theme } from "../lib/data";
-import { Icon, Sprite } from "./Icon";
-/** The palette key as this computer names it: Cmd K on a Mac, Ctrl K elsewhere (a lower-case k steps the list, so the hint never shows K alone). */
-const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "Cmd" : "Ctrl";
+import type { Density, Said as SaidOf, Theme } from "../lib/data";
+import { Button, Frame, PhoneBar, SideBar, TextField, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
+import { Icon, Logo, Sprite } from "./Icon";
+import { Empty, ErrorBoundary, Note } from "./Status";
 
-const prefersDark = (): boolean => { try { return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches; } catch { return false; } };
+export { Loading } from "./Status";
 
-/** A page with nothing to show: what that means in one sentence, and the one thing to do next. Never a row of zeros. */
-export function EmptyState({ say, next = null }: { say: string; next?: ReactNode }) {
-  return <div className="nothing"><p>{say}</p>{next}</div>;
+const hashNow = (): string => (typeof location === "undefined" ? "" : location.hash);
+/** The address of the page, read again on every change (empty when there is no window). */
+function useHash(): string {
+  const [h, set] = useState(hashNow);
+  useEffect(() => { const on = (): void => set(hashNow()); addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
+  return h;
 }
-/** A page still loading: the words say what it is reading, the bars keep its place. */
-export function Loading({ what, rows = 3 }: { what: string; rows?: number }) {
-  return <div className="load" role="status"><span>{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
-}
+
 /** A change whose id is program-<16 hex> is one part of a long goal: the words, and the link to that goal (a link only when asked for one: a row of a list is itself a link). */
 export function PartOfGoal({ changeId, link = true }: { changeId: string | null | undefined; link?: boolean }) {
   const id = goalIdOf(changeId);
   if (!id) return null;
-  return link ? <a className="partof" href={href.goal(id)}>Part of a long goal</a> : <span className="partof">Part of a long goal</span>;
+  return link ? <a className="lk-link" href={href.goal(id)}>Part of a long goal</a> : <span>Part of a long goal</span>;
 }
 /** What came of an action (lib/data.ts useAct); nothing before there is any. */
-export const Said = ({ said }: { said: SaidOf }) => (said ? <p className={`msg${said.bad ? " bad" : ""}`} role="status">{said.t}</p> : null);
+export const Said = ({ said }: { said: SaidOf }) => (said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null);
 /** A sentence that names a command between backticks: the command is drawn as one. */
-export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="cmd">{s}</span> : s))}</>;
-/** A tab the Hub does not know: a link opened from a terminal or another program, or a sign-in that is no longer good. When the Hub has a company sign-in (GET /health sign_in) the button to it comes first;
- *  then the one command that signs in (it opens a tab of its own). here: the Hub is on this computer; elsewhere the person who runs it has the link. */
+export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="lk-mono">{s}</span> : s))}</>;
+
+/** A tab the Hub does not know: a link opened from a terminal or another program, or a sign-in that is no longer good. The company sign-in when the Hub has one (GET /health sign_in),
+ *  a field for a token, and, under a fold, the one command that signs in on the Hub's own machine (it opens a tab of its own). here: the Hub is on this computer. */
 export function SignIn({ here, signIn = null }: { here: boolean; signIn?: string | null }) {
-  return <main className="signin"><span className="mark" aria-hidden="true">L</span><h1>This tab is not signed in to your Loki Hub.</h1>
-    {signIn ? <p><a className="btn pri" href={signIn}>Sign in with your company account</a></p> : null}
-    <p>{here ? <Say text="Run `loki dashboard` in a terminal. It opens the Hub in a new tab, signed in." /> : "Ask the person who runs this Hub for its sign-in link, and open that."}</p></main>;
+  const [token, setToken] = useState("");
+  const submit = (e: { preventDefault: () => void }): void => {
+    e.preventDefault();
+    const t = token.trim();
+    if (!t) return;
+    location.hash = `#token=${encodeURIComponent(t)}`; // api.ts authToken takes it once, keeps it for this tab and strips it from the address
+    location.reload();
+  };
+  return (
+    <main className="lk-base lk-signin" data-testid="sign-in">
+      <Logo />
+      <h1>Sign in to Loki Hub</h1>
+      <p className="lk-f2">This tab is not signed in to your Loki Hub.</p>
+      {signIn ? <Button kind="main" href={signIn}>Sign in with your company account</Button> : null}
+      <form onSubmit={submit}>
+        <TextField label="Token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+        <Button kind={signIn ? "quiet" : "main"} type="submit">Sign in</Button>
+      </form>
+      {here
+        ? <details><summary>On the Hub's own machine</summary><p><Say text="Run `loki dashboard` in a terminal. It opens the Hub in a new tab, signed in." /></p></details>
+        : <p className="lk-f2">Ask the person who runs this Hub for its sign-in link, and open that.</p>}
+    </main>
+  );
 }
 /** The page of a name this Hub cannot match to a repository: plain words and the way to start, not an error. It never says Loki did not work there: work
  *  from a folder that is gone, or from before the Hub's database, can be missing here. children: what still works for it. */
 export function RepoUnknown({ onHandIn, children = null }: { onHandIn: () => void; children?: ReactNode }) {
   return (
-    <section className="page"><div className="dwrap">
-      <EmptyState say="This Hub has no work under this repository name." next={<button className="btn pri" onClick={onHandIn}>Hand in work</button>} />
+    <div className="lk-scroll"><div className="lk-pad">
+      <Empty title="This Hub has no work under this repository name." action={<Button kind="main" onClick={onHandIn}>Hand in work</Button>} />
       {children}
-    </div></section>
+    </div></div>
   );
 }
 
-export function Shell({ menu, down = false, needs = 0, canStart = true, open, onStart, onToggleTheme, theme, onSearch, title, who = null, release = null, children }: {
+/** What only the page knows and the frame shows: the title of the one thing it is about and its repository (the breadcrumbs), and that it holds the main button of the screen
+ *  itself (Start turns quiet, so one filled button is on screen). A page calls it once; what it said goes when the page does. */
+export type FrameSay = { title?: string | null; repo?: string | null; ownMain?: boolean };
+const FrameTold = createContext<(s: FrameSay) => void>(() => undefined);
+export function useFrame({ title = null, repo = null, ownMain = false }: FrameSay): void {
+  const tell = useContext(FrameTold);
+  useEffect(() => { tell({ title, repo, ownMain }); return () => tell({}); }, [tell, title, repo, ownMain]);
+}
+
+export function Shell({ menu, down = false, needs = 0, harm = false, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, known = true, name = "Local owner", role = "", release = null, org = null, views = [], runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
   /** the entry the address is marked under (lib/nav.ts menuOf) */ menu: MenuId; down?: boolean;
-  /** counts.needs: the one badge in the menu */ needs?: number;
-  /** this viewer may start work from here (WorkCaps.start); false draws no Start pill */ canStart?: boolean;
+  /** how many things wait on a person: the one badge in the menu */ needs?: number;
+  /** the queue holds an item that could cause harm: the badge turns red, and only then */ harm?: boolean;
+  /** this viewer may put work in from here (WorkCaps.start); false draws no Start button */ canStart?: boolean;
   /** a run, piece of work or goal is open beside its list (phone: the detail shows alone) */ open: boolean;
-  /** the Start button of the top bar */ onStart: () => void; onToggleTheme: () => void; theme: Theme;
-  /** opens "Search or do anything"; without it the search pill is not drawn */ onSearch?: () => void;
-  /** the top bar's title */ title: string;
-  /** the signed-in token, when tenancy is on and the server said who it is */ who?: WhoAmI | null;
+  onStart: () => void; theme: Theme; onTheme?: (t: Theme) => void;
+  /** opens "Search or do anything" (key / or Cmd K); without it the search field is not drawn */ onSearch?: () => void;
+  /** the page title; it stands alone in the top bar on a page of the menu */ title: string;
+  /** the title and repository of the open thing until its page says them (useFrame) */ place?: { title?: string | null; repo?: string | null };
+  /** false: this Hub has no repository of the name in the address, so it is not kept under Recent */ known?: boolean;
+  /** the person's name and role as the server says them (GET /v1/me) */ name?: string; role?: string;
   /** E3: "11.220.0 is available; this Hub runs 11.212.1" (model.ts releaseLine), shown small at the foot of the side bar; null hides it */ release?: string | null;
+  /** the organisation; its menu shows only when the viewer has others */ org?: { name: string; menu?: MenuItem[] } | null;
+  /** the person's saved views of Work, after the three that ship */ views?: readonly ViewLink[];
+  /** how many runners are live, for the foot of the side bar; null draws nothing */ runners?: number | null;
+  density?: Density; onDensity?: (d: Density) => void; onKeys?: () => void; /** only for a sign-in: the Hub's own token has no end */ onSignOut?: () => void;
   children: ReactNode;
 }) {
-  const main = useRef<HTMLElement>(null);
-  const dark = theme ? theme === "dark" : prefersDark();
-  const whoName = who ? (who.user ?? who.actor ?? null) : null;
+  const hash = useHash(), route = parse(hash), narrow = useMedia("(max-width:1023px)");
+  const [folded, setFolded] = useState(false), [seen, setSeen] = useState<string[]>([]), [told, setTold] = useState<FrameSay>({});
+  const here = route.hub === "repo" && known ? route.repo : undefined;
+  useEffect(() => { if (here) setSeen((p) => [here, ...p.filter((x) => x !== here)].slice(0, 5)); }, [here]);
+  useEffect(() => {
+    if (!onSearch) return;
+    const on = (e: KeyboardEvent): void => {
+      const t = e.target as HTMLElement;
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable || document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      onSearch();
+    };
+    addEventListener("keydown", on);
+    return () => removeEventListener("keydown", on);
+  }, [onSearch]);
+  const entry = (id: MenuId): NavEntry => ({ ...entryOf(id), ...(id === "needs" ? { count: needs, hot: harm } : {}) });
+  const themes: MenuItem[] = onTheme ? [{ group: "Theme" }, ...([["System", null], ["Light", "light"], ["Dark", "dark"]] as const).map(([label, t]): MenuItem => ({ label, checked: theme === t, onSelect: () => onTheme(t) }))] : [];
+  const person: MenuItem[] = [
+    ...themes,
+    ...(onDensity ? [{ group: "Density" }, { label: "Comfortable", checked: density !== "compact", onSelect: () => onDensity("comfortable") }, { label: "Compact", checked: density === "compact", onSelect: () => onDensity("compact") }] : []),
+    ...(onKeys || onSignOut ? ["line" as const] : []),
+    ...(onKeys ? [{ label: "Keys", icon: "key" as const, hint: "?", onSelect: onKeys }] : []),
+    ...(onSignOut ? [{ label: "Sign out", onSelect: onSignOut }] : []),
+  ];
   return (
-    <div className={`app${open ? " open" : ""}`}>
+    <Frame folded={folded} open={open}
+      side={<SideBar entries={MENU.map((m) => entry(m.id))} current={menu} onFold={() => setFolded(true)} org={org ?? { name: "Loki Hub" }}
+        views={[...DEFAULT_VIEWS, ...views].map((v) => ({ ...v, current: hash === v.href }))} recent={seen.map((r) => ({ label: r.split("/").pop()!, title: r, href: href.repo(r), current: here === r }))}
+        runners={runners === null ? undefined : { text: runners ? `${runners} ${runners === 1 ? "runner" : "runners"} live` : "No runner live", tone: runners ? "ok" : "warn", href: href.settings("runners") }}
+        note={release ? { text: `${release}.`, href: href.settings("hub") } : undefined} person={{ name, role: role && role[0]!.toUpperCase() + role.slice(1), menu: person }} />}
+      top={<TopBar crumbs={crumbsOf(route, { title: told.title ?? place?.title, repo: told.repo ?? place?.repo }) ?? [{ label: title }]} onSearch={onSearch} onStart={onStart} canStart={canStart} quietStart={told.ownMain} unfold={folded && !narrow ? () => setFolded(false) : undefined} />}
+      phone={<PhoneBar entries={PHONE.map(entry)} current={menu} more={{ current: MORE.includes(menu), items: [...MORE.map((id): MenuItem => { const m = entryOf(id); return { label: m.label, icon: m.icon, href: m.href }; }), ...themes] }} />}>
       <Sprite />
-      <button className="skip" onClick={() => main.current?.focus()}>Skip to the page</button>
-      <aside className="side" aria-label="Navigation">
-        <div className="brand"><span className="mark">L</span>Loki Hub</div>
-        <nav className="nav" aria-label="Pages">
-          {MENU.map((m) => (
-            <a key={m.id} href={m.href} className={m.id === "needs" && needs ? "hot" : undefined} aria-current={menu === m.id ? "page" : undefined}>
-              <Icon id={m.icon} /><span className="w">{m.label}</span>
-              {m.id === "needs" && needs ? <span className="n">{needs}<span className="sr"> need you</span></span> : null}
-            </a>
-          ))}
-        </nav>
-        <div className="foot">
-          <button className="tog" aria-pressed={dark} onClick={onToggleTheme}><span className="sw" />Dark</button>
-          {release ? <a className="upd" href={href.settings("hub")}>{release}.</a> : null}
-          {whoName ? <div className="me"><span className="av">{whoName.replace(/^[a-z]+:/i, "").slice(0, 1).toUpperCase()}</span><div>{whoName}{who?.role ? <span>{who.role}</span> : null}</div></div> : null}
-        </div>
-      </aside>
-      <main className="main" ref={main} tabIndex={-1}>
-        <header className="bar">
-          <h1 title={title.length > 20 ? title : undefined}>{title}</h1>
-          {onSearch ? <button className="gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="Shift+K Control+K Meta+K"><Icon id="search" /><span>Search or do anything</span><kbd>{MOD} K</kbd></button> : null}
-          {canStart ? <button className="pill" onClick={onStart} aria-label="Start"><Icon id="plus" /><span>Start</span></button> : null}
-        </header>
-        {down ? <div className="err" role="status"><Say text={SERVICE_DOWN} /></div> : null}
-        {children}
-      </main>
-    </div>
+      {down ? <p className="lk-note lk-bad lk-down" role="status"><Icon id="alert" tone="bad" /><span><Say text={SERVICE_DOWN} /></span></p> : null}
+      <ErrorBoundary at={hash}><FrameTold value={setTold}>{children}</FrameTold></ErrorBoundary>
+      <ToastHost />
+    </Frame>
   );
 }

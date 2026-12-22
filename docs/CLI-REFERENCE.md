@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.17.0. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.18.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -58,4 +58,5 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control jobs` | Recurring jobs, work that starts by itself: list them with when each starts, how it is doing, last start, cost and pace; add one; turn one on or off; run one now; move the old schedules over |
 | `loki control runners` | Experimental: the receipt keys Hub runners reported (keys), and the owner's trust or revocation of one (trust, revoke <runner-id> <kid>); a loki start --program --hub part counts only under a trusted key |
 | `loki control grants` | What a goal may do without asking again: list the grants, give one, take one back (a person only) |
+| `loki control holes` | Known holes in the dependency files: scan this folder, list what is kept, ask the Hub for a fix, record a person's decision, set the rule, make the report |
 | `loki control unattended` | Opt-in login helper that continues open programs after a reboot or logout |

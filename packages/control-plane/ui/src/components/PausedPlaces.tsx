@@ -2,6 +2,7 @@
 // network.refused) unless the caller already holds the places from the server's need. Draws nothing when none was refused.
 import { useEffect, useState } from "react";
 import { getRunSafety } from "../api";
+import { Note } from "./Status";
 
 export function PausedPlaces({ source, run, places }: { source: string; run: string; /** from the server's need, when the caller has it */ places?: string[] }) {
   const [read, setRead] = useState<string[] | null>(null);
@@ -14,5 +15,5 @@ export function PausedPlaces({ source, run, places }: { source: string; run: str
   }, [source, run, places]);
   const list = places ?? read ?? [];
   if (list.length === 0) return null;
-  return <p className="plain" role="status">It asked for: {list.join(", ")}.</p>;
+  return <Note icon="lock">It asked for: {list.join(", ")}.</Note>;
 }

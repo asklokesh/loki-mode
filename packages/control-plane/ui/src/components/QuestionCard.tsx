@@ -1,8 +1,11 @@
 // #746: a BLOCKED run's question in plain words: the summary, one button per offered answer, Let Loki decide, a typed answer, and the full text under
-// Details. Drawn in the Hub's lead card style (verdict line, plain sentence, pill buttons). Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
+// Details. Drawn with the shared parts (Button, TextArea, Tag). Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
 import { useEffect, useId, useRef, useState } from "react";
 import { getAnswers, postAnswer, resumeRun, type PlainHold, type QuestionCard as Card, type RunAnswer, type RunAnswers } from "../api";
 import { pulse } from "../lib/pulse";
+import { Button, TextArea } from "./Controls";
+import { Icon } from "./Icon";
+import { Tag } from "./Status";
 
 /** The first sentence of a line, cut at a word (never mid-word). Mirrors loki-ts/src/util/term_width.ts firstSentence for a server that sends no card. */
 export function firstSentence(s: string, max = 200): string {
@@ -38,17 +41,17 @@ export function Answers({ said, off, onChoose }: { said: RunAnswers; off: boolea
   if (shown.length === 0) return null;
   const words = (a: RunAnswer): string => a.decide ? "Let Loki decide" : a.answer ?? "";
   return (
-    <div className="qanswers" role="status">
-      <p className="plain">{said.conflict ? "Two people answered differently. The run waits until one of the answers is chosen." : shown.length === 1 ? "This question has an answer." : "This question has been answered."}</p>
-      {shown.map((a) => (
-        <div className="ln" key={a.id}>
-          <span className="st idle" />
-          <span><b>{a.yours ? "You" : a.by}</b>: {words(a)}{a.state === "chosen" ? <span className="qtag">Chosen by {a.decided_by}</span> : null}{a.state === "set_aside" ? <span className="qtag">Not used</span> : null}
-            {said.conflict ? <span className="btns"><button className="btn" disabled={off} onClick={() => onChoose(a)} aria-label={`Use ${a.yours ? "your answer" : `the answer of ${a.by}`}: ${words(a)}`}>Use this answer</button></span> : null}
-          </span>
-          <span />
-        </div>
-      ))}
+    <div role="status" data-testid="answers">
+      <p className="lk-text">{said.conflict ? "Two people answered differently. The run waits until one of the answers is chosen." : shown.length === 1 ? "This question has an answer." : "This question has been answered."}</p>
+      <ul className="lk-left">
+        {shown.map((a) => (
+          <li key={a.id}>
+            <Icon id="user" tone="f3" />
+            <span><b>{a.yours ? "You" : a.by}</b>: {words(a)}{a.state === "chosen" ? <> <Tag>Chosen by {a.decided_by}</Tag></> : null}{a.state === "set_aside" ? <> <Tag>Not used</Tag></> : null}</span>
+            {said.conflict ? <Button small disabled={off} onClick={() => onChoose(a)} aria-label={`Use ${a.yours ? "your answer" : `the answer of ${a.by}`}: ${words(a)}`}>Use this answer</Button> : <span />}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -97,26 +100,24 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
   };
   const off = busy || (sent && !said?.conflict);
   return (
-    <div className="qcard">
-      <div className="verdict">Loki needs a decision</div>
-      <p className="plain qsum">{card.summary}</p>
+    <div className="lk-field" data-testid="question-card">
+      <p className="lk-text">{card.summary}</p>
       {said ? <Answers said={said} off={busy} onChoose={(a) => void send({ choose: a.id })} /> : null}
       {card.choices.length > 0 || card.decidable ? (
-        <div className="btns qchoices">
-          {card.choices.map((c, i) => <button key={i} className="btn qbtn" disabled={off} onClick={() => void send(c)}>{c}</button>)}
-          {card.decidable ? <button className="btn pri qbtn qdecide" disabled={off} onClick={() => void send({ decide: true })}>Let Loki decide</button> : null}
+        <div className="lk-field">
+          {card.choices.map((c, i) => <Button key={i} disabled={off} onClick={() => void send(c)}>{c}</Button>)}
+          {card.decidable ? <Button disabled={off} onClick={() => void send({ decide: true })}>Let Loki decide</Button> : null}
         </div>
       ) : null}
-      {card.decidable ? <p className="qhelp">Loki picks the safest option from the issue and the project, and tells you what it chose.</p> : null}
+      {card.decidable ? <p className="lk-help">Loki picks the safest option from the issue and the project, and tells you what it chose.</p> : null}
       {own ? (
         <>
-          <label className="f" htmlFor={field}>Your answer</label>
-          <textarea id={field} className="inp" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" />
-          <div className="btns"><button className="btn pri" disabled={off || !text.trim()} onClick={() => void send(text.trim())}>Send the answer</button></div>
+          <TextArea label="Your answer" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" />
+          <div><Button kind="main" disabled={off || !text.trim()} onClick={() => void send(text.trim())}>Send the answer</Button></div>
         </>
-      ) : <button className="linkish" disabled={off} onClick={() => setOwn(true)}>Write your own answer</button>}
-      {hasMore(card) ? <details className="qdetails"><summary>Details</summary><div className="raw">{card.details}</div></details> : null}
-      {msg ? <p ref={status} tabIndex={-1} className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null}
+      ) : <div><Button kind="plain" disabled={off} onClick={() => setOwn(true)}>Write your own answer</Button></div>}
+      {hasMore(card) ? <details><summary>Details</summary><pre className="lk-code">{card.details}</pre></details> : null}
+      {msg ? <p ref={status} tabIndex={-1} className={`lk-note${msg.bad ? " lk-bad" : " lk-ok"}`} role="status">{msg.t}</p> : null}
     </div>
   );
 }
@@ -126,17 +127,17 @@ const TAG = { yes: "Holds the label", no: "For your information", unknown: null 
 export function HoldLine({ h, bare = false }: { h: PlainHold; bare?: boolean }) {
   const tag = bare ? null : TAG[h.holds]; // bare: the line sits in a group that already says whether it holds the label
   return (
-    <div className="ln">
-      <span className="st idle" />
-      <span>{h.plain}{tag ? <span className={`qtag${h.holds === "yes" ? " hold" : ""}`}>{tag}</span> : null}
-        {h.raw.trim() !== h.plain.trim() ? <details className="qdetails"><summary>Details</summary><div className="raw">{h.raw}</div></details> : null}
+    <div className="lk-line" data-testid="hold-line">
+      <Icon id="half" tone="warn" />
+      <span className="lk-grow">{h.plain}{tag ? <> <Tag icon={h.holds === "yes" ? "alert" : undefined} tone={h.holds === "yes" ? "warn" : undefined}>{tag}</Tag></> : null}
+        {h.raw.trim() !== h.plain.trim() ? <details><summary>Details</summary><pre className="lk-code">{h.raw}</pre></details> : null}
       </span>
-      {bare ? <span /> : <span className="ev">NOT PROVEN</span>}
+      {bare ? null : <span className="lk-f3 lk-sm">Not proven</span>}
     </div>
   );
 }
 /** An acceptance reason: its first sentence, with the whole reason under Details. */
 export function ReasonLine({ reason }: { reason: string }) {
   const s = firstSentence(reason);
-  return <span className="why">{s}{s !== reason.replace(/\s+/g, " ").trim() ? <details className="qdetails"><summary>Details</summary><div className="raw">{reason}</div></details> : null}</span>;
+  return <span className="lk-f2">{s}{s !== reason.replace(/\s+/g, " ").trim() ? <details><summary>Details</summary><pre className="lk-code">{reason}</pre></details> : null}</span>;
 }

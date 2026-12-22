@@ -3,16 +3,17 @@
 // New file: no existing route module owns work grouping, runners or the checks view; runs.ts and diffstat.ts keep the per-run reads they share.
 // Every route is read-only. A scoped token sees only its organisation's repositories (the same repos list /v1/runs uses; the checks route is
 // checked by tenancyGuard through runInOrg). /v1/work counts every run in scope and pages the list by cursor, with a fixed number of queries per request, never one per run.
-import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
+import type { Context } from "hono";
 import { realpathSync } from "node:fs";
 import { basename, sep } from "node:path";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
-import { events, localRepos, prOutcomes, prState, runs, runTrust, workAcks } from "../../db/schema.ts";
+import { events, localRepos, prOutcomes, prState, runs, runTrust, workAcks, workIndex, workRuns } from "../../db/schema.ts";
 import { hasTable, type Db } from "../../db/migrate.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { askedView, currentActor, runInOrg, viewOf } from "../auth.ts";
-import { within, type View } from "../../db/company.ts";
+import { covers, within, type View } from "../../db/company.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
 import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
@@ -29,13 +30,15 @@ import { resultLines, whoOf, type ResultLines } from "../result_lines.ts";
 import { actionsOf, heldDeployNeeds, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
+import { everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, runsOfPieces, SORTS, STATES, syncWork, type IndexQuery, type IndexRow } from "../work_index.ts";
+import { actRefusal } from "./decisions.ts";
 
 export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
 /** The checks route lists at most CHECKS_MAX_ITEMS items and reads a diff (one git spawn, at most 20 kB) for the first CHECKS_MAX_DIFFS named files only. */
 export const CHECKS_MAX_ITEMS = 200, CHECKS_MAX_DIFFS = 20;
 const BUCKETS = new Set(["needs", "running", "delivered", "history", "all"]);
-type Row = typeof runs.$inferSelect;
-const keyOf = (r: { sourceId: string; runId: string }): string => `${r.sourceId}/${r.runId}`;
+export type Row = typeof runs.$inferSelect;
+export const keyOf = (r: { sourceId: string; runId: string }): string => `${r.sourceId}/${r.runId}`;
 
 // ---- The hidden rule: a run that is a Loki command line recorded as a task, not work ----
 /** Top-level `loki` commands (autonomy/loki main dispatcher). A task whose first word is not one of these is never hidden. */
@@ -79,14 +82,14 @@ export const LABELS: Record<string, (label: string) => boolean> = {
  *  repo: owner/name, or the name of a folder whose runs name no repository. label: one of LABELS.
  *  goals: the long goals the caller may see. A goal's row stands for its part runs: they are left out of the list and the counts, and the goal is counted on its own
  *  list. A runner, person, model or period picks runs, so under one of those the parts are listed as work and the goals are not. */
-export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; view?: View; change?: string; limit?: number; cursor?: string; /** the repositories of each card of Needs you about recurring jobs */ jobs?: readonly (readonly string[])[]; /** the repositories (host/owner/name) of the deploys held for a yes on this machine, one entry for each, for its owner: counted in needs (the caller reads them) */ heldDeploys?: readonly string[]; /** also list what is odd (at most 100), for Needs you */ withOdd?: boolean }
+export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; view?: View; change?: string; limit?: number; cursor?: string; /** the repositories of each card of Needs you about recurring jobs */ jobs?: readonly (readonly string[])[]; /** the repositories (host/owner/name) of the deploys held for a yes on this machine, one entry for each, for its owner: counted in needs (the caller reads them) */ heldDeploys?: readonly string[]; /** also list what is odd (at most 100), for Needs you */ withOdd?: boolean; /** only these pieces of work, by id, read from the work index (work_index.ts): the page of an indexed list */ only?: readonly string[] }
 const changeOf = (r: Row): string => r.changeId ?? r.runId;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const asEnv = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
 export const WORK_PAGE = 100, WORK_PAGE_MAX = 200, FACET_MAX = 200;
 
 /** Events of the given runs, by run key, in seq order: one query per 400 run ids, never one per run. */
-function eventsOf(db: Db, rows: Row[], where: ReturnType<typeof and>): Map<string, EventEnvelope[]> {
+export function eventsOf(db: Db, rows: Row[], where: ReturnType<typeof and>): Map<string, EventEnvelope[]> {
   const want = new Set(rows.map(keyOf)), out = new Map<string, EventEnvelope[]>();
   for (const ids of chunk([...new Set(rows.map((r) => r.runId))])) {
     for (const e of db.select().from(events).where(and(inArray(events.runId, ids), where)).orderBy(asc(events.runId), asc(events.seq)).all()) {
@@ -266,6 +269,11 @@ export function retriedRuns(db: Db): IsRun {
   const first = new Set((db.$client.query("select distinct r.source_id s, r.change_id c from runs r join runs f on f.source_id = r.source_id and f.run_id = r.change_id where r.change_id <> r.run_id").all() as { s: string; c: string }[]).map((x) => `${x.s}/${x.c}`));
   return (source, changeId) => first.has(`${source}/${changeId}`);
 }
+/** The IsRun of a few pieces: each answer is one lookup by key, so a page of the index never reads every run (retriedRuns does). */
+export function pointIsRun(db: Db): IsRun {
+  const known = new Map<string, boolean>();
+  return (source, changeId) => { const k = `${source}/${changeId}`; if (!known.has(k)) known.set(k, !!db.select({ r: runs.runId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, changeId))).get()); return known.get(k)!; };
+}
 const asCursor = (r: Row): string => Buffer.from(JSON.stringify([r.startedAt ?? "", r.sourceId, r.runId])).toString("base64url");
 /** True when run a is after the cursor in the list's order (newest start first, then source and run id). */
 function afterCursor(r: Row, cursor: string): boolean {
@@ -329,17 +337,12 @@ export function standReader(db: Db, now = Date.now()): (a: { id: string; latest:
   };
 }
 
-export function listWork(db: Db, q: WorkQuery) {
-  const where = and(
-    q.repo ? inRepo(db, q.repo) : undefined,
-    q.view ? within(q.view, runs.orgId, runs.originRepo) : undefined,
-  );
-  // Every run in scope is read, so a count is a count of the store and never of a sample, and the newest attempt of a piece of work is the newest even when
-  // a person, model or runner filter would not keep it. The filters choose pieces afterwards. The lookups below run once for all groups, in chunks.
-  const rows = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all();
+export interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; odd: Odd | null; hidden: boolean; app: AppRef | null; trust: "not_trusted" | null; /** how the queue stands on its newest attempt, when its item went back there */ queue: QueueEnd | null; doing: Doing | null }
+/** Every piece of work the given runs make, with what each waits for and what was read to say so: the one derivation the list (listWork) and the work index (syncWork) share. rows must hold every attempt of each piece they name. */
+export function derive(db: Db, q: WorkQuery, rows: Row[], knownIsRun?: IsRun) {
   const verdictOf = (r: Row): string => String(effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) ?? "UNKNOWN");
   const groups = new Map<string, Row[]>();
-  const isRun = retriedRuns(db);
+  const isRun = knownIsRun ?? retriedRuns(db);
   for (const r of rows) { const g = groupOf(r, isRun); const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
   if (q.change !== undefined) for (const [g, list] of groups) if (g !== q.change && !list.some((r) => changeOf(r) === q.change || r.runId === q.change)) groups.delete(g);
   // runner, person and model keep a piece that has an attempt by them; the period keeps a piece whose newest attempt started in it.
@@ -365,7 +368,6 @@ export function listWork(db: Db, q: WorkQuery) {
   const pausedBy = new Map(pausedRuns(db, currentActor()).map((p) => [`${p.source_id}/${p.run_id}`, { say: pausedSay(p.why), at: p.at }]));
   const refusedBy = refusedRuns(db), standOf = standReader(db), doing = doingReader(db);
 
-  interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; odd: Odd | null; hidden: boolean; app: AppRef | null; trust: "not_trusted" | null; /** how the queue stands on its newest attempt, when its item went back there */ queue: QueueEnd | null; doing: Doing | null }
   const items: Item[] = [];
   for (const [id, list] of groups) {
     const latest = list[0]!, prUrl = prOf(list)?.prUrl, pr = prUrl ? prs.get(prUrl) : undefined;
@@ -376,6 +378,18 @@ export function listWork(db: Db, q: WorkQuery) {
     const odd: Odd | null = distrust ? null : waiting?.on === "check" || (latest.endedAt && INTEGRITY_VERDICT.test(verdictOf(latest))) ? { kind: "edited", say: recordSay(verdictOf(latest)), record } : pausedSaid ? { kind: "paused", say: pausedSaid, ...(refused ? { places: refused.places } : {}) } : refused ? { kind: "refused", say: refusedSay(refused.n), places: refused.places } : null;
     items.push({ id, list, latest, bucket, waiting, ack, odd, app: stand.app, trust: distrust ? "not_trusted" : null, hidden: list.length === 1 && hiddenRun(latest, titles.get(keyOf(latest)) ?? null, sealed.has(keyOf(latest))), queue: stand.queue, doing: stand.doing });
   }
+  return { groups, by, items, titles, readTitles, prs, prOf, outcomeOf, pausedBy, refusedBy, doing, verdictOf, isRun };
+}
+
+export function listWork(db: Db, q: WorkQuery) {
+  const where = and(
+    q.repo ? inRepo(db, q.repo) : undefined,
+    q.view ? within(q.view, runs.orgId, runs.originRepo) : undefined,
+  );
+  // Every run in scope is read, so a count is a count of the store and never of a sample, and the newest attempt of a piece of work is the newest even when
+  // a person, model or runner filter would not keep it. The filters choose pieces afterwards. The lookups below run once for all groups, in chunks.
+  const rows = q.only ? runsOfPieces(db, q.only) : db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all();
+  const { groups, by, items, titles, readTitles, prs, prOf, pausedBy, refusedBy, doing, verdictOf } = derive(db, q, rows, q.only ? pointIsRun(db) : undefined);
   const hiddenItems = items.filter((w) => w.hidden), shown = q.include_hidden ? items : items.filter((w) => !w.hidden);
   // A goal and its parts are one thing on every list and in every count: the goal's row stands for the part runs, whatever list they would be on.
   const goals = by || q.since ? [] : (q.goals ?? []).filter((g) => !q.repo || goalInRepo(g, q.repo));
@@ -553,6 +567,29 @@ export const mayStart = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]
 };
 /** The goals GET /v1/programs read in the folders of this machine, for the person whose machine it is; a scoped token sees only runs. */
 export const goalsSeenBy = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): readonly GoalView[] => (ownerHere(ctx, c) ? ctx.goals?.rows ?? [] : []);
+/** One piece of work as the list shows it, by its id, its change id or the id of any of its attempts, found through the work index so no request reads every run. The reader's scope applies. */
+export function pieceFor(db: Db, id: string, view: View | undefined): ReturnType<typeof listWork>["work"][number] | undefined {
+  syncWork(db);
+  const byRun = (where: SQL | undefined) => db.select({ w: workRuns.workId }).from(workRuns).innerJoin(runs, and(eq(runs.sourceId, workRuns.sourceId), eq(runs.runId, workRuns.runId))).where(where).limit(1).get();
+  const found = [
+    db.select().from(workIndex).where(eq(workIndex.id, id)).get(), db.select().from(workIndex).where(eq(workIndex.changeId, id)).get(),
+    ...[byRun(eq(runs.changeId, id))?.w, db.select({ w: workRuns.workId }).from(workRuns).where(eq(workRuns.runId, id)).get()?.w].map((w) => (w ? db.select().from(workIndex).where(eq(workIndex.id, w)).get() : undefined)),
+  ].find((r) => !!r && (!view || covers(view, r.orgId, r.originRepo)));
+  return found ? listWork(db, { include_hidden: true, only: [found.id] }).work[0] : undefined;
+}
+const cell = (v: unknown): string => { const t = v === null || v === undefined ? "" : String(v); return `"${(/^[=+\-@\t\r]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
+const PROOF_WORDS: Readonly<Record<string, string>> = { verified: "Verified", tested: "Tested", not_proven: "Not proven", failed: "Failed", not_checked: "Not checked yet" };
+/** The filtered list as CSV: one line a piece of work, in the order asked, every piece the filters keep. */
+export const workCsv = (rows: readonly IndexRow[]): string => [
+  ["State", "Closed because", "Title", "Repository", "Proof", "Asked by", "Started", "Updated", "Cost (USD)", "Attempts", "Risk", "Work id"].map(cell).join(","),
+  ...rows.map((r) => [r.state, r.closedBecause, r.title, r.originRepo, r.proofTotal > 0 ? `${PROOF_WORDS[r.proofLabel] ?? r.proofLabel} ${r.proofProven} of ${r.proofTotal}` : PROOF_WORDS[r.proofLabel] ?? r.proofLabel, r.askedBy, r.startedAt, r.updatedAt, r.costUsd, r.attempts, r.risk, r.id].map(cell).join(",")),
+].join("\n") + "\n";
+/** What a piece of work has beside what the list of runs says of it: the six states and the proof with its count, from the index. */
+const indexed = (r: IndexRow) => ({
+  state: r.state, closed_because: r.closedBecause, proof: { label: r.proofLabel, proven: r.proofProven, total: r.proofTotal }, asked_by: r.askedBy, started_at: r.startedAt, updated_at: r.updatedAt, state_since: r.stateSince,
+  risk: r.risk, harm: r.harm, due_at: r.dueAt, goal_id: r.goalId, hidden: r.hidden === 1,
+});
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const capsOf = (c: Parameters<RouteCtx["peerIsLoopback"]>[0], at: { source_id: string; run_id: string } | null): WorkCaps => {
@@ -562,8 +599,33 @@ export function mount(ctx: RouteCtx): void {
   };
   // Reading the list is what keeps its pull requests true, on a shared Hub too: no page has to ask for that on the machine that runs Loki.
   const readPrs = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => probeAllowed(ctx, c) && !!ctx.prs?.read().checking;
+  const SORT_DIRS = ["asc", "desc"];
+  /** The list the new pages draw: from the work index, by state, sort and direction, in pages by cursor, with counts by state that add up to the whole. */
+  const listIndexed = (c: Context, q: Record<string, string>) => {
+    if (q.state !== undefined && q.state !== "all" && !(STATES as readonly string[]).includes(q.state)) return c.json({ error: `state must be all or one of ${STATES.join(", ")}` }, 400);
+    if (q.sort !== undefined && !(SORTS as readonly string[]).includes(q.sort)) return c.json({ error: `sort must be one of ${SORTS.join(", ")}` }, 400);
+    if (q.dir !== undefined && !SORT_DIRS.includes(q.dir)) return c.json({ error: "dir must be asc or desc" }, 400);
+    if (q.proof !== undefined && !(PROOFS as readonly string[]).includes(q.proof)) return c.json({ error: `proof must be one of ${PROOFS.join(", ")}` }, 400);
+    if (q.format !== undefined && q.format !== "csv") return c.json({ error: "format must be csv" }, 400);
+    if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);
+    const person = (q.person ?? q.actor ?? "").trim();
+    if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200 || person.length > 200) return c.json({ error: "repo, person and q are at most 200 characters" }, 400);
+    if (q.limit !== undefined && !/^[1-9][0-9]{0,3}$/.test(q.limit)) return c.json({ error: `limit must be a whole number from 1 to ${INDEX_PAGE_MAX}` }, 400);
+    if (q.since !== undefined && !Number.isFinite(Date.parse(q.since))) return c.json({ error: "since must be a date" }, 400);
+    const asked = askedView(c, db);
+    if (asked instanceof Response) return asked;
+    syncWork(db);
+    const ask: IndexQuery = { state: q.state, sort: q.sort, dir: q.dir, repo: q.repo || undefined, person: person || undefined, proof: q.proof, q: q.q, since: q.since, include_hidden: q.include_hidden === "1", view: asked.view };
+    if (q.format === "csv") return c.text(workCsv(everyRow(db, ask)), 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="work.csv"' });
+    const a = queryIndex(db, { ...ask, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined });
+    const page = new Map(listWork(db, { include_hidden: true, only: a.rows.map((r) => r.id), limit: Math.max(a.rows.length, 1) }).work.map((w) => [w.id, w]));
+    const work = a.rows.flatMap((r) => { const w = page.get(r.id); return w ? [{ ...w, title: r.title, ...indexed(r) }] : []; });
+    const first = !q.cursor, checking = first && readPrs(c);
+    return c.json({ checking, states: a.states, total: a.total, next_cursor: a.next_cursor, hidden: { count: a.hidden }, work, ...(first ? { facets: indexFacets(db, asked.view) } : {}), caps: capsOf(c, null) });
+  };
   app.get("/v1/work", (c) => {
     const q = c.req.query();
+    if (q.state !== undefined || q.sort !== undefined || q.dir !== undefined || q.format !== undefined || q.person !== undefined || q.proof !== undefined) return listIndexed(c, q);
     if (q.label !== undefined && !Object.hasOwn(LABELS, q.label)) return c.json({ error: `label must be ${Object.keys(LABELS).join(", ")}` }, 400);
     if (q.bucket !== undefined && !BUCKETS.has(q.bucket)) return c.json({ error: "bucket must be needs, running, delivered, history or all" }, 400);
     if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);
@@ -587,21 +649,27 @@ export function mount(ctx: RouteCtx): void {
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
     const seen = ((await c.req.json().catch(() => null)) as { run_id?: unknown } | null)?.run_id;
     if (typeof seen !== "string" || !seen || seen.length > 300) return c.json({ error: "run_id is the attempt the person was looking at", code: "bad_run_id" }, 400);
-    const w = listWork(db, { include_hidden: true, view: ownView(), change: id }).work[0];
+    const no = actRefusal(db, "see", id);
+    if (no) return c.json(no.body, no.status);
+    const w = pieceFor(db, id, ownView());
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     if (w.latest.run_id !== seen) return c.json({ error: "A newer attempt has arrived. Open it.", code: "newer_attempt", run_id: w.latest.run_id }, 409);
     if (w.bucket !== "needs") return c.json({ error: "Nothing is waiting on a person for this work.", code: "not_waiting" }, 409);
     const row = { workId: w.id, runId: w.latest.run_id, actor: actorLabel(), at: new Date().toISOString() };
     db.insert(workAcks).values(row).onConflictDoUpdate({ target: workAcks.workId, set: row }).run();
     audit(db, { kind: "work.ack", target: w.id, result: "ok", detail: row.runId });
+    refreshRuns(db, [{ s: w.latest.source_id, r: w.latest.run_id }]);
     return c.json({ ok: true, work_id: w.id, run_id: row.runId, by: row.actor, at: row.at });
   });
   app.delete("/v1/work/:id/ack", (c) => {
     if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
-    const w = listWork(db, { include_hidden: true, view: ownView(), change: c.req.param("id") }).work[0];
+    const no = actRefusal(db, "see", c.req.param("id"));
+    if (no) return c.json(no.body, no.status);
+    const w = pieceFor(db, c.req.param("id"), ownView());
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     db.delete(workAcks).where(inArray(workAcks.workId, [w.id, `change:${w.change_id}`])).run();
     audit(db, { kind: "work.unack", target: w.id, result: "ok" });
+    refreshRuns(db, [{ s: w.latest.source_id, r: w.latest.run_id }]);
     return c.json({ ok: true, work_id: w.id });
   });
   // One piece of work by its change id (any attempt's, so the page still opens after a retry that took a new id) or its item id, with every
@@ -611,7 +679,7 @@ export function mount(ctx: RouteCtx): void {
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
     const asked = askedView(c, db);
     if (asked instanceof Response) return asked;
-    const w = listWork(db, { include_hidden: true, view: asked.view, change: id }).work[0];
+    const w = pieceFor(db, id, asked.view);
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     return c.json({ work: w, checking: readPrs(c), caps: capsOf(c, w.latest) });
   });
@@ -620,7 +688,7 @@ export function mount(ctx: RouteCtx): void {
     const source = c.req.param("source"), run = c.req.param("run"), a = currentActor();
     if (a && a.kind !== "owner" && !runInOrg(db, source, run, a)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!runDetail(db, source, run)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
-    const w = listWork(db, { include_hidden: true, view: ownView(), change: run }).work[0];
+    const w = pieceFor(db, run, ownView());
     const mine = w && w.latest.run_id === run && w.latest.source_id === source ? w : null;
     const lines = mine ? mine.lines : resultLines(db, source, run);
     const odd = mine?.odd ?? null;

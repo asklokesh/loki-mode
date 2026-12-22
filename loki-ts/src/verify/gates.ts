@@ -8,6 +8,7 @@ import { DEFAULT_SECRET_SCAN_SH } from "../engine10/stages/deep.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { findIsolatedPython3 } from "../util/python.ts";
 import { gateTimeoutS, lastLines, onPath, runGate, type GateRun } from "./gate_run.ts";
+import { holeProof } from "../supply/hole_proof.ts";
 import { mockScanGate } from "./mock_scan.ts";
 import type { GateRow } from "./record.ts";
 
@@ -270,67 +271,20 @@ export function secretGate(c: Change, f: Findings): void {
 }
 
 // ---- known holes in the dependencies ----
-/** The JSON a scanner printed, whatever its exit code: both of them exit nonzero when they find something. Null when it printed none. */
-function scannerJson(cmd: string, args: readonly string[], cwd: string): Record<string, unknown> | null {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
-  try {
-    const v: unknown = JSON.parse(r.stdout ?? "");
-    return v && typeof v === "object" ? v as Record<string, unknown> : null;
-  }
-  catch {
-    return null;
-  }
-}
-type Counts = { critical: number; high: number; moderate: number; low: number };
-function npmCounts(tree: string, args: readonly string[]): Counts | null {
-  const doc = scannerJson("npm", ["audit", ...args, "--json"], tree);
-  const v = (doc?.["metadata"] as { vulnerabilities?: Record<string, unknown> } | undefined)?.vulnerabilities;
-  if (!v || typeof v !== "object") return null; // npm says "no network" in JSON too, and an audit that counted nothing found nothing out
-  const n = (k: string): number => Number(v[k] ?? 0) || 0;
-  return { critical: n("critical"), high: n("high"), moderate: n("moderate"), low: n("low") };
-}
-
-function npmAudit(tree: string, f: Findings): void {
-  const row = (status: GateStatus, summary: string): void => f.gate("dependency_audit", status, "npm-audit", summary);
-  if (!onPath("npm")) return row("inconclusive", "package-lock.json present but npm not on PATH");
-  const all = npmCounts(tree, []);
-  if (!all) return row("inconclusive", "npm audit could not complete (offline or registry error)");
-  if (all.critical > 0 || all.high > 0) {
-    const shipped = npmCounts(tree, ["--omit=dev"]); // counted by its own run: what a user installs is another set of packages
-    const count = shipped ? shipped.critical + shipped.high : null;
-    const where = count === null ? "" : count === 0
-      ? " All are in devDependencies; `npm audit --omit=dev` reports 0 high/critical, so nothing in the shipped dependency tree is affected."
-      : ` ${count} of these are in the SHIPPED (non-dev) dependency tree.`;
-    row("fail", `${all.critical} critical, ${all.high} high CVEs (shipped high/critical: ${count ?? "unmeasured"})`);
-    f.finding("High", "dependencies", "deterministic:npm-audit", "package-lock.json", `npm audit found ${all.critical} critical and ${all.high} high severity vulnerabilities.${where}`);
-  }
-  else if (all.moderate > 0) {
-    row("fail", `${all.moderate} moderate CVEs`);
-    f.finding("Medium", "dependencies", "deterministic:npm-audit", "package-lock.json", `npm audit found ${all.moderate} moderate severity vulnerabilities.`);
-  }
-  else row("pass", `no high/critical CVEs (${all.low} low)`);
-}
-
-function pipAudit(tree: string, f: Findings): void {
-  const row = (status: GateStatus, summary: string): void => f.gate("dependency_audit", status, "pip-audit", summary);
-  if (!onPath("pip-audit")) return row("inconclusive", "python lockfile present but pip-audit not on PATH");
-  const doc = scannerJson("pip-audit", ["--format", "json"], tree);
-  if (!doc) return row("inconclusive", "pip-audit could not complete (offline or index error)");
-  const deps: unknown = Array.isArray(doc) ? doc : doc["dependencies"];
-  if (!Array.isArray(deps)) return row("inconclusive", "could not parse pip-audit output");
-  const count = deps.reduce((n: number, d: { vulns?: unknown[] }) => n + (d?.vulns?.length ?? 0), 0);
-  if (count === 0) return row("pass", "no known vulnerabilities");
-  row("fail", `${count} known vulnerabilities`);
-  f.finding("High", "dependencies", "deterministic:pip-audit", "requirements.txt", `pip-audit found ${count} known vulnerabilities in Python dependencies.`);
-}
-
-export function dependencyGate(c: Change, f: Findings): void {
-  const has = (...names: string[]): boolean => names.some((n) => existsSync(join(c.tree, n)));
-  const npm = has("package-lock.json", "npm-shrinkwrap.json");
-  const pip = has("requirements.txt", "Pipfile.lock", "poetry.lock");
-  if (npm) npmAudit(c.tree, f);
-  if (pip) pipAudit(c.tree, f);
-  if (!npm && !pip) f.gate("dependency_audit", "skipped", "", "no dependency lockfile found");
+/** The same proof a run's seal uses (supply/hole_proof.ts), asked with the merge base: which holes the change takes away, leaves and brings. It reads dependency
+ *  files only. A change that touches none has nothing to say about holes, so an old hole never fails a change to a README. */
+export async function dependencyGate(c: Change, f: Findings): Promise<void> {
+  const row = (status: GateStatus, summary: string): void => f.gate("dependency_audit", status, "known-holes", summary);
+  let hp: Awaited<ReturnType<typeof holeProof>>;
+  try { hp = await holeProof({ repoDir: c.tree, base: c.mergeBase, task: null, changed: c.names, install: { needed: false, fresh: true, ok: true }, rule: null, env: process.env }); }
+  catch (e) { return row("inconclusive", `the scan for known holes could not run: ${String((e as Error).message).slice(0, 160)}`); }
+  if (hp === null) return row("skipped", "no dependency file changed");
+  if (hp.scanner === "") return row("inconclusive", hp.why);
+  const unread = [...hp.reads.base, ...hp.reads.head].filter((r) => r.state !== "read" || r.withheld > 0);
+  const tail = ` (${hp.gone.length} go, ${hp.stays.length} stay, ${hp.came.length} come${unread.length ? `; ${new Set(unread.map((r) => r.path)).size} file(s) not read in full` : ""})`;
+  for (const k of hp.came) { const [group = "", eco = "", name = "", file = ""] = k.split("|"); f.finding("High", "dependencies", "deterministic:known-holes", file, `${group} in ${eco} ${name} is new with this change.`); }
+  if (hp.came.length > 0) return row("fail", `${hp.came.length} known hole(s) come with this change${tail}`);
+  row("pass", `no new known hole${tail}`);
 }
 
 // ---- the spec against its lock ----

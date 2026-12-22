@@ -1558,8 +1558,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq([r.status, data.isUnknownRepo(new api.HttpError(r.status, (await r.json()).error))], [400, true], "the server's own answer");
     eq([data.isUnknownRepo(new api.HttpError(502, "GitHub took too long to answer.")), data.isUnknownRepo(new api.HttpError(400, "issue listing needs a GitHub repository; this one has no GitHub remote")), data.isUnknownRepo(new Error("x"))], [false, false, false], "other failures");
   });
-  await leg("frame D3: the stacked-table rule is in styles.css once, and no component sets a table style for a width of its own", () => {
-    const css = readFileSync(join(ui, "styles.css"), "utf8");
+  await leg("frame D3: the stacked-table rule is in styles/old.css once, and no component sets a table style for a width of its own", () => {
+    const css = readFileSync(join(ui, "styles/old.css"), "utf8");
     eq((css.match(/\.tw table[^{]*\{display:block/g) ?? []).length, 1, "stacking rules");
     for (const f of readdirSync(join(ui, "components"))) {
       const s = readFileSync(join(ui, "components", f), "utf8");
@@ -2159,14 +2159,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       });
       // Plants (run 2026-12-20 in a copy of the tree; each turned its leg red): App.tsx draws the lists in a tab with no sign-in (J1); the page looks for the token under another name
       // than openRoute keeps it (J1); Seen swallows newer_attempt (J2); ackWork sends no run id (J2).
-      await leg("join J1: a Hub with a token: a tab opened from a plain link says one sentence and the one command that signs in, at both widths; the link that command opens signs a tab in, and every part of the page then calls with the token", async () => {
+      await leg("join J1: a Hub with a token: a tab opened from a plain link says one sentence, takes a token, and holds the one command that signs in under a fold, at both widths; the link that command opens signs a tab in, and every part of the page then calls with the token", async () => {
         const auth = await import(join(ROOT, "packages/control-plane/src/server/auth.ts")), kept = createApp({ dbPath: ":memory:", uiDir: dist, repoDir: plain, loopbackOnly: true, token: "t".repeat(40), owner: "ana", ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
         const no: string[] = [], srv = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: async (q, s) => { const a = await kept.app.fetch(q, { requestIP: s.requestIP.bind(s) }); if (a.status === 401) no.push(new URL(q.url).pathname); return a; } }), base = `http://127.0.0.1:${srv.port}`;
         try {
           for (const [w, theme] of [[1280, "light"], [375, "dark"]] as const) {
             const p = await open(`${base}/#run/src-api/r-b`, w, theme, ".signin h1"); await snap(p, `sign-in-${w}-${theme}`);
             eq(await p.evaluate(() => [document.title, document.body.innerText.replace(/\s+/g, " ").trim(), document.querySelectorAll(".cmd").length, document.querySelectorAll(".nav,.err").length, document.documentElement.scrollWidth - innerWidth]),
-              ["Sign in - Loki Hub", "L This tab is not signed in to your Loki Hub. Run loki dashboard in a terminal. It opens the Hub in a new tab, signed in.", 1, 0, 0], "a tab with no sign-in");
+              ["Sign in - Loki Hub", "Sign in to Loki Hub This tab is not signed in to your Loki Hub. Token Sign in On the Hub's own machine", 1, 0, 0], "a tab with no sign-in: the token field, and the command under its fold");
             await p.evaluate(axe); eq(await p.evaluate(async () => (await (globalThis as any).axe.run(document)).violations.map((x: any) => x.id)), [], "axe"); await p.close();
           }
           no.length = 0; const p = await open(auth.openLink(base, "t".repeat(40), "#all"), 1280, "light", "#sb-text"); await p.waitForFunction(() => location.hash === "#all");
@@ -2222,7 +2222,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
               if (!plant && !got.line.includes(`${want} rows, the same ${want} the number counts`)) found.push(`${MON[i]![0]}: the line is missing: ${got.line}`);
               if (!plant && i === 0) {
                 await p.locator("dialog.mrows tbody tr button").first().click();
-                await p.waitForSelector("dialog.mrows .tl .sp");
+                await p.waitForSelector("dialog.mrows [data-testid=\"trace-row\"]");
                 const t = (await p.evaluate(() => document.querySelector("dialog.mrows")!.textContent)) as string;
                 for (const w of ["Goal", "work", "session", "Agent: build", "(failed)", "0123456789abcdef0123456789abcdef", "No model calls were recorded for this run.", "set LOKI_TRACE_LINK"]) if (!t.includes(w)) found.push(`the trace does not say "${w}"`);
               }
@@ -2238,15 +2238,19 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         try { const w = (await ph.evaluate(() => ({ inner: innerWidth, scroll: document.documentElement.scrollWidth }))) as { inner: number; scroll: number }; if (w.scroll > w.inner) wrong.push(`sideways scroll at 375: ${w.scroll} > ${w.inner}`); } finally { await ph.close(); }
         if (wrong.length) throw new Error(wrong.slice(0, 8).join(" ;; "));
       });
-      await leg("frame D11: by keyboard on a phone, the first Tab offers to skip to the page, the next ones walk the six entries of the bar by name, Enter opens one, and the search dialog takes the focus and gives it back on Escape", async () => {
+      await leg("frame D11: by keyboard on a phone, the first Tab offers to skip to the page, the search and Start come next, then the three places of the bar and More with the other three by name, Enter opens one, and the search dialog takes the focus and gives it back on Escape", async () => {
         const p = await open(`${F}#needs`, 375, "light", "article.card");
-        const focus = (): Promise<string> => p.evaluate(() => { const e = document.activeElement as HTMLElement; return e.className || e.tagName; });
+        const focus = (): Promise<string> => p.evaluate(() => { const e = document.activeElement as HTMLElement; return ["skip", "main", "gsearch"].find((c) => e.classList.contains(c)) ?? e.tagName; });
         await p.keyboard.press("Tab"); eq(await focus(), "skip", "first Tab"); await p.keyboard.press("Enter"); eq(await focus(), "main", "skipped");
         await p.reload(); await p.waitForSelector("article.card"); await p.keyboard.press("Tab");
+        const name = (): Promise<string> => p.evaluate(() => { const e = document.activeElement as HTMLElement, r = e.getBoundingClientRect(); return `${e.getAttribute("aria-label") ?? e.querySelector("svg + span")?.textContent}${r.top >= 0 && r.bottom <= innerHeight + 1 && r.height >= 24 ? "" : " (off the screen)"}`; });
         const names: string[] = [];
-        for (let i = 0; i < 6; i++) { await p.keyboard.press("Tab"); names.push(await p.evaluate(() => { const e = document.activeElement as HTMLElement, r = e.getBoundingClientRect(); return `${e.querySelector(".w")?.textContent}${r.top >= 0 && r.bottom <= innerHeight + 1 && r.height >= 24 ? "" : " (off the screen)"}`; })); }
-        eq(names, ["Needs you", "Work", "Repositories", "Deploys", "Montrics", "Settings"], "the bar");
-        for (let i = 0; i < 3; i++) await p.keyboard.press("Shift+Tab");
+        for (let i = 0; i < 2; i++) { await p.keyboard.press("Tab"); names.push(await name()); }
+        await p.focus('[data-testid="phone-bar"] a');
+        for (let i = 0; i < 4; i++) { names.push(await name()); if (i < 3) await p.keyboard.press("Tab"); }
+        eq(names, ["Search or do anything", "Start", "Needs you", "Work", "Deploys", "More"], "the top bar, then the phone bar");
+        await p.keyboard.press("Enter"); await p.waitForSelector('[data-testid="menu"]');
+        eq(await p.evaluate(() => [...document.querySelectorAll('[data-testid="menu"] a[role="menuitem"]')].map((a) => a.textContent)), ["Repositories", "Montrics", "Settings"], "More");
         await p.keyboard.press("Enter"); await p.waitForFunction(() => location.hash === "#repos" && document.querySelector('.nav [aria-current="page"] .w')?.textContent === "Repositories");
         await p.focus(".gsearch"); await p.keyboard.press("Enter"); await p.waitForFunction(() => !!document.activeElement?.closest("dialog[open]"));
         await p.keyboard.press("Escape"); await p.waitForFunction(() => !document.querySelector("dialog[open]")); eq(await focus(), "gsearch", "closed, the focus is back on the button"); await p.close();

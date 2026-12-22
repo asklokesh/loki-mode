@@ -39,3 +39,30 @@ export function prBody(i: { result: RunResult; lead: string; links: string; sect
   const rest = i.template === null ? full.map(fold).join("\n") : applyPrTemplate(full.map((x) => `## ${x.name}\n${x.text.trim().replace(/^## (.*)$/gm, "**$1**")}\n`).join("\n"), i.template, i.proof);
   return `${i.lead}${[resultBlock(i.result), i.links.trim(), rest.trim(), i.footer.filter(Boolean).join("\n"), i.marker ?? ""].filter(Boolean).join("\n\n")}\n`;
 }
+
+/** "Known holes": what the receipt's scan block (supply.holes) says, in plain sentences; "" when the run touched no dependency file and asked about no advisory.
+ *  Ids, names and counts only, never advisory text. Every hole is a "group|ecosystem|name|file" string; a person reads the package and the id. */
+const holeName = (h: unknown): string => { const p = String(h).split("|"); return p.length >= 3 ? `${p[2]} (${p[0]})` : String(h); };
+const holeList = (l: unknown, n = 6): string => { const a = Array.isArray(l) ? l.map(holeName) : []; return namesAndMore(a, n); };
+export function holesSection(receipt: Record<string, unknown> | null): string {
+  const sup = receipt?.["supply"] as Record<string, unknown> | undefined, b = sup?.["holes"] as Record<string, unknown> | undefined;
+  if (!b || typeof b !== "object") return "";
+  const n = (k: string): number => (Array.isArray(b[k]) ? (b[k] as unknown[]).length : 0), out: string[] = [];
+  const asked = Array.isArray(b["asked"]) ? (b["asked"] as unknown[]).length : 0;
+  if (asked) out.push(`The task asked for ${asked} known hole${asked === 1 ? "" : "s"} to be fixed.`);
+  if (n("gone")) out.push(`Gone after this change: ${holeList(b["gone"])}.`);
+  if (n("stays")) out.push(`Still listed after this change: ${holeList(b["stays"])}.`);
+  if (n("came")) out.push(`New with this change: ${holeList(b["came"])}.`);
+  if (n("accepted")) out.push(`Known to come with it and accepted beforehand: ${holeList(b["accepted"])}.`);
+  if (n("not_listed_before")) out.push(`Not listed before this change, so their absence shows nothing: ${namesAndMore((b["not_listed_before"] as unknown[]).map(String), 6)}.`);
+  if (n("unasked")) out.push(`Packages that moved without being asked: ${namesAndMore((b["unasked"] as unknown[]).map(String), 6)}.`);
+  if (n("moved_breaking")) out.push(`Moved across a breaking line: ${namesAndMore((b["moved_breaking"] as unknown[]).map(String), 6)}.`);
+  if (n("version_down")) out.push(`Went to an older version: ${namesAndMore((b["version_down"] as unknown[]).map(String), 6)}.`);
+  const reads = b["reads"] as { head?: { path?: string; state?: string }[] } | undefined, unread = (reads?.head ?? []).filter((r) => r.state !== "read").map((r) => String(r.path));
+  if (unread.length) out.push(`Not read in full: ${namesAndMore(unread, 4)}. A hole in these files would not show.`);
+  if (b["only_dependency_files"] === false) out.push("Other files changed too, so the scan can lower the label but not raise it.");
+  if (typeof b["lowers"] === "string" && b["lowers"] !== "none") out.push(`This lowered the label to ${String(b["lowers"]).replace("_", " ")}${typeof b["why"] === "string" && b["why"] ? `: ${clipWords(String(b["why"]), 200)}` : ""}.`);
+  else if (b["stands"] === true) out.push("The scan stands: every asked hole is gone and nothing new came.");
+  const how = typeof b["scanner"] === "string" ? `Scanner: ${String(b["scanner"])}${typeof b["source_at"] === "string" && b["source_at"] ? `, advisory data of ${String(b["source_at"]).slice(0, 10)}` : ""}.` : "";
+  return [...out, how].filter(Boolean).join("\n");
+}

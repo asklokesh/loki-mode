@@ -67,8 +67,6 @@ export function diskText(rec: Pick<ManyRecord, "need_kb" | "free_kb">): string |
 
 /** What Loki does with a row, in words. */
 export const DOES: Record<ManyState, string> = { to_add: "Will add", added: "Added", already: "Already here", skipped: "Skipped", failed: "Could not add", waiting: "Waits" };
-/** The words of a chip, passed to labelClass (lib/pages.ts): the one place a chip's colour is chosen. */
-export const CHIP_WORD: Record<ManyState, string> = { to_add: "TESTED", added: "VERIFIED", already: "", skipped: "", failed: "FAILED", waiting: "NOT PROVEN" };
 const ORDER: ManyState[] = ["failed", "waiting", "skipped", "to_add", "added", "already"];
 /** Rows with what needs a person first: failed, waiting, skipped, then the rest. Stable by name. */
 export const orderRows = (rows: readonly ManyRow[]): ManyRow[] => [...rows].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || a.name.localeCompare(b.name));

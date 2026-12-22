@@ -7,7 +7,9 @@ import { HttpError, notServed } from "../api";
 import { releaseLine } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, withQuery } from "../lib/router";
+import { Button, Checkbox, SidePanel, TextField, toast } from "./Controls";
 import { Icon } from "./Icon";
+import { Note, Tag } from "./Status";
 
 /** The workflow file on the default branch. version is null when it names no loki-mode version. no_action: it is the longer file. runs_on and require_verified
  *  are its own settings, which the server has then already written into file and file_no_action. All three are absent from a server that does not read them. */
@@ -30,12 +32,12 @@ export function ownerName(text: string): string | null {
 export function setupError(e: unknown, host: string): ReactNode {
   const here = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(host);
   if ((e instanceof HttpError && e.status === 403 && !e.code) || (notServed(e) && !here)) return NOT_HERE;
-  if (notServed(e)) return <>This control service does not set up the check yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</>;
+  if (notServed(e)) return <>This control service does not set up the check yet. Update Loki and restart it with <code className="lk-mono">loki dashboard</code>.</>;
   const text = (e as Error).message || "GitHub could not be read.";
   if (!(e instanceof HttpError && e.status === 502)) return text;
   // 502 is what gh said. Signing in again is the advice only when the sign-in is the problem: not for a missing permission, a network that is down or a slow GitHub.
   if (/gh auth/.test(text)) return `${text} Do that on the machine that serves this page.`;
-  if (/not signed in|sign-in has expired/i.test(text)) return <>{text} Sign in with <span className="cmd">gh auth login</span> on the machine that serves this page.</>;
+  if (/not signed in|sign-in has expired/i.test(text)) return <>{text} Sign in with <code className="lk-mono">gh auth login</code> on the machine that serves this page.</>;
   if (/may not read this/.test(text)) return `${text} Ask an admin of the organization to allow it.`;
   return /^GitHub could not/.test(text) ? `${text.replace(/[.\s]+$/, "")}. Try Refresh in a moment.` : text;
 }
@@ -47,19 +49,20 @@ function Fit({ lines }: { lines: readonly string[] }) {
   const rows = lines.slice(1).map((l) => /^\s*(\S.*?) {2,}(\S.*)$/.exec(l));
   return (
     <>
-      <p className="plain">{lines[0]}</p>
-      {lines.slice(1).map((l, i) => (rows[i] ? null : <p key={i} className="plain">{l.trim()}</p>))}
-      {rows.some(Boolean) ? <ul className="plainlist">{rows.map((r, i) => (r ? <li key={i}><b>{r[1]}</b>: {r[2]}</li> : null))}</ul> : null}
+      <p className="lk-text">{lines[0]}</p>
+      {lines.slice(1).map((l, i) => (rows[i] ? null : <p key={i} className="lk-text">{l.trim()}</p>))}
+      {rows.map((r, i) => (r ? <p key={i} className="lk-text"><b>{r[1]}</b>: {r[2]}</p> : null))}
     </>
   );
 }
 
 export interface SetupViewProps { repo: string; st: SetupState; noAction: boolean; onNoAction: (on: boolean) => void; onRefresh: () => void; onOpen?: () => void }
 
-/** The card, pure in its props. repo is what the page calls the repository; a name with no owner is said plainly and nothing is asked of GitHub.
- *  onOpen: the person went to GitHub with one of the card's links. */
+/** The row, pure in its props: one line with the state (On, Off) and the act that opens the panel with the file. repo is what the page calls the repository; a name with no owner is said plainly
+ *  and nothing is asked of GitHub. onOpen: the person went to GitHub with one of the panel's links. */
 export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onOpen }: SetupViewProps) {
   const d = st.data, on = d?.installed ?? null, slug = ownerName(repo);
+  const [panel, setPanel] = useState(false);
   const file = d ? (noAction ? d.file_no_action : d.file) : "";
   const pinned = d ? pinnedIn(d.file) : null;
   const runsOn = /^ {4}runs-on: (.+)$/m.exec(file)?.[1] ?? "the label in it";
@@ -67,82 +70,76 @@ export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onO
   const none = d?.fit?.slice(1).find((l) => /^\s*No \S.* test was found/.test(l)), fit = d?.fit?.filter((l) => l !== none) ?? null;
   const keeps = on ? [...(on.require_verified ? ["require-verified"] : []), ...(noAction && on.runs_on ? [`the runner label ${on.runs_on}`] : [])] : [];
   const newer = !!on?.version && !!pinned && releaseLine({ version: on.version, latest_version: pinned }) !== null;
-  const [said, setSaid] = useState({ file: "", text: "" }); // what Copy did, for the file it copied: the other file never shows "Copied"
   const copy = (): void => {
-    const done = (ok: boolean): void => setSaid({ file, text: ok ? "Copied" : "Your browser did not allow copying. Select the text and copy it." });
-    try { void navigator.clipboard.writeText(file).then(() => done(true), () => done(false)); } catch { done(false); }
+    const bad = (): void => toast({ text: "Your browser did not allow copying. Select the text and copy it.", error: true });
+    try { void navigator.clipboard.writeText(file).then(() => toast({ text: "Copied." }), bad); } catch { bad(); }
   };
   const checks = withQuery(href.hub("checks"), { repo: d?.repo ?? slug });
   // GitHub's own pages. The longer file does not fit in a link, so that one opens the empty new-file page with only the path filled in.
   const newPage = d ? (noAction ? d.link.split("&value=")[0]! : d.link) : "";
   const editPage = d ? `${d.link.split("/new/")[0]}/edit/${d.default_branch.split("/").map(encodeURIComponent).join("/")}/${WORKFLOW_PATH}` : "";
   const theFile = (open: string, label: string, copyFirst: boolean): ReactNode => {
-    const go = <a key="open" className={copyFirst ? "btn qbtn" : "btn pri qbtn"} href={open} target="_blank" rel="noreferrer" onClick={onOpen} onAuxClick={onOpen}>{label}<Icon id="ext" /></a>;
-    const cp = <button key="copy" type="button" className={copyFirst ? "btn pri qbtn" : "btn qbtn"} onClick={copy}>Copy the file</button>;
+    const go = <Button key="open" kind={copyFirst ? "quiet" : "main"} icon="ext" href={open} target="_blank" rel="noreferrer" onClick={onOpen}>{label}</Button>;
+    const cp = <Button key="copy" kind={copyFirst ? "main" : "quiet"} icon="copy" onClick={copy}>Copy the file</Button>;
     return (
       <>
-        <p className="plain"><label><input type="checkbox" checked={noAction} onChange={(e) => onNoAction(e.target.checked)} /> My organization allows only its own actions</label></p>
-        <p className="plain">Not sure? On GitHub, open your organization's Settings, then Actions, then General. Tick this unless all actions are allowed there.</p>
-        {noAction ? <p className="plain">This longer file uses no one else's actions. {runsOn === "ubuntu-latest"
-          ? <>It runs on GitHub's own machines. If you use your own runners, replace <span className="cmd">ubuntu-latest</span> with their label everywhere in the file. They need Docker and Node 20 or later.</>
-          : <>It runs on your own runners with the label <span className="cmd">{runsOn}</span>, which need Docker and Node 20 or later. To use GitHub's own machines, replace that label with <span className="cmd">ubuntu-latest</span> everywhere in the file.</>}</p> : null}
-        <div className="btns">{copyFirst ? [cp, go] : [go, cp]}</div>
-        <p className="msg" role="status">{said.file === file ? said.text : ""}</p>
-        <pre className="cmd" tabIndex={0} role="region" aria-label={`The file ${WORKFLOW_PATH}`} style={{ maxHeight: 340 }}>{file}</pre>
+        <Checkbox label="My organization allows only its own actions" checked={noAction} onChange={onNoAction} />
+        <p className="lk-f3 lk-xs">Not sure? On GitHub, open your organization's Settings, then Actions, then General. Tick this unless all actions are allowed there.</p>
+        {noAction ? <p className="lk-text">This longer file uses no one else's actions. {runsOn === "ubuntu-latest"
+          ? <>It runs on GitHub's own machines. If you use your own runners, replace <code className="lk-mono">ubuntu-latest</code> with their label everywhere in the file. They need Docker and Node 20 or later.</>
+          : <>It runs on your own runners with the label <code className="lk-mono">{runsOn}</code>, which need Docker and Node 20 or later. To use GitHub's own machines, replace that label with <code className="lk-mono">ubuntu-latest</code> everywhere in the file.</>}</p> : null}
+        <div className="lk-line">{copyFirst ? [cp, go] : [go, cp]}</div>
+        <pre className="lk-code" tabIndex={0} role="region" aria-label={`The file ${WORKFLOW_PATH}`}>{file}</pre>
       </>
     );
   };
+  const state = !slug ? "Not known" : !d ? (st.err ? "Not read" : "Reading") : on ? "On" : "Off";
+  const sentence = !slug ? "The check works on repositories on GitHub, and Loki does not know this one's owner and name there."
+    : !d ? (st.err ?? "Reading GitHub")
+    : !on ? "This repository does not run the check yet."
+    : on.version ? `The file is on ${d.default_branch}. It uses loki-mode ${on.version}.${newer ? " A newer file is available." : ""}` : `The file is on ${d.default_branch}. It does not say which version of loki-mode it uses.${newer ? " A newer file is available." : ""}`;
   return (
-    <section className="card clip" aria-labelledby="vs-h">
-      <div className="ihead">
-        <h2 id="vs-h">Loki verify on pull requests</h2>
-        {slug ? <button type="button" className="btn ghost" onClick={() => { if (!st.loading) onRefresh(); }} aria-disabled={st.loading} aria-busy={st.loading}>{st.loading ? "Reading" : "Refresh"}</button> : null}
-      </div>
-      <p className="plain" role="status">
-        {!slug ? "The check works on repositories on GitHub, and Loki does not know this one's owner and name there."
-          : !d ? (st.err ?? "Reading GitHub")
-          : !on ? "This repository does not run the check yet."
-          : on.version ? `The file is on ${d.default_branch}. It uses loki-mode ${on.version}.` : `The file is on ${d.default_branch}. It does not say which version of loki-mode it uses.`}
-        {newer ? " A newer file is available." : ""}
+    <section className="lk-sect" aria-label="Loki verify on pull requests" data-testid="verify-setup">
+      <p className="lk-line">
+        <Icon id={on ? "check" : "dash"} tone={on ? "ok" : "f3"} /><b>Loki verify on pull requests</b><Tag>{state}</Tag><span className="lk-grow" />
+        {slug ? <Button small busy={st.loading} onClick={() => { if (!st.loading) onRefresh(); }}>{st.loading ? "Reading" : "Refresh"}</Button> : null}
+        {d && !on ? <Button small onClick={() => setPanel(true)}>Turn on</Button> : null}
+        {d && on ? <Button small onClick={() => setPanel(true)}>{newer ? "Update the file" : "Replace the file"}</Button> : null}
       </p>
+      <p className="lk-text lk-f2" role="status">{sentence}</p>
       {!slug ? <PickRepo /> : null}
-      {d && st.err ? <p className="plain">This is from the last time GitHub answered. {st.err}</p> : null}
-      {none ? <p className="note warn">{none.trim()}</p> : null}
-      {d && !on ? (
-        <>
-          <p className="plain">It runs a pull request's tests on GitHub Actions and writes what it saw on the pull request. It can run vitest, jest, pytest and bun tests. With other tests it says "No proof".</p>
-          <p className="plain">It uses no AI model. It uses your Actions minutes, which GitHub may charge for on private repositories.</p>
-          <p className="plain"><a href={href.view("setup")}>What it sends, and where, in Settings</a></p>
-          <ol className="steps">
-            <li><div>
-              <b>Add this file as <span className="mono">{WORKFLOW_PATH}</span> on {d.default_branch}.</b>
-              {theFile(newPage, noAction ? "Open GitHub and paste it" : "Open GitHub with the file filled in", noAction)}
-              <p className="plain">On GitHub, read it and commit it. If GitHub opens a pull request for it, merge that first. When you come back here, this card looks again.</p>
-            </div></li>
-            <li><div><b>When the file is on {d.default_branch}, close and reopen an open pull request that has no merge conflict to see a result now.</b><div className="plain">New pull requests are checked by themselves.</div></div></li>
-            <li><div><b>Read the result here under <a href={checks}>Pull request checks</a>, or on the pull request.</b></div></li>
-          </ol>
-        </>
-      ) : null}
-      {d && on ? (
-        <>
-          <p className="plain">New pull requests should get a check named Loki verify. If one gets none, open the repository's Actions tab on GitHub. If it says the workflow is not allowed, open {newer ? "Update the file" : "Replace the file"} below and tick the box. If there is no Actions tab, Actions is turned off for this repository.</p>
-          <div className="btns"><a className="btn" href={checks}>See its results on Pull request checks</a></div>
-        </>
-      ) : null}
-      {d && on ? (
-        <details><summary>{newer ? "Update the file" : "Replace the file"}</summary>
-          <p className="plain">Open the file on GitHub, replace all of it with this one, and commit.{keeps.length ? ` This one keeps ${keeps.join(" and ")} from your file.` : ""} {on.no_action === undefined
-            ? "Look at the old file first. If loki-verify-pr.yml is not in it, tick the box below. If it has its own runner label (runs-on) or require-verified, make the same change here."
-            : "If you changed anything else in the old file, make the same change here."}</p>
-          {theFile(editPage, "Open the file on GitHub", true)}
-        </details>
-      ) : null}
-      {d && fit?.length !== 1 ? (
-        <details open={!on}><summary>What the check can run here</summary>
-          {fit ? <Fit lines={fit} />
-            : <p className="plain">Loki has no copy of this repository on this machine, so it cannot read its files here. To see this, run <span className="cmd">loki verify-pr init</span> inside a copy of the repository. It also writes the file there if it is missing.</p>}
-        </details>
+      {d && st.err ? <p className="lk-text lk-f2">This is from the last time GitHub answered. {st.err}</p> : null}
+      {none ? <Note tone="warn">{none.trim()}</Note> : null}
+      {d && on ? <div><Button small href={checks}>See its results on Pull request checks</Button></div> : null}
+      {panel && d ? (
+        <SidePanel label="Loki verify on pull requests" title="Loki verify on pull requests" onClose={() => setPanel(false)} foot={on ? <Button href={checks}>See its results</Button> : undefined}>
+          {!on ? (
+            <>
+              <p className="lk-text">It runs a pull request's tests on GitHub Actions and writes what it saw on the pull request. It can run vitest, jest, pytest and bun tests. With other tests it says "No proof". It uses no AI model. It uses your Actions minutes, which GitHub may charge for on private repositories. <a href={href.view("setup")}>What it sends, and where, in Settings</a></p>
+              <section className="lk-field"><h3 className="lk-label">1. Add the file</h3>
+                <p className="lk-text">Add this file as <span className="lk-mono">{WORKFLOW_PATH}</span> on {d.default_branch}.</p>
+                {theFile(newPage, noAction ? "Open GitHub and paste it" : "Open GitHub with the file filled in", noAction)}
+                <p className="lk-text lk-f2">On GitHub, read it and commit it. If GitHub opens a pull request for it, merge that first. When you come back here, this page looks again.</p></section>
+              <section className="lk-field"><h3 className="lk-label">2. See a result now</h3><p className="lk-text">When the file is on {d.default_branch}, close and reopen an open pull request that has no merge conflict. New pull requests are checked by themselves.</p></section>
+              <section className="lk-field"><h3 className="lk-label">3. Read the result</h3><p className="lk-text">Under <a href={checks}>Pull request checks</a>, or on the pull request.</p></section>
+            </>
+          ) : (
+            <>
+              <p className="lk-text">New pull requests should get a check named Loki verify. If one gets none, open the repository's Actions tab on GitHub. If it says the workflow is not allowed, replace the file below and tick the box. If there is no Actions tab, Actions is turned off for this repository.</p>
+              <section className="lk-field"><h3 className="lk-label">{newer ? "Update the file" : "Replace the file"}</h3>
+                <p className="lk-text">Open the file on GitHub, replace all of it with this one, and commit.{keeps.length ? ` This one keeps ${keeps.join(" and ")} from your file.` : ""} {on.no_action === undefined
+                  ? "Look at the old file first. If loki-verify-pr.yml is not in it, tick the box below. If it has its own runner label (runs-on) or require-verified, make the same change here."
+                  : "If you changed anything else in the old file, make the same change here."}</p>
+                {theFile(editPage, "Open the file on GitHub", true)}</section>
+            </>
+          )}
+          {fit?.length !== 1 ? (
+            <details open={!on}><summary>What the check can run here</summary>
+              {fit ? <Fit lines={fit} />
+                : <p className="lk-text">Loki has no copy of this repository on this machine, so it cannot read its files here. Open the repository in a folder on this machine and look again.</p>}
+            </details>
+          ) : null}
+        </SidePanel>
       ) : null}
     </section>
   );
@@ -178,11 +175,8 @@ export function PickRepo() {
   const go = (e: FormEvent): void => { e.preventDefault(); const slug = ownerName(text); if (slug) location.hash = href.repo(slug, "checks"); else setBad(true); };
   return (
     <form onSubmit={go}>
-      <label className="f">Repository on GitHub, as owner/name
-        <input className="inp" autoCapitalize="none" autoComplete="off" spellCheck={false} value={text} aria-invalid={bad} aria-describedby="gs-repo-msg" onChange={(e) => { setText(e.target.value); setBad(false); }} />
-      </label>
-      <p id="gs-repo-msg" className="msg" role="status">{bad ? "Give it as owner/name, or paste its GitHub address." : ""}</p>
-      <div className="btns"><button className="btn pri">Set it up</button></div>
+      <TextField label="Repository on GitHub, as owner/name" autoCapitalize="none" autoComplete="off" spellCheck={false} value={text} aria-invalid={bad} error={bad ? "Give it as owner/name, or paste its GitHub address." : undefined} onChange={(e) => { setText(e.target.value); setBad(false); }} />
+      <div><Button type="submit" kind="main">Set it up</Button></div>
     </form>
   );
 }

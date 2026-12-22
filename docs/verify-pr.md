@@ -142,6 +142,8 @@ test counts when it then fails on an assertion. A test that passes with the stan
 A dependency Loki does not read (named only in `setup.py` or under `[tool.poetry.dependencies]`) is missing on both commits, so a
 pull request that adds a module of that name can turn such a check green: read what it adds.
 
+A pull request that bumps dependencies gets a scan half too: Loki reads the dependency files of both commits (nothing of the pull request is run) and says which known holes go, stay and come. The label stays where the label rule puts it. See [known-holes.md](known-holes.md).
+
 Limits: a test helper outside any test-named folder or file counts as source, and the code under test runs in the same
 process as the test, so a VERIFIED result does not replace reading the diff of an author you do not trust. One person with two
 accounts counts as two people.
@@ -236,7 +238,7 @@ on:
 jobs:
   loki:
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.17.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.18.0
 ```
 
 1. Add it as `.github/workflows/loki-verify.yml` on the default branch.

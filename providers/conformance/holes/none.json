@@ -1,0 +1,55 @@
+{
+  "adapter": "none",
+  "scanner_version": "",
+  "stand_in": true,
+  "checks": [
+    {
+      "id": 1,
+      "name": "a known bad package is listed once per alias group, with its fixed versions",
+      "result": "not_run",
+      "why": "the scanner is off and answers nothing"
+    },
+    {
+      "id": 2,
+      "name": "a clean package is not listed, and a clean candidate version is listed as clean",
+      "result": "not_run",
+      "why": "the scanner is off and answers nothing"
+    },
+    {
+      "id": 3,
+      "name": "base, head and versions come from one answer with one sha256",
+      "result": "not_run",
+      "why": "the scanner is off and answers nothing"
+    },
+    {
+      "id": 4,
+      "name": "empty output with a clean exit is a failure",
+      "result": "not_run",
+      "why": "the scanner is off and answers nothing"
+    },
+    {
+      "id": 5,
+      "name": "no network is a failure that may be retried, never an empty result",
+      "result": "pass",
+      "why": "off is a failure of its own kind"
+    },
+    {
+      "id": 6,
+      "name": "a private name never leaves",
+      "result": "not_run",
+      "why": "the scanner is off and answers nothing"
+    },
+    {
+      "id": 7,
+      "name": "an ignore file in the folder changes nothing",
+      "result": "not_run",
+      "why": "the scanner is off and answers nothing"
+    },
+    {
+      "id": 8,
+      "name": "free advisory text never comes back",
+      "result": "not_run",
+      "why": "the scanner is off and answers nothing"
+    }
+  ]
+}

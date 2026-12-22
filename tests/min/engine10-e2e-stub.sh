@@ -1486,6 +1486,14 @@ console.log(s1 + " | " + s2 + " | " + s4);
 ' 2>&1)"
 [ "$TW4C" = 'true true true true true true true true | true false false false false false false true false | [{"step":"a","at_s":0,"seconds":0.5},{"step":"b","at_s":0.5,"seconds":2.5},{"step":"c","at_s":3,"seconds":0}] 3 true false' ] \
     && ok "THIN-WRAP unit 4c (speed): the first-round prover brief carries the PROOF-WRITE line right after the proof-script line, a later round never does, LOKI_E10_PROOF_WRITE_LINE=0 gives the 11.197 brief; the early review is usable only for the same tree with nothing put back by the prover or Loki's run; verify's laps are consecutive and sum to the total" || bad "THIN-WRAP unit 4c gave: $TW4C"
+# RUN-SPEED cell 4d: the first-round prover brief tells it not to start a whole run of its own after a clean one, right after the without-the-change line; a later round never carries it. Plant: the line removed from proofAuthorBrief (this cell goes red).
+TW4D="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const p = await import("./src/engine10/stages/prove.ts");
+const L = p.PROOF_ONE_WHOLE_RUN_LINE, b = p.proofAuthorBrief("Add b", null, null, true, ""), again = p.proofAuthorBrief("Add b", null, null, false, "x");
+console.log([b.includes(p.PROOF_WITHOUT_CHANGE_LINE + "\n\n" + L), !again.includes(L), /whole script/.test(L) && /Loki.s run is that run/.test(L)].join(" "));
+' 2>&1)"
+[ "$TW4D" = "true true true" ] \
+    && ok "RUN-SPEED unit 4d: the first-round prover brief tells it that Loki runs the whole script itself and not to start another whole run only to see the same result, right after the without-the-change line, and a later round never carries it" || bad "RUN-SPEED unit 4d gave: $TW4D"
 TW5="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts"), c = (item, what, ok) => ({ item, what, ok }), j = JSON.stringify, g = x.regressedChecks;
 console.log([j(g([c("1", "a", true)], [c("1", "a", false)])), j(g([c("1", "a", false)], [c("1", "a", false)])), j(g([c("1", "a", true)], [])), j(g([], [c("2", "b", false)])), j(g([], [])), j(g(undefined, undefined)), j(g([c("1", "a", true), c("1", "a", true)], [c("1", "a", true), c("1", "a", false)]))].join(" "));
@@ -3708,6 +3716,21 @@ case "$TWF" in *" pa=script rounds=2 "*" undone=false "*" reruns=3 last=0/0 "*)
     [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ -n "$TWFIX" ] && [ ! -e "$TWDIR/author-saw-proof" ] && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$TWFIX" && grep -qF 'item 1: multiply(2, 3) returns 6' "$TWDIR/prompts/$TWFIX" \
         && ok "THIN-WRAP stub run 9: a failing check gives one author turn (its text names the line, and the proof script is out of its scratch directory), then one prover resume, then a passing run of Loki's copy; no second author turn" || bad "THIN-WRAP stub run 9 sessions: '$TWSESS', fix prompt '$TWFIX'" ;;
     *) bad "THIN-WRAP stub run 9 gave: $TWF (sessions '$TWSESS')" ;; esac
+# Cell 9b (RUN-SPEED): the first change is wrong, and the prover's script calls a command that does not exist for item 1, so Loki's own run could not run that check. The author hears nothing from it
+# (no -impl-pf prompt, no author-fix session), the prover is resumed once with what is missing (its prompt names the command and is the -rn resume), the first proof.rerun event holds not_run 1,
+# and the check is never a pass: the run is not VERIFIED. Plant: drop the not-run test from the T4 line of thinProof (the sessions then read "author prover author-fix prover-resume").
+tw_cfg; echo wrong > "$TWD/cfg/first"; echo fixit > "$TWD/cfg/fix"; tw_script proof.sh 'loki-nosuch-tool calc.ts' 'grep -q "export function multiply" calc.ts'
+tw_engine notrun; TWF="$(tw_facts)"; TWFIX="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf$' | head -1)"; TWRN="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-prv-rn$' | head -1)"
+TWNR="$(python3 -I - "$TWRUN" <<'TWNRPY'
+import json, os, sys
+ev = [json.loads(l) for l in open(os.path.join(sys.argv[1], "events.jsonl"))]
+d = [e["data"] for e in ev if e["type"] == "proof.rerun"]
+print(d[0].get("not_run"), ",".join(d[0].get("not_run_names") or []), len(d) >= 2)
+TWNRPY
+)"
+case "$TWF" in VERIFIED*) bad "THIN-WRAP stub run 9b: a check that could not run left the run VERIFIED: $TWF" ;;
+    *) [ "$TWSESS" = "author prover prover-resume " ] && [ -z "$TWFIX" ] && [ -n "$TWRN" ] && grep -qF 'loki-nosuch-tool' "$TWDIR/prompts/$TWRN" && grep -qF 'Do not change what any check asks' "$TWDIR/prompts/$TWRN" && [ "$TWNR" = "1 loki-nosuch-tool True" ] \
+        && ok "THIN-WRAP stub run 9b: a check that could not run sends nothing to the author, resumes the prover once with the missing command named, is counted in the first proof.rerun event (not_run 1), and the run is not VERIFIED" || bad "THIN-WRAP stub run 9b sessions: '$TWSESS', fix prompt '$TWFIX', resume prompt '$TWRN', event '$TWNR', facts: $TWF" ;; esac
 # Cell 10: the author's one fix turn breaks a check that passed. The turn is undone, fix_turn.undone is true, the finding handed back is still open, and the run is NOT PROVEN held by review open.
 tw_cfg; echo break > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "multiply-docs" calc.ts'
 tw_engine undo LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; TWF="$(tw_facts)"

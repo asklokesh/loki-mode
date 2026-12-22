@@ -9,7 +9,7 @@ declare const minted: unique symbol;
 export type Verified = "VERIFIED" & { readonly [minted]: true };
 
 /** The closed list of what may hand in a check. A candidate with any other id does not count. */
-export const READINGS = ["old-test", "own-test", "own-step", "separate-step", "wall", "task-check", "app-script"] as const;
+export const READINGS = ["old-test", "own-test", "own-step", "separate-step", "wall", "task-check", "app-script", "scan"] as const;
 export type Reading = (typeof READINGS)[number];
 
 export interface Candidate {
@@ -90,7 +90,10 @@ export function readProof(receipt: unknown): ProofBlock | null {
   const p = (receipt as { proof?: unknown } | null | undefined)?.proof as Partial<ProofBlock> | null | undefined;
   if (!p || typeof p !== "object") return null;
   if (Array.isArray(p.children)) return proofBlock({ children: p.children.map((c) => readProof({ proof: c })) });
-  return Array.isArray(p.candidates) ? proofBlock(p.candidates.filter((c) => c !== null && typeof c === "object")) : null;
+  // A check read from a scan counts only when the signed block of the receipt says every changed file was a dependency file.
+  const scanOk = (receipt as { supply?: { holes?: { only_dependency_files?: unknown; stands?: unknown } } } | null | undefined)?.supply?.holes;
+  const keep = (c: unknown): boolean => (c as { reading?: unknown }).reading !== "scan" || (scanOk?.only_dependency_files === true && scanOk.stands === true);
+  return Array.isArray(p.candidates) ? proofBlock(p.candidates.filter((c) => c !== null && typeof c === "object" && keep(c))) : null;
 }
 /** What a label built from other receipts rests on: the record in each of them. */
 export const partsOf = (receipts: readonly unknown[]): Facts => ({ children: receipts.map(readProof) });

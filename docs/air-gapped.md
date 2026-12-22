@@ -113,6 +113,10 @@ opt-out wins (`DO_NOT_TRACK=1`, `LOKI_TELEMETRY=off`, `loki telemetry off`). The
 adoption instrumentation requires a second explicit opt-in on top of that, see
 [PRIVACY.md](./PRIVACY.md).
 
+## Known holes with no network
+
+The default hole scanner and the list of holes in active use need the network. With no route out the scan answers "could not run" (a failure that may be retried), never zero, and the order falls back to danger. To scan offline, set `LOKI_HOLE_SCANNER=command` and point it at a program that reads a local copy of the advisory data (see `docs/known-holes.md`).
+
 ## Why `unknown` is the right answer offline
 
 `loki heal --assess` reports `dependency_staleness: unknown` and always will
