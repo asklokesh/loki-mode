@@ -99,7 +99,7 @@ function eventsOf(db: Db, rows: Row[], where: ReturnType<typeof and>): Map<strin
 
 /** Who a piece of work waits on, and why in one sentence. Null: nobody. */
 export interface Waiting { on: "answer" | "review" | "decide" | "start_again" | "next_step" | "check" | "paused" | "look"; why: string }
-/** A new app this Hub made: its folder's own name and the full path on the machine that runs the Hub. */
+/** A new app this Hub made: its folder's own name and the full path on the machine that runs the Hub (empty for anybody but the owner: no server path leaves the machine). */
 export interface AppRef { name: string; folder: string }
 /** Something stands out about a run: its record was edited after it was signed, the watch paused it, or Loki refused requests it made. */
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; /** with kind edited: which of the two it is */ record?: "edited" | "unsigned"; /** with kind paused or refused: the places that were refused, at most 20 */ places?: string[] }
@@ -269,7 +269,8 @@ export function listWork(db: Db, q: WorkQuery) {
   const distrusted = new Set((db.select({ s: runTrust.sourceId, r: runTrust.runId }).from(runTrust).where(eq(runTrust.state, "not_trusted")).all()).map((x) => `${x.s}/${x.r}`));
   const appRoot = ((): string => { try { return realpathSync(appsDir()); } catch { return appsDir(); } })();
   const homes = new Map(db.select({ s: localRepos.sourceId, p: localRepos.realpath }).from(localRepos).all().map((x) => [x.s, x.p]));
-  const appOf = (r: Row): AppRef | null => { const p = homes.get(r.sourceId); return p && !r.originRepo && p.startsWith(`${appRoot}${sep}`) ? { name: basename(p), folder: p } : null; };
+  const viewer = currentActor(), showsPath = !viewer || viewer.kind === "owner";
+  const appOf = (r: Row): AppRef | null => { const p = homes.get(r.sourceId); return p && !r.originRepo && p.startsWith(`${appRoot}${sep}`) ? { name: basename(p), folder: showsPath ? p : "" } : null; };
 
   interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; odd: Odd | null; hidden: boolean; app: AppRef | null; trust: "not_trusted" | null }
   const items: Item[] = [];

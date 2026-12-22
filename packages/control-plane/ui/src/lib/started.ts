@@ -45,12 +45,13 @@ export function noteStarted(s: Started): void {
 }
 
 /** A start's answer as a Started: the first sentence typed, the kind, where, the folder from the answer and the poll address. */
-export function startedFrom(ack: StartAck & { folder?: string }, o: { text: string; kind: Started["kind"]; where: string | null }): Started {
+export function startedFrom(ack: StartAck, o: { text: string; kind: Started["kind"]; where: string | null }): Started {
   return { what: firstSentence(o.text), kind: o.kind, where: o.where, folder: ack.folder ?? null, poll: ack.poll ?? null, at: Date.now(), ...read(ack) };
 }
 
 export function clearStarted(): void { gen++; if (timer) clearTimeout(timer); timer = null; set(null); }
 
 export function useStarted(): Started | null {
-  return useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => current);
+  const now = (): Started | null => current;
+  return useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, now, now);
 }

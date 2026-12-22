@@ -143,6 +143,8 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
       </article>
     );
   }
+  // still listed after the button worked: the run takes a moment to move (a paused run goes on at its next step), so the card says that it was pressed
+  const pressed = doneAt !== false;
   return (
     <article className="card" aria-label={title}>
       <div className="ihead"><span className="chips"><span className={labelClass(word)}>{word}</span>{rec ? <span className={labelClass(rec)}>{rec}</span> : null}</span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
@@ -151,11 +153,12 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
         : n.items.length > 0 && n.run ? <Items n={n} onDone={finish} />
         : n.lines && !n.odd ? <FourLines lines={n.lines} chip={false} />
         : <p className="plain">{n.why}</p>}
-      {n.app ? <p className="plain"><strong>{n.app.name}</strong> <span className="why">{n.app.folder}</span></p> : null}
+      {n.app ? <p className="plain"><strong>{n.app.name}</strong> {n.app.folder ? <span className="why" style={{ overflowWrap: "anywhere" }}>{n.app.folder}</span> : null}</p> : null}
       {n.odd?.kind === "paused" && n.run ? <PausedPlaces source={n.run.source_id} run={n.run.run_id} places={n.odd.places} /> : null}
       {n.steps && n.steps.length > 0 ? <ol className="steps">{n.steps.map((t, i) => <li key={i}>{t}</li>)}</ol> : null}
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
       {actions.length > 0 ? <ActionButtons actions={actions} onDone={finish} /> : null}
+      {pressed ? <p className="msg" role="status">Done. This card goes when the run has moved on.</p> : null}
     </article>
   );
 }

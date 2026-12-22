@@ -121,15 +121,16 @@ export function App() {
   let main;
   const showWork = (r: string): void => { setRepo(r); location.hash = href.view("all"); };
   const firstRepo = repos.find((r) => r.includes("/")) ?? repos[0] ?? null;
-  // An empty Hub: the one box that starts work first, with Get started under it.
+  // An empty Hub: the one box that starts work first (it draws the line of what was started itself), with Get started under it.
   const freshHub = (
     <div className="body" style={{ overflow: "auto" }}><div style={{ gridColumn: "1/-1" }}>
-      <section className="page"><div className="dwrap narrow"><StartedLine /><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /></div></section>
-      <GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />
+      <section className="page"><div className="dwrap narrow"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /></div></section>
+      <GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />
     </div></div>
   );
   const openNew = (): void => setNewOpen(true);
-  const handIn = (r: string): void => { setNewRepo(r); setNewOpen(true); };
+  // a button on the page always opens the dialog: for a viewer who may not start work it says who can, where a dead button would say nothing
+  const handIn = (r: string): void => { setNewRepo(r); setNewOpenRaw(true); };
   if (hub === "repo" && repoKnown === null) main = <div className="body"><section className="page"><div className="dwrap"><Loading what="Looking for this repository" /></div></section></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="body"><RepoUnknown onHandIn={() => handIn(route.repo ?? "")}>{route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
@@ -142,7 +143,7 @@ export function App() {
   else if (hub === "moves") main = <div className="body"><Moves /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
   else if (hub === "results") main = <div className="body"><Results tab={(route.tab ?? "spend") as ResultsTab} runs={d.runs} tick={d.tick} repo={repo} who={tenancy.who} /></div>;
-  else if (hub === "settings") main = <div className="body"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;
+  else if (hub === "settings") main = <div className="body"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
   else if (fresh && !route.run && !route.work && !route.goal) main = freshHub;
   else main = (

@@ -18,6 +18,9 @@
 //   (814 server, and the browser leg of control-ui.ts).
 //   X5 proof_page.ts pageOf: match by the app's name (925 two apps). X6 pageOf: the source and run no longer tried (925 two apps). A6 endpoints.ts keeps the port (1003 endpoints).
 //   A7 recordFacets without the policy records (1003 audit). R4 lib/detail.ts capped: slice(-MAX_KEPT) alone (949 long run).
+//   Hub fix release (written with them): F1 work.ts listWork counts a goal or a piece once and drops `distrusted` from the waitingOf call (hub fix needs). F2 answers.ts
+//   answerStands: the ten minutes dropped (hub fix needs). F3 work.ts appOf: the folder sent to everybody (hub fix needs). F4 issues.ts: ISSUE_ONLY or PULL_URL falls through to the
+//   idea (hub fix start). F5 WorkDetail.tsx: the delivery card drawn for an app (hub fix pages).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -664,6 +667,91 @@ await leg("814 server: a long text of several lines with quotes, a colon, an ell
   for (const words of [WORDS, LINE]) eq([cleanSteerText(words).ok, cleanSteerText(words).text], [true, words], "a goal and a run take the same cleaning");
   eq((await h.ask("POST", "/v1/orgs", { id: "north", name: `Acme "EU" & Sons: it's the north...` })).json.orgs.find((o: any) => o.id === "north").name, `Acme "EU" & Sons: it's the north...`, "a name");
   h.close();
+});
+
+// ---- the Hub fix release: one number of what waits, the start line, the pages that tell the truth ----
+await leg("hub fix needs: items over all pages, the total and counts.needs are one number at the start, after a mark, an answer and a seen", async () => {
+  process.env.LOKI_APPS_DIR = join(T, "apps");
+  const app = join(T, "apps", "todo-app");
+  mkdirSync(app, { recursive: true });
+  const h = hub();
+  const one = async (): Promise<number> => {
+    let cur: string | null = null, n = 0, total = -1;
+    do {
+      const r = (await h.ask("GET", `/v1/needs${cur ? `?cursor=${cur}` : ""}`)).json;
+      n += r.items.length;
+      total = r.total;
+      cur = r.next_cursor;
+    } while (cur);
+    const counted = (await h.ask("GET", "/v1/work")).json.counts.needs;
+    eq([n, total], [counted, counted], "cards, total, counts.needs");
+    return counted;
+  };
+  const begun = { type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } };
+  await h.ship("src-n", "e10-ask", [begun, { type: "stage.completed", stage: "implement", data: { exit: "spec_conflict", spec_conflict_reason: "Two formats are named.", spec_conflict_question: { summary: "Which way?", choices: ["CSV", "JSON"], decidable: true } } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", cost_usd: 1 } }]);
+  await h.ship("src-n", "e10-edited", [begun, { type: "run.completed", data: { verdict: "VERIFIED", cost_usd: 1 } }]);
+  await h.ship("src-app", "e10-app", [{ type: "run.started", data: { task_source: "text" } }, { type: "run.completed", data: { verdict: "VERIFIED", cost_usd: 1 } }]);
+  h.db.$client.query("update runs set tampered = 1 where run_id = 'e10-edited'").run();
+  h.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1 where run_id = 'e10-app'").run();
+  h.db.insert(schema.localRepos).values({ sourceId: "src-app", realpath: app, name: "todo-app", discoveredAt: "2026-12-20T10:00:00Z" }).run();
+  const before = await one();
+  const cards = (await h.ask("GET", "/v1/needs")).json.items;
+  const appCard = cards.find((n: any) => n.app);
+  eq([appCard?.app, appCard?.actions.map((a: any) => a.label)], [{ name: "todo-app", folder: app }, ["Open your app", "Mark as seen"]], "the card of a finished new app");
+  eq((await h.ask("POST", "/v1/runs/src-n/e10-edited/distrust", { why: "I did not make this" })).status, 200, "the mark");
+  eq(await one(), before - 1, "after the mark");
+  eq((await h.ask("POST", "/v1/runs/src-n/e10-ask/answer", { answer: "CSV" })).status, 200, "the answer");
+  eq(await one(), before - 2, "after the answer");
+  // nothing went on with the answer for more than ten minutes: the question is back in front of the people
+  h.db.$client.query("update run_answers set created_at = '2026-12-20T10:00:00.000Z'").run();
+  eq(await one(), before - 1, "an answer that led nowhere");
+  h.db.$client.query("update run_answers set created_at = ?").run(new Date().toISOString());
+  eq((await h.ask("POST", appCard.actions[1].path, appCard.actions[1].body)).status, 200, "seen");
+  eq(await one(), before - 3, "after seen");
+  // a person of the organisation is told the app's name and never a path of this machine
+  h.db.$client.query("update runs set org_id = ? where run_id = 'e10-app'").run(tenancy.ownerOrg(h.db));
+  const theirs = await h.ask("GET", "/v1/work", undefined, h.person("bo", "member"));
+  ok(!theirs.text.includes(join(T, "apps")), "a path of this machine reached a person who is not the owner");
+  h.close();
+  delete process.env.LOKI_APPS_DIR;
+});
+await leg("hub fix start: a bare issue number and a pull request link are never a new app, and the line of a start names it and leads to it", async () => {
+  const { readStartText, startLine } = await import(join(UI, "src/lib/issues.ts"));
+  const { noteStarted, startedFrom, clearStarted } = await import(join(UI, "src/lib/started.ts"));
+  const { StartedLine } = await view("Started.tsx");
+  const shop = { value: "shop", label: "acme/shop" };
+  const chosen = readStartText("#46", [shop], shop), none = readStartText("#46", [shop]), pull = readStartText("https://github.com/acme/shop/pull/7", [shop]);
+  eq([chosen.kind, chosen.target, chosen.known], ["issue", "acme/shop#46", true], "#46 with a repository chosen");
+  eq([none.kind, none.repo, none.known], ["issue", null, false], "#46 with none chosen");
+  ok(startLine(none, { chosen: null, app: "" }).startsWith("Which repository is issue 46 in?"), "the question it asks");
+  eq([pull.kind, startLine(pull, { chosen: null, app: "" })], ["pull", "This is a pull request. Paste its issue, or say in words what should change."], "a pull request link");
+  noteStarted(startedFrom({ state: "running", run_id: "e10-s1", source_id: "src-s", folder: "/apps/todo" }, { text: "Build a todo list. With tags.", kind: "app", where: "todo" }));
+  const html = draw(StartedLine, {});
+  ok(html.includes('role="status"') && html.includes("#run/src-s/e10-s1") && text(html).includes('Loki is building "Build a todo list" in todo. Follow it'), text(html));
+  clearStarted();
+  eq(draw(StartedLine, {}), "", "closed");
+});
+await leg("hub fix pages: a new app has a folder and no pull request, a pause names its places first, untrusted work has no next step, and a list that is loading or failed is not called empty", async () => {
+  const { RunPage } = await view("WorkDetail.tsx");
+  const { Repos } = await view("Repos.tsx");
+  const { Settings } = await view("Settings.tsx");
+  const d = { source_id: "s", run_id: "e10-w", title: "Todo", status: "completed", verdict: "VERIFIED", started_at: "2026-12-20T10:00:00Z", ended_at: "2026-12-20T10:05:00Z", last_event_at: "2026-12-20T10:05:00Z", stages: [], stages_completed: [], receipt: null, acceptance: [], not_proven: [], cost_usd: 1, pr_url: null, origin_repo: null, issue_ref: null, task_source: "text" };
+  const lines = { label: "VERIFIED", done: "all of it", left: "nothing", left_raw: null, who: "you", next: "Look at the change, then merge it", command: "git merge loki/e10-w", left_items: [], left_count: 0, can_rerun: false, ended: "finished" };
+  const work = { id: "run:s/e10-w", change_id: "e10-w", bucket: "delivered", waiting: null, ack: null, attempts: 1, runs: [], latest: { source_id: "s", run_id: "e10-w" }, lines, odd: null, app: null, trust: null };
+  const page = (o: Record<string, unknown>, r: Record<string, unknown> = {}): string => draw(RunPage, { r: { ...d, ...r }, d: { ...d, ...r }, err: null, section: "overview", back: null, onGone: () => undefined, events: [], work: { ...work, ...o } });
+  const app = text(page({ app: { name: "todo-app", folder: "/apps/todo-app" } }));
+  for (const w of ["todo-app", "/apps/todo-app", "Open your app"]) ok(app.includes(w), `missing: ${w}`);
+  for (const w of ["No pull request was opened", "Open the pull request"]) ok(!app.includes(w), `said of an app: ${w}`);
+  const held = text(page({ odd: { kind: "paused", say: "It paused.", places: ["a.example", "b.example"] } }, { ended_at: null, status: "running", verdict: null }));
+  ok(held.includes("It asked for: a.example, b.example."), "the places of a pause");
+  const marked = page({ trust: "not_trusted" });
+  ok(text(marked).includes("Marked as not trusted") && !marked.includes("<dt>Next</dt>"), "untrusted work");
+  const repos = (o: Record<string, unknown>): string => text(draw(Repos, { repos: [], tick: 0, onHandIn: () => undefined, loading: false, error: null, onRetry: () => undefined, ...o }));
+  ok(repos({ loading: true }).includes("Reading the repositories") && !repos({ loading: true }).includes("No repository yet"), "loading");
+  ok(repos({ error: "The Hub did not answer." }).includes("Try again") && !repos({ error: "x" }).includes("No repository yet"), "failed");
+  ok(repos({}).includes("No repository yet"), "empty");
+  const people = (tenancyState: string): string => text(draw(Settings, { tab: "people", who: null, tenancy: false, start: null, tenancyState }));
+  ok(!people("loading").includes("not turned on") && people("error").includes("Try again") && people("ready").includes("not turned on"), "people and limits");
 });
 
 console.log(out.join("\n"));

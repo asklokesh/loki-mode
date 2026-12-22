@@ -4,7 +4,7 @@
 // timeline and what it is doing now; a paused one says so with its reason and Go on and Stop. Everything drawn comes from the run detail, its events and
 // stream, its checks, its result lines and the piece of work; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ackWork, continueRun, deleteRun, doAction, getDecisions, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, publishRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ackWork, continueRun, deleteRun, doAction, getDecisions, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, publishRun, stopRun, unackWork, type AppRef, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, tabOf, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, holdCause, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { labelClass, labelText } from "../lib/pages";
@@ -19,6 +19,7 @@ import { Timeline } from "./Timeline";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
 import { useAct, useStartWatch, type StartWatch } from "../lib/data";
+import { pulse } from "../lib/pulse";
 import { Steer } from "./Steer";
 import { Safety } from "./Safety";
 import { Loading, PartOfGoal, Said } from "./Shell";
@@ -42,9 +43,6 @@ const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s ===
 const GROUP_PAGE = 25, FILE_ROWS = 200;
 const num = (n: number | null | undefined): string => (typeof n === "number" ? n.toLocaleString("en-US") : "not recorded");
 
-/** Fields the work page reads before api.ts carries them (cards-ui adds app and trust to WorkItem, places to Odd, left_raw to ResultLines; the merge removes this block). */
-type WithApp = { app?: { name: string; folder: string } | null; trust?: "not_trusted" | null };
-type OddPlaces = { places?: string[] };
 type Result = { lines: ResultLines | null; odd: Odd | null; actions: NeedAction[] };
 /** GET /v1/work/:id as the work page holds it; checking: the Hub is reading pull requests from GitHub, so the page reads it again. */
 interface WorkView { work: WorkItem; caps: WorkCaps | null; checking: boolean; /** a newer attempt was found when the person marked the older one as seen */ newer?: boolean; /** the work changed on the server: read it again */ onSeen?: (newer: boolean) => void }
@@ -221,8 +219,8 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const lines = result?.lines ?? work?.lines ?? null;
   const odd = result?.odd ?? work?.odd ?? null;
   const edited = odd?.kind === "edited", paused = odd?.kind === "paused" && running;
-  const app = (work as (WorkItem & WithApp) | null)?.app ?? null; // a new app of this Hub: it has a folder and no code host
-  const distrusted = (work as (WorkItem & WithApp) | null)?.trust === "not_trusted"; // a person marked it not trusted: no merge advice
+  const app = work?.app ?? null; // a new app of this Hub: it has a folder and no code host
+  const distrusted = work?.trust === "not_trusted"; // a person marked it not trusted: no merge advice
   const actions = (result?.actions ?? []).filter((a) => a.id !== "open" && (!edited || a.id === "not_trusted") && (!distrusted || !["open_pr", "accept", "not_trusted"].includes(a.id))); // "open" leads to this page
   const at = tabOf(section), shown: RunSection = at.tab;
   const to = (s: RunSection): string => (base ? base(s) : href.run(r.source_id, r.run_id, s));
@@ -293,8 +291,8 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
           {app ? (
             <div className="card">
               <div className="eyebrow">Your app</div>
-              <p className="plain"><b>{app.name}</b>, in this folder on the machine that runs this Hub.</p>
-              <CopyCommand cmd={app.folder} label="Copy the folder" />
+              <p className="plain"><b>{app.name}</b>{app.folder ? ", in this folder on the machine that runs this Hub." : ", on the machine that runs this Hub."}</p>
+              {app.folder ? <CopyCommand cmd={app.folder} label="Copy the folder" /> : null}
               <div className="btns"><a className="btn pri" href={to("proof")}>Open your app</a></div>
             </div>
           ) : null}
@@ -316,7 +314,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
               <div className="card lead" role="status">
                 <h3>Loki paused this run</h3>
                 <details open><summary>Why it paused</summary><p className="plain">{odd?.say}</p></details>
-                <PausedPlaces source={r.source_id} run={r.run_id} places={(odd as (Odd & OddPlaces) | null)?.places} />
+                <PausedPlaces source={r.source_id} run={r.run_id} places={odd?.places} />
                 <Buttons actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} />
               </div>
             ) : (
@@ -369,7 +367,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
                 {cut ? <p className="msg">{cut} more {cut === 1 ? "item holds" : "items hold"} the label and {cut === 1 ? "is" : "are"} not listed here.</p> : null}
               </div>
             ) : <div className="card"><p className="plain">{running ? "Nothing is checked yet. Checking happens in Verify." : "Nothing is waiting to be checked."}</p></div>}
-            {(lines as (ResultLines & { left_raw?: string | null }) | null)?.left_raw ? <details className="blk"><summary><h4 style={{ display: "inline" }}>Details</h4></summary><div className="raw">{(lines as ResultLines & { left_raw?: string | null }).left_raw}</div></details> : null}
+            {lines?.left_raw ? <details className="blk"><summary><h4 style={{ display: "inline" }}>Details</h4></summary><div className="raw">{lines.left_raw}</div></details> : null}
             {rest.length > 0 ? (
               <details className="blk">
                 <summary><h4 style={{ display: "inline" }}>Notes <span>{rest.reduce((s, g) => s + g.items.length, 0)} for your information, holding nothing</span></h4></summary>
@@ -588,7 +586,7 @@ function UndoThis({ source, run }: { source: string; run: string }) {
 /** Everything that is not one of the four answers: what built the run and where, its ids and signature, the raw reason, the notes that hold nothing, rounds, cost and time,
  *  attempts, what the run reached, undo and delete. One fold, closed unless an old address (rounds, cost, history) asked for it. */
 function DetailsFold({ app, r, d, work, lines, edited, rounds, events, eventsCut, folded, why, rest, openHref, caps, onGone, open, workPage }: {
-  app: { name: string; folder: string } | null; r: RunRow; d: RunDetail | null; work: WorkItem | null; lines: ResultLines | null; edited: boolean; rounds: ReturnType<typeof roundsOf>; events: RunEvent[] | null; eventsCut: boolean;
+  app: AppRef | null; r: RunRow; d: RunDetail | null; work: WorkItem | null; lines: ResultLines | null; edited: boolean; rounds: ReturnType<typeof roundsOf>; events: RunEvent[] | null; eventsCut: boolean;
   folded: ReturnType<typeof foldStages>; why: { k: string; t: string }[]; rest: HoldGroup[]; openHref: string; caps: WorkCaps | null; onGone: () => void; open: boolean; workPage: boolean;
 }) {
   const [confirm, setConfirm] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null), [busy, setBusy] = useState(false);
@@ -601,7 +599,7 @@ function DetailsFold({ app, r, d, work, lines, edited, rounds, events, eventsCut
         <dt>Built by</dt><dd>{builtBy(r)}</dd>
         {ro ? <><dt>Runner</dt><dd>{ro.href ? <a href={ro.href}>{ro.name}</a> : ro.name}, {ro.detail}; started by {ro.by}</dd></> : null}
         <dt>Run</dt><dd className="mono">{r.run_id}</dd>
-        {app ? <><dt>Folder</dt><dd className="mono clip">{app.folder}</dd></> : null}
+        {app?.folder ? <><dt>Folder</dt><dd className="mono clip">{app.folder}</dd></> : null}
         {lines?.command ? <><dt>Command</dt><dd className="mono clip">{lines.command}</dd></> : null}
         {work ? <><dt>Work</dt><dd className="mono">{work.change_id ?? work.id}</dd></> : null}
         {d?.merge?.state === true && d.merge.target ? <><dt>Merges into</dt><dd>{d.merge.target}</dd></> : null}
@@ -750,7 +748,7 @@ export function Seen({ work, newer = false, onChange }: { work: WorkItem; /** th
   const [busy, setBusy] = useState(false), [bad, setBad] = useState<string | null>(null);
   const act = async (f: () => Promise<unknown>): Promise<void> => {
     setBusy(true); setBad(null);
-    try { await f(); onChange(false); } catch (e) { if (e instanceof HttpError && e.code === "newer_attempt") onChange(true); else setBad((e as Error).message); } finally { setBusy(false); }
+    try { await f(); pulse(); onChange(false); } catch (e) { if (e instanceof HttpError && e.code === "newer_attempt") onChange(true); else setBad((e as Error).message); } finally { setBusy(false); }
   };
   if (!newer && !work.ack && work.bucket !== "needs") return null;
   return (

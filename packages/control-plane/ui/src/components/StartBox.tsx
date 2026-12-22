@@ -64,7 +64,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [adding, setAdding] = useState(false);
   const [contract, setContract] = useState<ContractView | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [caps, setCaps] = useState<(WorkCaps & { start?: boolean; start_who?: string | null }) | null>(null); // start and start_who: an older server sends neither
+  const [caps, setCaps] = useState<WorkCaps | null>(null); // start and start_who: an older server sends neither
   const box = useRef<HTMLTextAreaElement>(null);
   const loadChoices = (): Promise<void> => getRepos().then((r) => { const c = startChoices(r, origins); setChoices(c); setPick((p) => p || (choiceFor(c, defaultRepo)?.value ?? "")); })
     .catch((e: unknown) => { setChoices([]); setErr(plainRefusal((e as Error).message)); });
@@ -88,7 +88,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
 
   const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true } : split ? { split: true } : {}) });
   const body = () => ({ target: read.target, ...(repoValue ? { repo: repoValue } : {}), ...(newApp ? { new_app: appName } : {}), ...options() });
-  const noted = (r: StartAck & { folder?: string }, kind: Started["kind"]): void => noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo }));
+  const noted = (r: StartAck, kind: Started["kind"]): void => noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo }));
   const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
   const fail = (e: unknown): void => setErr(plainRefusal((e as Error).message));
 
@@ -96,7 +96,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     if (!idle || !can.ok || contract) return;
     setBusy(true); setErr(null);
     try {
-      const r = await sendJson<StartAck & { folder?: string }>("POST", "/v1/start", body());
+      const r = await sendJson<StartAck>("POST", "/v1/start", body());
       noted(r, kindOf()); setText(""); setApp(""); setGoal(false); onStarted();
       if (goal) for (const ms of [3000, 8000, 20000]) setTimeout(() => readGoals(true), ms);
       if (newApp) void loadChoices(); // the new folder is a repository from now on
@@ -113,7 +113,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     if (!contract) return;
     setBusy(true); setErr(null);
     try {
-      const r = await startContract(contract.id) as StartAck & { folder?: string };
+      const r = await startContract(contract.id) as StartAck;
       noted(r, kindOf()); setContract(null); setText(""); setApp(""); onStarted();
     } catch (e) { fail(e); } finally { setBusy(false); }
   };
