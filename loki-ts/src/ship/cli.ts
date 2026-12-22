@@ -10,8 +10,9 @@ import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
 import { acceptHeld, baseOf, linesFor, moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
-import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
+import { actIds, appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
+import { deployProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, STEPS, type Step } from "./secrets.ts";
 
 const HELP = `loki deploy: moving a proven build to production
@@ -19,7 +20,11 @@ const HELP = `loki deploy: moving a proven build to production
   loki deploy environments [--json]                       What is in preview, staging and production of each target
   loki deploy to <environment> --target T [--commit C]    Move a build there. Preview takes any build; staging needs it healthy on
                                                           preview; production needs VERIFIED, healthy on staging, a yes, and every hold answered
-  loki deploy yes --target T --environment E [--commit C] --by NAME     Say yes to a target (production: to one build)
+  loki deploy yes --target T --environment E [--commit C] --by NAME [--via TEXT]     Say yes to a target (production: to one build); --via
+                                                          says where it was said (for example slack:U123) and needs --by to be a named approver
+  loki deploy program <id> --target T --environment E [--by NAME] [--json]     A change across repositories: every step in its order, and the ones
+                                                          that moved are taken back in reverse when a step does not deploy
+  loki deploy program <id> --rollback --target T --environment E --by NAME --reason TEXT     Take every step back, in reverse order
   loki deploy holds [--target T | --base B] [--commit C]  What a named person must answer for in a change
   loki deploy approve <class> [--commit C] --by NAME      Answer a hold, as the approver named for it
   loki deploy accept --target T --environment E --by NAME --reason TEXT     Take a build that is held there, when it answers
@@ -53,7 +58,7 @@ Loki does not merge: your branch rule does. ${NO_ENGINEERS}
 `;
 
 interface Args { words: string[]; get(name: string): string | null; all(name: string): string[]; has(name: string): boolean; rest: string[]; bad: string | null }
-const SWITCHES = new Set(["--json", "--post", "--no-open", "--help", "-h"]);
+const SWITCHES = new Set(["--json", "--post", "--no-open", "--rollback", "--help", "-h"]);
 function argsOf(argv: readonly string[], known: readonly string[]): Args {
   const words: string[] = [];
   const flags = new Map<string, string[]>();
@@ -149,10 +154,35 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   const listed = p.policy.targets.find((t) => t.name === target && t.environments.includes(where));
   if (!listed) throw new Error(`${target} in ${where} is not on the allow list in .loki/policies.json`);
   const c = a.get("--commit") ? commit(p, a.get("--commit")) : null;
-  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: yesTo(listed) });
+  const via = a.get("--via");
+  if (via !== null && !p.policy.approvers.some((x) => x.name === by)) throw new Error(`${by} is not a named approver for ${target}, so no yes was recorded`);
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: { ...yesTo(listed), ...(via !== null ? { via: redactSecrets(via).slice(0, 120) } : {}), ids: actIds(env) } });
   out(`Recorded: ${by} says yes to ${target} in ${where}${c ? ` for build ${short(c)}` : ""}.`);
   if (where === "production" && !c) out("This covers the target (for example its database). A production deploy also needs a yes for the build: add --commit.");
   return 0;
+}
+
+const STEP_WORDS: Record<string, string> = { accepted: "deployed", "rolled back": "taken back" };
+function printProgram(m: ProgramMove, reverse: boolean): void {
+  const rows = reverse ? m.rolled_back : m.moved;
+  for (const r of m.refused) err(`  - ${r}`);
+  out(`${reverse ? "Taking back" : "Deploying"} program ${m.program} to ${m.environment} of ${m.target}${m.rehearsal ? " (rehearsal: nothing leaves this machine)" : ""}: ${m.order.join(", then ")}`);
+  for (const r of rows) out(`  ${r.step}: ${STEP_WORDS[r.end] ?? r.end}${r.commit ? ` at ${short(r.commit)}` : ""}${r.say[0] ? `; ${r.say[0]}` : ""}`);
+  if (!reverse && m.rolled_back.length) for (const r of m.rolled_back) out(`  taken back ${r.step}: ${r.end}`);
+  out(m.ok ? `Program ${m.program}: ${reverse ? "every step is back" : "every step is deployed"}.` : `Program ${m.program}: not done.${m.refused.length ? " Nothing moved." : ""}`);
+}
+
+async function programCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+  byPerson(env);
+  const id = a.words[1];
+  if (!id) throw new Usage("name the program: loki deploy program <id> --target T --environment E");
+  const ask = { program: id, target: need(a.get("--target"), "--target"), environment: environment(a.get("--environment")) };
+  const reverse = a.has("--rollback");
+  const by = reverse || a.get("--by") || env["LOKI_ACTOR"] ? person(a, env) : "program deploy";
+  const m = reverse ? await rollBackProgram(p.repoDir, { ...ask, by, reason: redactSecrets(need(a.get("--reason"), "--reason")).slice(0, 300) }, env) : await deployProgram(p.repoDir, { ...ask, by }, env);
+  if (a.has("--json")) out(JSON.stringify(m));
+  else printProgram(m, reverse);
+  return m.ok ? 0 : 1;
 }
 
 async function holdsCmd(p: Place, a: Args): Promise<number> {
@@ -244,6 +274,10 @@ async function secretsCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<nu
 /** What each check after a deploy found, in one line. */
 const checksSay = (c: AfterDeploy): string => `health: ${c.health.note}; scripts: ${c.scripts.length ? c.scripts.map((s) => `${s.script} ${s.ok ? "passed" : s.note}`).join(", ") : "none listed"}; errors: ${c.errors.note}${c.lines ? `; app proof: ${c.lines.note}` : ""}`;
 
+const programSays = (d: Record<string, unknown>): string => {
+  const n = (k: string): number => (Array.isArray(d[k]) ? (d[k] as unknown[]).length : 0);
+  return `program ${String(d["program"])}: ${d["ok"] === false ? "did not finish" : d["reverse"] ? "taken back" : "deployed"}; ${n("order")} steps, ${n("moved")} moved, ${n("rolled_back")} taken back`;
+};
 function historyCmd(p: Place, a: Args): number {
   const only = a.get("--target");
   const lines = settled(p.lines).filter((l) => !only || l.target === only);
@@ -254,7 +288,7 @@ function historyCmd(p: Place, a: Args): number {
   if (!lines.length) out("Nothing has been deployed through Loki here.");
   for (const l of lines) {
     const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; data?: { note?: string } } | null; reason?: string; class?: string; link?: string; id?: string; finding?: { plain?: string }; withdrawn?: boolean };
-    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, d.rolled_back && `went back to ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null].filter(Boolean).join("; ");
+    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, d.rolled_back && `went back to ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
     out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${said ? `  ${said}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
   }
   return 0;
@@ -270,8 +304,8 @@ function incidentCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   return 0;
 }
 
-const FLAGS = ["--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--dir"];
-export const DEPLOY_WORDS = ["environments", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history"] as const;
+const FLAGS = ["--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir"];
+export const DEPLOY_WORDS = ["environments", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program"] as const;
 
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const a = argsOf(argv, FLAGS);
@@ -291,6 +325,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       case "approve": return approveCmd(p, a, env);
       case "secrets": return await secretsCmd(p, a, env);
       case "incident": return incidentCmd(p, a, env);
+      case "program": return await programCmd(p, a, env);
       case "to": {
         byPerson(env);
         const where = environment(a.words[1] ?? null);

@@ -17,9 +17,16 @@ export const ENVIRONMENTS = ["preview", "staging", "production"] as const;
 export type Environment = (typeof ENVIRONMENTS)[number];
 export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as readonly unknown[]).includes(v);
 
-/** accept: a named person took something Loki held. With a target it is the build held there; with none it is one finding of an app's safety list. */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident"];
+/** accept: a named person took something Loki held. With a target it is the build held there; with none it is one finding of an app's safety list.
+ *  program: one change across several repositories moved in its order, or taken back in reverse (ship/program_deploy.ts); it holds no commit of its own. */
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program"];
+
+/** The ids an act belongs to; carried in data.ids of every new ship line. A missing id is null, never made up. */
+export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null }
+export function actIds(env: NodeJS.ProcessEnv = process.env, more: Partial<ActIds> = {}): ActIds {
+  return { goal: more.goal ?? env["LOKI_GOAL_ID"] ?? null, work: more.work ?? env["LOKI_CHANGE_ID"] ?? null, run: more.run ?? null, session: more.session ?? null };
+}
 
 export interface ShipLine {
   v: 1;
