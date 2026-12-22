@@ -32,6 +32,36 @@ SCRIPT_DIR=$(dirname "$SCRIPT_PATH")
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd)
 BASH_CLI="$REPO_ROOT/autonomy/loki"
 
+# `loki runner start` and `loki runner listen` stay up for days and hold the Hub's token, a GitHub token and a model
+# key. What a process was started with stays readable to every process of its user (/proc/<pid>/environ, `ps -E`),
+# a build session included, so these two are started again here with a clean environment: the whole environment goes
+# over descriptor 3 (loki-ts/src/util/credential_env.ts takeHandedOver reads it once), and every name or value that
+# could be a secret is dropped from what the new process is started with. More is dropped than has to be: all of it
+# comes back over the descriptor. In the image, started as root, it also becomes the loki user here, so the first
+# process of the container, which docker starts with every setting, belongs to another user than the sessions.
+_loki_runner_hand_over() {
+    local n
+    exec 3< <(exec bun --no-env-file --config=/dev/null -e 'process.stdout.write(JSON.stringify(process.env))')
+    for n in $(compgen -e); do
+        case "$n" in
+            PATH|HOME|PWD|OLDPWD|SHLVL) continue ;;
+            *TOKEN*|*SECRET*|*PASS*|*KEY*|*CREDENTIAL*|*AUTH*|*COOKIE*|*DSN*|*WEBHOOK*|LOKI_CONTROL_DB) unset "$n" 2>/dev/null || true; continue ;;
+        esac
+        case "${!n}" in *://*@*) unset "$n" 2>/dev/null || true ;; esac
+    done
+    export LOKI_HANDED_FD=3
+    if [ "$(id -u)" = 0 ] && [ -n "${LOKI_IN_CONTAINER:-}" ] && command -v setpriv >/dev/null 2>&1 && id loki >/dev/null 2>&1; then
+        export HOME=/home/loki USER=loki LOGNAME=loki
+        exec setpriv --reuid=loki --regid=loki --init-groups --inh-caps=-all --no-new-privs "$SCRIPT_PATH" "$@"
+    fi
+    exec "$SCRIPT_PATH" "$@"
+}
+if [ "${1:-}" = "runner" ] && [ -z "${LOKI_HANDED_FD:-}" ] && command -v bun >/dev/null 2>&1; then
+    case "${2:-}" in
+        start|listen) _loki_runner_hand_over "$@" ;;
+    esac
+fi
+
 # FC-38 (scoped): `loki start --attempts` never reaches the legacy bash loop. Every other
 # start, and every other command, keeps the plain bash fallback.
 _LOKI_START_ATTEMPTS=0

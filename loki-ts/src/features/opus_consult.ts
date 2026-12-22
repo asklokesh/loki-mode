@@ -15,6 +15,7 @@
 // interactive opt-in that keeps the old stop (a person is there to answer `loki answer`).
 import { noteRoleModel, providerOf, resolveClaudeModel, resolveLabelModel, roleModel, roleValue, type Role } from "../util/claude_model.ts";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { withheldFile } from "../util/withheld.ts";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
@@ -239,7 +240,7 @@ export function adviceEvidence(runDir: string): { blocks: string[]; passing: Rec
   } catch { /* no events: the other blocks still go */ }
   let facts: { repo?: unknown; base?: unknown } | undefined;
   try {
-    const r = (JSON.parse(readFileSync(join(runDir, "proof-rerun.json"), "utf8")) as { result?: { tail?: unknown; checks?: { item?: unknown; what?: unknown; ok?: unknown }[]; facts?: { repo?: unknown; base?: unknown } } }).result;
+    const r = (JSON.parse(readFileSync(withheldFile(runDir, "proof-rerun.json"), "utf8")) as { result?: { tail?: unknown; checks?: { item?: unknown; what?: unknown; ok?: unknown }[]; facts?: { repo?: unknown; base?: unknown } } }).result;
     facts = r?.facts;
     const note = (ok: boolean, item: number, what: string): void => { lines.push(`${ok ? "PROVED" : "FAILED"} ${item}: ${what}`); if (!ok) failed.add(item); else (passing[item] ??= []).push(what); };
     for (const l of String(r?.tail ?? "").split("\n")) { const m = /^(PROVED|FAILED) (\d{1,3}): ([^|]+)/.exec(l.trim()); if (m) note(m[1] === "PROVED", Number(m[2]), m[3]!.trim()); }

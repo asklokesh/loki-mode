@@ -14,12 +14,12 @@
 #   issues    G1; leases H1-H7 (exclusive, live holder refused, dead or reused pid taken, other host by expiry, holder-only release and beat,
 #             corrupt lease, two racing takers: exactly one wins, three rounds); I1-I6 limits, mirror lock, batch, no directory deletion,
 #             read-only doctorLines, otherLiveRuns
-#   claims    K1-K13 (ADR-0007 items 1 and 2, issues_run.ts THE CLAIM, engine10-push.sh against a local bare origin): K1 two processes race to
+#   claims    K1-K15 (ADR-0007 items 1 and 2, issues_run.ts THE CLAIM, engine10-push.sh against a local bare origin): K1 two processes race to
 #             claim one issue, exactly one wins (three rounds), and the claim is in no branch; K2 the pull request holds no commit of Loki's; K4 going
 #             on with a pull request is leased on its head and never written over; K5 any pull request names its run; K6 a claim that cannot be
 #             taken stops the start, a user with no write access goes on towards a fork; K7 a claim lives by its heartbeat; K8 it goes away with
 #             its run; K11 loki claim list and --takeover: the run opens no pull request, and the issue is free only once it is gone; K13 a fresh start closes the pull
-#             request it replaces; K14 the heartbeat runs beside the run; K9 merges pass the head sha
+#             request it replaces; K14 the heartbeat runs beside the run; K15 a run handed to a runner keeps its claim and carries its proof encrypted; K9 merges pass the head sha
 #   outcomes  O1-O11 (#772, util/receipt_record.ts and repo_record.ts outcomes.jsonl; gh is a fixture function, every call checked to be a GET to the
 #             record's host): O1 merged as delivered with check counts; O2 edited after delivery (files and line counts, base merges apart); O3 revert
 #             found by the merge sha or "Reverts owner/repo#N", an unrelated one not; O4 gh cannot answer: the reading names the pull request it stopped at, nothing stored; O5 delivered

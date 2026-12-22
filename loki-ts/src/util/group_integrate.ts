@@ -6,6 +6,7 @@ import { guessRunner, harnessRunners } from "../engine10/testmap.ts";
 import type { RunnerName } from "../engine10/types.ts";
 import type { Dag } from "../features/decompose.ts";
 import { wallPathProblem, type SealedWallFile } from "./check_result.ts";
+import { openWithheld, sealWithheld } from "./withheld.ts";
 
 /** unit id -> what loadSealedWall returned for that unit (files plus problems; receiptMissing when its receipt was missing or unreadable). */
 export type WallSet = Record<string, { files: SealedWallFile[]; problems: string[]; receiptMissing?: true }>;
@@ -119,16 +120,23 @@ export async function pushAttemptBase(repoDir: string, origin: string, base: str
 }
 /** Worker: a commit holding only the run folder .loki/runs/<runId> (the receipt, the event log, the kept proof), whose one parent is the work `head`.
  *  Built in a separate index inside the worktree's git folder, so the worktree's own index and files are not touched. */
-export async function evidenceCommit(wt: string, runId: string, head: string, ident: readonly string[]): Promise<{ sha: string } | { why: string }> {
+export async function evidenceCommit(wt: string, runId: string, head: string, ident: readonly string[], key: Buffer | null = null /* for the run's withheld files (util/withheld.ts withheldKey) */): Promise<{ sha: string } | { why: string }> {
   const idx = (await gitIn(wt, ["rev-parse", "--path-format=absolute", "--git-path", "loki-evidence-index"])).out;
   if (!idx) return { why: "the worktree's git folder cannot be found" };
   const env = { ...process.env, GIT_INDEX_FILE: idx };
+  let unsealed = (): void => {};
   try {
+    unsealed = sealWithheld(join(wt, ".loki", "runs", runId), key);
     for (const a of [["read-tree", "--empty"], ["add", "-f", "--", `.loki/runs/${runId}`]]) { const r = await gitIn(wt, a, env); if (r.status !== 0) return { why: `the run folder could not be recorded (${lastErr(r)})` }; }
     const t = await gitIn(wt, ["write-tree"], env); if (t.status !== 0) return { why: `the run folder could not be recorded (${lastErr(t)})` };
     const c = await gitIn(wt, [...ident, "-c", "commit.gpgSign=false", "commit-tree", t.out, "-p", head, "-m", `loki evidence: run ${runId}`], env);
     return c.status === 0 && /^[0-9a-f]{40,64}$/.test(c.out) ? { sha: c.out } : { why: `the evidence commit could not be made (${lastErr(c)})` };
-  } finally { rmSync(idx, { force: true }); }
+  } catch (e) {
+    return { why: e instanceof Error ? e.message : String(e) };
+  } finally {
+    unsealed();
+    rmSync(idx, { force: true });
+  }
 }
 /** Worker: push the work and its evidence in one atomic push, the branch by compare-and-swap from `expectOld` (the tip this worker fetched). Safe to
  *  repeat: a branch already at `head` only has its evidence pushed again. lost: someone else moved the branch; this worker must not complete the item. */
@@ -143,7 +151,7 @@ export async function pushAttemptResult(wt: string, origin: string, names: { bra
 }
 /** Driver: fetch the attempt branch and its evidence into local refs, check that the evidence commit's one parent is the branch tip, and write the evidence's
  *  run folder under `into` (into/.loki/runs/<runId>/...). Only paths inside that one run folder are written. */
-export async function fetchAttempt(repoDir: string, origin: string, names: { branch: string; evidence: string }, runId: string, into: string, env?: NodeJS.ProcessEnv): Promise<{ head: string; evidence: string; runDir: string } | { why: string }> {
+export async function fetchAttempt(repoDir: string, origin: string, names: { branch: string; evidence: string }, runId: string, into: string, env?: NodeJS.ProcessEnv, key: Buffer | null = null): Promise<{ head: string; evidence: string; runDir: string } | { why: string }> {
   const local = `refs/loki/fetched/${names.branch.replace(/^loki\//, "")}`;
   const f = await gitIn(repoDir, ["fetch", "--quiet", "--no-tags", "--", origin, `+refs/heads/${names.branch}:${local}/work`, `+${names.evidence}:${local}/evidence`], env);
   if (f.status !== 0) return { why: `the attempt branch or its evidence could not be fetched from origin (${lastErr(f)})` };
@@ -162,5 +170,6 @@ export async function fetchAttempt(repoDir: string, origin: string, names: { bra
     if (b.status !== 0) return { why: `the evidence file ${m[3]} cannot be read` };
     mkdirSync(dirname(join(into, m[3]!)), { recursive: true }); writeFileSync(join(into, m[3]!), b.stdout, { mode: m[1] === "100755" ? 0o755 : 0o644 }); n++;
   }
+  if (n) openWithheld(join(into, ".loki", "runs", runId), key);
   return n ? { head, evidence: ev, runDir: join(into, ".loki", "runs", runId) } : { why: `the evidence holds no run folder for ${runId}` };
 }

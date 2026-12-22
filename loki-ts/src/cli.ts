@@ -505,6 +505,10 @@ process.on("SIGTERM", () => { if (!ownsStop()) process.exit(143); });
 // crashes are caught by the uncaughtException / unhandledRejection handlers
 // installed above, which capture + exit 1 themselves. So the terminal exit is
 // left unwrapped on purpose.
+if (!["completion", "version", "internal"].includes(Bun.argv[2] ?? "")) { // bin/loki asks these on its way to the command: the pipe is read once and is the command's
+  const { takeHandedOver } = await import("./util/credential_env.ts"), lost = takeHandedOver(); // #955: what this process may not show in its environment comes over a pipe
+  if (lost !== null) process.stderr.write(`loki: ${lost}\n`);
+}
 await followRun(Bun.argv.slice(2));
 const code = await dispatch(Bun.argv.slice(2));
 process.exit(code);

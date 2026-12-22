@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, renameSync, mkdtempSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyCheck, fileHashes, forgetVenv, goRunner, lokiEnvKept, lokiKeptFor, lokiKeptOwns, pureToolCache, recordLokiEnv, sealedWallCopy, type LokiKept } from "./check_result.ts";
+import { classifyCheck, fileHashes, forgetVenv, goRunner, lokiEnvKept, lokiKeptFor, lokiKeptOwns, pureToolCache, recordLokiEnv, sealedWallCopy, sealedWallDir, type LokiKept } from "./check_result.ts";
 import { LEGACY_BRANCHES_DIR, listRunIds } from "../commands/run_status.ts";
 import { runOwnerAlive } from "./run_pid.ts";
 import { findInterrupted } from "./run_outputs.ts";
@@ -730,7 +730,7 @@ function returnCheckout(repoDir: string, branch: string, orig: string | null, st
 
 /** Removes this run's Wall test files that are still untracked in the user's tree at run end (a run that published no Wall commit leaves them
  *  there, and the next run inherits them as untracked files). Only a file whose bytes hash to the sealed sha256 in this run's receipt is removed,
- *  so an edit the user made is never lost; the sealed copy stays under .loki/runs/<id>/wall/. Returns the repo-relative paths removed. */
+ *  so an edit the user made is never lost; the sealed copy stays among the run's withheld files (check_result.ts sealedWallDir). Returns the repo-relative paths removed. */
 export function removeOwnWallFiles(repoDir: string, runId: string): string[] {
   let files: { path?: unknown; sha256?: unknown }[] = [];
   try { files = (JSON.parse(readFileSync(join(repoDir, ".loki", "runs", runId, "receipt.json"), "utf8")) as { wall?: { files?: typeof files } }).wall?.files ?? []; } catch { return []; }
@@ -780,7 +780,7 @@ export function finishRunBranch(repoDir: string, runId: string, end: RunEnd, env
     migrateSessionFiles(repoDir, runLive);
     let notes = "";
     const wallGone = removeOwnWallFiles(repoDir, runId); // the run's own untracked Wall files never stay behind in the user's tree
-    if (wallGone.length) notes += `loki: removed Loki's own acceptance test ${wallGone.join(", ")} from your tree; its sealed copy is under .loki/runs/${runId}/wall/\n`;
+    if (wallGone.length) notes += `loki: removed Loki's own acceptance test ${wallGone.join(", ")} from your tree; its sealed copy is in ${sealedWallDir(runDir)}\n`;
     const keepHere = (end.keepWork === true || answerable(runDir)) && tip !== null && tipOf(repoDir, end.baseSha ?? "") !== tip; // DELIVER-WHAT-EXISTS: a BLOCKED run with a draft pull request keeps its local branch, `loki answer` resumes on it
     const stay = tip ? returnCheckout(repoDir, branch, end.orig, end.baseSha ?? null) : null; // run safety: every outcome returns the checkout to the start branch, a kept branch included
     if (stay) notes += stay;

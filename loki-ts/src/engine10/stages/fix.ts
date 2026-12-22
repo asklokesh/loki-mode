@@ -145,15 +145,15 @@ export const fixStage: Stage = {
     const wall = ctx.outputs().wall;
     const treeBefore = treeFingerprint(ctx.repoDir, ctx.baseSha); // anti-loop: compared with tree_after in machine.ts
     const ro = (wall?.readOnlyFiles as ReadOnlyFile[] | undefined) ?? [];
-    const putBack = hideBlindTests(ctx.repoDir, ro, ((wall?.files as { path: string }[] | undefined) ?? []).map((f) => f.path));
+    const hide = (): (() => void) => hideBlindTests(ctx.repoDir, ro, ((wall?.files as { path: string }[] | undefined) ?? []).map((f) => f.path)), putBack = hide();
     try {
-      return await fixRound(ctx, signal, { treeBefore, ro, putBack });
+      return await fixRound(ctx, signal, { treeBefore, ro, putBack, hide });
     } finally {
       putBack();
     }
   },
 };
-async function fixRound(ctx: RunContext, signal: AbortSignal, { treeBefore, ro, putBack }: { treeBefore: string | null; ro: ReadOnlyFile[]; putBack: () => void }): Promise<StageResult> {
+async function fixRound(ctx: RunContext, signal: AbortSignal, { treeBefore, ro, putBack, hide }: { treeBefore: string | null; ro: ReadOnlyFile[]; putBack: () => void; hide: () => () => void }): Promise<StageResult> {
   const prior = ctx.outputs();
   const priorRound = (prior.fix?.round as number | undefined) ?? 0;
   const stepBack = prior.fix?.step_back === true; // what next: another_approach (machine.ts)
@@ -189,7 +189,7 @@ async function fixRound(ctx: RunContext, signal: AbortSignal, { treeBefore, ro, 
   const fullBrief = closure ? buildClosureBrief(task, closure.items, diffStat, stepBack ? carried : undefined) : buildFixBrief(task, groups, diffStat, stepBack ? { priorDiagnosis: prevDiag, stepBack: carried } : repeated ? { priorDiagnosis: prevDiag } : undefined, withheld, hintsPlus);
   let r = await runFixSession(ctx, sessionBase, closure ? `${ctx.runId}-closure${closure.round}` : `${ctx.runId}-fix${round}`, (prior.fix?.iteration_ids as string[] | undefined) ?? [], chain, actualModel, fullBrief, buildFixResumeBrief(groups, diffStat, prevDiag, withheld, [...((prior.implement?.tests_reverted as string[] | undefined) ?? []), ...((prior.fix?.tests_reverted as string[] | undefined) ?? [])].map((f) => relative(ctx.repoDir, resolve(ctx.repoDir, f))), hintsPlus)); // one session per round: a spec conflict starts no retry; the unchanged-tree rule below decides whether it is believed
   putBack();
-  const wd = r.session.markers.specConflict && !r.session.killed ? await adjudicateWallConflict(ctx, { ...sessionBase, iterationId: r.ids[r.ids.length - 1]!, brief: fullBrief }, r.session, ro) : null; if (wd) r = { ...r, session: wd.session, ids: [...r.ids, ...wd.ids] }; // FC-WALL-DEFECT-REPORTED-AS-SPEC-CONFLICT
+  const wd = r.session.markers.specConflict && !r.session.killed ? await adjudicateWallConflict(ctx, { ...sessionBase, iterationId: r.ids[r.ids.length - 1]!, brief: fullBrief }, r.session, ro, { hide }) : null; if (wd) r = { ...r, session: wd.session, ids: [...r.ids, ...wd.ids] }; // FC-WALL-DEFECT-REPORTED-AS-SPEC-CONFLICT
   const testsReverted = restoreReadOnly(ro); // only the Wall is read-only after a fix pass
   const treeAfter = treeFingerprint(ctx.repoDir, ctx.baseSha), conflict =r.session.markers.specConflict && !r.session.killed && treeBefore !== null && treeBefore === treeAfter ? r.session.markers.specConflict : null; // evidence: a claim from a round that edited the tree is work in progress, not an escape from the failure
   ctx.emit("fix.round", "fix", {

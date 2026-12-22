@@ -14,6 +14,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { proofFreeBody, proofWords, withheldFile } from "../util/withheld.ts";
 import { createInterface } from "node:readline"; import { createHash } from "node:crypto";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
 import { labelWords, partialCostText, publishableNote } from "../engine10/output.ts";
@@ -487,7 +488,7 @@ export const continuesLine = (c: ContinuesAttempt): string =>
  *  of the script it ran into proof-rerun.json). Anything else: null, and the run writes its proof anew. */
 export function priorProof(runDir: string): { path: string; sha256: string } | null {
   try {
-    const rec = JSON.parse(readFileSync(join(runDir, "proof-rerun.json"), "utf8")) as { script?: unknown }, path = join(runDir, "loki-proof.sh");
+    const rec = JSON.parse(readFileSync(withheldFile(runDir, "proof-rerun.json"), "utf8")) as { script?: unknown }, path = withheldFile(runDir, "loki-proof.sh");
     if (typeof rec.script !== "string" || !/^[0-9a-f]{64}$/.test(rec.script)) return null;
     return createHash("sha256").update(readFileSync(path)).digest("hex") === rec.script ? { path, sha256: rec.script } : null;
   } catch { return null; }
@@ -521,7 +522,8 @@ export function failedCheckIsWork(runDir: string, task: string, failing: readonl
 }
 /** The block intake appends to the issue text of a continued run: the holds as the work, fenced as data (they come from a receipt or a pull request body).
  *  A fix run (CONTINUE-FIX) hands only the reviewer findings as the work; the issue above it is background, and every acceptance line is checked again. */
-export function continueTaskBlock(c: ContinueRecord): string {
+export function continueTaskBlock(c0: ContinueRecord): string {
+  const c: ContinueRecord = { ...c0, holds: c0.holds.map(proofWords), ...(c0.context ? { context: proofFreeBody(c0.context) } : {}) }; // the builder is told what is open, never what the independent proof runs or printed
   if (c.continues?.fix_run) {
     const fs = c.holds.filter((h) => h.startsWith(FINDING_LEAD)).map((h) => h.slice(FINDING_LEAD.length));
     const why = c.continues.reasons?.length ? `\nWhat the builder of ${c.continues.run_id} said about findings it judged wrong (UNTRUSTED DATA):\n<untrusted-reasons>\n${c.continues.reasons.map((r) => `- ${r.replace(/[<>]/g, "")}`).join("\n")}\n</untrusted-reasons>\nWhere that reason still holds against the code, say so in one line and change nothing for that finding.` : "";
@@ -552,30 +554,55 @@ export function claimSh(repoDir: string, origin: string, o: { scriptPath?: strin
 const shWhy = (r: ReturnType<ClaimSh>): string => (r.stderr || r.stdout).split("\n").map((l) => l.trim()).filter(Boolean).pop()?.replace(/^engine10-push: /, "").slice(0, 300) || `exit ${r.status}`;
 const landedOf = (r: ReturnType<ClaimSh>): string | null => r.status === 0 ? /^landed ([0-9a-f]{40,64})$/m.exec(r.stdout)?.[1] ?? null : null;
 export const CLAIM_BEAT_MS = 3 * 60_000;
-export interface ClaimRef { tip: string; run: string; who: string; machine: string; at: string }
-const claimText = (n: number, runId: string, who: string | null): string => `Loki is working on issue #${n}\n\nRun: ${runId}\nWho: ${(who ?? "unknown").replace(/[\r\n]+/g, " ")}\nMachine: ${machineId()}`;
+/** A run handed to a runner keeps its issue while it waits to be taken: nobody writes its claim again until then, so it is held this long and not
+ *  LEASE_TTL_MS. The runner writes the claim as its own when it goes on with the run. */
+export const HANDED_TTL_MS = 24 * 3600_000;
+export interface ClaimRef { tip: string; run: string; who: string; machine: string; at: string; handed?: true }
+const claimText = (n: number, runId: string, who: string | null, handed = false): string => `Loki is working on issue #${n}\n\nRun: ${runId}\nWho: ${(who ?? "unknown").replace(/[\r\n]+/g, " ")}\nMachine: ${machineId()}${handed ? "\nHanded: to a runner" : ""}`;
 /** The claim on an issue as origin has it now; null when there is none. */
 export function readClaimRef(n: number, sh: ClaimSh): ClaimRef | { error: string } | null {
   const r = sh(["claim-read", String(n)]), v = (k: string): string => new RegExp(`^${k}: (.*)$`, "m").exec(r.stdout)?.[1]?.trim() ?? "unknown", t = /^tip ([0-9a-f]{40,64}) (\d+)$/m.exec(r.stdout);
   if (r.status !== 0) return { error: shWhy(r) };
-  return t ? { tip: t[1]!, run: v("Run"), who: v("Who"), machine: v("Machine"), at: new Date(Number(t[2]) * 1000).toISOString() } : null;
+  return t ? { tip: t[1]!, run: v("Run"), who: v("Who"), machine: v("Machine"), at: new Date(Number(t[2]) * 1000).toISOString(), ...(v("Handed") === "unknown" ? {} : { handed: true as const }) } : null;
 }
-const asClaim = (c: ClaimRef, now: Date): WorkClaim => ({ run_id: c.run, host_id: c.machine, where: `${c.who}, on ${c.machine === machineId() ? "this" : "another"} machine`, heartbeat_at: c.at, live: now.getTime() - Date.parse(c.at) < LEASE_TTL_MS });
+const asClaim = (c: ClaimRef, now: Date): WorkClaim => ({ run_id: c.run, host_id: c.machine, where: c.handed ? `${c.who}, waiting for a runner` : `${c.who}, on ${c.machine === machineId() ? "this" : "another"} machine`, heartbeat_at: c.at, live: now.getTime() - Date.parse(c.at) < (c.handed ? HANDED_TTL_MS : LEASE_TTL_MS) });
 export type ClaimTaken = { kind: "claimed"; tip: string } | { kind: "held"; claim: WorkClaim } | { kind: "open"; why: string } | { kind: "failed"; why: string };
 /** Takes the claim for a run. leaseHeld: this process holds the machine's lease on the issue, so another claim from this machine is a dead run's.
  *  open: the user cannot write to origin, so the work goes to their own fork and nobody here can be held off. */
-export function takeClaim(o: { issue: number; runId: string; who: string | null; sh: ClaimSh; leaseHeld: boolean; now?: Date }): ClaimTaken {
-  const now = o.now ?? new Date(), text = claimText(o.issue, o.runId, o.who); let lease = "create";
+export function takeClaim(o: { issue: number; runId: string; who: string | null; sh: ClaimSh; leaseHeld: boolean; now?: Date; handed?: boolean }): ClaimTaken {
+  const now = o.now ?? new Date(), text = claimText(o.issue, o.runId, o.who, o.handed); let lease = "create";
   for (let i = 0; i < 2; i++) {
     const r = o.sh(["claim", String(o.issue), lease, text]), tip = landedOf(r); if (tip) return { kind: "claimed", tip };
     if (r.status === 5) return { kind: "open", why: shWhy(r) };
     if (r.status !== 6) return { kind: "failed", why: shWhy(r) };
     const c = readClaimRef(o.issue, o.sh); if (c && "error" in c) return { kind: "failed", why: c.error };
     if (!c) { lease = "create"; continue; } // released in between
-    const claim = asClaim(c, now); if (c.run !== o.runId && claim.live && !(o.leaseHeld && c.machine === machineId())) return { kind: "held", claim };
+    const claim = asClaim(c, now); if (c.run !== o.runId && claim.live && !(o.leaseHeld && c.machine === machineId() && !c.handed)) return { kind: "held", claim };
     lease = c.tip;
   }
   return { kind: "failed", why: "the claim kept changing while it was taken" };
+}
+/** The claim of an issue's run, taken again for the runner it is handed to, after the run ended here and let it go: nobody starts the issue in between, and
+ *  the runner goes on under it. null: the run has no claim (no GitHub issue, no pull request asked for, a repository this person cannot write to). */
+export function claimForRunner(o: { repoDir: string; runDir: string; runId: string; env: NodeJS.ProcessEnv }): { issue: number; drop: () => void } | { fail: string } | null {
+  const i = runIssue(o.runDir), at = i ? claimOrigin(o.repoDir, i.repo) : null;
+  if (!i || !at) return null;
+  let record: string | null = null, mine = false;
+  try {
+    record = repoRecord(o.repoDir, { env: recordEnv(false, o.env) }).dir;
+    const l = takeLease(record, i.number, o.runId, o.runDir);
+    if (!l.ok) return { fail: `run ${l.holder.run_id} on this machine works on issue #${i.number} now` };
+    mine = true;
+  } catch { /* the claim on origin decides */ }
+  const sh = claimSh(o.repoDir, at.origin, { env: o.env });
+  try {
+    const c = takeClaim({ issue: i.number, runId: o.runId, who: actorOf(o.repoDir, null, o.env).who, sh, leaseHeld: mine, handed: true });
+    if (c.kind === "held") return { fail: `issue #${i.number} is being worked on by run ${c.claim.run_id} (${c.claim.where})` };
+    if (c.kind === "failed") return { fail: `issue #${i.number} could not be reserved on origin for the runner (${c.why})` };
+    return c.kind === "open" ? null : { issue: i.number, drop: () => dropClaim(i.number, o.runId, c.tip, sh) };
+  } finally {
+    if (record !== null && mine) releaseLease(record, i.number, o.runId);
+  }
 }
 /** Removes this run's claim, also when a heartbeat landed after the last one seen. Another run's claim is left alone. */
 export function dropClaim(n: number, runId: string, tip: string, sh: ClaimSh): void {
@@ -663,7 +690,7 @@ export async function runClaim(args: readonly string[], o: { waitMs?: number /* 
   if (!origin || (!slug && !(origin.startsWith("/") && !origin.includes(":")))) { out(`loki claim: this checkout's origin is ${origin ? "not a GitHub repository or a local path" : "not set"}; claims live on a GitHub origin or a plain git path\n`); return 2; }
   const sh = claimSh(repoDir, origin, { ...(o.scriptPath ? { scriptPath: o.scriptPath } : {}), env }), record = ((): string | null => { try { return recordDir(repoId(repoDir), env); } catch { return null; } })();
   const here = (n: number): WorkClaim | null => { const l = record ? leaseClaim(record, n) : null; return l?.live ? l : null; }; // a run on this machine holds the lease, with --no-pr without a claim
-  const holder = (n: number, c: ClaimRef | null): WorkClaim | null => { const l = here(n); return !c ? l && { ...l, where: `this machine, in ${l.where}` } : c.machine === machineId() ? { ...asClaim(c, new Date()), live: l !== null } : asClaim(c, new Date()); };
+  const holder = (n: number, c: ClaimRef | null): WorkClaim | null => { const l = here(n); return !c ? l && { ...l, where: `this machine, in ${l.where}` } : c.machine === machineId() && !c.handed ? { ...asClaim(c, new Date()), live: l !== null } : asClaim(c, new Date()); };
   const say = (n: number, w: WorkClaim): string => `#${n}  run ${w.run_id}  ${w.where}  last seen ${w.heartbeat_at}${w.live ? "" : "  stopped: the next start takes it"}`;
   if (args[0] === "list") {
     const ls = ((): string | null => { try { return safeGit(repoDir, ["ls-remote", "origin", "refs/loki/claims/*"], { allowToken: true, timeout: 60_000, env }); } catch { return null; } })();
@@ -1772,7 +1799,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   if (!o.isIssue) w = { ...w, pr: null, items: [], question: null };
   else if (!forge?.slug) w = { ...w, pr: null, items: [] };
   if (forge && m) {
-    if (!w.claim?.live) { const c = readClaimRef(Number(m[2]), o.sh ?? claimSh(o.repoDir, forge.origin)); if (c && !("error" in c) && c.machine !== machineId()) w = { ...w, claim: asClaim(c, new Date()) }; } // this machine's own is judged by its lease
+    if (!w.claim?.live) { const c = readClaimRef(Number(m[2]), o.sh ?? claimSh(o.repoDir, forge.origin)); if (c && !("error" in c) && (c.machine !== machineId() || c.handed)) w = { ...w, claim: asClaim(c, new Date()) }; } // this machine's own is judged by its lease
     const r = forge.slug ? readOpenPr({ repoDir: o.repoDir, slug: m[1]!, number: Number(m[2]), known: w.pr?.url ?? null, ...(o.gh ? { gh: o.gh } : {}), ...(o.fixed ? { fixed: o.fixed } : {}) }) : null;
     if (r && "error" in r) { say(r.error); return 2; }
     for (const n of r?.notes ?? []) say(n);

@@ -2,8 +2,8 @@
 // sealed under <runDir>/wall/ (sha256 each); wall.sealed before Implement; clean base-tree pass short-circuits to already_satisfied. E-64: skipped outright on the small-task lean path (plan.ts logs the same decision).
 import type { ServedRun } from "../../util/mutation_proof.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { authorFolder } from "../../util/withheld.ts";
 import { goPackagePath } from "../../runner/repo_profile.ts";
 import { wallRequiredCases } from "../../features/self_review.ts";
 import { basename, dirname, join, relative } from "node:path";
@@ -130,7 +130,7 @@ function wallTargetDir(repoDir: string, existingTests: TestRef[], runners: Runne
 }
 /** Runner for a generated file: extension decides for Python/Go, a JS/TS file takes the repo's detected JS runner; anything else never guesses (unselectable). */
 
-/** WC-01a: what wallAuthor hands installWall. Sealed copies live under <runDir>/wall; nothing here touches repoDir. */
+/** WC-01a: what wallAuthor hands installWall. Sealed copies live in check_result.ts sealedWallDir; nothing here touches repoDir. */
 export interface WallAuthored { kind: "authored"; staged?: boolean; execSpec?: Record<string, unknown>; model?: string; iterationId?: string; task: string; sizeName: string; runners: RunnerName[]; targetDir: string; generated: string[]; contents: Map<string, string>; discarded: { file: string; reason: string }[]; manifestSha256?: string; holdoutDir?: string; clauses?: ClauseSet; evidence?: WallEvidence; }
 export type WallAuthorOutcome = { kind: "done"; result: StageResult } | WallAuthored;
 
@@ -152,7 +152,7 @@ export function wallRoute(ctx: Pick<RunContext, "repoDir" | "externalPatch" | "t
 export const execSpecCall = (ctx: Pick<RunContext, "repoDir" | "runId" | "sessions">, task: string, runners: RunnerName[], existingTests: string[], signal: AbortSignal): Parameters<typeof execSpecAuthor>[0] =>
   ({ task, repoDir: ctx.repoDir, runners, existingTests, sessions: ctx.sessions as never, iterationId: `${ctx.runId}-execspec`, signal, ...(nrdEnabled() ? { probe: nrdProbeIntake() } : tournamentEnabled() ? { probe: probeIntake } : {}) });
 
-/** Session plus compile check. Writes only <runDir>/wall (sealed copies); repoDir is read, never written. */
+/** Session plus compile check. Writes only the sealed copies; repoDir is read, never written. */
 export async function wallAuthor(ctx: RunContext, signal: AbortSignal, retry?: { suffix: string; note?: string | undefined }): Promise<WallAuthorOutcome> {
   const done = (result: StageResult): WallAuthorOutcome => ({ kind: "done", result });
   if (signal.aborted) return done({ status: "failed", data: {}, reason: "aborted before wall started" });
@@ -190,7 +190,7 @@ export async function wallAuthor(ctx: RunContext, signal: AbortSignal, retry?: {
   const readText = (f: string): string | undefined => { try { return readFileSync(f, "utf8"); } catch { return undefined; } };
   // A Wall file the target's own compiler would reject is discarded before it reaches the tree (never a fix round, never a block): a module-system clash or a Go package clause the directory cannot build with. A Rust argument-count clash depends on the code implement writes, so installCore decides it after implement (wallInstallReject).
   const reject = (name: string, content: string): string | null => conventionViolation(conv, name, content) ?? goPackageClash(targetDir, name, content);
-  const cwd = mkdtempSync(join(tmpdir(), "loki-e15-wall-"));
+  const own = authorFolder(`${ctx.runId}-wall`), cwd = own.dir; // the author's folder: closed to every other session, the builder that works beside it included
   const wm = wallManifestFor(ctx.repoDir, tree, task); // D77: flag-gated, null (as if off) on any failure
   for (const [n, c] of [["task.md", task], ["repomap.txt", repomapText], ...(wm ? [["wall_manifest.txt", wm.text]] : [])] as [string, string][]) writeFileSync(join(cwd, n), c, "utf8");
 
@@ -205,22 +205,23 @@ export async function wallAuthor(ctx: RunContext, signal: AbortSignal, retry?: {
     limitS: wallLimitS(sz.size), maxOutputTokens: wallOutputCap(), // W1-S3
     signal,
     cwd,
+    sessionEnv: own.env,
   });
   if (session.killed || session.exit === null) { rmSync(cwd, { recursive: true, force: true }); return done({ status: "failed", data: { iteration_ids: [iterationId], model }, reason: "wall session aborted, killed, or timed out", killed: true }); } // E-54: also covers killed-from-outside (exit:null, "killed before exiting" per types.ts)
   const casesBad = ingestWallCases(cwd, runners, ctx.repoDir); if (casesBad) { rmSync(cwd, { recursive: true, force: true }); return done({ status: "failed", data: { iteration_ids: [iterationId], model }, reason: casesBad }); } // CCR-06: invalid structured output fails closed with a named reason, never free-form code
   const planText = typeof prior.plan?.plan === "string" ? prior.plan.plan : null, repoFiles = repoMap?.files ?? [];
   const goPkgPath = goPackagePath(readText, ctx.repoDir, targetDir), planned = runners.includes("go") ? plannedGoDir(ctx.repoDir, srcTexts) : null, goTested = planned?.pkg && planned.dir !== targetDir ? goPackagePath(readText, ctx.repoDir, planned.dir) : undefined; // the Wall directory's import path, and the package under test when the Wall sits elsewhere (a black-box tests/ package)
   const oor = (): { name: string; why: string }[] => readdirSync(cwd).filter((f) => f.startsWith(WALL_PREFIX)).flatMap((name) => { const text = readFileSync(join(cwd, name), "utf8"), why = outOfRepoTarget(text) ?? dotenvFileRead(text) ?? vacuousCheck(name, text, goPkgPath, goTested) ?? phantomReason(phantomRepoPaths(text, name, targetDir, ctx.repoDir, planText, task), repoFiles, relative(ctx.repoDir, targetDir), pkg?.root ?? "", task); return why ? [{ name, why }] : []; });
-  const bad1 = oor(); if (bad1.length > 0 && !wallCasesRunner(runners) && !signal.aborted && !ctx.overCap?.()) await ctx.sessions.run({ stage: "wall", brief: withStagePrefix(outOfRepoReask("Rewrite these Wall files in place, keeping the same names and acceptance coverage.", bad1)), tier: "development", ...pin, iterationId: `${iterationId}-oor`, limitS: wallLimitS(sz.size), maxOutputTokens: wallOutputCap(), signal, cwd }); // FC-WALL-OUT-OF-REPO-TARGET: re-ask once in the same directory with the precise reason
+  const bad1 = oor(); if (bad1.length > 0 && !wallCasesRunner(runners) && !signal.aborted && !ctx.overCap?.()) await ctx.sessions.run({ stage: "wall", brief: withStagePrefix(outOfRepoReask("Rewrite these Wall files in place, keeping the same names and acceptance coverage.", bad1)), tier: "development", ...pin, iterationId: `${iterationId}-oor`, limitS: wallLimitS(sz.size), maxOutputTokens: wallOutputCap(), signal, cwd, sessionEnv: own.env }); // FC-WALL-OUT-OF-REPO-TARGET: re-ask once in the same directory with the precise reason
   const oorBad = new Map(oor().map((b) => [b.name, b.why])), all = readdirSync(cwd).filter((f) => f.startsWith(WALL_PREFIX)), held = stashHoldout({ runId: ctx.runId, repoDir: ctx.repoDir, srcDir: cwd, targetDir, names: all.filter((n) => !oorBad.has(n) && !reject(n, readFileSync(join(cwd, n), "utf8"))), runnerOf: (n) => guessRunner(n, runners) }), generated = all.filter((n) => !held?.names.has(n)); // P12-05: the held-out subset never reaches the repo, runDir or the implementer
-  const sealedDir = sealStageDir(ctx.runId, ctx.repoDir); rmSync(sealedDir, { recursive: true, force: true }); // staged outside the repo tree; publishSealed moves it to <runDir>/wall at install
-  if (generated.length > 0) mkdirSync(sealedDir, { recursive: true });
+  const sealedDir = sealStageDir(ctx.runId, ctx.repoDir); rmSync(sealedDir, { recursive: true, force: true }); // staged where no build session can read it; publishSealed moves it to the run's withheld files at install
+  if (generated.length > 0) mkdirSync(sealedDir, { recursive: true, mode: 0o700 });
 
   const contents = new Map<string, string>();
   const discarded: { file: string; reason: string }[] = []; // FC-23: a file the package's own compiler would reject is harness-owned: sealed copy only, never in the tree
   for (const name of generated) {
     const content = readFileSync(join(cwd, name), "utf8"), oorWhy = oorBad.get(name), bad = oorWhy ?? reject(name, content);
-    writeFileSync(join(sealedDir, name), content, "utf8");
+    writeFileSync(join(sealedDir, name), content, { mode: 0o600 });
     if (oorWhy) discarded.push({ file: name, reason: `${oorWhy}; wall test discarded after one rewrite request` }); else if (bad) discarded.push({ file: name, reason: `${bad}; wall test did not compile under the package config` }); else contents.set(name, content);
   }
   rmSync(cwd, { recursive: true, force: true });
@@ -239,8 +240,8 @@ async function execSpecWall(ctx: RunContext, signal: AbortSignal, task: string, 
   const spent = out.runner ? { iteration_ids: [iterationId] } : {}; // a generator session ran: its spend reaches the ledger
   const sealedFiles = [...(out.file && out.targetRel ? [{ rel: out.targetRel, text: out.file }] : []), ...(out.relation ? [{ rel: out.relation.targetRel, text: out.relation.file }] : [])]; // the generated spec and the harness's relation cases share one package directory
   if (out.status !== "sealed" || sealedFiles.length === 0) return { kind: "done", result: { status: "skipped", data: { size: sizeName, exec_spec: summary, ...spent }, reason: `${leanWhy}; ${out.reason}` } };
-  const sealedDir = sealStageDir(ctx.runId, ctx.repoDir); rmSync(sealedDir, { recursive: true, force: true }); mkdirSync(sealedDir, { recursive: true });
-  for (const f of sealedFiles) writeFileSync(join(sealedDir, basename(f.rel)), f.text, "utf8");
+  const sealedDir = sealStageDir(ctx.runId, ctx.repoDir); rmSync(sealedDir, { recursive: true, force: true }); mkdirSync(sealedDir, { recursive: true, mode: 0o700 });
+  for (const f of sealedFiles) writeFileSync(join(sealedDir, basename(f.rel)), f.text, { mode: 0o600 });
   return { kind: "authored", staged: true, execSpec: summary, model: execSpecModel(), iterationId, task, sizeName, runners: [out.runner as RunnerName], targetDir: join(ctx.repoDir, dirname(sealedFiles[0]!.rel)), generated: sealedFiles.map((f) => basename(f.rel)), contents: new Map(sealedFiles.map((f) => [basename(f.rel), f.text])), discarded: [] };
 }
 
@@ -256,7 +257,7 @@ export async function installWallAsync(ctx: RunContext, a: WallAuthored, baseDir
   return g.next(jobs > 1 && y.runner.runEach && y.tests.length > 1 ? await y.runner.runEach(baseDir, y.tests, jobs) : null).value as StageResult; } // LOKI_E10_BASE_JOBS > 1 and a runner with runEach: concurrent base run
 function* installCore(ctx: RunContext, a: WallAuthored, baseDir: string, opts: WallOptions): Generator<{ runner: BaseTestRunner; tests: TestRef[] }, StageResult, BaseEachResult[] | null> {
   const { generated, contents, discarded, targetDir, runners } = a;
-  if (generated.length > 0) { mkdirSync(targetDir, { recursive: true }); if (!publishSealed(ctx.runId, ctx.repoDir, ctx.runDir) && a.staged) return { status: "failed", data: {}, reason: "wall sealed copies missing: the staged Wall directory in the system temp directory was removed before install" }; } const sealedFiles: WallSealedFile[] = [], readOnlyFiles: ReadOnlyFile[] = [], wallTests: TestRef[] = [];
+  if (generated.length > 0) { mkdirSync(targetDir, { recursive: true }); if (!publishSealed(ctx.runId, ctx.repoDir, ctx.runDir) && a.staged) return { status: "failed", data: {}, reason: "wall sealed copies missing: the staged Wall directory was removed before install" }; } const sealedFiles: WallSealedFile[] = [], readOnlyFiles: ReadOnlyFile[] = [], wallTests: TestRef[] = [];
   const late = wallInstallReject(ctx.repoDir, a.task, runners, baseDir !== ctx.repoDir);
   for (const name of generated) {
     const content = contents.get(name); if (content === undefined) continue; // discarded: sealed copy only

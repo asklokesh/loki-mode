@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { withheldFile } from "./withheld.ts";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { readSessionId } from "../runner/session_resume.ts"; import { resultCostPath } from "../engine10/cost.ts"; import { readPlanScope } from "./run_cap.ts";
 import { capToRunTier, wallPinModel } from "../engine10/sizing.ts";
@@ -550,6 +551,8 @@ export interface RefereeDeps {
   runCheck?: (dir: string, ref: TestRef) => "pass" | "fail" | "not_run";
   /** A copy of the base tree to run the replacement against; null when none can be made (the replacement is then not red-on-base-proven and is refused). */
   baseTree?: (ctx: RunContext) => string | null;
+  /** Takes the independent tests out of the tree and returns what puts them back: set when the builder goes on without ever seeing them (stages/fix.ts). */
+  hide?: () => () => void;
 }
 export interface Arbitration { check: string; test: string; old_assertion: string; new_assertion: string; spec_quote: string; spec_quote_2: string; sha256: string; kind?: "legacy"; }
 
@@ -558,15 +561,32 @@ export function applyArbitrations(wall: Record<string, unknown>, events: readonl
   const files = wall.files as { path: string; sha256: string }[] | undefined, ro = wall.readOnlyFiles as { path: string; content: string }[] | undefined, got = [...((wall.arbitrated as Arbitration[] | undefined) ?? [])];
   for (const e of events) {
     if (e.type !== "wall.arbitrated") continue;
-    const a = e.data["arbitration"] as Arbitration | undefined, path = e.data["path"], content = e.data["content"];
-    if (!a || typeof a.sha256 !== "string" || typeof path !== "string" || typeof content !== "string" || createHash("sha256").update(content).digest("hex") !== a.sha256) continue;
-    const sf = files?.find((x) => x.path === path); if (!sf) continue;
-    sf.sha256 = a.sha256; const r = ro?.find((x) => x.path === path); if (r) r.content = content;
+    const a = e.data["arbitration"] as Arbitration | undefined, path = e.data["path"], said = e.data["content"]; // the content is in the log of an older Loki only; else it is the sealed copy (wallFilesBack)
+    if (!a || typeof a.sha256 !== "string" || typeof path !== "string") continue;
+    const sf = files?.find((x) => x.path === path), r = ro?.find((x) => x.path === path), content = typeof said === "string" ? said : r?.content;
+    if (!sf || typeof content !== "string") continue;
+    const same = createHash("sha256").update(content).digest("hex") === a.sha256;
+    if (!same && typeof said === "string") continue;
+    if (same) {
+      sf.sha256 = a.sha256;
+      if (r) r.content = content;
+    }
     if (!got.some((g) => g.check === a.check && g.sha256 === a.sha256)) got.push(a);
   }
   if (got.length) wall.arbitrated = got;
 }
 
+/** The Wall of a run that goes on, with the text of its tests again: the event log names them and does not hold them (engine10/fix_in_run.ts eventForLog). A test
+ *  whose sealed copy is gone is left out, and the hash the seal compares then says so. */
+export function wallFilesBack(runDir: string, wall: Record<string, unknown>): Record<string, unknown> {
+  const ro = wall["readOnlyFiles"];
+  if (!Array.isArray(ro)) return wall;
+  const readOnlyFiles = (ro as { path: string; content?: string }[]).flatMap((f) => {
+    if (typeof f.content === "string") return [{ ...f }];
+    try { return [{ ...f, content: readFileSync(sealedWallCopy(runDir, f.path), "utf8") }]; } catch { return []; }
+  });
+  return { ...wall, readOnlyFiles };
+}
 export const defaultRunCheck = (dir: string, ref: TestRef): "pass" | "fail" | "not_run" => { const r = new RealBaseTestRunner(undefined, undefined, PROOF_RUN_ENV).run(dir, [ref]); return r.fail > 0 ? "fail" : r.pass > 0 && (r.not_run ?? 0) === 0 ? "pass" : "not_run"; };
 export function defaultBaseTree(ctx: RunContext): string | null {
   const dir = mkdtempSync(join(tmpdir(), "loki-e15-base-"));
@@ -601,7 +621,7 @@ const REF_B = (name: string): string => [
 ].join("\n");
 
 /** FC-WALL-DEFECT-REPORTED-AS-SPEC-CONFLICT: an implementer conflict anchored on a Wall file goes to the referee. Returns null (conflict stands, original untouched) unless a replacement passes every validator and both referees; on apply, resumes the implementer once against the updated file.
- *  `wall` entries are updated in place; sealed copy under <runDir>/wall and the sealed sha are rewritten together and re-checked. */
+ *  `wall` entries are updated in place; the sealed copy (check_result.ts sealedWallDir) and the sealed sha are rewritten together and re-checked. */
 export async function adjudicateWallConflict(ctx: RunContext, first: SessionRunOptions, firstSession: SessionResult, wall: ReadOnlyFile[], deps: RefereeDeps = {}): Promise<{ session: SessionResult; ids: string[]; defect: WallDefect } | null> {
   const reason = firstSession.markers.specConflict, rels = wall.map((f) => relative(ctx.repoDir, f.path)), a = reason ? wallAnchor(reason, rels) : null;
   if (!reason || !a) return null;
@@ -646,9 +666,15 @@ export async function adjudicateWallConflict(ctx: RunContext, first: SessionRunO
     const ch = changedAssertion(original, next), arb: Arbitration = { check: a.file, test, old_assertion: ch.old, new_assertion: ch.new, spec_quote: String(v.spec_quote), spec_quote_2: String(B.verdict.spec_quote), sha256: sf.sha256 };
     if (o.wall) (o.wall as Record<string, unknown>).arbitrated = [...(((o.wall as Record<string, unknown>).arbitrated as Arbitration[] | undefined) ?? []), arb];
     ctx.emit("wall.arbitrated", "wall", { path: f.path, content: next, arbitration: arb }); // durable: a resume rebuilds the Wall hash and the NOT PROVEN disclosure from this event (applyArbitrations)
-    const rid = `${first.iterationId}-w`, brief = `The Wall test ${a.file} was corrected against the task text (test ${test}). Its tests are read-only; continue the task against the updated file.\n\n${FINISH_LINE}`, sid = ctx.provider === "claude" ? readSessionId(ctx.repoDir, first.iterationId) : null;
+    const unseen = deps.hide?.(); // the builder was never shown these tests: it goes on without them, and is not told what they say
+    const rid = `${first.iterationId}-w`, brief = `${unseen ? "An independent test that contradicted the task text was corrected. Continue the task as it is written." : `The Wall test ${a.file} was corrected against the task text (test ${test}). Its tests are read-only; continue the task against the updated file.`}\n\n${FINISH_LINE}`, sid = ctx.provider === "claude" ? readSessionId(ctx.repoDir, first.iterationId) : null;
     ids.push(rid);
-    const s2 = await ctx.sessions.run({ ...first, iterationId: rid, brief: sid ? brief : `${first.brief}\n\n${brief}`, ...(sid ? { resumeSessionId: sid } : {}) });
+    let s2: SessionResult;
+    try {
+      s2 = await ctx.sessions.run({ ...first, iterationId: rid, brief: sid ? brief : `${first.brief}\n\n${brief}`, ...(sid ? { resumeSessionId: sid } : {}) });
+    } finally {
+      unseen?.();
+    }
     const durationS = firstSession.durationS + A.durationS + B.durationS + s2.durationS;
     return { session: { ...(!s2.killed && (s2.markers.done || s2.markers.alreadyDone !== null || s2.markers.specConflict !== null) ? s2 : firstSession), durationS }, ids, defect: { file: a.file, line: a.line, reason: oneLine(reason), action: "arbitrated" } };
   } catch { try { restore(); } catch { /* best effort: the sealed sha is the guard */ } return null; }
@@ -721,7 +747,7 @@ export async function deliverOverWallConflict(o: Outs, repoDir: string, reverify
   if (!files || !w) return null;
   const reason = conflict ? WALL_CONFLICT_DISCARD : WALL_ONLY_DISCARD, gone = (p: string): boolean => files.includes(isAbsolute(p) ? relative(repoDir, p) : p);
   const read = (p: string): Buffer | null => { try { return readFileSync(p); } catch { return null; } }, modeOf = (p: string): number | null => { try { return statSync(p).mode & 0o7777; } catch { return null; } };
-  const tailFile = opts.runDir ? join(opts.runDir, WALL_FAILURE_TAIL_FILE) : null;
+  const tailFile = opts.runDir ? withheldFile(opts.runDir, WALL_FAILURE_TAIL_FILE) : null;
   const saved = { files: w.files, readOnlyFiles: w.readOnlyFiles, verify: o.verify, bytes: files.map((f) => read(join(repoDir, f))), modes: files.map((f) => modeOf(join(repoDir, f))), tail: tailFile ? read(tailFile) : null };
   const record = (): void => { w.discarded = [...((w.discarded as unknown[] | undefined) ?? []), ...files.map((file) => ({ file, reason }))]; for (const f of files) emit(f, reason); };
   for (const f of files) rmSync(join(repoDir, f), { force: true });
