@@ -810,8 +810,15 @@ function notesDone(sqlite: Database, said: unknown, now: string): void {
 function beatWithNotes(ctx: RouteCtx, sqlite: Database, id: string, b: Record<string, unknown>): QueueResult {
   const r = heartbeat(sqlite, id, b);
   if (r.status !== 200) return r;
-  const waiting = sqlite.query("select id, source_id, run_id, actor, body from run_notes where taken_at is null order by created_at, id limit 200").all() as { id: string; source_id: string; run_id: string; actor: string; body: string }[];
-  const mine = waiting.filter((n) => heldBy(ctx, n.source_id, n.run_id) === id);
+  // only runs that go on: a direction nobody took before its run ended stays untaken for ever, and must not stand in the way of a later one
+  const waiting = sqlite.query(`select n.id, n.source_id, n.run_id, n.actor, n.body from run_notes n join runs r on r.source_id = n.source_id and r.run_id = n.run_id
+    where n.taken_at is null and r.ended_at is null order by n.created_at, n.id`).all() as { id: string; source_id: string; run_id: string; actor: string; body: string }[];
+  const holders = new Map<string, string | null>();
+  for (const n of waiting) {
+    const run = `${n.source_id}\n${n.run_id}`;
+    if (!holders.has(run)) holders.set(run, heldBy(ctx, n.source_id, n.run_id));
+  }
+  const mine = waiting.filter((n) => holders.get(`${n.source_id}\n${n.run_id}`) === id);
   const done = Array.isArray(b.notes_done) ? b.notes_done.filter((x) => mine.some((n) => n.id === (x as { id?: unknown } | null)?.id)) : [];
   notesDone(sqlite, done, new Date().toISOString());
   const left = mine.filter((n) => !done.some((x) => (x as { id: string }).id === n.id)).slice(0, MAX_NOTES);

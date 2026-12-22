@@ -54,6 +54,11 @@ export function placeOrg(db: Db, org: string, company: string | null): void {
     if (row.companyId !== null && row.companyId !== company) refuse(`${org} is already in company ${row.companyId}; take it out first`);
   }
   db.update(orgs).set({ companyId: company }).where(eq(orgs.id, org)).run();
+  endCompanyRoles(db);
+}
+/** Ends the company roles of everybody who is a member of none of the company's organisations any more, so that coming back later does not bring the role back. */
+export function endCompanyRoles(db: Db): void {
+  db.delete(companyMembers).where(sql`not exists (select 1 from ${memberships} join ${orgs} on ${orgs.id} = ${memberships.orgId} where ${memberships.userId} = ${companyMembers.userId} and ${orgs.companyId} = ${companyMembers.companyId})`).run();
 }
 export const companyOrgs = (db: Db, company: string): string[] => db.select({ id: orgs.id }).from(orgs).where(eq(orgs.companyId, company)).orderBy(orgs.id).all().map((o) => o.id);
 /** Gives a person a role in the company, or takes it away (role null). They must be a member of one of its organisations: a company makes nobody a member. */

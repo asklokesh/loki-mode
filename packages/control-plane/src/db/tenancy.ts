@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dropMember, getProvider, giveRole, removeProvider, setProvider } from "./people.ts";
 import { listCaps, setCap } from "./caps.ts";
-import { companyPlace, createCompany, heldTo, holdTo, listCompanies, placeOrg, setCompanyMember, type CompanyPlace, type View } from "./company.ts";
+import { companyPlace, createCompany, endCompanyRoles, heldTo, holdTo, listCompanies, placeOrg, setCompanyMember, type CompanyPlace, type View } from "./company.ts";
 import { listEndpoints, setCheckerCount, setEndpoint } from "./endpoints.ts";
 import { getRetention, RETENTION_KINDS, setRetention } from "./prune.ts";
 import { actions, apiTokens, askThreads, audit, campaigns, changes, identities, memberships, orgs, projectRepos, projects, queueItems, runs, scorecards, teamMembers, teamRepos, teams, users } from "./schema.ts";
@@ -109,7 +109,9 @@ export function setMembership(db: Db, o: { orgId: string; userId: string; role: 
 export function removeMembership(db: Db, o: { orgId: string; userId: string; at?: Date }): boolean {
   db.update(apiTokens).set({ revokedAt: now(o.at) }).where(and(eq(apiTokens.orgId, o.orgId), eq(apiTokens.userId, o.userId), isNull(apiTokens.revokedAt))).run();
   db.delete(teamMembers).where(and(eq(teamMembers.orgId, o.orgId), eq(teamMembers.userId, o.userId))).run();
-  return db.delete(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, o.userId))).returning().all().length > 0;
+  const gone = db.delete(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, o.userId))).returning().all().length > 0;
+  endCompanyRoles(db);
+  return gone;
 }
 export const listMembers = (db: Db, orgId: string) =>
   db.select({ user_id: memberships.userId, role: memberships.role, email: sql<string | null>`coalesce(${identities.email}, ${users.email})`, name: sql<string | null>`coalesce(${identities.name}, ${users.name})` }).from(memberships)

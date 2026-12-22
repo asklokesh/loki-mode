@@ -6,7 +6,7 @@
 // Several processes may read at once, each its own repository: a row is taken in one transaction, and one whose reader died is taken again.
 import type { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { credArgs, envCredential, tokenVars, ghHost, GITHUB } from "../util/code_host.ts";
 import { parseRemote } from "../util/repo_record.ts";
@@ -126,7 +126,7 @@ export function keepClone(dir: string, tenant: string, url: string, env: NodeJS.
     }
   }
   const head = git(["-C", location, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], url, env);
-  return { location, name: parts.slice(1).join("/"), branch: head.replace(/^origin\//, "") };
+  return { location: realpathSync(location), name: parts.slice(1).join("/"), branch: head.replace(/^origin\//, "") };
 }
 /** Moves a kept clone to what its branch is on the host now. */
 export function moveClone(source: SourceRow, env: NodeJS.ProcessEnv): string {

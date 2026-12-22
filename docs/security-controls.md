@@ -20,7 +20,7 @@ The groups follow the order an auditor of a service organisation asks in. "Evide
 | --- | --- | --- |
 | The session that writes code does not get the person's GitHub token | `loki-ts/src/runner/github_token.ts`, `loki-ts/src/util/credential_env.ts` | Test: `tests/min/run-safety.sh`. The file lists what this does not stop |
 | Every agent but Claude Code runs only in a container that reaches its own model and nothing else | `loki-ts/src/engine10/session.ts`, `loki-ts/src/runner/container_network.ts` | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| Code goes only to model endpoints an admin listed | `loki-ts/src/util/company_endpoints.ts` | [network-security.md](network-security.md); test: `tests/min/fixtures/control-scale.ts` |
+| A run sends code only to model endpoints an admin listed. Commands that ask a model without a run do not read the list yet | `loki-ts/src/util/company_endpoints.ts` | [network-security.md](network-security.md); test: `tests/min/fixtures/control-scale.ts` |
 | Text for a model passes one place that masks secrets | `maskForModel` in `loki-ts/src/util/redact.ts` | Test: `tests/min/fixtures/model-gates.ts`, `tests/min/redaction.sh` |
 
 ## What is recorded

@@ -27,6 +27,9 @@
 //   A1 answers.ts differ() returns false -> A1; A2 answers.ts settle: no withdraw on a conflict -> A1, A5; A3 answers.ts gone() returns false -> A4; A4
 //   queue.ts hubAnswerItem without `again` in the key -> A5; A5 routes/queue.ts beatWithNotes: notes of every item -> A7; A6 steer_inbox.ts deliverNote without the
 //   test of intent-revisions.jsonl -> A8; A7 routes/control.ts resume without the conflict test -> A3.
+//   Found by the lane's reader: R1 budget_cap.ts told(): any answer under 500 -> E8; R2 routes/company.ts change() without the ROLE_SCOPES test -> C10; R3
+//   tenancy.ts removeMembership without endCompanyRoles -> C11; R4 routes/company.ts added() without currentLabel -> F5; R5 beatWithNotes: the oldest 200
+//   directions of every run -> A10; R6 routes/work.ts: goals beside a list asked for by organisation -> F6.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -100,6 +103,13 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   away = true;
   const [kept, keptOther] = [await start(tokens.bob!, "opencode", own), await start(tokens.bob!, "claude")];
   say("E4 with the Hub away the list it gave last holds", kept.rc === null && keptOther.rc === 3, [kept.rc, keptOther.rc]);
+  away = false;
+  const refused = [await start("lkt_ended", "opencode", own), await start("lkt_ended", "claude")];
+  git(repo, "remote", "set-url", "origin", "https://github.com/red/never-asked.git");
+  const unknown = await start("lkt_ended", "claude", { LOKI_ENTERPRISE: "true" });
+  git(repo, "remote", "set-url", "origin", "https://github.com/red/api.git");
+  say("E8 a token the Hub refuses opens nothing: the last list holds, and a company install with no list does not start", refused[0]!.rc === null && refused[1]!.rc === 3 && unknown.rc === 3, [refused.map((r) => r.rc), unknown.rc]);
+  away = true;
   const { claudeCallEnv } = await import(`${ts}/util/credential_env.ts`);
   const judge = async (env: Record<string, string | undefined>): Promise<string> => { try { await claudeCallEnv(env); return "sent"; } catch (e) { return (e as Error).message; } };
   say("E5 Loki's own judge calls are refused in a run whose list does not name their endpoint", (await judge(listed.env)).includes("is not an endpoint red sends code to") && (await judge({ HOME })) === "sent", await judge(listed.env));
@@ -309,6 +319,14 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
   const not = await call(a, "GET", "/v1/company", tokens.cat!);
   const viewer = [(await call(a, "PUT", "/v1/company/members/cat", tokens.ann!, { role: "viewer" })).status, (await call(a, "PUT", "/v1/company/members/bob", tokens.cat!, { role: "admin" })).body.code, (await call(a, "GET", "/v1/company", tokens.cat!)).body.company.members];
   say("C9 a company admin says who reads it; a viewer does not, and does not see who does", mine.body.role === "admin" && mine.body.company.organisations.length === 2 && not.status === 404 && viewer[0] === 200 && viewer[1] === "company_admin_only" && viewer[2] === undefined, [mine.body, not.status, viewer]);
+  const small = tn.createToken(a.db, { orgId: "red", name: "ann-small", userId: "ann", scopes: ["org:read"] }).token;
+  const narrow = [(await call(a, "PUT", "/v1/company/members/bob", small, { role: "admin" })).body.code, (await call(a, "GET", "/v1/company/analytics", small)).body.code, (await call(a, "GET", "/v1/company/analytics/rows", small)).body.code];
+  say("C10 a token limited to less than its person's role changes nobody's company role and reads no figures", narrow.every((x) => x === "scope_missing"), narrow);
+  cli("member", "remove", "blue", "cat");
+  cli("member", "add", "blue", "cat", "--role", "viewer");
+  const back = await call(a, "GET", "/v1/company", tn.createToken(a.db, { orgId: "blue", name: "cat-again", userId: "cat" }).token);
+  const still = await call(a, "GET", "/v1/company", tokens.ann!);
+  say("C11 a person who left every organisation of the company and comes back has no company role; nobody else loses theirs", back.status === 404 && still.body.role === "admin" && !JSON.stringify(still.body.company.members).includes("cat"), [back.body, still.body]);
   a.close();
 }
 
@@ -351,7 +369,22 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
   const own = await call(a, "GET", "/v1/company/analytics?org=red", tokens.bob!);
   say("F3 nobody sends or reads figures of an organisation that is not theirs, and a card that is not one is refused", strange[0]!.status === 403 && strange[1]!.status === 400 && outside.every((r) => r.status === 404) && own.status === 200 && !JSON.stringify(own.body).includes("blue"), [strange.map((r) => r.body), outside.map((r) => r.status), own.status]);
   const w = f.body.total.work;
+  // a card sent when a label had its old name
+  const old = await call(a, "PUT", "/v1/scorecards", tokens.cat!, parts("blue/api", [card(5, "VERIFIED"), card(6, "PARTIAL")]));
+  const line = (await call(a, "GET", "/v1/company/analytics?org=blue", tokens.cat!)).body.total.scorecard.lines[0].labels;
+  const its = await call(a, "GET", line.NOT_PROVEN?.closed.rows ?? "/v1/none", tokens.cat!);
+  say("F5 a row under an old label name counts, and is listed, under the present one", old.status === 200 && line.PARTIAL === undefined && line.NOT_PROVEN.closed.value === 1 && its.body.total === 1, [line, its.body]);
   say("F4 the cost is what the work cost, and work with no price is said", w.spend_usd.value === 10 && w.unpriced.value === 1 && w.running.value === 1 && w.pieces.value === 4, w);
+  // a long goal of this machine, whose part is one of the runs: the owner's list by organisation still counts what the page counts
+  a.db.$client.query("update runs set change_id = 'program-0123456789abcdef' where run_id = 'e10-f1'").run();
+  const { Hono } = await import(`${root}/packages/control-plane/node_modules/hono/dist/index.js`);
+  const { mount } = await import(`${cp}/server/routes/work.ts`);
+  const app = new Hono();
+  mount({ app, act: app, db: a.db, peerIsLoopback: () => true, goals: { rows: [{ program_id: "0123456789abcdef", goal: "a goal", bucket: "running", repo: "/x", origin: null }] } } as never);
+  const list = async (path: string) => (await (await app.request(path)).json()) as any;
+  const red = (await call(a, "GET", "/v1/company/analytics?org=red", "owner-token")).body.total.work.pieces;
+  const [byOrg, plain] = [await list(red.rows), await list("/v1/work?bucket=all")];
+  say("F6 the rows of a figure hold no goal of this machine and leave out none of its parts", byOrg.total === red.value && byOrg.goals.length === 0 && plain.goals.length === 1, [red, byOrg.total, byOrg.goals, plain.goals]);
   a.close();
 }
 
@@ -419,6 +452,12 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   const one = await beat();
   say("A6 two people direct one run on a runner; the same words again are one direction, and another organisation gives none", told.map((r) => r.status).join() === "202,202,200,404" && told[2]!.body.deduped === true, told);
   say("A7 its runner's next heartbeat carries both, in order, with who said it, and another item's carries none", one.body.notes?.map((n: any) => n.actor).join() === "user:ann@red,user:bob@red" && one.body.notes.every(isNote) && other.status === 200 && other.body.notes === undefined, [one, other]);
+  // directions nobody took before their runs ended, older than these
+  await shipRun(a, "e10-ended", "red/web2", { issue: 5 });
+  const note = a.db.$client.query("insert into run_notes (id, org_id, source_id, run_id, actor, body, sha256, created_at) values (?, 'red', 'src-red-web2', 'e10-ended', 'user:ann@red', 'x', 'x', '2026-01-01T00:00:00.000Z')");
+  for (let i = 0; i < 201; i++) note.run(`old-${i}`);
+  const past = await beat();
+  say("A10 directions left over from ended runs do not hold back those of a run that goes on", past.body.notes?.length === 2, past);
   // the runner's side: one after the other, never twice
   const loki = join(scratch, "runner", ".loki");
   const runDir = join(loki, "runs", "e10-live");

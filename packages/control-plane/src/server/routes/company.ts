@@ -14,7 +14,7 @@ import { isOutcome } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { companyOrgs, describeCompany, listCompanies, setCompanyMember, type CompanyPlace } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
 import { scorecards } from "../../db/schema.ts";
-import { TenancyError, tenantOf } from "../../db/tenancy.ts";
+import { ROLE_SCOPES, TenancyError, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
@@ -61,8 +61,9 @@ interface Added { name: string; rows: Row[]; people: PeopleRow[]; unread: number
 function added(db: Db, name: string, orgs: readonly string[]): Added {
   const stored = orgs.length ? db.select().from(scorecards).where(inArray(scorecards.orgId, [...orgs])).orderBy(scorecards.orgId, scorecards.repo).all() : [];
   const cards = stored.map((c) => ({ org: c.orgId, repo: c.repo, sent: c.sentAt, parts: JSON.parse(c.body) as CardParts }));
+  const today = (p: CardParts): CardRow[] => p.rows.map((r) => ({ ...r, label: currentLabel(r.label) })); // a card sent before a label got its present name counts under that name
   const from = <T,>(pick: (p: CardParts) => T[]): (T & { repo: string; org: string })[] => cards.flatMap((c) => pick(c.parts).map((x) => ({ ...x, repo: c.repo, org: c.org })));
-  return { name, rows: from((p) => p.rows), people: from((p) => p.people), unread: cards.reduce((n, c) => n + c.parts.unread, 0), open: cards.reduce((n, c) => n + c.parts.open, 0), repositories: cards.length, oldest: cards.map((c) => c.sent).sort()[0] ?? null };
+  return { name, rows: from(today), people: from((p) => p.people), unread: cards.reduce((n, c) => n + c.parts.unread, 0), open: cards.reduce((n, c) => n + c.parts.open, 0), repositories: cards.length, oldest: cards.map((c) => c.sent).sort()[0] ?? null };
 }
 
 /** A figure and the address of the rows it counts. */
@@ -123,6 +124,8 @@ export function mount(ctx: RouteCtx): void {
     const at = companyAsked(ctx, c);
     if (at instanceof Response) return at;
     const user = c.req.param("user") ?? "";
+    const a = currentActor();
+    if (a && a.kind !== "owner" && ROLE_SCOPES[a.role].some((s) => !a.scopes.includes(s))) return c.json({ error: "this token is limited to less than your role; use one that is not", code: "scope_missing" }, 403);
     if (at.place?.role === "viewer") return c.json({ error: "only an admin of the company says who reads it", code: "company_admin_only" }, 403);
     try {
       setCompanyMember(db, { company: at.id, userId: user, role });
@@ -194,7 +197,7 @@ export function mount(ctx: RouteCtx): void {
     const page = <T,>(rows: T[]): Response => c.json({ of, total: rows.length, rows: rows.slice(from, from + ROWS_PAGE), next_cursor: from + ROWS_PAGE < rows.length ? String(from + ROWS_PAGE) : null });
     if (of === "people" || of === "people_reverted") return page(a.people.filter((h) => (of === "people" || h.reverted) && (!category || h.category === category)));
     if (!Object.hasOwn(PICKS, of)) return c.json({ error: `of must be one of ${Object.keys(PICKS).join(", ")}, people, people_reverted` }, 400);
-    const rows = a.rows.filter((r) => PICKS[of as CardPick](r) && (!category || r.category === category) && (!label || currentLabel(r.label) === label));
+    const rows = a.rows.filter((r) => PICKS[of as CardPick](r) && (!category || r.category === category) && (!label || r.label === label));
     return page(rows.map((r) => ({ org: r.org, repo: r.repo, run_id: r.run_id, pr_url: r.pr_url, label: r.label, category: r.category, state: r.outcome.state, merged_at: r.outcome.merged_at, edit: r.outcome.edit.kind, reverted: r.outcome.reverted, stayed: r.stayed, usd: r.usd, asks: r.asks })));
   });
 }

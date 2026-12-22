@@ -194,7 +194,7 @@ async function companyStart(repoDir: string, cap: { usd: number; source: CapSour
   if (hub.policy === null && policy?.hosts) process.stderr.write(`loki: the Hub did not say which model endpoints ${policy.org} allows, so the list it gave last holds\n`);
   else if (!hub.answered && hub.named && policy === null) {
     if (/^(1|true|yes|on)$/i.test((env.LOKI_ENTERPRISE ?? "").trim())) { process.stderr.write("loki: run not started: this is a company install (LOKI_ENTERPRISE) and the Hub did not say which model endpoints code may be sent to\n"); return 3; }
-    process.stderr.write("loki: the Hub did not answer, so an admin's spend cap and endpoint list were not checked\n");
+    process.stderr.write("loki: the Hub did not answer, or refused this token, so an admin's spend cap and endpoint list were not checked\n");
   }
   if (policy?.hosts) {
     const { modelEndpoint } = await import("../runner/providers.ts"), refused = ce.endpointRefusal(modelEndpoint(o.provider ?? "claude", env), env);
@@ -205,7 +205,10 @@ async function companyStart(repoDir: string, cap: { usd: number; source: CapSour
   if (hub.left !== null) lowerCap(cap, hub.left);
   return null;
 }
-interface HubSaid { /** a Hub was reached and answered, an older one included */ answered: boolean; /** the person named it */ named: boolean; policy: import("../util/company_endpoints.ts").CompanyPolicy | null; stop: string | null; warnings: string[]; left: number | null }
+/** Whether a Hub said what it knows. 404: an older one has no such route, so there is no list. Any refusal (a token that ended, or one with no right to ask) says
+ *  nothing about the list, and must not open what an admin closed. */
+const told = (r: Response | null): boolean => r !== null && (r.ok || r.status === 404);
+interface HubSaid { /** a Hub was reached and said what it knows, an older one included */ answered: boolean; /** the person named it */ named: boolean; policy: import("../util/company_endpoints.ts").CompanyPolicy | null; stop: string | null; warnings: string[]; left: number | null }
 async function askHub(repoDir: string, repo: string, env: NodeJS.ProcessEnv, o: StartOpts): Promise<HubSaid> {
   const said: HubSaid = { answered: false, named: !!env.LOKI_CONTROL_URL, policy: null, stop: null, warnings: [], left: null };
   try {
@@ -217,12 +220,15 @@ async function askHub(repoDir: string, repo: string, env: NodeJS.ProcessEnv, o: 
     if (r?.status === 403) { // a person's own token reads the list of their organisation, not what others spent
       const e = await get("/v1/org/endpoints");
       if (e?.ok) said.policy = readPolicy(((await e.json()) as { policy?: unknown }).policy);
-      said.answered = e !== null && e.status < 500;
+      said.answered = told(e);
       return said;
     }
-    said.answered = r !== null && r.status < 500;
-    if (!r?.ok) return said; // an older Hub has no such route
+    if (!r?.ok) {
+      said.answered = told(r);
+      return said;
+    }
     const c = (await r.json()) as { left_usd?: unknown; stop?: unknown; warnings?: unknown; policy?: unknown };
+    said.answered = true;
     said.policy = readPolicy(c.policy);
     said.stop = typeof c.stop === "string" ? c.stop : null;
     said.warnings = Array.isArray(c.warnings) ? c.warnings.map(String) : [];

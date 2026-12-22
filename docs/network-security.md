@@ -251,7 +251,8 @@ loki enterprise endpoint acme                                 # what is listed
 Or `GET` and `PUT /v1/org/endpoints` on the Hub (`{"host": "...", "allowed": true}`). Every change is in the audit log.
 
 - A run asks the Hub for the list when it starts. The build sessions, the checking sessions and Loki's own judge calls of that run are all held to it. When you list only your own model, the judge calls that go to Claude are not made, and what they would have settled is read by rules instead.
-- The last list the Hub gave is kept on the machine for each repository. When the Hub is away, that list holds. With `LOKI_ENTERPRISE=true` and a Hub named in `LOKI_CONTROL_URL`, a run also does not start when no list was ever read.
+- It covers runs, and Ask in the Hub. Commands that ask a model without a run, such as `loki verify-pr` and `loki issues run --triage`, do not read the list yet.
+- The last list the Hub gave is kept on the machine for each repository. When the Hub is away, or refuses the token, that list holds. With `LOKI_ENTERPRISE=true` and a Hub named in `LOKI_CONTROL_URL`, a run also does not start when no list was ever read.
 - Every receipt names the endpoint its code went to.
 - This holds people who use Loki as it is installed. It is not a firewall: close the network as well where it matters.
 
