@@ -1,131 +1,125 @@
-// One repository's page (#repo/<name>): its pieces of work with attempts and spend (GET /v1/work?repo=), the totals they add up to, and what
-// Loki knows about it (GET /v1/repo/knowledge: the instructions files and notes as the route returns them). Read only. Hand in work opens New
-// work with this repository set when the shell passes onHandIn; without it the button is not drawn. On the Work tab the totals and the work come first, a page of rows at a time,
-// then its open GitHub issues, with a start of several (the Open issues card, RepoIssues.tsx); the Loki verify card (VerifySetup.tsx, it needs no earlier run) is on the Checks tab.
+// One repository's page (#repo/<name>): its head (name, a link to the code host, Start), four tiles, and the tabs Work (the pieces of work of this repository from the work
+// index), Issues (its open GitHub issues, with a start of several: RepoIssues.tsx), Checks (VerifySetup.tsx and the pull request checks), Knowledge and Moves. Read only apart from
+// Start. The runners that worked here are one line of the head facts, linking to Settings, Runners.
 import { useEffect, useState, type ReactNode } from "react";
-import { getKnowledge, getRunners, HttpError, type RepoKnowledge, type Runner, type WorkResponse } from "../api";
-import { useWork } from "../lib/data";
+import { getKnowledge, getRunners, HttpError, type RepoKnowledge, type Runner, type WorkItem } from "../api";
 import { href, withQuery } from "../lib/router";
-import { ago, workHref, workTitle } from "../lib/model";
-import { labelClass, labelText, perVerifiedCaption, perVerifiedText, piecesCaption, spentCaption, spentText, workMoney } from "../lib/pages";
-import { Icon } from "./Icon";
+import { workHref, workTitle } from "../lib/model";
+import { Button, MenuButton, PageHead, Tabs } from "./Controls";
+import { Tile, Tiles } from "./Chart";
 import { Checks } from "./Checks";
+import { Icon } from "./Icon";
 import { Knowledge } from "./Knowledge";
 import { Moves } from "./Moves";
 import { IssuesCard } from "./RepoIssues";
+import { DAY30, PROOF_WORD, readAllWork } from "./Repos";
+import { useFrame } from "./Shell";
+import { Empty, ErrorNote, Money, Note, Proof, StateMark, Time } from "./Status";
+import { DataTable, type Column } from "./Table";
 import { VerifySetup } from "./VerifySetup";
 
-const ROWS = 25;
 export type RepoTab = "work" | "issues" | "checks" | "knowledge" | "moves";
 export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issues", "Issues"], ["checks", "Checks"], ["knowledge", "Knowledge"], ["moves", "Moves"]];
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 
-/** work: the server's answer for this repository, its newest pieces with the totals of all of them. */
-export interface RepoData { work: WorkResponse | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null; runners?: Runner[] | null } // runners: HUB FILTERS R2, the runners seen for this repository (null: not loaded or not served)
+/** work: this repository's pieces of work, newest first, all of them; null while they load. */
+export interface RepoData { work: WorkItem[] | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null; runners?: Runner[] | null } // runners: the runners seen for this repository (null: not loaded or not served)
 
-/** The Open issues card of one repository, keyed by it: going to another repository's page mounts a new card (fresh list, selection and result),
+/** The Open issues of one repository, keyed by it: going to another repository's page mounts a new list (fresh list, selection and result),
  *  so a start still in flight on the old one can never fill the new page with the old repository's issues or answer. */
 export const issuesCard = (name: string): ReactNode => (name ? <IssuesCard key={name} repo={name} /> : null);
 
 /** The instructions file and the notes Loki keeps for a repository, as the server read them. */
 function knowledgeCard(d: RepoData): ReactNode {
   return (
-        <div className="card">
-          <h2>What Loki knows about this repository</h2>
-          {d.knowErr ? <p className="plain">{d.knowErr}</p> : !d.know ? <div className="empty">Loading</div> : (
-            <>
-              {d.know.instructions.length === 0 && d.know.notes.length === 0 ? <p className="plain">No instructions file and no notes were found in its checkout on this machine.</p> : null}
-              <ul className="checks">
-                {d.know.instructions.map((i) => (
-                  <li key={`i${i.path}`}><Icon id="check" /><span>Its instructions file <span className="mono">{i.path}</span> ({KB(i.bytes)}{i.truncated ? ", shown in part" : ""}).
-                    <details><summary>Read it</summary><div className="raw" style={{ maxHeight: 360, overflow: "auto" }}>{i.text}</div></details></span></li>
-                ))}
-                {d.know.notes.map((n) => (
-                  <li key={`n${n.path}`}><Icon id="check" /><span>A note Loki keeps: <span className="mono">{n.path}</span> ({KB(n.bytes)}).
-                    <details><summary>Preview</summary><div className="raw">{n.preview}</div></details></span></li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
+    <section className="lk-sect" aria-label="What Loki knows about this repository">
+      <h2>What Loki knows about this repository</h2>
+      {d.knowErr ? <p className="lk-text lk-f2">{d.knowErr}</p> : !d.know ? <p className="lk-f3">Reading its files</p> : (
+        <>
+          {d.know.instructions.length === 0 && d.know.notes.length === 0 ? <p className="lk-text lk-f2">No instructions file and no notes were found in its checkout on this machine.</p> : null}
+          {d.know.instructions.map((i) => (
+            <div key={`i${i.path}`}><p className="lk-line"><Icon id="file" tone="f2" /><span>Its instructions file <span className="lk-mono">{i.path}</span> ({KB(i.bytes)}{i.truncated ? ", shown in part" : ""})</span></p>
+              <details><summary>Read it</summary><pre className="lk-code">{i.text}</pre></details></div>
+          ))}
+          {d.know.notes.map((n) => (
+            <div key={`n${n.path}`}><p className="lk-line"><Icon id="book" tone="f2" /><span>A note Loki keeps: <span className="lk-mono">{n.path}</span> ({KB(n.bytes)})</span></p>
+              <details><summary>Preview</summary><pre className="lk-code">{n.preview}</pre></details></div>
+          ))}
+        </>
+      )}
+    </section>
   );
 }
 
-const TAB_LEDE: Record<string, string> = { issues: "The open issues of", checks: "The pull requests and the checks of", knowledge: "What Loki can use about", moves: "Old code being moved in" };
-/** The repository page, pure in its props, so a test can draw it from fixed data. issues is the Open issues card (IssuesCard, or IssuesView in a test). */
-export function RepoView({ name, d, onShowWork, onHandIn, issues, onMore, tab = "work", checks, knowledge, moves }: { name: string; d: RepoData; onMore?: () => void; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode; tab?: RepoTab; checks?: ReactNode; knowledge?: ReactNode; moves?: ReactNode }) {
-  const w = d.work, res = w?.results, runs = w?.runs ?? 0, left = w ? w.total - w.work.length : 0;
-  const nav = (
-    <nav className="tabs" aria-label="Repository">
-      {REPO_TABS.map(([k, label]) => <a key={k} href={`${href.repo(name)}/${k}`} aria-current={tab === k ? "page" : undefined}>{label}</a>)}
-    </nav>
+const columns: Column<WorkItem>[] = [
+  { key: "work", label: "Work", cell: (w) => <><a className="lk-name lk-cut" href={workHref(w)} title={workTitle(w)}>{workTitle(w)}</a>{w.issue_ref ? <span className="lk-f3 lk-xs lk-line">{w.issue_ref}</span> : null}</> },
+  { key: "state", label: "Now", w: 152, cell: (w) => (w.state ? <StateMark state={w.state} /> : <span className="lk-f3">-</span>) },
+  { key: "proof", label: "Proof", w: 176, from: 1280, cell: (w) => (w.proof ? <Proof label={PROOF_WORD[w.proof.label]} n={w.proof.proven} total={w.proof.total} over={w.state === "merged" || w.state === "closed"} /> : <span className="lk-f3">-</span>) },
+  { key: "attempts", label: "Attempts", w: 96, num: true, from: 1280, cell: (w) => w.attempts },
+  { key: "spent", label: "Spent", w: 104, num: true, cell: (w) => <Money usd={w.cost_usd_total} missing="unpriced" /> },
+  { key: "last", label: "Last attempt", w: 120, cell: (w) => <Time at={w.latest.started_at} /> },
+];
+
+const inLast30 = (w: WorkItem, now: number): boolean => { const t = Date.parse(w.updated_at ?? w.latest.started_at ?? ""); return Number.isFinite(t) && now - t <= DAY30; };
+
+/** The repository page, pure in its props, so a test can draw it from fixed data. issues is the Issues tab (IssuesCard, or IssuesView in a test). */
+export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", checks, knowledge, moves, onRetry }: { name: string; d: RepoData; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; issues?: ReactNode; tab?: RepoTab; checks?: ReactNode; knowledge?: ReactNode; moves?: ReactNode; onRetry?: () => void }) {
+  useFrame({ repo: name, ownMain: !!onHandIn });
+  const work = d.work, now = Date.now();
+  const waiting = work?.filter((w) => w.state === "waiting").length, running = work?.filter((w) => w.state === "running").length;
+  const merged = work?.filter((w) => w.state === "merged" && inLast30(w, now)).length;
+  const priced = work?.filter((w) => inLast30(w, now) && typeof w.cost_usd_total === "number") ?? [];
+  const spent = priced.reduce((a, w) => a + (w.cost_usd_total ?? 0), 0);
+  const gone = d.runners?.filter((r) => r.state === "gone").length ?? 0;
+  const github = name.includes("/") ? `https://github.com/${name}` : null;
+  const facts = (
+    <>
+      {work ? <span>{work.length} pieces of work</span> : null}
+      {d.runners && d.runners.length ? <a href={withQuery(href.hub("runners"), { repo: name, include_gone: "1" })}>{d.runners.length} runner{d.runners.length === 1 ? "" : "s"}{gone ? `, ${gone} gone` : ""}</a> : null}
+    </>
   );
-  if (tab !== "work") {
-    return (
-      <section className="page"><div className="dwrap">
-        <p className="lede">{TAB_LEDE[tab]} {name}.</p>
-        {nav}
-        {tab === "issues" ? issues ?? null : null}
-        {tab === "checks" ? <>{name ? <VerifySetup key={name} repo={name} /> : null}{checks ?? null}</> : null}
-        {tab === "knowledge" ? <>{knowledgeCard(d)}{knowledge ?? null}</> : null}
-        {tab === "moves" ? moves ?? null : null}
-      </div></section>
-    );
-  }
   return (
-    <section className="page">
-      <div className="dwrap">
-        <p className="lede">Every piece of work Loki has recorded in {name}, with its attempts and what it cost.</p>
-        {nav}
-        <div className="btns">
-          {onHandIn ? <button className="btn pri" onClick={() => onHandIn(name)}><Icon id="plus" />Hand in work</button> : null}
-          <button className="btn" onClick={() => onShowWork(name)}>Show its runs in All work</button>
-        </div>
-
-        {d.workErr ? <div className="err" role="status">{d.workErr}</div>
-          : !w ? <div className="empty">Loading</div>
-          : (
-            <>
-              <div className="grid3">
-                <div className="card fact"><div className="k">Pieces of work</div><div className="v">{w.total}</div><div className="s">{piecesCaption(w)}{w.total ? `, ${(runs / w.total).toFixed(1)} attempts each` : ""}</div></div>
-                <div className="card fact"><div className="k">Spent</div><div className="v">{spentText(res)}</div><div className="s">{spentCaption(res)}</div></div>
-                <div className="card fact"><div className="k">Cost per verified piece</div><div className="v">{perVerifiedText(res)}</div><div className="s">{perVerifiedCaption(res)}</div></div>
-              </div>
-              {w.work.length === 0 ? <div className="card"><p className="plain">This Hub has no work from this repository yet.</p></div> : (
-                <div className="card flush"><div className="tw"><table>
-                  <thead><tr><th>Work</th><th>Now</th><th className="num">Attempts</th><th className="num">Spent</th><th>Last attempt</th></tr></thead>
-                  <tbody>{w.work.map((w) => (
-                    <tr key={w.id}>
-                      <td><a className="lnk" href={workHref(w)} style={{ fontWeight: 500 }}>{workTitle(w)}</a>{w.issue_ref ? <div className="sub">{w.issue_ref}</div> : null}</td>
-                      <td><span className={labelClass(w.label)}>{labelText(w.label)}</span></td>
-                      <td className="num">{w.attempts}</td>
-                      <td className="num">{workMoney(w)}</td>
-                      <td>{ago(w.latest.started_at)}</td>
-                    </tr>
-                  ))}</tbody>
-                </table></div></div>
-              )}
-              {left > 0 && onMore ? <button className="more" onClick={onMore}>Show {Math.min(ROWS, left)} more of {left}</button> : null}
-            </>
-          )}
-
-        {issues ?? null}
-        {d.runners && d.runners.length ? (
-          <div className="card">
-            <h2>Runners</h2>
-            <p className="plain">{d.runners.map((r) => `${r.name}${r.where ? ` (${r.where})` : ""}, ${r.state}${r.version ? `, Loki ${r.version}` : ""}`).join("; ")}. <a href={withQuery(href.hub("runners"), { repo: name, include_gone: "1" })}>See them on Runners</a></p>
-          </div>
-        ) : null}
-      </div>
-    </section>
+    <>
+      <PageHead title={name} facts={facts} actions={
+        <>
+          {onHandIn ? <Button kind="main" icon="plus" onClick={() => onHandIn(name)}>Start</Button> : null}
+          {github ? <Button icon="ext" href={github} target="_blank" rel="noreferrer">Open on GitHub</Button> : null}
+          <MenuButton ariaLabel="More" items={[{ label: "Show its runs in All work", icon: "work", onSelect: () => onShowWork(name) }]} />
+        </>} />
+      <Tiles>
+        <Tile label="Needs you" state={work ? "value" : d.workErr ? "error" : "loading"} value={waiting} href={withQuery("#work/needs", { repo: name })} />
+        <Tile label="Running" state={work ? "value" : d.workErr ? "error" : "loading"} value={running} href={withQuery("#work/running", { repo: name })} />
+        <Tile label="Merged in 30 days" state={work ? "value" : d.workErr ? "error" : "loading"} value={merged} href={withQuery("#work/merged", { repo: name })} />
+        <Tile label="Spent in 30 days" state={work ? (priced.length ? "value" : "missing") : d.workErr ? "error" : "loading"} value={<Money usd={spent} tile />} sample={work && priced.length ? `${priced.length} priced` : undefined} />
+      </Tiles>
+      <Tabs label="Repository" current={tab} tabs={REPO_TABS.map(([k, label]) => ({ id: k, label, href: href.repo(name, k) }))} />
+      {tab === "issues" ? issues ?? null
+        : tab === "checks" ? <>{name ? <VerifySetup key={name} repo={name} /> : null}{checks ?? null}</>
+        : tab === "knowledge" ? <>{knowledgeCard(d)}{knowledge ?? null}</>
+        : tab === "moves" ? moves ?? null
+        : (
+          <div className="lk-scroll" tabIndex={0} aria-label="Work of this repository">
+            <DataTable label="Work" columns={columns} rows={work ?? []} rowId={(w) => w.id} hrefOf={workHref} loading={!work && !d.workErr}
+              error={d.workErr ? <ErrorNote title="The work could not be read" what={d.workErr} action={onRetry ? <Button onClick={onRetry}>Try again</Button> : undefined} /> : undefined}
+              empty={<Empty icon="work" title="No work from this repository yet" action={onHandIn ? <Button onClick={() => onHandIn(name)}>Start work</Button> : undefined}>This Hub has recorded no work in it.</Empty>}
+              summary={(w) => ({ icon: w.state === "running" ? "running" : w.state === "merged" ? "merged" : w.state === "closed" ? "closed" : w.state === "ready" ? "ready" : w.state === "waiting" ? "needs" : "queued", title: workTitle(w), facts: `${w.state ?? "work"} · ${w.attempts} attempt${w.attempts === 1 ? "" : "s"}`, href: workHref(w) })} />
+          </div>)}
+      {d.runners === null && tab === "work" ? <Note tone="warn">The runners of this repository could not be read.</Note> : null}
+    </>
   );
 }
 
 /** Loads the repository's work (again when the runs change: tick) and its knowledge (once per repository). App mounts one per repository. folder: the name is a folder whose runs
  *  name no GitHub repository, so there are no issues to list. */
 export function Repo({ name, folder = false, onShowWork, onHandIn, tick = 0, tab = "work" }: { name: string; tab?: RepoTab; folder?: boolean; onShowWork: (repo: string) => void; onHandIn?: (repo: string) => void; tick?: number }) {
-  const [d, setD] = useState<Omit<RepoData, "work" | "workErr">>({ know: null, knowErr: null });
-  const [want, setWant] = useState(ROWS), w = useWork({ repo: name }, tick, want);
+  const [d, setD] = useState<RepoData>({ work: null, workErr: null, know: null, knowErr: null });
+  const [again, setAgain] = useState(0);
+  useEffect(() => {
+    if (!name) return;
+    let alive = true;
+    readAllWork({ repo: name }).then((r) => { if (alive) setD((o) => ({ ...o, work: r.work, workErr: null })); }).catch((e: unknown) => { if (alive) setD((o) => ({ ...o, workErr: (e as Error).message || "Could not read the work." })); });
+    return () => { alive = false; };
+  }, [name, tick, again]);
   useEffect(() => {
     if (!name) return;
     let alive = true;
@@ -134,8 +128,8 @@ export function Repo({ name, folder = false, onShowWork, onHandIn, tick = 0, tab
       .catch((e: unknown) => put({ know: null, knowErr: e instanceof HttpError && e.code === "repo_unknown" ? "Loki has no checkout of this repository on the machine that serves this page, so it cannot read its instructions here." : (e as Error).message }));
     return () => { alive = false; };
   }, [name]);
-  useEffect(() => { if (!name) return; let alive = true; getRunners({ repo: name, include_gone: "1" }).then((r) => { if (alive) setD((o) => ({ ...o, runners: r.runners })); }).catch(() => { if (alive) setD((o) => ({ ...o, runners: null })); }); return () => { alive = false; }; }, [name, tick]); // HUB FILTERS R2
-  return <RepoView name={name} d={{ ...d, work: w.data, workErr: w.data ? null : w.error }} onMore={() => setWant((n) => n + ROWS)} onShowWork={onShowWork} onHandIn={onHandIn} tab={tab}
+  useEffect(() => { if (!name) return; let alive = true; getRunners({ repo: name, include_gone: "1" }).then((r) => { if (alive) setD((o) => ({ ...o, runners: r.runners })); }).catch(() => { if (alive) setD((o) => ({ ...o, runners: null })); }); return () => { alive = false; }; }, [name, tick]);
+  return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} tab={tab} onRetry={() => setAgain((n) => n + 1)}
     checks={tab === "checks" && !folder ? <Checks tick={tick} repo={name} /> : null} knowledge={tab === "knowledge" ? <Knowledge repo={name} /> : null} moves={tab === "moves" ? <Moves repo={name} /> : null}
-    issues={folder ? <div className="card"><h3>Open issues</h3><p className="plain">Loki recorded no GitHub repository for this folder, so it has no issues to list.</p></div> : issuesCard(name)} />;
+    issues={folder ? <Empty icon="list" title="No issues to list">Loki recorded no GitHub repository for this folder, so it has no issues to list.</Empty> : issuesCard(name)} />;
 }
