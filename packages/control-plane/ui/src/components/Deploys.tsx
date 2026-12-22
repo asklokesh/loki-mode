@@ -1,7 +1,7 @@
 // What is live where, since when, and every deploy, check and rollback that led there (#1016). The Signed record tab (Record.tsx) shows the deploys of one
 // piece of work; nothing else showed an environment. Drawn from GET /v1/ship/history, which reads the signed ship record (loki-ts/src/ship/ledger.ts). A held
 // build is accepted or rolled back from its row, by the person the Hub belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads
-// who decides and the command. The scorecard is the Delivery tab of Results.tsx. Moves are drawn here only when a move exists.
+// who decides and the command. How delivered work stood is on Montrics. Moves are drawn here only when a move exists.
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { getShipHistory, HttpError, type DeployChecks, type ShipEnvironment, type ShipLine, type ShipRepo, type Standing } from "../api";
 import { ago, day, safeHttpsHref } from "../lib/model";

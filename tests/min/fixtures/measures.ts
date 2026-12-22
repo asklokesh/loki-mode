@@ -1,0 +1,128 @@
+// Montrics measures, hermetic. The hand case below follows the auditors' (19 pieces of work, 25 tries, 3 without a price, one issue tried three times, two
+// spellings of one repository) and the answers are worked out by hand in the comments, before any code is asked.
+//   bun tests/min/fixtures/measures.ts <repo root>        prints "PASS <name>" or "FAIL <name>" lines
+//   bun tests/min/fixtures/measures.ts <repo root> doc    prints the text docs/montrics.md must equal (generated from MEASURES, so the page cannot drift)
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const root = process.argv[2] ?? process.cwd();
+const m = (f: string) => import(join(root, "loki-ts/src/measures", f));
+const { MEASURES, SIX } = await m("defs.ts");
+const C = await m("compute.ts"), T = await m("types.ts");
+const { localFacts } = await m("local.ts");
+
+const cell = (s: string): string => s.replace(/\|/g, "/").replace(/\s+/g, " ");
+const IDS = Object.keys(MEASURES) as string[];
+function docText(): string {
+  const rows = IDS.map((id) => { const d = MEASURES[id]; return `| ${id} | ${cell(d.name)} | ${cell(d.say)} | ${cell(d.event)} | ${cell(d.rule)} | ${cell(d.unmeasured)} |`; });
+  return [
+    "# Montrics: what each number means",
+    "",
+    "Generated from `MEASURES` in `loki-ts/src/measures/defs.ts` by `bun tests/min/fixtures/measures.ts <repo root> doc`. Do not edit by hand: a test fails when this page differs.",
+    "",
+    "All times are UTC. A piece of work is one issue, task or goal with every try at it, counted once. A session is one try. A number that was not measured says so and is never written as 0. Under 10 in the denominator a share is written as \"8 of 9\", never as a percent. A change against the period before is a count, and gets a percent only when both periods have 20 or more.",
+    "",
+    "The page in the Hub, `loki metrics`, the API and the CSV all count the rows of this table, so a number and the list behind it always agree.",
+    "",
+    "| Id | Name | What it counts | Counted from | Count rule | Not measured |",
+    "|---|---|---|---|---|---|",
+    ...rows,
+    "",
+  ].join("\n");
+}
+if (process.argv[3] === "doc") { process.stdout.write(docText()); process.exit(0); }
+
+const leg = (name: string, ok: boolean, detail?: unknown): void => { console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : ` ${JSON.stringify(detail)?.slice(0, 400)}`}`); };
+
+// ---- the hand case. now = 2026-12-22 12:00 UTC; period = 2026-09-24 to 2026-12-23 (exclusive).
+const NOW = "2026-12-22T12:00:00.000Z", P = { from: "2026-09-24T00:00:00.000Z", to: "2026-12-23T00:00:00.000Z" };
+const H = 3_600_000, at = (iso: string) => Date.parse(iso);
+const iso = (ms: number) => new Date(ms).toISOString();
+// Prices of the 25 tries in order: 20 at 1.50, two at 2.45 (index 3 and 11), three with no price and 0.25 known (index 5, 14, 20).
+// Known money = 20 * 1.50 + 2 * 2.45 + 3 * 0.25 = 30.00 + 4.90 + 0.75 = 35.65. Unpriced = 3.
+const NO_PRICE = new Set([5, 14, 20]), DEAR = new Set([3, 11]);
+let k = 0;
+function tries(first: string, n: number, last: Partial<Record<string, unknown>> = {}, id = ""): any[] {
+  return Array.from({ length: n }, (_, i) => {
+    const idx = k++, final = i === n - 1, start = iso(at(first) + i * 2 * H);
+    const unpriced = NO_PRICE.has(idx);
+    return { source_id: "s1", run_id: `${id}-${i + 1}`, n: i + 1, started_at: start, ended_at: final ? null : iso(at(start) + H), last_heard_at: start, state: "ended", label: i === n - 1 ? "FAILED" : "NOT_PROVEN",
+      model: idx % 2 ? "medium model" : "large model", person: idx % 3 ? "ana" : "ben", usd: unpriced ? null : DEAR.has(idx) ? 2.45 : 1.5, partial_usd: unpriced ? 0.25 : 0, agent_sessions: 3, trace_id: null, cause: null, whose: null, ...(final ? last : {}) };
+  });
+}
+const pr = (state: string | null, merged: string | null, extra: Record<string, unknown> = {}) => ({ url: `https://x/pr/${merged ?? state}`, state, merged_at: merged, reverted: null, stayed: null, checked_at: NOW, ...extra });
+const piece = (id: string, repo: string | null, first: string, n: number, last: Record<string, unknown>, prr: unknown = null, waiting: unknown = null): any =>
+  ({ id, title: `Piece ${id}`, org: "acme", teams: id === "p1" ? ["web"] : [], repo, asked_at: first, goal_id: null, tries: tries(first, n, last, id), pr: prr, waiting });
+const merged = (id: string, repo: string, mergedAt: string, hoursToMerge: number, n: number, prExtra: Record<string, unknown>) =>
+  piece(id, repo, iso(at(mergedAt) - hoursToMerge * H), n, { ended_at: mergedAt, label: "VERIFIED" }, pr("merged", mergedAt, prExtra));
+const pieces = [
+  merged("p1", "Acme/API", "2026-10-05T10:00:00Z", 4, 2, { stayed: true }),   // two spellings of one repository: Acme/API and acme/api
+  merged("p2", "acme/api", "2026-10-20T10:00:00Z", 10, 1, { stayed: true }),
+  merged("p3", "acme/web", "2026-11-02T10:00:00Z", 30, 1, { stayed: true }),
+  merged("p4", "acme/web", "2026-11-10T10:00:00Z", 5, 1, { stayed: false, reverted: true }),
+  merged("p5", "acme/web", "2026-12-15T10:00:00Z", 2, 1, {}),                  // 7 days old: too early to say
+  merged("p6", "acme/web", "2026-12-18T10:00:00Z", 50, 1, {}),                 // 4 days old: too early to say
+  piece("p7", "acme/api", "2026-11-01T08:00:00Z", 2, { ended_at: "2026-11-01T14:00:00Z", label: "FAILED" }, pr("closed", null)),
+  piece("p8", "acme/web", "2026-11-05T08:00:00Z", 1, { ended_at: "2026-11-05T09:00:00Z", label: "FAILED" }, pr("closed", null)),
+  piece("p9", "acme/web", "2026-12-01T08:00:00Z", 1, { ended_at: "2026-12-01T09:00:00Z", label: "VERIFIED" }, pr("open", null)),
+  piece("p10", "acme/shop", "2026-12-02T08:00:00Z", 1, { ended_at: "2026-12-02T09:00:00Z", label: "VERIFIED" }),
+  piece("p11", "acme/shop", "2026-12-03T08:00:00Z", 1, { ended_at: "2026-12-03T09:00:00Z", label: "VERIFIED" }),
+  piece("p12", "acme/shop", "2026-12-19T08:00:00Z", 2, { state: "waiting", ended_at: null }, null, { on: "answer", since: "2026-12-20T12:00:00Z", why: "a question" }),
+  piece("p13", "acme/shop", "2026-12-20T08:00:00Z", 1, { state: "waiting", ended_at: null }, null, { on: "review", since: "2026-12-21T12:00:00Z", why: "a review" }),
+  piece("p14", "acme/api", "2026-12-22T11:00:00Z", 1, { state: "running", ended_at: null, last_heard_at: "2026-12-22T11:50:00Z" }),
+  piece("p15", "acme/api", "2026-12-18T11:00:00Z", 1, { state: "running", ended_at: null, last_heard_at: "2026-12-20T11:50:00Z" }),
+  piece("p16", "acme/api", "2026-11-10T08:00:00Z", 3, { ended_at: "2026-11-10T12:00:00Z", label: "FAILED" }),   // one issue tried three times
+  piece("p17", "acme/web", "2026-11-12T08:00:00Z", 2, { ended_at: "2026-11-12T12:00:00Z", label: "NOT_PROVEN" }),
+  piece("p18", "acme/web", "2026-11-14T08:00:00Z", 1, { ended_at: "2026-11-14T12:00:00Z", label: "SPEC_CONFLICT" }),
+  piece("p19", null, "2026-11-15T08:00:00Z", 1, { ended_at: "2026-11-15T12:00:00Z", label: "CANCELLED" }),
+];
+for (const p of pieces) for (const t of p.tries) { const c = C.causeOf(null, t.label); if (t.ended_at !== null && !/^VERIFIED/.test(t.label)) Object.assign(t, c); }
+const facts = { now: NOW, pieces, deploys: [{ id: "d1", piece_id: "p1", org: "acme", repo: "acme/api", env: "production", at: "2026-10-05T12:00:00Z", status: "live" }, { id: "d2", piece_id: "p2", org: "acme", repo: "acme/api", env: "production", at: "2026-10-20T12:00:00Z", status: "taken_back" }, { id: "d3", piece_id: "p3", org: "acme", repo: "acme/web", env: "staging", at: "2026-11-02T12:00:00Z", status: "held" }],
+  read_at: { runs: NOW, prs: NOW }, late: [], removed_runs: 0 };
+const addr = (id: string) => `/v1/montrics/rows?measure=${id}`;
+const fig = (id: string, s = {}, p = P, f: any = facts) => C.figure(id, f, s, p, addr);
+const rows = (id: string, s = {}, p = P, f: any = facts) => C.rowsOf(id, f, s, p);
+
+leg("M1 19 pieces and 25 tries went in", facts.pieces.length === 19 && facts.pieces.reduce((n: number, p: any) => n + p.tries.length, 0) === 25, [facts.pieces.length]);
+leg("M2 delivered is 6 pieces, merged in the period", fig("delivered").n === 6 && fig("delivered").text === "6", fig("delivered"));
+leg("M3 sessions are 25, one per try", fig("sessions").n === 25, fig("sessions").n);
+leg("M4 spent is 35.65 and 3 are unpriced", fig("spent").value === 35.65 && fig("spent").text === "$35.65" && fig("unpriced").n === 3 && /3 without a full price/.test(fig("spent").note), [fig("spent"), fig("unpriced").n]);
+leg("M5 every figure's n equals its rows, for all 19 measures", IDS.every((id) => fig(id).n === rows(id).length), IDS.filter((id) => fig(id).n !== rows(id).length));
+leg("M6 still standing is 3 of 4, 1 taken back, 2 too early", fig("standing_known").text === "3 of 4" && fig("taken_back").n === 1 && fig("too_early").n === 2, [fig("standing_known").text, fig("taken_back").n, fig("too_early").n]);
+leg("M7 time to delivered: median 8 hours, slowest tenth over 2.1 days", fig("time_to_delivered").text === "8 hours" && /slowest tenth over 2.1 days/.test(fig("time_to_delivered").note), fig("time_to_delivered"));
+leg("M8 waiting is 2 and the oldest has waited 2 days", fig("waiting").n === 2 && fig("waiting").note === "oldest 2 days", fig("waiting"));
+leg("M9 not delivered is 6, none without a cause, a stop is a person's", fig("not_delivered").n === 6 && rows("not_delivered").every((r: any) => r.result.length > 0) && rows("not_delivered").some((r: any) => r.result === "A person stopped it"), rows("not_delivered").map((r: any) => r.result));
+const five = { ...facts, pieces: [["done", "VERIFIED", null, null], ["failed", "FAILED", null, null], ["not_now", "FAILED", null, { since: "2026-12-20T09:00:00Z", why: "Not now." }], ["held", "FAILED", { on: "held", since: "2026-12-20T09:00:00Z", why: "Held." }, null], ["unknown", "VERIFIED", { on: "unknown", since: "2026-12-20T10:00:00Z", why: "Cannot tell." }, null]]
+  .map(([id, label, waiting, later]: any) => ({ ...pieces[9], id, waiting, later, tries: [{ ...pieces[9].tries[0], run_id: id, label, ended_at: "2026-12-20T09:00:00Z" }] })) };
+const in5 = (id: string): string => rows(id, {}, P, five).map((r: any) => r.id).join(",");
+leg("M9b the five endings: each is counted where it belongs, a held one never as not delivered", in5("finished_no_pr") === "done" && in5("not_delivered") === "failed" && in5("not_now") === "not_now" && in5("waiting") === "held,unknown", ["finished_no_pr", "not_delivered", "not_now", "waiting"].map(in5));
+leg("M10 finished with no pull request 2, running 1, lost 1", fig("finished_no_pr").n === 2 && fig("running").n === 1 && fig("lost").n === 1, [fig("finished_no_pr").n, fig("running").n, fig("lost").n]);
+leg("M11 deploys 3, taken back 1, held 1", fig("deploys").n === 3 && fig("rollbacks").n === 1 && fig("deploys_held").n === 1, [fig("deploys").n, fig("rollbacks").n, fig("deploys_held").n]);
+const byRepo = C.split(facts, {}, P, "repo", addr);
+leg("M12 two spellings of one repository are one row", byRepo.filter((r: any) => r.key.toLowerCase() === "acme/api").length === 1 && byRepo.every((r: any) => r.key === r.key.toLowerCase()) && byRepo.find((r: any) => r.key === "acme/api").delivered.n === 2, byRepo.map((r: any) => r.key));
+leg("M13 the split rows add up to the whole", byRepo.reduce((n: number, r: any) => n + r.delivered.n, 0) === 6 && Math.round(byRepo.reduce((n: number, r: any) => n + (r.spent.value ?? 0), 0) * 100) / 100 === 35.65, byRepo.map((r: any) => [r.key, r.delivered.n, r.spent.value]));
+leg("M14 a piece tried three times is one piece and three sessions", rows("sessions").filter((r: any) => r.piece_id === "p16").length === 3 && rows("not_delivered").filter((r: any) => r.piece_id === "p16").length === 1, null);
+leg("M15 the end of the period is exclusive", C.rowsOf("delivered", facts, {}, { from: P.from, to: "2026-10-05T10:00:00.000Z" }).length === 0 && C.rowsOf("delivered", facts, {}, { from: "2026-10-05T10:00:00.000Z", to: P.to }).length === 6, null);
+leg("M16 cost per delivered piece is 5.94, and says so when nothing was delivered", C.costPerDelivered(facts, {}, P) === "$5.94" && C.costPerDelivered(facts, {}, { from: "2026-09-24T00:00:00Z", to: "2026-10-01T00:00:00Z" }) === "Nothing delivered", [C.costPerDelivered(facts, {}, P)]);
+leg("M17 a change is a count, a percent only from 20 and 20", C.changeText(4, 2, 30) === "2 more than the 30 days before" && C.changeText(25, 20, 30) === "5 more than the 30 days before (25%)" && C.changeText(30, 19, 7) === "11 more than the 7 days before" && C.changeText(4, 0, 30) === "none in the 30 days before" && C.changeText(0, 0, 1) === "none in the 1 day before either", null);
+leg("M17b the last 30 days are whole UTC days with today in them", JSON.stringify(T.lastDays(30, Date.parse("2026-12-22T12:00:00Z"))) === JSON.stringify({ from: "2026-11-23T00:00:00.000Z", to: "2026-12-23T00:00:00.000Z" }), T.lastDays(30, Date.parse("2026-12-22T12:00:00Z")));
+leg("M18 the one sentence is built from the six figures", /^Loki delivered 6 pieces of work in the last 90 days, /.test(C.sentence(facts, {}, P)) && /2 wait on people; the oldest has waited 2 days/.test(C.sentence(facts, {}, P)), C.sentence(facts, {}, P));
+const empty = { now: NOW, pieces: [], deploys: [], read_at: { runs: NOW, prs: null }, late: [], removed_runs: 0 };
+const emptyFigs = SIX.concat(IDS).map((id: string) => fig(id, {}, P, empty));
+leg("M19 an empty store gives sentences, not zeros", emptyFigs.every((g: any) => g.text !== "0" && g.text.length > 4 && g.value === null) && /nothing/i.test(C.sentence(empty, {}, P)), emptyFigs.map((g: any) => g.text));
+const wk = C.weeks(facts, {}, 13);
+leg("M20 thirteen Monday weeks, the newest marked so far", wk.length === 13 && wk.every((w: any) => new Date(w.from).getUTCDay() === 1) && wk[12].so_far === true && wk[11].so_far === false && wk[12].from === "2026-12-21T00:00:00.000Z", [wk[12]]);
+leg("M21 the CSV has the contract's header and one line per figure", C.csvOf(SIX.map((id: string) => fig(id)), P).split("\n")[0] === "measure,name,value,text,from,to,definition" && C.csvOf(SIX.map((id: string) => fig(id)), P).trim().split("\n").length === 7, null);
+leg("M22 a scope narrows the figures and the rows alike", fig("sessions", { repo: "ACME/API" }).n === rows("sessions", { repo: "acme/api" }).length && fig("sessions", { repo: "acme/api" }).n < 25 && fig("delivered", { model: "large model" }).n === rows("delivered", { model: "large model" }).length, null);
+leg("M23 the other scopes keep n equal to the rows", ["org", "team", "model", "person"].every((k) => IDS.every((id) => fig(id, { [k]: k === "team" ? "web" : k === "org" ? "acme" : k === "model" ? "large model" : "ana" }).n === rows(id, { [k]: k === "team" ? "web" : k === "org" ? "acme" : k === "model" ? "large model" : "ana" }).length)), null);
+const two = { ...facts, pieces: [{ ...pieces[9], id: "again", waiting: null, tries: [{ ...pieces[9].tries[0], run_id: "a1", model: "small", label: "FAILED", ended_at: "2026-12-20T09:00:00Z" }, { ...pieces[9].tries[0], run_id: "a2", n: 2, model: "medium", label: "UNKNOWN", state: "running", ended_at: null, last_heard_at: NOW }] }] };
+const byModel = C.split(two, {}, P, "model", addr), inModel = (id: string, model: string): number => fig(id, { model }, P, two).n;
+leg("M23b work that failed on one model and runs on another is not delivered by neither", byModel.length === 2 && byModel.every((r: any) => r.not_delivered.n === 0) && inModel("running", "medium") === 1 && inModel("running", "small") === 0 && inModel("sessions", "small") === 1 && /newest try/.test(C.splitNote("model")) && fig("not_delivered", {}, P, two).n === 0, byModel.map((r: any) => [r.key, r.not_delivered.n]));
+leg("M24 the stay period is imported, not copied", !/STAY_DAYS\s*=\s*14/.test(readFileSync(join(root, "loki-ts/src/measures/defs.ts"), "utf8")) && /from "\.\.\/metrics\/scorecard\.ts"/.test(readFileSync(join(root, "loki-ts/src/measures/defs.ts"), "utf8")), null);
+leg("M25 a try whose record was edited leaves its money out and is named", (() => { const f2 = structuredClone(facts); f2.pieces[0].tries[0].label = "TAMPERED"; const g = fig("spent", {}, P, f2); return g.value === 34.15 && /edited/.test(g.note); })(), null);
+const throwaway = join(process.env["TMPDIR"] ?? "/tmp", `loki-measures-${process.pid}`);
+const local = (await import("node:fs")).mkdirSync(throwaway, { recursive: true }) && localFacts(throwaway, at(NOW));
+leg("M26 a machine with no runs and no Hub gives sentences", local.pieces.length === 0 && C.figure("delivered", local, {}, P, addr).text === "Nothing recorded yet", local);
+(await import("node:fs")).rmSync(throwaway, { recursive: true, force: true });
+const same = readFileSync(join(root, "docs/montrics.md"), "utf8") === docText();
+leg("M27 docs/montrics.md is exactly what MEASURES prints", same, "regenerate: bun tests/min/fixtures/measures.ts <root> doc > docs/montrics.md");

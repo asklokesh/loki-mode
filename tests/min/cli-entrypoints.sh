@@ -232,7 +232,7 @@ for c in $CORE; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "loki $c --help exits 0" || bad "loki $c --help exited $rc"
 done
-for c in quick plan proof resume steer review trigger merge workspace magic test cost provider backlog; do
+for c in quick plan proof resume steer review trigger merge workspace magic cost provider backlog; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "hidden loki $c --help still runs" || bad "hidden loki $c --help exited $rc"
 done
@@ -374,7 +374,7 @@ db_hint="$(grep -cE 'Start it with: loki dashboard|Unset it and run: loki dashbo
 py_launch="$(grep -nF -e '-m dashboard.server' -e 'dashboard.server:app' -e 'ensure_dashboard_venv' "$ROOT/autonomy/loki" "$ROOT/bin/loki" 2>/dev/null | head -3)"
 py_left="$(cd "$ROOT" && ls dashboard/server.py dashboard/requirements.txt dashboard/Dockerfile collab 2>/dev/null | head -3)"
 [ -z "$py_launch" ] && [ -z "$py_left" ] && ok "no CLI path launches dashboard.server, and server.py, requirements.txt, the dashboard Dockerfile and collab/ are deleted" || bad "classic server still launched or shipped: $py_launch $py_left"
-(cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "."); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import dashboard.registry, dashboard.api_releases, dashboard.migration_engine, dashboard.prompt_optimizer, dashboard.rigour_integration, dashboard.audit' 2>"$T/pylib.err") && ok "the dashboard/ library modules the CLI imports load with no web framework installed" || bad "dashboard library import: $(head -c 300 "$T/pylib.err")"
+(cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "."); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import dashboard.registry, dashboard.api_releases, dashboard.migration_engine, dashboard.rigour_integration, dashboard.audit' 2>"$T/pylib.err") && ok "the dashboard/ library modules the CLI imports load with no web framework installed" || bad "dashboard library import: $(head -c 300 "$T/pylib.err")"
 for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0" "api start --tls-key k.pem" "serve --host 10.0.0.1"; do
     # shellcheck disable=SC2086
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?

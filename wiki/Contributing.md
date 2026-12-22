@@ -49,7 +49,6 @@ loki-mode/
   providers/             # Provider support (Claude, opencode)
   skills/                # On-demand skill modules
   references/            # Detailed documentation
-  memory/                # Memory system (Python)
   dashboard/             # Dashboard backend (FastAPI)
   packages/control-plane/ # Control Plane (browser UI)
   events/                # Event bus (Python, TypeScript, Bash)

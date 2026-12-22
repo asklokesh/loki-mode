@@ -1,0 +1,40 @@
+// The same facts for a machine with no Hub: this checkout's own run logs, read through the Hub's own projection (projectRun), grouped and
+// judged by the rules of its Work list (groupOf, waitingOf, hiddenRun), so a local number and the Hub's agree for the same runs. Pull requests are not read here (pr.state is
+// null), and what the queue holds, what a person marked as seen, goals, organisations, teams and deploys are the Hub's.
+import { join } from "node:path";
+import { readEvents } from "../engine10/events.ts";
+import { repoRuns } from "../util/repo_record.ts";
+import { projectRun, titleOf } from "../../../packages/control-plane/src/server/runs.ts";
+import { effectiveVerdict } from "../../../packages/control-plane/src/server/integrity.ts";
+import { groupOf, hiddenRun, waitingOf } from "../../../packages/control-plane/src/server/routes/work.ts";
+import { currentLabel } from "../engine10/types.ts";
+import { causeOf } from "./compute.ts";
+import type { Facts, Piece, Try } from "./types.ts";
+
+export function localFacts(repoDir: string, now: number = Date.now()): Facts {
+  const groups = new Map<string, Piece>(), commands = new Set<string>();
+  const runs = repoRuns(repoDir).map((r) => ({ r, evs: readEvents(join(r.dir, "events.jsonl")) })).filter((x) => x.evs.length > 0);
+  const rows = runs.map(({ r, evs }) => ({ evs, row: projectRun(evs, "local", r.id) })).sort((a, b) => (a.row.startedAt ?? "").localeCompare(b.row.startedAt ?? "") || a.row.runId.localeCompare(b.row.runId));
+  for (const { evs, row } of rows) {
+    const id = groupOf(row as Parameters<typeof groupOf>[0]), last = evs[evs.length - 1], ended = row.endedAt !== null;
+    const label = effectiveVerdict({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1 }) ?? (ended ? "UNKNOWN" : "running");
+    const title = titleOf(evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data);
+    const paused = !ended && /pause/.test(last?.type ?? "");
+    const piece = groups.get(id) ?? { id, title: "", org: null, teams: [], repo: row.originRepo, asked_at: row.startedAt, goal_id: null, tries: [], pr: null, waiting: null };
+    if (row.prUrl) piece.pr = { url: row.prUrl, state: null, merged_at: null, reverted: null, stayed: null, checked_at: null };
+    const outcome = evs.findLast((e) => e.type === "outcome")?.data ?? null, said = ended ? causeOf(outcome, currentLabel(label)) : null;
+    const t: Try = { source_id: "local", run_id: row.runId, n: piece.tries.length + 1, started_at: row.startedAt, ended_at: row.endedAt, last_heard_at: row.lastEventAt, state: ended ? "ended" : paused ? "paused" : "running", label: currentLabel(label),
+      model: row.model, person: row.startedBy ?? row.actor, usd: row.costUsd, partial_usd: row.partialUsd, agent_sessions: row.totalSessions, trace_id: row.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null };
+    piece.tries.push(t);
+    piece.title = title ?? row.issueRef ?? row.runId;
+    piece.goal_id = row.goalId ?? piece.goal_id;
+    const waits = ended ? waitingOf({ verdict: label, pr: null, hasPr: piece.pr !== null, outcome }).waiting : paused ? { on: "paused" as const, why: "The watch paused the run" } : null;
+    piece.waiting = waits ? { on: waits.on, since: row.endedAt ?? row.lastEventAt, why: waits.why } : null;
+    groups.set(id, piece);
+    if (hiddenRun(row, title, evs.some((e) => e.type === "receipt.sealed"))) commands.add(id);
+  }
+  // a Loki command line that was recorded as a task is not work, unless the piece has other tries
+  for (const id of commands) if (groups.get(id)!.tries.length === 1) groups.delete(id);
+  const iso = new Date(now).toISOString();
+  return { now: iso, pieces: [...groups.values()], deploys: [], read_at: { runs: iso, prs: null }, late: [], removed_runs: 0 };
+}

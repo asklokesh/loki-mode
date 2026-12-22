@@ -1164,10 +1164,25 @@ export function imageAgentCheck(env: NodeJS.ProcessEnv = process.env): { ok: boo
   return key ? { ok: true, detail: `${provider} runs in Loki's sandbox image, with the key in ${key}` } : { ok: false, detail: `No API key for ${provider}. Fix: export ${PROTOCOL_KEYS[provider][0]}` };
 }
 
+/** The one check "Numbers agree": this machine's runs against the Hub's (loki-ts/src/drift/check.ts). Null when no Hub is set or reachable, so a person with no Hub sees no row. A difference is a warning, never a failure. */
+export const NUMBERS_CAP_MS = 8000;
+export async function numbersCheck(env: NodeJS.ProcessEnv = process.env, repoDir: string = process.cwd()): Promise<{ status: Status; say: string; report: import("../drift/check.ts").DriftReport } | null> {
+  try {
+    const d = await import("../drift/check.ts");
+    const hub = await d.hubOf(env);
+    if (!hub) return null;
+    const report = await Promise.race([d.checkLocal(repoDir, hub, { env, kit: await d.loadKit() }), new Promise<null>((r) => setTimeout(() => r(null), NUMBERS_CAP_MS).unref())]);
+    if (!report) return { status: "warn", say: "Not checked in time", report: { checked_at: new Date().toISOString(), compared: 0, not_compared: 1, differences: [], say: "Not checked in time" } };
+    return { status: report.differences.length === 0 ? "pass" : "warn", say: report.say, report };
+  } catch { return null; }
+}
+
 export async function buildDoctorJson(): Promise<DoctorJson> {
   const rows = await runAllToolChecks();
   // Strip the displayName field for JSON output -- bash JSON has bare names.
   const checks: ToolCheck[] = rows.map(({ displayName: _displayName, ...rest }) => rest);
+  const numbers = await numbersCheck();
+  if (numbers) checks.push({ name: "Numbers agree", command: "numbers", found: true, version: numbers.say, required: "optional", min_version: null, status: numbers.status, path: null });
   const disk = checkDisk();
   const [sentrux, memory, requirements] = await Promise.all([
     jsonProbeImpl.sentrux(),
@@ -1550,10 +1565,11 @@ export function bump(t: Tally, s: Status): void {
 
 function printHelp(): void {
   process.stdout.write(`${BOLD}loki doctor${NC} - Check system prerequisites\n\n`);
-  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]]\n\n`);
+  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]]\n\n`);
   process.stdout.write(`Options:\n`);
   process.stdout.write(`  --json    Output machine-readable JSON (includes requirements grouped by execution path)\n`);
   process.stdout.write(`  --quiet   Text mode: print only FAIL and WARN rows plus the Summary footer (also -q); exit code and --json unchanged\n`);
+  process.stdout.write(`  --numbers Compare this machine's runs with the Hub's and list every difference (both values, both places, how to mend it)\n`);
   process.stdout.write(`  --requirements  Print requirements per execution path (required or optional, present or missing, one-line fix)\n`);
   process.stdout.write(`  --fetch-agent  Download the Claude Agent SDK and its platform binary now (about 400 MB, once; the API-key path otherwise does it on first use)\n`);
   process.stdout.write(`  --fix     Apply safe fixes (dirs, config defaults); on a TTY offer the claude install and login (y/N); print commands for the rest\n`);
@@ -1859,7 +1875,8 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       bump(tally, "warn");
     }
   }
-  on(!!process.env["LOKI_OTEL_ENDPOINT"], `OTEL endpoint: ${process.env["LOKI_OTEL_ENDPOINT"]}`);
+  const traces = await (await import("../trace/send.ts")).doctorTraceLine(join(process.cwd(), ".loki")); // sends what earlier runs kept, then says so
+  on(traces.on, traces.text);
   // Receipt signing: Ed25519, auto-generated on first run. Byte-mirrors the
   // bash-route lines in cmd_doctor. WARN only, and only when something needs
   // the user's attention.
@@ -1919,6 +1936,11 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       `  ${badge("pass")}  Disk space: ${diskTextGb}GB available\n`,
     );
     bump(tally, "pass");
+  }
+  const numbers = await numbersCheck();
+  if (numbers) {
+    process.stdout.write(`  ${badge(numbers.status)}  Numbers agree: ${numbers.say}${numbers.status === "warn" ? " (loki doctor --numbers lists them)" : ""}\n`);
+    bump(tally, numbers.status);
   }
   for (const id of findOrphanRuns(process.cwd()).slice(0, 5)) {
     process.stdout.write(`  ${badge("warn")}  Orphan run ${id}: owner process died before run.completed (resume: loki start --resume ${id}, or undo: loki undo ${id})\n`);
@@ -2254,8 +2276,11 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
   let repo = false;
   let reqs = false;
   let quiet = false;
+  let numbersFlag = false;
   for (const arg of argv) {
-    if (arg === "--repo") {
+    if (arg === "--numbers") {
+      numbersFlag = true;
+    } else if (arg === "--repo") {
       repo = true;
     } else if (arg === "--round-trip") {
       roundTrip = true;
@@ -2281,11 +2306,17 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
       return 0;
     } else {
       process.stderr.write(`${RED}Unknown option: ${arg}${NC}\n`);
-      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]]\n`);
+      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--numbers] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]]\n`);
       return 1;
     }
   }
 
+  if (numbersFlag) {
+    const n = await numbersCheck();
+    if (!n) { process.stdout.write("No Hub is set or reachable, so there is nothing to compare this machine's runs with.\n"); return 0; }
+    process.stdout.write(json ? JSON.stringify(n.report, null, 2) + "\n" : (await import("../drift/check.ts")).renderReport(n.report) + "\n");
+    return 0;
+  }
   if (repo) { // REPOMEM: print .loki/state/repo-profile.json; an absent profile (or --fix) builds/refreshes it via ensureProfile, which reuses a fresh one and never throws
     const { loadProfile, ensureProfile, renderProfile, repoReadiness } = await import("../runner/repo_profile.ts");
     let p = loadProfile(process.cwd());

@@ -3,14 +3,14 @@
 import type { IconId } from "../components/Icon";
 import type { Route } from "./router";
 
-export type MenuId = "needs" | "work" | "repos" | "deploys" | "results" | "settings";
+export type MenuId = "needs" | "work" | "repos" | "deploys" | "montrics" | "settings";
 
 export const MENU: readonly { id: MenuId; label: string; href: string; icon: IconId }[] = [
   { id: "needs", label: "Needs you", href: "#needs", icon: "inbox" },
   { id: "work", label: "Work", href: "#work", icon: "all" },
   { id: "repos", label: "Repositories", href: "#repos", icon: "repo" },
   { id: "deploys", label: "Deploys", href: "#deploys", icon: "arrow" },
-  { id: "results", label: "Results", href: "#results", icon: "chart" },
+  { id: "montrics", label: "Montrics", href: "#montrics", icon: "chart" },
   { id: "settings", label: "Settings", href: "#settings", icon: "gear" },
 ];
 
@@ -21,7 +21,7 @@ export const menuOf = (r: Route): MenuId => {
     case "needs": return "needs";
     case "repos": case "repo": case "checks": case "knowledge": case "moves": return "repos";
     case "deploys": return "deploys";
-    case "results": return "results";
+    case "montrics": return "montrics";
     case "settings": case "runners": return "settings";
     case "goals": return "work";
     default: return r.view === "needs" ? "needs" : "work";

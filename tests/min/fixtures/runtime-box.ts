@@ -187,6 +187,8 @@ try {
   say(["loki.install=aaaaaaaaaaaa", "loki.org=local", "loki.attempt=0", "loki.role=box"].every((l) => extra.includes(l)) && extra.some((x: string) => x.startsWith("loki.end=")) && !extra.some((x: string) => x.startsWith("loki.run=")), "extraLabelArgs: install, org, attempt, role, end; the run label stays runLabel's");
   const ra = containerRunArgv({ image: "img", name: "loki-session-x", cwd: work, uid: 1, gid: 1, hardening: [], mounts: [], env: {} }).argv;
   say(ra.includes("loki.install=aaaaaaaaaaaa") && ra.includes("loki.role=box") && ra.includes("loki.session=1") && ra.some((x: string) => x.startsWith("loki.run=")), "containerRunArgv carries the labels and keeps the run label");
+  const tp = `00-${"a".repeat(32)}-${"b".repeat(16)}-01`, traced = containerRunArgv({ image: "img", name: "n", cwd: work, uid: 1, gid: 1, hardening: [], mounts: [], env: { LOKI_TRACE_ID: "a".repeat(32), LOKI_TRACEPARENT: tp, TRACEPARENT: tp } });
+  say(["LOKI_TRACE_ID", "LOKI_TRACEPARENT", "TRACEPARENT"].every((k) => traced.names.includes(k)) && traced.clientEnv["TRACEPARENT"] === tp, "a session in a box gets the run's trace id under all three names");
   say(tag.length === 10, "labelArgs gives five label pairs");
   say(containerAsked({ LOKI_BOX_DRIVER: "container" }) === true && containerAsked({}) === false && containerAsked({ LOKI_BOX_DRIVER: "kubernetes" }) === false, "containerAsked is true for LOKI_BOX_DRIVER=container, and unset decides as before");
   if (boxDriverName) {

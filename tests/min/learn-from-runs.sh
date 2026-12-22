@@ -22,6 +22,7 @@
 #              lines are consumed (another run's stay, stale ones go), LOKI_RUN_LESSONS=0 and a cancel still consume
 #              them, nothing is written with recording off, and the file is size-capped.
 #   list:      `loki memory lessons` shows the category and sub-lessons.
+#   store:     the store subcommands of `loki memory` run in TypeScript on the files on disk; the removed ones exit 2; with no engine they say so.
 # Reuse past runs (same store, util/pr_lessons.ts knownVerdict, replayKnownVerdict, workedExampleFor):
 #   replay:    receipt.json carries loki_version; an identical rerun of a SPEC_CONFLICT task exits 4 in under 10s with
 #              0 sessions and no new run, prints the prior run id, its reason, `loki answer` and --fresh, and records a
@@ -764,5 +765,29 @@ EOF
 mkdir -p "$T/again"; r="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" T_AGAIN="$T/again" bun "$T/again.ts" 2>&1 | tail -1)"
 want='{"r0":"asked=0 fixes=0 unjudged=0 reads=-","rx":"asked=1 fixes=0 unjudged=1 reads=true","r1":"asked=1 fixes=0 unjudged=0 reads=true","r2":"asked=0 fixes=0 unjudged=0 reads=-","left":"open=0 held=11","r4":"asked=0 fixes=0 unjudged=0 reads=-","r5":"asked=1 fixes=0 unjudged=0 reads=true","r3":"asked=1 fixes=1 unjudged=0 reads=true"}'
 [ "$r" = "$want" ] && ok "review thread opened again: a reply that asks for nothing starts no run and is remembered, also after the person pushes, one that asks runs, a failed judgment waits" || bad "review thread opened again gave: $r"
+
+# store: `loki memory` reads and writes the store files with no Python (a store subcommand each, the rebuilt index, the removed names, no bun).
+MS="$T/memstore"; mkdir -p "$MS/home" "$MS/repo"
+ms() { (cd "$MS/repo" && HOME="$MS/home" LOKI_NO_COMPLETIONS=1 LOKI_TELEMETRY_DISABLED=true bash "$ROOT/bin/loki" memory "$@" 2>&1); }
+printf '{"goal":"add a due date filter","outcome":"success","files_modified":["a.ts"]}' | ms ingest --from-stdin > "$T/ms.ingest"
+ep="$(basename "$(sed -n 's/^Stored //p' "$T/ms.ingest")" .json)"; ep="${ep#task-}"
+rm -f "$MS/repo/.loki/memory/index.json"
+has "store: index rebuild counts the stored episode" "$(ms index rebuild)" "Index rebuilt: 1 memories indexed"
+has "store: episode <id> prints it" "$(ms episode "$ep")" "add a due date filter"
+has "store: retrieve finds it by its words" "$(ms retrieve "due date filter" --top 1)" "$ep"
+printf '{"goal":"not kept"}' | (cd "$MS/repo" && HOME="$MS/home" LOKI_MEMORY_CAPTURE_DISABLED=true bash "$ROOT/bin/loki" memory ingest --from-stdin) >/dev/null 2>&1
+grep -rq "not kept" "$MS/repo/.loki" && bad "store: ingest wrote with capture switched off" || ok "store: ingest writes nothing with capture switched off"
+mkdir -p "$MS/home/.loki/learnings"; printf '{"description":"Use X"}\n{"description":"use x "}\n' > "$MS/home/.loki/learnings/patterns.jsonl"
+has "store: dedupe folds the same learning" "$(ms dedupe)" "patterns: kept 1, removed 1 duplicates"
+out="$(cd "$MS/repo" && env -u CI -u LOKI_AUTO_CONFIRM HOME="$MS/home" bash "$ROOT/bin/loki" memory clear 2>&1)"; rc=$?
+[ "$rc" = 1 ] && grep -q "Use X" "$MS/home/.loki/learnings/patterns.jsonl" && ok "store: clear with no type deletes nothing without LOKI_AUTO_CONFIRM" || bad "store: clear gave $rc: $out"
+for s in economics vectors namespace replay enable-hook disable-hook; do
+    out="$(ms "$s")"; rc=$?
+    [ "$rc" = 2 ] && grep -q "'loki memory $s' was removed" <<< "$out" && ok "store: memory $s exits 2 and says what to use" || bad "store: memory $s gave $rc: $out"
+done
+for c in memory rollback crash trust; do
+    out="$(cd "$MS/repo" && env -i HOME="$MS/home" PATH=/usr/bin:/bin LOKI_TELEMETRY_DISABLED=true LOKI_TS_ENTRY="$T/none.js" bash "$ROOT/autonomy/loki" "$c" list </dev/null 2>&1)"; rc=$?
+    [ "$rc" = 1 ] && grep -q "loki $c: needs the Bun engine" <<< "$out" && ok "store: with no engine loki $c says so and exits 1" || bad "store: no engine, loki $c gave $rc: $out"
+done
 
 finish

@@ -370,7 +370,7 @@ need |= {"autonomy/trigger-server.py", "autonomy/lib/workspace.py"}
 missing = sorted(p for p in need if f"`{p}`" not in doc and f"`{p}` (" not in doc)
 rows = [l for l in doc.splitlines() if l.startswith("| `")]
 bad_fate = [l[:60] for l in rows if not re.search(r"\| (ported|deleted|kept|index and search ported|decided by)", l)]
-named = all(re.search(r"`autonomy/(trigger-server\.py|lib/workspace\.py)` \(named\) \| (3,631|1,029) \|", doc) for _ in [0]) and "3,631" in doc and "1,029" in doc
+named = all(re.search(r"`autonomy/(trigger-server\.py|lib/workspace\.py)` \(named\) \| (3,660|1,029) \|", doc) for _ in [0]) and "3,660" in doc and "1,029" in doc
 print(len(missing), ",".join(missing)[:300], len(bad_fate), named)
 FATEPY
 )"

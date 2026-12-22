@@ -1528,6 +1528,8 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   const [sub, ...rest] = args;
   if (!sub || sub === "--help" || sub === "-h" || sub === "help") { process.stdout.write(HELP); return 0; }
   if (sub === "open" && (rest.includes("--help") || rest.includes("-h"))) { process.stdout.write(OPEN_USAGE); return 0; }
+  // asking for help never starts a server, opens the store or stops anything
+  if (["serve", "stop", "status", "prune", "copy", "backfill"].includes(sub) && (rest.includes("--help") || rest.includes("-h"))) { process.stdout.write(HELP); return 0; }
   // tenancy edits only the store file and starts nothing, so it runs with LOKI_CONTROL=0 too (an operator can prepare a store offline)
   if (sub === "tenancy") return tenancy(rest, env);
   // an export reads the store and starts nothing, so it runs with the Hub off too
