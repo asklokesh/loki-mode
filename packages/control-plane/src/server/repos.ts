@@ -40,6 +40,15 @@ export function repoPathsByName(db: Db, name: string): string[] {
   const byOrigin = new Set(db.selectDistinct({ s: runs.sourceId, r: runs.originRepo }).from(runs).all().filter((x) => x.r !== null && x.r.split("/").pop() === name).map((x) => x.s));
   return [...new Set(rows.filter((r) => r.name === name || byOrigin.has(r.sourceId)).map((r) => r.realpath))].filter((d) => { try { return statSync(d).isDirectory(); } catch { return false; } });
 }
+/** Records a folder as a repository of this Hub (local_repos), so GET /v1/repos, GET /v1/workspace and a start know it at once. addRepo uses it too. */
+export function rememberRepo(db: Db, dir: string): { source_id: string; name: string; folder: string } | null {
+  const real = realDir(dir);
+  if (!real) return null;
+  const sourceId = shipSourceId(real), name = basename(real);
+  db.insert(localRepos).values({ sourceId, realpath: real, name, discoveredAt: new Date().toISOString() })
+    .onConflictDoUpdate({ target: localRepos.sourceId, set: { realpath: real, name } }).run();
+  return { source_id: sourceId, name, folder: real };
+}
 /** POST /v1/repos/add: gh repo clone owner/name into <apps folder>/<name>, then record the folder so GET /v1/repos lists it and a start can use it. */
 export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: true; repo: string; folder: string } | { ok: false; status: 400 | 409; error: string }> {
   const r = repo.trim(), parts = r.split("/"), name = parts[1] ?? "";
@@ -54,8 +63,7 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
   if (out.code !== 0) return { ok: false, status: 409, error: ghTrouble(out.stderr, out.code, "this repository") };
   const real = realDir(dest);
   if (!real) return { ok: false, status: 409, error: "gh finished, but the folder is not there. Press Add again." };
-  db.insert(localRepos).values({ sourceId: shipSourceId(real), realpath: real, name: basename(real), discoveredAt: new Date().toISOString() })
-    .onConflictDoUpdate({ target: localRepos.sourceId, set: { realpath: real, name: basename(real) } }).run();
+  rememberRepo(db, real);
   return { ok: true, repo: r, folder: real };
 }
 /** Display names only, sorted and de-duplicated. */

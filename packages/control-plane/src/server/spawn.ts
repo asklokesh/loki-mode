@@ -1,6 +1,6 @@
 // Start-a-run planning and spawning for the UI (CPE-07). A run is started by spawning the same `loki start` path an operator would type (argv array, no shell).
 import { initEmptyRepo } from "../../../../loki-ts/src/util/first_run_repo.ts";
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -78,11 +78,26 @@ export const appsDir = (env: NodeJS.ProcessEnv = process.env): string => resolve
 /** Folders this Hub made for a new app (a preview or a start) that may be used again while nothing but .git is in them. */
 const MADE_APPS = new Set<string>();
 const onlyGit = (dir: string): boolean => { try { return readdirSync(dir).every((n) => n === ".git"); } catch { return false; } };
+/** Free to use again: nothing but .git, and made by this Hub or (after a restart) with no commit beyond the first. */
+const freeApp = (dir: string): boolean => {
+  if (!onlyGit(dir)) return false;
+  if (MADE_APPS.has(dir)) return true;
+  try { return Number(execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: dir, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim()) <= 1; } catch { return false; }
+};
+/** Removes a folder this Hub made for a preview when nothing but .git is in it. True when it is gone or was never made by this Hub. */
+export function dropUnusedApp(cwd: string): boolean {
+  if (!existsSync(cwd)) return true;
+  if (!MADE_APPS.has(cwd) || dirname(cwd) !== appsDir()) return true;
+  if (!onlyGit(cwd)) return false;
+  try { rmSync(cwd, { recursive: true }); } catch { return false; }
+  MADE_APPS.delete(cwd);
+  return true;
+}
 export const APP_EXISTS = "A folder with this name is already there. Pick another name.";
 /** Makes the folder of a new app and starts git in it as a first run in an empty folder does (branch main, a first commit, an identity when git has none): a run is refused where nothing is
  *  committed. A folder this Hub made and nobody used yet is used again. */
 export async function makeAppFolder(cwd: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (existsSync(cwd)) return MADE_APPS.has(cwd) && onlyGit(cwd) ? { ok: true } : { ok: false, error: APP_EXISTS };
+  if (existsSync(cwd)) return freeApp(cwd) ? { ok: true } : { ok: false, error: APP_EXISTS };
   try { mkdirSync(dirname(cwd), { recursive: true }); mkdirSync(cwd); } catch (e) { return { ok: false, error: (e as NodeJS.ErrnoException).code === "EEXIST" ? APP_EXISTS : "Loki could not make the folder for the new app. Check that its parent folder can be written, then press Start again." }; }
   MADE_APPS.add(cwd);
   const r = await initEmptyRepo(cwd, { ...process.env, LOKI_AUTO_GIT_INIT: undefined, LOKI_FIRST_RUN_FILES: undefined });
@@ -117,7 +132,7 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
     if (issue) return { ok: false, error: "An issue belongs to its repository. Pick that repository, or write the idea in words to start a new app." };
     if (b.workspace !== undefined && b.workspace !== "") return { ok: false, error: "A workspace run cannot start a new app. Pick the workspace's repository, or clear the workspace." };
     cwd = join(appsDir(env), newApp);
-    if (existsSync(cwd) && !(MADE_APPS.has(cwd) && onlyGit(cwd))) return { ok: false, status: 409, error: APP_EXISTS };
+    if (existsSync(cwd) && !freeApp(cwd)) return { ok: false, status: 409, error: APP_EXISTS };
   } else if (b.repo !== undefined && b.repo !== "") {
     if (typeof b.repo !== "string" || b.repo.includes("\0")) return { ok: false, error: "repo must be a path string" };
     // GET /v1/repos exposes display names only, so a repo may be given as a known path or as the unique display name of a known project.

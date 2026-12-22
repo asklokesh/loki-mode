@@ -94,7 +94,7 @@ case "$ar" in [1-9]*" "[1-9]*" 0") ok "no remote: the run recorded its acceptanc
 grep -Eq "$QUESTION_RE" <<< "$OUT" && bad "headless asked a question" || ok "headless: zero questions"
 br="$(git -C "$REPO" branch --list 'loki/*' | tr -d ' *')"
 [ -n "$br" ] && ok "no remote: the result is on a local branch ($br)" || bad "no remote: no local loki/ branch"
-has "no remote: the Next row names that branch and the one merge command" "$OUT" "Next:       Look at the change on $br, then merge it: git merge $br"
+has "no remote: the Next row names that branch and the one merge command" "$OUT" "Next:       Look at the change, then merge it: git merge $br"
 git -C "$REPO" show "$br:calc.ts" 2>/dev/null | grep -q 'export function multiply' && ok "no remote: the change is on that branch" || bad "no remote: $br has no multiply() in calc.ts"
 [ "$(git -C "$REPO" branch --show-current)" = main ] && ok "no remote: the checkout is back on main" || bad "no remote: the checkout is on '$(git -C "$REPO" branch --show-current)', not main"
 
