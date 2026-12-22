@@ -148,9 +148,10 @@ function OrgPage({ tab, who }: { tab: Exclude<OrgTab, "company">; who: WhoAmI | 
     onRepo: async (id, repo) => { const r = await addTenantRepo(id, repo); setOrgs(r.orgs); setData({ tenants: r.orgs }); },
     onFilter: (f) => setQuery({ ...f, org }),
     onOlder: () => {
+      const from = data.audit?.next_cursor ?? null;
       setLoading(true);
-      getAuditRecords(filter, data.audit?.next_cursor ?? null, org)
-        .then((x) => setData((had) => (had.audit ? { audit: { ...x, facets: had.audit.facets, records: [...had.audit.records, ...x.records] } } : had)))
+      getAuditRecords(filter, from, org)
+        .then((x) => setData((had) => (had.audit && had.audit.next_cursor === from ? { audit: { ...x, facets: had.audit.facets, records: [...had.audit.records, ...x.records] } } : had)))
         .catch((e: unknown) => setData({ err: errOf(e) })).finally(() => setLoading(false));
     },
     onExport: (format) => downloadAudit(format, filter, org),

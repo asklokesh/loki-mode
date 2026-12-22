@@ -145,7 +145,7 @@ groups, and someone it deactivates or removes is out at once. Users and groups a
 The same settings are at `/v1/org/endpoints`, `/v1/org/members/<person>/scope`, `/v1/org/retention`, `/v1/org/caps`, `/v1/org/sign-in` and `/v1/org/members/<person>`.
 
 In the Hub, the Organisation pages do the same for people and roles, retention, the endpoints code may go to, and the audit records with their export.
-They are for admins and the Hub's owner; the server refuses everybody else. The owner also adds an organisation there and gives it repositories.
+They are for admins and the Hub's owner; the server refuses everybody else, except that a member of any role may read who is in the organisation (`/v1/org/members`) and which endpoints it allows (`/v1/org/endpoints`). The owner also adds an organisation there and gives it repositories.
 
 Allowed endpoints: with no list, a run may use any model it was given. With one, a run whose code would go to a host that is not listed, or that cannot be
 named, does not start. What is held to the list, and what holds when the Hub is away: [network-security.md](network-security.md#which-model-endpoints-code-may-go-to).

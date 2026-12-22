@@ -105,7 +105,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore }: NeedsV
   else body = GROUPS.map((g) => {
     const mine = a.items.filter((n) => n.kind === g.kind);
     if (mine.length === 0) return null;
-    return <Fragment key={g.kind}><h2>{g.title} <span className="sub">{mine.length}</span></h2>{mine.map((n) => <Card key={n.id} n={n} onDone={onDone} />)}</Fragment>;
+    return <Fragment key={g.kind}><h2>{g.title} <span className="sub">{mine.length}</span></h2>{mine.map((n) => <Card key={`${n.id} ${n.goal?.repo ?? ""}`} n={n} onDone={onDone} />)}</Fragment>;
   });
   return (
     <section className="page"><div className="dwrap narrow">

@@ -143,10 +143,12 @@ function readCursor(cursor: string | undefined): Record<string, Mark> {
     return {};
   }
 }
-/** The people and actions the records hold, for a filter to offer. At most 200 of each. */
+/** The people and actions the records hold, for a filter to offer. At most 200 of each; what policy decided and the command line removed, from the newest page of each. */
 export function recordFacets(sqlite: Database, org: string | undefined): { people: string[]; actions: string[] } {
   const where = org === undefined ? "" : " and org_id = ?";
   const names = (column: string, table: string): string[] => (sqlite.query(`select distinct ${column} v from ${table} where ${column} is not null${where} order by ${column} limit 200`).all(...(org === undefined ? [] : [org])) as { v: string }[]).map((r) => r.v);
   const sorted = (xs: string[]): string[] => [...new Set(xs)].sort().slice(0, 200);
-  return { people: sorted([...names("actor", "actions"), ...names("actor", "runs")]), actions: sorted(["run.start", "run.end", ...names("kind", "actions")]) };
+  const newest = SOURCES.filter((s) => s.name === "removal" || s.name === "policy").flatMap((s) => s.happened(sqlite, { org, after: LAST, limit: PAGE, newest: true }).map((x) => x.record));
+  const said = (k: "actor" | "action"): string[] => newest.map((r) => r[k]).filter((v): v is string => typeof v === "string" && v !== "");
+  return { people: sorted([...names("actor", "actions"), ...names("actor", "runs"), ...said("actor")]), actions: sorted(["run.start", "run.end", ...names("kind", "actions"), ...said("action")]) };
 }
