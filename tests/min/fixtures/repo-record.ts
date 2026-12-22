@@ -882,41 +882,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const gone = await iw.noteEnded("acme/x", seen, [2, 3], async (slug: string, n: number) => { noted.push(`${slug}#${n}`); });
     eq([back.pr.state, back.outcome.state, gone, noted, [...seen.keys()]], ["merged", "merged", [1], ["acme/x#1"], [2, 3]], "fate");
   });
-  await leg("ES1 earned merge counts a VERIFIED receipt only when its run's pull request is recorded as merged in outcomes.jsonl: open, closed, unread and no-pull-request runs are left out, and the refusal says how many", async () => {
-    const tr = await import(join(ROOT, "loki-ts/src/commands/trust.ts"));
-    const d = mkRepo("es1", true, "https://github.com/acme/es1.git"), r = rr.repoRecord(d, { env: { ...process.env, LOKI_RECORD_LOOKUP: "0" } });
-    const runs: { id: string; verdict: string; state: string | null }[] = [
-      { id: "e10-es-a", verdict: "VERIFIED", state: "merged" }, { id: "e10-es-b", verdict: "VERIFIED", state: "merged" }, { id: "e10-es-c", verdict: "VERIFIED", state: "open" },
-      { id: "e10-es-d", verdict: "VERIFIED", state: "closed" }, { id: "e10-es-e", verdict: "VERIFIED", state: null }, { id: "e10-es-f", verdict: "NOT_PROVEN", state: "merged" }];
-    const base = { v: 1, verdict: null, delivered_head: null, final_head: "b".repeat(40), edit: { kind: "unknown", commits: null, base_merges: null, files: null, added: null, deleted: null, names: [] }, reverted: false, checks: null };
-    for (const x of runs) {
-      const b = g(d, "rev-parse", "HEAD");
-      writeFileSync(join(d, "a.txt"), `${x.id}\n`); g(d, "commit", "-qam", x.id);
-      mkdirSync(join(d, ".loki", "runs", x.id), { recursive: true });
-      writeFileSync(join(d, ".loki", "runs", x.id, "receipt.json"), JSON.stringify({ verdict: x.verdict, base_sha: b, head_sha: g(d, "rev-parse", "HEAD") }));
-      if (x.state) rr.appendOutcome(r.dir, { ...base, run_id: x.id, pr_url: `https://github.com/acme/es1/pull/${runs.indexOf(x) + 1}`, read_at: "2026-12-02T00:00:00Z", state: x.state, merged_at: x.state === "merged" ? "2026-12-01T00:00:00Z" : null });
-    }
-    const env = { ...process.env, LOKI_RECORD_LOOKUP: "0" }, seal = tr.computePathSeals(join(d, ".loki"), d, env).find((x: { path: string }) => x.path === "a.txt");
-    eq([seal?.verified, seal?.unmerged, seal?.other], [2, 3, 1], "a.txt counts");
-    const pol = (n: number) => ({ minVerified: n, protectedGlobs: [] as string[] });
-    const refused = tr.earnedMergeDecision("a.txt", seal, pol(5));
-    eq([refused.eligible, refused.code, refused.reason], [false, "below-threshold", "a.txt has 2 VERIFIED receipts whose pull request merged, need 5; 3 more VERIFIED receipts do not count because the pull request is not known to have merged (run 'loki runs --outcomes' to read them)"], "refusal");
-    eq(tr.earnedMergeDecision("a.txt", seal, pol(2)).eligible, true, "two merged VERIFIED receipts meet a floor of 2");
-    // a session writes a receipt for the merged run f into its own worktree: f has its own record and stays what it was; with no record left it counts for nothing.
-    // Planted defect, not yet planted: trust.ts without the isStrayRun filter -> the last line; repo_record.ts allRunDirs with strays before the record -> the first.
-    const f = join(d, ".loki", "runs", "e10-es-f"), real = readFileSync(join(f, "receipt.json"), "utf8"), copy = join(r.dir, "runs", "e10-es-f"), stray = join(r.dir, "worktrees", "e10-es-z", ".loki", "runs", "e10-es-f");
-    mkdirSync(copy, { recursive: true }); mkdirSync(stray, { recursive: true });
-    writeFileSync(join(copy, "receipt.json"), real); writeFileSync(join(stray, "receipt.json"), JSON.stringify({ ...JSON.parse(real), verdict: "VERIFIED" }));
-    rmSync(f, { recursive: true, force: true });
-    const count = () => { const s = tr.computePathSeals(join(d, ".loki"), d, env).find((x: { path: string }) => x.path === "a.txt"); return [s?.verified, s?.other]; };
-    eq(count(), [2, 1], "the record's own copy is read, not the one in another run's worktree");
-    rmSync(copy, { recursive: true, force: true });
-    eq(count(), [2, 0], "a receipt only another run's worktree holds never counts toward a merge");
-    rmSync(join(r.dir, "worktrees", "e10-es-z"), { recursive: true, force: true });
-    mkdirSync(f, { recursive: true }); writeFileSync(join(f, "receipt.json"), real);
-    const none = tr.computePathSeals(join(d, ".loki"), d, { ...env, HOME: join(T, "es1-empty-home") }).find((x: { path: string }) => x.path === "a.txt");
-    eq([none?.verified, none?.unmerged], [0, 5], "no outcomes recorded: nothing counts, every VERIFIED receipt is left out");
-  });
+
 }
 
 // ---- #773 / #772 compare: recorded runs with and without shared knowledge or the earlier-outcomes block (metrics/compare_arms.ts). Run copies are

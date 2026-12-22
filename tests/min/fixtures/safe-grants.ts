@@ -34,6 +34,7 @@ const good = { goal: "g1", actions: ["pr.open"], repos: ["acme/app"], targets: [
 
 // pure rules
 check("production is never granted", G.neverGranted({ action: "deploy.preview", environment: "production" }) !== null);
+check("G-M1 a grant for merge:main is refused as an action no grant can cover", /is not one a grant can cover/.test(G.neverGranted({ action: "merge:main" }) ?? "") && !G.GRANT_ACTION_RE.test("merge:main"));
 check("a data change is never granted", G.neverGranted({ action: "merge:data-migration" }) !== null);
 check("an unknown action is never granted", G.neverGranted({ action: "frobnicate" }) !== null);
 check("pr.open is grantable", G.neverGranted({ action: "pr.open" }) === null);

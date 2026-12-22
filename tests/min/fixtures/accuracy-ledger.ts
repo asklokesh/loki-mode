@@ -1,6 +1,6 @@
 // Driver for the D3 accuracy ledger checks (D1 to D18), run by tests/min/outcome-metrics.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no driver owns the accuracy ledger (pr_outcomes, migration 0013, the refresh pass in server/repos.ts, the accuracy block of
-// GET /v1/stats/outcomes, GET /v1/stats/accuracy, and LOKI_OUTCOMES_SOURCE=control in `loki trust` and `loki outcomes`). No model and no real
+// GET /v1/stats/outcomes, GET /v1/stats/accuracy, and LOKI_OUTCOMES_SOURCE=control in `loki outcomes`). No model and no real
 // GitHub call: every gh call goes to the stub below, which records its argv. The CLI legs run the real bin/loki against this process's server.
 // Usage: bun accuracy-ledger.ts <temp dir> <signing key pem>
 //
@@ -535,11 +535,11 @@ await leg("F a third figure shows selection: merged over every Change with the l
   eq([m?.value, m?.label, m?.n, m?.text], [null, "below minimum sample", 8, "5 of 8 Changes with this label have a merged pull request, 1 with no pull request"], "merged_of_all");
   ok(/two text rules/.test(A.definitions.revert_rate) && /later fix/.test(A.definitions.revert_rate) && /force-push/.test(A.definitions.revert_rate), A.definitions.revert_rate);
   ok(/non-default branch/.test(A.definitions.merge_rate), A.definitions.merge_rate);
-  const text = (await import(join(ROOT, "loki-ts/src/commands/trust.ts"))).formatLedger({ url: "http://x", accuracy: A });
+  const text = (await import(join(ROOT, "loki-ts/src/commands/outcomes.ts"))).formatLedger({ url: "http://x", accuracy: A });
   ok(text.includes("merged of all below minimum sample (5 of 8 Changes with this label have a merged pull request, 1 with no pull request)") && /force-push/.test(text), text);
 });
 await leg("H a hostile repository name or label is printed with no control characters and at most 100 characters", async () => {
-  const { formatLedger } = await import(join(ROOT, "loki-ts/src/commands/trust.ts"));
+  const { formatLedger } = await import(join(ROOT, "loki-ts/src/commands/outcomes.ts"));
   const b = A.by_label.VERIFIED, evil = `evil\u001b[31m\n\rrepo\u0007${"x".repeat(300)}`;
   const text: string = formatLedger({ url: "http://x", accuracy: { ...A, by_label: { [`VER\u001bIFIED`]: b }, by_repo: { [evil]: { VERIFIED: b } } } });
   ok(!/[\u0000-\u0009\u000b-\u001f\u007f]/.test(text), `control characters printed: ${JSON.stringify(text.slice(0, 400))}`);
@@ -596,9 +596,8 @@ const sh = async (argv: string[], env: Record<string, string>, stdin = "") => {
   return { o, e, rc };
 };
 const norm = (s: string) => s.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, "<ts>");
-const PATHS = "src/a.ts\n.github/workflows/x.yml\n";
 const dead = "http://127.0.0.1:9";
-const cmds: Array<[string, string[], string]> = [["trust", ["trust"], ""], ["trust --json", ["trust", "--json"], ""], ["trust --check", ["trust", "--check"], PATHS], ["outcomes", ["outcomes"], ""], ["outcomes --json", ["outcomes", "--json"], ""]];
+const cmds: Array<[string, string[], string]> = [["outcomes", ["outcomes"], ""], ["outcomes --json", ["outcomes", "--json"], ""]];
 const off: Record<string, { o: string; e: string; rc: number }> = {};
 for (const [k, a, i] of cmds) off[k] = await sh(a, { LOKI_CONTROL_URL: url }, i);
 await leg("D8 CLI: with the switch unset no command reads the Control Plane; with it set and no Control Plane, stdout and exit codes are the unset ones", async () => {
@@ -606,36 +605,17 @@ await leg("D8 CLI: with the switch unset no command reads the Control Plane; wit
     ok(!/accuracy ledger|Accuracy ledger|accuracy_ledger/.test(off[k]!.o + off[k]!.e), `${k} unset mentions the ledger: ${off[k]!.o.slice(-300)}`);
     const d = await sh(a, { LOKI_CONTROL_URL: dead, LOKI_OUTCOMES_SOURCE: "control" }, i);
     eq([norm(d.o), d.rc], [norm(off[k]!.o), off[k]!.rc], `${k} with the switch and no Control Plane`);
-    if (k === "trust --check") eq(d.e, off[k]!.e, "--check stderr is the unset one (it reads no Control Plane)");
-    else ok(/no accuracy ledger|nothing was read/.test(d.e), `${k} names the fallback on stderr: ${d.e}`);
+    ok(/no accuracy ledger|nothing was read/.test(d.e), `${k} names the fallback on stderr: ${d.e}`);
   }
 });
-await leg("D13 switch on: loki trust appends the ledger, --json adds accuracy_ledger, loki outcomes prints the Control Plane ledger", async () => {
+await leg("D13 switch on: loki outcomes prints the Control Plane ledger", async () => {
   const on = { LOKI_CONTROL_URL: url, LOKI_OUTCOMES_SOURCE: "control" };
-  const tt = await sh(["trust"], on);
-  ok(tt.rc === 0 && norm(tt.o).startsWith(norm(off["trust"]!.o)) && /Accuracy ledger \(Control Plane http:\/\/127\.0\.0\.1:\d+\)/.test(tt.o), `trust text: ${tt.o.slice(-600)} ${tt.e}`);
-  ok(tt.o.includes("VERIFIED: 8 Changes, 1 with no pull request; merged below minimum sample (5 of 6 known, 1 unknown, 0 open, 1 with no pull request); reverted below minimum sample (1 of 4 known, 1 unknown, 0 too recent; kept = no revert found within 14 days of merge as of "), `trust VERIFIED line: ${tt.o.slice(-900)}`);
-  const tj = JSON.parse((await sh(["trust", "--json"], on)).o);
-  eq([tj.accuracy_ledger?.by_label?.VERIFIED?.reverted, tj.accuracy_ledger?.control_url], [1, url], "trust --json accuracy_ledger");
   const oj = await sh(["outcomes", "--json"], on);
   eq([oj.rc, JSON.parse(oj.o).source, JSON.parse(oj.o).by_label.VERIFIED.changes, JSON.parse(oj.o).by_label.TAMPERED.reverted], [0, "control", 8, 1], "outcomes --json");
   const ot = await sh(["outcomes"], on);
   ok(ot.rc === 0 && ot.o.startsWith("Accuracy ledger") && ot.o.includes("  lk/big:"), `outcomes text: ${ot.o}`);
   const oe = await sh(["outcomes", "--run-id", "x"], on), ol = await sh(["outcomes", "--run-id", "x"], {});
   eq([oe.o, oe.rc], [ol.o, ol.rc], "outcomes --run-id reads no Control Plane");
-});
-await leg("D14 switch on: loki trust --check keeps its stdout, exit code and stderr byte for byte and reads no Control Plane (a server that never answers costs nothing)", async () => {
-  let hits = 0;
-  const hang = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { hits++; return new Promise<Response>(() => {}); } });
-  try {
-    const t0 = performance.now();
-    const c = await sh(["trust", "--check"], { LOKI_CONTROL_URL: `http://127.0.0.1:${hang.port}`, LOKI_OUTCOMES_SOURCE: "control" }, PATHS);
-    const ms = performance.now() - t0;
-    eq([c.o, c.rc, c.e], [off["trust --check"]!.o, off["trust --check"]!.rc, off["trust --check"]!.e], "--check stdout, exit and stderr");
-    ok(c.o.split("\n").filter(Boolean).every((l) => /^(ok|refuse)\t/.test(l)), `--check stdout lines: ${c.o}`);
-    eq(hits, 0, "requests to the Control Plane");
-    ok(ms < 2500, `--check took ${ms.toFixed(0)} ms`);
-  } finally { hang.stop(true); }
 });
 await leg("R3c loki outcomes override records an owner correction through the CLI (switch on), refuses bad usage, and does nothing new with the switch unset", async () => {
   const on = { LOKI_CONTROL_URL: url, LOKI_OUTCOMES_SOURCE: "control", USER: "qa-lead" };

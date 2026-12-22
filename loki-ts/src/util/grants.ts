@@ -1,7 +1,7 @@
 // 13.3.0 grants: what a person has allowed a goal's runs to do on their own, for a while, in named places. The shapes and the pure checks live here;
 // the Hub keeps the table (packages/control-plane/src/server/routes/grants.ts) and the engine asks it through askGrant. Imports only builtins and small utils.
 
-export const GRANT_ACTION_RE = /^(pr\.open|deploy\.preview|package\.add|merge:[a-z0-9_-]{1,40})$/;
+export const GRANT_ACTION_RE = /^(pr\.open|deploy\.preview|package\.add)$/;
 export interface Grant { id: string; org_id: string | null; goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null }
 export interface Act { goal: string; action: string; repo: string; target?: string | null; environment?: string | null; usd?: number; run?: string; agent?: string }
 export type GrantAnswer = { allowed: true; grant: string } | { allowed: false; why: string; ask: string; code?: "no_hub" | "no_grants" };

@@ -45,8 +45,12 @@ read from them, and where it is now:
 |---|---|---|
 | `loki report kpis` | approval and unanimous rates of a review council; iterations, tokens and cost of the current folder | nothing writes council votes any more; cost per change is in the scorecard, tokens per run in `loki stats --outcomes` |
 | `loki report session` (`loki stats`) | gates passed, reviews approved, tokens and cost of a session | nothing writes gate or review files any more; per run in `loki stats --outcomes` |
-| `loki trust` (the trajectory) | labels over time, VERIFIED rate, check pass rate, cost | labels and what became of them in the scorecard; `loki trust` keeps the per-path record the merge gate reads |
+| `loki trust` (the trajectory) | labels over time, VERIFIED rate, check pass rate, cost | labels and what became of them in the scorecard; `loki trust` is gone and `loki merge policy` shows the record of each kind of change |
 | `loki outcomes` (the local ledger) | reverts, surviving lines and a change-failure rate from local commits | reverts, rollbacks and incidents per label in the scorecard; the Control Plane ledger stays under `LOKI_OUTCOMES_SOURCE=control` |
+
+## One rule for settled and kept
+
+The Hub, `loki metrics`, the scorecard and the merge policy count a settled change and one merged as delivered and still standing by one rule, in `loki-ts/src/measures/kept.ts`.
 
 ## Prometheus metrics
 

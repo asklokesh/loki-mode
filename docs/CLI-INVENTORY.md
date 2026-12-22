@@ -8,10 +8,10 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 
 - KEEP: 12
 - HIDE: 51
-- FOLD: 49
+- FOLD: 48
 - REMOVED: 41
-- Total rows: 153
-- Registry paths (commands and nested subcommands): 343
+- Total rows: 152
+- Registry paths (commands and nested subcommands): 342
 
 ## Commands
 
@@ -41,7 +41,6 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | kpis | autonomy/loki | REMOVED |  | It read council and iteration files nothing writes; one of the four reports the scorecard replaces | Use: loki report scorecard |
 | improve | loki-ts/src/cli.ts | HIDE | test suite | New: no command owns cross-run failure causes; stats --outcomes owns numbers per run, lessons owns PR lessons |  |
 | report | bun route, bash fallthrough | HIDE | code only | Mixed route; only scorecard is Bun |  |
-| trust | loki-ts/src/cli.ts | FOLD | code only | The merge gate asks trust --check | loki report scorecard |
 | crash | loki-ts/src/cli.ts | HIDE | code only | Local-only crash plumbing |  |
 | contract | loki-ts/src/cli.ts | HIDE | code only | v10 delivery contract |  |
 | start | bun route, bash fallthrough | KEEP | real run | One engine (engine10); flags still legacy-shaped |  |
