@@ -26,6 +26,7 @@ import { Safety } from "./Safety";
 import { Loading, PartOfGoal, Said } from "./Shell";
 import { DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
 import { PausedPlaces } from "./PausedPlaces";
+import { RepoDoor } from "./AppDoor";
 import { CopyCommand } from "./CheckItems";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
@@ -346,6 +347,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
 
         {shown === "overview" && !running ? (
           <>
+            {r.ended_at && r.origin_repo ? <RepoDoor repo={r.origin_repo} /> : null}
             {odd && odd.kind !== "paused" ? <div className={`card ${odd.kind === "edited" ? "lead bad" : ""}`} role={odd.kind === "edited" ? "alert" : "status"}>{odd.kind === "edited" ? <h3>Do not merge</h3> : null}<p className="plain">{odd.say}</p></div> : null}
             {distrusted ? <div className="card lead bad" role="alert"><h3>Marked as not trusted</h3><p className="plain">A person marked this attempt as not trusted, so it is not offered for merging.</p></div> : null}
             <MainCard distrusted={distrusted} r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} />

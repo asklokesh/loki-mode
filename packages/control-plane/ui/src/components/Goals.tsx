@@ -4,12 +4,14 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { actOnGoal, getPrState, getRunDetail, getShipHistory, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
+import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch } from "../lib/data";
-import { duration, safeHttpsHref } from "../lib/model";
+import { duration } from "../lib/model";
 import { hubGet, labelClass, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
+import { Lines } from "./Lines";
+import { RepoDoor } from "./AppDoor";
 import { Icon, type IconId } from "./Icon";
 import { PlanStep } from "./PlanStep";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
@@ -432,28 +434,6 @@ const PLAN_HELD = "Its plan waits for your go. Read it below, change or drop a l
 export const planHeld = (g: Goal): boolean => isStopped(g) && g.wanted === "held" && g.plan_waits === true;
 /** The goal's page draws the plan step: while the goal goes on, and when it is held by its plan. */
 export const showsPlan = (g: Goal): boolean => g.state !== "finished" && (!isStopped(g) || planHeld(g));
-const BEST: readonly string[] = ["production", "staging", "preview"];
-/** The address a deploy record of this goal's repository holds, the most settled environment first; null when no record holds one. */
-export function appAddress(repos: readonly { repo: string; environments: readonly { environment: string; url: string | null }[] }[], repo: string): string | null {
-  const name = repo.replace(/^github\.com\//, "");
-  const found = repos.filter((r) => r.repo === repo || r.repo.replace(/^github\.com\//, "") === name || r.repo.endsWith(`/${name}`));
-  const envs = found.flatMap((r) => r.environments).filter((e) => safeHttpsHref(e.url)).sort((a, b) => BEST.indexOf(a.environment) - BEST.indexOf(b.environment));
-  return envs.length ? safeHttpsHref(envs[0]!.url) : null;
-}
-/** A finished goal opens with the app, when a deploy record holds an address for its repository; otherwise one sentence and the way to Deploys. */
-function OpenApp({ repo }: { repo: string }) {
-  const [at, setAt] = useState<string | null | undefined>(undefined);
-  useEffect(() => {
-    let live = true;
-    getShipHistory().then((x) => { if (live) setAt(appAddress(x.repos, repo)); }).catch(() => { if (live) setAt(null); });
-    return () => { live = false; };
-  }, [repo]);
-  if (at === undefined) return null;
-  return at
-    ? <div className="card"><div className="btns"><a className="btn pri" href={at} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open your app</a></div></div>
-    : <div className="card"><p className="plain">No running address was recorded. <a className="lnk" href="#deploys">Open Deploys</a></p></div>;
-}
-
 function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; back: Back; children?: ReactNode } & Acts) {
   // What a stop does, in the route's words, for as long as it is true; the focus goes there, because the button that had it is gone. The same when a goal goes on.
   const [effect, setEffect] = useState<{ t: string; ending: boolean } | null>(null), now = useRef<HTMLParagraphElement>(null), ending = stopping(g), still = isStopped(g), did = useRef<"stop" | "go" | null>(null);
@@ -470,7 +450,7 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
     <div className="in">
       <div className="ihead"><a className="back" href={back.href}><Icon id="back" />{back.label}</a><button type="button" className="btn ghost" onClick={acts.onActed}>Refresh</button></div>
       {children}
-      {g.state === "finished" ? <OpenApp repo={g.repo} /> : null}
+      {g.state === "finished" ? <RepoDoor repo={g.repo} /> : null}
       {first ? <div className="ask"><h3>Next step</h3>{next}</div> : null}
       <div className="dh">
         <p className="meta" style={{ ...FG2, marginTop: 4 }}>{g.repo}</p>
@@ -592,7 +572,7 @@ export function GoalsView({ list, id, repo = null, one = null, prs = null, codeO
   if ((away(list) && !list.data) || (away(one) && !open)) return <section className="page"><div className="dwrap"><EmptyState say={NOT_HERE} next={gone} /></div></section>;
   return (
     <section className="detail" aria-label="The goal">
-      {open ? <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} {...acts}>{fresh}{one?.error ? <div className="note warn" role="status">Could not read this goal again. {one.error}</div> : null}</Detail>
+      {open ? <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} {...acts}><Lines />{fresh}{one?.error ? <div className="note warn" role="status">Could not read this goal again. {one.error}</div> : null}</Detail>
         : (
           <div className="in"><a className="back" href={back.href}><Icon id="back" />{back.label}</a>
             {!one || (one.loading && !one.error) ? <Loading what="Reading the goal" rows={5} />

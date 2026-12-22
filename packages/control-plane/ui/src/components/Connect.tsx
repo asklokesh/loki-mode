@@ -5,10 +5,11 @@
 // (loki-ts/src/commands/control.ts), docker/Dockerfile.control-plane, the chart at deploy/helm/control-plane, and the runner settings LOKI_CONTROL_URL and
 // LOKI_CONTROL_TOKEN (loki-ts/src/e10ext/ship_hook.ts).
 import { useEffect, useRef, useState } from "react";
-import { getConnections, HttpError, removeConnection, restoreConnection, testConnection, testNotices, type Connections, type ConnectionRow, type NoticeRecord, type NoticeTest, type PartMark } from "../api";
+import { getConnections, getNoticeChoice, HttpError, putNoticeChoice, removeConnection, restoreConnection, testConnection, testNotices, type Connections, type ConnectionRow, type NoticeChoice, type NoticeRecord, type NoticeTest, type PartMark } from "../api";
 import { useAct } from "../lib/data";
 import { plainScope } from "../lib/model";
 import { labelClass } from "../lib/pages";
+import { href } from "../lib/router";
 import { Icon } from "./Icon";
 import { EmptyState, Loading, Said, Say } from "./Shell";
 
@@ -166,6 +167,67 @@ export function NoticeLines({ out }: { out: NoticeTest | null }) {
   return <ul className="plainlist" role="status">{out.results.map((n) => <li key={n.channel}><b>{n.channel}</b>: {noticeWords[n.outcome]}. {dot(n.note)}{n.stand_in ? " This was a stand-in, not the real service." : ""}</li>)}{silent.map((n) => <li key={n.channel}><b>{n.channel}</b>: nothing sent. {dot(n.note)}</li>)}</ul>;
 }
 
+// ---- Tell me here: where this person is told, in their order. The server keeps one choice per person and sends each question once, to the first channel that takes it. ----
+export const TELL_NOWHERE = "No channel is chosen, so Loki tells you nowhere. Use one below, then save.";
+export const NO_SET_CHANNEL = "No channel is set for this Hub, so there is nowhere to be told. Set a webhook, an email address, Slack or Teams first.";
+/** The channels that can be used, in the person's order first and then the rest: only channels that are set and not removed. Pure. */
+export const usable = (c: NoticeChoice): string[] => c.available.filter((x) => x.set && !x.off).map((x) => x.channel);
+const outcomeWord = (o: NoticeChoice["record"][number]["outcome"]): string => noticeWords[o];
+
+export interface TellHereProps { c: NoticeChoice | null; order: readonly string[]; error: string | null; busy: boolean; said: { t: string; bad: boolean } | null; notice: NoticeTest | null; on: { up: (i: number) => void; down: (i: number) => void; use: (ch: string) => void; leave: (ch: string) => void; save: () => void; test: () => void; retry: () => void } }
+/** The block, pure in its props. The delivery record is under Details, and a stand-in is named as one. */
+export function TellHereView({ c, order, error, busy, said, notice, on }: TellHereProps) {
+  if (!c) return error ? <div className="err" role="alert">{error} <button type="button" className="btn" onClick={on.retry}>Try again</button></div> : <Loading what="Reading where you are told" rows={2} />;
+  const can = usable(c), spare = can.filter((x) => !order.includes(x)), where = (ch: string): string => c.available.find((x) => x.channel === ch)?.where ?? "";
+  const same = order.length === c.channels.length && order.every((x, i) => x === c.channels[i]);
+  return (
+    <div className="card">
+      <h3>Tell me here</h3>
+      {can.length === 0 ? <p className="plain">{NO_SET_CHANNEL}</p> : (
+        <>
+          <p className="plain">{order.length === 0 ? TELL_NOWHERE : "When Loki needs an answer from you, it tries these in this order and stops at the first one that takes it."}</p>
+          {order.length > 0 ? (
+            <ol className="plainlist">{order.map((ch, i) => (
+              <li key={ch}><b>{ch}</b> {where(ch) ? <span className="sub">{where(ch)}</span> : null}
+                <span className="acts"><button type="button" className="btn" disabled={busy || i === 0} aria-label={`Move ${ch} up`} onClick={() => on.up(i)}>Up</button><button type="button" className="btn" disabled={busy || i === order.length - 1} aria-label={`Move ${ch} down`} onClick={() => on.down(i)}>Down</button><button type="button" className="btn" disabled={busy} aria-label={`Do not use ${ch}`} onClick={() => on.leave(ch)}>Leave out</button></span>
+              </li>))}
+            </ol>
+          ) : null}
+          {spare.length > 0 ? <ul className="plainlist">{spare.map((ch) => <li key={ch}>{ch} is set and not used. <button type="button" className="btn" disabled={busy} aria-label={`Use ${ch}`} onClick={() => on.use(ch)}>Use it</button></li>)}</ul> : null}
+          <div className="acts"><button type="button" className="btn pri" disabled={busy || same} onClick={on.save}>Save</button><button type="button" className="btn" disabled={busy} onClick={on.test}>Test</button></div>
+        </>
+      )}
+      <NoticeLines out={notice} />
+      {said ? <p className={`msg${said.bad ? " bad" : ""}`} role="status">{said.t}</p> : null}
+      <details><summary>Details</summary>
+        {c.record.length === 0 ? <p className="plain">No notice has been sent to you yet.</p> : (
+          <ul className="plainlist">{c.record.map((r, i) => (
+            <li key={`${r.question_key} ${r.channel} ${i}`}><b>{r.channel}</b>: {outcomeWord(r.outcome)}, {when(r.at)}.{r.note ? ` ${dot(r.note)}` : ""}{r.stand_in ? " This was a stand-in, not the real service." : ""}{r.run ? <> <a className="lnk" href={href.run(r.run.source_id, r.run.run_id)}>Open the run</a></> : null}</li>))}
+          </ul>
+        )}
+      </details>
+    </div>
+  );
+}
+
+/** Loads the person's choice and keeps their edit until Save. */
+export function TellHere() {
+  const [c, setC] = useState<NoticeChoice | null>(null), [order, setOrder] = useState<string[]>([]), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<NoticeTest | null>(null);
+  const { busy, said, act } = useAct();
+  const take = (x: NoticeChoice): void => { setC(x); setOrder(x.channels.filter((ch) => x.available.some((a) => a.channel === ch && a.set && !a.off))); };
+  const load = (): void => { getNoticeChoice().then((x) => { take(x); setError(null); }, (e: Error) => setError(plainScope(e.message))); };
+  useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const swap = (i: number, j: number): void => setOrder((o) => { const n = [...o]; [n[i], n[j]] = [n[j]!, n[i]!]; return n; });
+  const on = {
+    up: (i: number) => swap(i, i - 1), down: (i: number) => swap(i, i + 1),
+    use: (ch: string) => setOrder((o) => [...o, ch]), leave: (ch: string) => setOrder((o) => o.filter((x) => x !== ch)),
+    save: () => void act(async () => { take(await putNoticeChoice(order)); return order.length === 0 ? "Saved. Loki tells you nowhere." : "Saved."; }),
+    test: () => void act(async () => { const a = await testNotices(); setNotice(a); return a.none_set ? "No test notice was sent." : "The test notice was sent. Each channel says how it went above."; }),
+    retry: load,
+  };
+  return <TellHereView c={c} order={order} error={error} busy={busy} said={said} notice={notice} on={on} />;
+}
+
 /** The groups and their rows, in the server's order with the server's titles. Pure: every state comes in as props. */
 export function ConnectionTable({ data, says, asking, busy, notice, on }: {
   data: Connections; says: Record<string, string>; asking: string | null; busy: boolean; notice: NoticeTest | null;
@@ -187,6 +249,7 @@ export function ConnectionTable({ data, says, asking, busy, notice, on }: {
               <div>
                 <div className="acts"><button type="button" className="btn pri" disabled={busy} onClick={on.notify}>Send a test notice</button></div>
                 <NoticeLines out={notice} />
+                <TellHere />
               </div>
             ) : null}
           </section>

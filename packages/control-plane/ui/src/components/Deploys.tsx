@@ -9,6 +9,7 @@ import { useAct } from "../lib/data";
 import { labelClass } from "../lib/pages";
 import { useRoute } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
+import { AppDoor } from "./AppDoor";
 import { Icon } from "./Icon";
 import { Moves } from "./Moves";
 import { ProgramMoves, stamp } from "./ProgramMoves";
@@ -157,6 +158,7 @@ function History({ repos, canDecide, onDecided }: { repos: readonly ShipRepo[]; 
     return (
       <Fragment key={r.repo}>
         <h2>{r.repo.replace(/^github\.com\//, "")}</h2>
+        {(r.door ?? []).map((d) => <AppDoor key={`door ${d.target}`} repo={r.repo} door={d} onDone={onDecided} />)}
         {sorted.map((p) => <Place key={`${p.target} ${p.environment}`} {...p} repo={r.repo} canDecide={canDecide} onDecided={onDecided} now={r.environments.find((e) => e.target === p.target && e.environment === p.environment)} lines={r.history.filter((l) => l.target === p.target && l.environment === p.environment)} />)}
         <ProgramMoves repo={r.repo} programs={r.programs} canDecide={canDecide} onDone={onDecided} />
         {elsewhere.length ? <div className="card"><h3>Approvals</h3><ul style={{ listStyle: "none", margin: "12px 0 0", padding: 0 }}>{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</ul></div> : null}
