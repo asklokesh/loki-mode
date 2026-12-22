@@ -1491,7 +1491,7 @@ function agentSeen(env: Readonly<Record<string, string | undefined>>): AgentSeen
   try { return env[AGENT_SEEN_ENV] ? JSON.parse(env[AGENT_SEEN_ENV]!) as AgentSeen : null; } catch { return null; }
 }
 /** The host of the model endpoint alone, asked before a run starts (e10ext/budget_cap.ts), or "unknown". */
-export const endpointOf = (provider: string, env: NodeJS.ProcessEnv = process.env): string => (provider === "claude" ? claudeEndpoint(env) : opencodeEndpoint(env)) || "unknown";
+export const endpointOf = (provider: string, env: NodeJS.ProcessEnv = process.env): string => (provider === "claude" ? claudeEndpoint(env) : agentEndpoint(provider, env)) || "unknown";
 const hostOf = (url: string | undefined): string => { try { return new URL(url ?? "").hostname; } catch { return ""; } };
 function agentEndpoint(provider: string, env: NodeJS.ProcessEnv): string {
   const access = agentAccess(provider, env);
