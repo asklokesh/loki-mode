@@ -4,7 +4,7 @@
 // organisations on, and refuse until the organisation has a sign-in set up. The permission check, the audit row and the stale marks are in
 // loki-ts/src/knowledge/knowledge.ts, not here.
 import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -12,13 +12,17 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { KnowledgeRefusal, signedIn, type Who } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
+import { addListed, listPlace, placeKind, relist, type ManyDeps, type ManyRecord, type ManyRow } from "../../../../../loki-ts/src/knowledge/connect_many.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
-import { anyWaiting, dueForLook, LOOK_EVERY_MS, readPush, recordPush } from "../../../../../loki-ts/src/knowledge/pushes.ts";
+import { anyWaiting, dueForLook, isAddress, LOOK_EVERY_MS, readPush, recordPush } from "../../../../../loki-ts/src/knowledge/pushes.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, lastMeasured, LOCAL, type ItemState } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { dbOf, isPgUrl } from "../../db/migrate.ts";
 import { getProvider } from "../../db/people.ts";
 import { holdsOf, ownerOrg, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
+import { isAgentActor } from "../agent_actor.ts";
+import { audit } from "../audit.ts";
+import { rememberRepo } from "../repos.ts";
 import { childEnv } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { mutationAllowed } from "./memory.ts";
@@ -73,10 +77,10 @@ let reading = false;
 let again = false;
 
 /** The sync in a process of its own, as `loki knowledge sync`: an indexer can take minutes, and this server answers nobody while it waits for one. */
-function syncApart(bin: string, source: string | null, db: string): Promise<{ results: unknown } | { error: string }> {
+function syncApart(bin: string, source: string | null, db: string, org: string | null = null): Promise<{ results: unknown } | { error: string }> {
   const env = { ...childEnv(), LOKI_CONTROL: "0", LOKI_CONTROL_DB: db };
   return new Promise((done) => {
-    execFile(bin, ["knowledge", "sync", ...(source === null ? [] : [source]), "--json"], { shell: false, maxBuffer: 64 * 1024 * 1024, env }, (e, stdout, stderr) => {
+    execFile(bin, ["knowledge", "sync", ...(source === null ? [] : [source]), ...(org === null ? [] : ["--org", org]), "--json"], { shell: false, maxBuffer: 64 * 1024 * 1024, env }, (e, stdout, stderr) => {
       try {
         done({ results: JSON.parse(stdout) as unknown }); // a source that could not be read is in the answer, with an exit code of 1
       } catch {
@@ -84,6 +88,24 @@ function syncApart(bin: string, source: string | null, db: string): Promise<{ re
       }
     });
   });
+}
+
+/** Tests set the stand-in host here; a Hub never does. */
+export const connectSeam: { deps?: ManyDeps } = {};
+const MANY_ID = /^km-[0-9a-f]{12}$/;
+const MANY_PLACE_MAX = 2000;
+const WITH_SECRET = /^https?:\/\/[^/]*@/i; // the check keepClone makes: a user name or a token in an address
+const RELIST_TTL_MS = 10 * 60_000;
+
+/** The counts of a list's rows, as the page words them. */
+export function manyCounts(rows: readonly ManyRow[]): Record<ManyRow["state"], number> {
+  const c: Record<ManyRow["state"], number> = { to_add: 0, added: 0, already: 0, skipped: 0, failed: 0, waiting: 0 };
+  for (const r of rows) c[r.state]++;
+  return c;
+}
+/** A list the way /v1/knowledge/connect answers with many: no rows, only what a card needs. */
+function manySummary(r: ManyRecord, running: boolean): Record<string, unknown> {
+  return { id: r.id, place: r.place, kind: r.kind, by: r.by, at: r.at, listed: r.listed, counts: manyCounts(r.rows), need_kb: r.need_kb, free_kb: r.free_kb, said: r.said, done_at: r.done_at, running };
 }
 
 export function mount(ctx: RouteCtx): void {
@@ -160,6 +182,140 @@ export function mount(ctx: RouteCtx): void {
   });
   // ---- push events (#1027): from a webhook receiver (role intake), a step of the repository's own pipeline, or the Hub's owner ----
   const file = isPgUrl(process.env.LOKI_CONTROL_DB) ? process.env.LOKI_CONTROL_DB! : sqlite.filename;
+
+  // ---- connect many (GAPS F2): list what a folder or an owner's address holds, then add it in one act; the record is knowledge/connect_many.ts's ----
+  const manyDir = join(dir, "many");
+  const running = new Map<string, { org: string }>();
+  /** Why the last add of a list stopped, in one sentence with no folder in it; kept until the same list goes on. */
+  const stopped = new Map<string, string>();
+  const homeless = (m: string): string => m.split(process.env["HOME"] || "\u0000").join("~").slice(0, 300);
+  const readRecord = (id: string): ManyRecord | null => {
+    if (!MANY_ID.test(id)) return null;
+    try {
+      const r = JSON.parse(readFileSync(join(manyDir, `${id}.json`), "utf8")) as ManyRecord;
+      return r && r.schema === 1 && r.id === id && Array.isArray(r.rows) ? r : null;
+    } catch {
+      return null;
+    }
+  };
+  const allRecords = (): ManyRecord[] => {
+    try {
+      return readdirSync(manyDir).filter((f) => /^km-[0-9a-f]{12}\.json$/.test(f)).map((f) => readRecord(f.slice(0, -5))).filter((r): r is ManyRecord => r !== null).sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+    } catch {
+      return [];
+    }
+  };
+  /** A folder is a path of this machine, and the page never gets one: a row keeps its name and its address. */
+  const clean = (r: ManyRecord): ManyRecord => ({ ...r, rows: r.rows.map((x) => ({ ...x, folder: null })) });
+  /** Who may list and add here: on this machine its owner (a person, never an agent or a run); on a Hub people sign in to, an admin of the organisation not held to some repositories. */
+  const connectGate = (c: Context, write: boolean): { org: string | null; store: KnowledgeStore } | Response => {
+    const a = currentActor();
+    if (a && (isAgentActor(a) || a.kind === "service")) { audit(ctx.db, { kind: "knowledge.connect", target: "-", result: "refused", detail: "person_only" }); return c.json({ error: "Only a person can add repositories; a run, an agent or a service cannot.", code: "person_only" }, 403); }
+    if (!network) {
+      if (write ? !mutationAllowed(c) : !ctx.peerIsLoopback(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+      return { org: null, store: storeNow() };
+    }
+    if (!a || a.kind !== "user" || a.userId === null) return c.json({ error: "Adding repositories is done by a signed-in person on this Hub, with their own token.", code: "person_required" }, 403);
+    if (!getProvider(ctx.db, a.orgId)) return c.json({ error: "Sign-in is not set up for this organisation yet (loki enterprise sign-in set).", code: "sign_in_required" }, 403);
+    if (a.role !== "owner" && a.role !== "admin") { audit(ctx.db, { kind: "knowledge.connect", target: a.orgId, result: "refused", detail: "admin_only" }); return c.json({ error: "Adding many repositories is for an administrator of the organisation.", code: "admin_only" }, 403); }
+    if (a.repos !== null) return c.json({ error: "You are held to some repositories, so you cannot add others. Ask an administrator who is not.", code: "held" }, 403);
+    return { org: a.orgId, store: new KnowledgeStore(sqlite, dir, a.orgId, undefined, actorLabel) };
+  };
+  const mineOf = (id: string, org: string | null): ManyRecord | null => {
+    const r = readRecord(id);
+    return r && (org === null || r.org === org) ? r : null;
+  };
+  const remember = (k: Knowledge, rec: ManyRecord): void => {
+    for (const row of rec.rows) {
+      if (row.state !== "added" && row.state !== "already") continue;
+      const where = row.folder ?? k.store.sources().find((x) => x.kind === "code" && x.name === row.name)?.location ?? null;
+      if (where) try { rememberRepo(ctx.db, where); } catch { /* a folder that is gone is not a repository to pick */ }
+    }
+  };
+  /** The rows that were added are read for search in a process of its own (an indexer takes minutes), then every added folder is a repository Start can pick. */
+  const goOn = (id: string, store: KnowledgeStore, org: string | null): void => {
+    running.set(id, { org: store.tenant });
+    stopped.delete(id);
+    const index = new CodeIndex(dir), k = new Knowledge(store, index, { env: childEnv() });
+    void (async () => {
+      try {
+        const rec = await addListed(k, id, () => undefined, connectSeam.deps);
+        remember(k, rec);
+        await syncApart(ctx.startBin ?? "loki", null, file, org ?? (store.tenant || null));
+        audit(ctx.db, { kind: "knowledge.connect.add", target: id, result: "ok", detail: `${manyCounts(rec.rows).added} added of ${rec.listed}` });
+      } catch (e) {
+        stopped.set(id, homeless(String((e as Error).message)));
+        audit(ctx.db, { kind: "knowledge.connect.add", target: id, result: "error", detail: homeless(String((e as Error).message)) });
+      } finally {
+        index.close();
+        running.delete(id);
+      }
+    })();
+  };
+  const connectPost = async (c: Context): Promise<Response> => {
+    const g = connectGate(c, true);
+    if (g instanceof Response) return g;
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "send JSON" }, 415);
+    const body = (await c.req.json().catch(() => null)) as { place?: unknown; add_anyway?: unknown; go?: unknown; id?: unknown } | null;
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "send a JSON object with place" }, 400);
+    if (body.go === true) {
+      const rec = typeof body.id === "string" ? mineOf(body.id, g.org) : null;
+      if (!rec) return c.json({ error: typeof body.id === "string" && MANY_ID.test(body.id) ? "No such list. Press List them again." : "Press List them first; the add goes on from that list.", code: "no_list" }, typeof body.id === "string" && MANY_ID.test(body.id) ? 404 : 400);
+      if (rec.done_at === null && !running.has(rec.id)) goOn(rec.id, g.store, g.org);
+      return c.json({ id: rec.id }, 202);
+    }
+    const place = typeof body.place === "string" ? body.place.trim() : "";
+    if (place === "" || place.length > MANY_PLACE_MAX || /[\u0000-\u001f]/.test(place)) return c.json({ error: "Give a folder that holds your checkouts, or the address of your organisation on your code host.", code: "bad_place" }, 400);
+    if (WITH_SECRET.test(place)) return c.json({ error: "The address must not carry a user name or a token. Sign git or gh in on this machine instead.", code: "secret_in_address" }, 400);
+    const anyway = body.add_anyway === undefined ? [] : body.add_anyway;
+    if (!Array.isArray(anyway) || anyway.length > 5000 || anyway.some((x) => typeof x !== "string" || x.length > 300)) return c.json({ error: "add_anyway is a list of repository names", code: "bad_anyway" }, 400);
+    const kind = placeKind(place);
+    if (network && kind !== "owner" && !(kind === "one" && isAddress(place))) return c.json({ error: "On a Hub people sign in to, add repositories by the address of your organisation on your code host. Folders on this Hub's machine are for the person who runs it.", code: "owner_address_only" }, 403);
+    const index = new CodeIndex(dir);
+    try {
+      const rec = await listPlace(new Knowledge(g.store, index, { env: childEnv() }), place, { addAnyway: anyway as string[], deps: connectSeam.deps });
+      audit(ctx.db, { kind: "knowledge.connect.list", target: rec.id, result: "ok", detail: `${rec.listed} listed` });
+      return c.json(clean(rec));
+    } catch (e) {
+      audit(ctx.db, { kind: "knowledge.connect.list", target: "-", result: "refused", detail: String((e as Error).message).slice(0, 300) });
+      return c.json({ error: String((e as Error).message).slice(0, 400), code: "not_listed" }, 400);
+    } finally {
+      index.close();
+    }
+  };
+  /** What each remembered place has that was not there: asked of the hosts at most every ten minutes, and in the background, so the page is never kept waiting. */
+  const looked = new Map<string, { at: number; found: { place: string; new_rows: ManyRow[] }[]; asking: boolean }>();
+  const connectList = (c: Context): Response => {
+    const g = connectGate(c, false);
+    if (g instanceof Response) return g;
+    const mem = looked.get(g.store.tenant) ?? { at: 0, found: [], asking: false };
+    looked.set(g.store.tenant, mem);
+    if (!mem.asking && Date.now() - mem.at > RELIST_TTL_MS && g.store.sources().length > 0) {
+      mem.asking = true;
+      void (async () => {
+        try {
+          mem.found = await relist(layer(g.store), connectSeam.deps);
+        } catch {
+          mem.found = [];
+        } finally {
+          mem.at = Date.now();
+          mem.asking = false;
+        }
+      })();
+    }
+    const open = allRecords().filter((r) => (g.org === null || r.org === g.org) && r.done_at === null).map((r) => manySummary(r, running.has(r.id)));
+    return c.json({ open, new: mem.found.filter((f) => f.new_rows.length > 0).map((f) => ({ place: f.place, new_rows: f.new_rows.map((x) => ({ ...x, folder: null })) })), looked_at: mem.at === 0 ? null : new Date(mem.at).toISOString() });
+  };
+  const connectOne = (c: Context): Response => {
+    const g = connectGate(c, false);
+    if (g instanceof Response) return g;
+    const rec = mineOf(c.req.param("id") ?? "", g.org);
+    return rec ? c.json({ ...clean(rec), counts: manyCounts(rec.rows), running: running.has(rec.id), error: stopped.get(rec.id) ?? null }) : c.json({ error: "No such list.", code: "no_list" }, 404);
+  };
+  const router = network ? ctx.app : ctx.act;
+  router.post("/v1/knowledge/connect", connectPost);
+  router.get("/v1/knowledge/connect", connectList);
+  router.get("/v1/knowledge/connect/:id", connectOne);
   let lookedAt = 0;
   /** Reads what waits; and, every LOOK_EVERY_MS, lets the reader ask the repositories whether one moved without telling the Hub (Knowledge.readPushes). */
   const readWaiting = (): void => {

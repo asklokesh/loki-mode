@@ -1,0 +1,154 @@
+// Connect many on the Hub (GAPS F2): the routes /v1/knowledge/connect, knownToKnowledge and addRepo's reading for search, through the real Hub app on a throwaway
+// HOME. New file: no other fixture holds these routes. Nothing here lists a company: the list itself is knowledge/connect_many.ts's and has its own cases.
+// Usage: bun tests/min/fixtures/connect-hub.ts <repository root> <scratch folder>   (prints PASS or FAIL per leg; exit 1 on any FAIL)
+// Legs (each turns red only on its own plant):
+//   C1 a folder, an owner's address, a secret in an address and a bad body are answered with a sentence and nothing is added
+//   C2 a list written by hand is read back with no folder path in it, counted, and shown among the open ones
+//   C3 on a Hub people sign in to: an admin reads and adds, a viewer is refused, another organisation's list is not found, a folder place is refused
+//   C4 knownToKnowledge connects every checkout the Hub knows and no other, a second call connects none, and a name clash says one sentence with no path
+//   C5 addRepo makes the clone searchable (a source of the layer), and a failed clone adds none
+// Needs the scope rows of routes/knowledge.ts in auth.ts (GET and POST /v1/knowledge/connect, GET /v1/knowledge/connect/:id: machine, and org:admin on a Hub people sign in to), and
+// knowledge/connect_many.ts placeKind for the C3 folder leg.
+// Plants (each restored): the clean() in routes/knowledge.ts removed -> C2; the headOf test in knownToKnowledge removed -> C4; the org:admin rows removed -> C3.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const root = process.argv[2]!;
+const scratch = realpathSync(process.argv[3]!);
+const cp = `${root}/packages/control-plane/src`;
+const HOME = join(scratch, "home");
+mkdirSync(HOME, { recursive: true });
+for (const k of Object.keys(process.env)) if (/^(ANTHROPIC|CLAUDE_CODE|OPENROUTER|OPENCODE|GH_HOST|GH_TOKEN|GITHUB_TOKEN|LOKI_CONTROL_URL|LOKI_CONTROL_TOKEN|LOKI_ENTERPRISE|_LOKI)/.test(k)) delete process.env[k];
+process.env.HOME = HOME;
+process.env.LOKI_CONTROL = "0";
+process.env.LOKI_APPS_DIR = join(scratch, "apps");
+
+let bad = 0;
+const say = (name: string, ok: unknown, got?: unknown): void => { if (!ok) bad++; console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${JSON.stringify(got)?.slice(0, 600)}`}`); };
+const { createApp } = await import(`${cp}/server/app.ts`);
+const tn = await import(`${cp}/db/tenancy.ts`);
+const people = await import(`${cp}/db/people.ts`);
+const { addRepo, knownToKnowledge, rememberRepo } = await import(`${cp}/server/repos.ts`);
+const { Knowledge } = await import(`${root}/loki-ts/src/knowledge/knowledge.ts`);
+const { CodeIndex } = await import(`${root}/loki-ts/src/knowledge/code_index.ts`);
+const { knowledgeDir, KnowledgeStore } = await import(`${root}/loki-ts/src/knowledge/store.ts`);
+const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
+const GIT = ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"];
+const repo = (dir: string): string => {
+  mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main", dir]);
+  writeFileSync(join(dir, "a.ts"), `export const name = ${JSON.stringify(dir.split("/").at(-1))};\n`);
+  execFileSync("git", ["-C", dir, "add", "a.ts"]);
+  execFileSync("git", ["-C", dir, ...GIT, "commit", "-q", "-m", "first"]);
+  return realpathSync(dir);
+};
+const record = (id: string, org: string | null, over: Record<string, unknown> = {}): void => {
+  const rows = [
+    { name: "web", address: "https://host.example.test/acme/web", folder: "/private/secret/place/web", archived: false, fork: false, empty: false, size_kb: 100, state: "to_add", why: null },
+    { name: "old", address: "https://host.example.test/acme/old", folder: null, archived: true, fork: false, empty: false, size_kb: 50, state: "skipped", why: "archived" },
+  ];
+  mkdirSync(join(knowledgeDir(), "many"), { recursive: true });
+  writeFileSync(join(knowledgeDir(), "many", `${id}.json`), JSON.stringify({ schema: 1, id, place: "https://host.example.test/acme", kind: "owner", org, by: "me", at: "2026-12-22T09:00:00.000Z", listed: 2, rows, need_kb: 150, free_kb: 9999, said: "Listed: what this sign-in may read.", done_at: null, ...over }));
+};
+type Res = { status: number; body: any; text: string };
+const call = async (a: { app: { fetch: (r: Request, e: unknown) => Promise<Response> } }, method: string, path: string, token: string, body?: unknown, json = true): Promise<Res> => {
+  const r = await a.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: `Bearer ${token}`, ...(method === "GET" || !json ? {} : { "content-type": "application/json" }), origin: "http://127.0.0.1" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), LOOP);
+  const text = await r.text();
+  try { return { status: r.status, body: JSON.parse(text), text }; } catch { return { status: r.status, body: text, text }; }
+};
+
+// ---- the owner's own machine ----
+const mine = createApp({ dbPath: join(scratch, "mine.db"), token: "owner-token", owner: "me", loopbackOnly: true, repoDir: scratch });
+const O = "owner-token", POST = "/v1/knowledge/connect";
+{
+  const secret = await call(mine, "POST", POST, O, { place: "https://ann:tok3n@host.example.test/acme" });
+  say("C1 an address with a user name or a token is refused, and the answer does not repeat it", secret.status === 400 && secret.body.code === "secret_in_address" && !secret.text.includes("tok3n"), secret);
+  const empty = await call(mine, "POST", POST, O, { place: "  " });
+  say("C1 an empty place is answered with what to give", empty.status === 400 && empty.body.code === "bad_place" && /folder/.test(empty.body.error), empty);
+  const anyway = await call(mine, "POST", POST, O, { place: "/tmp", add_anyway: [1] });
+  say("C1 add_anyway must be names", anyway.status === 400 && anyway.body.code === "bad_anyway", anyway);
+  const goNone = await call(mine, "POST", POST, O, { go: true });
+  say("C1 go without a list is told to list first", goNone.status === 400 && goNone.body.code === "no_list", goNone);
+  const goGone = await call(mine, "POST", POST, O, { go: true, id: "km-0123456789ab" });
+  say("C1 go on a list that is not there is 404", goGone.status === 404 && goGone.body.code === "no_list", goGone);
+  const goOdd = await call(mine, "POST", POST, O, { go: true, id: "../../etc/passwd" });
+  say("C1 an id that is not km-and-twelve-hex never reads a file", goOdd.status === 400, goOdd);
+  const plain = await call(mine, "POST", POST, O, { place: "/tmp" }, false);
+  say("C1 a request that is not JSON is refused", plain.status === 403 || plain.status === 415, plain);
+}
+{
+  record("km-aaaaaaaaaaaa", null);
+  record("km-bbbbbbbbbbbb", null, { done_at: "2026-12-22T09:30:00.000Z" });
+  const one = await call(mine, "GET", `${POST}/km-aaaaaaaaaaaa`, O);
+  say("C2 a list is read back, counted, with no folder path", one.status === 200 && one.body.listed === 2 && one.body.counts.to_add === 1 && one.body.counts.skipped === 1 && one.body.rows.every((r: any) => r.folder === null) && !one.text.includes("/private/secret"), one);
+  const all = await call(mine, "GET", POST, O);
+  say("C2 the open lists are summarised without rows, a finished one is not open", all.status === 200 && all.body.open.length === 1 && all.body.open[0].id === "km-aaaaaaaaaaaa" && all.body.open[0].rows === undefined && all.body.open[0].running === false, all);
+  const nope = await call(mine, "GET", `${POST}/km-cccccccccccc`, O);
+  say("C2 a list that is not there is 404", nope.status === 404, nope);
+}
+
+// ---- a Hub people sign in to ----
+const net = createApp({ dbPath: ":memory:", token: "owner-token", owner: "me", tenancy: true, repoDir: scratch });
+tn.createOrg(net.db, { id: "red" });
+tn.createOrg(net.db, { id: "blue" });
+people.setProvider(net.db, "red", { kind: "oidc", issuer: "https://idp.example.test", client_id: "client", default_role: "viewer", base_url: "https://hub.example.test" });
+const tok: Record<string, string> = {};
+for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"], ["bo", "blue", "admin"]] as const) {
+  tn.createUser(net.db, { id: u });
+  tn.setMembership(net.db, { orgId: org, userId: u, role });
+  tok[u] = tn.createToken(net.db, { orgId: org, name: u, userId: u }).token;
+}
+{
+  record("km-dddddddddddd", "red");
+  record("km-eeeeeeeeeeee", "blue");
+  const ann = await call(net, "GET", `${POST}/km-dddddddddddd`, tok.ann!);
+  say("C3 an admin reads their organisation's list", ann.status === 200 && ann.body.listed === 2, ann);
+  const other = await call(net, "GET", `${POST}/km-eeeeeeeeeeee`, tok.ann!);
+  say("C3 another organisation's list is not found, and says nothing of it", other.status === 404 && !other.text.includes("blue"), other);
+  const list = await call(net, "GET", POST, tok.ann!);
+  say("C3 the open lists are the organisation's own", list.status === 200 && list.body.open.length === 1 && list.body.open[0].id === "km-dddddddddddd", list);
+  const vic = await call(net, "GET", `${POST}/km-dddddddddddd`, tok.vic!);
+  say("C3 a viewer is refused", vic.status === 403, vic);
+  const vicPost = await call(net, "POST", POST, tok.vic!, { place: "https://host.example.test/acme" });
+  say("C3 a viewer cannot list an owner's address", vicPost.status === 403, vicPost);
+  const folder = await call(net, "POST", POST, tok.ann!, { place: scratch });
+  say("C3 an admin cannot list a folder of the Hub's machine", folder.status === 403 && folder.body.code === "owner_address_only", folder);
+  const goOther = await call(net, "POST", POST, tok.ann!, { go: true, id: "km-eeeeeeeeeeee" });
+  say("C3 go on another organisation's list is 404 and starts nothing", goOther.status === 404, goOther);
+}
+
+// ---- the one list ----
+{
+  const db = mine.db;
+  const store = new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test");
+  const index = new CodeIndex(knowledgeDir());
+  const k = new Knowledge(store, index, { env: process.env });
+  const nine = Array.from({ length: 3 }, (_, i) => repo(join(scratch, "known", `r${i}`)));
+  for (const d of nine) rememberRepo(db, d);
+  mkdirSync(join(scratch, "known", "plain"), { recursive: true });
+  rememberRepo(db, join(scratch, "known", "plain"));
+  const first = await knownToKnowledge(db, k);
+  say("C4 every checkout the Hub knows is connected, and a folder that is no checkout is not", first.connected === 3 && first.known === 3 && store.sources().length === 3, { first, n: store.sources().length });
+  const again = await knownToKnowledge(db, k);
+  say("C4 a second call connects none", again.connected === 0 && again.known === 3, again);
+  const clash = repo(join(scratch, "other", "r1"));
+  rememberRepo(db, clash);
+  const third = await knownToKnowledge(db, k);
+  say("C4 a repository with a name already connected from another folder is one sentence with no path", third.unread.length === 1 && third.unread[0]!.name === "r1" && !JSON.stringify(third).includes(scratch), third);
+  index.close();
+}
+
+// ---- Add a repository also makes it searchable ----
+{
+  const db = mine.db;
+  const ok = async (argv: string[]) => { repo(argv[3]!); return { code: 0, stdout: "", stderr: "" }; };
+  const added = await addRepo(db, ok, "acme/storefront", process.env);
+  const sources = new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test").sources();
+  say("C5 a repository added from the host is a source of the layer", added.ok && added.searchable === true && sources.some((s) => s.location.endsWith("/storefront")), { added, sources: sources.map((s) => s.name) });
+  const none = await addRepo(db, async () => ({ code: 1, stdout: "", stderr: "not found" }), "acme/missing", process.env);
+  say("C5 a failed clone adds nothing", !none.ok && !new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test").sources().some((s) => s.location.endsWith("/missing")), none);
+}
+mine.close();
+net.close();
+process.exit(bad === 0 ? 0 : 1);
