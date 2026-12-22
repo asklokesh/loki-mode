@@ -50,9 +50,10 @@ export function RepoUnknown({ onHandIn, children = null }: { onHandIn: () => voi
   );
 }
 
-export function Shell({ menu, down = false, needs = 0, open, onStart, onToggleTheme, theme, onSearch, title, who = null, release = null, children }: {
+export function Shell({ menu, down = false, needs = 0, canStart = true, open, onStart, onToggleTheme, theme, onSearch, title, who = null, release = null, children }: {
   /** the entry the address is marked under (lib/nav.ts menuOf) */ menu: MenuId; down?: boolean;
   /** counts.needs: the one badge in the menu */ needs?: number;
+  /** this viewer may start work from here (WorkCaps.start); false draws no Start pill */ canStart?: boolean;
   /** a run, piece of work or goal is open beside its list (phone: the detail shows alone) */ open: boolean;
   /** the Start button of the top bar */ onStart: () => void; onToggleTheme: () => void; theme: Theme;
   /** opens "Search or do anything"; without it the search pill is not drawn */ onSearch?: () => void;
@@ -88,7 +89,7 @@ export function Shell({ menu, down = false, needs = 0, open, onStart, onToggleTh
         <header className="bar">
           <h1 title={title.length > 20 ? title : undefined}>{title}</h1>
           {onSearch ? <button className="gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="Shift+K Control+K Meta+K"><Icon id="search" /><span>Search or do anything</span><kbd>{MOD} K</kbd></button> : null}
-          <button className="pill" onClick={onStart} aria-label="Start"><Icon id="plus" /><span>Start</span></button>
+          {canStart ? <button className="pill" onClick={onStart} aria-label="Start"><Icon id="plus" /><span>Start</span></button> : null}
         </header>
         {down ? <div className="err" role="status"><Say text={SERVICE_DOWN} /></div> : null}
         {children}

@@ -1,22 +1,25 @@
 // Needs you, the one page for everything that waits on a person (#needs). What waits is the server's answer (GET /v1/needs) and its total is the one count;
 // nothing here is counted or worded by the browser. Each Need is a card: title, repository, the result in four lines (or the question, or the items to say
 // yes to) and the buttons the server said exist for this viewer (need.actions), run through doAction. An answer goes where chat sends one.
-import { useState } from "react";
-import { actOnGoal, doAction, postDecision, type Need, type NeedAction, type NeedsAnswer } from "../api";
+import { useEffect, useState, type ReactNode } from "react";
+import { actOnGoal, doAction, HttpError, postDecision, type Need, type NeedAction, type NeedsAnswer } from "../api";
 import { useAct, useNeeds } from "../lib/data";
 import { ago, safeHttpsHref } from "../lib/model";
 import { labelClass, labelText } from "../lib/pages";
 import { FourLines } from "./FourLines";
+import { PausedPlaces } from "./PausedPlaces";
 import { firstSentence, QuestionCard } from "./QuestionCard";
 import { EmptyState, Loading, Said } from "./Shell";
 
 /** The word on a card: a run's own label as every other page shows it, else what kind of matter it is. A pause, a deploy or a goal is not a result, so none of them takes a result's label. */
 const wordOf = (n: Need): string => (n.kind === "question" ? "NEEDS ANSWER" : n.odd?.kind === "paused" ? "PAUSED" : n.goal ? "LONG GOAL" : n.lines ? labelText(n.lines.label) : n.kind === "approval" ? "TESTED" : n.run ? "NEEDS A LOOK" : "ON HOLD");
+const BUSY_SAY = "Another run is working in this repository. This one starts when it ends.";
+const BUSY_EVERY_S = 20, BUSY_FOR_MS = 30 * 60 * 1000; // the server's retry_after_s (20), for up to 30 minutes
 const s = (n: number): string => (n === 1 ? "" : "s");
 /** Items of a finished run that wait for a yes. The same yes as "approve 1" in chat; a no is given on the work's own page, where the edit can be read. */
 function Items({ n, onDone }: { n: Need; onDone: () => void }) {
   const [given, setGiven] = useState<ReadonlySet<string>>(new Set());
-  const { busy, said: msg, act } = useAct(onDone);
+  const { busy, said: msg, act } = useAct();
   const left = n.items.filter((i) => !given.has(i.id));
   const yes = (items: Need["items"]): void => void act(async () => {
     for (const i of items) {
@@ -24,7 +27,7 @@ function Items({ n, onDone }: { n: Need; onDone: () => void }) {
       setGiven((had) => new Set([...had, i.id]));
     }
     return left.length === items.length ? "Recorded. Everything that held it is approved." : "Recorded.";
-  });
+  }).then((ok) => { if (ok && left.length === items.length) onDone(); });
   return (
     <>
       <ul className="lines" style={{ listStyle: "none", padding: 0, marginBottom: 0 }}>
@@ -71,7 +74,22 @@ function ActionButtons({ actions, onDone }: { actions: readonly NeedAction[]; on
   const [open, setOpen] = useState<string | null>(null);
   const [asked, setAsked] = useState<Record<string, string>>({});
   const { busy, said: msg, act } = useAct(onDone);
-  const go = (a: NeedAction): void => void act(() => doAction(a, asked)).then((ok) => { if (ok) setOpen(null); });
+  // Start it again while another run works in the same repository: the Hub says so with start_busy; the card tries again by itself while it is on screen
+  const [wait, setWait] = useState<{ a: NeedAction; since: number; n: number } | null>(null);
+  const [gaveUp, setGaveUp] = useState(false);
+  const go = (a: NeedAction): void => void act(async () => {
+    try { const r = await doAction(a, asked); setWait(null); return r; } catch (e) {
+      if (a.id === "start_again" && e instanceof HttpError && e.code === "start_busy") { setGaveUp(false); setWait((w) => ({ a, since: w?.since ?? Date.now(), n: (w?.n ?? 0) + 1 })); throw new Error(BUSY_SAY); }
+      setWait(null);
+      throw e;
+    }
+  }).then((ok) => { if (ok) setOpen(null); });
+  useEffect(() => {
+    if (!wait) return;
+    if (Date.now() - wait.since > BUSY_FOR_MS) { setWait(null); setGaveUp(true); return; }
+    const t = setTimeout(() => go(wait.a), BUSY_EVERY_S * 1000);
+    return () => clearTimeout(t);
+  }, [wait]); // eslint-disable-line react-hooks/exhaustive-deps
   const cur = actions.find((a) => a.id === open) ?? null;
   const ready = (a: NeedAction): boolean => a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
   return (
@@ -98,13 +116,16 @@ function ActionButtons({ actions, onDone }: { actions: readonly NeedAction[]; on
           <div className="btns"><button type="submit" className="btn pri" disabled={busy || !ready(cur)}>{cur.label}</button><button type="button" className="btn" onClick={() => setOpen(null)}>Cancel</button></div>
         </form>
       ) : null}
-      <Said said={msg} />
+      {wait ? <p className="msg" role="status">{BUSY_SAY}</p> : gaveUp ? <p className="msg bad" role="status">Another run is still working in this repository. Press Start it again to try once more.</p> : <Said said={msg} />}
     </>
   );
 }
 
-function Card({ n, onDone }: { n: Need; onDone: () => void }) {
+function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone: () => void }) {
   const goal = n.goal;
+  // a card whose action worked is taken out at once: it stays only as its Done line until the next read of the list (which starts now) replaces it
+  const [doneAt, setDoneAt] = useState<NeedsAnswer | null | false>(false);
+  const finish = (): void => { setDoneAt(stamp); onDone(); };
   // a goal's own question goes into the goal's record, as an answer in chat or `loki answer` does; its run is never started again by hand
   const sendTo = goal ? async (answer: string | { decide: true }) => {
     const body = goal.run_id ? { run_id: goal.run_id, ...(typeof answer === "string" ? { text: answer } : answer) } : { text: typeof answer === "string" ? answer : "You decide." };
@@ -113,37 +134,50 @@ function Card({ n, onDone }: { n: Need; onDone: () => void }) {
   } : undefined;
   const word = wordOf(n), actions = n.actions ?? [];
   const title = firstSentence(n.id.startsWith("deploy:") ? `Deploy: ${n.title}` : n.about ?? n.title, 160);
+  const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
+  if (doneAt !== false && doneAt === stamp) {
+    return (
+      <article className="card" aria-label={title}>
+        <h3><a className="lnk" href={n.link}>{title}</a></h3>
+        <p className="msg" role="status">Done.</p>
+      </article>
+    );
+  }
   return (
     <article className="card" aria-label={title}>
-      <div className="ihead"><span className={labelClass(word)}>{word}</span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
+      <div className="ihead"><span className="chips"><span className={labelClass(word)}>{word}</span>{rec ? <span className={labelClass(rec)}>{rec}</span> : null}</span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
       <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></h3>
-      {n.question && (n.run || goal) ? <div className="blk"><QuestionCard card={n.question} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={onDone} /></div>
-        : n.items.length > 0 && n.run ? <Items n={n} onDone={onDone} />
+      {n.question && (n.run || goal) ? <div className="blk"><QuestionCard card={n.question} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></div>
+        : n.items.length > 0 && n.run ? <Items n={n} onDone={finish} />
         : n.lines && !n.odd ? <FourLines lines={n.lines} chip={false} />
         : <p className="plain">{n.why}</p>}
-      {goal && goal.lines.length > 0 ? <Drop n={n} onDone={onDone} /> : null}
-      {actions.length > 0 ? <ActionButtons actions={actions} onDone={onDone} /> : null}
+      {n.app ? <p className="plain"><strong>{n.app.name}</strong> <span className="why">{n.app.folder}</span></p> : null}
+      {n.odd?.kind === "paused" && n.run ? <PausedPlaces source={n.run.source_id} run={n.run.run_id} places={n.odd.places} /> : null}
+      {n.steps && n.steps.length > 0 ? <ol className="steps">{n.steps.map((t, i) => <li key={i}>{t}</li>)}</ol> : null}
+      {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
+      {actions.length > 0 ? <ActionButtons actions={actions} onDone={finish} /> : null}
     </article>
   );
 }
 
-export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void }
+export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** drawn above the page: the line of a start that was just made */ top?: ReactNode }
 /** The page, pure in its props. The count is a.total, the server's. */
-export function NeedsView({ a, error, loading, onRetry, onDone, onMore }: NeedsViewProps) {
+export function NeedsView({ a, error, loading, onRetry, onDone, onMore, top = null }: NeedsViewProps) {
   const [oddOpen, setOddOpen] = useState(false);
   const odd = a?.odd ?? [];
   let body: React.ReactNode;
   if (!a) body = error ? <div className="err" role="alert">{error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading what waits on you" />;
   else if (!a.can.answer) body = <EmptyState say={`${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.`} next={<a className="btn" href="#work">See the work</a>} />;
   else if (a.items.length === 0) body = <EmptyState say="Nothing is waiting on you." next={<a className="btn pri" href="#settings/start">Start something</a>} />;
-  else body = a.items.map((n) => <Card key={`${n.id} ${n.goal?.repo ?? ""}`} n={n} onDone={onDone} />);
+  else body = a.items.map((n) => <Card key={`${n.id} ${n.goal?.repo ?? ""}`} n={n} stamp={a} onDone={onDone} />);
   return (
     <section className="page"><div className="dwrap narrow">
+      {top}
       {a?.can.answer && a.total > 0 ? <p className="lede">{a.total} thing{s(a.total)} wait{a.total === 1 ? "s" : ""} on you.</p> : null}
       {odd.length > 0 ? (
         <>
           <p className="note"><button type="button" className="attempts" style={{ margin: 0 }} aria-expanded={oddOpen} onClick={() => setOddOpen(!oddOpen)}>Something odd: {odd.length}</button></p>
-          {oddOpen ? odd.map((n) => <Card key={`odd ${n.id}`} n={n} onDone={onDone} />) : null}
+          {oddOpen ? odd.map((n) => <Card key={`odd ${n.id}`} n={n} stamp={a} onDone={onDone} />) : null}
         </>
       ) : null}
       {a && error ? <div className="err" role="alert">Could not refresh: {error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : null}
@@ -153,10 +187,8 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore }: NeedsV
   );
 }
 
-/** Loads the queue, and again whenever a run changes. A card that was answered stays with what was said until the server no longer lists it. */
-export function NeedsYou({ tick }: { tick: string }) {
+/** Loads the queue, and again whenever a run changes or a button was pressed anywhere (tick). A card whose action worked shows only Done until that read replaces it, and the read starts at once. */
+export function NeedsYou({ tick, top = null }: { tick: string; top?: ReactNode }) {
   const { a, error, loading, retry, more } = useNeeds(tick);
-  // what was said stays readable for a moment before the card goes
-  const done = (): void => { setTimeout(retry, 4000); };
-  return <NeedsView a={a} error={error} loading={loading} onRetry={retry} onDone={done} onMore={more} />;
+  return <NeedsView a={a} error={error} loading={loading} onRetry={retry} onDone={retry} onMore={more} top={top} />;
 }
