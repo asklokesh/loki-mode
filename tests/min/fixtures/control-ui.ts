@@ -1773,8 +1773,35 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const one = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false });
     const file = (p: string): Response => new Response(Bun.file(join(dist, p === "/" ? "index.html" : p)));
     const json = (x: unknown, status = 200): Response => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
+    // Montrics from fixed data: six numbers, each with exactly as many rows as it counts. `montricsPlant` drops one delivered row so a number and its list differ.
+    const MON: [string, string, number, string, string][] = [["delivered", "Delivered", 11, "11", "work"], ["standing_known", "Still standing", 11, "9 of 11", "work"], ["waiting", "Waiting now", 4, "4", "work"],
+      ["not_delivered", "Not delivered", 7, "7", "work"], ["time_to_delivered", "Time to delivered", 11, "2h 10m", "work"], ["spent", "Spent", 3, "Not measured", "session"]];
+    let montricsPlant = false;
+    const monRows = (id: string): Record<string, unknown>[] => {
+      const spec = MON.find((m) => m[0] === id), n = spec ? spec[2] - (montricsPlant && id === "delivered" ? 1 : 0) : 0;
+      return Array.from({ length: n }, (_, i) => ({ kind: spec?.[4] ?? "work", id: `${id}-${i}`, piece_id: `p${i}`, title: `Piece ${i + 1}`, org: null, repo: "acme/api", result: id === "spent" ? "Ended" : "Delivered", tries: 1, n: 1, usd: id === "spent" ? null : 1.5, priced: id !== "spent", at: ago(i + 1), source_id: "src-api", run_id: `r${i}`, trace_id: null, pr_url: null, ms: null }));
+    };
+    const fig = (m: (typeof MON)[number]) => ({ id: m[0], name: m[1], value: m[0] === "spent" ? null : m[2], n: m[2], of: m[0] === "standing_known" ? 11 : null, text: m[3], note: "", change: null, rows: `/v1/montrics/rows?measure=${m[0]}`, unmeasured: m[0] === "spent" ? "Not measured: no price was recorded for these sessions." : null });
+    const montricsAs = (u: URL): Response | null => {
+      if (u.pathname === "/v1/montrics/rows") { const id = u.searchParams.get("measure") ?? "", rows = monRows(id), spec = MON.find((m) => m[0] === id); return json({ measure: id, name: spec?.[1] ?? id, say: "What this number counts.", total: rows.length, rows, next_cursor: null }); }
+      if (/^\/v1\/runs\/[^/]+\/[^/]+\/trace$/.test(u.pathname)) {
+        const sp = (id: string, kind: string, name: string, a: number, b: number, ok = true) => ({ id, parent: null, kind, name, start: ago(a), end: ago(b), ok, usd: null, model: null, agent: null, session: kind === "session" ? "s1" : null });
+        return json({ trace_id: "0123456789abcdef0123456789abcdef", link: null, goal_id: "goal-1", work_id: "work-1", spans: [sp("a", "session", "Agent: build", 3, 2), sp("b", "model_call", "Model call", 2.9, 2.5), sp("c", "check", "Check: tests", 2.4, 2.2, false), sp("d", "act", "Outside: pull request", 2.1, 2)], missing: ["model calls before the trace was turned on"] });
+      }
+      if (u.pathname === "/v1/montrics/check") return json({ checked_at: ago(0.05), compared: 12, not_compared: 0, differences: [], say: "Everything agrees" });
+      if (u.pathname === "/v1/montrics") {
+        const six = MON.map(fig), week = (i: number) => ({ from: ago(24 * 7 * (13 - i)), to: ago(24 * 7 * (12 - i)), delivered: i % 4, not_delivered: i % 3, spent_usd: 0, so_far: i === 12 });
+        return json({ period: { from: ago(720), to: ago(0) }, before: { from: ago(1440), to: ago(720) }, days: 30, scope: {}, tz: "UTC", read_at: { runs: ago(0), prs: ago(0) }, late: [], say: "11 pieces of work were delivered; 7 were not.", six, cost_per_delivered: "Not measured",
+          activity: { sessions: fig(["sessions", "Sessions", 23, "23", "session"]), pieces: 18, running: fig(["running", "Running now", 1, "1", "session"]), lost: fig(["lost", "Lost", 0, "0", "session"]), repositories: 2, people: 3 }, weeks: Array.from({ length: 13 }, (_, i) => week(i)),
+          causes: [{ cause: "A check failed", whose: "the change", n: 4, rows: "/v1/montrics/rows?measure=not_delivered&cause=check" }, { cause: "Not known", whose: "not known", n: 3, rows: "/v1/montrics/rows?measure=not_delivered&cause=unknown" }], waits: [{ on: "review", n: 4, oldest: ago(30), rows: "/v1/montrics/rows?measure=waiting&wait=review" }],
+          deploys: { made: fig(["deploys", "Deploys", 0, "0", "deploy"]), taken_back: fig(["rollbacks", "Taken back", 0, "0", "deploy"]), held: fig(["deploys_held", "Held", 0, "0", "deploy"]) }, time_buckets: [{ label: "under 1 day", n: 8 }, { label: "1 to 3 days", n: 3 }], removed: null,
+          check: { checked_at: ago(0.05), differences: 0, say: "Everything agrees" }, filters: { orgs: [], teams: [], repos: ["acme/api", "acme/web"], models: [] }, people_names: false, definitions: MON.map((m) => ({ id: m[0], name: m[1], say: "What this number counts.", rule: "", unmeasured: "" })) });
+      }
+      return null;
+    };
     const fixed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (q) => {
       const u = new URL(q.url);
+      const mon = montricsAs(u); if (mon) return mon;
       if (u.pathname === "/v1/verify-pr/checks") return json({ repo: u.searchParams.get("repo"), read_at: ago(0), truncated: false, prs: u.searchParams.get("repo") === "acme/web" ? checked : [] });
       if (u.pathname === "/v1/verify-pr/setup") return json({ repo: u.searchParams.get("repo"), default_branch: "main", installed: u.searchParams.get("repo") === "acme/web" ? { version: "11.249.0", no_action: false, runs_on: null, require_verified: false } : null, version: "11.250.0", file: vp.initWorkflow("11.250.0"), file_no_action: vp.initWorkflow("11.250.0", { runsOn: "ubuntu-latest" }), link: vp.newFileLink("github.com", "acme/api", "main", vp.initWorkflow("11.250.0")), fit: null });
       if (u.pathname === "/v1/stream") return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(": open\n\n")) }), { headers: { "content-type": "text/event-stream" } });
@@ -1908,7 +1935,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const bad: string[] = [], crooked: string[] = [], goalsPage = !/Stand-in for the Goals page/.test((await import("node:fs")).readFileSync(join(ui, "components/Goals.tsx"), "utf8"));
         const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
           ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".card.lead .verdict"], ["attempts", `${W}#work/chg-one/history`, ".tw td"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
-          ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"],
+          ["montrics", `${F}#montrics`, ".six .num"], ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"],
           ...newer.PAGES.map(([name, hash, ready]): [string, string, string] => [name, `${standIn.url}${hash}`, ready]),
           ["needs-goal", `${F}#needs`, ".list a.row[data-goal]"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
         await Promise.all(([[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]] as const).map(async ([w, theme]) => {
@@ -1993,6 +2020,44 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             await p.waitForFunction((w: string) => document.title === w, want, { timeout: 5000 }).catch(async () => { throw new Error(`${hash}: the title reads "${await p.title()}", the sidebar says ${n}`); });
           } finally { await p.close(); }
         }
+      });
+      // Plants (turned the leg red, then restored): monRows drops one delivered row (a number and its list differ); the Not measured text is "$0.00"; the page grows wider than the phone.
+      await leg("montrics (rows and trace): the page draws the six numbers; each number's dialog lists exactly that many rows and says so; not measured is words; a row unfolds its trace with a failed step marked; no sideways scroll at 375 px", async () => {
+        const wrong: string[] = [];
+        for (const plant of [false, true]) {
+          montricsPlant = plant;
+          const found: string[] = [];
+          const p = await open(`${F}#montrics`, 1280, "light", ".six .num");
+          try {
+            const nums = (await p.evaluate(() => [...document.querySelectorAll(".six .num")].map((e) => (e as HTMLElement).innerText))) as string[];
+            if (!plant) {
+              eq(nums.length, 6, "six numbers");
+              ok(nums.some((t) => /Not measured/.test(t)) && !nums.some((t) => /\$0(\.00)?\b/.test(t)), "Spent is words, never $0");
+            }
+            for (let i = 0; i < 6; i++) {
+              const want = MON[i]![2];
+              await p.locator(".six .num").nth(i).click();
+              await p.waitForSelector("dialog.mrows[open] tbody tr");
+              const got = await p.evaluate(() => ({ rows: document.querySelectorAll("dialog.mrows tbody tr").length, line: [...document.querySelectorAll("dialog.mrows p")].map((e) => e.textContent).join(" ") }));
+              if (got.rows !== want) found.push(`${MON[i]![0]}: ${got.rows} rows listed, the number counts ${want}`);
+              if (!plant && !got.line.includes(`${want} rows, the same ${want} the number counts`)) found.push(`${MON[i]![0]}: the line is missing: ${got.line}`);
+              if (!plant && i === 0) {
+                await p.locator("dialog.mrows tbody tr button").first().click();
+                await p.waitForSelector("dialog.mrows .tl .sp");
+                const t = (await p.evaluate(() => document.querySelector("dialog.mrows")!.textContent)) as string;
+                for (const w of ["Goal", "work", "session", "Agent: build", "(failed)", "0123456789abcdef0123456789abcdef", "Not recorded: model calls before the trace was turned on", "set LOKI_TRACE_LINK"]) if (!t.includes(w)) found.push(`the trace does not say "${w}"`);
+              }
+              await p.keyboard.press("Escape");
+              await p.waitForFunction(() => !document.querySelector("dialog.mrows[open]"));
+              if (!plant && (await p.evaluate(() => document.activeElement?.className ?? "")) !== "num") found.push(`${MON[i]![0]}: Escape did not return the focus to the number`);
+            }
+          } finally { await p.close(); }
+          if (!plant) wrong.push(...found); else if (found.length === 0) wrong.push("planted: one delivered row dropped, and no leg failed");
+        }
+        montricsPlant = false;
+        const ph = await open(`${F}#montrics`, 375, "light", ".six .num");
+        try { const w = (await ph.evaluate(() => ({ inner: innerWidth, scroll: document.documentElement.scrollWidth }))) as { inner: number; scroll: number }; if (w.scroll > w.inner) wrong.push(`sideways scroll at 375: ${w.scroll} > ${w.inner}`); } finally { await ph.close(); }
+        if (wrong.length) throw new Error(wrong.slice(0, 8).join(" ;; "));
       });
       await leg("frame D11: by keyboard, the first Tab offers to skip to the page; the phone drawer takes the focus, and Escape closes it and gives the focus back", async () => {
         const p = await open(`${F}#needs`, 375, "light", ".list a.row");
