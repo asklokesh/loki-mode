@@ -33,8 +33,9 @@ const ENTRIES: NavEntry[] = [
 ];
 const PERSON_MENU = [{ group: "Theme" }, { label: "System", checked: true }, { label: "Light", checked: false }, { label: "Dark", checked: false }, { group: "Density" }, { label: "Comfortable", checked: true }, { label: "Compact", checked: false }, "line" as const, { label: "Keys", icon: "key" as const, hint: "?" }, { label: "Sign out", harm: true }];
 
-const Side = ({ current, folded, onFold }: { current: string; folded?: boolean; onFold?: () => void }) => (
-  <SideBar entries={ENTRIES} current={current} folded={folded} onFold={onFold}
+const MORE = { current: false, items: [{ label: "Repositories", icon: "repo" as const, href: "#repos" }, { label: "Montrics", icon: "chart" as const, href: "#montrics" }, { label: "Settings", icon: "gear" as const, href: "#settings" }, ...PERSON_MENU.slice(0, 4)] };
+const Side = ({ current, onFold }: { current: string; onFold?: () => void }) => (
+  <SideBar entries={ENTRIES} current={current} onFold={onFold}
     views={[{ label: "Mine", href: "#work?by=me", icon: "user" }, { label: "Ready to merge", href: "#work/ready", icon: "ready" }, { label: "Running", href: "#work/running", icon: "running" }, { label: "Billing, waiting", href: "#work/needs", icon: "save" }]}
     recent={[{ label: "ledger-api", href: "#repo/ledger-api" }, { label: "storefront-web", href: "#repo/storefront-web" }, { label: "search-service", href: "#repo/search-service" }]}
     org={{ name: "Fennelwick", menu: [{ label: "Fennelwick", checked: true }, { label: "Another organisation", checked: false }] }} runners={{ text: "3 runners live", tone: "ok", href: "#settings/runners" }} person={{ name: "Maren Voss", role: "Owner", menu: PERSON_MENU }} />
@@ -134,10 +135,10 @@ function FrameView({ page, open }: { page: string; open: boolean }) {
 }
 function NeedsOrWork({ page, open, folded, setFolded }: { page: string; open: boolean; folded: boolean; setFolded: (v: boolean) => void }) {
   const frame = (view: ReactNode, panel?: ReactNode): ReactNode => (
-      <Frame panel={panel} folded={folded} side={<Side current={page === "needs" ? "needs" : "work"} folded={folded} onFold={() => setFolded(!folded)} />}
+      <Frame folded={folded} side={<Side current={page === "needs" ? "needs" : "work"} onFold={() => setFolded(true)} />}
         top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} onStart={() => undefined} quietStart={page === "needs" && open} unfold={folded ? () => setFolded(false) : undefined} />}
-        phone={<PhoneBar current={page === "needs" ? "needs" : "work"} entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!, { id: "more", label: "More", icon: "more", href: "#more" }]} />}>
-        {view}
+        phone={<PhoneBar current={page === "needs" ? "needs" : "work"} entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!]} more={MORE} />}>
+        {view}{panel}
       </Frame>);
   return page === "needs" ? <NeedsState open={open}>{(v, p) => frame(v, p)}</NeedsState> : <>{frame(<WorkPage />)}</>;
 }
@@ -282,7 +283,7 @@ function All() {
       <S id="frame" title="Frame parts" text="Top bar, page head and the phone bar. The side bar is in the frame view.">
         <div className="box"><TopBar crumbs={[{ label: "Work", href: "#work" }, { label: "acme/billing-api", href: "#" }, { label: "Send every customer one statement a month" }]} onSearch={() => undefined} onStart={() => undefined} /></div>
         <div className="box"><div className="lk-pad"><PageHead title="Send every customer one statement a month" state="waiting" facts={<><span>billing-worker</span><span>Maren Voss</span><Time at={at(1)} now={NOW} /></>} actions={<><Button kind="main">Go</Button><Button>Change the plan</Button><MenuButton ariaLabel="More" items={[{ label: "Copy link", icon: "copy" }, "line", { label: "Stop", harm: true }]} /></>} /></div></div>
-        <div className="box w"><PhoneBar current="work" entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!, { id: "more", label: "More", icon: "more", href: "#more" }]} /></div>
+        <div className="box w"><PhoneBar current="work" entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!]} more={MORE} /></div>
       </S>
       <ToastHost />
     </main>

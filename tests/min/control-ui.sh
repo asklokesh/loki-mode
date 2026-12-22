@@ -34,7 +34,7 @@
 #   strip row reads the Wall's default reason) (B-P4).
 #   Hub fix release, Needs you cards (leg written, not run; the founder deferred suites to the final pass): NeedsYou.tsx stops drawing need.steps (C1);
 #   NeedsYou.tsx draws the Odd.record chip through the label chip, so the label changes (C2); NeedsYou.tsx drops need.app (C3); Shell.tsx draws the Start
-#   pill when canStart is false (C4); lib/data.ts useAct no longer calls pulse() (C5); styles/frame.css puts the phone badge back over the icon (C6).
+#   pill when canStart is false (C4); lib/data.ts useAct no longer calls pulse() (C5); styles/parts.css puts the phone badge back over the icon (C6).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -61,7 +61,7 @@ if grep -rqE "fonts.googleapis|cdn\." "$T/dist" 2>/dev/null; then bad "the build
 # ---- The look of the Hub (ui-rule.md rule 8): the style guard and the word guard. Static: they read the source, so no browser and no server. ----
 # Every ceiling is what holds today; lane Z lowers it as pages move to the parts, and never raises it. The font sizes computed on a page (at most six) and the visible
 # text of a rendered page need a browser: they are legs of fixtures/control-ui.ts (lane T), not of this file.
-# Planted defects (each reverted): a hex colour or `border-radius:12px` in styles/frame.css (style guard); `box-shadow:0 4px 8px var(--fg)` in styles/old.css; a `style={{ color: "red" }}`
+# Planted defects (each reverted): a hex colour or `border-radius:12px` in styles/parts.css (style guard); `box-shadow:0 4px 8px var(--fg)` in styles/old.css; a `style={{ color: "red" }}`
 # added to a component (inline ceiling); the words "Roll back" added to a button (word guard); styles.css put back (the one stylesheet is gone).
 mkdir -p "$T/guard"
 cat > "$T/guard/guard.ts" <<'GUARD'
@@ -75,7 +75,7 @@ const strip = (t: string): string => t.replace(/\/\*[\s\S]*?\*\//g, "");
 const out: string[] = [];
 const check = (name: string, got: number, ceil: number, what: string): void => { out.push(`${got <= ceil ? "PASS" : "FAIL"} ${name}: ${got} of at most ${ceil}${got <= ceil ? "" : " " + what}`); };
 // 1. the stylesheet of the old look is gone; the tokens are the one place a colour, a corner, a shadow and a font size are written
-out.push(`${existsSync(join(src, "styles.css")) ? "FAIL" : "PASS"} style guard: styles.css is gone (tokens.css, parts.css, frame.css, old.css hold the style)`);
+out.push(`${existsSync(join(src, "styles.css")) ? "FAIL" : "PASS"} style guard: styles.css is gone (tokens.css, parts.css and old.css hold the style)`);
 const loose = sheets.filter((f) => !f.endsWith("tokens.css")).map((f) => [rel(f), strip(readFileSync(f, "utf8"))] as const);
 const hits = (re: RegExp): string[] => loose.flatMap(([n, t]) => [...t.matchAll(re)].map((m) => `${n}: ${m[0].slice(0, 50)}`));
 const show = (l: string[]): string => l.slice(0, 3).join(" | ");
@@ -95,9 +95,8 @@ for (const f of code) for (const m of readFileSync(f, "utf8").matchAll(/style=\{
 check("style guard: inline style={{ in a component", inline, 182, "(a page's own style; lane Z takes it to 0)");
 // 3. the size of the style: what it is today cannot grow back (the end state of 6.4 is tokens.css plus parts.css at 520 lines and 40,000 bytes)
 const sz = (re: RegExp): { lines: number; bytes: number } => sheets.filter((f) => re.test(f)).reduce((a, f) => { const t = readFileSync(f, "utf8"); return { lines: a.lines + t.split("\n").length - 1, bytes: a.bytes + Buffer.byteLength(t) }; }, { lines: 0, bytes: 0 });
-const old = sz(/old\.css$/), tp = sz(/(tokens|parts)\.css$/), frame = sz(/frame\.css$/);
-check("style guard: lines of frame.css", frame.lines, 175, "");
-check("style guard: bytes of frame.css", frame.bytes, 15200, "");
+const old = sz(/old\.css$/), tp = sz(/(tokens|parts)\.css$/);
+check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own)", sheets.length, 4, sheets.map(rel).join(" "));
 check("style guard: lines of old.css (it only shrinks)", old.lines, 536, "");
 check("style guard: bytes of old.css", old.bytes, 42898, "");
 check("style guard: lines of tokens.css and parts.css (the end state is 520)", tp.lines, 520, "");
@@ -594,14 +593,14 @@ const steps = view([need({ steps: ["Open a terminal.", "Run claude auth login."]
 const app = view([need({ app: { name: "todo-app", folder: "/apps/todo-app" }, actions: [act("open", "Open its page", "LINK", "#work/w1")] })]);
 const rec = view([need({ lines: null, odd: { kind: "edited", say: "x", record: "edited" } })]);
 const none = (can: boolean) => renderToStaticMarkup(h(Shell, { menu: "needs", title: "Needs you", open: false, onStart() {}, onToggleTheme() {}, theme: null, canStart: can }, null));
-const css = await Bun.file(ui + "/src/styles/frame.css").text(), data = await Bun.file(ui + "/src/lib/data.ts").text();
+const css = await Bun.file(ui + "/src/styles/parts.css").text(), data = await Bun.file(ui + "/src/lib/data.ts").text();
 console.log([
   /<ol class="steps"><li>Open a terminal.<\/li><li>Run claude auth login.<\/li><\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),
   />todo-app<\/strong>[\s\S]*\/apps\/todo-app[\s\S]*Open its page/.test(app),
   />NEEDS A LOOK<\/span><span[^>]*>Edited record<\/span>/.test(rec),
   /aria-label="Start"/.test(none(true)) && !/aria-label="Start"/.test(none(false)),
   /setSaid\(\{ t: await f\(\), bad: false \}\);\s*pulse\(\);/.test(data),
-  /\.phonebar \.n\{[^}]*left:calc\(50% \+ var\(--s-3\)\)/.test(css) && !/right:calc\(50% - 22px\)/.test(css),
+  /\.lk-phone \.lk-count\{[^}]*left:50%;margin-left:14px/.test(css),
 ].join(","));
 ' 2>&1 | tail -1)"
 [ "$NYC" = "true,true,true,true,true,true" ] \

@@ -1,7 +1,7 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { choicesOf, type FilterChoices } from "../components/FilterBar";
-import { getNeeds, getRepoIssues, getStartRequest, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type Need, type NeedsAnswer, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { getMe, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
 import { hubGet } from "./pages";
@@ -110,7 +110,7 @@ export function useRepoKnown(name: string | null, repos: readonly string[], load
   return named ? true : a && a.name === name ? a.known : null;
 }
 
-/** The one table rule's other half (styles.css, under 620 px): writes each cell's column name into data-label, and the table roles that a stacked layout
+/** The one table rule's other half (styles/old.css, under 620 px): writes each cell's column name into data-label, and the table roles that a stacked layout
  *  would otherwise lose. A cell that spans columns, and one under an empty heading, gets no name. */
 export function labelTables(root: ParentNode): void {
   const role = (e: Element, r: string): void => { if (e.getAttribute("role") !== r) e.setAttribute("role", r); };
@@ -158,19 +158,36 @@ export function choiceFor(choices: readonly RepoChoice[], want: string | null): 
 
 
 export type Theme = "light" | "dark" | null;
-export function useTheme(): [Theme, () => void] {
-  const KEY = "loki-control-theme";
-  const [t, setT] = useState<Theme>(() => { try { const v = localStorage.getItem(KEY); return v === "light" || v === "dark" ? v : null; } catch { return null; } });
-  useEffect(() => { if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }, [t]);
-  const toggle = useCallback((): void => {
-    setT((p) => {
-      const dark = p ? p === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-      const n: Theme = dark ? "light" : "dark";
-      try { localStorage.setItem(KEY, n); } catch { /* storage blocked */ }
-      return n;
-    });
+export type Density = Viewer["density"];
+const THEME_KEY = "loki-control-theme";
+const themeHere = (): Theme => { try { const v = localStorage.getItem(THEME_KEY); return v === "light" || v === "dark" ? v : null; } catch { return null; } };
+const keepTheme = (t: Theme): void => { try { if (t) localStorage.setItem(THEME_KEY, t); else localStorage.removeItem(THEME_KEY); } catch { /* storage blocked */ } };
+/** Who is signed in and how they read the Hub (GET and PUT /v1/me). The server keeps theme and density per person; this browser keeps the theme too, so the first paint is in it.
+ *  A theme chosen here before the server kept one stays until the person chooses again. null theme: as the system is. me is null until the answer, or on a server without the route. */
+export function useViewer(): { me: Viewer | null; theme: Theme; density: Density; setTheme: (t: Theme) => void; toggleTheme: () => void; setDensity: (d: Density) => void } {
+  const [me, setMe] = useState<Viewer | null>(null), [theme, setT] = useState<Theme>(themeHere), [density, setD] = useState<Density>("comfortable");
+  useEffect(() => {
+    let live = true;
+    getMe().then((v) => { if (!live) return; setMe(v); setD(v.density); if (v.theme !== "system") { setT(v.theme); keepTheme(v.theme); } }, () => undefined);
+    return () => { live = false; };
   }, []);
-  return [t, toggle];
+  useEffect(() => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, [theme]);
+  useEffect(() => { if (density === "compact") document.documentElement.dataset.density = density; else delete document.documentElement.dataset.density; }, [density]);
+  const setTheme = useCallback((t: Theme): void => { setT(t); keepTheme(t); void putMe({ theme: t ?? "system" }).catch(() => undefined); }, []);
+  const toggleTheme = useCallback((): void => setTheme((theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark" ? "light" : "dark"), [theme, setTheme]);
+  const setDensity = useCallback((d: Density): void => { setD(d); void putMe({ density: d }).catch(() => undefined); }, []);
+  return { me, theme, density, setTheme, toggleTheme, setDensity };
+}
+/** The side bar's own readings, again on every beat: how many runners are live (null: none was ever heard, or it could not be read) and the person's saved views of Work. */
+export function useSide(tick: unknown): { runners: number | null; views: SavedView[] } {
+  const [runners, setRunners] = useState<number | null>(null), [views, setViews] = useState<SavedView[]>([]);
+  useEffect(() => {
+    let live = true;
+    getRunners().then((r) => { if (live) setRunners(r.runners.length ? r.runners.filter((x) => x.state === "live").length : null); }, () => undefined);
+    getViews("work").then((r) => { if (live) setViews(r.views); }, () => undefined);
+    return () => { live = false; };
+  }, [tick]);
+  return { runners, views };
 }
 
 /** Lane E1: whether the server reports tenancy on, asked once per page load (GET /v1/whoami, a plain fetch). who is the signed-in token when the

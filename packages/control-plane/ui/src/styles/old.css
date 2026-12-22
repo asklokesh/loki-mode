@@ -1,11 +1,27 @@
 /* What the unmoved pages still use. Every colour, corner and shadow here points at a token (styles/tokens.css); lane Z deletes this file once no page uses a class from it.
    The names below are old variable names; some pages still write four of them in an inline style. They only point at tokens. */
 :root{--fg2:var(--fg-2);--fg3:var(--fg-3);--line2:var(--line-strong);--sans:var(--font);--disp:var(--font);--badbg:var(--bad-bg);--lift:var(--bg);--sunk:var(--bg-sub);--glass:var(--bg-hover);--ink:var(--ac);--onink:var(--on-ac);--ac2:var(--ac-hover);--acbg:var(--bg-selected);--onac:var(--on-ac);--okbg:var(--ok-bg);--warnbg:var(--warn-bg);--run:var(--ac);--runbg:var(--bg-selected)}
+/* Bare elements of the unmoved pages; the moved ones get theirs from .lk-base. */
+input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1px}
+select{font:inherit;color:inherit}
+h1,h2,h3{text-wrap:balance}
+[hidden]{display:none!important}
+.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.row:focus-visible,.tabs :focus-visible,.pal button:focus-visible,summary:focus-visible{outline-offset:-2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+/* tabs: underlined words with a count, one line under the row; every tab has an address */
+.tabs{display:flex;gap:var(--s-5);height:40px;margin:0;padding:0;border-bottom:1px solid var(--line);flex:none;overflow-x:auto;scrollbar-width:none;max-width:100%}
+.tabs a,.tabs button{display:flex;align-items:center;gap:var(--s-2);height:100%;padding:0;color:var(--fg-2);font-weight:var(--w-name);border-top:2px solid transparent;border-bottom:2px solid transparent;border-radius:0;white-space:nowrap;text-decoration:none;flex:none}
+.tabs a:hover,.tabs button:hover{color:var(--fg);border-bottom-color:var(--line-strong)}
+.tabs [aria-current="page"],.tabs [aria-pressed="true"]{color:var(--fg);border-bottom-color:var(--ac)}
+.tabs i,.tabs .c{font:var(--w-name) var(--t-xs)/var(--l-xs) var(--font);font-style:normal;color:var(--fg-2);background:var(--bg-hover);border-radius:var(--r-1);padding:0 var(--s-1);min-width:20px;text-align:center;font-variant-numeric:tabular-nums}
+.tabs i.hot,.tabs .c.w{color:var(--bad);background:var(--bad-bg)}
+.tabs+section>.lede:first-child{margin:var(--s-4) var(--s-1) var(--s-3)}
 .mono{font-family:var(--mono);font-size:var(--t-xs)}
 .iconbtn{width:var(--ctl);height:var(--ctl);display:grid;place-items:center;border-radius:var(--r-2);border:1px solid var(--line2);background:var(--bg);flex:none;color:var(--fg2)}
 .iconbtn:hover{color:var(--fg)}
 /* views */
-.main:focus{outline:0}
 .page:focus-visible{outline-offset:-3px}
 .body,.split{flex:1;min-height:0;display:grid;grid-template-columns:clamp(300px,32vw,440px) minmax(0,1fr)}
 .page{overflow:auto;min-width:0;grid-column:1/-1}
@@ -21,7 +37,7 @@
 
 /* list */
 .list{overflow:auto;min-width:0;padding:0 var(--s-2) var(--s-5) var(--s-5);border-right:1px solid var(--line)}
-.list header,.lh{padding:4px 8px 12px;position:sticky;top:0;background:var(--bg);z-index:2}
+.list header,.lh{padding:var(--s-4) 8px 12px;position:sticky;top:0;background:var(--bg);z-index:2}
 .list h1{display:none}
 .lh p{margin:2px 0 0;color:var(--fg3);font-size:var(--t-sm)}
 .row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;width:100%;padding:15px 16px;border-radius:var(--r-3);margin-top:8px;background:transparent;color:inherit;text-decoration:none;transition:background .15s,box-shadow .15s}
@@ -46,14 +62,6 @@
 .attempts{display:block;margin:2px 0 4px 46px;font-size:var(--t-xs);color:var(--ac)}
 .attempts:hover{text-decoration:underline}
 .empty{padding:40px 18px;color:var(--fg3);text-align:center}
-/* nothing to show: one sentence and one next step (Shell.tsx EmptyState) */
-.nothing{display:grid;justify-items:center;gap:18px;padding:72px 24px;text-align:center}
-.nothing p{font-size:var(--t-lg);color:var(--fg2);max-width:46ch;text-wrap:balance}
-/* still loading: grey bars with their words (Shell.tsx Loading) */
-.load{display:grid;gap:12px;padding:18px 0}
-.load span{color:var(--fg3);font-size:var(--t-sm)}
-.load i{display:block;height:14px;border-radius:var(--r-2);background:var(--sunk);animation:pulse 1.6s ease-in-out infinite}
-.load i:nth-of-type(3n+2){width:84%}.load i:nth-of-type(3n){width:62%}
 .more{display:block;width:100%;padding:12px;text-align:center;color:var(--fg2);border-radius:var(--r-3);margin-top:8px}
 .more:hover{background:var(--glass)}
 .lfind,.gfind{display:block;width:100%;margin:10px 0 0;padding:10px 16px;border:1px solid var(--line2);border-radius:var(--r-2);background:var(--bg)}
@@ -201,7 +209,7 @@ td.num,th.num,td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white
 .anyw td:nth-child(n+4){overflow-wrap:anywhere}
 .card .tw{background:none;border:0;padding:0;border-radius:0}
 .card:not(.flush)>.tw{margin:8px -12px 0} /* a cell's text lines up with the card's title */
-td.load-cell{padding-top:0;padding-bottom:0}
+td.load-cell,td.load-cell .lk-skel{padding:0}
 td .bar,.tl .bar{height:8px;border-radius:var(--r-2);background:var(--sunk);overflow:hidden;min-width:60px;display:block;padding:0}
 td .bar i,.tl .bar i{display:block;height:100%;background:var(--ac);border-radius:var(--r-2)}
 .tl{display:grid;grid-template-columns:110px minmax(0,1fr) 76px 70px;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line);font-size:var(--t-md)}
@@ -360,6 +368,7 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
   .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:620px){
+  .tabs{gap:var(--s-4);height:44px;mask-image:linear-gradient(90deg,var(--fg) calc(100% - 32px),transparent)}
   .grid2{grid-template-columns:minmax(0,1fr)}
   .tl{grid-template-columns:76px minmax(0,1fr) 62px 54px;gap:8px}
   .fact .v{font-size:var(--t-2xl)}
@@ -527,8 +536,8 @@ dialog.mrows .stack{width:100%;border-collapse:collapse;margin-top:8px;font-size
 }
 @media (min-width:621px){dialog.mrows .stack td:last-child:not([colspan]){white-space:nowrap}}
 @media print{
-  .app{display:block}
-  .side,.topbar,.phonebar,.mon .btns,.mon .filter,.mon .tabs,.mon summary,dialog,.mon .foot .btn,.mon .drift button{display:none!important}
+  .lk-app{display:block}
+  .lk-side,.lk-top,.lk-phone,.mon .btns,.mon .filter,.mon .tabs,.mon summary,dialog,.mon .foot .btn,.mon .drift button{display:none!important}
   .mon details::details-content{content-visibility:visible;display:block}
   .mon .card,.mon button.num{border:1px solid var(--line2);break-inside:avoid}
   .mon .printonly{display:block}

@@ -3,7 +3,7 @@
 // stateIcon(state) gives {icon, tone, spin} for a ListRow.
 // Proof {label: ProofLabel, n?, total?, over?, compact?}   Verified, Tested, Not proven, Failed, "Not checked yet", "Did not start", always with "n of total". over (Merged or Closed) greys the icon.
 //                                             compact with nothing counted draws a dash and keeps the words for a screen reader (a table cell).
-// Count {n, hot?, short?}                     a number on grey for tabs and the badge; short writes 10k above 9,999 and keeps the exact number on hover. hot is the red badge (a harm item waits).
+// Count {n, hot?, short?, say?}               a number on grey for tabs and the badge; say is read out after it ("need you"); short writes 10k above 9,999 and keeps the exact number on hover. hot is the red badge (a harm item waits).
 // Tag {children, icon?, tone?}                grey text with a thin edge: "Long goal", "Recurring", "High risk".
 // Time {at, now?, ago?}                       a <time datetime>: "just now", 5m, 3h, 2d (then " ago" unless ago is false), then 12 Dec or 12 Dec 2025; hover gives local time with zone and UTC. at: ms, ISO text or Date.
 // Money {usd, missing?, tile?}                $0.62 in a table, $12.4k in a tile above $10,000 (exact on hover); null writes missing (default "No price", never $0.00).
@@ -14,7 +14,7 @@
 // ErrorNote {what, who?, action?, details?, title?}   once per page or region: what failed in plain words, who can fix it, the one button, Details with the raw text and Copy.
 // FactList {items: [label, value][], rail?}    quiet facts as a label and a value ("Repository", "Asked by", "Updated"); rail is the 104 px label column of a detail page.
 // NotAllowed {children}                       in place of the buttons a person may not press: a lock and who can ("Only the owner of this Hub can start work here. Ask Maren.").
-// ErrorBoundary {children}                    a whole page that breaks: the error note with Reload and Copy details.
+// ErrorBoundary {at?, children}               a whole page that breaks: the error note with Reload and Copy details. It draws again when at (the address) changes.
 // Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
 import { Component, Fragment, type ReactNode } from "react";
 import { Icon, type IconId, type Tone } from "./Icon";
@@ -48,9 +48,9 @@ export function Proof({ label, n = 0, total = 0, over = false, compact = false }
 }
 
 export const countText = (n: number, short = false): string => (short && n > 9999 ? `${Math.round(n / 1000)}k` : n.toLocaleString("en-US"));
-export function Count({ n, hot = false, short = true }: { n: number; hot?: boolean; short?: boolean }) {
+export function Count({ n, hot = false, short = true, say }: { n: number; hot?: boolean; short?: boolean; say?: string }) {
   const t = countText(n, short);
-  return <span className={`lk-count${hot ? " lk-hot" : ""}`} data-testid="count" title={t !== countText(n) ? countText(n) : undefined}>{t}</span>;
+  return <span className={`lk-count n${hot ? " lk-hot" : ""}`} data-testid="count" title={t !== countText(n) ? countText(n) : undefined}>{t}{say ? <span className="lk-sr"> {say}</span> : null}</span>;
 }
 
 export function Tag({ children, icon, tone }: { children: ReactNode; icon?: IconId; tone?: Tone }) {
@@ -140,9 +140,10 @@ export function NotAllowed({ children }: { children: ReactNode }) {
 }
 
 /** The page that breaks does not take the frame with it. React error boundaries are class components. */
-export class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+export class ErrorBoundary extends Component<{ at?: string; children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
   static getDerivedStateFromError(error: Error): { error: Error } { return { error }; }
+  componentDidUpdate(prev: { at?: string }): void { if (prev.at !== this.props.at && this.state.error) this.setState({ error: null }); }
   render(): ReactNode {
     const e = this.state.error;
     if (!e) return this.props.children;

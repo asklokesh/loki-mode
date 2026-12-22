@@ -419,7 +419,7 @@ export function Checks({ tick, repo }: { tick: number; repo?: string }) {
     addEventListener("keydown", on, true);
     return () => removeEventListener("keydown", on, true);
   }, [at]);
-  // A narrow window hides the detail until a row is opened (styles.css), so no row may be marked as the one on screen.
+  // A narrow window hides the detail until a row is opened (styles/old.css), so no row may be marked as the one on screen.
   const pr = query["pr"], [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
     const look = (): void => setNarrow(document.querySelector<HTMLElement>(".split > .detail")?.offsetParent === null);

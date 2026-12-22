@@ -372,6 +372,12 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
 export interface Viewer { name: string; kind: "owner" | "user" | "service"; role: string; org: string | null; density: "comfortable" | "compact"; theme: "system" | "light" | "dark" }
 export const getMe = (): Promise<Viewer> => get<Viewer>("/v1/me");
 export const putMe = (c: Partial<Pick<Viewer, "density" | "theme">>): Promise<Pick<Viewer, "density" | "theme">> => sendJson("PUT", "/v1/me", c);
+/** Ends this sign-in on the server and in this tab. The Hub's own token is not a sign-in: the server refuses it. */
+export async function signOut(): Promise<void> {
+  await sendJson("DELETE", "/v1/session", {});
+  try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked */ }
+  location.reload();
+}
 /** A saved filter on one page. mine: it is the viewer's own; by: whose it is when it is not. */
 export interface SavedView { id: string; page: string; name: string; query: Record<string, unknown>; shared: boolean; mine: boolean; by: string | null; updated_at: string }
 export const getViews = (page: string): Promise<{ views: SavedView[] }> => get(`/v1/views${filterQs({}, { page })}`);
