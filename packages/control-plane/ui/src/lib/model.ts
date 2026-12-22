@@ -152,7 +152,6 @@ export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref" | "folder">
 
 /** A row's words for its pull request, from what the server last read on GitHub; "" when the work has none. */
 export const prWords = (pr: WorkPr | null | undefined): string => (!pr ? "" : pr.state === "merged" ? "PR merged" : pr.state === "closed" ? "PR closed" : pr.state === "open" ? (pr.draft ? "draft PR open" : "PR open") : "PR not read yet");
-export interface PrView { states: Record<string, { state: "merged" | "open" | "closed" }>; checking: boolean }
 /** #743: the sentences about the service behind this Hub, in one place so they are tested without a browser. Words between backticks are a command
  *  (Shell.tsx Say draws them as one). */
 export type ServicePhase = "idle" | "restarting" | "back" | "timeout" | "unsupervised" | "stopping" | "stopped" | "error";

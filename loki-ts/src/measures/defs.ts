@@ -39,14 +39,21 @@ function sessionRow(p: Piece, t: Try, result: string, when: string | null): Row 
   return { kind: "session", id: `${t.source_id}/${t.run_id}`, piece_id: p.id, title: p.title, org: p.org, repo: p.repo, result, tries: p.tries.length, n: t.n, usd: left ? null : micros(t.usd ?? t.partial_usd) / 1e6, priced: t.usd !== null, at: when, source_id: t.source_id, run_id: t.run_id, trace_id: t.trace_id, pr_url: p.pr?.url ?? null, ms: null };
 }
 function deployRow(d: Deploy, f: Facts): Row {
-  const p = f.pieces.find((x) => x.id === d.piece_id);
+  const p = pieceAt(f, d.piece_id);
   return { kind: "deploy", id: d.id, piece_id: d.piece_id, title: p?.title ?? `Deploy to ${d.env ?? "an environment"}`, org: d.org, repo: d.repo, result: d.status === "taken_back" ? "taken back" : d.status === "held" ? "held for a yes" : d.status, tries: 0, n: null, usd: null, priced: true, at: d.at, source_id: null, run_id: null, trace_id: null, pr_url: null, ms: null };
 }
 
 const deliveredRows = (f: Facts, p: Period): Row[] =>
   f.pieces.filter((x) => mergedIn(x, p)).map((x) => workRow(x, "delivered", x.pr!.merged_at, whenAsked(x) !== null ? Date.parse(x.pr!.merged_at!) - Date.parse(whenAsked(x)!) : null))
     .sort((a, b) => (a.at ?? "").localeCompare(b.at ?? "") || a.id.localeCompare(b.id));
-const pieceOf = (f: Facts, r: Row): Piece | undefined => f.pieces.find((x) => x.id === r.id);
+const byId = new WeakMap<readonly Piece[], Map<string, Piece>>();
+/** The piece with this id, through an index made once per list. */
+export function pieceAt(f: Facts, id: string | null): Piece | undefined {
+  let m = byId.get(f.pieces);
+  if (!m) { m = new Map(f.pieces.map((p) => [p.id, p])); byId.set(f.pieces, m); }
+  return id === null ? undefined : m.get(id);
+}
+const pieceOf = (f: Facts, r: Row): Piece | undefined => pieceAt(f, r.id);
 const endedIn = (x: Piece, p: Period): boolean => { const t = newestTry(x); return t !== null && inPeriod(t.ended_at, p); };
 const finishedNoPr = (x: Piece, p: Period): boolean => { const t = newestTry(x); return t !== null && x.pr === null && verified(t) && inPeriod(t.ended_at, p); };
 const notDelivered = (x: Piece, p: Period): boolean => {
@@ -94,8 +101,8 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
   spent: def({ id: "spent", name: "Spent", say: "What the models cost for every session started in the period, failed work included. A session with no price counts for its known part and is named.", event: "session started", kind: "session", unit: "usd",
     rule: "Tries by the day they started; the value is the sum of each try's price, else its priced part, in whole millionths of a dollar. The money of a try whose record was edited is left out and named.", unmeasured: "People's review time and machines are not in it; sessions with no price are in it only for their known part.",
     rows: (f, _s, p) => f.pieces.flatMap((x) => x.tries.filter((t) => inPeriod(t.started_at, p)).map((t) => sessionRow(x, t, t.label, t.started_at))).sort(bySpend) }),
-  unpriced: def({ id: "unpriced", name: "No full price", say: "Sessions started in the period whose cost was not measured in full.", event: "session started", kind: "session", rule: "Rows of spent whose try has no price.", unmeasured: "What these sessions cost beyond their known part.",
-    rows: (f, s, p) => MEASURES.spent.rows(f, s, p).filter((r) => !r.priced) }),
+  unpriced: def({ id: "unpriced", name: "No full price", say: "Sessions started in the period whose cost was not measured in full.", event: "session started", kind: "session", rule: "Rows of spent whose try has no price. A try whose record was edited is not here: its money is left out and named.", unmeasured: "What these sessions cost beyond their known part.",
+    rows: (f, s, p) => MEASURES.spent.rows(f, s, p).filter((r) => !r.priced && !r.result.toUpperCase().startsWith("TAMPERED")) }),
   sessions: def({ id: "sessions", name: "Sessions", say: "Each time Loki started work on a piece. A piece tried three times is one piece and three sessions.", event: "session started", kind: "session", rule: "Tries by the day they started.", unmeasured: "Sessions of machines that have not sent their lines yet.",
     rows: (f, _s, p) => f.pieces.flatMap((x) => x.tries.filter((t) => inPeriod(t.started_at, p)).map((t) => sessionRow(x, t, t.label, t.started_at))).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id)) }),
   running: def({ id: "running", name: "Running now", say: "Sessions that are working at this moment.", event: "session started", kind: "session", now: true, rule: "Pieces whose newest try is running and was heard from in the last 30 minutes.", unmeasured: "Machines that stopped sending lines show under lost.",
@@ -106,7 +113,7 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
     rows: (f, _s, p) => f.deploys.filter((d) => inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
   rollbacks: def({ id: "rollbacks", name: "Deploys taken back", say: "Deploys in the period that were rolled back afterwards.", event: "deploy taken back", kind: "deploy", rule: "Deploys in the period with the status taken back.", unmeasured: "Rollbacks made outside Loki.",
     rows: (f, _s, p) => f.deploys.filter((d) => d.status === "taken_back" && inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
-  deploys_held: def({ id: "deploys_held", name: "Deploys held", say: "Deploys in the period that are held until a person says yes.", event: "deploy held", kind: "deploy", rule: "Deploys in the period with the status held.", unmeasured: "Nothing.",
+  deploys_held: def({ id: "deploys_held", name: "Deploys held", say: "Deploys in the period that are held until a person says yes.", event: "deploy held", kind: "deploy", rule: "Deploys in the period with the status held.", unmeasured: "Deploys held on a machine: they are listed on Deploys and in Needs you there, and the Hub is not told of them.",
     rows: (f, _s, p) => f.deploys.filter((d) => d.status === "held" && inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
 };
 function byAtDesc(a: Row, b: Row): number { return (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }

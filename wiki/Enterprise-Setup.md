@@ -64,9 +64,9 @@ export LOKI_TRACE_FILE="$HOME/loki-traces"
 **What you get:** a span for the run, one per stage, session, model call, tool and check. A span the collector could not take is kept and sent at the next `loki start`. The Hub also shows a run's trace with no collector. Names, times, cost and labels only, never a task, a file path or a command's text. Details: docs/environment-variables.md.
 
 ----------|---------|-------------|
-| `LOKI_OTEL_ENDPOINT` | -- | OTLP/HTTP endpoint for the OTEL bridge |
-| `LOKI_OTEL_GENAI` | -- | `1`: the bridge exports each finished run's spans |
-| `LOKI_SERVICE_NAME` | `loki-mode` | OTEL service name |
+| `LOKI_TRACE_ENDPOINT` | -- | OTLP/HTTP address of your trace collector |
+| `LOKI_TRACE_HEADERS` | -- | Its login headers, kept out of every session |
+| `LOKI_TRACE_FILE` | -- | A folder that gets the same spans as OTLP JSON lines |
 | `LOKI_CONTROL_TOKEN` | -- | Owner bearer token for the Control Plane `/v1` API |
 | `LOKI_TENANCY` | -- | `0` turns off organisations, roles, sign-in and scoped API tokens (on by default) |
 | `LOKI_TLS_CERT` | -- | TLS certificate path |

@@ -24,7 +24,7 @@ export type Route = { view: View; run: { source: string; run: string; section: R
 /** The filters after "?" in a hash: keys and values decoded, empty values dropped, at most 20 keys of at most 200 characters. */
 export function parseQuery(qs: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of new URLSearchParams(qs)) if (k && v && k.length <= 40 && v.length <= 200 && Object.keys(out).length < 20) out[k] = v;
+  for (const [k, v] of new URLSearchParams(qs)) if (k && v && k.length <= 40 && v.length <= (k === "open" ? 1500 : 200) /* open holds the address of a list of rows */ && Object.keys(out).length < 20) out[k] = v;
   return out;
 }
 /** A hash with its filters: the path as given, then "?" and the non-empty values (none: the path alone). */

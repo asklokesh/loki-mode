@@ -1,5 +1,5 @@
 // The same facts for a machine with no Hub: this checkout's own run logs, read through the Hub's own projection (projectRun), so a local number and the
-// Hub's agree for the same runs. Pull requests are not read here (pr.state is null), and organisations, teams, deploys and goals are the Hub's.
+// Hub's agree for the same runs. Pull requests are not read here (pr.state is null), and organisations, teams and deploys are the Hub's.
 import { join } from "node:path";
 import { readEvents } from "../engine10/events.ts";
 import { repoRuns } from "../util/repo_record.ts";
@@ -17,9 +17,9 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
     const last = evs[evs.length - 1];
     const paused = row.endedAt === null && /pause/.test(last?.type ?? "");
     const ended = row.endedAt !== null;
-    const piece = groups.get(row.changeId) ?? { id: row.changeId, title: row.issueRef ?? row.runId, org: null, teams: [], repo: row.originRepo, asked_at: row.startedAt, goal_id: null, tries: [], pr: null, waiting: null };
+    const piece = groups.get(row.changeId) ?? { id: row.changeId, title: row.issueRef ?? row.runId, org: null, teams: [], repo: row.originRepo, asked_at: row.startedAt, goal_id: row.goalId, tries: [], pr: null, waiting: null };
     const t: Try = { source_id: "local", run_id: row.runId, n: piece.tries.length + 1, started_at: row.startedAt, ended_at: row.endedAt, last_heard_at: row.lastEventAt, state: ended ? "ended" : paused ? "paused" : "running", label,
-      model: row.model, person: row.actor, usd: row.costUsd, partial_usd: row.partialUsd, agent_sessions: row.totalSessions, trace_id: null, cause: null, whose: null };
+      model: row.model, person: row.actor, usd: row.costUsd, partial_usd: row.partialUsd, agent_sessions: row.totalSessions, trace_id: row.traceId, cause: null, whose: null };
     if (ended && !/^(VERIFIED|ALREADY_SATISFIED)\b/i.test(label)) Object.assign(t, causeOf(null, label));
     piece.tries.push(t);
     if (row.prUrl) piece.pr = { url: row.prUrl, state: null, merged_at: null, reverted: null, stayed: null, checked_at: null };

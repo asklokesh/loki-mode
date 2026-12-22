@@ -3,8 +3,7 @@
 import { and, eq } from "drizzle-orm";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import type { NetworkSummary, WatchCounts } from "../../../../../loki-ts/src/util/safe_types.ts";
-import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
-import { traceIdFor, traceIdOfLog, traceLink } from "../../../../../loki-ts/src/trace/ids.ts";
+import { traceIdOfLog, traceLink } from "../../../../../loki-ts/src/trace/ids.ts";
 import { spansOf, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
 import { runTrust, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
@@ -12,6 +11,7 @@ import { isAgentActor } from "../agent_actor.ts";
 import { runInOrg } from "../auth.ts";
 import { loadEvents } from "../runs.ts";
 import type { RouteCtx } from "./index.ts";
+import { groupOf } from "./work.ts";
 
 export interface RunSafety {
   trace: { id: string | null; link: string | null };
@@ -97,15 +97,14 @@ function plainName(s: Span): string {
     default: return att(s, "loki.act") ? `Outside: ${att(s, "loki.act")}` : s.name;
   }
 }
-export function traceOf(events: readonly EventEnvelope[], runRow: { issueRef: string | null; originRepo: string | null; changeId: string | null; runId: string; sourceId: string } | undefined, env: NodeJS.ProcessEnv = process.env): RunTrace {
+export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, env: NodeJS.ProcessEnv = process.env): RunTrace {
   const started = events.find((e) => e.type === "run.started")?.data ?? {};
   const traceId = traceIdOfLog(events), goal = str(started["goal_id"]);
-  const spans = spansOf(events, traceId ?? traceIdFor({}, events[0]?.run ?? ""), goal ?? undefined);
+  const spans = spansOf(events, traceId ?? "0".repeat(32), goal ?? undefined);
   const ids = new Set(spans.map((s) => s.spanId));
-  const issue = runRow?.issueRef ? (canonicalIssueRef(runRow.issueRef, runRow.originRepo) ?? runRow.issueRef.toLowerCase()) : null;
-  const work = !runRow ? null : issue ? `issue:${issue}` : runRow.changeId && runRow.changeId !== runRow.runId ? `change:${runRow.changeId}` : `run:${runRow.sourceId}/${runRow.runId}`; // the same key as groupOf in routes/work.ts
+  const work = runRow ? groupOf(runRow) : null;
   const missing: string[] = [];
-  if (!traceId) missing.push("This run did not record a trace id, so the id shown to a tracing tool is not known.");
+  if (!traceId) missing.push("This run was made before every run kept a trace id, so it has none to open in a tracing tool.");
   if (!spans.some((s) => s.kind === "model_call")) missing.push("No model calls were recorded for this run.");
   return {
     trace_id: traceId, link: traceLink(env["LOKI_TRACE_LINK"], traceId), goal_id: goal, work_id: work, missing,

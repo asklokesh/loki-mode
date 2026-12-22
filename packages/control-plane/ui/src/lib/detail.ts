@@ -3,7 +3,6 @@
 // events, run stream, verify or artifact routes; these use its exported authToken and failIfNotOk so every call is authorised and worded the same way.
 import { authToken, failIfNotOk, type RunDetail, type RunRow, type TimelineStage } from "../api";
 import { STAGES, STAGE_MAP, duration, stageIndex } from "./model";
-import type { TimelineStageView } from "../components/Timeline";
 
 const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
 const headers = (extra: Record<string, string> = {}): Record<string, string> => { const t = authToken(); return t ? { ...extra, authorization: `Bearer ${t}` } : extra; };
@@ -145,7 +144,7 @@ const secsOf = (s: TimelineStage, now: number): number | null => {
   return Number.isFinite(a) && Number.isFinite(b) ? Math.max(0, (b - a) / 1000) : null;
 };
 
-export interface ShownStage { name: string; status: TimelineStageView["status"]; seconds: number | null; members: TimelineStage[] }
+export interface ShownStage { name: string; status: "done" | "running" | "waiting" | "skipped" | "failed"; seconds: number | null; members: TimelineStage[] }
 /** The recorded engine stages folded onto the five shown ones. A shown stage is skipped only when every member was, failed when any member failed. */
 export function foldStages(stages: readonly TimelineStage[], running: boolean, current: string | null | undefined, prUrl: string | null, now = Date.now()): ShownStage[] {
   const at = running ? runningStage(current, stages).index : -1;
@@ -167,17 +166,14 @@ export function foldStages(stages: readonly TimelineStage[], running: boolean, c
   });
   return out;
 }
-/** The timeline's segments: what each shown stage took, or a word for it. */
 /** RELEASE B: why a shown stage was skipped, from the engine's own reason (stage.skipped data.reason); the plan's reason first, since the Contract column
  *  also holds the Wall, whose skip reason is the same default on every run. Null when no member recorded one. */
 export const skippedWhy = (g: ShownStage): string | null => { const m = g.members.find((x) => x.stage === "plan" && x.reason) ?? g.members.find((x) => x.reason); return m?.reason ? String(m.reason) : null; };
-export function timelineOf(folded: readonly ShownStage[], running: boolean, prUrl: string | null): TimelineStageView[] {
-  return folded.map((g, i) => ({
-    name: g.name, status: g.status, seconds: g.seconds, ...(g.status === "skipped" && skippedWhy(g) ? { why: skippedWhy(g)! } : {}),
-    duration: g.status === "skipped" ? (skippedWhy(g) ? `skipped: ${clip(skippedWhy(g)!, 48)}` : "skipped") : g.status === "running" ? (g.seconds !== null ? `${duration(g.seconds)}, working` : "working")
-      : g.status === "waiting" ? (running ? "next" : "not reached") : i === STAGES.length - 1 && prUrl ? "pull request opened" : g.seconds !== null ? duration(g.seconds) : null,
-  }));
-}
+/** The skipped stages and why, in one line under the run's timeline; null when none was skipped. */
+export const skippedSay = (folded: readonly ShownStage[]): string | null => {
+  const s = folded.filter((g) => g.status === "skipped");
+  return s.length ? `Skipped: ${s.map((g) => (skippedWhy(g) ? `${g.name} (${skippedWhy(g)})` : g.name)).join("; ")}.` : null;
+};
 
 /** What a running run has spent so far, from the newest spend.now event (written with each heartbeat), in plain words; null when none arrived, so a
  *  run that records no live spend shows what it always showed. usd null is "not measured yet", never $0. A line about the quote is only said, never acted on:

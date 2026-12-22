@@ -616,7 +616,7 @@ export interface ControlInject {
   stop?: AbortSignal; // tests: stands in for SIGINT and SIGTERM
   owner?: string;
 }
-type CpItem = { id: string; kind: string; repo: string | null; ref: string; change_id: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number };
+type CpItem = { id: string; kind: string; repo: string | null; ref: string; change_id: string | null; trace_id?: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number };
 
 /** HUB-QUEUE: the `loki start` flags and env a Hub start item carries (provider, model, budget, roles), checked by the Hub's own runFlags. Only
  *  what the user set is in the item, so a cap is passed only when the user gave one. A value runFlags refuses fails the item (never dropped). */
@@ -1287,7 +1287,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         const itemPr = part ? false : typeof item.request?.pr === "boolean" ? item.request.pr : pr; // a part never opens a pull request: the driver's program does
         res = await d.runner(runRef, { pr: itemPr, ...(d.draft && !part ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: given ? `run-${given.run_id}` : `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal,
           ...(o.task ? {} : { started: (pid: number) => work.writeHeld(d.lokiDir, { item, lease_token: token, group: pid }) }),
-          env: { ...runHubEnv(o.task ? o.ci.env ?? process.env : work.runEnvOf(o.ci.env ?? process.env, authEnv), item.id), ...itemFlags.env, ...givenEnv, ...(o.task ? {} : { [RUN_CONTROL_ENV]: work.stopFile(d.lokiDir, item.id) }), ...answeredByEnv(item), ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}), LOKI_STARTED_BY: `queue:${item.id}`, ...(part ? part.env : {}) } });
+          env: { ...runHubEnv(o.task ? o.ci.env ?? process.env : work.runEnvOf(o.ci.env ?? process.env, authEnv), item.id), ...itemFlags.env, ...givenEnv, ...(o.task ? {} : { [RUN_CONTROL_ENV]: work.stopFile(d.lokiDir, item.id) }), ...answeredByEnv(item), ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(!part && /^[0-9a-f]{32}$/.test(item.trace_id ?? "") ? { LOKI_TRACE_ID: item.trace_id! } : {}) /* a goal's part takes its goal's trace instead */, ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}), LOKI_STARTED_BY: `queue:${item.id}`, ...(part ? part.env : {}) } });
       } catch (e) {
         res = { rc: 1, output: `runner threw: ${e instanceof Error ? e.message : String(e)}` };
       } finally {

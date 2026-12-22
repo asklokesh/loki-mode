@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { readEvents } from "../engine10/events.ts";
 import { getVersion } from "../version.ts";
-import { traceIdFor, traceIdOfLog } from "./ids.ts";
+import { traceIdOfLog } from "./ids.ts";
 import { spansOf, type Span } from "./spans.ts";
 
 export type Verdict = "accepted" | "retry" | "drop";
@@ -16,6 +16,7 @@ export interface SendState { v: 1; trace_id: string; sent: string[]; kept: numbe
 
 const STATE_FILE = "trace-sent.json";
 const END_MS = 5000;
+const LIVE_MS = 30 * 60_000;
 const RETRY_STATUS = new Set([408, 429, 502, 503, 504]);
 
 type Attr = string | number | boolean;
@@ -99,9 +100,9 @@ function writeState(runDir: string, s: SendState): void {
 }
 
 const startOf = (events: readonly EventEnvelope[]): Record<string, unknown> => events.find((e) => e.type === "run.started")?.data ?? {};
-function spansFor(events: readonly EventEnvelope[], env: NodeJS.ProcessEnv): { traceId: string; spans: Span[] } {
-  const runId = events[0]?.run ?? "";
-  const traceId = traceIdOfLog(events) ?? traceIdFor(env, runId);
+function spansFor(events: readonly EventEnvelope[]): { traceId: string; spans: Span[] } {
+  const traceId = traceIdOfLog(events);
+  if (!traceId) return { traceId: "", spans: [] }; // a log from before every run had a trace id: nothing to send
   const goal = startOf(events)["goal_id"];
   return { traceId, spans: spansOf(events, traceId, typeof goal === "string" && goal ? goal : undefined) };
 }
@@ -135,7 +136,7 @@ const runs = new Map<string, RunState>();
 const SEND_ON = new Set(["stage.completed", "cost", "run.completed"]); // cost is written right after its session.ended: the session's span holds its dollars then
 
 async function pass(rs: RunState, runDir: string, sinks: readonly TraceSink[], final: boolean): Promise<void> {
-  const { traceId, spans } = spansFor(rs.events, process.env);
+  const { traceId, spans } = spansFor(rs.events);
   rs.st ??= readState(runDir, traceId);
   // mid-run only what has closed before the last line: a span still open is drawn up to that line and would be sent short
   const cut = lastNano(rs.events);
@@ -152,7 +153,7 @@ export function onAppended(e: EventEnvelope, runDir: string): void {
     const sinks = sinksFor(process.env);
     if (sinks.length === 0) return;
     let rs = runs.get(runDir);
-    if (!rs) { rs = { events: [], chain: Promise.resolve(), ctl: new AbortController(), st: null }; runs.set(runDir, rs); }
+    if (!rs) { rs = { events: [], chain: Promise.resolve(), ctl: new AbortController(), st: null }; runs.set(runDir, rs); if (e.type !== "run.started") rs.events = readEvents(join(runDir, "events.jsonl")).filter((x) => x.seq < e.seq); } // a resume goes on from the lines before it: its trace id is in the first
     rs.events.push(e);
     if (!SEND_ON.has(e.type)) return;
     const r = rs;
@@ -195,7 +196,8 @@ export async function sendPending(lokiRoot: string, env: NodeJS.ProcessEnv = pro
       if (!held || held.kept <= 0) continue;
       const events = readEvents(join(runDir, "events.jsonl"));
       if (events.length === 0) continue;
-      const { traceId, spans } = spansFor(events, env);
+      if (!events.some((e) => e.type === "run.completed") && Date.now() - Date.parse(events[events.length - 1]!.ts) < LIVE_MS) continue; // still going: it sends its own, and an open span would go out short
+      const { traceId, spans } = spansFor(events);
       const st = readState(runDir, traceId);
       out.runs++;
       out.sent += await sendSpans(sinks, spans, st, signal);

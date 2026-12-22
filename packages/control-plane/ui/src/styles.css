@@ -211,16 +211,6 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .stg.now b{background:var(--ac)}.stg.now{color:var(--fg);font-weight:600}
 .stg.halt b{background:var(--warn)}.stg.halt{color:var(--warn);font-weight:600}
 
-/* the run timeline (components/Timeline.tsx) */
-.scrub{display:flex;gap:6px;background:var(--ink);color:var(--onink);border-radius:22px;padding:8px;margin:14px 0 0;box-shadow:var(--sh);overflow-x:auto;list-style:none}
-.scrub .sg{border-radius:15px;padding:10px 14px;min-width:max-content;background:rgba(127,127,140,.22);font-size:12.5px;white-space:nowrap}
-.scrub .sg b{display:block;font:700 14px var(--disp)}
-.scrub .sg span{opacity:.85}
-.scrub .sg.on{background:var(--panel);color:var(--fg)}
-.scrub .sg.now{background:var(--ac);color:var(--onac)}
-.scrub .sg.fail{background:var(--badbg);color:var(--bad)}
-.scrub .sg.wait{opacity:.78}
-
 /* cards and content */
 .card{background:var(--panel);border-radius:24px;padding:22px 24px;margin-top:14px;box-shadow:var(--sh);min-width:0}
 .card.flush{padding:6px 8px}

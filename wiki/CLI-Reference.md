@@ -1711,7 +1711,7 @@ loki start ./prd.md --provider opencode --model openrouter/deepseek/deepseek-v3.
 | `LOKI_TELEMETRY_DISABLED` | (unset) | Set to `true` to hard-disable all anonymous diagnostics (always wins). |
 | `DO_NOT_TRACK` | (unset) | Community convention: set to `1` to hard-disable all anonymous diagnostics. |
 | `LOKI_TELEMETRY_ENDPOINT` | https://us.i.posthog.com | Override the analytics endpoint (used whenever telemetry is enabled). |
-| `LOKI_OTEL_ENDPOINT` | (none) | Self-hosted OpenTelemetry trace endpoint (no default; never egresses to us). |
+| `LOKI_TRACE_ENDPOINT` | (none) | Your own trace collector, OTLP over HTTP (no default; never egresses to us). |
 
 ### Telemetry and privacy
 

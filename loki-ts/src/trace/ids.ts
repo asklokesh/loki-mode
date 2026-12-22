@@ -16,10 +16,13 @@ export function traceIdFor(env: NodeJS.ProcessEnv, _runId: string): string {
   return randomBytes(16).toString("hex");
 }
 
-/** The trace id the first run.started line holds, or null (a log from before every run had one). */
+/** The trace id the run.started line holds, else the one its first resume wrote (a run started before every run had one), or null. */
 export function traceIdOfLog(events: readonly EventEnvelope[]): string | null {
-  const t = events.find((e) => e.type === "run.started")?.data["trace_id"];
-  return typeof t === "string" && HEX32.test(t) ? t : null;
+  for (const e of events) {
+    const t = e.type === "run.started" || e.type === "run.resumed" ? e.data["trace_id"] : null;
+    if (typeof t === "string" && HEX32.test(t)) return t;
+  }
+  return null;
 }
 
 export const spanIdOf = (traceId: string, kind: string, key: string): string => createHash("sha256").update(`${traceId}|${kind}|${key}`).digest("hex").slice(0, 16);

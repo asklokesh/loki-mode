@@ -1,6 +1,6 @@
 // The check that names drift: two places that say different things about the same work. Read only. It names a difference with both values and
 // both places and changes no number; the one thing it can do, when asked to mend, is count a runs row again from its own stored events.
-// Written against the Montrics contract: the measure functions, the Hub's facts and the trace spans come from the other lanes through `Kit`.
+// The measure functions, the Hub's facts and the trace spans come in through `Kit`, so a check can be made with stand-ins.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readEvents } from "../engine10/events.ts";
@@ -22,8 +22,8 @@ export interface Difference {
 }
 export interface DriftReport { checked_at: string; compared: number; not_compared: number; differences: Difference[]; say: string }
 
-/** What the check needs from the measure, Hub-facts and trace lanes. Every member may be absent (those lanes are not in this tree yet, or an older
- *  install): a part that needs a missing member is counted as not compared, never as agreeing. */
+/** What the check needs from the measures, the Hub's facts and the trace. Every member may be absent: a part that needs a missing member is counted as
+ *  not compared, never as agreeing. */
 export interface Kit {
   ids: readonly string[];
   rowsOf?: (id: never, f: never, s: never, p: never) => readonly unknown[];
@@ -48,19 +48,15 @@ const NEWEST = 500;
 const EPS = 1e-6;
 const STORED_FRESH_MS = 60 * MINUTE;
 
-// A variable specifier keeps the type checker out of lanes that land in the same release; a missing file gives an absent member.
-const KIT_FILES: readonly [string, string][] = [
-  ["../measures/defs.ts", "MEASURES"], ["../measures/compute.ts", "rowsOf"], ["../measures/compute.ts", "figure"], ["../measures/compute.ts", "csvOf"],
-  ["../../../packages/control-plane/src/server/montrics_facts.ts", "factsOf"], ["../../../packages/control-plane/src/server/montrics_facts.ts", "address"],
-  ["../trace/spans.ts", "spansOf"], ["../measures/local.ts", "localFacts"],
-];
+/** The measure, Hub-facts and trace functions, loaded when a check runs. The addresses are written out so a bundled build carries them. A part that cannot be loaded is absent. */
 export async function loadKit(): Promise<Kit> {
-  const got: Record<string, unknown> = {};
-  for (const [file, name] of KIT_FILES) {
-    try { const spec: string = file; got[name] = ((await import(spec)) as Record<string, unknown>)[name]; } catch { /* that lane is not here */ }
-  }
-  const six = got["MEASURES"] && typeof got["MEASURES"] === "object" ? Object.keys(got["MEASURES"] as object) : [];
-  return { ids: six, ...got } as Kit;
+  const got = async <T>(load: () => Promise<T>): Promise<Partial<T>> => { try { return await load(); } catch { return {}; } };
+  const [defs, compute, facts, spans, local] = await Promise.all([
+    got(() => import("../measures/defs.ts")), got(() => import("../measures/compute.ts")), got(() => import("../../../packages/control-plane/src/server/montrics_facts.ts")),
+    got(() => import("../trace/spans.ts")), got(() => import("../measures/local.ts")),
+  ]);
+  const { rowsOf, figure, csvOf } = compute, { factsOf, address } = facts, { spansOf } = spans, { localFacts } = local;
+  return { ids: Object.keys(defs.MEASURES ?? {}), rowsOf, figure, csvOf, factsOf, address, spansOf, localFacts } as unknown as Kit;
 }
 
 const money = (n: number | null | undefined): string => (n === null || n === undefined ? "not measured" : `$${n.toFixed(6).replace(/0+$/, "").replace(/\.$/, ".0")}`);
@@ -193,7 +189,7 @@ const SENT_FILE = "trace-sent.json";
 export async function checkLocal(repoDir: string, hub: { url: string; headers: Record<string, string> } | null, opts: { env?: NodeJS.ProcessEnv; kit?: Kit; now?: number; fetchImpl?: typeof fetch } = {}): Promise<DriftReport> {
   const env = opts.env ?? process.env, now = opts.now ?? Date.now(), doFetch = opts.fetchImpl ?? fetch;
   const differences: Difference[] = [];
-  let compared = 0, notCompared = 0, missingOnHub = false, repo: string | null = null;
+  let compared = 0, notCompared = 0, missingOnHub = false, elsewhere = false, repo: string | null = null;
   const base = hub ? hubUrl(env, hub.url).replace(/\/+$/, "") : null;
   const get = async (path: string): Promise<{ status: number; body: unknown } | null> => {
     if (!base || !hub) return null;
@@ -241,11 +237,12 @@ export async function checkLocal(repoDir: string, hub: { url: string; headers: R
   if (base && repo) {
     const list = await get(`/v1/runs?repo=${encodeURIComponent(repo)}&limit=500`);
     const rows = (list?.body as { runs?: { run_id?: string; origin_repo?: string | null }[] } | null | undefined)?.runs;
-    if (Array.isArray(rows)) for (const r of rows) if (typeof r.run_id === "string" && !here.has(r.run_id) && (r.origin_repo ?? "").toLowerCase() === repo) notCompared++;
+    if (Array.isArray(rows)) for (const r of rows) if (typeof r.run_id === "string" && !here.has(r.run_id) && (r.origin_repo ?? "").toLowerCase() === repo) { notCompared++; elsewhere = true; }
   }
-  // local figures against the Hub's page for the same repository, only when the lines agree (a missing line explains any gap by itself)
+  // local figures against the Hub's page for the same repository, only when the lines agree (a missing line explains any gap by itself) and no run of it
+  // lives on another machine (the Hub then rightly counts more)
   const kit = opts.kit;
-  if (base && repo && !missingOnHub && kit?.localFacts && kit.figure && kit.address) {
+  if (base && repo && !missingOnHub && !elsewhere && kit?.localFacts && kit.figure && kit.address) {
     try {
       const period = { from: new Date(now - 30 * DAY).toISOString(), to: new Date(now).toISOString() };
       const facts = kit.localFacts(repoDir, now), scope = { repo };
@@ -255,7 +252,7 @@ export async function checkLocal(repoDir: string, hub: { url: string; headers: R
       const hubFig = (page?.body as { activity?: { sessions?: { n: number } } } | null | undefined)?.activity?.sessions;
       if (hubFig && typeof hubFig.n === "number") {
         compared++;
-        if (hubFig.n !== fig.n) differences.push({ what: `${repo}: sessions`, a: { where: "this machine", value: String(fig.n) }, b: { where: "the Hub's page", value: String(hubFig.n) }, mend: "none", mended: false, say: `This machine counts ${fig.n} sessions for ${repo} in the last 30 days and the Hub's page counts ${hubFig.n}; the Hub may also hold runs from other machines.` });
+        if (hubFig.n !== fig.n) differences.push({ what: `${repo}: sessions`, a: { where: "this machine", value: String(fig.n) }, b: { where: "the Hub's page", value: String(hubFig.n) }, mend: "none", mended: false, say: `This machine counts ${fig.n} sessions for ${repo} in the last 30 days and the Hub's page counts ${hubFig.n}.` });
       } else notCompared++;
     } catch { notCompared++; }
   }

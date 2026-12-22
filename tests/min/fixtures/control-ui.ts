@@ -1919,7 +1919,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         eq(await list.evaluate(() => document.querySelector(".list")!.scrollWidth - document.querySelector(".list")!.clientWidth), 0, "list"); await list.click(".ffold summary");
         eq(await list.evaluate(() => { const l = document.querySelector(".list")!, s = [...document.querySelectorAll(".ffold label")].map((x) => Math.round(x.getBoundingClientRect().top)); return [l.scrollWidth - l.clientWidth, s.length > 2 && s[0] === s[1]]; }), [0, true], "filters, two to a row");
         await snap(list, "filters-375-light"); await list.close();
-        for (const [hash, ready] of [["#setup", ".tw td:not(.load-cell)"], ["#spend", ".tw td .chip"], ["#causes", ".qsum"], ["#repo/acme%2Fapi", ".tw td .chip"]] as const) {
+        for (const [hash, ready] of [["#setup", ".tw td:not(.load-cell)"], ["#montrics", ".tw td"], ["#repo/acme%2Fapi", ".tw td .chip"]] as const) {
           const p = await open(`${F}${hash}`, 375, "light", ready);
           const got = await p.evaluate(() => {
             const cells = [...document.querySelectorAll<HTMLElement>(".tw tbody tr:first-child td:not(.load-cell)")].filter((c) => c.childNodes.length > 0);
@@ -1927,14 +1927,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
               side: document.documentElement.scrollWidth - innerWidth, inner: [...document.querySelectorAll<HTMLElement>(".page,.tw")].filter((e) => e.scrollWidth > e.clientWidth).length, role: document.querySelector(".tw table")?.getAttribute("role") ?? null };
           });
           await snap(p, `${hash.replace(/\W+/g, "-")}-375-light`);
-          ok(hash === "#causes" || got.cells > 0, `${hash}: no cells`); eq([got.bare, got.side, got.inner, got.role], [0, 0, 0, hash === "#causes" ? null : "table"], hash);
+          ok(got.cells > 0, `${hash}: no cells`); eq([got.bare, got.side, got.inner, got.role], [0, 0, 0, "table"], hash);
           await p.close();
         }
       });
       await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {
         const bad: string[] = [], crooked: string[] = [], goalsPage = !/Stand-in for the Goals page/.test((await import("node:fs")).readFileSync(join(ui, "components/Goals.tsx"), "utf8"));
         const at: [string, string, string][] = [["empty", `${E}#needs`, ".nothing"], ["unknown-repository", `${E}#repo/nowhere`, ".nothing"], ["settings", `${F}#setup`, ".tw td:not(.load-cell)"],
-          ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".card.lead .verdict"], ["attempts", `${W}#work/chg-one/history`, ".tw td"], ["spend", `${F}#spend`, ".tw td .chip"], ["causes", `${F}#causes`, ".qsum"], ["runners", `${W}#runners`, ".tw td"],
+          ["needs", `${W}#needs`, ".list a.row"], ["all", `${W}#all`, ".list a.row"], ["run", `${W}#run/src-api/r-b`, ".card.lead .verdict"], ["attempts", `${W}#work/chg-one/history`, ".tw td"], ["runners", `${W}#runners`, ".tw td"],
           ["montrics", `${F}#montrics`, ".six .num"], ["checks", `${F}#checks?show=all`, ".list a.row"], ["check", `${F}#checks?show=all&pr=acme%2Fweb%233`, "text=expected 2.35 to be 2.4"], ["repository", `${F}#repo/acme%2Fapi`, "#vs-h"], ["repository-on", `${F}#repo/acme%2Fweb`, "#vs-h"],
           ...newer.PAGES.map(([name, hash, ready]): [string, string, string] => [name, `${standIn.url}${hash}`, ready]),
           ["needs-goal", `${F}#needs`, ".list a.row[data-goal]"], ["goal", `${F}#goal/${gid}`, goalsPage ? ".dh h2" : ".body > *"]]; // until the Goals page replaces its stand-in, the loading text is all there is to wait for
@@ -1991,7 +1991,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             await p.evaluate(axe); eq(await p.evaluate(async () => (await (globalThis as any).axe.run(document)).violations.map((x: any) => x.id)), [], "axe"); await p.close();
           }
           no.length = 0; const p = await open(auth.openLink(base, "t".repeat(40), "#all"), 1280, "light", ".nothing"); await p.waitForFunction(() => location.hash === "#all");
-          for (const h of ["#needs", "#history", "#spend", "#causes", "#runners", "#checks", "#setup"]) { await p.evaluate((x: string) => { location.hash = x; }, h); await p.waitForLoadState("networkidle").catch(() => undefined); await p.waitForTimeout(150); }
+          for (const h of ["#needs", "#history", "#montrics", "#runners", "#checks", "#setup"]) { await p.evaluate((x: string) => { location.hash = x; }, h); await p.waitForLoadState("networkidle").catch(() => undefined); await p.waitForTimeout(150); }
           eq([...new Set(no)], [], "calls the Hub refused for want of the token"); await p.close();
         } finally { srv.stop(true); kept.close(); }
       });

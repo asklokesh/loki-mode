@@ -12,12 +12,15 @@ export interface LastCheck { checked_at: string | null; differences: number | nu
 interface StoredRow { checked_at: string; differences: number; body: string }
 const newest = (db: Db): StoredRow | null => (db.$client.query("select checked_at, differences, body from montrics_checks order by id desc limit 1").get() as StoredRow | null) ?? null;
 
-/** The newest report's time and count, as MontricsPage.check shows them. */
+/** The newest report's time and count as MontricsPage.check shows them, held to what the caller may see, so the count and the list behind it agree. */
 export function lastCheck(db: Db): LastCheck {
   let row: StoredRow | null = null;
   try { row = newest(db); } catch { row = null; }
   if (!row) return { checked_at: null, differences: null, say: "Not checked yet" };
-  return { checked_at: row.checked_at, differences: row.differences, say: row.differences === 0 ? "Everything agrees" : row.differences === 1 ? "1 difference" : `${row.differences} differences` };
+  const report = parse(row);
+  if (!report) return { checked_at: null, differences: null, say: "Not checked yet" };
+  const held = heldTo(db, report);
+  return { checked_at: row.checked_at, differences: held.differences.length, say: held.say };
 }
 
 function store(db: Db, report: DriftReport): void {
@@ -41,7 +44,7 @@ export function heldTo(db: Db, report: DriftReport): DriftReport {
     const at = /^([0-9a-f]{16})\/([^:\s]+):/.exec(d.what);
     return at !== null && runInOrg(db, at[1]!, at[2]!, who);
   });
-  return { ...report, differences: kept, say: kept.length === 0 ? "Everything agrees" : kept.length === 1 ? "1 difference" : `${kept.length} differences` };
+  return { ...report, differences: kept, say: kept.length === 0 ? (report.differences.length === 0 ? "Everything agrees" : "Nothing differs in the runs you may read") : kept.length === 1 ? "1 difference" : `${kept.length} differences` };
 }
 
 export function mount(ctx: RouteCtx): void {

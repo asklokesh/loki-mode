@@ -11,7 +11,7 @@ const DAY = 86_400_000;
 const HELP = [
   "Usage: loki metrics [--from <day>] [--to <day>] [--days <n>] [--repo <owner/name>] [--json] [--csv]",
   "",
-  "The six numbers of Montrics: delivered, still standing, waiting on people, not delivered, time to delivered and cost per delivered piece.",
+  "The six numbers of Montrics: delivered, still standing, waiting on people, not delivered, time to delivered and spent, with the cost per delivered piece.",
   "Times are UTC. With a Hub set (LOKI_CONTROL_URL) they are the Hub's; with none they are counted from this checkout's own runs, and",
   "pull requests, deploys, teams and goals, which only the Hub reads, are said to need it.",
   "  --days <n>      The last n days (default 30)",
@@ -59,11 +59,12 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
       const r = await fetchImpl(`${base}/v1/montrics${o.csv ? ".csv" : ""}?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
       if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}`); return 1; }
       if (o.csv) { process.stdout.write(await r.text()); return 0; }
-      const page = (await r.json()) as { say: string; six: Figure[] };
+      const page = (await r.json()) as { say: string; six: Figure[]; cost_per_delivered: string };
       if (o.json) { out(JSON.stringify(page, null, 2)); return 0; }
       out(page.say);
       out("");
       lines(page.six).forEach(out);
+      out(`Cost per delivered piece: ${page.cost_per_delivered}`);
       out("");
       out(`The page, with every number's rows: ${base}/#montrics (times are UTC)`);
       return 0;

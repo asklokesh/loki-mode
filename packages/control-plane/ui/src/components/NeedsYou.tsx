@@ -120,7 +120,7 @@ function Card({ n, onDone }: { n: Need; onDone: () => void }) {
         : n.lines ? <FourLines lines={n.lines} compact />
         : <p className="plain">{n.why}</p>}
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={onDone} /> : null}
-      {n.actions.length > 0 ? <ActionButtons actions={n.actions} onDone={onDone} /> : null}
+      {n.actions && n.actions.length > 0 ? <ActionButtons actions={n.actions} onDone={onDone} /> : null}
     </article>
   );
 }

@@ -1,5 +1,5 @@
 // The trace of one run, in plain words: the path goal, work, run, session, then one bar per span (an agent, a model call, a check, an outside act).
-// Reads GET /v1/runs/:source/:run/trace through getRunTrace; it replaces the stage bar Timeline.tsx used to draw. Nothing here does arithmetic on money or counts.
+// Reads GET /v1/runs/:source/:run/trace through getRunTrace. Nothing here does arithmetic on money or counts.
 import { useEffect, useState } from "react";
 import { getRunTrace, type RunTrace } from "../api";
 import { safeHttpsHref } from "../lib/model";
@@ -29,7 +29,7 @@ export function TraceView({ t, runId }: { t: RunTrace; runId: string }) {
     <div className="trace">
       <div className="path">Goal <b>{t.goal_id ?? "none"}</b> &rsaquo; work <b>{t.work_id ?? "none"}</b> &rsaquo; run <b>{runId}</b> &rsaquo; session <b>{sessions.length === 0 ? "none recorded" : sessions[0]!.session ?? sessions[0]!.id}</b></div>
       {shown.length === 0 ? <p className="plain">This run recorded no steps yet.</p> : (
-        <div className="tl" role="img" aria-label="Timeline of the run: agents, model calls, checks and outside acts in order">
+        <div className="tl" role="group" aria-label="Timeline of the run: agents, model calls, checks and outside acts in order">
           {shown.map((s) => {
             const a = Date.parse(s.start), b = Date.parse(s.end);
             const left = Number.isFinite(a) ? Math.max(0, Math.min(100, ((a - t0) / span) * 100)) : 0;
@@ -44,7 +44,7 @@ export function TraceView({ t, runId }: { t: RunTrace; runId: string }) {
           })}
         </div>
       )}
-      {t.missing.length > 0 ? <p className="plain">{t.missing.map((m) => `Not recorded: ${m}.`).join(" ")}</p> : null}
+      {t.missing.length > 0 ? <p className="plain">{t.missing.join(" ")}</p> : null}
       <p className="path">Trace <span className="mono">{t.trace_id ?? "not recorded"}</span>.{" "}
         {link ? <a className="lnk" href={link} target="_blank" rel="noopener noreferrer">Open in your tracing tool</a>
           : "To open it in a tracing tool, set LOKI_TRACE_LINK to that tool's address for a trace id."}</p>

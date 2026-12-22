@@ -1,18 +1,19 @@
 // The Hub's one answer for every number (GET /v1/montrics and what hangs off it). Nothing here counts: the facts are read once (montrics_facts.ts) and every figure, row, list,
 // split and CSV below is the measures module's (loki-ts/src/measures), so the number on the page, the rows behind it, the CSV and the command line cannot disagree.
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
-import { desc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { csvOf, figure, rowsOf, sentence, split, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
 import type { Facts, Figure, MeasureId, Period, Row, Scope, Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import type { View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
-import { montricsChecks, montricsSettings, orgs } from "../../db/schema.ts";
+import { montricsSettings, orgs } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
 import { address, factsOf } from "../montrics_facts.ts";
+import { lastCheck } from "./drift.ts";
 import type { RouteCtx } from "./index.ts";
 
 const DAY_MS = 86_400_000, HOUR_MS = 3_600_000, ROWS_PAGE = 200;
@@ -98,10 +99,6 @@ function page(db: Db, a: Asked) {
     if (have) { have.n++; if (w.since && (have.oldest === null || w.since < have.oldest)) have.oldest = w.since; } else waits.set(w.on, { on: w.on, n: 1, oldest: w.since, rows: addr("waiting", { wait: w.on }) });
   }
   const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
-  const latest = db.select().from(montricsChecks).orderBy(desc(montricsChecks.id)).limit(1).get();
-  const check = latest
-    ? { checked_at: latest.checkedAt, differences: latest.differences, say: latest.differences === 0 ? "Everything agrees" : `${latest.differences} ${latest.differences === 1 ? "difference" : "differences"}` }
-    : { checked_at: null, differences: null, say: "Not checked yet" };
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
     period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per,
@@ -112,7 +109,7 @@ function page(db: Db, a: Asked) {
     deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("deploys_held") },
     time_buckets: BUCKETS.map(([label, lo, hi]) => ({ label, n: times.filter((t) => t >= lo && t < hi).length })),
     removed: f.removed_runs > 0 ? `${f.removed_runs} ${f.removed_runs === 1 ? "run was" : "runs were"} removed from this Hub. The numbers above count what is still here.` : null,
-    check,
+    check: lastCheck(db),
     filters: { orgs: uniq(f.pieces.map((x) => x.org)), teams: uniq(f.pieces.flatMap((x) => x.teams)), repos: uniq(f.pieces.map((x) => x.repo)), models: uniq(f.pieces.flatMap((x) => x.tries.map((t) => t.model))) },
     people_names: a.names,
     definitions: (Object.values(MEASURES) as (typeof MEASURES)[MeasureId][]).map((m) => ({ id: m.id, name: m.name, say: m.say, rule: m.rule, unmeasured: m.unmeasured })),
@@ -176,11 +173,14 @@ export function mount(ctx: RouteCtx): void {
     if (typeof b?.people_names !== "boolean") return err(c, 400, "people_names must be true or false", "bad_body");
     const who = currentActor();
     const org = who && who.kind !== "owner" ? who.orgId : typeof b.org === "string" ? b.org : c.req.query("org");
-    if (!org) return err(c, 400, "name the organisation", "org_required");
-    if (!db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, org)).get()) return err(c, 404, "no such organisation", "org_not_found");
-    const row = { orgId: org, peopleNames: b.people_names ? 1 : 0, setBy: actorLabel(), setAt: new Date().toISOString() };
-    db.insert(montricsSettings).values(row).onConflictDoUpdate({ target: montricsSettings.orgId, set: { peopleNames: row.peopleNames, setBy: row.setBy, setAt: row.setAt } }).run();
-    audit(db, { kind: "montrics.names", target: org, result: "ok", detail: b.people_names ? "on" : "off", org });
+    if (!org && who && who.kind !== "owner") return err(c, 400, "name the organisation", "org_required");
+    const targets = db.select({ id: orgs.id }).from(orgs).where(org ? eq(orgs.id, org) : undefined).all(); // the Hub's owner naming none means every organisation of this Hub
+    if (targets.length === 0) return err(c, 404, "no such organisation", "org_not_found");
+    for (const { id } of targets) {
+      const row = { orgId: id, peopleNames: b.people_names ? 1 : 0, setBy: actorLabel(), setAt: new Date().toISOString() };
+      db.insert(montricsSettings).values(row).onConflictDoUpdate({ target: montricsSettings.orgId, set: { peopleNames: row.peopleNames, setBy: row.setBy, setAt: row.setAt } }).run();
+      audit(db, { kind: "montrics.names", target: id, result: "ok", detail: b.people_names ? "on" : "off", org: id });
+    }
     return c.json({ ok: true });
   });
 }

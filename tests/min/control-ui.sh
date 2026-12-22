@@ -6,7 +6,7 @@
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. ui/src/lib/model.ts bucket(): drop the `blocked.has` line, the "holding a question" leg must fail.
 #   2. ui/src/lib/model.ts money(): return "$0.00" for a null cost, the unpriced leg must fail.
-#   3. ui/src/components/Spend.tsx: add the text "Sample data", the no-sample-data leg must fail.
+#   3. ui/src/components/Montrics.tsx: add the text "Sample data", the no-sample-data leg must fail.
 #   4. server/spawn.ts planStart(): drop `...roleArgs` from the flags, the roles and check legs must fail.
 #   5. server/app.ts detail(): drop `code: "run_not_found"`, the run-not-found leg must fail (#744).
 #   6. ui/src/api.ts explainHttp(): return the out-of-date sentence when versions match, the uncoded-404 leg must fail (#744).
@@ -16,8 +16,6 @@
 #   returns the success line (C6).
 #   5. server/routes/service.ts: drop the not-supervised (409) check, the "each guard refuses in order" leg must fail.
 #   6. server/routes/service.ts: drop originOk and the same-host rule, the same leg must fail.
-#   loki improve B7 (run 2026-12-07): components/Causes.tsx renders Details open by default, the "causes view (B7): the plain sentence comes
-#   first, Details are closed" leg fails.
 #   Tenancy (lane A4, fixtures/control-tenancy.ts and the loki enterprise legs below; each committed first, then reverted by file): P1 to P24,
 #   listed in fixtures/control-tenancy.ts.
 #   F2 #760 (display label; each turned its leg red on the final F2 commit): model.ts labelOf returns the verdict (chip leg); tone gives
@@ -32,7 +30,7 @@
 #   requested repository with no checkout (R2). Each turned the "New work's default repository" leg red.
 #   Release B promise list and stage reasons (legs written, not run; the founder deferred suites to the final pass): runs.ts promiseView: read only
 #   stage.completed for the plan (the skipped row reads null) (B-P1); drop the intake-promise judge-event fallback (the cut row reads null) (B-P2);
-#   detail.ts timelineOf: drop the why (the strip row reads "skipped") (B-P3); skippedWhy: take the first member's reason instead of the plan's (the
+#   detail.ts skippedSay: drop the why (the line names the stage alone) (B-P3); skippedWhy: take the first member's reason instead of the plan's (the
 #   strip row reads the Wall's default reason) (B-P4).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -439,21 +437,21 @@ done <<< "$res"
 
 
 # RELEASE B: the Hub shows what a run without its own acceptance list promised before the build (runs.ts promiseView, from the plan stage event, else the
-# judge event of a cut plan stage: intake-promise before Release A, understand after it), apart from acceptance; and a skipped stage on the strip says why (detail.ts timelineOf, the plan's reason
+# judge event of a cut plan stage: intake-promise before Release A, understand after it), apart from acceptance; and a skipped stage on the strip says why (detail.ts skippedSay, the plan's reason
 # before the Wall's default one). Plants B-P1 to B-P4 are listed in the header.
 PRV="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, r = await import(R + "/packages/control-plane/src/server/runs.ts"), d = await import(R + "/packages/control-plane/ui/src/lib/detail.ts"), j = JSON.stringify;
 const lines = [{ line: "The settings page lists every provider", check: "test" }, { line: "y", check: "weird" }];
 const st = [{ stage: "intake", started_at: "2026-12-10T00:00:00Z", ended_at: "2026-12-10T00:00:05Z", status: "completed", reason: null }, { stage: "wall", started_at: null, ended_at: null, status: "skipped", reason: "Wall session off (default; LOKI_E10_WALL=1 turns it on)" }, { stage: "plan", started_at: null, ended_at: null, status: "skipped", reason: "small task: implementer plans; 2 promised lines written before the build" }];
-const strip = d.timelineOf(d.foldStages(st, false, null, null), false, null)[1];
+const strip = d.skippedSay(d.foldStages(st, false, null, null));
 console.log([j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { promise: { source: "judge", lines } } }])),
   j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "intake-promise", promise: [lines[0]] } }])),
   j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { promise_none: "LOKI_JUDGE is off, so no model wrote the list" } }])),
-  j(r.promiseView([{ type: "stage.completed", stage: "plan", data: {} }])), strip.why, strip.duration,
+  j(r.promiseView([{ type: "stage.completed", stage: "plan", data: {} }])), strip,
   j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "understand", size: "normal", promise: [{ line: "Expired sessions are deleted", check: "unclassified" }] } }])),
   j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "understand", size: "normal" } }]))].join("|"));
 ' 2>&1)"
-[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|small task: implementer plans; 2 promised lines written before the build|skipped: small task: implementer plans; 2 promised...|{"source":"judge","lines":[{"line":"Expired sessions are deleted","check":"unclassified"}]}|null' ] \
+[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|Skipped: Contract (small task: implementer plans; 2 promised lines written before the build).|{"source":"judge","lines":[{"line":"Expired sessions are deleted","check":"unclassified"}]}|null' ] \
     && ok "Release B Hub: a run without its own list shows the promise the plan stage recorded (an unknown check reads unclassified), the judge event of a cut plan stage (intake-promise for a run recorded before Release A, understand after it; an understand event with no promise, as for an issue with its own list, is null), or why no list was written; nothing recorded is null; a skipped Contract stage shows the plan's own reason" \
     || bad "Release B Hub gave: $PRV"
 

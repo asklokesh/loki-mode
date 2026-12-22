@@ -1,7 +1,7 @@
 // The list behind a Montrics number: a dialog with the number's name, its definition, the rows and the line "N rows, the same N the number counts".
 // A row opens its run page and unfolds the run's trace in place. Reads getMontricsRows(address); every figure comes from the server.
 import { useEffect, useRef, useState } from "react";
-import { getMontricsRows, type MontricsRows as MontricsRowsAnswer } from "../api";
+import { downloadMontricsCsv, getMontricsRows, type MontricsRows as MontricsRowsAnswer } from "../api";
 import { Loading } from "./Shell";
 import { TraceTimeline } from "./TraceTimeline";
 
@@ -71,7 +71,7 @@ export function MontricsRows({ address, onClose }: { address: string; onClose: (
         {page ? (
           <p className="plain">{page.total} {page.total === 1 ? "row" : "rows"}, the same {page.total} the number counts.{" "}
             {rows.length < page.total ? `Showing ${rows.length} of ${page.total}. ` : ""}
-            <a className="lnk" href={csvAddress(address)}>CSV of these rows</a>
+            <button type="button" className="lnk" onClick={() => void downloadMontricsCsv(csvAddress(address), "montrics-rows.csv").catch((e: Error) => setError(e.message))}>CSV of these rows</button>
             {page.next_cursor ? <> <button type="button" className="btn" disabled={more} onClick={() => void next()}>More rows</button></> : null}
           </p>
         ) : null}

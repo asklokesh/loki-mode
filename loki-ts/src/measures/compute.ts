@@ -1,6 +1,6 @@
 // Every figure is made here from the rows of its measure (defs.ts): n is always the length of rowsOf, so a number and the list behind it cannot differ.
 // Pure: facts in, numbers and words out. No database and no fetch.
-import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, SIX, STAY_DAYS } from "./defs.ts";
+import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, SIX, STAY_DAYS } from "./defs.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
 
 /** The key a split uses for work that has no value for the dimension (no repository, no team, no model). */
@@ -104,7 +104,7 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       value = stood;
       base.of = n;
       if (n > 0) text = `${stood} of ${n}`;
-      else text = delivered.length === 0 ? "Nothing delivered" : delivered.every((r) => sf.pieces.find((x) => x.id === r.id)?.pr?.checked_at == null) ? "Not measured" : "Too early to say";
+      else text = delivered.length === 0 ? "Nothing delivered" : delivered.every((r) => pieceAt(sf, r.id)?.pr?.checked_at == null) ? "Not measured" : "Too early to say";
       if (n === 0) value = null;
       note = [n > 0 ? `merged ${STAY_DAYS} or more days ago` : `nothing here is ${STAY_DAYS} days old yet`, back ? `${back} taken back` : "", early ? `${early} too early to say` : ""].filter(Boolean).join("; ");
       if (n === 0 || early) unmeasured = m.unmeasured;
@@ -136,6 +136,9 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
     }
     case "unpriced":
       if (n) unmeasured = m.unmeasured;
+      break;
+    case "deploys_held":
+      if (n === 0) { value = null; text = "Not measured"; unmeasured = m.unmeasured; }
       break;
     default:
       break;

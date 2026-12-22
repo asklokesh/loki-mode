@@ -86,6 +86,12 @@ res="$(cd "$ROOT/loki-ts" && env -u LOKI_DIR LOKI_E10_RUN_ID= bun "$T/traces.ts"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" = 20 ] || bad "traces: expected 20 passing legs: $(grep -v '^PASS ' <<< "$res" | tail -5)"
 
+echo "TEST: the check that names where two places disagree (fixtures/drift.ts)"
+mkdir -p "$T/drift/home"
+res="$(env HOME="$T/drift/home" bun "$ROOT/tests/min/fixtures/drift.ts" "$ROOT" "$T/drift" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "drift: ${l#PASS }" ;; FAIL\ *) bad "drift: ${l#FAIL }" ;; esac; done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "drift printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 echo "TEST: every way a model is called leaves a span (fixtures/span-gates.ts)"
 if [ -f "$ROOT/loki-ts/node_modules/typescript/lib/typescript.js" ]; then
     res="$(bun "$ROOT/tests/min/fixtures/span-gates.ts" "$ROOT" 2>&1)"

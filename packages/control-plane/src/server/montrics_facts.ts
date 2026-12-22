@@ -11,7 +11,6 @@ import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import { within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, prOutcomes, prState, runs, scorecards, teamRepos, workAcks } from "../db/schema.ts";
-import { currentActor } from "./auth.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { titleOf } from "./runs.ts";
 import { groupOf, pausedRuns, waitingOf } from "./routes/work.ts";
@@ -93,7 +92,7 @@ function build(db: Db, view: View | undefined, now: number): Facts {
   const teamsOf = new Map<string, string[]>();
   for (const t of db.select().from(teamRepos).all()) { const k = `${t.orgId}/${t.repo.toLowerCase()}`; const l = teamsOf.get(k); if (l) l.push(t.teamId); else teamsOf.set(k, [t.teamId]); }
   const acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
-  const paused = new Map(pausedRuns(db, currentActor()).map((p) => [`${p.source_id}/${p.run_id}`, p]));
+  const paused = new Map(pausedRuns(db, null).map((p) => [`${p.source_id}/${p.run_id}`, p]));
 
   const pieces: Piece[] = [];
   for (const [id, list] of groups) {
@@ -113,10 +112,9 @@ function build(db: Db, view: View | undefined, now: number): Facts {
       const k = keyOf(r), last = !r.endedAt ? heard.get(k) ?? null : null, isNewest = r === latest;
       const stateOf: Try["state"] = r.endedAt ? "ended" : paused.has(k) ? "paused" : last !== null && now - Date.parse(last) > LOST_AFTER_MS ? "lost" : "running";
       const said = isNewest && r.endedAt && !delivered && !openPr ? causeOf(sayOutcome, currentLabel(verdict(r))) : null;
-      const money = r.tampered === 1 ? { usd: null, partial: 0 } : { usd: r.costUsd, partial: r.partialUsd }; // a tampered try's money is left out of every sum
       return {
         source_id: r.sourceId, run_id: r.runId, n: i + 1, started_at: r.startedAt, ended_at: r.endedAt, last_heard_at: last, state: stateOf, label: currentLabel(verdict(r)), model: r.model, person: r.startedBy ?? r.actor,
-        usd: money.usd, partial_usd: money.partial, agent_sessions: r.totalSessions, trace_id: r.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null,
+        usd: r.costUsd, partial_usd: r.partialUsd, agent_sessions: r.totalSessions, trace_id: r.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null,
       };
     });
     let waiting: Piece["waiting"] = null;
