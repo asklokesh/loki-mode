@@ -20,9 +20,10 @@ export type Environment = (typeof ENVIRONMENTS)[number];
 export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as readonly unknown[]).includes(v);
 
 /** accept: a named person took something Loki held. With a target it is the build held there; with none it is one finding of an app's safety list.
- *  program: one change across several repositories moved in its order, or taken back in reverse (ship/program_deploy.ts); it holds no commit of its own. */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program"];
+ *  program: one change across several repositories moved in its order, or taken back in reverse (ship/program_deploy.ts); it holds no commit of its own.
+ *  alone: a kind of change was allowed to merge without a reviewer, or that was taken back (ship/merge_policy.ts); it moved nothing. */
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "alone";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "alone"];
 
 /** The ids an act belongs to; carried in data.ids of every new ship line, with data.trace_id beside them. A missing id is null, never made up. */
 export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null }
@@ -159,7 +160,7 @@ export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: reado
     const over = newest.get(l.id);
     if (l.trusted !== false && (l.data["end"] !== "started" || !over || over.data["end"] === "started")) newest.set(l.id, l);
   }
-  return lines.filter((l) => l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l);
+  return lines.filter((l) => l.kind !== "alone" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l)); // alone: not a move, merge_policy.ts reads it itself
 };
 /** The process that wrote the start of a move is still there. */
 export const alive = (pid: unknown): boolean => {

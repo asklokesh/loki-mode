@@ -1024,8 +1024,36 @@ await leg("B3 the adopted provider is asked with the calls its reference documen
 });
 
 // ---------- G: the merge policy (#1011) ----------
+const record = await import(src("util/repo_record.ts"));
+/** A record above the bar for one kind: ten merged changes of Loki's, kept as delivered. HEAD is left where it was. */
+let prs = 0;
+const earned = (dir: string, path: (i: number) => string): void => {
+  if (!git(dir, "remote")) git(dir, "remote", "add", "origin", `https://github.com/acme/earned-${n}.git`);
+  const slug = git(dir, "config", "--get", "remote.origin.url").replace(/^https:\/\/|\.git$/g, "");
+  const rec = record.repoRecord(dir).dir;
+  for (let i = 0; i < 10; i++) {
+    const before = head(dir);
+    const made = put(dir, { [path(i)]: `${i}\n` });
+    git(dir, "reset", "-q", "--hard", before);
+    const id = `e10-earned-${++prs}`;
+    const day = `2026-10-${String(i + 1).padStart(2, "0")}T00:00:00Z`;
+    mkdirSync(join(dir, ".loki", "runs", id), { recursive: true });
+    writeFileSync(join(dir, ".loki", "runs", id, "receipt.json"), JSON.stringify({ base_sha: before, head_sha: made }));
+    record.appendRun(rec, { ev: "start", run_id: id, host_id: "h", source_id: "0123456789abcdef", path: dir, kind: "user", issue: null, branch: id, started_at: day });
+    record.appendRun(rec, { ev: "end", run_id: id, host_id: "h", ended_at: day, verdict: "VERIFIED", pr_url: `https://${slug}/pull/${prs}`, pushed: true, worktree: "none", kept_reason: null, copy: null });
+    record.appendOutcome(rec, { v: 1, run_id: id, pr_url: `https://${slug}/pull/${prs}`, read_at: "2026-11-30T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: day, delivered_head: made, final_head: made, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 1, added: 1, deleted: 0, names: [] }, reverted: false, checks: null });
+  }
+};
+const allow = async (dir: string, kind: string): Promise<void> => {
+  const r = await merge.allowAlone(dir, kind, "Lee");
+  yes(r.ok, r.say);
+};
 await leg("G1 only a VERIFIED change of a kind the team allows, with no open hold, may merge without a reviewer", async () => {
   const dir = mkRepo({ approvers, merge_without_review: ["docs", "code"] });
+  earned(dir, (i) => `docs/earned-${i}.md`);
+  earned(dir, (i) => `src/earned-${i}.js`);
+  await allow(dir, "docs");
+  await allow(dir, "code");
   const base = head(dir);
   put(dir, { "docs/guide.md": "x\n" });
   const ask = async () => merge.mergeAnswer(place(dir), base, head(dir));
@@ -1052,6 +1080,8 @@ await leg("G3 a kind is what a file is: code in a folder named docs and a list o
 });
 await leg("G4 the merge check asks for the same reading as a deploy: a hold only a model sees waits for the approver too", async () => {
   const dir = mkRepo({ approvers, merge_without_review: ["code"] });
+  earned(dir, (i) => `src/earned-${i}.js`);
+  await allow(dir, "code");
   const base = head(dir);
   put(dir, { "src/tally.js": "export const total = (n) => n * 2;\n" });
   seal(dir);
@@ -1068,11 +1098,13 @@ await leg("G2 loki merge policy sets and shows the kinds, prints the branch rule
   const dir = mkRepo({ targets: [target()] });
   git(dir, "remote", "add", "origin", "https://github.com/acme/shop.git");
   const cli = (argv: string[]) => said(() => runMergePolicyCli([...argv, "--dir", dir]));
-  eq([(await cli(["allow", "docs", "nonsense"])).code, (await cli(["allow", "docs", "tests"])).code], [1, 0], "allow");
+  earned(dir, (i) => `docs/earned-${i}.md`);
+  earned(dir, (i) => `tests/earned-${i}.test.js`);
+  eq([(await cli(["allow", "docs", "nonsense", "--by", "Lee"])).code, (await cli(["allow", "docs", "tests", "--by", "Lee"])).code], [1, 0], "allow");
   const doc = JSON.parse(readFileSync(join(dir, ".loki/policies.json"), "utf8"));
   eq([doc.production.merge_without_review, doc.production.targets.length], [["docs", "tests"], 1], "the rest of the file is kept");
   const shown = JSON.parse((await cli(["--json"])).out);
-  eq(shown.categories.filter((c: { allowed: boolean }) => c.allowed).map((c: { category: string }) => c.category), ["docs", "tests"], "show");
+  eq(shown.kinds.filter((c: { allowed: boolean }) => c.allowed).map((c: { category: string }) => c.category), ["docs", "tests"], "show");
   const rule = JSON.parse((await cli(["rule"])).out);
   eq([rule.rules[0].parameters.required_approving_review_count, rule.rules[1].parameters.required_status_checks[0].context], [0, "Loki merge policy"], "rule");
   put(dir, { "docs/a.md": "x\n" });
