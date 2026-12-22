@@ -7,23 +7,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.12.1 - Correct work is no longer held over a capitalized word
+
 ### Fixed
-- **You can change a person's role or take a person out in the Hub again.** Since 13.6.0 the page could do neither. Both are on Settings, People and limits, in the person's row.
-- **A run started from words no longer offers a start that opens a second pull request.** While its pull request is open, the Hub and the run say to finish it there, also when a cost or time limit ended the run, and "Send back" is not offered for it.
-- **`loki verify` no longer passes a change when no test ran.** On Node 23 and later, a test file with no test in it was counted as one passing test, and a suite whose tests were all skipped passed with every runner but mocha. The result is now CONCERNS.
-- **A cost nobody measured is no longer shown as $0.00.** Montrics, `loki metrics` and the cost per delivered piece say "Not measured" when no session has a known price.
-- **The main button does what the next step says.** When the next step was to open the pull request, the main button led to the things to check.
-- **"Loki can fix this" is never a dead end.** When a fix cannot start now, the button is there, switched off, with the reason beside it.
-- **One held item no longer stops its whole campaign.** An item that lost its runner three times waits for a person, and the other items go on. The campaign is done when the held one has ended too.
-- **A Hub whose store lacks one of the newer tables works again.** Without the work queue table a Hub with the queue turned on did not start since 13.4.0; now only the queue says that it is not available. Without the table of merged pull requests, the totals and Montrics answered with an error; now they show what is known.
-- **"Set it up" opens the page that holds the set-up card.** The links for the check on pull requests led to a repository's Work tab, where the card no longer is.
-- **"Follow it" after a long goal leads to the goal's row on the Work page**, not to the run of one of its parts.
-- **A repository's page opens with its totals and its work**, with the open issues below. An old link to a run's rounds opens the rounds.
-- **A refused "Stop everything" says so.** The reason flashed by and what you had typed was gone. Both stay on the page now.
-- **Easier with a keyboard or a screen reader.** Closing the search gives the focus back to where you were, the box in the New work window has its own label, the bars of a Montrics chart can be reached and read, links inside a sentence are underlined, and headings come in order. The search now names the right keys for the tabs, 1 to 4.
+- **A capitalized word in a request is no longer taken for an outside product.** Work that named an error type such as `RangeError`, a month, a person or a button label could stop with a question about an integration that nobody asked for. Loki now decides what each name stands for before any code is written, and keeps the reasons on the run.
+- **A stand-in for a real service is caught in more cases.** When a request asks for a service such as Stripe or Slack, the change must declare that service's own package or send it a request. A folder with the same name, an alias, a comment, a test file or the change's own endpoint no longer counts.
+- Loki reads the packages a project really declares, in the manifests of JavaScript, Python, Go, Rust, Ruby, PHP, Java, Kotlin and .NET projects.
+- A long request keeps the whole of Loki's first reading. It could be cut before.
+
+### Known limits
+- A package that is added but never used can still pass for a real integration.
+- A real integration with no package and no request in its checks is still held, as a question to you.
+
+## v13.12.0 - Recurring jobs, and finished work you can open, ship and take back
+
+### What is better
+- **Recurring jobs.** Work can start by itself, at its time or on a signed web call. Each job is a file in `loki/jobs`, shown under Work with its next start, how it is doing, its last starts and its cost. A missed start turns it red. Make one with `loki control jobs add`.
+- **Nothing starts without your yes.** A new or changed job waits on Needs you until a person turns it on.
+- **Changes to look at.** Needs you says which finished changes to read closely, why, and where to look first. If Loki read the risk wrong, tell it under Details. That never changes a label or approves anything.
+- **From finished work to a running app.** Open your app, put it on staging, put it live or take it back, from the run, the goal or Deploys. You see the plan and the build before you say yes, and that build is the one that moves.
+- **Answer once.** Choose under Settings, Connections where Loki tells you and in which order. A question goes to the first channel that delivers it, once for each place, and is kept on record. An old link says when the question was already answered.
+
+### Upgrading: what changes for you
+- Schedules made with `loki trigger add schedule` become recurring jobs and arrive turned off. One card on Needs you names them, so you can turn on the ones you want, and lists any that were left out with the reason. Commit the new files in `loki/jobs`.
+- Jobs run while the Hub runs. No separate daemon is needed, so take `loki trigger daemon` out of cron.
+- A job opens draft pull requests unless its file says otherwise.
+- With more than one channel set, a question now goes to the first one that delivers, not to all of them. Finished and alarm notices still go to every channel.
+- `GET /v1/needs` has a new list, `changes`, and those cards are no longer in `items`.
 
 ### Removed
-- The old member list of the organisation page, the check watcher for pull requests that no page used, and some helpers of the Hub's pages that nothing called.
+- `loki trigger list`, `add`, `remove` and `daemon`. Use `loki control jobs`.
+- `GET /v1/ship/scorecard`.
+
+### Not in this release
+- Adding or editing a job from the page. A job is a file, reviewed like code.
+- A signed web call needs a Hub token as well as its signature.
+- Each channel has one address per Hub, so two people who pick the same channel are told at the same place.
+- Loki lets no change through by itself. Every change still waits for a person.
+
+## v13.11.0 - Loki's outside parts can be seen, tested and swapped
+
+### What is better
+- **Settings, Connections shows every outside part Loki can use.** Each row says what the part may do, what it cannot, where its key lives and what it was tried against. Test it, remove it or put it back from the page. `loki doctor --parts` does the same in a terminal.
+- **Three new places an app can go, none of which needs a hosting account.** Plain Kubernetes files committed to a repository for your Argo CD or Flux, a command of your own, or this machine.
+- **`loki deploy plan` shows what a deploy would change** and changes nothing.
+- **Keys can come from a Kubernetes Secret you name.** Loki only reads it.
+- **Notices go to a signed web address, e-mail, Slack or Teams.** `loki control notify test` and the button in Connections send one and say what was delivered. A link in a notice opens a page and never decides anything.
+- **`loki doctor --model <name or address>`** says what a model endpoint can do here: build, tests and small edits only, or no tools.
+- **The code host is a part too.** GitHub covers all of it. Any other git host works as plain git, and Loki says in plain words what it cannot do there.
+- **`loki review queue` reads the lines of a change.** A new package, a removed check, a change to stored data and arithmetic on money raise the risk. When Loki cannot read a change, it asks you to look.
+
+### Fixed
+- On a Mac, Loki's guard could refuse every command of a build session, because the system started `git` in place of `python3`. It no longer does.
+- A short key saved with a line break at its end could be printed in the output of a deploy step. It is masked now.
+- A rollback that ended on hold was shown in the Hub as a command that could not run. It now says what happened and what to do next.
+
+### Upgrading: what changes for you
+- Production asks for a new yes when the target's commands or settings changed after the last one. A yes given before this release still counts.
+- A secret value needs at least 4 characters.
+- A build session can no longer turn parts off or on.
+- On a Hub with several organisations, only its owner can change connections.
+- "Deploy and connect" moved from This Hub to Connections, under Details.
+- A web address for notices is no longer followed when it redirects.
+- New for receivers: notices also carry the Standard Webhooks headers. Check `webhook-signature`, which covers the time; `x-loki-signature` does not.
+
+### Removed
+- The unused `src/plugins` folder and its loader.
+- The fixed lists of code hosts, deploy targets and databases.
+
+### Not in this release
+- No part has been tried on a real outside system yet. Those that were tried ran against a stand-in on one machine, and each row says so.
+- Loki cannot see when Argo CD or Flux runs a build, so such a deploy waits until you accept it.
+- Pull requests on GitLab, Forgejo, Azure DevOps and Bitbucket.
+- The deploy plan on the Deploys page, and risk on Needs you.
+- Notices chosen per person.
+
+## v13.10.0 - From goal to production: see the plan before it builds, and move a change across repositories as one
+
+### What is better
+- **The plan waits for you.** The goal page shows the plan before the build. Change a line, drop one with a reason, add one, or press Go. A waiting plan is listed in Needs you.
+- **A change across several repositories moves as one.** Deploys shows it as one card with its steps in order. Put it live, or take it back in reverse order. `loki deploy program` does the same from a terminal.
+- **A move is not lost.** It goes on when the page is closed or the Hub restarts, and the record says how far it got.
+- **A step on hold stops the rest and keeps what is live.** Accept it and go on, or take the change back.
+- **Deploy targets and databases can be swapped.** Kubernetes and Postgres are the open defaults. Hosted vendors are adapters behind the same contract.
+- **Secrets stay where you keep them.** A file, the system keychain, Kubernetes or your company's own command. Checks get test values only, the same ones before and after the change.
+- **A named approver can say yes from chat.** The record shows who said it, where and when.
+- **Text search works without extra tools.** One question reads every connected repository, and answers were ready in 23 ms or less on 1,000 made-up repositories.
+- **Every deploy, yes and take-back is in the trace of its work** and is counted once in Montrics.
+
+### Upgrading: what changes for you
+- A long goal started from the Hub or the queue waits up to 10 minutes for your Go, then builds. Set `LOKI_PLAN_WAIT` to another time, or to `go` to wait until you answer.
+- With `LOKI_E10_PROVE` on, a check whose run without the change was cut short now reads "not proved", with the reason. Before, it could read "proved".
+- Only the person named may say yes under that name.
+- When a step is held, earlier steps are no longer taken back by themselves.
+- One change can have one move at a time in each place.
+- Scripts: `POST /v1/ship/program` answers 202 with an id for a long move. Ask `GET /v1/ship/program/:id` for its end.
+- Kubernetes namespaces need `{environment}` in their name, and images need `{commit}`.
+- Repositories connected before this release are read again at the first question, which can take some seconds.
+
+### Not in this release
+- The deploy targets, databases and secret stores have run against stand-ins, not yet against a real cluster or a hosted account.
+- A move cut off by a machine that stops is not taken back by itself. The card offers both ways.
+- After a Hub restart the page follows a running move from its record, not step by step.
+- A repository that changes in two steps goes this way to preview only. For staging and production, move each step with `loki deploy to`.
+- A named approver who is held to one repository cannot say yes for it yet.
+- With `LOKI_PLAN_WAIT=go`, a waiting plan takes two presses: Go, then Continue.
+- Copies of a Postgres database are made only while nobody is connected to it.
 
 ## v13.9.2 - Stop, pause, resume and answer reach a run from the folder you started it in
 

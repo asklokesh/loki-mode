@@ -1,0 +1,18 @@
+{
+  "contract": "deploy",
+  "adapter": "command",
+  "title": "A command of your own",
+  "default": false,
+  "stand_in": false,
+  "can": ["Runs the deploy command your team names, with the commit, environment and target filled in, and no shell.","Shows what a deploy would change when a plan command is named.","Goes back by running your rollback command.","Runs your health command after each deploy and each rollback when one is named, and holds the build when it fails."],
+  "cannot": [{"call":"plan","why":"Only when the target names a plan command."},{"call":"health","why":"Only when the target names a health command."},{"call":"remove","why":"No command of Loki takes an app away yet; run your own."}],
+  "key_where": null,
+  "secret_names": [],
+  "mark": "stand-in",
+  "against": "a small script on this machine acting as the team's command",
+  "checked_at": "2026-12-22T07:22:57Z",
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": true,
+  "remove_instead": null
+}

@@ -18,10 +18,12 @@ export const RED = "\x1b[0;31m", GREEN = "\x1b[0;32m", YELLOW = "\x1b[1;33m", BO
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const nowZ = (): string => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const posInt = (v: string | undefined, dflt: number): number => (v !== undefined && /^[0-9]+$/.test(v) ? Number(v) : dflt);
+/** How often a deploy's health is asked, and the seconds between: LOKI_DEPLOY_HEALTH_ATTEMPTS / _INTERVAL. */
+export const healthTries = (env: NodeJS.ProcessEnv): { attempts: number; interval: number } => ({ attempts: Math.max(1, posInt(env["LOKI_DEPLOY_HEALTH_ATTEMPTS"], 5)), interval: posInt(env["LOKI_DEPLOY_HEALTH_INTERVAL"], 3) });
 
-/** Bounded poll of a URL: the last HTTP status and whether any attempt was 2xx (and, with `match`, held the string). Tunables: LOKI_DEPLOY_HEALTH_ATTEMPTS / _INTERVAL. */
+/** Bounded poll of a URL: the last HTTP status and whether any attempt was 2xx (and, with `match`, held the string). */
 export async function probeHealth(url: string, match = "", env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; code: string; attempts: number }> {
-  const attempts = Math.max(1, posInt(env["LOKI_DEPLOY_HEALTH_ATTEMPTS"], 5)), interval = posInt(env["LOKI_DEPLOY_HEALTH_INTERVAL"], 3);
+  const { attempts, interval } = healthTries(env);
   let code = "000";
   for (let i = 1; i <= attempts; i++) {
     try {

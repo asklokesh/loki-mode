@@ -1,5 +1,5 @@
 // Loki 10 state machine (ENGINE.md section 4): stage table, Plan || Wall, optional() loader, stage limits, global cap, stop reasons (stalled, fatal). Siblings arrive only through RunContext; stages come from ./stages/<name>.ts.
-import { understoodAssumptions } from "../util/intent_card.ts";
+import { joinUnderstood } from "../util/intent_card.ts";
 import { spawnSync } from "node:child_process";
 import { boxDriverName } from "../runner/box/open.ts";
 import { BOX_KILL_GRACE_MS } from "../runner/worker_proc.ts";
@@ -301,13 +301,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const res = r as StageResult;
     if (res.status === "completed") {
       const durationS = dur();
-      res.data.duration_s = durationS; outputs[name] = res.data; if (name === "plan" && outputs.intake) { const a = understoodAssumptions(outputs.intake, res.data); if (a) outputs.intake.assumptions = a; } // RELEASE A: the understand call's decisions and assumptions join intake's (in place: the record is shared) // RECEIPT-TRUTH: seal sums time.stages from outputs, so every stage records its own duration_s here; same object (not a copy) because intake mutates its own data after the stage ends (D61-04)
+      res.data.duration_s = durationS; outputs[name] = res.data; if (name === "plan") joinUnderstood(outputs.intake, res.data); // RELEASE A: the understand call's decisions and assumptions join intake's (in place: the record is shared) // RECEIPT-TRUTH: seal sums time.stages from outputs, so every stage records its own duration_s here; same object (not a copy) because intake mutates its own data after the stage ends (D61-04)
       const diff_stat = snapBefore ? treeDiffStat(ctx.repoDir, snapBefore, treeSnapshot(ctx.repoDir)) : null; // absent = unmeasured or no change, never a fabricated zero
       if (regenDropOn()) noteRegenerated(ctx.runDir, name, ((diff_stat?.paths as { path: string }[] | undefined) ?? []).map((p) => p.path)); // RD: a check's writes join the set, a model stage's writes leave it
       ctx.emit("stage.completed", name, { ...res.data, duration_s: durationS, ...(diff_stat ? { diff_stat } : {}) });
     } else if (res.status === "skipped") {
       if (Array.isArray(res.data.not_proven)) outputs[name] = res.data; // TEN-COST-09: a skip that disclosed what it left unproven reaches seal
-      if (name === "plan" && outputs.intake) { const a = understoodAssumptions(outputs.intake, res.data); if (a) outputs.intake.assumptions = a; } // RELEASE A: the understand lines of a skipped plan stage still join intake's assumptions
+      if (name === "plan") joinUnderstood(outputs.intake, res.data); // RELEASE A: the understand lines of a skipped plan stage still join intake's assumptions
       ctx.emit("stage.skipped", name, { ...res.data, reason: res.reason ?? "skipped by stage" });
     } else {
       ctx.emit("stage.failed", name, { ...res.data, duration_s: dur(), reason: res.reason ?? "failed" });

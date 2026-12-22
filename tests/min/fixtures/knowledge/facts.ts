@@ -366,7 +366,7 @@ await leg("host: hostKind names github.com, GitHub Enterprise Server, gitlab, bi
   eq([k("https://github.example.com/o/r.git"), k("git@code.example.com:o/r.git", "code.example.com"), RG.hostKind("https://github.example.com:8443/o/r").slug], ["ghes", "ghes", "o/r"], "ghes");
   eq([k("https://gitlab.com/g/r.git"), k("git@gitlab.example.org:g/r.git"), k("https://bitbucket.org/o/r.git"), k("git@ssh.dev.azure.com:v3/org/p/r"), k("https://dev.azure.com/org/p/_git/r"), k("https://org.visualstudio.com/p/_git/r")], ["gitlab", "gitlab", "bitbucket", "azure", "azure", "azure"], "others");
   eq([k("/srv/git/r.git"), k("file:///srv/git/r.git"), k("https://git.example.com/r.git"), k("")], ["plain", "plain", "plain", "none"], "plain and none");
-  ok(Object.keys(RG.HOST_GETS).length === 7, "every host listed");
+  ok((RG as Record<string, unknown>)["HOST_GETS"] === undefined, "the per-host table is gone: what a host cannot do comes from the host");
 });
 
 {

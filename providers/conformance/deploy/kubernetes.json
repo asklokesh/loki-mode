@@ -1,0 +1,31 @@
+{
+  "contract": "deploy",
+  "adapter": "kubernetes",
+  "title": "Your own Kubernetes cluster",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Put a build in a cluster by setting the image of one deployment and waiting for the rollout.",
+    "Put the earlier build back.",
+    "Say which image it would set on which deployment, and the image there now when it can be read, without changing anything."
+  ],
+  "cannot": [
+    {
+      "call": "health",
+      "why": "This part has no check of its own; Loki asks the app's address after a deploy instead."
+    },
+    {
+      "call": "remove",
+      "why": "This part cannot take an app away; do that in the host's own tool."
+    }
+  ],
+  "key_where": "Your kubectl login on this machine, or a kubeconfig kept in the secrets broker for the deploy step.",
+  "secret_names": [],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": true,
+  "remove_instead": null
+}

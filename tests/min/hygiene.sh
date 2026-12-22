@@ -543,4 +543,20 @@ PY
 [ "$dm" = ok ] && (cd "$ROOT" && printf '{"company_inquiries": 6}' > "$T/demand.json" && python3 -I benchmarks/sets/custody.py report --set demand-after-launch --counts "$T/demand.json" | grep -q "company_inquiries: bar >= 5, result 6 -> within the bar") \
     && ok "demand test: signals, thresholds as counts, how each is counted and the reading day are in the prediction file, and custody.py report reads the result against them" || bad "demand test: $dm"
 
+# ---- Vendor-name guard: no hosting, database or chat vendor name in loki-ts/src outside ship/adapters, cli/registry.ts and the
+# files listed in tests/min/fixtures/vendor-names.txt. The first line of that list is its count; the list may only shrink.
+# Planted defect: add the word vercel to a comment in loki-ts/src/util/atomic.ts (red: new file); remove a listed file's last vendor name (red: listed file no longer names one); raise a path above the count (red).
+echo "TEST: vendor names stay inside adapters"
+vendor_re='\b(neon|supabase|planetscale|vercel|netlify|heroku|cloudflare|railway|render\.com|fly\.io|postgres|postgresql|mysql|mongodb|dynamodb|slack|discord|microsoft teams)\b'
+vn_list="$ROOT/tests/min/fixtures/vendor-names.txt"
+vn_found="$(grep -rliE "$vendor_re" loki-ts/src --include='*.ts' | grep -v '^loki-ts/src/ship/adapters/' | grep -v '^loki-ts/src/cli/registry.ts$' | sed 's#^loki-ts/src/##' | sort)"
+vn_listed="$(tail -n +2 "$vn_list" | sed '/^$/d' | sort)"
+vn_count="$(head -n 1 "$vn_list")"
+vn_new="$(comm -23 <(printf '%s\n' "$vn_found" | sed '/^$/d') <(printf '%s\n' "$vn_listed"))"
+vn_gone="$(comm -13 <(printf '%s\n' "$vn_found" | sed '/^$/d') <(printf '%s\n' "$vn_listed"))"
+vn_n="$(printf '%s\n' "$vn_listed" | sed '/^$/d' | wc -l | tr -d ' ')"
+[ -z "$vn_new" ] && ok "no file outside the adapters names a vendor that is not on the list ($(printf '%s\n' "$vn_found" | sed '/^$/d' | wc -l | tr -d ' ') files found)" || bad "a vendor name is in a file that is not on the list: $(printf '%s' "$vn_new" | tr '\n' ' ')"
+[ -z "$vn_gone" ] && ok "every listed file still names a vendor" || bad "a listed file no longer names a vendor, remove it from the list and lower the count: $(printf '%s' "$vn_gone" | tr '\n' ' ')"
+[[ "$vn_count" =~ ^[0-9]+$ ]] && [ "$vn_n" -le "$vn_count" ] && ok "the list holds $vn_n files, no more than its first line ($vn_count)" || bad "the list holds $vn_n files, more than its first line says ($vn_count)"
+
 finish

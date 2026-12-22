@@ -1,0 +1,23 @@
+{
+  "contract": "model",
+  "adapter": "endpoint",
+  "title": "Any model endpoint, checked for tool calls and use numbers",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Say what an endpoint serves, whether it makes a tool call and whether it reports use numbers.",
+    "Name a route such as ollama/<model> or an address such as http://localhost:11434."
+  ],
+  "cannot": [
+    { "call": "judge quality", "why": "It reports what the endpoint can do, never how good the answers are." }
+  ],
+  "key_where": "The key of a route is read from the setting that route names; it is sent to the endpoint and never printed or stored.",
+  "secret_names": [],
+  "mark": "stand-in",
+  "against": "a stand-in endpoint served from the fixture process (tests/min/fixtures/parts.ts)",
+  "checked_at": "2026-12-22T07:21:45Z",
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": false,
+  "remove_instead": "Leave it alone; nothing calls this part unless you run loki doctor --model."
+}

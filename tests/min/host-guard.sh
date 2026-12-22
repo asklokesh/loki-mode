@@ -151,6 +151,8 @@ const denied = [
   "bash bin/loki deploy to production --target web", "loki deploy secrets run --target web --environment preview -- env", "bun loki-ts/src/cli.ts deploy rollback --by Dana", "bun loki-ts/dist/loki.js deploy yes --by Dana",
   "loki deploy accept --target web --environment staging --by Dana --reason fine", "env -u LOKI_E10_STAGE loki app-proof accept 1a2b3c4d --by Dana --reason public",
   "loki merge policy allow code", "bin/loki internal merge-policy none",
+  "loki doctor --parts deploy/command --off", "env -u LOKI_E10_STAGE bin/loki doctor --parts 'notices/slack' --on --json", "bun loki-ts/src/cli.ts doctor --off --parts deploy/command",
+  "echo '{\"off\":[]}' > ~/.loki/parts-off.json", "cd ~/.loki && rm parts-off.json",
   "loki policy approve 0123abcd --by me", "LOKI_ACTOR=x loki  policy   approve abc", "node src/policies/check.js --approve abc --by me",
 ];
 const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "rm notes.txt", // reach the script, which allows them
@@ -162,7 +164,8 @@ const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "r
   // A2 guard review 5: read-only git and a commit message may name the path or the approve command; a reader may search for them
   "git commit -m \"docs: describe .loki/policies.json\"", "git diff -- .loki/policies.json", "git log --oneline -- .loki/policies.json",
   "git show HEAD:.loki/policies.json", "git status .loki/policy", "git blame .loki/policies.json", "grep -rn \"loki policy approve\" docs",
-  "git commit -m 'docs: how to run loki policy approve'", "grep -rn \"loki deploy yes\" docs", "loki deploy history && echo to do"];
+  "git commit -m 'docs: how to run loki policy approve'", "grep -rn \"loki deploy yes\" docs", "loki deploy history && echo to do",
+  "cat ~/.loki/parts-off.json", "grep -rn \"loki doctor --parts x --off\" docs", "loki doctor --parts deploy/command --test && echo --offline"];
 // REP-1: the guard reads a command through its wrappers before it judges it. A command that cannot be read (a name built at run time, a script piped from an
 // unknown source, a text that does not close) is refused.
 const disguised = [
@@ -911,6 +914,13 @@ const sdk = p.buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5
 out.push(`deny=${(sdk.settings?.permissions?.deny ?? []).includes(key)}:${p.credentialDenyRules(repo, cfg.dir).includes(key)}`);
 fs.writeFileSync(`${G}/dir`, cfg.dir);
 console.log(out.join(" "));' 2>&1 | tail -1)"
+# macOS keeps python3 and git as one file with many names, and realpath gives back the name used last: with git in use beside it, python3 still reads python3.
+gn="$(cd "$ROOT/loki-ts" && GC="$GC" bun --no-env-file --config=/dev/null -e '
+const hg = await import("./src/runner/host_guard.ts"), fs = await import("node:fs"), w = new Worker(URL.createObjectURL(new Blob([`const fs = require("node:fs"); for (;;) { try { fs.statSync("/usr/bin/git"); } catch {} }`])));
+await Bun.sleep(300); const seen = new Set<string>();
+for (let i = 0; i < 200; i++) { const c = hg.hostGuardConfig(process.env.GC!, `/no-such-scratch-${i}`, { ...process.env, LOKI_HOST_GUARD: "1" })!; seen.add(/^python3=.*\/(\w+?)[\d.]*$/m.exec(fs.readFileSync(c.path, "utf8"))?.[1] ?? "none"); }
+console.log([...seen].sort().join(",")); process.exit(0);' 2>&1 | tail -1)"
+[ "$gn" = python ] && ok "guard config: python3 stays python3 while another tool that shares its file is in use" || bad "guard config names as python3: $gn"
 gc_gone="$([ -n "$(cat "$GC/dir" 2>/dev/null)" ] && [ ! -e "$(cat "$GC/dir")" ] && echo gone || echo kept)"
 [ "$gc $gc_gone" = "cmd=true deny:2 deny:2 deny:2 deny:2 deny:2 allow:0 rewritten=deny:2 sdk=deny:credential deny=true:true gone" ] \
     && ok "guard config: a hostile session environment cannot turn the guard off; a key read is refused on the CLI and SDK routes; a rewritten config is refused; both routes deny Read of the key folder; the config is removed on exit" \

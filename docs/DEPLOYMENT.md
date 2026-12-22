@@ -272,6 +272,61 @@ and follow-up replies inside a thread Loki already answered (`loki address` take
 thread roots and review summaries; a new inline comment starts a new item). The CI repair starts from the checkout the trigger server runs in and does not
 fetch first, so keep that checkout on the default branch and up to date.
 
+## Recurring jobs: work that starts by itself
+
+A recurring job is a file in `loki/jobs/` of a repository, named after itself. It says when work starts, what it is and what it may do. The Hub reads
+the files of the repositories it knows and starts the work while it runs; there is no other scheduler to keep going.
+
+Make one in the folder of the repository. This writes `loki/jobs/nightly-tidy.json` and turns the job on:
+
+```bash
+loki control jobs add nightly-tidy --when "every day at 02:00" --what "Remove code nothing uses"
+```
+
+```json
+{
+  "version": 1,
+  "name": "nightly-tidy",
+  "when": { "kind": "schedule", "cron": "0 2 * * *" },
+  "what": "Remove code nothing uses",
+  "where": ".",
+  "leave": { "actions": [], "until": "2027-01-31", "limit": 20, "limit_usd": 5 },
+  "owner": "ana",
+  "stand_in": "ben"
+}
+```
+
+- `when` is a schedule with five cron fields, on this machine's clock or with `"zone": "utc"` in UTC, or `{ "kind": "webhook", "senders": ["jobs/build.key"] }` for a signed web call.
+- `what` is a sentence, or an issue as `owner/name#12`. `where` is `.` for the repository the file is in, or `owner/name`.
+- `leave.actions` with `pr.open` lets it open pull requests that are ready to merge. Without it every one is a draft. No job merges or deploys.
+- `leave.until`, `leave.limit` (starts) and `leave.limit_usd` (per run) are held when you write them. Without them there is no limit.
+- A time that passed while the Hub was down starts once when it is back, and the job says it was late.
+- On the night the clocks move ahead, a time that does not exist (02:30) starts an hour later. On the night they move back, a time that comes twice starts once.
+
+**Nothing starts without your yes.** A new file, or one that changed, waits on Needs you until a person turns it on. The yes is for that version of the
+file: when it changes, the job waits again. `loki control jobs add` says the yes for the file it writes. While Loki is stopped (`loki stop --all`) no job starts.
+
+The Hub shows them under Work, Recurring jobs: each with its next start, how it is doing, its last starts and cost, and Turn off, Turn on and Run once
+now. A job that was refused is a card on Needs you. The same from a terminal: `loki control jobs list`, `off NAME`, `on NAME`, `run NAME`.
+
+**Old schedules.** Schedules kept by the old `loki trigger add schedule` become recurring jobs when the Hub first reads the repository, or with
+`loki control jobs move` in its folder. They arrive turned off, and one card on Needs you names them, so you can turn on the ones you want. The card also
+lists the ones that were left out, with the reason. The old file is kept as `.loki/triggers/schedules.json.moved`.
+
+**Start a job from a web call.** Name the sender's secret in the file, and keep its value where the Hub keeps secrets. With the file store that is:
+
+```bash
+mkdir -p ~/.loki/secrets/jobs
+(umask 077; cat > ~/.loki/secrets/jobs/build.key.json)   # paste the secret, press Return, then Ctrl-D
+```
+
+The card of the job shows the address to call, under Details: `/v1/jobs/<id>/fire` on your Hub. The sender posts there with the `webhook-id`,
+`webhook-timestamp` and `webhook-signature` headers (Standard Webhooks), and with a Hub token that may start work when the Hub needs one. The body only
+counts for the signature: nothing in it changes what the job does. A call that was refused may be sent again with the same id.
+
+**More than one organisation on a Hub.** Jobs of the organisation the Hub belongs to run on its machine. Jobs of any other organisation go through the
+work queue (`LOKI_QUEUE=control`) to that organisation's runner, and only while the job's owner or stand-in may start work there.
+
 ## Triggers that do not exist yet
 
 Documented so you do not go looking for them:
@@ -420,7 +475,7 @@ loki verify --url https://todo.example.com
 
 - `loki start` runs first. Only a start that exits 0 reaches the deploy; a non-zero start prints `not deploying` and returns its own code. The exception is
   `--destination preview`: a build that ended FAILED, at a cap, stalled or NOT PROVEN gets a preview that says it is unproven, and the start still returns its own code.
-- Each deploy target needs your yes once (`loki policy approve deploy:web-preview`); Loki asks for it on a terminal. The rule for previews is in `docs/DEPLOY-PLAN.md`.
+- Each deploy target needs your yes once (`loki policy approve deploy:vercel-preview`); Loki asks for it on a terminal. The rule for previews is in `docs/DEPLOY-PLAN.md`.
 - `--deploy` runs `loki deploy --execute` with `--destination`, `--canary`, `--env-file`, `--domain`, `--health-url`, `--health-match` and `--auto-rollback` passed through. The deploy still refuses without a VERIFIED receipt for this exact HEAD.
 - The deploy is its own step in TypeScript (`loki-ts/src/ship`). It starts after the build and every check session has ended. Provider logins in the environment (`VERCEL_TOKEN`, `FLY_API_TOKEN`, `NETLIFY_AUTH_TOKEN`, `CLOUDFLARE_API_TOKEN`, `WRANGLER_*` tokens and the like) are taken out of the environment before the build starts, so no model session and no check command of the run can read them, and they come back only in the environment of the provider command the deploy step starts. They are not written to any record. Loki does not mint a short-lived token for the provider; if you want one, set it for the one command (`FLY_API_TOKEN=$(fly tokens create deploy -x 1h) loki start ... --deploy`).
 - `--workspace` and `--deploy` can be combined: see `docs/WORKSPACES.md`.
@@ -478,11 +533,12 @@ Everything is in `.loki/policies.json`, under `production`. A target or an envir
 }
 ```
 
-`provider` is one of three. `pipeline` starts and watches a workflow of your own. `cli` runs your host's own command line tool on this machine, the way
+`provider` names how a target is deployed; [the table below](#where-it-deploys-and-which-database) lists them all. `pipeline` starts and watches a workflow of your own. `cli` runs your host's own command line tool on this machine, the way
 `loki deploy --execute` does ([below](#your-hosts-own-tool)). `rehearsal` writes files on this machine only, so you can try every step first. Every rehearsal says so in its record, and once a target has a real provider its rehearsals count for nothing.
 
 ```bash
 loki deploy environments                                   # what is where
+loki deploy plan preview --target web                      # what a deploy would change; it changes nothing
 loki deploy to preview --target web                        # then staging
 loki deploy holds                                          # what a named person must answer for
 loki deploy approve payments --by Lee
@@ -494,7 +550,7 @@ loki deploy history
 A build that was taken back needs a new yes to go to production again, and a yes said to a rehearsal does not count once the target has a real
 provider. A database needs a yes to the target itself, said without `--commit`.
 
-A yes and an answer are signed by this machine's key and bound to one build. They show who said it on this machine; they do not show that a second
+A yes and an answer are signed by this machine's key and bound to one build and to the target as it was written then: when the target's commands or settings change, production asks again. They show who said it on this machine; they do not show that a second
 person looked. An agent session is refused both commands. That holds for a session that keeps to its rules; a program that runs as you, outside a
 container, could still use your key.
 
@@ -524,11 +580,20 @@ The default deploy target is Kubernetes and the default database is Postgres, bo
 | `provider` of a target | What it does |
 |---|---|
 | `kubernetes` | Sets the image of one deployment to the commit's image and waits for the rollout with `kubectl`; a rollback sets the image of the earlier commit. Needs a `kubernetes` block: `namespace`, `deployment`, `image` (with `{commit}` in it) and optionally `container`, `context`, `rollout_s`. A target with more than one environment must hold `{environment}` in its namespace, deployment or context, so a preview never replaces production. A kubeconfig is a secret of step `deploy`. |
+| `gitops` | Commits plain Kubernetes files to a repository, and the Argo CD or Flux you run applies them; Loki changes nothing in the cluster. Needs a `gitops` block: `repo`, `path`, `image` (with `{commit}` in it), `port`, and optionally `branch`, `namespace`, `host`, `gateway`, `replicas`. A target with more than one environment holds `{environment}` in its path and namespace, and in its host when it has one. Loki cannot see when the new build runs, so every such deploy waits for a person: look, then `loki deploy accept`. A rollback puts the earlier files back and waits the same way; data the deploy changed goes back when a person accepts that rollback, not before, because the new build may still be running on it. Each environment has its own copy to work in, so two may be deployed at once. A file of that name that does not carry the Loki label, a link, or a file git ignores is never replaced: the deploy stops and names it. |
+| `command` | Runs commands of your own, each a list of the program and its arguments, with no shell. Needs a `command` block with `deploy` and `rollback`, and optionally `plan`, `health` and `remove`; `{commit}`, `{environment}` and `{target}` are filled in. `health` runs after each deploy and each rollback, as often as `LOKI_DEPLOY_HEALTH_ATTEMPTS` allows; when it keeps failing, the build is held or taken back like any build that does not answer. No command of Loki calls `remove` yet. |
+| `local` | Runs the build on this machine. Needs a `local` block with `start` (the program and its arguments) and `port`, and holds one environment. The link works on this machine only. |
 | `pipeline` | Starts a workflow of your own pipeline and watches it. |
 | `cli` | Runs your host's own command line tool in this folder (below). |
 | `rehearsal` | The stand-in: nothing leaves this machine. `rehearsal/faults.json` in the repository record (`fail`, `slow_ms`, `forget`) makes it fail, wait and lose what it kept. |
 
 A target that names a database and no database provider gets `postgres`. Postgres is reached through the secret `POSTGRES_ADMIN_URL` of step `migrations`; the database of an environment, its snapshots and its copies are made with `CREATE DATABASE ... TEMPLATE`. Each database belongs to a login of its own with a new password, and the `DATABASE_URL` the app gets is that login, never the admin address, so one environment cannot read another and row level security holds. Postgres copies a database only while nobody is connected to it: when the app is, the snapshot is refused, the schema change does not start and Loki says so. The other database providers are `neon` (hosted) and `rehearsal`. A new provider joins by implementing the two contracts in `loki-ts/src/ship/providers.ts`, is listed in `loki-ts/src/ship/adapters/index.ts`, and is judged by `deployConformance` and `databaseConformance`.
+
+`loki deploy plan` says what a deploy would put where and changes nothing: no record, no push, no process. It is refused to an agent session, because a plan of the `command` provider runs a command of yours with the keys of the deploy step.
+
+`secrets_from` on a target reads the keys of its steps from a Kubernetes Secret that is already there: `{ "kubernetes_secret": "web-deploy", "namespace": "shop", "steps": ["deploy"] }`, with `context` when it is not the current one. The values are read when the step runs and are never written to a file, a record or an agent session. A value stored with `loki deploy secrets` wins over one of the same name. A value shorter than 4 characters cannot be hidden in the output, so the step stops and names the key.
+
+Every part Loki uses outside itself can be seen, tested, removed and put back: on the Hub's page Settings, Connections, or with `loki doctor --parts`, then `loki doctor --parts <id> --test`, `--off` or `--on`. A provider that was removed is refused in one sentence, for a move, a rollback and `loki deploy --execute` alike, until it is put back.
 
 ### Your host's own tool
 

@@ -26,6 +26,7 @@ import { Safety } from "./Safety";
 import { Loading, PartOfGoal, Said } from "./Shell";
 import { DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
 import { PausedPlaces } from "./PausedPlaces";
+import { RepoDoor } from "./AppDoor";
 import { CopyCommand } from "./CheckItems";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 
@@ -34,7 +35,7 @@ const PROMISE_NOT_PROVED = "Loki's own run proves each line in Verify, and the l
 /** RELEASE C: who started a run and which runner ran it, from the run row (run.started); null when an older Loki recorded neither. Pure. */
 export function ranOn(r: Pick<RunRow, "runner" | "actor" | "started_by">): { name: string; detail: string; by: string; href: string | null } | null {
   if (!r.runner && !r.started_by && !r.actor) return null;
-  const sb = r.started_by ?? "", by = sb.startsWith("hub:") ? `the Hub (${sb.slice(4)})` : sb.startsWith("queue:") ? `the work queue (item ${sb.slice(6)})` : sb === "cli" ? "the CLI" : "not recorded";
+  const sb = r.started_by ?? "", by = sb.startsWith("hub:") ? `the Hub (${sb.slice(4)})` : sb.startsWith("queue:") ? `the work queue (item ${sb.slice(6)})` : sb.startsWith("job:") ? `the recurring job ${sb.slice(4)}` : sb === "cli" ? "the CLI" : "not recorded";
   const x = r.runner, detail = x ? [x.where, x.pool ? `pool ${x.pool}` : null, x.version ? `Loki ${x.version}` : null].filter(Boolean).join(", ") : "no runner identity recorded";
   return { name: x?.name || (x ? `runner ${x.id.slice(-6)}` : "not reported"), detail, by: `${by}${r.actor ? `, ${r.actor}` : ""}`, href: x ? withQuery("#runners", { q: x.id }) : null };
 }
@@ -355,6 +356,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
             <MainCard distrusted={distrusted} r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} prFirst={prFirst} />
             {d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={prFirst} /> : null}
             <PreviewCard previews={previews} />
+            {r.ended_at && r.origin_repo && !edited && !distrusted ? <RepoDoor repo={r.origin_repo} quiet notThis /> : null}
             {!edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
             {tl}
             <DetailsFold app={app} r={r} d={d} work={work} lines={lines} edited={edited} rounds={rounds} events={events} eventsCut={eventsCut} folded={folded} why={why} rest={rest} openHref={to("open")} caps={caps} onGone={onGone} open={at.details} workPage={workPage} />
@@ -378,6 +380,18 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
               </div>
             ) : <div className="card"><p className="plain">{running ? "Nothing is checked yet. Checking happens in Verify." : "Nothing is waiting to be checked."}</p></div>}
             {lines?.left_raw ? <details className="blk"><summary><h4 style={{ display: "inline" }}>Details</h4></summary><div className="raw">{lines.left_raw}</div></details> : null}
+            {d?.checks_said?.length ? (
+              <details className="blk">
+                <summary><h4 style={{ display: "inline" }}>What the independent checks printed <span>{d.checks_said.length} did not pass</span></h4></summary>
+                <p className="sub">Loki keeps this from the sessions that write the code, so a session cannot write code that only passes the check.</p>
+                {d.checks_said.map((c, i) => (
+                  <div key={i}>
+                    <p className="plain">{c.about || "Another check"}</p>
+                    <div className="raw">{[...(c.ran ? [`It ran: ${c.ran}`] : []), c.printed || "It printed nothing.", ...(c.file ? [`All of it: ${c.file}`] : [])].join("\n")}</div>
+                  </div>
+                ))}
+              </details>
+            ) : null}
             {rest.length > 0 ? (
               <details className="blk">
                 <summary><h4 style={{ display: "inline" }}>Notes <span>{rest.reduce((s, g) => s + g.items.length, 0)} for your information, holding nothing</span></h4></summary>

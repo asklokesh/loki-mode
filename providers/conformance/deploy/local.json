@@ -1,0 +1,18 @@
+{
+  "contract": "deploy",
+  "adapter": "local",
+  "title": "This machine",
+  "default": false,
+  "stand_in": false,
+  "can": ["Unpacks the commit on this machine and starts the app on a port you name.","Stops only the process it started before, then starts the new one.","Goes back by deploying the earlier commit.","Shows which commit would stop and which would start."],
+  "cannot": [{"call":"share","why":"The address works on this machine only."}],
+  "key_where": null,
+  "secret_names": [],
+  "mark": "stand-in",
+  "against": "a tiny web server started on this machine from a throwaway repository; nothing left this machine",
+  "checked_at": "2026-12-22T07:22:57Z",
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": true,
+  "remove_instead": null
+}

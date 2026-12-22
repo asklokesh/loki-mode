@@ -216,7 +216,8 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .card{background:var(--panel);border-radius:24px;padding:22px 24px;margin-top:14px;box-shadow:var(--sh);min-width:0}
 .card.flush{padding:6px 8px}
 .card h2,.card h3{font-size:16px;font-weight:700}
-.page>.dwrap>h2,.page>.dwrap>h3{font-size:18px;font-weight:700;margin:34px 4px 0}
+.page>.dwrap>h2,.page>.dwrap>h3{font-size:18px;font-weight:700;margin:34px 4px 0;overflow-wrap:anywhere}
+.tabs+section>.lede:first-child{margin:18px 4px 14px}
 .page>.dwrap>.card+.lede{margin-top:16px}
 .page>.dwrap>h2+.lede,.page>.dwrap>h3+.lede{margin:6px 4px 0}
 .card.lead{background:linear-gradient(135deg,var(--panel) 55%,var(--acbg))}
@@ -299,7 +300,7 @@ table{width:100%;border-collapse:collapse;font-size:13.5px}
 th{text-align:left;font-weight:500;color:var(--fg3);font-size:12.5px;padding:10px 12px;white-space:nowrap}
 td{padding:12px;border-top:1px solid var(--line);vertical-align:middle;text-align:left}
 td.num,th.num,td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.tw{overflow-x:auto;background:var(--panel);border-radius:20px;box-shadow:var(--sh);padding:4px 8px}
+.tw{position:relative;overflow-x:auto;background:var(--panel);border-radius:20px;box-shadow:var(--sh);padding:4px 8px}
 .anyw td:nth-child(n+4){overflow-wrap:anywhere}
 .card .tw{background:none;box-shadow:none;padding:0;border-radius:0}
 .card:not(.flush)>.tw{margin:8px -12px 0} /* a cell's text lines up with the card's title */
@@ -561,6 +562,8 @@ label.fld input{display:block;width:100%;max-width:420px;margin-top:4px}
 .fourlines{margin:0 0 12px}
 .fourlines .fl-chip{margin-bottom:8px}
 .fourlines.compact{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap}
+/* an app's door: its buttons in one row, an opened plan or question under them */
+.door{display:flex;flex-wrap:wrap;gap:0 8px}.door>div:has(form),.door>.plain,.door>.note{flex-basis:100%}
 details.details>summary{cursor:pointer}
 .card.lead.bad{border-color:var(--bad)}
 .startbox{display:flex;flex-direction:column;gap:12px;min-width:0}

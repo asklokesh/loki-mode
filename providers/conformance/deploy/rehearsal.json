@@ -1,0 +1,34 @@
+{
+  "contract": "deploy",
+  "adapter": "rehearsal",
+  "title": "Rehearsal on this machine",
+  "default": false,
+  "stand_in": true,
+  "can": [
+    "Rehearse a deploy and a rollback as files under this repository's record; nothing leaves this machine.",
+    "Say what it would put where, without changing anything."
+  ],
+  "cannot": [
+    {
+      "call": "deploy",
+      "why": "It does not put anything on a real host."
+    },
+    {
+      "call": "health",
+      "why": "This part has no check of its own; Loki asks the app's address after a deploy instead."
+    },
+    {
+      "call": "remove",
+      "why": "This part cannot take an app away; do that in the host's own tool."
+    }
+  ],
+  "key_where": null,
+  "secret_names": [],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": false,
+  "remove_instead": "Nothing to remove: it is always there so a deploy can be tried safely."
+}

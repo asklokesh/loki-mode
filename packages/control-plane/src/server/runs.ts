@@ -13,7 +13,7 @@ import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts"
 import { namedChangeIds, refoldSafely } from "./changes.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
-import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts";
+import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts"; import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts"; import { checksSaid, type CheckSaid } from "../../../../loki-ts/src/util/withheld.ts"; import { currentActor } from "./actor.ts";
 import { within, type View } from "../db/company.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
@@ -364,6 +364,12 @@ export function splitNoteView(evs: readonly { type: string; stage?: string | nul
   const n = evs.findLast((e) => (e.type === "stage.completed" || e.type === "stage.skipped" || e.type === "stage.failed") && e.stage === "plan")?.data["split_note"];
   return typeof n === "string" && n.trim() ? n.slice(0, 300) : null;
 }
+/** What the independent checks of a run on this machine ran and printed, for a person: the owner of this Hub or somebody signed in. An agent's credential, a run's
+ *  token and an API token get nothing, because a build session may hold one and must not see it (util/withheld.ts). The file's place is the owner's only. */
+function saidToPerson(db: Db, sourceId: string, runId: string): { checks_said?: CheckSaid[] } {
+  const a = currentActor(), owner = a?.kind === "owner", loc = owner || a?.kind === "user" ? runDirFor(db, sourceId, runId) : null, said = loc ? checksSaid(loc.runDir) : [];
+  return said.length ? { checks_said: said.map((c) => ({ about: c.about, ran: redactSecrets(c.ran), printed: redactSecrets(c.printed), file: owner ? c.file : null })) } : {};
+}
 export function runDetail(db: Db, sourceId: string, runId: string) {
   const r = db.select().from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   if (!r) return null;
@@ -408,6 +414,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     stages_completed: f.completed,
     receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
     not_proven: notProven, not_proven_plain: textOnly ? textOnlyPlain(plainLines) : plainLines, // #746: one plain sentence per line, the raw line kept
+    ...saidToPerson(db, sourceId, runId),
     ...(intakeAcc?.["source"] === "text" && typeof intakeAcc["task"] === "string" && intakeAcc["task"].trim() ? { asked: intakeAcc["task"].slice(0, 20_000) } : {}), // CLEAN-TITLE: a free-text run's whole request, shown under its title ("What was asked")
     acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}), ...(splitNote ? { split_note: splitNote } : {}),
     ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)

@@ -490,6 +490,30 @@ for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:contr
     case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 done
 
+# Release 13.11.0: the Connections routes (list, test, remove, put back, test notice) against a throwaway home; its page is drawn by frame leg D9b of control-ui.ts and the axe leg D8.
+TEST_NAME="Hub connections routes (control-connections.ts)"; echo "TEST: $TEST_NAME"
+if [ ! -f "$ROOT/tests/min/fixtures/control-connections.ts" ]; then echo "SKIP: tests/min/fixtures/control-connections.ts does not exist yet (its lane has not landed)"; else
+    mkdir -p "$T/connections/home"
+    res="$(env HOME="$T/connections/home" bun "$ROOT/tests/min/fixtures/control-connections.ts" "$ROOT" "$T/connections" 2>&1)"
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "connections: ${l#PASS }" ;; FAIL\ *) bad "connections: ${l#FAIL }" ;; esac
+    done <<< "$res"
+    case "$res" in *PASS*) ;; *) bad "connections driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+fi
+
+# Release 13.12.0: one line per new fixture, each against a throwaway home (changes to look at and open your app, recurring jobs in the Hub, the engine under them, answer once).
+for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once"; do
+    tag="${spec%%:*}"; fx="${spec#*:}"
+    echo "TEST: Hub $tag fixture ($fx.ts)"
+    if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
+    mkdir -p "$T/$tag/home"
+    res="$(env HOME="$T/$tag/home" bun "$ROOT/tests/min/fixtures/$fx.ts" "$ROOT" "$T/$tag" 2>&1)"
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; esac
+    done <<< "$res"
+    case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+done
+
 # Hub fix release, the cards of Needs you and the frame: a card draws the steps the server sent as a numbered list above its buttons, the seen action like any
 # other, the app's name and folder, a second chip for an edited or unsigned record beside the unchanged label; the frame draws no Start pill when the viewer may
 # not start; every act calls pulse() so the badge, the title and the list are read again at once; the phone badge sits at the icon's top right corner. Plants C1 to C6 are listed in the header.

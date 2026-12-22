@@ -3,6 +3,8 @@
 // L0 no push (local work, a patch or a fork PR), L1 git push, L2 the forge pull request API. Probed once at run start with no model call, recorded as
 // one "rungs" event with the reason each rung was not reached. Nothing here changes what a run does: a missing rung never fails or stops a job.
 import { spawn } from "node:child_process";
+import { HOST_CALL_WORDS } from "../integrations/adapter.ts";
+import { codeHostSays } from "../integrations/code_hosts.ts";
 
 export type HostKind = "github" | "ghes" | "gitlab" | "bitbucket" | "azure" | "plain" | "none";
 export interface Remote { kind: HostKind; host: string | null; slug: string | null }
@@ -27,18 +29,8 @@ export function hostKind(url: string | null | undefined, ghHost?: string | null)
   return { kind: "plain", host, slug: null };
 }
 
-/** What each host gets in this version (ADR table). Pull request features run through gh, so only GitHub and GitHub Enterprise Server use them. */
-export const HOST_GETS: Record<HostKind, string> = {
-  github: "L0 to L2: local work, push, draft pull request and receipt comment",
-  ghes: "L0 to L2 when gh is signed in to this host: the same as github.com (not verified live on every server version)",
-  gitlab: "L0 and L1: local work and push; pull (merge) request features are not used",
-  bitbucket: "L0 and L1: local work and push; pull request features are not used",
-  azure: "L0 and L1: local work and push; pull request features are not used",
-  plain: "L0 and L1: local work and push when the remote accepts it",
-  none: "L0: local work only (no remote named origin)",
-};
-
-export interface Rungs { v: 1; level: 0 | 1 | 2; host: HostKind; host_name: string | null; reached: string[]; not_reached: { rung: string; reason: string }[]; ms: number }
+export interface Rungs { v: 1; level: 0 | 1 | 2; host: HostKind; host_name: string | null; reached: string[]; not_reached: { rung: string; reason: string }[]; ms: number;
+  /** The calls this host cannot make, as the host itself says (code_hosts.ts); set only for a host that lacks pull request calls. */ lacks?: string[] }
 /** The highest rung a recorded probe reached, for other code to call; 0 when the record is missing or unreadable. */
 export function rungsOf(r: unknown): 0 | 1 | 2 { const l = (r as { level?: unknown } | null | undefined)?.level; return l === 1 || l === 2 ? l : 0; }
 
@@ -74,7 +66,8 @@ export async function probeRungs(repoDir: string, env: NodeJS.ProcessEnv = proce
   else if (r2 && r2.code === 0 && /^(true|false)$/.test(r2.out.trim())) l2 = true;
   else notReached.push({ rung: "L2", reason: r2?.code === null ? `gh did not answer in ${Math.round(timeoutMs / 1000)}s` : `gh cannot read ${remote.slug} (gh not installed, not signed in${remote.kind === "ghes" ? ` to ${remote.host}` : ""}, or no access)` });
   const level: Rungs["level"] = l2 ? 2 : l1 ? 1 : 0; // L2 without L1 is a fork pull request
-  return { v: 1, level, host: remote.kind, host_name: remote.host, reached: ["L0", ...(l1 ? ["L1"] : []), ...(l2 ? ["L2"] : [])], not_reached: notReached, ms: Date.now() - t0 };
+  const lacks = !forge && remote.kind !== "none" ? (await codeHostSays(url, env)).cannot.filter((c) => c.call !== "openOrUpdatePr").map((c) => HOST_CALL_WORDS[c.call]) : undefined; // plain git and the hosts without pull request calls: asked of the host, no network
+  return { v: 1, level, host: remote.kind, host_name: remote.host, reached: ["L0", ...(l1 ? ["L1"] : []), ...(l2 ? ["L2"] : [])], not_reached: notReached, ms: Date.now() - t0, ...(lacks ? { lacks } : {}) };
 }
 
 /** A run that opens no pull request (--no-pr, or no pull request was asked for) never pushes, so it asks nothing of the network: L0, with the host read from
@@ -85,10 +78,10 @@ export function noPrRungs(originUrl: string | null | undefined, ghHost?: string 
   return { v: 1, level: 0, host: remote.kind, host_name: remote.host, reached: ["L0"], not_reached: [{ rung: "L1", reason: why }, { rung: "L2", reason: why }], ms: 0 };
 }
 
-/** The one plain start line: null at L2. Non-GitHub hosts get the one line that pull request features are not used on this host. */
+/** The one plain start line: null at L2. A host without pull request calls gets one line that names what it cannot do, built from the host's own can(). */
 export function rungsStartLine(r: Rungs): string | null {
   if (r.level === 2) return null;
-  if (r.host === "gitlab" || r.host === "bitbucket" || r.host === "azure" || r.host === "plain") return `loki: pull request features are not used on this host (${r.host === "plain" ? "plain git" : r.host}); the work ${r.level === 1 ? "is pushed as a branch" : "stays local"}.`;
+  if (r.host === "gitlab" || r.host === "bitbucket" || r.host === "azure" || r.host === "plain") return `loki: pull request features are not used on this host (${r.host === "plain" ? "plain git" : r.host})${r.lacks?.length ? `; it cannot ${r.lacks.join(", ")}` : ""}; the work ${r.level === 1 ? "is pushed as a branch" : "stays local"}.`;
   const why = r.not_reached.map((n) => `${n.rung}: ${n.reason}`).join("; ");
   return `loki: this run can ${r.level === 1 ? "push a branch but cannot open a pull request" : "not push; the work stays local"} (${why}). The job still runs.`;
 }

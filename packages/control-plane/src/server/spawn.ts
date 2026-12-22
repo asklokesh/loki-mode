@@ -280,7 +280,7 @@ export function runCollect(argv: string[], cwd: string, timeoutMs = 300_000): Pr
         if (!e) return done({ exit: 0, stdout: cap(String(stdout)), stderr: cap(String(stderr)) });
         const ex = e as NodeJS.ErrnoException & { killed?: boolean; code?: number | string };
         if (ex.killed) return done({ exit: null, stdout: cap(String(stdout ?? "")), stderr: cap(`${stderr ?? ""}\nstopped after ${timeoutMs / 1000} seconds`.trim()) });
-        done({ exit: typeof ex.code === "number" ? ex.code : null, stdout: cap(String(stdout ?? "")), stderr: cap(String(stderr ?? "") || `could not run ${cmd}: ${ex.message}`) });
+        done({ exit: typeof ex.code === "number" ? ex.code : null, stdout: cap(String(stdout ?? "")), stderr: cap(String(stderr ?? "") || (typeof ex.code === "number" ? "" : `could not run ${cmd}: ${ex.message}`)) });
       });
     } catch (e) { done({ exit: null, stdout: "", stderr: `could not run ${cmd}: ${(e as Error).message}` }); }
   });

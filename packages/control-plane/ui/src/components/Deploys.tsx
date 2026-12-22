@@ -9,6 +9,7 @@ import { useAct } from "../lib/data";
 import { labelClass } from "../lib/pages";
 import { useRoute } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
+import { AppDoor } from "./AppDoor";
 import { Icon } from "./Icon";
 import { Moves } from "./Moves";
 import { ProgramMoves, stamp } from "./ProgramMoves";
@@ -31,13 +32,14 @@ function standingLine(x: Standing): string {
 /** The word, the chip and the tone of one line of the record. */
 function wordOf(l: ShipLine): { word: string; cls: string; tone: string } {
   const end = l.data.end;
-  if (l.kind === "rollback") return end === "rolled back" ? { word: "ROLLED BACK", cls: labelClass("TESTED"), tone: "warn" } : { word: "ROLLBACK FAILED", cls: labelClass("FAILED"), tone: "bad" };
+  if (l.kind === "rollback") return end === "rolled back" ? { word: "ROLLED BACK", cls: labelClass("TESTED"), tone: "warn" } : end === "held" && l.data.rolled_back?.unseen ? { word: "WAITS FOR YOU", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: end === "held" ? "ROLLBACK ON HOLD" : "ROLLBACK FAILED", cls: labelClass("FAILED"), tone: "bad" };
   if (l.kind === "deploy") {
     if (end === "accepted") return { word: "ACCEPTED", cls: labelClass("VERIFIED"), tone: "ok" };
     if (end === "rolled back") return { word: "ROLLED BACK", cls: labelClass("TESTED"), tone: "warn" };
     if (end === "held") return { word: "ON HOLD", cls: labelClass("NOT_PROVEN"), tone: "warn" };
     return end === "started" ? { word: "NOT FINISHED", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: "FAILED", cls: labelClass("FAILED"), tone: "bad" };
   }
+  if (l.kind === "accept" && end === "held") return { word: "STILL ON HOLD", cls: labelClass("NOT_PROVEN"), tone: "warn" };
   if (l.kind === "accept") return l.data.withdrawn ? { word: "ACCEPTANCE TAKEN BACK", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: "ACCEPTED BY A PERSON", cls: labelClass("TESTED"), tone: "ok" };
   const other = { yes: "YES GIVEN", approval: "APPROVED", database: "DATABASE", incident: "INCIDENT", program: "CHANGE" }[l.kind];
   return { word: other, cls: labelClass(l.kind === "incident" ? "FAILED" : ""), tone: l.kind === "incident" ? "bad" : "idle" };
@@ -48,10 +50,11 @@ function sayOf(l: ShipLine): string {
   if (l.kind === "yes") return d.via ? `${l.by ?? "A named approver"}, a named approver, said yes, from ${d.via}, on ${stamp(l.at)}.` : `A yes for this build${by}, on ${stamp(l.at)}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
   if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;
+  if (l.kind === "accept" && d.end === "held") return ended(`asked to accept${by}, and it stays on hold: ${d.reason ?? "no reason was recorded"}`);
   if (l.kind === "accept") return `${ended(`accepted${by}: ${d.reason ?? "no reason was recorded"}`)}${d.held_for ? ` It was held because: ${ended(d.held_for)}` : ""}`;
   if (l.kind === "database") return `A database was made${by}.`;
   if (l.kind === "incident") return `An incident was linked to this build${by}.`;
-  const back = d.rolled_back ? ` It went back to ${short(d.rolled_back.to)}.` : "";
+  const back = d.rolled_back?.unseen ? ` The files of build ${short(d.rolled_back.to)} are back in the repository. Loki cannot see when they run: look, then accept.` : d.rolled_back ? ` It went back to ${short(d.rolled_back.to)}.` : "";
   if (l.kind === "rollback") return `${ended(`taken back${by}${d.reason ? `: ${d.reason}` : ""}`)}${back}`;
   if (d.end === "started") return "It started and did not end, so what is there is not known.";
   return `${d.decision?.reason ? ended(d.decision.reason) : ended(d.end ?? "no result was recorded")}${back}`;
@@ -76,7 +79,7 @@ function Checks({ c }: { c: DeployChecks }) {
 function Line({ l }: { l: ShipLine }) {
   const w = wordOf(l);
   const link = safeHttpsHref(l.data.link);
-  const data = [l.data.data?.note, l.data.rolled_back?.data?.note].filter((x): x is string => !!x);
+  const data = [l.data.data?.note, l.data.rolled_back?.data?.note, l.data.data_back?.note].filter((x): x is string => !!x);
   return (
     <li className="item" style={{ gridTemplateColumns: "18px minmax(0,1fr)" }}>
       <span className={`st ${w.tone}`} style={{ marginTop: 4 }} />
@@ -155,6 +158,7 @@ function History({ repos, canDecide, onDecided }: { repos: readonly ShipRepo[]; 
     return (
       <Fragment key={r.repo}>
         <h2>{r.repo.replace(/^github\.com\//, "")}</h2>
+        {(r.door ?? []).map((d) => <AppDoor key={`door ${d.target}`} repo={r.repo} door={d} onDone={onDecided} />)}
         {sorted.map((p) => <Place key={`${p.target} ${p.environment}`} {...p} repo={r.repo} canDecide={canDecide} onDecided={onDecided} now={r.environments.find((e) => e.target === p.target && e.environment === p.environment)} lines={r.history.filter((l) => l.target === p.target && l.environment === p.environment)} />)}
         <ProgramMoves repo={r.repo} programs={r.programs} canDecide={canDecide} onDone={onDecided} />
         {elsewhere.length ? <div className="card"><h3>Approvals</h3><ul style={{ listStyle: "none", margin: "12px 0 0", padding: 0 }}>{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</ul></div> : null}

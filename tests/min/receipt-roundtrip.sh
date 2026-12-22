@@ -460,6 +460,7 @@ qtxt="$(queue --repo o/r --pubkey "$PP/pub.jwk" 2>/dev/null)"
 has "review queue: READY text carries the 60-second summary and the next step" "$qtxt" "Next: gh pr review 1 --approve && loki merge pr 1 --require-verified"
 has "review queue: READY text says what is not proven" "$qtxt" "Not proven: "
 has "review queue: a needs-review row is one line" "$qtxt" "#3 NEEDS REVIEW high risk: "
+case "$qtxt" in *"risk: risk tier"*) bad "review queue: a row says its risk twice: $qtxt" ;; *) ok "review queue: a row says its risk once" ;; esac
 
 # Merge gate: --require-verified accepts a Loki 10 run receipt whose head_sha is the PR head, judged by `loki verify`.
 gate() { # gate <repoDir> <PR head sha> -> merge output

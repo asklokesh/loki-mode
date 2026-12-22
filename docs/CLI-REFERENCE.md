@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.9.2. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.12.1. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -30,6 +30,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy approve` | Answer a hold, as the approver named for it |
 | `loki deploy accept` | Take a build that is held in an environment, by a named person with a reason |
 | `loki deploy secrets` | Values a deploy needs, kept outside every agent session |
+| `loki deploy plan` | What a deploy would change; it changes nothing |
 | `loki deploy database` | Create the database of an environment |
 | `loki deploy rollback` | Take the last deploy of an environment back, code and data |
 | `loki deploy incident` | Link an incident to the build that caused it |
@@ -45,13 +46,15 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki config path` | Print config path |
 | `loki config set` | Set a value |
 | `loki config get` | Get a value |
-| `loki control` | Dashboard and Control Plane (open, serve, backfill, prune, stop, status) |
+| `loki control` | Dashboard and Control Plane (open, serve, backfill, prune, stop, status, jobs) |
+| `loki control notify` | Send a test notice through each channel that is set |
 | `loki control open` | Open the dashboard in your browser (starts it when needed) |
 | `loki control serve` | Run the control plane and UI |
 | `loki control backfill` | Ship DIR/.loki/runs to the control plane |
 | `loki control prune` | Delete matching runs |
 | `loki control stop` | Stop the running control plane; with --all, the kill switch (same as loki stop --all): mark every open program stopped and stop every live Loki 10 run |
 | `loki control status` | Show control plane reachability |
+| `loki control jobs` | Recurring jobs, work that starts by itself: list them with when each starts, how it is doing, last start, cost and pace; add one; turn one on or off; run one now; move the old schedules over |
 | `loki control runners` | Experimental: the receipt keys Hub runners reported (keys), and the owner's trust or revocation of one (trust, revoke <runner-id> <kid>); a loki start --program --hub part counts only under a trusted key |
 | `loki control grants` | What a goal may do without asking again: list the grants, give one, take one back (a person only) |
 | `loki control unattended` | Opt-in login helper that continues open programs after a reboot or logout |

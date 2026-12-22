@@ -87,6 +87,8 @@ await leg("T6 kubernetes sets the image and waits for the rollout, with a stand-
   yes(back.ok && readFileSync(log, "utf8").includes(`web:${"b".repeat(40)}`), "rollback sets the earlier image");
   const each = { ...k, environments: ["preview", "production"], kubernetes: { ...k.kubernetes, namespace: "shop-{environment}" } };
   yes((await adapters.DEPLOY_ADAPTERS.kubernetes.deploy(request(fresh(), { target: each, env }))).note.includes("shop-staging"), "{environment} is filled in");
+  const absent = await adapters.DEPLOY_ADAPTERS.kubernetes.plan(request(fresh(), { target: k, env: { ...process.env, PATH: join(T, "no-programs") } }));
+  yes(!absent.ok && /kubectl/.test(absent.note), `a plan with no kubectl on this machine is not a plan: ${JSON.stringify(absent)}`);
   // the policy refuses a target whose environments would all roll the same deployment, and one whose builds share an image
   const { policyRefusal } = await import(src("ship/targets.ts"));
   const held = (t: unknown): string | null => {
@@ -97,6 +99,8 @@ await leg("T6 kubernetes sets the image and waits for the rollout, with a stand-
   };
   yes(held(k)?.includes("{environment}"), `one deployment for three environments: ${held(k)}`);
   yes(held({ ...each, kubernetes: { ...each.kubernetes, image: "registry.example.test/web:latest" } })?.includes("{commit}"), "an image without {commit}");
+  const mine = { name: "web", environments: ["preview"], provider: "local", local: { start: ["node", "server.js"], port: 4100 } };
+  yes(held({ ...mine, url: { preview: "https://other.example" } })?.includes(".url does not go with provider local") && !held(mine)?.includes(".url"), `a local app checked at an address that is not its own: ${held(mine)}`);
   yes(held({ ...each, kubernetes: { ...each.kubernetes, context: "--server=x" } })?.includes("dash"), "a context that is an option");
   eq(held(each), null, "a target with {environment} is taken");
   const none = await adapters.DEPLOY_ADAPTERS.kubernetes.deploy(request(fresh(), { env }));

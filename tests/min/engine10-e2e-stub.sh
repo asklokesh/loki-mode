@@ -2656,7 +2656,7 @@ case "$1 $2" in
   "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/7","state":"OPEN","comments":[]}\n'; exit 0 ;;
   "pr list")
     case " $* " in
-      *" --head "*) h="$(printf '%s\n' "$@" | awk 'f{print;exit} $0=="--head"{f=1}')"; [ "$h" = "$BSY_DRAFT_BRANCH" ] && printf 'OPEN %s\n' "$url"; exit 0 ;; # the lookup's --jq answers "<state> <url>"
+      *" --head "*) h="$(printf '%s\n' "$@" | awk 'f{print;exit} $0=="--head"{f=1}')"; [ "$h" = "$BSY_DRAFT_BRANCH" ] && printf 'OPEN %s\n' "$url"; exit 0 ;;
       *) printf '[{"number":9,"headRefName":"%s","body":"Closes #7\\n\\n## Not proven\\n- the earlier run left multiply() unproven\\n","url":"%s","headRepositoryOwner":{"login":"acme"},"isDraft":true,"headRefOid":"%s","baseRefName":"main"}]\n' "$BSY_DRAFT_BRANCH" "$url" "$BSY_DRAFT_HEAD"; exit 0 ;;
     esac ;;
   "repo view") echo main; exit 0 ;;
@@ -4358,7 +4358,7 @@ url="https://github.com/acme/fixture/pull/9"
 [ "$1 $2" = "auth token" ] && { echo "stub-token-not-real"; exit 0; }
 case "$1 $2" in
   "issue view") printf '{"number":%s,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/%s","state":"OPEN","comments":[]}\n' "$3" "$3"; exit 0 ;;
-  "pr list") case " $* " in *" --head "*) printf '%s\n' "$url" ;; *) echo '[]' ;; esac; exit 0 ;;
+  "pr list") case " $* " in *" --head "*) ;; *) echo '[]' ;; esac; exit 0 ;; # a new run's branch has no pull request yet
   "repo view") echo main; exit 0 ;;
   "pr edit"|"pr ready"|"pr create") printf '%s\n' "$url"; exit 0 ;;
   "pr view") printf '{"url":"%s","isDraft":false,"state":"OPEN","number":9}\n' "$url"; exit 0 ;;
@@ -5732,7 +5732,7 @@ try {
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/u1ultra.ts" "$ROOT" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "U1 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 11 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 10"
+[ "$(grep -c '^OK ' <<< "$out")" = 13 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 10"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -6962,5 +6962,10 @@ const had = p.cachedRerun(R, run) !== null; fs.writeFileSync(run + "/loki-hostil
 fs.mkdirSync(S, { recursive: true }); fs.writeFileSync(S + "/loki-proof.sh", "true\n"); fs.writeFileSync(S + "/loki-hostile-rows.tsv", ""); p.keepProofScript(S, run);
 console.log(had, again, i.priorProof(run) !== null, fs.readFileSync(run + "/loki-hostile-rows.tsv", "utf8") === "absent\tx\ty\n");' "$ROOT" "$HR" 2>&1)"
 [ "$o" = "true true true true" ] && ok "hostile input: rows that came after a result was kept make Loki run the proof again, a later attempt can still reuse the script, and the session's scratch cannot empty the rows" || bad "hostile input, rows came later: $o"
+
+# NOTICES (lane notices): one notifier, four channels, against stand-ins on this machine (a loopback receiver, a mail catcher on a socket, a stand-in chat address).
+NT="$T/notifier"; mkdir -p "$NT/home"
+o="$(env HOME="$NT/home" bun "$ROOT/tests/min/fixtures/notifier.ts" "$ROOT" "$NT" 2>&1)"
+[ "$(grep -c '^ok ' <<< "$o")" = 18 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
 
 finish

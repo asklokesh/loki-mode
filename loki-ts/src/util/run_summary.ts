@@ -29,7 +29,7 @@ import { formatDuration } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts"; 
 import { fourLines, labelOf, leftAsk, quoteSafe, type RunResult as RunEndResult } from "../engine10/hold_labels.ts";
 import { controlRunLink } from "./run_outputs.ts";
-import { hubHeaders } from "./credential_env.ts";
+import { hubHeaders } from "./credential_env.ts"; import { checksSaid, type CheckSaid, withheldPath } from "./withheld.ts";
 import { clipWords, collapseNotProven } from "./term_width.ts";
 import { STANDARDS_REPORTED_ONLY, stdText } from "./knowledge.ts";
 import { understoodAssumptions } from "./intent_card.ts"; import { runPickedChoice } from "../engine10/stages/seal.ts";
@@ -305,10 +305,19 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
     ...(f.result ? { result: f.result } : {}),
   };
 }
-/** Atomic write of HANDOFF.md and handoff.json; returns the markdown, or null when nothing could be written. Never throws. */
+/** What the independent checks printed, as a part of the handoff only a person gets. A fence longer than any run of backticks in the text keeps it one block. */
+function checksSection(said: readonly CheckSaid[]): string {
+  const block = (t: string): string[] => { const s = redactSecrets(t), f = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1))); return [f, s, f]; };
+  return ["", "## What the independent checks printed", "Loki keeps this from the sessions that write the code, so a session cannot write code that only passes the check.",
+    ...said.flatMap((c) => ["", `- ${c.about ? clip(c.about, 300) : "Another check"}`, ...(c.ran ? ["", "It ran:", ...block(c.ran)] : []), "", "It printed:", ...block(c.printed || "nothing"), ...(c.file ? ["", `All of it: ${c.file}`] : [])]), ""].join("\n");
+}
+/** Atomic write of HANDOFF.md and handoff.json; returns the markdown, or null when nothing could be written. Never throws. Both lie in the checkout, where a build
+ *  session can read, and are in session words; when independent checks said more, the whole handoff goes to the run's store, and `loki handoff` prints that one. */
 export function writeHandoff(f: HandoffFacts): string | null {
   try {
-    const h = composeHandoff(f), dir = join(f.repoDir, ".loki", "review"), md = renderHandoff(h);
+    const h = composeHandoff(f), dir = join(f.repoDir, ".loki", "review"), runDir = join(f.repoDir, ".loki", "runs", f.runId), said = checksSaid(runDir), short = renderHandoff(h);
+    const md = said.length ? `${short}\nWhat the independent checks printed is not in this file, because a build session could read it here. To read it: loki handoff\n` : short;
+    if (said.length) writeFileSync(withheldPath(runDir, "HANDOFF.md"), `${short}${checksSection(said)}`, { mode: 0o600 });
     mkdirSync(dir, { recursive: true });
     for (const [n, body] of [["HANDOFF.md", md], ["handoff.json", `${JSON.stringify({ version: 1, ...h, spend: spendText(h), decide: decisionCommands(h) }, null, 2)}\n`]] as const) { const t = join(dir, `${n}.tmp`); writeFileSync(t, body, "utf8"); renameSync(t, join(dir, n)); }
     return md;
