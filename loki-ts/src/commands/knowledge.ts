@@ -281,6 +281,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     for (const e of s.engine.filter((x) => x.state !== "indexed")) out(`  ${e.part}: ${e.state === "missing" ? `not installed; to add it: ${e.note}` : `failed (${plain(e.note, 200)})`}`);
     if (s.note) out(`  ${plain(s.note, 300)}`);
   }
+  out(m.query_time ? `query time, last day: ${m.query_time.n} reads, median ${m.query_time.p50_ms} ms, 95th percentile ${m.query_time.p95_ms} ms` : "query time: not measured");
   for (const e of m.edges) out(`${e.from} uses ${e.name} of ${e.to} [${e.path}:${e.line}, ${e.kind}]`);
   return 0;
 }

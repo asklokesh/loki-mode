@@ -1,0 +1,105 @@
+{
+  "at": "2026-12-22T04:08:56.906Z",
+  "set": "200 made-up repositories: a stand-in, not the public measurement",
+  "note": "made-up repositories on this machine: a stand-in, not the public measurement",
+  "set_sha256": null,
+  "machine": "Apple M4 Pro, 14 cores, 24 GB",
+  "engines": [],
+  "text_search": "built-in (SQLite FTS5 trigram)",
+  "repositories": 200,
+  "not_read": [],
+  "index_total_s": 84.589,
+  "index_by_language": {
+    "TypeScript": {
+      "repositories": 29,
+      "index_s_mean": 0.417,
+      "index_s_p95": 0.471,
+      "symbol_indexer": "not installed here: not measured"
+    },
+    "Python": {
+      "repositories": 29,
+      "index_s_mean": 0.432,
+      "index_s_p95": 0.547,
+      "symbol_indexer": "not installed here: not measured"
+    },
+    "Go": {
+      "repositories": 29,
+      "index_s_mean": 0.423,
+      "index_s_p95": 0.496,
+      "symbol_indexer": "not installed here: not measured"
+    },
+    "Java": {
+      "repositories": 29,
+      "index_s_mean": 0.435,
+      "index_s_p95": 0.58,
+      "symbol_indexer": "run in the project's own build: not measured"
+    },
+    "C++": {
+      "repositories": 28,
+      "index_s_mean": 0.425,
+      "index_s_p95": 0.507,
+      "symbol_indexer": "run in the project's own build: not measured"
+    },
+    "Ruby": {
+      "repositories": 28,
+      "index_s_mean": 0.411,
+      "index_s_p95": 0.443,
+      "symbol_indexer": "run in the project's own build: not measured"
+    },
+    "C#": {
+      "repositories": 28,
+      "index_s_mean": 0.416,
+      "index_s_p95": 0.47,
+      "symbol_indexer": "run in the project's own build: not measured"
+    }
+  },
+  "query_s": {
+    "n": 100,
+    "p50": 0.005,
+    "p95": 0.007,
+    "max": 0.01,
+    "by_kind_p95": {
+      "symbol": 0.006,
+      "references": 0.007,
+      "text": 0.006,
+      "facts": 0.006
+    }
+  },
+  "query_time_audit": {
+    "n": 160,
+    "p50_s": 0,
+    "p95_s": 0.002,
+    "by_kind_p95_s": {
+      "symbol": 0,
+      "references": 0.002,
+      "text": 0.001,
+      "facts": 0
+    }
+  },
+  "fresh_after_push_s": {
+    "n": 20,
+    "p50": 4.279,
+    "p95": 5.104,
+    "max": 5.153
+  },
+  "stale": {
+    "planted": 20,
+    "served_as_fresh": 0
+  },
+  "leaks": {
+    "cases": 12,
+    "served_to_second_asker": 0
+  },
+  "bars": {
+    "query_p95_s": 1,
+    "fresh_after_push_p95_s": 60,
+    "stale_served_as_fresh": 0,
+    "leaked_to_second_asker": 0
+  },
+  "met": {
+    "query": true,
+    "fresh": true,
+    "stale": true,
+    "leaks": true
+  }
+}
