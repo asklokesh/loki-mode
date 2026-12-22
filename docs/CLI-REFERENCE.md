@@ -30,6 +30,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy approve` | Answer a hold, as the approver named for it |
 | `loki deploy accept` | Take a build that is held in an environment, by a named person with a reason |
 | `loki deploy secrets` | Values a deploy needs, kept outside every agent session |
+| `loki deploy plan` | What a deploy would change; it changes nothing |
 | `loki deploy database` | Create the database of an environment |
 | `loki deploy rollback` | Take the last deploy of an environment back, code and data |
 | `loki deploy incident` | Link an incident to the build that caused it |
@@ -46,6 +47,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki config set` | Set a value |
 | `loki config get` | Get a value |
 | `loki control` | Dashboard and Control Plane (open, serve, backfill, prune, stop, status) |
+| `loki control notify` | Send a test notice through each channel that is set |
 | `loki control open` | Open the dashboard in your browser (starts it when needed) |
 | `loki control serve` | Run the control plane and UI |
 | `loki control backfill` | Ship DIR/.loki/runs to the control plane |
