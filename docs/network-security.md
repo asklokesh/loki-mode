@@ -281,7 +281,7 @@ opencode does it too. Name the endpoint in your own `~/.config/opencode/opencode
 LOKI_OPENCODE_MODEL=own/coder loki start --provider opencode owner/repo#123
 ```
 
-The session that proves a change follows the model that built it, so your model also checks. Until it has a held-out count, the receipt says "checker model not calibrated". Try it on at least 60 wrong changes it has not seen, count how many read VERIFIED, and record it:
+The separate session that proves a change runs with Claude Code only. When a session on your own model checks a change, such as the test writer `LOKI_E10_WALL=1` turns on, the receipt says "checker model not calibrated" until that model has a held-out count. Try it on at least 60 wrong changes it has not seen, count how many read VERIFIED, and record it:
 
 ```bash
 loki enterprise endpoint acme --checker own/coder --wrong 60 --verified 0 --source https://example.com/our-count

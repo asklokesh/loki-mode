@@ -115,7 +115,7 @@ class ModelFailure extends Error {
 const MODEL_TRIES = 10;
 /** A wait the endpoint names that is longer than this ends the turn, and the run waits for it instead. */
 const LONGEST_WAIT_S = 120;
-const TOO_LONG = /context[ _](?:length|window|size)|maximum context|prompt is too long|input is too long|too many (?:input |prompt )?tokens|reduce the length/i;
+const TOO_LONG = /context[ _](?:length|window|size|limit)|maximum context|prompt is too long|input is too long|too many (?:input |prompt )?tokens|reduce the length/i;
 
 function readFailure(e: unknown): ModelFailure {
   const known = APICallError.isInstance(e) ? e : null;
@@ -132,7 +132,7 @@ function readFailure(e: unknown): ModelFailure {
 }
 
 async function readReply(stream: ReadableStream<LanguageModelV4StreamPart>): Promise<ModelReply> {
-  const out: ModelReply = { content: [], calls: [], text: "", finish: "other", usage: null };
+  const out: ModelReply = { content: [], calls: [], text: "", finish: "", usage: null };
   const open = new Map<string, Extract<AssistantPart, { type: "text" | "reasoning" }>>();
   for await (const p of stream as unknown as AsyncIterable<LanguageModelV4StreamPart>) {
     if (p.type === "error") throw p.error;
@@ -164,6 +164,8 @@ async function readReply(stream: ReadableStream<LanguageModelV4StreamPart>): Pro
     }
     process.stdout.write("\n"); // the watcher outside reads any byte as a sign of life
   }
+  // A connection that ended early looks like a short reply: without this it would end the turn as finished work.
+  if (["", "interrupted", "error"].includes(out.finish)) throw new Error("the reply stopped before its end");
   out.content = out.content.filter((c) => c.type !== "text" || c.text !== "");
   out.text = out.content.map((c) => (c.type === "text" ? c.text : "")).filter(Boolean).join("\n");
   return out;
