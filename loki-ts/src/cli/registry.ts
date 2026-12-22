@@ -107,6 +107,7 @@ const FLEET_STOP_FLAGS: FlagSpec[] = [
   { ...str("--run", "<id>", "With --fleet: stop one run"), evidence: codeOnly("a stand-in Hub only") },
   { ...str("--reason", "<text>", "Why, kept in the stop record"), evidence: codeOnly("a stand-in Hub only") },
   { ...str("--lift", "<stop id>", "With --fleet: lift a stop (a person only)"), evidence: codeOnly("a stand-in Hub only") },
+  str("--goal", "<program id>", "Stop one goal: its record here, and with --fleet its runners at the Hub"),
 ];
 const port: FlagSpec = { name: "--port", type: "int", placeholder: "<port>", desc: "Port" };
 const dbFlag: FlagSpec = { name: "--db", type: "path", desc: "Database path" };
@@ -334,7 +335,8 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("deploy", "KEEP", "bun", "Deploy the built product, or put it at a live preview link", "Delivery", { subcommands: [
     sub("environments", "What is in preview, staging and production of each target", { flags: [json] }),
     sub("to", "Move a build to preview, staging or production", { positionals: [{ name: "environment", type: "enum", values: ["preview", "staging", "production"] }], flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--commit", "<commit>", "The build (default HEAD)")] }),
-    sub("yes", "Say yes to a target, by a named person"),
+    sub("yes", "Say yes to a target, by a named person", { flags: [str("--via", "<text>", "Who said it where, for example slack:U123; then --by must be a named approver in production.approvers")] }),
+    sub("program", "Deploy a change across repositories in its order, or take it back in reverse", { positionals: [{ name: "program", type: "string" }], flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--environment", "<environment>", "preview, staging or production"), str("--by", "<name>", "Who deploys it"), bool("--rollback", "Take the program back in reverse order"), str("--reason", "<text>", "Why (with --rollback)"), json] }),
     sub("holds", "What a named person must answer for in a change", { flags: [json] }),
     sub("approve", "Answer a hold, as the approver named for it", { positionals: [{ name: "class", type: "enum", values: ["production-data", "sign-in", "payments", "personal-data", "infrastructure", "permissions"] }] }),
     sub("accept", "Take a build that is held in an environment, by a named person with a reason", { flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--environment", "<environment>", "preview, staging or production"), str("--by", "<name>", "Who accepts it"), str("--reason", "<text>", "Why")] }),
@@ -455,6 +457,13 @@ const ENTRY_STUB = codeOnly("Unproven with a real workspace. Shown by control-ui
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
 const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
 export const FEATURES: readonly FeatureSpec[] = [
+  feat("A change across repositories deployed in its order and rolled back in reverse", "loki deploy program <id> --target T --environment E; --rollback", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Time to change a line of the plan before the build, without a terminal", "LOKI_PLAN_WAIT; GET and POST /v1/programs/:id/plan; loki answer --text", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Text search built in, under one contract with zoekt", "loki knowledge find; knowledge/text_search.ts", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Secrets kept in a file, the system keychain, Kubernetes or a company vault, and handed to checks as test values", "LOKI_SECRET_STORE; loki deploy secrets", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Kubernetes and Postgres as the default deploy target and database", ".loki/policies.json production.targets[].provider", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("A yes for one deploy target from chat, by a named approver", "approve deploy <target> <environment>", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
+  feat("Stop one goal from the command line", "loki control stop --goal <id> [--fleet]", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
   feat("One stop for every runner", "loki control stop --fleet, POST /v1/stop", codeOnly("a stand-in Hub and stand-in box driver; no real cluster or Docker")),
   feat("Where a run's box lives: container or Kubernetes", "LOKI_BOX_DRIVER", codeOnly("a stand-in driver and stand-in cluster; no real Docker or cluster")),
   feat("What the cluster offers (loki doctor --cluster)", "loki doctor --cluster", codeOnly("a stand-in cluster; no real cluster read")),
