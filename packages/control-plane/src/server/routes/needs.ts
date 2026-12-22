@@ -228,6 +228,9 @@ export function deliveryNeeds(ctx: RouteCtx): Need[] {
   return (deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || tenantOf(ctx.db, d.repo) === a!.orgId).flatMap((d) => needsOfDelivery(d.repo, deliveryFor(d.view, may)));
 }
 
+/** The repository of each delivery card, for the counts, as jobRepos gives them. */
+export const deliveryRepos = (cards: readonly Need[]): string[][] => cards.map((n) => [(n.repo ?? "").toLowerCase()]);
+
 /** The repositories of each card about recurring jobs, for the counts: the cards themselves are made once (routes/lines.ts). */
 export const jobRepos = (cards: readonly Need[]): string[][] => cards.map((n) => [...(n.jobs ?? []), ...(n.left_out ?? [])].map((x) => x.repo.toLowerCase()));
 

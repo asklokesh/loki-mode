@@ -1048,15 +1048,34 @@ const allow = async (dir: string, kind: string): Promise<void> => {
   const r = await merge.allowAlone(dir, kind, "Lee");
   yes(r.ok, r.say);
 };
+const journeys = await import(src("ship/journeys.ts"));
+const HELLO = { id: "hello", words: "A visitor is greeted", expected: "the page", wrong: [], kind: "http", routes: ["GET /hello"], check: ".loki/journeys/hello.mjs", sha256: "" };
+const addJourney = (dir: string, script = READS_PAGE): string => {
+  mkdirSync(join(dir, ".loki", "journeys"), { recursive: true });
+  writeFileSync(join(dir, ".loki", "journeys", "hello.mjs"), script);
+  writeFileSync(join(dir, ".loki", "journeys.json"), JSON.stringify({ v: 1, journeys: [HELLO] }));
+  return dir;
+};
+const withJourney = (script = READS_PAGE): string => addJourney(mkRepo(), script);
+/** A confirmed journey, for the legs about the other conditions of the merge check. */
+const greeted = async (dir: string): Promise<void> => {
+  addJourney(dir);
+  eq((await journeys.confirmJourney(dir, "hello", "Lee")).ok, true, "the journey is confirmed");
+};
+const greets = (dir: string): Promise<unknown> => journeys.checkJourneys(dir, { at: head(dir), url: URL_, prove: true });
 await leg("G1 only a VERIFIED change of a kind the team allows, with no open hold, may merge without a reviewer", async () => {
   const dir = mkRepo({ approvers, merge_without_review: ["docs", "code"] });
   earned(dir, (i) => `docs/earned-${i}.md`);
   earned(dir, (i) => `src/earned-${i}.js`);
   await allow(dir, "docs");
   await allow(dir, "code");
+  await greeted(dir);
   const base = head(dir);
   put(dir, { "docs/guide.md": "x\n" });
-  const ask = async () => merge.mergeAnswer(place(dir), base, head(dir));
+  const ask = async () => {
+    await greets(dir);
+    return merge.mergeAnswer(place(dir), base, head(dir));
+  };
   has((await ask()).reasons, "only a VERIFIED change", "unproven");
   seal(dir);
   eq([(await ask()).may, (await ask()).category], [true, "docs"], "docs");
@@ -1082,10 +1101,12 @@ await leg("G4 the merge check asks for the same reading as a deploy: a hold only
   const dir = mkRepo({ approvers, merge_without_review: ["code"] });
   earned(dir, (i) => `src/earned-${i}.js`);
   await allow(dir, "code");
+  await greeted(dir);
   const base = head(dir);
   put(dir, { "src/tally.js": "export const total = (n) => n * 2;\n" });
   seal(dir);
   __setJudgeCallForTests(async () => ({ text: '{"classes":[{"class":"payments","why":"src/tally.js changes what a customer pays"}]}', usd: 0, outcome: "ok" }));
+  await greets(dir);
   const ask = () => merge.mergeAnswer(envs.placeOf(dir, { ...process.env, LOKI_JUDGE: "on" }, at), base, head(dir));
   const first = await ask();
   await said(() => runDeployCli(["approve", "payments", "--by", "Lee", "--dir", dir]));
@@ -1333,15 +1354,6 @@ await leg("S13b a target that names no plan command can still be moved: its plan
 });
 
 // ---------- J: standing journeys ----------
-const journeys = await import(src("ship/journeys.ts"));
-const HELLO = { id: "hello", words: "A visitor is greeted", expected: "the page", wrong: [], kind: "http", routes: ["GET /hello"], check: ".loki/journeys/hello.mjs", sha256: "" };
-const withJourney = (script = READS_PAGE): string => {
-  const dir = mkRepo();
-  mkdirSync(join(dir, ".loki", "journeys"), { recursive: true });
-  writeFileSync(join(dir, ".loki", "journeys", "hello.mjs"), script);
-  writeFileSync(join(dir, ".loki", "journeys.json"), JSON.stringify({ v: 1, journeys: [HELLO] }));
-  return dir;
-};
 await leg("J1 an agent session cannot confirm a journey, and with none confirmed nothing may merge", async () => {
   const dir = withJourney();
   eq((await journeys.confirmJourney(dir, "hello", "Dana", { ...process.env, LOKI_E10_STAGE: "build" })).ok, false, "an agent");
@@ -1367,6 +1379,19 @@ await leg("J3 a check edited after the confirm reads changed and may is false", 
   const a = journeys.journeysAnswer(dir, head(dir));
   eq(a.may, false, "may");
   has(a.reasons, "changed since Dana confirmed it", "why");
+});
+await leg("J4 one yes for the build on staging covers an earlier change it contains, only once that build is live; a target with no production says so", async () => {
+  const { localDeps } = await import(src("ship/deliver_local.ts"));
+  const dir = mkRepo({ targets: [target(), target({ name: "inner", environments: ["preview", "staging"] })] });
+  const first = head(dir);
+  const second = put(dir, { "more.txt": "more" });
+  const deps = localDeps(dir);
+  const line = (kind: string, data: Record<string, unknown>): void => void ledger.appendShip(place(dir).recordDir, { id: ledger.newShipId(new Date()), kind, at: new Date().toISOString(), target: "web", environment: "production", commit: second, by: "Dana", data });
+  eq([deps.yes("web", first).value, deps.yes("inner", first).unsupported], [null, true], "nobody said yes");
+  line("yes", { ...envs.yesTo(place(dir).policy.targets[0]) });
+  eq(deps.yes("web", first).value, null, "the later build is not live yet");
+  line("deploy", { end: "accepted", now: { commit: second, state: "live", healthy: true, url: null }, verified: true });
+  eq(deps.yes("web", first).value, { by: "Dana" }, "covered");
 });
 
 server.stop(true);

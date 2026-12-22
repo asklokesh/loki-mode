@@ -8,14 +8,13 @@ import { dirname, join, resolve } from "node:path";
 import { runScript, stubbedApp, type ProveOptions } from "../features/app_proof.ts";
 import { ensureSub, repoId, writeAtomic } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { actIds, appendShip, newShipId, personOf, readShip, sessionProblem, shipRecordDir, type ReadLine, type ShipKind } from "./ledger.ts";
+import { actIds, appendShip, newShipId, personOf, readShip, sessionProblem, shipRecordDir, type ReadLine } from "./ledger.ts";
 
 export const JOURNEYS_FILE = ".loki/journeys.json";
 export const JOURNEYS_DIR = ".loki/journeys";
-const JOURNEY = "journey" as string as ShipKind;
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const NOT_PROPOSING = "Not built yet: proposing journeys. Write the journey and its check by hand, then confirm it.";
+export const NOT_PROPOSING = "Not built yet: proposing journeys. Write the journey and its check by hand, then confirm it.";
 const UNREADABLE = "The journeys of this repository could not be read, so nothing merges without a reviewer.";
 const NONE_CONFIRMED = "No journey is confirmed for this repository, so a person merges every change.";
 
@@ -99,7 +98,7 @@ function signedLines(repoDir: string, env: NodeJS.ProcessEnv): Map<string, ReadL
   const out = new Map<string, ReadLine>();
   try {
     for (const l of readShip(shipRecordDir(repoDir, env))) {
-      if (l.kind === JOURNEY && l.trusted && l.by !== null && typeof l.data["id"] === "string") out.set(l.data["id"], l);
+      if (l.kind === "journey" && l.trusted && l.by !== null && typeof l.data["id"] === "string") out.set(l.data["id"], l);
     }
   } catch {
     // no record: nobody confirmed anything
@@ -276,7 +275,7 @@ function asked(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv):
 }
 function sign(repoDir: string, env: NodeJS.ProcessEnv, who: string, act: "confirm" | "change" | "remove", j: Journey): void {
   const now = new Date();
-  appendShip(shipRecordDir(repoDir, env), { id: newShipId(now), kind: JOURNEY, at: now.toISOString(), target: null, environment: null, commit: null, by: who, data: { act, id: j.id, hash: journeyHash(j), ids: actIds(env), trace_id: null } });
+  appendShip(shipRecordDir(repoDir, env), { id: newShipId(now), kind: "journey", at: now.toISOString(), target: null, environment: null, commit: null, by: who, data: { act, id: j.id, hash: journeyHash(j), ids: actIds(env), trace_id: null } });
 }
 
 export async function confirmJourney(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string }> {

@@ -472,7 +472,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("merge", "HIDE", "bash", "Gated PR merge queue (pr, watch, run); policy: which VERIFIED changes may merge without a reviewer; also merges parallel worktrees", "Control Plane merge list and run", { subcommands: [sub("policy", "Which VERIFIED changes may merge without a reviewer", { positionals: [{ name: "action", type: "enum", values: ["allow", "none", "take-back", "check", "rule", "log"] }] })] }),
   cmd("journeys", "HIDE", "bash", "The journeys of this repository that a person confirmed: list, propose, confirm, remove, check", "What a change must keep working before it merges without a reviewer", { flags: [json], subcommands: [
     sub("list", "Each journey, whether it is confirmed and what its check last showed"),
-    sub("propose", "Propose journeys for a person to confirm"),
+    sub("propose", "Not built yet: propose journeys for a person to confirm"),
     sub("confirm", "Confirm a journey (a person only)", { flags: [str("--by", "<name>", "Who confirms it")], positionals: [{ name: "id", type: "string" }] }),
     sub("remove", "Remove a journey (a person only)", { flags: [str("--by", "<name>", "Who removes it")], positionals: [{ name: "id", type: "string" }] }),
     sub("check", "Run the checks of the journeys", { flags: [str("--at", "<commit|live>", "The commit, or what is live"), str("--url", "<address>", "The running app to check")] }),

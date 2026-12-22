@@ -23,7 +23,7 @@ export const realGh: GhExec = (argv, env) => new Promise((res) => {
 const CHANGE = /^\d{1,9}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const BRANCH = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
-const CONTEXT = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
+const CONTEXT = /^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$/;
 /** The call may or may not have reached GitHub. */
 const CUT = /\bEOF\b|connection reset|broken pipe|timeout|timed out/i;
 const MARKER = /^[A-Za-z0-9_.:-]{1,100}$/;

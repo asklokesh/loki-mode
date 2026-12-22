@@ -370,6 +370,7 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
   if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, TAKING_BACK), "watching");
   if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching");
   if (!r.done.includes(`take_kind_back:${r.change}`)) return part("take_kind_back", `take_kind_back:${r.change}`, () => deps.takeKindBack(r, TAKING_BACK), "watching");
+  await deps.tell(r, SENTENCE.taken_back); // said before the pause: nothing is posted once delivery reads as off
   return part("pause", `pause:${r.change}`, () => deps.pause(TAKING_BACK), "taken_back");
 }
 

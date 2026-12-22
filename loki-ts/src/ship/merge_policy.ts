@@ -1,6 +1,7 @@
 // The merge policy of a team with no reviewer (#1011). The team names the kinds of VERIFIED change that may merge without one; Loki answers yes or no for
-// one commit and can report that answer as a commit status. The code host does the merging, through a branch rule that requires the status: Loki has no
-// merge bot. A change in a hold class is never a yes until its named approver answered. New file: `loki merge pr` gates a merge a person asked for.
+// one commit and can report that answer as a commit status. The code host does the merging, through a branch rule that requires the status: Loki never
+// merges by itself; with delivery on it asks the host to arm the host's own merge. A change in a hold class is never a yes until its named approver
+// answered. `loki merge pr` is a merge a person asked for, and where delivery is on it asks this same rule.
 // A kind is allowed only by a named person, on a record above EARN_BAR, and the first bad result takes it back (13.22.0).
 // What "may this merge without a reviewer" asks, each judged:
 //   the policy file names the kind: keep (the half a reader of the repository sees; folding it into the signed line is named under later)

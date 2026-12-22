@@ -162,7 +162,8 @@ export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: reado
     const over = newest.get(l.id);
     if (l.trusted !== false && (l.data["end"] !== "started" || !over || over.data["end"] === "started")) newest.set(l.id, l);
   }
-  return lines.filter((l) => l.kind !== "alone" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l)); // alone: not a move, merge_policy.ts reads it itself
+  // alone, journey and deliver moved nothing in an environment: merge_policy.ts and journeys.ts read them themselves
+  return lines.filter((l) => l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
 };
 /** The process that wrote the start of a move is still there. */
 export const alive = (pid: unknown): boolean => {

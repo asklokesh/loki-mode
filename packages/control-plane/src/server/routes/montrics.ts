@@ -16,7 +16,7 @@ import { address, factsOf } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import { shipRecords } from "./ship.ts";
 import type { RouteCtx } from "./index.ts";
-import { heldDeployNeeds, jobRepos, wideRepos } from "./needs.ts";
+import { deliveryNeeds, deliveryRepos, heldDeployNeeds, jobRepos, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
 import { goalsSeenBy, ownerHere } from "./work.ts";
 
@@ -72,7 +72,7 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   // a deploy has a repository and nothing else the filters name; only the owner on this machine has them in Needs you (routes/work.ts GET /v1/work)
   const only = scope.repo, heldDeploys = !ownerHere(ctx, c) || scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : heldDeployNeeds(ctx).filter((n) => !only || n.repo?.toLowerCase() === only || n.repo?.toLowerCase().endsWith(`/${only}`)).length;
   const jobCards = scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : jobRepos(ctx.jobs?.needs(c) ?? []).filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
-  const wideCards = scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : wideRepos(wideNeeds(ctx, currentActor())).filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
+  const wideCards = scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : [...wideRepos(wideNeeds(ctx, currentActor())), ...deliveryRepos(deliveryNeeds(ctx))].filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
   return { view, scope, p, f, names, heldDeploys, jobCards, wideCards };
 }
 

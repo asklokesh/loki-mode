@@ -7,11 +7,11 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 ## Counts
 
 - KEEP: 12
-- HIDE: 51
+- HIDE: 53
 - FOLD: 48
 - REMOVED: 41
-- Total rows: 152
-- Registry paths (commands and nested subcommands): 342
+- Total rows: 154
+- Registry paths (commands and nested subcommands): 355
 
 ## Commands
 
@@ -155,6 +155,8 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | failover | autonomy/loki | REMOVED |  | Removed | It configured the removed legacy loop; use: loki start "<goal>" |
 | reset | autonomy/loki | REMOVED |  | Legacy engine | It drove the removed legacy loop; use: loki start "<goal>" |
 | merge | autonomy/loki | HIDE | code only | Control Plane merge list and run |  |
+| journeys | autonomy/loki | HIDE | code only | What a change must keep working before it merges without a reviewer |  |
+| deliver | autonomy/loki | HIDE | code only | Delivery under journeys a person confirmed |  |
 | policy | autonomy/loki | HIDE | code only | Enterprise policy engine (src/policies/check.js) |  |
 | heal | autonomy/loki | HIDE | code only | Referenced by docs; no engine10 consumer verified |  |
 | migrate | autonomy/loki | FOLD | code only | Superseded by modernize | loki "modernize <what> to <target>" |

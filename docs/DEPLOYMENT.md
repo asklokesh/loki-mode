@@ -783,8 +783,8 @@ A kind that only the policy file names, as before 13.22.0, needs a reviewer unti
 
 Delivery carries the pull requests Loki opened to production. It is off until a named person turns it on for the repository.
 
-1. Confirm journeys. A journey is one thing a person does with your app, with a check for it. `loki journeys propose` suggests some and
-   `loki journeys confirm <id> --by Dana` confirms one. A journey counts once its check was seen to fail with the feature taken away. With no
+1. Confirm journeys. A journey is one thing a person does with your app, with a check for it: an entry in
+   `.loki/journeys.json` and its check in `.loki/journeys/<id>.mjs`. You write both, and `loki journeys confirm <id> --by Dana` confirms one. A journey counts once its check was seen to fail with the feature taken away. With no
    journey that counts, a person merges every change.
 2. Turn delivery on: `loki deliver on --by Dana --target web`. `--until` sets an end and `--limit-usd` a money limit; with no limit, none is set.
 3. Loki then answers review comments and failed checks, keeps the branch up to date, checks the change and its journeys, puts the answer on the

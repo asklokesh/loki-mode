@@ -12,7 +12,7 @@ import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { liveUrl, type AfterDeploy } from "./after_deploy.ts";
 import { deliveryOf, localDeps, revertPull, STILL_YOURS, stepRepo, WILL, withAppAt } from "./deliver_local.ts";
 import { ended, readRecords, step, undoOf, writeRecord, type DeliverStep, type DeliveryRecord } from "./deliver.ts";
-import { checkJourneys, confirmJourney, journeysState, proposeJourneys, removeJourney } from "./journeys.ts";
+import { checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
 import { acceptHeld, actAt, baseOf, linesFor, moveTo, placeOf, prepare, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
@@ -573,7 +573,7 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
 const JOURNEYS_HELP = `loki journeys: what a person says this app must do, checked before a change merges and while it is live
 
   loki journeys list [--json]
-  loki journeys propose [--json]                      Writes proposed journeys; a person confirms each
+  loki journeys propose                               Not built yet: write the journey and its check by hand
   loki journeys confirm ID --by NAME                  Sign that journey as it is now
   loki journeys remove ID --by NAME
   loki journeys check [--at COMMIT|live] [--url ADDRESS] [--target T] [--json]
@@ -617,6 +617,7 @@ async function checkAt(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<nu
 }
 
 async function propose(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+  if (!journeysState(dir, env).can.includes("propose")) return answerWith(a, false, NOT_PROPOSING, { added: [] });
   const model = judgeOff(env) ? null : judgeModel(env);
   if (!model) return answerWith(a, false, "No model is set up to propose journeys.", { added: [] });
   const read = (f: string): string => {
@@ -684,11 +685,10 @@ async function deliverOffCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Prom
   if (!off.ok) return answerWith(a, false, off.say);
   const deps = localDeps(dir, env);
   const failed: string[] = [];
-  for (const r of readRecords(placeOf(dir, env).recordDir).filter((x) => !ended(x) && (x.state === "armed" || x.armed_head !== null))) {
+  for (const r of readRecords(placeOf(dir, env).recordDir).filter((x) => !ended(x) && (x.state === "armed" || x.armed_head !== null || x.intent?.act === "arm"))) {
     try {
       const after = await step(r, deps); // off: its first rule disarms
-      const last = after.steps.at(-1);
-      if (last && last.act === "disarm" && !last.ok) failed.push(`${r.pr_url} could not be disarmed: ${last.say}`);
+      if (!ended(after)) failed.push(`${r.pr_url} could not be disarmed: ${after.waits ?? "the code host gave no reason"}`);
     } catch (e) {
       failed.push(`${r.pr_url} could not be disarmed: ${(e as Error).message}`);
     }

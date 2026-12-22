@@ -64,7 +64,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const follow = (): void => {
     if (far || following) return;
     following = true;
-    void followLocal(db).catch((err: unknown) => { process.stderr.write(`loki-control: pull requests not followed: ${err instanceof Error ? err.message : String(err)}\n`); }).finally(() => { following = false; });
+    void followLocal(db, { bin: opts.startBin }).catch((err: unknown) => { process.stderr.write(`loki-control: pull requests not followed: ${err instanceof Error ? err.message : String(err)}\n`); }).finally(() => { following = false; });
   };
   const reconciler = setInterval(() => {
     keep();

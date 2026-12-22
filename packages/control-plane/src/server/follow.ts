@@ -71,13 +71,13 @@ export function cliAnswer(r: { exit: number | null; stdout: string; stderr: stri
 }
 
 /** One step of the delivery of each repository that is on and that no open stop covers, with one audit row for each new step. The caller holds one pass at a time. */
-export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: typeof runCollect } = {}): Promise<{ repos: number; steps: number }> {
+export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: typeof runCollect; bin?: string } = {}): Promise<{ repos: number; steps: number }> {
   const run = o.run ?? runCollect, out = { repos: 0, steps: 0 };
   const stops = openStops(db.$client);
   for (const r of deliveringRepos(db, o.env ?? process.env)) {
     if (stops.some((s) => s.kind === "all" || (s.kind === "org" && s.target === r.org))) continue;
     out.repos++;
-    const got = cliAnswer(await run(["loki", "deliver", "step", "--json"], r.dir, 0));
+    const got = cliAnswer(await run([o.bin ?? "loki", "deliver", "step", "--json"], r.dir, 0));
     if (!got.ok) process.stderr.write(`loki-control: delivery of ${r.repo} did not step: ${got.say}\n`);
     for (const s of (Array.isArray(got["steps"]) ? got["steps"] : []) as (DeliverStep & { change: string })[]) {
       out.steps++;
@@ -89,9 +89,9 @@ export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: t
 }
 
 /** Reads each repository of this machine that was last read FOLLOW_EVERY_MS or more ago. A failed read keeps the stored rows, is said once and never thrown. */
-export async function followLocal(db: Db, o: { now?: number; refresh?: typeof refreshOutcomes; parts?: typeof cardParts; env?: NodeJS.ProcessEnv } = {}): Promise<{ repos: number; read: number; changed: number }> {
+export async function followLocal(db: Db, o: { now?: number; refresh?: typeof refreshOutcomes; parts?: typeof cardParts; env?: NodeJS.ProcessEnv; bin?: string } = {}): Promise<{ repos: number; read: number; changed: number }> {
   const env = o.env ?? process.env, out = { repos: 0, read: 0, changed: 0 };
-  await deliveryPass(db, { env });
+  await deliveryPass(db, { env, bin: o.bin });
   if (!outcomesOn(env)) return out;
   const delivering = new Set(deliveringRepos(db, env).map((d) => d.dir));
   const now = o.now ?? Date.now(), refresh = o.refresh ?? refreshOutcomes, parts = o.parts ?? cardParts;

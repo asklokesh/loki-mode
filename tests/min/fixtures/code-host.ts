@@ -217,7 +217,7 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   say((await took(() => merger.branchRules({ ...ask, branch: "main" }))) === want(["api", "repos/o/r/rules/branches/main"], ["api", "repos/o/r"]), "github: the two reads of branch rules");
   say((await took(() => merger.armMerge({ ...ask, change: "7", head }))) === want(["pr", "merge", "7", "--repo", "o/r", "--auto", "--merge", "--match-head-commit", head]), "github: arming is gh's own auto-merge held to the head");
   say((await took(() => merger.disarmMerge({ ...ask, change: "7" }))) === want(["pr", "merge", "7", "--repo", "o/r", "--disable-auto"]), "github: disarming turns auto-merge off");
-  say((await took(() => merger.setStatus({ ...ask, sha: head, state: "success", description: "ok", context: "loki/merge" }))) === want(["api", "-X", "POST", `repos/o/r/statuses/${head}`, "-f", "state=success", "-f", "context=loki/merge", "-f", "description=ok"]), "github: a named status is posted on the commit");
+  say((await took(() => merger.setStatus({ ...ask, sha: head, state: "success", description: "ok", context: "Loki merge policy" }))) === want(["api", "-X", "POST", `repos/o/r/statuses/${head}`, "-f", "state=success", "-f", "context=Loki merge policy", "-f", "description=ok"]), "github: a named status is posted on the commit");
   sent.length = 0;
   const no = [await merger.armMerge({ ...ask, change: "7", head: "main" }), await merger.armMerge({ ...ask, change: "7 --admin", head }), await merger.branchRules({ ...ask, branch: "../x" })];
   say(no.every((r) => !r.ok) && sent.length === 0, "github: a head, change or branch that is not in form never reaches gh");
