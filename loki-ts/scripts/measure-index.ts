@@ -5,7 +5,7 @@
 // small repositories instead: it shows that the service works at that count, and is never the measurement.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir, totalmem } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { addCodeFact } from "../src/knowledge/facts.ts";
@@ -180,6 +180,7 @@ const result = {
 const said = `${JSON.stringify(result, null, 2)}\n`;
 process.stdout.write(said);
 const out = arg("--out");
-if (out) appendFileSync(out, said);
+// one run is written as it is printed; a second one into the same file makes it a list, so the file stays JSON and no run is lost
+if (out) writeFileSync(out, existsSync(out) ? `[${readFileSync(out, "utf8").trim().replace(/^\[|\]$/g, "")},\n${said.trim()}]\n` : said);
 if (!given) rmSync(dir, { recursive: true, force: true });
 process.exit(staleServed > 0 || leaks.served > 0 ? 1 : 0);

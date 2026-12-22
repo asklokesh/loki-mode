@@ -14,6 +14,7 @@ import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
 import { address, factsOf } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
+import { shipRecords } from "./ship.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalsSeenBy } from "./work.ts";
 
@@ -55,7 +56,7 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   if (p instanceof Response) return p;
   const view = viewFor(), org = c.req.query("org") || undefined;
   if (org !== undefined && view !== undefined && !view.orgs.includes(org)) return err(c, 404, "no such organisation in your company", "org_not_found");
-  const f = factsOf(db, view, undefined, goalsSeenBy(ctx, c));
+  const f = factsOf(db, view, undefined, goalsSeenBy(ctx, c), shipRecords);
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};

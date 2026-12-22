@@ -276,7 +276,10 @@ sends nothing.
 `LOKI_TRACE_ENDPOINT` turns on optional
 OpenTelemetry tracing to an endpoint YOU run. There is no default endpoint, so
 this never egresses to us; it is opt-in by definition and points only where you
-tell it to.
+tell it to. A span carries names, times, cost and labels, and what became of a
+build after its run: that it was deployed, accepted, held or taken back, and in
+which environment. It never carries a person's name, a reason, an address, the
+name of a target, a task, a file path or a command's text.
 
 ## Where reports are stored locally
 

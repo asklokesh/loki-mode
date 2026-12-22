@@ -18,7 +18,8 @@ import type { DeployOpts } from "./deploy.ts";
 import { DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { runsDir } from "./gate.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./holds.ts";
-import { appendShip, isMove, newShipId, nowOf, readShip, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type Now, type ReadLine, type Standing } from "./ledger.ts";
+import { actOf, appendShip, isMove, newShipId, nowOf, readShip, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type ActIds, type Now, type ReadLine, type Standing } from "./ledger.ts";
+import { sendShip } from "../trace/send.ts";
 import { applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
 import type { DatabasePlace, DeployProvider, DeployResult } from "./providers.ts";
 import { secretsFor } from "./secrets.ts";
@@ -76,10 +77,21 @@ export interface BuildReceipt { run_id: string; sha256: string; asked: string; f
 const PROVEN: readonly unknown[] = ["VERIFIED", "ALREADY_SATISFIED"];
 
 /** The VERIFIED receipt of a build: a run sealed exactly this commit, or a commit with exactly these files, and its signature holds here. */
+/** Where the receipts of a repository are: its own runs folder, LOKI_DIR when set (a cut-over deploys a checkout whose receipts are elsewhere), and the copies kept with its ship record. */
+const receiptRoots = (repoDir: string, recordDir: string): string[] => [...new Set([runsDir(repoDir), join(repoDir, ".loki", "runs"), join(recordDir, "runs")])];
+/** The ids and the trace a line about this build carries (ledger.ts actOf); null: the line is about no build. A build that was put somewhere before keeps what it
+ *  belonged to then: a yes, an acceptance and a take-back stand beside the deploy they are about. */
+export function actAt(p: Place, commit: string | null): ReturnType<typeof actOf> {
+  const known = commit && !p.act ? p.lines.findLast((l) => l.trusted && l.kind === "deploy" && l.commit === commit && typeof l.data["trace_id"] === "string") : undefined;
+  if (known) return { ids: known.data["ids"] as ActIds, trace_id: String(known.data["trace_id"]) };
+  let tree = "";
+  if (commit) { try { tree = safeGit(p.repoDir, ["rev-parse", `${commit}^{tree}`]).trim(); } catch { /* a commit this checkout does not have */ } }
+  return actOf(receiptRoots(p.repoDir, p.recordDir), commit ? { commit, tree } : null, p.env, p.act);
+}
 export async function verifiedReceipt(repoDir: string, recordDir: string, commit: string): Promise<BuildReceipt | { why: string }> {
   const tree = safeGit(repoDir, ["rev-parse", `${commit}^{tree}`]).trim();
   let why = `no Loki run sealed ${commit.slice(0, 12)} or the same files`;
-  for (const root of new Set([runsDir(repoDir), join(repoDir, ".loki", "runs"), join(recordDir, "runs")])) { // LOKI_DIR when set: a cut-over deploys a checkout whose receipts are elsewhere
+  for (const root of receiptRoots(repoDir, recordDir)) {
     let ids: string[] = [];
     try {
       ids = readdirSync(root).sort().reverse();
@@ -112,7 +124,7 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
 
 // ---------- the gate ----------
 
-export interface Place { repoDir: string; recordDir: string; policy: ProductionPolicy; lines: ReadLine[]; env: NodeJS.ProcessEnv; now: () => Date; tell: (line: string) => void /* what is happening now, for a person who waits */ }
+export interface Place { repoDir: string; recordDir: string; policy: ProductionPolicy; lines: ReadLine[]; env: NodeJS.ProcessEnv; now: () => Date; tell: (line: string) => void /* what is happening now, for a person who waits */; act?: Partial<ActIds> & { trace_id?: string | null } /* what the move belongs to, when the caller knows: a change across repositories names its goal */ }
 export function placeOf(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date()): Place {
   const recordDir = shipRecordDir(repoDir, env);
   return { repoDir, recordDir, policy: productionPolicy(repoDir), lines: readShip(recordDir), env, now, tell: () => undefined };
@@ -255,7 +267,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   const provider = PROVIDERS[target.provider];
   const id = newShipId(p.now());
   const started = stamp(p.now());
-  const place = { recordDir: p.recordDir, target: target.name, environment: a.environment };
+  const place = { recordDir: p.recordDir, target: target.name, environment: a.environment }, act = actAt(p, a.commit);
   const was = standing(p.lines, target.name, a.environment);
   const say: string[] = [];
   const checksSecrets = secretsFor(place, "checks", p.env, p.now());
@@ -268,7 +280,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   let now: Now = was ? { commit: was.commit, state: was.state, healthy: was.healthy, url: was.url } : { commit: null, state: "unknown", healthy: false, url: null };
   let end: MoveEnd = "failed";
   // written before anything changes, and again once the data did: a move that is cut off leaves a line that says so, never a gap
-  const begun = (): void => void appendShip(p.recordDir, { id, kind: "deploy", at: stamp(p.now()), target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null, data: { end: "started", pid: process.pid, now: { commit: a.commit, state: "unknown", healthy: false, url: null }, verified: receipt !== null, rehearsal: provider.rehearsal, provider: provider.name, data: step ? kept(step) : null } });
+  const begun = (): void => void appendShip(p.recordDir, { id, kind: "deploy", at: stamp(p.now()), target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null, data: { ...act, end: "started", pid: process.pid, now: { commit: a.commit, state: "unknown", healthy: false, url: null }, verified: receipt !== null, rehearsal: provider.rehearsal, provider: provider.name, data: step ? kept(step) : null } });
   const overtaken = withGate(`${shipFile(p.recordDir)}.gate`, () => { // read again: preparing can take minutes
     const other = running(readShip(p.recordDir), a.target, a.environment);
     if (!other) begun();
@@ -323,7 +335,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     decision, data: step ? kept(step) : null, said_yes: got.yes ? { by: got.yes.by, at: got.yes.at } : null, holds: got.holds,
     rollback_attempted: back !== null, rollback_exit: back ? (back.ok ? 0 : 1) : null, post_rollback_health: back?.health?.status ?? "unchecked", rollback: back, end,
   });
-  appendShip(p.recordDir, { id, kind: "deploy", at: finished, target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null, data: { end, now, verified: !unproven, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, checks, decision, data: step ? kept(step) : null, rolled_back: back ? { ok: back.ok, to: back.commit, data: back.data } : null } });
+  appendShip(p.recordDir, { id, kind: "deploy", at: finished, target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null, data: { ...act, end, now, verified: !unproven, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, checks, decision, data: step ? kept(step) : null, rolled_back: back ? { ok: back.ok, to: back.commit, data: back.data } : null } });
   await onItsChange(p, statement);
   if (unproven) say.unshift(a.environment === "preview" ? `this is a ${UNPROVEN}` : "this build is not proven");
   if (provider.rehearsal) say.unshift("rehearsal: nothing left this machine");
@@ -331,8 +343,10 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }) };
 }
 
-/** Puts the statement on its Change in the Hub when delivery recording is on (integrations/delivery.ts); it says nothing and stops nothing otherwise. */
+/** Puts the statement on its Change in the Hub when delivery recording is on (integrations/delivery.ts), and the act in its trace when traces are sent anywhere
+ *  (trace/send.ts); it says nothing and stops nothing otherwise. */
 async function onItsChange(p: Place, statement: string): Promise<void> {
+  await sendShip([p.recordDir], p.env);
   const { recordPerformedDeploy } = await import("../integrations/delivery.ts");
   await recordPerformedDeploy(p.repoDir, statement, p.env);
 }
@@ -371,7 +385,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
   const at = stamp(asked.now());
   const provider = PROVIDERS[target.provider];
   const said = { accepts: cur.deploy, held_for: heldFor, reason: a.reason };
-  return withGate(`${shipFile(asked.recordDir)}.gate`, () => { // read again: the yes is to the build that was looked at, not to one that came meanwhile
+  const taken = withGate(`${shipFile(asked.recordDir)}.gate`, (): MoveResult => { // read again: the yes is to the build that was looked at, not to one that came meanwhile
     const latest = linesFor(readShip(asked.recordDir), target);
     const there = standing(latest, a.target, a.environment);
     if (running(latest, a.target, a.environment) || there?.deploy !== cur.deploy || there.state !== "held") return refusedMove([`what is in ${a.environment} of ${a.target} changed while it was looked at: look at it again with loki deploy environments`]);
@@ -379,9 +393,11 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
       kind: "accept", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, authorizing_run_id: "why" in receipt ? "" : receipt.run_id, head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal,
       started_at: at, finished_at: at, recorded_at: at, command: "a person accepted a held deploy", exit_code: 0, health_status: health.status, health_url: health.url ?? "", health_http_code: health.http, accepted_by: a.by, ...said,
     });
-    appendShip(asked.recordDir, { id, kind: "accept", at, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { end: "accepted", now: { commit: cur.commit, state: "live", healthy: health.status === "healthy", url }, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, ...said } });
+    appendShip(asked.recordDir, { id, kind: "accept", at, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...actAt(asked, cur.commit), end: "accepted", now: { commit: cur.commit, state: "live", healthy: health.status === "healthy", url }, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, ...said } });
     return { ok: true, refused: [], id, end: "accepted", statement, say: [`${a.by} accepted build ${cur.commit!.slice(0, 12)}, which was held: ${heldFor}`, `health: ${health.note}`] };
   });
+  await sendShip([asked.recordDir], asked.env);
+  return taken;
 }
 
 /** `loki deploy rollback`: takes the newest deploy of an environment back, code and data, whenever a person asks. */
@@ -396,12 +412,12 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   const refusal = policyRefusal(p.repoDir, { target: a.target, environment: a.environment, commit: cur.commit }, p.env);
   if (refusal) return refusedMove([refusal]);
   const id = newShipId(p.now());
-  const started = stamp(p.now());
+  const started = stamp(p.now()), act = actAt(p, cur.commit);
   const provider = PROVIDERS[target.provider];
   // written before anything changes, as a deploy's is: no move starts meanwhile, and a rollback that is cut off never reads as the build still being live
   const overtaken = withGate(`${shipFile(p.recordDir)}.gate`, () => {
     const other = running(readShip(p.recordDir), a.target, a.environment);
-    if (!other) appendShip(p.recordDir, { id, kind: "rollback", at: started, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { end: "started", pid: process.pid, now: { commit: cur.commit, state: "unknown", healthy: false, url: cur.url }, rehearsal: provider.rehearsal, provider: provider.name, reason: a.reason } });
+    if (!other) appendShip(p.recordDir, { id, kind: "rollback", at: started, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...act, end: "started", pid: process.pid, now: { commit: cur.commit, state: "unknown", healthy: false, url: cur.url }, rehearsal: provider.rehearsal, provider: provider.name, reason: a.reason } });
     return other;
   });
   if (overtaken) return refusedMove([`${overtaken.id} is moving a build to ${a.environment} of ${a.target} now; wait for it, or stop it first`]);
@@ -414,7 +430,7 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
     command: `${provider.name} rollback`, exit_code: back.code.ok ? 0 : 1, health_status: back.health?.status ?? "unchecked", health_url: back.health?.url ?? "", rollback_attempted: true, rollback_exit: back.ok ? 0 : 1, post_rollback_health: back.health?.status ?? "unchecked",
     asked_by: a.by, reason: a.reason, rolled_back_deploy: cur.deploy, rollback: back,
   });
-  appendShip(p.recordDir, { id, kind: "rollback", at: finished, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { end: back.ok ? "rolled back" : "held", now, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, reason: a.reason, rolled_back: { ok: back.ok, to: back.commit, data: back.data } } });
+  appendShip(p.recordDir, { id, kind: "rollback", at: finished, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...act, end: back.ok ? "rolled back" : "held", now, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, reason: a.reason, rolled_back: { ok: back.ok, to: back.commit, data: back.data } } });
   await onItsChange(p, statement);
   return { ok: back.ok, refused: [], id, end: back.ok ? "rolled back" : "held", statement, say: [back.commit ? `${a.environment} of ${a.target} is back at ${back.commit.slice(0, 12)}` : back.code.note, `data: ${back.data.note}`, ...(back.health ? [`health: ${back.health.note}`] : [])] };
 }

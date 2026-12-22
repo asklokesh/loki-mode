@@ -3,14 +3,15 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { originRepo } from "../integrations/delivery.ts";
+import { sendShip } from "../trace/send.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { openBrowser } from "../commands/control.ts";
 import type { AfterDeploy } from "./after_deploy.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
-import { acceptHeld, baseOf, linesFor, moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
+import { acceptHeld, actAt, baseOf, linesFor, moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
-import { actIds, appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
+import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
 import { deployProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, STEPS, type Step } from "./secrets.ts";
@@ -156,7 +157,7 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   const c = a.get("--commit") ? commit(p, a.get("--commit")) : null;
   const via = a.get("--via");
   if (via !== null && !p.policy.approvers.some((x) => x.name === by)) throw new Error(`${by} is not a named approver for ${target}, so no yes was recorded`);
-  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: { ...yesTo(listed), ...(via !== null ? { via: redactSecrets(via).slice(0, 120) } : {}), ids: actIds(env) } });
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: { ...yesTo(listed), ...(via !== null ? { via: redactSecrets(via).slice(0, 120) } : {}), ...actAt(p, c) } });
   out(`Recorded: ${by} says yes to ${target} in ${where}${c ? ` for build ${short(c)}` : ""}.`);
   if (where === "production" && !c) out("This covers the target (for example its database). A production deploy also needs a yes for the build: add --commit.");
   return 0;
@@ -212,7 +213,7 @@ function approveCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   const may = approversOf(p.policy, c);
   if (!may.includes(by)) throw new Error(may.length ? `${by} is not named for ${c}; ${may.join(" or ")} is` : `nobody is named for ${c}: add a person under production.approvers in .loki/policies.json`);
   const head = commit(p, a.get("--commit"));
-  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "approval", at: p.now().toISOString(), target: null, environment: null, commit: head, by, data: { class: c, note: (a.get("--note") ?? "").slice(0, 300) } });
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "approval", at: p.now().toISOString(), target: null, environment: null, commit: head, by, data: { class: c, note: (a.get("--note") ?? "").slice(0, 300), ...actAt(p, head) } });
   out(`Recorded: ${by} answers for ${c} in build ${short(head)}. It is signed by this machine's key; it shows who said it here, not that a second person looked.`);
   return 0;
 }
@@ -299,7 +300,7 @@ function incidentCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   const link = need(a.get("--link"), "--link");
   if (!/^https?:\/\/[^\s@]{3,300}$/.test(link)) throw new Usage("--link is the address of the incident");
   const c = commit(p, a.get("--commit"));
-  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "incident", at: p.now().toISOString(), target: a.get("--target"), environment: "production", commit: c, by: person(a, env), data: { link } });
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "incident", at: p.now().toISOString(), target: a.get("--target"), environment: "production", commit: c, by: person(a, env), data: { link, ...actAt(p, c) } });
   out(`Recorded: ${link} is linked to build ${short(c)}. The outcome reader counts it.`);
   return 0;
 }
@@ -317,14 +318,15 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
   }
   try {
     const p: Place = { ...placeOf(a.get("--dir") ?? process.cwd(), env), tell: (line) => err(`  ${line}`) };
+    const told = async (code: number): Promise<number> => (await sendShip([p.recordDir], env), code); // a yes, an answer and an incident are acts of the trace too; a move sends its own
     switch (verb) {
       case "environments": return environmentsCmd(p, a);
       case "history": return historyCmd(p, a);
-      case "yes": return yesCmd(p, a, env);
+      case "yes": return await told(yesCmd(p, a, env));
       case "holds": return await holdsCmd(p, a);
-      case "approve": return approveCmd(p, a, env);
+      case "approve": return await told(approveCmd(p, a, env));
       case "secrets": return await secretsCmd(p, a, env);
-      case "incident": return incidentCmd(p, a, env);
+      case "incident": return await told(incidentCmd(p, a, env));
       case "program": return await programCmd(p, a, env);
       case "to": {
         byPerson(env);

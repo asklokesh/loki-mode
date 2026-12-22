@@ -4,7 +4,9 @@ import { and, eq } from "drizzle-orm";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import type { NetworkSummary, WatchCounts } from "../../../../../loki-ts/src/util/safe_types.ts";
 import { traceIdOfLog, traceLink } from "../../../../../loki-ts/src/trace/ids.ts";
-import { spansOf, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
+import { readShip, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { spansOf, spansOfShip, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
+import { recordsHere } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { runTrust, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
@@ -84,6 +86,8 @@ export interface RunTrace {
 }
 const iso = (nano: string): string => new Date(Number(BigInt(nano) / 1000000n)).toISOString();
 const att = (s: Span, k: string): string | null => { const v = s.attributes[k]; return v === undefined ? null : String(v); };
+/** What happened to the build of a run after it ended (trace/spans.ts spansOfShip), in a person's words. */
+const SHIP_SAY: Record<string, string> = { "deploy": "Deploy", "deploy.take_back": "Deploy taken back", "deploy.accept": "Held deploy accepted", "deploy.yes": "Yes to a deploy", "deploy.approve": "Change approved", "deploy.database": "Database created", "deploy.incident": "Incident", "deploy.program": "Deploy across repositories", "deploy.program.take_back": "Deploy across repositories taken back" };
 /** Plain words for a span: what it was, never a command, a path or a task. */
 function plainName(s: Span): string {
   const stage = att(s, "loki.stage"), role = att(s, "loki.role");
@@ -94,13 +98,19 @@ function plainName(s: Span): string {
     case "model_call": return "Model call";
     case "tool": return att(s, "loki.tool") ? `Tool: ${att(s, "loki.tool")}` : "Tool";
     case "check": return att(s, "loki.check") ? `Check: ${att(s, "loki.check")}` : "Check";
-    default: return att(s, "loki.act") ? `Outside: ${att(s, "loki.act")}` : s.name;
+    default: {
+      const said = SHIP_SAY[att(s, "loki.act") ?? ""], where = att(s, "loki.environment");
+      if (said) return `${said}${where ? ` (${where})` : ""}`;
+      return att(s, "loki.act") ? `Outside: ${att(s, "loki.act")}` : s.name;
+    }
   }
 }
-export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, env: NodeJS.ProcessEnv = process.env): RunTrace {
+export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, env: NodeJS.ProcessEnv = process.env, ships: readonly ReadLine[] = []): RunTrace {
   const started = events.find((e) => e.type === "run.started")?.data ?? {};
   const traceId = traceIdOfLog(events), goal = str(started["goal_id"]);
-  const spans = spansOf(events, traceId ?? "0".repeat(32), goal ?? undefined);
+  const run = events[0]?.run, spans = spansOf(events, traceId ?? "0".repeat(32), goal ?? undefined);
+  // what became of its build, from the ship records of this machine: the acts about this run, and those of its whole goal
+  if (traceId) spans.push(...spansOfShip(ships).filter((s) => s.traceId === traceId && (s.run === run || String(s.attributes["loki.act"]).startsWith("deploy.program"))));
   const ids = new Set(spans.map((s) => s.spanId));
   const work = runRow ? groupOf(runRow) : null;
   const missing: string[] = [];
@@ -130,6 +140,7 @@ export function mount(ctx: RouteCtx): void {
     const events = loadEvents(db, source, run);
     if (events.length === 0) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const row = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
-    return c.json(traceOf(events, row));
+    // a change across repositories writes its line in the record of its home, so every record is read and the trace id picks
+    return c.json(traceOf(events, row, process.env, recordsHere().flatMap(({ dir }) => readShip(dir))));
   });
 }

@@ -2,8 +2,9 @@
 // open default), with a yes for the target first, its address kept in the secrets broker and its creation in the ship record.
 import { DATABASE_ADAPTERS } from "./adapters/index.ts";
 import { appendShip, newShipId, type Environment } from "./ledger.ts";
-import { databaseLine, linesFor, yesLine, type Place } from "./environments.ts";
+import { actAt, databaseLine, linesFor, yesLine, type Place } from "./environments.ts";
 import type { DatabaseProvider } from "./providers.ts";
+import { sendShip } from "../trace/send.ts";
 import { putSecret, secretsFor, type Step } from "./secrets.ts";
 import { policyRefusal, type TargetSpec } from "./targets.ts";
 
@@ -28,6 +29,7 @@ export async function createDatabase(p: Place, a: { target: string; environment:
   const production = a.environment === "production";
   const steps: Step[] = production ? ["deploy", "migrations"] : ["deploy", "migrations", "tests"];
   for (const [name, value] of Object.entries(made.secrets)) putSecret(place, { name, value, steps, by: a.by, lifetime_s: production ? APP_SECRET_S : null }, p.env, p.now());
-  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "database", at: p.now().toISOString(), target: target.name, environment: a.environment, commit: null, by: a.by, data: { id: made.id, provider: provider.name, rehearsal: provider.rehearsal, secrets: Object.keys(made.secrets) } });
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "database", at: p.now().toISOString(), target: target.name, environment: a.environment, commit: null, by: a.by, data: { id: made.id, provider: provider.name, rehearsal: provider.rehearsal, secrets: Object.keys(made.secrets), ...actAt(p, null) } });
+  await sendShip([p.recordDir], p.env);
   return { id: made.id, names: Object.keys(made.secrets) };
 }

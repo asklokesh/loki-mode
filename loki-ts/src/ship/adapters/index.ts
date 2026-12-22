@@ -15,4 +15,4 @@ export const CREDENTIAL_NAMES: ReadonlySet<string> = new Set([...HOST_CLI_CREDEN
 export const CREDENTIAL_PATTERNS: readonly RegExp[] = HOST_CLI_CREDENTIAL_PATTERNS;
 
 export { deployConformance, databaseConformance } from "./conformance.ts";
-export { domainVerb, firstInstalledCommand, installHint, isDestructive, optionsForType, rollbackFor, type DeployOption } from "./host_cli.ts";
+export { CURRENT_RELEASE, domainVerb, envFileVerb, firstInstalledCommand, HOST_HELP, installHint, isDestructive, NO_STAGED_ROLLOUT, NO_STAGING_COMMAND, optionsForType, PROJECT_LINKS, ROLLBACK_BY_PROGRAM, rollbackFor, stagedRollout, stagingCommand, type DeployOption, type EnvFileVerb, type StagedRollout } from "./host_cli.ts";

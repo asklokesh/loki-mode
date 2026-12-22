@@ -104,8 +104,8 @@ await leg("T6 kubernetes sets the image and waits for the rollout, with a stand-
 });
 await leg("T7 no core file holds a vendor name", async () => {
   const vendors = /vercel|neon|netlify|\bfly\b|flyctl|wrangler|cloudflare/i;
-  for (const f of ["database.ts", "providers.ts", "credentials.ts", "targets.ts", "environments.ts"]) {
-    const hit = readFileSync(src(`ship/${f}`), "utf8").split("\n").findIndex((l) => vendors.test(l));
+  for (const f of ["ship/database.ts", "ship/providers.ts", "ship/credentials.ts", "ship/targets.ts", "ship/environments.ts", "ship/deploy.ts", "ship/help.ts", "commands/rollback.ts", "transform/cutover.ts"]) {
+    const hit = readFileSync(src(f), "utf8").split("\n").findIndex((l) => vendors.test(l));
     yes(hit < 0, `${f} line ${hit + 1} holds a vendor name`);
   }
 });

@@ -13,7 +13,7 @@ import { holdDeployCredentials, providerEnv } from "./credentials.ts";
 import { askTargetYes, authorizingReceipt, gate, noYes, targetOf, targetYes } from "./gate.ts";
 import { DEPLOY_HELP } from "./help.ts";
 import { commandOnPath, detectCicd, detectType, provenanceRoot } from "./providers.ts";
-import { firstInstalledCommand, installHint, isDestructive, optionsForType, rollbackFor } from "./adapters/index.ts";
+import { CURRENT_RELEASE, envFileVerb, firstInstalledCommand, installHint, isDestructive, NO_STAGED_ROLLOUT, NO_STAGING_COMMAND, optionsForType, rollbackFor, stagedRollout, stagingCommand, type EnvFileVerb, type StagedRollout } from "./adapters/index.ts";
 import type { DeployProvider, DeployResult } from "./providers.ts";
 import { maskValues } from "./secrets.ts";
 import { sessionProblem, type Environment } from "./ledger.ts";
@@ -190,10 +190,9 @@ function providerIo(dir: string, secrets: Record<string, string>) {
       if (masks) process.stderr.write(mask(r.stderr ?? ""));
       return { rc: r.status ?? 1, text: mask(r.stdout ?? "") };
     },
-    flyVersion(): string {
-      const r = spawnSync("fly", ["releases", "--json"], { cwd: dir, env: env(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-      if (r.status !== 0) return "";
-      try { const rel = JSON.parse(r.stdout) as Array<{ Version?: unknown }>; const v = rel[0]?.Version; return v === undefined || v === null ? "" : String(Math.trunc(Number(v))); } catch { return ""; }
+    currentRelease(): string {
+      const r = spawnSync(CURRENT_RELEASE.argv[0]!, CURRENT_RELEASE.argv.slice(1), { cwd: dir, env: env(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      return r.status === 0 ? CURRENT_RELEASE.read(r.stdout) : "";
     },
   };
 }
@@ -216,32 +215,29 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
     return refusedExecute();
   }
   let execCmd = command;
-  let canaryKind = "";
+  let staged: StagedRollout | null = null;
   if (o.canary) {
-    if (command === "vercel --prod") { canaryKind = "vercel"; execCmd = "vercel"; }
-    else if (command === "fly deploy") { canaryKind = "fly"; execCmd = "fly deploy --strategy canary"; }
+    if ((staged = stagedRollout(command))) execCmd = staged.command;
     else {
       err(`${RED}REFUSED: --canary is not supported for: ${command}${NC}`);
-      err("  This provider documents no staged rollout verb (Vercel: deploy then 'vercel promote'; Fly: 'fly deploy --strategy canary'). Nothing was run.");
+      err(`  ${NO_STAGED_ROLLOUT} Nothing was run.`);
       return refusedExecute();
     }
   }
   if (o.destination === "staging") {
-    if (command === "vercel --prod") execCmd = "vercel";
+    const other = stagingCommand(command);
+    if (other) execCmd = other;
     else {
       err(`${RED}REFUSED: --destination ${o.destination} is not supported for: ${command}${NC}`);
-      err("  No non-production verb is documented for this provider (Vercel: 'vercel' without --prod). Nothing was run.");
+      err(`  ${NO_STAGING_COMMAND} Nothing was run.`);
       return refusedExecute();
     }
   }
-  // --env-file: values live only in envPairs and the provider argv. Output, the 'Running:' line and the record carry names (K=***).
-  let envKind = "";
-  let envDisp = "", envPreDisp = "";
+  // --env-file: values live only in envPairs and the argv the host's adapter makes of them. Output, the 'Running:' line and the record carry names (K=***).
   let envPairs: Array<[string, string]> = [];
-  let envPreArgv: string[] = [];
+  let envVerb: EnvFileVerb = { before: [], beforeText: "", args: [], argsText: "" };
   if (o.envFile) {
-    envKind = ({ "vercel --prod": "vercel", "fly deploy": "fly", "netlify deploy --prod": "netlify", "wrangler deploy": "cloudflare" } as Record<string, string>)[command] ?? "";
-    if (!envKind) {
+    if (!envFileVerb(command, o.envFile, [])) {
       err(`${RED}REFUSED: --env-file is not supported for: ${command}${NC}`);
       err("  No documented env verb is wired for this provider. Nothing was run.");
       return refusedExecute();
@@ -253,14 +249,9 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
       return refusedExecute();
     }
     envPairs = loaded.pairs;
-    if (envKind === "fly") { envPreArgv = ["fly", "secrets", "set", "--stage"]; envPreDisp = "fly secrets set --stage"; }
-    else if (envKind === "netlify") { envPreArgv = ["netlify", "env:import", o.envFile]; envPreDisp = `netlify env:import ${o.envFile}`; }
-    else if (envKind === "cloudflare") { envPreArgv = ["wrangler", "secret", "bulk", o.envFile]; envPreDisp = `wrangler secret bulk ${o.envFile}`; }
-    for (const [k, v] of envPairs) {
-      if (envKind === "vercel") envDisp += ` -e ${k}=***`;
-      else if (envKind === "fly") { envPreArgv.push(`${k}=${v}`); envPreDisp += ` ${k}=***`; }
-    }
+    envVerb = envFileVerb(command, o.envFile, envPairs)!;
   }
+  const { before: envPreArgv, beforeText: envPreDisp, argsText: envDisp } = envVerb;
   const reasons = gate(dir, command, o.destination, env, to);
   const target = targetOf(command, o.destination);
   if (!to && !targetYes(dir, target, env)) { // a target on the allow list came through moveTo: the list, and for production a named person's yes for the build, is its yes
@@ -289,15 +280,15 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
   if (envPreDisp) out(`Running (env): ${envPreDisp}`);
   out(o.canary ? `Running (canary): ${execCmd}${envDisp}` : `Running: ${execCmd}${envDisp}`);
   out("");
-  // The rollback target is resolved before deploying: afterwards the previous Fly release is no longer the newest.
+  // The rollback target is resolved before deploying: afterwards the previous release is no longer the newest.
   let rbCmd = "", rbNote = "";
   if (healthUrl) {
     const raw = rollbackFor(type, command);
     if (raw.startsWith("manual:")) rbNote = raw.slice(7);
     else if (raw.includes("<captured-version>")) {
-      const fv = io.flyVersion();
+      const fv = io.currentRelease();
       if (fv) rbCmd = raw.replace("<captured-version>", fv);
-      else rbNote = "could not read the current Fly release before deploying, so no rollback target is known";
+      else rbNote = CURRENT_RELEASE.unknown;
     } else if (raw === "") rbNote = "no rollback verb is documented for this command";
     else rbCmd = raw;
   }
@@ -315,8 +306,7 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
   } else err(`${YELLOW}WARNING: the provenance doc could not be signed, so the live URL will not be bound to this SHA.${NC}`);
 
   let rc = 0;
-  const deployArgv = execCmd.split(" ");
-  if (envKind === "vercel") for (const [k, v] of envPairs) deployArgv.push("-e", `${k}=${v}`);
+  const deployArgv = [...execCmd.split(" "), ...envVerb.args];
   let execDisp = `${envPreDisp ? `${envPreDisp}; ` : ""}${execCmd}${envDisp}`;
   if (envPreArgv.length) {
     const erc = io.run(envPreArgv);
@@ -330,7 +320,8 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
   let deployedUrl = "", healthSrc = healthUrl ? "flag" : "";
   let healthStatus = "unchecked", rbAttempted = false, rbExit: number | null = null, hcode = "", postRb = "unchecked";
   let autoRollback = o.autoRollback;
-  if (canaryKind === "vercel") {
+  const promote = staged?.promote ?? null;
+  if (promote) {
     // Staged: a preview deploy, probe the preview URL, promote only when healthy. Nothing reaches production before the probe.
     rbCmd = ""; autoRollback = false;
     const cap = io.capture(deployArgv);
@@ -344,9 +335,10 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
       hcode = h.code;
       if (h.ok) {
         healthStatus = "healthy";
-        out(`Promoting: vercel promote ${purl}`);
-        execDisp = `${execDisp}; vercel promote ${purl}`;
-        const prc = io.run(["vercel", "promote", purl]);
+        const go = promote(purl);
+        out(`Promoting: ${go.join(" ")}`);
+        execDisp = `${execDisp}; ${go.join(" ")}`;
+        const prc = io.run(go);
         if (prc !== 0) rc = prc;
       } else {
         healthStatus = "FAILED_HEALTH";
@@ -377,7 +369,7 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
       }
     }
   }
-  if (canaryKind !== "vercel" && rc === 0 && healthUrl) {
+  if (!promote && rc === 0 && healthUrl) {
     out(`Probing health: ${healthUrl}`);
     const h = await probeHealth(healthUrl, o.healthMatch, env);
     hcode = h.code;

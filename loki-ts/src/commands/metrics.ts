@@ -13,7 +13,7 @@ const HELP = [
   "",
   "The six numbers of Montrics: delivered, still standing, waiting on people, not delivered, time to delivered and spent, with the cost per delivered piece.",
   "Times are UTC. With a Hub set (LOKI_CONTROL_URL) they are the Hub's; with none they are counted from this checkout's own runs, and",
-  "pull requests, deploys, teams and goals, which only the Hub reads, are said to need it.",
+  "pull requests, teams and goals, which only the Hub reads, are said to need it.",
   "  --days <n>      The last n days, today included (default 30)",
   "  --from, --to    First and last day, as YYYY-MM-DD (the last day is included)",
   "  --repo          Only this repository",
@@ -88,7 +88,7 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
   // no pull request is read here, so work that opened one waits for a look exactly as on a Hub that has not read it yet: said, because it may be merged already
   const unread = rowsOf("waiting", facts, { ...o.scope, wait: "review" }, o.period).length, wait = six.find((g) => g.id === "waiting");
   if (wait && unread) wait.note += `; ${unread} of them opened a pull request, which only the Hub reads, so it may be merged already`;
-  const say = "Counted from this checkout's own runs. Pull requests, the work queue, what a person marked as seen, deploys, teams and goals are read by the Hub, so what was delivered and what stood needs it.";
+  const say = "Counted from this checkout's own runs. Pull requests, the work queue, what a person marked as seen, teams and goals are read by the Hub, so what was delivered and what stood needs it.";
   if (o.csv) { process.stdout.write(csvOf(six.filter((g) => !NEEDS_HUB.has(g.id)), o.period)); return 0; }
   if (o.json) { out(JSON.stringify({ say, six: six.filter((g) => !NEEDS_HUB.has(g.id)), needs_hub: [...NEEDS_HUB] }, null, 2)); return 0; }
   out(say);

@@ -1520,7 +1520,7 @@ export async function runnersCmd(rest: string[], env: NodeJS.ProcessEnv, fetchIm
 function rejectExtra(sub: "stop" | "status", rest: string[]): boolean {
   const bad = rest.find((a) => !(sub === "status" && a === "--json"));
   if (bad === undefined) return false;
-  process.stderr.write(`loki control ${sub}: unexpected argument '${bad}'\nUsage: loki control ${sub === "status" ? "status [--json]" : "stop"}\n`);
+  process.stderr.write(`loki control ${sub}: unexpected argument '${bad}'\nUsage: loki control ${sub === "status" ? "status [--json]" : "stop [--all | --goal ID [--reason TEXT]]"}\n`);
   return true;
 }
 
@@ -1542,7 +1542,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     if (!id || !/^[0-9a-f]{16}$/.test(id) || extra.length) { process.stderr.write("Usage: loki control stop --goal <program id, 16 hex> [--reason TEXT] [--fleet]\n"); return 2; }
     return stopOneGoal(env, id, reason);
   }
-  if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? await killSwitch(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all]\n`), 2);
+  if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? await killSwitch(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all | --goal ID [--reason TEXT]]\n`), 2);
   if (env.LOKI_CONTROL === "0") { process.stdout.write(`${OFF_LINE}\n`); return 0; }
   switch (sub) {
     case "serve": return serve(rest, env);

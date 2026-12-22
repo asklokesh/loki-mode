@@ -3,6 +3,7 @@
 // loopback servers for the live app. Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: tests/min/fixtures/ship.ts has one owner and six lanes write legs at once.
 // Usage: HOME=<tmp>/home bun ship-program.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -201,6 +202,37 @@ await leg("P7 yes --via with a name that is not an approver is refused; with a n
   eq([l.by, l.data.via, l.trusted], ["Dana", "slack:U123", true], "the yes");
   const plain = await said(() => runDeployCli(["yes", "--target", "web", "--environment", "preview", "--by", "Anyone", "--dir", dir]));
   eq(plain.code, 0, "without --via nothing changes");
+});
+
+await leg("P8 stand-in pass: every act of a program deploy, its yes and its take-back stand in the one trace of the goal, sent once, with no name or reason in it", async () => {
+  const m = await program(), folder = join(T, "trace-out");
+  // the goal record names the run that built a step, and that run's own log names the trace of the goal
+  const tid = "ab".repeat(16), record = join(m.home, ".loki", "milestones", `${m.program}.json`), rec = JSON.parse(readFileSync(record, "utf8"));
+  const statement = join(m.home, ".loki", "milestones", `${m.program}.composite`, "composite.json"), sealed = JSON.parse(readFileSync(statement, "utf8"));
+  const steps = sealed.steps.map((s: { name: string }, i: number) => ({ ...s, proofs: [{ part: `p${i}`, phase: null, verdict: "VERIFIED", receipt: `receipts/p${i}.json`, receipt_sha256: createHash("sha256").update(`{"part":${i},"verdict":"VERIFIED"}`).digest("hex") }] }));
+  mkdirSync(join(statement, "..", "receipts"), { recursive: true });
+  steps.forEach((_: unknown, i: number) => writeFileSync(join(statement, "..", "receipts", `p${i}.json`), `{"part":${i},"verdict":"VERIFIED"}`));
+  writeFileSync(statement, JSON.stringify(sealProgramComposite({ run_id: m.program, goal_sha256: "0".repeat(64), steps, rollback_order: sealed.rollback_order, calls: [], interface_tests: [] })));
+  writeFileSync(record, JSON.stringify({ ...rec, waves: [{ parts: { p0: { run_id: "run-lib", result: { receipt: null } }, p1: { run_id: "run-a", result: { receipt: null } } } }] }));
+  mkdirSync(join(m.home, ".loki", "runs", "run-lib"), { recursive: true });
+  writeFileSync(join(m.home, ".loki", "runs", "run-lib", "events.jsonl"), `${JSON.stringify({ v: 1, seq: 0, ts: "2026-01-01T00:00:00.000Z", run: "run-lib", type: "run.started", stage: null, data: { trace_id: tid } })}\n`);
+  process.env["LOKI_TRACE_FILE"] = folder;
+  try {
+    const r = await deployProgram(m.home, ask(m));
+    yes(r.ok, `not ok: ${JSON.stringify(r)}`);
+    const said1 = await said(() => runDeployCli(["yes", "--target", "web", "--environment", "preview", "--by", "Dana", "--commit", m.repos["a"]!.heads[0]!, "--dir", m.repos["a"]!.dir]));
+    eq(said1.code, 0, said1.err);
+    yes((await rollBackProgram(m.home, { ...ask(m), reason: "slow-pages" })).ok, "taken back");
+  } finally { delete process.env["LOKI_TRACE_FILE"]; }
+  const mine = [m.home, m.repos["a"]!.dir, m.repos["b"]!.dir].flatMap((d) => ledger.readShip(envs.placeOf(d).recordDir)).filter((l: { data: { ids?: { goal?: string } } }) => l.data.ids?.goal === m.program);
+  yes(mine.every((l: { trusted: boolean; data: { trace_id: string; ids: { work: string } } }) => l.trusted && l.data.trace_id === tid && l.data.ids.work === `program-${m.program}`), `lines: ${JSON.stringify(mine.map((l: { kind: string; data: unknown }) => [l.kind, l.data]))}`);
+  const runsOf = (k: string): unknown[] => [...new Set(mine.filter((l: { kind: string }) => l.kind === k).map((l: { data: { ids: { run: string } } }) => l.data.ids.run))];
+  eq([runsOf("deploy"), runsOf("program"), runsOf("yes")], [["run-lib", null, "run-a"], [`prog-${m.program}`], ["run-a"]], "the runs the lines name");
+  const text = readFileSync(join(folder, "traces.jsonl"), "utf8"), spans = text.split("\n").filter(Boolean).flatMap((l) => JSON.parse(l).resourceSpans[0].scopeSpans[0].spans) as { traceId: string; spanId: string; attributes: { key: string; value: { stringValue?: string } }[] }[];
+  const acts = spans.filter((s) => s.traceId === tid).map((s) => s.attributes.find((a) => a.key === "loki.act")?.value.stringValue).sort();
+  eq(acts, ["deploy", "deploy", "deploy", "deploy", "deploy.program", "deploy.program.take_back", "deploy.take_back", "deploy.take_back", "deploy.take_back", "deploy.take_back", "deploy.yes"], "the acts in the trace");
+  eq(new Set(spans.map((s) => s.spanId)).size, spans.length, "each sent once");
+  yes(!/Dana|slow-pages|127\.0\.0\.1/.test(text) && !text.includes(T), "a name, a reason, an address or a path left this machine");
 });
 
 good.stop(true);

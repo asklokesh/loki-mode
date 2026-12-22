@@ -249,7 +249,7 @@ actions and policy decisions, oldest first. `loki audit stream add` sends the sa
 ## OpenTelemetry is not an audit log
 
 Trace export (`LOKI_TRACE_ENDPOINT`, or `LOKI_TRACE_FILE` for a folder) sends a run's spans
-while it runs. It is for tracing and dashboards: it is not signed, a span the
+while it runs, and each deploy, yes and take-back of its build when it happens. It is for tracing and dashboards: it is not signed, a span the
 collector could not take is only kept for the next start, and nothing checks it.
 See [environment-variables.md](environment-variables.md).
 

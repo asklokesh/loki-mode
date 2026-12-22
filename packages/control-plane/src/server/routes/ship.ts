@@ -12,8 +12,9 @@ import { audit } from "../audit.ts";
 import { runCollect } from "../spawn.ts";
 import { originOk } from "./start.ts";
 import { scorecard } from "../../../../../loki-ts/src/metrics/scorecard.ts";
-import { readShip, settled, standings } from "../../../../../loki-ts/src/ship/ledger.ts";
-import { recordDir, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { deployEnds, readShip, settled, standings } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
+import type { ShipRecord } from "../montrics_facts.ts";
 import type { RouteCtx } from "./index.ts";
 
 /** One folder for each repository this machine has a record of. */
@@ -29,6 +30,13 @@ export function repositories(repoDir: string, want: string | null): { key: strin
   }
   return [...out].map(([key, dir]) => ({ key, dir })).filter((r) => want === null || r.key === want || r.key.endsWith(`/${want}`)).sort((a, b) => a.key.localeCompare(b.key));
 }
+
+/** What the ship records of this machine say was put where, for the counts of Montrics. A repository nothing was ever put anywhere from has no record; one
+ *  whose folder is gone still counts, because what was put there was put there. */
+export const shipRecords = (): ShipRecord[] => recordsHere().flatMap(({ key, dir }) => {
+  const lines = readShip(dir);
+  return lines.length ? [{ repo: key.startsWith("local/") ? null : key.slice(key.indexOf("/") + 1), ends: deployEnds(lines) }] : [];
+});
 
 const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENVIRONMENTS = ["production", "staging", "preview"] as const;

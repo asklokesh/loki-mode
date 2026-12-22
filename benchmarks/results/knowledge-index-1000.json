@@ -1,0 +1,208 @@
+[{
+  "at": "2026-12-22T04:24:17.326Z",
+  "set": "1000 made-up repositories: a stand-in, not the public measurement",
+  "note": "made-up repositories on this machine: a stand-in, not the public measurement",
+  "set_sha256": null,
+  "machine": "Apple M4 Pro, 14 cores, 24 GB",
+  "engines": [],
+  "text_search": "built-in (SQLite FTS5 trigram)",
+  "repositories": 1000,
+  "not_read": [],
+  "index_total_s": 383.985,
+  "index_by_language": {
+    "TypeScript": {
+      "repositories": 143,
+      "index_s_mean": 0.384,
+      "index_s_p95": 0.468,
+      "symbol_indexer": "not installed here: not measured"
+    },
+    "Python": {
+      "repositories": 143,
+      "index_s_mean": 0.385,
+      "index_s_p95": 0.473,
+      "symbol_indexer": "not installed here: not measured"
+    },
+    "Go": {
+      "repositories": 143,
+      "index_s_mean": 0.386,
+      "index_s_p95": 0.496,
+      "symbol_indexer": "not installed here: not measured"
+    },
+    "Java": {
+      "repositories": 143,
+      "index_s_mean": 0.382,
+      "index_s_p95": 0.449,
+      "symbol_indexer": "run in the project's own build: not measured"
+    },
+    "C++": {
+      "repositories": 143,
+      "index_s_mean": 0.385,
+      "index_s_p95": 0.478,
+      "symbol_indexer": "run in the project's own build: not measured"
+    },
+    "Ruby": {
+      "repositories": 143,
+      "index_s_mean": 0.382,
+      "index_s_p95": 0.477,
+      "symbol_indexer": "run in the project's own build: not measured"
+    },
+    "C#": {
+      "repositories": 142,
+      "index_s_mean": 0.385,
+      "index_s_p95": 0.455,
+      "symbol_indexer": "run in the project's own build: not measured"
+    }
+  },
+  "query_s": {
+    "n": 100,
+    "p50": 0.011,
+    "p95": 0.019,
+    "max": 0.023,
+    "by_kind_p95": {
+      "symbol": 0.012,
+      "references": 0.021,
+      "text": 0.012,
+      "facts": 0.012
+    }
+  },
+  "query_time_audit": {
+    "n": 20,
+    "p50_s": 0.001,
+    "p95_s": 0.001,
+    "by_kind_p95_s": {
+      "symbol": null,
+      "references": null,
+      "text": 0.001,
+      "facts": null
+    }
+  },
+  "fresh_after_push_s": {
+    "n": 20,
+    "p50": 22.395,
+    "p95": 25.717,
+    "max": 26.014
+  },
+  "stale": {
+    "planted": 20,
+    "served_as_fresh": 0
+  },
+  "leaks": {
+    "cases": 12,
+    "served_to_second_asker": 0
+  },
+  "bars": {
+    "query_p95_s": 1,
+    "fresh_after_push_p95_s": 60,
+    "stale_served_as_fresh": 0
+  },
+  "met": {
+    "query": true,
+    "fresh": true,
+    "stale": true,
+    "leaks": true
+  }
+},
+{
+  "at": "2026-12-22T04:30:32.688Z",
+  "set": "1000 made-up repositories: a stand-in, not the public measurement",
+  "note": "made-up repositories on this machine: a stand-in, not the public measurement",
+  "set_sha256": null,
+  "machine": "Apple M4 Pro, 14 cores, 24 GB",
+  "engines": [],
+  "text_search": "built-in (SQLite FTS5 trigram)",
+  "repositories": 1000,
+  "not_read": [],
+  "index_total_s": 367.273,
+  "index_by_language": {
+    "TypeScript": {
+      "repositories": 143,
+      "index_s_mean": 0.37,
+      "index_s_p95": 0.444,
+      "symbol_indexer": "not installed here: not measured"
+    },
+    "Python": {
+      "repositories": 143,
+      "index_s_mean": 0.365,
+      "index_s_p95": 0.445,
+      "symbol_indexer": "not installed here: not measured"
+    },
+    "Go": {
+      "repositories": 143,
+      "index_s_mean": 0.36,
+      "index_s_p95": 0.433,
+      "symbol_indexer": "not installed here: not measured"
+    },
+    "Java": {
+      "repositories": 143,
+      "index_s_mean": 0.364,
+      "index_s_p95": 0.429,
+      "symbol_indexer": "run in the project's own build: not measured"
+    },
+    "C++": {
+      "repositories": 143,
+      "index_s_mean": 0.367,
+      "index_s_p95": 0.446,
+      "symbol_indexer": "run in the project's own build: not measured"
+    },
+    "Ruby": {
+      "repositories": 143,
+      "index_s_mean": 0.373,
+      "index_s_p95": 0.467,
+      "symbol_indexer": "run in the project's own build: not measured"
+    },
+    "C#": {
+      "repositories": 142,
+      "index_s_mean": 0.371,
+      "index_s_p95": 0.452,
+      "symbol_indexer": "run in the project's own build: not measured"
+    }
+  },
+  "query_s": {
+    "n": 100,
+    "p50": 0.008,
+    "p95": 0.015,
+    "max": 0.021,
+    "by_kind_p95": {
+      "symbol": 0.009,
+      "references": 0.017,
+      "text": 0.009,
+      "facts": 0.009
+    }
+  },
+  "query_time_audit": {
+    "n": 160,
+    "p50_s": 0.001,
+    "p95_s": 0.008,
+    "by_kind_p95_s": {
+      "symbol": 0,
+      "references": 0.009,
+      "text": 0.001,
+      "facts": 0.001
+    }
+  },
+  "fresh_after_push_s": {
+    "n": 20,
+    "p50": 21.131,
+    "p95": 24.163,
+    "max": 24.784
+  },
+  "stale": {
+    "planted": 20,
+    "served_as_fresh": 0
+  },
+  "leaks": {
+    "cases": 12,
+    "served_to_second_asker": 0
+  },
+  "bars": {
+    "query_p95_s": 1,
+    "fresh_after_push_p95_s": 60,
+    "stale_served_as_fresh": 0
+  },
+  "met": {
+    "query": true,
+    "fresh": true,
+    "stale": true,
+    "leaks": true
+  }
+}]

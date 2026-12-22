@@ -65,6 +65,90 @@ export function isDestructive(command: string): boolean {
   return /(^|[^A-Za-z0-9_-])(delete|destroy|teardown|down|drop|rm|remove|purge|prune|wipe|scale-down)([^A-Za-z0-9_-]|$)/i.test(command);
 }
 
+/** Where a deploy program keeps which project a folder belongs to. Git ignores them, so a throwaway checkout needs a copy. */
+export const PROJECT_LINKS: readonly string[] = [".vercel", ".netlify"];
+
+/** What a person is told to run after a deploy by this program (loki rollback deploy). Only these fixed strings are printed; the record's own command text and any
+ *  environment are never echoed. */
+export const ROLLBACK_BY_PROGRAM: ReadonlyArray<{ programs: readonly string[]; provider: string; cmd?: string; manual?: string }> = [
+  { programs: ["vercel"], provider: "Vercel", cmd: "vercel rollback" },
+  { programs: ["fly", "flyctl"], provider: "Fly.io", cmd: "fly releases rollback <previous-version>" },
+  { programs: ["netlify"], provider: "Netlify", manual: "Netlify documents no CLI rollback; restore the previous deploy from the Netlify dashboard" },
+  { programs: ["wrangler"], provider: "Cloudflare", manual: "roll back from the Cloudflare dashboard or with the provider CLI yourself" },
+  { programs: ["heroku"], provider: "Heroku", cmd: "heroku releases:rollback" },
+  { programs: ["railway"], provider: "Railway", manual: "Railway documents no CLI rollback; redeploy the previous deployment from the Railway dashboard" },
+  { programs: ["render"], provider: "Render", manual: "Render documents no CLI rollback; roll back to a previous deploy from the Render dashboard" },
+  { programs: ["gcloud"], provider: "Google Cloud Run", manual: "list revisions with `gcloud run revisions list`, then shift traffic to the previous one with `gcloud run services update-traffic --to-revisions=<revision>=100` (not run by loki)" },
+];
+
+/** A deploy that reaches production only when it is healthy. promote: the command makes a preview, and this argv makes that preview live; null: the host rolls it out itself. */
+export interface StagedRollout { command: string; promote: ((url: string) => string[]) | null }
+export const stagedRollout = (command: string): StagedRollout | null =>
+  command === "vercel --prod" ? { command: "vercel", promote: (url) => ["vercel", "promote", url] } : command === "fly deploy" ? { command: "fly deploy --strategy canary", promote: null } : null;
+export const NO_STAGED_ROLLOUT = "This provider documents no staged rollout verb (Vercel: deploy then 'vercel promote'; Fly: 'fly deploy --strategy canary').";
+
+/** The command that deploys somewhere other than production, or null. */
+export const stagingCommand = (command: string): string | null => (command === "vercel --prod" ? "vercel" : null);
+export const NO_STAGING_COMMAND = "No non-production verb is documented for this provider (Vercel: 'vercel' without --prod).";
+
+/** How the lines of an env file reach the host: `before` runs ahead of the deploy, `args` join the deploy command. The texts to print carry names only (K=***). */
+export interface EnvFileVerb { before: string[]; beforeText: string; args: string[]; argsText: string }
+export function envFileVerb(command: string, file: string, pairs: ReadonlyArray<readonly [string, string]>): EnvFileVerb | null {
+  const names = pairs.map(([k]) => ` ${k}=***`).join("");
+  switch (command) {
+    case "vercel --prod": return { before: [], beforeText: "", args: pairs.flatMap(([k, v]) => ["-e", `${k}=${v}`]), argsText: pairs.map(([k]) => ` -e ${k}=***`).join("") };
+    case "fly deploy": return { before: ["fly", "secrets", "set", "--stage", ...pairs.map(([k, v]) => `${k}=${v}`)], beforeText: `fly secrets set --stage${names}`, args: [], argsText: "" };
+    case "netlify deploy --prod": return { before: ["netlify", "env:import", file], beforeText: `netlify env:import ${file}`, args: [], argsText: "" };
+    case "wrangler deploy": return { before: ["wrangler", "secret", "bulk", file], beforeText: `wrangler secret bulk ${file}`, args: [], argsText: "" };
+    default: return null;
+  }
+}
+
+/** The release that is live now, for a rollback verb that needs its number (<captured-version>): the argv that lists the releases, and how its answer is read ("" when it cannot be). */
+export const CURRENT_RELEASE = {
+  argv: ["fly", "releases", "--json"] as readonly string[],
+  read(stdout: string): string {
+    try { const rel = JSON.parse(stdout) as Array<{ Version?: unknown }>; const v = rel[0]?.Version; return v === undefined || v === null ? "" : String(Math.trunc(Number(v))); } catch { return ""; }
+  },
+  unknown: "could not read the current Fly release before deploying, so no rollback target is known",
+};
+
+/** The lines of `loki deploy --help` that name a host (ship/help.ts puts them in their places). */
+export const HOST_HELP: Record<"preview" | "rollback" | "canary" | "staging" | "envFile" | "domain", readonly string[]> = {
+  preview: [
+    "Puts the commit at a live link on Vercel. It may be made of a build that is",
+    "not proven yet: it is then labelled 'preview of an unproven build' on its link",
+    "page, in its statement and in the Hub. The app is started here first and the",
+    "safety list is run on it (loki app-proof safety): any finding stops the preview",
+    "until it is fixed or a named person accepts it (loki app-proof accept).",
+    "An app that reads DATABASE_URL gets its",
+    "own new, empty Neon Postgres database, removed with the preview. What ships is",
+  ],
+  rollback: [
+    "                    'vercel rollback' or 'fly releases rollback <version",
+    "                    captured before the deploy>'. Netlify and Cloudflare",
+    "                    print a manual note. Needs --health-url. The rolled-back",
+  ],
+  canary: [
+    "  --canary          Vercel: deploy without --prod, health-check the preview",
+    "                    URL, then run 'vercel promote <url>'; a failed probe never",
+    "                    promotes. Fly: 'fly deploy --strategy canary'. Other",
+    "                    providers document no staged path and refuse --canary.",
+  ],
+  staging: [
+    "                 a non-production deploy (both Vercel only); production is refused unless a VERIFIED staging",
+  ],
+  envFile: [
+    "                 .env.example is missing from FILE. Vercel: 'vercel --prod -e K=V'",
+    "                 per key; Fly: 'fly secrets set --stage K=V ...' then 'fly deploy';",
+    "                 Netlify: 'netlify env:import FILE'; Cloudflare: 'wrangler secret",
+    "                 bulk FILE'. Any other provider refuses with nothing run. If the env",
+  ],
+  domain: [
+    "                 attach HOST (Vercel: 'vercel alias set <deployed_url> HOST'; Fly:",
+    "                 'fly certs add HOST'; Netlify and Cloudflare print the manual dashboard",
+  ],
+};
 
 export const HOST_CLI_CREDENTIAL_NAMES: readonly string[] = [
   "VERCEL_TOKEN", "VERCEL_ORG_ID", "VERCEL_PROJECT_ID",

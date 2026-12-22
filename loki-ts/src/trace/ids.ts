@@ -27,6 +27,9 @@ export function traceIdOfLog(events: readonly EventEnvelope[]): string | null {
 
 export const spanIdOf = (traceId: string, kind: string, key: string): string => createHash("sha256").update(`${traceId}|${kind}|${key}`).digest("hex").slice(0, 16);
 
+/** The trace a signed ship line names, else one of its own: an act that belongs to no run and no goal is still one that can be looked up. */
+export const traceOfAct = (named: unknown, id: string): string => (typeof named === "string" && HEX32.test(named) ? named : createHash("sha256").update(`loki-trace|${id}`).digest("hex").slice(0, 32));
+
 /** W3C traceparent: version 00, sampled. */
 export const traceparentOf = (traceId: string, spanId: string): string => `00-${traceId}-${spanId}-01`;
 

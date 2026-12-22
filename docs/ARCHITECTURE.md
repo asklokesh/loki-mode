@@ -263,6 +263,10 @@ of 4.3 s for a question (text 2.2 s, symbol 2.0 s, references 4.8 s), because gi
 Indexing one made-up repository took 0.41 to 0.44 s on average in each of the seven languages, including the Hub's own read; 200 took 84.6 s. A symbol
 indexer that is not installed is printed as not measured, never as a time.
 
+The same script on 1,000 made-up repositories, twice on the same machine (`benchmarks/results/knowledge-index-1000.json`, a stand-in again): a question had a
+95th percentile of 0.019 s and 0.015 s, a push was answered from after 25.7 s and 24.2 s (95th percentile, 20 pushes), all 1,000 were indexed in 384.0 s
+and 367.3 s, none of 20 planted old facts was served as current, and none of 12 askers without the right got an answer.
+
 A sync of all of this repository, with both indexers and zoekt, took 33.5 s; a
 reference question then took 0.09 s. The vector search in `tools/` is not part
 of this layer and is off unless asked for (`--semantic`): nothing has shown that

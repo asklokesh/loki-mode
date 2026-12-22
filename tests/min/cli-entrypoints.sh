@@ -443,6 +443,8 @@ for c in "control serve" "control prune --repo a/b" "control tenancy org list"; 
         && [ -z "$(find "$T/dash-cwd" "$HOME/.loki" -name 'postgres*' 2>/dev/null)" ] \
         && ok "loki $c refuses a database URL that does not answer (exit 2, no password echoed, no file)" || bad "loki $c with a postgres URL: rc $pg_rc: $(head -c 300 <<< "$pg_out")"
 done
+cu_out="$(dash control stop --nope 2>&1)"; cu_rc=$?
+[ "$cu_rc" = 2 ] && grep -qF -- 'Usage: loki control stop [--all | --goal ID [--reason TEXT]]' <<< "$cu_out" && ok "loki control stop names --goal ID in its usage" || bad "loki control stop --nope: rc $cu_rc: $(head -c 300 <<< "$cu_out")"
 dash control stop >/dev/null; cs_rc=$?
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$co_pid" 2>/dev/null || break; sleep 0.3; done
 [ "$cs_rc" = 0 ] && [ -n "$co_pid" ] && ! kill -0 "$co_pid" 2>/dev/null && ok "loki control stop stops it" || { bad "loki control stop: rc $cs_rc, pid $co_pid still running"; [ -n "$co_pid" ] && kill "$co_pid" 2>/dev/null; }

@@ -1,15 +1,16 @@
 // The same facts for a machine with no Hub: this checkout's own run logs, read through the Hub's own projection (projectRun), grouped and
 // judged by the rules of its Work list (groupOf, waitingOf, hiddenRun), so a local number and the Hub's agree for the same runs. Pull requests are not read here (pr.state is
-// null), and what the queue holds, what a person marked as seen, goals, organisations, teams and deploys are the Hub's.
+// null), and what the queue holds, what a person marked as seen, goals, organisations and teams are the Hub's. Deploys are read from the ship record of the repository, as the Hub on this machine reads them.
 import { join } from "node:path";
 import { readEvents } from "../engine10/events.ts";
-import { repoRuns } from "../util/repo_record.ts";
+import { deployEnds, readShip } from "../ship/ledger.ts";
+import { recordDir, repoId, repoRuns } from "../util/repo_record.ts";
 import { projectRun, titleOf } from "../../../packages/control-plane/src/server/runs.ts";
 import { effectiveVerdict } from "../../../packages/control-plane/src/server/integrity.ts";
 import { groupOf, hiddenRun, waitingOf } from "../../../packages/control-plane/src/server/routes/work.ts";
 import { currentLabel } from "../engine10/types.ts";
 import { causeOf } from "./compute.ts";
-import type { Facts, Piece, Try } from "./types.ts";
+import type { Deploy, Facts, Piece, Try } from "./types.ts";
 
 export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   const groups = new Map<string, Piece>(), commands = new Set<string>();
@@ -35,6 +36,8 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   }
   // a Loki command line that was recorded as a task is not work, unless the piece has other tries
   for (const id of commands) if (groups.get(id)!.tries.length === 1) groups.delete(id);
+  const id = repoId(repoDir), lines = readShip(recordDir(id)), pieceOf = new Map([...groups.values()].flatMap((p) => p.tries.map((t) => [t.run_id, p.id] as const)));
+  const deploys: Deploy[] = deployEnds(lines).map((d) => ({ id: d.id, piece_id: (d.run && pieceOf.get(d.run)) ?? null, org: null, repo: id.local ? null : id.segments.join("/"), env: d.environment, at: d.at, status: d.status, run: d.run && pieceOf.has(d.run) ? { source_id: "local", run_id: d.run } : null, trace_id: d.trace_id }));
   const iso = new Date(now).toISOString();
-  return { now: iso, pieces: [...groups.values()], deploys: [], read_at: { runs: iso, prs: null }, late: [], removed_runs: 0 };
+  return { now: iso, pieces: [...groups.values()], deploys, ship_records: lines.length > 0 ? 1 : 0, read_at: { runs: iso, prs: null }, late: [], removed_runs: 0 };
 }

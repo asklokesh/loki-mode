@@ -56,6 +56,11 @@ await leg("W1 LOKI_PLAN_WAIT=3s: the plan is shown, the build starts after the t
   const e = eventsOf(R); eq(e.map((x) => x.type), ["plan.shown", "plan.wait.ended"], "events"); eq(e[1]!.data.how, "time", "how it ended"); eq(Object.keys(e[1]!.data.ids).sort(), ["goal", "run", "session", "work"], "ids");
 });
 
+await leg("W1b a queue worker's start of a program waits 10m for a change or a go, the wait a person set wins, and any other start is as before", async () => {
+  const q = await import(join(LK, "commands/queue.ts")), wait = (o: Record<string, unknown>) => q.runnerEnv(o, "/x/.loki").LOKI_PLAN_WAIT;
+  eq([wait({ env: {}, startFlags: ["--program"] }), wait({ env: {}, argv: ["start", "a/b#1", "--program"] }), wait({ env: { LOKI_PLAN_WAIT: "2h" }, startFlags: ["--program"] }), wait({ env: {}, startFlags: ["--no-pr"] })], ["10m", "10m", "2h", undefined], "the wait");
+});
+
 await leg("W2 a line changed during the wait: the plan is made again, the changed line is in the frozen lines, and the time starts once more", async () => {
   const R = repo(), run = runner(), plan = planner([round(["L1", "L2"]), round(["L1", "L2"]), DONE]);
   const p = timed(() => start(R, GOAL, plan, run, { LOKI_PLAN_WAIT: "3s" })); await shownIn(R); await say(R, "change L2: two and a half");

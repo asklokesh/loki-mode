@@ -8,8 +8,10 @@ import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { causeOf } from "../../../../loki-ts/src/measures/compute.ts";
 import type { Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "../../../../loki-ts/src/measures/types.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
-import { within, type View } from "../db/company.ts";
+import type { DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
+import { covers, within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
+import { tenantOf } from "../db/tenancy.ts";
 import { changes, events, localRepos, orgs, prOutcomes, prState, runs, scorecards, teamRepos, teams, workAcks } from "../db/schema.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { titleOf } from "./runs.ts";
@@ -63,6 +65,8 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
   return out;
 }
 
+/** The deploys of one repository's ship record on this machine (routes/ship.ts shipRecords). repo is null for a folder with no remote. */
+export interface ShipRecord { repo: string | null; ends: DeployEnd[] }
 const deployStatus = (s: string | null): Deploy["status"] | null => {
   if (s === "succeeded" || s === "deployed") return "live";
   if (s === "rolled_back" || s === "deploy_rolled_back") return "taken_back";
@@ -84,7 +88,7 @@ function titlesOf(db: Db, want: ReadonlySet<string>): Map<string, string | null>
   return out;
 }
 
-function build(db: Db, view: View | undefined, now: number, goals: readonly Standing[]): Facts {
+function build(db: Db, view: View | undefined, now: number, goals: readonly Standing[], ships: readonly ShipRecord[]): Facts {
   const rows = db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all();
   rows.sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "") || a.sourceId.localeCompare(b.sourceId) || a.runId.localeCompare(b.runId)); // oldest first
   const groups = new Map<string, Run[]>();
@@ -172,10 +176,24 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
 
   const pieceOfChange = new Map<string, string>();
   for (const [id, list] of groups) for (const r of list) if (r.changeId) pieceOfChange.set(r.changeId, id);
-  const deploys: Deploy[] = [];
+  // A deploy made on this machine is in its ship record with what became of it since; the same deploy told to a Change keeps its place there and is one deploy.
+  const deploys: Deploy[] = [], told = new Map<string, Deploy>(), runAt = new Map<string, { piece: string; source_id: string }>(), actAt = (repo: string | null, env: string | null, at: string): string => JSON.stringify([repo, env, Date.parse(at)]);
+  for (const [id, list] of groups) for (const r of list) runAt.set(r.runId, { piece: id, source_id: r.sourceId });
+  for (const s of ships) {
+    const org = tenantOf(db, s.repo);
+    if (view && !covers(view, org, s.repo)) continue;
+    for (const d of s.ends) {
+      const run = d.run ? runAt.get(d.run) : undefined;
+      const row: Deploy = { id: d.id, piece_id: run?.piece ?? pieceOfChange.get(d.work ?? "") ?? null, org, repo: s.repo, env: d.environment, at: d.at, status: d.status, run: run ? { source_id: run.source_id, run_id: d.run! } : null, trace_id: d.trace_id };
+      deploys.push(row);
+      for (const at of d.acts) told.set(actAt(s.repo, d.environment, at), row);
+    }
+  }
   for (const c of db.select().from(changes).where(view ? within(view, changes.orgId, changes.repo) : undefined).all()) {
     const status = deployStatus(c.deployStatus);
-    if (status && c.deployAt) deploys.push({ id: c.changeId, piece_id: pieceOfChange.get(c.changeId) ?? null, org: c.orgId, repo: c.repo?.toLowerCase() ?? null, env: c.deployEnv, at: c.deployAt, status });
+    const known = status && c.deployAt ? told.get(actAt(c.repo?.toLowerCase() ?? null, c.deployEnv, c.deployAt)) : undefined;
+    if (known) known.piece_id ??= pieceOfChange.get(c.changeId) ?? null;
+    else if (status && c.deployAt) deploys.push({ id: c.changeId, piece_id: pieceOfChange.get(c.changeId) ?? null, org: c.orgId, repo: c.repo?.toLowerCase() ?? null, env: c.deployEnv, at: c.deployAt, status });
   }
 
   // a machine that went silent, by the name a person knows it by: its runner's, else the folder it works in, and the repository. The id of its source says nothing to a reader.
@@ -194,7 +212,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const removed = db.$client.query(`select count(*) n from audit where action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}`).get(...(view ? view.orgs : [])) as { n: number };
   const lastRun = rows.reduce((m, r) => (r.lastEventAt && r.lastEventAt > m ? r.lastEventAt : m), "");
   return {
-    now: iso(now), pieces, deploys, read_at: { runs: lastRun || iso(now), prs: [...states.values()].map((s) => s.checkedAt).sort().pop() ?? null },
+    now: iso(now), pieces, deploys, ship_records: ships.length, read_at: { runs: lastRun || iso(now), prs: [...states.values()].map((s) => s.checkedAt).sort().pop() ?? null },
     late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removed.n, names,
   };
 }
@@ -204,16 +222,17 @@ const cache = new WeakMap<object, Map<string, { at: number; facts: Facts }>>();
 export const forgetFacts = (db: Db): void => void cache.delete(db.$client);
 /** Every piece of work in the caller's view with its tries, pull request, deploys and what became of them. Kept per view until something changes on this Hub, 30 seconds at
  *  most (another server of the same store, or a pull request read in the background, may change it too); a caller that names `now` (a fixture, a check that must see the
- *  store as it is) gets a fresh read. goals: the long goals the caller sees (routes/work.ts goalsSeenBy); each stands for its parts, as on Work and in Needs you. */
-export function factsOf(db: Db, view: View | undefined, now?: number, goals: readonly GoalView[] = []): Facts {
+ *  store as it is) gets a fresh read. goals: the long goals the caller sees (routes/work.ts goalsSeenBy); each stands for its parts, as on Work and in Needs you. ships: the ship records of
+ *  this machine, read only when the facts are made again. */
+export function factsOf(db: Db, view: View | undefined, now?: number, goals: readonly GoalView[] = [], ships?: () => ShipRecord[]): Facts {
   const standing = goals.map(standingOf);
-  if (now !== undefined) return build(db, view, now, standing);
-  const at = Date.now(), key = JSON.stringify([view ?? null, standing]);
+  if (now !== undefined) return build(db, view, now, standing, ships?.() ?? []);
+  const at = Date.now(), key = JSON.stringify([view ?? null, standing, ships !== undefined]);
   let per = cache.get(db.$client);
   if (!per) { per = new Map(); cache.set(db.$client, per); }
   const hit = per.get(key);
   if (hit && at - hit.at < FACTS_TTL_MS) return hit.facts;
-  const facts = build(db, view, at, standing);
+  const facts = build(db, view, at, standing, ships?.() ?? []);
   for (const [k, v] of per) if (at - v.at >= FACTS_TTL_MS) per.delete(k);
   per.set(key, { at, facts });
   return facts;

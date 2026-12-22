@@ -501,11 +501,13 @@ export function runHubEnv(base: NodeJS.ProcessEnv, itemId: string, now: Date = n
   return tok ? { ...rest, LOKI_CONTROL_TOKEN: tok } : rest;
 }
 
+/** Whether this start builds a program: nobody is at its terminal, so its plan waits for a change or a go before the build starts (plan/driver.ts planWait). */
+const program = (opts: RunOpts): boolean => (opts.argv ?? opts.startFlags ?? []).includes("--program");
 /** The child `loki start` env: the run's own .loki for a worktree, and the PR asks (draft, stacked base, epic ref). A queue worker's env reaches it
  *  through runHubEnv, so the Hub token in it is the run token, never the worker's own. */
 export function runnerEnv(opts: RunOpts, runLoki: string): NodeJS.ProcessEnv {
   const env = opts.env ?? process.env;
-  return { ...env, LOKI_NO_BROWSER: "1", LOKI_ISOLATION: inOwnFolder(env), ...(opts.cwd ? { LOKI_DIR: runLoki } : {}), ...(opts.draft ? { LOKI_PR_DRAFT: "1" } : {}), ...(opts.prBase ? { LOKI_PR_BASE: opts.prBase } : {}), ...(opts.prRefs ? { LOKI_PR_REFS: opts.prRefs } : {}) };
+  return { ...env, ...(program(opts) ? { LOKI_PLAN_WAIT: env["LOKI_PLAN_WAIT"] ?? "10m" } : {}), LOKI_NO_BROWSER: "1", LOKI_ISOLATION: inOwnFolder(env), ...(opts.cwd ? { LOKI_DIR: runLoki } : {}), ...(opts.draft ? { LOKI_PR_DRAFT: "1" } : {}), ...(opts.prBase ? { LOKI_PR_BASE: opts.prBase } : {}), ...(opts.prRefs ? { LOKI_PR_REFS: opts.prRefs } : {}) };
 }
 
 /** Per-item time limit in minutes (LOKI_QUEUE_ITEM_TIMEOUT_MIN): the user's positive value of any size (armed through armTimer, so a delay past

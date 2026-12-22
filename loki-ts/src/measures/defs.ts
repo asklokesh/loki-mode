@@ -47,7 +47,7 @@ function sessionRow(p: Piece, t: Try, result: string, when: string | null): Row 
 }
 function deployRow(d: Deploy, f: Facts): Row {
   const p = pieceAt(f, d.piece_id);
-  return { kind: "deploy", id: d.id, piece_id: d.piece_id, title: p?.title ?? `Deploy to ${d.env ?? "an environment"}`, org: d.org, repo: d.repo, result: d.status === "taken_back" ? "taken back" : d.status === "held" ? "held for a yes" : d.status, tries: 0, n: null, usd: null, priced: true, at: d.at, source_id: null, run_id: null, trace_id: null, pr_url: null, ms: null };
+  return { kind: "deploy", id: d.id, piece_id: d.piece_id, title: p?.title ?? `Deploy to ${d.env ?? "an environment"}`, org: d.org, repo: d.repo, result: d.status === "taken_back" ? "taken back" : d.status === "held" ? "held for a yes" : d.status, tries: 0, n: null, usd: null, priced: true, at: d.at, source_id: d.run?.source_id ?? null, run_id: d.run?.run_id ?? null, trace_id: d.trace_id ?? null, pr_url: null, ms: null };
 }
 
 const deliveredRows = (f: Facts, p: Period): Row[] =>
@@ -120,11 +120,11 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
     rows: (f) => liveTries(f).filter(({ t }) => t.state === "running" && t.ended_at === null && !isLost(t, f.now)).map(({ p, t }) => sessionRow(p, t, "running", t.started_at)) }),
   lost: def({ id: "lost", name: "Lost", say: "Sessions with no end that nothing has been heard from for 30 minutes.", event: "session started", kind: "session", now: true, rule: "Newest try has no end and the Hub last heard from it more than 30 minutes ago, by the Hub's receive time.", unmeasured: "Whether the work is still going on a machine that cannot reach the Hub.",
     rows: (f) => liveTries(f).filter(({ t }) => isLost(t, f.now)).map(({ p, t }) => sessionRow(p, t, "lost", t.last_heard_at ?? t.started_at)) }),
-  deploys: def({ id: "deploys", name: "Deploys", say: "Deploys recorded in the period.", event: "deploy recorded", kind: "deploy", rule: "Deploys by the day they were made.", unmeasured: "Deploys made outside Loki.",
+  deploys: def({ id: "deploys", name: "Deploys", say: "Deploys recorded in the period.", event: "deploy recorded", kind: "deploy", rule: "Deploys by the day they were made: those told to the Hub and those in the ship record of the machine it runs on, each once. A change across repositories is one deploy for each build it moved. A rehearsal is never counted.", unmeasured: "Deploys made outside Loki, and deploys of another machine that does not tell the Hub.",
     rows: (f, _s, p) => f.deploys.filter((d) => inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
-  rollbacks: def({ id: "rollbacks", name: "Deploys taken back", say: "Deploys in the period that were rolled back afterwards.", event: "deploy taken back", kind: "deploy", rule: "Deploys in the period with the status taken back.", unmeasured: "Rollbacks made outside Loki.",
+  rollbacks: def({ id: "rollbacks", name: "Deploys taken back", say: "Deploys in the period that were rolled back afterwards.", event: "deploy taken back", kind: "deploy", rule: "Deploys in the period with the status taken back: by the check after the deploy, by a person, or because another step of the same change did not hold.", unmeasured: "Rollbacks made outside Loki, and those of another machine that does not tell the Hub.",
     rows: (f, _s, p) => f.deploys.filter((d) => d.status === "taken_back" && inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
-  deploys_held: def({ id: "deploys_held", name: "Deploys held", say: "Deploys in the period that are held until a person says yes.", event: "deploy held", kind: "deploy", rule: "Deploys in the period with the status held.", unmeasured: "Deploys held on a machine: they are listed on Deploys and in Needs you there, and the Hub is not told of them.",
+  deploys_held: def({ id: "deploys_held", name: "Deploys held", say: "Deploys in the period that are held until a person says yes.", event: "deploy held", kind: "deploy", rule: "Deploys in the period that are what is there now and wait, as Deploys and Needs you list them.", unmeasured: "Deploys held on another machine: they are listed on Deploys and in Needs you there, and this Hub is not told of them.",
     rows: (f, _s, p) => f.deploys.filter((d) => d.status === "held" && inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
 };
 function byAtDesc(a: Row, b: Row): number { return (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }

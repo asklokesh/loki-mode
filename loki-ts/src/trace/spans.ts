@@ -2,8 +2,9 @@
 // Every key holds the run id, so two runs of one trace never share a span id. Only the names in ALLOWED leave, and a value that looks like a path is dropped:
 // no path, command, prompt, code or task text is ever an attribute.
 import type { EventEnvelope } from "../engine10/types.ts";
+import type { ReadLine } from "../ship/ledger.ts";
 import { roleOfStage } from "../util/agent_identity.ts";
-import { spanIdOf } from "./ids.ts";
+import { spanIdOf, traceOfAct } from "./ids.ts";
 
 type Attr = string | number | boolean;
 export interface Span { traceId: string; spanId: string; parentSpanId?: string; kind: "run" | "stage" | "session" | "model_call" | "tool" | "check" | "act"; name: string; startUnixNano: string; endUnixNano: string; /** null: nobody knows yet how it went (a run that has not ended, an outside act with no answer) */ ok: boolean | null; attributes: Record<string, Attr> }
@@ -11,7 +12,7 @@ export interface Span { traceId: string; spanId: string; parentSpanId?: string; 
 /** The only attribute names that leave this machine. */
 export const ALLOWED_ATTRIBUTES: ReadonlySet<string> = new Set([
   "loki.run", "loki.stage", "loki.session", "loki.agent", "loki.role", "loki.provider", "loki.model", "loki.exit", "loki.label", "loki.tool", "loki.check", "loki.usd", "loki.input_tokens", "loki.output_tokens",
-  "loki.goal", "loki.work", "loki.try", "loki.phase", "loki.act", "loki.outcome", "loki.cache_read_tokens", "loki.cache_write_tokens",
+  "loki.goal", "loki.work", "loki.try", "loki.phase", "loki.act", "loki.outcome", "loki.cache_read_tokens", "loki.cache_write_tokens", "loki.environment", "loki.rehearsal",
 ]);
 
 const nano = (ms: number): string => (BigInt(Math.round(ms)) * 1000000n).toString();
@@ -124,4 +125,27 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
   for (const [sid, s] of sessions) spans.push({ traceId, spanId: s.id, parentSpanId: runSpan, kind: "session", name: "loki.session", startUnixNano: nano(s.startMs), endUnixNano: nano(lastMs), ok: true, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.stage": s.stage ?? undefined }) });
   for (const [, a] of acts) spans.push({ traceId, spanId: a.id, parentSpanId: parentOf(a.stage), kind: "act", name: "loki.act", startUnixNano: nano(a.startMs), endUnixNano: nano(lastMs), ok: null, attributes: clean({ "loki.run": runId, "loki.stage": a.stage ?? undefined, "loki.act": a.act, "loki.outcome": "unknown" }) }); // an intent with no result: not known to have happened
   return spans;
+}
+
+/** What each kind of ship line is called as an act. A line of another kind is no act on what people use, so it is no span. */
+const SHIP_ACT: Partial<Record<ReadLine["kind"], string>> = { deploy: "deploy", rollback: "deploy.take_back", accept: "deploy.accept", yes: "deploy.yes", approval: "deploy.approve", database: "deploy.database", incident: "deploy.incident", program: "deploy.program" };
+/** The acts of a repository's ship record (ship/ledger.ts) as spans: a deploy, a yes, a take-back, a change across repositories. Each stands in the trace its line
+ *  names, under the run or the goal it belongs to. A line from before lines named their work, one nobody can check, and a move with no end are left out. The person's
+ *  name, the target, the reason and the address stay in the record: none of them is an attribute. */
+export function spansOfShip(lines: readonly ReadLine[]): (Span & { run: string | null })[] {
+  const began = new Map<string, string>();
+  for (const l of lines) if (l.trusted && !began.has(l.id)) began.set(l.id, l.at); // a move is written when it starts and again when it ends
+  const out = new Map<string, Span & { run: string | null }>();
+  for (const l of lines) {
+    const act = SHIP_ACT[l.kind], ids = l.data["ids"] as { goal?: string | null; work?: string | null; run?: string | null } | undefined;
+    if (!l.trusted || !act || !ids || l.data["end"] === "started") continue;
+    const traceId = traceOfAct(l.data["trace_id"], l.id), whole = l.kind === "program", back = l.data["reverse"] === true;
+    const ended = whole ? (l.data["ok"] === true ? "done" : "failed") : typeof l.data["end"] === "string" ? l.data["end"] : "done";
+    // held waits for a person, so how it went is not known yet; a build that went back again did not go through
+    const ok = l.kind === "rollback" ? ended === "rolled back" : ended === "held" ? null : ended === "done" || ended === "accepted";
+    const parent = ids.run && !whole ? spanIdOf(traceId, "run", ids.run) : ids.goal ? spanIdOf(traceId, "goal", ids.goal) : null;
+    out.set(l.id, { traceId, spanId: spanIdOf(traceId, "act", l.id), ...(parent ? { parentSpanId: parent } : {}), kind: "act", name: "loki.act", startUnixNano: nano(msOf(began.get(l.id) ?? l.at)), endUnixNano: nano(msOf(l.at)), ok, run: ids.run ?? null,
+      attributes: clean({ "loki.act": whole && back ? "deploy.program.take_back" : act, "loki.outcome": ended, "loki.environment": l.environment ?? undefined, "loki.goal": str(ids.goal), "loki.work": str(ids.work), "loki.run": str(ids.run), "loki.rehearsal": l.data["rehearsal"] === true ? true : undefined }) });
+  }
+  return [...out.values()];
 }

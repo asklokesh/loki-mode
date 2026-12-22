@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { PROJECT_LINKS } from "../ship/adapters/index.ts";
 import { productionPolicy } from "../ship/targets.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { sealedTests } from "./capture.ts";
@@ -45,9 +46,6 @@ export interface CutoverInput {
   deploy?: Deployer;
 }
 export type CutoverResult = { ok: true; deployRecord: string | null } | { ok: false; reasons: string[] };
-
-/** Where a deploy program keeps which project a folder belongs to. Git ignores them, so a throwaway checkout needs a copy. */
-const PROJECT_LINKS = [".vercel", ".netlify"];
 
 /** Exits of the deploy step that mean the target was deployed and is not right: unhealthy, unhealthy after its own rollback, no domain or TLS. */
 const DEPLOYED_NOT_RIGHT = new Set([4, 5, 6]);
