@@ -3,7 +3,7 @@
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
 import { eq } from "drizzle-orm";
 import type { Context } from "hono";
-import { csvOf, figure, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
+import { costPerKeptText, csvOf, figure, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import type { View } from "../../db/company.ts";
@@ -113,7 +113,7 @@ function page(db: Db, a: Asked) {
   const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
-    period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per,
+    period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
     activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
     weeks: weeks(f, s, 13),
     causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),

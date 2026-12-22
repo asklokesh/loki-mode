@@ -2,7 +2,7 @@
 // figures from this checkout's own runs (measures/local.ts) and says which numbers need the Hub. It adds nothing up itself: every line is a Figure's text
 // and note, made by measures/compute.ts from the one table in measures/defs.ts.
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
-import { csvOf, figure, rowsOf } from "../measures/compute.ts";
+import { costPerKeptText, csvOf, figure, rowsOf } from "../measures/compute.ts";
 import { SIX } from "../measures/defs.ts";
 import { localFacts } from "../measures/local.ts";
 import { lastDays, type Figure, type MeasureId, type Period, type Scope } from "../measures/types.ts";
@@ -11,9 +11,9 @@ const DAY = 86_400_000;
 const HELP = [
   "Usage: loki metrics [--from <day>] [--to <day>] [--days <n>] [--repo <owner/name>] [--json] [--csv]",
   "",
-  "The six numbers of Montrics: delivered, still standing, waiting on people, not delivered, time to delivered and spent, with the cost per delivered piece.",
-  "Times are UTC. With a Hub set (LOKI_CONTROL_URL) they are the Hub's; with none they are counted from this checkout's own runs, and",
-  "pull requests, teams and goals, which only the Hub reads, are said to need it.",
+  "The six numbers of Montrics: delivered, merged as delivered and still standing, waiting on people, not delivered, time to delivered and spent.",
+  "Times are UTC. With a Hub set (LOKI_CONTROL_URL) they are the Hub's; with none they are counted from this checkout's own runs and",
+  "what its repository record last read of their pull requests; what only the Hub can answer is said to need it.",
   "  --days <n>      The last n days, today included (default 30)",
   "  --from, --to    First and last day, as YYYY-MM-DD (the last day is included)",
   "  --repo          Only this repository",
@@ -22,7 +22,9 @@ const HELP = [
   "",
   "loki metrics prometheus prints the Hub's Prometheus text (GET /v1/metrics).",
 ].join("\n");
-const NEEDS_HUB: ReadonlySet<MeasureId> = new Set(["delivered", "standing_known", "time_to_delivered"]);
+const NEEDS_HUB: readonly MeasureId[] = ["delivered", "kept", "time_to_delivered"];
+/** What the repository record can answer once it has read the outcome of a pull request. */
+const FROM_RECORD: ReadonlySet<MeasureId> = new Set(["delivered", "kept"]);
 const isDay = (v: string | undefined): v is string => v !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(`${v}T00:00:00Z`));
 
 interface Opts { period: Period; scope: Scope; json: boolean; csv: boolean }
@@ -72,12 +74,13 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
       const r = await fetchImpl(`${base}/v1/montrics${o.csv ? ".csv" : ""}?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
       if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}${connectAgain(env, url, r.status)}`); return 1; }
       if (o.csv) { process.stdout.write(await r.text()); return 0; }
-      const page = (await r.json()) as { say: string; six: Figure[]; cost_per_delivered: string };
+      const page = (await r.json()) as { say: string; six: Figure[]; cost_per_delivered: string; cost_per_kept?: string };
       if (o.json) { out(JSON.stringify(page, null, 2)); return 0; }
       out(page.say);
       out("");
       lines(page.six).forEach(out);
       out(`Cost per delivered piece: ${page.cost_per_delivered}`);
+      if (page.cost_per_kept) out(`Cost per such change: ${page.cost_per_kept}`); // an older Hub sends none
       out("");
       out(`The page, with every number's rows: ${base}/#montrics (times are UTC)`);
       return 0;
@@ -85,18 +88,23 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
   }
   const facts = localFacts(repoDir, now), address = (id: MeasureId): string => id;
   const six = SIX.map((id) => figure(id, facts, o.scope, o.period, address));
-  // no pull request is read here, so work that opened one waits for a look exactly as on a Hub that has not read it yet: said, because it may be merged already
-  const unread = rowsOf("waiting", facts, { ...o.scope, wait: "review" }, o.period).length, wait = six.find((g) => g.id === "waiting");
-  if (wait && unread) wait.note += `; ${unread} of them opened a pull request, which only the Hub reads, so it may be merged already`;
-  const say = "Counted from this checkout's own runs. Pull requests, the work queue, what a person marked as seen, teams and goals are read by the Hub, so what was delivered and what stood needs it.";
-  if (o.csv) { process.stdout.write(csvOf(six.filter((g) => !NEEDS_HUB.has(g.id)), o.period)); return 0; }
-  if (o.json) { out(JSON.stringify({ say, six: six.filter((g) => !NEEDS_HUB.has(g.id)), needs_hub: [...NEEDS_HUB] }, null, 2)); return 0; }
+  // a pull request with no stored outcome still waits for a look, and may be merged already: said
+  const open = new Set(rowsOf("waiting", facts, { ...o.scope, wait: "review" }, o.period).map((r) => r.piece_id)), wait = six.find((g) => g.id === "waiting");
+  const unread = facts.pieces.filter((x) => open.has(x.id) && x.pr?.state === null).length;
+  if (wait && unread) wait.note += `; ${unread} of them opened a pull request whose outcome was not read here, so it may be merged already`;
+  // with pull requests and not one outcome read, the record cannot say what was merged
+  const answers = facts.read_at.prs !== null || !facts.pieces.some((x) => x.pr !== null);
+  const needs = new Set(NEEDS_HUB.filter((id) => !(answers && FROM_RECORD.has(id)))), shown = six.filter((g) => !needs.has(g.id)), perKept = needs.has("kept") ? null : costPerKeptText(facts, o.scope, o.period);
+  const say = "Counted from this checkout's own runs and what its repository record last read of their pull requests. The work queue, what a person marked as seen, teams and goals are read by the Hub.";
+  if (o.csv) { process.stdout.write(csvOf(shown, o.period)); return 0; }
+  if (o.json) { out(JSON.stringify({ say, six: shown, ...(perKept === null ? {} : { cost_per_kept: perKept }), needs_hub: [...needs] }, null, 2)); return 0; }
   out(say);
   out("");
   for (const g of six) {
-    if (NEEDS_HUB.has(g.id)) out(`${g.name}: needs the Hub`);
+    if (needs.has(g.id)) out(`${g.name}: needs the Hub`);
     else lines([g]).forEach(out);
   }
+  if (perKept !== null) out(`Cost per such change: ${perKept}`);
   out("");
   out("Set LOKI_CONTROL_URL or run loki control serve to see all six. Times are UTC.");
   return 0;

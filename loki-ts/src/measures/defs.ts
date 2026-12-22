@@ -1,7 +1,7 @@
 // The one place every number of Montrics is defined: its name, its plain sentence, the event it is counted from, its count rule and what it does not measure.
 // A figure, a list of rows, the page, the CSV and `loki metrics` all read this table, so no two of them can count differently. rows() takes facts already
 // narrowed to the scope (compute.ts scoped); the count of a figure is always the length of its rows.
-import { STAY_DAYS } from "../metrics/scorecard.ts";
+import { isSettled, keptAsDelivered, STAY_DAYS, takenBack, type Settled } from "./kept.ts";
 import type { Deploy, Facts, Measure, MeasureId, Period, Piece, Row, Scope, Try } from "./types.ts";
 
 export { STAY_DAYS };
@@ -53,6 +53,18 @@ function deployRow(d: Deploy, f: Facts): Row {
 const deliveredRows = (f: Facts, p: Period): Row[] =>
   f.pieces.filter((x) => mergedIn(x, p)).map((x) => workRow(x, x.distrusted ? "delivered, marked as not trusted" : "delivered", x.pr!.merged_at, whenAsked(x) !== null ? Date.parse(x.pr!.merged_at!) - Date.parse(whenAsked(x)!) : null))
     .sort((a, b) => (a.at ?? "").localeCompare(b.at ?? "") || a.id.localeCompare(b.id));
+/** What the one rule (kept.ts) reads of a piece's pull request. */
+const settledPiece = (x: Piece): Settled | null => (x.pr ? { state: x.pr.state, stayed: x.pr.reverted === true ? false : x.pr.stayed, edited: x.pr.edited } : null);
+const KEPT_RESULT = "merged as delivered, still standing";
+const settledResult = (s: Settled): string => (s.state === "closed" ? "closed without a merge" : takenBack(s) ? "taken back" : keptAsDelivered(s) ? KEPT_RESULT : s.edited ? "merged after a person's edit" : "merged, not compared with what Loki delivered");
+/** A merged one counts on its merge day, a closed one on the day its newest try ended. */
+const settledRows = (f: Facts, p: Period): Row[] =>
+  f.pieces.flatMap((x) => {
+    const s = settledPiece(x);
+    if (!s || !isSettled(s)) return [];
+    const when = s.state === "merged" ? x.pr!.merged_at : newestTry(x)?.ended_at ?? null;
+    return inPeriod(when, p) ? [workRow(x, settledResult(s), when)] : [];
+  }).sort(byAtDesc);
 const byId = new WeakMap<readonly Piece[], Map<string, Piece>>();
 /** The piece with this id, through an index made once per list. */
 export function pieceAt(f: Facts, id: string | null): Piece | undefined {
@@ -86,6 +98,12 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
   delivered: def({ id: "delivered", name: "Delivered", say: "Pieces of work whose pull request was merged in the period. A piece is one issue or task with every try at it, counted once, on the day it was merged.",
     event: "pull request merged", rule: "Pieces whose pull request is merged, by the day it was merged. A pull request that could not be read is counted under pr_not_read, never here.", unmeasured: "Pull requests that could not be read are not counted as delivered or as not delivered.",
     rows: (f, _s, p) => deliveredRows(f, p) }),
+  settled: def({ id: "settled", name: "Settled", say: `Changes whose end is known: closed without a merge, or merged and either taken back or still there after ${D} days.`,
+    event: "pull request outcome read", rule: `Pieces whose pull request is closed, or merged and taken back, or merged ${D} or more days ago and read since with no revert. A merged one counts on its merge day, a closed one on the day its newest try ended.`, unmeasured: "Open pull requests, merges too early to say and pull requests not read.",
+    rows: (f, _s, p) => settledRows(f, p) }),
+  kept: def({ id: "kept", name: "Merged as delivered and still standing", say: `Of the settled changes, the ones merged as Loki delivered them, with no commit of a person after it but a merge of the base, and not taken back ${D} days later.`,
+    event: "pull request outcome read", rule: "Rows of settled that were merged, not edited by a person and still standing.", unmeasured: "A merge that was not compared with what Loki delivered is settled and not counted here.",
+    rows: (f, _s, p) => settledRows(f, p).filter((r) => r.result === KEPT_RESULT) }),
   standing_known: def({ id: "standing_known", name: "Still standing", say: `Delivered pieces merged ${D} or more days ago whose outcome could be read. The number shown is how many of them are still standing.`,
     event: "pull request outcome read", rule: `Delivered pieces whose pull request was merged ${D} or more days ago and whose outcome was read (stayed or reverted known).`, unmeasured: "Pieces merged less than the stay period ago, and repositories whose pull requests could not be read.",
     rows: (f, _s, p) => deliveredRows(f, p).filter((r) => stayedKnown(r, f)) }),
@@ -131,4 +149,4 @@ function byAtDesc(a: Row, b: Row): number { return (b.at ?? "").localeCompare(a.
 function bySpend(a: Row, b: Row): number { return (b.usd ?? 0) - (a.usd ?? 0) || (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }
 
 /** The six numbers the page leads with, in its order. */
-export const SIX: readonly MeasureId[] = ["delivered", "standing_known", "waiting", "not_delivered", "time_to_delivered", "spent"];
+export const SIX: readonly MeasureId[] = ["delivered", "kept", "waiting", "not_delivered", "time_to_delivered", "spent"];
