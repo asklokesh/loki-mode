@@ -46,7 +46,7 @@ export function MontricsRows({ address, onClose }: { address: string; onClose: (
       {error ? <ErrorNote what={error} /> : null}
       {!page && !error ? <Loading what="Reading the rows" rows={3} /> : null}
       {page && rows.length === 0 ? <p className="lk-f2">This number counts nothing here.</p> : null}
-      {page && rows.length > 0 ? <DataTable label="The rows behind the number" flush columns={cols} rows={rows} rowId={key} openId={open} onOpen={(r) => setOpen(key(r) === open ? null : key(r))} /> : null}
+      {page && rows.length > 0 ? <DataTable label="The rows behind the number" flush wrap columns={cols} rows={rows} rowId={key} openId={open} onOpen={(r) => setOpen(key(r) === open ? null : key(r))} /> : null}
       {shown ? (
         <section className="lk-sect" data-testid="montrics-row-open">
           <h2>{shown.title}</h2>

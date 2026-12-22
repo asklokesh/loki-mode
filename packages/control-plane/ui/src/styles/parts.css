@@ -223,7 +223,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-table tr.lk-grouphead button{display:flex;align-items:center;gap:var(--s-2);font-weight:var(--w-head);height:32px}
 .lk-table.lk-flush th:first-child,.lk-table.lk-flush td:first-child{padding-left:0}
 .lk-table.lk-flush th:last-child,.lk-table.lk-flush td:last-child{padding-right:0}
-.lk-table.lk-flush th{background:var(--bg);border-top:0;position:static}
+.lk-table.lk-flush th{background:var(--bg);border-top:0;position:static;white-space:normal;vertical-align:bottom;padding-block:var(--s-2)}
 .lk-table.lk-flush tbody tr:hover{background:none}
 .lk-table.lk-wrap td{white-space:normal;padding-top:var(--s-2);padding-bottom:var(--s-2)}
 .lk-bulk{background:var(--bg-selected);padding-left:var(--s-5)}
@@ -265,7 +265,7 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-pair.lk-inline{display:inline-block;font-size:var(--t-lg);line-height:var(--l-lg);padding:0 var(--s-2);letter-spacing:.1em}
 .lk-sect,.lk-part{grid-template-columns:minmax(0,1fr)}
 /* a section drawn inside a step that already says its name: no second heading, no second line */
-.lk-sect>.lk-sect{border:0;padding:0}
+.lk-sect>.lk-sect{border:0;padding:0} .lk-sect>.lk-each{padding:var(--s-2) 0;gap:var(--s-1)}
 .lk-read.lk-sect{border:0}
 .lk-sect>.lk-sect>h2{display:none}
 .lk-door-act{display:flex;gap:var(--s-2);flex-wrap:wrap}
@@ -327,7 +327,7 @@ div.lk-spacer{height:var(--h)}
 .lk-tiles>:first-child{border-left:0} .lk-tiles>:nth-child(5){border-left:0;border-top:1px solid var(--line)}
 .lk-tiles a:hover{background:var(--bg-hover);text-decoration:none}
 .lk-tiles b{font-size:var(--t-2xl);line-height:var(--l-2xl);font-weight:var(--w-head);font-variant-numeric:tabular-nums}
-.lk-tiles .lk-few{font-size:var(--t-lg);line-height:var(--l-2xl);font-weight:var(--w-head);color:var(--fg-2)}
+.lk-tiles .lk-few{font-size:var(--t-lg);line-height:var(--l-lg);font-weight:var(--w-head);color:var(--fg-2)}
 .lk-tiles.lk-flat{border-top:0}
 .lk-chart{height:248px;position:relative;margin-top:var(--s-4)}
 .lk-chart svg{display:block;width:100%;height:100%;overflow:visible}
@@ -335,7 +335,7 @@ div.lk-spacer{height:var(--h)}
 .lk-chart .lk-bar1{fill:var(--ac)} .lk-chart .lk-bar2{fill:var(--fg-3)} .lk-chart .lk-grid{stroke:var(--line)} .lk-chart .lk-hit{fill:transparent}
 .lk-chart g:hover .lk-hit,.lk-chart g:focus-visible .lk-hit{fill:var(--bg-hover)}
 .lk-chart g:focus-visible{outline:none}
-.lk-chart .lk-part{fill:var(--bg-selected);stroke:var(--ac)}
+rect.lk-part{fill:var(--bg-selected);stroke:var(--ac)}
 .lk-hatch{fill:var(--fg-3)}
 .lk-hatchbg{fill:var(--bg)}
 .lk-chart.lk-small{height:120px}

@@ -200,10 +200,15 @@ function mountLearning(ctx: RouteCtx): void {
   };
   const kindOf = (body: Record<string, unknown>): string => (typeof body["kind"] === "string" ? body["kind"].slice(0, 100) : "");
 
-  ctx.app.post("/v1/learning/lessons/:id/try", (c) => act(c, "learning.lesson.try", () => c.req.param("id"), (dir, id, by) => learningIo.decide(dir, id, "try", by)));
-  ctx.app.post("/v1/learning/lessons/:id/take-back", (c) => act(c, "learning.lesson.take_back", () => c.req.param("id"), (dir, id, by) => learningIo.decide(dir, id, "take_back", by)));
+  /** The page shows the note's words, never its id: the sentence says "The note". */
+  const byName = async (id: string, done: Promise<Said>): Promise<Said> => {
+    const got = await done;
+    return { ...got, say: got.say.replaceAll(id, "The note") };
+  };
+  ctx.app.post("/v1/learning/lessons/:id/try", (c) => act(c, "learning.lesson.try", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "try", by))));
+  ctx.app.post("/v1/learning/lessons/:id/take-back", (c) => act(c, "learning.lesson.take_back", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "take_back", by))));
   ctx.app.post("/v1/learning/alone/allow", (c) => act(c, "learning.alone.allow", kindOf, (dir, kind, by) => learningIo.allowAlone(dir, kind, by)));
-  ctx.app.post("/v1/learning/alone/take-back", (c) => act(c, "learning.alone.take_back", kindOf, (dir, kind, by) => learningIo.takeBackAlone(dir, kind, { by, why: "taken back by a person in the Hub" })));
+  ctx.app.post("/v1/learning/alone/take-back", (c) => act(c, "learning.alone.take_back", kindOf, (dir, kind, by) => learningIo.takeBackAlone(dir, kind, { by, why: "in the Hub" })));
 }
 
 export function mount(ctx: RouteCtx): void {

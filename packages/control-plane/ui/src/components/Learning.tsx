@@ -19,7 +19,7 @@ const counts = (label: string, t: Tally): string => `${label}: ${t.n} runs, the 
 
 function NoteRow({ c, act, busy, onAct }: { c: CandidateView; act: boolean; busy: boolean; onAct: (a: LearningAct, id: string) => void }) {
   return (
-    <div data-testid="learned-note">
+    <div className="lk-sect lk-each" data-testid="learned-note">
       <p>&ldquo;{c.text}&rdquo;</p>
       <p className="lk-f2 lk-sm">{c.state_say} · {c.kind_say}</p>
       <p className="lk-f2 lk-sm">{c.evidence}</p>
@@ -27,14 +27,14 @@ function NoteRow({ c, act, busy, onAct }: { c: CandidateView; act: boolean; busy
         {c.can.includes("try") ? <Button small busy={busy} onClick={() => onAct("try", c.id)}>Try it</Button> : null}
         {c.can.includes("take_back") ? <Button small busy={busy} onClick={() => onAct("take_back", c.id)}>Take it back</Button> : null}
       </p> : null}
-      <details><summary>Details</summary><p className="lk-f3 lk-xs">{counts("Watched", c.observe)}</p><p className="lk-f3 lk-xs">{counts("Tried", c.trial)}</p>{c.why ? <p className="lk-f3 lk-xs">{c.why}</p> : null}</details>
+      <details><summary>Details</summary><p className="lk-f3 lk-xs">{counts("Watched", c.observe)}</p>{c.trial.n ? <p className="lk-f3 lk-xs">{counts("Tried", c.trial)}</p> : null}{c.why ? <p className="lk-f3 lk-xs">{c.why}</p> : null}</details>
     </div>
   );
 }
 
 function KindRow({ k, log, act, busy, onAct }: { k: AloneKind; log: AloneLine[]; act: boolean; busy: boolean; onAct: (a: LearningAct, id: string) => void }) {
   return (
-    <div data-testid="alone-kind">
+    <div className="lk-sect lk-each" data-testid="alone-kind">
       <p className="lk-name">{k.category}</p>
       <p>{k.say}</p>
       {k.taken_back && link(k.taken_back.pr_url) ? <p className="lk-f2 lk-sm">It was taken back because of {link(k.taken_back.pr_url)}.</p> : null}

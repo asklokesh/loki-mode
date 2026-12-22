@@ -6,10 +6,11 @@ import { cardParts, hubParts, type CardParts } from "../../../../loki-ts/src/met
 import { outcomesOn, refreshOutcomes, type OutcomeChange } from "../../../../loki-ts/src/util/receipt_record.ts";
 import { repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import type { Db } from "../db/migrate.ts";
-import { localRepos, runs, scorecards } from "../db/schema.ts";
+import { runs, scorecards } from "../db/schema.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
 import { forgetFacts } from "./montrics_facts.ts";
+import { listedRepos } from "./repos.ts";
 import { storeParts } from "./routes/company.ts";
 
 export const FOLLOW_EVERY_MS = 6 * 3_600_000;
@@ -53,7 +54,7 @@ export async function followLocal(db: Db, o: { now?: number; refresh?: typeof re
     said.add(name);
     process.stderr.write(`loki-control: pull requests of ${name} not read: ${why}\n`);
   };
-  for (const r of db.select().from(localRepos).all()) {
+  for (const r of listedRepos(db, env)) { // the repositories the Hub lists: a temporary or test folder is never followed
     if (now - (last.get(r.sourceId) ?? -Infinity) < FOLLOW_EVERY_MS) continue;
     last.set(r.sourceId, now);
     try {

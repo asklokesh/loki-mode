@@ -82,17 +82,18 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
     const allowed = allowedNow(named, lines, category);
     const never = NEVER_ALONE.includes(category);
     const back = last?.data["act"] === "take_back" ? { at: last.at, why: String(last.data["why"]), pr_url: textOr(last.data["pr_url"]), by: last.by } : null;
+    const counts = record.say.slice(category.length + 2); // the sentence names the kind already
     const say = never
       ? `${category} always needs a reviewer. ${NEVER_SAY}`
       : allowed
         ? record.meets
-          ? `${category} may merge without a reviewer, allowed by ${last!.by} on ${last!.at.slice(0, 10)}. ${record.say}`
-          : `${category} needs a reviewer: allowed by ${last!.by}, but the record is under the bar now. ${record.say}`
+          ? `${category} may merge without a reviewer, allowed by ${last!.by} on ${last!.at.slice(0, 10)}. ${counts}`
+          : `${category} needs a reviewer: allowed by ${last!.by}, but the record is under the bar now. ${counts}`
         : back
-          ? `${category} needs a reviewer: taken back on ${back.at.slice(0, 10)} (${back.why}). ${record.say}`
+          ? `${category} needs a reviewer: taken back on ${back.at.slice(0, 10)} (${back.why}). ${counts}`
           : named.includes(category)
-            ? `${category} needs a reviewer: the policy file names it, but no person allowed it here. ${record.say}`
-            : `${category} needs a reviewer. ${record.say}`;
+            ? `${category} needs a reviewer: the policy file names it, but no person allowed it here. ${counts}`
+            : `${category} needs a reviewer. ${counts}`;
     return { category, allowed, by: allowed ? last!.by : null, at: allowed ? last!.at : null, taken_back: back, record, can: allowed ? ["take_back"] : !never && record.meets ? ["allow"] : [], say };
   });
   const on = kinds.filter((k) => k.allowed && k.record.meets).map((k) => k.category);

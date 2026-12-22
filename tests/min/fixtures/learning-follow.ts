@@ -7,6 +7,7 @@ import { join } from "node:path";
 const [ROOT, T] = process.argv.slice(2) as [string, string];
 delete process.env["LOKI_OUTCOMES"];
 process.env["LOKI_RECORD_LOOKUP"] = "0";
+process.env["LOKI_CONTROL_ALLOW_TMP"] = "1"; // the repositories here are made in a temporary folder
 
 // takeBackOnBad is replaced by a stub that writes down what reached it (F6)
 const took: string[] = [];
@@ -74,6 +75,14 @@ await leg("F1 two local repositories are each read once, and not again inside 6 
   eq(read.length, 2, "inside 6 hours");
   await followLocal(h.db, { ...o, now: NOW + FOLLOW_EVERY_MS });
   eq(read.length, 4, "after 6 hours");
+  h.close();
+});
+await leg("F8 a temporary folder, which the Hub does not list, is not read", async () => { // plant: read every row of local_repos
+  const h = hub([checkout("temporary").dir]);
+  const { LOKI_CONTROL_ALLOW_TMP: _, ...env } = process.env;
+  let calls = 0;
+  await followLocal(h.db, { env, refresh: async () => (calls++, { read: 0, changed: [] }), parts: async () => (calls++, null) });
+  eq(calls, 0, "calls");
   h.close();
 });
 await leg("F2 LOKI_OUTCOMES=off reads nothing", async () => {

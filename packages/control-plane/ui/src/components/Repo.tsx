@@ -98,7 +98,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
       <Tabs label="Repository" current={tab} tabs={REPO_TABS.map(([k, label]) => ({ id: k, label, href: href.repo(name, k) }))} />
       {tab === "issues" ? issues ?? null
         : tab === "checks" ? <>{name ? <VerifySetup key={name} repo={name} /> : null}{checks ?? null}</>
-        : tab === "knowledge" ? <>{knowledgeCard(d)}{knowledge ?? null}</>
+        : tab === "knowledge" ? <><div className="lk-pad lk-nobot">{knowledgeCard(d)}</div>{knowledge ?? null}</>
         : tab === "moves" ? moves ?? null
         : tab === "holes" ? <Holes repo={name} />
         : (

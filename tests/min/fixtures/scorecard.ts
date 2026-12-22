@@ -208,7 +208,7 @@ await leg("SC11 the merge policy shows each kind's record, and a kind the policy
   mkdirSync(join(dir, ".loki"), { recursive: true });
   writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { merge_without_review: ["docs"] } }));
   const r = cli("merge", "policy");
-  yes(r.status === 0 && /docs needs a reviewer: the policy file names it, but no person allowed it here\. docs: \d+ of the 10 settled/.test(r.stdout) && /schema always needs a reviewer/.test(r.stdout), r.stdout + r.stderr);
+  yes(r.status === 0 && /docs needs a reviewer: the policy file names it, but no person allowed it here\. \d+ of the 10 settled/.test(r.stdout) && /schema always needs a reviewer/.test(r.stdout), r.stdout + r.stderr);
   yes(!cli("report", "scorecard", "--no-refresh").stdout.includes("allowed to merge without a reviewer"), "the scorecard says allowed only after a person's allow"); // plant: read the policy file alone
 });
 

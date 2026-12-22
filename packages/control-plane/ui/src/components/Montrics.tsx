@@ -93,7 +93,7 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
       <h2>Where does it go well, and where not?</h2>
       <Tabs label="Split by" tabs={tabs} current={by} inPage />
       <p className="lk-f2 lk-sm">Most not delivered and waiting first.{by === "model" ? " Models did different work, so this is not a ranking of models." : ""}</p>
-      <DataTable label="Split of the numbers" flush columns={cols} rows={rows} rowId={(r) => r.key} loading={!got && !err} error={err ?? undefined}
+      <DataTable label="Split of the numbers" flush wrap columns={cols} rows={rows} rowId={(r) => r.key} loading={!got && !err} error={err ?? undefined}
         empty={<Empty title="Nothing to split in this period." />} />
       {got && got.rows.length > TOP ? <p><Button small onClick={() => setAll(!all)}>{all ? `Show the top ${TOP}` : `Show all ${got.rows.length}`}</Button></p> : null}
       {got?.note ? <p className="lk-f3 lk-sm">{got.note}</p> : null}

@@ -386,7 +386,7 @@ function evidenceOf(c: Candidate, env: NodeJS.ProcessEnv): string {
   if (c.kind !== "lesson") out.push(c.observe.n === 0 ? "No later run counted yet." : `Later runs counted: ${c.observe.n}; the same problem ${countWords(c.observe)}.`);
   else if (c.state === "observe") out.push(c.observe.n === 0 ? `No later run has matched it yet; it needs ${improveMinObserve(env)} before it can be tried.` : `Later runs it would have applied to: ${c.observe.n} of the ${improveMinObserve(env)} it needs; the mistake ${countWords(c.observe)}.`);
   else {
-    out.push(`Before the note, the mistake ${countWords(c.observe)} runs (${c.observe.verified} VERIFIED). With the note, it ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED).`);
+    out.push(`Before the note, the mistake ${countWords(c.observe)} runs (${c.observe.verified} VERIFIED). ${c.trial.n === 0 ? "The note has not been in a run yet." : `With the note, it ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED).`}`);
     if (c.trial.n > 0) out.push(`${restsOn(c.trial, c.observe).say}.`);
     if (c.state === "trial") out.push(`It needs ${improveMinTrial(env)} runs with the note before Loki decides.`);
     if (c.state === "kept") out.push("Kept: it did not get worse. Loki keeps checking it on the newest runs and takes it back if that changes.");
