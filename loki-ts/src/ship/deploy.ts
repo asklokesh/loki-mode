@@ -359,7 +359,16 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
       rc = 4;
     }
   } else {
-    const r = await io.stream(deployArgv);
+    let r: { rc: number; text: string };
+    const actx = (await import("../engine10/acts.ts")).actCtxOf(dir, env);
+    if (!actx) r = await io.stream(deployArgv);
+    else { // with a run: intent before, result after, and a deploy with an open intent is never sent again by itself
+      let got: { rc: number; text: string } | null = null;
+      const res = await (await import("../engine10/acts.ts")).deployAct(actx, { step: "deploy", target, release: anchor, live: () => null,
+        send: async () => { got = await io.stream(deployArgv); if (got.rc !== 0) throw new Error(`the deploy command exited ${got.rc}`); } });
+      if (!got && res.outcome !== "done") err(`${YELLOW}The deploy to ${target} was not sent again: an earlier try of it has no result. ${res.outcome === "unknown" ? res.why : ""}${NC}`);
+      r = got ?? { rc: 1, text: "" };
+    }
     rc = r.rc;
     if (rc === 0) {
       deployedUrl = lastUrl(r.text);

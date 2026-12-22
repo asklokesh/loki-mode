@@ -2,13 +2,14 @@
 // Five steps per act: the intent row is on disk first, check on the line before the send, the send with its own time limit, a look at the real system,
 // then the result row. Rows are appended to <runDir>/actions.jsonl, one write each, flushed before the send and after the result.
 // An act whose send failed and whose look cannot tell is returned as unknown and is never sent again by this module.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { maskOutbound } from "../util/redact.ts";
+import { fullFlush } from "../util/full_flush.ts";
 
 export type ActKind = "read" | "repeat_safe" | "takes_key" | "can_undo" | "cannot_undo";
-export const ACTS = { "branch.push": "repeat_safe", "pr.open": "takes_key", "comment.post": "takes_key", "label.set": "repeat_safe", "status.set": "repeat_safe" } as const;
+export const ACTS = { "branch.push": "repeat_safe", "pr.open": "takes_key", "comment.post": "takes_key", "label.set": "repeat_safe", "status.set": "repeat_safe", "issue.comment": "takes_key", "pr.comment": "takes_key", "pr.reply": "takes_key", "chat.reply": "takes_key", "pr.merge": "takes_key", "deploy.run": "cannot_undo" } as const;
 export type ActOutcome = "done" | "not_done" | "unknown";
 export interface LedgerRow { v: 1; key: string; act: string; kind: ActKind; step: "intent" | "result"; run: string; target: string; at: string; outcome?: ActOutcome; detail?: Record<string, unknown> }
 
@@ -59,7 +60,7 @@ async function seen(p: { look: () => Promise<ActOutcome> | ActOutcome }): Promis
 }
 
 export async function publish<T>(p: ActPlan<T>): Promise<ActResult<T>> {
-  const kind = kindOf(p.act), key = actKey(p.run, p.step, `${p.act}|${p.intent}`), flush = p.flush ?? ((fd: number) => fsyncSync(fd));
+  const kind = kindOf(p.act), key = actKey(p.run, p.step, `${p.act}|${p.intent}`), flush = p.flush ?? ((fd: number) => { fullFlush(fd); });
   mkdirSync(p.runDir, { recursive: true });
   const file = ledgerFile(p.runDir), now = (): string => new Date().toISOString();
   const row = (step: "intent" | "result", extra: Partial<LedgerRow> = {}): LedgerRow => ({ v: 1, key, act: p.act, kind, step, run: p.run, target: p.target, at: now(), ...extra });
