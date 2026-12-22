@@ -17,6 +17,7 @@ import { addressRoot, followPr, isLokiPrBranch, type GhClient, seenFileIn, watch
 import { listRuns, recordDir, withMirrorLock } from "../util/repo_record.ts";
 import { readEvents } from "../engine10/events.ts"; import { EXIT } from "../engine10/output.ts";
 import { workRefOfRun } from "../util/work_record.ts";
+import { deliverState } from "../ship/merge_policy.ts";
 
 const USAGE = "usage: loki issues watch owner/repo [--label L] [--interval SECONDS] [--parallel K] [--limit N] [--dir DIR] [--draft] [--no-follow-up] [--once]\n";
 const SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, MARK = ".loki-watch-owned";
@@ -252,6 +253,7 @@ export async function runIssuesWatch(args: readonly string[]): Promise<number> {
   say(`watching for open issues labelled "${a.label}" every ${a.intervalS}s (checkouts under ${a.dir})`);
   say(`board: waiting https://github.com/${a.slug}/issues?q=${encodeURIComponent(`is:issue is:open label:"${a.label}"`)} | safe to merge https://github.com/${a.slug}/pulls?q=${encodeURIComponent('is:pr is:open label:"loki: safe to merge"')} | needs you https://github.com/${a.slug}/pulls?q=${encodeURIComponent('is:pr is:open label:"loki: needs you"')}`);
   const lastPrint = new Map<number, string>(), tries = new Map<number, number>(); // FOLLOW-UP: the state each pull request had when it was last answered, and how often its address failed since; in memory only, so a restart looks at each once more
+  let saidDelivers = false;
   for (let pass = 1; !ctl.stopping; pass++) {
     const co = prepareCheckout(a);
     if (!co.ok) say(`pass ${pass} skipped: ${co.error}`);
@@ -266,7 +268,10 @@ export async function runIssuesWatch(args: readonly string[]): Promise<number> {
       child = null; say(`pass ${pass} ended with exit ${code}`);
       if (trying.length) { for (const n of trying) tries[String(n)] = (tries[String(n)] ?? 0) + 1; try { writeFileSync(ledgerFile(a), JSON.stringify(tries) + "\n", { mode: 0o600 }); } catch { /* the next pass counts again */ } }
     }
-    if (a.followUp && !ctl.stopping) { // FOLLOW-UP: one `loki address --post` per open Loki pull request whose state changed, each in a fresh clone at the pull request head
+    const delivers = deliverState(join(a.dir, a.slug.replace("/", "__"))).on; // one actor per pull request
+    if (delivers && !saidDelivers) say("Loki delivers this repository, so its pull requests are answered there.");
+    saidDelivers = delivers;
+    if (a.followUp && !delivers && !ctl.stopping) { // FOLLOW-UP: one `loki address --post` per open Loki pull request whose state changed, each in a fresh clone at the pull request head
       const t = followUpTargets(a);
       if (t === null) say("follow-up skipped: gh could not list the open pull requests");
       else {
