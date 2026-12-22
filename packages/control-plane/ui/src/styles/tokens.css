@@ -1,0 +1,50 @@
+/* Loki Slate tokens: the one place a colour, size, space, corner or shadow is written. Parts and pages use these names only.
+   Dark and density only reassign the same names. The dark block also applies under prefers-color-scheme when no theme is set. */
+:root{
+  /* ground */
+  --bg:#FFFFFF; --bg-sub:#F6F7F9; --bg-raised:#FFFFFF; --bg-hover:#EDEFF2; --bg-selected:#EBECF8;
+  --line:#DCDFE4; --line-strong:#868C96;
+  /* text */
+  --fg:#14161A; --fg-2:#454B55; --fg-3:#626975;
+  /* brand */
+  --ac:#3D3A9C; --ac-hover:#2E2B7E; --on-ac:#FFFFFF;
+  /* state */
+  --ok:#17714A; --ok-bg:#E4F3EA; --warn:#8A5200; --warn-bg:#FAEFD8; --bad:#B4261E; --bad-bg:#FBE8E6;
+  /* type */
+  --font:system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI",Roboto,"Noto Sans","Liberation Sans",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  --t-xs:12px; --l-xs:16px; --t-sm:13px; --l-sm:20px; --t-md:14px; --l-md:20px;
+  --t-lg:16px; --l-lg:24px; --t-xl:20px; --l-xl:28px; --t-2xl:24px; --l-2xl:32px;
+  --w-text:400; --w-name:500; --w-head:600;
+  /* space */
+  --s-0:2px; --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-5:24px; --s-6:32px; --s-7:48px;
+  /* shape */
+  --r-1:4px; --r-2:6px; --r-3:8px;
+  --shadow:0 0 0 1px rgba(20,22,26,.06),0 8px 24px rgba(20,22,26,.14); --scrim:rgba(15,17,20,.44);
+  /* measures */
+  --side:224px; --side-min:56px; --top:48px; --head:56px; --bar:40px; --rail:320px; --panel:480px; --read:720px;
+  --row:40px; --row-2:56px; --ctl:32px; --th:32px; --icon:16px;
+  /* motion */
+  --fast:120ms; --slow:160ms; --ease:cubic-bezier(.2,0,0,1);
+}
+:root[data-theme="dark"]{
+  --bg:#0F1114; --bg-sub:#15181C; --bg-raised:#1A1E23; --bg-hover:#1F242B; --bg-selected:#23254A;
+  --line:#2A2F37; --line-strong:#6E7683;
+  --fg:#E8EAED; --fg-2:#B0B6C0; --fg-3:#8E95A1;
+  --ac:#A6A9F5; --ac-hover:#BFC1F8; --on-ac:#101126;
+  --ok:#4CC38A; --ok-bg:#12301F; --warn:#E5A63D; --warn-bg:#33260C; --bad:#F2857B; --bad-bg:#3A1A17;
+  --shadow:0 0 0 1px rgba(255,255,255,.08),0 8px 24px rgba(0,0,0,.5);
+  color-scheme:dark;
+}
+:root[data-density="compact"]{ --row:32px; --row-2:48px; --ctl:28px; --th:28px; --t-md:13px; }
+@media (max-width:619px){ :root{ --ctl:44px; --row-2:60px; } }
+:root[data-theme="light"]{ color-scheme:light; }
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0F1114; --bg-sub:#15181C; --bg-raised:#1A1E23; --bg-hover:#1F242B; --bg-selected:#23254A;
+  --line:#2A2F37; --line-strong:#6E7683;
+  --fg:#E8EAED; --fg-2:#B0B6C0; --fg-3:#8E95A1;
+  --ac:#A6A9F5; --ac-hover:#BFC1F8; --on-ac:#101126;
+  --ok:#4CC38A; --ok-bg:#12301F; --warn:#E5A63D; --warn-bg:#33260C; --bad:#F2857B; --bad-bg:#3A1A17;
+  --shadow:0 0 0 1px rgba(255,255,255,.08),0 8px 24px rgba(0,0,0,.5);
+  color-scheme:dark;
+}}

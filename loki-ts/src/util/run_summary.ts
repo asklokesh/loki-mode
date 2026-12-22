@@ -24,12 +24,13 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
+import { sumOddInput } from "./child_ledger.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { formatDuration } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts"; 
 import { fourLines, labelOf, leftAsk, quoteSafe, type RunResult as RunEndResult } from "../engine10/hold_labels.ts";
 import { controlRunLink } from "./run_outputs.ts";
-import { hubHeaders } from "./credential_env.ts";
+import { hubHeaders } from "./credential_env.ts"; import { checksSaid, type CheckSaid, withheldPath } from "./withheld.ts";
 import { clipWords, collapseNotProven } from "./term_width.ts";
 import { STANDARDS_REPORTED_ONLY, stdText } from "./knowledge.ts";
 import { understoodAssumptions } from "./intent_card.ts"; import { runPickedChoice } from "../engine10/stages/seal.ts";
@@ -146,6 +147,8 @@ export interface HandoffInput {
   riskTier?: string | null; deferred?: string[]; usd: number | null; partialUsd?: number; measuredSessions?: number; totalSessions?: number;
   /** Dollars spent in retry sessions (a subset of usd, from costBreakdown().retry_usd); null, 0 or absent prints nothing. */
   retryUsd?: number | null;
+  /** The receipt's cost.odd_input.text, printed once after the dollars when a call reported input tokens its characters cannot hold; changes no figure. */
+  oddInputText?: string | null;
   elapsedS: number | null; interventions: number | null; baseSha?: string | null;
   /** By-type counts and wall-clock waited seconds from interventions.json; absent for event-counted or unrecorded runs. */
   interventionDetail?: { by_type: Record<string, number>; waited_s: number | null } | null;
@@ -183,10 +186,11 @@ function standardsLines(st: HandoffStandards): string[] {
 }
 const W = 110, clip = (s: string, n = W): string => { const t = redactSecrets(String(s)).replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 3)}...` : t; };
 /** Spend text: measured dollars, a partial figure, or "not measured". Never $0.00 for an unknown. */
-export function spendText(i: Pick<HandoffInput, "usd" | "partialUsd" | "measuredSessions" | "totalSessions" | "retryUsd">): string {
-  if (i.usd != null) return `$${i.usd.toFixed(2)} (measured)${typeof i.retryUsd === "number" && Number.isFinite(i.retryUsd) && i.retryUsd > 0 ? ` ($${i.retryUsd.toFixed(2)} on retries)` : ""}`;
-  if (i.measuredSessions) return `partial: $${(i.partialUsd ?? 0).toFixed(2)} for ${i.measuredSessions} of ${i.totalSessions ?? i.measuredSessions} sessions, rest not measured`;
-  return "not measured";
+export function spendText(i: Pick<HandoffInput, "usd" | "partialUsd" | "measuredSessions" | "totalSessions" | "retryUsd" | "oddInputText">): string {
+  const odd = typeof i.oddInputText === "string" && i.oddInputText ? ` (${i.oddInputText})` : "";
+  if (i.usd != null) return `$${i.usd.toFixed(2)} (measured)${typeof i.retryUsd === "number" && Number.isFinite(i.retryUsd) && i.retryUsd > 0 ? ` ($${i.retryUsd.toFixed(2)} on retries)` : ""}${odd}`;
+  if (i.measuredSessions) return `partial: $${(i.partialUsd ?? 0).toFixed(2)} for ${i.measuredSessions} of ${i.totalSessions ?? i.measuredSessions} sessions, rest not measured${odd}`;
+  return `not measured${odd}`;
 }
 /** "2 (input 1, authorization 1); waited 4m00s", or "not recorded". Zero types are omitted; waited is an upper bound. */
 function interventionsText(i: Pick<HandoffInput, "interventions" | "interventionDetail">): string {
@@ -299,16 +303,25 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
     task: f.task ?? String(done("intake").task ?? "").split("\n").find((l) => l.trim()) ?? "", outcome: f.outcome, reason: f.reason, runId: f.runId, branch: typeof started.branch === "string" && !(f.stats?.files === 0 && !branchExists(f.repoDir, started.branch)) ? started.branch : null,
     prUrl: f.prUrl, draft: f.draft, checks, notProven: f.notProven, failures: failed, requirements: Array.isArray(rm?.requirements) ? rm.requirements : null,
     filesChanged: f.stats?.files ?? null, insertions: f.stats?.ins ?? null, deletions: f.stats?.del ?? null, hunks, riskTier: risk ?? null, deferred,
-    usd: f.usd, partialUsd: f.partialUsd, retryUsd: f.retryUsd, measuredSessions: f.measuredSessions, totalSessions: f.totalSessions, elapsedS: f.elapsedS, interventions: count, interventionDetail: detail, merge, baseSha: f.baseSha,
+    usd: f.usd, partialUsd: f.partialUsd, retryUsd: f.retryUsd, oddInputText: sumOddInput(join(f.repoDir, ".loki"), f.runId)?.text ?? null, measuredSessions: f.measuredSessions, totalSessions: f.totalSessions, elapsedS: f.elapsedS, interventions: count, interventionDetail: detail, merge, baseSha: f.baseSha,
     ...(standardsOf(f.events) ? { standards: standardsOf(f.events) } : {}),
     ...((a) => (a.assumptions.length || a.understand?.outcome === "failed" ? { assumed: { ...a, rerun: rerunCommand(join(f.repoDir, ".loki", "runs", f.runId)) } } : {}))(assumedOf(f.events)),
     ...(f.result ? { result: f.result } : {}),
   };
 }
-/** Atomic write of HANDOFF.md and handoff.json; returns the markdown, or null when nothing could be written. Never throws. */
+/** What the independent checks printed, as a part of the handoff only a person gets. A fence longer than any run of backticks in the text keeps it one block. */
+function checksSection(said: readonly CheckSaid[]): string {
+  const block = (t: string): string[] => { const s = redactSecrets(t), f = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1))); return [f, s, f]; };
+  return ["", "## What the independent checks printed", "Loki keeps this from the sessions that write the code, so a session cannot write code that only passes the check.",
+    ...said.flatMap((c) => ["", `- ${c.about ? clip(c.about, 300) : "Another check"}`, ...(c.ran ? ["", "It ran:", ...block(c.ran)] : []), "", "It printed:", ...block(c.printed || "nothing"), ...(c.file ? ["", `All of it: ${c.file}`] : [])]), ""].join("\n");
+}
+/** Atomic write of HANDOFF.md and handoff.json; returns the markdown, or null when nothing could be written. Never throws. Both lie in the checkout, where a build
+ *  session can read, and are in session words; when independent checks said more, the whole handoff goes to the run's store, and `loki handoff` prints that one. */
 export function writeHandoff(f: HandoffFacts): string | null {
   try {
-    const h = composeHandoff(f), dir = join(f.repoDir, ".loki", "review"), md = renderHandoff(h);
+    const h = composeHandoff(f), dir = join(f.repoDir, ".loki", "review"), runDir = join(f.repoDir, ".loki", "runs", f.runId), said = checksSaid(runDir), short = renderHandoff(h);
+    const md = said.length ? `${short}\nWhat the independent checks printed is not in this file, because a build session could read it here. To read it: loki handoff\n` : short;
+    if (said.length) writeFileSync(withheldPath(runDir, "HANDOFF.md"), `${short}${checksSection(said)}`, { mode: 0o600 });
     mkdirSync(dir, { recursive: true });
     for (const [n, body] of [["HANDOFF.md", md], ["handoff.json", `${JSON.stringify({ version: 1, ...h, spend: spendText(h), decide: decisionCommands(h) }, null, 2)}\n`]] as const) { const t = join(dir, `${n}.tmp`); writeFileSync(t, body, "utf8"); renameSync(t, join(dir, n)); }
     return md;

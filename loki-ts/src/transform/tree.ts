@@ -66,6 +66,12 @@ export function commitPaths(tree: string, paths: readonly string[], message: str
   return git(tree, ["rev-parse", "HEAD"]);
 }
 
+/** Deletes these paths from a throwaway checkout and from the history its HEAD has: one commit with no parent. git still works there. */
+export function forget(dir: string, paths: readonly string[]): void {
+  git(dir, ["rm", "-r", "-q", "-f", "--ignore-unmatch", "--", ...paths]);
+  git(dir, ["update-ref", "--no-deref", "HEAD", git(dir, [...AUTHOR, "commit-tree", git(dir, ["write-tree"]), "-m", "without the old code"])]);
+}
+
 /** Fetches one ref of a GitHub repository into an empty folder. Only the fetch holds a token, and the new folder has no settings of its own that could run code with it. */
 export function fetchRepoRef(repo: string, ref: string, dir: string): void {
   const run = (args: string[]): string => safeGit(dir, args, { stdio: ["ignore", "pipe", "pipe"], timeout: 300_000, allowToken: args[0] === "fetch" });

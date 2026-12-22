@@ -5,18 +5,18 @@
 // A sign-in is one row of sso_requests, used once and gone after ten minutes. The browser holds its name in a cookie; the provider carries only the
 // hash of it, so an answer that arrives in another browser, twice, or late is refused.
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, lt } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, lt } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
-import { dropMember, getProvider, GIVEN_ROLES, giveRole, mayTakeIn, providerOrgs, readSecret, removeProvider, setProvider, signIn, type Assertion, type Provider, type ProviderIn } from "../../db/people.ts";
-import { ssoRequests } from "../../db/schema.ts";
-import { addProjectRepos, createOrg, listOrgs, outsideItem, ownerOrg, tenantOf, TenancyError } from "../../db/tenancy.ts";
+import { dropMember, getProvider, GIVEN_ROLES, giveRole, isProvisioned, mayTakeIn, providerOrgs, readSecret, removeProvider, SESSION_MS, setProvider, signIn, type Assertion, type Provider, type ProviderIn } from "../../db/people.ts";
+import { apiTokens, memberships, orgInvites, orgs, ssoRequests, users } from "../../db/schema.ts";
+import { addProjectRepos, createOrg, createToken, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
-import { checkCaps, listCaps, setCap } from "../../db/caps.ts";
+import { checkCaps, listCaps, setCap, spent } from "../../db/caps.ts";
 import { heldTo, holdTo } from "../../db/company.ts";
 import { listEndpoints, policyFor, setCheckerCount, setEndpoint } from "../../db/endpoints.ts";
 import { actorLabel, currentActor, signedInPage } from "../auth.ts";
@@ -85,6 +85,31 @@ async function samlAnswer(p: Provider, response: string, started: Started): Prom
   return { subject: profile.nameID, email, name, groups: listOf(at[p.groupClaim]) };
 }
 
+
+// ---- an invite link, made in the Hub where the company has no sign-in (S11) ----
+// The link carries the secret; the store keeps only its sha256. One use (the update that sets used_at wins), a role at or below the inviter's own, and
+// an end the inviter chooses and sees. Taken back by the person who made it or any admin of the organisation. Every step is in the audit list.
+const RANK: Record<string, number> = { viewer: 1, member: 2, operator: 3, admin: 4, owner: 5 };
+const DEFAULT_INVITE_HOURS = 72, MAX_INVITE_HOURS = 720;
+const sha = (v: string): string => createHash("sha256").update(v).digest("hex");
+const INVITE = /^([0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/;
+type Invite = typeof orgInvites.$inferSelect;
+const inviteState = (r: Invite, now: number): "open" | "used" | "taken back" | "ended" => r.usedAt ? "used" : r.revokedAt ? "taken back" : Date.parse(r.expiresAt) <= now ? "ended" : "open";
+/** The invite a link names when its secret is right, else null. The comparison is constant time. */
+function inviteOf(db: Db, token: string): Invite | null {
+  const m = INVITE.exec(token);
+  const row = m ? db.select().from(orgInvites).where(eq(orgInvites.id, m[1]!)).get() : undefined;
+  const ok = digestEqual(sha(m?.[2] ?? ""), row?.secretSha256 ?? "0".repeat(64));
+  return m && row && ok ? row : null;
+}
+/** Why an invite cannot be used in this organisation now, in plain words, or null. */
+function inviteRefusal(db: Db, org: string): string | null {
+  if (!db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, org)).get()) return "This organisation is not on this Hub any more.";
+  if (getProvider(db, org) || isProvisioned(db, org)) return "This organisation signs people in through its company, so people are added there.";
+  return null;
+}
+const esc = (v: string): string => v.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
 /** A page of plain words, for a browser. */
 const say = (c: Context, status: 400 | 401 | 404 | 502, words: string): Response => c.text(`${words}\n`, status, { "cache-control": "no-store" });
 
@@ -130,6 +155,9 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind !== "owner" && (role === "owner" || now?.role === "owner")) throw new TenancyError("only the Hub's owner makes or changes an owner");
     if (a && a.kind !== "owner" && role !== null && !(GIVEN_ROLES as readonly string[]).includes(role)) throw new TenancyError(`role must be one of ${GIVEN_ROLES.join(", ")}`);
     if (a && a.kind !== "owner" && !mayTakeIn(db, org, user)) throw new TenancyError(`no user ${user}`); // another organisation's person, answered as one nobody knows
+    const leads = (r: string | null | undefined): boolean => r === "admin" || r === "owner";
+    if (a && a.kind !== "owner" && a.userId === user && leads(now?.role) && !leads(role) && !ctx.sqlite!.query("select 1 from memberships where org_id = ? and user_id <> ? and role in ('admin', 'owner') limit 1").get(org, user))
+      throw new TenancyError(`You are the last admin of ${org}, so nobody in it could give roles after this. Make somebody else an admin first, or ask the person who runs this Hub to do it.`);
   };
   app.put("/v1/org/members/:user", async (c) => {
     const b = await json(c), org = orgAsked(c), user = c.req.param("user"), role = typeof b?.role === "string" ? b.role : "";
@@ -183,6 +211,47 @@ export function mount(ctx: RouteCtx): void {
     const repo = typeof b?.repo === "string" ? b.repo.trim() : "";
     return change(c, "tenancy.org.repos", org, `${org} ${repo}`.slice(0, 300), () => { addProjectRepos(db, { orgId: org, repos: [repo] }); return { orgs: orgsSeen() }; });
   });
+  // ---- who is here, last seen and spent this month, for everyone (S14) ----
+  app.get("/v1/org/people", (c) => {
+    const org = orgAsked(c), at = new Date();
+    const seen = new Map<string, string>(), keep = (user: string, ts: string | null): void => { if (ts && (seen.get(user) ?? "") < ts) seen.set(user, ts); };
+    for (const t of db.select({ u: apiTokens.userId, at: apiTokens.lastUsedAt }).from(apiTokens).where(and(eq(apiTokens.orgId, org), isNotNull(apiTokens.userId))).all()) keep(t.u!, t.at);
+    const tail = `@${org}`;
+    for (const r of ctx.sqlite!.query("select actor, max(ts) ts from actions where org_id = ? and actor like 'user:%' group by actor").all(org) as { actor: string; ts: string }[])
+      if (r.actor.endsWith(tail)) keep(r.actor.slice(5, -tail.length), r.ts);
+    const people = listMembers(db, org).map((m) => {
+      const keys = [...new Set([m.user_id, m.email].filter((k): k is string => !!k).map((k) => k.toLowerCase()))];
+      const sums = keys.map((k) => spent(db, org, "person", k, at));
+      return { ...m, last_seen: seen.get(m.user_id) ?? null, spent_usd: Math.round(sums.reduce((n, x) => n + x.micros, 0) / 10_000) / 100, unpriced_runs: sums.reduce((n, x) => n + x.unpriced, 0) };
+    });
+    return c.json({ org, month: at.toISOString().slice(0, 7), people });
+  });
+  // ---- invite links (S11) ----
+  app.get("/v1/org/invites", (c) => {
+    const org = orgAsked(c), now = Date.now();
+    return c.json({ org, invites: db.select().from(orgInvites).where(eq(orgInvites.orgId, org)).orderBy(desc(orgInvites.createdAt)).all().map((r) => ({ id: r.id, role: r.role, invited_by: r.invitedBy, created_at: r.createdAt, expires_at: r.expiresAt, state: inviteState(r, now), used_by: r.usedBy, used_at: r.usedAt })) });
+  });
+  app.post("/v1/org/invites", async (c) => {
+    const b = await json(c), org = orgAsked(c), a = currentActor();
+    if (!b) return c.json({ error: "a JSON object is required", code: "bad_body" }, 400);
+    const role = typeof b.role === "string" ? b.role : "", hours = b.expires_hours === undefined ? DEFAULT_INVITE_HOURS : b.expires_hours;
+    const refuse = (why: string, status: 400 | 403 | 409): Response => { audit(db, { kind: "invite.create", target: org, result: "refused", detail: why, org }); return c.json({ error: why, code: "refused" }, status); };
+    const no = inviteRefusal(db, org); if (no) return refuse(no, 409);
+    if (!(GIVEN_ROLES as readonly string[]).includes(role)) return refuse(`role must be one of ${GIVEN_ROLES.join(", ")}`, 400);
+    if ((RANK[role] ?? 9) > (RANK[a && a.kind !== "owner" ? a.role : "owner"] ?? 0)) return refuse(`you cannot invite someone as ${role}: that is more than your own role`, 403);
+    if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > MAX_INVITE_HOURS) return refuse(`expires_hours must be a whole number from 1 to ${MAX_INVITE_HOURS}`, 400);
+    const id = randomBytes(6).toString("hex"), secret = randomBytes(32).toString("base64url"), now = new Date(), expires = new Date(now.getTime() + hours * 3_600_000).toISOString();
+    db.insert(orgInvites).values({ id, orgId: org, role, invitedBy: actorLabel(), createdAt: now.toISOString(), expiresAt: expires, secretSha256: sha(secret), usedAt: null, usedBy: null, revokedAt: null }).run();
+    audit(db, { kind: "invite.create", target: id, result: "ok", detail: `role ${role}, ends ${expires}`, org });
+    const path = `/invite/${id}.${secret}`;
+    return c.json({ ok: true, org, id, role, expires_at: expires, path, url: `${new URL(c.req.url).origin}${path}` }); // the only time the link is shown
+  });
+  app.delete("/v1/org/invites/:id", (c) => {
+    const org = orgAsked(c), id = c.req.param("id");
+    const r = db.update(orgInvites).set({ revokedAt: new Date().toISOString() }).where(and(eq(orgInvites.orgId, org), eq(orgInvites.id, id), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt))).returning().get();
+    audit(db, { kind: "invite.take_back", target: id, result: r ? "ok" : "refused", detail: r ? undefined : "not an open invite of this organisation", org });
+    return r ? c.json({ ok: true }) : c.json({ error: "no open invite with this id in this organisation", code: "invite_not_found" }, 404);
+  });
   // ---- retention (#992) ----
   app.get("/v1/org/retention", (c) => { const org = orgAsked(c); return c.json({ org, retention: getRetention(ctx.sqlite!, org) }); });
   app.put("/v1/org/retention", async (c) => {
@@ -226,6 +295,42 @@ function mountPages(app: Hono, db: Db): void {
     setCookie(c, COOKIE, cookie, { path: "/auth", httpOnly: true, secure: https, sameSite: p.kind === "oidc" ? "Lax" : https ? "None" : undefined, maxAge: REQUEST_MS / 1000 });
     return c.redirect(url, 302);
   };
+  // ---- an invite link opened in a browser: a page asking for a name and an address, then a session ----
+  const askPage = (c: Context, token: string, inv: Invite, note = ""): Response => c.html(`<!doctype html><meta charset="utf-8"><title>Join Loki Hub</title><h1>Join ${esc(inv.orgId)} on Loki Hub</h1><p>You are invited as ${esc(inv.role)}. This link works once and ends ${esc(inv.expiresAt)}.</p>${note ? `<p>${esc(note)}</p>` : ""}<form method="post" action="/invite/${esc(token)}"><p><label>Your name <input name="name" required maxlength="120"></label></p><p><label>Your email address <input name="email" type="email" required maxlength="128"></label></p><p><button type="submit">Join</button></p></form>`, 200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+  app.get("/invite/:token", (c) => {
+    const token = c.req.param("token"), inv = inviteOf(db, token);
+    if (!inv || inviteState(inv, Date.now()) !== "open") return say(c, 404, "This invite was already used, taken back, or is too old. Ask the person who invited you for a new one.");
+    const no = inviteRefusal(db, inv.orgId);
+    return no ? say(c, 404, no) : askPage(c, token, inv);
+  });
+  app.post("/invite/:token", async (c) => {
+    const token = c.req.param("token"), inv = inviteOf(db, token), now = new Date();
+    if (!inv || inviteState(inv, now.getTime()) !== "open") return say(c, 404, "This invite was already used, taken back, or is too old. Ask the person who invited you for a new one.");
+    const no = inviteRefusal(db, inv.orgId);
+    if (no) return say(c, 404, no);
+    const text = await c.req.text();
+    if (text.length > 4_000) return say(c, 400, "That answer is too large.");
+    const form = new URLSearchParams(text), email = (form.get("email") ?? "").trim().toLowerCase(), name = (form.get("name") ?? "").trim().slice(0, 120);
+    if (!USER_ID.test(email) || !email.includes("@") || !name) return askPage(c, token, inv, "Give your name and an email address.");
+    try {
+      const made = db.transaction((t) => {
+        const tx = t as unknown as Db;
+        if (tx.select({ u: memberships.userId }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, email))).get()) throw new TenancyError(`${email} already has access to ${inv.orgId}`);
+        // the one update that wins: a second use, or one after a take-back, changes no row
+        const won = tx.update(orgInvites).set({ usedAt: now.toISOString(), usedBy: email }).where(and(eq(orgInvites.id, inv.id), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt), gt(orgInvites.expiresAt, now.toISOString()))).returning().all();
+        if (won.length === 0) throw new TenancyError("this invite was already used, taken back, or is too old");
+        if (!tx.select({ id: users.id }).from(users).where(eq(users.id, email)).get()) createUser(tx, { id: email, email, name, at: now });
+        setMembership(tx, { orgId: inv.orgId, userId: email, role: inv.role, at: now });
+        return createToken(tx, { orgId: inv.orgId, name: `signin-${randomBytes(8).toString("hex")}`, userId: email, expiresMs: SESSION_MS, at: now });
+      });
+      audit(db, { actor: `user:${email}@${inv.orgId}`, kind: "invite.use", target: inv.id, result: "ok", detail: `role ${inv.role}`, org: inv.orgId });
+      return signedInPage(c, made.token, "");
+    } catch (e) {
+      if (!(e instanceof TenancyError)) throw e;
+      audit(db, { actor: "service:invite", kind: "invite.use", target: inv.id, result: "refused", detail: e.message, org: inv.orgId });
+      return say(c, 400, `You are not in: ${e.message}.`);
+    }
+  });
   app.get("/auth/login", async (c) => {
     const orgs = providerOrgs(db), asked = c.req.query("org");
     if (asked !== undefined) return begin(c, asked);

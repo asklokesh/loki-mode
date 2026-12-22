@@ -53,7 +53,10 @@ exec(_code)
 use File::Basename ();
 use File::Spec ();
 my $loki_here = File::Spec->rel2abs(File::Basename::dirname(__FILE__)) . "/";
-exec { $loki_here . "${next}" } $loki_here . "${next}", @ARGV if ($ENV{"${v}"} // "") eq "new";
+if (($ENV{"${v}"} // "") eq "new") {
+    exec { $loki_here . "${next}" } $loki_here . "${next}", @ARGV;
+    die "${next}: $!\n";
+}
 ${/\bcaller\b/.test(old) ? `exec $^X, $loki_here . "${name}__old${ext}", @ARGV;` : `do($loki_here . "${name}__old${ext}");\ndie $@ if $@;`}
 `;
   }
@@ -82,10 +85,17 @@ if [ "\${${v}:-}" = new ]; then exec "\${loki_here}/${next}" "$@"; fi
 `;
 }
 
-/** The test runs in a process of its own: another test of the repository may have loaded the same module on the other side already. */
-const testText = (slice: Slice): string => `"""What the old code of this slice did, recorded by Loki before its new code was written.
+/** The test runs in a process of its own: another test of the repository may have loaded the same module on the other side already.
+ *  A call slice's test calls its functions. A command slice's test runs its program, always on the new side, and fails when the new program is missing or not executable. */
+const testText = (slice: Slice): string => {
+  const v = switchVariable(slice);
+  const run = slice.kind === "call"
+    ? `"--check", os.path.join(HERE, "cases.jsonl")]`
+    : `"--check", os.path.join(HERE, "cases.jsonl"), "--program", ${JSON.stringify(slice.files[0])}, "--runner", ${JSON.stringify(slice.runner)}, "--switch", "${v}", "--new", ${JSON.stringify(newPath(slice, slice.files[0]!))}]`;
+  const env = slice.kind === "call" ? `env = dict(os.environ, ${v}=os.environ.get("${v}", "new"), PYTHONHASHSEED="0", TZ="UTC")` : `env = dict(os.environ, ${v}="new", PYTHONHASHSEED="0", TZ="UTC")`;
+  return `"""What the old ${slice.kind === "call" ? "code" : "program"} of this slice did, recorded by Loki before its new code was written.
 ${slice.files.join(", ")}
-It checks the new code. Set ${switchVariable(slice)}=old to check the old code.
+It checks the new code.${slice.kind === "call" ? ` Set ${v}=old to check the old code.` : ""}
 """
 import os
 import subprocess
@@ -98,12 +108,13 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 
 class Behaviour(unittest.TestCase):
     def test_same_as_the_old_code(self):
-        env = dict(os.environ, ${switchVariable(slice)}=os.environ.get("${switchVariable(slice)}", "new"), PYTHONHASHSEED="0", TZ="UTC")
-        run = [sys.executable, os.path.join(os.path.dirname(HERE), "py_calls.py"), "--root", ROOT, "--check", os.path.join(HERE, "cases.jsonl")]
+        ${env}
+        run = [sys.executable, os.path.join(os.path.dirname(HERE), "py_calls.py"), "--root", ROOT, ${run}
         found = subprocess.Popen(run, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         text = found.communicate()[0].decode("utf-8", "replace")
         self.assertEqual(0, found.returncode, text)
 `;
+};
 
 /** The files the new code must not touch: the switches, the old code, and the recorded tests of every slice. */
 export const guardedPaths = (slices: readonly Slice[]): Set<string> => new Set(slices.flatMap((s) => [...s.switched, ...s.files, ...s.switched.map(oldPath)]));
@@ -123,12 +134,10 @@ export function commitPreparation(tree: string, slice: Slice, captured: Captured
   const held = new Set(captured.held_out);
   writeFileSync(join(dir, "cases.jsonl"), tests.filter((c) => !held.has(c.case)).map((c) => `${JSON.stringify(c)}\n`).join(""));
   const added = [testsPath(slice)];
-  if (slice.kind === "call") {
-    added.push(`${TESTS_DIR}/py_calls.py`, `${TESTS_DIR}/__init__.py`);
-    copyFileSync(PY_CALLS, join(tree, TESTS_DIR, "py_calls.py"));
-    for (const d of [join(tree, TESTS_DIR), dir]) writeFileSync(join(d, "__init__.py"), "");
-    writeFileSync(join(dir, "test_behaviour.py"), testText(slice));
-  }
+  added.push(`${TESTS_DIR}/py_calls.py`, `${TESTS_DIR}/__init__.py`);
+  copyFileSync(PY_CALLS, join(tree, TESTS_DIR, "py_calls.py"));
+  for (const d of [join(tree, TESTS_DIR), dir]) writeFileSync(join(d, "__init__.py"), "");
+  writeFileSync(join(dir, "test_behaviour.py"), testText(slice));
   return commitPaths(tree, [...slice.switched, ...slice.switched.map(oldPath), ...added], [
     `Record what ${slice.id} does, before its new code`, "",
     `${captured.tests} tests recorded from ${captured.old_commit.slice(0, 12)} with ${captured.runtime}, ${captured.held_out.length} of them kept back.`,
@@ -147,8 +156,16 @@ export function oldSideDifferences(repoDir: string, commit: string, slice: Slice
   });
 }
 
+/** The recorded test of a slice is a Python file that a runner of the repository picks (unittest, or pytest where the repository has it), so what has to be on the machine is Python 3.
+ *  Said before anything is written: a slice whose test no runner can pick would end with no label, and the reason would be lost in a run. */
+export function noRunnerFor(slice: Slice, which: (tool: string) => string | null = (t) => Bun.which(t)): string | null {
+  return slice.kind === "command" && which("python3") === null ? `${slice.id}: its recorded test (${testsPath(slice)}/test_behaviour.py) is a Python 3 test that python3 -m unittest or pytest runs, and python3 is not on this machine, so no run could show the new program against it` : null;
+}
+
 /** Prepares one slice on the branch: the commit above, then the tests run on the old side. On any difference the branch goes back to where it was. */
 export function prepareSlice(o: { repoDir: string; tree: string; slice: Slice; captured: Captured; tests: readonly CapturedCase[] }): { commit: string } | { why: string[] } {
+  const missing = noRunnerFor(o.slice);
+  if (missing) return { why: [missing] };
   const before = git(o.tree, ["rev-parse", "HEAD"]);
   const commit = commitPreparation(o.tree, o.slice, o.captured, o.tests);
   const diffs = oldSideDifferences(o.repoDir, commit, o.slice, o.tests, o.captured);

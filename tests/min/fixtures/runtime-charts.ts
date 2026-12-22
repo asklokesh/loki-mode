@@ -39,6 +39,14 @@ try {
   check("boxes on with no runtime class fails with the sentence", bare.code !== 0 && /boxes\.enabled needs boxes\.runtimeClassName/.test(bare.out), bare.out);
   const lvl = run(["template", "r", A, "--set", "boxes.enabled=true", "--set", "boxes.allowContainerLevel=true"]);
   check("boxes on with allowContainerLevel renders", lvl.code === 0, lvl.out);
+  // The wake CronJob for a Hub that sleeps: off by default, one CronJob on the team's schedule, the control token from the chart's own Secret.
+  check("jobs wake is off by default: no CronJob", !/^kind: CronJob$/m.test(def), "a CronJob rendered by default");
+  const wake = run(["template", "r", A, "--set", "jobs.wake.enabled=true", "--set", "jobs.wake.schedule=*/5 * * * *"]);
+  const wakeDoc = wake.out.split(/^---$/m).find((d) => /^kind: CronJob$/m.test(d)) ?? "";
+  check("jobs wake on: one CronJob on the written schedule", wake.code === 0 && (wake.out.match(/^kind: CronJob$/gm) ?? []).length === 1 && /schedule: "\*\/5 \* \* \* \*"/.test(wakeDoc), wake.out);
+  check("jobs wake on: it posts to the Hub service /v1/jobs/read with the token from the control token Secret", /\/v1\/jobs\/read/.test(wakeDoc) && /-controlplane:/.test(wakeDoc) && /name: r-autonomi-control-token/.test(wakeDoc) && /secretKeyRef/.test(wakeDoc), wakeDoc);
+  const wakeBare = run(["template", "r", A, "--set", "jobs.wake.enabled=true"]);
+  check("jobs wake on with no schedule fails with the sentence", wakeBare.code !== 0 && /jobs\.wake\.enabled needs jobs\.wake\.schedule/.test(wakeBare.out), wakeBare.out);
   const cp = run(["template", "r", C, ...HUB]).out;
   check("control-plane default has no Role", !/^kind: Role$/m.test(cp) && /automountServiceAccountToken: false/.test(cp));
   const cps = run(["template", "r", C, ...HUB, "--set", "stopper.enabled=true"]).out;

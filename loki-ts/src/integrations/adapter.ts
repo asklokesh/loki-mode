@@ -6,6 +6,7 @@
 
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { linkLocal } from "../util/code_host.ts";
 
 /** One outside call's outcome. `retryable` says whether the same call may succeed later (network error, 5xx, 429). */
 export type AdapterResult<T = undefined> =
@@ -65,6 +66,14 @@ export interface SourceControlAdapter {
   readonly system: string;
   /** True for a test double that stands in for a host; never for a real one. */
   readonly standIn: boolean;
+  /** The names of the environment values this host reads its key from, never the values. */
+  readonly secretNames?: readonly string[];
+  /** Ask a server at this address whether it is this kind of host. No key is sent and no redirect is followed. */
+  probe?(base: string, fetchImpl?: typeof fetch): Promise<boolean>;
+  /** Whether the key set for this host works for this repository: one read, asked before a run spends anything. A host with a sign-in of its own (gh) has none. */
+  signedIn?(a: HostAsk): Promise<AdapterResult>;
+  /** The name of this host's system as people write it. */
+  readonly title?: string;
   /** Whether this remote belongs to this host, by its format only; no network. */
   owns(remote: string): boolean;
   can(remote: string, env?: NodeJS.ProcessEnv): Promise<HostCan>;
@@ -140,11 +149,11 @@ export function shown(v: unknown): string {
   return String(v ?? "none").replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 40) || "none";
 }
 
-/** https, or http to a loopback host (a local stub or tunnel). Anything else would send credentials in clear. */
+/** https, or http to a loopback host (a local stub or tunnel). Anything else would send credentials in clear. Never an address where a cloud keeps a machine's keys. */
 export function secureUrl(url: string | undefined): boolean {
   try {
     const u = new URL(url ?? "");
-    if (u.protocol === "https:") return true;
+    if (u.protocol === "https:") return !linkLocal(u.host);
     return u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(u.hostname));
   } catch { return false; }
 }

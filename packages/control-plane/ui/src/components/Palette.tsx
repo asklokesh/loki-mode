@@ -1,7 +1,7 @@
 // "Search or do anything": a modal list of every place in the Hub, the actions that work from here, and a search of work by title and issue.
 // Each entry shows the command that does the same from a terminal, where one exists in this tree. Opens on K and Cmd or Ctrl K (App.tsx).
 // A native modal dialog keeps focus inside it; arrow keys move, Enter opens, Escape closes.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getWork } from "../api";
 import { workHref, workTitle } from "../lib/model";
 import { href, montricsRows } from "../lib/router";
@@ -32,7 +32,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
   for (const [label, h, c, w] of tabs) a.push({ group: "Go to", label, cli: c, go: to(h), words: w });
   if (o.org) { a.push({ group: "Go to", label: "People and roles", cli: "loki control tenancy help", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", cli: "", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
   // The keys the list pages answer to, so a person can find them without reading the code.
-  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 9"], ["Start work", "n"], ["Open this search", "Shift K or Ctrl K"]] as const)
+  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 4"], ["Start work", "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
   for (const r of o.repos) a.push({ group: "Repositories", label: r, cli: "", go: to(href.repo(r)), words: "repository repo" });
   return a;
@@ -71,7 +71,8 @@ export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onCl
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
   const { hits, failed } = search(q);
-  useEffect(() => {
+  // a layout effect: its clean-up closes the dialog while it is still on the page, so the browser gives the focus back to what opened it
+  useLayoutEffect(() => {
     const d = dlg.current;
     if (d && !d.open) { try { d.showModal(); } catch { d.setAttribute("open", ""); } }
     inp.current?.focus();

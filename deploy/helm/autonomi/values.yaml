@@ -736,6 +736,14 @@ pdb:
   # minAvailable: 1
   maxUnavailable: 1
 
+# Recurring jobs on a Hub that sleeps. Off by default. With wake on, a CronJob asks this Hub's own service to read its job files on the schedule
+# below (POST /v1/jobs/read, with the control token from the chart's token Secret), so a sleeping Hub wakes, reads what is due and fires it once.
+jobs:
+  wake:
+    enabled: false
+    # A cron line, for example "*/5 * * * *". Required when enabled is true.
+    schedule: ""
+
 # Boxes: where a run's sessions live. Off by default; nothing below renders unless enabled is true.
 # In 13.4.0 a worker's sessions still run in the worker pod. Enabling boxes prepares the namespace, the rights, the
 # network and admission policies and the settings (LOKI_BOX_*), and is what the Control Plane stop and `loki doctor --cluster`

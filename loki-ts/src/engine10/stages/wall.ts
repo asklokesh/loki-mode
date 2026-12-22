@@ -18,7 +18,7 @@ import { sha256, wallGreenOnBaseOf } from "./seal.ts"; import { publishSealed, r
 import { clauseEvidenceBlock, evidenceOf, ingestWallCases, wallCasesBrief, wallCasesRunner, withUnreproducedEvidence, type WallEvidence } from "../../util/wall_cases.ts"; import { commandFor } from "./verify.ts"; import { guessRunner, harnessRunners, missingStackTool, projectInterpreter, type EngineTestMap } from "../testmap.ts";
 import type { ProjectApi } from "../../project_model/api.ts"; import { loadProjectApi } from "../../project_model/resolve.ts";
 import { failIds } from "../failures.ts";
-import { baseFailureClass, type FailureClass, proofExcerpt, sealedWallDir, assertionFailure, proofGoPanicOn, proofDidNotRaiseOn, pytestDidNotRaiseOnly, pytestFailedCaseTexts, baseAssertFrames, reportedNeedsSource, type ReportedErrors, baseJobs, classify, plannedGoDir, goPackageBrief, goPackageClash, corroboratePass, corroborateGoPassSync, goRunner, harnessSkipCode, classifyCheck, mapPool, NO_RUNNER_REASON, notRunReason, plainTestEnv, spawnCollect, spawnGroupSync, stripAnsi } from "../../util/check_result.ts";
+import { baseFailureClass, type FailureClass, proofExcerpt, sealedWallDir, assertionFailure, proofGoPanicOn, reportedNeedsSource, type ReportedErrors, baseJobs, classify, plannedGoDir, goPackageBrief, goPackageClash, corroboratePass, corroborateGoPassSync, goRunner, harnessSkipCode, classifyCheck, mapPool, NO_RUNNER_REASON, notRunReason, plainTestEnv, spawnCollect, spawnGroupSync, stripAnsi } from "../../util/check_result.ts";
 import { conventionViolation, conventionsBrief, dotenvFileRead, outOfRepoReask, outOfRepoTarget, phantomReason, phantomRepoPaths, readPackageConventions, rustArities, rustCallClash, vacuousCheck } from "../../project_model/conventions.ts"; // FC-23
 
 import { dotnetTestProject } from "../../util/stack_tools.ts";
@@ -41,7 +41,6 @@ export { classify, notRunReason, pytestCollectionIsRed } from "../../util/check_
 // snapshot from process start, not the live env).
 export class RealBaseTestRunner implements BaseTestRunner {
   lastNotRunFiles: NotRunRow[] = []; lastFailLines: Record<string, string[]> = {}; // AWE-2: each failing file's own output lines (proofExcerpt), read by the proof card; never a verdict input
-  lastAssertFrames: Record<string, number[][] | null> = {}; lastDnrCases: Record<string, string[] | null> = {}; // PROOF-DID-NOT-RAISE: per file whose base failure counted only through DID NOT RAISE, its failing test cases (pytestFailedCaseTexts); a verdict input (seal.ts failThenPass) // RELEVANCE-PER-CASE: unlike lastFailLines, a verdict input: per file whose base failure counted as an assertion, the frame lines of each assertion block in that file (baseAssertFrames), read by seal.ts proofRelevance
   lastIds: Record<string, string[]> = {}; // #873: the failing cases each file printed; seal.ts measures the lines those cases run
   lastOut: Record<string, string> = {}; // #938: the end of each red file's own output; engine10/label_v2.ts compares its assertion between runs
   lastClass: Record<string, FailureClass> = {}; // #890: why each file that did not pass failed; a verdict input (util/mutation_proof.ts asks for a stub run by it)
@@ -55,7 +54,7 @@ export class RealBaseTestRunner implements BaseTestRunner {
     this.given = await by({ cmd, args: f.runner === "pytest" ? [...args, "-rfE"] : args, cwd, env: this.extraEnv, ms }); try { return this.run(repoDir, [f]); } finally { this.given = null; }
   }
   run(repoDir: string, files: TestRef[]): { pass: number; fail: number; not_run: number; assertFail: number } {
-    this.lastNotRunFiles = []; this.lastFailLines = {}; this.lastAssertFrames = {}; this.lastDnrCases = {};
+    this.lastNotRunFiles = []; this.lastFailLines = {};
     this.lastClass = {};
     this.lastIds = {};
     this.lastOut = {};
@@ -67,7 +66,7 @@ export class RealBaseTestRunner implements BaseTestRunner {
       if (status !== 0) this.lastOut[f.path] = out.slice(-65536);
       if (status !== 0) this.lastClass[f.path] = baseFailureClass(f.runner, out, status, this.reported, ((): string => { try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })());
       const result = base === "not_run" && status === 0 && f.runner === "go" && interpreter !== "system" && corroborateGoPassSync(classifyCheck({ kind: "test", ok: true, out, ...goRunner(cmd, args) }), out, cmd, args.filter((a, k) => a !== "-run" && args[k - 1] !== "-run"), { cwd, env: plainTestEnv() }).result === "pass" ? "pass" : base; // same Go exit 0 corroboration as runEach, synchronous
-      if (result === "pass") pass++; else if (result === "fail") { fail++; this.lastFailLines[f.path] = proofExcerpt(out, [repoDir, (() => { try { return realpathSync(repoDir); } catch { return repoDir; } })()]); if (assertionFailure(f.runner, out, this.reported, reportedNeedsSource(this.reported) || (f.runner === "go" && proofGoPanicOn()) ? (() => { /* REPORTED-KIND: an observed type alone needs the test source too (pyjwt read src "" and never counted) */ try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })() : "")) { assertFail++; this.lastAssertFrames[f.path] = baseAssertFrames(f.runner, out, f.path); if (f.runner === "pytest" && proofDidNotRaiseOn() && pytestDidNotRaiseOnly(out)) this.lastDnrCases[f.path] = pytestFailedCaseTexts((() => { try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })(), out); } } else { not_run++; not_run_files.push({ file: f.path, reason: notRunReason(status, interpreter), ...(interpreter === "system" ? { interpreter } : {}) }); }
+      if (result === "pass") pass++; else if (result === "fail") { fail++; this.lastFailLines[f.path] = proofExcerpt(out, [repoDir, (() => { try { return realpathSync(repoDir); } catch { return repoDir; } })()]); if (assertionFailure(f.runner, out, this.reported, reportedNeedsSource(this.reported) || (f.runner === "go" && proofGoPanicOn()) ? (() => { /* REPORTED-KIND: an observed type alone needs the test source too (pyjwt read src "" and never counted) */ try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })() : "")) { assertFail++; } } else { not_run++; not_run_files.push({ file: f.path, reason: notRunReason(status, interpreter), ...(interpreter === "system" ? { interpreter } : {}) }); }
     }
     this.lastNotRunFiles = not_run_files; return { pass, fail, not_run, assertFail };
   }

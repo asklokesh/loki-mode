@@ -11,7 +11,7 @@
 import { inOwnFolder } from "../runner/providers.ts";
 import { instructionProblem } from "../util/redact.ts";
 import { mintRunToken } from "../../../packages/control-plane/src/db/tenancy.ts";
-import { closeSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { processStartTime } from "../util/run_pid.ts";
@@ -531,11 +531,12 @@ export function queueStartArgs(ref: string, pr: boolean): string[] {
   return ["start", ref, pr ? "--pr" : "--no-pr"];
 }
 
-/** Writes what a child reads once and closes this end, so the child sees the end of it. A child that is gone already reads nothing. The pipe takes 8 KiB at a
- *  time on macOS and says EAGAIN when it is full, so the rest is written as the child reads. */
+/** Writes what a child reads once: one line, whose end tells the child that it has everything. The descriptor stays Bun's, which closes it with the child: closed here as
+ *  well, its number may by then belong to another file or connection of this worker, and closing that ended the whole worker. A child that is gone already reads
+ *  nothing. The pipe takes 8 KiB at a time on macOS and says EAGAIN when it is full, so the rest is written as the child reads. */
 export async function handTo(fd: unknown, handed: Record<string, string>, gone: () => boolean): Promise<void> {
   if (typeof fd !== "number") return;
-  const all = Buffer.from(JSON.stringify(handed));
+  const all = Buffer.from(`${JSON.stringify(handed)}\n`);
   for (let at = 0; at < all.length;) {
     try {
       at += writeSync(fd, all, at);
@@ -544,7 +545,6 @@ export async function handTo(fd: unknown, handed: Record<string, string>, gone: 
       await Bun.sleep(5);
     }
   }
-  try { closeSync(fd); } catch { /* closed with the child */ }
 }
 export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_ROOT, "bin", "loki")): QueueDeps["runner"] {
   return async (ref, opts) => {
@@ -1329,7 +1329,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       let res: RunResult;
       try {
         const itemPr = part ? false : typeof item.request?.pr === "boolean" ? item.request.pr : pr; // a part never opens a pull request: the driver's program does
-        res = await d.runner(runRef, { pr: itemPr, ...(d.draft && !part ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: given ? `run-${given.run_id}` : `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal,
+        res = await d.runner(runRef, { pr: itemPr, ...((d.draft || item.request?.draft === true) && !part ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: given ? `run-${given.run_id}` : `answer-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal,
           ...(o.task ? {} : { started: (pid: number) => work.writeHeld(d.lokiDir, { item, lease_token: token, lease_epoch: epoch, group: pid }) }),
           env: { ...runHubEnv(o.task ? o.ci.env ?? process.env : work.runEnvOf(o.ci.env ?? process.env, authEnv), item.id), ...itemFlags.env, ...givenEnv, ...(o.task ? {} : { [RUN_CONTROL_ENV]: work.stopFile(d.lokiDir, item.id) }), ...answeredByEnv(item), ...(item.change_id && !itemArgv ? { LOKI_CHANGE_ID: item.change_id } : {}), ...(!part && /^[0-9a-f]{32}$/.test(item.trace_id ?? "") ? { LOKI_TRACE_ID: item.trace_id! } : {}) /* a goal's part takes its goal's trace instead */, ...(reportsOn ? { LOKI_RUNNER_KIND: "queue" } : {}), LOKI_STARTED_BY: `queue:${item.id}`, ...(part ? part.env : {}) } });
       } catch (e) {

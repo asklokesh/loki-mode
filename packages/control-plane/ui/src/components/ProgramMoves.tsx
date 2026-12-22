@@ -5,7 +5,7 @@
 // its own, so the page asks again until it ended. What a card says of today is what the places hold today, not what the move left there.
 import { useEffect, useRef, useState } from "react";
 import { askMove, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, type ProgramRow, type ShipEnvironment, type ShipProgram } from "../api";
-import { ago } from "../lib/model";
+import { ago, dot, goalTitle } from "../lib/model";
 import { labelClass } from "../lib/pages";
 import { Say } from "./Shell";
 
@@ -95,12 +95,18 @@ export function changesOf(lines: readonly ShipProgram[]): Change[] {
 const holds = (p: ShipProgram): boolean => { const st = standingOf(p); return st !== "moving" && st !== "taken back" && (st !== "stopped" || stepsOf(p).some((x) => x.end === "accepted" && x.then !== "rolled back")); };
 /** It can go on from where it is: the build it waited for was accepted, or it was cut off. */
 const goesOn = (p: ShipProgram): boolean => (standingOf(p) === "cut off" && !p.data.reverse) || (standingOf(p) === "waiting" && stepsOf(p).some((x) => x.since === "live"));
+/** Where a change that is there can still be put: past the furthest environment every step of it is live in, and where a part of it is. An environment before that has nothing to add. */
+function openFor(c: Change): Spot[] {
+  const liveAt = (x: Spot): boolean => { const p = c.at.get(placeKey(x)); return !!p && standingOf(p) === "live"; };
+  const far = (target: string): number => Math.max(-1, ...ENVS.map((e, i) => (liveAt({ target, environment: e }) ? i : -1)));
+  return spotsOf(c).filter((x) => { const p = c.at.get(placeKey(x)); return !liveAt(x) && (ENVS.indexOf(x.environment) > far(x.target) || (!!p && holds(p))); });
+}
 /** Which button a change leads with: a change that is there is taken back, one that can go on or is not there is put live. other: the second button, only when it can
  *  mean something. While it moves there is none. */
 export function leadOf(c: Change): { lead: "live" | "back" | null; other: "live" | "back" | null } {
   if (standingOf(c.latest) === "moving") return { lead: null, other: null };
   const lead = holds(c.latest) && !goesOn(c.latest) ? "back" : "live";
-  if (lead === "back") return { lead, other: spotsOf(c).some((x) => { const p = c.at.get(placeKey(x)); return !p || !holds(p) || standingOf(p) !== "live"; }) ? "live" : null };
+  if (lead === "back") return { lead, other: openFor(c).length ? "live" : null };
   return { lead, other: [...c.at.values()].some(holds) ? "back" : null };
 }
 /** Every environment of every target this change was moved to; only preview, and where it was moved, when it moves one repository in two steps: past preview that
@@ -112,9 +118,9 @@ export function placesFor(c: Change, kind: "live" | "back"): Spot[] {
   return kind === "back" && held.length ? held : all;
 }
 export function firstPlace(c: Change, kind: "live" | "back"): Spot {
-  const all = placesFor(c, kind), same = all.filter((x) => x.target === c.latest.target), last = all.find((x) => placeKey(x) === placeKey(c.latest));
+  const all = placesFor(c, kind), last = all.find((x) => placeKey(x) === placeKey(c.latest));
   if (kind === "back") return last ?? [...all].reverse().find((x) => c.at.has(placeKey(x))) ?? all[0]!;
-  return (standingOf(c.latest) === "live" ? same.find((x) => { const p = c.at.get(placeKey(x)); return !p || standingOf(p) !== "live"; }) : undefined) ?? last ?? all[0]!;
+  return (standingOf(c.latest) === "live" ? openFor(c).find((x) => x.target === c.latest.target) : undefined) ?? last ?? all[0]!;
 }
 
 function Steps({ steps }: { steps: readonly StepEnd[] }) {
@@ -134,7 +140,7 @@ export function Answer({ a, titles }: { a: ProgramAnswer; titles?: Record<string
   return (
     <div ref={me} tabIndex={-1} className={a.ok ? "msg" : "msg bad"} role={a.ok ? "status" : "alert"}>
       <div>{a.ok ? (a.move.rehearsal ? "It went through. This was a rehearsal: nothing left this computer." : "It went through.") : a.error}</div>
-      {rows.length ? <ul className="plainlist">{rows.map((r, i) => <li key={`${r.step}-${i}`} className="clip"><b>{titles?.[r.step] ?? r.step}</b>: {endOf(r.end === "held" && !move?.rolled_back.includes(r) && move?.waits !== r.step ? "not passed" : r.end)[0].toLowerCase()}{r.say.length ? `. ${r.say.slice(0, 2).map(cap).join(" ")}` : ""}</li>)}</ul> : null}
+      {rows.length ? <ul className="plainlist">{rows.map((r, i) => <li key={`${r.step}-${i}`} className="clip"><b>{titles?.[r.step] ?? r.step}</b>: {endOf(r.end === "held" && !move?.rolled_back.includes(r) && move?.waits !== r.step ? "not passed" : r.end)[0].toLowerCase()}{r.say.length ? `. ${r.say.slice(0, 2).map((t) => dot(cap(t))).join(" ")}` : ""}</li>)}</ul> : null}
       {!a.ok && a.command ? <p className="note">In a terminal: <Say text={`\`${a.command}\``} /></p> : null}
     </div>
   );
@@ -198,11 +204,11 @@ export function ChangeCard({ repo, c, canDecide, onDone }: { repo: string; c: Ch
   }, [moving, onDone]);
   const toggle = (k: "live" | "back"): void => setOpen(open === k ? null : k);
   const close = (): void => { setOpen(null); opener.current?.focus(); };
-  const label = (k: "live" | "back"): string => (k === "live" ? "Put it live" : "Take it back");
+  const label = (k: "live" | "back"): string => (k === "back" ? "Take it back" : standingOf(p) === "live" ? `Put it in ${firstPlace(c, "live").environment} too` : "Put it live"), what = `change in ${d.order.length} step${s(d.order.length)}`;
   return (
     <div className="card">
-      <div className="ihead" style={{ flexWrap: "wrap" }}><h3>A change in {d.order.length} step{s(d.order.length)}</h3><span className={STAND[standingOf(p)][1]}>{STAND[standingOf(p)][0]}</span></div>
-      <p className="sub">Change {c.program}, {cap(p.environment)} of {p.target}</p>
+      <div className="ihead" style={{ flexWrap: "wrap" }}><h3 className="clip">{p.goal_words ? goalTitle(p.goal_words) : `A ${what}`}</h3><span className={STAND[standingOf(p)][1]}>{STAND[standingOf(p)][0]}</span></div>
+      <p className="sub" title={`Change ${c.program}`}>{p.goal_words ? `A ${what}, ` : `Change ${c.program}, `}{p.environment} of {p.target}</p>
       <p className="plain">
         {d.reverse ? "Taken back" : "Moved"}{p.by ? ` by ${p.by}` : ""}, <span title={p.at}>{ago(p.at)}</span>. {stopped ?? wentThrough(p, true)}
         {d.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}

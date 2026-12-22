@@ -15,6 +15,7 @@ import { maskOutbound } from "../util/redact.ts";
 import { labelWords } from "../engine10/output.ts";
 import { secretShapedName } from "../util/credential_env.ts";
 import { signDeployRecord, signedRecordProblem } from "../util/receipt_signer.ts";
+import { type Candidate, label as mint, proofBlock, type Verified } from "../util/label_gate.ts";
 import { safetyText, safetyWords, type SafetyResult } from "./app_safety.ts";
 
 export const APP_PROOF_SCHEMA = "loki.app_proof/1";
@@ -39,7 +40,7 @@ export interface AppProof {
   lines_from: string;
   lines: LineRecord[];
   safety: SafetyResult | null;
-  label: "VERIFIED" | "NOT_PROVEN";
+  label: Verified | "NOT_PROVEN";
   label_reason: string;
   made_at: string;
   signature?: unknown;
@@ -159,12 +160,17 @@ export function lineState(local: Outcome, stub: StubOut, live: Outcome | null): 
   if (live && live.state === "not_runnable") return { state: "not_runnable", reason: `could not run on the live link: ${live.reason}` };
   return { state: "shown", reason: live ? `${local.reason} (also on the live link)` : local.reason };
 }
+/** One line as the last rule reads it (util/label_gate.ts): the checker that did not build the app wrote the script, and the run with the line's routes stubbed out is the app without it. */
+const lineCheck = (l: Pick<LineRecord, "n" | "local" | "stub_out" | "live">): Candidate => ({
+  id: `line ${l.n}`, reading: "app-script", author: "separate", before: l.stub_out.result === "fails" ? "assertion" : l.stub_out.result === "passes" ? "pass" : "not run", standin: "not needed",
+  after: (l.live ?? l.local).state === "shown" && l.local.state === "shown" ? "pass" : (l.live ?? l.local).state === "not_runnable" ? "not run" : "fail", statement: null, rests_on: null, kept_lines_ran: null,
+});
 /** The label follows the lines only: VERIFIED when there is at least one line and every one is shown; else NOT_PROVEN, and the reason names the first line that is not.
  *  The safety list blocks a publish; it does not move this label. */
-export function labelOf(lines: readonly Pick<LineRecord, "n" | "state" | "reason">[]): { label: "VERIFIED" | "NOT_PROVEN"; label_reason: string } {
+export function labelOf(lines: readonly Pick<LineRecord, "n" | "state" | "reason" | "local" | "stub_out" | "live">[]): { label: Verified | "NOT_PROVEN"; label_reason: string } {
   if (lines.length === 0) return { label: "NOT_PROVEN", label_reason: "there are no acceptance lines to show" };
-  const bad = lines.find((l) => l.state !== "shown");
-  return bad ? { label: "NOT_PROVEN", label_reason: `line ${bad.n} is ${bad.state === "not_shown" ? "not shown" : "not runnable"}: ${bad.reason}` } : { label: "VERIFIED", label_reason: `all ${lines.length} line${lines.length === 1 ? "" : "s"} shown by using the running app` };
+  const bad = lines.find((l) => l.state !== "shown"), parts = { children: lines.map((l) => proofBlock([lineCheck(l)])) }, label = mint(bad ? "NOT_PROVEN" : "VERIFIED", parts);
+  return bad ? { label: "NOT_PROVEN", label_reason: `line ${bad.n} is ${bad.state === "not_shown" ? "not shown" : "not runnable"}: ${bad.reason}` } : { label, label_reason: label !== "VERIFIED" ? proofBlock(parts).why : `all ${lines.length} line${lines.length === 1 ? "" : "s"} shown by using the running app` };
 }
 const sealed = (p: Omit<AppProof, "label" | "label_reason">): AppProof => ({ ...p, ...labelOf(p.lines) });
 

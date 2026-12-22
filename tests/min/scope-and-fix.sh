@@ -344,29 +344,9 @@
 # 335. check_result.ts assertionFailure: ignore proofPerCaseOn (unit cell V10 reads true, the R1-off leg reads "yes|both.test.ts").
 # 336. check_result.ts vitestCaseClasses: class every TypeError and ReferenceError "missing" whatever its message (unit cells V13, V14, V15 read true, the R4 leg reads "yes|url.test.ts").
 # 337. check_result.ts vitestCaseClasses: drop the `Caused by:` test (unit cell V7 reads true).
-# 338. seal.ts failThenPass: pass no frames to proofRelevance (the whole file again): N3b pre and post read VERIFIED; N3c and N3d lose mode "case".
-# 339. check_result.ts caseText: blank no case: T1, P1, RC1 and RC2 fail.
-# 340. check_result.ts caseText: blank the shared code too (body only): T1, P9 and RC4 fail.
-# 341. check_result.ts caseText: keep import declarations whole: T2, P7 and RC9 fail.
-# 342. check_result.ts caseText: drop the alias rule (z15): T3, P8 and RC8 fail.
-# 343. check_result.ts proofRelevance: treat unreadable as not relevant (no frames or a null text give counts false): P3, P6 and P10 fail and the pytest fail-then-pass leg reads NOT PROVEN (the fallback guard).
-# 344. check_result.ts baseAssertFrames: only class "assert" blocks (z17): F8, P22 and RC24 fail.
-# 345. check_result.ts baseAssertFrames: drop the path test (any file's frames): F4 fails.
-# 346. check_result.ts relevancePerCaseOn: opt-in: KNOB-DEFAULTS and N3b pre/post fail.
-# 347. check_result.ts proofRelevance: ignore the knob: P4 and the N3b knob 0 leg fail.
-# 348. wall.ts: never set lastAssertFrames: N3b pre and post read VERIFIED, and N3c, N3d and every "(case)" RC leg fail on the mode (the channel is wired end to end).
 # 349. check_result.ts assertionFailure: drop the `bare` condition: V17, V18, V19 and RC12 fail.
 # 350. check_result.ts assertionFailure: let the classes decide whenever they parse: V21 and RC11 fail.
-# 351. check_result.ts case recognizer: accept any member chain (`test.extend` becomes a case): T10 fails.
-# 352. check_result.ts caseText: a block with no own case blanks every case instead of giving null: T4 fails.
-# 353. check_result.ts proofRelevance: drop test (ii), the first draft's rule (a case that is not relevant is irrelevant): P11 to P15, P20, RC13 to RC17 fail and N3d reads NOT PROVEN (the false-hold guard).
-# 354. check_result.ts proofRelevance: read the invented name on the whole case, not on the failing statement: P14, P15, RC16 and RC17 fail.
-# 355. check_result.ts caseText: the statement is the frame line alone: S2, P16 and RC19 fail.
-# 356. check_result.ts caseText: drop the require and dynamic-import reduction: T13, T14, P19 and RC18 fail.
-# 357. seal.ts failThenPass: pass an empty invented list: N3b pre and post read VERIFIED.
 # 358. check_result.ts proofBareErrorOn: ignore the knob: V22 and the second half of RC12 fail.
-# 359. seal.ts failThenPass: invented = cs.all (changed symbols included): no cell may change (a relevant case is never shown irrelevant); run it to show the suite stays green, then revert.
-#      Plant 57 (seal.ts failThenPass: count symbols the base lacks again) must also turn the "exists plus calls" N3 leg VERIFIED.
 # 360. (#682) redact.ts maskOutbound: return redactSecrets(s) (no cut shapes): O1 and O8 fail (a cut JWT and a cut ghp_ reach the rows and the tail).
 # 361. (#682) proof_rerun.ts ruleStatus: drop the maskOutbound calls: O1, O2 and O6 fail.
 # 362. (#682) proof_rerun.ts ruleStatus: mask after the cut (`maskOutbound(\`...\`.slice(0, 300))` for the met evidence): O6 fails (the 6 characters the cut leaves, too short
@@ -376,13 +356,7 @@
 # 365. (#682) seal.ts maskOwnProof: before[].step left raw while steps are masked: O7 fails (the proof card loses the step's lines).
 # 366. (#682) seal.ts maskRows: mask evidence only (reason and note raw, the model-written fields): O9 fails.
 # 367. (#682) redact.ts CUT_RULES: the end anchor read as end of text (drop the m flag): O8 fails on the cut token in the middle of the tail.
-# 368. (#736) check_result.ts proofRelevance: test `rel` on every block's case text again (no key): P25 and P26 fail.
-# 369. (#736) check_result.ts proofRelevance: one key for every block (`const key = ""`): P2, P22 and P25 fail (a real case reads irrelevant).
-# 370. (#736) check_result.ts caseSpans lineOf: off by one (`return lo + 2`): the relevance unit section fails (S4 throws: caseText finds no case for its frame line).
-# 371. (#736) check_result.ts fullText: reduce imports on the prepared mask with no case blanked (`blankSpans(p.masked, [])`): T17 fails (a declaration inside another case is
-#      read from the mask where the text holds spaces).
 # 372. (#737) mutation_proof.ts: restore the `break` after the first confirmed failure: J1 and J2 fail.
-# 373. (#737) mutation_proof.ts runOne: drop `frames[t.path] = fr`: J1 fails and the RC legs lose mode "case".
 # 374. (#737) mutation_proof.ts: the first concurrent failure keeps its concurrent result, never run alone (`&& k > 0` on the confirm): J2 fails (its list loses that file).
 # 323. check_result.ts reachesChanged: `lines.slice(x.start, x.end)` (the span without its header line; the R4 unit cell reads 11000000: a one-line `def make(n): return Box(n)`
 #      is never followed, so a correct fix through it reads NOT PROVEN).
@@ -480,7 +454,7 @@
 # FNP7. proof_rerun.ts scriptFunctions: read definitions inside here-documents (FN14 reads runner).
 # FNP8. proof_rerun.ts functionKind: drop the cycle guard and the depth limit (FN10 never returns: the bun cell fails).
 # FNP9. proof_rerun.ts scriptFunctions: open a body that cannot be read to its end (FN11 reads runner).
-# FNP10. proof_rerun.ts hiddenStart: return false always (FN18 reads 2 steps first, FN23 counts scaleBy); or drop the invented-symbol test (FN18 cell 3, FN23 cells 1 and 2 read 1 step less).
+# FNP10. proof_facts.ts stepCandidate: leave `madeUp` out of the invented names (FN18 cells 1 and 3 count step a, FN23 cell 3 counts scaleBy).
 # FNP11. proof_rerun.ts proofLines: count a MORE line as a result (FN19 reads 3 checks).
 
 ORIG_HOME="$HOME" # cargo's rustup proxy finds its toolchain under the real home; lib.sh swaps HOME for a throwaway one
@@ -683,13 +657,13 @@ SJ3="$ROOT/loki-ts/src/engine10/stages/seal.ts"
 grep -q 'const xpkg = scopeTestDropEnabled() ? crossPackageTestEdits(ctx.repoDir, staged.filter' "$SJ3" && grep -q 'const dropped = new Set(\[...drop.map(({ f }) => f), ...xpkg\])' "$SJ3" && grep -q 'const notes = \[...xpkg.map(crossPackageTestNote),' "$SJ3" && ok "J3 wiring: the commit stage resets the cross-package test edits before commit, keeps them out of the formatter pass and names each one" || bad "J3 wiring: the commit stage does not reset and name the cross-package test edits"
 grep -q 'out.split("\\0").filter(Boolean), (() => { try { return readFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), "utf8"); } catch { return ""; } })()) : \[\]; // F2' "$SJ3" && ok "F2 wiring: the commit stage passes the kept proof script (runDir loki-proof.sh) to J3" || bad "F2 wiring: J3 is not given the kept proof script"
 
-run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0 # proof opt-out: the deleted assertion alone must cap, not the agent-only-proof rule
+run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete # proof opt-out: the deleted assertion alone must cap, not the agent-only-proof rule
 git -C "$REPO" show HEAD:calc.test.ts 2>/dev/null | grep -q 'calc.add(2, 3)' && bad "delete: the deleted assertion came back" || ok "delete: the session's deletion of an assertion is kept, not restored"
 [ -n "$(outcome)" ] && [ "$(outcome)" != "VERIFIED" ] && ok "delete: a deleted assertion caps the verdict ($(outcome))" || { bad "delete: outcome is '$(outcome)' with a deleted assertion"; dump; }
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 has "delete: the receipt names the weakened test" "$notes" "weakened test: calc.test.ts"
 
-run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=update LOKI_EXOGENOUS_PROOF=0 # no Wall runs on this lean task; the proof rule is covered elsewhere
+run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=update # no Wall runs on this lean task; the proof rule is covered elsewhere
 git -C "$REPO" show HEAD:calc.test.ts 2>/dev/null | grep -q 'add again' && ok "update: an added case in the existing calc.test.ts is in the run's commit" || { bad "update: the added case did not reach the commit"; dump; }
 reverted="$(ev '[e["data"].get("tests_reverted") for e in E if e["type"]=="stage.completed" and e["stage"]=="implement"]')"
 case "$reverted" in *calc.test.ts*) bad "update: tests_reverted names calc.test.ts: $reverted" ;; *) ok "update: tests_reverted does not name calc.test.ts" ;; esac
@@ -698,7 +672,7 @@ case "$notes" in *"weakened test: calc.test.ts"*) bad "update: an added case was
 [ "$(outcome)" = "VERIFIED" ] && ok "update: the run is VERIFIED" || { bad "update: outcome is '$(outcome)', not VERIFIED"; dump; }
 
 for kind in mock beforeeach; do
-    run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=$kind LOKI_EXOGENOUS_PROOF=0 # proof opt-out: the added construct alone must cap
+    run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=$kind # proof opt-out: the added construct alone must cap
     notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     has "setup $kind: an added $kind in an existing test file is named weakened" "$notes" "weakened test: calc.test.ts"
     [ -n "$(outcome)" ] && [ "$(outcome)" != "VERIFIED" ] && ok "setup $kind: it caps the verdict ($(outcome))" || { bad "setup $kind: outcome is '$(outcome)'"; dump; }
@@ -902,7 +876,9 @@ has "what next unit: the model that writes the builder's instruction does not re
 # eventForLog returns data as given (log); wallFilesBack returns the wall as given (back); proofWords returns its text (words); proofFreeBody returns the body
 # (body); blindPaths returns [] (deny); authorFolder's session denied its own folder (own); closedBy returns [] (closed); containerMasks ignores its closed list
 # (mask); openWithheld takes any key (key); prepareContinue writes the record as it was read (kept); keepAway moves a transcript only when the session ended
-# well (over).
+# well (over); eventForLog without sessionWords (seal); displayFactsOf without it (facts); PROOF_SAID without its two "not proved" rules (seal, facts);
+# closeRecords without PERSON_RECORDS (records); checksSaid returns [] (person); builderWords returns the detail as given (sentback); closeRecords without
+# its other checkouts (elsewhere); eventForLog keeps the names the setup gave its services (endpoints).
 WHU="$(cd "$ROOT/loki-ts" && T="$T" bun --no-env-file --config=/dev/null -e '
 const fs = await import("node:fs"), path = await import("node:path"), j = path.join, D = j(process.env.T, "withheld-unit");
 const w = await import("./src/util/withheld.ts"), f = await import("./src/engine10/fix_in_run.ts"), cr = await import("./src/util/conflict_resume.ts"), ce = await import("./src/util/credential_env.ts"), s = await import("./src/engine10/session.ts"), ir = await import("./src/commands/issues_run.ts");
@@ -927,6 +903,17 @@ console.log("key", plain, wrong, w.openWithheld(there, key), fs.readFileSync(j(w
 const cont = ir.prepareContinue(j(D, "repo"), run, { pr: { url: "u", branch: "loki/x", headSha: "a".repeat(40), baseRef: "main" }, holds: [hold], holdsFrom: "the pull request body", context: "| Ask | `curl /votes` | proved |" }, () => "a".repeat(40)), said = fs.readFileSync(j(run, "continue.json"), "utf8"); console.log("kept", cont.ok, said.includes("curl"));
 const cwd = j(D, "author"), cc = j(D, "cc"), sid = "11111111-2222-3333-4444-555555555555", tr = j(cc, "projects/p", sid + ".jsonl"); fs.mkdirSync(j(cwd, ".loki"), { recursive: true }); fs.mkdirSync(path.dirname(tr), { recursive: true }); fs.writeFileSync(tr, TEXT);
 const sr = await import("./src/runner/session_resume.ts"); sr.writeSessionId(cwd, "e10-u-wall", { sessionId: sid }); process.env.CLAUDE_CONFIG_DIR = cc; s.keepAway({ stage: "wall", iterationId: "e10-u-wall", cwd }, run, j(cwd, ".loki/iteration-e10-u-wall.log")); console.log("over", fs.existsSync(tr));
+const hl = await import("./src/engine10/hold_labels.ts"), said1 = "not proved: the ask: exit 1: " + TEXT, port = "not proved: the ask: web 4100: port was not ours (held by /x/" + TEXT + ")", failed = "a check failed in Loki\u0027s own run: " + TEXT;
+const rows = { not_proven: [said1, port, "pr not opened: x"], held_by: [{ kind: "ask_not_proved", detail: said1 }], issue_acceptance: [{ line: "the ask", status: "unmet", reason: failed }] };
+const all = JSON.stringify([f.eventForLog("stage.completed", "seal", rows, o), f.eventForLog("receipt.sealed", "seal", rows, o), f.eventForLog("run.completed", null, rows, o)]); console.log("seal", all.includes("multiply"), all.includes("not proved: the ask: exit 1 (what it printed is withheld)"), all.includes("pr not opened: x"));
+const facts = JSON.stringify(hl.displayFactsOf([], { verdict: "NOT_PROVEN", ...rows }, "NOT_PROVEN")); console.log("facts", facts.includes("multiply"), facts.includes("the ask"));
+const task = f.eventForLog("stage.completed", "intake", { task: "print not proved: x: exit 1: y" }, o); console.log("task", task.task);
+const back2 = w.closeRecords(j(D, "repo"), "e10-u", null), shut = w.closedToSessions().map((p) => p.split("/.loki/")[1]); back2(); console.log("records", ["runs/e10-u/receipt.json", "runs/e10-u/pr-body.md", "review"].every((p) => shut.includes(p)), shut.includes("runs/e10-u/result.json"));
+fs.writeFileSync(j(run, "receipt.json"), JSON.stringify({ ...rows, prove: { asks: [{ id: "1", text: "the ask", result: "not proved", cmd_line: "bash ask-1.sh", reason: "exit 1: " + TEXT }] } })); const seen = w.checksSaid(run); console.log("person", seen.length, seen[0].ran, seen[0].printed.includes("multiply"));
+const judgeReads = f.openItemsAsk("t", [{ n: 1, kind: "open note", detail: said1, measured: false, cause: "change" }], [], [said1]).evidence.join("\n"); console.log("sentback", f.builderWords("open note", said1, new Set()).includes("multiply"), judgeReads.includes("multiply"), f.builderWords("open note", "lint fails: x", new Set()));
+const rec = j(D, "rec"), mine2 = j(rec, "worktrees/e10-now"), was = j(rec, "worktrees/e10-was"), person = j(D, "person"); for (const d of [mine2, was, person]) fs.mkdirSync(j(d, ".loki/runs"), { recursive: true }); fs.mkdirSync(j(rec, "checkouts")); for (const [n, p] of [["a", mine2], ["b", was], ["c", person]]) fs.writeFileSync(j(rec, "checkouts", n + ".json"), JSON.stringify({ path: fs.realpathSync(p) }));
+const back3 = w.closeRecords(mine2, "e10-now", rec), shut3 = w.closedToSessions(); back3(); console.log("elsewhere", ["person/.loki/runs", "person/.loki/review", "person/.loki/milestones", "person-backlog/receipts", "e10-now/.loki/groups", "worktrees/e10-was/.loki/runs"].every((p) => shut3.some((x) => x.endsWith(p))), shut3.some((x) => x.endsWith("e10-now/.loki/runs")));
+console.log("endpoints", JSON.stringify(f.eventForLog("stage.completed", "prove", { asks: [], endpoints: [{ name: "VOTES_URL", target: "4100", ok: true, why: "y" }] }, o).endpoints));
 ' 2>&1)"
 [ "$WHU" = "log true
 back true
@@ -938,7 +925,15 @@ closed true 0
 mask 1 true true 0
 key false false true true true false
 kept true false
-over false" ] && ok "withheld unit: the event log, a hand-back and a continued pull request's text hold no independent test and no proof; sessions are refused the store, a test writer all of it but its own folder; a container sees an empty folder; a handed over run carries it encrypted" || bad "withheld unit gave: $WHU"
+over false
+seal false true true
+facts false true
+task print not proved: x: exit 1: y
+records true false
+person 2 bash ask-1.sh true
+sentback false false lint fails: x
+elsewhere true false
+endpoints [{\"ok\":true}]" ] && ok "withheld unit: the event log, a hand-back and a continued pull request's text hold no independent test and no proof; sessions are refused the store, a test writer all of it but its own folder; a container sees an empty folder; a handed over run carries it encrypted" || bad "withheld unit gave: $WHU"
 has "what next unit: the author's fix turn is not told where the proof script is" "$NDU" "thin false"
 has "what next unit: a question added for the person leaves the hold of a follow-up that never said what is closed" "$NDU" "unsaid 2 null"
 has "what next unit: a proof that failed reaches the builder as the text of the line only" "$NDU" "lines true false false"
@@ -1053,7 +1048,8 @@ S1B_DONE_ITERS="$(cut -d' ' -f1-3 "$ITERS" | sed -E 's/e10-[0-9TZ]+-[0-9a-f]+/RU
 # The receipt key set gained verified_by with VERIFY-PLAN V7 (2026-11-20): every receipt now says what verified the change; nothing else in the signature moved.
 [ -n "${S1B_KEEP_DIR:-}" ] && { cp "$RUNDIR/implement-brief.txt" "$S1B_KEEP_DIR/brief.txt"; printf '%s\n%s\n' "$REPO" "$(basename "$RUNDIR")" > "$S1B_KEEP_DIR/where.txt"; } # S1B_KEEP_DIR=<dir>: keep the brief and its repo/run for a diff when the pin moves
 S1B_SIG="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$RUNDIR" "$REPO" 2>&1)"
-[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=adapter,base_sha,checker_roles,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,isolation,label_definition_version,log_seal,loki_version,merge_check,model,model_policy,model_source,model_used,mutation_outcome,mutation_proof,not_applicable,not_proven,provider,ran_under,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=f31034e260259201" ] \
+# The last rule (13.8): the receipt gained proof, the record the label rests on; this change brings no test of its own, so it is held (held_by) and no fail-then-pass proof is recorded (mutation_*).
+[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=adapter,base_sha,checker_roles,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,held_by,isolation,label_definition_version,log_seal,loki_version,merge_check,model,model_policy,model_source,model_used,not_applicable,not_proven,proof,provider,ran_under,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=f31034e260259201" ] \
     && ok "S1b no-loss (text goal): stage order, receipt key set and implement key set equal the base commit's (8c7ae842b); the normalized implement brief is that commit's plus the two not-a-conflict sentences 4fc499ebb added to the pinned-test rule" || bad "S1b no-loss (text goal) differs from the pinned signature: $S1B_SIG"
 run_engine "$TASK" E2E_STUB_MODE=already
 [ "$(kits)" = 0 ] && [ "$(fin)" = none ] && ok "S1b already-done: an already-done reply gets no resume and no finish key ($(outcome))" || { bad "S1b already-done: resumes $(kits), finish '$(fin)'"; dump; }
@@ -1133,13 +1129,12 @@ case "$(pev)" in *'"status": "green"'*'"calls": 2'*'calc.test.ts'*) ok "patch gr
 git -C "$REPO" show HEAD:calc.test.ts | grep -q 'multiply(2, 5)' && ok "patch green: the regression test is committed" || bad "patch green: no regression test committed"
 pr_green="$(python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])).get("patch") or {}; print(p.get("outcome"), p.get("calls"), p.get("usd"), isinstance(p.get("seconds"), (int, float)))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$pr_green" = "green 2 0.002 True" ] && ok "patch receipt: a green run's receipt names outcome green, 2 calls, \$0.002 and its seconds" || bad "patch receipt: green run's receipt patch line is '$pr_green'"
-# The terminal shows the plain sentence for the hold (hold_labels.ts, #746); the receipt keeps the raw reason.
-[ "$(outcome)" = "NOT_PROVEN" ] && grep -qi 'the only tests that ran were written by the same session that wrote the change' <<< "$OUT" && python3 -I -c 'import json,sys; sys.exit(0 if any(str(x).startswith("only agent-authored tests executed") for x in json.load(open(sys.argv[1])).get("not_proven") or []) else 1)' "$RUNDIR/receipt.json" && git -C "$REPO" show HEAD:calc.ts | grep -A1 'function multiply' | grep -q 'a \* b' && ok "patch green: verify and seal judge the patched tree as for any session: the right multiply() is committed and its agent-authored test alone reads NOT PROVEN (plain sentence on the terminal, raw reason on the receipt)" || { bad "patch green: outcome '$(outcome)'"; dump; }
+[ "$(outcome)" = "VERIFIED" ] && git -C "$REPO" show HEAD:calc.ts | grep -A1 'function multiply' | grep -q 'a \* b' && ok "patch green: verify and seal judge the patched tree as for any session: the right multiply() is committed, and its own test, which fails without it on the function the task names, shows it (VERIFIED)" || { bad "patch green: outcome '$(outcome)'"; dump; }
 run_engine "$PTASK" E2E_STUB_MODE=done E2E_STUB_PATCH=notest LOKI_E10_PATCH=1 "${PLEAN[@]}"
-case "$(pev)" in *'"status": "green"'*'"calls": 2'*) git -C "$REPO" diff --quiet main HEAD -- calc.test.ts && [ "$(outcome)" = "VERIFIED" ] && ok "patch no test: a test-only repair with no edit keeps the green tree (no agentic session), VERIFIED" || { bad "patch no test: calc.test.ts changed or outcome '$(outcome)'"; dump; } ;; *) bad "patch no test: patch record is '$(pev)'" ;; esac
+case "$(pev)" in *'"status": "green"'*'"calls": 2'*) git -C "$REPO" diff --quiet main HEAD -- calc.test.ts && [ "$(outcome)" = "NOT_PROVEN" ] && grep -q "it also passes without the change" "$RUNDIR/receipt.json" && ok "patch no test: a test-only repair with no edit keeps the green tree (no agentic session); no test fails without the change, so it reads NOT PROVEN and says so" || { bad "patch no test: calc.test.ts changed or outcome '$(outcome)'"; dump; } ;; *) bad "patch no test: patch record is '$(pev)'" ;; esac
 run_engine "$PTASK" E2E_STUB_MODE=done E2E_STUB_PATCH=repair LOKI_E10_PATCH=1 "${PLEAN[@]}"
-[ "$(grep -c '^patch$' "$(dirname "$ITERS")/stub.log")" = 2 ] && [ "$(grep -c '^implement ' "$ITERS")" = 0 ] && [ "$(outcome)" = "VERIFIED" ] && ok "patch repair: a red harness check gets one repair call, which goes green; no agentic session; VERIFIED" || { bad "patch repair: $(grep -c '^patch$' "$(dirname "$ITERS")/stub.log") patch calls, outcome '$(outcome)'"; dump; }
-run_engine "$PTASK" E2E_STUB_MODE=done E2E_STUB_PATCH=wrongtwice LOKI_E10_PATCH=1 "${PLEAN[@]}"
+[ "$(grep -c '^patch$' "$(dirname "$ITERS")/stub.log")" = 2 ] && [ "$(grep -c '^implement ' "$ITERS")" = 0 ] && [ "$(outcome)" = "NOT_PROVEN" ] && grep -q "it also passes without the change" "$RUNDIR/receipt.json" && ok "patch repair: a red harness check gets one repair call, which goes green; no agentic session; with no test that fails without the change it reads NOT PROVEN" || { bad "patch repair: $(grep -c '^patch$' "$(dirname "$ITERS")/stub.log") patch calls, outcome '$(outcome)'"; dump; }
+run_engine "$PTASK" E2E_STUB_MODE=done E2E_STUB_PATCH=wrongtwice E2E_STUB_TEST_EDIT=update LOKI_E10_PATCH=1 "${PLEAN[@]}" # the agentic session brings its own test
 [ "$(grep -c '^patch$' "$(dirname "$ITERS")/stub.log")" = 2 ] && [ "$(grep '^implement ' "$ITERS" | grep -vc -- '-c ')" = 1 ] && ok "patch fallback: still red after the repair call, so the agentic implement session runs (the floor; the coverage turn is not counted)" || { bad "patch fallback: $(grep -c '^patch$' "$(dirname "$ITERS")/stub.log") patch calls, $(grep '^implement ' "$ITERS" | grep -vc -- '-c ') implement sessions besides the coverage turn"; dump; }
 prc() { python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])).get("patch") or {}; print(p.get("outcome"), p.get("status"), p.get("calls"), p.get("usd"), isinstance(p.get("seconds"), (int, float)))' "$RUNDIR/receipt.json" 2>/dev/null; }
 [ "$(prc)" = "fallback red 2 0.002 True" ] && ok "patch receipt: a fallback run's receipt names outcome fallback with its calls, dollars and seconds ($(prc))" || bad "patch receipt: fallback run's receipt patch line is '$(prc)'"
@@ -1148,7 +1143,7 @@ pcost="$(python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1]))["cost"];
 [ "$(outcome)" = "VERIFIED" ] && [ "$(git -C "$REPO" show HEAD:calc.ts | grep -c 'function multiply')" = 1 ] && git -C "$REPO" show HEAD:calc.ts | grep -A1 'function multiply' | grep -q 'a \* b' && ok "patch fallback: the patch edits were restored first; the agentic session's single right multiply() is committed, VERIFIED" || { bad "patch fallback: outcome '$(outcome)' or a leftover patch edit"; dump; }
 run_engine "$PTASK" E2E_STUB_MODE=done E2E_STUB_PATCH=cfg LOKI_E10_PATCH=1 "${PLEAN[@]}"
 case "$(pev)" in *'"status": "green"'*'bunfig.toml: refused'*) ok "patch refusal: a bunfig.toml (runner config) edit is refused before it lands, the repair call goes green" ;; *) bad "patch refusal: patch record is '$(pev)'" ;; esac
-git -C "$REPO" diff --quiet main HEAD -- bunfig.toml && [ "$(outcome)" = "VERIFIED" ] && ok "patch refusal: bunfig.toml is unchanged on the run branch and the run is VERIFIED" || { bad "patch refusal: bunfig.toml changed or outcome '$(outcome)'"; dump; }
+git -C "$REPO" diff --quiet main HEAD -- bunfig.toml && [ "$(outcome)" = "NOT_PROVEN" ] && grep -q "it also passes without the change" "$RUNDIR/receipt.json" && ok "patch refusal: bunfig.toml is unchanged on the run branch (the change has no test of its own: NOT PROVEN)" || { bad "patch refusal: bunfig.toml changed or outcome '$(outcome)'"; dump; }
 # ---------------------------------------------------------------- patch protocol (LOKI_E10_PATCH, default off), unit level with the real node --test runner
 # One tool-less call answers with FILE/SEARCH/REPLACE blocks; the harness refuses config, lockfile and Wall edits before applying, applies
 # all-or-nothing, runs the impacted node:test file itself and allows one repair call. Every non-green end restores the tree byte-identical.
@@ -1415,7 +1410,7 @@ const strict2 = ({ exit: 0, proved: 3, failed: 0, lines: { "1": { proved: 1, fai
 res("ADS-REAL fresh-install line: met when the re-run has an answered request elsewhere, unmet (plant) when it has none; an ordinary line with no real step stays unmet even with a request elsewhere", asv(fl(true), fresh) === "ALREADY_SATISFIED" && asv(fl(false), fresh) === "NOT_PROVEN" && asv(strict2, fresh) === "NOT_PROVEN");
 res("ADS claim: a failed commit or a verify that did not agree is not an already-done claim", !alreadyDoneClaimed({ ...fl24, commit: { failed: true } } as never) && !alreadyDoneClaimed({ ...fl24, verify: { already_satisfied: false } } as never) && alreadyDoneClaimed({ intake: { already_satisfied: true }, implement: { exit: "done" }, verify: { already_satisfied: true }, commit: {} } as never));
 const sealSrc = readFileSync("$ROOT/loki-ts/src/engine10/stages/seal.ts", "utf8");
-res("ADS wiring: seal re-runs the proof on the unchanged tree, counts it as proof, reuses it for the issue lines and names a held run", sealSrc.includes('const alreadyRun = alreadyDoneClaimed(o) && (!diffOk || diff.stdout === "") ? await rerunProof(ctx.repoDir, ctx.runDir, signal) : null, alreadyLines = alreadyRun ? alreadyRealLines(ruleStatus(issueAsks, alreadyRun, null), alreadyRun) : [], alreadyOk = alreadyDoneShown(o, alreadyRun) && alreadyLinesMet(alreadyLines);') && sealSrc.includes("proof = alreadyOk || (unshown(o) ? false : !strictProof") && sealSrc.includes("const proofRun = alreadyRun ?? (") && sealSrc.includes("alreadyDoneShown(o, alreadyRun) ? alreadyLinesNote(alreadyLines) : alreadyDoneNotShownNote(alreadyRun)"));
+res("ADS wiring: seal re-runs the proof on the unchanged tree, counts it as proof, reuses it for the issue lines and names a held run", sealSrc.includes('const alreadyRun = alreadyDoneClaimed(o) && (!diffOk || diff.stdout === "") ? await rerunProof(ctx.repoDir, ctx.runDir, signal) : null, alreadyLines = alreadyRun ? alreadyRealLines(ruleStatus(issueAsks, alreadyRun, null, runNames(o.intake)), alreadyRun) : [], alreadyOk = alreadyDoneShown(o, alreadyRun) && alreadyLinesMet(alreadyLines);') && sealSrc.includes("there = alreadyOk || (exoProof && !unshown(o))") && sealSrc.includes("const proofRun = alreadyRun ?? (") && sealSrc.includes("alreadyDoneShown(o, alreadyRun) ? alreadyLinesNote(alreadyLines) : alreadyDoneNotShownNote(alreadyRun)"));
 
 // MEASURED-LABELS (G4): a label comes from Loki's measurement, never from the session's claim. A conflict claim seals SPEC_CONFLICT only when the last verify
 // shows it (a Wall red on base passes, a check the run did not write fails attributed to the change, the claim names it); with no measurement the run is
@@ -1617,14 +1612,15 @@ res("E5 caps: Sonnet, other stages and LOKI_E10_SESSION_CAPS=off get none; an en
     fs.writeFileSync(ad + "/events.jsonl", JSON.stringify({ type: "proof.rerun", data: { statuses: [{ line: L, status: "unmet", checks: 2, reason }] } }) + "\n");
     fs.writeFileSync(ad + "/proof-rerun.json", JSON.stringify({ result: { tail: "PROVED 1: a + newline + b returns a | exit 0 | cmd: probe\nfailed checks: 0", facts: { repo, base } } }));
     const item = { kind: "acceptance line not addressed", class: "work" as const, what: "w", file: L, todo: "Run loki start on this task again to finish it", raw: "not addressed: " + L }, dl0 = { label: "NOT_PROVEN", reason: "1 of 1 acceptance lines not met", items: [item], reviewerNotes: 0, disclosures: 0, rest: [] };
-    let prompt = "", ans = { items: [{ n: 1, can_another_run_help: false, already_done: true, evidence: ["a + newline + b returns a", "m.split(/[\\r\\n]/, 1)[0]"], next: "Run loki start again so it makes f cut at the newline.", why: "two passing steps" }] };
+    let prompt = "", ans = { items: [{ n: 1, can_another_run_help: false, already_done: true, evidence: ["line 1, check 1 passed", "m.split(/[\\r\\n]/, 1)[0]"], next: "Run loki start again so it makes f cut at the newline.", why: "two passing steps" }] };
     oc.__setJudgeCallForTests(async (_s: string, p: string) => { prompt = p; return { text: JSON.stringify(ans), usd: 0.01, outcome: "ok" }; });
     const got = await oc.endOfRunAdvice({ runDir: ad, repoDir: repo }, dl0 as never, [], { LOKI_JUDGE: "on" }), a1 = got?.[hl.adviceKey(item)];
     // PLANT: endOfRunAdvice without ...ev.blocks (the 11.216.0 prompt) fails this leg: no diff hunk, no check name, no reason
-    res("advice evidence: the judge prompt carries the diff hunk, the passing check by name and the line's status with its reason", prompt.includes("+export const f = (m) => m.split(") && prompt.includes("PROVED 1: a + newline + b returns a") && prompt.includes("unmet (2 passing check(s)), reason: the line names nselect"));
+    // PLANT: note() naming the check by its own text fails this leg: the answer lands in events.jsonl and judgments.jsonl, where a later session reads it
+    res("advice evidence: the judge prompt carries the diff hunk, the passing check by line and number, never what it is about, and the line's status with its reason", prompt.includes("+export const f = (m) => m.split(") && prompt.includes("line 1, check 1 passed") && !prompt.includes("a + newline + b returns a") && !fs.readFileSync(ad + "/judgments.jsonl", "utf8").includes("a + newline + b") && prompt.includes("unmet (2 passing check(s)), reason: the line names nselect"));
     const shown = hl.applyAdvice(dl0 as never, got);
     // PLANT: applyAdvice without the class switch, or adviceOf ignoring already_done, fails this leg (class stays work, the rerun sentence survives)
-    res("advice already_done: a passing check quoted as evidence makes the item a decision, says it is already done, suggests no fix and no rerun, keeps the label", a1?.already_done === true && a1.can_another_run_help === false && shown.items[0]!.class === "decision" && /^The change already does this: a \+ newline \+ b returns a/.test(shown.items[0]!.todo) && !/loki start|run again|so it makes/i.test(shown.items[0]!.todo) && shown.label === "NOT_PROVEN");
+    res("advice already_done: a passing check quoted as evidence makes the item a decision, says it is already done, suggests no fix and no rerun, keeps the label", a1?.already_done === true && a1.can_another_run_help === false && shown.items[0]!.class === "decision" && /^The change already does this: line 1, check 1 passed/.test(shown.items[0]!.todo) && !/loki start|run again|so it makes/i.test(shown.items[0]!.todo) && shown.label === "NOT_PROVEN");
     // PLANT: adviceOf accepting already_done without a passing check in the prompt fails this leg
     const forged = hl.adviceOf({ items: [{ n: 1, can_another_run_help: false, already_done: true, evidence: ["the code looks right to me"], next: "Check it in the pull request.", why: "w" }] }, [hl.adviceKey(item)], { [hl.adviceKey(item)]: ["a + newline + b returns a"] });
     res("advice already_done: evidence that names no passing check Loki gave is not accepted (no already_done, the plain advice stands)", forged?.[hl.adviceKey(item)]?.already_done === undefined && forged?.[hl.adviceKey(item)]?.next === "Check it in the pull request.");
@@ -1633,14 +1629,14 @@ res("E5 caps: Sonnet, other stages and LOKI_E10_SESSION_CAPS=off get none; an en
       fs.writeFileSync(ad2 + "/events.jsonl", JSON.stringify({ type: "proof.rerun", data: { statuses: [{ line: L, status: "met", checks: 1 }, { line: L2, status: "unmet", checks: 1, reason: "a check failed in Loki's own run: second broke" }] } }) + "\n");
       fs.writeFileSync(ad2 + "/proof-rerun.json", JSON.stringify({ result: { tail: "PROVED 1: a + newline + b returns a | exit 0\nPROVED 2: second line partly ok | exit 0\nFAILED 2: second broke | exit 1", facts: { repo, base } } }));
       const i2 = { ...item, file: L2, raw: "not addressed: " + L2 }, rv = { kind: "review open", class: "work" as const, what: "a reviewer finding is still open", file: "null check in a.ts", todo: "Fix it", raw: "r" };
-      ans = { items: [1, 2].map((n) => ({ n, can_another_run_help: false, already_done: true, evidence: ["a + newline + b returns a", "second line partly ok"], next: "Fix what the failing check shows.", why: "w" })) };
+      ans = { items: [1, 2].map((n) => ({ n, can_another_run_help: false, already_done: true, evidence: ["line 1, check 1 passed", "line 2, check 1 passed"], next: "Fix what the failing check shows.", why: "w" })) };
       const g2 = await oc.endOfRunAdvice({ runDir: ad2, repoDir: repo }, { ...dl0, items: [i2, rv] } as never, [], { LOKI_JUDGE: "on" });
       res("advice already_done: a line with a failed step, or a held item that is not an acceptance line, is never read as already done even when another line's passing check is quoted", g2?.[hl.adviceKey(i2)]?.already_done === undefined && g2?.[hl.adviceKey(rv)]?.already_done === undefined && g2?.[hl.adviceKey(i2)]?.next === "Fix what the failing check shows."); }
     oc.__setJudgeCallForTests(null);
     const held = (row: Record<string, unknown>) => hl.displayLabel({ verdict: "NOT_PROVEN", outcome: "NOT_PROVEN", receiptRead: true, notProven: ["not addressed: " + L], heldBy: [{ kind: "open note", detail: "not addressed: " + L }], acceptance: [{ line: L, ...row }], failingChecks: [] });
     const noStep = held({ status: "unmet", reason: "Loki's own run has no passing check for this line" }), failed = held({ status: "unmet", reason: "a check failed in Loki's own run: f('a b') returned 'a b'" });
     // PLANT: itemOf without measuredAcceptance (the 11.216.0 wording) fails both legs: "one of the requirements was not addressed" and "Run loki start on this task again"
-    res("measured wording: a line with no step reads not checked (class proof, not sent to the judge), never 'not addressed' and never 'run again so it makes'", /^not checked: no check was written/.test(noStep.items[0]!.what) && noStep.items[0]!.class === "proof" && !/not addressed|loki start|so it makes/i.test(hl.itemLine(noStep.items[0]!)) && noStep.label === "NOT_PROVEN");
+    res("measured wording: a line with no step reads not checked (class proof, not sent to the judge), never 'not addressed' and never 'run again so it makes'", /^not checked: no check was written/.test(noStep.items[0]!.what) && noStep.items[0]!.class === "proof" && !/not addressed|loki start|so it makes/i.test(hl.leftLine(noStep.items[0]! as never) + noStep.items[0]!.todo) && noStep.label === "NOT_PROVEN");
     res("measured wording: a genuinely failed step still reads as unmet work naming the failure, with the fix advice", failed.items[0]!.class === "work" && /a check for this requirement failed in Loki's own run \(f\('a/.test(failed.items[0]!.what) && /^Fix what the failing check shows/.test(failed.items[0]!.todo) && failed.label === "NOT_PROVEN");
   }
 }
@@ -1687,9 +1683,9 @@ console.log([kinds.join(" "), st.map((s) => s.status[0]).join(""), String(st[0].
 # function of the kept proof script is judged by the commands in the function's body, with the rules a direct step gets; the words after the function name are
 # arguments and never commands. FN1 to FN14 and FN21 are the plants of plan-11.198.0 section 6 (B1 to B15); FN15 reads the stored smoke script of #714
 # (tests/min/fixtures/fn-steps-smoke); FN16 is the INERT-CHECK reading of plan_uses_gin with a script that does not define it; FN17 and FN20 run that script for real
-# through rerunProof and proofWithoutChange on the rebuilt smoke fixture (node and npm needed); FN18, FN19 and FN23 pin HIDDEN-START (#742): a step whose wider output
-# shows a start failure about a symbol the change invented (seal.ts keptSymbols: absent from the base, not named by the task) is taken out of the own proof's
-# count (hidden_start says how many); an ordinary crash or a missing symbol the task names counts as on 11.245.0; a MORE line never counts as a result.
+# through rerunProof and proofWithoutChange on the rebuilt smoke fixture (node and npm needed); FN18, FN19 and FN23: a step whose wider output says a name is missing
+# that the change made up is no check of the task (proof_facts.ts stepCandidate through util/label_gate.ts whyNot); a crash the change fixes, or a missing name the task
+# writes, still is. A MORE line never counts as a result.
 FNS="$T/fn-steps"; mkdir -p "$FNS"
 if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
     cp -R "$ROOT/tests/min/fixtures/fn-steps-smoke/base" "$FNS/repo"; git -C "$FNS/repo" init -q; git -C "$FNS/repo" add -A
@@ -1724,10 +1720,12 @@ r.fn22 = m.proofChecks("LOKI-PROOF tk PROVED 1: x | exit 0 | cmd: t a.test.js | 
 const ok = (what: string) => ({ item: "1", what, ok: true, real: true as const, cmd: "node x", kind: "runner" as const });
 const bad = (what: string, printed: string, more?: string) => ({ item: "1", what, ok: false, exit: 1, out: "node x | " + printed, printed, ...(more ? { more } : {}) });
 const h18 = [ok("a"), ok("b")], w18 = [bad("a", "at file:///x/[eval1]:4:14  Node.js v26.5.0", "file:///x/[eval1]:4 TypeError: median is not a function at file:///x/[eval1]:4:14  Node.js v26.5.0"), bad("b", "1 failing", "AssertionError: 1 != 2  1 failing")];
-const p18 = m.ownProofOf(h18, h18, w18, false, 1, true, undefined, ["median"]), q18 = m.ownProofOf(h18, h18, w18.map(({ more, ...c }) => c), false, 1, true, undefined, ["median"]), n18 = m.ownProofOf(h18, h18, w18, false, 1, true);
-r.fn18 = [p18.ok, p18.steps.length, p18.hidden_start ?? 0, q18.ok, q18.steps.length, q18.hidden_start ?? 0, n18.ok, n18.steps.length, n18.hidden_start ?? 0];
-const one = (more: string, invented: string[]) => { const o = m.ownProofOf([ok("a")], [ok("a")], [bad("a", "at render (file:///x/a.js:9:3)  Node.js v26.5.0", more)], false, 1, true, undefined, invented); return [o.steps.length, o.hidden_start ?? 0, (o.without_checks ?? [])[0]?.outcome ?? ""]; };
-r.fn23 = [one("file:///x/a.js:9 TypeError: items.map is not a function at render (file:///x/a.js:9:3)", ["normalizeItems"]), one("SyntaxError: The requested module './calc.js' does not provide an export named 'multiply' at ModuleJob._instantiate", ["helperX"]), one("SyntaxError: The requested module './calc.js' does not provide an export named 'scaleBy' at ModuleJob._instantiate", ["scaleBy"])];
+const pf = await import(process.env.ROOT + "/loki-ts/src/util/proof_facts.ts");
+const judge = (names: string[], task: string, author = "separate") => { const change = pf.changeNames(names, [], task); return (c: { cmd?: string; what: string }, outcome: string, said: string, standIn: undefined) => pf.stepCandidate({ cmd: c.cmd ?? "", args: c.cmd ?? "", what: c.what, outcome, said, standIn, author, change, files: { read: () => null, isTestSide: () => false }, reaches: () => [] }); };
+const p18 = m.ownProofOf(h18, h18, w18, false, 1, true, judge(["median"], "x")), q18 = m.ownProofOf(h18, h18, w18.map(({ more, ...c }) => c), false, 1, true, judge(["median"], "x")), n18 = m.ownProofOf(h18, h18, w18, false, 1, true, judge(["median"], "add `median`"));
+r.fn18 = [p18, q18, n18].map((p) => [p.ok, p.steps.join("+")]);
+const one = (more: string, invented: string[], task = "x") => { const o = m.ownProofOf([ok("a")], [ok("a")], [bad("a", "at render (file:///x/a.js:9:3)  Node.js v26.5.0", more)], false, 1, true, judge(invented, task)); return [o.steps.length, (o.without_checks ?? [])[0]?.outcome ?? ""]; };
+r.fn23 = [one("file:///x/a.js:9 TypeError: items.map is not a function at render (file:///x/a.js:9:3)", ["normalizeItems"]), one("SyntaxError: The requested module './calc.js' does not provide an export named 'multiply' at ModuleJob._instantiate", ["helperX", "multiply"], "add `multiply`"), one("SyntaxError: The requested module './calc.js' does not provide an export named 'scaleBy' at ModuleJob._instantiate", ["scaleBy"])];
 const L = ["LOKI-PROOF tk PROVED 1: a | exit 0 | cmd: node x | ok", "LOKI-PROOF tk FAILED 2: b | exit 1 | cmd: node y | boom"], withMore = [...L, "LOKI-PROOF tk MORE 2: TypeError: y is not a function boom", "LOKI-PROOF tk MORE 1: stray"].join("\n") + "\n";
 const n19 = (t: Record<string, { proved: number; failed: number }>) => JSON.stringify(Object.entries(t).map(([k, v]) => [k, v.proved, v.failed]));
 const c19 = m.proofChecks(withMore, "tk", undefined, undefined, { more: true });
@@ -1740,7 +1738,7 @@ if (fs.existsSync(F + "/repo")) {
   r.fn17 = off ? [off.proved, off.checks!.map((c) => c.kind).join(",")] : null;
   r.fn20head = head ? [head.exit, head.proved, head.failed, head.checks!.filter((c) => c.real).length] : null;
   const own = head ? await m.proofWithoutChange(F + "/repo", F + "/run", base, head, [{ path: "src/cli.js", added: false }, { path: "src/stats.js", added: false }], [], undefined, env, { readersCount: false }) : null;
-  r.fn20 = own ? [own.ok, own.steps.length, own.hidden_start ?? 0, (own.without_checks ?? []).map((w) => w.outcome).join(",")] : null;
+  r.fn20 = own ? [own.ok, own.steps.length, (own.without_checks ?? []).map((w) => w.outcome).join(",")] : null;
   r.fn20leak = fs.readFileSync((await import(process.env.ROOT + "/loki-ts/src/util/withheld.ts")).withheldFile(F + "/run", "proof-rerun.json"), "utf8").includes(" MORE ");
 }
 console.log(JSON.stringify(r));
@@ -1767,41 +1765,91 @@ FNC fn15 '["runner", "runner", "runner", "runner", "runner", "runner", "other", 
 FNC fn16 '"other"' && ok "FN16 plan_uses_gin, not a function of the script, stays other as in INERT-CHECK" || bad "FN16: $FNO"
 FNC fn21 '"runner"' && ok "FN21 pinned, inherited from direct steps: a function whose only counted word is an interpreter running a script of the proof's own work directory reads runner" || bad "FN21: $FNO"
 FNC fn22 '[["runner", true, true]]' && ok "FN22 a counted function step records the function's body with its command, so a path only the body names is seen" || bad "FN22: $FNO"
-FNC fn18 '[true, 1, 1, true, 2, 0, true, 2, 0]' && ok "FN18 HIDDEN-START: a step whose wider output names a missing symbol the change invented is not counted (1 step left, hidden_start 1); without the wider text, or when the symbol is not an invented one (the task names it), both steps count as on 11.245.0" || bad "FN18: $FNO"
-FNC fn23 '[[1, 0, "failed without the change"], [1, 0, "failed without the change"], [0, 1, "start failure"]]' && ok "FN23 HIDDEN-START reads only an invented symbol: a crash the change fixes (items.map is not a function) counts, a missing export the task names (multiply) counts, a missing export the change invented (scaleBy) is a start failure and not counted" || bad "FN23: $FNO"
-FNC fn19 '[true, 2, 2, "", "TypeError: y is not a function boom", ""]' && ok "FN19 a MORE line never counts as a result and attaches only to the FAILED check before it, only when asked (HIDDEN-START reads it)" || bad "FN19: $FNO"
+FNC fn18 '[[true, "b"], [true, "a+b"], [true, "a+b"]]' && ok "FN18 a step whose wider output says a name is missing that the change made up is no check of the task (step b alone counts); without the wider text, or when the task writes the name, both steps count" || bad "FN18: $FNO"
+FNC fn23 '[[1, "failed without the change"], [1, "failed without the change"], [0, "not shown to be about the change"]]' && ok "FN23 only a made-up name is read so: a crash the change fixes (items.map is not a function) counts, a missing export the task names (multiply) counts, a missing export the change made up (scaleBy) does not" || bad "FN23: $FNO"
+FNC fn19 '[true, 2, 2, "", "TypeError: y is not a function boom", ""]' && ok "FN19 a MORE line never counts as a result and attaches only to the FAILED check before it, only when asked" || bad "FN19: $FNO"
 if [ -d "$FNS/repo" ]; then
     FNC fn17 '[8, "other,other,other,other,other,other,other,other"]' && ok "FN17 LOKI_E10_FN_STEPS=0: the 8 passing steps of the smoke script read other again, as on 11.197.0" || bad "FN17: $FNO"
-    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 3, 0, "failed without the change,failed without the change,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
-        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 3 steps, the two cli_out steps are start failures; the js_check steps' wider output names median missing, which the task asks for, so they count as on 11.245.0 (no invented symbol is given: hidden_start 0); proof-rerun.json has no MORE text" || bad "FN20: $FNO"
+    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 3, "failed without the change,failed without the change,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
+        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 3 steps, the two cli_out steps are start failures; the js_check steps' wider output names median missing, which the task asks for, so they count as on 11.245.0; proof-rerun.json has no MORE text" || bad "FN20: $FNO"
 else
     echo "  SKIP: FN17 and FN20 (node or npm is not installed)"
 fi
 
-# OWN-PROOF-KEPT (#840; seal.ts keptSymbols, ownStepRule; proof_rerun.ts failsWithoutChange, withoutOutcomes, itemSplit, ownProofOf `counts`): when a change modifies
-# a symbol the base has, a step of the own proof whose command and description name a symbol the change invented and neither name nor reach a kept one is not
-# counted; a step that names no changed symbol (a command-line or HTTP step) still is, and so is a symbol the task names. The receipt says why ("names only a
-# symbol the change invented"). The wo_legs "calls a new function", "exists only" and "exists plus calls" legs and PROOF-REACH R3 and R6 below are the same
-# rule end to end (their own proof read VERIFIED before #840). Plants: ownStepRule returns undefined (K3 reads true,true,true,true,true,true; the wo_legs read
-# VERIFIED); keptSymbols drops the task-named test (K1 reads helper as invented); namesSymbol reads identifierSet instead of the raw text (K3's quoted step counts);
-# ownStepRule reads the whole command again instead of codeArgs (K4 cells 1 to 4 read false, cell 7 true).
+# OWN-PROOF-KEPT (#840; proof_facts.ts changeNames, stepCandidate; util/label_gate.ts whyNot; proof_rerun.ts ownProofOf `judge`): which steps of a proof script may show the
+# change. A step of the change's own author stands when its command names or reaches a kept name (the base commit has it, or the task writes it as a code name) and none
+# the change made up; what a step says of itself is never read. A separate author's step stands when it fails on its assertion. The words a step runs programs with
+# (bun run, npm test, a path) are no names of the change (proof_rerun.ts codeArgs). Plants: whyNot's `invented` condition dropped (K2 cells 1, 2 and 7 count); changeNames
+# without the task-named test (K1 reads helper as invented); stepCandidate reads `what` beside the command (K2 cell 4 stops saying nothing of the change).
 OPK="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
-const s = await import("./src/engine10/stages/seal.ts"), m = await import("./src/engine10/proof_rerun.ts"), j = JSON.stringify;
-const ks = s.keptSymbols({ all: ["double", "triple", "helper"], onBase: new Set(["double", "calc"]) }, "fix double(a) and add helper(x)");
-const none = [s.ownStepRule(s.keptSymbols({ all: ["triple"], onBase: new Set() }, "x")) === undefined, s.ownStepRule(s.keptSymbols({ all: ["double"], onBase: new Set(["double"]) }, "x")) === undefined];
-const rule = s.ownStepRule(ks)!, reached = s.ownStepRule(ks, (t) => t.includes("main"))!;
-const st = (cmd, what = "check") => ({ cmd, what });
-const k3 = [rule(st("python3 -c '\''import calc; print(calc.triple(2))'\''")), rule(st("python3 -c '\''import calc; print(calc.triple(calc.double(1)))'\''")), rule(st("curl -s http://127.0.0.1:8080/x")), rule(st("node -e x", "triple gives 6")), rule(st("node -e helper(2)")), rule(st("node -e triples(2)")), reached(st("node cli.js main triple"))];
+const pf = await import("./src/util/proof_facts.ts"), { whyNot } = await import("./src/util/label_gate.ts"), m = await import("./src/engine10/proof_rerun.ts"), { codeArgs } = m, j = JSON.stringify;
+const calc = [{ path: "calc.py", base: "def double(a):\n    return a\n", head: "def double(a):\n    return a * 2\n\ndef triple(a):\n    return a * 3\n\ndef helper(a):\n    return a\n" }];
+const ks = pf.changeNames(["double", "triple", "helper"], calc, "fix double(a) and add helper(x)");
+const step = (change, author = "change", reaches = () => []) => (c, outcome, said, standIn) => pf.stepCandidate({ cmd: c.cmd, args: codeArgs(c.cmd), what: c.what, outcome, said, standIn, author, change, files: { read: () => null, isTestSide: () => false }, reaches });
+const why = (cmd, what = "check", f = step(ks), standIn = "assertion") => { const w = whyNot(f({ cmd, what }, "failed without the change", "got 0", standIn)); return w === "" ? "counts" : /made up/.test(w) ? "made up" : /names nothing/.test(w) ? "names nothing" : w; };
+const via = step(ks, "change", (t) => (t.includes("main") ? ["double"] : [])), q = String.fromCharCode(39), py = (x) => "python3 -c " + q + "import calc; print(" + x + ")" + q;
+const k2 = [why(py("calc.triple(2)")), why(py("calc.triple(calc.double(1))")), why(py("calc.double(2)")), why("curl -s http://127.0.0.1:8080/x", "double gives 6"), why("node -e " + q + "helper(2)" + q), why("node cli.js main", "check", via), why("node cli.js main triple", "check", via), why("curl -s http://127.0.0.1:8080/x", "check", step(ks, "separate")), why("node -e " + q + "helper(2)" + q, "check", step(ks), "passes")];
 const ok = (what, cmd) => ({ item: "1", what, ok: true, real: true, cmd, kind: "runner" }), bad = (what) => ({ item: "1", what, ok: false, exit: 1, out: "x | got 0", printed: "got 0" });
-const H = [ok("t", "python3 -c calc.triple(2)"), ok("d", "python3 -c calc.double(2)")], W = H.map((c) => bad(c.what));
-const p1 = m.ownProofOf(H, H, W, false, 1, true, rule), p2 = m.ownProofOf(H.slice(0, 1), H.slice(0, 1), W.slice(0, 1), false, 1, true, rule), p3 = m.ownProofOf(H, H, W, false, 1, true);
-const r2 = s.ownStepRule(s.keptSymbols({ all: ["double", "run", "test", "start"], onBase: new Set(["double"]) }, "fix double"))!, r3 = s.ownStepRule(s.keptSymbols({ all: ["test", "triple"], onBase: new Set(["test"]) }, "x"))!;
-const k4 = [r2(st("bun run scripts/x.ts")), r2(st("npx vitest run tests/a.test.ts")), r2(st("FOO=1 npm test")), r2(st("npm start && curl -s http://x")), r2(st("node -e '\''import(\"./m.js\").then((m) => m.run())'\''")), r2(st("python3 -c '\''import m; m.test()'\''")), r3(st("bun test", "triple works"))];
-console.log([j(ks), j(none), j(k3), j([p1.ok, p1.steps, p1.by_item, (p1.without_checks ?? []).map((w) => w.outcome)]), j([p2.ok, p2.why ?? ""]), j([p3.steps.length]), j(k4)].join(" | "));
+const H = [ok("t", py("calc.triple(2)")), ok("d", py("calc.double(2)"))], W = H.map((c) => bad(c.what)), p = (h, w) => { const o = m.ownProofOf(h, h, w, false, 1, true, step(ks)); return [o.ok, o.steps, (o.without_checks ?? []).map((x) => x.outcome), (o.candidates ?? []).length]; };
+const words = step(pf.changeNames(["run", "test", "start"], [{ path: "m.js", base: "", head: "export function run() {}\nexport function test() {}\nexport function start() {}\n" }], "x"));
+const k4 = ["bun run scripts/x.ts", "npx vitest run tests/a.test.ts", "FOO=1 npm test", "npm start && curl -s http://x", "node -e " + q + "import(\"./m.js\").then((m) => m.run())" + q].map((c) => why(c, "check", words));
+console.log([j([ks.kept, ks.invented, ks.modified]), j(k2), j([p(H, W), p(H.slice(0, 1), W.slice(0, 1))]), j(k4)].join(" | "));
 ' 2>&1)"
-[ "$OPK" = '{"kept":["double","helper"],"invented":["triple"],"modified":["double"]} | [true,true] | [false,true,true,false,true,true,true] | [true,["d"],{"1":{"change":1,"before":0}},["names only a symbol the change invented","failed without the change"]] | [false,"0 of 1 checks also pass without the change; 1 did not pass there but do not count: 1 names only a symbol the change invented"] | [2] | [true,true,true,true,false,false,false]' ] \
-    && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; no rule without a modified or an invented symbol; a step naming only invented triple (also inside a quoted program or its description) does not count, one naming double, helper, nothing, triples or reaching a kept symbol does; the own proof and its receipt rows say why; without the rule both steps count; an invented run, test or start is never read in a step's program, subcommand or path words (bun run, npx vitest run tests/a.test.ts, npm start), only in its code, and a kept test there rescues nothing" \
+[ "$OPK" = '[["double","helper"],["triple"],["double"]] | ["made up","made up","counts","names nothing","counts","counts","made up","counts","with a stand-in for each name the change adds it passes without the change: it shows that a name is new, not what it does"] | [[true,["d"],["not shown to be about the change","failed without the change"],2],[false,[],["not shown to be about the change"],1]] | ["names nothing","names nothing","names nothing","names nothing","made up"]' ] \
+    && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; an own step counts when its command names or reaches a kept name and none the change made up, whatever it says of itself; a task-named function new to the code needs the run with stand-ins; a separate author's step counts by its failure; run, test and start in a step's program, subcommand or path are no names of the change, in its code they are" \
     || bad "OWN-PROOF-KEPT unit gave: $OPK"
+# CALL-DOES-NOT-FIT (check_result.ts CALL_DOES_NOT_FIT, read by failureClassOf and proof_facts.ts missingNames): a test that calls a function the code has with a parameter it
+# does not have yet fails for a missing parameter of a known name, in the words of each language. It counts for a check whose author did not write the change, never for the
+# change's own. Plant: failureClassOf reads MISSING_NAME_RE alone (every cell reads crash; the kept Wall test of a changed Rust constructor reads NOT PROVEN).
+CNF="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const cr = await import("./src/util/check_result.ts"), pf = await import("./src/util/proof_facts.ts"), { whyNot } = await import("./src/util/label_gate.ts"), q = String.fromCharCode(39);
+const said = ["E   TypeError: add() got an unexpected keyword argument " + q + "c" + q, "TypeError: add() takes 2 positional arguments but 3 were given", "./calc_test.go:6:15: too many arguments in call to Add",
+  "error[E0061]: this function takes 0 arguments but 1 argument was supplied\n --> tests/t.rs:3:26\nnote: associated function defined here\n --> src/lib.rs:3:12\n3 |     pub fn new() -> Self {", "error: constructor Calc in class Calc cannot be applied to given types;", "error CS1501: No overload for method " + q + "Add" + q + " takes 3 arguments", "TypeError: unsupported operand"];
+const c = (author: string) => ({ id: "t", reading: "wall", author, before: "missing name", standin: "did not run", after: "pass", statement: null, rests_on: { kept: ["add"], invented: [] }, kept_lines_ran: null });
+console.log(said.map((t) => cr.failureClassOf(t) + ":" + pf.missingNames(t)).join(" ") + " | " + [whyNot(c("separate") as never) === "", whyNot(c("change") as never) === ""]);
+' 2>&1)"
+[ "$CNF" = "missing name:add missing name:add missing name:Add missing name:new missing name:Calc missing name:Add crash: | true,false" ] && ok "CALL-DOES-NOT-FIT unit: a call with a parameter the code does not take yet is a missing parameter of a known name, for a check the change did not write" || bad "CALL-DOES-NOT-FIT unit gave: $CNF"
+# OTHER-CODE (seal.ts otherCode; check_result.ts OTHER_CODE_EXT): in a language with no declaration reader of its own the last rule knows the names of the change too, so a separate
+# session's check of a changed Rust or Java function counts and one of a function the change made up does not. No toolchain: the runner's output is stored text. Plant: otherCode
+# returns no names (the first and third cells read false); leave out the words a file did not have before (the last cell, a proof step, reads true).
+OTC="$(cd "$ROOT/loki-ts" && G="$T/othercode" bun --no-env-file --config=/dev/null -e '
+const s = await import("./src/engine10/stages/seal.ts"), pf = await import("./src/util/proof_facts.ts"), { whyNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs"), { dirname, join } = await import("node:path"), out: string[] = [];
+const cell = async (n: number, file: string, runner: string, test: string, base: string, head: string, said: string, step = "") => {
+  const r = join(process.env.G!, String(n)), git = (...a: string[]) => execFileSync("git", ["-C", r, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim(), put = (t: string) => { mkdirSync(dirname(join(r, file)), { recursive: true }); writeFileSync(join(r, file), t); git("add", "-A"); git("commit", "-qm", "c"); return git("rev-parse", "HEAD"); };
+  mkdirSync(r, { recursive: true }); git("init", "-q"); const b = put(base), h = put(head), ctx = { repoDir: r, baseSha: b } as never;
+  const raw = git("diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", b, h).split("\0").filter(Boolean), cs = await s.codeSymbols(ctx, raw, h);
+  const mp = { outcome: "yes", line: "", failed: [], fail_before: [{ test, class: "missing name", counted: false }], runs: { [test]: { first: said } } } as never;
+  out.push(String(pf.testCandidates({ mp, tests: [{ runner, path: test } as never], reading: "wall", author: "separate", ...s.changeFacts(ctx, cs, "let callers choose where it starts", h) }).some((c) => whyNot(c) === "")));
+  if (step) out.push(String(whyNot(pf.stepCandidate({ cmd: step, args: step, what: "a step", outcome: "failed without the change", said: "", standIn: "assertion", author: "change", ...s.changeFacts(ctx, cs, "let callers choose where it starts", h) })) === ""));
+};
+const rs = "pub struct Calc { base: i64 }\nimpl Calc {\n    pub fn new() -> Self { Calc { base: 0 } }\n}\n", e61 = "error[E0061]: this function takes 0 arguments but 1 argument was supplied\n --> tests/w.rs:5:16\nnote: associated function defined here\n --> src/lib.rs:3:12\n  |\n3 |     pub fn new() -> Self\n";
+await cell(1, "src/lib.rs", "cargo", "tests/w.rs", rs, rs.replace("new() -> Self { Calc { base: 0 } }", "new(base: i64) -> Self { Calc { base } }"), e61);
+await cell(2, "src/lib.rs", "cargo", "tests/w.rs", rs, rs + "pub fn triple(x: i64) -> i64 { x * 3 }\n", "error[E0425]: cannot find function `triple` in crate `calc`\n --> tests/w.rs:5:16\n");
+const jv = "public class Calc {\n  public Calc() {}\n}\n";
+await cell(3, "src/main/java/Calc.java", "maven", "src/test/java/CalcTest.java", jv, jv.replace("Calc() {}", "Calc(int base) {}"), "error: constructor Calc in class Calc cannot be applied to given types;\n");
+await cell(4, "src/main/java/Calc.java", "maven", "src/test/java/CalcTest.java", jv, jv.replace("{}\n", "{}\n  public int triple(int x) { return x * 3; }\n"), "error: cannot find symbol\n  symbol:   method triple(int)\n", "test \"$(java Calc triple 2)\" = 6");
+console.log(out.join(","));' 2>&1)"
+[ "$OTC" = "true,false,true,false,false" ] && ok "OTHER-CODE unit: a separate check of a changed Rust or Java function counts, one of a function the change made up does not, nor does its own proof step that runs one" || bad "OTHER-CODE unit gave: $OTC"
+# SHARED-SIDE (seal.ts sharedTestSide, changeFacts sideAtHead, byShared): a change that writes its check in code its tests share (a base class in tests/__init__.py) is judged with that
+# code in place and as the author of the check. It stands for a real repair; it holds for a function the change made up, for a check that passes without the change, and for an own
+# test that only a moved data file of the tests made pass. Real pytest. Plant: sharedTestSide returns [] (the first cell holds); byShared returns false (the fourth cell stands).
+if python3 -I -c 'import pytest' >/dev/null 2>&1; then
+SHS="$(cd "$ROOT/loki-ts" && G="$T/sharedside" bun --no-env-file --config=/dev/null -e '
+const s = await import("./src/engine10/stages/seal.ts"), { whyNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs"), { join } = await import("node:path"), q = String.fromCharCode(34), out: string[] = [];
+const calc = "def add(a, b):\n    return a + b\n\n\ndef total(xs):\n    return sum(xs[1:])\n", shared = "import calc\n\n\nclass Shared:\n    def test_add(self):\n        self.assertEqual(2, calc.add(1, 1))\n";
+const cell = async (name: string, files: Record<string, string>) => {
+  const r = join(process.env.G!, name), git = (...a: string[]) => execFileSync("git", ["-C", r, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim(), put = (f: Record<string, string>) => { for (const [p, t] of Object.entries(f)) writeFileSync(join(r, p), t); git("add", "-A"); git("commit", "-qm", "c"); return git("rev-parse", "HEAD"); };
+  mkdirSync(join(r, "tests"), { recursive: true }); git("init", "-q");
+  const b = put({ "calc.py": calc, "tests/want.txt": "3\n", "tests/__init__.py": shared, "tests/test_calc.py": "import unittest\nfrom tests import Shared\n\n\nclass CalcTest(unittest.TestCase, Shared):\n    pass\n" }), h = put(files);
+  out.push(name + "=" + (await s.changeChecks(r, b, h, join(r, ".loki-none"))).some((c) => whyNot(c) === ""));
+};
+await cell("repair", { "calc.py": calc.replace("xs[1:]", "xs"), "tests/__init__.py": shared + "    def test_total(self):\n        self.assertEqual(6, calc.total([1, 2, 3]))\n" });
+await cell("madeup", { "calc.py": calc + "\n\ndef triple(x):\n    return x * 3\n", "tests/__init__.py": shared + `    def test_triple(self):\n        self.assertEqual(6, getattr(calc, ${q}triple${q}, lambda x: 0)(calc.add(1, 1)))\n` });
+await cell("passes", { "calc.py": calc + "# note\n", "tests/__init__.py": shared + "    def test_total(self):\n        self.assertEqual(5, calc.total([1, 2, 3]))\n" });
+await cell("moved", { "calc.py": calc.replace("a + b", "b + a"), "tests/want.txt": "2\n", "tests/test_want.py": "import calc\n\n\ndef test_want():\n    assert calc.add(1, 1) == int(open(" + q + "tests/want.txt" + q + ").read())\n" });
+console.log(out.join(","));' 2>&1)"
+[ "$SHS" = "repair=true,madeup=false,passes=false,moved=false" ] && ok "SHARED-SIDE unit: a check written in code the tests share counts for a real repair and for nothing the change made up or moved" || bad "SHARED-SIDE unit gave: $SHS"
+else echo "  SKIP: SHARED-SIDE: pytest is not installed"; fi
 # UNFINISHED-AUTHOR (#841; seal.ts proverWroteProof): an unfinished session with every acceptance line met is disclosed only when an independent prover wrote
 # the proof (implement proof_author status "script", not reused from an earlier attempt); otherwise its line caps the run (newcomer-path S1b is the end-to-end
 # leg). Plant: proverWroteProof returns true (cell 2 to 5 read true; S1b reads VERIFIED).
@@ -1810,14 +1858,6 @@ const s = await import("./src/engine10/stages/seal.ts");
 console.log([{ proof_author: { status: "script" } }, { proof_author: { status: "script", reused_from: "r1" } }, { proof_author: { status: "no script" } }, { proof_author: { status: "not run" } }, {}].map((i) => s.proverWroteProof(i)).join(","));
 ' 2>&1)"
 [ "$P841" = "true,false,false,false,false" ] && ok "UNFINISHED-AUTHOR unit: only a script an independent prover wrote in this run lets an unfinished session be disclosed" || bad "UNFINISHED-AUTHOR unit gave: $P841"
-# HIDDEN-START line (seal.ts hiddenStartNote): the receipt says the missing proof holds the label only when the own proof is not ok and no other proof stands.
-# Plant: always the "holds the label" tail (cells 1 and 3 read it).
-HSN="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
-const s = await import("./src/engine10/stages/seal.ts");
-console.log([s.hiddenStartNote(1, true, true), s.hiddenStartNote(2, false, true), s.hiddenStartNote(2, false, false)].map((t) => t.replace(/^.*\(/, "")).join(" / "));
-' 2>&1)"
-[ "$HSN" = "disclosed, does not cap: other steps of the own proof count) / disclosed, does not cap by itself: the missing proof holds the label) / disclosed, does not cap)" ] && ok "HIDDEN-START line: 'the missing proof holds the label' only when it does (own proof not ok, no other proof)" || bad "HIDDEN-START line gave: $HSN"
-
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose
 # checks all pass without it is "already met before this change"; the headline counts only the first kind; with no comparison the old sentences stand.
@@ -2276,7 +2316,8 @@ notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(ope
 has "agent-only: the receipt names the unexercised function" "$notes" "no agent-independent passing test calls these added public functions: square"
 case "$notes" in *"functions: multiply"*|*"functions: square, multiply"*) bad "agent-only: multiply (called by the visible test) was named too: $notes" ;; *) ok "agent-only: multiply, which the visible test calls, is not named" ;; esac
 run_engine "$TASK" E2E_STUB_MODE=agentonly LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
-[ "$(outcome)" = "VERIFIED" ] && ok "agent-only: the public-function cap is off by default (the same run without LOKI_E10_PUBLIC_GAP=1 reads VERIFIED)" || { bad "agent-only: default-off run reads '$(outcome)'"; dump; }
+notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("not_proven"), r.get("proof",{}).get("why"))' "$RUNDIR/receipt.json" 2>/dev/null)"
+case "$notes" in *"added public functions"*) bad "agent-only: the default-off run was capped by the public-function rule: $notes" ;; *"square, which the change made up and the task does not name"*) ok "agent-only: the public-function cap is off by default; the session's own test of square(), a name it made up, shows nothing, so the run still reads $(outcome) and says why" ;; *) bad "agent-only: default-off run reads '$(outcome)': $notes"; dump ;; esac
 # Known gap (follow-up task): exercisedViaCallers takes span lines from the raw source but reads stripped text, so a multi-line docstring, JSDoc or template literal shifts them; with the cap on that can clear or cap wrongly. No leg here until the newline-preserving fix.
 # via caller: scale() is added and no test names it, but the untouched ops.ts twice() calls it and the visible test calls twice (py-invoice-rounding's shape).
 mkdir -p "$T/seed-caller"
@@ -2285,7 +2326,7 @@ printf 'import * as calc from "./calc";\n\nexport function twice(a: number): num
 SEED="$T/seed-caller" run_engine "$TASK" E2E_STUB_MODE=viacaller LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 case "$notes" in *"added public functions"*) bad "via caller: an added function an untouched caller of a tested function calls was capped: $notes" ;; *) ok "via caller: an added function reached through an untouched, tested caller is covered" ;; esac
-[ "$(outcome)" = "VERIFIED" ] && ok "via caller: the run is VERIFIED" || { bad "via caller: outcome is '$(outcome)'"; dump; }
+[ "$(outcome)" = "NOT_PROVEN" ] && ok "via caller: covered is not shown: every test of the repository passes without the change too, and the proof step names scale(), which the change made up, so the run reads NOT PROVEN" || { bad "via caller: outcome is '$(outcome)'"; dump; }
 
 # name collision: the same untouched ops.ts calls scale(), but the visible test only has its own local twice() and never names ops, so nothing exercises scale().
 mkdir -p "$T/seed-collide"
@@ -2609,12 +2650,12 @@ for vt in 2 latest; do
     [ "$(outcome)" = "VERIFIED" ] && ok "vitest $vt pub cap: only the tested function added, the run is VERIFIED" || { bad "vitest $vt pub cap: control outcome is '$(outcome)'"; dump; }
     # EXP-0001 on the real vitest: an added test block in the existing calc.test.ts is kept and not called weakened; a deleted assertion or an added hook is.
     VT_SNIP=$'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n'
-    vt_edit() { MAKE_REPO=make_vt_repo run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts E2E_STUB_SNIPPET="$VT_SNIP" LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1 LOKI_EXOGENOUS_PROOF=0 "$@"; notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"; pc="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["name"]+"="+c["result"] for c in json.load(open(sys.argv[1]))["checks"]))' "$RUNDIR/receipt.json" 2>/dev/null)"; }
-    vt_edit LOKI_E10_PUBLIC_GAP=0 E2E_STUB_TEST_APPEND=$'test("add again", () => {\n  expect(calc.add(1, 1)).toBe(2);\n});'
+    vt_edit() { MAKE_REPO=make_vt_repo run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts E2E_STUB_SNIPPET="$VT_SNIP" LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1 "$@"; notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"; pc="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["name"]+"="+c["result"] for c in json.load(open(sys.argv[1]))["checks"]))' "$RUNDIR/receipt.json" 2>/dev/null)"; }
+    vt_edit LOKI_E10_PUBLIC_GAP=0 E2E_STUB_TEST_APPEND=$'test("add again", () => {\n  expect(calc.add(1, 1)).toBe(2);\n});\n\ntest("multiply of 3 and 4", () => {\n  expect(calc.multiply(3, 4)).toBe(12);\n});'
     git -C "$REPO" show HEAD:calc.test.ts 2>/dev/null | grep -q 'add again' && ok "vitest $vt added case: the new it/test block is in the run's commit" || { bad "vitest $vt added case: the block did not reach the commit"; dump; }
     case "$pc" in *"calc.test.ts=pass"*) ok "vitest $vt added case: the real vitest ran the edited file and passed ($pc)" ;; *) bad "vitest $vt added case: no passing calc.test.ts check: '$pc'" ;; esac
     case "$notes" in *"weakened test:"*) bad "vitest $vt added case: an added block was called weakened: $notes" ;; *) ok "vitest $vt added case: an added block is not called weakened" ;; esac
-    [ "$(outcome)" = "VERIFIED" ] && ok "vitest $vt added case: VERIFIED (agent-only proof and the public-function gap opted out: an edited visible test is agent-authored, so a real run needs the Wall for both)" || { bad "vitest $vt added case: outcome is '$(outcome)'"; dump; }
+    [ "$(outcome)" = "VERIFIED" ] && ok "vitest $vt added case: VERIFIED by the added case that checks what multiply gives (the public-function gap opted out)" || { bad "vitest $vt added case: outcome is '$(outcome)'"; dump; }
     vt_edit E2E_STUB_TEST_DROP='calc.add(2, 3)'
     has "vitest $vt deleted assertion: the receipt names the weakened test" "$notes" "weakened test: calc.test.ts"
     [ "$(outcome)" = "NOT_PROVEN" ] && ok "vitest $vt deleted assertion: NOT_PROVEN" || { bad "vitest $vt deleted assertion: outcome is '$(outcome)'"; dump; }
@@ -2680,9 +2721,9 @@ wo_legs() {
     has "$label exists plus calls: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     case "$label" in
     vitest*)
-        # N3b (RELEVANCE-PER-CASE, vitest only; #734): the same wrong fix, the exists-only assertion on triple beside a second case that names the on-base changed symbol double. pre: that case passes on the base;
-        # post: it fails on the base by a missing call (triple(double(1))). Both fail on the base only for a reason that holds for any change, so neither is proof. Until 11.196.0 the relevance filter read the
-        # whole file and both read VERIFIED (pre predates 11.195.0, post was opened by it); LOKI_E10_RELEVANCE_PER_CASE=0 restores that.
+        # N3b (vitest only; #734): the same wrong fix, the exists-only assertion on triple beside a second case that names the on-base changed symbol double. pre: that case passes on the base;
+        # post: it fails on the base by a missing call (triple(double(1))). Both fail on the base only for a reason that holds for any change, so neither is proof: the last
+        # rule (util/label_gate.ts) reads each failing statement, never the file.
         n3b_pre=$'\ntest("names double", () => {\n  expect(typeof calc.double).toBe("function");\n});'
         n3b_post=$'\ntest("calls double", () => {\n  expect((calc as any).triple(calc.double(1))).toBe(9);\n});'
         wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre"
@@ -2691,21 +2732,17 @@ wo_legs() {
         wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post"
         [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label N3b post: an exists-only assertion beside a missing-call case that names the changed symbol is not proof (NOT_PROVEN)" || { bad "$label N3b post: outcome is '$(outcome)'"; dump; }
         has "$label N3b post: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
-        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre" LOKI_E10_RELEVANCE_PER_CASE=0; n3b_pre_off="$(outcome)"
-        wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post" LOKI_E10_RELEVANCE_PER_CASE=0; n3b_post_off="$(outcome)"
-        # 12.1 (#890): the base run has a stand-in for the added triple, so the exists-only assertion passes there and the pre file has no failing test at all: NOT PROVEN with the knob off too; post is the whole-file reading the knob restores.
-        [ "$n3b_pre_off" = "NOT_PROVEN" ] && [ "$n3b_post_off" = "VERIFIED" ] && ok "$label N3b knob 0: LOKI_E10_RELEVANCE_PER_CASE=0 restores the whole-file reading for post (pre $n3b_pre_off: nothing fails on the base with stand-ins; post $n3b_post_off)" || bad "$label N3b knob 0: pre $n3b_pre_off, post $n3b_post_off (want NOT_PROVEN, VERIFIED)"
-        # N3c / N3d (the false-hold guards, #717): the CORRECT double plus an added triple, so the change invents a symbol and the rule is active (the plain $good snippet adds none).
+        # N3c / N3d (the false-hold guards, #717): the CORRECT double plus an added triple, so the change also makes up a symbol (the plain $good snippet adds none).
         goodtriple="$good"$'\n}\n\nexport function triple(a: number): number {\n  return a * 3;'
         wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple"
         [ "$(outcome)" = "VERIFIED" ] && ok "$label N3c good plus exists: a real assertion on the changed function beside an exists-only case is VERIFIED" || { bad "$label N3c good plus exists: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3c good plus exists: the proof line names $tf ($mp)" ;; *) bad "$label N3c good plus exists: no proof line naming $tf: '$mp'" ;; esac
-        [ "$(ev "[(e['data'].get('file'), e['data'].get('mode'), e['data'].get('counts')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', 'case', True)]" ] && ok "$label N3c good plus exists: one proof.relevance event for $tf in mode case, counted" || bad "$label N3c good plus exists: proof.relevance events '$(ev "[(e['data'].get('file'), e['data'].get('mode'), e['data'].get('counts')) for e in E if e['type']=='proof.relevance']")'"
+        [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3c good plus exists: one proof.relevance event for $tf, its one real case counted" || bad "$label N3c good plus exists: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'"
         n3d_state=$'\nlet shared: number;\ntest("stores", () => {\n  shared = calc.double(3);\n  expect(typeof shared).toBe("number");\n});\ntest("reads", () => {\n  expect(shared).toBe(6);\n});'
         wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state"
         [ "$(outcome)" = "VERIFIED" ] && ok "$label N3d state: a case that asserts on a value another case stored from the changed function is VERIFIED" || { bad "$label N3d state: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3d state: the proof line names $tf ($mp)" ;; *) bad "$label N3d state: no proof line naming $tf: '$mp'" ;; esac
-        [ "$(ev "[(e['data'].get('file'), e['data'].get('mode'), e['data'].get('counts'), e['data'].get('irrelevant')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', 'case', True, 0)]" ] && ok "$label N3d state: one proof.relevance event for $tf in mode case, irrelevant 0" || bad "$label N3d state: proof.relevance events '$(ev "[(e['data'].get('file'), e['data'].get('mode'), e['data'].get('counts'), e['data'].get('irrelevant')) for e in E if e['type']=='proof.relevance']")'" ;;
+        [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3d state: one proof.relevance event for $tf, its case counted" || bad "$label N3d state: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'" ;;
     esac
     WO_RED=1 wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newpass"
     [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label red on base: an edited test file that was already red on the base is not fail-then-pass proof (NOT_PROVEN)" || { bad "$label red on base: outcome is '$(outcome)'"; dump; }
@@ -2973,9 +3010,9 @@ unset LOKI_E10_PROOF_TEST_SIDE
 # KNOB-DEFAULTS (R2-4): three label rules are on unless set to 0; PROOF-TEST-SIDE is on only when set to 1.
 KD="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const py = await import("./src/util/python.ts"), cr = await import("./src/util/check_result.ts"), mp = await import("./src/util/mutation_proof.ts"), prr = await import("./src/engine10/proof_rerun.ts");
-const f = [py.systemProvidesOn, py.setupDepsOn, cr.proofReachOn, mp.proofTestSideOn, cr.proofPerCaseOn, cr.relevancePerCaseOn, cr.proofBareErrorOn, prr.fnStepsOn, prr.ownCodeNamesOn], k = ["LOKI_E10_SYSTEM_PROVIDES_DEPS", "LOKI_E10_SETUP_DEPS", "LOKI_E10_PROOF_REACH", "LOKI_E10_PROOF_TEST_SIDE", "LOKI_E10_PROOF_PER_CASE", "LOKI_E10_RELEVANCE_PER_CASE", "LOKI_E10_PROOF_BARE_ERROR", "LOKI_E10_FN_STEPS", "LOKI_E10_OWN_CODE_NAMES"];
+const f = [py.systemProvidesOn, py.setupDepsOn, cr.proofReachOn, mp.proofTestSideOn, cr.proofPerCaseOn, cr.proofBareErrorOn, prr.fnStepsOn, prr.ownCodeNamesOn], k = ["LOKI_E10_SYSTEM_PROVIDES_DEPS", "LOKI_E10_SETUP_DEPS", "LOKI_E10_PROOF_REACH", "LOKI_E10_PROOF_TEST_SIDE", "LOKI_E10_PROOF_PER_CASE", "LOKI_E10_PROOF_BARE_ERROR", "LOKI_E10_FN_STEPS", "LOKI_E10_OWN_CODE_NAMES"];
 console.log([f.map((g) => g({})).join(","), f.map((g, i) => g({ [k[i]]: "0" })).join(","), f.map((g, i) => g({ [k[i]]: "1" })).join(",")].join(" "));' 2>&1)"
-[ "$KD" = "true,true,true,false,true,true,true,true,true false,false,false,false,false,false,false,false,false true,true,true,true,true,true,true,true,true" ] && ok "KNOB-DEFAULTS: SYSTEM-PROVIDES-DEPS, SETUP-DEPS, PROOF-REACH, PROOF-PER-CASE, RELEVANCE-PER-CASE, PROOF-BARE-ERROR, FN-STEPS and OWN-CODE-NAMES default on; PROOF-TEST-SIDE opt-in" || bad "KNOB-DEFAULTS gave: $KD"
+[ "$KD" = "true,true,true,false,true,true,true,true false,false,false,false,false,false,false,false true,true,true,true,true,true,true,true" ] && ok "KNOB-DEFAULTS: SYSTEM-PROVIDES-DEPS, SETUP-DEPS, PROOF-REACH, PROOF-PER-CASE, PROOF-BARE-ERROR, FN-STEPS and OWN-CODE-NAMES default on; PROOF-TEST-SIDE opt-in" || bad "KNOB-DEFAULTS gave: $KD"
 # PROOF-REACH (LOKI_E10_PROOF_REACH, default on, =0 opts out; real pytest, Wall off): the change's own base-red, head-green test also counts as its proof when it reaches a changed
 # symbol through the changed module, not only when it names one (hc2 async-timeout: the test calls the unchanged timeout(), which builds the changed Timeout class). box.make()
 # builds a Box whose value() returns _scale(); the change fixes _scale. .gitattributes picks git's python hunk header, so the changed symbol is the method _scale, not the class:
@@ -3023,7 +3060,7 @@ fi
 # was never followed into the changed file (PROOF-GO-PKG; 9 of 25 were Go relevance drops, and this rule credits only a test that reaches the changed code through the changed file itself). Each knob is default on, =0 opts out. The receipt line now says why a "yes" did not count (RECALL-LINE).
 # Bad side (G5, G6, P3): each plant fails on the base by the newly credited kind (a same-package seed, a panic, DID NOT RAISE) and is still unproven, so it stays NOT PROVEN.
 rcu="$(cd "$ROOT/loki-ts" && bun -e '
-const { assertionFailure, reachesChanged, identifierSet, pytestDidNotRaiseOnly, pytestFailedCaseTexts } = await import("./src/util/check_result.ts");
+const { assertionFailure, reachesChanged, identifierSet } = await import("./src/util/check_result.ts");
 const ev = (o: object) => JSON.stringify({ Package: "p", ...o }), s = (...e: string[]) => e.join("\n");
 const tr = (...l: string[]) => l.map((o) => ev({ Action: "output", Test: "TestFirst", Output: o + "\n" })), fin = [ev({ Action: "fail", Test: "TestFirst" }), ev({ Action: "fail" })];
 const inCode = s(...tr("--- FAIL: TestFirst (0.00s)", "panic: runtime error: index out of range [0] with length 0 [recovered]", "goroutine 7 [running]:", "panic({0x1, 0x2})", "\t/usr/lib/go/src/runtime/panic.go:860 +0x12c", "p.(*Box).First(...)", "\t/w/calc.go:9 +0x18", "p.TestFirst(0x1)", "\t/w/calc_test.go:6 +0x24"), ...fin);
@@ -3037,14 +3074,12 @@ process.env.LOKI_E10_PROOF_GO_PANIC = "0"; go.push(assertionFailure("go", inCode
 const dnr = "FAILED test_calc.py::test_neg - Failed: DID NOT RAISE <class \x27ValueError\x27>\n", cut = "E       Failed: DID NOT RAISE <class \x27ValueError\x27>\nFAILED test_calc.py::test_neg - Failed: DI...\n", mixed = dnr + "FAILED test_calc.py::test_new - AttributeError: module has no attribute check_new\n";
 const py = [assertionFailure("pytest", dnr), assertionFailure("pytest", cut), assertionFailure("pytest", mixed)];
 process.env.LOKI_E10_PROOF_DID_NOT_RAISE = "0"; py.push(assertionFailure("pytest", dnr), assertionFailure("pytest", cut)); delete process.env.LOKI_E10_PROOF_DID_NOT_RAISE;
-const pysrc = "import pytest\n\nimport calc\n\n\ndef test_check():\n    assert calc.check(1) == 1\n\n\ndef test_neg(\n    x=1,\n):\n    with pytest.raises(ValueError):\n        getattr(calc, \"check_new\", None)(-1)\n", ct = pytestFailedCaseTexts(pysrc, dnr) ?? [];
-py.push(pytestDidNotRaiseOnly(dnr), pytestDidNotRaiseOnly("FAILED test_calc.py::test_neg - AssertionError: a\n"), ct.length === 1 && ct[0]!.includes("import calc") && ct[0]!.includes("check_new") && !ct[0]!.includes("check(1)"), pytestFailedCaseTexts("def test_other():\n    pass\n", dnr) === null);
 const base = "package calc\n\ntype Box struct{ n int }\n\nfunc (b *Box) Value() int {\n\treturn scale(b.n)\n}\n\nfunc scale(n int) int {\n\treturn n*2 + 1\n}\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n", ob = identifierSet(base);
 const head = [{ path: "calc/calc.go", src: base.replace("n*2 + 1", "n * 2") }], inv = [{ path: "calc/calc.go", src: head[0].src + "\nfunc (b *Box) Twice() int {\n\treturn scale(b.n) * 2\n}\n" }];
 const tv = "package calc\n\nimport \"testing\"\n\nfunc TestValue(t *testing.T) {\n\tif (&Box{n: 2}).Value() != 4 {\n\t\tt.Fatal(\"value\")\n\t}\n}\n", ta = tv.replace("(&Box{n: 2}).Value() != 4", "Add(2, 2) != 4"), tt = tv.replace(".Value()", ".Twice()");
 const r = [reachesChanged(["scale"], tv, head, ob, "calc/calc_test.go", {}), reachesChanged(["scale"], tv, head, ob, "other/calc_test.go", {}), reachesChanged(["scale"], tv, head, ob, "calc/calc_test.go", { LOKI_E10_PROOF_GO_PKG: "0" }), reachesChanged(["scale"], ta, head, ob, "calc/calc_test.go", {}), reachesChanged(["scale"], tt, inv, ob, "calc/calc_test.go", {}), reachesChanged(["scale"], tv, head, ob, undefined, {})];
 console.log([go.join(","), py.join(","), r.join(",")].join(" "));' 2>&1 | tail -1)"
-[ "$rcu" = "true,false,false,false,false,false,false,false true,true,false,false,false,true,false,true,true true,false,false,false,false,false" ] && ok "RECALL unit: a named, asserting Go test that panics on the base inside the package code reads as an assertion (not beside a build failure, not an init panic, not a timeout, not a bare call with no assertion, not a panic the test raises itself, not without the test source, not with LOKI_E10_PROOF_GO_PANIC=0); pytest DID NOT RAISE reads as one (also from a cut summary; not beside an AttributeError, not with LOKI_E10_PROOF_DID_NOT_RAISE=0), a file red only that way is marked, and its failing test is read alone (with the imports, without the neighbouring test that names check(); null when the test is not in the source); a same-package Go test reaches the changed scale() through the method Value() (not from another directory, not with LOKI_E10_PROOF_GO_PKG=0, not through the unrelated Add(), not through an invented method, not without a test path) ($rcu)" || bad "RECALL unit: got '$rcu'"
+[ "$rcu" = "true,false,false,false,false,false,false,false true,true,false,false,false true,false,false,false,false,false" ] && ok "RECALL unit: a named, asserting Go test that panics on the base inside the package code reads as an assertion (not beside a build failure, not an init panic, not a timeout, not a bare call with no assertion, not a panic the test raises itself, not without the test source, not with LOKI_E10_PROOF_GO_PANIC=0); pytest DID NOT RAISE reads as one (also from a cut summary; not beside an AttributeError, not with LOKI_E10_PROOF_DID_NOT_RAISE=0); a same-package Go test reaches the changed scale() through the method Value() (not from another directory, not with LOKI_E10_PROOF_GO_PKG=0, not through the unrelated Add(), not through an invented method, not without a test path) ($rcu)" || bad "RECALL unit: got '$rcu'"
 make_recall_go_repo() {
     mkdir -p "$1"
     printf 'module example.com/calc\n\ngo 1.20\n' > "$1/go.mod"
@@ -3313,131 +3348,6 @@ TS
 [ "$PPC" = "true,true,false,false,false,false,false,false,true,true,false,false,false,false,false,false,false,false,false,false,false,false,false,true,true,true" ] \
     && ok "proof-per-case unit: assertions beside absent-value errors count (V1, V2); only absent-value, ECONNREFUSED, a failed suite, a logged error, a cause, an unhandled error, fetch failed, Invalid URL, a coded TypeError, a ReferenceError, a timeout and no section do not; =0 restores the file rule; pytest and vitestErrorsAreAssertion did not move; a DatabaseException, HTTP404Error or bare-string block beside an assertion no longer counts (V17 to V19), with PROOF_PER_CASE=0 and PROOF_BARE_ERROR=0 restoring the old reader (V20, V22) and a lone assertion with a cause still counting (V21)" \
     || bad "proof-per-case unit gave: $PPC"
-# RELEVANCE-PER-CASE (LOKI_E10_RELEVANCE_PER_CASE, default on, =0 opts out; #734) unit cells, no vitest needed. A base-red, head-green vitest file leaves the fail-then-pass proof only when EVERY case that failed on
-# the base by assertion is shown irrelevant: its case text (the file with the other recognized cases blanked and every import reduced to its module string) neither names nor reaches a changed symbol AND its
-# failing statement names a symbol the change invented. Anything unreadable keeps the whole-file rule. F1-F8 baseAssertFrames; T1-T15 caseText; S1-S5 the failing statement; P1-P24 proofRelevance (fixtures z0 to z18
-# of the critic replay: P11-P15 are correct fixes the first draft held, P16-P19 and P23 wrong-fix variants, P20 limit L3, P24 residual R1: a change to P24 is a decision, not a fix). Every "counts" value carries its mode.
-RPC="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e "$(cat <<'TS'
-const c = await import("./src/util/check_result.ts");
-const B = "⎯", AS = "AssertionError: expected 1 to be 2 // Object.is equality", MF = "TypeError: s.nope is not a function";
-const sep = (i: number, n: number): string => B.repeat(22) + "[" + i + "/" + n + "]" + B + "\n\n";
-type Blk = { heads: string[]; kind: string; frames: string[] };
-const out = (bs: Blk[]): string => " RUN  v2.1.9 /x\n\n ❯ t.test.ts (4 tests | 4 failed) 4ms\n\n" + B.repeat(7) + " Failed Tests " + bs.length + " " + B.repeat(7) + "\n\n" + bs.map((b, i) => b.heads.map((h) => " FAIL  t.test.ts > " + h).join("\n") + "\n" + b.kind + "\n\n" + b.frames.map((f) => " ❯ " + f).join("\n") + "\n      3| test(\"a\", () => {});\n\n" + sep(i + 1, bs.length)).join("") + " Test Files  1 failed (1)\n";
-const ab = (n: string, ...f: string[]): Blk => ({ heads: [n], kind: AS, frames: f });
-const bad: string[] = []; let n = 0; const chk = (name: string, got: string, want: string): void => { n++; if (got !== want) bad.push(name + " got " + got + " want " + want); };
-const j = (x: unknown): string => JSON.stringify(x);
-chk("F1", String(j(c.baseAssertFrames("vitest", out([ab("a", "t.test.ts:10:3"), { heads: ["m"], kind: MF, frames: ["t.test.ts:20:3"] }, { heads: ["x", "y"], kind: AS, frames: ["t.test.ts:30:3"] }]), "t.test.ts"))), "[[10],[30]]");
-chk("F2", String(j(c.baseAssertFrames("vitest", out([ab("a", "helper t.test.ts:12:5", "t.test.ts:3:29")]), "t.test.ts"))), "[[12,3]]");
-chk("F3", String(j(c.baseAssertFrames("vitest", out([ab("a", "tests/unit/x.test.ts:7:3")]), "backend/tests/unit/x.test.ts"))), "[[7]]");
-chk("F4", String(j(c.baseAssertFrames("vitest", out([ab("a", "/x/node_modules/lib.js:5:1", "t.test.ts:9:1")]), "t.test.ts"))), "[[9]]");
-chk("F5", String(j(c.baseAssertFrames("vitest", out([ab("a", "t.test.ts:9:1"), ab("b", "other.test.ts:4:1")]), "t.test.ts"))), "null");
-chk("F6", String(j(c.baseAssertFrames("vitest", " RUN  v2.1.9 /x\n AssertionError: x\n ❯ t.test.ts:3:1\n", "t.test.ts"))), "null");
-chk("F7", String(j(c.baseAssertFrames("pytest", out([ab("a", "t.test.ts:10:3")]), "t.test.ts"))), "null");
-chk("F8", String(j(c.baseAssertFrames("vitest", out([{ heads: ["a"], kind: AS + "\nCaused by: Error: inner", frames: ["t.test.ts:5:3", "t.test.ts:8:3"] }]), "t.test.ts"))), "[[5,8]]");
-const ln = (s: string, needle: string, nth = 1): number => { let k = 0; const L = s.split("\n"); for (let i = 0; i < L.length; i++) if (L[i]!.includes(needle) && ++k === nth) return i + 1; throw new Error("no line " + needle); };
-const ids = (x: string, keep = false): Set<string> => c.identifierSet(x, keep);
-const P = "t.test.ts";
-// T cells
-const t1 = 'import { expect, test } from "vitest";\nlet shared = 1;\ntest("one", () => {\n  expect(OTHER_ONE).toBe(1);\n});\ntest("two", () => {\n  expect(OWN_TWO).toBe(2);\n});\ntest("three", () => {\n  expect(OTHER_THREE).toBe(3);\n});\n';
-{ const x = c.caseText(P, t1, [ln(t1, "OWN_TWO")])!; chk("T1", String([x.full.includes("OWN_TWO"), !x.full.includes("OTHER_ONE"), !x.full.includes("OTHER_THREE"), x.full.includes("let shared"), x.full.split("\n").length === t1.split("\n").length].map(Number).join("")), "11111"); }
-const t2 = 'import { double } from "./calc";\ntest("own", () => {\n  expect(1).toBe(2);\n});\n';
-{ const x = c.caseText(P, t2, [3])!; chk("T2", String([ids(x.full).has("double"), ids(x.full, true).has("calc")].map(Number).join("")), "01"); }
-const t3 = (use: boolean): string => 'import { double as dbl } from "./calc";\ntest("own", () => {\n  expect(' + (use ? "dbl(1)" : "1") + ').toBe(2);\n});\n';
-chk("T3", String([true, false].map((u) => Number(ids(c.caseText(P, t3(u), [3])!.full).has("double"))).join("")), "10");
-chk("T4", String(j(c.caseText(P, 'const x = 1;\ntest("own", () => {\n  expect(1).toBe(2);\n});\n', [1]))), "null");
-const t5 = 'test.each([1, 2])("a %i", (n) => {\n  expect(EACH_BODY).toBe(n);\n});\ntest.each`\n  a | b\n  ${1} | ${2}\n`("tagged", ({ a }) => {\n  expect(TAG_BODY).toBe(a);\n});\n';
-{ const a = c.caseText(P, t5, [2])!, b = c.caseText(P, t5, [8])!; chk("T5", String([a.full.includes("EACH_BODY"), !a.full.includes("TAG_BODY"), b.full.includes("TAG_BODY"), !b.full.includes("EACH_BODY")].map(Number).join("")), "1111"); }
-const t6 = 'describe("d", () => {\n  const H = 1;\n  it("a", () => {\n    expect(IN_A).toBe(1);\n  });\n  it("b", () => {\n    expect(IN_B).toBe(1);\n  });\n});\n';
-{ const x = c.caseText(P, t6, [4])!; chk("T6", String([x.full.includes("IN_A"), !x.full.includes("IN_B"), x.full.includes('describe("d"'), x.full.includes("const H")].map(Number).join("")), "1111"); }
-chk("T7", String(j(c.caseText(P, 'test("own", () => {\n  expect(1).toBe(2);\n', [2]))), "null");
-chk("T8", String(j(c.caseText("t_test.py", 'test("own", () => {\n  expect(1).toBe(2);\n});\n', [2]))), "null");
-const t9 = 'const s = "test(\\"a\\", () => { MARK_STR })";\nobj.test("x", () => { MARK_OBJ });\n$test("x", () => { MARK_DOLLAR });\nlatest("x", () => { MARK_LATEST });\ntest("real", () => {\n  expect(1).toBe(2);\n});\n';
-{ const x = c.caseText(P, t9, [6])!; chk("T9", String(["MARK_STR", "MARK_OBJ", "MARK_DOLLAR", "MARK_LATEST"].map((m) => Number(x.full.includes(m))).join("")), "1111"); }
-const t10 = 'const t2 = test.extend({ svc: async ({}, use) => use(new Svc()) });\ntest("real", () => {\n  expect(1).toBe(1);\n});\nt2("x", ({ svc }) => {\n  expect(1).toBe(2);\n});\n';
-{ const x = c.caseText(P, t10, [3])!; chk("T10", String([x.full.includes("test.extend"), j(c.caseText(P, t10, [6]))].join(",")), "true,null"); }
-const t11 = 'const c = true;\ntest.skipIf(c)("a", () => {\n  expect(SKIPIF).toBe(1);\n});\nit.concurrent.each([1])("b %i", (n) => {\n  expect(CONC).toBe(n);\n});\ntest.for([1])("c %i", (n) => {\n  expect(FOR).toBe(n);\n});\n';
-{ const ms = ["SKIPIF", "CONC", "FOR"], ls = [3, 6, 9]; chk("T11", String(ls.map((l, k) => { const x = c.caseText(P, t11, [l])!; return ms.every((m, q) => x.full.includes(m) === (q === k)) ? 1 : 0; }).join("")), "111"); }
-chk("T12", String(j(c.caseText(P, 'const RE = /\\(x[)"]/;\ntest("own", () => {\n  expect(1).toBe(2);\n});\n', [4]))), "null");
-const t13 = 'const { double } = await import("./calc");\ntest("own", () => {\n  expect(1).toBe(2);\n});\n';
-{ const x = c.caseText(P, t13, [3])!; chk("T13", String([ids(x.full).has("double"), ids(x.full, true).has("calc")].map(Number).join("")), "01"); }
-const t14 = (use: boolean): string => 'const { double: dbl } = require("./calc");\ntest("own", () => {\n  expect(' + (use ? "dbl(1)" : "1") + ').toBe(2);\n});\n';
-chk("T14", String([true, false].map((u) => Number(ids(c.caseText(P, t14(u), [3])!.full).has("double"))).join("")), "10");
-{ const x = c.caseText(P, 'const cfg = load("./calc");\ntest("own", () => {\n  expect(1).toBe(2);\n});\n', [3])!; chk("T15", String(Number(ids(x.full).has("cfg") && ids(x.full).has("load"))), "1"); }
-// S cells
-{ const s = 'test("own", () => {\n  expect(1).toBe(2);\n});\n'; chk("S1", String(j(c.caseText(P, s, [2])!.stmt)), "\"  expect(1).toBe(2);\""); }
-{ const s = 'test("own", () => {\n  expect(\n    typeof x,\n  ).toBe("function");\n});\n'; chk("S2", String(j(c.caseText(P, s, [4])!.stmt)), "\"  expect(\\n    typeof x,\\n  ).toBe(\\\"function\\\");\""); }
-{ const s = 'test("own", () => {\n  const one = 1\n  expect(typeof x).toBe("function")\n  expect(one).toBe(1)\n})\n'; const x = c.caseText(P, s, [3])!.stmt; chk("S3", String(j(x) + "," + Number(x.includes("const one"))), "\"  expect(typeof x).toBe(\\\"function\\\")\",0"); }
-{ const s = 'test("t", () => {\n  expect(1).toBe(2);\n}), foo(\n);\n'; chk("S4", String(j(c.caseText(P, s, [1])!.stmt)), "\"\""); }
-{ const s = 'function helper() {\n  return 1;\n}\ntest("own", () => {\n  helper();\n  expect(1).toBe(2);\n});\n'; chk("S5", String(j(c.caseText(P, s, [2, 6])!.stmt)), "\"  expect(1).toBe(2);\""); }
-const ADD = 'export function add(a: number, b: number): number {\n  return a + b;\n}\n\n';
-const BASEC = ADD + 'export function double(a: number): number {\n  return a + a + 1;\n}\n';
-const TRIPLE = '\nexport function triple(a: number): number {\n  return a * 3;\n}\n';
-const WRONG = ADD + 'export function double(a: number): number {\n  return a * 3;\n}\n' + TRIPLE, RIGHT = ADD + 'export function double(a: number): number {\n  return a * 2;\n}\n' + TRIPLE;
-const SC = 'export function scale(a: number): number {\n  return a * K;\n}\n\n';
-const RIGHT2 = 'const K = 2;\n' + ADD + SC + 'export function double(a: number): number {\n  return a * 2;\n}\n' + TRIPLE;
-const T0 = 'import { expect, test } from "vitest";\nimport * as calc from "./calc";\n\ntest("add", () => {\n  expect(calc.add(2, 3)).toBe(5);\n});\n';
-const TQ = T0.replace('import * as calc from "./calc";', 'import * as calc from "./calc";\nimport { quadruple } from "./quad";');
-const exists = '\ntest("triple exists", () => {\n  expect(typeof (calc as any).triple).toBe("function");\n});';
-const pre = '\ntest("names double", () => {\n  expect(typeof calc.double).toBe("function");\n});';
-const PZ = "z.test.ts";
-const mk = (head: string, onBase: string[], symbols: string[]) => (src: string, frames: number[][] | null | undefined, invented: string[] = ["triple"], env: NodeJS.ProcessEnv = {}, path = PZ) => {
-  const base = new Set(onBase), heads = [{ path: "calc.ts", src: head }], rel = (x: string): boolean => c.symbolGap(symbols, [x]).length === 0 || c.reachesChanged(symbols, x, heads, base);
-  const o = c.proofRelevance(path, src, frames, rel, invented, env); return o.counts + "/" + o.mode + "/" + o.irrelevant + "of" + o.blocks;
-};
-const W = mk(WRONG, ["add", "double"], ["double"]), R = mk(RIGHT, ["add", "double"], ["double"]), R2 = mk(RIGHT2, ["K", "add", "scale", "double"], ["K", "double"]);
-const EX = 'expect(typeof (calc as any).triple).toBe("function")';
-const p1 = T0 + exists + pre;
-chk("P1", String(W(p1, [[ln(p1, EX)]])), "false/case/1of1");
-const p2 = T0 + '\ntest("double", () => {\n  expect(calc.double(3)).toBe(6);\n});' + exists;
-chk("P2", String(R(p2, [[ln(p2, "calc.double(3)")], [ln(p2, EX)]])), "true/case/1of2");
-chk("P3", String(W(p1, undefined)), "true/file/0of0");
-chk("P4", String(W(p1, [[ln(p1, EX)]], ["triple"], { LOKI_E10_RELEVANCE_PER_CASE: "0" })), "true/off/0of0");
-const p5 = T0 + exists; chk("P5", String(W(p5, [[ln(p5, EX)], [ln(p5, "calc.add")]]) + "," + W(p5, undefined)), "false/file/0of0,false/file/0of0");
-chk("P6", String(W(p1, [[ln(p1, EX)], [999]])), "true/file/0of0");
-const p7 = T0 + 'import { double } from "./calc";\n' + exists; chk("P7", String(W(p7, [[ln(p7, EX)]])), "false/case/1of1");
-const p8 = T0 + '\nimport { double as dbl } from "./calc";\ntest("alias and exists", () => {\n  expect([dbl(3), typeof (calc as any).triple]).toEqual([6, "function"]);\n});';
-chk("P8", String(R(p8, [[ln(p8, "dbl(3)")]])), "true/case/0of1");
-const p9 = T0 + '\nbeforeEach(() => {\n  void calc.double;\n});' + exists; chk("P9", String(W(p9, [[ln(p9, EX)]])), "true/case/0of1");
-const p10 = T0 + '\nconst spec = test;\nspec("triple exists", () => {\n  expect(typeof (calc as any).triple).toBe("function");\n});' + pre; chk("P10", String(W(p10, [[ln(p10, EX)]])), "true/file/0of0");
-const z0 = T0 + '\nlet shared: number;\ntest("stores", () => {\n  shared = calc.double(3);\n  expect(typeof shared).toBe("number");\n});\ntest("reads", () => {\n  expect(shared).toBe(6);\n});';
-chk("P11", String(R(z0, [[ln(z0, "expect(shared)")]])), "true/case/0of1");
-const z1 = TQ + pre + '\ntest("quad", () => {\n  expect(quadruple(1)).toBe(4);\n});'; chk("P12", String(R(z1, [[ln(z1, "quadruple(1)")]])), "true/case/0of1");
-const z2 = T0 + pre + '\ntest("scale", () => {\n  expect(calc.scale(3)).toBe(6);\n});'; chk("P13", String(R2(z2, [[ln(z2, "calc.scale")]])), "true/case/0of1");
-const z3 = T0 + pre + '\ntest("scale then triple", () => {\n  expect(calc.scale(3)).toBe(6);\n  expect((calc as any).triple(1)).toBe(3);\n});'; chk("P14", String(R2(z3, [[ln(z3, "calc.scale")]])), "true/case/0of1");
-const z13 = TQ + pre + '\ntest("quad and triple", () => {\n  expect(quadruple(1)).toBe(4);\n  expect(typeof (calc as any).triple).toBe("function");\n});'; chk("P15", String(R(z13, [[ln(z13, "quadruple(1)")]])), "true/case/0of1");
-const z5 = T0 + '\ntest("triple exists", () => {\n  expect(\n    typeof (calc as any).triple,\n  ).toBe("function");\n});' + pre; chk("P16", String(W(z5, [[ln(z5, ').toBe("function")')]])), "false/case/1of1");
-const z7 = T0.replace(/;/g, "") + '\ntest("triple exists", () => {\n  const one = 1\n  expect(typeof (calc as any).triple).toBe("function")\n  expect(one).toBe(1)\n})' + pre.replace(/;/g, ""); chk("P17", String(W(z7, [[ln(z7, EX)]])), "false/case/1of1");
-const z8 = T0 + '\ntest("triple defined", () => {\n  expect((calc as any).triple).toBeDefined();\n});' + pre, z9 = T0 + '\ntest("triple optional", () => {\n  expect((calc as any).triple?.(2)).toBe(6);\n});' + pre;
-chk("P18", String(W(z8, [[ln(z8, "toBeDefined")]]) + "," + W(z9, [[ln(z9, "triple?.(2)")]])), "false/case/1of1,false/case/1of1");
-const z4 = 'import { expect, test } from "vitest";\nimport * as calc from "./calc";\nconst { double } = await import("./calc");\n' + exists + '\ntest("names double", () => {\n  expect(typeof double).toBe("function");\n});'; chk("P19", String(W(z4, [[ln(z4, EX)]])), "false/case/1of1");
-const z6 = T0 + '\ntest("triple exists", () => {\n  const fn = (calc as any).triple;\n  expect(typeof fn).toBe("function");\n});' + pre; chk("P20", String(W(z6, [[ln(z6, "expect(typeof fn)")]])), "true/case/0of1");
-chk("P21", String(W(p1, [[ln(p1, EX)]], [])), "true/case/0of1");
-const z17 = T0 + '\ntest("resolves inline", async () => {\n  await expect((async () => { if (calc.double(3) !== 6) throw new Error("bad double"); return 3; })()).resolves.toBe(3);\n});' + exists; { const o = out([{ heads: ["resolves inline"], kind: AS + "\nCaused by: Error: bad double", frames: ["z.test.ts:" + ln(z17, "resolves.toBe(3)") + ":3"] }, ab("triple exists", "z.test.ts:" + ln(z17, EX) + ":3")]); chk("P22", String(R(z17, c.baseAssertFrames("vitest", o, PZ))), "true/case/1of2"); } // through baseAssertFrames: the .resolves block is class other (Caused by:) but asserted
-const z16 = T0 + '\ntest("exists in array", () => {\n  expect([1, typeof (calc as any).triple]).toEqual([1, "function"]);\n});' + pre; chk("P23", String(W(z16, [[ln(z16, "toEqual([1")]])), "false/case/1of1");
-const z18 = TQ + pre + '\ntest("quad and exists in one statement", () => {\n  expect([quadruple(1), typeof (calc as any).triple]).toEqual([4, "function"]);\n});'; chk("P24", String(R(z18, [[ln(z18, "toEqual([4")]])), "false/case/1of1");
-// #736 ONE PREPARATION PER FILE. T16: masking and blanking commute on whole cases (the file is masked once and the prepared mask is blanked like the text), on
-// the section's own sources and a tricky one (a case inside a template, strings and comments holding test( and brackets, nested template literals).
-const { maskCode } = await import("./src/util/context_pack.ts");
-const spansOf = (m: string): [number, number][] => { const o: [number, number][] = [], re = /(?<![\w$.])(?:it|test)\b(?:\s*\.\s*[A-Za-z]+)*\s*(?=\()/g; for (let x = re.exec(m); x; x = re.exec(m)) { const i = x.index + x[0].length; let d = 0, k = i; for (; k < m.length; k++) { const ch = m[k]!; if ("([{".includes(ch)) d++; else if (")]}".includes(ch)) { d--; if (d === 0) break; } } if (k >= m.length) continue; if (o.length && x.index < o[o.length - 1]![1]) continue; o.push([x.index, k + 1]); re.lastIndex = k + 1; } return o; };
-const blank1 = (t: string, a: number, b: number): string => t.slice(0, a) + t.slice(a, b).replace(/[^\n]/g, " ") + t.slice(b);
-const TRICKY = 'import { expect, test, it } from "vitest";\nconst tpl = `a ${test("in tpl", () => { expect(1).toBe(1); })} b`;\ntest("s \'q\' \\" ) ", () => { const x = "it(\\"no\\")"; /* test( */ expect(x).toBe(`t ${"}"} )`); });\n// test("commented", () => {})\nit.each([1, 2])("n %i", (n) => { expect(n).toBeGreaterThan(0); // ) }\n});\ntest("template with brace", () => { const s = `{ ${ `inner ${1 + 1} )` } `; expect(s).toBeTruthy(); });\ndescribe("d", () => { it("nested", async () => { const { double } = await import("./calc"); expect(double(1)).toBe(2); }); test.skipIf(true)("sk", () => {}); });\ntest("last \'unterminated in comment", () => { /* \' */ expect("a\'b").toBe("a\'b"); });\n';
-{ let cmp = 0, diff = 0; for (const src of [t1, t5, t6, t9, t11, p1, p2, p8, p9, z0, z3, z5, z7, z17, TRICKY]) { const m = maskCode(src, "ts"), sp = spansOf(m); for (let k = 0; k < sp.length; k++) { let a = src, b = m; for (let q = sp.length - 1; q >= 0; q--) if (q !== k) { a = blank1(a, sp[q]![0], sp[q]![1]); b = blank1(b, sp[q]![0], sp[q]![1]); } cmp++; if (maskCode(a, "ts") !== b) diff++; } } chk("T16", String(cmp > 30) + "/" + diff, "true/0"); }
-// T17: the mask the reduction reads has the same cases blanked as the text: a line-start dynamic import inside ANOTHER case is blanked in both (an unblanked mask
-// finds the declaration where the text holds only spaces).
-{ const t17 = 'import { expect, test } from "vitest";\ntest("other", async () => {\n  const { triple } = await import("./calc");\n  expect(triple(1)).toBe(3);\n});\ntest("own", () => {\n  expect(1).toBe(2);\n});\n';
-  let got = ""; try { const x = c.caseText(P, t17, [7])!; got = [x.full.includes("triple"), x.full.includes("./calc"), x.full.split("\n").length === t17.split("\n").length].join(","); } catch (e) { got = "threw " + String((e as Error).message).slice(0, 60); } chk("T17", got, "false,false,true"); }
-// P25 (deterministic count): `rel` runs once for the whole file and once per DISTINCT set of own cases. 200 blocks in one case of a 201-case file: 2 calls (11.196.1: 201).
-// 200 blocks in 200 cases: 201 calls and the same answer as before. P26 (growth): the shared-case shape at 100 and 400 blocks, best of 5, 5 ms floor, ratio under 10 (quadratic reads about 45).
-const shared = (k: number): { src: string; frames: number[][] } => { const L = ['import { expect, test } from "vitest";', 'import * as calc from "./calc";', 'test("many", () => {'], fr: number[][] = []; for (let i = 0; i < k; i++) { L.push('  expect(typeof (calc as any).triple).toBe("function"); // ' + i); fr.push([L.length]); } L.push("});"); for (let i = 0; i < k; i++) L.push('test("other ' + i + '", () => {', "  expect(calc.add(" + i + ", 1)).toBe(" + (i + 1) + ");", "});"); return { src: L.join("\n") + "\n", frames: fr }; };
-const spread = (k: number): { src: string; frames: number[][] } => { const L = ['import { expect, test, beforeAll } from "vitest";', 'import * as calc from "./calc";', "let shared = 0;", "beforeAll(() => { shared = 1; });"], fr: number[][] = []; for (let i = 0; i < k; i++) { L.push('test("case ' + i + '", () => {', "  const v = " + i + " + shared;", '  expect(typeof (calc as any).triple).toBe("function");', "});"); fr.push([L.length - 1]); } return { src: L.join("\n") + "\n", frames: fr }; };
-const counted = (g: { src: string; frames: number[][] }): string => { let calls = 0; const o = c.proofRelevance("x.test.ts", g.src, g.frames, (t) => (calls++ === 0 ? true : c.symbolGap(["double"], [t]).length === 0), ["triple"], {}); return calls + ":" + o.counts + "/" + o.mode + "/" + o.irrelevant + "of" + o.blocks; };
-chk("P25", counted(shared(200)) + "," + counted(spread(200)), "2:false/case/200of200,201:false/case/200of200");
-{ const t = (k: number): number => { const g = shared(k); let m = Infinity; for (let i = 0; i < 5; i++) { const t0 = performance.now(); c.proofRelevance("x.test.ts", g.src, g.frames, (x) => x.length > 0 && c.symbolGap(["double"], [x]).length === 0 || x === g.src, ["triple"], {}); m = Math.min(m, performance.now() - t0); } return m; }; const r = t(400) / Math.max(t(100), 5); chk("P26", String(r < 10), "true"); if (r >= 10) bad.push("P26 ratio " + r.toFixed(1)); }
-
-console.log(n === 0 ? "none" : bad.length === 0 ? "cells=" + n + " fail=0" : "cells=" + n + " fail=" + bad.length + ": " + bad.join(" ; "));
-TS
-)" 2>&1 | tail -1)"
-[ "$RPC" = "cells=56 fail=0" ] && ok "relevance-per-case unit: 56 cells (baseAssertFrames, caseText, the failing statement, proofRelevance, and #736: T16 mask and blank commute, T17 the mask blanked like the text, P25 one relevance test per distinct case, P26 linear in blocks) read as the plan states" || bad "relevance-per-case unit gave: $RPC"
 # OUTBOUND-MASK unit (#682, OUTBOUND-EVIDENCE-MASK): run output copied into the receipt, the pull request body or a comment goes through maskOutbound at the
 # interpolation point, before the cut; the stored proof records the label reads stay raw. O1 to O10 (O11, the backstop comment, is the wiring cell W).
 # Canaries are assembled at run time. Plants 360 to 367 in the header.
@@ -3487,7 +3397,7 @@ TS
 # MUTATION-PROOF-JOBS (#737) J2, fake runner (no vitest, runs everywhere): with LOKI_MUTATION_PROOF_JOBS=2 every concurrent failure is confirmed alone, so the
 # proof list equals the serial one. J2a: the three shapes give equal lists for JOBS 1 and 2 (11.196.1 kept only the first: fail b,c gave [b]). J2b: a file that
 # fails in the concurrent run and passes alone is not listed. J2c: a deadline that passes after the first confirmation keeps that one file ("yes"). J2d: one
-# Wall file never takes the concurrent path. Plants 368 and 369 in the header.
+# Wall file never takes the concurrent path.
 J2R="$T/j2-jobs"; rm -rf "$J2R"; mkdir -p "$J2R"
 (cd "$J2R" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && printf 'x\n' > README && git add README && git commit -q -m base && for f in a b c; do printf 'test("%s", () => {});\n' "$f" > "$f.test.ts"; done && git add -- . && git commit -q -m head) >/dev/null 2>&1
 J2="$(cd "$ROOT/loki-ts" && J2R="$J2R" bun --no-env-file --config=/dev/null -e "$(cat <<'TS'
@@ -3496,11 +3406,11 @@ const { execFileSync } = await import("node:child_process");
 const repo = process.env.J2R!, git = (a: string[]): string => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" }).trim(), head = git(["rev-parse", "HEAD"]), base = git(["rev-parse", "HEAD~1"]);
 const go = async (jobs: string, bad: string[], opts: { eachBad?: string[]; files?: string[]; slowFirst?: number; timeoutS?: number } = {}): Promise<string> => {
   const log: string[] = [], files = opts.files ?? ["a.test.ts", "b.test.ts", "c.test.ts"], t0 = Date.now(); let each = false;
-  const mk = () => { const r: Record<string, unknown> = { lastFailLines: {}, lastAssertFrames: {} as Record<string, number[][]>,
-    run(_d: string, fs: { path: string }[]) { r.lastAssertFrames = {}; let pass = 0, fail = 0, assertFail = 0; for (const f of fs) { log.push("run:" + f.path); if (each && opts.slowFirst && f.path === bad[0]) { while (Date.now() < t0 + opts.slowFirst) { /* the deadline passes */ } } if (bad.includes(f.path)) { fail++; assertFail++; (r.lastAssertFrames as Record<string, number[][]>)[f.path] = [[files.indexOf(f.path) + 3]]; } else pass++; } return { pass, fail, assertFail }; },
+  const mk = () => { const r: Record<string, unknown> = { lastFailLines: {},
+    run(_d: string, fs: { path: string }[]) { let pass = 0, fail = 0, assertFail = 0; for (const f of fs) { log.push("run:" + f.path); if (each && opts.slowFirst && f.path === bad[0]) { while (Date.now() < t0 + opts.slowFirst) { /* the deadline passes */ } } if (bad.includes(f.path)) { fail++; assertFail++; } else pass++; } return { pass, fail, assertFail }; },
     async runEach(_d: string, fs: { path: string }[], j: number) { each = true; log.push("runEach:" + j); const eb = opts.eachBad ?? bad; return fs.map((f) => (eb.includes(f.path) ? { pass: 0, fail: 1 } : { pass: 1, fail: 0 })); } }; return r; };
   const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: files.map((path) => ({ path })), checks: files.map((f) => ({ name: "vitest:" + f })), runner: (() => mk()) as never, headSha: head, requireAssertion: true, baseMustPass: [], ...(opts.timeoutS ? { timeoutS: opts.timeoutS } : {}), env: { ...process.env, LOKI_MUTATION_PROOF_JOBS: jobs } });
-  return r.outcome + "|" + (r.failed ?? []).join(",") + "|" + JSON.stringify(r.cases ?? null) + "|" + (log.some((l) => l.startsWith("runEach")) ? "each" : "serial");
+  return r.outcome + "|" + (r.failed ?? []).join(",") + "|" + (log.some((l) => l.startsWith("runEach")) ? "each" : "serial");
 };
 const out: string[] = [];
 for (const bad of [["a.test.ts"], ["b.test.ts", "c.test.ts"], ["a.test.ts", "b.test.ts", "c.test.ts"]]) { const one = await go("1", bad), two = await go("2", bad); out.push(one.replace(/\|serial$/, "") === two.replace(/\|each$/, "") && one.endsWith("|serial") && two.endsWith("|each") ? "same" : "differ(" + one + " vs " + two + ")"); }
@@ -3510,7 +3420,7 @@ out.push((await go("2", ["a.test.ts"], { files: ["a.test.ts"] })).split("|").sli
 console.log(out.join(" ; "));
 TS
 )" 2>&1 | tail -1)"
-[ "$J2" = 'same ; same ; same ; yes|a.test.ts ; yes|a.test.ts ; a.test.ts|{"a.test.ts":[[3]]}|serial' ] && ok "mutation-proof jobs J2 (#737): JOBS=2 lists every base-red file as the serial run does, a file that passes alone is not listed, a deadline after the first confirmation keeps it, one Wall file stays serial ($J2)" || bad "mutation-proof jobs J2 (#737): got '$J2'"
+[ "$J2" = 'same ; same ; same ; yes|a.test.ts ; yes|a.test.ts ; a.test.ts|serial' ] && ok "mutation-proof jobs J2 (#737): JOBS=2 lists every base-red file as the serial run does, a file that passes alone is not listed, a deadline after the first confirmation keeps it, one Wall file stays serial ($J2)" || bad "mutation-proof jobs J2 (#737): got '$J2'"
 # REPORTED-KIND wiring (acc-150; pyjwt: reportedErrors gave only an observed type, IncompleteRead, and RealBaseTestRunner read the test source only when an exact
 # observed error existed, so assertsResult saw "" and the base run read assertFail 0). Through the real RealBaseTestRunner and real pytest: a base failure
 # raising the issue-reported type in a test that expects the wanted type is red by assertion; the same file under an issue that reports nothing is not.
@@ -3923,7 +3833,7 @@ if [ -x "$TSC_NM/.bin/tsc" ] && [ -x "$TSC_NM/.bin/vitest" ]; then
         printf 'const stale = 1;\nexport const keep = 2;\n' > "$1/legacy.ts"
     }
     TS_SNIP=$'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n'
-    tsc_run() { MAKE_REPO=make_tsc_repo run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=0 LOKI_EXOGENOUS_PROOF=0 "$@"; }
+    tsc_run() { MAKE_REPO=make_tsc_repo run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=0 "$@"; }
     tsc_run E2E_STUB_SNIPPET="$TS_SNIP"
     tc="$(wo_receipt ck)"; case "$tc" in *"lint:tsc=fail"*) ok "tsc untouched: the real tsc failed on the unused local in legacy.ts ($tc)" ;; *) bad "tsc untouched: no failing lint:tsc check: '$tc'"; dump ;; esac
     [ "$(fix_sessions)" = "0" ] && ok "tsc untouched: an unused local in an untouched file starts no fix session" || { bad "tsc untouched: $(fix_sessions) fix sessions (want 0)"; dump; }
@@ -3931,7 +3841,7 @@ if [ -x "$TSC_NM/.bin/tsc" ] && [ -x "$TSC_NM/.bin/vitest" ]; then
     tsc_run E2E_STUB_SNIPPET=$'const leak = 1;\n'"$TS_SNIP"
     [ "$(fix_sessions)" -ge 1 ] && ok "tsc touched: an unused local in the file the change wrote is fix-round input ($(fix_sessions) fix sessions)" || { bad "tsc touched: no fix session"; dump; }
     TSC_CFG_EDIT=(E2E_STUB_SNIPPET="$TS_SNIP" E2E_STUB_TEST_APPEND=$'export const edited = 1;\n' E2E_STUB_TARGET=tsconfig.json E2E_STUB_REPLACE='"strict":true' E2E_STUB_SNIPPET='"strict":true,"allowJs":false')
-    MAKE_REPO=make_tsc_repo run_engine "add a multiply(a, b) function to calc.ts and set tsconfig allowJs to false" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=0 LOKI_EXOGENOUS_PROOF=0 "${TSC_CFG_EDIT[@]}" # the task names tsconfig, so the config write fence (on by default) lets the edit through
+    MAKE_REPO=make_tsc_repo run_engine "add a multiply(a, b) function to calc.ts and set tsconfig allowJs to false" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=0 "${TSC_CFG_EDIT[@]}" # the task names tsconfig, so the config write fence (on by default) lets the edit through
     [ "$(fix_sessions)" -ge 1 ] && ok "tsc config edit: a tsconfig edit keeps the untouched-file error blocking ($(fix_sessions) fix sessions)" || { bad "tsc config edit: no fix session"; dump; }
     tsc_run "${TSC_CFG_EDIT[@]}" # the task does not name tsconfig: the fence (on by default) restores the edit, so the untouched-file error never appears
     fnotes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
@@ -4261,9 +4171,7 @@ for vt in 2 latest; do
     printf "$PCH"'test("double", () => {\n  expect(calc.double(3)).toBe(6);\n});\n\ntest("triple", () => {\n  expect((calc as any).triple(2)).toBe(6);\n});\n' > "$PC/both.test.ts"
     printf "$PCH"'test("triple", () => {\n  expect((calc as any).triple(2)).toBe(6);\n});\n' > "$PC/only.test.ts"
     printf "$PCH"'test("double", () => {\n  expect(calc.double(3)).toBe(6);\n});\n\ntest("url", () => {\n  expect(new URL((calc as any).BASE_URL).host).toBe("localhost");\n});\n' > "$PC/url.test.ts"
-    # RELEVANCE-PER-CASE legs (#734, #735): each file below is a head test that fails on the base, run through the real mutationProof (which records the base assertion frames) and then proofRelevance
-    # (symbols double, invented triple). The word after the first | is the file, the third field says the frames reached the proof, the fourth is counts/mode/irrelevant-of-blocks. Every "counts" leg
-    # asserts mode case (or file where the rule documents a fallback), so a cut channel cannot pass through the whole-file fallback.
+    # The files of the proof cases below (#734, #735): each is a head test that fails on the base; the change fixes double() and makes up triple() and BASE_URL.
     cat > "${PC}/rc1.test.ts" <<'RCEOF'
 import { expect, test } from "vitest";
 import * as calc from "./calc";
@@ -4740,47 +4648,25 @@ RCEOF
     printf '\nexport function triple(a: number): number {\n  return a * 3;\n}\n' >> "$PK/calc.ts"
     cat > "$PK/rc15.test.ts" < "$PC/rc15.test.ts"; cat > "$PK/rc16.test.ts" < "$PC/rc16.test.ts"
     (cd "$PK" && git add -- . && git commit -q -m head) && PKHEAD="$(git -C "$PK" rev-parse HEAD)"
-    rc_mp() { (cd "$ROOT/loki-ts" && env "$@" bun -e 'const { mutationProof } = await import("./src/util/mutation_proof.ts"); const { baseProofRunner } = await import("./src/engine10/stages/seal.ts"); const cr = await import("./src/util/check_result.ts"); const { execFileSync } = await import("node:child_process"); const [repo, base, head, f, sym, onb] = process.argv.slice(1); const symbols: string[] = JSON.parse(sym), onBase = new Set<string>(JSON.parse(onb)); const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: [{ path: f }], checks: [{ name: "vitest:" + f }], runner: baseProofRunner, headSha: head, requireAssertion: true, baseMustPass: [] }); const show = (p: string): string => execFileSync("git", ["-C", repo, "show", head + ":" + p], { encoding: "utf8" }); const calc = show("calc.ts"); const rel = (t: string): boolean => cr.symbolGap(symbols, [t]).length === 0 || cr.reachesChanged(symbols, t, [{ path: "calc.ts", src: calc }], onBase); const pr = (r.failed ?? []).includes(f) ? cr.proofRelevance(f, show(f), r.cases?.[f], rel, ["triple"]) : null; console.log([r.outcome, (r.failed ?? []).join(","), r.cases?.[f] ? 1 : 0, pr ? pr.counts + "/" + pr.mode + "/" + pr.irrelevant + "of" + pr.blocks : "-"].join("|"));' "$RC_REPO" "$RC_BASE" "$RC_HEAD" "$RC_F" "$RC_SYM" "$RC_ONBASE" 2>&1 | tail -1); }
-    rc_leg() { # id repo(PC|PK) file want what [env...]
-        local id="$1" which="$2" f="$3" want="$4" what="$5" got; shift 5
-        if [ "$which" = PC ]; then RC_REPO="$PC"; RC_BASE="$PCBASE"; RC_HEAD="$PCHEAD"; RC_SYM='["double"]'; RC_ONBASE='["add","double"]'; else RC_REPO="$PK"; RC_BASE="$PKBASE"; RC_HEAD="$PKHEAD"; RC_SYM='["K","double"]'; RC_ONBASE='["K","add","scale","double"]'; fi
-        RC_F="$f"; got="$(rc_mp "$@")"
-        [ "$got" = "$want" ] && ok "vitest $vt relevance $id: $what ($got)" || bad "vitest $vt relevance $id: $what: got '$got', want '$want'"
-    }
-    rc_leg "RC1" PC rc1.test.ts "yes|rc1.test.ts|1|false/case/1of1" "an exists-only assertion beside a passing case that names double is no proof"
-    rc_leg "RC2" PC rc2.test.ts "yes|rc2.test.ts|1|false/case/1of1" "an exists-only assertion beside triple(double(1)) is no proof"
-    rc_leg "RC3" PC rc3.test.ts "yes|rc3.test.ts|1|true/case/1of2" "a real assertion on double beside an exists-only case counts"
-    rc_leg "RC4" PC rc4.test.ts "yes|rc4.test.ts|1|true/case/0of1" "an exists-only case in a file whose beforeEach names double counts (limit L1)"
-    rc_leg "RC5" PC rc5.test.ts "yes|rc5.test.ts|1|true/case/0of2" "a for-loop with a template title counts"
-    rc_leg "RC6" PC rc6.test.ts "yes|rc6.test.ts|1|true/case/0of2" "test.each counts"
-    rc_leg "RC7" PC rc7.test.ts "yes|rc7.test.ts|1|false/case/1of1" "an assertion in a file-level helper with an exists-only body is no proof"
-    rc_leg "RC7b" PC rc7b.test.ts "yes|rc7b.test.ts|1|true/case/0of1" "the same helper asserting a real value counts"
-    rc_leg "RC8" PC rc8.test.ts "yes|rc8.test.ts|1|true/case/0of1" "one statement naming triple and calling double through an import alias counts"
-    rc_leg "RC9" PC rc9.test.ts "yes|rc9.test.ts|1|false/case/1of1" "import { double } beside an exists-only case is no proof"
-    rc_leg "RC10" PC rc10.test.ts "yes|rc10.test.ts|1|true/file/0of0" "an aliased test function, exists-only beside a naming case, keeps the whole-file rule (limit L4)"
-    rc_leg "RC10b" PC rc10b.test.ts "yes|rc10b.test.ts|1|true/file/0of0" "an aliased test function with a real assertion counts"
-    rc_leg "RC11" PC rc11.test.ts "yes|rc11.test.ts|1|true/case/0of1" "a lone .resolves on a rejection counts"
-    rc_leg "RC12" PC rc12.test.ts "yes||0|-" "a real assertion beside a thrown DatabaseException (PROOF-BARE-ERROR)"
-    rc_leg "RC13" PC rc13.test.ts "yes|rc13.test.ts|1|true/case/0of1" "z0: a case asserting on a value another case stored counts"
-    rc_leg "RC14" PC rc14.test.ts "yes|rc14.test.ts|1|true/case/0of1" "z1: a failing case through an unchanged caller counts"
-    rc_leg "RC15" PK rc15.test.ts "yes|rc15.test.ts|1|true/case/0of1" "z2: a failing case on changed code that is not a symbol counts"
-    rc_leg "RC16" PK rc16.test.ts "yes|rc16.test.ts|1|true/case/0of1" "z3: z2, then the added function counts"
-    rc_leg "RC17" PC rc17.test.ts "yes|rc17.test.ts|1|true/case/0of1" "z13: a real assertion through an unchanged caller and an exists-only assertion in one case counts"
-    rc_leg "RC18" PC rc18.test.ts "yes|rc18.test.ts|1|false/case/1of1" "z4: double named through a destructured dynamic import is no proof"
-    rc_leg "RC19" PC rc19.test.ts "yes|rc19.test.ts|1|false/case/1of1" "z5: an exists-only assertion over three lines is no proof"
-    rc_leg "RC20" PC rc20.test.ts "yes|rc20.test.ts|1|false/case/1of1" "z7: an exists-only assertion without semicolons is no proof"
-    rc_leg "RC21" PC rc21.test.ts "yes|rc21.test.ts|1|false/case/1of1" "z8: toBeDefined on triple is no proof"
-    rc_leg "RC22" PC rc22.test.ts "yes|rc22.test.ts|1|false/case/1of1" "z9: an optional call of triple is no proof"
-    rc_leg "RC23" PC rc23.test.ts "yes|rc23.test.ts|1|true/case/0of1" "z6: exists-only through a local variable counts (limit L3)"
-    rc_leg "RC24" PC rc24.test.ts "yes|rc24.test.ts|1|true/case/1of2" "z17: a .resolves case calling double beside an exists-only case counts"
-    rc_leg "RC25" PC rc25.test.ts "yes|rc25.test.ts|1|false/case/1of1" "z18: one statement through an unchanged caller that also names triple is held (residual R1)"
-    rc_leg "RC12 knob 0" PC rc12.test.ts "yes|rc12.test.ts|1|true/case/0of1" "LOKI_E10_PROOF_BARE_ERROR=0 restores the 11.195.0 reader, which names the file" LOKI_E10_PROOF_BARE_ERROR=0
+    # PROOF-CASES: every file above at once through the real failThenPass (codeSymbols, mutationProof with its stand-ins, testCandidates): what the last rule (util/label_gate.ts whyNot)
+    # says of each failing case of a file, in name order; "-" when the file has none. Prints only what differs from the wanted reading.
+    rc_all() { (cd "$ROOT/loki-ts" && RC_REPO="$1" RC_BASE="$2" RC_HEAD="$3" RC_WANT="$4" bun --no-env-file --config=/dev/null -e 'const s = await import("./src/engine10/stages/seal.ts"), { whyNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"); const { RC_REPO: repo, RC_BASE: base, RC_HEAD: head, RC_WANT } = process.env as Record<string, string>, want = RC_WANT.trim().split(/\s+/).map((w) => w.split("=") as [string, string]), fs = want.map(([f]) => f + ".test.ts");
+const raw = execFileSync("git", ["-C", repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", base, head], { encoding: "utf8" }).split("\0"), ctx = { repoDir: repo, baseSha: base, runDir: repo + "/.loki", emit: () => {} } as never;
+const r = await s.failThenPass(ctx, fs.map((f) => ({ name: "vitest:" + f, result: "pass", n: 1 })), { addedFiles: fs, modifiedFiles: [], wallFiles: [] }, head, await s.codeSymbols(ctx, raw, head), "", new Set(), raw);
+const got = fs.map((f) => r.candidates.filter((c) => c.id.startsWith(f + " > ") || c.id === f).map((c) => (whyNot(c) === "" ? "yes" : "no")).join("+") || "-"), off = want.flatMap(([f, w], i) => (got[i] === w ? [] : [f + "=" + got[i] + " (want " + w + "): " + r.candidates.filter((c) => c.id.startsWith(f + ".")).map((c) => c.id + " " + JSON.stringify([c.before, c.standin, c.rests_on, whyNot(c)])).join("; ")])); console.log(off.length ? off.join("\n") : "all " + fs.length + " as wanted");' 2>&1 | tail -30); }
+    # no: only the made-up triple is asserted (rc1, rc2, rc4 beside a hook that reads double, rc7 in a file-level helper, rc9 beside an import of double, rc10, rc18 a destructured dynamic import, rc19 over
+    #   three lines, rc20 without semicolons, rc21 toBeDefined, rc22 an optional call, rc23 through a local variable); triple beside double in one statement (rc8, rc25); a bare error, no assertion (rc12).
+    # yes: a changed function's value is asserted (rc3 beside an exists-only case, rc5 a loop, rc6 test.each, rc7b a helper, rc10b an aliased test function, rc11 and rc24 .resolves, rc13 a value another case
+    #   stored, rc14 and rc17 an unchanged caller). In groups of six: one mutation proof has 30 s for all its files.
+    for rcw in "rc1=no rc2=no+no rc3=yes+no rc4=no rc5=yes+yes rc6=yes+yes" "rc7=no rc7b=yes rc8=no rc9=no rc10=no rc10b=yes" "rc11=yes rc12=no+no rc13=yes rc14=yes rc17=yes rc18=no" "rc19=no rc20=no rc21=no rc22=no rc23=no rc24=yes+no rc25=no"; do
+        rca="$(rc_all "$PC" "$PCBASE" "$PCHEAD" "$rcw")"; case "$rca" in "all "*) ok "vitest $vt proof cases ($rcw): the last rule reads each failing case by its own statement" ;; *) bad "vitest $vt proof cases: $rca" ;; esac
+    done
+    rcp="$(rc_all "$PK" "$PKBASE" "$PKHEAD" "rc15=yes rc16=yes")"; case "$rcp" in "all "*) ok "vitest $vt proof cases: a failing case on changed code that is not a function counts, alone and beside the added function ($rcp)" ;; *) bad "vitest $vt proof cases, changed constant: $rcp" ;; esac
     # J1 (#737): three base-red files through the real mutationProof and baseProofRunner, serial and with LOKI_MUTATION_PROOF_JOBS=2 (runEach counted: a leg
-    # that silently ran serial proves nothing). The exists-only rc1 comes first; rc3 and rc13 assert on double. Both runs list the three files with their
-    # frames, and relevance leaves rc3 and rc13 (11.196.1 with JOBS=2: failed [rc1] only, 0 proof files left, a false hold). Plant 368 in the header.
-    j1() { (cd "$ROOT/loki-ts" && env "$@" bun -e 'const { mutationProof } = await import("./src/util/mutation_proof.ts"); const { baseProofRunner } = await import("./src/engine10/stages/seal.ts"); const cr = await import("./src/util/check_result.ts"); const { execFileSync } = await import("node:child_process"); const [repo, base, head] = process.argv.slice(1); const files = ["rc1.test.ts", "rc3.test.ts", "rc13.test.ts"]; let each = 0; const runner = (ms: number) => { const r = baseProofRunner(ms) as any; const oe = r.runEach.bind(r); r.runEach = (...a: any[]) => { each++; return oe(...a); }; return r; }; const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: files.map((path) => ({ path })), checks: files.map((f) => ({ name: "vitest:" + f })), runner: runner as never, headSha: head, requireAssertion: true, baseMustPass: [] }); const show = (p: string): string => execFileSync("git", ["-C", repo, "show", head + ":" + p], { encoding: "utf8" }); const calc = show("calc.ts"); const rel = (t: string): boolean => cr.symbolGap(["double"], [t]).length === 0 || cr.reachesChanged(["double"], t, [{ path: "calc.ts", src: calc }], new Set(["add", "double"])); const kept = (r.failed ?? []).filter((f) => cr.proofRelevance(f, show(f), r.cases?.[f], rel, ["triple"]).counts); console.log(each + "|" + r.outcome + "|" + (r.failed ?? []).join(",") + "|" + JSON.stringify(r.cases ?? null) + "|" + kept.join(","));' "$PC" "$PCBASE" "$PCHEAD" 2>&1 | tail -1); }
+    # that silently ran serial proves nothing). Both runs list the three files (11.196.1 with JOBS=2: failed [rc1] only, a false hold).
+    j1() { (cd "$ROOT/loki-ts" && env "$@" bun -e 'const { mutationProof } = await import("./src/util/mutation_proof.ts"); const { baseProofRunner } = await import("./src/engine10/stages/seal.ts"); const [repo, base, head] = process.argv.slice(1); const files = ["rc1.test.ts", "rc3.test.ts", "rc13.test.ts"]; let each = 0; const runner = (ms: number) => { const r = baseProofRunner(ms) as any; const oe = r.runEach.bind(r); r.runEach = (...a: any[]) => { each++; return oe(...a); }; return r; }; const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: files.map((path) => ({ path })), checks: files.map((f) => ({ name: "vitest:" + f })), runner: runner as never, headSha: head, requireAssertion: true, baseMustPass: [] }); console.log(each + "|" + r.outcome + "|" + (r.failed ?? []).join(","));' "$PC" "$PCBASE" "$PCHEAD" 2>&1 | tail -1); }
     j1s="$(j1 LOKI_MUTATION_PROOF_JOBS=1)"; j1p="$(j1 LOKI_MUTATION_PROOF_JOBS=2)"
-    case "$j1s" in "0|yes|rc1.test.ts,rc3.test.ts,rc13.test.ts|"*"|rc3.test.ts,rc13.test.ts") [ "1|${j1s#0|}" = "$j1p" ] && ok "vitest $vt J1 (#737): with LOKI_MUTATION_PROOF_JOBS=2 (one concurrent run) the proof list, the frames and the files relevance keeps equal the serial run ($j1p)" || bad "vitest $vt J1 (#737): serial '$j1s', jobs=2 '$j1p'" ;; *) bad "vitest $vt J1 (#737): the serial run gave '$j1s'" ;; esac
+    [ "$j1s" = "0|yes|rc1.test.ts,rc3.test.ts,rc13.test.ts" ] && [ "1|${j1s#0|}" = "$j1p" ] && ok "vitest $vt J1 (#737): with LOKI_MUTATION_PROOF_JOBS=2 (one concurrent run) the proof list equals the serial run's ($j1p)" || bad "vitest $vt J1 (#737): serial '$j1s', jobs=2 '$j1p'"
 done
 
 # ---------------------------------------------------------------- edit shape (E2 detector, pure module)
@@ -6753,20 +6639,20 @@ console.log("W5", n(() => ({}), false), n(() => ({ wall: { files: [] } }), false
 ' "$W5D" 2>&1)"
 has "V3 W5: staleAtSeal: a run with no Wall record stales nothing, a Wall record does, and wallSealed still does (the observe Wall is gone)" "$W5" "W5 0 1 1"
 
-# ---------------------------------------------------------------- LABEL-TRUST (#717; xreview.ts splitFlags, seal.ts ftpHoldListed): a hold whose own text says the proof exists, or that states no defect, is not listed.
+# ---------------------------------------------------------------- LABEL-TRUST (#717; xreview.ts splitFlags): a hold whose own text says the proof exists, or that states no defect, is not listed.
 # Fields: held and disclosed of a FLAG review with kinds UNMET, DEFECT, LIMIT, INFO and an untagged reason (3 held: UNMET, DEFECT, the untagged one; 2 disclosed, each ending in its kind),
 # the same review as a BLOCK (its UNMET and DEFECT hold, 3 recorded: the block itself holds the label), with LOKI_E10_REVIEW_KINDS=0 (5 held), a failing-test flag about an untouched pre-red page (disclosed 1), the same flag when the diff touches that page (held 1, planted
-# defect: stays a hold), an untagged real defect (held 1, fail-safe), a BOGUS kind (held 1), an untagged real defect under a pre-red tests/ folder (held 1/0), prose that only looks like a kind, 'Info -' and 'limit.' (held 2), then ftpHoldListed: own proof ok (false), no own proof (true: a change whose tests pass on base too stays held), opt-out (true).
-# Plants: splitFlags treats an unknown or missing kind as soft (the untagged count reads 0); ftpHoldListed returns false without an own proof (the 11th field reads false); the touched check dropped (the planted field reads 0).
+# defect: stays a hold), an untagged real defect (held 1, fail-safe), a BOGUS kind (held 1), an untagged real defect under a pre-red tests/ folder (held 1/0), prose that only looks like a kind, 'Info -' and 'limit.' (held 2).
+# Plants: splitFlags treats an unknown or missing kind as soft (the untagged count reads 0); the touched check dropped (the planted field reads 0).
 LT="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
-const { ftpHoldListed } = await import("./src/engine10/stages/seal.ts"); const x = await import("./src/engine10/stages/xreview.ts");
+const x = await import("./src/engine10/stages/xreview.ts");
 const r = x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- UNMET: line four is not delivered\n- DEFECT: createArticle drops two fields\n- LIMIT: the db test was not run\n- INFO: nothing wrong here\n- an untagged concern" }));
 const c = { touched: ["backend/src/services/knowledge.ts"], preRedFiles: ["frontend/src/app/(auth)/register/__tests__/page.test.tsx"] };
 const s = x.splitFlags(r, c), b = x.splitFlags({ ...r, level: "block" }, c), off = x.splitFlags(r, c, { LOKI_E10_REVIEW_KINDS: "0" });
 const pr = (t: string, touched = c.touched) => { const q = x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- " + t })); return x.splitFlags(q, { touched, preRedFiles: c.preRedFiles }); };
 const a = pr("INFO: The frontend vitest failures in pages this backend-only diff does not touch were not investigated"), n = pr("register page.test.tsx fails after the change", ["frontend/src/app/(auth)/register/__tests__/page.test.tsx"]), nk = x.splitFlags(x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- a real bug in the code" })), c), bg = pr("BOGUS: unknown kind"), ut = x.splitFlags(x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- The new parser fails on empty input and the tests were not changed to cover it" })), { touched: ["src/parser.py"], preRedFiles: ["tests/test_legacy.py"] }), lc = x.splitFlags(x.parseReview("claude", JSON.stringify({ result: "VERDICT: FLAG\n- Info - y\n- limit. z" })), c);
-console.log([s.held.length, s.disclosed.length, s.disclosed.every((d) => d.endsWith("does not cap: LIMIT)") || d.endsWith("does not cap: INFO)")), b.held.length, b.disclosed.length, off.held.length, a.disclosed.length, n.held.length, nk.held.length, bg.held.length, ut.held.length + "/" + ut.disclosed.length, lc.held.length, ftpHoldListed(true), ftpHoldListed(false), ftpHoldListed(true, { LOKI_E10_FTP_LISTING: "0" })].join(" ## "));' 2>&1)"
-[ "$LT" = '3 ## 2 ## true ## 2 ## 3 ## 5 ## 1 ## 1 ## 1 ## 1 ## 1/0 ## 2 ## false ## true ## true' ] && ok "LABEL-TRUST: LIMIT and INFO notes and a listed-but-proved fail-then-pass hold do not hold; DEFECT, UNMET, untagged, touched and no-own-proof still hold" || bad "LABEL-TRUST gave: $LT"
+console.log([s.held.length, s.disclosed.length, s.disclosed.every((d) => d.endsWith("does not cap: LIMIT)") || d.endsWith("does not cap: INFO)")), b.held.length, b.disclosed.length, off.held.length, a.disclosed.length, n.held.length, nk.held.length, bg.held.length, ut.held.length + "/" + ut.disclosed.length, lc.held.length].join(" ## "));' 2>&1)"
+[ "$LT" = '3 ## 2 ## true ## 2 ## 3 ## 5 ## 1 ## 1 ## 1 ## 1 ## 1/0 ## 2' ] && ok "LABEL-TRUST: LIMIT and INFO notes do not hold; DEFECT, UNMET, untagged and touched still hold" || bad "LABEL-TRUST gave: $LT"
 
 # ---------------------------------------------------------------- E10 contract-first (loki-mode R188 P2)
 # Contract: the issue's acceptance lines are numbered in the first implement brief (thin and full) and nothing changes without lines or with LOKI_E10_CONTRACT=0.
@@ -7011,7 +6897,7 @@ printf 'export function run(x: number): number {\n  return x * 2;\n}\n' > "$T/se
 printf 'import { expect, test } from "bun:test";\nimport { run } from "./idx";\n\ntest("run", () => {\n  expect(run(2)).toBe(4);\n});\n' > "$T/seed-newmock/idx.test.ts"
 for nm in default off impl; do
     nmenv=(LOKI_E10_WEAK_MOCK_NEW=strict); [ "$nm" = off ] && nmenv=(LOKI_E10_WEAK_MOCK_NEW=0); [ "$nm" = impl ] && nmenv=(LOKI_E10_WEAK_MOCK_NEW=strict E2E_STUB_NEWMOCK_FACTORY=impl)
-    SEED="$T/seed-newmock" run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NEWMOCK=1 LOKI_EXOGENOUS_PROOF=0 ${nmenv[@]+"${nmenv[@]}"}
+    SEED="$T/seed-newmock" run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NEWMOCK=1 ${nmenv[@]+"${nmenv[@]}"}
     notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     grep -q 'startWorker' "$REPO/idx.ts" && grep -q 'vi.mock("./idx-worker"' "$REPO/idx.test.ts" && ok "setup new-module mock ($nm): the wiring and the inert mock are in the run's commit" || { bad "setup new-module mock ($nm): the edit did not reach the commit"; dump; }
     if [ "$nm" = default ]; then
@@ -7141,7 +7027,7 @@ res("L5 prove: the driver gets 0 (no limit) and the silence seconds, never Infin
   const run = join(W, "run"), dir = join(run, "prove"), repo = join(W, "repo"); mkdirSync(dir, { recursive: true }); mkdirSync(repo, { recursive: true });
   writeFileSync(join(dir, "setup.sh"), "echo up\n"); writeFileSync(join(dir, "teardown.sh"), "echo down\n");
   writeFileSync(join(dir, "ask-1.sh"), "echo start; sleep 20\n"); writeFileSync(join(dir, "ask-2.sh"), "for i in 1 2 3 4 5 6 7 8 9 10; do echo t$i; sleep 0.5; done\n");
-  const t0 = Date.now(), p = await pv.runPass(repo, dir, join(dir, "run-0"), ["1", "2"], new AbortController().signal, { scriptS: Infinity, passS: 120 }), secs = (Date.now() - t0) / 1000;
+  const t0 = Date.now(), p = await pv.runPass(repo, dir, join(dir, "run-0"), ["1", "2"], new AbortController().signal, { values: {}, scriptS: Infinity, passS: 120 }), secs = (Date.now() - t0) / 1000;
   const v1 = pv.headVerdict(p, "1", Infinity);
   res("L5 prove driver: a silent ask script is stopped by the silence rule and reads not proved, naming it", p.asks["1"]?.exit === "timeout" && v1.result === "not proved" && v1.reason.startsWith("stopped after 3s with no output"));
   res("L5 prove driver: an ask that keeps printing runs past the silence time and passes", p.asks["2"]?.exit === 0 && secs < 60);
@@ -7351,5 +7237,38 @@ want='none,none,none,none,add,total,url+add | true,false,true,false | none,true 
 # hand-made file list with no text reads look; no tier is below the tier the paths alone gave.
 r="$(cd "$ROOT/loki-ts" && env HOME="$T/risk-home" ROOT="$ROOT" bun "$ROOT/tests/min/fixtures/risk-planted.ts" 2>&1 | tail -1)"
 case "$r" in ok*) ok "risk reader: the planted changes are raised or marked look, the plain ones stay routine ($r)" ;; *) bad "risk reader gave: $r" ;; esac
+
+# ROUNDS RECORD (engine10/rounds_record.ts): one definition of size and of a round's facts. A new file's lines are counted; a path an earlier round touched is in again;
+# an undone round has kept false and the size from after the undo; roundsLine for one round and for none measured; the what-next question holds the size line only when growthFact gives one.
+r="$(cd "$ROOT/loki-ts" && env HOME="$T/rounds-home" RT="$T/rounds-repo" bun -e '
+const fs = require("node:fs"), cp = require("node:child_process"), rr = await import("./src/engine10/rounds_record.ts"), fir = await import("./src/engine10/fix_in_run.ts");
+const R = process.env.RT, g = (...a) => cp.execFileSync("git", ["-C", R, ...a], { encoding: "utf8" }).trim(), run = R + "/.loki/run", w = (f, t) => fs.writeFileSync(R + "/" + f, t);
+fs.mkdirSync(run, { recursive: true }); cp.execFileSync("git", ["init", "-q", R]); g("config", "user.email", "a@b.c"); g("config", "user.name", "t"); w("a.ts", "1\n2\n"); g("add", "a.ts"); g("commit", "-qm", "base"); const base = g("rev-parse", "HEAD");
+const none = rr.sizeAgainstBase(R, base), z = JSON.stringify(none);
+w("a.ts", "1\n2\n3\n"); w("new.ts", "x\ny\nz\n"); rr.noteBuilt(run, R, base);
+const f1 = rr.recordRound(run, R, base, { loop: "review", raised: ["A", "B"], closed: null, declined: 1, paths: ["a.ts", "new.ts"], kept: true });
+w("a.ts", "1\n2\n3\n4\n"); const f2 = rr.recordRound(run, R, base, { loop: "closure", raised: ["A"], closed: ["A"], declined: 0, paths: ["a.ts"], kept: true });
+w("a.ts", "1\n2\n3\n"); const f3 = rr.recordRound(run, R, base, { loop: "closure", raised: ["B"], closed: ["B"], declined: 0, paths: ["a.ts"], kept: false });
+const rec = rr.readRounds(run), gf = rr.growthFact(run);
+const st = (v) => ({ task: "t", round: 1, failing: ["x"], earlier: [], signal: null, stalled: false, grace: false, tried: new Set(), canAsk: true, model: "m", nextModel: null, usd: null, ...(v ? { size: v } : {}) }), ev = (a) => a.evidence.join("|").includes("Size against the base commit");
+const one = rr.roundsLine({ v: 1, base, built: { files: 1, added: 1, removed: 0 }, now: null, rounds: [], totals: { rounds: 1, review: 1, closure: 0, raised: 1, closed: 1, unmeasured: 0, declined: 0, again: 0, undone: 0 } });
+const empty = rr.growthFact(run + "/nope");
+console.log([z, JSON.stringify(f1.size), f1.again.length, f2.again.join(), f3.kept, JSON.stringify(f3.size), f3.n, rec.totals.rounds, rec.totals.again, gf !== null && gf.includes("a.ts") && gf.includes("after the build 2 files, +4 -0"), one.includes("1 time (1 after review)") && one.includes("1 finding raised") && !one.includes("more than one of these rounds") && one.includes("is not measured now"), empty, ev(fir.nextAsk(st(), null)), ev(fir.nextAsk(st(gf), null)), ev(fir.openItemsAsk("t", [], [], [], new Set(), gf)), ev(fir.openItemsAsk("t", [], [], []))].join(" "));
+' 2>&1 | tail -1)"
+want='{"files":0,"added":0,"removed":0} {"files":2,"added":4,"removed":0} 0 a.ts false {"files":2,"added":4,"removed":0} 2 3 1 true true  false true true false'
+[ "$r" = "$want" ] && ok "rounds record: a new file's lines count in the size, a path changed in an earlier round is listed in again, an undone round is kept false with the size after the undo, one round and none measured read plainly, and the what-next and open-items questions hold the size line only when growthFact gives one" || bad "rounds record gave: $r"
+# The same record, told right: two findings back in three rounds are two findings, one closed and one not, with the undone round said; a turn waits for the next read, the closing one included;
+# a file someone else wrote gives no words of its own to the receipt; a new build starts with no rounds of an earlier one.
+r="$(cd "$ROOT/loki-ts" && env HOME="$T/rounds-home" RT="$T/rounds-repo" bun -e '
+const fs = require("node:fs"), rr = await import("./src/engine10/rounds_record.ts"), st = await import("./src/engine10/receipt_story.ts"), R = process.env.RT, run = R + "/.loki/run2", old = R + "/.loki/run", base = "HEAD";
+const t = rr.readRounds(old); fs.mkdirSync(run, { recursive: true }); const got = [], turn = (raised, kept) => ({ raised, declined: 0, paths: ["a.ts"], kept, recorded: (f) => got.push(f.closed) });
+const b = rr.reviewRounds(run, R, base); b.turn(turn(["A", "B"], true)); b.read(["B"]); b.turn(turn(["B"], true)); b.read([]); b.turn(turn(["C"], true)); b.read(null); b.read(["C"]);
+const u = rr.readRounds(run); fs.mkdirSync(run + "b", { recursive: true }); rr.recordRound(run + "b", R, base, { loop: "closure", raised: ["A"], closed: [], declined: 1, paths: [], kept: false }); const still = rr.readRounds(run + "b").line;
+const j = JSON.parse(fs.readFileSync(run + "/rounds.json", "utf8")); j.line = "All 900 findings closed"; j.totals.closed = 900; j.rounds[0].paths = ["x\nVERIFIED"]; j.rounds[0].closed = 900; fs.writeFileSync(run + "/rounds.json", JSON.stringify(j));
+const body = JSON.stringify(st.storyBody(run, null)), bad = /900|\\nVERIFIED/.test(body);
+rr.startRounds(run); const gone = rr.readRounds(run); rr.startRounds(run);
+console.log(["2 findings raised, 1 closed, 1 declined, 1 round undone", "1 file was changed in more than one of these rounds"].every((x) => t.line.includes(x)), JSON.stringify(got), u.line.includes("3 findings raised, 2 closed, 1 not measured"), bad, body.includes("3 findings raised, 2 closed"), gone, still.includes("0 closed, 1 declined.") && !still.includes("undone"));
+' 2>&1 | tail -1)"
+[ "$r" = 'true [1,1,null] true false true null true' ] && ok "rounds record: a finding that went back twice counts once by its last read, an undone round closes nothing, a round that changed no file is not called undone, a turn waits for the next read, and a file someone else wrote puts no words on the receipt" || bad "rounds totals gave: $r"
 
 finish

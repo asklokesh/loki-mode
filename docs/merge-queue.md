@@ -24,9 +24,18 @@ merge (GitHub reports it behind the base or in conflict), the queue leaves it
 untouched and queued and says that the base moved and a fresh receipt for the updated
 head is needed. For a conflict, `loki address <owner/repo#N> --post` merges the base on
 the branch and pushes only when its own run is VERIFIED; queue the pull request again
-afterwards. For a branch that is only behind, no loki command writes a receipt for an
-open pull request: update the branch yourself and merge it with `loki merge pr <pr>`
-after your own review, or run the task again with `loki start`. Without `jq` the gate
+afterwards. For a branch that is only behind, `loki address <owner/repo#N> --update --post`
+(from any folder: `loki address <owner/repo#N> --watch --once --update --post`, or Bring it up to
+date and check again on the change in the Hub) merges the target into the branch with one
+merge commit, never a rebase and never a forced push, checks the result again, and pushes
+and comments once per new head only when that run is VERIFIED, or when the new head is
+exactly the merge git makes of the two, every check that ran passes and only the work main
+brought in is unproven: that receipt reads NOT PROVEN, and the comment says so. A pull
+request from a fork is not updated. The new head has a new
+receipt and the old receipt is refused for it. It leaves the review comments and the
+pull request's title and description alone, and when the gate does not
+hold or the merge conflicts nothing is pushed and the branch on the host is as it was.
+Queue the pull request again afterwards. Without `jq` the gate
 cannot read receipts and says so. If the branch name cannot be read, the pull request
 is treated as Loki's. `--dry-run` says which rule each pull request would get and
 whether a Loki pull request would be left untouched.

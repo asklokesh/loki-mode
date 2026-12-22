@@ -1,7 +1,7 @@
 // One repository's page (#repo/<name>): its pieces of work with attempts and spend (GET /v1/work?repo=), the totals they add up to, and what
 // Loki knows about it (GET /v1/repo/knowledge: the instructions files and notes as the route returns them). Read only. Hand in work opens New
-// work with this repository set when the shell passes onHandIn; without it the button is not drawn. The totals and the work come first, a page of rows at a time;
-// then the Loki verify card (VerifySetup.tsx, it needs no earlier run) and its open GitHub issues, with a start of several (the Open issues card, RepoIssues.tsx).
+// work with this repository set when the shell passes onHandIn; without it the button is not drawn. On the Work tab the totals and the work come first, a page of rows at a time,
+// then its open GitHub issues, with a start of several (the Open issues card, RepoIssues.tsx); the Loki verify card (VerifySetup.tsx, it needs no earlier run) is on the Checks tab.
 import { useEffect, useState, type ReactNode } from "react";
 import { getKnowledge, getRunners, HttpError, type RepoKnowledge, type Runner, type WorkResponse } from "../api";
 import { useWork } from "../lib/data";
@@ -77,7 +77,6 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, onMore, tab = 
       <div className="dwrap">
         <p className="lede">Every piece of work Loki has recorded in {name}, with its attempts and what it cost.</p>
         {nav}
-        {issues ?? null}
         <div className="btns">
           {onHandIn ? <button className="btn pri" onClick={() => onHandIn(name)}><Icon id="plus" />Hand in work</button> : null}
           <button className="btn" onClick={() => onShowWork(name)}>Show its runs in All work</button>
@@ -110,6 +109,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, onMore, tab = 
             </>
           )}
 
+        {issues ?? null}
         {d.runners && d.runners.length ? (
           <div className="card">
             <h2>Runners</h2>

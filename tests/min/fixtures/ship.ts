@@ -735,7 +735,7 @@ await leg("R4 with no earlier version nothing is taken back, and the deploy is h
   eq([r.end, now(dir, "preview").state], ["held", "held"], JSON.stringify(r.say));
   has(r.say, "no earlier healthy version", "why");
   has(r.say, "this build should not stay", "what is said");
-  eq(r.say.some((l: string) => l.startsWith("rolling back")), false, "a take-back that cannot happen is not announced");
+  eq(r.say.some((l: string) => l.startsWith("taking it back")), false, "a take-back that cannot happen is not announced");
 });
 
 await leg("R5 a second rollback goes further back, never to the build the first one took away", async () => {
@@ -1128,13 +1128,11 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
     eq((j as unknown as { can_decide?: boolean }).can_decide, true, "the owner on this machine may decide");
     const mine = j.repos.find((x) => x.repo === ledgerKey(dir))!;
     eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["deploy", true]]], "history");
-    const s = await fetch(`http://127.0.0.1:${hub.port}/v1/ship/scorecard`);
-    eq([s.status, Array.isArray(((await s.json()) as { cards: unknown[] }).cards)], [200, true], "scorecard");
   } finally {
     void hub.stop(true);
     cp.close();
   }
-  eq([requiredScope("GET", "/v1/ship/history"), requiredScope("GET", "/v1/ship/scorecard")], ["machine", "machine"], "no scoped token reads them");
+  eq([requiredScope("GET", "/v1/ship/history"), requiredScope("GET", "/v1/ship/plan"), requiredScope("POST", "/v1/ship/to")], ["machine", "machine", "machine"], "no scoped token reads or moves them");
 });
 
 await leg("Q1 loki deploy plan on the rehearsal says what would be put where, and leaves the record and the rehearsal place unchanged", async () => {
@@ -1165,6 +1163,30 @@ await leg("Q1 loki deploy plan on the rehearsal says what would be put where, an
   const agent = await said(() => runDeployCli(["plan", "--target", "web", "--dir", dir], { ...process.env, LOKI_E10_STAGE: "implement" }));
   yes(agent.code !== 0 && agent.err.includes("only a person can do this"), `an agent session gets no plan, because a plan may run a command with the deploy step's keys: ${agent.out}${agent.err}`);
   has((await move(mkRepo({ targets: [target({ provider: "constructor" })] }), "preview")).refused, "Loki has no deploy provider constructor", "a name every object has is not a provider");
+});
+
+await leg("Q1b the plan says what is missing before the build can go there and which step comes next, and what a take back goes back to", async () => {
+  const dir = mkRepo(), first = head(dir);
+  type Row = { commit: string; blocked: string[]; next: string | null; there?: boolean };
+  const plan = async (e: string): Promise<Row> => (JSON.parse((await said(() => runDeployCli(["plan", e, "--target", "web", "--json", "--dir", dir]))).out) as { plans: Row[] }).plans[0]!;
+  const low = await plan("preview"), mid = await plan("staging");
+  eq([low.blocked, low.next, mid.next], [[], null, "preview"], "preview is open; staging waits for preview");
+  yes(/not on preview yet/.test(mid.blocked.join(" ")), JSON.stringify(mid));
+  await move(dir, "preview");
+  eq([(await plan("preview")).there, (await plan("staging")).blocked, (await plan("production")).next], [true, [], "staging"], "after preview");
+  await move(dir, "staging");
+  const bare = await plan("production");
+  eq([bare.next, bare.blocked.length], [null, 2], `with no proven build a yes would not help, so it is not offered: ${JSON.stringify(bare)}`);
+  seal(dir);
+  const top = await plan("production");
+  eq(top.next, "yes", `production waits for a named person's yes: ${JSON.stringify(top)}`);
+  const back = (e: "preview" | "staging"): string | null => envs.goesBackTo(place(dir).lines, place(dir).policy.targets[0], e);
+  eq([back("preview"), back("staging")], [null, null], "the first build has nothing under it");
+  const second = put(dir, { "app.js": "// newer\n" });
+  await move(dir, "preview", second);
+  eq([back("preview"), back("staging")], [first, null], "only the place with an earlier build goes back");
+  eq([(await plan("preview")).commit, (await said(() => runDeployCli(["to", "staging", "--target", "web", "--commit", second, "--by", "Dana", "--dir", dir]))).code, now(dir, "staging").commit], [second, 0, second], "deploy to moves the build it is given");
+  eq(ledger.readShip(place(dir).recordDir).findLast((l: { kind: string }) => l.kind === "deploy").data["asked_by"], "Dana", "the line says who asked for it");
 });
 
 await leg("Q2 a gitops deploy waits for a person: the address that answers may still be the build before it, so nothing moves on by itself", async () => {
@@ -1249,6 +1271,33 @@ await leg("Q4 a build whose files never arrived takes its data back at once; a r
   eq([stuck.end, stuck.ok, now(dir, "preview").state], ["held", false, "held"], JSON.stringify(stuck));
   has(stuck.say, "lock timeout", "why the data stayed");
   eq((await accepts(dir)).end, "accepted", "a person can take it as it is");
+});
+
+await leg("WA loki deploy watch names its repository in full, shows a job file nobody said yes to, and sends the yes for that version", async () => {
+  const dir = mkRepo(), { runDeployCli } = await import(src("ship/cli.ts")), { repoId } = await import(src("util/repo_record.ts"));
+  const asked: { repo: string | null; sha256?: string }[] = [], shown = { file: "loki/jobs/look-after-web.json", sha256: "ab".repeat(32), what: "Do\nthis", where: ".", senders: ["jobs/other.key"], leave: { actions: [] } };
+  const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) {
+    if (r.method === "GET") { asked.push({ repo: new URL(r.url).searchParams.get("repo") }); return Response.json({ say: "Not looking after web.", problems: [] }); }
+    const b = (await r.json()) as { repo: string; sha256?: string }; asked.push(b);
+    return b.sha256 === shown.sha256 ? Response.json({ say: "Looking after web.", problems: [] }) : Response.json({ error: "Read it first.", shown }, { status: 409 });
+  } });
+  const env = { ...process.env, LOKI_CONTROL_URL: `http://127.0.0.1:${hub.port}` }, w = process.stderr.write.bind(process.stderr), o = process.stdout.write.bind(process.stdout);
+  let said = "";
+  process.stderr.write = process.stdout.write = ((x: string) => { said += x; return true; }) as never;
+  try {
+    const first = await runDeployCli(["watch", "web", "--dir", dir], env);
+    eq(asked[0]?.repo, repoId(dir).key, "the whole name of the repository");
+    const codes = [first, await runDeployCli(["watch", "web", "--on", "--dir", dir], env), await runDeployCli(["watch", "web", "--on", "--sha256", shown.sha256, "--dir", dir], env)];
+    eq(codes, [0, 1, 0], said);
+  } finally { process.stderr.write = w; process.stdout.write = o; hub.stop(true); }
+  eq(asked.map((x) => x.repo), [repoId(dir).key, repoId(dir).key, repoId(dir).key], "the whole name each time");
+  has([said], "what it does: Do this", "the words"); has([said], `--on --sha256 ${shown.sha256}`, "the way on");
+});
+
+await leg("S13b a target that names no plan command can still be moved: its plan is ok, lists nothing, says so, and is not unsupported", async () => {
+  const { commandDeploy } = await import(src("ship/adapters/command.ts"));
+  const r = await commandDeploy.plan({ id: "plan", repoDir: T, recordDir: T, target: { name: "web", environments: ["staging"], provider: "command", command: { deploy: ["true"], rollback: ["true"] } }, environment: "staging", commit: "a".repeat(40), secrets: {}, env: process.env });
+  if (!(r.ok === true && r.changes.length === 0 && r.unlisted === true && r.unsupported === undefined && /names no plan command/.test(r.note))) throw new Error(JSON.stringify(r));
 });
 
 server.stop(true);

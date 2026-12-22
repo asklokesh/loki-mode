@@ -1,7 +1,7 @@
 // The one notifier: four channels (webhook, email, slack, teams) behind one seat. A notice's link opens a Hub page and never decides anything:
 // no token, no query, no answer. There is no receive and no answer call here. A channel is set when its address is set; a failure is recorded with one
 // plain sentence and the next channel is still tried. No address, key or secret reaches any note.
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { partOff, offSentence } from "./parts_off.ts";
 import { redactSecrets } from "./redact.ts";
 import { sendMail } from "./notify_email.ts";
@@ -13,7 +13,7 @@ export interface Notifier { readonly channel: string; address(env: NodeJS.Proces
 export interface NoticeRecord { channel: string; outcome: Delivery; note: string; at: string; stand_in: boolean }
 
 /** The Hub names its pages after the # (#needs/answer), so that part stays when it is a page of the Hub and is dropped when it is anything else. */
-const PAGE = /^#(needs|work|repos?|deploys|montrics|settings|runs?|goal)(\/[A-Za-z0-9_.:-]+)*$/;
+const PAGE = /^#(needs|work|repos?|deploys|montrics|settings|runs?|goal)(\/[A-Za-z0-9_.:-]+)*(\?run=[A-Za-z0-9_.:%~-]+\/[A-Za-z0-9_.:%~-]+)?$/;
 /** The Hub page address and nothing else: no user, no query, no other fragment. A link that is not http or https is dropped. */
 export function cleanLink(link: string | null | undefined): string | null {
   if (!link) return null;
@@ -99,8 +99,62 @@ async function one(n: Notifier, notice: Notice, env: NodeJS.ProcessEnv): Promise
   return { channel: n.channel, outcome: r.outcome, note, at, stand_in };
 }
 
-/** Every channel that is set and not turned off, each tried once. A failure is recorded and the others are still tried. */
-export async function sendNotice(notice: Notice, env: NodeJS.ProcessEnv = process.env): Promise<NoticeRecord[]> {
+/** The ids a notice belongs to, for the Hub's record. A null is null, never made up. */
+export interface NoticeIds { source_id: string | null; run_id: string | null; goal: string | null; work: string | null; session: string | null; trace_id: string | null }
+/** A question and a blocked run are asked once, of a person, in the order they chose. Everything else is a report and goes to every set channel. */
+export const ASKS: readonly Notice["kind"][] = ["question", "blocked"];
+
+/** The channels that are set and not turned off, in the order LOKI_NOTIFY_ORDER names (a comma list), else the order of NOTIFIERS. */
+export function noticeOrder(env: NodeJS.ProcessEnv = process.env): string[] {
+  const named = (env.LOKI_NOTIFY_ORDER ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const want = named.length > 0 ? named : Object.keys(NOTIFIERS);
+  return [...new Set(want)].filter((c) => { const n = NOTIFIERS[c]; return !!n && !!n.address(env) && !partOff(`notices/${c}`, env); });
+}
+
+/** One channel at a time, in the order given; stops at the first that delivers. A failed or unknown try goes on to the next. Every try is in the answer. */
+export async function sendOnce(notice: Notice, order: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<NoticeRecord[]> {
+  const n = { ...notice, link: cleanLink(notice.link) }, out: NoticeRecord[] = [];
+  for (const c of order) {
+    const x = NOTIFIERS[c];
+    if (!x || !x.address(env) || partOff(`notices/${c}`, env)) continue;
+    const r = await one(x, n, env);
+    out.push(r);
+    if (r.outcome === "delivered") break;
+  }
+  return out;
+}
+
+/** The same question twice is one; a new question of the same run is another. */
+export function questionKey(notice: Notice): string {
+  return `${notice.id}:${createHash("sha256").update(notice.lines.map(([a, b]) => `${a}\n${b}`).join("\n")).digest("hex").slice(0, 16)}`;
+}
+
+/** How long an ask may take in all: it tries one channel after the other, each for as long as one notice may take, so a silent first channel never keeps the next from its try. */
+export const askTimeoutMs = (env: NodeJS.ProcessEnv): number => (Object.keys(NOTIFIERS).length + 1) * notifyTimeoutMs(env);
+
+/** Hands an ask to the Hub, which keeps the record and sends it once to where each person chose. Null when there is no Hub, LOKI_CONTROL=0, or any answer but 200:
+ *  the run then sends by itself. */
+export async function hubSend(notice: Notice, ids: NoticeIds, env: NodeJS.ProcessEnv = process.env): Promise<NoticeRecord[] | null> {
+  if (env.LOKI_CONTROL === "0") return null;
+  try {
+    const hub = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env);
+    if (!hub) return null;
+    const r = await fetch(`${hub.replace(/\/+$/, "")}/v1/notices/send`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await import("./credential_env.ts")).hubHeaders(env, hub) },
+      body: JSON.stringify({ notice: { ...notice, link: cleanLink(notice.link) }, ids }),
+      signal: AbortSignal.timeout(askTimeoutMs(env)),
+    });
+    if (r.status !== 200) return null;
+    const j = (await r.json()) as { records?: unknown };
+    return Array.isArray(j.records) ? (j.records as NoticeRecord[]) : null;
+  } catch { return null; }
+}
+
+/** A question or a blocked notice goes to the Hub first, and otherwise through the channels in order, stopping at the first that delivers. Every other kind goes to
+ *  every set channel, each tried once; a failure is recorded and the others are still tried. Nothing answers by itself after a wait. */
+export async function sendNotice(notice: Notice, env: NodeJS.ProcessEnv = process.env, ids?: NoticeIds): Promise<NoticeRecord[]> {
+  if (ASKS.includes(notice.kind)) return (ids ? await hubSend(notice, ids, env) : null) ?? sendOnce(notice, noticeOrder(env), env);
   const n = { ...notice, link: cleanLink(notice.link) };
   return Promise.all(Object.values(NOTIFIERS).filter((x) => x.address(env) && !partOff(`notices/${x.channel}`, env)).map((x) => one(x, n, env)));
 }

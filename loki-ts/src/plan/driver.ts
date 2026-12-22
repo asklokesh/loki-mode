@@ -20,6 +20,7 @@ import { programCompositeLines, programHolds, sealProgramComposite, type Program
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { confirmRequested, issueAcceptance } from "../util/intent_card.ts";
 import { trustedKeys } from "../util/receipt_record.ts";
+import { notCounted, readProof } from "../util/label_gate.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { RUN_OWNER_ENV } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -185,7 +186,7 @@ async function programStateOf(repoDir: string, progRef: string, rec: R.ProgramRe
   }
   const state: ProgramState = {
     parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: (x.result?.verdict ? currentLabel(x.result.verdict) : null) ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
-      pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ ...partialSpend(x), landed: x.state === "done", superseded_by: x.superseded_by ?? null, ...(x.withdrawn ? { withdrawn: true } : {}), lines: x.lines ?? [], receipt: x.result?.receipt ?? null, ...(x.closing ? { closing: true } : {}) })),
+      pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ ...partialSpend(x), landed: x.state === "done", superseded_by: x.superseded_by ?? null, ...(x.withdrawn ? { withdrawn: true } : {}), lines: x.lines ?? [], receipt: x.result?.receipt ?? null, proof: x.result?.receipt ? readProof(rg.readJson(resolve(repoDir, x.result.receipt))) : null, ...(x.closing ? { closing: true } : {}) })),
     acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: lineProven(l) ? "proven" : l.state === "proven" ? "open" : l.state, proven_by: lineProven(l) ? l.proven_by?.receipt ?? null : null, reason: l.reason })),
     oracle, closing: closing ? { id: closing.id, outcome: currentLabel(closing.result?.verdict ?? "NOT RUN"), integrated, receipt: closing.result?.receipt ?? null } : null,
     complete: o.complete ?? rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
@@ -576,6 +577,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
      *  worktree here; its commits were fetched into this checkout). */
     const settle = (x: R.ProgramPart, r: RunResult, a: { runId: string; receipt: string | null; head: string; tip: string; wt: string | null }): Promise<ProgramStopNote | null> | null => {
       const { runId, receipt, head, tip, wt } = a, c = cOf(x);
+      const off = r.verdict === "VERIFIED" && receipt ? notCounted(rg.readJson(resolve(o.repoDir, receipt))) : null; // judged again from the receipt before it lands: what the run said of itself is not enough
+      if (off !== null) r = { ...r, rc: 6, verdict: `NOT_PROVEN (the run said VERIFIED; not counted: ${off})` };
       spend(x, r);
       d.out(`loki: program ${progId}: part ${x.id}: ${labelWords(r.verdict ?? `exit ${r.rc}`)}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
       if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, c.ref); if (wt) keep(wt, runId, c.mb); return null; } // held; its worktree stays for a look
@@ -1064,7 +1067,7 @@ function programStatement(repoDir: string, p: R.Program, progId: string, goal: s
       try {
         const bytes = readFileSync(resolve(repoDir, x.result!.receipt!)), receipt = `receipts/${x.id}.json`;
         writeFileSync(join(dir, receipt), bytes);
-        return [{ part: x.id, phase: x.phase ?? null, verdict: x.result!.verdict, receipt, receipt_sha256: createHash("sha256").update(bytes).digest("hex") }];
+        return [{ part: x.id, phase: x.phase ?? null, verdict: x.result!.verdict, proof: readProof(JSON.parse(bytes.toString("utf8"))), receipt, receipt_sha256: createHash("sha256").update(bytes).digest("hex") }];
       } catch { return []; } // a receipt that is gone proves nothing: the step is held for it
     });
     const label = /^(VERIFIED|FAILED)\b/.exec(acc.labels[name] ?? "")?.[1] as "VERIFIED" | "FAILED" | undefined;
@@ -1105,7 +1108,7 @@ function programPrBody(repoDir: string, progId: string, goal: string, rec: R.Pro
   ].join("\n");
 }
 /** Fleet lane 10: push the program branch and open (or find and update) its one pull request into the target, through the same push script and helpers a
- *  run's own pull request uses (engine10/stages/pr.ts runPushPr, runPrReady): the pinned origin, the default-branch refusal, the open-pull-request lookup
+ *  run's own pull request uses (engine10/stages/pr.ts runPushPr, refreshPr): the pinned origin, the default-branch refusal, the open-pull-request lookup
  *  before a create (safe to repeat after a crash). A draft unless the label is VERIFIED and was computed on the tip being pushed. Never pushes a branch
  *  that changes nothing against the target. The result is written to the record. */
 async function programPublish(repoDir: string, p: R.Program, a: { target: string; tipNow: string; outcome: string; title: string; bodyFile: string; /** always a draft: merging it before the callers are deployed breaks them */ hold?: boolean; st?: { branch?: string | null; label_on?: { tree: string } | null; publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } } }):
@@ -1117,12 +1120,12 @@ async function programPublish(repoDir: string, p: R.Program, a: { target: string
   if (baseSha && g(["diff", "--name-only", baseSha, a.tipNow, "--", ".", ":(exclude).loki"]) === "") return { ok: false, why: `${branch} has no change against ${a.target}, so there is nothing to review` };
   if (!existsSync(a.bodyFile)) return { ok: false, why: "the pull request body could not be written" };
   const pr = await import("../engine10/stages/pr.ts");
-  const onOrigin = g(["rev-parse", "--verify", "-q", `refs/remotes/origin/${a.target}`]) !== "" && !pr.isGitlabOrigin(pub.origin); // --base only for a target the origin is known to have (fork mode and GitLab refuse it); else the origin's default
+  const onOrigin = g(["rev-parse", "--verify", "-q", `refs/remotes/origin/${a.target}`]) !== "" && !pr.otherHost(pub.origin); // --base only for a target the origin is known to have (fork mode refuses it, and so may a host that is not GitHub); else the origin's default
   const r = await pr.runScannedPushPr({ repoDir, branch, title: a.title, bodyFile: a.bodyFile, draft: a.outcome !== "VERIFIED" || !rec.label_on || rec.label_on.tree !== a.tipNow || a.hold === true, pinnedOrigin: pub.origin, ...(onOrigin ? { base: a.target } : {}), scanBase: g(["merge-base", `refs/heads/${a.target}`, a.tipNow]) });
   if (!r.ok) return { ok: false, why: r.reason };
   const draft = r.draft !== false;
   let note: string | null = null;
-  if (r.existing === true) { const u = pr.runPrReady({ repoDir, branch, bodyFile: a.bodyFile, url: r.url, pinnedOrigin: pub.origin, keepDraft: draft, title: a.title }); if (!u.ok) note = `its body was not updated: ${u.reason}`; }
+  if (r.existing === true) { const u = await pr.refreshPr({ repoDir, branch, bodyFile: a.bodyFile, url: r.url, pinnedOrigin: pub.origin, keepDraft: draft, title: a.title }); if (!u.ok) note = `its body was not updated: ${u.reason}`; }
   rec.publish = { origin: pub.origin, url: r.url, draft, head: a.tipNow, at: new Date().toISOString() };
   try { rg.writeProgram(p.path, p.rec); } catch (e) { note = `${note ? `${note}; ` : ""}the record could not be written (${(e as Error).message}); a later start finds the same pull request`; }
   return { ok: true, url: r.url, draft, existing: r.existing, note };

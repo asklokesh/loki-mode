@@ -87,7 +87,7 @@ await leg("OIDC: a person signs in through their organisation's provider and is 
   const s = await oidcIn(h, { sub: "u-1", email: "Mia@Acme.example", name: "Mia", email_verified: true, groups: ["devs"] }, { to: "/runs/a/b" });
   ok(s.status === 200 && s.token && s.page.includes('location.replace("/#/runs/a/b")') && /HttpOnly/i.test(s.cookie) && /SameSite=Lax/i.test(s.cookie), `signed in: ${s.status} ${s.page.slice(0, 200)} ${s.cookie}`);
   const me = await api(h, "GET", "/v1/whoami", s.token);
-  eq([me.json.kind, me.json.user, me.json.org, me.json.role, me.json.scopes], ["user", "mia@acme.example", "acme", "operator", ["runs:read", "runs:write", "org:read", "work:start"]], "whoami");
+  eq([me.json.kind, me.json.user, me.json.org, me.json.role, me.json.scopes], ["user", "mia@acme.example", "acme", "operator", ["runs:read", "runs:write", "org:read", "work:start", "fleet:stop"]], "whoami"); // fleet:stop: the one stop for every runner (13.4.0)
   const row = h.db.$client.query("select expires_at e, name from api_tokens where user_id = 'mia@acme.example'").get() as { e: string; name: string };
   ok(Math.abs(Date.parse(row.e) - Date.now() - people.SESSION_MS) < 60_000 && row.name.startsWith("signin-"), `a session of 12 hours: ${JSON.stringify(row)}`);
   eq((await api(h, "GET", "/v1/audit", s.token)).json.code, "scope_missing", "an operator reads no audit rows");
@@ -124,6 +124,14 @@ await leg("the sign-in reaches only its own organisation: an admin there reads a
   // a role made for a service holds scopes no admin has; given to a person it would come back at their next sign-in (plant: sso.ts ownersOnly without GIVEN_ROLES)
   for (const role of ["worker", "intake", "provisioner"]) { const r = await api(h, "PUT", "/v1/org/members/cy", a.token, { role }); eq([r.status, r.json.error, ten.listMembers(h.db, "acme").find((m: { user_id: string }) => m.user_id === "cy")?.role], [400, "role must be one of admin, operator, member, viewer", "operator"], `not the role ${role}`); }
   eq(audits(h, "member.set").map((x) => [x.actor, x.target, x.result]), [["user:root@acme.example@acme", "bo", "refused"], ["user:root@acme.example@acme", "root@acme.example", "refused"], ["user:root@acme.example@acme", "cy", "ok"], ...[1, 2, 3].map(() => ["user:root@acme.example@acme", "cy", "refused"])], "each under the person who did it"); h.stop();
+});
+await leg("the last admin of an organisation cannot remove or lower themselves, and the answer says why and what to do; with a second admin they can", async () => {
+  const h = hub(); ORG(h); await oidcOn(h, "acme", { default_role: "admin" }); const a = await oidcIn(h, { sub: "u-1", email: "root@acme.example" }), me = "/v1/org/members/root@acme.example";
+  const say = "You are the last admin of acme, so nobody in it could give roles after this. Make somebody else an admin first, or ask the person who runs this Hub to do it.";
+  const gone = await api(h, "DELETE", me, a.token), low = await api(h, "PUT", me, a.token, { role: "viewer" });
+  eq([gone.status, gone.json.error, low.status, low.json.error, (await api(h, "GET", "/v1/whoami", a.token)).json.role], [400, say, 400, say, "admin"], "refused with the reason, and nothing changed");
+  ten.createUser(h.db, { id: "cy" }); eq((await api(h, "PUT", "/v1/org/members/cy", a.token, { role: "admin" })).status, 200, "a second admin");
+  eq([(await api(h, "PUT", me, a.token, { role: "viewer" })).status, (await api(h, "GET", "/v1/whoami", a.token)).json.role], [200, "viewer"], "then it goes"); h.stop();
 });
 await leg("a person of one organisation is unknown to another: its provider neither reads nor renames them, and its admin cannot take them in", async () => {
   const h = hub(); ORG(h); const mk = (org: string, name: string, role: string) => ten.createToken(h.db, { orgId: org, name, role }).token as string, a = mk("acme", "okta", "provisioner"), b = mk("beta", "okta", "provisioner"), adm = mk("acme", "adm", "admin");
@@ -240,6 +248,51 @@ await leg("the settings refuse a secret, a plain-http address of another machine
   eq(run("sign-in", "set", "acme", "saml", "--issuer", "https://idp.example/entity", "--sso-url", "https://idp.example/sso", "--idp-cert", crt, "--base-url", "https://hub.example.com/", "--default-role", "none", "--group-role", "Hub Admins=admin", "--group-role", "Devs=operator"), 0, `set: ${said}`);
   ok(said.includes("https://hub.example.com/auth/saml/acme/acs") && said.includes("Hub Admins = admin, Devs = operator; nobody else"), said);
   eq([run("sign-in", "set", "acme", "oidc", "--issuer", "https://idp.example", "--client-id", "x", "--client-secret", "s3cr3t", "--base-url", "https://hub.example.com", "--default-role", "viewer"), run("sign-in", "show", "acme"), run("sign-in", "remove", "acme"), run("sign-in", "remove", "acme")], [1, 0, 0, 1], "refused, shown, removed once"); h.stop();
+});
+await leg("an invite link made in the Hub: one use, a role at or below the inviter's own, ends when the inviter said, kept as a hash, audited, taken back", async () => {
+  const h = hub(); ORG(h); const mk = (name: string, role: string) => ten.createToken(h.db, { orgId: "acme", name, role }).token as string, adm = mk("adm", "admin"), op = mk("op", "operator");
+  const made = await api(h, "POST", "/v1/org/invites", adm, { role: "operator", expires_hours: 5 });
+  eq(made.status, 200, "an admin invites"); ok(made.json.url.startsWith(h.url) && /\/invite\/[0-9a-f]{12}\.[A-Za-z0-9_-]{43}$/.test(made.json.url), "the link is shown once"); ok(Math.abs(Date.parse(made.json.expires_at) - Date.now() - 5 * 3_600_000) < 60_000, "it ends when the inviter said");
+  const secret = made.json.path.split(".")[1] as string; ok(!JSON.stringify(h.db.$client.query("select * from org_invites").all()).includes(secret), "only a hash is kept");
+  eq((await api(h, "GET", "/v1/org/invites", adm)).json.invites.map((i: { state: string }) => i.state), ["open"], "listed as open, never with a secret"); ok(!(await api(h, "GET", "/v1/org/invites", adm)).text.includes(secret), "the list holds no secret");
+  eq([(await api(h, "POST", "/v1/org/invites", adm, { role: "owner" })).status, (await api(h, "POST", "/v1/org/invites", adm, { role: "worker" })).status, (await api(h, "POST", "/v1/org/invites", adm, { role: "viewer", expires_hours: 0 })).status, (await api(h, "POST", "/v1/org/invites", op, { role: "viewer" })).status], [400, 400, 400, 403], "no role above the inviter's, none made for a service, a bad end refused, an operator holds no org:admin");
+  const page = await fetch(made.json.url); eq(page.status, 200, "the link opens a page"); ok((await page.text()).includes("Join acme"), "which names the organisation");
+  const join = (url: string, body: string) => fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
+  const first = await join(made.json.url, "name=Nia+Okafor&email=Nia%40Acme.example"); const sess = tokenIn(await first.text()); ok(sess.startsWith("lkt_"), "the person is signed in");
+  const who = await api(h, "GET", "/v1/me", sess); eq([who.json.name, who.json.role, who.json.org, who.json.org_name], ["Nia Okafor", "operator", "acme", "acme"], "with the role invited, in the organisation by its name");
+  eq([(await join(made.json.url, "name=Eve&email=eve%40acme.example")).status, (await fetch(made.json.url)).status], [404, 404], "a second use is refused");
+  eq((await api(h, "GET", "/v1/org/invites", adm)).json.invites[0].state, "used", "and the list says used");
+  const two = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); eq((await api(h, "DELETE", `/v1/org/invites/${two.json.id}`, adm)).status, 200, "taken back"); eq((await join(two.json.url, "name=Eve&email=eve%40acme.example")).status, 404, "a taken-back link opens nothing");
+  const three = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); h.db.$client.query("update org_invites set expires_at = ? where id = ?").run(new Date(Date.now() - 1000).toISOString(), three.json.id); eq((await join(three.json.url, "name=Eve&email=eve%40acme.example")).status, 404, "an ended link opens nothing");
+  const four = await api(h, "POST", "/v1/org/invites", adm, { role: "viewer" }); eq((await join(four.json.url.replace(/.$/, "x"), "name=Eve&email=eve%40acme.example")).status, 404, "a wrong secret opens nothing");
+  eq((await join(four.json.url, "name=Nia&email=nia%40acme.example")).status, 400, "a person who already has access is refused"); eq((await api(h, "GET", "/v1/org/invites", adm)).json.invites.find((i: { id: string }) => i.id === four.json.id).state, "open", "and the invite was not used up by it");
+  eq((await api(h, "GET", "/v1/org/invites?org=beta", adm)).json.org, "acme", "an admin sees their own organisation's invites only");
+  eq(["invite.create", "invite.use", "invite.take_back"].map((k) => audits(h, k).length > 0), [true, true, true], "each step is in the audit list"); ok(!JSON.stringify(h.db.$client.query("select detail, target from actions").all()).includes(secret), "no secret in the audit list");
+  await oidcOn(h, "acme"); eq([(await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" })).json.code, (await fetch(four.json.url)).status], ["refused", 404], "where the company has a sign-in, no invite is made and none opens"); h.stop();
+});
+await leg("people: last seen and spent this month for everyone, and a person's own views, density and theme", async () => {
+  const h = hub(); ORG(h); ten.createUser(h.db, { id: "ann@acme.example", name: "Ann Lee" }); ten.createUser(h.db, { id: "bob@acme.example" }); ten.setMembership(h.db, { orgId: "acme", userId: "ann@acme.example", role: "admin" }); ten.setMembership(h.db, { orgId: "acme", userId: "bob@acme.example", role: "member" });
+  const ann = ten.createToken(h.db, { orgId: "acme", name: "ann", userId: "ann@acme.example" }).token as string, bob = ten.createToken(h.db, { orgId: "acme", name: "bob", userId: "bob@acme.example" }).token as string;
+  const now = new Date().toISOString(); h.db.$client.query("insert into runs (source_id, run_id, started_at, org_id, origin_repo, actor, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', 'r1', ?, 'acme', 'acme/api', 'bob@acme.example', 2.5, 0, 1, 1, 10, 10, 1, 0)").run(now);
+  await api(h, "GET", "/v1/runs", bob); const people = (await api(h, "GET", "/v1/org/people", ann)).json.people as { user_id: string; last_seen: string | null; spent_usd: number }[], by = (u: string) => people.find((p) => p.user_id === u)!;
+  ok(by("bob@acme.example").last_seen !== null && by("ann@acme.example").last_seen !== null, "last seen comes from what they did"); eq([by("bob@acme.example").spent_usd, by("ann@acme.example").spent_usd], [2.5, 0], "everyone has a spent figure, with or without a cap"); eq((await api(h, "GET", "/v1/org/people", bob)).json.code, "scope_missing", "a member does not read it");
+  eq((await api(h, "GET", "/v1/me", ann)).json.name, "Ann Lee", "the viewer's name is the person's"); eq((await api(h, "GET", "/v1/me", bob)).json.name, "bob@acme.example", "else their address"); eq((await api(h, "GET", "/v1/me", OWNER)).json.name, "Local owner", "the Hub's own token is Local owner");
+  eq((await api(h, "PUT", "/v1/me", bob, { density: "compact", theme: "dark" })).status, 200, "own choices saved"); eq([(await api(h, "GET", "/v1/me", bob)).json.density, (await api(h, "GET", "/v1/me", ann)).json.density], ["compact", "comfortable"], "and only theirs"); eq((await api(h, "PUT", "/v1/me", bob, { density: "huge" })).status, 400, "a bad choice is refused");
+  const mine = await api(h, "PUT", "/v1/views", bob, { page: "work", name: "Mine", query: { state: "waiting" } }), shared = await api(h, "PUT", "/v1/views", bob, { page: "work", name: "Team", query: { repo: "acme/api" }, shared: true });
+  eq((await api(h, "GET", "/v1/views?page=work", ann)).json.views.map((v: { name: string }) => v.name), ["Team"], "another person sees only the shared one"); eq((await api(h, "GET", "/v1/views?page=work", bob)).json.views.length, 2, "its owner sees both");
+  eq([(await api(h, "DELETE", `/v1/views/${mine.json.view.id}`, ann)).status, (await api(h, "PUT", "/v1/views", ann, { id: shared.json.view.id, page: "work", name: "Stolen", query: {} })).status, (await api(h, "PUT", "/v1/views", bob, { page: "work", name: "Mine", query: {} })).status], [404, 404, 409], "nobody changes another person's view; a name is used once");
+  const other = ten.createToken(h.db, { orgId: "beta", name: "zed", role: "admin" }).token as string; eq((await api(h, "GET", "/v1/views?page=work", other)).json.views, [], "a shared view stays in its organisation"); eq((await api(h, "DELETE", `/v1/views/${shared.json.view.id}`, bob)).status, 200, "removed"); h.stop();
+});
+await leg("every error carries plain, who_fixes, action and the raw text apart, and the raw text is masked", async () => {
+  const h = hub(); ORG(h); const adm = ten.createToken(h.db, { orgId: "acme", name: "adm", role: "admin" }).token as string;
+  const miss = await api(h, "GET", "/v1/runs/x/none", OWNER); eq([miss.status, miss.json.code, typeof miss.json.error], [404, "run_not_found", "string"], "the route's own error and code stay");
+  for (const r of [miss, await api(h, "GET", "/v1/runs", "lkt_nope"), await api(h, "POST", "/v1/org/invites", adm, { role: "owner" }), await api(h, "PUT", "/v1/views", adm, [])]) {
+    ok(typeof r.json.plain === "string" && r.json.plain.length > 0 && ["you", "admin", "owner", "loki"].includes(r.json.who_fixes) && typeof r.json.action === "string" && typeof r.json.raw === "string", `${r.status} ${JSON.stringify(r.json).slice(0, 120)}`);
+    ok(!/\b(HTTP|JSON|404|403|400)\b/.test(r.json.plain) && !r.json.plain.includes(r.json.code ?? "\u0000"), "plain holds no machine word: " + r.json.plain);
+  }
+  eq((await api(h, "GET", "/v1/runs", "lkt_nope")).json.who_fixes, "you", "a sign-in failure is the person's");
+  const bad = await api(h, "PUT", "/v1/views", adm, { page: "work", name: "x", query: { note: "lkt_aaaaaaaaaaaa_" + "b".repeat(43) } }); eq(bad.status, 400, "a view holds filters, not secrets"); ok(!bad.text.includes("b".repeat(43)), "and the secret never comes back");
+  const { errorWords } = await import(join(CP, "server/error_words.ts")); ok(!errorWords(500, undefined, "failed with token lkt_abcdef123456_" + "c".repeat(43)).raw.includes("c".repeat(43)), "raw is masked"); h.stop();
 });
 idpServer.stop(true);
 for (const l of out) console.log(l);

@@ -9,6 +9,7 @@
 #   slice: the implement session appends slice_<id>() for the "Slice <id> of N" it was given (tests/min/decompose-and-intake.sh)
 #   milestone: the implement session appends milestone_<n>() for the "Milestone <n> of N" it was given; E2E_STUB_MILESTONE_BREAK=<n> also makes add() wrong there
 #   coverage: multiply() and subtract() on the first turn; negate() only when the prompt carries the coverage brief, or all three on a first turn whose brief carries the folded coverage line (tests/min/scope-and-fix.sh, LOKI_E10_COVERAGE_RESUME)
+#   merge: the implement session merges origin/main, as an update of a pull request asks
 #   wrong: the implement session appends a multiply() that adds (calc.test.ts then fails)
 #   breakadd: a right multiply() plus add() changed to a + b + 1 (calc.test.ts green on base, red on head; tests/min/engine10-e2e-stub.sh measured conflict)
 #   apply: replay a fixed change with no model (benchmarks/h2h calibration configs). The first implement session in the repo
@@ -180,8 +181,8 @@ fi
 # E2E_STUB_PROOF=multiply|on asks): an implement session that was given a scratch directory (LOKI_SCRATCH, the proof road: a text task on the default work
 # road, or an issue run) and leaves a change writes $LOKI_SCRATCH/loki-proof.sh as it ends, on every exit path of this stub, as a real session on that road
 # does, unless one is already there (a leg's own wrapper put it). One check per acceptance line ($LOKI_SCRATCH/acceptance.txt, else one line), each the
-# same real behaviour check of the functions the change adds to calc.ts or calc.py: multiply gives 6 for (2, 3) and -6 for (-2, 3); any other added
-# function (slice_<id>, milestone_<n>, subtract, negate, square, scale) is exported and callable. It prints what it got, so a failure without the change is
+# same real behaviour check of the functions the change adds to calc.ts or calc.py: multiply gives 6 for (2, 3) and -6 for (-2, 3); slice_<id> gives its id
+# milestone_<n> its number and part_<id> 1 (calc.ts); any other added function (subtract, negate, square, scale) is exported and callable, which shows only that it is new. It prints what it got, so a failure without the change is
 # a real one, not a silent one (proof_rerun.ts failsWithoutChange). A right multiply() proves its lines; a wrong one (E2E_STUB_MODE=wrong) fails them. A
 # change that adds no function to calc.ts or calc.py (stack mode, a settings.py edit) gets no script: the stub cannot know what that change should do.
 _stub_proof_on() {
@@ -207,7 +208,7 @@ _stub_proof() {
     desc="the functions the change adds run: ${names// /, }"
     list="$(printf '"%s",' $names)"; list="[${list%,}]"
     if [ "$src" = calc.py ]; then chk="python3 -c 'import calc; f = lambda n: getattr(calc, n, None); got = {n: (\"missing\" if not callable(f(n)) else [f(n)(2, 3), f(n)(-2, 3)] if n == \"multiply\" else \"callable\") for n in $list}; print(\"calc gives\", got); raise SystemExit(0 if all((v == [6, -6]) if n == \"multiply\" else (v == \"callable\") for n, v in got.items()) else 1)'"
-    else chk="bun -e 'import * as c from \"./calc\"; const m = c as Record<string, unknown>; const got: Record<string, unknown> = {}; let ok = true; for (const n of $list) { const f = m[n] as ((a: number, b: number) => number) | undefined; if (typeof f !== \"function\") { got[n] = \"missing\"; ok = false; } else if (n === \"multiply\") { const v = [f(2, 3), f(-2, 3)]; got[n] = v; ok = ok && JSON.stringify(v) === \"[6,-6]\"; } else got[n] = \"function\"; } console.log(\"calc gives \" + JSON.stringify(got)); process.exit(ok ? 0 : 1)'"; fi
+    else chk="bun -e 'import * as c from \"./calc\"; const m = c as Record<string, unknown>; const got: Record<string, unknown> = {}; let ok = true; for (const n of $list) { const f = m[n] as ((a: number, b: number) => number) | undefined; if (typeof f !== \"function\") { got[n] = \"missing\"; ok = false; } else if (n === \"multiply\") { const v = [f(2, 3), f(-2, 3)]; got[n] = v; ok = ok && JSON.stringify(v) === \"[6,-6]\"; } else { const w = n.startsWith(\"slice_\") ? n.slice(6) : n.startsWith(\"milestone_\") ? Number(n.slice(10)) : n.startsWith(\"part_\") ? 1 : null; got[n] = w === null ? \"function\" : (f as unknown as () => unknown)(); ok = ok && (w === null || got[n] === w); } } console.log(\"calc gives \" + JSON.stringify(got)); process.exit(ok ? 0 : 1)'"; fi
   fi
   { printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n'; i=1; while [ "$i" -le "$n_lines" ]; do printf 'loki_cmd %s "%s" %s\n' "$i" "$desc" "$chk"; i=$((i + 1)); done; } > "$LOKI_SCRATCH/loki-proof.sh"
 }
@@ -325,7 +326,7 @@ if [ "${E2E_STUB_MODE:-}" = "apply" ]; then
     implement)
       if [ ! -f "${E2E_STUB_APPLY_MARK:?}" ]; then git apply --whitespace=nowarn "${E2E_STUB_APPLY_PATCH:?}" >&2 && : > "$E2E_STUB_APPLY_MARK"; fi
       echo "LOKI_DONE"; exit 0 ;;
-    linecheck) python3 -I -c 'import json; print(json.dumps({"type": "result", "result": "\n".join("MET %d: replay stand-in (no model reading)" % n for n in range(1, 41)), "total_cost_usd": 0}))'; exit 0 ;;
+    linecheck) [ -f "${E2E_STUB_LINECHECK_FILE:-}" ] || { python3 -I -c 'import json; print(json.dumps({"type": "result", "result": "\n".join("MET %d: replay stand-in (no model reading)" % n for n in range(1, 41)), "total_cost_usd": 0}))'; exit 0; } ;; # a row with a reading of its own is answered below
     review) echo '{"type":"result","result":"VERDICT: PASS","total_cost_usd":0}'; exit 0 ;;
     *) exit 0 ;;
   esac
@@ -509,8 +510,14 @@ case "$prompt" in # `loki plan --spec` (tests/min/triage-router.sh): write the s
 esac
 case "$flags" in *"--model claude (provider default)"*) echo "There's an issue with the selected model (claude (provider default)). It may not exist or you may not have access to it." >&2; exit 1 ;; esac # the real CLI rejects the recorded label as a model id (FireLater#24 s2: every default-model review exited 1)
 if [ "$stage" = linecheck ]; then
-  if [ -n "${E2E_STUB_LINECHECK_LOG:-}" ]; then printf '%s\n' "$prompt" > "$E2E_STUB_LINECHECK_LOG"; fi
-  if [ -f "${E2E_STUB_LINECHECK_FILE:-}" ]; then python3 -I -c 'import json, sys; print(json.dumps({"type": "result", "result": open(sys.argv[1]).read(), "total_cost_usd": 0.002}))' "$E2E_STUB_LINECHECK_FILE"; else echo '{"type":"result","is_error":true,"result":"","total_cost_usd":0}'; fi
+  if [ -n "${E2E_STUB_LINECHECK_LOG:-}" ]; then printf '%s\n' "$prompt" > "$E2E_STUB_LINECHECK_LOG.$$" && mv "$E2E_STUB_LINECHECK_LOG.$$" "$E2E_STUB_LINECHECK_LOG"; fi # two readings run at once: written in place, their lines mix
+  if [ -f "${E2E_STUB_LINECHECK_FILE:-}" ]; then python3 -I -c 'import json, os, sys
+f, k = sys.argv[1], 0
+says = open(f).read().split("\n=====\n") # a line of ===== parts the replies of the first, the second and every later reading
+while k < len(says) - 1:
+    try: os.mkdir("%s.%d" % (f, k)); break
+    except FileExistsError: k += 1
+print(json.dumps({"type": "result", "result": says[k], "total_cost_usd": 0.002}))' "$E2E_STUB_LINECHECK_FILE"; else echo '{"type":"result","is_error":true,"result":"","total_cost_usd":0}'; fi
   exit 0
 fi
 if [ "$stage" = review ]; then # the seal cross-review (stages/xreview.ts): E2E_STUB_REVIEW=PASS|FLAG|BLOCK answers in claude's --output-format json shape, with a cost
@@ -586,6 +593,8 @@ if [ "$stage" = "implement" ]; then
     grep -q "export function milestone_$msn(" calc.ts || printf '\nexport function milestone_%s(): number {\n  return %s;\n}\n' "$msn" "$msn" >> calc.ts
     if [ "$msn" = "${E2E_STUB_MILESTONE_BREAK:-none}" ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("return a + b;", "return a + b + 1;", 1))'; fi
     echo "LOKI_DONE"
+  elif [ "${E2E_STUB_MODE:-done}" = "merge" ]; then # `loki address --update` (tests/min/one-line-goal.sh DW6): does what the task says, one git merge of the target
+    git -c user.name=e2e -c user.email=e2e@example.invalid merge --no-edit origin/main >&2; echo "LOKI_DONE"
   elif [ "${E2E_STUB_MODE:-done}" = "nochange" ]; then
     echo "LOKI_DONE"
   elif [ "${E2E_STUB_MODE:-done}" = "stack" ]; then # tests/min/stacks.sh: replace the LOKI_STUB_INSERT marker (// or # comment) in E2E_STUB_TARGET with E2E_STUB_SNIPPET; E2E_STUB_REPLACE, when set, names the exact text to replace instead

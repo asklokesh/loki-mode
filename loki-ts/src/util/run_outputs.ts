@@ -6,7 +6,7 @@
 //   plan.plan / plan.relevant_files <- plan stage.completed, else plan-output.txt
 //   verify.changed_files / checks   <- verify stage.completed (the diff and the evidence)
 //   wall.files / wall.base_run      <- wall stage.completed
-import { understoodAssumptions } from "./intent_card.ts";
+import { joinUnderstood } from "./intent_card.ts";
 import { clipWords } from "./term_width.ts";
 import { execFile, spawnSync } from "node:child_process";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
@@ -33,6 +33,7 @@ import type { IntentRevision } from "./steer.ts";
 import { REPO_ROOT } from "./paths.ts";
 import { actorOf, policyWords, type Actor } from "./run_identity.ts"; import { runIsolation } from "../providers/claude_flags.ts";
 import { getVersion } from "../version.ts";
+import { label, partsOf } from "./label_gate.ts";
 import { resolveClaudeModel } from "./claude_model.ts";
 import { currentLabel, LABEL_DEFINITION_VERSION, type EventEnvelope, type PushRefusal, type Verdict } from "../engine10/types.ts"; import { adapterIdentity } from "../runner/providers.ts";
 
@@ -339,7 +340,7 @@ export function resumeMachineOpts<F extends string>(ctx: Parameters<typeof seedR
   for (const s of done) { const e = events.findLast((x) => x.type === "stage.completed" && x.stage === s); if (e) restored[s] = e.data; }
   if (restored["wall"]) { const wi = events.findLastIndex((x) => x.type === "stage.completed" && x.stage === "wall"); const w = restored["wall"] as Record<string, unknown>; restored["wall"] = { ...w, ...(Array.isArray(w["files"]) ? { files: (w["files"] as object[]).map((x) => ({ ...x })) } : {}) }; restored["wall"] = wallFilesBack(String((ctx as { runDir?: unknown }).runDir ?? ""), restored["wall"]); applyArbitrations(restored["wall"], events.slice(wi + 1)); } // a Wall check arbitrated after its stage settled keeps its replacement hash and disclosure
   if (restored["intake"] && typeof restored["intake"]["task"] === "string") restored["intake"] = { ...restored["intake"], task: answeredTask(restored["intake"]["task"], all) }; // the answer joins the locked task text every later stage reads
-  if (restored["intake"] && done.has("plan")) { const pe = events.findLast((x) => (x.type === "stage.completed" || x.type === "stage.skipped") && x.stage === "plan"), a = understoodAssumptions(restored["intake"], pe?.data); if (a) restored["intake"] = { ...restored["intake"], assumptions: a }; } // RELEASE A: a settled plan stage's understand decisions and assumptions rejoin intake's, as machine.ts joined them on the first run
+  if (restored["intake"] && done.has("plan")) { const pe = events.findLast((x) => (x.type === "stage.completed" || x.type === "stage.skipped") && x.stage === "plan"); restored["intake"] = { ...restored["intake"] }; joinUnderstood(restored["intake"], pe?.data); } // RELEASE A: a settled plan stage's understand decisions and assumptions rejoin intake's, as machine.ts joined them on the first run
   { const moved = runBaseOverride(all); if (restored["intake"] && moved) restored["intake"] = { ...restored["intake"], base_sha: moved }; } // the target was merged in before the run went on
   if (restored["intake"]) {
     const moved = all.findLast((e) => e.type === "run.resumed" && e.data["moved"])?.data["moved"] as Record<string, unknown> | undefined;
@@ -485,7 +486,7 @@ async function signedReceiptFacts(runDir: string, runId: string, events: readonl
   const lastCancel = events.findLastIndex((e) => isCancelDone(e));
   if (lastCancel >= 0 && (jwt !== null || r["log_seal"] === true) && events[lastCancel + 1]?.type !== "log.sealed") return { problem: "the cancel run.completed is not followed by its log.sealed line; the seal was removed" };
   const v = currentLabel(String(r["verdict"] ?? "")), np = r["not_proven"];
-  return { receipt: r, trusted: (signed ? ck : sealedAt[0]!) + 1, verdict: v === "VERIFIED" || v === "NOT_PROVEN" || v === "ALREADY_SATISFIED" || v === "SPEC_CONFLICT" ? v : "FAILED", seal: { receipt_sha256: hash, head_sha: r["head_sha"], signed: jwt !== null, path: file, not_proven: Array.isArray(np) ? np.filter((x): x is string => typeof x === "string") : [] } };
+  return { receipt: r, trusted: (signed ? ck : sealedAt[0]!) + 1, verdict: v === "VERIFIED" ? label(v, partsOf([r])) /* a receipt sealed without the record of its check publishes as not proven */ : v === "NOT_PROVEN" || v === "ALREADY_SATISFIED" || v === "SPEC_CONFLICT" ? v : "FAILED", seal: { receipt_sha256: hash, head_sha: r["head_sha"], signed: jwt !== null, path: file, not_proven: Array.isArray(np) ? np.filter((x): x is string => typeof x === "string") : [] } };
 }
 
 /** The run branch must still sit on the sealed head_sha, or on commits that pass onlyWallPublish (this run's trailer, only sealed Wall files, byte-equal to the seal). Anything else was added after the seal.

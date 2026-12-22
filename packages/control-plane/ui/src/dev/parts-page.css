@@ -1,0 +1,23 @@
+/* Layout of the dev-only parts page and nothing else (one line of reason: kept out of the styles the Hub ships). Token values only. */
+html,body,#root{height:auto;margin:0}
+body{background:var(--bg)}
+.pp{max-width:1200px;margin:0 auto;padding:var(--s-5)}
+.pp>h1{font-size:var(--t-xl);line-height:var(--l-xl);font-weight:var(--w-head);margin:var(--s-4) 0 var(--s-2)}
+.pp>section{margin-top:var(--s-6);padding-top:var(--s-4);border-top:1px solid var(--line)}
+.pp>section>h2{font-size:var(--t-lg);line-height:var(--l-lg);font-weight:var(--w-head);margin-bottom:var(--s-1)}
+.pp>section>p{color:var(--fg-3);margin-bottom:var(--s-3);max-width:80ch}
+.pp .row{display:flex;flex-wrap:wrap;gap:var(--s-3);align-items:center;margin-bottom:var(--s-3)}
+.pp .col{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3);justify-items:start;margin-bottom:var(--s-3)}
+.pp .box{border:1px solid var(--line);border-radius:var(--r-2);overflow:hidden;margin-bottom:var(--s-3);position:relative}
+.pp .box.h{height:360px;display:flex;flex-direction:column}
+.pp .box.t{height:460px}
+.pp .box.w{max-width:420px}
+.pp .box .lk-app{height:100%}
+.pp .cap{font-size:var(--t-xs);line-height:var(--l-xs);color:var(--fg-3);margin:0 0 var(--s-1)}
+.pp .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--s-5)}
+.frameview{height:100vh}
+.frameview .lk-app{height:100%}
+.pp .box.t{display:flex}
+.pp .box.t>.lk-page{flex:1}
+.pp .box.h .lk-scroll{flex:1}
+@media (max-width:619px){.pp .lk-panel{position:static;width:100%;height:100%;inset:auto}}

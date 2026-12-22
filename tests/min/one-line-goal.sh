@@ -685,7 +685,7 @@ row() { local n="$1" b d s; { read -r b; read -r d; read -r s; } < "$OW/prs/$n";
 import json, os, sys
 e = os.environ; print(json.dumps({"labels": [], "isCrossRepository": False, "updatedAt": "2026-12-02T00:00:00Z", "mergeable": "MERGEABLE", "statusCheckRollup": [], "number": int(e["N"]), "title": "t", "headRefName": e["B"], "body": sys.stdin.read(), "url": "https://github.com/acme/one/pull/" + e["N"], "headRepositoryOwner": {"login": "acme"}, "isDraft": e["D"] == "true", "headRefOid": e["H"], "baseRefName": "main", "state": e["S"], "mergedAt": None}))'; }
 arg() { local want="$1" prev="" a; shift; for a in "$@"; do [ "$prev" = "$want" ] && { printf '%s' "$a"; return; }; prev="$a"; done; }
-find_pr() { local f; for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 1p "$f")" = "$1" ] && [ "$(sed -n 3p "$f")" = OPEN ] && basename "$f"; done; }
+find_pr() { local f s any=""; for f in $(ls "$OW/prs" | sort -rn); do [ "$(sed -n 1p "$OW/prs/$f")" = "$1" ] || continue; s="$(sed -n 3p "$OW/prs/$f") https://github.com/acme/one/pull/$f"; case "$s" in OPEN*) echo "$s"; return ;; esac; [ -n "$any" ] || any="$s"; done; [ -z "$any" ] || echo "$any"; } # as the push script's --jq prints it: the open one, else the newest, with its state
 put() { local n="$1" b="$2" d="$3" s="$4" f="$5" t; t="$(cat "$f" 2>/dev/null)"; printf '%s\n%s\n%s\n%s\n' "$b" "$d" "$s" "$t" > "$OW/prs/$n"; }
 case "$1 $2" in
   "--version "*) echo "gh version 2.60.0 (stub)"; exit 0 ;;
@@ -693,7 +693,7 @@ case "$1 $2" in
   "auth token") echo "stub-token-not-real"; exit 0 ;;
   "issue view") n="${3##*/}"; case "$n" in '' | *[!0-9]*) n=7 ;; esac; printf '{"number":'"$n"',"title":"add a multiply(a, b) function to calc.ts","body":"%s","author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","labels":'"$(cat "$OW/labels.json" 2>/dev/null || echo "[]")"',"url":"https://github.com/acme/one/issues/'"$n"'","state":"OPEN","comments":[]}\n' "$(cat "$OW/issue.txt")"; exit 0 ;;
   "repo view") echo main; exit 0 ;;
-  "pr list") h="$(arg --head "$@")"; if [ -n "$h" ]; then n="$(find_pr "$h")"; [ -z "$n" ] || echo "https://github.com/acme/one/pull/$n"; else echo "[$(for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 3p "$f")" = OPEN ] && row "$(basename "$f")"; done | paste -sd, -)]"; fi; exit 0 ;;
+  "pr list") h="$(arg --head "$@")"; if [ -n "$h" ]; then find_pr "$h"; else echo "[$(for f in "$OW"/prs/*; do [ -f "$f" ] && [ "$(sed -n 3p "$f")" = OPEN ] && row "$(basename "$f")"; done | paste -sd, -)]"; fi; exit 0 ;;
   "pr create") n=$((8 + $(ls "$OW/prs" | wc -l))); d=false; case " $* " in *" --draft "*) d=true ;; esac; put "$n" "$(arg --head "$@")" "$d" OPEN "$(arg --body-file "$@")"; echo "https://github.com/acme/one/pull/$n"; exit 0 ;;
   "pr edit") n="${3##*/}"; [ -z "$(arg --body-file "$@")" ] || put "$n" "$(sed -n 1p "$OW/prs/$n")" "$(sed -n 2p "$OW/prs/$n")" OPEN "$(arg --body-file "$@")"; exit 0 ;;
   "pr close") put "$3" "$(sed -n 1p "$OW/prs/$3")" false CLOSED /dev/null; exit 0 ;;
@@ -711,6 +711,7 @@ case "$*" in
   "api --method GET "*"/commits?"*) cat "$OW/commits.json" 2>/dev/null || echo '[]'; exit 0 ;;
   *check-runs*--jq*) echo '[]'; exit 0 ;;
   *check-runs*) cat "$OW/checks.json" 2>/dev/null || echo '{"check_runs":[]}'; exit 0 ;;
+  "api repos/acme/one/compare/main..."*) h="${2##*...}"; printf '{"behind_by":%s,"base_commit":{"sha":"%s"}}\n' "$(git --git-dir "$OW/origin.git" rev-list --count "$h..main")" "$(git --git-dir "$OW/origin.git" rev-parse main)"; exit 0 ;;
   "api --method GET "*"/compare/"*) echo '{"st":"ahead","a":0,"m":0,"f":0,"ad":0,"de":0,"n":[]}'; exit 0 ;;
   *"/permission") echo '{"permission":"write"}'; exit 0 ;;
   "api repos/acme/one/commits/"*"/status --jq "*) cat "$OW/oldstatus" 2>/dev/null; exit 0 ;;
@@ -887,6 +888,19 @@ dw_new wt3; dw_take() { dw_loki claim --takeover 7 --yes; }; OW_STOP=dw_take ow_
 dw_new wt4; OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=wrong E2E_STUB_FIX=conflict LOKI_E10_MEASURED_LABELS=0 ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/one#7 </dev/null 2>&1)"; DW4R=$?; DW4="$(dw_runs)"; dw_loki answer "$DW4" --text "do not round"; dw_settle; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
 [[ "$DW4" == e10-* && "$DW4" != *" "* ]] && [ "$DW4R $DW_RC $RC" = "4 0 0" ] && [ ! -s "$OW/stub.log" ] && grep -q '^loki: Nothing is left for Loki to do; https://github.com/acme/one/pull/8 waits for your review\.$' <<< "$OUT" && [ "$(dw_runs)" = "$DW4" ] && grep -q '^PR: *https://github.com/acme/one/pull/8' <<< "$DW_OUT" && [ "$(sed -n 2p "$OW/prs/8" 2>/dev/null)" = false ] && [ "$(git --git-dir "$OW/origin.git" show "loki/$DW4:calc.ts" 2>/dev/null | grep -c 'return a \* b')" = 1 ] && [ "$(dw_own)" = same ] \
     && ok "one way in, own worktree: an answer typed in the checkout reaches the run that waits in its worktree, its pull request holds the answered work, and the next start reads its result" || { bad "one way in, own worktree, answer: start $DW4R, answer $DW_RC, run '$DW4', checkout $(dw_own)"; OUT="$DW_OUT"; ow_show; }
+# publish: the command the end of a run names when its pull request was not opened is typed in the checkout. Plant: cli.ts followRun without its --resume line ("no stopped run", exit 3)
+dw_new wt5; : > "$OW/reject"; ow "$OWN" start acme/one#7; DW5="$(basename "$(echo "$DWREC"/worktrees/e10-*)")"; DW5S="$(grep -c "open its pull request: loki start --resume $DW5\$" <<< "$OUT") $(grep -c '"question":' "$DWREC/worktrees/$DW5/.loki/runs/$DW5/result.json") $(ls "$OW/prs" | wc -l | tr -d ' ')"; rm -f "$OW/reject"; : > "$OW/stub.log"; dw_loki start --resume "$DW5"
+[[ "$DW5" == e10-* ]] && [ "$DW5S" = "1 0 0" ] && [ "$DW_RC" = 0 ] && [ ! -s "$OW/stub.log" ] && [ "$(sed -n 1p "$OW/prs/8" 2>/dev/null)" = "loki/$DW5" ] && [ "$(dw_own)" = same ] \
+    && ok "one way in, own worktree: the named command, typed in the checkout, opens the pull request of a finished run from its worktree and builds nothing; the result asks nothing about it" || { bad "one way in, own worktree, publish: '$DW5S', then rc $DW_RC, run '$DW5', checkout $(dw_own)"; OUT="$DW_OUT"; ow_show; }
+# update: main moves after the pull request opened, by work of its own with a test of its own; the update is a run in a worktree of its own, so its receipt is in the repository's record and
+# not in the checkout. Plants: pr_lessons.ts runFolder looks in the checkout only (its receipt reads UNREADABLE and nothing is pushed); mergeOnly returns false (the run ended NOT_PROVEN)
+dw_new wt6; ow "$OWN" start acme/one#7; dw_settle; DW6B="$(sed -n 1p "$OW/prs/8")"; DW6A="$(git --git-dir "$OW/origin.git" rev-parse "$DW6B")"
+git clone -q "$OW/origin.git" "$OW/mover"; printf 'export const twice = (n: number): number => n * 2;\n' > "$OW/mover/twice.ts"; printf 'import { expect, test } from "bun:test";\nimport { twice } from "./twice";\ntest("twice", () => { expect(twice(2)).toBe(4); });\n' > "$OW/mover/twice.test.ts"
+git -C "$OW/mover" add twice.ts twice.test.ts; git -C "$OW/mover" -c user.name=ann -c user.email=ann@example.invalid commit -qm "main moves"; git -C "$OW/mover" push -q origin main; DW6M="$(git --git-dir "$OW/origin.git" rev-parse main)"
+OUT="$(cd "$OWN" && "${OWENV[@]}" E2E_STUB_MODE=merge LOKI_WATCH_DIR="$OW/watchwt6" LOKI_PR_RESPOND_CMD= ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" address acme/one#8 --watch --once --update --post </dev/null 2>&1)"; DW6R=$?; DW6T="$(git --git-dir "$OW/origin.git" rev-parse "$DW6B")"
+[ "$DW6R" = 0 ] && [ "$(git --git-dir "$OW/origin.git" rev-list --parents -n 1 "$DW6B")" = "$DW6T $DW6A $DW6M" ] && [ -z "$(ow_runs "$OWN")" ] && grep -q "^loki: Updated on main at ${DW6M:0:12}\. Checked again: " <<< "$OUT" && grep -q "receipt e10-[^ ]* for head ${DW6T:0:12}" <<< "$OUT" \
+    && ok "one way in, own worktree: a pull request behind main is updated by a run whose receipt is in the repository's record, with one merge commit and a sentence that names the receipt" || { bad "one way in, own worktree, update: rc $DW6R, branch ${DW6A:0:12} to ${DW6T:0:12}, main ${DW6M:0:12}"; ow_show; }
+git --git-dir "$OW/origin.git" update-ref refs/heads/main "$(git --git-dir "$OW/origin.git" rev-parse main~1)"
 OWENV=("${OWENV_NONE[@]}")
 
 # The joins: the pull request is read before anything is decided, what came in on it is worked on by the same start, and a moved base is measured.
@@ -976,7 +990,7 @@ grep -q "^api repos/acme/one/statuses/$JW8H -f state=success -f context=loki/dee
     && ok "joins JW12: one edit each sets Loki's one label on the pull request and the issue" || { bad "joins JW12: $(grep -- '-label' "$OW/gh.log" | tr '\n' '|')"; }
 JW13="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1]+"/receipt.json")); x=json.load(open(sys.argv[1]+"/result.json")); print(r["cost"]["usd"], x["cost_usd"], any("cost not measured" in n for n in r["not_proven"]))' "$OWN/.loki/runs/$JW8B" 2>&1)"
 printf '[{"name":"loki: safe to merge"}]' > "$OW/labels.json"; rm -f "$OW/oldlabels"; JW8O="$OUT"; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
-[ "$JW13" = "0 0 False" ] && grep -Eq '^Cost: +\$0\.00 \(no model was used\)$' <<< "$JW8O" && grep -q '^loki: This issue so far: 2 runs, \$0\.02\.$' <<< "$OUT" \
+[ "$JW13" = "0 0 False" ] && grep -Eq '^Cost: +\$0\.00 \(no model was used\)(, quoted \$[0-9.]+ to \$[0-9.]+)?$' <<< "$JW8O" && grep -q '^loki: This issue so far: 2 runs, \$0\.02\.$' <<< "$OUT" \
     && ok "joins JW13: a run that called no model cost nothing, in its end, its receipt and the next start" || { bad "joins JW13: '$JW13' $(grep '^Cost' <<< "$JW8O") | $(grep 'so far' <<< "$OUT")"; }
 JW14A="$RC $(grep -c '^loki: Nothing is left for Loki to do; ' <<< "$OUT") $(wc -l < "$OW/stub.log" | tr -d ' ')"
 python3 -I - "$OW/home19/.loki/repos/github.com/acme/one/work" <<'PY'

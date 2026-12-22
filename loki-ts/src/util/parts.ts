@@ -9,10 +9,10 @@ import { codeHostTest } from "../integrations/code_hosts.ts";
 import { testNotice } from "./notify.ts";
 import { sessionProblem } from "../ship/ledger.ts";
 
-export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model";
+export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model" | "trigger";
 export type PartMark = "real" | "stand-in" | "not run";
 export const MARK_WORDS: Record<PartMark, string> = { real: "passed on the real system", "stand-in": "passed on a stand-in", "not run": "not run" };
-export const PART_KINDS: readonly PartKind[] = ["code-host", "deploy", "database", "secrets", "notices", "model"];
+export const PART_KINDS: readonly PartKind[] = ["code-host", "deploy", "database", "secrets", "notices", "model", "trigger"];
 export const KIND_TITLES: Record<PartKind, string> = {
   "code-host": "Where the code lives",
   deploy: "Where apps go",
@@ -20,6 +20,7 @@ export const KIND_TITLES: Record<PartKind, string> = {
   secrets: "Where keys are kept",
   notices: "Where you are told",
   model: "Model endpoints",
+  trigger: "When work starts by itself",
 };
 
 export interface Part {
@@ -91,7 +92,9 @@ export function listParts(env: NodeJS.ProcessEnv = process.env): Part[] {
   return out;
 }
 
-export async function testPart(id: string, cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<{ id: string; ok: boolean; note: string; at: string }> {
+/** called: false when the part itself was not called, so the answer says only what is missing on this machine and in the settings, never that the part works. */
+export interface PartTest { id: string; ok: boolean; called?: false; note: string; at: string }
+export async function testPart(id: string, cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<PartTest> {
   const at = new Date().toISOString();
   const [kind, ...rest] = id.split("/");
   const name = rest.join("/");
@@ -101,11 +104,11 @@ export async function testPart(id: string, cwd: string, env: NodeJS.ProcessEnv =
   const got = await testOf(id, kind as PartKind, name, cwd, env, at);
   return part.off && kind !== "notices" ? { ...got, note: `${got.note.replace(/[.]$/, "")}. ${offSentence(id)}` } : got; // a notice test says it itself
 }
-async function testOf(id: string, kind: PartKind, name: string, cwd: string, env: NodeJS.ProcessEnv, at: string): Promise<{ id: string; ok: boolean; note: string; at: string }> {
+async function testOf(id: string, kind: PartKind, name: string, cwd: string, env: NodeJS.ProcessEnv, at: string): Promise<PartTest> {
   try {
     if (kind === "code-host") return { id, ...(await codeHostTest(name, cwd, env)), at };
     if (kind === "deploy" || kind === "database" || kind === "secrets") {
-      const m = (await import("../ship/adapters/index.ts")) as unknown as { shipPartTest?: (id: string, cwd: string, env?: NodeJS.ProcessEnv) => Promise<{ ok: boolean; note: string }> };
+      const m = (await import("../ship/adapters/index.ts")) as unknown as { shipPartTest?: (id: string, cwd: string, env?: NodeJS.ProcessEnv) => Promise<Pick<PartTest, "ok" | "called" | "note">> };
       if (!m.shipPartTest) return { id, ok: false, note: "this build has no check for deploy, database or secrets parts", at };
       return { id, ...(await m.shipPartTest(id, cwd, env)), at };
     }

@@ -179,13 +179,22 @@ export function closeToSessions(paths: readonly string[]): () => void {
     }
   };
 }
-/** Closes the folders of this repository's other runs to the sessions of this one: their receipts, pull request texts and logs say what an independent proof ran.
- *  record: the repository's folder under ~/.loki/repos, or null. */
-export function closeOtherRuns(repoDir: string, runId: string, record: string | null): () => void {
-  const runs = join(repoDir, ".loki", "runs");
-  let others: string[] = [];
-  try { others = readdirSync(runs).filter((n) => n !== runId && /^[A-Za-z0-9]/.test(n)).sort().slice(-30).map((n) => join(runs, n)); } catch { /* the first run here */ }
-  return closeToSessions([...(record === null ? [] : [join(record, "runs")]), ...others]);
+/** A run's records for a person, in its own folder: the sealed receipt, the pull request's text and the proof pages. They say what an independent check ran and
+ *  what it printed, because a person has to see that. Every other file of a run is in session words (sessionWords). */
+export const PERSON_RECORDS = ["receipt.json", "receipt.md", "pr-body.md", "proof", "combined"] as const;
+/** Where one checkout keeps copies of such records outside its runs: the last review, the records of a goal in parts and of its groups with their receipts, and
+ *  the receipts `loki backlog` keeps beside the checkout. */
+const personFolders = (checkout: string): string[] => [...["review", "milestones", "splits", "groups"].map((n) => join(checkout, ".loki", n)), join(`${checkout}-backlog`, "receipts")];
+/** Closes every record that is written for a person to the sessions of this run: this run's own, the folders of this repository's other runs, the
+ *  copies kept beside them (personFolders), the repository's kept records, and the same folders in its other checkouts on this machine: a run works in a worktree of its own by default, so the
+ *  runs before it are in the person's checkout and in worktrees that were kept. record: the repository's folder under ~/.loki/repos, or null. */
+export function closeRecords(repoDir: string, runId: string, record: string | null): () => void {
+  const runs = join(repoDir, ".loki", "runs"), names = (d: string): string[] => { try { return readdirSync(d).filter((n) => /^[A-Za-z0-9]/.test(n)).sort(); } catch { return []; } };
+  const newest = (d: string): string[] => names(d).filter((n) => n !== runId).slice(-30).map((n) => join(d, n));
+  const real = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } }, here = real(repoDir), trees = record === null ? "" : real(join(record, "worktrees"));
+  const registered = record === null ? [] : names(join(record, "checkouts")).flatMap((n) => { try { const p = (JSON.parse(readFileSync(join(record, "checkouts", n), "utf8")) as { path?: unknown }).path; return typeof p === "string" ? [p] : []; } catch { return []; } });
+  const there = (ps: string[]): string[] => ps.filter((p) => real(p) !== here && existsSync(join(p, ".loki"))), persons = there(registered.filter((p) => dirname(p) !== trees)), kept = record === null ? [] : there(newest(trees));
+  return closeToSessions([...(record === null ? [] : [join(record, "runs"), join(record, "work")]), ...newest(runs), ...[...persons, ...kept].map((p) => join(p, ".loki", "runs")), ...kept.map((p) => join(p, ".loki", "review")), ...[repoDir, ...persons].flatMap(personFolders), ...PERSON_RECORDS.map((n) => join(runs, runId, n))]);
 }
 export function closedBy(env: NodeJS.ProcessEnv): string[] {
   try {
@@ -215,7 +224,11 @@ export function transcriptsOf(sessionId: string | null | undefined, env: NodeJS.
   return dirs.flatMap((d) => [join(root, d, `${sessionId}.jsonl`), join(root, d, sessionId)]).filter((p) => existsSync(p));
 }
 
+/** How an independent check ended, in Loki's own words (stages/prove.ts headVerdict): what stands before the check's own output in a reason. */
+const ENDED = "exit \\d+|stopped after [^:]*|timed out after [^:]*|environment could not be built: setup failed \\([^)]*\\)|not run here";
 const PROOF_SAID: readonly [RegExp, string][] = [
+  [new RegExp(`(not proved: .*?: (?:${ENDED})): .*?(; not found on this machine \\(environment card\\): .*)?$`, "s"), "$1 (what it printed is withheld)$2"],
+  [/(not proved: .*?): [^:]*: (port was not ours) \(.*$/s, "$1: $2 (what the check started is withheld)"],
   [/a check failed in Loki's own run: .*$/s, "a check failed in Loki's own run (what it runs is withheld)"],
   [/(Loki's own run: \d+ passing checks?); first: .*$/s, "$1"],
   [/(read nothing of the product or the tree when (?:it|they) ran) \(for example: .*$/s, "$1"],
@@ -225,5 +238,39 @@ const PROOF_SAID: readonly [RegExp, string][] = [
 ];
 /** A sentence about the independent proof or an independent test as a build session may read it: what came out, never what ran or what it printed. */
 export const proofWords = (text: string): string => PROOF_SAID.reduce((t, [re, to]) => t.replace(re, to), text);
+/** The reason of one ask of the independent check, in the same words. */
+export const askWords = (result: unknown, reason: unknown): string => (result === "not run here" ? "" : String(reason ?? "").replace(new RegExp(`^(${ENDED}): .*$`, "s"), "$1").replace(/^.*: (port was not ours) \(.*$/s, "$1"));
+/** THE RULE for everything a run writes where a build session can read it: every text in it says what came out of an independent check and never what the check
+ *  ran, expected or printed. The event log's writer applies it (engine10/fix_in_run.ts eventForLog), and the result of a run (engine10/hold_labels.ts), so what
+ *  is made from the two, the handoff, the lessons and the work record, holds no more. What a person reads is in the records named above and in the store. */
+export function sessionWords<T>(v: T): T {
+  if (typeof v === "string") return proofWords(v) as T;
+  if (Array.isArray(v)) return v.map(sessionWords) as T;
+  return v && typeof v === "object" ? (Object.fromEntries(Object.entries(v).map(([k, x]) => [k, sessionWords(x)])) as T) : v;
+}
+/** One thing an independent check found, whole, for a person: what it is about, what ran, what it printed (its end) and the file that holds all of it. */
+export interface CheckSaid { about: string; ran: string; printed: string; file: string | null }
+/** What the independent checks of a run ran and printed where they did not pass, from the run's receipt and its store. For a person only: the review a person
+ *  reads (util/run_summary.ts writeHandoff) and the Hub's page of the run show it, and no session is given it. Empty when no check withheld anything. */
+export function checksSaid(runDir: string, lines = 40): CheckSaid[] {
+  type Row = Record<string, unknown>;
+  const rows = (v: unknown): Row[] => (Array.isArray(v) ? v.filter((x): x is Row => !!x && typeof x === "object") : []), text = (v: unknown): string => (typeof v === "string" ? v : "");
+  let rec: Row;
+  try { rec = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")) as Row; } catch { return []; }
+  const said: CheckSaid[] = [], prove = withheldFile(runDir, "prove");
+  let passes: string[] = [];
+  try { passes = readdirSync(prove).filter((n) => /^run-\d+$/.test(n)).sort((a, b) => Number(b.slice(4)) - Number(a.slice(4))); } catch { /* no scripts were run, or they were cleared */ }
+  for (const a of rows((rec["prove"] as Row | undefined)?.["asks"])) {
+    if (a["result"] === "proved") continue;
+    const id = text(a["id"]), file = /^[A-Za-z0-9_-]+$/.test(id) ? passes.map((p) => join(prove, p, `ask-${id}.log`)).find((p) => existsSync(p)) : undefined;
+    let printed = "";
+    try { if (file) printed = readFileSync(file, "utf8").trimEnd().split("\n").slice(-lines).join("\n"); } catch { /* the receipt keeps the reason */ }
+    said.push({ about: text(a["text"]), ran: text(a["cmd_line"]), printed: printed || text(a["reason"]), file: file ?? null });
+  }
+  const about = new Set<string>(), one = (what: string, whole: string): void => { if (proofWords(whole) !== whole && !about.has(whole)) { about.add(whole); said.push({ about: what, ran: "", printed: whole, file: null }); } };
+  for (const l of rows(rec["issue_acceptance"])) one(text(l["line"]), text(l["reason"]));
+  for (const n of Array.isArray(rec["not_proven"]) ? rec["not_proven"].map(text) : []) if (!n.startsWith("not proved: ") && ![...about].some((x) => n.includes(x))) one("", n);
+  return said;
+}
 /** The text of an earlier pull request as a build session may read it: without the commands that proved a line. */
 export const proofFreeBody = (body: string): string => body.split("\n").map((l) => proofWords(/^\|.*\|\s*$/.test(l) ? l.replace(/`[^`]*`/g, "(withheld)") : l)).join("\n");

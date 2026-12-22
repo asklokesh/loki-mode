@@ -149,3 +149,21 @@ export function spansOfShip(lines: readonly ReadLine[]): (Span & { run: string |
   }
   return [...out.values()];
 }
+
+/** The kinds of Hub act that stand in a run's trace: a recurring job that started or took an alert, a look at a problem after its fix, an update of a pull request, a notice, a wrong call on a risk reading, a move. Each carries the ids of its run in its detail. */
+export const HUB_ACTS: ReadonlySet<string> = new Set(["app.problem.checked", "change.update.ended", "change.update.started", "job.alert", "job.fired", "job.off", "job.on", "notice.sent", "risk.wrong_call", "ship.to"]);
+/** The Hub's own acts (rows of the actions table) as spans. A row of another kind, a detail that does not parse and one with no trace id are left out. The say, the person and the target stay in the record. */
+export function spansOfHub(rows: readonly { ts: string; kind: string; target: string | null; detail: string | null }[]): Span[] {
+  const out: Span[] = [];
+  for (const r of rows) {
+    if (!HUB_ACTS.has(r.kind) || !r.detail) continue;
+    let d: Record<string, unknown>;
+    try { d = JSON.parse(r.detail) as Record<string, unknown>; } catch { continue; }
+    if (!d || typeof d["trace_id"] !== "string" || !/^[0-9a-f]{32}$/.test(d["trace_id"])) continue;
+    const traceId = d["trace_id"], at = nano(msOf(r.ts)), run = str(d["run"]), session = str(d["session"]);
+    const parent = run ? spanIdOf(traceId, "run", run) : null;
+    out.push({ traceId, spanId: spanIdOf(traceId, "act", `${r.kind}|${r.ts}|${r.target ?? ""}`), ...(parent ? { parentSpanId: parent } : {}), kind: "act", name: "loki.act", startUnixNano: at, endUnixNano: at, ok: true,
+      attributes: clean({ "loki.act": r.kind, "loki.run": run, "loki.goal": str(d["goal"]), "loki.work": str(d["work"]), "loki.session": session }) });
+  }
+  return out;
+}

@@ -62,6 +62,7 @@ import type {
   ProviderName,
   SessionTier,
 } from "./types.ts";
+import { agentModelVar, endpointHostOf } from "./types.ts";
 import { createAdapter } from "./agent_adapter.ts";
 import { agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
@@ -1500,6 +1501,14 @@ export function modelEndpoint(provider: string, env: NodeJS.ProcessEnv = process
   if (provider === "claude") return claudeEndpoint(env);
   const access = agentAccess(provider, env);
   return "endpoint" in access ? access.endpoint : "";
+}
+/** The host a stand-in model's calls would go to on this agent, as a person says yes to it: where a session of that model would really be sent (their own server, the
+ *  address in their opencode settings), else what its id names, else the agent's own name, so a host Loki cannot name still waits for a yes. Null for a Claude model on
+ *  Claude Code: it stays on the endpoint the run already uses. */
+export function standInHost(provider: string, model: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = agentModelVar(provider);
+  if (v === null) return endpointHostOf(model);
+  return modelEndpoint(provider, { ...env, [v]: model }).replace(/:443$/, "").replace(/^host\.docker\.internal/, "localhost") || endpointHostOf(model) || provider;
 }
 const hostOf = (url: string | undefined): string => { try { const u = new URL(url ?? ""); return `${u.hostname}:${u.port || (u.protocol === "http:" ? "80" : "443")}`; } catch { return ""; } };
 /** The host Claude Code sends the session to: a model route or base URL when one is set, the cloud it was told to use, else Anthropic's API. */

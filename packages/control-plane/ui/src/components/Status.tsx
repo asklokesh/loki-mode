@@ -1,0 +1,153 @@
+// Marks, numbers and the four states. Everything a page writes about a state, a proof, a time, a sum of money or a count goes through here, so each is written one way.
+// StateMark {state: WorkState, sub?}          one of Queued, Running, Waiting, Ready to merge, Merged, Closed (5.2): a 16 px icon and the word. sub is the grey second word ("stopped").
+// stateIcon(state) gives {icon, tone, spin} for a ListRow.
+// Proof {label: ProofLabel, n?, total?, over?, compact?}   Verified, Tested, Not proven, Failed, "Not checked yet", "Did not start", always with "n of total". over (Merged or Closed) greys the icon.
+//                                             compact with nothing counted draws a dash and keeps the words for a screen reader (a table cell).
+// Count {n, hot?, short?, say?}               a number on grey for tabs and the badge; say is read out after it ("need you"); short writes 10k above 9,999 and keeps the exact number on hover. hot is the red badge (a harm item waits).
+// Tag {children, icon?, tone?}                grey text with a thin edge: "Long goal", "Recurring", "High risk".
+// Time {at, now?, ago?}                       a <time datetime>: "just now", 5m, 3h, 2d (then " ago" unless ago is false), then 12 Dec or 12 Dec 2025; hover gives local time with zone and UTC. at: ms, ISO text or Date.
+// Money {usd, missing?, tile?}                $0.62 in a table, $12.4k in a tile above $10,000 (exact on hover); null writes missing (default "No price", never $0.00).
+// Person {name, id?}                          a round letter and the first name.
+// Note {tone?: "warn"|"bad"|"ok", icon?, children}    the one tinted note or banner of a page.
+// Empty {icon?, title, children?, action?, center?}   nothing here: icon, title, one sentence, one button. Never a command line.
+// Loading {what, rows?, shape?: "rows"|"tiles"}       a skeleton shown after 200 ms; what is read out to a screen reader. SlowBar is the 2 px bar under the top bar for waits over 3 s.
+// ErrorNote {what, who?, action?, details?, title?}   once per page or region: what failed in plain words, who can fix it, the one button, Details with the raw text and Copy.
+// FactList {items: [label, value][], rail?}    quiet facts as a label and a value ("Repository", "Asked by", "Updated"); rail is the 104 px label column of a detail page.
+// NotAllowed {children}                       in place of the buttons a person may not press: a lock and who can ("Only the owner of this Hub can start work here. Ask Maren.").
+// ErrorBoundary {at?, children}               a whole page that breaks: the error note with Reload and Copy details. It draws again when at (the address) changes.
+// Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
+import { Component, Fragment, type ReactNode } from "react";
+import { Icon, type IconId, type Tone } from "./Icon";
+
+export type WorkState = "queued" | "running" | "waiting" | "ready" | "merged" | "closed";
+export const STATE_WORD: Record<WorkState, string> = { queued: "Queued", running: "Running", waiting: "Waiting", ready: "Ready to merge", merged: "Merged", closed: "Closed" };
+const STATE_ICON: Record<WorkState, [IconId, Tone]> = { queued: ["queued", "f3"], running: ["running", "ac"], waiting: ["needs", "warn"], ready: ["ready", "ok"], merged: ["merged", "f2"], closed: ["closed", "f3"] };
+
+/** The icon and its colour for a state: the same mark in a list row on a phone or in a panel. */
+export const stateIcon = (state: WorkState): { icon: IconId; tone: Tone; spin: boolean } => ({ icon: STATE_ICON[state][0], tone: STATE_ICON[state][1], spin: state === "running" });
+export function StateMark({ state, sub }: { state: WorkState; sub?: string }) {
+  const [icon, tone] = STATE_ICON[state];
+  return <span className="lk-mark" data-testid="state-mark" data-state={state}><Icon id={icon} tone={tone} spin={state === "running"} /><span>{STATE_WORD[state]}</span>{sub ? <span className="lk-f3 lk-cut">{sub}</span> : null}</span>;
+}
+
+export type ProofLabel = "Verified" | "Tested" | "Not proven" | "Failed" | "Not checked yet" | "Did not start";
+const PROOF: Record<ProofLabel, { icon: IconId; tone: Tone; why: string }> = {
+  Verified: { icon: "check", tone: "ok", why: "Every promise has a test that Loki ran itself" },
+  Tested: { icon: "check", tone: "f2", why: "The tests pass, but the same session wrote them" },
+  "Not proven": { icon: "half", tone: "warn", why: "Some promises have nothing that shows them" },
+  Failed: { icon: "x", tone: "bad", why: "A check still fails" },
+  "Not checked yet": { icon: "dash", tone: "f3", why: "Checking happens at the end" },
+  "Did not start": { icon: "x", tone: "bad", why: "The last start did not happen" },
+};
+export function Proof({ label, n = 0, total = 0, over = false, compact = false }: { label: ProofLabel; n?: number; total?: number; over?: boolean; compact?: boolean }) {
+  const p = PROOF[label];
+  if (compact && !total && label === "Not checked yet") return <span className="lk-mark lk-f3" data-testid="proof" title={p.why}><Icon id="dash" /><span className="lk-sr">{label}</span></span>;
+  return (
+    <span className="lk-mark" data-testid="proof" data-proof={label} title={p.why}><Icon id={p.icon} tone={over ? "f3" : p.tone} /><span className={total ? undefined : "lk-f3"}>{label}</span>{total ? <span className="lk-f3">{n} of {total}</span> : null}</span>
+  );
+}
+
+export const countText = (n: number, short = false): string => (short && n > 9999 ? `${Math.round(n / 1000)}k` : n.toLocaleString("en-US"));
+export function Count({ n, hot = false, short = true, say }: { n: number; hot?: boolean; short?: boolean; say?: string }) {
+  const t = countText(n, short);
+  return <span className={`lk-count n${hot ? " lk-hot" : ""}`} data-testid="count" title={t !== countText(n) ? countText(n) : undefined}>{t}{say ? <span className="lk-sr"> {say}</span> : null}</span>;
+}
+
+export function Tag({ children, icon, tone }: { children: ReactNode; icon?: IconId; tone?: Tone }) {
+  return <span className="lk-tag" data-testid="tag">{icon ? <Icon id={icon} tone={tone} /> : null}{children}</span>;
+}
+
+const MIN = 60_000, DAY = 86_400_000;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const two = (n: number): string => String(n).padStart(2, "0");
+const ms = (at: number | string | Date): number => (at instanceof Date ? at.getTime() : typeof at === "number" ? at : Date.parse(at));
+/** "just now", 5m, 3h, 2d up to a week, then the date: 12 Dec, and with the year when it is another year. ago adds the word "ago" to the first three. */
+export function ageText(at: number | string | Date, now: number = Date.now(), ago = true): string {
+  const t = ms(at), m = (now - t) / MIN;
+  if (!Number.isFinite(t)) return "";
+  if (m < 1) return "just now";
+  const sfx = ago ? " ago" : "";
+  if (m < 60) return `${Math.floor(m)}m${sfx}`;
+  if (m < 1440) return `${Math.floor(m / 60)}h${sfx}`;
+  if (m < 7.5 * 1440) return `${Math.round(m / 1440)}d${sfx}`;
+  const d = new Date(t), y = new Date(now).getFullYear();
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === y ? "" : ` ${d.getFullYear()}`}`;
+}
+/** "22 Dec 2026, 09:15 PST (17:15 UTC)": local time with its zone, then UTC. */
+export function exactText(at: number | string | Date): string {
+  const t = ms(at);
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t);
+  let zone = "";
+  try { zone = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" }).formatToParts(d).find((p) => p.type === "timeZoneName")?.value ?? ""; } catch { zone = ""; }
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${two(d.getHours())}:${two(d.getMinutes())}${zone ? ` ${zone}` : ""} (${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC)`;
+}
+export function Time({ at, now, ago = true }: { at: number | string | Date | null | undefined; now?: number; ago?: boolean }) {
+  if (at === null || at === undefined || !Number.isFinite(ms(at))) return null;
+  return <time dateTime={new Date(ms(at)).toISOString()} title={exactText(at)} data-testid="time">{ageText(at, now, ago)}</time>;
+}
+/** Two units at most: 42s, 3m 37s, 2h 05m, 11.1 d. */
+export function durText(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "";
+  const s = Math.round(seconds);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m${s % 60 ? ` ${two(s % 60)}s` : ""}`;
+  if (s < 172_800) return `${Math.floor(s / 3600)}h ${two(Math.floor((s % 3600) / 60))}m`;
+  return `${(s / 86_400).toFixed(1)} d`;
+}
+/** $ and two decimals; a tile shortens above $10,000. */
+export function moneyText(usd: number, tile = false): string {
+  if (tile && Math.abs(usd) >= 10_000) return `$${(usd / 1000).toFixed(1)}k`;
+  return `${usd < 0 ? "-" : ""}$${Math.abs(usd).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+export function Money({ usd, missing = "No price", tile = false }: { usd: number | null | undefined; missing?: string; tile?: boolean }) {
+  if (usd === null || usd === undefined || !Number.isFinite(usd)) return <span className="lk-f3" data-testid="money" title="The provider gave no price">{missing}</span>;
+  const t = moneyText(usd, tile);
+  return <span data-testid="money" title={tile && t !== moneyText(usd) ? moneyText(usd) : undefined}>{t}</span>;
+}
+
+export function Person({ name }: { name: string }) {
+  return <span className="lk-line" data-testid="person"><span className="lk-face" title={name}>{name.slice(0, 1).toUpperCase()}</span><span className="lk-cut">{name.split(" ")[0]}</span></span>;
+}
+
+export function Note({ tone = "warn", icon, children }: { tone?: "warn" | "bad" | "ok"; icon?: IconId; children: ReactNode }) {
+  return <div className={`lk-note${tone === "warn" ? "" : ` lk-${tone}`}`} data-testid="note" role={tone === "bad" ? "alert" : "status"}>{icon ? <Icon id={icon} tone={tone} /> : null}<span>{children}</span></div>;
+}
+
+export function Empty({ icon = "inbox", title, children, action, center = false }: { icon?: IconId; title: string; children?: ReactNode; action?: ReactNode; center?: boolean }) {
+  return <div className={`lk-empty${center ? " lk-center" : ""}`} role="status" data-testid="empty"><Icon id={icon} /><h2>{title}</h2>{children ? <p className="lk-f2">{children}</p> : null}{action}</div>;
+}
+
+export function Loading({ what, rows = 3, shape = "rows" }: { what: string; rows?: number; shape?: "rows" | "tiles" }) {
+  return <div className={`lk-skel${shape === "tiles" ? " lk-tilesk" : ""}`} role="status" aria-live="polite" data-testid="loading"><span className="lk-sr">{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
+}
+export const SlowBar = () => <div className="lk-wait" role="presentation" data-testid="slow-bar" />;
+
+const copy = (t: string): void => { try { void navigator.clipboard?.writeText(t); } catch { /* the page has nothing to say about a refused clipboard */ } };
+export function ErrorNote({ what, who, action, details, title = "Something went wrong" }: { what: string; who?: string; action?: ReactNode; details?: string; title?: string }) {
+  return (
+    <div className="lk-empty lk-err" role="alert" data-testid="error-note"><Icon id="alert" tone="bad" /><h2>{title}</h2><p className="lk-f2">{what}{who ? ` ${who}` : ""}</p>{action}
+      {details ? <details><summary>Details</summary><pre>{details}</pre><button type="button" className="lk-btn lk-small" onClick={() => copy(details)}><Icon id="copy" />Copy details</button></details> : null}</div>
+  );
+}
+
+export function FactList({ items, rail }: { items: [string, ReactNode][]; rail?: boolean }) {
+  return <dl className={rail ? "lk-rail2 lk-r104" : "lk-rail2"} data-testid="fact-list">{items.filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) => <Fragment key={k}><dt>{k}</dt><dd>{v}</dd></Fragment>)}</dl>;
+}
+
+export function NotAllowed({ children }: { children: ReactNode }) {
+  return <p className="lk-line lk-f2 lk-sm" data-testid="not-allowed"><Icon id="lock" tone="f3" />{children}</p>;
+}
+
+/** The page that breaks does not take the frame with it. React error boundaries are class components. */
+export class ErrorBoundary extends Component<{ at?: string; children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error): { error: Error } { return { error }; }
+  componentDidUpdate(prev: { at?: string }): void { if (prev.at !== this.props.at && this.state.error) this.setState({ error: null }); }
+  render(): ReactNode {
+    const e = this.state.error;
+    if (!e) return this.props.children;
+    const text = `${e.name}: ${e.message}\n${e.stack ?? ""}`;
+    return <ErrorNote title="This page could not be drawn" what="The rest of the Hub still works." details={text} action={<button type="button" className="lk-btn lk-main" onClick={() => location.reload()}>Reload</button>} />;
+  }
+}

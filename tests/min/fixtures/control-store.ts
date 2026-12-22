@@ -106,6 +106,11 @@ await leg("a connection the database drops is made again: the next call answers,
   eq([await get("/v1/runs"), await get("/ready")], [200, 200], "after the drop");
   admin.close(); app.close();
 });
+await leg("a question to a closed database is refused at once, as a closed file refuses it: a timer that ticks once more never holds the process", () => { // plant: PgDatabase without `closed` (120 s of silence)
+  const pg = new PgDatabase(database()), t0 = Date.now(); pg.close(); let said = "";
+  try { pg.query("select 1").all(); } catch (e) { said = (e as Error).message; }
+  eq([/ is closed$/.test(said), Date.now() - t0 < 5000], [true, true], said);
+});
 await leg("folders are one machine's: a second machine on the same database sees none of the first's, so it never acts on them", () => {
   const url = database(), { sqlite: here } = openDb(url), add = "insert into local_repos (source_id, realpath, name, discovered_at) values (?, '/workspace', 'api', '1') on conflict (source_id) do update set name = 'api'";
   here.query(add).run("s-here"); here.query(add).run("s-here");

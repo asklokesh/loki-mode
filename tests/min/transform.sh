@@ -6,6 +6,8 @@
 #   TF9 a person's own code      (tests/min/fixtures/transform.ts)
 #   TF10 the command from start to rollback: the real bin/loki, a real engine run on the stub, a signed statement that `loki verify` checks, and the
 #        real deploy step: refused without its yes, healthy, not healthy and put back, back to the old code.
+#   TF14 a shell program: its recorded test file is written like a call slice's, lands with the stub engine, and fails on a missing,
+#        not executable or differing new program. (Runs after TF10 in the file, before TF11.)
 #   TF11 the words of the command: what it refuses and why, and heal and migrate still reach the bash command.
 #   TF12 one slice of a GitHub repository, as a trigger server starts it.
 #   TF13 every capability of the code this replaced is in the guide with the leg that covers it, and that code is gone.
@@ -33,6 +35,8 @@
 #      and a cut-over takes the branch's head: TF8 "while the next slice is built".
 #  20. record.ts casesPath: leave the hash out of the name: TF12 "recorded again under the same id".
 #  21. slices.ts cutSlices: never set `twin`: TF2 "differ only in their extension".
+#  23. build.ts sliceTask: give the recorded test as a module, not as a path, or its names without code marks: TF10 "the run's label rests on the recorded test".
+#  24. prepare.ts testText: write no test file for a command slice (or run the old program through the switch): TF14 every leg.
 #  22. inventory.ts: keep `how` and `version` as they are written: TF1 "a password in a start line".
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -89,8 +93,8 @@ printf '#!/bin/sh\necho "$*" >> "%s/vercel.log"\necho "https://app.example.inval
 chmod +x "$T/bin/vercel"
 : > "$T/vercel.log"
 loki() {
-    (cd "$R" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" LOKI_DEPLOY_HEALTH_ATTEMPTS=1 LOKI_DEPLOY_HEALTH_INTERVAL=0 \
-        LOKI_E10_ONE_ROAD=0 LOKI_E10_PLAN=0 E2E_STUB_MODE=apply E2E_STUB_APPLY_PATCH="$T/new.patch" E2E_STUB_APPLY_MARK="$T/applied" bash "$ROOT/bin/loki" "$@" 2>&1 < /dev/null)
+    (cd "${LR:-$R}" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" LOKI_DEPLOY_HEALTH_ATTEMPTS=1 LOKI_DEPLOY_HEALTH_INTERVAL=0 \
+        LOKI_E10_ONE_ROAD=0 LOKI_E10_PLAN=0 E2E_STUB_MODE=apply E2E_STUB_APPLY_PATCH="${LP:-$T/new.patch}" E2E_STUB_APPLY_MARK="${LM:-$T/applied}" bash "$ROOT/bin/loki" "$@" 2>&1 < /dev/null)
 }
 has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1: no '$3' in: $(tail -c 900 <<< "$2")" ;; esac; }
 
@@ -101,6 +105,8 @@ has "TF10 --dry-run prints the slices" "$out" "rates: rates.py (5 lines, 1 funct
 out="$(loki modernize . --to "a table" --cases "$T/cases.jsonl")"; rc=$?
 [ "$rc" = 0 ] && ok "TF10 a real engine run on the stub writes the slice, and the command exits 0" || bad "TF10 the run: rc $rc: $(tail -25 <<< "$out")"
 has "TF10 it says the slice is proven equal and how many tests say so" "$out" "rates: proven equal: 5 of 5 recorded tests, old code deleted"
+by="$(python3 -I -c 'import glob,json,sys; print(*[json.load(open(f)).get("proof",{}).get("by") for f in glob.glob(sys.argv[1]+"/.loki/transform/mod-*/tree/.loki/runs/*/receipt.json")])' "$R")"
+case "$by" in "loki_transform/rates/test_behaviour.py > "*) ok "TF10 the run's label rests on the recorded test of the old code, which fails without the new code" ;; *) bad "TF10 the run's label rests on: $by" ;; esac
 has "TF10 one pull request is opened for the branch" "$out" "Pull request: local://$T/origin.git#loki/transform-"
 [ "$(git -C "$T/origin.git" for-each-ref --format='%(refname)' 'refs/heads/loki/*' | wc -l | tr -d ' ')" = 1 ] && ok "TF10 and only the transformation's branch was pushed" || bad "TF10 pushed: $(git -C "$T/origin.git" for-each-ref --format='%(refname)')"
 grep -q '| rates | proven equal | 5 |' "$R"/.loki/transform/mod-*/pull-request.md && ok "TF10 its text gives each slice, the result and the number of tests" || bad "TF10 pull request text: $(cat "$R"/.loki/transform/mod-*/pull-request.md)"
@@ -153,6 +159,69 @@ out="$(loki modernize rollback rates --target staging --yes staging --health-url
 [ "$rc" = 0 ] && [ "$(tail -1 "$T/vercel.log")" = "-e SLICE_RATES=old" ] && ok "TF10 rollback returns the slice to the old code" || bad "TF10 rollback: rc $rc: $(tail -5 <<< "$out")"
 has "TF10 status names it" "$(loki modernize status)" "staging runs the old code since"
 [ -z "$(git -C "$R" status --porcelain)" ] && [ "$(git -C "$R" symbolic-ref --short HEAD)" = main ] && ok "TF10 the person's checkout was never changed" || bad "TF10 checkout: $(git -C "$R" status --porcelain)"
+
+echo "TEST: loki modernize, a shell program from start to finish"
+# A program has no test file of the repository's own: Loki writes the recorded test of a command slice like a call slice's (TF14).
+S="$T/shell"
+mkdir -p "$S"
+printf '#!/bin/sh\nif [ $# -eq 0 ]; then echo "usage: greet.sh NAME..."; exit 2; fi\nfor n in "$@"; do echo "hello $n"; done > greeted.txt\necho "$# greeted"\n' > "$S/greet.sh"
+chmod +x "$S/greet.sh"
+git -C "$S" init -q -b main && git -C "$S" add -A && git -C "$S" commit -q -m base
+for a in '["a"]' '["a","b c"]' '[]' '["x"]' '["Z","z"]' '["q","r","s"]'; do printf '{"slice":"greet","args":%s}\n' "$a"; done > "$T/shell-cases.jsonl"
+shell_patch() { # $1: the line the new program prints for no arguments
+    cat > "$2" <<P
+diff --git a/greet__new b/greet__new
+new file mode 100755
+--- /dev/null
++++ b/greet__new
+@@ -0,0 +1,6 @@
++#!/bin/sh
++if [ \$# -eq 0 ]; then echo "$1"; exit 2; fi
++: > greeted.txt
++for n in "\$@"; do echo "hello \$n" >> greeted.txt; done
++cat greeted.txt > /dev/null
++echo "\$# greeted"
+P
+}
+shell_patch "usage: greet.sh NAME..." "$T/shell-equal.patch"
+out="$(LR="$S" LP="$T/shell-equal.patch" LM="$T/shell-applied" loki modernize . --to "a plain shell loop" --cases "$T/shell-cases.jsonl" --no-pr)"; rc=$?
+[ "$rc" = 0 ] && ok "TF14 a shell program: a real engine run on the stub writes the new program, and the command exits 0" || bad "TF14 the run: rc $rc: $(tail -25 <<< "$out")"
+has "TF14 it says the program is proven equal" "$out" "greet: proven equal: 6 of 6 recorded tests, old code deleted"
+SB="$(ls -d "$S"/.loki/transform/mod-*/tree 2>/dev/null | tail -1)"
+by="$(python3 -I -c 'import glob,json,sys; print(*[json.load(open(f)).get("proof",{}).get("by") for f in glob.glob(sys.argv[1]+"/.loki/runs/*/receipt.json")])' "$SB")"
+case "$by" in "loki_transform/greet/test_behaviour.py > "*) ok "TF14 the run's label rests on the recorded test file of the program, which fails without the new program" ;; *) bad "TF14 the run's label rests on: $by" ;; esac
+[ -f "$SB/loki_transform/greet/test_behaviour.py" ] && [ -f "$SB/loki_transform/py_calls.py" ] && ok "TF14 the test file and the runner it uses are in the repository" || bad "TF14 no test file in $SB"
+grep -q '"want"' "$SB/loki_transform/greet/cases.jsonl" && ok "TF14 the recorded inputs are in the repository" || bad "TF14 no cases.jsonl"
+case "$(cat "$SB/loki_transform/greet/test_behaviour.py")" in *'SLICE_GREET="new"'*) ok "TF14 the test always runs the new side" ;; *) bad "TF14 the test does not set the new side" ;; esac
+# the test, on the branch: passes with the new program, and fails when it is gone, not executable, or answers one case another way
+ut() { (cd "$1" && python3 -m unittest loki_transform.greet.test_behaviour 2>&1); }
+if [ -x "$SB/greet__new" ]; then
+    ut "$SB" > /dev/null && ok "TF14 the recorded test passes on the new program" || bad "TF14 the recorded test on the branch: $(ut "$SB" | tail -5)"
+    W="$T/shell-work"
+    rm -rf "$W" && git clone -q "$SB" "$W"
+    rm -f "$W/greet__new"
+    o="$(ut "$W")" && bad "TF14 the test passed with no new program" || case "$o" in *"greet__new is missing"*) ok "TF14 the recorded test fails when the new program is missing, and the old one does not stand in" ;; *) bad "TF14 missing: $o" ;; esac
+    git -C "$W" checkout -q -- . && chmod -x "$W/greet__new"
+    o="$(ut "$W")" && bad "TF14 the test passed with a program that cannot be executed" || case "$o" in *"cannot be executed"*) ok "TF14 the recorded test fails when the new program cannot be executed" ;; *) bad "TF14 not executable: $o" ;; esac
+    chmod +x "$W/greet__new"
+    sed -i.bak 's/hello \$n" >> greeted.txt/hi $n" >> greeted.txt/' "$W/greet__new" && rm -f "$W/greet__new.bak"
+    o="$(ut "$W")" && bad "TF14 the test passed with a file written another way" || case "$o" in *"the old program gave"*) ok "TF14 the recorded test fails when one answer differs (a file)" ;; *) bad "TF14 differs: $o" ;; esac
+    git -C "$W" checkout -q -- . && sed -i.bak 's/exit 2/exit 3/' "$W/greet__new" && rm -f "$W/greet__new.bak"
+    o="$(ut "$W")" && bad "TF14 the test passed with another exit code" || case "$o" in *"the old program gave"*) ok "TF14 the recorded test fails when the exit code differs" ;; *) bad "TF14 exit code: $o" ;; esac
+else
+    bad "TF14 no new program on the branch: $(ls "$SB")"
+fi
+# one case answered another way: held, and the slice is not landed
+S2="$T/shell2"
+rm -rf "$S2" && git clone -q "$S" "$S2" 2>/dev/null
+git -C "$S2" checkout -q main
+shell_patch "usage: greet NAME..." "$T/shell-differs.patch"
+rm -rf "$S2/.loki"
+out="$(LR="$S2" LP="$T/shell-differs.patch" LM="$T/shell-applied2" loki modernize . --to "a plain shell loop" --cases "$T/shell-cases.jsonl" --no-pr)"; rc=$?
+[ "$rc" != 0 ] && ok "TF14 a program that differs in one case: the command exits with a failure" || bad "TF14 the differing program was accepted: $(tail -12 <<< "$out")"
+has "TF14 and the slice is held, not proven" "$out" "greet: "
+case "$out" in *"proven equal: "*) bad "TF14 a differing program was called proven: $(tail -12 <<< "$out")" ;; *) ok "TF14 it is never called proven equal" ;; esac
+has "TF14 the hold names the case that differs" "$out" "usage: greet NAME..."
 
 echo "TEST: loki modernize, its words"
 no() { local name="$1" want="$2" o r; shift 2; o="$(loki "$@")"; r=$?; [ "$r" = 2 ] && case "$o" in *"$want"*) true ;; *) false ;; esac && ok "$name" || bad "$name: rc $r: $(head -c 400 <<< "$o")"; }

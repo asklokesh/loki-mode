@@ -90,7 +90,7 @@ function istanbulLines(file: string, repoDir: string): Map<string, Set<number>> 
   }
   return out;
 }
-/** The function-body lines V8's own coverage files say ran. A script that was compiled from another text is left out: its offsets are not the source's. */
+/** The function-body lines V8's own coverage files say ran, and the other lines of a program: a changed file that its process was started with runs them for the test, where an import runs them for every test. A script that was compiled from another text is left out: its offsets are not the source's. */
 function v8Lines(dir: string, repoDir: string, files: readonly string[]): Map<string, Set<number>> {
   type Range = { startOffset: number; endOffset: number; count: number };
   type Doc = { result?: { url: string; functions: { ranges: Range[] }[] }[]; "source-map-cache"?: Record<string, unknown> };
@@ -99,11 +99,12 @@ function v8Lines(dir: string, repoDir: string, files: readonly string[]): Map<st
   for (const n of existsSync(dir) ? readdirSync(dir) : []) {
     let doc: Doc;
     try { doc = JSON.parse(readFileSync(join(dir, n), "utf8")) as Doc; } catch { continue; }
+    const started = doc.result?.find((x) => x.url.startsWith("file://"))?.url;
     for (const script of doc.result ?? []) {
       const f = byUrl.get(script.url);
       if (f === undefined || doc["source-map-cache"]?.[script.url] !== undefined) continue;
       const src = readFileSync(join(repoDir, f), "utf8");
-      const functions = script.functions.map((x) => x.ranges).filter((r) => r.length > 0 && !(r[0]!.startOffset === 0 && r[0]!.endOffset >= src.length));
+      const functions = script.functions.map((x) => x.ranges).filter((r) => r.length > 0 && (script.url === started || !(r[0]!.startOffset === 0 && r[0]!.endOffset >= src.length)));
       let offset = 0;
       for (const [i, line] of src.split("\n").entries()) {
         const at = offset + (line.length - line.trimStart().length);

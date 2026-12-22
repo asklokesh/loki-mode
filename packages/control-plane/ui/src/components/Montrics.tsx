@@ -136,7 +136,7 @@ export function MontricsView({ page, asked, q, onOpen, onBy, onFilter, said, sha
   }));
   const costItems = page.weeks.map((w) => ({
     key: w.from, label: w.from.slice(5, 10), note: w.so_far ? "so far" : undefined,
-    segments: [{ value: w.spent_usd, text: `$${w.spent_usd.toFixed(2)}`, rows: rowsAt("spent", q, w.from, w.to) }],
+    segments: [{ value: w.spent_usd ?? 0, text: w.spent_usd === null ? "Not measured" : `$${w.spent_usd.toFixed(2)}`, rows: rowsAt("spent", q, w.from, w.to) }],
   }));
   const picks = (label: string, key: "org" | "team" | "repo", values: string[], names: Record<string, string> = {}) => (
     <label>{label} <select value={asked[key]} onChange={(e) => onFilter(key, e.target.value)} aria-label={`Filter by ${label.toLowerCase()}`}>
@@ -213,7 +213,7 @@ export function MontricsView({ page, asked, q, onOpen, onBy, onFilter, said, sha
             <div className="tw"><table>
               <thead><tr><th>Question</th><th>Answer</th></tr></thead>
               <tbody>
-                <tr><td>Did deploys hold?</td><td>{d.made.n ? <><Count f={d.made} text={withNoun(d.made.text, "deploy", "deploys")} onOpen={onOpen} /> in the period, <Count f={d.taken_back} text={d.taken_back.text.includes("back") ? d.taken_back.text : `${d.taken_back.text} taken back`} onOpen={onOpen} />{d.held.n ? <>, <Count f={d.held} text={d.held.text.includes("held") ? d.held.text : `${d.held.text} held`} onOpen={onOpen} /></> : null}{d.made.n < 10 ? ". Fewer than 10, so no rate is shown." : "."}</> : "No deploy was recorded in the period."}</td></tr>
+                <tr><td>Did deploys hold?</td><td>{d.made.n ? <><Count f={d.made} text={withNoun(d.made.text, "deploy", "deploys")} onOpen={onOpen} /> in the period, <Count f={d.taken_back} text={d.taken_back.text.includes("back") ? d.taken_back.text : `${d.taken_back.text} taken back`} onOpen={onOpen} />{d.held.n ? <>, <Count f={d.held} text={d.held.text.includes("held") ? d.held.text : `${d.held.text} held`} onOpen={onOpen} /></> : null}{d.made.n < 10 ? ". Fewer than 10, so no rate is shown." : "."}</> : "No real deploy was recorded in the period. Rehearsals are not counted."}</td></tr>
                 <tr><td>How long does delivered work take?</td><td>{page.time_buckets.some((b) => b.n > 0) ? `${page.time_buckets.map((b) => `${b.label}: ${b.n}`).join("; ")}.` : "Nothing was delivered in the period."}</td></tr>
                 <tr><td>What is running right now?</td><td>{a.running.n ? <><Count f={a.running} text={withNoun(a.running.text, "session", "sessions")} onOpen={onOpen} />{a.running.note ? `. ${a.running.note}` : ""}.</> : "Nothing is running."}</td></tr>
               </tbody>

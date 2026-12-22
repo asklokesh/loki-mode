@@ -8,7 +8,7 @@
 //   - GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never, so nothing falls back to a prompt.
 // Measured with gh on this host: GH_CONFIG_DIR alone leaves `gh auth token` exit 0 (keyring); the sentinel alone leaves a
 // direct hosts.yml read; both together make `gh auth status` report a failed login. The pure-git leg needs the helper reset.
-import { closeSync, chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, lstatSync, readdirSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, lstatSync, readdirSync, realpathSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { blindPaths } from "./withheld.ts";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -378,6 +378,21 @@ export function splitForHandOver(env: NodeJS.ProcessEnv): { open: NodeJS.Process
   }
   return { open, handed };
 }
+/** One line of a descriptor, or all of it when it ends without one. */
+function lineFrom(fd: number): string {
+  const parts: Buffer[] = [], part = Buffer.alloc(65_536);
+  for (;;) {
+    let n = 0;
+    try { n = readSync(fd, part); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
+      Bun.sleepSync(5); // nothing there yet
+      continue;
+    }
+    const end = part.subarray(0, n).indexOf(10);
+    parts.push(Buffer.from(part.subarray(0, end < 0 ? n : end)));
+    if (n === 0 || end >= 0) return Buffer.concat(parts).toString("utf8");
+  }
+}
 /** Reads what was handed over into `env`; a name the process was started with keeps its value. Says why when the pipe held nothing that can be read. */
 export function takeHandedOver(env: NodeJS.ProcessEnv = process.env): string | null {
   const fd = Number(env[HANDED_FD_ENV]);
@@ -385,7 +400,7 @@ export function takeHandedOver(env: NodeJS.ProcessEnv = process.env): string | n
   delete env[HANDED_FD_ENV];
   if (!Number.isInteger(fd) || fd < 3) return `${HANDED_FD_ENV} does not name a descriptor`;
   try {
-    const got = JSON.parse(readFileSync(fd, "utf8")) as Record<string, unknown>;
+    const got = JSON.parse(lineFrom(fd)) as Record<string, unknown>;
     for (const [name, value] of Object.entries(got)) if (env[name] === undefined && typeof value === "string") env[name] = value;
     return null;
   } catch {

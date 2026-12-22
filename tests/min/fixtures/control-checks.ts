@@ -13,7 +13,7 @@
 //   repository could not be read says merged or closed: K3, K7b. P15 nothing is drawn while a link is read: K3, K7b. P16 a failed list of repositories is
 //   dropped: K3. P17 an added repository goes last: K8. P18 the focus jumps to the old row when a filter is pressed: K7. P19 the reason stays behind Details:
 //   K4. P20 the sign-in hint on every gh sentence: K3. P21 the placeholder can be copied: K4. P22 a row is marked while the detail is hidden: K2, K7.
-//   P23 Escape acts behind the open menu: K7. P24 "Checked 6m ago" is read aloud: K4.
+//   P23 Escape acts behind the open search: K7. P24 "Checked 6m ago" is read aloud: K4.
 // Usage: bun control-checks.ts <repo root>   (LOKI_CHECKS_SHOTS=<dir> also writes screenshots, desktop and 375 px, light and dark)
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -98,7 +98,7 @@ await leg("K3 every state has its own sentence and a next step", () => {
   has(one(read(answer("acme/web", []))), "No open pull request in these repositories.");
   ok(!draw({ known: ["acme/web"], reads: { "acme/web": read(answer("acme/web", [])) } }).includes('class="filters"'), "no filters over an empty list");
   const none = draw({ known: ["acme/web"], reads: { "acme/web": read(answer("acme/web", [WEB[4]!])) } });
-  has(words(none), "None of these pull requests has a Loki verify check. Set it up on a repository's page."); ok(none.includes('href="#repo/acme%2Fweb"'), "the link to the repository's page"); ok(!words(none).includes("Nothing needs a look"), "no check at all is not an all clear");
+  has(words(none), "None of these pull requests has a Loki verify check. Set it up on a repository's page."); ok(none.includes('href="#repo/acme%2Fweb/checks"'), "the link to the tab with the card"); ok(!words(none).includes("Nothing needs a look"), "no check at all is not an all clear");
   has(one(read(answer("acme/web", [WEB[1]!]))), "Nothing needs a look. Show the open pull request");
   const out = "The GitHub CLI (gh) is not signed in, or its sign-in has expired. Run gh auth login, then refresh.", err = read(null, { error: out, status: 502 });
   has(one(err), `Could not read acme/web. ${out}`);
@@ -272,7 +272,7 @@ try {
         await ph.page.keyboard.press("Escape"); await ph.page.waitForSelector(".list a.row"); eq(await ph.page.evaluate("document.activeElement.dataset.pr"), "acme/web#13", "the focus returns to the same row");
         eq(await ph.page.evaluate("document.querySelectorAll('.list a.row[aria-current]').length"), 0, "nothing is open, so no row is marked");
         await ph.page.keyboard.press("j"); await ph.page.waitForSelector(".detail h2"); eq(await key(ph.page), "#checks?pr=acme/web#13", "j opens the first row, the most important one");
-        await ph.page.click(".menubtn"); await ph.page.waitForSelector(".app.nav-open"); await ph.page.keyboard.press("Escape"); eq(await key(ph.page), "#checks?pr=acme/web#13", "Escape belongs to the open menu, not to the page behind it");
+        await ph.page.keyboard.press("ControlOrMeta+k"); await ph.page.waitForSelector("dialog[open]"); await ph.page.keyboard.press("Escape"); await ph.page.waitForSelector("dialog[open]", { state: "detached" }); eq(await key(ph.page), "#checks?pr=acme/web#13", "Escape belongs to the open search, not to the page behind it");
       } finally { await ph.close(); }
     });
     await leg("K7b a link to one pull request on a phone says what it waits for and why it cannot show it, with a way back", async () => {

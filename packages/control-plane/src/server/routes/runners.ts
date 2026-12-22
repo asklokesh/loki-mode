@@ -14,6 +14,7 @@ import { audit } from "../audit.ts";
 import { currentActor } from "../actor.ts";
 import { isLoopbackHost } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
+import { doingReader } from "./work.ts";
 import { originOk } from "./start.ts";
 import { sameOrigin } from "./session_control.ts";
 import { readRunnerBaseId, runnerName } from "../../../../../loki-ts/src/e10ext/runner_report.ts";
@@ -39,7 +40,12 @@ export interface RunnerRow {
   /** reported: it sent live reports; recorded: known only from its runs' run.started; local: this Hub's own machine; none: no identity at all. */
   identity: "reported" | "recorded" | "local" | "none";
   where: string | null; pool: string | null; repos: string[]; runs_total: number; last_run_at: string | null;
+  /** S8: the work running on it now, newest first, at most WORK_NOW_MAX (running is the full count); the change id opens the piece of work. A gone runner holds none. */
+  work_now: { source_id: string; run_id: string; change_id: string | null }[];
 }
+export const WORK_NOW_MAX = 5;
+/** S8: how many of the runners that match every filter but the state are live, quiet and gone, for the side bar and the page head. */
+export interface RunnerCounts { live: number; quiet: number; gone: number }
 /** GET /v1/runners filters (RELEASE C). Gone rows are left out unless include_gone or state=gone; the response counts them in hidden_gone. */
 export interface RunnerFilter { state?: string; repo?: string; kind?: string; where?: string; pool?: string; version?: string; q?: string; include_gone?: boolean }
 type Result = { status: number; body: Record<string, unknown> };
@@ -153,31 +159,32 @@ function pruneClaims(sqlite: Database, now: Date): void {
  *  run.started recorded (runs.runner_id, identity "recorded"), else, when its source is a checkout on this Hub's own machine (local_repos), to this
  *  machine's runner (`local`, read with readRunnerBaseId: no write on a GET), else it joins its source's "no runner identity reported" group. A gone
  *  row never counts running work. Filters narrow the list; gone rows are hidden unless asked for, and counted in hidden_gone. */
-export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Date; orgId?: string | null; filter?: RunnerFilter; localId?: string | null; localName?: string } = {}): { runners: RunnerRow[]; hidden_gone: number; thresholds: { live_s: number; gone_s: number } } {
+export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Date; orgId?: string | null; filter?: RunnerFilter; localId?: string | null; localName?: string } = {}): { runners: RunnerRow[]; hidden_gone: number; counts: RunnerCounts; thresholds: { live_s: number; gone_s: number } } {
   const now = o.now ?? new Date();
   const scoped = o.orgId !== undefined && o.orgId !== null;
   const inOrg = (org: string | null): boolean => !scoped || org === o.orgId;
-  type Agg = { visible: boolean; running: number; repos: Set<string>; total: number; last: string };
-  const agg = new Map<string, Agg>(), bump = (k: string, x: { org_id: string | null; origin_repo: string | null; ended_at: string | null; at: string | null }): void => {
-    const e = agg.get(k) ?? { visible: false, running: 0, repos: new Set<string>(), total: 0, last: "" };
-    if (inOrg(x.org_id)) { e.visible = true; e.total++; if (x.ended_at === null) e.running++; if (x.origin_repo) e.repos.add(x.origin_repo); if (x.at && x.at > e.last) e.last = x.at; } // running: the same rule as a run's status (runs.ts)
+  type Agg = { visible: boolean; running: number; repos: Set<string>; total: number; last: string; now: { at: string; source_id: string; run_id: string; change_id: string | null }[] };
+  const agg = new Map<string, Agg>(), bump = (k: string, x: { source_id: string; run_id: string; change_id: string | null; org_id: string | null; origin_repo: string | null; ended_at: string | null; at: string | null; working: boolean }): void => {
+    const e = agg.get(k) ?? { visible: false, running: 0, repos: new Set<string>(), total: 0, last: "", now: [] };
+    if (inOrg(x.org_id)) { e.visible = true; e.total++; if (x.working) { e.running++; e.now.push({ at: x.at ?? "", source_id: x.source_id, run_id: x.run_id, change_id: x.change_id }); } if (x.origin_repo) e.repos.add(x.origin_repo); if (x.at && x.at > e.last) e.last = x.at; } // running: the word Work writes on the same run (routes/work.ts doingOf)
     agg.set(k, e);
   };
-  const runRows = sqlite.query(`select r.source_id, r.run_id, r.org_id, r.origin_repo, r.ended_at, coalesce(r.last_event_at, r.started_at) at, r.runner_id, r.runner_name, r.runner_where, r.runner_pool, r.loki_version,
+  const doing = doingReader(db);
+  const runRows = (sqlite.query(`select r.source_id, r.run_id, r.org_id, r.trace_id, r.change_id, r.origin_repo, r.ended_at, coalesce(r.last_event_at, r.started_at) at, r.runner_id, r.runner_name, r.runner_where, r.runner_pool, r.loki_version,
     (select group_concat(rr.org_id || char(2) || rr.runner_id, char(1)) from runner_runs rr where rr.source_id = r.source_id and rr.run_id = r.run_id) claims,
-    exists (select 1 from local_repos l where l.source_id = r.source_id) local from runs r`).all() as { source_id: string; run_id: string; org_id: string | null; origin_repo: string | null; ended_at: string | null; at: string | null; runner_id: string | null; runner_name: string | null; runner_where: string | null; runner_pool: string | null; loki_version: string | null; claims: string | null; local: number }[];
+    exists (select 1 from local_repos l where l.source_id = r.source_id) local from runs r`).all() as { source_id: string; run_id: string; org_id: string | null; trace_id: string | null; change_id: string | null; origin_repo: string | null; ended_at: string | null; at: string | null; runner_id: string | null; runner_name: string | null; runner_where: string | null; runner_pool: string | null; loki_version: string | null; claims: string | null; local: number }[]).map((x) => ({ ...x, working: doing({ sourceId: x.source_id, runId: x.run_id, endedAt: x.ended_at, traceId: x.trace_id, changeId: x.change_id, orgId: x.org_id }) === "RUNNING" }));
   const recorded = new Map<string, { name: string | null; where: string | null; pool: string | null; version: string | null; at: string }>(), loose = new Map<string, Agg>();
   for (const x of runRows) {
     if (x.claims) { for (const c of x.claims.split("\u0001")) bump(c.replace("\u0002", "\0"), x); continue; }
     if (x.runner_id) { bump(`\0${x.runner_id}`, x); const p = recorded.get(x.runner_id); if (!p || (x.at ?? "") > p.at) recorded.set(x.runner_id, { name: x.runner_name, where: x.runner_where, pool: x.runner_pool, version: x.loki_version, at: x.at ?? "" }); continue; }
     if (x.local && o.localId) { bump(`\0${o.localId}`, x); continue; }
-    const g = loose.get(x.source_id) ?? { visible: false, running: 0, repos: new Set<string>(), total: 0, last: "" };
-    if (inOrg(x.org_id)) { g.visible = true; g.total++; if (x.ended_at === null) g.running++; if (x.origin_repo) g.repos.add(x.origin_repo); if (x.at && x.at > g.last) g.last = x.at; }
+    const g = loose.get(x.source_id) ?? { visible: false, running: 0, repos: new Set<string>(), total: 0, last: "", now: [] };
+    if (inOrg(x.org_id)) { g.visible = true; g.total++; if (x.working) { g.running++; g.now.push({ at: x.at ?? "", source_id: x.source_id, run_id: x.run_id, change_id: x.change_id }); } if (x.origin_repo) g.repos.add(x.origin_repo); if (x.at && x.at > g.last) g.last = x.at; }
     loose.set(x.source_id, g);
   }
   const rows = sqlite.query("select org_id, id, name, kind, version, capacity, holding, where_kind, pool, last_heard_at from runners").all() as { org_id: string; id: string; name: string; kind: string; version: string | null; capacity: number | null; holding: number | null; where_kind: string | null; pool: string | null; last_heard_at: string }[];
   const out: RunnerRow[] = [], seen = new Set<string>();
-  const shape = (a: Agg | undefined): Pick<RunnerRow, "repos" | "runs_total" | "last_run_at"> => ({ repos: [...(a?.repos ?? [])].sort().slice(0, 20), runs_total: a?.total ?? 0, last_run_at: a?.last || null });
+  const shape = (a: Agg | undefined): Pick<RunnerRow, "repos" | "runs_total" | "last_run_at" | "work_now"> => ({ repos: [...(a?.repos ?? [])].sort().slice(0, 20), runs_total: a?.total ?? 0, last_run_at: a?.last || null, work_now: (a?.now ?? []).sort((p, q) => (p.at < q.at ? 1 : p.at > q.at ? -1 : 0)).slice(0, WORK_NOW_MAX).map(({ source_id, run_id, change_id }) => ({ source_id, run_id, change_id })) });
   for (const r of rows) {
     const l = agg.get(`${r.org_id}\0${r.id}`);
     if (scoped && !(r.org_id === o.orgId || l?.visible)) continue;
@@ -200,17 +207,20 @@ export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Dat
     const at = g.last || new Date(0).toISOString();
     out.push({ id: `source:${src}`, name: UNNAMED, kind: "unknown", version: null, running: g.running, capacity: null, holding: null, last_heard_at: at, state: stateOf(at, now), version_behind: false, identity: "none", source: src, where: null, pool: null, ...shape(g) });
   }
-  for (const r of out) if (r.state === "gone") r.running = 0; // a gone row never counts running work (a run killed without run.completed stays "open" forever)
+  for (const r of out) if (r.state === "gone") { r.running = 0; r.work_now = []; } // a gone row never counts running work (a run killed without run.completed stays "open" forever)
   let newest: [number, number, number] | null = null;
   for (const r of out) { const v = ver(r.version); if (v && (!newest || older(newest, v))) newest = v; }
   if (newest) for (const r of out) { const v = ver(r.version); r.version_behind = !!v && older(v, newest); }
   const f = o.filter ?? {}, q = (f.q ?? "").trim().toLowerCase(), showGone = !!f.include_gone || f.state === "gone";
-  const match = (r: RunnerRow): boolean => (!f.state || r.state === f.state) && (!f.kind || r.kind === f.kind) && (!f.where || r.where === f.where) && (!f.pool || r.pool === f.pool)
+  const matchBase = (r: RunnerRow): boolean => (!f.kind || r.kind === f.kind) && (!f.where || r.where === f.where) && (!f.pool || r.pool === f.pool)
     && (!f.version || r.version === f.version) && (!f.repo || r.repos.some((x) => x.toLowerCase() === f.repo!.toLowerCase())) && (!q || r.name.toLowerCase().includes(q) || r.id.toLowerCase().includes(q));
+  const match = (r: RunnerRow): boolean => (!f.state || r.state === f.state) && matchBase(r);
   const matched = out.filter(match), hidden = showGone ? 0 : matched.filter((r) => r.state === "gone").length;
+  const counts: RunnerCounts = { live: 0, quiet: 0, gone: 0 };
+  for (const r of out) if (matchBase(r)) counts[r.state]++;
   const shown = showGone ? matched : matched.filter((r) => r.state !== "gone");
   shown.sort((a, b) => (a.last_heard_at < b.last_heard_at ? 1 : a.last_heard_at > b.last_heard_at ? -1 : a.id.localeCompare(b.id)));
-  return { runners: shown.slice(0, 1000), hidden_gone: hidden, thresholds: { live_s: LIVE_MS / 1000, gone_s: GONE_MS / 1000 } };
+  return { runners: shown.slice(0, 1000), hidden_gone: hidden, counts, thresholds: { live_s: LIVE_MS / 1000, gone_s: GONE_MS / 1000 } };
 }
 
 /** Forget one gone runner (owner only). Its run claims stay, so its runs never reappear as an unnamed runner; a later report brings it back. */

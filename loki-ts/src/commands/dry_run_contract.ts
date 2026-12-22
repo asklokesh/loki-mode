@@ -5,7 +5,8 @@
 //   acceptance: an issue's own acceptance list (fetchIssue then issueAcceptance, as intake does), a text task's list on the work road
 //               (issueAcceptance, as intake does), and .loki/contract.json (readContract, as intake's snapshotContract does).
 //   merges:     prBasePlan, the supervisor's decision before any spend (one bounded fetch of the target, as the run makes).
-//   estimate:   estimateFor, the estimator `loki start` prints and `loki estimate` reads (the finished runs here, else none).
+//   estimate:   estimateFor, the estimator `loki start` prints and `loki estimate` reads (the finished runs here, else the row of other projects
+//               for the size when it is known, else no number and the sentence in estimate_line).
 import { existsSync, readFileSync, statSync } from "node:fs";
 import type { ParsedStartOpts } from "./start.ts";
 
@@ -19,7 +20,7 @@ export interface ContractPreview {
   warnings: string[];
   acceptance: AcceptanceLine[];
   merges: { state: "yes" | "no" | "unknown"; action: string; target: string | null; line: string | null } | null;
-  estimate: { usd_low: number; usd_high: number; minutes: number | null; source: string } | null;
+  estimate: { usd_low: number; usd_high: number; minutes: number | null; source: "history" | "other-projects"; runs: number; size?: string } | null;
   estimate_line: string | null;
   cannot: string[];
 }
@@ -79,10 +80,11 @@ export async function dryRunContract(o: ParsedStartOpts, repoDir: string, env: N
       if (plan.action === "refuse" && plan.line) p.cannot.push(clean(plan.line));
     } catch (e) { p.merges = { state: "unknown", action: "unknown", target: null, line: clean(`the merge plan could not be read: ${(e as Error).message ?? String(e)}`).slice(0, 200) }; }
   }
-  const { estimateFor, previewOn, startText } = await import("../runner/router/cost_preview.ts");
+  const { bandFor, estimateFor, previewOn, startText } = await import("../runner/router/cost_preview.ts");
   if (previewOn(env)) {
     const r = estimateFor(repoDir); p.estimate_line = startText(r);
-    if (r.ok) p.estimate = { usd_low: r.est.usd[0], usd_high: r.est.usd[1], minutes: r.est.wall_mid_s === null ? null : Math.max(1, Math.round(r.est.wall_mid_s / 60)), source: "history" };
+    const f = bandFor(r); // no number (a first run of an unknown size, or quotes that missed): estimate stays null and the line says why
+    if (f) p.estimate = { usd_low: f.band.usd[0], usd_high: f.band.usd[1], minutes: f.band.wall_mid_s === null ? null : Math.max(1, Math.round(f.band.wall_mid_s / 60)), source: f.band.from === "here" ? "history" : "other-projects", runs: f.band.runs, ...(f.size ? { size: f.size } : {}) };
   }
   { const { resolveRunProvider } = await import("../runner/state.ts"), provider = resolveRunProvider(o.provider, env, repoDir).provider; if (provider !== "claude") p.cannot.push(`provider ${provider} has no Claude Code Task-tool subagents (providers/${provider}.sh)`); } // mirrors the route's capability_differences (autonomy/route.sh)
   out(`${JSON.stringify(p)}\n`);

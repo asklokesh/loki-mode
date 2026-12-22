@@ -5,7 +5,7 @@ import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts
 import type { NetworkSummary, WatchCounts } from "../../../../../loki-ts/src/util/safe_types.ts";
 import { traceIdOfLog, traceLink } from "../../../../../loki-ts/src/trace/ids.ts";
 import { readShip, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
-import { spansOf, spansOfShip, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
+import { HUB_ACTS, spansOf, spansOfHub, spansOfShip, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
 import { recordsHere } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { runTrust, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
@@ -105,17 +105,19 @@ function plainName(s: Span): string {
     }
   }
 }
-export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, isRun: IsRun = () => false, env: NodeJS.ProcessEnv = process.env, ships: readonly ReadLine[] = []): RunTrace {
+export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, isRun: IsRun = () => false, env: NodeJS.ProcessEnv = process.env, ships: readonly ReadLine[] = [], hub: Parameters<typeof spansOfHub>[0] = []): RunTrace {
   const started = events.find((e) => e.type === "run.started")?.data ?? {};
   const traceId = traceIdOfLog(events), goal = str(started["goal_id"]);
   const run = events[0]?.run, spans = spansOf(events, traceId ?? "0".repeat(32), goal ?? undefined);
   // what became of its build, from the ship records of this machine: the acts about this run, and those of its whole goal
   if (traceId) spans.push(...spansOfShip(ships).filter((s) => s.traceId === traceId && (s.run === run || String(s.attributes["loki.act"]).startsWith("deploy.program"))));
+  // a line firing, a notice, a wrong call and a move, from the Hub's own record, with the ids they carry
+  if (traceId) spans.push(...spansOfHub(hub).filter((s) => s.traceId === traceId));
   const ids = new Set(spans.map((s) => s.spanId));
   const work = runRow ? groupOf(runRow, isRun) : null;
   const missing: string[] = [];
   if (!traceId) missing.push("This run was made before every run kept a trace id, so it has none to open in a tracing tool.");
-  if (!spans.some((s) => s.kind === "model_call")) missing.push("No model calls were recorded for this run.");
+  if (!spans.some((s) => s.kind === "model_call")) missing.push((runRow?.costUsd ?? 0) > 0 ? "This run used an AI model and its cost is known, but its calls were not recorded one by one, so they are not in this list." : "No model calls were recorded for this run.");
   return {
     trace_id: traceId, link: traceLink(env["LOKI_TRACE_LINK"], traceId), goal_id: goal, work_id: work, missing,
     spans: spans.map((s) => ({ id: s.spanId, parent: s.parentSpanId && ids.has(s.parentSpanId) ? s.parentSpanId : null, kind: s.kind, name: plainName(s), start: iso(s.startUnixNano), end: iso(s.endUnixNano), ok: s.ok,
@@ -141,6 +143,8 @@ export function mount(ctx: RouteCtx): void {
     if (events.length === 0) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const row = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
     // a change across repositories writes its line in the record of its home, so every record is read and the trace id picks
-    return c.json(traceOf(events, row, retriedRuns(db), process.env, recordsHere().flatMap(({ dir }) => readShip(dir))));
+    const traceId = traceIdOfLog(events);
+    const hub = traceId ? (ctx.sqlite?.query(`select ts, kind, target, detail from actions where detail like ? and kind in (${[...HUB_ACTS].map(() => "?").join(",")}) order by id limit 500`).all(`%${traceId}%`, ...HUB_ACTS) ?? []) as { ts: string; kind: string; target: string | null; detail: string | null }[] : [];
+    return c.json(traceOf(events, row, retriedRuns(db), process.env, recordsHere().flatMap(({ dir }) => readShip(dir)), hub));
   });
 }

@@ -21,6 +21,41 @@ function capped(es: RunEvent[]): RunEvent[] {
   if (over <= 0) return es;
   return es.filter((e) => e.type !== "heartbeat" || over-- <= 0).slice(-MAX_KEPT);
 }
+/** What the seal stage stored about how the change was argued over (contract section 5). Every field is checked by type: an older or newer Loki may write less or more. */
+export interface StorySize { files: number; added: number; removed: number }
+export interface StoryRound { loop: "review" | "closure"; n: number; raised: number; closed: number | null; declined: number; again: string[]; size: StorySize | null; kept: boolean }
+export interface StoryRounds { line: string; rounds: StoryRound[] }
+export interface StoryFinding { n: number; text: string; says: string; path: string | null; line: number | null }
+export interface StoryAskedItem { kind: string; n: number; asked: string; changed: string | null; words: string; why_not: string | null }
+export interface StoryAsked { read: boolean; why: string | null; say: string; held: StoryAskedItem[]; said: StoryAskedItem[]; unsure: string[] }
+export interface Story { rounds: StoryRounds | null; findings: StoryFinding[]; asked: StoryAsked | null; odd_input: string | null }
+const rec = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+const txt = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v : null);
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+const sizeOf = (v: unknown): StorySize | null => { const o = rec(v), f = num(o?.files), a = num(o?.added), r = num(o?.removed); return f === null || a === null || r === null ? null : { files: f, added: a, removed: r }; };
+const askedItems = (v: unknown): StoryAskedItem[] => (Array.isArray(v) ? v : []).flatMap((x) => { const o = rec(x), kind = txt(o?.kind), words = txt(o?.words); return o && kind && words ? [{ kind, n: num(o.n) ?? 0, asked: txt(o.asked) ?? "", changed: txt(o.changed), words, why_not: txt(o.why_not) }] : []; });
+/** The story of the last seal stage.completed event, or null when it holds none (a run sealed by an older Loki). Pure. */
+export function storyOf(events: readonly RunEvent[]): Story | null {
+  let seal: RunEvent | null = null;
+  for (const e of events) if (e.type === "stage.completed" && e.stage === "seal") seal = e;
+  const st = rec(seal?.data?.story);
+  if (!st) return null;
+  const ro = rec(st.rounds), line = txt(ro?.line);
+  const rounds: StoryRounds | null = ro && line ? {
+    line,
+    rounds: (Array.isArray(ro.rounds) ? ro.rounds : []).flatMap((x) => {
+      const o = rec(x), n = num(o?.n), raised = num(o?.raised);
+      return o && n !== null && raised !== null && (o.loop === "review" || o.loop === "closure") ? [{ loop: o.loop, n, raised, closed: num(o.closed), declined: num(o.declined) ?? 0, again: strs(o.again), size: sizeOf(o.size), kept: o.kept !== false }] : [];
+    }),
+  } : null;
+  const findings = (Array.isArray(st.findings) ? st.findings : []).flatMap((x) => { const o = rec(x), text = txt(o?.text); return o && text ? [{ n: num(o.n) ?? 0, text, says: txt(o.says) ?? "place not recorded", path: txt(o.path), line: num(o.line) }] : []; });
+  const as = rec(st.asked), say = txt(as?.say);
+  const asked: StoryAsked | null = as && say ? { read: as.read === true, why: txt(as.why), say, held: askedItems(as.held), said: askedItems(as.said), unsure: strs(as.unsure) } : null;
+  const od = rec(st.odd_input), odd = txt(od?.text);
+  if (!rounds && findings.length === 0 && !asked && !odd) return null;
+  return { rounds, findings, asked, odd_input: odd };
+}
 export const PAGE = 1000, MAX_PAGES = 5;
 
 /** Every kept event of a run, page by page (at most MAX_PAGES pages). last is the highest seq read, the resume point for the stream. */
@@ -369,7 +404,7 @@ export interface DetailExtras { fix_rounds?: number | null; cache_read_tokens?: 
 export const extrasOf = (d: RunDetail | RunRow | null): DetailExtras => (d ?? {}) as DetailExtras;
 
 export const usd = (v: number | null | undefined): string => (typeof v === "number" && Number.isFinite(v) ? `$${v.toFixed(2)}` : "unpriced");
-export const prNumber = (url: string | null | undefined): string | null => /\/pull\/(\d+)(?:[/?#]|$)/.exec(url ?? "")?.[1] ?? null;
+export const prNumber = (url: string | null | undefined): string | null => /\/(?:pulls?|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url ?? "")?.[1] ?? null;
 export const shortSha = (s: string | null | undefined): string => (s ? s.slice(0, 7) : "");
 
 /** A plain reading of a diff: counts only, never a judgement of intent. "only adds" is said only when every line was read and none was removed. */

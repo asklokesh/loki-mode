@@ -1,5 +1,5 @@
 // Loki 10 state machine (ENGINE.md section 4): stage table, Plan || Wall, optional() loader, stage limits, global cap, stop reasons (stalled, fatal). Siblings arrive only through RunContext; stages come from ./stages/<name>.ts.
-import { understoodAssumptions } from "../util/intent_card.ts";
+import { joinUnderstood } from "../util/intent_card.ts";
 import { spawnSync } from "node:child_process";
 import { boxDriverName } from "../runner/box/open.ts";
 import { BOX_KILL_GRACE_MS } from "../runner/worker_proc.ts";
@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { isAbsolute, join, relative, resolve } from "node:path"; import { closeToSessions } from "../util/withheld.ts";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
 import { readEvents } from "./events.ts"; import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, cascadeIntroducedTail, cascadeWallNote, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
-import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts";
+import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts"; import { growthFact, noteBuilt, recordRound } from "./rounds_record.ts";
 import { assumptionOf, consultAvailable, judge, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
 import { LOKI_ASKS } from "./hold_labels.ts"; import { issueAcceptanceOf } from "../util/intent_card.ts"; import { REGISTRY } from "./registry.ts"; import { cachedRerun } from "./proof_rerun.ts"; import { environmentShaped } from "./failures.ts";
@@ -301,13 +301,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const res = r as StageResult;
     if (res.status === "completed") {
       const durationS = dur();
-      res.data.duration_s = durationS; outputs[name] = res.data; if (name === "plan" && outputs.intake) { const a = understoodAssumptions(outputs.intake, res.data); if (a) outputs.intake.assumptions = a; } // RELEASE A: the understand call's decisions and assumptions join intake's (in place: the record is shared) // RECEIPT-TRUTH: seal sums time.stages from outputs, so every stage records its own duration_s here; same object (not a copy) because intake mutates its own data after the stage ends (D61-04)
+      res.data.duration_s = durationS; outputs[name] = res.data; if (name === "plan") joinUnderstood(outputs.intake, res.data); // RELEASE A: the understand call's decisions and assumptions join intake's (in place: the record is shared) // RECEIPT-TRUTH: seal sums time.stages from outputs, so every stage records its own duration_s here; same object (not a copy) because intake mutates its own data after the stage ends (D61-04)
       const diff_stat = snapBefore ? treeDiffStat(ctx.repoDir, snapBefore, treeSnapshot(ctx.repoDir)) : null; // absent = unmeasured or no change, never a fabricated zero
       if (regenDropOn()) noteRegenerated(ctx.runDir, name, ((diff_stat?.paths as { path: string }[] | undefined) ?? []).map((p) => p.path)); // RD: a check's writes join the set, a model stage's writes leave it
       ctx.emit("stage.completed", name, { ...res.data, duration_s: durationS, ...(diff_stat ? { diff_stat } : {}) });
     } else if (res.status === "skipped") {
       if (Array.isArray(res.data.not_proven)) outputs[name] = res.data; // TEN-COST-09: a skip that disclosed what it left unproven reaches seal
-      if (name === "plan" && outputs.intake) { const a = understoodAssumptions(outputs.intake, res.data); if (a) outputs.intake.assumptions = a; } // RELEASE A: the understand lines of a skipped plan stage still join intake's assumptions
+      if (name === "plan") joinUnderstood(outputs.intake, res.data); // RELEASE A: the understand lines of a skipped plan stage still join intake's assumptions
       ctx.emit("stage.skipped", name, { ...res.data, reason: res.reason ?? "skipped by stage" });
     } else {
       ctx.emit("stage.failed", name, { ...res.data, duration_s: dur(), reason: res.reason ?? "failed" });
@@ -473,7 +473,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (capReached() || fatal || limited) break;
       const open = fir.openItemsOf(ev.reasons), kinds = open.map((i) => i.kind);
       let work: { kind: string; why: string; detail: string }[] = [], legacy: ReturnType<typeof closurePlan> | null = null;
-      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs as Parameters<typeof fir.checkEvidence>[0], cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven, blindChecks(outputs as Parameters<typeof blindChecks>[0])))) : null;
+      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs as Parameters<typeof fir.checkEvidence>[0], cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven, blindChecks(outputs as Parameters<typeof blindChecks>[0]), growthFact(ctx.runDir)))) : null;
       if (js) {
         for (const j of js) judged.set(`${j.kind}\n${j.detail}`, j);
         const blind = blindChecks(outputs as Parameters<typeof blindChecks>[0]);
@@ -495,7 +495,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (stop) { recordClosureRound({ round, open_before: kinds, session: false, open_after: kinds, verdict_after: ev.verdict, kept: false, seconds: 0, stop }); break; }
       const r0 = ctx.clock.now(), saved: { verify: Obj | undefined; fix: Obj | undefined; prove: Obj | undefined; commit: Obj | undefined } = { verify: outputs.verify, fix: outputs.fix, prove: outputs.prove, commit: outputs.commit };
       let head0 = ""; try { head0 = safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(); } catch { break; }
-      roundsRun++;
+      roundsRun++; noteBuilt(ctx.runDir, ctx.repoDir, ctx.baseSha);
       // Tracked files already modified before the round (a person editing the checkout during the run): their content now, so the undo can leave them
       // exactly as they were. The round's commit stage takes every tracked change, theirs included.
       const preDirty = new Map<string, string>();
@@ -522,6 +522,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const next = measured && !commitFail ? await evaluateSeal(sctx, capCtl.signal, ev.review) : null, /* CLOSURE-FOLLOW (#842): the review reads only what this round changed since the kept reading */ read = next !== null && !("failed" in next) ? next : null;
       const afterOpen = read ? (legacy ? closurePlan(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
       const moved = read !== null && (closureMoved(before.open, afterOpen, verdictAfter) || (!legacy && before.verdict === "FAILED" && (verdictAfter === "NOT_PROVEN" || (verdictAfter === "FAILED" && afterOpen < before.open))));
+      let roundPaths: string[] = []; // what the round's commit changed, read before an undo moves HEAD back
+      if (committed) { try { roundPaths = safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", head0, "HEAD"]).split("\n").filter(Boolean); } catch { /* the round's paths are not known */ } }
       if (!moved) { // undo: back to the head and the measurements of the last kept reading, so what is published is exactly that reading's head
         // Only what the round committed is undone: its reverse diff is applied to the index and the tree, then HEAD moves back with a soft reset, so a
         // file the user had modified outside the change (the run may be in their own checkout) is never touched. A round that did not commit is left
@@ -565,6 +567,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           note(`closure round ${round}: ${findings} reviewer finding${findings === 1 ? "" : "s"} went back to the builder; ${shown.length ? `${shown.slice(0, 5).join(", ")} fails on the code before the fix and passes after it` : "no test shows the fix, so the review read it again"} (disclosed, not blocking)`);
         }
       }
+      if (work.length) recordRound(ctx.runDir, ctx.repoDir, ctx.baseSha, { loop: "closure", raised: work.map((w) => w.detail), closed: read ? work.map((w) => w.detail).filter((x) => !read.reasons.some((r) => r.detail === x)).slice(0, Math.max(0, before.open - afterOpen)) : null, declined: disputed.length, paths: roundPaths, kept: moved }); // ROUNDS: the same facts a review round leaves (rounds_record.ts)
       recordClosureRound({ round, open_before: kinds, session: work.length > 0, open_after: read ? fir.openItemsOf(read.reasons).map((i) => i.kind) : kinds, verdict_after: verdictAfter, kept: moved, seconds: Math.round((ctx.clock.now() - r0) / 1000), ...(moved ? {} : { stop: untouched ? "the builder changed nothing" : words !== null ? "the commit hook refused the round's change" : commitFail ? "the round's commit failed" : measured ? "the round closed nothing" : "the round's verify did not finish" }) });
       if (moved && read) { ev = read; outputs.fix ??= holder; tried.clear(); again = null; continue; }
       // The round is undone, so the same reading stands. Whether a different idea or a stronger model gets the same items is one decision; without a judge the rule stops here.
@@ -588,7 +591,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   /** WHAT NEXT (#931): one decision after a check that did not pass, by the model the policy names (else the one that judges the run's other questions), with
    *  the rule as fallback. The event says what was decided, why and by whom. */
   const nextStep = async (stage: "fix" | "seal", s: Omit<NextState, "task" | "canAsk" | "model" | "nextModel" | "usd">): Promise<NextDecision> => {
-    const full: NextState = { ...s, task: String(outputs.intake?.task ?? ""), canAsk: !neverStopActive(), model: buildModelNow(sctx), nextModel: nextBuildModel(sctx), usd: ctx.cost.read(ctx.repoDir, [...startedIds]).usd };
+    const full: NextState = { ...s, task: String(outputs.intake?.task ?? ""), canAsk: !neverStopActive(), model: buildModelNow(sctx), nextModel: nextBuildModel(sctx), usd: ctx.cost.read(ctx.repoDir, [...startedIds]).usd, size: growthFact(ctx.runDir) };
     const d = await decideNext({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage, emit: (t, st, x) => ctx.emit(t as EventType, st as StageName | null, x) }, full, policyInForce(ctx.provider, ctx.model).what_next, judge);
     ctx.emit("next.decided", stage, nextEvent(full, d));
     return d;

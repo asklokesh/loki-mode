@@ -154,9 +154,11 @@ const str = (x: unknown): string | null => (typeof x === "string" && x !== "" ? 
 export const LEFT_HEAD = "What an earlier pull request left open", CONTINUE_HEAD = "Continue the draft pull request";
 /** The hash of what a person wrote: the issue's title and body as fetched, before any masking, with what Loki or the tracker added to them cut off (the labels
  *  and fields under ISSUE_CONTEXT_HEAD, what an earlier pull request left open). The mark in front tells it from the bare hash older runs stored of another text. */
-export function askedSha(text: string): string {
-  const cuts = [ISSUE_CONTEXT_HEAD, `## ${LEFT_HEAD}`, `## ${CONTINUE_HEAD}`, `## ${FIX_RUN_HEAD}`].map((h) => text.lastIndexOf(`\n\n${h}\n`)).filter((i) => i >= 0), own = cuts.length ? text.slice(0, Math.min(...cuts)) : text;
-  return `text:${createHash("sha256").update(own.replace(/\s+/g, " ").trim()).digest("hex")}`;
+export const askedSha = (text: string): string => `text:${createHash("sha256").update(ownWords(text).replace(/\s+/g, " ").trim()).digest("hex")}`;
+/** What a person wrote, without what a tracker or a continued run added to it. */
+export function ownWords(text: string): string {
+  const cuts = [ISSUE_CONTEXT_HEAD, `## ${LEFT_HEAD}`, `## ${CONTINUE_HEAD}`, `## ${FIX_RUN_HEAD}`].map((h) => text.lastIndexOf(`\n\n${h}\n`)).filter((i) => i >= 0);
+  return cuts.length ? text.slice(0, Math.min(...cuts)) : text;
 }
 /** Was the request edited since the newest attempt read it? The bare hash of an older run is of a masked text with Loki's own labels in it, so it says nothing. */
 export const editedSince = (r: Pick<WorkRecord, "asked_sha256">, asked: string | null | undefined): boolean => !!asked && !!r.asked_sha256 && !/^[0-9a-f]{64}$/.test(r.asked_sha256) && asked !== r.asked_sha256;
@@ -164,7 +166,8 @@ export const editedSince = (r: Pick<WorkRecord, "asked_sha256">, asked: string |
 const belongs = (ref: WorkRef, ev: readonly EventEnvelope[]): boolean => {
   if (ev.find((e) => e.type === "run.started")?.data["change_id"] === ref.id) return true;
   const task = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data;
-  return ref.kind === "goal" && task?.["source"] === "text" && workRefOf({ goal: str(task["task"]) })?.id === ref.id;
+  const text = ref.kind === "goal" && task?.["source"] === "text" ? str(task["task"]) : null;
+  return text !== null && [text, ownWords(text)].some((t) => workRefOf({ goal: t })?.id === ref.id); // a run that went on with the goal's pull request had what was left open added to the words
 };
 /** The record built from stored run folders (runs of other work are left out) and what the forge said of their pull requests. */
 export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: ReadonlyMap<string, RunOutcome> = new Map()): WorkRecord {

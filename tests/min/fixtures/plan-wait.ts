@@ -34,7 +34,7 @@ const runner = () => { const fn: any = async (_t: string, o: any) => {
   const dir = join(cwd, ".loki", "runs", runId); mkdirSync(dir, { recursive: true });
   new ev.EventLog(join(dir, "events.jsonl"), runId).append("run.completed", null, { verdict: "VERIFIED" });
   writeFileSync(join(cwd, `${id}.txt`), `${id}\n`); g(cwd, "add", `${id}.txt`); g(cwd, "commit", "-q", "--allow-empty", "-m", `part ${id}`);
-  writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], issue_acceptance: tagged.map((l: string) => ({ line: l, status: "met" })) })); writeFileSync(join(dir, "loki-proof.sh"), "true\n");
+  writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF!), issue_acceptance: tagged.map((l: string) => ({ line: l, status: "met" })) })); writeFileSync(join(dir, "loki-proof.sh"), "true\n");
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; }; fn.calls = []; return fn; };
 const reprove = async (_tree: string, runDir: string) => { let rows: any[] = []; try { rows = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")).issue_acceptance || []; } catch { return null; } const lines: Record<string, unknown> = {}; rows.forEach((_r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
 const start = (R: string, goal: string, plan: any, run: any, env: Record<string, string>) => dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...env },
@@ -106,13 +106,15 @@ await leg("W6 GET shows waiting and until; POST with no change is 400, a change 
   eq((await call(t, "GET", "/v1/programs/0123456789abcdef/plan")).status, 404, "unknown goal");
   const bad = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "make it nicer" }); eq([bad.status, bad.json.code], [400, "not_a_change"], "words that are no change");
   const good = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "change L1: one and more" }); eq(good.status, 200, good.text.slice(0, 200)); ok(typeof good.json.applies === "string", "applies");
-  eq(rg.readProgram(R, HUB)!.rec.answers.map((a: any) => [a.source, a.text]), [["the plan step of the Loki Hub", "change L1: one and more"]], "written as an answer");
+  eq(rg.readProgram(R, HUB)!.rec.answers.map((a: any) => [a.source, a.text]), [["the owner in the Loki Hub", "change L1: one and more"]], "written as an answer from a person, who is the one a dropped line was agreed by");
   // the waiting plan is one thing that waits for a person, everywhere it is counted
   const row = async (): Promise<any> => (await call(t, "GET", "/v1/programs")).json.programs.find((x: any) => x.program_id === id);
   const { needsOfGoal } = await import(join(ROOT, "packages/control-plane/src/server/routes/needs.ts")), { goalBucket } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts"));
   const seen = async (): Promise<unknown[]> => { const g = await row(); return [g.plan_waits, goalBucket(g), goalBucket(g) === "needs" ? needsOfGoal({ ...g, bucket: "needs" }, () => null).map((n: any) => [n.kind, n.actions[0].label]) : []]; };
   eq(await seen(), [true, "needs", [["hold", "Look at the plan"]]], "it is counted once in Needs you");
   const go = await call(t, "POST", `/v1/programs/${id}/plan`, { go: true }); eq(go.status, 200, "go");
+  { const g: any = rg.readProgram(R, HUB); g.rec.asks = [{ id: "Q1", at: rg.nowIso(), kind: "plan", text: "Look at the plan", answered: { by: "a person", at: rg.nowIso(), text: "go" } }]; rg.writeProgram(g.path, g.rec); }
+  eq((await seen()).slice(0, 2), [false, "running"], "once the go was read its plan waits no more, before a part has started");
   const q: any = rg.readProgram(R, HUB); rg.startPart(q, "p1", { run_id: "e10-a1", worktree: null }); rg.writeProgram(q.path, q.rec);
   const late = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "change L1: late" }); eq([late.status, late.json.code], [409, "plan_not_waiting"], "after the build started");
   eq((await call(t, "GET", `/v1/programs/${id}/plan`)).json.waiting, false, "no longer waiting"); eq((await seen()).slice(0, 2), [false, "running"], "and nothing waits any more");

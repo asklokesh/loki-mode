@@ -401,7 +401,7 @@ _loki_origin_refusal() {
         *github.com*)
             echo "origin names github.com but is not a plain https or ssh OWNER/REPO URL (embedded credentials, extra path segments or unusual characters are refused)" ;;
         *)
-            echo "origin is not on github.com; for your own GitHub server name it: loki start --host HOST (docs/server-hosted-github.md)" ;;
+            echo "origin is not on github.com; for your own GitHub server name it: loki start --host HOST (docs/server-hosted-github.md); for a GitLab or Forgejo server: loki doctor --repo --name-host gitlab (or forgejo)" ;;
     esac
 }
 
@@ -792,12 +792,15 @@ _e10_die_list() { # a pull request list that failed: the repository is asked for
     die_class "$(_e10_class_of_answer "$rc" "$out")" "$1"
 }
 _e10_die_create() { # <message>, then what _e10_ask_pulls takes; an answer that opened it after all is the pull request
-    local out rc=0 made
+    local out rc=0 made open
     out="$(_e10_ask_pulls "${@:2}")" || rc=$?
     if [ "$rc" -eq 0 ]; then
         made="$(printf '%s' "$out" | sed -nE 's#.*"html_url": ?"(https://[^"]+/pull/[0-9]+)".*#\1#p' | head -n 1)"
         if [ -n "$made" ]; then printf 'created\n%s\n' "$made"; exit 0; fi
     fi
+    # GitHub refuses a second open pull request of one branch: another run opened it since the look, or the first create did and its answer was lost.
+    case "$2" in *:*) open="$(_e10_find_fork_pr "${2%%:*}" "${2#*:}")" || open="" ;; *) open="$(_e10_find_pr "$2")" || open="" ;; esac
+    case "$open" in OPEN\ *) printf 'reused\n%s\n' "${open#OPEN }"; exit 0 ;; esac
     die_class "$(_e10_class_of_answer "$rc" "$out")" "$1"
 }
 
@@ -861,14 +864,25 @@ _e10_fence() {
 }
 
 # The one PR lookup for push-pr reuse, pr-ready and find-pr, in every state: a pull request a person closed must be seen, not opened again.
-# gh cannot filter --head by owner, so a stranger's fork PR with the same branch name would match; select only a same-repo PR from the
-# pinned owner. Prints "<OPEN|CLOSED|MERGED> <url>" of the newest, or nothing.
-_e10_find_pr() {
-    local owner="${_e10_repo%%/*}"
-    case "$owner" in '' | *[!A-Za-z0-9_.-]*) return 1 ;; esac
-    _e10_gh pr list --repo "$_e10_repo" --head "$1" --state all \
+# gh cannot filter --head by owner, so a stranger's fork PR with the same branch name would match; select only the PRs whose head is <owner>'s, from
+# this repository (fork false) or from that login's fork (fork true). Prints "<OPEN|CLOSED|MERGED> <url>" of the open one, else of the newest, or nothing
+# when there is none. Any other answer is not "there is none": it returns 3, because a second pull request is never opened on a guess.
+_e10_look_pr() { # <owner> <fork: true|false> <branch>
+    local out
+    case "$1" in '' | *[!A-Za-z0-9_.-]*) return 1 ;; esac
+    out="$(_e10_gh pr list --repo "$_e10_repo" --head "$3" --state all --limit 200 \
         --json url,isCrossRepository,headRepositoryOwner,headRefName,state,createdAt \
-        --jq "[.[] | select(.isCrossRepository == false and (.headRepositoryOwner.login | ascii_downcase) == \"$(printf '%s' "$owner" | tr '[:upper:]' '[:lower:]')\")] | sort_by(.createdAt) | reverse | .[0] | select(. != null) | \"\\(.state) \\(.url)\""
+        --jq "[.[] | select(.isCrossRepository == $2 and (.headRepositoryOwner.login | ascii_downcase) == \"$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')\")] | sort_by([.state == \"OPEN\", .createdAt]) | reverse | .[0] | select(. != null) | \"\\(.state) \\(.url)\"")" || return 1
+    [ -n "$out" ] || return 0
+    [[ "$out" =~ ^(OPEN|CLOSED|MERGED)\ https?://[^[:space:]]+$ ]] || return 3
+    printf '%s\n' "$out"
+}
+_e10_find_pr() { _e10_look_pr "${_e10_repo%%/*}" false "$1"; }
+# Fork-mode twin: the PR whose head is <me>:<branch>.
+_e10_find_fork_pr() { _e10_look_pr "$1" true "$2"; }
+_e10_die_look() { # <what _e10_look_pr returned>
+    [ "$1" -ne 3 ] || die_class other "gh pr list gave an answer Loki cannot read, so no pull request was opened or changed: a second one is never opened on a guess. Look at what gh pr list prints here, then start again"
+    _e10_die_list "gh pr list failed"
 }
 # Exit 8: the newest pull request of this head was closed and not merged; none is opened (the line names it). A merged one is no answer to new
 # commits on the branch: a new pull request is opened for them, as before.
@@ -897,16 +911,6 @@ _e10_fork() {
     done
     return 3 # the fork exists by name but GitHub has not served it yet
 }
-# Fork-mode twin of _e10_find_pr: the newest cross-repo PR, in every state, whose head is <me>:<branch> (--head matches the branch
-# name only; the jq owner filter is what pins it to <me>). Prints "<STATE> <url>" or nothing.
-_e10_find_fork_pr() {
-    local me="$1"
-    case "$me" in '' | *[!A-Za-z0-9_.-]*) return 1 ;; esac
-    _e10_gh pr list --repo "$_e10_repo" --head "$2" --state all \
-        --json url,isCrossRepository,headRepositoryOwner,headRefName,state,createdAt \
-        --jq "[.[] | select(.isCrossRepository == true and (.headRepositoryOwner.login | ascii_downcase) == \"$(printf '%s' "$me" | tr '[:upper:]' '[:lower:]')\")] | sort_by(.createdAt) | reverse | .[0] | select(. != null) | \"\\(.state) \\(.url)\""
-}
-
 mode="${1:-}"
 shift || true
 case "$mode" in
@@ -952,10 +956,10 @@ case "$mode" in
         [ "$#" -eq 1 ] || die "usage: find-pr <branch>"
         git check-ref-format --branch "$1" >/dev/null 2>&1 || die "invalid branch: $1"
         [ -z "$_e10_local" ] || exit 0
-        _e10_found="$(_e10_find_pr "$1")" || _e10_die_list "gh pr list failed"
+        _e10_found="$(_e10_find_pr "$1")" || _e10_die_look $?
         if [ -z "$_e10_found" ] && ! _e10_fork_off && [ "$(_e10_can_push)" = "false" ]; then
             _e10_me="$(_e10_gh api user --jq .login 2>/dev/null)" || _e10_me=""
-            [ -z "$_e10_me" ] || _e10_found="$(_e10_find_fork_pr "$_e10_me" "$1")" || _e10_die_list "gh pr list failed"
+            [ -z "$_e10_me" ] || _e10_found="$(_e10_find_fork_pr "$_e10_me" "$1")" || _e10_die_look $?
         fi
         [ -z "$_e10_found" ] || printf '%s\n' "$_e10_found"
         ;;
@@ -1015,7 +1019,7 @@ case "$mode" in
                 printf 'publish-class: policy\n'
                 exit 4
             fi
-            url="$(_e10_find_fork_pr "$_e10_me" "$branch")" || _e10_die_list "gh pr list failed"
+            url="$(_e10_find_fork_pr "$_e10_me" "$branch")" || _e10_die_look $?
             _e10_closed_by_person "$url"
             case "$url" in OPEN\ *) url="${url#OPEN }" ;; *) url="" ;; esac
             _e10_pr_state=reused
@@ -1043,7 +1047,7 @@ case "$mode" in
             _loki_trusted_push _loki_with_github_tokens "$dir" "$branch" "" "" "$src" || { _e10_rc=$?; die_class "$(_e10_class_of_push "$_LOKI_PUSH_ERR")" "push refused or failed (rc=$_e10_rc)${_LOKI_PUSH_ERR:+: $_LOKI_PUSH_ERR}"; } # PUSH-REASON: git's own words (credentials cut) ride on the die line
         fi
         if [ -n "$push_only" ]; then echo pushed; exit 0; fi
-        url="$(_e10_find_pr "$branch")" || _e10_die_list "gh pr list failed"
+        url="$(_e10_find_pr "$branch")" || _e10_die_look $?
         _e10_closed_by_person "$url"
         case "$url" in OPEN\ *) url="${url#OPEN }" ;; *) url="" ;; esac
         _e10_pr_state=reused
@@ -1074,7 +1078,7 @@ case "$mode" in
         case "$branch" in main | master | HEAD) die "refusing to edit a PR for default branch: $branch" ;; esac
         _e10_fence
         [ -z "$_e10_local" ] || { log_info "local origin: no PR to mark ready (no-op)"; exit 0; }
-        url="$(_e10_find_pr "$branch")" || _e10_die_list "gh pr list failed"
+        url="$(_e10_find_pr "$branch")" || _e10_die_look $?
         case "$url" in OPEN\ *) url="${url#OPEN }" ;; *) url="" ;; esac
         [ -n "$url" ] || die "no open PR from $_e10_repo for branch: $branch"
         [ "$url" = "$want_url" ] || die "refusing: PR $want_url is not the pinned-owner PR for $branch ($url)"

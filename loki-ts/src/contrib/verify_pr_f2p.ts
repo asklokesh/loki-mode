@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { scanJunitCases } from "../util/python.ts";
 import { failureClassOf, type FailureClass } from "../util/check_result.ts";
+import type { Candidate } from "../util/label_gate.ts";
 
 export interface SandboxResult { status: "COMPLETED" | "TIMEOUT" | "ERROR" | "BLOCKED"; exit_code: number | null; detail?: string; output?: string; /** `output` is only the start of what the run printed. */ truncated?: boolean; report?: string; hits?: string }
 export type F2pOutcome =
@@ -194,6 +195,11 @@ export function baseFailures(base: SandboxResult, head: SandboxResult, stub: San
   }
   return out;
 }
+/** What the last rule reads of those tests (util/label_gate.ts): the issue's own check, so a test counts when it failed on an assertion there, with a stand-in for each added name where it uses one. A crash, a load error and a missing name are no. */
+export const taskChecks = (check: string, rows: readonly BaseFailure[]): Candidate[] => rows.map((r) => ({
+  id: `${check} > ${r.test}`, reading: "task-check", author: "task", before: r.with_stubs === "assertion" && r.class !== "timeout" ? "assertion" : r.class,
+  standin: r.with_stubs === undefined ? "not needed" : r.with_stubs === "assertion" || r.with_stubs === "passes" ? r.with_stubs : "did not run", after: "pass", statement: null, rests_on: null, kept_lines_ran: null,
+}));
 /** Decides one check. On `base` its runner-written report must show a test that fails there and passes on `head` (or a test file that cannot load there and whose tests pass on head): a run that only crashed, or never started a test, says nothing about the behaviour. `head` must exit zero AND its report must show a pass (a bare exit 0 is not proof); any sandbox non-completion is NOT PROVEN, never a pass or a fail. `onlyNew`: the only base failures are names the pull request adds. */
 export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult, added: Added = { symbols: new Set(), modules: new Set() }, stub: SandboxResult | null = null): F2pOutcome {
   for (const [side, r] of [["base", base], ["head", head]] as const) {

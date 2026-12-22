@@ -259,10 +259,10 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
             <div className="btns">
               <button className={`btn${it.decision === "fair" ? " on" : ""}`} disabled={busy} aria-pressed={it.decision === "fair"} onClick={() => onDecide(it.id, "fair")}>It is fair</button>
               <button className={`btn${it.decision === "not_fair" ? " on" : ""}`} disabled={busy} aria-pressed={it.decision === "not_fair"} onClick={() => onDecide(it.id, "not_fair")}>Not fair</button>
-              {it.decision === "not_fair" ? <button className="btn" disabled={busy} onClick={() => onSendBack(it.id)}>Send back: restore the original test and rerun</button> : null}
+              {it.decision === "not_fair" && !dec.no_send_back ? <button className="btn" disabled={busy} onClick={() => onSendBack(it.id)}>Send back: restore the original test and rerun</button> : null}
             </div>
           ) : null}
-          {it.decision === "not_fair" ? <p className="note">Send back starts this work again from its issue or task, and the note on this decision goes to the new run as a direction it reads before its next plan or build step.</p> : null}
+          {it.decision === "not_fair" ? <p className="note">{dec.no_send_back ?? "Send back starts this work again from its issue or task, and the note on this decision goes to the new run as a direction it reads before its next plan or build step."}</p> : null}
           <details><summary>Details</summary><div className="raw">{`kind: ${it.kind}\nfile: ${it.file ?? "none named"}\nitem id: ${it.id}\nline as the receipt has it: ${it.raw}`}</div></details>
         </div>
       </div>
@@ -321,7 +321,7 @@ export function Decisions({ source, run, checks, initial, onAbsent, fix = null, 
     setBusy(false);
   };
   return <DecisionsView dec={dec} checks={checks} busy={busy} msg={msg} fix={fix} primaryFix={primaryFix} start={start}
-    onDecide={(id, d) => void act(async () => { const r = await postDecision(source, run, id, d); if (r.retry) setRetry((o) => ({ ...o, [id]: r.retry! })); return d === "fair" ? "Recorded: it is fair." : "Recorded: not fair. You can send the work back."; })}
+    onDecide={(id, d) => void act(async () => { const r = await postDecision(source, run, id, d); if (r.retry) setRetry((o) => ({ ...o, [id]: r.retry! })); return d === "fair" ? "Recorded: it is fair." : `Recorded: not fair. ${r.no_send_back ?? "You can send the work back."}`; })}
     onAll={() => void act(() => markAllFair(dec.items, (id, d) => postDecision(source, run, id, d)))}
     onReady={() => void act(async () => { const r = await markReady(source, run); return r.existing ? "This pull request was already marked ready on this receipt." : `The pull request is marked ready for review.${r.comment_posted ? " A comment on it names the accepted items." : ""}`; })}
     onSendBack={(id) => void act(async () => {

@@ -13,15 +13,19 @@ export function inferProvider(env: Record<string, string | undefined>, named: bo
   const p = PROVIDER_ORDER.find((x) => installed(x, env));
   return p ? { provider: p, note: `provider: claude is not installed, using ${p} (the first supported CLI on PATH; pick another with --provider or LOKI_PROVIDER)` } : null;
 }
-export type LocalReason = "no_remote" | "gh_unauthenticated";
-/** Publish mode from what exists: a PR needs a remote and, for GitHub, a working gh login. Without them the run ends on a local branch instead of refusing. */
-export async function publishPlan(origin: string | null, ghReady: () => Promise<boolean>): Promise<{ noPr: boolean; reason: LocalReason | null }> {
+export type LocalReason = "no_remote" | "gh_unauthenticated" | "host_not_ready";
+/** Publish mode from what exists: a PR needs a remote and, for GitHub, a working gh login, for another code host a key that works there (`hostSay`,
+ *  integrations/other_hosts.ts hostReady). Without them the run ends on a local branch instead of refusing. say: what that host said. */
+export async function publishPlan(origin: string | null, ghReady: () => Promise<boolean>, hostSay?: (origin: string) => Promise<{ stop: boolean; say: string } | null>): Promise<{ noPr: boolean; reason: LocalReason | null; say?: string }> {
   if (origin === null || origin === "") return { noPr: false, reason: "no_remote" }; // the PR stage already ends without a PR here; the run is unchanged, only the next command differs
   if (githubRepoFromUrl(origin) !== null && !(await ghReady())) return { noPr: true, reason: "gh_unauthenticated" };
+  const other = githubRepoFromUrl(origin) === null && hostSay ? await hostSay(origin).catch(() => null) : null;
+  if (other) return { noPr: other.stop, reason: other.stop ? "host_not_ready" : null, say: other.say };
   return { noPr: false, reason: null };
 }
 /** The one line printed (stderr) when publish mode was inferred; "" when a PR will be opened. */
-export function publishNote(reason: LocalReason | null): string {
+export function publishNote(reason: LocalReason | null, say?: string): string {
+  if (say) return reason === "host_not_ready" ? `publish: ${say}, so no pull request will be opened; the result stays on a local branch (put that right and start again to get one)` : `publish: ${say}; Loki asks again when the work is done`;
   return reason === "gh_unauthenticated" ? `publish: gh is not logged in, so no PR will be opened; the result stays on a local branch (run ${loginCommand(ghHost())} to get a PR next time)`
     : reason === "no_remote" ? "publish: no git remote, so the result stays on a local branch (git remote add origin <url> to get a PR next time)" : "";
 }

@@ -1,4 +1,5 @@
-// Hash routes. Six pages: #needs, #work[/running|delivered|history|all], #repos (and #repo/<name>[/work|issues|checks|knowledge|moves]), #deploys, #montrics[?period=&org=&team=&repo=&by=&open=<rows address>], #settings[/hub|connections|runners|people|access|real|start].
+// Hash routes. Six pages: #needs, #work[/all|queued|running|needs|ready|delivered|history|recurring] (the six states of a piece of work, plus All and Recurring; needs is the state Waiting), #repos (and #repo/<name>[/work|issues|checks|knowledge|moves]), #deploys, #montrics[?period=&org=&team=&repo=&by=&open=<rows address>], #settings[/hub|connections|runners|people|access|audit|real|start].
+// A list's view lives in the query so it can be linked: #work/running?person=me&sort=updated&dir=desc&cols=state,title&open=<id> (WORK_QUERY_KEYS).
 // Every older address still opens its page (contract 6): #results and its tabs, #spend, #causes, #org/company and #deploys?tab=scorecard open Montrics at the figure they were about, #needs/answer, #running #delivered #history #all, #checks #knowledge #moves (under Repositories), #spend, #causes, #deploys?tab=scorecard, #org/<tab>, #setup, #runners.
 // #run/<source>/<run>[/<section>] (also #runs/..., the link the CLI prints), #work/<change_id>[/<section>] (one piece of work) and #goal/<id> are unchanged. A hash that names no page opens Needs you.
 // A page sets route.hub (and route.repo for #repo); a #work list sets route.show; view stays a list view so every older consumer keeps working.
@@ -9,14 +10,21 @@ export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowl
 export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves", repos: "Repositories", montrics: "Montrics", settings: "Settings" };
 const HUB_SET = new Set<string>(["checks", "knowledge", "moves", "deploys", "repos", "montrics", "results", "settings"]);
 const SHOWS = new Set<string>(["running", "delivered", "history", "all"]);
+/** The tabs of the Work page: the six states of a piece of work (needs is Waiting; delivered is Merged; history is Closed), then All and Recurring. */
+export const WORK_STATES = ["all", "queued", "running", "needs", "ready", "delivered", "history", "recurring"] as const;
+export type WorkState = (typeof WORK_STATES)[number];
+const STATE_SET = new Set<string>(WORK_STATES);
+/** What a Work address may carry after the "?": the filters, the one sort, the columns, the saved view and the row open in the panel. */
+export const WORK_QUERY_KEYS = ["person", "repo", "proof", "age", "q", "view", "sort", "dir", "cols", "open"] as const;
 const REPO_TABS = new Set<string>(["work", "issues", "checks", "knowledge", "moves"]);
 /** The rows a figure opens: the Montrics address of one measure; the page adds the period and filters it is showing. */
 export const montricsRows = (measure: string): string => `/v1/montrics/rows?measure=${measure}`;
 const RESULT_OPENS: Record<string, string | null> = { spend: "spent", failures: "not_delivered", delivery: "standing_known", company: null };
-const SETTINGS_TABS = new Set<string>(["hub", "connections", "runners", "people", "access", "real", "start"]);
+const SETTINGS_TABS = new Set<string>(["hub", "connections", "runners", "people", "access", "audit", "real", "start"]);
 
 export type Route = { view: View; run: { source: string; run: string; section: RunSection } | null; work?: { id: string; section: RunSection } | null; org?: OrgTab; hub?: HubPage; repo?: string; /** #goal/<id>: one goal; hub is "goals" too */ goal?: string;
-  /** #work/<pill>: which list the Work page shows (default all) */ show?: ListView;
+  /** #work/<pill>: which list the Work page shows (default all); the tabs that older code does not know show All */ show?: ListView;
+  /** #work/<state>: the tab of the Work page, one of the six states, All or Recurring */ state?: WorkState;
   /** the tab of #repo or #settings; a name the page does not have is dropped (the page opens its first tab) */ tab?: string;
   /** RELEASE C: list filters after the path, #all?repo=a%2Fb&runner=rn_x, so a filtered list can be linked. Absent when the hash has no "?". */
   query?: Record<string, string> };
@@ -32,6 +40,11 @@ export function withQuery(path: string, q: Readonly<Record<string, string | null
   const sp = new URLSearchParams(); for (const [k, v] of Object.entries(q)) if (v) sp.set(k, v);
   const s = sp.toString(); return s ? `${path.split("?")[0]}?${s}` : path.split("?")[0]!;
 }
+/** #needs/answer?run=source/run: the question an old notice link names, or null. The page asks the server what became of it. */
+export function questionOf(r: Route): { source: string; run: string } | null {
+  const v = r.hub === "needs" ? r.query?.["run"] : undefined, at = v ? v.indexOf("/") : -1;
+  return v && at > 0 && at < v.length - 1 ? { source: v.slice(0, at), run: v.slice(at + 1) } : null;
+}
 export function parse(hash: string): Route {
   const at = hash.indexOf("?"), r = parsePath(at < 0 ? hash : hash.slice(0, at)), q = at < 0 ? {} : parseQuery(hash.slice(at + 1));
   // the old Deploys scorecard tab is now Montrics, opened at the figure about what stayed
@@ -44,8 +57,11 @@ function parsePath(hash: string): Route {
   const p = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   const [a, b] = p;
   if ((a === "run" || a === "runs") && p[1] && p[2]) return { view: "all", run: { source: p[1], run: p[2], section: isSection(p[3]) ? p[3] : "overview" } };
-  if (a === "work" && b && !SHOWS.has(b)) return { view: "all", run: null, work: { id: b, section: isSection(p[2]) ? p[2] : "overview" } };
-  if (a === "work" || (a !== undefined && SHOWS.has(a))) { const show = (SHOWS.has(a) ? a : b && SHOWS.has(b) ? b : "all") as ListView; return { view: show, run: null, show }; }
+  if (a === "work" && b && !SHOWS.has(b) && !STATE_SET.has(b)) return { view: "all", run: null, work: { id: b, section: isSection(p[2]) ? p[2] : "overview" } };
+  if (a === "work" || (a !== undefined && SHOWS.has(a))) {
+    const word = a === "work" ? b : a, show = (word && SHOWS.has(word) ? word : "all") as ListView;
+    return { view: show, run: null, show, ...(word && STATE_SET.has(word) ? { state: word as WorkState } : {}) };
+  }
   // A repository name may hold a slash (owner/name): href.repo encodes it as one segment, and a hand-typed #repo/owner/name joins the rest. A last part that names a tab is the tab.
   if (a === "repo" && b) { const last = p.length > 2 ? p[p.length - 1]! : ""; const tab = REPO_TABS.has(last) ? last : undefined; return page("repo", tab, { repo: p.slice(1, tab ? -1 : undefined).join("/") }); }
   if (a === "goal" && b) return { view: "all", run: null, hub: "goals", goal: b };
@@ -68,6 +84,8 @@ const VIEW_HREF: Record<View, string> = { needs: "#needs", running: "#work/runni
 export const href = {
   /** a list pill of Work, or a page that used to be a view; each address is the new one */
   view: (v: View): string => VIEW_HREF[v],
+  /** a tab of the Work page, with the view in its query (the filters, sort and columns of WORK_QUERY_KEYS) */
+  state: (s: WorkState, q: Readonly<Record<string, string | null | undefined>> = {}): string => withQuery(s === "all" ? "#work" : `#work/${s}`, q),
   run: (source: string, run: string, section: RunSection = "overview"): string => `#run/${encodeURIComponent(source)}/${encodeURIComponent(run)}${section === "overview" ? "" : `/${section}`}`,
   work: (id: string, section: RunSection = "overview"): string => `#work/${encodeURIComponent(id)}${section === "overview" ? "" : `/${section}`}`,
   org: (tab: OrgTab = "members"): string => (tab === "company" ? "#montrics" : tab === "members" ? "#settings/people" : `#settings/access`),

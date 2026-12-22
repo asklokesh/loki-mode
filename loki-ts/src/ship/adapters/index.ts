@@ -39,7 +39,7 @@ const SECRET_STORES = ["file", "keychain", "kubernetes", "command"];
 
 /** One part's own test. Deploy and database: is the program it needs on this machine, and which targets of this repository use it (no outside call).
  *  A secret store: its conformance list. kubernetes-secret: the key names of the Secret a target names. Reads only; never a value. */
-export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; note: string }> {
+export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; called?: false; note: string }> {
   const [contract, name] = id.split("/");
   if (!name) return { ok: false, note: `${id} is not a part of this kind (deploy/NAME, database/NAME, secrets/NAME)` };
   if (contract === "deploy" || contract === "database") {
@@ -53,7 +53,7 @@ export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessE
     }
     const used = uses.length ? `used by ${uses.length === 1 ? "target" : "targets"} ${uses.join(", ")} of this repository` : "no target of this repository uses it";
     if (tool && !onPath(tool, env)) return { ok: false, note: `${tool} is not on this machine, and ${name} needs it; ${used}` };
-    return { ok: true, note: `${tool ? `${tool} is on this machine; ` : name === "rehearsal" ? "it needs nothing outside this machine; " : "it needs no program on this machine; "}${used}. Nothing outside was called` };
+    return { ok: true, called: false, note: `${tool ? `${tool} is on this machine; ` : name === "rehearsal" ? "it needs nothing outside this machine; " : "it needs no program on this machine; "}${used}. It was not called, so this does not say that it works` };
   }
   if (contract !== "secrets") return { ok: false, note: `${id} is not a part of this kind (deploy/NAME, database/NAME, secrets/NAME)` };
   if (name === "kubernetes-secret") {
@@ -63,7 +63,7 @@ export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessE
     } catch (e) {
       return { ok: false, note: `this repository's targets could not be read: ${said(e)}` };
     }
-    if (!from.length) return { ok: true, note: "no target of this repository names a Secret to read keys from" };
+    if (!from.length) return { ok: true, called: false, note: "no target of this repository names a Secret to read keys from" };
     const notes: string[] = [];
     let ok = true;
     for (const f of from) {

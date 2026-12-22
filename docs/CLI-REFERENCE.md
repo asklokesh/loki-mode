@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.10.0. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.15.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -35,6 +35,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy rollback` | Take the last deploy of an environment back, code and data |
 | `loki deploy incident` | Link an incident to the build that caused it |
 | `loki deploy history` | Every deploy, check and rollback |
+| `loki deploy watch` | Say what looking after this app is doing now, or turn it on or off (asks the Hub) |
 | `loki deploy previews` | The live previews of this project |
 | `loki deploy down` | Remove a live preview and its database |
 | `loki doctor` | System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes) |
@@ -46,7 +47,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki config path` | Print config path |
 | `loki config set` | Set a value |
 | `loki config get` | Get a value |
-| `loki control` | Dashboard and Control Plane (open, serve, backfill, prune, stop, status) |
+| `loki control` | Dashboard and Control Plane (open, serve, backfill, prune, stop, status, jobs) |
 | `loki control notify` | Send a test notice through each channel that is set |
 | `loki control open` | Open the dashboard in your browser (starts it when needed) |
 | `loki control serve` | Run the control plane and UI |
@@ -54,6 +55,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control prune` | Delete matching runs |
 | `loki control stop` | Stop the running control plane; with --all, the kill switch (same as loki stop --all): mark every open program stopped and stop every live Loki 10 run |
 | `loki control status` | Show control plane reachability |
+| `loki control jobs` | Recurring jobs, work that starts by itself: list them with when each starts, how it is doing, last start, cost and pace; add one; turn one on or off; run one now; move the old schedules over |
 | `loki control runners` | Experimental: the receipt keys Hub runners reported (keys), and the owner's trust or revocation of one (trust, revoke <runner-id> <kid>); a loki start --program --hub part counts only under a trusted key |
 | `loki control grants` | What a goal may do without asking again: list the grants, give one, take one back (a person only) |
 | `loki control unattended` | Opt-in login helper that continues open programs after a reboot or logout |

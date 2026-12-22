@@ -13,7 +13,7 @@ import { and, eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { runs } from "../../db/schema.ts";
-import { issueKey, liveLease, managedWorktree, notLocalSentence, recordOf, runFolderOf } from "../repos.ts";
+import { issueKey, liveLease, managedWorktree, notLocalSentence, recordOf, runFolderOf, wordsFolder } from "../repos.ts";
 import { hubEnv, planMany, planStart, runFlags, spawnStart, spawnWatched, startAnswer, StartRequests, type FoundRun, type RunOpts, type StartRequest } from "../spawn.ts";
 import { startClash, startKeys } from "./start.ts";
 import { listRuns as listRecordRuns, parseRemote } from "../../../../../loki-ts/src/util/repo_record.ts";
@@ -21,6 +21,8 @@ import { blockedQuestion, defaultAnswerDir } from "../answer.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { loadEvents } from "../runs.ts";
+import { noNewStart } from "../result_lines.ts";
+import { ownWords } from "../../../../../loki-ts/src/util/work_record.ts";
 import { cleanSteerText, deliverDirection } from "./steer.ts";
 import { answersOf, askedOf, markTaken } from "../answers.ts";
 import type { RouteCtx } from "./index.ts";
@@ -181,16 +183,19 @@ export function mount(ctx: RouteCtx): void {
       const r = requests.open({ kind: "run.retry", target: row.issueRef, cwd: plan.cwd, recordDir: key ? recordOf(key) : null, issues: [n], opts: carry.opts, note });
       return launch(r, plan.argv, plan.cwd, done, { ...plan.env, ...hub }, startKeys(row.issueRef!, a.repo), { where: "checkout", carried: shownCarry, note_carried: note !== null, from_run: a.run });
     }
-    const brief = typeof task === "string" ? task : "";
+    const brief = typeof task === "string" ? ownWords(task).trim() : ""; // what the person wrote: a run that went on with a pull request had what was left open added to it
     if (!brief) return done(400, "refused", { error: "retry is not possible for this run: no issue ref or task text was recorded", code: "retry_unplannable" });
-    if (!a.repo) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
-    if (managedWorktree(a.repo)) return done(409, "refused", { error: "this task ran in Loki's own copy of the repository, which is still on that run's branch; start the task again from New work", code: "retry_unplannable" });
+    const second = noNewStart(db, a.source, a.run);
+    if (second) return done(409, "refused", { error: `${second}.`, code: "pull_request_open", pr_url: row.prUrl });
+    const at = wordsFolder(db, a.source, a.run, row.originRepo);
+    if (!at && !a.repo) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
+    if (!at) return done(409, "refused", { error: "this task ran in Loki's own copy of the repository, and this machine has no other folder of it; start the task again from New work", code: "retry_unplannable" });
     // a brief's retry joins the same change as the run it retries (engine10/events.ts changeIdFor honours LOKI_CHANGE_ID)
     const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : a.run;
-    const plan = planStart({ target: brief, repo: a.repo, ...carry.opts }, [a.repo], bin);
+    const plan = planStart({ target: brief, repo: at, ...carry.opts }, [at], bin);
     if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
     const r = requests.open({ kind: "run.retry", target: null, cwd: plan.cwd, opts: carry.opts, note });
-    return launch(r, plan.argv, plan.cwd, done, { ...plan.env, LOKI_CHANGE_ID: change, ...hub }, startKeys(brief, a.repo), { where: "checkout", carried: shownCarry, change_id: change, note_carried: note !== null, from_run: a.run });
+    return launch(r, plan.argv, plan.cwd, done, { ...plan.env, LOKI_CHANGE_ID: change, ...hub }, startKeys(brief, at), { where: "checkout", carried: shownCarry, change_id: change, note_carried: note !== null, from_run: a.run });
   }, { folderOptional: true });
 
   // resume = `loki answer <run>`: the BLOCKED run resumes in place under the same run id (loki-ts/src/features/blocked_answer.ts). A run that is alive and

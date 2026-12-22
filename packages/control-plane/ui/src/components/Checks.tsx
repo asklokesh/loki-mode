@@ -163,7 +163,7 @@ function nextLine(r: CheckRow, t: CheckText, checked: boolean): ReactNode {
   if (r.state === "NOT_PROVEN" || r.state === "NO_PROOF") return "To have it proven, give Loki a test that fails without this change and passes with it:";
   if (r.state !== "NONE" || r.pr.check) return null;
   return checked ? "Push a commit, or close and reopen the pull request, and the check runs."
-    : <>If this repository does not run the check yet, <a href={href.repo(r.repo)}>set it up on its page</a>. If it does, push a commit, or close and reopen the pull request.</>;
+    : <>If this repository does not run the check yet, <a href={href.repo(r.repo, "checks")}>set it up on its page</a>. If it does, push a commit, or close and reopen the pull request.</>;
 }
 
 function Detail({ r, checked, now, at }: { r: CheckRow; checked: boolean; now: number; at: string }) {
@@ -286,12 +286,12 @@ export function ChecksView({ known, knownError = null, listing = false, narrow =
   let body: ReactNode;
   if (notHere) body = <div className="empty" style={FG2}>{NOT_HERE}</div>;
   else if (known === null && !picked) body = knownError ? <div className="err" role="alert">{knownError} <button className="btn" onClick={onRefresh}>Try again</button></div> : <Waiting />;
-  else if (asked.length === 0) body = <div className="card"><h3>Which repository?</h3><p className="plain">Loki has not worked in a GitHub repository on this machine yet. Name one to see its pull requests here. Nothing is sent anywhere but GitHub.</p><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></div>;
+  else if (asked.length === 0) body = <div className="card"><h2>Which repository?</h2><p className="plain">Loki has not worked in a GitHub repository on this machine yet. Name one to see its pull requests here. Nothing is sent anywhere but GitHub.</p><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></div>;
   else if (all.length === 0 && !settled) body = <Waiting />;
   else if (all.length === 0) body = failed.size >= 1 && got.every((g) => !g?.answer) ? null : <div className="empty" style={FG2}>No open pull request{where || " in these repositories"}.{missed}</div>;
   else body = (
     <>
-      {!some && settled ? <p className="note info">None of these pull requests has a Loki verify check. <a href={href.repo(all[0]!.repo)} style={{ textDecoration: "underline" }}>Set it up on a repository's page.</a></p> : null}
+      {!some && settled ? <p className="note info">None of these pull requests has a Loki verify check. <a href={href.repo(all[0]!.repo, "checks")} style={{ textDecoration: "underline" }}>Set it up on a repository's page.</a></p> : null}
       {rows.length === 0 ? (
         <div className="empty" style={FG2}>{show === "needs" ? (settled ? (some ? clear : "") : "Nothing needs a look so far.") : `No pull request here has this result.${missed}`}
           <div className="btns" style={{ justifyContent: "center" }}><button className="btn" onClick={() => onFilter?.({ show: "all" })}>{all.length === 1 ? "Show the open pull request" : `Show all ${all.length} open pull requests`}</button></div></div>
@@ -320,7 +320,7 @@ export function ChecksView({ known, knownError = null, listing = false, narrow =
   return (
     <div className={`split${query["pr"] ? " open" : ""}`} style={{ gridColumn: "1/-1" }}>
       <section className="list" aria-label="Pull requests" aria-busy={busy}>
-        <div style={{ padding: "4px 8px 12px" }}>
+        <div className="lh">
           <p className="plain" style={{ marginTop: 0 }}>What Loki verify said on the open pull requests of your repositories.{readAt ? ` Read from GitHub ${ago(readAt, now)}.` : ""}</p>
           {notHere || (known !== null && asked.length === 0) ? null : (
             <>
@@ -419,7 +419,7 @@ export function Checks({ tick, repo }: { tick: number; repo?: string }) {
     addEventListener("keydown", on, true);
     return () => removeEventListener("keydown", on, true);
   }, [at]);
-  // A narrow window hides the detail until a row is opened (styles.css), so no row may be marked as the one on screen.
+  // A narrow window hides the detail until a row is opened (styles/old.css), so no row may be marked as the one on screen.
   const pr = query["pr"], [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
     const look = (): void => setNarrow(document.querySelector<HTMLElement>(".split > .detail")?.offsetParent === null);

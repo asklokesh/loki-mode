@@ -1032,7 +1032,7 @@ ch="$(cd "$ROOT/loki-ts" && env HOME="$T/code-host/home" bun "$ROOT/tests/min/fi
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$ch"
-[ "$n" -ge 30 ] || bad "expected at least 30 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
+[ "$n" -ge 70 ] || bad "expected at least 70 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
 
 # The list of files that start the gh program. A new file that starts gh, a listed file that no longer does, or a list longer than its first line says, is red.
 GH_FIND='(spawn|spawnSync|execFile|execFileSync|exec|execer|sh|run|runStep|ghRunner|cmd:)[[:space:]]*\(?[[:space:]]*\[?[[:space:]]*["'"'"']gh["'"'"']'

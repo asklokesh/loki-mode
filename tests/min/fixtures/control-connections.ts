@@ -7,6 +7,7 @@
 //   K5 a bad kind or name runs nothing (the stub's own log stays empty), and a viewer or an agent changes nothing
 //   K6 output that is not the JSON of the parts is a 502 with one sentence, never an invented row; no key value ever appears
 //   K7 the notice test returns one result per channel, and one channel when asked for one
+//   K9 a key handed over for one connection is kept in the key store, never in an answer, a list, an audit row or a test note; Test uses it; Test all runs every test; forgetting it is one call
 // Plants (each restored): routes/connections.ts actions with remove offered to a default part -> K4; NAME_RE removed from target() -> K5; rowsOf without the stored join -> K1/K2.
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -52,7 +53,7 @@ ${ids.map(([id]) => `      ${offVar(id)}=$(off ${id})`).join("\n")}
     fi
     id="$3"
     case "$4" in
-      --test) if [ "$id" = "deploy/gitops" ]; then echo "{\\"id\\":\\"$id\\",\\"ok\\":false,\\"note\\":\\"the stand-in did not answer\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; else echo "{\\"id\\":\\"$id\\",\\"ok\\":true,\\"note\\":\\"answered on a stand-in\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; fi ;;
+      --test) if [ -f "$S/NOTCALLED" ]; then echo "{\\"id\\":\\"$id\\",\\"ok\\":true,\\"called\\":false,\\"note\\":\\"nothing is missing\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; elif [ "$id" = "deploy/gitops" ]; then echo "{\\"id\\":\\"$id\\",\\"ok\\":false,\\"note\\":\\"the stand-in did not answer\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; else echo "{\\"id\\":\\"$id\\",\\"ok\\":true,\\"note\\":\\"answered on a stand-in\${SECRET_NAME:+ $SECRET_NAME}\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; fi ;;
       --off) case "$id" in code-host/git) echo "{\\"id\\":\\"$id\\",\\"off\\":false,\\"ok\\":false,\\"note\\":\\"$id is the default and stays on\\"}" ;; *) touch "$S/$(echo "$id" | tr / _)"; echo "{\\"id\\":\\"$id\\",\\"off\\":true,\\"ok\\":true,\\"note\\":\\"$id was removed\\"}" ;; esac ;;
       --on) rm -f "$S/$(echo "$id" | tr / _)"; echo "{\\"id\\":\\"$id\\",\\"off\\":false,\\"ok\\":true,\\"note\\":\\"$id is back\\"}" ;;
     esac ;;
@@ -83,7 +84,7 @@ async function call(method: string, path: string, token: string, body?: unknown)
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const row = (b: any, id: string) => b.rows.find((r: any) => r.id === id);
-const GROUP_TITLES = ["Where the code lives", "Where apps go", "Databases", "Where keys are kept", "Where you are told", "Model endpoints"];
+const GROUP_TITLES = ["Where the code lives", "Where apps go", "Databases", "Where keys are kept", "Where you are told", "Model endpoints", "When work starts by itself"];
 
 // K1
 const viewer = await call("GET", "/v1/connections", tokens.vic!);
@@ -91,7 +92,7 @@ const admin = await call("GET", "/v1/connections", tokens.ann!);
 const owner = await call("GET", "/v1/connections", "owner-token");
 say("K1 a viewer token is refused", viewer.status === 403, viewer);
 say("K1 an admin and the owner get the rows", admin.status === 200 && owner.status === 200 && admin.body.rows.length === 5 && owner.body.rows.length === 5, [admin.status, owner.status]);
-say("K1 the six groups come in the order and words of the page", JSON.stringify(admin.body.groups?.map((g: any) => g.title)) === JSON.stringify(GROUP_TITLES), admin.body.groups);
+say("K1 the seven groups come in the order and words of the page", JSON.stringify(admin.body.groups?.map((g: any) => g.title)) === JSON.stringify(GROUP_TITLES), admin.body.groups);
 const git = row(admin.body, "code-host/git"), gitops = row(admin.body, "deploy/gitops");
 say("K1 a row carries its words and mark, and never a secret name or value", git?.mark_words === "passed on a stand-in" && git.key_where === "the file ~/.loki/keys" && !admin.text.includes("SECRET_NAME") && typeof admin.body.read_at === "string", git);
 say("K1 before any test a row has no answer", gitops?.last_answered_at === null && gitops.last_answer === null, gitops);
@@ -105,6 +106,11 @@ const t2 = await call("POST", "/v1/connections/notices/webhook/test", tokens.ann
 say("K2 Test of a notice channel runs the notice test for that channel only", t2.status === 200 && t2.body.ok === true && calls().some((l) => l === "control notify test --channel webhook --json"), [t2, calls()]);
 const vt = await call("POST", "/v1/connections/deploy/gitops/test", tokens.vic!, {});
 say("K2 a viewer cannot Test", vt.status === 403, vt);
+
+writeFileSync(join(state, "NOTCALLED"), "");
+const quiet = await call("POST", "/v1/connections/code-host/git/test", tokens.ann!, {}), kept = row((await call("GET", "/v1/connections", tokens.ann!)).body, "code-host/git");
+rmSync(join(state, "NOTCALLED"));
+say("K2 a part that was only looked at, not called, is never stored or answered as one that passed", quiet.status === 200 && quiet.body.called === false && kept.last_answer === "not called" && kept.last_note === "nothing is missing", [quiet.body, kept]);
 
 // K3
 const before = row(admin.body, "deploy/gitops");
@@ -163,4 +169,26 @@ const n8 = calls().length;
 const shared = [await call("GET", "/v1/connections", tokens.ann!), await call("DELETE", "/v1/connections/deploy/gitops", tokens.ann!, {}), await call("POST", "/v1/notices/test", tokens.ann!, {})];
 say("K8 with two organisations an admin of one is refused and the binary is not run", shared.every((r) => r.status === 403 && /only its owner/.test(r.body.error)) && calls().length === n8, shared);
 say("K8 the owner still reads the rows", (await call("GET", "/v1/connections", "owner-token")).status === 200, "owner");
+// K9
+const KEY = "sk-test-0123456789abcdefghij";
+const k0 = await call("PUT", "/v1/connections/code-host/git/key", "owner-token", { value: "" });
+const k1 = await call("PUT", "/v1/connections/code-host/git/key", "owner-token", { value: "two\nlines" });
+const kv = await call("PUT", "/v1/connections/code-host/git/key", tokens.vic!, { value: KEY });
+const kn = await call("PUT", "/v1/connections/model/nothing/key", "owner-token", { value: KEY });
+say("K9 an empty or many-line key, a viewer, and a part that is not there are each refused, and nothing is kept", k0.status === 400 && k1.status === 400 && kv.status === 403 && kn.status === 404 && !existsSync(join(HOME, ".loki", "secrets")), [k0.status, k1.status, kv.status, kn.status]);
+const kp = await call("PUT", "/v1/connections/code-host/git/key", "owner-token", { value: KEY });
+say("K9 the key is kept and tested, and the answer holds neither the key nor the name of its setting", kp.status === 200 && kp.body.kept === true && kp.body.test?.ok === true && !kp.text.includes(KEY) && !kp.text.includes("SECRET_NAME") && /\[kept\]/.test(kp.body.test.note), kp);
+const kl = await call("GET", "/v1/connections", "owner-token");
+const audits = JSON.stringify(a.db.$client.query("select * from actions").all());
+say("K9 the list says a key is kept and never gives it back; no audit row holds it", row(kl.body, "code-host/git")?.key_kept === true && row(kl.body, "deploy/gitops")?.key_kept === false && !kl.text.includes(KEY) && !audits.includes(KEY) && /connection\.key/.test(audits), [row(kl.body, "code-host/git"), audits.length]);
+const kd = readFileSync(join(HOME, ".loki", "secrets", "connections", "code-host-git.key.json"), "utf8");
+say("K9 the key sits in the key store as one document of the Hub's own", kd.includes(KEY), kd.slice(0, 40));
+const all = await call("POST", "/v1/connections/test", "owner-token", {});
+say("K9 Test all runs every part that can be tested, one after another, and one that fails does not stop the others", all.status === 200 && JSON.stringify(all.body.results.map((r: any) => r.id).sort()) === JSON.stringify(["code-host/git", "deploy/gitops", "notices/slack", "notices/webhook"]) && all.body.results.find((r: any) => r.id === "deploy/gitops").ok === false && all.body.results.find((r: any) => r.id === "code-host/git").ok === true && !all.text.includes(KEY), all.body);
+const va = await call("POST", "/v1/connections/test", tokens.vic!, {});
+say("K9 a viewer cannot Test all", va.status === 403, va.status);
+const kf = await call("DELETE", "/v1/connections/code-host/git/key", "owner-token", {});
+const kl2 = await call("GET", "/v1/connections", "owner-token");
+say("K9 forgetting the key leaves none kept", kf.status === 200 && kf.body.kept === false && row(kl2.body, "code-host/git")?.key_kept === false && !existsSync(join(HOME, ".loki", "secrets", "connections", "code-host-git.key.json")), [kf.body, row(kl2.body, "code-host/git")]);
+
 console.log(`DONE ${existsSync(bin) ? "stub ran" : "no stub"}`);

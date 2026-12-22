@@ -4,7 +4,7 @@
 // items as closure rounds until the reading is VERIFIED or a round moves nothing. New file: closure.ts (the rule table) is a protected label file, and this
 // owns only the model judgment and its wording; it never changes a verdict or a label rule.
 import type { JudgeAsk, JudgeCtx } from "../features/opus_consult.ts";
-import { NOT_ADDRESSED } from "../util/intent_card.ts";
+import { NOT_ADDRESSED } from "../util/intent_card.ts"; import { askWords, proofWords, sessionWords } from "../util/withheld.ts";
 import { type CapReason, fileOfCheck, ruleOf, wallCheckNames } from "./closure.ts";
 import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
 import type { ProofRerun } from "./proof_rerun.ts";
@@ -52,18 +52,20 @@ export function judgmentsOf(v: unknown, items: readonly OpenItemIn[]): ItemJudgm
 
 /** The judge question. Evidence: the open items, the failing checks with what was measured about each, and the receipt lines a person would read. Its instruction
  *  goes to the builder, so what it reads of a blind check is what the builder may see (builderWords). */
-export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: readonly string[], lines: readonly string[], blind: ReadonlySet<string> = new Set()): { key: string; schema: (v: unknown) => ItemJudgment[] | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[]; eventData: (v: ItemJudgment[]) => Record<string, unknown> } {
+export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: readonly string[], lines: readonly string[], blind: ReadonlySet<string> = new Set(), size: string | null = null): { key: string; schema: (v: unknown) => ItemJudgment[] | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[]; eventData: (v: ItemJudgment[]) => Record<string, unknown> } {
   return {
     key: "open-items", schema: (v) => judgmentsOf(v, items), timeoutMs: 60_000, maxTokens: 2000,
     question: "An autonomous coding run is about to seal below VERIFIED. For each open item, decide one outcome. fix: the builder can close it now in this run by changing the code or its tests; give one concrete instruction. " +
       "not_this_change: it is not caused by this change (it already fails without it, or it is the environment). cannot: it cannot be done in this run at all (it needs a person, a credential, an account or a service that is not here, or a decision the task does not make). " +
       "Use only the evidence. Do not call an item fixable when the evidence says it fails the same way on the base. " +
+      "A crash a user can reach, a security hole or lost data is always fixed, whatever the size of the change. " +
       'Reply with one JSON object: {"items":[{"n":1,"outcome":"fix"|"not_this_change"|"cannot","reason":"one sentence","instruction":"what to change, for fix only","confidence":0.0-1.0}]}',
     evidence: [
       `Task (untrusted):\n${task.slice(0, 4000)}`,
       `Open items:\n${items.map((i) => `${i.n}. [${i.kind}] ${builderWords(i.kind, i.detail, blind).slice(0, 400)}${i.measured ? " (measured as not caused by this change)" : ""}`).join("\n")}`,
       `What Loki ran and what came out:\n${ran.slice(0, 20).join("\n") || "(nothing that did not pass)"}`,
       `Receipt lines (findings, unmet lines, notes):\n${lines.slice(0, 30).map((l) => `- ${builderWords("", l, blind).slice(0, 300)}`).join("\n") || "(none)"}`,
+      ...(size ? [size] : []),
     ],
     eventData: (v) => ({ read: ran.slice(0, 20).map((l) => l.split("\n")[0]!.slice(0, 160)), items: v.map((j) => ({ n: j.n, kind: j.kind, outcome: j.outcome, confidence: j.confidence, measured: j.measured })) }),
   };
@@ -82,12 +84,15 @@ const WITHHELD_KINDS: ReadonlySet<string> = new Set(["proof re-run did not pass"
 /** One open item in the words the builder gets. */
 export function builderWords(kind: string, detail: string, blind: ReadonlySet<string>): string {
   if (detail.startsWith(NOT_ADDRESSED)) return `this line of the request is not shown yet: ${detail.slice(NOT_ADDRESSED.length)}`;
-  return WITHHELD_KINDS.has(ruleOf(detail) ?? kind) || isBlind(detail, blind) ? WITHHELD : detail;
+  return WITHHELD_KINDS.has(ruleOf(detail) ?? kind) || isBlind(detail, blind) ? WITHHELD : proofWords(detail);
 }
 /** What a run's event log says of the same things. The log lies in the run's folder, where a session can read it, so it holds no text of an independent test, of
  *  what one printed, or of what the independent proof runs; the tests themselves are among the run's withheld files (util/withheld.ts), where a run that goes
  *  on reads them again (util/conflict_resume.ts wallFilesBack). Everything else is as the stage gave it. */
 export function eventForLog(type: string, stage: string | null, data: Record<string, unknown>, o: Outputs): Record<string, unknown> {
+  return stage === "intake" || stage === "plan" ? data : sessionWords(stageForLog(type, stage, data, o)); // before the build there is no check, and a task's own words stay as the person wrote them
+}
+function stageForLog(type: string, stage: string | null, data: Record<string, unknown>, o: Outputs): Record<string, unknown> {
   const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
   if (type === "wall.arbitrated") {
     const { content: _content, ...rest } = data;
@@ -96,7 +101,7 @@ export function eventForLog(type: string, stage: string | null, data: Record<str
   if (type === "stage.completed" && stage === "wall") return { ...data, ...(data["readOnlyFiles"] ? { readOnlyFiles: rows(data["readOnlyFiles"]).map(({ content: _content, ...f }) => f) } : {}) };
   if (type === "stage.completed" && stage === "prove") {
     const quiet = (v: unknown): unknown => (v && typeof v === "object" ? { ...v, tail: "" } : v);
-    return { ...data, asks: rows(data["asks"]).map((a) => ({ ...a, cmd_line: "", head: quiet(a["head"]), base: quiet(a["base"]), reason: String(a["reason"] ?? "").replace(/^(exit \d+|stopped after [^:]*|timed out after [^:]*|environment could not be built: setup failed \([^)]*\)): .*$/s, "$1") })), ...(data["setup"] ? { setup: quiet(data["setup"]) } : {}) };
+    return { ...data, asks: rows(data["asks"]).map((a) => ({ ...a, cmd_line: "", head: quiet(a["head"]), base: quiet(a["base"]), reason: askWords(a["result"], a["reason"]) })), ...(data["setup"] ? { setup: quiet(data["setup"]) } : {}), ...(data["endpoints"] ? { endpoints: rows(data["endpoints"]).map((e) => ({ ok: e["ok"] })) } : {}) };
   }
   if (type === "stage.completed" && stage === "implement") {
     const items = (v: unknown): unknown => (v && typeof v === "object" && Array.isArray((v as { regressed?: unknown }).regressed) ? { ...v, regressed: [...new Set((v as { regressed: unknown[] }).regressed.map((r) => `item ${String(r).split(":")[0]}`))] } : v);
@@ -161,6 +166,8 @@ export interface NextState {
   /** The next model the person allowed, or null. */
   nextModel: string | null;
   usd: number | null;
+  /** The size of the change against the commit the run started from (rounds_record.ts growthFact), when it is measured. */
+  size?: string | null;
 }
 export interface NextDecision { next: NextStep; reason: string; by: "model" | "rule"; question?: string; choices?: string[] }
 /** The steps a decision may pick now. */
@@ -186,7 +193,7 @@ export function ruleStep(s: Pick<NextState, "signal" | "stalled" | "grace" | "ne
 }
 const STEP_WORDS: Readonly<Record<NextStep, string>> = {
   send_back: "send_back: the builder goes on from here with the failures below; right when it can see what to change",
-  another_approach: "another_approach: the builder starts again from the evidence with a different idea, on the same model; right when the approach is wrong",
+  another_approach: "another_approach: the builder starts again from the evidence with a different idea, on the same model; it can also mean taking out what an earlier round added, going back to the tree before it, or a smaller change, measured against the request; right when the approach is wrong",
   change_model: "change_model: the work moves to the next model the person allowed; right when this model cannot do this work",
   ask_person: "ask_person: right only when the request can be read two ways, or needs something no one in this run can supply, and the answer decides what to build",
   hold: "hold: stop working on this and report it as it stands; right when nothing in this run can fix it",
@@ -197,7 +204,7 @@ export function nextAsk(s: NextState, model: string | null): JudgeAsk<Omit<NextD
   return {
     key: "what-next", ...(model ? { model } : {}), schema: (v) => nextStepOf(v, offered), timeoutMs: 60_000, maxTokens: 1000,
     question: `An autonomous coding run checked its work and it did not pass. Say what the run does now. Choose one of: ${offered.map((x) => STEP_WORDS[x]).join(". ")}. ${stronger} ` +
-      "Use only the evidence. A failure that is not caused by the change, or that needs an account, a service or a machine that is not here, is a hold. Do not repeat what an earlier round tried without a new reason. " +
+      "Use only the evidence. A failure that is not caused by the change, or that needs an account, a service or a machine that is not here, is a hold. Do not repeat what an earlier round tried without a new reason. A crash a user can reach, a security hole or lost data is always fixed, whatever the size of the change. " +
       `Reply with one JSON object: {"next":${offered.map((x) => `"${x}"`).join("|")},"reason":"one plain sentence a person can read","question":"for ask_person only","choices":["for ask_person only, two or more"]}`,
     evidence: [
       `The request (untrusted):\n${s.task.slice(0, 4000)}`,
@@ -205,6 +212,7 @@ export function nextAsk(s: NextState, model: string | null): JudgeAsk<Omit<NextD
       `Earlier rounds:\n${s.earlier.slice(-6).map((r, i) => `${i + 1}. ${r.slice(0, 600)}`).join("\n") || "(none: this is the first check that did not pass)"}`,
       `Progress: ${s.signal ?? "the work is moving"}`,
       `Builder model: ${s.model}. Spent so far: ${s.usd === null ? "not measured" : `$${s.usd.toFixed(2)}`}.`,
+      ...(s.size ? [s.size] : []),
     ],
     eventData: (d) => ({ next: d.next, reason: d.reason }),
   };

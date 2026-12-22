@@ -34,7 +34,7 @@
 #   strip row reads the Wall's default reason) (B-P4).
 #   Hub fix release, Needs you cards (leg written, not run; the founder deferred suites to the final pass): NeedsYou.tsx stops drawing need.steps (C1);
 #   NeedsYou.tsx draws the Odd.record chip through the label chip, so the label changes (C2); NeedsYou.tsx drops need.app (C3); Shell.tsx draws the Start
-#   pill when canStart is false (C4); lib/data.ts useAct no longer calls pulse() (C5); styles.css puts the phone badge back at right:calc(50% - 22px) (C6).
+#   pill when canStart is false (C4); lib/data.ts useAct no longer calls pulse() (C5); styles/parts.css puts the phone badge back over the icon (C6).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -57,6 +57,70 @@ case "$res" in *PASS*) ;; *) bad "driver printed no legs: $(head -3 <<< "$res" |
 
 if grep -rqiE "sample data|loki-factory-v7" "$CP/ui/src" "$T/dist" 2>/dev/null; then bad "sample data text found in the UI source or build"; else ok "no sample data text in the UI"; fi
 if grep -rqE "fonts.googleapis|cdn\." "$T/dist" 2>/dev/null; then bad "the build loads a remote font or script"; else ok "the build loads nothing remote"; fi
+
+# ---- The look of the Hub (ui-rule.md rule 8): the style guard and the word guard. Static: they read the source, so no browser and no server. ----
+# Every ceiling is what holds today; lane Z lowers it as pages move to the parts, and never raises it. The font sizes computed on a page (at most six) and the visible
+# text of a rendered page need a browser: they are legs of fixtures/control-ui.ts (lane T), not of this file.
+# Planted defects (each reverted): a hex colour or `border-radius:12px` in styles/parts.css (style guard); `box-shadow:0 4px 8px var(--fg)` in styles/old.css; a `style={{ color: "red" }}`
+# added to a component (inline ceiling); the words "Roll back" added to a button (word guard); styles.css put back (the one stylesheet is gone).
+mkdir -p "$T/guard"
+cat > "$T/guard/guard.ts" <<'GUARD'
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+const src = process.argv[2]!;
+const walk = (d: string): string[] => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
+const files = walk(src), code = files.filter((f) => /\.tsx?$/.test(f)), sheets = files.filter((f) => f.endsWith(".css"));
+const rel = (f: string): string => f.slice(src.length + 1);
+const strip = (t: string): string => t.replace(/\/\*[\s\S]*?\*\//g, "");
+const out: string[] = [];
+const check = (name: string, got: number, ceil: number, what: string): void => { out.push(`${got <= ceil ? "PASS" : "FAIL"} ${name}: ${got} of at most ${ceil}${got <= ceil ? "" : " " + what}`); };
+// 1. the stylesheet of the old look is gone; the tokens are the one place a colour, a corner, a shadow and a font size are written
+out.push(`${existsSync(join(src, "styles.css")) ? "FAIL" : "PASS"} style guard: styles.css is gone (tokens.css, parts.css and old.css hold the style)`);
+const loose = sheets.filter((f) => !f.endsWith("tokens.css")).map((f) => [rel(f), strip(readFileSync(f, "utf8"))] as const);
+const hits = (re: RegExp): string[] => loose.flatMap(([n, t]) => [...t.matchAll(re)].map((m) => `${n}: ${m[0].slice(0, 50)}`));
+const show = (l: string[]): string => l.slice(0, 3).join(" | ");
+const hex = hits(/#[0-9a-fA-F]{3,8}\b/g).concat(hits(/rgba?\(/g));
+check("style guard: hex or rgb colours outside tokens.css", hex.length, 0, show(hex));
+const corner = hits(/border(?:-[a-z]+)*-radius\s*:[^;}]*[0-9.]+px/g).concat(hits(/999px/g));
+check("style guard: corners in px, or 999px, outside tokens.css", corner.length, 0, show(corner));
+const shadow = hits(/box-shadow\s*:\s*(?!none\b|var\(--shadow\)|inset\b)[^;}]+/g);
+check("style guard: shadows other than none, var(--shadow) or an inset ring, outside tokens.css", shadow.length, 0, show(shadow));
+const fonts = hits(/font-size\s*:\s*[0-9.]+px/g).concat(hits(/(?<![-\w])font\s*:[^;}]*?[0-9.]+px/g));
+check("style guard: font sizes in px outside tokens.css", fonts.length, 0, show(fonts));
+const gradient = hits(/(?<!mask-image:)(?:linear|repeating-linear|repeating-radial|conic)-gradient\(/g);
+check("style guard: gradients outside the mask of a fade", gradient.length, 0, show(gradient));
+// 2. no inline style in a component, other than a custom property that carries a number (a bar's width)
+let inline = 0;
+for (const f of code) for (const m of readFileSync(f, "utf8").matchAll(/style=\{\{\s*(\S{1,3})/g)) if (!/^["'`]?--/.test(m[1]!)) inline++;
+check("style guard: inline style={{ in a component", inline, 178, "(a page's own style; lane Z takes it to 0)");
+// 3. the size of the style: what it is today cannot grow back (the end state of 6.4 is tokens.css plus parts.css at 520 lines and 40,000 bytes)
+const sz = (re: RegExp): { lines: number; bytes: number } => sheets.filter((f) => re.test(f)).reduce((a, f) => { const t = readFileSync(f, "utf8"); return { lines: a.lines + t.split("\n").length - 1, bytes: a.bytes + Buffer.byteLength(t) }; }, { lines: 0, bytes: 0 });
+const old = sz(/old\.css$/), tp = sz(/(tokens|parts)\.css$/);
+check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own)", sheets.length, 4, sheets.map(rel).join(" "));
+check("style guard: lines of old.css (it only shrinks)", old.lines, 527, "");
+check("style guard: bytes of old.css", old.bytes, 42420, "");
+check("style guard: lines of tokens.css and parts.css (the end state is 520)", tp.lines, 520, "");
+check("style guard: bytes of tokens.css and parts.css (the end state is 40,000)", tp.bytes, 40000, "");
+const oldCss = readFileSync(join(src, "styles", "old.css"), "utf8");
+const classes = new Set([...strip(oldCss).replace(/\{[^}]*\}/g, "{}").matchAll(/\.([A-Za-z_][\w-]*)/g)].map((m) => m[1]));
+check("style guard: class names in old.css (the end state is at most 140 in all)", classes.size, 226, "");
+// 4. the word guard: the plain words of 5.4, counted on the lines of the source that are not comments; Record and the log (TraceTimeline, and its part in Run) keep the engine's words, and the parts page is in no build
+const lines = code.filter((f) => !/(Record|TraceTimeline|Run)\.tsx$/.test(f) && !rel(f).startsWith("dev/")).flatMap((f) => readFileSync(f, "utf8").split("\n")).filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l));
+const count = (w: string): number => lines.filter((l) => l.toLowerCase().includes(w.toLowerCase())).length;
+const banned: Record<string, number> = {"Hand in work": 4, "New work": 3, "Start work": 6, "Roll back": 4, "Take it back": 3, "Take back live": 0, "stand-in": 12, "heartbeat": 4, "last heard from": 1, "runner identity": 2, "dirty tracked tree": 0, "service:hub-token": 0, "Waiting on people": 1, "preflight": 8};
+const total = Object.keys(banned).reduce((a, w) => a + count(w), 0);
+for (const [w, c] of Object.entries(banned)) check(`word guard: "${w}" on a line of visible source`, count(w), c, "(say what 5.4 says; lane Z takes it to 0)");
+check("word guard: LOKI_ names on a line of a page (the variable name belongs in a set-up panel)", count("LOKI_"), 15, "");
+check("word guard: the word terminal on a line of a page", count("terminal"), 19, "");
+out.push(`INFO banned phrases on a line today: ${total}`);
+console.log(out.join("\n"));
+GUARD
+
+res="$(bun "$T/guard/guard.ts" "$CP/ui/src" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; INFO*) echo "$l" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "the style guard printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
 # ---- Control Plane tenancy (lane A4; on by default since #991): driver tests/min/fixtures/control-tenancy.ts, in-process, nothing bound or spawned ----
 echo "TEST: control plane tenancy (organisations, roles, scoped tokens)"
@@ -367,12 +431,21 @@ PY
         LOKI_CONTROL_TOKEN="$QTOK" B2_WORKER_LEASE_SEC=10 bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$1" "$KD/$r" "$KD/ran-$r.txt" "$KD/stop" >>"$KD/w-$r.log" 2>&1 & kpids+=("$!"); done; }
     kwork "$KU"
     i=0; while [ $i -lt 300 ] && [ "$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")" -lt 12 ]; do sleep 0.05; i=$((i + 1)); done
+    for p in "${kpids[@]: -3}"; do kill -9 "$p" 2>/dev/null; wait "$p" 2>/dev/null; done # the workers first, then one more takes an item and dies with the server, so something is always held at the kill
+    curl -s -o /dev/null -X POST -H "authorization: Bearer $QTOK" -H 'content-type: application/json' --data '{"owner":"killed","lease_seconds":10}' "$KU/v1/queue/lease"
     for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; done; for p in "${kpids[@]}"; do wait "$p" 2>/dev/null; done; kpids=()
     at_kill="$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")"
-    kserve s2; KU2="$(kurl s2)"; kwork "$KU2"
+    held="$(kq "select count(*) from queue_items where state = 'leased'")"
+    kserve s2; KU2="$(kurl s2)"
+    # a server that starts gives every held lease 5 more minutes, for a worker that is still alive (13.4.0); then those 5 minutes are over, and nobody came
+    stood="$(python3 -I -c 'import sqlite3, sys, datetime as d
+c = sqlite3.connect(sys.argv[1], timeout=10); t = lambda s: (d.datetime.now(d.timezone.utc) + d.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+print(c.execute("select count(*) from queue_items where state = ? and lease_expires_at > ?", ("leased", t(240))).fetchone()[0]); c.execute("update queue_items set lease_expires_at = ? where state = ?", (t(-1), "leased")); c.commit()' "$KD/control.db")"
+    { [ "$held" -ge 1 ] && [ "$stood" = "$held" ]; } && ok "a Hub that starts again gives each lease held at the kill ($held) 5 more minutes" || bad "restart: $held leases held at the kill, $stood given more time"
+    kwork "$KU2"
     i=0; while [ $i -lt 600 ] && [ "$(kq "select state from campaigns where name = 'run'")" != done ]; do sleep 0.1; i=$((i + 1)); done
     : > "$KD/stop"; sleep 0.3
-    rv="$(python3 -I - "$KD/control.db" "$KD" <<'PY'
+    rv="$(python3 -I - "$KD/control.db" "$KD" "$held" <<'PY'
 import glob, sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 st = c.execute("select state from campaigns where name = 'run'").fetchone()[0]
@@ -380,7 +453,7 @@ states = dict(c.execute("select ci.state, count(*) from campaign_items ci join c
 ran = [l for f in glob.glob(sys.argv[2] + "/ran-w*.txt") for l in open(f).read().split()]
 twice = sorted(set(r for r in ran if ran.count(r) > 1))
 expired = c.execute("select count(*) from actions where kind = 'queue.expire'").fetchone()[0]
-ok = st == "done" and states.get("done") == 60 and len(set(ran)) == 60 and len(twice) <= 4
+ok = st == "done" and states.get("done") == 60 and len(set(ran)) == 60 and len(twice) <= 4 and 1 <= expired <= int(sys.argv[3]) # a worker that comes back may go on with the lease it held; the one that never does loses it
 print(("OK " if ok else "BAD ") + "state=%s items=%s distinct_ran=%d ran_twice=%d (%s) expired_leases=%d" % (st, states, len(set(ran)), len(twice), " ".join(twice), expired))
 PY
 )"
@@ -492,6 +565,20 @@ if [ ! -f "$ROOT/tests/min/fixtures/control-connections.ts" ]; then echo "SKIP: 
     case "$res" in *PASS*) ;; *) bad "connections driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 fi
 
+# Release 13.12.0: one line per new fixture, each against a throwaway home (changes to look at and open your app, recurring jobs in the Hub, the engine under them, answer once),
+# then the Hub parts for looking after an app, an update of a pull request, what a run costs and who steps in (control-after.ts).
+for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after"; do
+    tag="${spec%%:*}"; fx="${spec#*:}"
+    echo "TEST: Hub $tag fixture ($fx.ts)"
+    if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
+    mkdir -p "$T/$tag/home"
+    res="$(env HOME="$T/$tag/home" bun "$ROOT/tests/min/fixtures/$fx.ts" "$ROOT" "$T/$tag" 2>&1)"
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; esac
+    done <<< "$res"
+    case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+done
+
 # Hub fix release, the cards of Needs you and the frame: a card draws the steps the server sent as a numbered list above its buttons, the seen action like any
 # other, the app's name and folder, a second chip for an edited or unsigned record beside the unchanged label; the frame draws no Start pill when the viewer may
 # not start; every act calls pulse() so the badge, the title and the list are read again at once; the phone badge sits at the icon's top right corner. Plants C1 to C6 are listed in the header.
@@ -506,18 +593,63 @@ const steps = view([need({ steps: ["Open a terminal.", "Run claude auth login."]
 const app = view([need({ app: { name: "todo-app", folder: "/apps/todo-app" }, actions: [act("open", "Open its page", "LINK", "#work/w1")] })]);
 const rec = view([need({ lines: null, odd: { kind: "edited", say: "x", record: "edited" } })]);
 const none = (can: boolean) => renderToStaticMarkup(h(Shell, { menu: "needs", title: "Needs you", open: false, onStart() {}, onToggleTheme() {}, theme: null, canStart: can }, null));
-const css = await Bun.file(ui + "/src/styles.css").text(), data = await Bun.file(ui + "/src/lib/data.ts").text();
+const css = await Bun.file(ui + "/src/styles/parts.css").text(), data = await Bun.file(ui + "/src/lib/data.ts").text();
 console.log([
   /<ol class="steps"><li>Open a terminal.<\/li><li>Run claude auth login.<\/li><\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),
   />todo-app<\/strong>[\s\S]*\/apps\/todo-app[\s\S]*Open its page/.test(app),
-  /Edited record/.test(rec) && /ON HOLD/.test(rec),
+  />NEEDS A LOOK<\/span><span[^>]*>Edited record<\/span>/.test(rec),
   /aria-label="Start"/.test(none(true)) && !/aria-label="Start"/.test(none(false)),
   /setSaid\(\{ t: await f\(\), bad: false \}\);\s*pulse\(\);/.test(data),
-  /\.nav a \.n\{[^}]*left:calc\(50% \+ 6px\)/.test(css) && !/right:calc\(50% - 22px\)/.test(css),
+  /\.lk-phone \.lk-count\{[^}]*left:50%;margin-left:14px/.test(css),
 ].join(","));
 ' 2>&1 | tail -1)"
 [ "$NYC" = "true,true,true,true,true,true" ] \
     && ok "Hub cards: steps as a numbered list above the buttons with the seen action, the app's name and folder, the record chip beside the unchanged label, no Start pill without leave to start, pulse after every act, the phone badge off the icon" \
     || bad "Hub cards gave: $NYC"
+
+# Hub, the Rounds fold's story: the seal event's stored sentences are drawn as stored (the rounds line instead of the page's own count, each round on expand, the
+# findings that hold the change with a link to the pull request's changed files, the asked reader's sentence, the odd input beside Spent); a seal with no story
+# draws nothing new; one from an older Loki keeps the page's own sentence. Plant S1: Rounds.tsx draws no a.say (the reader sentence), the leg must fail.
+RSY="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT, ui = R + "/packages/control-plane/ui", { renderToStaticMarkup } = await import(ui + "/node_modules/react-dom/server.js"), { createElement: h } = await import(ui + "/node_modules/react/index.js");
+const { Rounds } = await import(ui + "/src/components/Rounds.tsx"), { storyOf, roundsOf } = await import(ui + "/src/lib/detail.ts");
+const seal = (story: unknown) => [{ seq: 1, ts: "2026-12-22T10:00:00Z", type: "stage.completed", stage: "seal", data: story === undefined ? {} : { story } }];
+const full = { rounds: { line: "After review and to close open items, work went back to the builder 2 times (1 after review, 1 to close open items): 3 findings raised, 2 closed, 1 declined.", rounds: [{ loop: "review", n: 1, raised: 2, closed: 1, declined: 1, again: ["a.ts"], size: { files: 3, added: 10, removed: 2 }, kept: true }, { loop: "closure", n: 1, raised: 1, closed: null, declined: 0, again: [], size: null, kept: false }] },
+  findings: [{ n: 1, text: "The total ignores tax.", says: "src/cart.ts:12, no line quoted", path: "src/cart.ts", line: 12 }, { n: 2, text: "A case is missing.", says: "names no place", path: null, line: null }],
+  asked: { read: true, say: "A reader holds 1 thing: asked average, and nothing in the change does it.", held: [{ kind: "MISSING", n: 1, asked: "average", changed: null, words: "nothing does average", why_not: null }], said: [], unsure: ["could not tell about line 2"] },
+  odd_input: { text: "1 call reported 709,665 input tokens for 4,120 characters sent" } };
+const run = { model: "m", adapter: null, pr_url: "https://github.com/o/r/pull/7" };
+const draw = (ev: unknown[]) => renderToStaticMarkup(h(Rounds, { rounds: roundsOf([]), built: run, running: false, cut: false, story: storyOf(ev as never) }));
+const fixed = roundsOf([{ seq: 1, ts: "2026-12-22T09:00:00Z", type: "stage.started", stage: "implement", data: {} }, { seq: 2, ts: "2026-12-22T09:10:00Z", type: "stage.started", stage: "fix", data: {} }] as never), both = renderToStaticMarkup(h(Rounds, { rounds: fixed, built: run, running: false, cut: false, story: storyOf(seal(full) as never) })); // the page counts repairs of a failed check, the engine its own rounds: both are said
+const a = draw(seal(full)), none = draw(seal(undefined)), older = draw([]);
+const nored = draw(seal({ asked: { read: false, why: "the change was read in parts", say: "x" } }));
+console.log([
+  storyOf(seal(undefined) as never) === null && storyOf(seal({ rounds: 5, findings: "x", asked: [] }) as never) === null,
+  a.includes("work went back to the builder 2 times (1 after review") && !a.includes("It was built in one round") && !a.includes("The list below") && both.includes("work went back to the builder 2 times (1 after review") && both.includes("The list below shows the one time it went back to repair a failed check"),
+  /Each round[\s\S]*After review[\s\S]*closed not measured[\s\S]*Undone/.test(a),
+  /Findings that hold this change[\s\S]*The total ignores tax\.[\s\S]*href="https:\/\/github\.com\/o\/r\/pull\/7\/files"[\s\S]*src\/cart\.ts:12[\s\S]*names no place/.test(a),
+  /Is this what was asked[\s\S]*A reader holds 1 thing/.test(a) && a.includes("could not tell about line 2"),
+  /Odd input[\s\S]*709,665 input tokens/.test(a),
+  /The reader did not read this change: the change was read in parts\./.test(nored),
+  !/Findings that hold|Is this what was asked|Each round|Odd input/.test(none) && none === older,
+].join(","));
+' 2>&1 | tail -1)"
+[ "$RSY" = "true,true,true,true,true,true,true,true" ] \
+    && ok "Hub Rounds fold: the stored rounds line, each round on expand, findings with their place and a changed-files link, the asked reader's sentence, the odd input beside Spent; no story draws nothing new" \
+    || bad "Hub Rounds story gave: $RSY"
+
+# Hub look, lane B0 (plan 6.4 and 6.6, run on the files of the base lane; the whole-tree guard takes over when lane Z deletes old.css): no colour, font size, corner or
+# shadow (an inset edge is a border, not a shadow) is written outside styles/tokens.css, the two files stay inside their ceilings, and the shared parts hold no inline style but a custom property that carries a number.
+ST="$CP/ui/src/styles"; PC="$CP/ui/src/components"
+if [ -f "$ST/tokens.css" ] && [ -f "$ST/parts.css" ]; then
+    n="$(cat "$ST/tokens.css" "$ST/parts.css" | wc -l | tr -d ' ')"; b="$(cat "$ST/tokens.css" "$ST/parts.css" | wc -c | tr -d ' ')"
+    [ "$n" -le 520 ] && [ "$b" -le 40000 ] && ok "styles: tokens.css and parts.css hold $n lines and $b bytes, inside 520 and 40000" || bad "styles: tokens.css and parts.css hold $n lines and $b bytes, over 520 or 40000"
+    out="$(grep -nE '#[0-9A-Fa-f]{3,8}([^0-9A-Za-z_]|$)|font-size:[^;}]*[0-9.]+px|font:[^;}]*[0-9.]+px|border-radius:[^;}]*[0-9.]+px|box-shadow:[^;}]*[0-9.]+px|999px' "$ST/parts.css" | grep -v 'box-shadow:inset' | head -3)"
+    [ -z "$out" ] && ok "styles: parts.css writes no colour, font size, corner or shadow of its own" || bad "styles: parts.css writes a value that belongs to tokens.css: $out"
+    out="$(grep -nE 'style=\{\{' "$PC/Controls.tsx" "$PC/Table.tsx" "$PC/Status.tsx" "$PC/Run.tsx" "$PC/Chart.tsx" "$PC/Icon.tsx" | head -3)"
+    [ -z "$out" ] && ok "styles: the shared parts hold no inline style (a custom property goes through vars)" || bad "styles: a shared part holds an inline style: $out"
+else
+    bad "styles: tokens.css or parts.css is missing"
+fi
 
 finish

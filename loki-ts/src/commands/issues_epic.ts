@@ -7,6 +7,7 @@
 //   4. renderEpicTree prints the epic as a tree of slice, outcome, PR and cost.
 import type { GhIssue } from "./issues_run.ts";
 import { exitCodeOf, labelCol, labelWords, partialCostText } from "../engine10/output.ts";
+import { label, notCounted, type ProofBlock, type Verified } from "../util/label_gate.ts";
 import { sliceHeadLine } from "../util/run_outputs.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { defaultBudgetsOn, hangSilenceS, noProgressRounds, type SessionRunner } from "../engine10/types.ts";
@@ -36,6 +37,7 @@ export interface SliceResult {
   reason?: string; // the slice run's own Reason line (a SPEC_CONFLICT's question), when it printed one
   partial?: { usd: number; measured: number; total: number } | null; // usd is null but some sessions priced: the known dollars (splitCost adds them, the slice still counts unmeasured)
   budget?: boolean; // the slice hit its budget (exit 3, or an Outcome: BUDGET_STOP line when LOKI_DURABLE_STATE maps every failure to 20)
+  proof?: ProofBlock | null; // the last rule's record in the slice run's receipt (util/label_gate.ts); a VERIFIED slice without one is not counted
   runId?: string; // ONE-PR (issues_combine.ts): the slice run's id (its receipt is kept under <receipts dir>/receipts/<id>), its worktree and task text
   worktree?: string;
   task?: string;
@@ -366,20 +368,21 @@ export function splitCostText(c: ReturnType<typeof splitCost>): string {
  *  stays FAILED; else VERIFIED (0). Exit codes go through exitCodeOf, so LOKI_DURABLE_STATE applies as on any run. One PR line per slice PR, one
  *  Cost line (splitCost). Printed in the engine's summary wording, so `loki backlog` parses it like any run: it counts a NOT PROVEN with a PR as done
  *  and adds the cost to its day ledger. */
-export function epicOutcome(rows: readonly SliceResult[], planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env, combined?: CombinedSummary): { outcome: "VERIFIED" | "NOT_PROVEN" | "FAILED" | "BUDGET_STOP"; rc: number; lines: string } {
+export function epicOutcome(rows: readonly SliceResult[], planUsd: readonly (number | null)[] = [], env: NodeJS.ProcessEnv = process.env, combined?: CombinedSummary): { outcome: Verified | "NOT_PROVEN" | "FAILED" | "BUDGET_STOP"; rc: number; lines: string } {
   const isBudget = (r: SliceResult): boolean => r.budget === true || /^BUDGET_STOP/.test(r.outcome), isConflict = (r: SliceResult): boolean => /^SPEC_CONFLICT\b/.test(r.outcome);
   const prs = rows.filter((r) => r.pr).length, failed = rows.find((r) => !isBudget(r) && !isConflict(r) && !/^(VERIFIED|NOT_PROVEN|SKIPPED)/.test(r.outcome)), budget = rows.find(isBudget), stopped = rows.find(isConflict);
   // FireLater#24: a slice that stopped on its own SPEC_CONFLICT is waiting for an answer, not a crash; with a PR already open the split is NOT PROVEN. No PR at all keeps FAILED.
   const v0 = failed ? "FAILED" : budget ? "BUDGET_STOP" : stopped ? (prs > 0 ? "NOT_PROVEN" : "FAILED") : rows.some((r) => /^NOT_PROVEN/.test(r.outcome)) ? "NOT_PROVEN" : "VERIFIED";
   // ONE-PR: the combined tree can only lower the verdict (a sealed Wall red on the combined tree, or no combined receipt)
-  const lowered = v0 === "VERIFIED" && !!combined?.pr && combined.verdict !== "VERIFIED", outcome = lowered ? "NOT_PROVEN" : v0;
+  const lowered = v0 === "VERIFIED" && !!combined?.pr && combined.verdict !== "VERIFIED", ran = rows.filter((r) => /^VERIFIED/.test(r.outcome)), outcome = label(lowered ? "NOT_PROVEN" : v0, { children: ran.map((r) => r.proof ?? null) });
+  const off = v0 === "VERIFIED" && !lowered && outcome !== "VERIFIED" ? ran.find((r) => notCounted({ verdict: "VERIFIED", proof: r.proof }) !== null) : undefined; // FALSE-VERIFIED: the slice said VERIFIED and its receipt holds no check that stands
   const why = failed ?? budget ?? stopped ?? rows.find((r) => /^NOT_PROVEN/.test(r.outcome));
   // FireLater#21: a FAILED or budget-stopped split still says what it delivered, and where the stopped slice's change is, so 3 open PRs never read as nothing done.
   const kept = why && !why.pr && why.branch ? `; ${why.id}'s change is on branch ${why.branch}` : "", got = (outcome === "FAILED" || outcome === "BUDGET_STOP" || (outcome === "NOT_PROVEN" && why === stopped)) && prs > 0 ? ` (${prs} of ${rows.length} slices opened a PR${kept})` : "";
   const answer = outcome === "NOT_PROVEN" && why === stopped && why?.reason ? ` (needs an answer: ${oneLine(why.reason.replace(/^spec conflict:\s*/i, "")).slice(0, 160)})` : "";
   // ONE-PR: one PR line per distinct PR (the combined one first), so a combined split prints one PR line for the issue, plus one per fallback slice
   const urls = [...new Set([...(combined?.pr ? [combined.pr] : []), ...rows.filter((r) => r.pr).map((r) => r.pr!)])];
-  const reason = why && outcome !== "VERIFIED" ? `slice ${why.id}: ${labelWords(oneLine(why.outcome))}${answer}${got}` : lowered ? oneLine(combined!.notProven[0] ?? `combined: verdict ${combined!.verdict}`) : null;
+  const reason = why && outcome !== "VERIFIED" ? `slice ${why.id}: ${labelWords(oneLine(why.outcome))}${answer}${got}` : lowered ? oneLine(combined!.notProven[0] ?? `combined: verdict ${combined!.verdict}`) : off ? `slice ${off.id}: not counted: ${oneLine(notCounted({ verdict: "VERIFIED", proof: off.proof }) ?? "")}` : outcome !== v0 ? "no slice is VERIFIED" : null;
   const lines = [`${labelCol("Outcome")}${labelWords(outcome)}`, ...(reason ? [`${labelCol("Reason")}${reason}`] : []),
     ...prLines(urls, 8 - 2 - (reason ? 1 : 0) - (combined ? 1 : 0)), ...(combined ? [`${labelCol("Combined")}${combinedText(combined)}`] : []), `${labelCol("Cost")}${splitCostText(splitCost(rows, planUsd))}`];
   return { outcome, rc: exitCodeOf(outcome, env), lines: `${lines.join("\n")}\n` };

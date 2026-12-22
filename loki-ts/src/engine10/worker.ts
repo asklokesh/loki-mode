@@ -9,12 +9,14 @@ import { capMeter, type BudgetCrossing } from "../e10ext/budget_cap.ts";
 import { resizeCap } from "../util/run_cap.ts"; import { loadProjectApi } from "../project_model/resolve.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 import { FLOW, runMachine } from "./machine.ts";
 import { withFailover, type FailoverRecord } from "../runner/provider_failover.ts";
-import { MODEL_POLICY_ENV } from "../runner/router/policy.ts";
+import { standInHost } from "../runner/providers.ts";
+import { MODEL_POLICY_ENV, policyInForce, standInFor } from "../runner/router/policy.ts";
+import { saidYesFor } from "../util/company_endpoints.ts";
 import { cancelSessions, createSessionRunner, resolveModel, type EmitFn } from "./session.ts";
 import { RealTestMapProvider } from "./testmap.ts";
 import { budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, type EventType, type RunContext, type StageName } from "./types.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { closeOtherRuns } from "../util/withheld.ts";
+import { closeRecords } from "../util/withheld.ts";
 import { watchParent } from "../util/run_control.ts";
 import { cancelProve } from "./stages/prove.ts"; import { cancelReviews } from "./stages/xreview.ts";
 export type WorkerEmit = (type: EventType, stage: StageName | null, data: Record<string, unknown>) => void;
@@ -74,6 +76,16 @@ export async function main(args: string[]): Promise<number> {
       provider, base,
       makeRunner: (p) => createSessionRunner({ provider: p, model: resolveModel(p), emit: emit as EmitFn, lokiRoot, remaining }),
       onFailover: (rec) => { failovers.push(rec); emit("provider.failover", rec.stage as StageName, { ...rec }); },
+      // Only a build list the person wrote in the policy file names who steps in; Loki's own list keeps the provider order.
+      standIn: (stage, named) => {
+        const policy = policyInForce(provider, model);
+        if (policy.source !== "file" || (stage !== "implement" && stage !== "fix")) return null;
+        const from = named ?? model;
+        return { role: "build", from, to: standInFor(policy, "build", from) };
+      },
+      makeModelRunner: (m) => createSessionRunner({ provider, model: m, emit: emit as EmitFn, lokiRoot, remaining }),
+      endpointOf: (m) => standInHost(provider, m),
+      saidYes: (host) => saidYesFor(host),
     });
     const externalPatch = process.env.LOKI_E10_SEAL_EXISTING_PATCH || undefined; // CW-12 B2: only the implement stage may see the diff path; take it here and remove it so no session, check or child inherits it
     delete process.env.LOKI_E10_SEAL_EXISTING_PATCH;
@@ -105,7 +117,7 @@ export async function main(args: string[]): Promise<number> {
     }
     process.env["LOKI_E10_BASE_SHA"] = ctx.baseSha; // READ PATH (ADR-0007 section 5): every session reads CLAUDE.md and the rules files at this base (runner/providers.ts projectGuidanceRead), never the run branch
     const rr = await import("../util/repo_record.ts"), record = ((): string | null => { try { return rr.recordDir(rr.repoId(repoDir)); } catch { return null; } })();
-    closeOtherRuns(repoDir, runId, record);
+    closeRecords(repoDir, runId, record);
     const { stopped, usageLimit } = await runMachine(ctx, { flow, ...(restored ? { restored } : {}), ...(resize ? { resize } : {}) });
     if (stopped) emit("escalated", null, { stop: stopped, ...(usageLimit ? { usage_limit: { ...usageLimit } } : {}) }); // A-110: the supervisor maps the stop reason to an outcome; USAGE-LIMIT: the limit rides on the stop
   });

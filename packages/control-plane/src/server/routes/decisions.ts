@@ -30,8 +30,10 @@ import { policyGate, type PolicyGate } from "../../../../../loki-ts/src/util/run
 import { stopOrderOf } from "../../../../../loki-ts/src/util/run_control.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
+import type { Db } from "../../db/migrate.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
 import { defaultGh, notLocalSentence, runFolderOf, type GhRunner } from "../repos.ts";
+import { noNewStart } from "../result_lines.ts";
 import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFacts } from "../runs.ts";
 import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
@@ -44,8 +46,36 @@ const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
 export const MAX_BODY = 8_000, MAX_ITEM = 300, MAX_NOTE = 1_000, MAX_RECEIPT_BYTES = 20_000_000;
 export const DECISIONS = ["fair", "not_fair"] as const;
 export type Decision = (typeof DECISIONS)[number];
-/** Roles whose scoped token may mark a run ready (approve). The owner of this Control Plane always may. A member may decide items, not approve. */
-export const APPROVER_ROLES: readonly string[] = ["owner", "admin"];
+/** What a person may do from the Hub, by their role in the organisation: the one table every act asks, on the server, each time. The owner of this Hub always may; a viewer may none;
+ *  a member answers and decides items; an operator also stops, puts back and sees; an admin also publishes (marks a run ready, opens its pull request) and decides a deploy.
+ *  What is not in the row of a role is refused whatever its token's scopes say, so demoting a person narrows them at once. */
+export const ACTS = ["answer", "approve", "stop", "retry", "see", "publish", "deploy"] as const;
+export type Act = (typeof ACTS)[number];
+const ALLOWED: Readonly<Record<string, readonly Act[]>> = {
+  owner: ACTS, admin: ACTS,
+  operator: ["answer", "approve", "stop", "retry", "see"],
+  member: ["answer", "approve", "see"],
+  viewer: [],
+};
+/** An act that only a person's yes can give: a token that no person holds never counts as one, whatever its role. */
+const PERSON_ONLY: readonly Act[] = ["approve", "publish", "deploy"];
+export type ActRight = { ok: true; person: string; role: string } | { ok: false; why: string; code: "role_cannot" | "person_only"; role: string };
+/** Whether this actor may do this act. The owner on the Hub's own machine keeps all of them. An agent or a service token is never a person. */
+export function mayAct(actor: ReturnType<typeof currentActor>, act: Act): ActRight {
+  if (!actor || actor.kind === "owner") return { ok: true, person: actor?.label ?? "owner", role: "owner" };
+  if (PERSON_ONLY.includes(act) && (actor.kind === "service" || actor.userId === null)) return { ok: false, code: "person_only", role: actor.role, why: "A person gives this yes. A token that no person holds cannot give it." };
+  if (!(ALLOWED[actor.role] ?? []).includes(act)) return { ok: false, code: "role_cannot", role: actor.role, why: `A ${actor.role} may not ${ACT_WORDS[act]} here. Ask an admin of the organisation.` };
+  return { ok: true, person: actor.label, role: actor.role };
+}
+const ACT_WORDS: Readonly<Record<Act, string>> = { answer: "answer a question", approve: "decide an item", stop: "stop work", retry: "put work back or start it again", see: "mark work as seen", publish: "publish a change", deploy: "decide a deploy" };
+/** The act, checked on the server each time it is asked for. A refusal is written to the audit log with the person and the role, so the log shows who tried what; a yes is written by the
+ *  route that does the act, which names the same person. Null when it may go on, else the answer to send. */
+export function actRefusal(db: Db, act: Act, target: string): { status: 403; body: { error: string; code: string } } | null {
+  const r = mayAct(currentActor(), act);
+  if (r.ok) return null;
+  audit(db, { kind: `act.${act}`, target, result: "refused", detail: `${actorLabel()} as ${r.role}: ${r.code}` });
+  return { status: 403, body: { error: r.why, code: r.code } };
+}
 /** The loki/receipt description once a person accepted every item (receiptStatusOf has no human-accepted state, so the state stays pending). */
 export const acceptedDescription = (who: string): string => `items accepted by ${who}, ready to merge on your review`;
 
@@ -239,7 +269,9 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const v = runView(db, k.source, k.run);
     if (!v) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const st = itemState(sql, v), ready = sql.query("select * from run_ready where source_id = ? and run_id = ? and receipt_sha256 = ?").get(k.source, k.run, v.receipt ?? "") as ReadyRow | null;
+    const noSendBack = noNewStart(db, k.source, k.run);
     return c.json({
+      ...(noSendBack ? { no_send_back: `${noSendBack}.` } : {}),
       source_id: v.source, run_id: v.run, display_label: v.label, decidable: v.ended && v.label === DISPLAY_READY && v.receipt !== null, receipt_sha256: v.receipt,
       pr_url: v.prUrl, items: st.items, all_fair: st.all_fair, decisions: decisionsOf(sql, k.source, k.run, v.receipt),
       ready: ready ? { by: ready.actor, at: ready.created_at, pr_url: ready.pr_url, head_sha: ready.head_sha, comment_posted: ready.comment_posted === 1, status_set: ready.status_set === 1 } : null,
@@ -253,6 +285,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const w = writeRefusal(c); if (w) { audit(db, { kind: "run.decision", target, result: "refused", detail: "write guard" }); return w; }
     if (!k) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" });
     const refused = scopedRefusal(c, k.source, k.run, "runs:write"); if (refused) { audit(db, { kind: "run.decision", target, result: "refused", detail: `scoped ${refused.status}` }); return refused; }
+    const no = actRefusal(db, "approve", target); if (no) return c.json(no.body, no.status);
     const b = await readBody(c); if (b instanceof Response) return b;
     const decision = b.decision, rawItem = b.item, rawNote = b.note;
     if (typeof decision !== "string" || !(DECISIONS as readonly string[]).includes(decision)) return done(400, "refused", { error: `decision must be one of ${DECISIONS.join(", ")}`, code: "invalid_decision" });
@@ -278,7 +311,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     }
     const st = itemState(sql, v);
     const body: Record<string, unknown> = { ok: true, existing, decision: { id: row.id, item_id: row.item_id, item_kind: row.item_kind, item_file: row.item_file, decision: row.decision, note: row.note, by: row.actor, at: row.created_at, receipt_sha256: row.receipt_sha256 }, all_fair: st.all_fair };
-    if (decision === "not_fair") body.retry = retryPayload(k.source, k.run, it, note);
+    const noSendBack = decision === "not_fair" ? noNewStart(db, k.source, k.run) : null;
+    if (decision === "not_fair") Object.assign(body, noSendBack ? { no_send_back: `${noSendBack}.` } : { retry: retryPayload(k.source, k.run, it, note) });
     return done(200, existing ? "unchanged" : "ok", body, `${decision} item ${it.id} (${it.kind.slice(0, 80)}) receipt ${v.receipt.slice(0, 12)}`);
   });
 
@@ -295,7 +329,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (!k) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" });
     const refused = scopedRefusal(c, k.source, k.run, "runs:write"); if (refused) { audit(db, { kind: "run.publish", target, result: "refused", detail: `scoped ${refused.status}` }); return refused; }
     const actor = currentActor();
-    if (actor && actor.kind !== "owner" && !APPROVER_ROLES.includes(actor.role)) return done(403, "refused", { error: `a ${actor.role} may not open a pull request for a run; ask an admin`, code: "role_cannot_approve" });
+    const may = mayAct(actor, "publish"); if (!may.ok) return done(403, "refused", { error: may.why, code: may.code === "person_only" ? "person_only" : "role_cannot_approve" });
     const b = await readBody(c); if (b instanceof Response) return b;
     const v = runView(db, k.source, k.run);
     if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });
@@ -335,7 +369,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (!k) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" });
     const refused = scopedRefusal(c, k.source, k.run, "runs:write"); if (refused) { audit(db, { kind: "run.ready", target, result: "refused", detail: `scoped ${refused.status}` }); return refused; }
     const actor = currentActor();
-    if (actor && actor.kind !== "owner" && !APPROVER_ROLES.includes(actor.role)) return done(403, "refused", { error: `a ${actor.role} may decide items but not mark a run ready; ask an admin`, code: "role_cannot_approve" });
+    const may = mayAct(actor, "publish"); if (!may.ok) return done(403, "refused", { error: may.why, code: may.code === "person_only" ? "person_only" : "role_cannot_approve" });
     const b = await readBody(c); if (b instanceof Response) return b;
     const v = runView(db, k.source, k.run);
     if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });

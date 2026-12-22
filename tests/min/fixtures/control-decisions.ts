@@ -153,6 +153,19 @@ await leg("not_fair is stored and returns the exact request the retry route acce
   ok(control.includes('guarded("retry"') && control.includes("(b as { note?: unknown } | null)?.note") && control.includes("deliverDirection("), "the retry route reads body.note and delivers it");
   eq([pushCalls().length, ghCalls.length], [0, 0], "nothing started, no GitHub call");
 });
+// Plant W1: routes/decisions.ts returns the retry request for every not_fair decision again: this leg goes red.
+await leg("not_fair on work started from words offers no send back from a machine without its record while its pull request is open: a new start here would open a second one; once it is closed, it does", async () => {
+  await ingest("hub-w1", runEvents("hub-w1", (e) => { if (e.type === "run.started") Object.assign(e.data, { task_source: "text", issue_ref: null }); }));
+  const W = "/v1/runs/srcH/hub-w1/decisions", say = "Start it again with the same words on the machine it ran on; it goes on with the open pull request.";
+  const no = () => call(t.app, "POST", W, { tok: OWNER, body: { item: "backend/tests/unit/jobs/index.test.ts", decision: "not_fair" } });
+  const here = await no(); eq([here.json.no_send_back ?? null, (here.json.retry as { path: string }).path], [null, "/v1/runs/srcH/hub-w1/retry"], "where it ran, it goes on with the open pull request");
+  const kept = t.db.$client.query("select * from local_repos where source_id = 'srcH'").get() as Record<string, string>; t.db.$client.query("delete from local_repos where source_id = 'srcH'").run();
+  const a = await no(); eq([a.status, a.json.no_send_back, a.json.retry ?? null], [200, say, null], "the decision");
+  eq((await call(t.app, "GET", W, { tok: OWNER })).json.no_send_back, say, "the page's own read");
+  t.db.$client.query("insert into pr_state (pr_url, state, checked_at) values (?, 'closed', '2026-12-09T17:00:00Z')").run(PR);
+  try { const b = await no(); eq([b.json.no_send_back ?? null, (b.json.retry as { path: string }).path], [null, "/v1/runs/srcH/hub-w1/retry"], "closed"); }
+  finally { t.db.$client.query("delete from pr_state where pr_url = ?").run(PR); t.db.$client.query(`insert into local_repos (${Object.keys(kept).join(",")}) values (${Object.keys(kept).map(() => "?").join(",")})`).run(...Object.values(kept)); }
+});
 await leg("fair is stored; the same decision again is idempotent (existing, no new row); GET reads all_fair true", async () => {
   const a = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision: "fair" } });
   const n = rows();

@@ -440,11 +440,11 @@ has "example: loki memory lessons shows the replay key" "$lst" "replay key: task
 # related run carries that lesson in its brief and its use tag is marked recurred (a fixture with no failing check, so no check-failed lesson outranks it).
 new_repo "$T/repo-weak"
 TASK_W="add a divide(a, b) function to calc.ts"
-run_engine 30 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0
+run_engine 30 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete
 [ "$(verdict)" = "NOT_PROVEN" ] && ok "weakened: run 1 is capped NOT_PROVEN" || { bad "weakened: run 1 verdict is '$(verdict)', not NOT PROVEN"; dump; }
 has "weakened: run 1 wrote an edited-existing-test lesson naming calc.test.ts" "$(lq '[(l["category"], l["files"]) for l in L]')" "('edited-existing-test', ['calc.test.ts'])"
 RIDW1="$RID"
-run_engine 31 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0
+run_engine 31 "$TASK_W" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete
 RIDW2="$RID"; BW="$(block "$PROMPTS.implement0")"
 has "weakened: run 2 brief carries the edited-existing-test lesson led by the test file" "$BW" "- calc.test.ts: do not weaken this existing test"
 has "weakened: run 2's use tag on the lesson is marked recurred" "$(lq '[(u["run_id"], u.get("recurred")) for l in L if l["category"]=="edited-existing-test" for u in l["uses"]]')" "('$RIDW2', True)"
@@ -789,5 +789,11 @@ for c in memory rollback crash trust; do
     out="$(cd "$MS/repo" && env -i HOME="$MS/home" PATH=/usr/bin:/bin LOKI_TELEMETRY_DISABLED=true LOKI_TS_ENTRY="$T/none.js" bash "$ROOT/autonomy/loki" "$c" list </dev/null 2>&1)"; rc=$?
     [ "$rc" = 1 ] && grep -q "loki $c: needs the Bun engine" <<< "$out" && ok "store: with no engine loki $c says so and exits 1" || bad "store: no engine, loki $c gave $rc: $out"
 done
+
+# Update and check again (fixtures/update-head.ts): a pull request behind its target, against a local bare repository and a stub run.
+mkdir -p "$T/update-head/home"
+res="$(HOME="$T/update-head/home" bun "$ROOT/tests/min/fixtures/update-head.ts" "$ROOT" "$T/update-head" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "update: ${l#PASS }" ;; FAIL\ *) bad "update: ${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 21 ] || bad "update: expected 21 legs: $(tail -5 <<< "$res")"
 
 finish

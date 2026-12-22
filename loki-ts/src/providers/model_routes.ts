@@ -10,6 +10,7 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import pricingJson from "../../data/model-pricing.json" with { type: "json" };
+import { endpointHostOf, modelHost, modelHostNames, MODEL_TABLE, type LoopWire, type ModelHost } from "../runner/types.ts";
 
 export interface ModelRoute {
   kind: string;
@@ -18,13 +19,9 @@ export interface ModelRoute {
   env: Record<string, string>;
 }
 
-export const MODEL_ROUTES: Record<string, { baseUrl: string; tokenVar?: string }> = {
-  openrouter: { baseUrl: "https://openrouter.ai/api", tokenVar: "OPENROUTER_API_KEY" },
-  ollama: { baseUrl: "http://localhost:11434" },
-  lmstudio: { baseUrl: "http://localhost:1234" },
-  llamacpp: { baseUrl: "http://localhost:8080" },
-  vllm: { baseUrl: "http://localhost:8000" },
-};
+// The table of model hosts is in runner/types.ts, which the control plane's page also reads and so imports nothing.
+export { endpointHostOf, modelHost, modelHostNames, MODEL_TABLE, type LoopWire, type ModelHost };
+export const MODEL_ROUTES: Record<string, { baseUrl: string; tokenVar?: string }> = Object.fromEntries(Object.entries(MODEL_TABLE).filter(([, e]) => e.route).map(([k, e]) => [k, e.route!]));
 
 type Env = Record<string, string | undefined>;
 

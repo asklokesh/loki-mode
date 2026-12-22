@@ -3,13 +3,14 @@
 // button shows what Loki promises and what it should cost before anything is spent. These are the fields POST /v1/start takes (server/spawn.ts planStart),
 // plus new_app; POST /v1/contract takes the same input for the preview and POST /v1/repos/add puts a repository on this machine.
 import { useEffect, useRef, useState } from "react";
-import { getRepos, getWorkCaps, sendJson, startContract, type ContractView, type StartAck, type WorkCaps } from "../api";
+import { getRepos, getWorkCaps, previewContract, sendJson, startContract, type ContractView, type StartAck, type WorkCaps } from "../api";
 import { canDo, startQueueLine } from "../lib/model";
 import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data";
 import { noteStarted, startedFrom, type Started } from "../lib/started";
 import { StartedLine } from "./Started";
 import { appNameFrom, dollarText, plainRefusal, readStartText, startLine } from "../lib/issues";
 import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, type RunChoice } from "./RunChoices";
+import { PriceQuote } from "./RunCost";
 
 /** The Details line of a start's answer: the command and pid of a start on this machine, or the queue item a runner will take. */
 export const ackLine = (r: StartAck): string => (r.state === "queued" || r.queued === true ? `queued${r.item_id ? ` as ${r.item_id}` : ""}` : `loki ${r.command ?? "start"}${typeof r.pid === "number" ? ` (pid ${r.pid})` : ""}`);
@@ -20,7 +21,6 @@ export function initialRepo(choices: readonly RepoChoice[], want: string | null)
   return { value: hit?.value ?? choices[0]?.value ?? "", missing: want && !hit ? want : null };
 }
 
-const usd2 = (n: number): string => `$${n.toFixed(2)}`;
 const MERGE_WORD = { yes: "The branch merges into", no: "The branch does not merge cleanly into", unknown: "Whether the branch merges is not known yet" } as const;
 
 /** What Loki promises, from a dry run: what the run will hold itself to, before anything is spent. Pure in its props. */
@@ -37,7 +37,7 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
       </div>
       <div className="grid2">
         <div className="fact"><div className="k">Merge</div><div className="s">{m ? (st === "unknown" ? MERGE_WORD.unknown : `${MERGE_WORD[st]} ${m.target ?? "its target"}`) : MERGE_WORD.unknown}.{m?.line ? ` ${m.line}` : ""}</div></div>
-        <div className="fact"><div className="k">Cost</div><div className="s">{c.estimate ? `${usd2(c.estimate.usd_low)} to ${usd2(c.estimate.usd_high)}${c.estimate.size === "large" ? " for a large issue" : ""}${typeof c.estimate.minutes === "number" ? `, about ${Math.max(1, Math.round(c.estimate.minutes))} minute${Math.max(1, Math.round(c.estimate.minutes)) === 1 ? "" : "s"}` : ""}.` : "Not measured: no earlier run to measure from."}</div></div>
+        <PriceQuote c={c} />
       </div>
       {c.cannot.length ? <div className="blk"><h4>What it cannot do</h4><ul className="plainlist">{c.cannot.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null}
       <div className="btns">
@@ -50,7 +50,7 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
   );
 }
 
-export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void }) {
+export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb" }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string }) {
   const [text, setText] = useState("");
   const [choices, setChoices] = useState<RepoChoice[] | null>(null);
   const [pick, setPick] = useState(""); // the repository the person chose (a folder name); "" is none: words then start a new app
@@ -106,7 +106,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     setChecking(true); setErr(null); setContract(null);
     try {
       const { target, repo, new_app, ...o } = body() as { target: string; repo?: string; new_app?: string };
-      setContract(await sendJson<ContractView>("POST", "/v1/contract", { input: target, ...(repo ? { repo } : {}), ...(new_app ? { new_app } : {}), ...(Object.keys(o).length ? { options: o } : {}) }));
+      setContract(await previewContract(target, repo, o, new_app));
     } catch (e) { fail(e); } finally { setChecking(false); }
   };
   const startFromPromise = async (): Promise<void> => {
@@ -133,22 +133,22 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   return (
     <form className="startbox" style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <div>
-        <label className="f" style={{ marginTop: 0 }} htmlFor="sb-text">What should Loki build or fix</label>
-        <textarea id="sb-text" ref={box} className="inp" value={text} aria-describedby="sb-line" onChange={(e) => setText(e.target.value)}
+        <label className="f" style={{ marginTop: 0 }} htmlFor={`${ids}-text`}>What should Loki build or fix</label>
+        <textarea id={`${ids}-text`} ref={box} className="inp" value={text} aria-describedby={`${ids}-line`} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
           placeholder="Write an idea, paste an issue link, or say owner/name#123" />
       </div>
       {text.trim() ? (
-        <div id="sb-line" role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px", minWidth: 0 }}>
+        <div id={`${ids}-line`} role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px", minWidth: 0 }}>
           <span className="plain" style={{ margin: 0, overflowWrap: "anywhere" }}>{line}</span>
           {needsAdd ? <button type="button" className="btn" disabled={adding} onClick={() => void addIt()}>{adding ? "Adding" : `Add ${read.repo} to this machine`}</button> : null}
           {asIssue && !read.known && !needsAdd && read.repo ? <span className="note">{read.repo} is not on this machine. Write owner/name#{read.target.split("#")[1]} to add it.</span> : null}
         </div>
-      ) : <span id="sb-line" />}
+      ) : <span id={`${ids}-line`} />}
       {newApp && words ? <label className="f" style={{ marginTop: 0 }}>Folder name<input className="inp" value={app || appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" style={{ marginTop: 4 }} /></label> : null}
       <label style={{ display: "grid", gridTemplateColumns: "18px minmax(0,1fr)", gap: "2px 10px", fontSize: 14, cursor: "pointer" }}>
-        <input type="checkbox" checked={goal} onChange={(e) => setGoal(e.target.checked)} aria-describedby="sb-goal" style={{ width: 16, height: 16, marginTop: 3 }} /> Work on it in parts (a long goal)
-        <span id="sb-goal" className="hint" style={{ gridColumn: 2, color: "var(--fg2)" }}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</span>
+        <input type="checkbox" checked={goal} onChange={(e) => setGoal(e.target.checked)} aria-describedby={`${ids}-goal`} style={{ width: 16, height: 16, marginTop: 3 }} /> Work on it in parts (a long goal)
+        <span id={`${ids}-goal`} className="hint" style={{ gridColumn: 2, color: "var(--fg2)" }}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</span>
       </label>
       {goalIssue ? <p className="msg bad" role="alert" style={{ marginTop: 0 }}>A long goal is written in words, not as an issue link. Say above what should be true when it is done.</p> : null}
       <details onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) onMore?.(); }}>

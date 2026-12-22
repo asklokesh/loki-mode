@@ -6,7 +6,7 @@ import { extname, join } from "node:path";
 import { makeDefaultRunner } from "../commands/queue.ts";
 import { testsPath } from "./prepare.ts";
 import type { Captured } from "./record.ts";
-import { newPath, oldPath, type Slice, switchVariable } from "./slices.ts";
+import { newPath, oldPath, type Slice } from "./slices.ts";
 import { commitOf, git, gitOk } from "./tree.ts";
 
 export interface Built { runId: string | null; verdict: string | null; receiptSha: string | null; commit: string | null; usd: number | null }
@@ -19,12 +19,12 @@ export const startBuilder: Builder = async (o) => {
 };
 
 export function sliceTask(slice: Slice, to: string, captured: Captured, held: readonly string[]): string {
-  const v = switchVariable(slice);
   const pairs = slice.switched.map((f) => `${newPath(slice, f)} (old code: ${oldPath(f)})`).join(", ");
   const names = slice.entries.map((e) => e.slice(e.lastIndexOf(":") + 1));
+  // The recorded test is what shows the new code (util/label_gate.ts): the task gives its path, so the run picks it, and writes the public names as code, so a plain word is a name too.
   const what = slice.kind === "call"
-    ? [`Each new file defines every public name its old file has, its classes and values included: ${names.join(", ")}. It may import them from a better place in the new layout.`, ...(slice.program ? [`${slice.program} is also run as a program, and the new code does the same there. The lines of ${testsPath(slice)}/cases.jsonl with no entry are recorded runs of it.`] : []), `Check it with: python3 -m unittest ${testsPath(slice).replace("/", ".")}.test_behaviour`]
-    : [`It is an executable file with a first line that names its interpreter${extname(slice.files[0]!) ? "" : ", or a compiled program built from sources in this repository"}. It takes the same arguments, standard input and files as the old program and gives the same output, files and exit code.`, `Each line of ${testsPath(slice)}/cases.jsonl is one recorded run: args, stdin, files, and what the old program did (want). Check it by running ${slice.files[0]} with ${v}=new.`];
+    ? [`Each new file defines every public name its old file has, its classes and values included: ${names.map((n) => `\`${n}\``).join(", ")}. It may import them from a better place in the new layout.`, ...(slice.program ? [`${slice.program} is also run as a program, and the new code does the same there. The lines of ${testsPath(slice)}/cases.jsonl with no entry are recorded runs of it.`] : []), `Check it with: python3 -m unittest ${testsPath(slice)}/test_behaviour.py`]
+    : [`It is an executable file with a first line that names its interpreter${extname(slice.files[0]!) ? "" : ", or a compiled program built from sources in this repository"}. It takes the same arguments, standard input and files as the old program and gives the same output, files and exit code.`, `Each line of ${testsPath(slice)}/cases.jsonl is one recorded run: args, stdin, files, and what the old program did (want). The new program must be executable.`, `Check it with: python3 -m unittest ${testsPath(slice)}/test_behaviour.py`];
   return [
     `Move one part of this system to ${to}: write ${pairs}.`,
     `It must behave exactly as the old code does. ${captured.tests} recorded tests of the old code decide that; ${captured.held_out.length} of them are not in the repository.`,

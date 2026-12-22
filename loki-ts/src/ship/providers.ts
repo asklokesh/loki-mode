@@ -86,7 +86,7 @@ export interface DeployResult {
   unsupported?: true; // not ok because this provider cannot do what was asked (not a failure of the thing itself)
 }
 /** What a deploy would change, said before it is done. `changes` is one plain line per thing; [] with ok true means nothing would change. */
-export interface DeployPlan { ok: boolean; changes: string[]; note: string; unsupported?: true }
+export interface DeployPlan { ok: boolean; changes: string[]; note: string; unsupported?: true; /** ok, and changes is empty because the target names no way to list them, not because nothing would change; the move itself can still be made */ unlisted?: true }
 export interface DeployProvider {
   name: string;
   rehearsal: boolean; // true: nothing left this machine, and every record says so

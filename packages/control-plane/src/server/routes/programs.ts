@@ -56,22 +56,30 @@ export interface Checkout { dir: string; name: string; own: string }
 export type Answer = { program: Rec | null } | { why: string };
 
 /** What every list needs of a goal: its id, the list it is on, and the words and places a search or a repository pick goes by. The route sends the rest of `loki status` too. */
-export interface GoalView extends Rec { program_id: string; goal: string; bucket: GoalBucket; repo: string; origin: string | null }
+export interface GoalView extends Rec { program_id: string; goal: string; bucket: GoalBucket; repo: string; origin: string | null; /** since when it waits for each thing (askedAt) */ asked_at?: Record<string, string> }
 export type GoalBucket = "needs" | "running" | "delivered" | "history";
 /** The one rule for which list a goal is on, by the same names as a piece of work (work.ts waitingOf). It waits on a person whether or not its process is still alive:
- *  an open question, a hold (sign-in, credit, the spending cap), an answer it waits for, or a plan it shows before it builds (while its process counts the time). A usage limit is the provider's wait, so the goal is still running.
+ *  an open question of a part or about the goal, a line Loki wants to leave out, a hold (sign-in, credit, the spending cap), an answer it waits for, or a plan it shows before it builds (while its process counts the time). A usage limit is the provider's wait, so the goal is still running.
  *  Finished is Delivered; stopped is History. */
-export function goalBucket(g: { state?: unknown; wanted?: unknown; questions?: unknown; waiting_for?: unknown; plan_waits?: unknown }): GoalBucket {
+export function goalBucket(g: { state?: unknown; wanted?: unknown; questions?: unknown; waiting_for?: unknown; plan_waits?: unknown; ledger?: unknown }): GoalBucket {
+  const asks = (g.ledger as { asks?: { open?: unknown } } | null | undefined)?.asks?.open, asked = Array.isArray(asks) && asks.some((a: { kind?: unknown } | null) => a?.kind === "question" || a?.kind === "drop");
   const why = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason;
   if (g.state === "finished") return "delivered";
   if (g.wanted === "stopped") return "history";
-  if ((Array.isArray(g.questions) && g.questions.length > 0) || g.wanted === "held" || why === "login" || why === "an answer") return "needs";
+  if ((Array.isArray(g.questions) && g.questions.length > 0) || asked || g.wanted === "held" || why === "login" || why === "an answer") return "needs";
   return g.state === "stopped" ? "history" : g.plan_waits === true ? "needs" : "running";
 }
+/** Who gave the words, as the goal's record keeps it: what they agree to leave out is read back as agreed by them. */
+const inHub = (): string => { const who = actorLabel(); return `${who.startsWith("service:") ? "a person" : who === "owner" ? "the owner" : who} in the Loki Hub`; };
 /** The build has started: some part has an attempt, a run or a result, so a line can no longer be changed before it. */
 const built = (rec: ProgramRecord): boolean => (rec.waves ?? []).some((w) => Object.values(w.parts ?? {}).some((x) => !!x.attempt || !!x.run_id || x.state === "started" || x.state === "done"));
-/** The plan was shown and waits for a person: the one rule for the goal's page, Needs you, Work and Montrics. */
-const planWaits = (rec: ProgramRecord): boolean => !!rec.plan?.shown?.waits && !built(rec) && rec.wanted !== "stopped" && rec.complete !== true;
+/** The plan was shown and waits for a person, and nobody's go was read yet (reading it answers the plan's own ask, plan/ledger.ts applyAnswers): the one rule for the goal's page, Needs you, Work and Montrics. */
+const planWaits = (rec: ProgramRecord): boolean => !!rec.plan?.shown?.waits && !built(rec) && !rec.asks?.findLast((q) => q.kind === "plan")?.answered && rec.wanted !== "stopped" && rec.complete !== true;
+/** Since when each thing the goal asks waits: its open asks by their id, the newest open hold as "hold", and the plan it showed as "plan". What the record gives no time for is not in it. */
+const askedAt = (rec: ProgramRecord): Record<string, string> => ({
+  ...Object.fromEntries((rec.asks ?? []).filter((q) => !q.answered && q.at).flatMap((q) => [[q.id, q.at], ...(q.kind === "hold" || q.kind === "repository" ? [["hold", q.at]] : [])])),
+  ...(rec.plan?.shown?.at ? { plan: rec.plan.shown.at } : {}),
+});
 /** A goal is in a repository (owner/name, or a folder's name) by its folder's origin, else by the folder's own name. */
 export function goalInRepo(g: Pick<GoalView, "repo" | "origin">, repo: string): boolean {
   const r = repo.toLowerCase(), o = (g.origin ?? "").toLowerCase(), n = g.repo.toLowerCase();
@@ -204,6 +212,15 @@ function locate(db: Db, repoDir: string, id: string, repo?: string): Found | Fai
   if (!of.length) return { status: 404, code: "goal_not_found", error: NOT_HERE };
   return { status: 409, code: "goal_in_two_folders", error: `This goal is in ${of.length} folders on this machine (${of.map((h) => h.name).join(", ")}). Open the one you mean from the list.` };
 }
+/** A goal in its own words, by its id, from the first folder of this machine that keeps its record; null for an id no folder here knows. For the owner's pages that name a goal: the words are of this machine. */
+export function goalWords(db: Db, repoDir: string): (id: string) => string | null {
+  let at: Checkout[] | null = null; const had = new Map<string, string | null>();
+  return (id) => {
+    if (!ID.test(id)) return null;
+    if (!had.has(id)) had.set(id, (at ??= goalCheckouts(db, repoDir)).map((c) => readRecord(join(c.dir, ".loki", "milestones", `${id}.json`))).map((r) => (r && r !== "damaged" && typeof r.goal === "string" ? r.goal : null)).find((g) => !!g) ?? null);
+    return had.get(id)!;
+  };
+}
 /** Why a message or an answer would not reach this goal now, or null. Both are read by the goal that goes on in the folder, so it must be this one. */
 function unheard(f: Found, id: string, what: "message" | "answer"): { code: string; error: string } | null {
   if (f.complete) return { code: "goal_finished", error: `This goal is finished, so nothing would read your ${what}. Start a new goal for what is left.` };
@@ -242,7 +259,7 @@ export function registerPrograms(ctx: RouteCtx): void {
   /** The status object as it came, with the folder's name, the goal's change id, and what its record says it should be doing and why it stopped. */
   const goalOf = (c: Checkout, p: Rec): GoalView => {
     let rec: Rec = {}; try { rec = JSON.parse(readFileSync(join(c.dir, ".loki", "milestones", `${String(p.program_id)}.json`), "utf8")) as Rec; } catch { /* only the status is known */ }
-    const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, plan_waits: planWaits(rec as unknown as ProgramRecord), ...p };
+    const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, plan_waits: planWaits(rec as unknown as ProgramRecord), plan_until: (rec as unknown as ProgramRecord).plan?.shown?.until ?? null, asked_at: askedAt(rec as unknown as ProgramRecord), ...p };
     return { ...g, program_id: String(p.program_id), goal: String(p.goal), bucket: goalBucket(g), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` };
   };
 
@@ -302,7 +319,7 @@ export function registerPrograms(ctx: RouteCtx): void {
       if (!r.ok) return done(r.status, r.status === 500 ? "error" : "refused", { error: r.error, code: r.code });
       rev = r.rev; same = rev === null;
     } else {
-      const source = "a message from the Loki Hub", rec = f.rec as unknown as ProgramRecord;
+      const source = inHub(), rec = f.rec as unknown as ProgramRecord;
       same = (Array.isArray(rec.answers) ? rec.answers : []).some((a) => a.source === source && a.text === clean.body && a.wave === rec.waves.length + 1); // the same words are already waiting (a double click)
       const r = same ? null : await recordProgramAnswer(f.dir, clean.body, source);
       if (typeof r === "string") return done(500, "error", { error: "Your message could not be written in the goal's record, so nothing was sent. Send it again.", code: "write_failed" }, r);
@@ -328,7 +345,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     if (!lineChanges(words).length) return done(400, "refused", { error: `Loki did not read a change in that. Write one of: ${PLAN_HOW.join(" | ")}`, code: "not_a_change" }, ids);
     if (built(f.rec as unknown as ProgramRecord)) return done(409, "refused", { error: "The build has started, so a line can no longer be changed before it. Use the message box: the next round reads it.", code: "plan_not_waiting" }, ids);
     const no = unheard(f, id, "answer"); if (no) return done(409, "refused", no, ids);
-    const r = await recordProgramAnswer(f.dir, words, "the plan step of the Loki Hub");
+    const r = await recordProgramAnswer(f.dir, words, inHub());
     if (typeof r === "string") return done(500, "error", { error: "Your words could not be written in the goal's record, so nothing was sent. Send them again.", code: "write_failed" }, ids);
     status.forget(f.dir);
     return done(200, "ok", { ok: true, applies: driving(f, id) ? "Read within 5 seconds: a changed line makes Loki plan again and the time starts over, and go builds now." : IDLE("answer") }, JSON.stringify({ ids: whose, preview: redactSecrets(words).slice(0, 200) }));
