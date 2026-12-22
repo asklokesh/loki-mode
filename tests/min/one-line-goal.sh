@@ -730,7 +730,8 @@ esac
 exit 1
 SH
 chmod +x "$OW/ghbin/gh"
-OWENV=(env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_ISOLATION -u LOKI_PR_BASE -u LOKI_NO_RESUME HOME="$OW/home" OW="$OW" GIT_CONFIG_GLOBAL="$OW/gitconfig" GH_CONFIG_DIR="$OW/ghcfg"
+# 13.1.0 (#229): a run works in its own worktree by default now; these legs read the run folder in the checkout, so they pin the checkout (lib.sh does the same for the other suites).
+OWENV=(env -u LOKI_PROVIDER -u GH_TOKEN -u GITHUB_TOKEN -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_PR_BASE -u LOKI_NO_RESUME LOKI_ISOLATION=none HOME="$OW/home" OW="$OW" GIT_CONFIG_GLOBAL="$OW/gitconfig" GH_CONFIG_DIR="$OW/ghcfg"
     LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$OW/ghbin:$FIX/bin:$PATH" E2E_STUB_LINECHECK_FILE="$OW/linecheck.txt" E2E_STUB_LOG="$OW/stub.log" LOKI_E10_PLAN=1 LOKI_ISSUE_PREFLIGHT=0 LOKI_RECORD_LOOKUP=0 LOKI_NO_COMPLETIONS=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$OW/k.pem")
 OWREC="$OW/home/.loki/repos/github.com/acme/one"
 ow() { # ow <folder> <loki args...> -> OUT, RC: one start to its end

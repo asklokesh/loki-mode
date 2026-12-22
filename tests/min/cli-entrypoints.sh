@@ -197,7 +197,8 @@ SET_CEILING=1241 # scripts/ is counted too (the verify limits live there); lower
 [ -n "$set_count" ] && [ "$set_count" -le "$SET_CEILING" ] && ok "the code reads $set_count LOKI_ names (ceiling $SET_CEILING)" || bad "the code reads ${set_count:-?} LOKI_ names, above the ceiling $SET_CEILING: register the new one in SETTINGS or lower the others"
 # The first-hour pages name no renamed or removed command, say Bun is required, and show the result block the terminal prints (endOfRun).
 gone_names="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").flatMap((c) => [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]).join("|"))')"
-doc_gone="$(cd "$ROOT" && grep -noE "loki ($gone_names)([ \`.,)]|$)" README.md docs/QUICKSTART.md docs/INSTALLATION.md | head -5 | tr '\n' ' ')"
+# 13.1.0 (#923): the first-hour path names `loki tour --live` on purpose (a tiny real task); that one phrase is not a renamed command, so it is blanked before the check.
+doc_gone="$(cd "$ROOT" && for f in README.md docs/QUICKSTART.md docs/INSTALLATION.md; do sed 's/loki tour --live//g' "$f" | grep -noE "loki ($gone_names)([ \`.,)]|$)" | sed "s|^|$f:|"; done | head -5 | tr '\n' ' ')"
 [ -z "$doc_gone" ] && ok "README, QUICKSTART and INSTALLATION name no renamed or removed command" || bad "docs name a command that is renamed or removed: $doc_gone"
 sed -n '/^Required:/,/^Needed for/p' "$ROOT/README.md" | grep -q 'Bun 1.3+' && ! sed -n '/^Optional:/,/^macOS/p' "$ROOT/README.md" | grep -q 'Bun' && ok "README lists Bun under Required, not Optional" || bad "README does not list Bun as required"
 qs_want="$(rb 'import { endOfRun } from "./src/engine10/output.ts"; import { runResultOf } from "./src/engine10/hold_labels.ts"; const ev = (type: string, data: object) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r", type, stage: null, data }), url = "https://github.com/you/repo/pull/12"; process.stdout.write(endOfRun(runResultOf({ runId: "<run-id>", events: [ev("run.started", {}), ev("pr.opened", { url, draft: false }), ev("run.completed", { verdict: "VERIFIED", pr_url: url })], receipt: { verdict: "VERIFIED", run_id: "<run-id>", issue_acceptance: [1, 2, 3].map((n) => ({ line: "line " + n, status: "met", evidence: "ran" })) } }), { cost: "$0.42", more: ".loki/review/HANDOFF.md" }).join("\n"))')"
@@ -614,6 +615,8 @@ ht_flag() { # FLAG PLACEHOLDER
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
         --provider|--model|--no-pr|--budget|--cost|--haiku|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard)
             ht_probe "$1" "\"\$L\" start $1 $(ht_val "$2") $G --explain-route" "engine10" ;;
+        --allow-unpinned-agent) ht_probe "$1" "\"\$L\" start --allow-unpinned-agent $G --explain-route" "engine10" ;; # #945
+        --host) ht_probe "$1" "\"\$L\" start --host ghe.example.com $G --explain-route" "engine10" ;; # #996
         --split|--program) ht_probe "$1" "\"\$L\" start $1 $G --explain-route" "engine10" ;;
         --workspace) ht_probe "$1" "\"\$L\" start --workspace ws $G --explain-route" "engine10" ;;
         --repo) ht_probe "$1" "\"\$L\" start --program --repo . $G --explain-route" "engine10" ;;
@@ -645,7 +648,7 @@ done < <(printf '%s\n' "$ht_start" | sed -n '/^Examples:/,/^$/p' | grep 'loki st
 ht_o="$(ht "$HT/repo" '"$L" start --answer "use Postgres"')"
 [[ "$ht_o" == *"nothing is BLOCKED"* ]] && ok "start --answer runs loki answer (no runs: nothing is BLOCKED)" || bad "start --answer did not reach loki answer: $ht_o"
 ht_o="$(ht "$HT/repo" '"$L" start 5 --no-pr')"
-[[ "$ht_o" == *"no github.com origin"*$'\nrc=2' ]] && ok "start 5 is issue #5 of this checkout, refused with the fix when there is no GitHub origin" || bad "start 5 with no origin: $ht_o"
+[[ "$ht_o" == *"has no origin on github.com; give the issue as owner/repo#N or its URL"*$'\nrc=2' ]] && ok "start 5 is issue #5 of this checkout, refused with the fix when there is no GitHub origin" || bad "start 5 with no origin: $ht_o"
 ht_o="$(ht "$HT/repo" "\"\$L\" start $G --no-pr --parallel 2")"
 [[ "$ht_o" == *"run several issues at once"*$'\nrc=2' ]] && ok "--parallel K without --label or several refs is refused with the right form" || bad "--parallel on one goal: $ht_o"
 ht_o="$(ht "$HT/repo" "\"\$L\" start --isolation sandbox $G --no-pr")"; ht_o2="$(ht "$HT/repo" "\"\$L\" start --attempts 2 -w $G --no-pr")" # ISOLATION (#232, #828): none, worktree, container and worktree,container run; any other value is refused

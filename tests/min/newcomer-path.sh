@@ -647,7 +647,8 @@ while IFS= read -r l; do
 done <<< "$L920"
 [ -n "$L920" ] && [ -z "$l920_bad" ] && ok "first surfaces: loki --help, README, QUICKSTART and docs/index.html carry the two flows, the free doors and the Windows line word for word" || bad "first surfaces differ:$l920_bad"
 l920_pat='better than|cheaper than|better or cheaper|company readiness|certified|certification|production deploy|organi[sz]ation knowledge|long goals|transformation'
-l920_claims="$(grep -n -i -E "$l920_pat" "$ROOT/README.md" "$ROOT/docs/QUICKSTART.md" "$ROOT/docs/index.html")$(grep -i -E "$l920_pat" <<< "$l920_help")"
+# #1002: README says "Loki holds no security certification" on purpose (hygiene pins it); that denial is not a claim, so it is blanked before the check.
+l920_claims="$(for f in README.md docs/QUICKSTART.md docs/index.html; do sed 's/Loki holds no security certification//' "$ROOT/$f" | grep -n -i -E "$l920_pat" | sed "s|^|$ROOT/$f:|"; done)$(grep -i -E "$l920_pat" <<< "$l920_help")"
 [ -z "$l920_claims" ] && ok "first surfaces: nothing from the not-claimed list (better or cheaper, production deploy, organisation knowledge, long goals, transformation, company readiness, certification)" || bad "a first surface makes a claim the launch does not: $l920_claims"
 # Every command the flows and doors show is run once on this build: its help exits 0 and names the command.
 l920_run_bad=""
