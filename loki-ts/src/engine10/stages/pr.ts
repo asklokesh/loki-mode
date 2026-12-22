@@ -1,5 +1,6 @@
 // E-11 (TS half): PR stage (ENGINE.md sections 4, 6, 7). Runs in the SUPERVISOR (P0), never the worker: the only stage touching GitHub credentials, only through the credentialed push child engine10-push.sh (P4); no LLM, no untrusted text read here. Supervisor calls
 // runPr after the worker exits, passing pinnedOrigin (section 6). push-pr prints a "reused" or "created" marker line before the PR URL; `existing` is true/false from it, and null when the script printed none (local origin, older script).
+import { otherHostFor } from "../../integrations/other_hosts.ts"; import type { SourceControlAdapter } from "../../integrations/adapter.ts";
 import { PUBLISH_CLASSES, pushByHand, type PrFailure, type PublishClass } from "../output.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -42,13 +43,15 @@ export type PrContext = RunContext & {
 };
 export interface PrOptions {
   /** Injectable for tests; defaults to the real script next to this checkout. */
-  pushScriptPath?: string; gitlabPushScriptPath?: string; // the GitLab twin (TEN-ADOPTION-09), same injection rule
+  pushScriptPath?: string;
   secretScanShPath?: string; // PUSH-SCAN: secret-scan.sh override, tests only
 }
 export const DEFAULT_PUSH_SH = join(REPO_ROOT, "autonomy/lib/engine10-push.sh");
 /** The address of a pull request on github.com, or on the server GH_HOST names (#996). */
 export const isPrUrl = (url: string): boolean => pageRe("pull", true).test(url);
-export const DEFAULT_PUSH_GITLAB_SH = join(REPO_ROOT, "autonomy/lib/engine10-push-gitlab.sh"); export const MR_URL_RE = /^https:\/\/gitlab\.com\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\/-\/merge_requests\/\d+$/; export const isGitlabOrigin = (o: string): boolean => /^(?:https:\/\/gitlab\.com\/|git@gitlab\.com:|ssh:\/\/git@gitlab\.com\/)/i.test(o); // TEN-ADOPTION-09: a literal gitlab.com pinned origin routes to engine10-push-gitlab.sh push-mr (the script re-validates the URL), whose MR URL must match MR_URL_RE.
+/** An origin on a code host that is not GitHub (integrations/other_hosts.ts): by format and by the hosts a team named, no network. Its pull request goes through the host's adapter (D5). */
+export const otherHost = (origin: string): boolean => otherHostFor(origin) !== null;
+export const isGitlabOrigin = otherHost; // one merge only: plan/driver.ts still imports this name
 export const SHA_RE = /^[0-9a-f]{40}$/;
 function lastNonEmptyLine(s: string): string {
   const lines = s.split("\n").map((l) => l.trim()).filter((l) => l.length > 0); return lines[lines.length - 1] ?? "";
@@ -82,15 +85,15 @@ export function writePublishRecord(runDir: string, runId: string, f: Pick<PrFail
 }
 /** The one credentialed push-pr call (env, bot token, spawn, URL check incl. E-41 local://); stage and runScannedPushPr share it. */
 export type PushPrResult = { ok: true; url: string; existing: boolean | null; localOk: boolean } | { ok: false; reason: string; lost?: boolean; class?: PublishClass };
-/** #229: the class the push child printed for a failed publish (engine10-push.sh, engine10-push-gitlab.sh), "network" for one that never answered. */
+/** #229: the class the push child printed for a failed publish (engine10-push.sh), "network" for one that never answered. */
 export function publishClassOf(r: { stdout?: string | null; error?: Error | undefined }): PublishClass {
   if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") return "network";
   const said = /^publish-class: (\S+)$/m.exec(r.stdout ?? "")?.[1];
   return PUBLISH_CLASSES.find((c) => c === said) ?? "other";
 }
 /** CLAIM-FENCE: lease (the run's last pushed tip of a claimed branch) and src (the local ref pushed as branch) ride as --lease/--src; exit 6 is a lost claim. */
-export function runPushPr(a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; scriptPath?: string; gitlabScriptPath?: string; env?: NodeJS.ProcessEnv; lease?: string; src?: string }): PushPrResult {
-  if (isGitlabOrigin(a.pinnedOrigin)) return runPushMr(a); const args = [...toPushShellArgs({ cmd: "push-pr", repoDir: a.repoDir, branch: a.branch, title: a.title, bodyFile: a.bodyFile, draft: a.draft }), ...(a.base ? ["--base", a.base] : []), ...(a.lease ? ["--lease", a.lease] : []), ...(a.src ? ["--src", a.src] : [])];
+export function runPushPr(a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; scriptPath?: string; env?: NodeJS.ProcessEnv; lease?: string; src?: string }): PushPrResult {
+  if (otherHost(a.pinnedOrigin)) return { ok: false, reason: OTHER_HOST_SYNC, class: "policy" }; const args = [...toPushShellArgs({ cmd: "push-pr", repoDir: a.repoDir, branch: a.branch, title: a.title, bodyFile: a.bodyFile, draft: a.draft }), ...(a.base ? ["--base", a.base] : []), ...(a.lease ? ["--lease", a.lease] : []), ...(a.src ? ["--src", a.src] : [])];
   const env = a.env ?? pushEnv(a.repoDir, a.pinnedOrigin);
   const r = spawnBounded([a.scriptPath ?? DEFAULT_PUSH_SH, ...args], env);
   if (r.status !== 0) return { ok: false, reason: failReason("engine10-push.sh", "push-pr", r), class: publishClassOf(r), ...(a.lease && r.status === 6 ? { lost: true } : {}) };
@@ -100,9 +103,23 @@ export function runPushPr(a: { repoDir: string; branch: string; title: string; b
   if (!localOk && !isPrUrl(url)) return { ok: false, reason: `engine10-push.sh push-pr printed no valid PR URL (got: ${url || "(empty)"})` };
   return { ok: true, url, localOk, existing: markers.includes("reused") ? true : markers.includes("created") ? false : null }; // null = unknown, never fabricated
 }
-function runPushMr(a: Parameters<typeof runPushPr>[0]): PushPrResult { if (a.base) return { ok: false, reason: "engine10-push-gitlab.sh push-mr has no --base: refusing a stacked push to a gitlab.com origin" }; const r = spawnBounded([a.gitlabScriptPath ?? DEFAULT_PUSH_GITLAB_SH, "push-mr", a.repoDir, a.branch, a.title, a.bodyFile, ...(a.draft ? ["--draft"] : [])], a.env ?? pushEnv(a.repoDir, a.pinnedOrigin)); if (r.status !== 0) return { ok: false, reason: failReason("engine10-push-gitlab.sh", "push-mr", r), class: publishClassOf(r) }; const url = lastNonEmptyLine(r.stdout ?? ""); return MR_URL_RE.test(url) ? { ok: true, url, localOk: false, existing: null } : { ok: false, reason: `engine10-push-gitlab.sh push-mr printed no valid MR URL (got: ${url || "(empty)"})` }; } // TEN-ADOPTION-09: runPushPr's GitLab twin. push-mr has no --base (refused, never dropped) and prints only the MR URL, so existing stays null (never fabricated).
+const OTHER_HOST_SYNC = "this origin is not on GitHub, so the synchronous push cannot open its pull request; runPushPrLedgered opens it through the code host adapter";
+const HOST_ENV_KEYS = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK"] as const;
+/** The environment an other host's adapter gets: what git needs and the token name the adapter lists in secretNames, nothing else of the machine's. */
+export function hostEnv(host: SourceControlAdapter, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0" };
+  for (const k of HOST_ENV_KEYS) if (from[k] !== undefined) out[k] = from[k];
+  for (const k of host.secretNames ?? []) if (from[k]) out[k] = from[k];
+  return out;
+}
+/** runPushPr for an origin on another code host: the same input to adapter.openOrUpdatePr (a stacked base included; the adapter says unsupported when it cannot). A claim lease and src have no meaning on such a host and are not sent. */
+async function pushViaHost(host: SourceControlAdapter, a: Parameters<typeof runPushPr>[0]): Promise<PushPrResult> {
+  const r = await host.openOrUpdatePr({ repoDir: a.repoDir, branch: a.branch, title: a.title, bodyFile: a.bodyFile, draft: a.draft, pinnedOrigin: a.pinnedOrigin, ...(a.base ? { base: a.base } : {}), env: hostEnv(host, a.env ?? process.env) });
+  if (r.ok) return { ok: true, url: r.value.url, localOk: false, existing: r.value.existing };
+  return { ok: false, reason: maskOutbound(r.reason).slice(0, 500), class: r.unsupported ? "policy" : r.retryable ? "network" : "other" };
+}
 /** ACTION LEDGER (engine10/publisher.ts): the acts this file sends are recorded as intent before and result after, and a resumed run looks at the remote first.
- *  A GitLab origin has no ledger here: push-mr is one child and has no look. check returns the reason this run no longer holds the work, or null. */
+ *  An origin on another code host has no ledger here: its adapter call is one act and has no look. check returns the reason this run no longer holds the work, or null. */
 export interface PushLedger { run: string; runDir: string; step?: string; check?: () => string | null; emit?: (type: "act.intent" | "act.result", data: Record<string, unknown>) => void }
 const ledgerBase = (l: PushLedger) => ({ run: l.run, runDir: l.runDir, step: l.step ?? "pr", flush: fullFlush, ...(l.emit ? { emit: l.emit } : {}) });
 function runPushOnly(a: Parameters<typeof runPushPr>[0], env: NodeJS.ProcessEnv): { ok: true } | Extract<PushPrResult, { ok: false }> {
@@ -121,7 +138,7 @@ function findPr(script: string, env: NodeJS.ProcessEnv, branch: string): { state
 /** runPushPr through the ledger: branch.push (look: ref-tip against the local commit), then pr.open (look: find-pr). A pull request a person closed, and one that
  *  whose work was merged with nothing new since, is not opened again. A lost claim (exit 6) comes back as runPushPr gives it, with lost true. */
 export async function runPushPrLedgered(a: Parameters<typeof runPushPr>[0], led: PushLedger): Promise<PushPrResult> {
-  if (isGitlabOrigin(a.pinnedOrigin)) return runPushPr(a);
+  const host = otherHostFor(a.pinnedOrigin); if (host) return pushViaHost(host, a);
   const env = a.env ?? pushEnv(a.repoDir, a.pinnedOrigin), script = a.scriptPath ?? DEFAULT_PUSH_SH, hold = led.check ?? ((): null => null);
   const tip = ((): string => { try { return safeGit(a.repoDir, ["rev-parse", "-q", "--verify", `${a.src ?? `refs/heads/${a.branch}`}^{commit}`]).trim(); } catch { return ""; } })();
   const box: { failed?: PushPrResult; made?: PushPrResult; seen?: { state: string; url: string } | null } = {}, at = `${a.branch}@${tip.slice(0, 12)}`;
@@ -143,7 +160,9 @@ export async function runPushPrLedgered(a: Parameters<typeof runPushPr>[0], led:
 }
 /** status.set through the ledger: no cheap read of a commit status, so the look cannot tell and a failed send is reported as it is. */
 export async function runReceiptStatusLedgered(a: Parameters<typeof runReceiptStatus>[0], led: PushLedger): Promise<boolean> {
-  const r = await publish<true>({ ...ledgerBase(led), act: "status.set", intent: `${a.sha}`, target: a.sha.slice(0, 12), check: led.check ?? ((): null => null), send: () => { if (!runReceiptStatus(a)) throw new Error("commit status loki/receipt not set"); return true; }, look: (): ActOutcome => "unknown" });
+  const host = otherHostFor(a.pinnedOrigin); // another host: its adapter sets the status (the adapter has no pending state, so a waiting result sets none)
+  const send = host ? async (): Promise<true> => { if (a.state !== "pending") { const r = await host.setStatus({ repoDir: a.repoDir, sha: a.sha, state: a.state, description: a.description, pinnedOrigin: a.pinnedOrigin, env: hostEnv(host, a.env ?? process.env) }); if (!r.ok) throw new Error("commit status loki/receipt not set"); } return true; } : (): true => { if (!runReceiptStatus(a)) throw new Error("commit status loki/receipt not set"); return true; };
+  const r = await publish<true>({ ...ledgerBase(led), act: "status.set", intent: `${a.sha}`, target: a.sha.slice(0, 12), check: led.check ?? ((): null => null), send, look: (): ActOutcome => "unknown" });
   return r.outcome === "done";
 }
 /** PUSH-SCAN: the secret check every push makes on what it sends, whatever the change's risk and whatever verify recorded: verify scans on the high tier only,
@@ -227,7 +246,8 @@ export async function runScannedPushPr(a: Parameters<typeof runPushPr>[0] & { sc
   if (scan.refusal) return { ok: false, reason: (await import("./seal.ts")).secretPushLine(scan.refusal) };
   if (scan.note) process.stderr.write(pushScanNoteLine(scan.note, a.branch));
   const draft = p.draft || scan.note !== null;
-  return { ...runPushPr({ ...p, draft }), draft };
+  const host = otherHostFor(p.pinnedOrigin);
+  return { ...(host ? await pushViaHost(host, { ...p, draft }) : runPushPr({ ...p, draft })), draft };
 }
 /** M-21 N3: replace a reused PR's body (and title) and mark it ready through engine10-push.sh pr-ready (same pinned origin and token scoping as push-pr); keepDraft only replaces. */
 export function runPrReady(a: { repoDir: string; branch: string; bodyFile: string; url: string; pinnedOrigin: string; scriptPath?: string; env?: NodeJS.ProcessEnv; keepDraft?: boolean; title?: string }): { ok: true } | { ok: false; reason: string } {
@@ -237,9 +257,9 @@ export function runPrReady(a: { repoDir: string; branch: string; bodyFile: strin
   return { ok: true };
 }
 /** RECEIPT-STATUS: the commit status loki/receipt on `sha`, through the push script with the same pinned origin and token scoping as push-pr.
- *  False when it was not set (a GitLab origin, a sha that is not 40 hex, or a failed call). Never throws. */
+ *  False when it was not set (an origin on another host, a sha that is not 40 hex, or a failed call). Never throws. */
 export function runReceiptStatus(a: { repoDir: string; sha: string; state: "success" | "failure" | "pending"; description: string; pinnedOrigin: string; scriptPath?: string; env?: NodeJS.ProcessEnv }): boolean {
-  if (isGitlabOrigin(a.pinnedOrigin) || !SHA_RE.test(a.sha)) return false;
+  if (otherHost(a.pinnedOrigin) || !SHA_RE.test(a.sha)) return false;
   try { return spawnBounded([a.scriptPath ?? DEFAULT_PUSH_SH, ...pushArgv({ cmd: "status", sha: a.sha, state: a.state, description: a.description.slice(0, 140), context: "loki/receipt" })], a.env ?? pushEnv(a.repoDir, a.pinnedOrigin)).status === 0; } catch { return false; }
 }
 /** MASS-1: name the issue this run worked, so GitHub links the PR and `loki issues run` reruns find it. Only a strict  owner/repo and an integer number from the supervisor-fetched issue.json reach the body; VERIFIED closes on merge. */
@@ -498,7 +518,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const question = stateHead({ verdict, runId: ctx.runId, question: conflictReasonOf(runEvents) ?? null, card: questionOf(runEvents), held: heldRun,
     done: [stat ? `${stat}, committed on ${ctx.branch}` : `the change is committed on ${ctx.branch}`, vchecks.length ? `checks Loki ran: ${vpass} passed, ${vfail} failed` : "no check result is recorded"], open: notProven });
   // THE RESULT as it stands when the pull request opens. The last check (stages/deep.ts) runs after this on GitHub, and its end writes the final one (publishResult).
-  const last: LastCheck = !ctx.noDeep && (verdict === "VERIFIED" || verdict === "NOT_PROVEN") && !isGitlabOrigin(pinnedOrigin) ? "running" : null, atPr = [...runEvents, { type: "pr.opened", stage: "pr", data: { draft } }, { type: "run.completed", stage: null, ts: new Date().toISOString(), data: { verdict, not_proven: scanNote && !notProven.includes(scanNote) ? [scanNote, ...notProven] : notProven, cost_usd: typeof usd === "number" ? usd : null } }], merge = readMergeState(ctx.runDir);
+  const last: LastCheck = !ctx.noDeep && (verdict === "VERIFIED" || verdict === "NOT_PROVEN") && !otherHost(pinnedOrigin) ? "running" : null, atPr = [...runEvents, { type: "pr.opened", stage: "pr", data: { draft } }, { type: "run.completed", stage: null, ts: new Date().toISOString(), data: { verdict, not_proven: scanNote && !notProven.includes(scanNote) ? [scanNote, ...notProven] : notProven, cost_usd: typeof usd === "number" ? usd : null } }], merge = readMergeState(ctx.runDir);
   const known = { prExists: true, prScopeOk: scopeGate.scope.ok !== false, prScopeReason: scopeGate.scope.reason ?? null }, dl0 = verdict === "NOT_PROVEN" ? displayLabel({ ...displayFactsOf(atPr, sealedReceipt, capHit ? "BUDGET_STOP" : verdict, merge), ...known }) : null;
   const advice: Record<string, ItemAdvice> | null = dl0 ? await endOfRunAdvice({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "pr", emit: (t, st, d) => ctx.emit(t as "judge", st as "pr" | null, d) }, dl0, notProven) : null; // JUDGE: the end-of-run advice replaces the fixed next step per open item (display only, null keeps the fixed sentences)
   const result = runResultOf({ runId: ctx.runId, events: atPr, receipt: sealedReceipt, mergeState: merge, last, facts: { ...known, ...(advice ? { advice } : {}) }, repoDir: ctx.repoDir });
@@ -512,7 +532,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const env = pushEnv(ctx.repoDir, pinnedOrigin);
   const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `refs/heads/${ctx.branch}^{commit}`]).trim(); } catch { return ""; } })();
   let fenceNote: string | null = null; // set by stillHeld below once the claimed branch moved off this run's tip; the ledger's check reads it
-  const pr = await runPushPrLedgered({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, ...(lease ? { lease } : {}), ...(cont ? { src: `refs/heads/${ctx.branch}` } : {}) }, { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote, emit: (t, d) => ctx.emit(t as unknown as EventType, "pr", d) }); // the ledger records branch.push and pr.open; a resumed run looks at the remote first
+  const pr = await runPushPrLedgered({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, env, ...(lease ? { lease } : {}), ...(cont ? { src: `refs/heads/${ctx.branch}` } : {}) }, { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote, emit: (t, d) => ctx.emit(t as unknown as EventType, "pr", d) }); // the ledger records branch.push and pr.open; a resumed run looks at the remote first
   if (!pr.ok && pr.lost && claim) { im!.writeClaim(ctx.runDir, { ...claim, released: true }); } // lost: this run no longer holds it, so nothing releases or compares it later
   if (!pr.ok && pr.lost && cont) return { status: "failed", data: { claim_lost: true }, reason: `continue: ${cont.branch} changed on origin while this run worked (${/is at (\S+),/.exec(pr.reason)?.[1]?.slice(0, 12) ?? "another commit"}, this run started from ${cont.head_sha.slice(0, 12)}); nothing pushed, this run's work is on ${ctx.branch}` }; // the one deliberate stop (ADR-0007): what someone else pushed is never written over
   if (!pr.ok) return { status: "failed", data: { publish_class: pr.class ?? "other" }, reason: pr.reason + publishFallback(ctx.runDir, pushBranch, base) };
@@ -529,12 +549,13 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const contNotes: string[] = []; // #687: the same pull request gets this run's body and title; a draft stays a draft until a run proves it
   if (cont && existing === true && !localOk && stillHeld()) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the continued pull request kept its old body: ${rr.reason}`); }
   else if (cont && existing === false) contNotes.push(`the draft ${cont.pr_url} was no longer open, so this run opened ${url} from the same branch`);
-  else if (!cont && existing === true && !localOk && !isGitlabOrigin(pinnedOrigin)) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the open pull request kept its old body: ${rr.reason}`); } // ADR-0007: the one pull request of this branch is rewritten at the end, never a second one
-  if (draft && !localOk && !isGitlabOrigin(pinnedOrigin)) recordRunDraft(ctx.runDir, url, pushBranch);
+  else if (!cont && existing === true && !localOk && !otherHost(pinnedOrigin)) { const rr = runPrReady({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the open pull request kept its old body: ${rr.reason}`); } // ADR-0007: the one pull request of this branch is rewritten at the end, never a second one
+  if (draft && !localOk && !otherHost(pinnedOrigin)) recordRunDraft(ctx.runDir, url, pushBranch);
   ctx.emit("pr.opened", "pr", { url, draft, existing });
   const headSha = ctx.headSha ?? safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
   const notProvenOut: string[] = [];
-  if (!localOk && !isGitlabOrigin(pinnedOrigin) && SHA_RE.test(headSha) && stillHeld()) { // the result as a commit status on this head, so a branch rule can require it; a later push by anyone has none
+  const statusHost = otherHostFor(pinnedOrigin), statusCan = statusHost && !localOk ? await statusHost.can(pinnedOrigin, hostEnv(statusHost, env)) : null; // another host: the status goes through its adapter when it can say so
+  if (!localOk && (!statusHost || statusCan?.setStatus === true) && SHA_RE.test(headSha) && stillHeld()) { // the result as a commit status on this head, so a branch rule can require it; a later push by anyone has none
     if (!(await runReceiptStatusLedgered({ repoDir: ctx.repoDir, sha: headSha, ...receiptStatusOf(result), pinnedOrigin, scriptPath, env }, { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote }))) notProvenOut.push("commit status loki/receipt not set"); // non-fatal: the pull request is open
   }
   const commentOn = receiptCommentOn(ctx.repoDir, baseOf ?? ctx.baseSha);
@@ -547,13 +568,13 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     receiptSha256: seal.receipt_sha256 ?? null, runId: ctx.runId, mutationProof: seal.mutation_line ?? null, display: result.label === verdict ? null : labelOf(result.label).words,
     passport,
     costUsd: typeof (sealedReceipt?.["cost"] as { usd?: unknown } | undefined)?.usd === "number" ? (sealedReceipt!["cost"] as { usd: number }).usd : null,
-    publicRepo: localOk || isGitlabOrigin(pinnedOrigin) ? null : repoIsPublic(pinnedOrigin, env, prChildTimeoutMs()),
+    publicRepo: localOk || otherHost(pinnedOrigin) ? null : repoIsPublic(pinnedOrigin, env, prChildTimeoutMs()),
   }); // the same items as the PR body (no new exposure), plus this stage's own commit-status misses
-  if (!localOk && !isGitlabOrigin(pinnedOrigin) && process.env["LOKI_PR_LABEL"] !== "0" && !isWaiting(result) && stillHeld()) { const miss = applyLokiLabel({ label: result.label, url, runDir: ctx.runDir, env, timeoutMs: prChildTimeoutMs() }); if (miss) notProvenOut.push(miss); } // the label on the pull request and the issue, once the result is final (the last check's end sets it otherwise); LOKI_PR_LABEL=0 opts out
+  if (!localOk && !otherHost(pinnedOrigin) && process.env["LOKI_PR_LABEL"] !== "0" && !isWaiting(result) && stillHeld()) { const miss = applyLokiLabel({ label: result.label, url, runDir: ctx.runDir, env, timeoutMs: prChildTimeoutMs() }); if (miss) notProvenOut.push(miss); } // the label on the pull request and the issue, once the result is final (the last check's end sets it otherwise); LOKI_PR_LABEL=0 opts out
   const commentMiss = !commentOn ? null : stillHeld() ? await postReceiptCommentLedgered({ scriptPath, env, runDir: ctx.runDir, url, timeoutMs: prChildTimeoutMs(), comment: receiptComment }) : "receipt comment not posted (the claim was taken over)";
   if (commentMiss) notProvenOut.push(commentMiss);
   if (verdict !== "SPEC_CONFLICT" && stillHeld()) await (await import("../../integrations/writeback.ts")).writeBack({ phase: verdict === "FAILED" ? "failed" : "done", ...(verdict === "FAILED" ? { reason: `failing: ${failing.join(", ") || "see the receipt"}` } : {}), verdict, prUrl: url, receiptSha256: seal.receipt_sha256 ?? null, task: String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? "") }); // B6: opt-in, never throws
-  { const kl = await (await import("../../e10ext/knowledge_facts.ts")).deliverSeparateKnowledge({ repoDir: ctx.repoDir, runDir: ctx.runDir, runId: ctx.runId, workPrUrl: url, push: (branch, title, bodyFile, from) => runScannedPushPr({ repoDir: ctx.repoDir, branch, title, bodyFile, draft: false, pinnedOrigin, base, scriptPath, gitlabScriptPath: opts.gitlabPushScriptPath, env, scanBase: from }) }); if (kl) process.stderr.write(`${kl}\n`); } // knowledge.delivery: separate-pr, its own pull request after the work one; never fails the run
+  { const kl = await (await import("../../e10ext/knowledge_facts.ts")).deliverSeparateKnowledge({ repoDir: ctx.repoDir, runDir: ctx.runDir, runId: ctx.runId, workPrUrl: url, push: (branch, title, bodyFile, from) => runScannedPushPr({ repoDir: ctx.repoDir, branch, title, bodyFile, draft: false, pinnedOrigin, base, scriptPath, env, scanBase: from }) }); if (kl) process.stderr.write(`${kl}\n`); } // knowledge.delivery: separate-pr, its own pull request after the work one; never fails the run
   notProvenOut.push(...contNotes, ...(fenceNote ? [fenceNote] : []));
   if (scanNote && !(seal.not_proven ?? []).includes(scanNote)) notProvenOut.unshift(scanNote); // PUSH-SCAN: the result reads it from the run's last event
   if (scopeGate.notProven.length) notProvenOut.unshift(...scopeGate.notProven); // PR-BASE: the run's own not-proven list and console carry the reason too
