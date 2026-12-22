@@ -35,6 +35,15 @@
 #   V7e verificationStamp: put the Wall branch before alreadyOk; S2a fails.
 #   V7f seal.ts: write observed entries into notProven (shown red by the V2 W2 cell in run-safety.sh, which reads seal.ts).
 #
+#   F849a receipt_surface.ts buildProofFolder: copy the screens without checkScreens; the altered-picture leg copies a changed file.
+#   F849b receipt_surface.ts plainFile: drop the link check; the linked-recording leg copies a file from outside the run.
+#   F849c receipt_surface.ts renderProofPage: drop noLocalPaths; the secret and home-folder leg prints them in the page.
+#   F849e receipt_surface.ts buildProofFolder take: drop the trace line; the trace leg copies a file that holds request headers.
+#   F849f receipt_surface.ts pageText: return t; the markup leg finds a live image tag on the page.
+#   F849g proof.ts filesProof: drop the TAMPERED check; the changed-receipt leg writes a page that says VERIFIED.
+#   F849h autonomy/loki cmd_proof: drop files from the arm; the no-bun-on-PATH route leg says Unknown subcommand.
+#   F849d receipt_surface.ts proofFilesNote: print the artifact link without LOKI_PROOF_ARTIFACT; the no-artifact leg claims an upload that is not there.
+#
 # R2 video evidence legs (loki-ts/src/features/visual_evidence.ts, loki-ts/src/integrations/before_after.ts) and the defects planted to prove them:
 #   R2a visualVideoEnabled: return true whatever LOKI_VISUAL_VIDEO says; R2-1 and R2-3 fail.
 #   R2b e2eSpecSource: interpolate the route list raw instead of JSON.stringify; R2-2 fails.
@@ -1423,5 +1432,80 @@ TS
 sfld="$(cd "$ROOT/loki-ts" && bun "$T/spec-fields.ts" "$ROOT" 2>&1)"
 [ "$sfld" = "$(printf 'receipt: \nreceipt-gone: \npull-request: \nlabel: ')" ] && ok "SPEC every field a receipt or a pull request check can carry has a row in the specification, and no row names a field that is gone" || bad "SPEC fields with no row (receipt, pull-request) or rows with no field (receipt-gone): $(tr '\n' '|' <<< "$sfld")"
 grep -q "^Licence: .*the repository's licence" <(tr '\n' ' ' < "$SPEC" | sed 's/Licence:/\nLicence:/') && ok "SPEC the specification says it is under the repository's licence" || bad "SPEC no licence line in the specification"
+
+# F849: the proof as files (receipt_surface.ts buildProofFolder, proofFilesNote; loki receipt files).
+cat > "$T/proof-files.ts" <<'TS'
+import { mkdirSync, writeFileSync, symlinkSync, readdirSync, readFileSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+const root = process.env.RT_ROOT!, d = process.env.PF_DIR!;
+const s = await import(`${root}/loki-ts/src/util/receipt_surface.ts`);
+const sha = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+const run = `${d}/run`;
+mkdirSync(`${run}/evidence`, { recursive: true });
+mkdirSync(`${run}/app-proof`, { recursive: true });
+const png = Buffer.from("png-bytes-one"), bad = Buffer.from("png-bytes-two");
+writeFileSync(`${run}/evidence/index.png`, png);
+writeFileSync(`${run}/evidence/other.png`, bad);
+writeFileSync(`${run}/app-proof/line-1.local.webm`, "video");
+writeFileSync(`${d}/outside.webm`, "outside");
+symlinkSync(`${d}/outside.webm`, `${run}/app-proof/line-2.local.webm`);
+writeFileSync(`${run}/app-proof.json`, JSON.stringify({ lines: [{ local: { recording: "app-proof/line-1.local.webm" } }, { local: { recording: "app-proof/line-2.local.webm" } }] }));
+const secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+const receipt = { run_id: "r1", verdict: "VERIFIED", receipt_sha256: "ab".repeat(32), not_proven: [`token ${secret} and ${process.env.HOME}/x seen`], evidence_screens: [{ path: "evidence/index.png", sha256: sha(png) }] };
+const f = s.buildProofFolder(run, receipt, { missing: "no key here" }, d);
+const page = readFileSync(`${f.dir}/loki-proof.md`, "utf8");
+const say = (k: string, v: unknown): void => console.log(`${k}=${String(v)}`);
+say("files", f.files.join(","));
+say("pictures", f.pictures);
+say("linkLeft", f.left.some((l: string) => l.includes("line-2.local.webm")));
+say("pageNoSecret", !page.includes(secret) && !page.includes(String(process.env.HOME)));
+say("pageHasPicture", page.includes("![evidence/evidence_index.png]"));
+say("pageNoStatement", page.includes("holds no copy of the signed record: no key here"));
+const altered = { ...receipt, evidence_screens: [{ path: "evidence/index.png", sha256: sha(bad) }] };
+const g = s.buildProofFolder(run, altered, { missing: "x" }, d);
+say("alteredNotCopied", g.pictures === 1 ? "copied-recording-only" : g.pictures, );
+say("alteredSaid", g.left.some((l: string) => l.includes("altered")));
+const pass = { envelope: "{}", jwk: "{}", kid: "k1", head: "h".repeat(40) };
+const h = s.buildProofFolder(run, receipt, pass, d);
+say("statementFiles", h.files.filter((x: string) => x.endsWith(".json") || x.endsWith(".jwk")).sort().join(","));
+say("noLinkInCi", JSON.stringify(s.proofFilesNote(h, "r1", { GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "5", GITHUB_SERVER_URL: "https://github.com" })).includes("actions/runs"));
+say("linkInCi", s.proofFilesNote(h, "r1", { LOKI_PROOF_ARTIFACT: "loki-proof", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "5", GITHUB_SERVER_URL: "https://github.com" })![0]!.includes("https://github.com/o/r/actions/runs/5"));
+say("badUrl", JSON.stringify(s.proofFilesNote(h, "r1", { LOKI_PROOF_ARTIFACT: "loki-proof", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "5", GITHUB_SERVER_URL: "http://evil" })).includes("evil"));
+say("commentLines", s.renderReceiptComment({ verdict: "VERIFIED", draft: false, draftReason: null, notProven: [], receiptSha256: null, runId: "r1", proofFiles: ["Files: here."] }).includes("### The proof as files"));
+mkdirSync(`${run}/evidence/a`, { recursive: true });
+writeFileSync(`${run}/evidence/a/b.png`, png);
+writeFileSync(`${run}/evidence/a_b.png`, bad);
+writeFileSync(`${run}/evidence/trace.zip`, "authorization: x");
+writeFileSync(`${run}/secret.webm`, "not a recording");
+writeFileSync(`${run}/app-proof.json`, JSON.stringify({ lines: [{ local: { recording: "secret.webm" } }, { local: { recording: "app-proof/line-1.local.webm" } }] }));
+const wild = { ...receipt, not_proven: ["<img src=https://x.test/a> ![p](https://x.test/b)"], evidence_screens: [{ path: "evidence/a/b.png", sha256: sha(png) }, { path: "evidence/a_b.png", sha256: sha(bad) }, { path: "evidence/trace.zip", sha256: sha(Buffer.from("authorization: x")) }] };
+const w = s.buildProofFolder(run, wild, { missing: "x" }, d), wp = readFileSync(`${w.dir}/loki-proof.md`, "utf8");
+say("wildFiles", w.files.join(","));
+say("traceLeft", w.left.some((l: string) => l.startsWith("evidence/trace.zip is a browser trace")));
+say("pageNoMarkup", !wp.includes("<img") && !wp.includes("![p]"));
+say("pageSaysSigned", wp.includes("no signed copy is in this folder") && wp.includes("does not hold this hash"));
+say("noPicsNoFolderOnNull", s.proofFilesNote({ dir: "x", files: [], pictures: 0, left: [] }, "r1") === null);
+TS
+PFD="$T/pf"; mkdir -p "$PFD"
+pfo="$(cd "$ROOT/loki-ts" && RT_ROOT="$ROOT" PF_DIR="$PFD" bun "$T/proof-files.ts" 2>&1)"
+pfv() { printf '%s\n' "$pfo" | sed -n "s/^$1=//p"; }
+[ "$(pfv files)" = "loki-proof.md,evidence/evidence_index.png,evidence/app-proof_line-1.local.webm" ] && [ "$(pfv pictures)" = 2 ] && ok "F849 the folder holds the page, the sealed picture and the recording, and nothing else" || bad "F849 files: $(pfv files) pictures=$(pfv pictures)"
+[ "$(pfv linkLeft)" = true ] && ok "F849 a recording that is a link out of the run is left out and said so" || bad "F849 linked recording: $(pfv linkLeft)"
+[ "$(pfv pageNoSecret)" = true ] && [ "$(pfv pageHasPicture)" = true ] && [ "$(pfv pageNoStatement)" = true ] && ok "F849 the page is masked, shows the picture and says plainly when no signed copy is held" || bad "F849 page: $pfo"
+[ "$(pfv alteredSaid)" = true ] && [ "$(pfv alteredNotCopied)" = "copied-recording-only" ] && ok "F849 a picture whose hash no longer matches is not copied" || bad "F849 altered: $pfo"
+[ "$(pfv statementFiles)" = "pubkey.jwk,receipt.dsse.json" ] && ok "F849 the signed statement is written as the passport's two files" || bad "F849 statement: $(pfv statementFiles)"
+[ "$(pfv noLinkInCi)" = false ] && [ "$(pfv linkInCi)" = true ] && [ "$(pfv badUrl)" = false ] && ok "F849 the comment links the workflow run only when the workflow says it uploads, and never to a non-https address" || bad "F849 note: $pfo"
+[ "$(pfv commentLines)" = true ] && [ "$(pfv noPicsNoFolderOnNull)" = true ] && ok "F849 the receipt comment carries the proof-files section, and a run with nothing says nothing" || bad "F849 comment: $pfo"
+[ "$(pfv wildFiles)" = "loki-proof.md,evidence/evidence_a_b.png,evidence/2-evidence_a_b.png,evidence/app-proof_line-1.local.webm" ] && ok "F849 two pictures whose names flatten to one are both kept, and only the app proof's own recordings are copied" || bad "F849 names: $(pfv wildFiles)"
+[ "$(pfv traceLeft)" = true ] && ok "F849 a browser trace is left out and said so" || bad "F849 trace: $pfo"
+[ "$(pfv pageNoMarkup)" = true ] && [ "$(pfv pageSaysSigned)" = true ] && ok "F849 text of the run is no markup on the page, and the page says what no signature covers" || bad "F849 page text: $pfo"
+# A receipt loki verify calls TAMPERED gets no page that repeats its verdict. One copied from another run is the shortest such receipt.
+mkdir -p "$T/pfr/.loki/runs/e10-other" "$T/pfout"
+printf '{"schema":"loki.v10.receipt/1","run_id":"e10-first","verdict":"VERIFIED"}\n' > "$T/pfr/.loki/runs/e10-other/receipt.json"
+pfe="$(cd "$T/pfr" && LOKI_DIR="$T/pfr/.loki" bun "$ROOT/loki-ts/src/cli.ts" receipt files e10-other --out "$T/pfout" 2>&1)"; pfrc=$?
+[ "$pfrc" = 1 ] && case "$pfe" in *TAMPERED*) true ;; *) false ;; esac && [ -z "$(ls -A "$T/pfout")" ] && [ ! -e "$T/pfr/.loki/runs/e10-other/proof" ] && ok "F849 a receipt that is not this run's own gets no proof page" || bad "F849 copied receipt: exit $pfrc: $pfe"
+# The workflow has no bun on PATH, so the command goes through autonomy/loki: it must know the subcommand.
+grep -Eq '^        list\|show\|.*\|files\)$' "$ROOT/autonomy/loki" && ok "F849 loki receipt files is known without bun on PATH" || bad "F849 autonomy/loki does not hand receipt files to the engine"
+grep -q 'name: loki-proof' "$ROOT/.github/workflows/loki-verify-pr.yml" && grep -q 'name: loki-proof' "$ROOT/.github/workflows/loki-issue-to-pr.yml" && ok "F849 both workflows upload the loki-proof artifact and never write it to the branch" || bad "F849 workflows lack the loki-proof upload"
 
 finish

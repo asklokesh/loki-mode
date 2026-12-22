@@ -403,7 +403,7 @@ _loki_completion() {
                 return 0
             fi
             if [[ $cword -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "list show open share badge md bundle" -- "$cur") )
+                COMPREPLY=( $(compgen -W "list show open share badge md bundle files" -- "$cur") )
                 return 0
             fi
             ;;

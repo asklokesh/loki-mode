@@ -275,7 +275,8 @@ agent_job() {
     step key "$W/agent" ANTHROPIC_API_KEY=stub GITHUB_OUTPUT="$W/key.out"; KEY_STATE="$(sed -n 's/^state=//p' "$W/key.out")"
     step run "$W/agent" ANTHROPIC_API_KEY=stub GH_TOKEN=canary-read ISSUE=7 GITHUB_REPOSITORY=acme/calc GITHUB_ACTOR=tester RUNNER_TEMP="$W/runner-a" E2E_STUB_LINECHECK_FILE="$T/rw02-met.txt" "$@"; RUN_RC=$RC
     cp "$T/run.out" "$W/run.out"
-    step collect "$W/agent" ISSUE=7 GITHUB_SHA="$SHA" RUNNER_TEMP="$W/runner-a"; COLLECT_RC=$RC
+    mkdir -p "$W/runner-a/loki-proof"; echo planted > "$W/runner-a/loki-proof/planted.txt" # a file an agent session could leave there
+    step collect "$W/agent" ISSUE=7 GITHUB_SHA="$SHA" RUNNER_TEMP="$W/runner-a" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=acme/calc GITHUB_RUN_ID=555; COLLECT_RC=$RC
     cp "$T/collect.out" "$W/collect.out"
 }
 # publish_job <run id> VAR=value...: a second runner: a fresh clone at the starting commit, the artifact, the publish step.
@@ -303,6 +304,8 @@ agent_job
     && ok "small: the checkout is still on main at the starting commit, and the patch (cut from the receipt's head_sha) holds the change" || bad "small: patch is $(wc -c < "$W/runner-a/loki-out/loki.patch" 2>/dev/null | tr -d ' ') bytes, HEAD $(git -C "$W/agent" rev-parse --abbrev-ref HEAD)"
 head -n 1 "$W/runner-a/loki-out/pr-body.md" 2>/dev/null | grep -qx 'Resolves #7\.' && grep -Eq '^Receipt digest \(sha256\): [0-9a-f]{64}$' "$W/runner-a/loki-out/pr-body.md" \
     && ok "small: the PR body resolves the issue (VERIFIED) and carries the receipt digest" || bad "small: PR body wrong: $(head -n 1 "$W/runner-a/loki-out/pr-body.md" 2>/dev/null)"
+[ -f "$W/runner-a/loki-proof/loki-proof.md" ] && [ ! -e "$W/runner-a/loki-proof/planted.txt" ] && grep -q '^Files in the loki-proof artifact of \[this workflow run\](https://github.com/acme/calc/actions/runs/555): the readable proof page' "$W/runner-a/loki-out/pr-body.md" \
+    && ok "small: the proof page is written for the loki-proof artifact, without a file left there before, and the PR body links the run" || { bad "small: proof files wrong: $(ls -A "$W/runner-a/loki-proof" 2>/dev/null | tr '\n' ' ')"; grep -i 'proof' "$W/runner-a/loki-out/pr-body.md" | sed 's/^/    | /'; }
 publish_job 555
 [ "$PUB_RC" = 0 ] && [ "$(branches)" = "loki/issue-7-555-1 main " ] && [ "$(grep -c '^pr create ' "$GH_STATE/calls.log")" = 1 ] && [ "$(nopen .)" = 1 ] \
     && git --git-dir="$W/origin.git" show loki/issue-7-555-1:calc.ts | grep -q 'export function multiply' && [ "$(git --git-dir="$W/origin.git" rev-list --count main..loki/issue-7-555-1)" = 1 ] \

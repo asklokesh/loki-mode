@@ -158,6 +158,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REQUIRE_VERIFIED: ${{ inputs.require-verified }}
           LOKI_CONTROL: '0'
+          # The check's summary points at the files below: this run's artifacts.
+          LOKI_PROOF_FILES_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
           OUT="$RUNNER_TEMP/loki-verify"
@@ -173,6 +175,20 @@ jobs:
           loki verify-pr reseal --from "$RES" --out "$OUT" "${FLAGS[@]}" || RC=$?
           [ ! -f "$OUT/loki-verify-summary.md" ] || cat "$OUT/loki-verify-summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit "$RC"
+
+      # The readable proof page and the result it was made from, as files a reviewer opens from this run. Never on the branch.
+      # A signed statement is in the loki-statement artifact when the caller is the file `loki verify-pr init --attest` writes.
+      - name: Hand the proof page to the reviewer
+        if: ${{ always() }}
+        continue-on-error: true   # the check is posted already; a failed upload does not change its result
+        uses: actions/upload-artifact@v4
+        with:
+          name: loki-proof
+          path: |
+            ${{ runner.temp }}/loki-verify/loki-verify-summary.md
+            ${{ runner.temp }}/loki-verify/verify-pr-result.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   queue:
     # A merge queue waits for the required check on its own commit. Nothing runs again here: this only answers,

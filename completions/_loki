@@ -213,7 +213,7 @@ function _loki {
                         '--hosted[Hosted publishing (coming in R9)]' \
                         '--dry-run[Scan and list what share would publish; publishes nothing]' \
                         '--help[Show help]' \
-                        '1:subcommand:(list show open share badge md bundle)'
+                        '1:subcommand:(list show open share badge md bundle files)'
                     ;;
                 completions)
                     _arguments '1:shell:(bash zsh install)'
