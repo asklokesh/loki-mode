@@ -202,14 +202,14 @@ await leg("SC10 the four reports it replaces are gone and each names the scoreca
     eq([r.status, r.stdout, r.stderr.includes("loki report scorecard")], [2, "", true], argv.join(" "));
   }
   const t = cli("trust");
-  yes(t.status === 0 && t.stdout.includes("loki report scorecard") && !/VERIFIED rate|trajectory/i.test(t.stdout), t.stdout + t.stderr);
+  eq([t.status, t.stdout, t.stderr.includes("loki merge policy")], [2, "", true], "trust");
 });
-await leg("SC11 the merge policy shows each kind's record from the scorecard beside what the team allows", () => {
+await leg("SC11 the merge policy shows each kind's record, and a kind the policy file names with no person's allow needs a reviewer, on the scorecard too", () => {
   mkdirSync(join(dir, ".loki"), { recursive: true });
   writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { merge_without_review: ["docs"] } }));
   const r = cli("merge", "policy");
-  yes(r.status === 0 && /docs +may merge without a reviewer.*\n +record: 3 closed, 1 of 2 stayed, 0 reverted/.test(r.stdout) && /schema +needs a reviewer\n +record: no record yet/.test(r.stdout), r.stdout + r.stderr);
-  yes(cli("report", "scorecard", "--no-refresh").stdout.includes("docs (your policy lets these merge without a reviewer)"), "the scorecard names the policy");
+  yes(r.status === 0 && /docs needs a reviewer: the policy file names it, but no person allowed it here\. docs: \d+ of the 10 settled/.test(r.stdout) && /schema always needs a reviewer/.test(r.stdout), r.stdout + r.stderr);
+  yes(!cli("report", "scorecard", "--no-refresh").stdout.includes("allowed to merge without a reviewer"), "the scorecard says allowed only after a person's allow"); // plant: read the policy file alone
 });
 
 console.log(lines.join("\n"));

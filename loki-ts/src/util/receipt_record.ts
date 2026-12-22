@@ -337,8 +337,7 @@ export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?
     const was = before ? standingWord(before) : null, now = standingWord(after);
     if (was !== now && !(was === null && now === "open")) changed.push({ run_id: after.run_id, pr_url: after.pr_url, was, now }); // a first read of an open one is no change
     try {
-      const m = (await import("../ship/merge_policy.ts")) as unknown as { takeBackOnBad?: (repoDir: string, o: NonNullable<OutcomeRow["outcome"]>, env?: NodeJS.ProcessEnv) => Promise<string[]> }; // contract import
-      await m.takeBackOnBad?.(repoDir, after, env);
+      await (await import("../ship/merge_policy.ts")).takeBackOnBad(repoDir, after, env);
     } catch { /* the outcome is stored; the policy is checked again when it is read */ }
   };
   const rr = await import("./repo_record.ts"), gh = o.gh ?? realOutcomeGh(env), now = o.now ?? new Date();

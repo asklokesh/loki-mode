@@ -1310,7 +1310,7 @@ loki grill --apply prd.md
 
 ### `loki merge policy`
 
-`loki merge policy` shows which kinds of VERIFIED change may merge without a reviewer and the record of each kind; `allow KIND... --by NAME`, `none --by NAME` and `take-back KIND --by NAME` change it, for a person only. The kinds are docs, tests, dependencies, user-interface and code (a change to data, the schema kind, is never allowed alone). A person may allow a kind only when, of its newest 10 settled changes by Loki in that repository, at least 9 merged as delivered and stayed and none was taken back. The first revert, rollback or incident of a change of that kind takes it back.
+`loki merge policy` shows which kinds of VERIFIED change may merge without a reviewer and the record of each kind; `allow KIND... --by NAME`, `none --by NAME` and `take-back KIND --by NAME` change it, for a person only. The kinds are docs, tests, dependencies, user-interface and code (a change to data, the schema kind, is never allowed alone). A person may allow a kind only when, of its newest 10 settled changes by Loki in that repository, at least 9 merged as delivered and stayed and none was taken back. The first revert, rollback or incident of a change of that kind takes it back. `log` lists who allowed or took back what. With `LOKI_EARNED_MERGE=1`, `loki merge pr` merges only what `loki merge policy check` allows; `LOKI_EARNED_MERGE_MIN_VERIFIED` and `LOKI_EARNED_MERGE_PROTECTED` are not read any more.
 
 ---
 

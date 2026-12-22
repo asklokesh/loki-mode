@@ -1,7 +1,7 @@
 // What Loki may do alone (13.22.0, loki-ts/src/ship/merge_policy.ts). New file: the night rows run one fixture per lane. Hermetic: a throwaway HOME, throwaway
 // repositories, no network. Usage: HOME=<tmp>/home bun --no-env-file learning-earn.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
@@ -166,6 +166,23 @@ await row("E9 a rollback and a linked incident take a kind back as a revert does
     const why = (await takeBacks(dir)).at(-1)!.why as string;
     if (!why.endsWith(words)) throw new Error(why);
   }
+});
+await row("E11 a protected file or a link needs a person whatever the kind and its record; the scorecard says allowed only with a person's allow", async () => { // plants: drop guardedFile; read the policy file alone in cardParts
+  const { dir } = await allowed("code");
+  const ask = async (commit: () => void): Promise<string> => {
+    const base = git(dir, "rev-parse", "HEAD");
+    commit();
+    return (await merge.mergeAnswer(envs.placeOf(dir), base, git(dir, "rev-parse", "HEAD"))).reasons.join(" | ");
+  };
+  for (const path of [".github/CODEOWNERS", ".env.production", ".loki/loki.yaml", "CODEOWNERS"]) {
+    const why = await ask(() => { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), "x\n"); git(dir, "add", "-f", path); git(dir, "commit", "-qm", "guarded"); });
+    if (!why.includes(`${path} is a protected file`)) throw new Error(`${path}: ${why}`);
+  }
+  const link = await ask(() => { symlinkSync("app.js", join(dir, "alias.js")); git(dir, "add", "alias.js"); git(dir, "commit", "-qm", "link"); });
+  if (!link.includes("alias.js is a link")) throw new Error(link);
+  const plain = await ask(() => { put(dir, "src/plain.js", "x\n"); });
+  if (/protected file|is a link/.test(plain)) throw new Error(plain);
+  eq([merge.allowedKinds(dir), merge.allowedKinds(mkRepo(["docs"]))], [["code"], []], "allowed kinds");
 });
 await row("E10 the record of one kind does not count for another", async () => {
   const dir = mkRepo();

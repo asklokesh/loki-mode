@@ -321,7 +321,7 @@ export interface AloneKind { category: string; allowed: boolean; by: string | nu
 export interface AloneLine { at: string; act: "allow" | "take_back"; category: string; by: string | null; why: string | null; pr_url: string | null; record: EarnRecord | null }
 export interface AloneState { repo: string; kinds: AloneKind[]; say: string; log: AloneLine[] }
 export interface PeopleRecord { since: string | null; merged: number; reverted: number; say: string }
-export type Learning = { repo: string; local: true; loop: LoopView; alone: AloneState; people: PeopleRecord | null; can_act: boolean } | { repo: string; local: false; say: string };
+export type Learning = { repo: string; local: true; /** null with its _say: that part could not be read */ loop: LoopView | null; loop_say?: string; alone: AloneState | null; alone_say?: string; people: PeopleRecord | null; people_say?: string; can_act: boolean } | { repo: string; local: false; say: string };
 export const getLearning = (repo: string): Promise<Learning> => get<Learning>(`/v1/learning?repo=${encodeURIComponent(repo)}`);
 export interface LearningDone { ok: true; say: string }
 export const tryLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/try`, { repo });

@@ -844,8 +844,8 @@ export function takeStopBlocks(repoDir: string, runId: string, now: () => Date =
 }
 
 /** Run end: stamp this run's verdict on its use tags (a run that never sealed included), then merge its mistakes into the lesson store. Returns what it found.
- *  Then, whatever that returned or threw, one step of the improvement loop in its own guard (metrics/improve_loop.ts stepLoop: nothing unless a person
- *  started the loop in this repository, at most 5 new run folders, no wait for the lock). */
+ *  Then, whatever that returned or threw, one step of the improvement loop in its own guard (metrics/improve_loop.ts stepLoop: it starts by itself and
+ *  applies nothing until a person tries a note, at most 5 new run folders, no wait for the lock). */
 export function learnFromRun(repoDir: string, runId: string, events: readonly RunEvent[], verdict: string, now: () => Date = () => new Date()): RunMistake[] {
   try { return learnRunLessons(repoDir, runId, events, verdict, now); }
   finally { try { stepLoop(repoDir, process.env, { wait: false }); } catch { /* the loop never breaks a run */ } }

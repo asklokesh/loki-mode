@@ -37,9 +37,7 @@ function KindRow({ k, log, act, busy, onAct }: { k: AloneKind; log: AloneLine[];
     <div data-testid="alone-kind">
       <p className="lk-name">{k.category}</p>
       <p>{k.say}</p>
-      <p className="lk-f2 lk-sm">{k.record.say}</p>
-      {k.allowed && k.by ? <p className="lk-f2 lk-sm">Allowed by {k.by}{k.at ? ` on ${day(k.at)}` : ""}.</p> : null}
-      {k.taken_back ? <p className="lk-f2 lk-sm">Taken back{k.taken_back.by ? ` by ${k.taken_back.by}` : ""} on {day(k.taken_back.at)}: {k.taken_back.why}. {link(k.taken_back.pr_url)}</p> : null}
+      {k.taken_back && link(k.taken_back.pr_url) ? <p className="lk-f2 lk-sm">It was taken back because of {link(k.taken_back.pr_url)}.</p> : null}
       {act && k.can.length ? <p className="lk-line">
         {k.can.includes("allow") ? <Button small busy={busy} onClick={() => onAct("allow", k.category)}>Allow</Button> : null}
         {k.can.includes("take_back") ? <Button small busy={busy} onClick={() => onAct("take_back_alone", k.category)}>Take back</Button> : null}
@@ -58,6 +56,7 @@ export function LearningView({ data, err, busy, said, onRetry, onAct }: { data: 
   if (!data.local) return wrap(<p className="lk-f2">{data.say}</p>);
   const { loop, alone, people, can_act: act } = data;
   const again = <Button onClick={onRetry}>Read again</Button>;
+  const unread = (what: string): ReactNode => <ErrorNote title="This part could not be read" what={what} action={<Button onClick={onRetry}>Try again</Button>} />;
   return wrap(
     <>
       <Said said={said} />
@@ -65,19 +64,23 @@ export function LearningView({ data, err, busy, said, onRetry, onAct }: { data: 
       {act ? null : <NotAllowed>You can read this. Only the owner, or a person of this repository's organisation, can try a note or allow a kind.</NotAllowed>}
       <section className="lk-sect" aria-label="What Loki learned here">
         <h2>What Loki learned here</h2>
-        <p>{loop.say}</p>
-        {loop.candidates.length ? loop.candidates.map((c) => <NoteRow key={c.id} c={c} act={act} busy={busy} onAct={onAct} />) : <Empty icon="book" title="No note yet" action={again}>{loop.mode_say}</Empty>}
-        {loop.note ? <p className="lk-f3 lk-xs">{loop.note}</p> : null}
+        {loop ? <>
+          <p>{loop.say}</p>
+          {loop.candidates.length ? loop.candidates.map((c) => <NoteRow key={c.id} c={c} act={act} busy={busy} onAct={onAct} />) : <Empty icon="book" title="No note yet" action={again}>{loop.mode_say}</Empty>}
+          {loop.note && loop.candidates.length ? <p className="lk-f3 lk-xs">{loop.note}</p> : null}
+        </> : unread(data.loop_say ?? "")}
       </section>
       <section className="lk-sect" aria-label="What Loki may do alone here">
         <h2>What Loki may do alone here</h2>
-        <p>{alone.say}</p>
-        {act && alone.kinds.some((k) => k.can.includes("allow")) ? <Note>{ALLOW_MEANS}</Note> : null}
-        {alone.kinds.length ? alone.kinds.map((k) => <KindRow key={k.category} k={k} log={alone.log.filter((l) => l.category === k.category)} act={act} busy={busy} onAct={onAct} />) : <Empty title="No kind of change yet" action={again}>Loki merges nothing by itself here.</Empty>}
+        {alone ? <>
+          <p>{alone.say}</p>
+          {act && alone.kinds.some((k) => k.can.includes("allow")) ? <Note>{ALLOW_MEANS}</Note> : null}
+          {alone.kinds.length ? alone.kinds.map((k) => <KindRow key={k.category} k={k} log={alone.log.filter((l) => l.category === k.category)} act={act} busy={busy} onAct={onAct} />) : <Empty title="No kind of change yet" action={again}>Loki merges nothing by itself here.</Empty>}
+        </> : unread(data.alone_say ?? "")}
       </section>
       <section className="lk-sect" aria-label="What people's own changes show">
         <h2>What people&apos;s own changes show</h2>
-        {people ? <p><span className="lk-f3">People, not Loki: </span>{people.say}</p> : <Empty title="No record of people's changes yet" action={again}>Nothing has been read from this repository's history.</Empty>}
+        {people ? <p><span className="lk-f3">People, not Loki: </span>{people.say}</p> : data.people_say ? unread(data.people_say) : <Empty title="No record of people's changes yet" action={again}>Nothing has been read from this repository's history.</Empty>}
       </section>
     </>,
   );

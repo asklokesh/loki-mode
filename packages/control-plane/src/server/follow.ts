@@ -28,8 +28,9 @@ function wouldEmpty(db: Db, p: CardParts): boolean {
 }
 
 function record(db: Db, repo: string, c: OutcomeChange): void {
+  // the run of this very pull request or of this repository; another repository's run with the same id is never named here
   const named = db.select().from(runs).where(eq(runs.runId, c.run_id)).all();
-  const run = named.find((r) => r.prUrl === c.pr_url) ?? named[0];
+  const run = named.find((r) => r.prUrl === c.pr_url) ?? named.find((r) => r.originRepo?.toLowerCase() === repo.toLowerCase());
   const say = c.was === null ? `The pull request ${c.pr_url} is ${c.now}.` : `The pull request ${c.pr_url} was ${c.was} and is now ${c.now}.`;
   audit(db, {
     kind: "outcome.changed", target: run ? `${run.sourceId}/${c.run_id}` : c.pr_url, result: "ok", org: tenantOf(db, repo) ?? undefined,

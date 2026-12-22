@@ -2405,6 +2405,8 @@ await leg("learning U1 to U4 and U7: the kept number leads with its sentence and
   const empty = learnAnswer() as { loop: { candidates: unknown[] }; alone: { kinds: unknown[] }; people: unknown };
   empty.loop.candidates = []; empty.alone.kinds = []; empty.people = null;
   ok0((view(empty).match(/>Read again</g) ?? []).length === 3, "each empty section has its button");
+  const part = view({ ...learnAnswer(), loop: null, loop_say: "What Loki learned here could not be read: the ledger is unreadable" }); // plant: draw loop.say with no check for null
+  ok0(part.includes("the ledger is unreadable") && part.includes(">Allow<"), "a part that failed says so and the others are drawn");
   const fig = (id: string, text: string) => ({ id, name: id === "kept" ? "Merged as delivered and still standing" : id, value: 2, n: 2, of: 3, text, note: "", change: null, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
   const page = { period: { from: "2026-11-22T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" }, days: 30, scope: {}, read_at: { runs: new Date().toISOString(), prs: null }, late: [], say: "", cost_per_delivered: "$2.25", cost_per_kept: "Not enough yet",
     six: [fig("delivered", "4"), fig("kept", "Not enough yet: 2 of 3 settled (10 are needed)"), fig("waiting", "3"), fig("not_delivered", "2"), fig("time_to_delivered", "5h"), fig("spent", "$9.00")],

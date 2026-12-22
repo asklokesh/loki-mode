@@ -14,7 +14,7 @@ interface, code) it shows:
 - per label: merged as delivered, edited first, not merged, reverted, checks that failed after the merge, rolled back or linked to an incident;
 - how many stayed: merged, and 14 days passed with no revert, rollback or incident. Younger ones are "too early to say";
 - wrong holds: a change held below VERIFIED that people merged as delivered and that stayed;
-- cost per change that stayed, questions per change and minutes to an answer;
+- cost per change merged as delivered and stayed, questions per change and minutes to an answer;
 - the revert rate with its upper 95% bound, beside the revert rate of the changes people merged in the same repository over the same time. Both
   count changes at least 14 days old and, for people, reverts within those 14 days.
 
@@ -24,11 +24,11 @@ changes. With a human rate of 2%, that takes about 150 changes with no revert. H
 ### Across organisations
 
 ```bash
-loki report scorecard --all --send    # send the rows of these repositories to the Hub; run it on a schedule
+loki report scorecard --all --send    # send the rows of these repositories to a Hub on another machine; a Hub reads its own machine's every 6 hours
 ```
 
 The Hub adds the rows up for each organisation and for the company they are in, with the definitions above: it runs the same code over more rows. They
-feed "Still standing" on the Hub's **Montrics** page, beside what was delivered, what waits, what was not delivered and what it cost. Open **Montrics** in the
+feed "Merged as delivered and still standing" on the Hub's **Montrics** page, beside what was delivered, what waits, what was not delivered and what it cost. Open **Montrics** in the
 Hub, run `loki metrics`, or ask `GET /v1/montrics`. Every figure in the answer has `rows`, the address that lists exactly what it counts, and
 [montrics.md](montrics.md) says how each one is counted.
 

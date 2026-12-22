@@ -8,6 +8,7 @@
 // back; allow a kind of change or take that back). The loop, the policy and their sentences are loki-ts's (metrics/improve_loop.ts, ship/merge_policy.ts,
 // metrics/scorecard.ts); here they are held to the caller's organisation, an act is for a person only, and each act leaves one audit row.
 import { readFileSync, realpathSync } from "node:fs";
+import { userInfo } from "node:os";
 import { join, sep } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import type { Context } from "hono";
@@ -15,6 +16,7 @@ import type { Db } from "../../db/migrate.ts";
 import { events, localRepos, runs } from "../../db/schema.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
+import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { runFilterQuery, runKeysMatching } from "../runs.ts";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
@@ -22,7 +24,10 @@ import { recordOf, runLessonIdsOf, type ImproveRecord } from "../../../../../lok
 import { causesOf, escalationTopRank, sinceOf, type CausesReport } from "../../../../../loki-ts/src/metrics/improve_causes.ts";
 import { runOwnerAlive } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { isDiscarded } from "../../../../../loki-ts/src/util/run_outputs.ts";
-import { cardParts, type CardParts } from "../../../../../loki-ts/src/metrics/scorecard.ts";
+import { decide, loopView } from "../../../../../loki-ts/src/metrics/improve_loop.ts";
+import { cardParts, peopleRecord, type CardParts } from "../../../../../loki-ts/src/metrics/scorecard.ts";
+import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -114,29 +119,26 @@ export interface LearningIo {
   cardParts: (repoDir: string) => Promise<CardParts | null>;
   peopleRecord: (p: CardParts) => Promise<unknown>;
 }
-const loopModule = async () => (await import("../../../../../loki-ts/src/metrics/improve_loop.ts")) as unknown as { // contract import
-  loopView: (repoDir: string) => LearningLoop;
-  decide: (repoDir: string, id: string, what: "try" | "take_back", by: string) => Said;
-};
-const policyModule = async () => (await import("../../../../../loki-ts/src/ship/merge_policy.ts")) as unknown as { // contract import
-  aloneState: (repoDir: string) => Promise<LearningAlone>;
-  allowAlone: (repoDir: string, kind: string, by: string) => Promise<Said>;
-  takeBackAlone: (repoDir: string, kind: string, a: { by: string | null; why: string }) => Promise<Said>;
-};
 /** The one seam between these routes and loki-ts, so a test can stand in for it. */
 export const learningIo: LearningIo = {
-  loopView: async (d) => (await loopModule()).loopView(d),
-  decide: async (d, id, what, by) => (await loopModule()).decide(d, id, what, by),
-  aloneState: async (d) => (await policyModule()).aloneState(d),
-  allowAlone: async (d, kind, by) => (await policyModule()).allowAlone(d, kind, by),
-  takeBackAlone: async (d, kind, a) => (await policyModule()).takeBackAlone(d, kind, a),
+  loopView: async (d) => loopView(d),
+  decide: async (d, id, what, by) => decide(d, id, what, by),
+  aloneState: (d) => aloneState(d),
+  allowAlone: (d, kind, by) => allowAlone(d, kind, by),
+  takeBackAlone: (d, kind, a) => takeBackAlone(d, kind, a),
   cardParts: (d) => cardParts(d),
-  peopleRecord: async (p) => ((await import("../../../../../loki-ts/src/metrics/scorecard.ts")) as unknown as { peopleRecord: (p: CardParts) => unknown }).peopleRecord(p), // contract import
+  peopleRecord: async (p) => peopleRecord(p),
 };
 
 export const NO_CHECKOUT = "This repository has no checkout on the machine that serves this page. Its notes and what Loki may do alone are read where it is: loki improve loop, loki merge policy.";
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
 const why = (e: unknown): string => cleanQuoted(e instanceof Error ? e.message : String(e), 300);
+
+/** The name an act is signed under: a signed-in person's own, the owner's, or, for an owner token that carries no name, this machine's account (as routes/ship.ts does). */
+const signer = (): string => {
+  const a = currentActor(), name = a?.kind === "user" && a.userId ? a.userId : actorLabel();
+  return personOf(name).startsWith("error:") ? userInfo().username : name;
+};
 
 /** The five /v1/learning routes. */
 function mountLearning(ctx: RouteCtx): void {
@@ -183,7 +185,7 @@ function mountLearning(ctx: RouteCtx): void {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return no(400, "bad_content_type", "content-type must be application/json");
     if (!sameOrigin(c)) return no(403, "origin_not_allowed", "origin not allowed");
     const a = currentActor();
-    if (!a || (a.kind !== "owner" && a.kind !== "user")) return no(403, "person_only", "only a person can do this; a run, an agent or a service cannot");
+    if (!a || isAgentActor(a) || (a.kind !== "owner" && a.kind !== "user")) return no(403, "person_only", "only a person can do this; a run, an agent or a service cannot");
     if (!repo) return no(400, "repo_required", "name the repository as owner/name");
     if (!inOrg(repo)) return no(404, notFound.code, notFound.error);
     const org = tenantOf(ctx.db, repo);
@@ -191,7 +193,7 @@ function mountLearning(ctx: RouteCtx): void {
     const dir = repoDirsOf(ctx.db, repo)[0];
     if (!dir) return no(409, "refused", NO_CHECKOUT, org);
     let got: Said;
-    try { got = await run(dir, what, actorLabel()); } catch (e) { return no(409, "refused", `That could not be done: ${why(e)}`, org); }
+    try { got = await run(dir, what, signer()); } catch (e) { return no(409, "refused", `That could not be done: ${why(e)}`, org); }
     if (!got.ok) return no(409, "refused", got.say, org);
     row("ok", got.say, org);
     return c.json({ ok: true, say: got.say });

@@ -64,6 +64,11 @@ const namedIn = (repoDir: string): string[] => {
     return []; // a policy that cannot be read allows nothing
   }
 };
+/** The kinds a person allowed that the policy file still names. */
+export function allowedKinds(repoDir: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const named = namedIn(repoDir), lines = named.length ? linesOf(repoDir, env) : [];
+  return named.filter((k) => allowedNow(named, lines, k));
+}
 const linesOf = (repoDir: string, env: NodeJS.ProcessEnv): ReadLine[] => readShip(recordDirOf(repoId(repoDir), env));
 const textOr = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
@@ -164,6 +169,18 @@ export async function takeBackOnBad(repoDir: string, o: RunOutcome, env: NodeJS.
   return (await takeBackAlone(repoDir, category, { by: null, why, pr_url: o.pr_url }, env)).ok ? [category] : [];
 }
 
+// Files that decide what may merge, run or be read: a person always looks at a change to one, whatever its kind and record.
+const GUARDED = /^\.(github|loki)\/|(^|\/)\.env(rc$|\..*$|$)|^(docs\/)?codeowners$/i;
+/** Why a person must look at one of its files, or null: a guarded file, or a link or another repository inside this one, which can point anywhere. */
+function guardedFile(repoDir: string, from: string, head: string, files: readonly { path: string }[]): string | null {
+  const file = files.find((f) => GUARDED.test(f.path));
+  if (file) return `${file.path} is a protected file, so a person always looks at a change to it`;
+  // records of two parts: ":<old mode> <new mode> ..." and the path; without renames a moved link is one deleted and one added
+  const raw = safeGit(repoDir, ["diff", "--raw", "--no-renames", "-z", from, head]).split("\0");
+  for (let i = 0; i + 1 < raw.length; i += 2) if (/^:(120000|160000) |^:\d+ (120000|160000) /.test(raw[i]!)) return `${raw[i + 1]} is a link or another repository, so a person always looks at a change to it`;
+  return null;
+}
+
 /** Whether this commit may merge without a reviewer under the team's own policy, with a sentence for each thing against it. */
 export async function mergeAnswer(p: Place, base: string, head: string): Promise<MergeAnswer> {
   const from = safeGit(p.repoDir, ["merge-base", base, head]).trim();
@@ -179,6 +196,8 @@ export async function mergeAnswer(p: Place, base: string, head: string): Promise
     const record = earnRecord(category, await rowsOf(p.repoDir, p.env, p.now()));
     if (!record.meets) reasons.push(`${category} changes need a reviewer: the record is under the bar now. ${record.say}`);
   }
+  const guarded = guardedFile(p.repoDir, from, head, change.files);
+  if (guarded) reasons.push(guarded);
   const receipt = await verifiedReceipt(p.repoDir, p.recordDir, head);
   if ("why" in receipt) reasons.push(`only a VERIFIED change may merge without a reviewer: ${receipt.why}`);
   const asked = "why" in receipt ? "" : receipt.asked;

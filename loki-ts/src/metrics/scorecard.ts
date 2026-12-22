@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { readEvents } from "../engine10/events.ts";
 import { labelWords } from "../engine10/output.ts";
 import { byLabelVersion, currentLabel, labelVersionOf, labelVersionWords, type EventEnvelope } from "../engine10/types.ts";
-import { productionPolicy } from "../ship/targets.ts";
 import { categoryOf, type Category } from "../ship/change.ts";
 import { costPerKept, isSettled, keptAsDelivered, keptText, settledOf, STAY_DAYS, stayedOf } from "../measures/kept.ts";
 import { deliveredHeadOf, outcomeRows, outcomeWords, refreshOutcomes } from "../util/receipt_record.ts";
@@ -290,14 +289,8 @@ export async function cardParts(repoDir: string, env: NodeJS.ProcessEnv = proces
   } catch (e) {
     if (got.rows.length) throw e; // with no row of Loki's, a checkout with no commit has no record of people either
   }
-  const merge_without_review = (() => {
-    try {
-      return productionPolicy(repoDir).merge_without_review;
-    } catch {
-      return [];
-    }
-  })();
-  return { repo: repoId(repoDir).key, rows: got.rows, people, people_since: since, unread: got.unread, open: got.open, merge_without_review };
+  const { allowedKinds } = await import("../ship/merge_policy.ts"); // inside the function: merge_policy.ts reads this card back
+  return { repo: repoId(repoDir).key, rows: got.rows, people, people_since: since, unread: got.unread, open: got.open, merge_without_review: allowedKinds(repoDir, env) };
 }
 const hasRemote = (repoDir: string): boolean => {
   try {
@@ -370,7 +363,7 @@ export function renderScorecard(c: Scorecard): string {
   const out = [`Scorecard for ${clean(c.repo)}: ${c.closed} closed changes with a label${c.since ? ` since ${c.since.slice(0, 10)}` : ""}, ${c.open} open`, `Outcomes read: ${share(c.outcomes_read.n, c.outcomes_read.of)}`];
   if (!c.lines.length) out.push(...(c.people_record ? [clean(c.people_record.say)] : []), "Nothing of Loki's has settled here yet.");
   for (const l of c.lines) {
-    out.push("", `${l.category === "all" ? "All changes" : l.category}${l.merge_without_review ? " (your policy lets these merge without a reviewer)" : ""}`);
+    out.push("", `${l.category === "all" ? "All changes" : l.category}${l.merge_without_review ? " (allowed to merge without a reviewer)" : ""}`);
     for (const [label, x] of Object.entries(l.labels)) out.push(`  ${clean(labelWords(label))}: ${x.closed} closed; merged as delivered ${x.as_delivered}, edited first ${x.edited}, not merged ${x.closed_unmerged}; reverted ${x.reverted}, checks failed after the merge ${x.failed_after_merge}, rolled back or in an incident ${x.after_deploy}; stayed ${x.stayed}, too early to say ${x.too_early}`);
     out.push(`  stayed ${c.stay_days} days: ${share(l.stayed.n, l.stayed.of)}; wrong holds: ${share(l.wrong_holds.n, l.wrong_holds.of)}`);
     out.push(`  merged as delivered and stayed: ${l.kept.text}; cost per such change: ${money(l.cost_per_kept_usd)}${l.unpriced ? ` (${l.unpriced} changes have no measured cost)` : ""}; questions per change: ${l.asks_per_change ?? "none yet"}; minutes to an answer: ${l.minutes_to_answer === null ? "none asked" : Math.round(l.minutes_to_answer)}`);

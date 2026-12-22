@@ -25,13 +25,14 @@ const eq = (a: unknown, b: unknown, w: string): void => { if (JSON.stringify(a) 
 
 const UNDER = "docs: 3 of the 10 settled changes that are needed; 3 merged as delivered and stayed, none taken back. Not enough yet.";
 const calls: string[] = [];
+let signed = "";
 const loop = () => ({ mode: "observe", candidates: [{ id: "c-1", can: ["try"] }] });
 const alone = () => ({ repo: "acme/api", kinds: [{ category: "docs", can: ["allow"] }], say: "none", log: [] });
 Object.assign(learningIo, {
   loopView: async () => loop(),
   decide: async (_d: string, id: string, what: string) => { calls.push(`${what} ${id}`); return { ok: true, say: `${what} ${id} done` }; },
   aloneState: async () => alone(),
-  allowAlone: async (_d: string, kind: string) => { calls.push(`allow ${kind}`); return kind === "docs" ? { ok: false, say: UNDER } : { ok: true, say: `${kind} allowed` }; },
+  allowAlone: async (_d: string, kind: string, by: string) => { calls.push(`allow ${kind}`); signed = by; return kind === "docs" ? { ok: false, say: UNDER } : { ok: true, say: `${kind} allowed` }; },
   takeBackAlone: async (_d: string, kind: string) => { calls.push(`take-back ${kind}`); return { ok: true, say: `${kind} taken back` }; },
   cardParts: async () => null,
 });
@@ -115,6 +116,10 @@ await row("H7 an allow under the bar answers 409 with the record's sentence", as
   const r = await api("POST", "/v1/learning/alone/allow", OWNER, { repo: "acme/api", kind: "docs" });
   eq([r.status, r.json], [409, { error: UNDER, code: "refused" }], "answer");
   eq(rows().at(-1)!.result, "refused", "audit row");
+});
+await row("H10 an allow is signed with a name the signed record takes: the signed-in person's own", async () => { // plant: pass the actor's label (user:cy@acme), which no signed line takes
+  const r = await api("POST", "/v1/learning/alone/allow", person("acme", "cy", "operator"), { repo: "acme/api", kind: "tests" });
+  eq([r.status, signed], [200, "cy"], "signed by");
 });
 await row("H8 a failing loopView leaves loop null and alone still there", async () => {
   Object.assign(learningIo, { loopView: async () => { throw new Error("the ledger is unreadable"); } });
