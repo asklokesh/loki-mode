@@ -737,4 +737,23 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const sv3 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", firstError: "boom", firstErrorTest: "a`b](http://y)\n# c" })), sv4 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", firstErrorTest: "t", removedName: "x" }));
   expect("E8 a saved result's first error is cleaned again and a name that is not one is dropped; a result that is not NOT PROVEN never shows one; explain prints it", sv?.firstError === "ab # c" && sv?.notInstalled === undefined && sv2?.notInstalled === undefined && !vp.checkRunFor(sv2!).output.summary.includes("boom") && vp.explainLines(sv!).includes("from the end of the output: ab # c") && sv3?.firstErrorTest === "ab](http://y) # c" && vp.explainLines(sv3!).includes("first error, in ab](http://y) # c: boom") && sv4?.firstErrorTest === undefined && sv4?.removedName === undefined, JSON.stringify([sv, sv2]));
 }
+// LABEL VERSION 2 (#939): the base commit's own tests. A report beside the result: the verdict and the exit code are the ones the same pull request gets without it.
+// Planted fault: in verify_pr.ts later.baseTests, `const steady = turned;`: the V2c leg fails.
+{
+  const base = { ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' };
+  const red = done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])), green = done(0, junit([{ name: "doubles" }]));
+  const answer = (s: string, cmd: string): SR => (isSuite(cmd) ? done(0) : s === "base" ? red : green);
+  const off = run(trees(base, srcOnly), answer), on = run(trees(base, srcOnly), answer, { labelV2: true });
+  expect("V2a a base test the pull request leaves alone, red there and green here three times each, reads VERIFIED by version 2 only", on.res.label_v2?.label === "VERIFIED" && on.res.label_v2.report_only === true && on.res.label_v2.base_tests.length === 1 && on.calls.filter((c) => c.side === "base" && !isSuite(c.cmd)).length === 3, JSON.stringify(on.res.label_v2));
+  expect("V2b the verdict, exit code, reasons and notes are the same with and without it, and without it nothing is added", off.res.label_v2 === undefined && on.res.verdict === off.res.verdict && on.code === off.code && JSON.stringify([on.res.reasons, on.res.notes]) === JSON.stringify([off.res.reasons, off.res.notes]), JSON.stringify([off.res, on.res]));
+  let k = 0;
+  const flaky = run(trees(base, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? (++k === 2 ? green : red) : green), { labelV2: true });
+  expect("V2c a base test that passes there in one of three runs does not count", flaky.res.label_v2?.label !== "VERIFIED" && /do not count/.test(flaky.res.label_v2?.reasons.join(" ") ?? ""), JSON.stringify(flaky.res.label_v2));
+  const crash = run(trees(base, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? done(1, junit([{ name: "doubles", fail: "TypeError: x is not a function" }])) : green), { labelV2: true });
+  expect("V2d a base test that fails there on a missing name does not count", crash.res.label_v2?.label !== "VERIFIED", JSON.stringify(crash.res.label_v2));
+  const own = run(trees(base, { ...srcOnly, "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" || s === "base" ? red : green), { labelV2: true });
+  expect("V2e a test the pull request edits is not a base test: TESTED by both versions", own.res.verdict === "TESTED" && own.res.label_v2?.label === "TESTED" && own.res.label_v2.base_tests.length === 0, JSON.stringify([own.res.verdict, own.res.label_v2]));
+  const moved = run(trees(base, srcOnly), answer, { labelV2: true, current: () => ({ head: "c".repeat(40), target: "a".repeat(40) }) });
+  expect("V2f a head that moved withdraws version 2's reading too", moved.res.label_v2?.label === "NOT PROVEN", JSON.stringify(moved.res.label_v2));
+}
 console.log("VPR-DONE");

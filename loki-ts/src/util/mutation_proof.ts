@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { safeGit } from "./safe_git.ts";
 import { readScopeText } from "./run_cap.ts";
-import { type FailureClass, sealedWallCopy, sealedWallDir } from "./check_result.ts";
-import { NO_STUB_LANGUAGE, type Stub, stubLanguage } from "./base_stubs.ts";
+import { type FailureClass, sameCode, sealedWallCopy, sealedWallDir } from "./check_result.ts";
+import { NO_STUB_LANGUAGE, type Stub, stubLanguage, stubsFor } from "./base_stubs.ts";
+import { langOf, type Span, symbolSpans } from "./context_pack.ts";
 import { escapeRegex } from "./regex_escape.ts";
 
 export type MutationOutcome = "yes" | "no" | "inconclusive";
@@ -273,6 +274,139 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
     if (wt && added) git(i.repoDir, ["worktree", "remove", "--force", wt]);
     if (parent) rmSync(parent, { recursive: true, force: true });
   }
+}
+
+// ---- the diff-scoped revert (#936): one changed symbol at a time goes back to the base commit's code ------------------------------------------------
+/** One changed file outside the tests, as both commits have it; null where a commit has no such file. */
+export interface FileChange {
+  path: string;
+  base: string | null;
+  head: string | null;
+  hunks: RevertHunk[];
+}
+/** Lines of the base commit (`was`) that `count` lines of the change, from line `at` (0-based), took the place of. */
+export interface RevertHunk {
+  at: number;
+  count: number;
+  was: string[];
+}
+/** The change with the hunks of one symbol taken back: the whole new text of the file, null when the base commit has no such file. */
+export interface RevertGroup {
+  path: string;
+  symbol: string;
+  size: number;
+  text: string | null;
+}
+export interface RevertPlan {
+  groups: RevertGroup[];
+  /** Every hunk that is behaviour taken back at once, in every file. */
+  all: { path: string; text: string | null }[];
+  /** Hunks a parser shows are not behaviour, and files that cannot be taken back by lines. */
+  skipped: { path: string; symbol: string; why: string }[];
+  /** Groups beyond the limit: taken back only together with all the others. */
+  beyond: number;
+}
+/** At most this many groups a change are taken back one at a time; the largest come first. */
+export const MAX_REVERT_GROUPS = 10;
+const TOP_LEVEL = "(top of the file)";
+
+/** The hunks of one file's `git diff -U0`. `was` is read from the base text, so a missing last newline changes nothing. */
+export function revertHunks(diffU0: string, base: string | null): RevertHunk[] {
+  const before = (base ?? "").split("\n");
+  return [...diffU0.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => {
+    const wasCount = m[2] === undefined ? 1 : Number(m[2]);
+    const count = m[4] === undefined ? 1 : Number(m[4]);
+    const wasAt = wasCount === 0 ? Number(m[1]) : Number(m[1]) - 1;
+    return { at: count === 0 ? Number(m[3]) : Number(m[3]) - 1, count, was: before.slice(wasAt, wasAt + wasCount) };
+  });
+}
+/** What the change does to every file outside the tests (`isSide`), read from the two commits. Submodules, symlinks and binary files are left out: none has lines to take back. */
+export function fileChanges(repoDir: string, baseSha: string, headSha: string, isSide: (rel: string) => boolean): FileChange[] {
+  const show = (rev: string, path: string): string | null => {
+    try { return safeGit(repoDir, ["show", `${rev}:${path}`], { maxBuffer: 16 << 20 }); } catch { return null; }
+  };
+  const raw = safeGit(repoDir, ["diff-tree", "-r", "-z", "--raw", "--no-renames", baseSha, headSha], { maxBuffer: 64 << 20 }).split("\0");
+  const out: FileChange[] = [];
+  for (let k = 0; k + 1 < raw.length; k += 2) {
+    const path = raw[k + 1]!;
+    if (isSide(path) || /\b(?:160000|120000)\b/.test(raw[k]!)) continue;
+    const base = show(baseSha, path);
+    const head = show(headSha, path);
+    if ((base ?? "").includes("\0") || (head ?? "").includes("\0") || (base === null && head === null)) continue;
+    const diff = safeGit(repoDir, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", baseSha, headSha, "--", `:(literal)${path}`], { maxBuffer: 64 << 20 });
+    out.push({ path, base, head, hunks: revertHunks(diff, base) });
+  }
+  return out;
+}
+const symbolAt = (spans: readonly Span[], line: number): string => {
+  const around = spans.filter((s) => s.start <= line + 1 && line + 1 <= s.end);
+  if (around.length === 0) return TOP_LEVEL;
+  return around.reduce((a, b) => (b.end - b.start < a.end - a.start ? b : a)).name;
+};
+/** A hunk that only adds lines is split where one symbol ends and the next begins, so a new file is taken back symbol by symbol. */
+function piecesOf(h: RevertHunk, spans: readonly Span[]): { symbol: string; hunk: RevertHunk }[] {
+  if (h.count === 0 || h.was.length > 0) return [{ symbol: symbolAt(spans, h.at), hunk: h }];
+  const out: { symbol: string; hunk: RevertHunk }[] = [];
+  for (let line = h.at; line < h.at + h.count; line++) {
+    const symbol = symbolAt(spans, line);
+    const last = out.at(-1);
+    if (last?.symbol === symbol) last.hunk.count++;
+    else out.push({ symbol, hunk: { at: line, count: 1, was: [] } });
+  }
+  return out;
+}
+const takeBack = (head: string, hunks: readonly RevertHunk[]): string => {
+  const lines = head.split("\n");
+  for (const h of [...hunks].sort((a, b) => b.at - a.at)) lines.splice(h.at, h.count, ...h.was);
+  return lines.join("\n");
+};
+/** True when a parser reads both texts as the same program: only comments, blank lines or, in TypeScript, types differ. */
+function sameProgram(head: string, without: string, path: string): boolean {
+  if (sameCode(head, without, path)) return true;
+  if (!/\.[cm]?tsx?$/.test(path)) return false;
+  try {
+    const emit = (src: string): string => new Bun.Transpiler({ loader: path.endsWith("x") ? "tsx" : "ts" }).transformSync(src);
+    return emit(head) === emit(without);
+  } catch {
+    return false;
+  }
+}
+/** A name the taken-back text no longer has gets a stand-in (util/base_stubs.ts), so a test that calls it can fail on what it asserts and not on the name. */
+function withStandIns(path: string, text: string | null, head: string | null): string | null {
+  if (head === null) return text;
+  return stubsFor([{ path, base: text, head }])[0]?.text ?? text;
+}
+/** The change taken back one symbol at a time, code files first and the largest first, and all of it at once. Pure. */
+export function revertPlan(changes: readonly FileChange[], max = MAX_REVERT_GROUPS): RevertPlan {
+  const plan: RevertPlan = { groups: [], all: [], skipped: [], beyond: 0 };
+  for (const c of changes) {
+    if (c.head === null) {
+      plan.groups.push({ path: c.path, symbol: "(the removed file)", size: c.base!.split("\n").length, text: c.base });
+      plan.all.push({ path: c.path, text: c.base });
+      continue;
+    }
+    const head = c.head;
+    const bySymbol = new Map<string, RevertHunk[]>();
+    for (const p of c.hunks.flatMap((h) => piecesOf(h, symbolSpans(c.path, head)))) bySymbol.set(p.symbol, [...(bySymbol.get(p.symbol) ?? []), p.hunk]);
+    const behaviour: RevertHunk[] = [];
+    for (const [symbol, hunks] of bySymbol) {
+      const without = takeBack(head, hunks);
+      if (sameProgram(head, without, c.path)) {
+        plan.skipped.push({ path: c.path, symbol, why: "only comments, blank lines or types differ" });
+        continue;
+      }
+      behaviour.push(...hunks);
+      plan.groups.push({ path: c.path, symbol, size: hunks.reduce((n, h) => n + h.count + h.was.length, 0), text: withStandIns(c.path, without, head) });
+    }
+    if (behaviour.length === 0) continue;
+    const whole = takeBack(head, behaviour);
+    plan.all.push({ path: c.path, text: withStandIns(c.path, c.base === null && whole.trim() === "" ? null : whole, head) });
+  }
+  const isCode = (g: RevertGroup): number => (langOf(g.path) === null ? 1 : 0);
+  plan.groups.sort((a, b) => isCode(a) - isCode(b) || b.size - a.size || (a.path + a.symbol < b.path + b.symbol ? -1 : 1));
+  plan.beyond = Math.max(0, plan.groups.length - max);
+  plan.groups = plan.groups.slice(0, max);
+  return plan;
 }
 
 /** T3 intent: the plan brief line asking the model to declare whether the task changes observable behavior (asked for on every plan). */

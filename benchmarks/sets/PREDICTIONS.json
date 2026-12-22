@@ -23,7 +23,11 @@
       "bars": {
         "false_verified": {"max": 3, "of": 300}
       },
-      "owed": ["yield floor K, from 10 development cases measured first"]
+      "owed": [
+        "yield floor K (correct_verified), from 10 development cases measured first",
+        "the blind writer's cost a change and its predicted false VERIFIED range, from the same 10 development cases (benchmarks/h2h/run.sh foreign score)",
+        "which way of counting is used (one writer, one writer and the revert, two writers and the revert), picked on the development half"
+      ]
     },
     {
       "gate": "app",

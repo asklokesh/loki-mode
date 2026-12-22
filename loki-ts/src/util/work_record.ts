@@ -12,7 +12,7 @@ import type { EventEnvelope } from "../engine10/types.ts";
 import { readShip, standings, type Standing } from "../ship/ledger.ts";
 import { redactEventData } from "./redact.ts";
 import { PUBLISHED_FILE, readPublished } from "./run_outputs.ts";
-import { ensureSub, listRuns, readLease, readOutcomes, withGate, writeAtomic, type RunOutcome } from "./repo_record.ts";
+import { blindDirOf, ensureSub, listRuns, readLease, readOutcomes, withGate, writeAtomic, type RunOutcome } from "./repo_record.ts";
 
 /** id is the change id the run's log already carries (events.ts changeIdFor for an issue, program-<hash> for a goal), so the Hub's rows join on it. */
 export interface WorkRef { id: string; kind: "issue" | "goal"; key: string /* "owner/repo#12", "jira:ABC-1", or the sha256 of the goal's text */ }
@@ -54,8 +54,39 @@ export interface WorkRecord extends WorkRef {
    *  agreement, the orders, what was asked of a person, days and dollars. It is not in the run folders, so a rebuild keeps the stored one. */
   ledger?: import("../plan/ledger.ts").GoalLedger;
   environments?: (Standing & { of_this_work: boolean })[]; // what is in preview, staging and production of each target now, read live from the ship record and never stored
+  tests?: TestHistory[]; // #938: how steady each blind test was; absent when label version 2 never measured this work
 }
 export const emptyWork = (ref: WorkRef): WorkRecord => ({ v: 1, ...ref, title: "", attempts: [], branch: null, pr: null, items: [], question: null, asked_sha256: null, cost: { usd: 0, unmeasured: 0 }, outcome: null, claim: null, updated_at: "" });
+
+// ---------- label version 2: how steady each test was (#938) ----------
+/** What engine10/label_v2.ts writes for a run: <repo_record.ts blindDirOf>/<run id>/statement.json, beside the tests. */
+export const BLIND_REPORT = "statement.json";
+/** One blind test over the measurements of this work: the line it checks, the writer, and each measurement's runs before and after the change. */
+export interface TestHistory {
+  test: string;
+  line: string;
+  runs: { run_id: string; at: string; before: string; after: string; flaky: boolean }[];
+  flaky: number; // how many of the measurements it was flaky in
+}
+/** Read from the statements of the work's runs, so it is built again with the record. */
+export function testHistoryOf(blindDir: string, runIds: readonly string[]): TestHistory[] {
+  const out = new Map<string, TestHistory>();
+  for (const run_id of runIds) {
+    const s = readReceiptJson(join(blindDir, run_id, BLIND_REPORT));
+    const lines = new Map((Array.isArray(s?.["lines"]) ? (s["lines"] as { n?: unknown; line?: unknown }[]) : []).map((l) => [Number(l.n), String(l.line ?? "")]));
+    for (const t of Array.isArray(s?.["tests"]) ? (s["tests"] as { writer?: unknown; line?: unknown; test?: unknown; before?: unknown; after?: unknown; flaky?: unknown }[]) : []) {
+      const line = lines.get(Number(t.line)) ?? "";
+      const key = `${String(t.writer)}\n${line}`;
+      const h = out.get(key) ?? { test: "", line, runs: [], flaky: 0 };
+      const words = (x: unknown): string => (Array.isArray(x) ? x.map(String).join(", ") : "");
+      h.test = `writer ${String(t.writer)}, ${String(t.test ?? "")}`;
+      h.runs.push({ run_id, at: String(s?.["at"] ?? ""), before: words(t.before), after: words(t.after), flaky: t.flaky === true });
+      h.flaky = h.runs.filter((r) => r.flaky).length;
+      out.set(key, h);
+    }
+  }
+  return [...out.values()];
+}
 
 // ---------- the decision ----------
 export interface WorkRequest {
@@ -173,7 +204,8 @@ export function loadWorkRecord(dir: string, ref: WorkRef, now: Date = new Date()
   }), readOutcomes(dir)) };
   const mine = new Set([w.pr?.head, w.outcome?.delivered_head, w.outcome?.merge_sha].filter(Boolean));
   const environments = standings(readShip(dir)).map((s) => ({ ...s, of_this_work: mine.has(s.commit) }));
-  return { ...w, claim: issue ? leaseClaim(dir, issue, now) : null, ...(environments.length ? { environments } : {}) };
+  const tests = testHistoryOf(blindDirOf(dir), w.attempts.map((a) => a.run_id));
+  return { ...w, ...(tests.length > 0 ? { tests } : {}), claim: issue ? leaseClaim(dir, issue, now) : null, ...(environments.length ? { environments } : {}) };
 }
 /** Changes the record: reads it, applies f and writes it, one process at a time, so a start and a pull request watcher never overwrite each other. */
 export function saveWorkRecord(dir: string, ref: WorkRef, f: (w: WorkRecord) => WorkRecord, now: Date = new Date()): WorkRecord {

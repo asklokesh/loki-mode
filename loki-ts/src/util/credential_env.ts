@@ -8,7 +8,7 @@
 //   - GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never, so nothing falls back to a prompt.
 // Measured with gh on this host: GH_CONFIG_DIR alone leaves `gh auth token` exit 0 (keyring); the sentinel alone leaves a
 // direct hosts.yml read; both together make `gh auth status` report a failed login. The pure-git leg needs the helper reset.
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, lstatSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, lstatSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -282,6 +282,8 @@ export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?:
   if (env["CLAUDE_CONFIG_DIR"]) add(join(env["CLAUDE_CONFIG_DIR"], ".credentials.json"));
   add(env["LOKI_CONTROL_DB"]?.trim());
   if (cwd) add(join(resolve(cwd), ".loki", "dashboard", "control-token"));
+  const blind = join(home, ".loki", "blind"); // #935: the blind tests and what they said, closed to every session; absent until label version 2 is measured once
+  if (existsSync(blind)) add(blind);
   return [...out];
 }
 

@@ -15,7 +15,7 @@ import {
   renameSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { repoName } from "../e10ext/repomemory.ts";
 import { rawHostId } from "./outbox.ts";
@@ -97,6 +97,12 @@ function keyOk(key: string): boolean {
 }
 const lokiHome = (env: NodeJS.ProcessEnv = process.env): string => resolve(env["HOME"] || homedir(), ".loki");
 const reposRoot = (env: NodeJS.ProcessEnv = process.env): string => join(lokiHome(env), "repos");
+/** Where the blind tests of a repository are kept (#935): ~/.loki/blind/<host>/<owner>/<name>, beside its record and closed to every session as one folder
+ *  (util/credential_env.ts credentialStorePaths). A record folder outside ~/.loki/repos keeps them in itself. */
+export function blindDirOf(recordDir: string, env: NodeJS.ProcessEnv = process.env): string {
+  const rel = relative(reposRoot(env), recordDir);
+  return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? join(recordDir, "blind") : join(lokiHome(env), "blind", rel);
+}
 
 /** ~/.loki/repos/<key>. Throws on a key that is not a valid record key (it could name a path outside the record tree). */
 export function recordDir(id: RepoId | string, env: NodeJS.ProcessEnv = process.env): string {

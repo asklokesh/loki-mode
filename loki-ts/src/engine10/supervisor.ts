@@ -8,7 +8,7 @@ import { dashboardLink, diffStat, runHead, writeHandoff } from "../util/run_summ
 import { commitUnsealedWork, deepAfterPr, deliverAsDraft, guardedBackstop, validBase } from "../e10ext/commit_filter.ts";
 import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stages/seal.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"; import { homedir } from "node:os";
-import { ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { planMode, SPLIT_PART_ENV, wallEnabled } from "./sizing.ts"; import { MODEL_POLICY_ENV, policyLines, resolveModelPolicy, startSettings } from "../runner/router/policy.ts";
+import { ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { blindWritersAfterRun, planMode, SPLIT_PART_ENV, wallEnabled } from "./sizing.ts"; import { MODEL_POLICY_ENV, policyLines, resolveModelPolicy, startSettings } from "../runner/router/policy.ts";
 import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { adapterIdentity, containerAsked, HOST_REASON_ENV, parseIsolation, selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
 import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
@@ -974,6 +974,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   recS?.end({ verdict: res.verdict ?? null, prUrl: res.prUrl ?? null }); // Builder 2: the end line (or, under a managed parent, only the lease release) and the copy to <record>/runs
   if (res.outcome === "BUDGET_STOP" && cap.usd > 0) writeBudgetStop(repoDir, runId, { task: task.trim(), cap_usd: cap.usd, spent_usd: seed + (runSummaryCost(events, res.tampered, repoDir).usd ?? 0), source: cap.source });
   const code = await sayEnd({ repoDir, runId, json, sinceMs: t0, outcome: res.outcome, stop: res.stop }); sayReplaced(irm.closeReplaced({ repoDir, runDir, now: res.prUrl ?? null }), json);
+  const blind = blindWritersAfterRun(process.env); if (blind !== 0 && res.outcome !== "CANCELLED") (await import("./label_v2.ts")).measureAfterRun(repoDir, runId, blind, json, { capUsd: cap.usd, spentUsd: seed + (runSummaryCost(events, res.tampered, repoDir).usd ?? 0) }); // #939: report only, after the label, the receipt and the pull request are final
   return res.outcome === "CANCELLED" && res.notProven.some((n) => n.endsWith("SIGTERM")) ? 143 : code; // a SIGTERM cancel keeps the conventional 128+15
   } finally { recS?.release(); } // a no-op once the run ended
 }

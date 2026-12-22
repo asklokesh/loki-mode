@@ -11,6 +11,7 @@ import { prKeyOf } from "../repos.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import type { Hono } from "hono";
+import { byLabelVersion, labelVersionOf } from "../../../../../loki-ts/src/engine10/types.ts";
 
 export interface Stats {
   since: string | null;
@@ -21,6 +22,8 @@ export interface Stats {
   blocked_waiting: number;
   /** Plain VERIFIED (attested, signature-checked) over the VERIFIABLE finished outcomes (verified, signature-unchecked verified, failed); ALREADY_SATISFIED and other outcomes are not in the denominator. Null when there are none. */
   verified_rate: number | null;
+  /** The rate of each label definition version (0: runs from before the labels had one), only when the window holds more than one; verified_rate is then the newest one's (#939). */
+  verified_rate_by_label_version?: Record<string, { finished: number; verified_rate: number | null }>;
   /** Finished runs by outcome class: verified (checked), failed (FAILED, NOT PROVEN, TAMPERED), already_satisfied (either signature state), other (SPEC_CONFLICT, UNVERIFIED, unattested, anything else). Unchecked verified runs are in verified_unchecked. */
   breakdown: { verified: number; failed: number; already_satisfied: number; other: number };
   /** Finished successes whose signature could not be checked (VERIFIED (signature not checked)); a rate of 0 with these is "not measured", not "failing". */
@@ -43,7 +46,7 @@ export interface Stats {
 
 type Run = typeof runs.$inferSelect;
 /** The run fields the outcome metrics read: a stored runs row, or runs.ts projectRun over a local events.jsonl (loki stats --outcomes). */
-export type OutcomeRow = Pick<Run, "originRepo" | "startedAt" | "endedAt" | "verdict" | "tampered" | "attested" | "sigChecked" | "costUsd" | "totalSessions" | "fixRounds" | "escalations" | "inputTokens" | "cacheReadTokens" | "cacheCreationTokens" | "wallS" | "size">;
+export type OutcomeRow = Pick<Run, "originRepo" | "startedAt" | "endedAt" | "verdict" | "tampered" | "attested" | "sigChecked" | "costUsd" | "totalSessions" | "fixRounds" | "escalations" | "inputTokens" | "cacheReadTokens" | "cacheCreationTokens" | "wallS" | "size"> & { /** The label definition the run started under (labelVersions); absent reads 0 */ labelVersion?: number };
 type VerdictFields = Pick<Run, "verdict" | "tampered" | "attested" | "sigChecked">;
 
 /** FC-08 effective verdict: a tampered log reads TAMPERED, an unattested or unchecked success is never counted as plain VERIFIED (L3, L7). */
@@ -63,6 +66,13 @@ export function outcomeClass(r: VerdictFields): OutcomeClass | null {
 }
 
 const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
+/** Rows with the label definition version their run recorded at its start (#939). */
+export function labelVersions<R extends { sourceId: string; runId: string }>(db: Db, rows: readonly R[]): (R & { labelVersion: number })[] {
+  const at = new Map(db.select({ s: events.sourceId, r: events.runId, data: events.data }).from(events).where(eq(events.type, "run.started")).all().map((e) => [`${e.s}/${e.r}`, labelVersionOf(e.data)]));
+  return rows.map((r) => ({ ...r, labelVersion: at.get(`${r.sourceId}/${r.runId}`) ?? 0 }));
+}
+/** The rows a number about labels is read from: those of the newest label definition among them. A number is never carried from one version to another. */
+const oneLabelVersion = <R extends { labelVersion?: number }>(rows: readonly R[]): readonly R[] => byLabelVersion(rows, (r) => r.labelVersion ?? 0)[0]?.rows ?? [];
 
 export function computeStats(db: Db, since: string | null, keep: (r: { sourceId: string; runId: string; originRepo: string | null }) => boolean = () => true): Stats {
   const all = db.select().from(runs).all().filter((r) => (!since || (r.startedAt !== null && r.startedAt >= since)) && keep(r)); // HUB FILTERS R2: keep is the view's repository, runner, person and model filter
@@ -85,6 +95,11 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
     if (r.costUsd !== null) { mUsd += r.costUsd; mRuns++; }
     else if (r.totalSessions > 0) { pUsd += r.partialUsd; pRuns++; }
   }
+  const rateOf = (rows: readonly Run[]): number | null => {
+    const k = rows.map(outcomeClass).filter((c) => c === "verified" || c === "unchecked" || c === "failed");
+    return k.length ? k.filter((c) => c === "verified").length / k.length : null;
+  };
+  const versions = byLabelVersion(labelVersions(db, all.filter((r) => r.endedAt)), (r) => r.labelVersion);
   const keys = new Set(all.map((r) => `${r.sourceId}/${r.runId}`));
   let total = 0, signed = 0;
   for (const e of db.select({ s: events.sourceId, r: events.runId, data: events.data }).from(events).where(eq(events.type, "receipt.sealed")).all()) {
@@ -94,7 +109,8 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
   }
   return {
     since, runs_total: all.length, runs_finished: finished, runs_running: running, by_verdict: by, blocked_waiting: blocked,
-    verified_rate: verified + unchecked + failed ? verified / (verified + unchecked + failed) : null,
+    verified_rate: rateOf(versions[0]?.rows ?? []),
+    ...(versions.length > 1 ? { verified_rate_by_label_version: Object.fromEntries(versions.map((g) => [String(g.version), { finished: g.rows.length, verified_rate: rateOf(g.rows) }])) } : {}),
     breakdown: { verified, failed, already_satisfied: satisfied, other }, verified_unchecked: unchecked, keys_configured: pubkeysFromEnv().configured === true, ...(pubkeysFromEnv().reason ? { keys_reason: pubkeysFromEnv().reason } : {}),
     cost: {
       measured_usd: mRuns ? r6(mUsd) : null, measured_runs: mRuns, partial_usd: pRuns ? r6(pUsd) : null, partial_runs: pRuns,
@@ -152,8 +168,8 @@ export interface CostPerVerified {
  *  divides spend by what was verified. */
 export function costPerVerified(rows: readonly OutcomeRow[]): CostPerVerified {
   let spend = 0, priced = 0, unpriced = 0, verified = 0, pricedVerified = 0;
-  for (const r of rows) {
-    if (!r.endedAt || r.tampered === 1) continue; // a tampered log reports no trusted dollars (engine10 partialCost)
+  for (const r of oneLabelVersion(rows.filter((x) => x.endedAt))) {
+    if (r.tampered === 1) continue; // a tampered log reports no trusted dollars (engine10 partialCost)
     const ok = outcomeClass(r) === "verified";
     if (ok) verified++;
     if (r.costUsd === null) { unpriced++; continue; }
@@ -198,7 +214,7 @@ export function computeOutcomes(rows: readonly OutcomeRow[]): Outcomes {
   const fin = rows.filter((r) => r.endedAt);
   const ok = fin.filter((r) => r.tampered !== 1);
   let fp = 0, verifiable = 0, cr = 0, tot = 0, crN = 0;
-  for (const r of fin) {
+  for (const r of oneLabelVersion(fin)) {
     const k = outcomeClass(r);
     if (k === "verified" || k === "unchecked" || k === "failed") verifiable++;
     if (k === "verified" && r.fixRounds === 0) fp++;
@@ -229,7 +245,12 @@ export function computeOutcomes(rows: readonly OutcomeRow[]): Outcomes {
 export function outcomesReport(rows: readonly OutcomeRow[]) {
   const byRepo = new Map<string, OutcomeRow[]>();
   for (const r of rows) { const k = r.originRepo ?? "(unknown)"; byRepo.set(k, [...(byRepo.get(k) ?? []), r]); }
-  return { ...computeOutcomes(rows), by_repo: Object.fromEntries([...byRepo.keys()].sort().map((k) => [k, computeOutcomes(byRepo.get(k)!)])), definitions: OUTCOME_DEFINITIONS };
+  const versions = byLabelVersion(rows, (r) => r.labelVersion ?? 0);
+  const by_label_version = versions.length > 1 ? { by_label_version: Object.fromEntries(versions.map((g) => {
+    const o = computeOutcomes(g.rows);
+    return [String(g.version), { runs_finished: o.runs_finished, cost_per_verified_usd: o.cost_per_verified_usd, first_pass_rate: o.first_pass_rate }];
+  })) } : {};
+  return { ...computeOutcomes(rows), ...by_label_version, by_repo: Object.fromEntries([...byRepo.keys()].sort().map((k) => [k, computeOutcomes(byRepo.get(k)!)])), definitions: OUTCOME_DEFINITIONS };
 }
 
 // ---- D3 accuracy ledger: of the Changes Loki labelled, what later happened to the pull request each one opened ----
@@ -432,7 +453,7 @@ export function mount(ctx: { app: Hono; db: Db }): void {
     const iso = since === null ? null : new Date(since).toISOString();
     const keep = viewFilter(ctx.db, (k) => (k === "repo" ? undefined : c.req.query(k))); // HUB FILTERS R2: runner, person and model; repo keeps its own exact rule below
     const rows = ctx.db.select().from(runs).all().filter((r) => (!iso || (r.startedAt !== null && r.startedAt >= iso)) && (repo === null || (r.originRepo ?? "(unknown)") === repo) && keep(r));
-    return c.json({ since: iso, repo, ...outcomesReport(rows), accuracy: safeAccuracy(ctx.db, iso, repo) });
+    return c.json({ since: iso, repo, ...outcomesReport(labelVersions(ctx.db, rows)), accuracy: safeAccuracy(ctx.db, iso, repo) });
   });
   // D3: an owner correction of one pull request's revert outcome (`loki outcomes override`). Owner only (ROUTE_SCOPES "machine"), JSON only, a
   // browser Origin must match the host. Recorded on the row with who, when and why, audited, and shown as an override; "clear" removes it.

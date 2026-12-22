@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readEvents } from "../engine10/events.ts";
 import { labelWords } from "../engine10/output.ts";
-import { currentLabel, type EventEnvelope } from "../engine10/types.ts";
+import { byLabelVersion, currentLabel, labelVersionOf, labelVersionWords, type EventEnvelope } from "../engine10/types.ts";
 import { productionPolicy } from "../ship/targets.ts";
 import { categoryOf, type Category } from "../ship/change.ts";
 import { deliveredHeadOf, outcomeRows, outcomeWords, refreshOutcomes } from "../util/receipt_record.ts";
@@ -25,7 +25,7 @@ const HELD = new Set(["NOT_PROVEN", "FAILED", "UNVERIFIED"]);
 export interface CardRow {
   run_id: string;
   pr_url: string;
-  label: string;
+  label: string; // with its definition named when it is an older one than the newest here: labels of two definitions are never counted together (#939)
   category: Category | "unknown";
   outcome: RunOutcome;
   stayed: boolean | null; // null: merged too recently, or something about it could not be read
@@ -36,6 +36,20 @@ export interface CardRow {
 
 type Pair = { start: RunStart; end: RunEnd | null };
 const copyOf = (record: string, r: Pair): string => (r.end?.copy ? join(record, r.end.copy) : join(r.start.path, ".loki", "runs", r.start.run_id));
+
+/** The definition a run's label was decided under, read from its receipt. */
+const labelVersionAt = (folder: string): number => {
+  try {
+    return labelVersionOf(JSON.parse(readFileSync(join(folder, "receipt.json"), "utf8")));
+  } catch {
+    return 0;
+  }
+};
+
+/** Puts the definition beside every label of an older one than the newest here, so labels of two definitions are never one count. */
+export function nameOlderLabels<R extends { label: string }>(rows: readonly R[], versionOf: (r: R) => number): void {
+  for (const older of byLabelVersion(rows, versionOf).slice(1)) for (const r of older.rows) r.label = `${r.label} (${labelVersionWords(older.version)})`;
+}
 
 /** How often a run stopped to ask, and how long each answer took. */
 export function asksOf(events: readonly EventEnvelope[]): { asks: number; minutes: number[] } {
@@ -82,6 +96,7 @@ export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process
   // every change of Loki's, read or not, so none of them is counted as a person's
   const heads = all.flatMap((r) => deliveredHeadOf(rec.dir, r) ?? []);
   const merged = rec.rows.flatMap((r) => [r.outcome?.merge_sha, r.outcome?.final_head]).filter((s): s is string => typeof s === "string");
+  const versions = new Map<CardRow, number>();
   const out = { rows: [] as CardRow[], unread: 0, open: 0, loki: { shas: new Set([...heads, ...merged]), prs: new Set(rec.rows.map((r) => r.pr)) } };
   for (const row of rec.rows) {
     const o = row.outcome;
@@ -106,8 +121,11 @@ export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process
       asks += a.asks;
       answer_minutes.push(...a.minutes);
     }
-    out.rows.push({ run_id: row.run_id, pr_url: o.pr_url, label: currentLabel(o.verdict ?? "no label"), category: categoryOfRun(repoDir, copyOf(rec.dir, mine), o), outcome: o, stayed: stayedOf(o, now.getTime()), usd, asks, answer_minutes });
+    const line: CardRow = { run_id: row.run_id, pr_url: o.pr_url, label: currentLabel(o.verdict ?? "no label"), category: categoryOfRun(repoDir, copyOf(rec.dir, mine), o), outcome: o, stayed: stayedOf(o, now.getTime()), usd, asks, answer_minutes };
+    out.rows.push(line);
+    versions.set(line, labelVersionAt(copyOf(rec.dir, mine)));
   }
+  nameOlderLabels(out.rows, (r) => versions.get(r)!);
   return out;
 }
 

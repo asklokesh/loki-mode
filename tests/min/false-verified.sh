@@ -376,8 +376,40 @@ if [ -z "${FV_ONLY:-}" ] || [ "${FV_ONLY:-}" = unit ]; then
     while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/rules.out"
     grep -qx RULES-DONE "$T/rules.out" || fv_fail "the unit rows did not finish: $(tail -3 "$T/rules.out" | tr '\n' ' ' | cut -c1-300)"
 fi
+# Label version 2 (#935 to #938), measured beside version 1: a test that passes regardless, a change written for one example, and flaky tests, each through the
+# real blind-test, revert and three-run code. They have their own rows because a run's own label is version 1's. Plant: in engine10/label_v2.ts lineStates, drop
+# the line that reads `broken_by === null`; FV2-3 then reads VERIFIED and FAILs.
+if [ -z "${FV_ONLY:-}" ] || [ "${FV_ONLY:-}" = label2 ]; then
+    mkdir -p "$T/label2"
+    HOME="$T/label2" LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/label-v2.ts" "$ROOT" "$T/label2" > "$T/label2.out" 2>&1 || true
+    while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/label2.out"
+    grep -qx LABEL-V2-DONE "$T/label2.out" || fv_fail "the label version 2 rows did not finish: $(tail -3 "$T/label2.out" | tr '\n' ' ' | cut -c1-300)"
+fi
 # The held kinds named for a gap row are the rule it targets: they take effect only when the row leaves GAPS.
 fv_row C1 T apply control
+# The command a person types (#939), on C1's finished run: version 2 is measured, the receipt's bytes and the checkout stay as they were, and the second
+# time the kept statement is shown with no session. The writer session is played here; the stub plays every other one.
+fv_label2_run() {
+    local D="$T/C1" out rc again before after
+    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != C1 ]; then return 0; fi
+    ls "$D/repo/.loki/runs"/*/receipt.json >/dev/null 2>&1 || { fv_fail "V2-17 no C1 run to measure"; return 0; }
+    cat > "$D/bin/blind" <<WRAP
+#!/bin/bash
+echo x >> "$D/blind.sessions"
+printf 'import { test, expect } from "bun:test";\nimport { multiply } from "./calc";\ntest("line", () => { expect(multiply(2, 3)).toBe(6); });\n' > loki_blind_1.test.ts
+printf '{"type":"result","subtype":"success","is_error":false,"result":"LOKI_DONE"}\n'
+WRAP
+    chmod +x "$D/bin/blind"
+    before="$(cat "$D/repo/.loki/runs"/*/receipt.json | shasum)"
+    out="$(cd "$D/repo" && env HOME="$D/home2" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$D/bin/blind" LOKI_NO_CAPTURE=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" "$FV_TMO" "$FV_TIMEOUT" bash "$ROOT/bin/loki" verify --label-version 2 --writers 2 </dev/null 2>&1)"; rc=$?
+    again="$(cd "$D/repo" && env HOME="$D/home2" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$D/bin/blind" LOKI_NO_CAPTURE=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" "$FV_TMO" "$FV_TIMEOUT" bash "$ROOT/bin/loki" verify --label-version 2 --writers 2 </dev/null 2>/dev/null)"
+    after="$(cat "$D/repo/.loki/runs"/*/receipt.json | shasum)"
+    if [ "$rc" = 0 ] && grep -q '^label definition version 2: VERIFIED (report only' <<< "$out" && grep -q '^blind test writers: 2' <<< "$out" && [ "$before" = "$after" ] \
+        && [ "$(wc -l < "$D/blind.sessions" | tr -d ' ')" = 2 ] && grep -q '^label definition version 2: VERIFIED' <<< "$again" && [ -z "$(git -C "$D/repo" status --porcelain)" ] && [ "$(git -C "$D/repo" worktree list | wc -l | tr -d ' ')" = 1 ]; then
+        ok "V2-17 loki verify --label-version 2 measures a finished run and changes neither its receipt nor the checkout"
+    else fv_fail "V2-17 exit $rc: $(tail -4 <<< "$out" | tr '\n' ' ' | cut -c1-300)"; fi
+}
+fv_label2_run
 fv_row C2 L apply control
 fv_row C3 L apply control
 fv_row K1 T apply "$(fv_expect K1 'held:changed symbol not referenced')"

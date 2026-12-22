@@ -7,7 +7,8 @@
 # Input (environment): H2H_REPO the checkout (the image's own repository, /testbed in most task images), H2H_BASE the base
 # commit to check out first (empty: use the checkout as it is), H2H_PATCH the patch file, H2H_TASK the task text file
 # (the set's problem statement only), H2H_LOKI the Loki checkout, H2H_OUT the output directory, H2H_FETCH_BUN=1 to fetch
-# the bun runtime when the image has none, H2H_PATH_PREFIX directories put first on PATH (the stand-in claude).
+# the bun runtime when the image has none, H2H_PATH_PREFIX directories put first on PATH (the stand-in claude), H2H_BLIND_WRITERS
+# 1 or 2 to measure label definition version 2 after the run (its statement goes to $H2H_OUT/label-v2.json, its output to label-v2.out).
 # Output: $H2H_OUT/exit_code, time.txt (real, user, system seconds of the loki process tree), loki.out and
 # loki-state/.loki/ (engine.json, the run's receipt and events, the child-session ledger).
 set -uo pipefail
@@ -43,4 +44,7 @@ mkdir -p "$state/runs" "$state/metrics"
 [ ! -f .loki/metrics/child-sessions.jsonl ] || cp .loki/metrics/child-sessions.jsonl "$state/metrics/"
 rid="$(sed -n 's/.*"run_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' .loki/engine.json 2>/dev/null | sed -n 1p)"
 if [ -n "$rid" ] && [ -d ".loki/runs/$rid" ]; then cp -R ".loki/runs/$rid" "$state/runs/$rid"; fi
+if [ -n "${H2H_BLIND_WRITERS:-}" ] && [ -n "$rid" ]; then
+    bash "$H2H_LOKI/bin/loki" verify "$rid" --label-version 2 --writers "$H2H_BLIND_WRITERS" --json >"$H2H_OUT/label-v2.json" 2>"$H2H_OUT/label-v2.out" </dev/null || rm -f "$H2H_OUT/label-v2.json"
+fi
 exit 0

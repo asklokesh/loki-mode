@@ -186,6 +186,19 @@ export type Verdict = "VERIFIED" | "NOT_PROVEN" | "ALREADY_SATISFIED" | "SPEC_CO
 /** The definition of the labels a record was written under (docs/PROOF-PASSPORT.md, "What the labels mean"). Every receipt and statement carries it, and a
  *  count of labels is never carried from one version to another. */
 export const LABEL_DEFINITION_VERSION = 1;
+/** The definition a record's label was decided under; 0 for a record from before the labels had a version. */
+export const labelVersionOf = (record: unknown): number => {
+  const v = (record as { label_definition_version?: unknown } | null | undefined)?.label_definition_version;
+  return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0;
+};
+/** Rows in groups of one label definition version, the newest first. A report counts labels inside one group and never over two (#939). */
+export function byLabelVersion<T>(rows: readonly T[], versionOf: (row: T) => number): { version: number; rows: T[] }[] {
+  const groups = new Map<number, T[]>();
+  for (const row of rows) groups.set(versionOf(row), [...(groups.get(versionOf(row)) ?? []), row]);
+  return [...groups].sort(([a], [b]) => b - a).map(([version, rs]) => ({ version, rows: rs }));
+}
+/** How a report names a group. */
+export const labelVersionWords = (version: number): string => (version === 0 ? "from before the labels had a version" : `under label definition version ${version}`);
 /** The label words Loki no longer writes, each with the word that took its place. A record sealed under an old word keeps it: these are for reading only. */
 export const RETIRED_LABELS: Readonly<Record<string, string>> = { PARTIAL: "NOT_PROVEN", "READY FOR REVIEW": "TESTED" };
 /** THE one reader of a retired label word: a verdict, an outcome or a label from an older record in today's word, any other text as it is. The word may be

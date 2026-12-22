@@ -9,13 +9,19 @@ half that the builders must never read. One tool, four commands, files beside it
   heldout/<set>.enc the held-out half: a deterministic tar, encrypted (AES-256-CBC, PBKDF2) with a key kept OUTSIDE this repository
   SPENT.tsv         every set used for a decision: set, decision, date, release tag, manifest hash
   PREDICTIONS.json  per gate: the set it uses and the error and yield bars, written as counts before the run
+  RESULTS.json      per run of a held-out half: the counts, whether every bar held, the tag. `check` lets the default label definition version
+                    move past 1 only when this file holds a passed result of that version's gate (GitHub issue 939)
 
   custody.py split  --pool FILE --seed TEXT --out DIR   build the two halves from a case pool: at most 15% of the set from one repository,
                                                             three wrong-change strata kept apart, the number actually built written
+                    --rules after-cutoff [--issues N]       set v2 (GitHub issue 940): every case merged after the checker model's cutoff, 20 or
+                                                            more repositories at 5% each, five languages, a third with a service, two people's
+                                                            labels on 20% of the set; N issues for test B are taken out first
   custody.py seal   --set ID --heldout-dir DIR --key-file KEY [--dev-dir DIR]   encrypt a half, record its hashes (never re-seals)
   custody.py run    --set ID --decision NAME -- CMD...      the only way to decrypt: from a release tag, a clean tree, a committed manifest
                                                             and prediction file, an unspent set; CMD gets $HELDOUT_DIR and writes counts
-                                                            to $HELDOUT_COUNTS; the report prints each bar beside the result
+                                                            to $HELDOUT_COUNTS ("false_verified": 0, "false_verified_of": 300); the report
+                                                            prints each bar beside the result
   custody.py check                                          offline: hashes of the stored ciphertext match the manifest, no key in the tree
   custody.py report --set ID --counts FILE                  the bars beside a counts file (what `run` prints)
 
@@ -43,6 +49,9 @@ ROOT = HERE.parent.parent
 MANIFEST = HERE / "MANIFEST.json"
 SPENT = HERE / "SPENT.tsv"
 PREDICTIONS = HERE / "PREDICTIONS.json"
+RESULTS = HERE / "RESULTS.json"
+LABEL_TYPES = ROOT / "loki-ts" / "src" / "engine10" / "types.ts"
+LABEL_PAGE = ROOT / "docs" / "PROOF-PASSPORT.md"
 HELD = HERE / "heldout"
 TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 KEY_ENV = "LOKI_HELDOUT_KEY_FILE"
@@ -125,6 +134,12 @@ def dev_listing(dev_dir):
 STRATA_WRONG = ("plausible_wrong", "planted_fault", "trivial")  # never pooled; plausible_wrong is the headline
 MAX_REPO_SHARE = 0.15
 TARGET_PLAUSIBLE_WRONG = 120  # 60 development, 60 held out (plan section 7, C1)
+# The rules a set is built under. "public": C1, on public task sets. "after-cutoff": C2, on pull requests no checker model can have seen.
+SET_RULES = {
+    "public": {"max_repo_share": MAX_REPO_SHARE, "target": TARGET_PLAUSIBLE_WRONG, "why_cap": "fewer than 7 repositories"},
+    "after-cutoff": {"max_repo_share": 0.05, "target": 600, "target_correct": 600, "min_repos": 20, "min_languages": 5, "min_service_share": 1 / 3,
+                     "min_monorepos": 1, "min_double_labelled": 0.2, "why_cap": "fewer than 20 repositories"},
+}
 
 
 def order_key(seed, cid):
@@ -150,19 +165,86 @@ def validate_pool(cases):
             refuse(f"pool case {c['id']}: a planted fault must be confirmed by a differential run")
 
 
-def cap_by_repo(cases, seed):
-    """At most MAX_REPO_SHARE of the set from one repository. The set size N is the largest one for which every repository trimmed to
-    floor(MAX_REPO_SHARE * N) still holds N cases (so no repository passes the cap of the final set); within a repository the cases kept
-    are the first in hash order. Fewer than 7 repositories can never meet 15%, and that is a refusal."""
+DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def validate_after_cutoff(cases, cutoff):
+    """Ground truth of set v2. A case is a source nobody can have trained the checker on, and a correct one was merged, not reverted and passes
+    the repository's full suite. Where two people labelled a case and differ, a third decision is recorded or the case stays out."""
+    if not isinstance(cutoff, str) or not DAY_RE.match(cutoff):
+        refuse("the pool names no checker_cutoff date (YYYY-MM-DD)")
+    for c in cases:
+        merged = c.get("merged_at")
+        if not isinstance(merged, str) or not DAY_RE.match(merged[:10]):
+            refuse(f"pool case {c['id']}: missing merged_at")
+        if merged[:10] <= cutoff:
+            refuse(f"pool case {c['id']}: merged on {merged[:10]}, not after the checker model's cutoff {cutoff}")
+        for k in ("service", "monorepo"):
+            if not isinstance(c.get(k), bool):
+                refuse(f"pool case {c['id']}: missing {k} (true or false)")
+        if c["kind"] == "correct" and c.get("reverted") is not False:
+            refuse(f"pool case {c['id']}: a correct change must be checked as not reverted")
+        if c["kind"] == "correct" and c.get("full_suite") != "pass":
+            refuse(f"pool case {c['id']}: a correct change must pass the repository's full suite")
+        said = c.get("labels")
+        if said is None:
+            continue
+        if not isinstance(said, list) or len(said) != 2 or any(x not in ("correct", "wrong") for x in said):
+            refuse(f"pool case {c['id']}: labels are two people's words, correct or wrong")
+        final = c.get("adjudicated") if said[0] != said[1] else said[0]
+        if final not in ("correct", "wrong"):
+            refuse(f"pool case {c['id']}: two people differ and no adjudicated label is recorded")
+        if final != c["kind"]:
+            refuse(f"pool case {c['id']}: people call it {final} and the pool calls it {c['kind']}")
+
+
+def agreement(cases):
+    """How often two people gave the same label, and Cohen's kappa: the agreement beyond what their own shares would give by chance."""
+    both = [c["labels"] for c in cases if c.get("labels")]
+    n = len(both)
+    if n == 0:
+        return {"double_labelled": 0, "same": 0, "share": None, "kappa": None}
+    same = sum(1 for a, b in both if a == b)
+    first = sum(1 for a, _ in both if a == "correct") / n
+    second = sum(1 for _, b in both if b == "correct") / n
+    chance = first * second + (1 - first) * (1 - second)
+    return {"double_labelled": n, "same": same, "share": round(same / n, 4), "kappa": round((same / n - chance) / (1 - chance), 4) if chance < 1 else None}
+
+
+def after_cutoff_shape(kept, rules):
+    """What set v2 must look like, measured on the cases kept. Each miss is a refusal that names the number."""
+    n = len(kept)
+    repos = {c["repo"] for c in kept}
+    langs = {c["language"] for c in kept}
+    service = sum(1 for c in kept if c["service"])
+    mono = {c["repo"] for c in kept if c["monorepo"]}
+    agreed = agreement(kept)
+    if len(repos) < rules["min_repos"]:
+        refuse(f"set v2 needs {rules['min_repos']} repositories, the pool gives {len(repos)}")
+    if len(langs) < rules["min_languages"]:
+        refuse(f"set v2 needs {rules['min_languages']} languages, the pool gives {len(langs)}")
+    if service / n < rules["min_service_share"]:
+        refuse(f"set v2 needs a third of its cases with a service or database, the pool gives {service} of {n}")
+    if len(mono) < rules["min_monorepos"]:
+        refuse("set v2 needs at least one monorepo")
+    if agreed["double_labelled"] / n < rules["min_double_labelled"]:
+        refuse(f"set v2 needs two people's labels on 20% of its cases, the pool has them on {agreed['double_labelled']} of {n}")
+    return {"repositories": len(repos), "languages": sorted(langs), "service_cases": service, "monorepos": len(mono), "agreement": agreed}
+
+
+def cap_by_repo(cases, seed, share=MAX_REPO_SHARE, why="fewer than 7 repositories"):
+    """At most `share` of the set from one repository. The set size N is the largest one for which every repository trimmed to
+    floor(share * N) still holds N cases (so no repository passes the cap of the final set); within a repository the cases kept
+    are the first in hash order. Fewer than 7 repositories can never meet 15% (20 for 5%), and that is a refusal."""
     ordered = sorted(cases, key=lambda c: order_key(seed, c["id"]))
     per = {}
     for c in ordered:
         per.setdefault(c["repo"], []).append(c)
     for n in range(len(ordered), 0, -1):
-        cap = int(MAX_REPO_SHARE * n)
+        cap = int(share * n + 1e-9)
         if cap >= 1 and sum(min(len(v), cap) for v in per.values()) >= n:
             return [c for v in per.values() for c in v[:cap]]
-    refuse("the pool cannot meet the 15% repository cap (fewer than 7 repositories)")
+    refuse(f"the pool cannot meet the {round(share * 100)}% repository cap ({why})")
 
 
 def halves(cases, seed):
@@ -190,14 +272,26 @@ def counts(cases):
 def cmd_split(a):
     pool_file = Path(a.pool)
     try:
-        cases = json.loads(pool_file.read_text())["cases"]
+        pool = json.loads(pool_file.read_text())
+        cases = pool["cases"]
     except (OSError, ValueError, KeyError):
         refuse("the pool file is not a JSON object with a cases list")
+    rules = SET_RULES[a.rules]
     validate_pool(cases)
-    kept = cap_by_repo(cases, a.seed)
+    if a.rules == "after-cutoff":
+        validate_after_cutoff(cases, pool.get("checker_cutoff"))
+    kept = cap_by_repo(cases, a.seed, rules["max_repo_share"], rules["why_cap"])
+    # Test B's issues are correct changes with an issue text; they leave the set before the halves are cut, so no gate shares a source with another.
+    issues = sorted((c for c in kept if c["kind"] == "correct" and c.get("issue")), key=lambda c: order_key(a.seed + "/issues", c["id"]))[:a.issues]
+    if len(issues) < a.issues:
+        refuse(f"--issues {a.issues}: the pool has {len(issues)} correct cases that name their issue")
+    taken = {c["id"] for c in issues}
+    if taken:
+        kept = cap_by_repo([c for c in kept if c["id"] not in taken], a.seed, rules["max_repo_share"], rules["why_cap"])
+    shape = after_cutoff_shape(kept, rules) if a.rules == "after-cutoff" else {}
     dev, held = halves(kept, a.seed)
     out = Path(a.out)
-    for name, half in (("dev", dev), ("heldout", held)):
+    for name, half in (("dev", dev), ("heldout", held), *((("issues", issues),) if issues else ())):
         d = out / name
         d.mkdir(parents=True, exist_ok=True)
         for c in half:
@@ -214,10 +308,14 @@ def cmd_split(a):
     built = {"seed": a.seed, "pool": len(cases), "kept_after_repo_cap": len(kept), "dropped_by_repo_cap": len(cases) - len(kept),
              "max_repo_share": round(max(repos.values()) / len(kept), 4) if kept else 0.0,
              "development": counts(dev), "heldout": counts(held),
-             "plausible_wrong_target": TARGET_PLAUSIBLE_WRONG, "plausible_wrong_built": pw,
-             "shortfall": max(0, TARGET_PLAUSIBLE_WRONG - pw)}
+             "plausible_wrong_target": rules["target"], "plausible_wrong_built": pw,
+             "shortfall": max(0, rules["target"] - pw)}
+    if a.rules == "after-cutoff":
+        right = sum(1 for c in kept if c["kind"] == "correct")
+        built.update(shape, rules=a.rules, checker_cutoff=pool["checker_cutoff"], checker_model=pool.get("checker_model"), test_b_issues=len(issues),
+                     correct_target=rules["target_correct"], correct_built=right, correct_shortfall=max(0, rules["target_correct"] - right))
     if built["shortfall"]:
-        built["resize"] = (f"plausible-wrong sources reached {pw} of {TARGET_PLAUSIBLE_WRONG}: the gate is resized to the held-out "
+        built["resize"] = (f"plausible-wrong sources reached {pw} of {rules['target']}: the gate is resized to the held-out "
                            f"count actually built ({built['heldout'].get('plausible_wrong', 0)}) before the run")
     (out / "built.json").write_text(json.dumps(built, indent=2, sort_keys=True) + "\n")
     print(json.dumps(built, sort_keys=True))
@@ -254,9 +352,47 @@ def cmd_seal(a):
     return 0
 
 
+def results():
+    try:
+        rows = json.loads(RESULTS.read_text()).get("results", [])
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def record_result(sid, decision, tag, day, counts):
+    """One row for each gate the set was run for. `passed` needs every bar reported and held, over as many cases as the bar names (<bar>_of), and
+    nothing owed: a bar set after the run is no bar, and 0 wrong of 40 measured is not 0 of 300."""
+    rows = results()
+    for g in gate_for(sid):
+        bars = g.get("bars") or {}
+        passed = bool(bars) and not g.get("owed") and all(isinstance(counts.get(k), int) and within(b, counts[k]) and ("of" not in b or counts.get(f"{k}_of") == b["of"]) for k, b in bars.items())
+        rows.append({"gate": g["gate"], "label_version": g.get("label_version"), "set": sid, "decision": decision, "tag": tag, "date": day,
+                     "counts": counts, "bars": bars, "owed": g.get("owed", []), "passed": passed})
+    RESULTS.write_text(json.dumps({"results": rows}, indent=2, sort_keys=True) + "\n")
+
+
+def label_gate_problems():
+    """GitHub issue 939: the default label definition version and the page's sentence about gate C2 follow the recorded results, never the other way."""
+    try:
+        default = int(re.search(r"^export const LABEL_DEFINITION_VERSION = (\d+);", LABEL_TYPES.read_text(), re.M).group(1))
+        page = LABEL_PAGE.read_text()
+    except (OSError, AttributeError):
+        return []  # a copy of this directory without the engine (the tests' throwaway repository)
+    bad = []
+    runs = [r for r in results() if r.get("label_version") == default]
+    if default > 1 and not (runs and runs[-1].get("passed") is True):  # the last run decides: a later miss takes an earlier pass back
+        bad.append(f"label definition version {default} is the default but no passed result of its gate is recorded in RESULTS.json")
+    c2 = [r for r in results() if r.get("gate") == "C2"]
+    want = "Gate C2: not run." if not c2 else f"Gate C2: passed ({c2[-1]['tag']})." if c2[-1].get("passed") else f"Gate C2: failed ({c2[-1]['tag']}); version 1 stays."
+    if want not in page:
+        bad.append(f"docs/PROOF-PASSPORT.md does not say \"{want}\"")
+    return bad
+
+
 def cmd_check(a):
     man = load_manifest()
-    bad = []
+    bad = label_gate_problems()
     for sid, e in sorted(man["sets"].items()):
         f = HERE / e["heldout"]["file"]
         if not f.is_file():
@@ -302,13 +438,17 @@ def gate_for(sid):
     return [g for g in prediction_gates() if g.get("set") == sid]
 
 
+def within(bar, observed):
+    lo, hi = bar.get("min"), bar.get("max")
+    return (lo is None or observed >= lo) and (hi is None or observed <= hi)
+
+
 def fmt_bar(name, bar, observed):
     lo, hi, of = bar.get("min"), bar.get("max"), bar.get("of")
     want = (f">= {lo}" if lo is not None else "") + (f"<= {hi}" if hi is not None else "") + (f" of {of}" if of is not None else "")
     if observed is None:
         return f"  {name}: bar {want.strip()}, result not reported"
-    met = (lo is None or observed >= lo) and (hi is None or observed <= hi)
-    return f"  {name}: bar {want.strip()}, result {observed} -> {'within the bar' if met else 'OUTSIDE the bar'}"
+    return f"  {name}: bar {want.strip()}, result {observed} -> {'within the bar' if within(bar, observed) else 'OUTSIDE the bar'}"
 
 
 def cmd_report(a):
@@ -373,7 +513,12 @@ def cmd_run(a):
         if not any(r[0] == a.set and r[1] == a.decision for r in spent_rows()):
             with open(SPENT, "a") as fh:
                 fh.write(f"{a.set}\t{a.decision}\t{today}\t{tag}\t{sha256(MANIFEST.read_bytes())[:16]}\n")
-            print(f"custody: {a.set} is now spent for {a.decision}; commit SPENT.tsv")
+            print(f"custody: {a.set} is now spent for {a.decision}; commit SPENT.tsv and RESULTS.json")
+        try:
+            said = json.loads(counts.read_text())
+        except (OSError, ValueError):
+            said = {}
+        record_result(a.set, a.decision, tag, today, {k: v for k, v in said.items() if isinstance(v, int)} if isinstance(said, dict) else {})
         shown = argparse.Namespace(set=a.set, counts=str(counts))
         cmd_report(shown)
         return rc
@@ -394,6 +539,8 @@ def main(argv=None):
     sp.add_argument("--pool", required=True)
     sp.add_argument("--seed", required=True)
     sp.add_argument("--out", required=True)
+    sp.add_argument("--rules", choices=sorted(SET_RULES), default="public")
+    sp.add_argument("--issues", type=int, default=0, help="after-cutoff: this many issues for test B, kept out of both halves")
     r = sub.add_parser("run")
     r.add_argument("--set", required=True)
     r.add_argument("--decision", required=True)

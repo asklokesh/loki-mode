@@ -534,6 +534,14 @@ function pySignatures(src: string): string[] {
   return out;
 }
 
+/** The public signatures of one source file, with bodies and values masked; [] when its text is ambiguous or its language is not read. */
+export function signaturesOf(path: string, src: string): string[] {
+  const jsx = /\.[jt]sx$/.test(path);
+  if (/\.py$/.test(path)) return pySignatures(src);
+  if (/\.[cm]?[jt]sx?$/.test(path)) return tsAmbiguous(src, jsx) ? [] : tsSignatures(src, jsx).flatMap((x) => x.split("\n"));
+  return NEW_LANG_EXT.test(path) ? langSignatures(path, src) : []; // L020: Java, Kotlin, C#, Go, Rust
+}
+
 // Deterministic signature digest in the order of `files`, capped at maxBytes (whole lines only). Unreadable or ambiguous files are skipped.
 export function signatureDigest(repoDir: string, files: string[], maxBytes = 4000): string {
   const out: string[] = [];
@@ -541,11 +549,7 @@ export function signatureDigest(repoDir: string, files: string[], maxBytes = 400
   for (const f of files) {
     let src: string;
     try { src = readFileSync(join(repoDir, f), "utf8"); } catch { continue; }
-    const jsx = /\.[jt]sx$/.test(f);
-    let sigs: string[] = [];
-    if (/\.py$/.test(f)) sigs = pySignatures(src);
-    else if (/\.[cm]?[jt]sx?$/.test(f) && !tsAmbiguous(src, jsx)) sigs = tsSignatures(src, jsx).flatMap((x) => x.split("\n"));
-    else if (NEW_LANG_EXT.test(f)) sigs = langSignatures(f, src); // L020: Java, Kotlin, C#, Go, Rust
+    const sigs = signaturesOf(f, src);
     if (!sigs.length) continue;
     for (const l of [f, ...sigs.map((x) => (x.startsWith(" ") ? x : `  ${x}`))]) {
       const n = Buffer.byteLength(l) + 1;

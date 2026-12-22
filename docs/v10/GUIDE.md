@@ -99,7 +99,8 @@ loki start "fix the login redirect loop" --no-pr
 The Wall session (a separate model session that writes acceptance tests from the
 task alone) is off by default: in the 2026-11-05 measurement it raised the cost
 per merge-ready change and lowered the merge-ready count. `LOKI_E10_WALL=1`
-turns it back on. With it off, a run reads VERIFIED only on evidence the harness
+turns it back on; `LOKI_E10_WALL=blind` measures label definition version 2 after
+the run instead and changes no label (`docs/PROOF-PASSPORT.md`). With it off, a run reads VERIFIED only on evidence the harness
 produced itself: your repo's own tests all pass, a test exercises the changed
 code, no existing test was weakened, and nothing regressed. A test the run wrote
 or edited counts as that exercise only when the harness shows it fails on the

@@ -64,6 +64,11 @@ The **Wall** (`stages/wall.ts`) is a session that never sees the code (it
 gets the task and the repo map) and writes tests from them. It is off unless `LOKI_E10_WALL=1`;
 `LOKI_E10_CASCADE_V0=1` also turns it on.
 
+The **blind test writer** (`stages/blind.ts`, `label_v2.ts`) is its counterpart on the checker's
+side: it starts after the build, gets the request, the base code and the signatures of the change,
+and its tests decide label definition version 2, which is measured beside the label and gates
+nothing (`loki verify <run> --label-version 2`).
+
 ## Verify checks
 
 `stages/verify.ts`. Every check ends `pass`, `fail`, `flaky` or `not_run`.

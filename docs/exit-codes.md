@@ -136,6 +136,9 @@ says `receipt: not checked by this verifier (a run's receipt is checked by: loki
 verify <run id>)`. A Loki 10 run receipt is checked by `loki verify <run-id>`
 (`--pubkey FILE` checks it against the signer's public key).
 
+`loki verify [run-id] --label-version 2` measures a finished run by the stronger label definition and changes no
+label: 0 measured, whatever it reads, 2 usage, 3 nothing to measure, 66 no such run (`docs/PROOF-PASSPORT.md`).
+
 Engine10 `loki verify [run-id]` exits: 0 verified, 1 tampered, 2 unchecked,
 3 unsigned (refused), 4 run outcome not verified (a sealed receipt of a FAILED or
 otherwise unverified run), 66 no runs. The outcome check runs before the UNSIGNED

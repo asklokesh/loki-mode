@@ -44,6 +44,54 @@ Counts of labels are never carried from one definition version to another. A
 receipt sealed before version 1 keeps the word it was sealed with, byte for byte;
 Loki reads its words as today's when it shows them and never changes the file.
 
+## Label definition version 2 (not in use)
+
+Version 2 is a stronger rule for VERIFIED. It is built and can be measured on any finished run, but no label is decided
+by it. It takes the place of version 1 only in the commit that records a passed result of gate C2: at most 3 wrong
+changes called VERIFIED out of 300 held out, with a floor on how many of 300 correct ones are.
+
+Gate C2: not run.
+
+If C2 fails, version 1 stays and this line says so. `benchmarks/sets/custody.py check` compares this line, the version
+the engine uses and `benchmarks/sets/RESULTS.json`, and fails when they differ.
+
+Under version 2 a line you asked for is **shown** when all of this holds:
+
+1. A session that never saw the change wrote a test for that line. It gets your request, the lines, the code as it was
+   before the change, and the names and signatures of what the change added or changed. It never gets the changed code,
+   the author's tests or the author's words. It starts after the build has ended, and its tests are kept in
+   `~/.loki/blind`. On Claude, reading that folder or the checkout is denied to the session and it has no shell; on another
+   provider nothing enforces this, and the session is only given a separate copy of the old code.
+2. The test fails three times out of three on the code before the change, on the same assertion, and passes three times
+   out of three after it, in the written order and in shuffled order. When it calls a name the change adds, the code
+   before the change gets a stand-in for that name first.
+3. The test fails on an assertion again when the changed code is taken back, one function or class at a time (at most ten
+   parts, the largest first) or all at once. A failed import or build does not count. Comments, blank lines and types
+   are not taken back.
+4. Where two writers are asked for, the tests of both hold. The second writer has another brief.
+
+VERIFIED then means that every line is shown and nothing else holds the label. A blind test that fails on the change makes
+its line "not shown" and the label TESTED, never FAILED: either the change is wrong or the test asks for more than you did.
+A test that gives different results from run to run counts for nothing, and a test that cannot finish is "not run", with
+the reason. For a pull request, `loki verify-pr` also counts a test the base commit already has, unchanged by the pull
+request, that fails three times on the base commit and passes three times on the pull request.
+
+To measure it, beside the label a run already has:
+
+```bash
+loki verify <run id> --label-version 2                # one writer; add --writers 2 for a second
+LOKI_E10_WALL=blind loki start "<task>"               # every run, right after it ended (blind2: two writers)
+loki verify-pr owner/repo#123 --label-version 2       # tests of the base commit only, no model call
+```
+
+The first two start one model session for each writer, on your own account, and run the tests on this machine. Right after
+a run, the writers share that run's cost limit when it has one, and nothing is measured once it is used up. The
+statement says how many writers ran, on which model, what each test did in every run, what taking the change back broke,
+and what it cost. No price or error rate is quoted for version 2: neither has been measured yet.
+
+`loki trust`, `loki stats` and the Hub read a rate from the runs of one label definition version, the newest there is, and
+show the others beside it.
+
 ## Passport on every PR
 
 A VERIFIED Loki 10 PR carries a portable proof passport in its receipt comment (the comment marked `<!-- loki-receipt -->`). It is the run receipt as a signed DSSE envelope (in-toto Statement v1, Ed25519 over the DSSE pre-authentication encoding, the same envelope `loki verify --export-dsse` writes) plus the public JWK of the signing key. The comment also prints the key id and the commit the receipt covers.

@@ -250,7 +250,7 @@ const independentCounts = (receiptPath: string): { k: number; of: number } => { 
 function signedRunIdProblem(receiptPath: string, runId: string): string | null {
   try { const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>, s = r["run_id"]; return isEnvelope(r) || typeof s !== "string" || s === runId ? null : `receipt run_id ${JSON.stringify(printable(s).slice(0, 128))} does not match the run id ${JSON.stringify(runId)} it was found under (a sealed run copied under another id)`; } catch { return null; }
 }
-const EXIT_BY_VERDICT:Record<Verdict, number> = { VERIFIED: 0, UNSIGNED: 3, TAMPERED: 1, UNCHECKED: 2 }; export const main = (args: readonly string[], deps: VerifyDeps = {}): Promise<number> => withExplain(args, (a, rec) => verifyMain(a, deps, rec)); // TEN-GATES-14: --explain / --json, read-only (util/check_result.ts)
+const EXIT_BY_VERDICT:Record<Verdict, number> = { VERIFIED: 0, UNSIGNED: 3, TAMPERED: 1, UNCHECKED: 2 }; export const main = async (args: readonly string[], deps: VerifyDeps = {}): Promise<number> => args.some((a) => /^--label-version(?:=|$)/.test(a)) ? (await import("./label_v2.ts")).labelV2Cmd(args) /* #939: version 2 is measured only when asked for */ : withExplain(args, (a, rec) => verifyMain(a, deps, rec)); // TEN-GATES-14: --explain / --json, read-only (util/check_result.ts)
 async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: ExplainRec): Promise<number> {
   const allowUnsigned = args.includes("--allow-unsigned") || process.env["LOKI_VERIFY_ALLOW_UNSIGNED"] === "1";
   const exportDsse = args.includes("--export-dsse"), requireExo = args.includes("--require-exogenous") || process.env["LOKI_VERIFY_REQUIRE_EXOGENOUS"] === "1"; // TEN-GATES-03
