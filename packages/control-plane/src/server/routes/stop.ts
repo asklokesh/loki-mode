@@ -1,9 +1,13 @@
 // POST /v1/stop, GET /v1/stop, POST /v1/stop/:id/lift (13.4.0 contract section 6). New file: no route owned a Hub-wide stop. Registered by the hub lane
 // in routes/index.ts; auth.ts declares the scopes (fleet:stop, runs:read, org:admin). The handlers refuse again themselves, so a missing scope row is never
 // the only wall: an agent's credential, a token of another organisation, scope all for a non-owner, and a lift by anything but a person.
+import { userInfo } from "node:os";
 import type { Context } from "hono";
+import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
+import { cliAnswer, deliveringRepos } from "../follow.ts";
+import { runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { liftStop, listStops, stopNow, type StopDriver, type StopKind } from "../stopper.ts";
@@ -21,6 +25,25 @@ async function driverNow(): Promise<StopDriver | null> {
     const m = await import("../../../../../loki-ts/src/runner/box/open.ts");
     return m.openDriver(process.env) as StopDriver | null;
   } catch { return null; }
+}
+
+/** A test stands in for the command. */
+export const stopIo = { run: runCollect };
+
+/** Stop everything also turns delivery off, which disarms every armed merge. It stays off after the stop is lifted. A run or a goal stop reaches no repository. */
+async function deliveryOff(ctx: RouteCtx, stop: { kind: StopKind; target: string }): Promise<{ off: string[]; not_reached: string[] }> {
+  const out: { off: string[]; not_reached: string[] } = { off: [], not_reached: [] };
+  if (stop.kind !== "all" && stop.kind !== "org") return out;
+  const a = currentActor(), name = a?.kind === "user" && a.userId ? a.userId : actorLabel(), by = personOf(name).startsWith("error:") ? userInfo().username : name;
+  try {
+    for (const r of deliveringRepos(ctx.db)) {
+      if (stop.kind === "org" && r.org !== stop.target) continue;
+      const got = cliAnswer(await stopIo.run([ctx.startBin ?? "loki", "deliver", "off", "--by", by, "--why", "Stop everything", "--json"], r.dir, 0));
+      if (got.ok) out.off.push(r.repo);
+      else out.not_reached.push(`delivery of ${r.repo}: ${got.say}`);
+    }
+  } catch (e) { out.not_reached.push(`delivery: ${e instanceof Error ? e.message : String(e)}`); }
+  return out;
 }
 
 const refuse = (c: Context, status: 400 | 403 | 404, error: string, code: string) => c.json({ error, code }, status);
@@ -70,7 +93,9 @@ export function mount(ctx: RouteCtx): void {
       }
     }
     const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, within: own, reason, by: actorLabel(), driver: await driverNow() });
-    return c.json({ stop: view }, 200);
+    const delivery = await deliveryOff(ctx, { kind: scope as StopKind, target });
+    view.reached.not_reached.push(...delivery.not_reached);
+    return c.json({ stop: view, delivery }, 200);
   });
 
   app.get("/v1/stop", (c) => {

@@ -16,7 +16,9 @@ import { isAgentActor } from "../agent_actor.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spawn.ts";
+import { sameOrigin } from "./session_control.ts";
 import { originOk } from "./start.ts";
+import { repoDirsOf } from "./workspace.ts";
 import { ownerHere } from "./work.ts";
 import { digest } from "../../../../../loki-ts/src/ship/providers.ts";
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
@@ -30,6 +32,12 @@ import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { listRuns, readOutcomes, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { deliveredHeadOf, outcomesOn, refreshOutcomes } from "../../../../../loki-ts/src/util/receipt_record.ts";
+import { deliveredFact, readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
+import { deliveryOf, type DeliveryView } from "../../../../../loki-ts/src/ship/deliver_local.ts";
+import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
+import { deliverState } from "../../../../../loki-ts/src/ship/merge_policy.ts";
+import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
+import { cliAnswer } from "../follow.ts";
 import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { effectiveVerdict } from "../integrity.ts";
@@ -70,8 +78,8 @@ export function repositories(repoDir: string, want: string | null): { key: strin
 /** What the ship records of this machine say was put where, for the counts of Montrics. A repository nothing was ever put anywhere from has no record; one
  *  whose folder is gone still counts, because what was put there was put there. */
 export const shipRecords = (): ShipRecord[] => recordsHere().flatMap(({ key, dir }) => {
-  const lines = readShip(dir);
-  return lines.length ? [{ repo: key.startsWith("local/") ? null : key.slice(key.indexOf("/") + 1), ends: deployEnds(lines) }] : [];
+  const lines = readShip(dir), delivered = readRecords(dir).map(deliveredFact);
+  return lines.length || delivered.length ? [{ repo: key.startsWith("local/") ? null : key.slice(key.indexOf("/") + 1), ends: deployEnds(lines), delivered }] : [];
 });
 
 const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -164,7 +172,7 @@ const viewOf = (rows: PlanRow[]): PlanView[] => {
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
 const PLACE: Record<string, string> = { preview: "preview", staging: "staging", production: "live" };
 /** The address to open and the moves the record says can be asked, for each target of the standings. backTo: the build a rollback there goes back to, null for none. */
-export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null, o: { environmentsOf?: (target: string) => readonly Environment[] | null; head?: string | null } = {}): AppDoor[] {
+export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null, o: { environmentsOf?: (target: string) => readonly Environment[] | null; head?: string | null; /** delivery is on: the one batch card asks, so no button puts a build forward here */ delivers?: boolean } = {}): AppDoor[] {
   const environmentsOf = o.environmentsOf ?? (() => null), head = o.head ?? null;
   /** "Put it live" is never offered where that very build is live already */
   const liveAtHead = (s: Standing | undefined): boolean => !!head && s?.state === "live" && !!s.commit && (s.commit === head || head.startsWith(s.commit));
@@ -176,8 +184,8 @@ export function doorsOf(repo: string, standing: ReturnType<typeof standings>, ma
     const actions: NeedAction[] = [];
     // a place the target does not have is not offered: its plan would be empty and say nothing
     const has = (e: Environment): boolean => environmentsOf(target)?.includes(e) ?? true;
-    if (has("staging") && at("staging")?.state !== "held" && !liveAtHead(at("staging"))) actions.push(post("put_staging", "Put it in staging", "/v1/ship/to", "staging", [], null));
-    if (has("production") && at("staging")?.state === "live" && at("production")?.state !== "held" && !liveAtHead(at("production"))) actions.push(post("put_live", "Put it live", "/v1/ship/to", "production", [{ name: "confirm", label: "Type production to confirm", required: true }], null));
+    if (!o.delivers && has("staging") && at("staging")?.state !== "held" && !liveAtHead(at("staging"))) actions.push(post("put_staging", "Put it in staging", "/v1/ship/to", "staging", [], null));
+    if (!o.delivers && has("production") && at("staging")?.state === "live" && at("production")?.state !== "held" && !liveAtHead(at("production"))) actions.push(post("put_live", "Put it live", "/v1/ship/to", "production", [{ name: "confirm", label: "Type production to confirm", required: true }], null));
     // one button for each place that has an earlier build to go back to, each saying which place it is about
     for (const there of ["preview", "staging", "production"] as const) {
       const to = at(there)?.state === "live" || at(there)?.state === "held" ? backTo(target, there) : null;
@@ -243,7 +251,132 @@ const jobShown = (file: { file: string; sha256: string; line: LineSpec }, target
   return isDeepStrictEqual(plain(l), plain(lookAfterSpec(target, id, by))) ? null : { file: file.file, sha256: file.sha256, what: l.what, where: l.where, senders: "senders" in l.when ? l.when.senders : [], leave: l.leave, owner: l.owner, stand_in: l.stand_in };
 };
 
+/** The one seam between the delivery routes and the engine, so a test can stand in for it. */
+export const deliveryIo = { run: runCollect, deliveryOf, journeysState };
+const ADMIN_SAY = "An administrator can do this.";
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+const CHANGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const JOURNEY_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+/** What this caller may do: act (a person who may start work), admin, and write (a person who may write runs). */
+export function deliveryRole(): { person: boolean; act: boolean; admin: boolean; write: boolean } {
+  const a = currentActor(), person = !!a && !isAgentActor(a) && (a.kind === "owner" || a.kind === "user");
+  const has = (scope: "work:start" | "org:admin" | "runs:write"): boolean => person && (a!.kind === "owner" || a!.scopes.includes(scope));
+  return { person, act: has("work:start"), admin: has("org:admin"), write: has("runs:write") };
+}
+
+/** The view as this caller may act on it. */
+export function deliveryFor(v: DeliveryView, may: { act: boolean; admin: boolean }): DeliveryView {
+  const can = may.act ? v.can.filter((w) => w !== "on" || may.admin) : [];
+  const say = may.act && !may.admin && v.can.includes("on") ? `${v.say} ${ADMIN_SAY}` : v.say;
+  return { ...v, say, can, changes: may.act ? v.changes : v.changes.map((x) => ({ ...x, steps: x.steps.map((s) => ({ ...s, can_undo: false })) })) };
+}
+function journeysFor(v: JourneysState, may: { act: boolean; admin: boolean }): JourneysState {
+  const journeys = v.journeys.map((j) => {
+    if (!may.act) return { ...j, can: [] };
+    if (may.admin || !j.can.some((w) => w !== "check")) return j;
+    return { ...j, can: j.can.filter((w) => w === "check"), say: `${j.say} ${ADMIN_SAY}` };
+  });
+  return { ...v, journeys, can: may.act ? v.can : [] };
+}
+
+type Body = Record<string, unknown>;
+type Need3 = "admin" | "act" | "write";
+/** The GET and POST routes of delivery and journeys. A POST is a person's: each runs the command the terminal runs, in the repository's folder, and leaves one audit row. */
+function mountDelivery(ctx: RouteCtx): void {
+  const inOrg = (repo: string): boolean => {
+    const a = currentActor();
+    return !a || a.kind === "owner" || (!!a.orgId && tenantOf(ctx.db, repo) === a.orgId);
+  };
+  const read = <T>(path: string, of: (dir: string) => T | Promise<T>): void => {
+    ctx.app.get(path, async (c) => {
+      const repo = c.req.query("repo") ?? "";
+      if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);
+      if (!inOrg(repo)) return c.json({ error: "repository not found", code: "repo_not_found" }, 404);
+      const dir = repoDirsOf(ctx.db, repo)[0];
+      if (!dir) return c.json({ error: "This repository is not on this machine, so the Hub cannot reach it.", code: "repo_not_local" }, 409);
+      try {
+        return c.json((await of(dir)) as object);
+      } catch (e) {
+        return c.json({ error: `That could not be read: ${cleanQuoted(e instanceof Error ? e.message : String(e), 300)}`, code: "unreadable" }, 409);
+      }
+    });
+  };
+  read("/v1/ship/delivery", async (dir) => deliveryFor(await deliveryIo.deliveryOf(dir), deliveryRole()));
+  read("/v1/ship/journeys", (dir) => journeysFor(deliveryIo.journeysState(dir), deliveryRole()));
+
+  /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it. */
+  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string) => string[][] | string): void => {
+    ctx.app.post(path, async (c) => {
+      let b: Body = {};
+      try {
+        const v = JSON.parse(await c.req.text()) as unknown;
+        if (v && typeof v === "object" && !Array.isArray(v)) b = v as Body;
+      } catch { /* no body: no repository, refused below */ }
+      const repo = typeof b["repo"] === "string" && REPO_NAME.test(b["repo"]) ? b["repo"] : "";
+      const subject = ["change", "id", "target"].map((k) => b[k]).find((x) => typeof x === "string") as string | undefined;
+      const row = (result: "ok" | "refused", say: string, org?: string | null, ids: Body = {}): void => {
+        const id = (k: string): unknown => ids[k] ?? null;
+        audit(ctx.db, { kind, target: `${repo || "-"}${subject ? `#${cleanQuoted(subject, 100)}` : ""}`, result, org, detail: JSON.stringify({ trace_id: id("trace_id"), run: id("run"), goal: id("goal"), work: id("work"), session: id("session"), say }) });
+      };
+      const no = (status: 400 | 403 | 404 | 409, code: string, say: string, org?: string | null): Response => {
+        row("refused", say, org);
+        return c.json({ ok: false, say, error: say, code }, status);
+      };
+      if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return no(400, "bad_content_type", "content-type must be application/json");
+      if (!sameOrigin(c)) return no(403, "origin_not_allowed", "origin not allowed");
+      const may = deliveryRole();
+      if (!may.person) return no(403, "person_only", "only a person can do this; a run, an agent or a service cannot");
+      if (!may[need]) return no(403, "role_missing", need === "admin" ? ADMIN_SAY : "A person who may start work on this Hub can do this.");
+      if (!repo) return no(400, "repo_required", "name the repository as owner/name");
+      if (!inOrg(repo)) return no(404, "repo_not_found", "repository not found");
+      const org = tenantOf(ctx.db, repo), dir = repoDirsOf(ctx.db, repo)[0];
+      if (!dir) return no(409, "repo_not_local", "This repository is not on this machine, so the Hub cannot reach it.", org);
+      const a = currentActor()!, name = a.kind === "user" && a.userId ? a.userId : actorLabel(), by = personOf(name).startsWith("error:") ? userInfo().username : name;
+      const list = commands(b, by);
+      if (typeof list === "string") return no(400, "bad_request", list, org);
+      const said: string[] = [];
+      let ids: Body = {};
+      for (const argv of list) {
+        const ran = await deliveryIo.run([ctx.startBin ?? "loki", ...argv], dir, 0);
+        const got = argv[0] === "deploy" ? deploySay(ran) : cliAnswer(ran);
+        said.push(got.say);
+        ids = { ...ids, ...(got as Body) };
+        if (!got.ok) return no(409, "refused", said.join(" "), org);
+      }
+      const say = said.join(" ");
+      row("ok", say, org, ids);
+      return c.json({ ok: true, say });
+    });
+  };
+  const text = (b: Body, k: string): string => (typeof b[k] === "string" ? (b[k] as string) : "");
+  const signed = (tool: "deliver" | "journeys", by: string, ...verb: string[]): string[] => [tool, ...verb, "--by", by, "--json"];
+  post("/v1/ship/delivery/on", "delivery.on", "admin", (b, by) => {
+    const targets = b["targets"] ?? [], until = b["until"] ?? null, limit = b["limit_usd"] ?? null;
+    if (!Array.isArray(targets) || !targets.every((t) => typeof t === "string" && TARGET.test(t))) return "Name the targets.";
+    if (until !== null && !(typeof until === "string" && /^\d{4}-\d{2}-\d{2}(T[0-9:.]+(Z|[+-]\d{2}:\d{2})?)?$/.test(until))) return "The end date is written as 2026-01-31.";
+    if (limit !== null && !(typeof limit === "number" && Number.isFinite(limit) && limit >= 0)) return "The money limit is a number of dollars.";
+    return [signed("deliver", by, "on", ...(targets as string[]).flatMap((t) => ["--target", t]), ...(until ? ["--until", until as string] : []), ...(limit !== null ? ["--limit-usd", String(limit)] : []))];
+  });
+  post("/v1/ship/delivery/off", "delivery.off", "act", (_b, by) => [signed("deliver", by, "off")]);
+  post("/v1/ship/delivery/undo", "delivery.undo", "act", (b, by) => {
+    const change = text(b, "change"), step = b["step"];
+    return CHANGE.test(change) && Number.isInteger(step) && (step as number) >= 0 ? [signed("deliver", by, "undo", change, String(step))] : "Name the change and the step.";
+  });
+  post("/v1/ship/delivery/yes", "delivery.yes", "write", (b, by) => {
+    const target = text(b, "target"), commit = text(b, "commit");
+    if (b["confirm"] !== "production") return "Type production to put it live.";
+    if (!TARGET.test(target) || !/^[0-9a-f]{7,40}$/i.test(commit)) return "Name the target and the build.";
+    return [["deploy", "yes", "--target", target, "--environment", "production", "--commit", commit, "--by", by, "--via", "hub"], ["deliver", "step", "--json"]];
+  });
+  post("/v1/ship/delivery/wrong-call", "delivery.wrong_call", "act", (b, by) => (CHANGE.test(text(b, "change")) ? [signed("deliver", by, "wrong-call", text(b, "change"))] : "Name the change."));
+  post("/v1/ship/journeys/propose", "journey.propose", "act", (_b, by) => [signed("journeys", by, "propose")]);
+  for (const verb of ["confirm", "remove"] as const) post(`/v1/ship/journeys/${verb}`, `journey.${verb}`, "admin", (b, by) => (JOURNEY_ID.test(text(b, "id")) ? [signed("journeys", by, verb, text(b, "id"))] : "Name the journey."));
+  post("/v1/ship/journeys/check", "journey.check", "act", (_b, by) => [signed("journeys", by, "check")]);
+}
+
 export function mount(ctx: RouteCtx): void {
+  mountDelivery(ctx);
   const requests = ctx.requests ?? new StartRequests(null);
   // accept, rollback and program answer on ctx.act (this machine's owner); yes answers on ctx.app under runs:write, so a runner can record a named approver's yes
   // said in chat. Every kind runs the same `loki deploy` command in the repository's folder and says its sentence.
@@ -374,7 +507,7 @@ export function mount(ctx: RouteCtx): void {
       // running: its process is still there (a start without one was cut off); now: what the places of the newest move of each place hold today
       const programs = changes.map((l) => ({ ...l, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
       const here = standings(lines);
-      const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir) });
+      const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on });
       return { repo: key, environments: here, matrix: matrixOf(lines, here, door, envsOf), door, history: all.filter((l) => l.kind !== "program").map((l) => ({ ...l, who: whoOf(l), took_s: tookOf(lines, l) })), programs };
     });
     // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)

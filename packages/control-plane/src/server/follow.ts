@@ -3,6 +3,8 @@
 // The reader is the record follower (loki-ts util/receipt_record.ts refreshOutcomes); the rows go where Montrics already reads them (routes/company.ts).
 import { eq } from "drizzle-orm";
 import { cardParts, hubParts, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
+import type { DeliverStep } from "../../../../loki-ts/src/ship/deliver.ts";
+import { deliverState } from "../../../../loki-ts/src/ship/merge_policy.ts";
 import { outcomesOn, refreshOutcomes, type OutcomeChange } from "../../../../loki-ts/src/util/receipt_record.ts";
 import { repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import type { Db } from "../db/migrate.ts";
@@ -12,6 +14,8 @@ import { audit } from "./audit.ts";
 import { forgetFacts } from "./montrics_facts.ts";
 import { listedRepos } from "./repos.ts";
 import { storeParts } from "./routes/company.ts";
+import { runCollect } from "./spawn.ts";
+import { openStops } from "./stopper.ts";
 
 export const FOLLOW_EVERY_MS = 6 * 3_600_000;
 const BY = "loki-control";
@@ -39,10 +43,57 @@ function record(db: Db, repo: string, c: OutcomeChange): void {
   });
 }
 
+/** The listed repositories whose delivery is on, one folder for each. */
+export function deliveringRepos(db: Db, env: NodeJS.ProcessEnv = process.env): { dir: string; repo: string; org: string | null }[] {
+  const out = new Map<string, { dir: string; repo: string; org: string | null }>();
+  for (const r of listedRepos(db, env)) {
+    try {
+      if (!deliverState(r.realpath, env).on) continue;
+      const repo = repoId(r.realpath).key.split("/").slice(1).join("/");
+      if (!out.has(repo)) out.set(repo, { dir: r.realpath, repo, org: tenantOf(db, repo) });
+    } catch (e) {
+      process.stderr.write(`loki-control: delivery of ${r.name} not read: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }
+  return [...out.values()];
+}
+
+/** What a `loki deliver|journeys ... --json` command answered: its last JSON line, else what it said and not ok. */
+export function cliAnswer(r: { exit: number | null; stdout: string; stderr: string }): { ok: boolean; say: string } & Record<string, unknown> {
+  for (const line of r.stdout.split("\n").reverse()) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const j = JSON.parse(line) as Record<string, unknown>;
+      if (typeof j["say"] === "string") return { ...j, ok: j["ok"] === true && r.exit === 0, say: j["say"] };
+    } catch { /* another line */ }
+  }
+  return { ok: false, say: (r.stderr.trim() || r.stdout.trim() || "The command did not answer.").slice(0, 400) };
+}
+
+/** One step of the delivery of each repository that is on and that no open stop covers, with one audit row for each new step. The caller holds one pass at a time. */
+export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: typeof runCollect } = {}): Promise<{ repos: number; steps: number }> {
+  const run = o.run ?? runCollect, out = { repos: 0, steps: 0 };
+  const stops = openStops(db.$client);
+  for (const r of deliveringRepos(db, o.env ?? process.env)) {
+    if (stops.some((s) => s.kind === "all" || (s.kind === "org" && s.target === r.org))) continue;
+    out.repos++;
+    const got = cliAnswer(await run(["loki", "deliver", "step", "--json"], r.dir, 0));
+    if (!got.ok) process.stderr.write(`loki-control: delivery of ${r.repo} did not step: ${got.say}\n`);
+    for (const s of (Array.isArray(got["steps"]) ? got["steps"] : []) as (DeliverStep & { change: string })[]) {
+      out.steps++;
+      audit(db, { kind: "delivery.step", target: `${r.repo}#${s.change}`, result: s.ok ? "ok" : "refused", org: r.org ?? undefined, detail: JSON.stringify({ trace_id: s.trace_id ?? null, run: s.ids?.run ?? null, goal: s.ids?.goal ?? null, work: s.ids?.work ?? null, session: s.ids?.session ?? null, say: s.say }) });
+    }
+  }
+  if (out.steps) forgetFacts(db);
+  return out;
+}
+
 /** Reads each repository of this machine that was last read FOLLOW_EVERY_MS or more ago. A failed read keeps the stored rows, is said once and never thrown. */
 export async function followLocal(db: Db, o: { now?: number; refresh?: typeof refreshOutcomes; parts?: typeof cardParts; env?: NodeJS.ProcessEnv } = {}): Promise<{ repos: number; read: number; changed: number }> {
   const env = o.env ?? process.env, out = { repos: 0, read: 0, changed: 0 };
+  await deliveryPass(db, { env });
   if (!outcomesOn(env)) return out;
+  const delivering = new Set(deliveringRepos(db, env).map((d) => d.dir));
   const now = o.now ?? Date.now(), refresh = o.refresh ?? refreshOutcomes, parts = o.parts ?? cardParts;
   const last = followed.get(db) ?? new Map<string, number>();
   followed.set(db, last);
@@ -55,7 +106,7 @@ export async function followLocal(db: Db, o: { now?: number; refresh?: typeof re
     process.stderr.write(`loki-control: pull requests of ${name} not read: ${why}\n`);
   };
   for (const r of listedRepos(db, env)) { // the repositories the Hub lists: a temporary or test folder is never followed
-    if (now - (last.get(r.sourceId) ?? -Infinity) < FOLLOW_EVERY_MS) continue;
+    if (!delivering.has(r.realpath) && now - (last.get(r.sourceId) ?? -Infinity) < FOLLOW_EVERY_MS) continue;
     last.set(r.sourceId, now);
     try {
       const key = repoId(r.realpath).key;

@@ -144,6 +144,35 @@ await row("H9 the five routes each have a scope row", async () => {
     ["POST", "/v1/learning/alone/take-back", "work:start"],
   ], "rows");
 });
+// delivery and journeys (routes/ship.ts, 13.23.0): the command and the two views are stood in for, so nothing runs
+const { deliveryIo } = await import(join(CP, "server/routes/ship.ts"));
+const ran: string[][] = [];
+Object.assign(deliveryIo, {
+  run: async (argv: string[]) => (ran.push(argv), { exit: 0, stdout: `{"ok":true,"say":"done"}\n`, stderr: "" }),
+  deliveryOf: async () => ({ repo: "acme/api", say: "Never turned on.", can: ["on", "off"], changes: [{ change: "1", steps: [{ n: 0, can_undo: true }] }], batches: [], taken_back: [] }),
+  journeysState: () => ({ repo: "acme/api", journeys: [{ id: "buy", say: "Proposed.", can: ["confirm", "remove", "check"] }], can: ["propose"], say: "none" }),
+});
+await row("H12 a person who may start work is refused delivery on, journey confirm and journey remove, and may turn delivery off", async () => { // plant: give the three scope rows work:start and drop the handler's role check
+  const em = person("acme", "em", "operator");
+  for (const path of ["/v1/ship/delivery/on", "/v1/ship/journeys/confirm", "/v1/ship/journeys/remove"]) eq((await api("POST", path, em, { repo: "acme/api", id: "buy" })).status, 403, path);
+  eq(ran.length, 0, "no command ran");
+  const off = await api("POST", "/v1/ship/delivery/off", em, { repo: "acme/api" });
+  eq([off.status, ran.at(-1)!.slice(1)], [200, ["deliver", "off", "--by", "em", "--json"]], "off");
+});
+await row("H13 an agent credential gets 403 on every delivery and journey act", async () => {
+  const agent = mintAgentToken(SHA, { v: 1, run: "r1", session: "it1", for: "ada", exp: Math.floor(Date.now() / 1000) + 600, role: "builder" });
+  const before = ran.length;
+  for (const path of ["delivery/on", "delivery/off", "delivery/undo", "delivery/yes", "delivery/wrong-call", "journeys/propose", "journeys/confirm", "journeys/remove", "journeys/check"])
+    eq((await api("POST", `/v1/ship/${path}`, agent, { repo: "acme/api" })).status, 403, path);
+  eq(ran.length, before, "no command ran");
+});
+await row("H14 a viewer's GET of delivery and of journeys carries no act", async () => { // plant: answer the view as read
+  const wi = person("acme", "wi", "viewer");
+  const d = await api("GET", "/v1/ship/delivery?repo=acme/api", wi);
+  eq([d.status, d.json.can, d.json.changes[0].steps[0].can_undo], [200, [], false], "delivery");
+  const j = await api("GET", "/v1/ship/journeys?repo=acme/api", wi);
+  eq([j.status, j.json.can, j.json.journeys[0].can], [200, [], []], "journeys");
+});
 server.stop(true);
 hub.close();
 process.exit(bad ? 1 : 0);
