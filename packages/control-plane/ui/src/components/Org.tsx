@@ -1,6 +1,6 @@
 // The pages of an organisation's admin (#1003): the frame, the tabs, who may open them, and the loading of the open tab only. The pages are in Admin.tsx.
 // Shown only when the server reports tenancy on (GET /v1/whoami) and only to the Hub's owner or an admin; the server refuses everybody else as well. Each
-// tab loads and fails alone. The owner may open any organisation, an admin their own. The Company tab is for people with a role in the company as well.
+// tab loads and fails alone. The owner may open any organisation, an admin their own. The company figures are a tab of Results.
 // 13.5.0: Settings holds these pages. People and limits (PeopleLimits) is one table of who, role, spending cap, spent and leave given; Access and audit
 // (Access) holds the endpoints, retention, organisations, tokens and audit parts as folds, each read only when it is opened.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -10,11 +10,10 @@ import {
 } from "../api";
 import { useAct } from "../lib/data";
 import { labelClass } from "../lib/pages";
-import { accessText, ago, day, mayAdminister, mayReadCompany, ORG_CLI, orgTabsOf, pageOf, tokenState, type OrgTab } from "../lib/model";
+import { accessText, ago, day, mayAdminister, ORG_CLI, orgTabsOf, pageOf, tokenState, type OrgTab } from "../lib/model";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { Audit, Endpoints, PAGE_ROWS, Pager, People, RetentionForm, Tenants } from "./Admin";
-import { Company } from "./Company";
-import { FilterBar, filterValues, sinceOptions } from "./FilterBar";
+import { filterValues } from "./FilterBar";
 import { EmptyState, Loading, Said } from "./Shell";
 
 type Err = { status: number; code?: string; message?: string };
@@ -93,19 +92,6 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, acts,
 }
 
 const AUDIT_KEYS = ["person", "action", "since"].map((key) => ({ key, label: key, options: [] }));
-export function Org({ tab, who }: { tab: OrgTab; who: WhoAmI | null }) {
-  const { query } = useRoute();
-  if (tab !== "company") return <OrgPage tab={tab} who={who} />;
-  if (!mayReadCompany(who)) return <NotAdmin who={who} />;
-  return (
-    <section className="page"><div className="dwrap">
-      <p className="lede">{whoText(who)} Read only.</p>
-      <OrgTabs tab={tab} who={who} />
-      <FilterBar specs={[{ key: "since", label: "Since", options: sinceOptions(Date.now()) }]} values={{ since: query?.["since"] ?? "" }} onChange={(v) => setQuery({ company: query?.["company"], ...v })} />
-      <div className="card"><Company query={query ?? {}} /></div>
-    </div></section>
-  );
-}
 function OrgPage({ tab, who, embedded = false }: { tab: Exclude<OrgTab, "company">; who: WhoAmI | null; embedded?: boolean }) {
   const [data, setData] = useState<OrgData>({});
   const [loading, setLoading] = useState(true);
@@ -290,7 +276,7 @@ const PARTS: readonly [Exclude<OrgTab, "company" | "members">, string, string][]
 ];
 /** The five parts as folds; a fold reads its page only when opened. ?open=endpoints|retention|tenants|tokens|audit opens one from an address. */
 export function Access({ who }: { who: WhoAmI | null }) {
-  const asked = useRoute().query?.["open"];
+  const route = useRoute(), asked = route.query?.["open"] ?? route.org; // #org/<part>, the older address, opens the same part
   const [open, setOpen] = useState<string | null>(asked ?? null);
   useEffect(() => { if (asked) setOpen(asked); }, [asked]);
   if (!mayAdminister(who)) return <NotAdmin who={who} />;

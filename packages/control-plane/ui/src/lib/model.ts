@@ -469,7 +469,7 @@ export const workChipClass = (label: string | null | undefined): string => { con
 
 /** The label pills over a list, as GET /v1/work takes them (label=). */
 export type WorkFilter = "all" | "review" | "work" | "verified";
-export const WORK_FILTERS: [WorkFilter, string][] = [["all", "All"], ["review", "Tested"], ["work", "Needs work"], ["verified", "Verified"]];
+export const WORK_FILTERS: [WorkFilter, string][] = [["all", "Any label"], ["review", "Tested"], ["work", "Needs work"], ["verified", "Verified"]];
 
 /** What built a run, in one short line from its statement fields ("opencode 1.4 on gpt-5, isolation container"); a field the run did not record says "not recorded". */
 export function builtBy(s: Pick<RunStatement, "adapter" | "adapter_version" | "model" | "isolation_tier">): string {

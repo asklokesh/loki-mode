@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { choicesOf, type FilterChoices } from "../components/FilterBar";
 import { getNeeds, getPrState, getRepoIssues, getStartRequest, getWork, getWorkspace, HttpError, listAllRuns, notServed, probeWhoami, watchRuns, type NeedsAnswer, type RunRow, type StartAck, type WhoAmI, type Workspace, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow, type PrView } from "./model";
 import { hubGet, isRedCheck, type CheckLike } from "./pages";
 
@@ -28,6 +29,10 @@ export function useData(): Data {
     })();
   }, []);
   useEffect(() => { reload(); return watchRuns(reload, 3000, { onDown: () => setDown(true), onUp: () => setDown(false) }); }, [reload]);
+  useEffect(() => { // something was decided on a page: the lists and the count are read again
+    window.addEventListener("loki-hub-changed", reload);
+    return () => window.removeEventListener("loki-hub-changed", reload);
+  }, [reload]);
   return { runs, repos: ws.repos, folders: ws.folders, error, signedOut, loading, tick, reload, down };
 }
 
@@ -308,9 +313,9 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
 /** The one line under a work row: the server's own words only. Odd work says what is odd, running work says its stage in plain words, finished work says what comes next
  *  (ResultLines.next). Nothing is made up when the server sent nothing. Pure. */
 export function rowLine(i: Pick<WorkItem, "bucket" | "odd" | "lines" | "latest">): string {
-  if (i.odd?.kind === "paused") return "Paused by Loki";
-  if (i.odd?.kind === "edited") return "Record edited, do not merge";
-  if (i.bucket === "running") return i.latest.current_stage ? i.latest.current_stage.replace(/_/g, " ") : "Running";
+  if (i.odd?.kind === "paused") return i.odd.say;
+  if (i.odd?.kind === "edited") return i.lines?.label === "UNVERIFIED" ? "Record not signed, do not merge on it" : "Record edited, do not merge";
+  if (i.bucket === "running") return i.latest.current_stage ? stageWord(i.latest.current_stage) : "Running";
   return i.lines?.next ?? "";
 }
 

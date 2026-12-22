@@ -96,11 +96,11 @@ export function mount(ctx: RouteCtx): void {
     const { plan, target } = p;
     const keys = startKeys(target, plan.cwd), free = () => { for (const k of keys) inflight.delete(k); };
     if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo" }, 409); }
+    for (const k of keys) inflight.add(k); // before the folder is made, so two presses at once cannot both start in it
     if (plan.newApp) {
       const made = await makeAppFolder(plan.cwd);
-      if (!made.ok) { audit(db, { kind: "run.start", target, result: "refused", detail: made.error }); return c.json({ error: made.error }, 409); }
+      if (!made.ok) { free(); audit(db, { kind: "run.start", target, result: "refused", detail: made.error }); return c.json({ error: made.error }, 409); }
     }
-    for (const k of keys) inflight.add(k);
     const issueM = target ? ISSUE_TARGET.exec(target.trim()) : null;
     const b = p.body as RunOpts;
     const req = requests.open({ kind: "run.start", target: target ?? null, cwd: plan.cwd, issues: issueM ? [Number(issueM[2])] : [], opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles } });

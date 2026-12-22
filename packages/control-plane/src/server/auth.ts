@@ -76,6 +76,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["DELETE", "/v1/work/:id/ack", "runs:write"],
   ["GET", "/v1/runners", "runs:read"],
   ["GET", "/v1/runs/:source/:run/checks", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/result", "runs:read"], // the four lines of one run (runOfPath, and runInOrg in the route)
   // safe at scale (13.3.0): grants (routes/grants.ts), the trust mark (routes/trust.ts) and what a run reached and who acted in it (routes/safety.ts).
   // An agent's credential holds runs:read alone, so it reads its own run and is refused every one of the writes here.
   ["GET", "/v1/grants", "runs:read"],
@@ -127,6 +128,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/runs/:source/:run/retry", "machine"],
   ["POST", "/v1/runs/:source/:run/resume", "machine"],
   ["POST", "/v1/runs/:source/:run/verify", "machine"],
+  // 13.5.0: each runs a command, or writes a folder, on this machine: its owner's
+  ["POST", "/v1/runs/:source/:run/undo", "machine"],
+  ["POST", "/v1/ship/accept", "machine"],
+  ["POST", "/v1/ship/rollback", "machine"],
+  ["POST", "/v1/repos/add", "machine"],
   // ingest (#792): the owner, or a run token a queue worker derived for the run it started (runs:ingest, which no role and so no API token holds);
   // a scoped API token is refused here before the body is read.
   ["POST", "/v1/ingest", "runs:ingest"],

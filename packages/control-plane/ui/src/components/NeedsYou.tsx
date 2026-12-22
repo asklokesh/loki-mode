@@ -5,12 +5,13 @@ import { useState } from "react";
 import { actOnGoal, doAction, postDecision, type Need, type NeedAction, type NeedsAnswer } from "../api";
 import { useAct, useNeeds } from "../lib/data";
 import { ago, safeHttpsHref } from "../lib/model";
-import { labelClass } from "../lib/pages";
+import { labelClass, labelText } from "../lib/pages";
 import { FourLines } from "./FourLines";
 import { firstSentence, QuestionCard } from "./QuestionCard";
 import { EmptyState, Loading, Said } from "./Shell";
 
-const KIND_WORD: Record<Need["kind"], string> = { question: "NEEDS ANSWER", approval: "TESTED", hold: "NOT PROVEN" };
+/** The word on a card: a run's own label as every other page shows it, else what kind of matter it is. A pause, a deploy or a goal is not a result, so none of them takes a result's label. */
+const wordOf = (n: Need): string => (n.kind === "question" ? "NEEDS ANSWER" : n.odd?.kind === "paused" ? "PAUSED" : n.goal ? "LONG GOAL" : n.lines ? labelText(n.lines.label) : n.kind === "approval" ? "TESTED" : n.run ? "NEEDS A LOOK" : "ON HOLD");
 const s = (n: number): string => (n === 1 ? "" : "s");
 /** Items of a finished run that wait for a yes. The same yes as "approve 1" in chat; a no is given on the work's own page, where the edit can be read. */
 function Items({ n, onDone }: { n: Need; onDone: () => void }) {
@@ -76,8 +77,8 @@ function ActionButtons({ actions, onDone }: { actions: readonly NeedAction[]; on
   return (
     <>
       <div className="btns">
-        {actions.map((a) => {
-          if (a.instead) return <p key={a.id} className="note">{a.instead}</p>;
+        {actions.map((a, i) => {
+          if (a.instead) return actions.findIndex((x) => x.instead === a.instead) === i ? <p key={a.id} className="note">{a.instead}</p> : null; // said once for all it stands for
           if (a.method === "LINK") {
             const ext = /^https?:/i.test(a.path), h = ext ? safeHttpsHref(a.path) : a.path;
             return h ? <a key={a.id} className={a.primary ? "btn pri" : "btn"} href={h} {...(ext ? { target: "_blank", rel: "noopener noreferrer" } : {})}>{a.label}</a> : null;
@@ -91,7 +92,7 @@ function ActionButtons({ actions, onDone }: { actions: readonly NeedAction[]; on
           {cur.confirm ? <p className="plain">{cur.confirm}</p> : null}
           {cur.ask.map((f) => (
             <label key={f.name} className="fld">{f.label}
-              <input type="text" value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />
+              <input className="inp" type="text" value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />
             </label>
           ))}
           <div className="btns"><button type="submit" className="btn pri" disabled={busy || !ready(cur)}>{cur.label}</button><button type="button" className="btn" onClick={() => setOpen(null)}>Cancel</button></div>
@@ -110,17 +111,18 @@ function Card({ n, onDone }: { n: Need; onDone: () => void }) {
     const r = await actOnGoal(goal.program_id, goal.run_id ? "answer" : "steer", goal.repo, body);
     return { t: `Answer sent. ${r.applies ?? ""}`.trim(), bad: false };
   } : undefined;
-  const word = n.lines?.label ?? KIND_WORD[n.kind];
+  const word = wordOf(n), actions = n.actions ?? [];
+  const title = firstSentence(n.id.startsWith("deploy:") ? `Deploy: ${n.title}` : n.about ?? n.title, 160);
   return (
-    <article className="card" aria-label={firstSentence(n.title, 120)}>
-      <div className="ihead"><span className={labelClass(word)}>{word}</span><span className="sub">{[n.repo, n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
-      <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{firstSentence(n.title, 160)}</a></h3>
+    <article className="card" aria-label={title}>
+      <div className="ihead"><span className={labelClass(word)}>{word}</span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
+      <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></h3>
       {n.question && (n.run || goal) ? <div className="blk"><QuestionCard card={n.question} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={onDone} /></div>
         : n.items.length > 0 && n.run ? <Items n={n} onDone={onDone} />
-        : n.lines ? <FourLines lines={n.lines} compact />
+        : n.lines && !n.odd ? <FourLines lines={n.lines} chip={false} />
         : <p className="plain">{n.why}</p>}
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={onDone} /> : null}
-      {n.actions.length > 0 ? <ActionButtons actions={n.actions} onDone={onDone} /> : null}
+      {actions.length > 0 ? <ActionButtons actions={actions} onDone={onDone} /> : null}
     </article>
   );
 }

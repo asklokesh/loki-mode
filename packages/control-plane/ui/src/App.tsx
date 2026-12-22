@@ -90,7 +90,7 @@ export function App() {
   const needs = useWork({ limit: 1, repo: null }, tick, 1).data?.counts?.["needs"] ?? 0; // the menu badge and the tab title: the server's own count, the same total as GET /v1/needs
   const repos = d.repos;
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
-  const fresh = !d.loading && !d.error && d.runs.length === 0 && !allGoals?.length; // nothing has ever run: one sentence and one first step, not empty lists
+  const fresh = !d.loading && !d.error && d.runs.length === 0 && !allGoals?.length && needs === 0; // nothing has ever run and nothing waits (a held deploy does): one sentence and one first step, not empty lists
   useTableLabels();
 
   const view = route.view;
@@ -101,8 +101,10 @@ export function App() {
   const hub = route.hub === "goals" ? null : route.hub ?? null; // a goal opens beside its list, as a piece of work does
   const onList = !hub && !route.run && !route.work; // the Work list itself
   const [title, sub] = VIEWS[listView];
-  const page = d.signedOut ? "Sign in" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : menu === "work" && onList ? "Work" : TITLES[listView];
+  const page = d.signedOut ? "Sign in" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : menu === "work" ? "Work" : TITLES[listView];
   useEffect(() => { document.title = tabTitle(needs, page); }, [needs, page]);
+  // a row of tabs wider than a phone starts with the open one in view
+  useEffect(() => { for (const t of document.querySelectorAll<HTMLElement>('.tabs [aria-current="page"], .lchips [aria-current="page"]')) { const row = t.parentElement!; row.scrollLeft = t.offsetLeft - row.offsetLeft - (row.clientWidth - t.offsetWidth) / 2; } }, [route]);
   // a company sign-in, when the Hub has one: asked only once the tab is known to be signed out
   const [signIn, setSignIn] = useState<string | null>(null);
   useEffect(() => { if (d.signedOut) getHealth().then((h) => setSignIn((h as { sign_in?: string | null }).sign_in ?? null), () => undefined); }, [d.signedOut]);
@@ -115,7 +117,7 @@ export function App() {
   // An empty Hub: the one box that starts work first, with Get started under it.
   const freshHub = (
     <div className="body" style={{ overflow: "auto" }}><div style={{ gridColumn: "1/-1" }}>
-      <section className="page"><div className="dwrap"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /></div></section>
+      <section className="page"><div className="dwrap narrow"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /></div></section>
       <GetStarted onNew={() => setNewOpen(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />
     </div></div>
   );
