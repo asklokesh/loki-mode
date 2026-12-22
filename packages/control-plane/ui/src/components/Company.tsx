@@ -30,7 +30,7 @@ const BECAME: Column[] = [
 
 function Cell({ figure, say = number, since, name }: { figure: Figure | null; say?: Column["say"]; since: string | null; name: string }) {
   if (figure === null) return <>none sent</>;
-  return <a className="lnk" href={withQuery(href.org("company"), { since, rows: figure.rows })} aria-label={`${name}: ${say(figure.value)}. Show the rows`}>{say(figure.value)}</a>;
+  return <a className="lnk" href={withQuery("#results/company", { since, rows: figure.rows })} aria-label={`${name}: ${say(figure.value)}. Show the rows`}>{say(figure.value)}</a>;
 }
 
 const Figures = ({ lines, columns, since }: { lines: [string, FigureSet][]; columns: Column[]; since: string | null }) => (

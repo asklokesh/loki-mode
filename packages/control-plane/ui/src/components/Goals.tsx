@@ -4,9 +4,9 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
+import { actOnGoal, getPrState, getRunDetail, getShipHistory, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch } from "../lib/data";
-import { duration } from "../lib/model";
+import { duration, safeHttpsHref } from "../lib/model";
 import { hubGet, labelClass, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
@@ -424,6 +424,28 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
   );
 }
 
+const BEST: readonly string[] = ["production", "staging", "preview"];
+/** The address a deploy record of this goal's repository holds, the most settled environment first; null when no record holds one. */
+export function appAddress(repos: readonly { repo: string; environments: readonly { environment: string; url: string | null }[] }[], repo: string): string | null {
+  const name = repo.replace(/^github\.com\//, "");
+  const found = repos.filter((r) => r.repo === repo || r.repo.replace(/^github\.com\//, "") === name || r.repo.endsWith(`/${name}`));
+  const envs = found.flatMap((r) => r.environments).filter((e) => safeHttpsHref(e.url)).sort((a, b) => BEST.indexOf(a.environment) - BEST.indexOf(b.environment));
+  return envs.length ? safeHttpsHref(envs[0]!.url) : null;
+}
+/** A finished goal opens with the app, when a deploy record holds an address for its repository; otherwise one sentence and the way to Deploys. */
+function OpenApp({ repo }: { repo: string }) {
+  const [at, setAt] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    getShipHistory().then((x) => { if (live) setAt(appAddress(x.repos, repo)); }).catch(() => { if (live) setAt(null); });
+    return () => { live = false; };
+  }, [repo]);
+  if (at === undefined) return null;
+  return at
+    ? <div className="card"><div className="btns"><a className="btn pri" href={at} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open your app</a></div></div>
+    : <div className="card"><p className="plain">No running address was recorded. <a className="lnk" href="#deploys">Open Deploys</a></p></div>;
+}
+
 function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; back: Back; children?: ReactNode } & Acts) {
   // What a stop does, in the route's words, for as long as it is true; the focus goes there, because the button that had it is gone. The same when a goal goes on.
   const [effect, setEffect] = useState<{ t: string; ending: boolean } | null>(null), now = useRef<HTMLParagraphElement>(null), ending = stopping(g), still = isStopped(g), did = useRef<"stop" | "go" | null>(null);
@@ -431,11 +453,15 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
     if ((did.current === "stop" || (did.current === "go" && !still)) && (!document.activeElement || document.activeElement === document.body)) now.current?.focus();
     if (going) did.current = "go"; else if (!still || did.current === "stop") did.current = null;
   }, [effect, still, going]);
+  const first = g.state !== "finished" && (g.state === "waiting" || still || waitsFor(g) !== null); // a paused or waiting goal shows its one next step before anything else
+  const next = <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
   const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), more = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note);
   return (
     <div className="in">
       <div className="ihead"><a className="back" href={back.href}><Icon id="back" />{back.label}</a><button type="button" className="btn ghost" onClick={acts.onActed}>Refresh</button></div>
       {children}
+      {g.state === "finished" ? <OpenApp repo={g.repo} /> : null}
+      {first ? <div className="ask"><h3>Next step</h3>{next}</div> : null}
       <div className="dh">
         <p className="meta" style={{ ...FG2, marginTop: 4 }}>{g.repo}</p>
         <h2 tabIndex={-1}>{title}</h2>
@@ -444,7 +470,7 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
       <div className="card">
         <span className={chip.cls}>{chip.word}</span>
         <p className="qsum" style={{ marginTop: 12, fontWeight: 600 }} role="status">{sentenceOf(g)}</p>
-        <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>
+        {first ? null : next}
       </div>
       {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
       <Waiting g={g} onActed={acts.onActed} onAnswered={acts.onAnswered} />
