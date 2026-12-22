@@ -3,7 +3,7 @@
 // the shell verifier. The engine's own check stage (engine10/stages/verify.ts) works on a run's plan and sandbox; this works on any checkout.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join, resolve } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH } from "../engine10/stages/deep.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { findIsolatedPython3 } from "../util/python.ts";
@@ -85,13 +85,13 @@ export async function buildGate(c: Change, f: Findings): Promise<void> {
 
 // ---- tests ----
 /** A runner that ended well without running one test. Only an output that says so counts: a shape nobody knows stays a pass. */
-export function ranNoTests(runner: string, out: string, files: readonly string[] = []): boolean {
+export function ranNoTests(runner: string, out: string, tree: string): boolean {
   const has = (re: RegExp): boolean => re.test(out);
   switch (runner) {
-    case "node-test": { // node reports a file with no test in it as one passing test named after the file
-      const wrappers = new Set(files.flatMap((p) => [p, basename(p)]));
-      const real = [...out.matchAll(/^(?:ok|not ok) [0-9]+ - (.*)$/gm)].filter((m) => !wrappers.has(m[1]!));
-      return real.length === 0 && has(/TAP version|^# tests /m);
+    case "node-test": { // node reports a file with no test in it as one passing test named after the file, in TAP and, from node 23 on, in its own list
+      const said = out.replace(/\x1b\[[0-9;]*m/g, "");
+      const named = [...said.matchAll(/^(?:ok|not ok) [0-9]+ - (.*)$/gm), ...said.matchAll(/^\s*[\u2714\u2716\ufe63\u26a0] (.*) \([0-9.]+ms\)/gm)];
+      return named.every((m) => isFile(resolve(tree, m[1]!))) && /TAP version|^(?:#|\u2139) tests /m.test(said);
     }
     case "jest": return has(/no tests found/i) && !has(/^Tests:/m);
     case "go-test": return has(/\[no test files\]/) && !has(/^(ok|FAIL|--- FAIL)/m);
@@ -140,7 +140,6 @@ function hasPythonTests(tree: string): boolean {
 interface Suite {
   runner: string;
   argv?: string[];
-  files?: string[];
   /** Why it cannot be run. */
   missing?: string;
 }
@@ -160,8 +159,7 @@ function suiteOf(tree: string): Suite | null {
   if (existsSync(join(tree, "go.mod"))) return onPath("go") ? { runner: "go-test", argv: ["go", "test", "./..."] } : { runner: "go-test", missing: "go project detected but go not on PATH" };
   if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: "rust project detected but cargo not on PATH" };
   const files = [...filesNamed(tree, 1, NODE_TEST), ...["test", "tests"].flatMap((d) => filesNamed(join(tree, d), 3, NODE_TEST, NOT_SOURCE))];
-  // The TAP reporter: newer versions of node default to one for people, which the count above does not read.
-  return files.length > 0 && onPath("node") ? { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files], files } : null;
+  return files.length > 0 && onPath("node") ? { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files] } : null;
 }
 
 export async function testsGate(c: Change, f: Findings): Promise<void> {
@@ -171,7 +169,7 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
   const limitS = gateTimeoutS();
   const r: GateRun = await runGate(s.argv, c.tree, limitS);
   if (r.timedOut || r.code === 124) return f.gate("tests", "inconclusive", s.runner, `test run timed out after ${limitS}s`);
-  const none = ranNoTests(s.runner, r.out, s.files);
+  const none = ranNoTests(s.runner, r.out, c.tree);
   if (none && r.code === 0) return f.gate("tests", "inconclusive", s.runner, "runner ran but executed zero tests (source_without_runnable_tests)");
   if (none && r.code === 5 && s.runner === "unittest") return f.gate("tests", "inconclusive", s.runner, "runner ran but discovered zero tests (source_without_runnable_tests)");
   if (r.code === 0) return f.gate("tests", "pass", s.runner, "tests passed");

@@ -482,7 +482,7 @@ case "\$all" in
   "pr list --repo acme/search --state open --json number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title --limit 500") # title: CONTINUE-ANYWHERE (issues_run.ts rerunDecision) reads it
     printf '[{"number":7,"title":"loki: search","headRefName":"%s","body":"Closes acme/search#24","url":"https://github.com/acme/search/pull/7","headRepositoryOwner":{"login":"acme"},"isDraft":true,"headRefOid":"%s","baseRefName":"main"}]\n' "$CB" "$CHEAD"; exit 0 ;;
   "pr view 7 --repo acme/search --json author,comments") echo '{"author":{"login":"acme"},"comments":[]}'; exit 0 ;; # no receipt comment: the draft's holds come from the local receipt
-  "pr list --repo acme/search --head $CB "*) echo "https://github.com/acme/search/pull/7"; exit 0 ;;
+  "pr list --repo acme/search --head $CB "*) echo "OPEN https://github.com/acme/search/pull/7"; exit 0 ;; # state and address, as engine10-push.sh _e10_find_pr asks since 13.4.0
   "pr list --repo acme/search --head "*) exit 0 ;;
   "api repos/acme/search --jq .permissions.push") echo true; exit 0 ;;
   "api repos/acme/search/git/ref/heads/"*) git --git-dir "$RCO" rev-parse -q --verify "refs/heads/\${2#repos/acme/search/git/ref/heads/}"; exit 0 ;;
@@ -1267,7 +1267,10 @@ case "$PVS" in "verdict=NOT_PROVEN; asks=1=proved,2=not proved; base=run; events
 # #931: what the independent session wrote and what it printed is nowhere in the checkout, the event log included, and the repair says only which ask is not shown.
 # Planted defects: repairBrief names the script and its reason again (the brief leg); eventForLog returns data as given for the prove stage (the folder leg);
 # PROVE_DIR kept in the run folder (the folder leg).
-pvh="$(grep -rlF -e 'POST /v1/filters returned 404' -e 'grep -q PROVE_FIXED' "$PVR/.loki" 2>/dev/null | grep -v -e '/receipt\.' -e '/result\.' -e '/run-summary' | sed "s#$PVR/##" | tr '\n' ' ')"
+# The one line that names the ask and why stands in the run's last account, written for the person when no session of the run is left: the receipt, the result, the
+# summary, the hand-off page, and the log's three closing events. Until then the log holds nothing of it, and the script's own text is in the receipt's files alone.
+pvh="$({ grep -rlF 'grep -q PROVE_FIXED' "$PVR/.loki" 2>/dev/null | grep -v -e '/receipt\.' -e '/result\.' -e '/run-summary'; grep -rlF 'POST /v1/filters returned 404' "$PVR/.loki" 2>/dev/null | grep -v -e '/receipt\.' -e '/result\.' -e '/run-summary' -e '/review/HANDOFF\.md$' -e '/review/handoff\.json$' -e '/events\.jsonl$'
+    grep -hF 'POST /v1/filters returned 404' "$PVD/events.jsonl" 2>/dev/null | grep -v -e '"type":"receipt\.sealed"' -e '"type":"stage\.completed","stage":"seal"' -e '"type":"run\.completed"' | cut -c1-120; } | sed "s#$PVR/##" | tr '\n' ' ')"
 [ -z "$pvh" ] && [ -f "$(withheld "$PVD")/prove/ask-2.sh" ] && [ ! -e "$PVD/prove" ] && [ "$(python3 -I -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$(withheld "$PVD")")" = 0o700 ] \
     && ok "prove withheld: the scripts and their output are outside the run folder, in a folder only its owner can open; no file a build session can open holds them" || bad "prove withheld: found in $pvh"
 pvrb="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
@@ -2715,7 +2718,7 @@ TS7="$(cd "$T" && ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const sp = await import(process.env.ROOT + "/packages/control-plane/src/server/spawn.ts");
 console.log("flags " + JSON.stringify(sp.runFlags({ split: true }).flags) + " " + sp.runFlags({ split: "yes" }).ok + " " + JSON.stringify(sp.runFlags({}).flags));' 2>&1)"
 grep -qF 'understandAtStart({ runDir, repoDir, runId }, task)' "$ROOT/loki-ts/src/engine10/supervisor.ts" && awk '/^export async function understandAtStart/{f=1} f && /process\.env\["LOKI_E10_RUN_ID"\] = o\.runId;/{a=NR} f && /return await understandAnswer\(/{b=NR} f && /else process\.env\["LOKI_E10_RUN_ID"\] = prev;/{c=NR; f=0} END{exit !(a && b && c && a < b && b < c)}' "$ROOT/loki-ts/src/engine10/stages/plan.ts" \
-    && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/NewWork.tsx" \
+    && grep -qxF 'flags ["--split"] false []' <<< "$TS7" && grep -q '"provider", "model", "budget", "roles", "split"' "$ROOT/packages/control-plane/src/server/routes/contract.ts" && grep -q 'split: true' "$ROOT/packages/control-plane/ui/src/components/StartBox.tsx" && grep -q 'setSplit(e.target.checked)' "$ROOT/packages/control-plane/ui/src/components/StartBox.tsx" \
     && ok "text split TS7: the pre-worker understand call (--split) runs with the run's id set (so the Cost line and ledger total include it) and the id is put back; the Hub's Split box sends --split through /v1/start and /v1/contract, and only a boolean is accepted" || bad "text split TS7: $TS7"
 
 # #827 P2: the goal planner (plan/planner.ts planRound and roundBrief, plan/orders.ts parseRound) and the goal label (plan/ledger.ts programOutcome).
@@ -3446,7 +3449,7 @@ fs.mkdirSync(D + "/wk", { recursive: true });
   const zc = await h.call("POST", "/v1/queue/items/" + z.body.item.id + "/complete", { lease_token: z.body.lease_token, result: { verdict: "VERIFIED", head: fake } });
   const zp = await gi.pushAttemptResult(R, R + ".git", names, a.base_sha, fake, fake);
   const it = (await items(h))[0], br = g(R + ".git", "rev-parse", "refs/heads/" + names.branch);
-  f.push("RP4 " + [!!z.body.lease_token, w.rc, r.rc, zc.status, zc.body.code, zp.ok, zp.lost, it.attempts, it.result.head === br, br !== fake, a.state, a.result.head_sha === br, gok(R, "merge-base", "--is-ancestor", br, "refs/heads/loki/prog-" + key)].join(" ")); h.a.close(); }
+  f.push("RP4 " + [!!z.body.lease_token, w.rc, r.rc, zc.status, zc.body.code, zp.ok, zp.lost, it.attempts, it.losses, it.result.head === br, br !== fake, a.state, a.result.head_sha === br, gok(R, "merge-base", "--is-ancestor", br, "refs/heads/loki/prog-" + key)].join(" ")); h.a.close(); }
 
 // RP5 the driver trusts nothing in the completion for the label: a receipt that does not verify (here TAMPERED) is held with the reason, never merged,
 // although the worker's completion said VERIFIED.
@@ -3557,7 +3560,7 @@ grep -qxF 'RP12 done 1 L1:proven,L2:open L2 true true' <<< "$RP" \
     && ok "remote RP12: an attempt built for other words of a line does not show it: the line stays open on the words the person gave, and the record keeps the pack the worker got" || bad "RP12: $(grep '^RP12 ' <<< "$RP")"
 grep -qxF 'RP3 0 0 1 true true 1 true true true 3 done true done true merged true L1:proven:tree,L2:proven:tree true true main pushing' <<< "$RP" \
     && ok "remote RP3: a worker leases the part, runs it in a worktree cut from the attempt branch with the driver's part env, pushes the work and an evidence commit holding only the run folder, reports its stage on the heartbeat (pushing) and completes; the driver fetches both, reads the receipt from the evidence, lands the work through the one integrator, proves the lines on the merged tree and closes VERIFIED, never running a part itself" || bad "RP3: $(grep '^RP3 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
-grep -qxF 'RP4 true 0 0 409 lease_lost false true 1 true true done true true' <<< "$RP" \
+grep -qxF 'RP4 true 0 0 409 lease_lost false true 0 1 true true done true true' <<< "$RP" \
     && ok "remote RP4: a zombie whose lease expired cannot complete the part (409) or push over the live worker's work (compare-and-swap: lost); the driver lands the live worker's head" || bad "RP4: $(grep '^RP4 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP5 0 VERIFIED held VERIFIED (receipt TAMPERED: receipt_sha256 mismatch; not counted) false open' <<< "$RP" \
     && ok "remote RP5: the label never comes from the worker's completion: a pushed receipt that does not verify holds the part with the reason, nothing is merged and its line stays open" || bad "RP5: $(grep '^RP5 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
@@ -3589,7 +3592,7 @@ all="$*"
 case "$all" in
   "api repos/acme/prog --jq .permissions.push") echo true; exit 0 ;;
   "api repos/acme/prog/git/ref/heads/"*) b="${2#repos/acme/prog/git/ref/heads/}"; git -C "$(cat "$D/gh-repo")" rev-parse -q --verify "refs/heads/$b"; exit 0 ;;
-  "pr list --repo acme/prog --head "*) cat "$D/gh-open"; exit 0 ;;
+  "pr list --repo acme/prog --head "*) [ -s "$D/gh-open" ] && printf 'OPEN %s\n' "$(cat "$D/gh-open")"; exit 0 ;; # state and address, as engine10-push.sh _e10_find_pr asks since 13.4.0
   "pr create "*|"pr edit "*|"pr ready "*)
     { echo "$all"; prev=""; for a in "$@"; do [ "$prev" = "--body-file" ] && cat "$a"; prev="$a"; done; } >> "$D/gh-writes.log"
     case "$all" in "pr create "*) printf '%s\n' "https://github.com/acme/prog/pull/8" > "$D/gh-open"; echo "https://github.com/acme/prog/pull/8" ;; esac; exit 0 ;;

@@ -1119,6 +1119,7 @@ await leg("LANE 7 counts and pages: 620 pieces of work are counted and paged who
   t.close();
 });
 
+// Plant L7-W: nextOfRun without the WORDS_PR_NEXT line (its page) or waitingOf without its words line (who waits): the words legs go red.
 // Plant L7-2: waitingOf returns "needs" for every FAILED run again (the old NEEDS_VERDICT rule): the failure, stopped and closed legs go red.
 await leg("LANE 7 needs you: a question, a pull request nobody closed and a failure Loki can go on with wait on a person; a stopped run, a closed and a merged pull request do not", async () => {
   const t = mk(), R = { repo: "acme/api" };
@@ -1131,8 +1132,19 @@ await leg("LANE 7 needs you: a question, a pull request nobody closed and a fail
   await putPlus(t, "s1", "l7-next", { ...R, issue: "acme/api#7", verdict: "FAILED" }, [{ type: "outcome", data: { label: "FAILED", ended: "finished", cause: "loki", left: 1, next: "Start it again to go on", command: "loki start acme/api#7" } }]);
   await putPlus(t, "s1", "l7-stop", { ...R, issue: "acme/api#8", verdict: "FAILED" }, [{ type: "outcome", data: { label: "FAILED", ended: "stopped", cause: "person", left: 0, next: "Start it again to go on", command: "loki start acme/api#8" } }]);
   await put(t, "s1", "l7-bad", { ...R, issue: "acme/api#9", verdict: "TAMPERED" });
+  // started from words: a new start never reads the pull request it opened (loki-ts issues_run.ts takeStep), so the page never offers one while that is open
+  const open = "reviewer finding still open after the fix: DEFECT: the export drops the last line";
+  for (const [run, n, state] of [["l7-words", 10, "open"], ["l7-words-shut", 11, "closed"]] as const) {
+    await put(t, `src-${run}`, run, { ...R, task: `Export the invoices as a file ${n}`, verdict: "NOT_PROVEN", pr: PRU(n), sealed: true, notProven: [open] }); setPr(t, PRU(n), state); attest(t, run);
+    repoFor(t, `src-${run}`, run, { run_id: run, verdict: "NOT_PROVEN", not_proven: [open], held_by: [{ kind: "review open", detail: open }] });
+  }
   const w = Object.fromEntries((await call(t, "/v1/work?limit=200")).json.work.map((x: any) => [x.latest.run_id, [x.bucket, x.waiting?.on ?? null]]).sort());
-  eq(w, { "l7-ask": ["needs", "answer"], "l7-bad": ["needs", "check"], "l7-closed": ["history", null], "l7-fail": ["needs", "start_again"], "l7-merged": ["delivered", null], "l7-next": ["needs", "start_again"], "l7-part": ["needs", "start_again"], "l7-pr": ["needs", "start_again"], "l7-stop": ["history", null] }, "who waits");
+  eq(w, { "l7-ask": ["needs", "answer"], "l7-bad": ["needs", "check"], "l7-closed": ["history", null], "l7-fail": ["needs", "start_again"], "l7-merged": ["delivered", null], "l7-next": ["needs", "start_again"], "l7-part": ["needs", "start_again"], "l7-pr": ["needs", "start_again"], "l7-stop": ["history", null], "l7-words": ["needs", "review"], "l7-words-shut": ["history", null] }, "who waits");
+  const wordsOf = async (run: string) => { const x = (await call(t, `/v1/runs/src-${run}/${run}/result`)).json; return [x.lines.who, x.lines.next, x.lines.can_rerun, x.actions.map((a: any) => a.label)]; };
+  const finish = "Finish it in the pull request. Started again from the same words, Loki begins from nothing and opens a second one";
+  eq(await wordsOf("l7-words"), ["you", finish, false, ["Review the pull request", "Open it"]], "its page");
+  eq((await call(t, "/v1/needs")).json.items.filter((n: any) => n.run?.run_id === "l7-words").map((n: any) => [n.why, n.actions[0].label]), [[`${finish}.`, "Review the pull request"]], "its card");
+  eq((await wordsOf("l7-words-shut"))[2], true, "once its pull request is closed, the words may be started again");
   // a later attempt replaces the earlier failure: the old one never waits on its own
   await put(t, "s1", "l7-fail2", { ...R, issue: "acme/api#2", verdict: "FAILED" });
   const two = (await call(t, "/v1/work?limit=200")).json.work.find((x: any) => x.issue_ref === "acme/api#2");

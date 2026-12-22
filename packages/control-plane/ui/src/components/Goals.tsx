@@ -471,7 +471,7 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
       <div className="ihead"><a className="back" href={back.href}><Icon id="back" />{back.label}</a><button type="button" className="btn ghost" onClick={acts.onActed}>Refresh</button></div>
       {children}
       {g.state === "finished" ? <OpenApp repo={g.repo} /> : null}
-      {first ? <div className="ask"><h3>Next step</h3>{next}</div> : null}
+      {first ? <div className="ask"><h2>Next step</h2>{next}</div> : null}
       <div className="dh">
         <p className="meta" style={{ ...FG2, marginTop: 4 }}>{g.repo}</p>
         <h2 tabIndex={-1}>{title}</h2>

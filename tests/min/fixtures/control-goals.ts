@@ -108,7 +108,8 @@ await leg("G2 each goal is a row on one list by the same names as a piece of wor
   eq([G.limit, G.login, G.finished, G.asking].map((g) => gp.waitsFor(g) !== null), [false, true, false, true], "who waits on a person");
   eq(gp.waitsFor(goal("x", { state: "stopped", wanted: "held", stop_reason: "waiting for login: the provider login failed or expired" })).say, "sign in to your AI provider again", "a goal held for a sign-in"); has(gp.nextOf(G.login), "run claude auth login");
   eq([rows(list, "needs", "BILLING").includes("Move the billing"), rows(list, "needs", "zebra"), rowsOf(rows(list, "all", "", "api")).map((r) => r.id)], [true, "", ["b2"]], "the search words and the repository pick leave goals out");
-  eq(listed(list)["counts"], { needs: 3, running: 2, delivered: 1, history: 2, all: 8 }, "counts: one for each goal on its list, and in All");
+  eq(listed(list)["counts"], { needs: 4, running: 2, delivered: 1, history: 2, all: 8, held_deploys: 0, odd: 0 }, "counts: one for each goal on its list, and in All; Needs you counts what waits (13.6.0), and one of the three goals asks two questions");
+  eq([G.askStopped, G.asking, G.login].map((g) => (listed([g])["counts"] as O)["needs"]), [2, 1, 1], "what each of the three waits for");
   has(rows([G.asking], "needs"), `href="#goal/${idOf0(G.asking)}"`);
 });
 
@@ -237,24 +238,26 @@ try {
     };
     const idOf = (g: O): string => g["program_id"] as string;
 
-    await leg("G9 the New work checkbox sends program: true, and the dialog then leads to Running; without it nothing about a goal is sent", async () => {
-      const { page, close } = await open("desktop", "light", "running", ".nothing, .list .empty");
+    await leg("G9 the New work checkbox sends program: true, and the dialog then leads to Running, where the goal is, and not to the run of one part; without it nothing about a goal is sent", async () => {
+      const { page, close } = await open("desktop", "light", "running", 'button[aria-label="Start"]');
+      const inParts = page.locator("dialog").getByLabel("Work on it in parts (a long goal)");
       try {
-        await page.click('button[aria-label="New work"]'); await page.fill("#nw-target", "Let teams share one account"); await page.waitForSelector('dialog select:has-text("web")');
-        await page.getByLabel("Work on this as a long goal, in parts").check(); if (shots) await page.screenshot({ path: join(shots, "desktop-light-new-work.png") });
+        await page.click('button[aria-label="Start"]'); eq(await page.evaluate("[...document.querySelectorAll('[id]')].map((e) => e.id).filter((id, i, all) => all.indexOf(id) !== i)"), [], "an empty Hub shows the box twice, and every id is still used once, so the dialog's label belongs to the dialog's box");
+        await page.fill("#nw-text", "Let teams share one account"); await page.click('dialog summary:text-is("More options")'); await page.selectOption('dialog select:has-text("web")', "web");
+        await inParts.check(); if (shots) await page.screenshot({ path: join(shots, "desktop-light-new-work.png") });
         await page.evaluate(axeSrc); eq(await page.evaluate("axe.run(document.querySelector('dialog')).then((r) => r.violations.map((v) => v.id + ': ' + v.nodes[0].html.slice(0, 120)))"), [], "axe on the dialog");
-        await page.click('button:text-is("Start the goal")'); await page.waitForSelector('dialog a:text-is("Follow it under Running")');
+        await page.click('button:text-is("Start the goal")'); eq(await page.getAttribute('dialog a:text-is("Follow it")', "href"), "#work/running", "where the goal is followed");
         eq(posts.at(-1), { path: "/v1/start", body: { target: "Let teams share one account", repo: "web", program: true } }, "what was sent");
-        await page.getByLabel("Work on this as a long goal, in parts").check(); await page.fill("#nw-target", "https://github.com/acme/web/issues/12"); await page.waitForSelector('dialog [role="alert"]:has-text("not as an issue link")'); ok(await page.isDisabled('button:text-is("Start the goal")'), "an issue is not a long goal"); await page.getByLabel("Work on this as a long goal, in parts").uncheck();
-        await page.fill("#nw-target", "Fix the footer"); await page.click('button:text-is("Start now")'); await page.waitForFunction("!document.querySelector('#nw-target').value"); eq(posts.at(-1)!.body, { target: "Fix the footer", repo: "web" }, "an ordinary start");
+        await inParts.check(); await page.fill("#nw-text", "https://github.com/acme/web/issues/12"); await page.waitForSelector('dialog [role="alert"]:has-text("not as an issue link")'); ok(await page.isDisabled('button:text-is("Start the goal")'), "an issue is not a long goal"); await inParts.uncheck();
+        await page.fill("#nw-text", "Fix the footer"); await page.click('dialog button:text-is("Start")'); await page.waitForFunction("!document.querySelector('#nw-text').value"); eq(posts.at(-1)!.body, { target: "Fix the footer", repo: "web" }, "an ordinary start");
         await page.setViewportSize(SIZES.phone); if (shots) await page.screenshot({ path: join(shots, "phone-light-new-work.png") });
       } finally { await close(); programs = []; }
     });
     await leg("G10 axe-core finds nothing on the list with goals in it and on a goal, at desktop width and at 375 px, light and dark, Details closed and open; nothing scrolls sideways", async () => {
       const bad: string[] = [];
-      for (const size of ["desktop", "phone"] as const) for (const scheme of ["light", "dark"] as const) for (const [name, hash, ps] of [["list", "all", ALL], ["working", `goal/${idOf(G.working)}`, ALL], ["asking", `goal/${idOf(G.asking)}`, ALL], ["finished", `goal/${idOf(G.finished)}`, ALL], ["stopped", `goal/${idOf(G.stopped)}`, ALL], ["limit", `goal/${idOf(G.capped)}`, [...ALL, G.capped]], ["stopping", `goal/${idOf(G.stopping)}`, [...ALL, G.stopping]], ["none", "goals", []]] as const) {
+      for (const size of ["desktop", "phone"] as const) for (const scheme of ["light", "dark"] as const) for (const [name, hash, ps] of [["list", "all", ALL], ["working", `goal/${idOf(G.working)}`, ALL], ["asking", `goal/${idOf(G.asking)}`, ALL], ["finished", `goal/${idOf(G.finished)}`, ALL], ["stopped", `goal/${idOf(G.stopped)}`, ALL], ["limit", `goal/${idOf(G.capped)}`, [...ALL, G.capped]], ["stopping", `goal/${idOf(G.stopping)}`, [...ALL, G.stopping]], ["none", "all", []]] as const) {
         programs = [...ps];
-        const { page, errors, close } = await open(size, scheme, hash, name === "none" ? ".nothing" : name === "list" ? ".list a.row[data-goal]" : name === "asking" ? ".detail .qchoices" : ".detail h2"), where = `${size} ${scheme} ${name}`;
+        const { page, errors, close } = await open(size, scheme, hash, name === "none" ? "#sb-text" : name === "list" ? ".list a.row[data-goal]" : name === "asking" ? ".detail .qchoices" : ".detail h2"), where = `${size} ${scheme} ${name}`;
         try {
           if (shots) { await page.screenshot({ path: join(shots, `${size}-${scheme}-${name}.png`) }); if (name !== "none" && !(name === "list" && size === "phone")) { const h = (await page.evaluate("document.querySelector('.detail').scrollHeight")) as number; await page.setViewportSize({ width: SIZES[size].width, height: Math.min(4000, h + 130) }); await page.screenshot({ path: join(shots, `${size}-${scheme}-${name}-whole.png`) }); await page.setViewportSize(SIZES[size]); } }
           await page.evaluate("document.querySelectorAll('details').forEach((d) => { d.open = true; })"); await page.evaluate(axeSrc);
@@ -273,7 +276,7 @@ try {
       try {
         await page.keyboard.press("j"); await page.waitForFunction("document.activeElement.dataset && document.activeElement.dataset.goal").catch(async () => { throw new Error(`j did not focus a goal row: active ${await page.evaluate("document.activeElement.outerHTML.slice(0, 120)")}, rows ${await page.evaluate("document.querySelectorAll('.list a.row').length")}`); }); eq(await hash(page), "#all", "j only moves the focus onto a goal row");
         await page.keyboard.press("Enter"); await page.waitForSelector(".detail h2"); ok(String(await hash(page)).startsWith("#goal/"), "Enter opens it");
-        await page.keyboard.press("Escape"); await page.waitForFunction("location.hash === '#all'"); await page.waitForSelector(".list a.row[data-goal]");
+        await page.keyboard.press("Escape"); await page.waitForFunction("location.hash === '#work'"); await page.waitForSelector(".list a.row[data-goal]");
         await page.goto(`${url}#goal/${idOf(G.asking)}`); await page.waitForSelector(".detail h2"); await page.keyboard.press("ArrowDown"); eq(await hash(page), `#goal/${idOf(G.asking)}`, "an arrow does not change the goal");
       } finally { await close(); }
     });
@@ -324,9 +327,9 @@ try {
       } finally { await close(); }
     });
     await leg("G16 a goal started from the New work dialog shows as a row under Running once Loki has opened it, without a reload", async () => {
-      programs = []; opening = 1500; const { page, close } = await open("desktop", "light", "running", ".nothing, .list .empty");
+      programs = []; opening = 1500; const { page, close } = await open("desktop", "light", "running", 'button[aria-label="Start"]');
       try {
-        await page.click('button[aria-label="New work"]'); await page.fill("#nw-target", "Sell gift cards"); await page.waitForSelector('dialog select:has-text("web")'); await page.getByLabel("Work on this as a long goal, in parts").check(); await page.click('button:text-is("Start the goal")'); await page.click('dialog a:text-is("Follow it under Running")');
+        await page.click('button[aria-label="Start"]'); await page.fill("#nw-text", "Sell gift cards"); await page.locator("dialog").getByLabel("Work on it in parts (a long goal)").check(); await page.click('button:text-is("Start the goal")'); await page.click('dialog a:text-is("Follow it")');
         await page.waitForSelector('.list a.row[data-goal]:has-text("Sell gift cards")'); if (shots) await page.screenshot({ path: join(shots, "desktop-light-starting.png") });
       } finally { opening = 0; await close(); }
     });

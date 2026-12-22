@@ -92,15 +92,16 @@ await leg("U4 each state has its own sentence: reading, not signed in, not on th
   for (const [t, want] of [["acme/api", "acme/api"], [" https://github.com/acme/.github/pull/3?x=1 ", "acme/.github"], ["github.com/a/b.git", "a/b"], ["control-plane", null], ["a/..", null], ["a/b c", null], ["https://evil.example/a/b", null]] as const) ok(vs.ownerName(t) === want, `ownerName(${t}) = ${vs.ownerName(t)}`);
 });
 const start = (firstRepo: string | null): string => html(createElement(gs.GetStartedView, { d: { facts: { doctor: null, reporters: null, runs: null, finished: null }, doctorErr: null, failing: [] }, onNew: noop, firstRepo }));
-await leg("U5 Get started opens with the check, links the first repository, and asks for one when the Hub knows none on GitHub; the four steps stay", () => {
+await leg("U5 Get started offers the check under its four steps, links the Checks tab of the first repository, and asks for one when the Hub knows none on GitHub; the four steps stay", () => {
   const h = start("acme/api"), none = start(null), folder = start("control-plane");
-  has(h, "The fastest start: a check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Hand work to Loki", "Check this machine", "Read the result and decide");
-  hasNot(h, "no cost", "your own GitHub runners"); ok(words(h).indexOf("The fastest start") < words(h).indexOf("Hand work to Loki"), "the check comes first"); ok(hrefs(h).includes("#repo/acme%2Fapi"), "no link to the repository");
+  has(h, "A check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Hand work to Loki", "Check this machine", "Read the result and decide");
+  hasNot(h, "no cost", "your own GitHub runners"); ok(words(h).indexOf("Hand work to Loki") < words(h).indexOf("A check on your pull requests"), "the start box comes first (13.6.0)"); ok(hrefs(h).includes("#repo/acme%2Fapi/checks"), "no link to the tab that holds the card");
   for (const x of [none, folder]) { has(x, "Repository on GitHub, as owner/name"); hasNot(x, "Set it up on"); }
 });
-await leg("U7 a repository's page draws the setup card above Open issues", () => {
-  const h = html(createElement(rp.RepoView, { name: "acme/api", d: { work: { work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
-  has(h, "Loki verify on pull requests", "Reading GitHub", "ISSUES CARD"); ok(words(h).indexOf("Loki verify on pull requests") < words(h).indexOf("ISSUES CARD"), "the setup card is under the issues");
+await leg("U7 a repository's page draws the setup card on its Checks tab, above the checks, and only there", () => {
+  const draw = (tab: string): string => html(createElement(rp.RepoView, { name: "acme/api", tab, checks: createElement("div", {}, "CHECKS LIST"), d: { work: { work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
+  const h = draw("checks"); has(h, "Loki verify on pull requests", "Reading GitHub", "CHECKS LIST"); ok(words(h).indexOf("Loki verify on pull requests") < words(h).indexOf("CHECKS LIST"), "the setup card is under the checks");
+  has(draw("work"), "ISSUES CARD"); for (const t of ["work", "issues"]) hasNot(draw(t), "Loki verify on pull requests");
 });
 await leg("N1 Deploy and connect opens with what the check sends: every line, each with a file that exists; no Trackers or Chat box", () => {
   const h = html(createElement(cn.Connect));
@@ -131,7 +132,7 @@ if (b) try {
   const ENTRY = join(ui, "control-setup-entry.tsx"); // in memory only, placed beside App.tsx so its imports resolve as App's do
   const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { GetStarted } from "${ui}/components/GetStarted"; import { Connect } from "${ui}/components/Connect"; import "${ui}/styles.css";
     const name = new URLSearchParams(location.search).get("p"), at = new URLSearchParams(location.search).get("repo"), no = () => {};
-    const page = name === "repo" ? h(Repo, { name: at, onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h(Connect);
+    const page = name === "repo" ? h(Repo, { name: at, tab: "checks", onShowWork: no, onHandIn: no }) : name === "start" ? h(GetStarted, { onNew: no, onSearch: no, firstRepo: at }) : h(Connect);
     createRoot(document.getElementById("root")).render(h("main", { className: "main" }, h(Sprite), h("div", { className: "bar" }, h("h1", null, "Loki Hub")), h("div", { id: "view" }, page)));`;
   const made = await Bun.build({ entrypoints: [ENTRY], files: { [ENTRY]: entry }, target: "browser", define: { "process.env.NODE_ENV": '"production"' } } as never).catch((e: unknown) => ({ success: false, logs: (e as AggregateError).errors ?? [e], outputs: [] as any[] }));
   ok(made.success, `bundle failed: ${made.logs.map(String).join("; ").slice(0, 400)}`);
@@ -219,7 +220,7 @@ if (b) try {
   await leg("U5b in the browser: with no repository known, a pasted GitHub address opens that repository's page; anything else says what to type", async () => {
     const { page } = await open("?p=start"), box = page.getByLabel("Repository on GitHub, as owner/name");
     await box.fill("my repo"); await box.press("Enter"); await page.getByText("Give it as owner/name, or paste its GitHub address.").waitFor({ timeout: 3000 }); ok(!(await page.evaluate(() => location.hash)), "went somewhere");
-    await box.fill("https://github.com/acme/api/pulls"); await box.press("Enter"); ok((await page.evaluate(() => location.hash)) === "#repo/acme%2Fapi", "did not open the repository's page");
+    await box.fill("https://github.com/acme/api/pulls"); await box.press("Enter"); ok((await page.evaluate(() => location.hash)) === "#repo/acme%2Fapi/checks", "did not open the tab with the card");
     await page.context().close();
   });
   const LONG = `${"o".repeat(39)}/${"n".repeat(79)}`; // as long as GitHub allows an owner, and a long name

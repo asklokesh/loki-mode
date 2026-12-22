@@ -19,7 +19,7 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from" 
   const pat = `${id}-dots`;
   return (
     <>
-      <svg className="g" viewBox={`0 0 ${w} ${BASE + 30}`} role="img" aria-label={`${aria} The table below holds the same numbers.`}>
+      <svg className="g" viewBox={`0 0 ${w} ${BASE + 30}`} role="group" aria-label={`${aria} The table below holds the same numbers.`}>
         <defs><pattern id={pat} width="5" height="5" patternUnits="userSpaceOnUse" stroke="none"><rect width="5" height="5" fill="var(--badbg)" /><circle cx="2.5" cy="2.5" r="1.2" fill="var(--bad)" /></pattern></defs>
         <line x1="0" x2={w} y1={BASE} y2={BASE} stroke="var(--line2)" />
         {items.map((it, i) => {
@@ -60,9 +60,9 @@ export interface BarItem { key: string; label: string; note?: string; n: number;
 export function Bars({ items, onOpen, aria }: { items: readonly BarItem[]; onOpen: (rows: string) => void; aria: string }): ReactNode {
   const tall = Math.max(1, ...items.map((x) => x.n));
   return (
-    <div className="bars" role="list" aria-label={aria}>
+    <div className="bars" role="group" aria-label={aria}>
       {items.map((x) => (
-        <button key={x.key} type="button" role="listitem" className="bar" onClick={() => onOpen(x.rows)} aria-label={`${x.label}: ${x.text}. Show the rows`}>
+        <button key={x.key} type="button" className="bar" onClick={() => onOpen(x.rows)} aria-label={`${x.label}: ${x.text}. Show the rows`}>
           <span>
             <span className="t">{x.label}{x.note ? <> <span className="w">{x.note}</span></> : null}</span>
             <span className="track"><span className="fill" style={{ width: `${(x.n / tall) * 100}%` }} /></span>

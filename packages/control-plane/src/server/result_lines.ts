@@ -1,7 +1,7 @@
 // The engine's four lines for a finished run, for the Hub. New file: no file owns turning a stored run (its events and receipt) into the lines the engine words.
 // Nothing here words a result: runResultOf builds it from what the run stored, fourLines and LABELS say it, and the Hub shows those words as they are.
 import { and, eq } from "drizzle-orm";
-import { fourLines, HOLD_LABELS, labelOf, leftLine, NO_RERUN_NEXT, plainHold, runResultOf } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { fourLines, HOLD_LABELS, labelOf, leftLine, NO_RERUN_NEXT, plainHold, runResultOf, WORDS_PR_NEXT } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { Db } from "../db/migrate.ts";
 import { prState, runs } from "../db/schema.ts";
 import { effectiveVerdict } from "./integrity.ts";
@@ -49,7 +49,7 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
     lines = {
       label: labelOf(r.label).words, done: four.get("Done") ?? "", left: plainLeft ?? engineLeft, left_raw: plainLeft ? engineLeft : null, who: r.who, next: r.next.say, command,
       left_items: r.left.slice(0, 5).map((i) => ({ id: i.id, what: leftLine(i), question: i.question ?? null, raw: i.raw })), left_count: r.left.length,
-      can_rerun: !tampered && ((r.who === "loki" && r.next.say !== NO_RERUN_NEXT) || goesOn), ended: r.ended,
+      can_rerun: !tampered && ((r.who === "loki" && r.next.say !== NO_RERUN_NEXT) || r.next.say === WORDS_PR_NEXT || goesOn), ended: r.ended,
     };
   } catch { return null; }
   if (tampered) lines = { ...lines, label: "TAMPERED", who: "you" };
@@ -62,6 +62,7 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
 
 /** The lines are the run's own, written before a person merged or closed its pull request: after that nobody has anything to do. A record that does not hold and a question stay as they are. */
 function afterPr(lines: ResultLines, verdict: string, state: string | null): ResultLines {
+  if (state !== "merged" && state !== "closed" && lines.next === WORDS_PR_NEXT) return { ...lines, can_rerun: false }; // once it is closed, starting the words again is right
   if ((state !== "merged" && state !== "closed") || /^(TAMPERED|UNVERIFIED|SPEC_CONFLICT)/.test(verdict)) return lines;
   const next = state === "merged" ? "Nothing to do: the pull request was merged" : "Nothing to do: the pull request was closed without a merge";
   return { ...lines, who: "nobody", next, command: null, can_rerun: state === "closed" && lines.can_rerun };

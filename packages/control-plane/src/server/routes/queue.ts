@@ -15,7 +15,7 @@ import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { recordAction } from "../audit.ts";
 import { reachedRepos } from "../../db/caps.ts";
-import { dbOf, hasTable } from "../../db/migrate.ts";
+import { dbOf, hasColumn, hasTable } from "../../db/migrate.ts";
 import { repoOrgOf, tenantOf } from "../../db/tenancy.ts";
 import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
@@ -336,8 +336,7 @@ const endingCols = new WeakMap<Database, boolean>();
 export function hasEndings(sqlite: Database): boolean {
   let v = endingCols.get(sqlite);
   if (v === undefined) {
-    try { v = (sqlite.query("pragma table_info(queue_items)").all() as { name: string }[]).some((c) => c.name === "held_reason"); }
-    catch { v = !!sqlite.query("select 1 x from information_schema.columns where table_name = 'queue_items' and column_name = 'held_reason' and table_schema = current_schema()").get(); }
+    v = hasColumn(sqlite, "queue_items", "held_reason");
     endingCols.set(sqlite, v);
   }
   return v;
@@ -350,8 +349,7 @@ const epochCols = new WeakMap<Database, boolean>();
 export function hasLeaseEpoch(sqlite: Database): boolean {
   let v = epochCols.get(sqlite);
   if (v === undefined) {
-    try { v = (sqlite.query("pragma table_info(queue_items)").all() as { name: string }[]).some((c) => c.name === "lease_epoch"); }
-    catch { v = !!sqlite.query("select 1 x from information_schema.columns where table_name = 'queue_items' and column_name = 'lease_epoch' and table_schema = current_schema()").get(); }
+    v = hasColumn(sqlite, "queue_items", "lease_epoch");
     epochCols.set(sqlite, v);
   }
   return v;
@@ -371,7 +369,7 @@ const staleEpoch = (r: Row, given: unknown): QueueResult | null => {
   return { status: 409, body: { error: "this lease was taken again since; the epoch is stale", code: "stale_epoch" } };
 };
 
-/** Returns expired leases to queued (attempts + 1), or fails them once attempts reach max_attempts. Called inside the lease transaction only. */
+/** Returns expired leases to queued with one more loss, and holds an item at its third (a store from before 13.5.0 counts an attempt and fails it at max_attempts). Called inside the lease transaction only. */
 function sweepExpired(sqlite: Database, now: string, except: string | null = null): void {
   const expired = sqlite.query(`select id, attempts, max_attempts, lease_owner, ref from queue_items where state = 'leased' and lease_expires_at <= ? and id is not ?`).all(now, except) as Pick<Row, "id" | "attempts" | "max_attempts" | "lease_owner" | "ref">[];
   const endings = hasEndings(sqlite);
@@ -725,9 +723,7 @@ export function mount(ctx: RouteCtx): void {
   const g = queueGuard(ctx, "work queue");
   if (!g) return;
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
-  hasLeaseEpoch(sqlite);
-  hasEndings(sqlite);
-  standStill(sqlite, new Date()); // a Hub that was down gives every held lease one more life before anything is swept
+  if (hasTable(sqlite, "queue_items")) standStill(sqlite, new Date()); // a Hub that was down gives every held lease one more life before anything is swept
   const scoped = askingOrg;
   // #828, #860: a token enqueues only for its own organisation's repositories (enqueue checks it), the owner for any. The open-item caps apply to all
   // alike; the halt stops leasing, not enqueueing. A token reads and cancels its organisation's items only.

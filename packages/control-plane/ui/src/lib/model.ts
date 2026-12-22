@@ -59,14 +59,6 @@ export function labelWord(label: string | null | undefined): LabelWord | "RUNNIN
   if (/^(CANCELLED|BUDGET STOP|STOPPED)/.test(v)) return "STOPPED";
   return "NOT PROVEN";
 }
-/** Why a result holds, in words: the server's reason when it sent one, else the cause every old word carries, else that none was recorded. "" on VERIFIED, TESTED, RUNNING and no label. */
-export function holdCause(label: string | null | undefined, reason: string | null | undefined): string {
-  const w = labelWord(label);
-  if (w !== "NOT PROVEN" && w !== "FAILED") return "";
-  const r = (reason ?? "").trim();
-  if (r) return r;
-  return String(label).trim().toUpperCase() === "TAMPERED" ? "The run's files no longer match its signed receipt." : "No cause was recorded for this result.";
-}
 /** The colour class for a four-label word, as the one chip rule (pages.ts labelClass) paints it. */
 const WORD_TONE: Record<string, WorkTone> = { RUNNING: "run", VERIFIED: "ok", TESTED: "rev", "NOT PROVEN": "warn", FAILED: "bad", "ALREADY DONE": "ok", "NEEDS ANSWER": "warn", STOPPED: "warn" };
 
@@ -260,8 +252,6 @@ export function holdingLine(groups: readonly HoldKindGroup<{ kind: string; raw?:
   const list = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
   return n === 1 ? `One thing keeps it from verified: ${list}.` : `${n} things keep it from verified: ${list}.`;
 }
-/** The work list row's sentence: the latest attempt's holding items named by kind (the same reading as its run page), else the server's reason. */
-export const workReason = (i: Pick<WorkItem, "reason" | "holds">): string | null => { const g = groupHolding(i.holds ?? []); return g.length ? holdingLine(g) : i.reason; };
 /** A reviewer finding as a person reads it: its tag (DEFECT, UNMET, ...) apart, the text without the engine's prefix, a short form cut at a word, and
  *  whether the run's own record of it was cut short (it does not end a sentence), so the page can say there is no more to read. */
 export function findingOf(raw: string): { tag: string | null; text: string; short: string; more: boolean; cut: boolean } {

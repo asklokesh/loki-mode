@@ -12,11 +12,11 @@ import type { DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
 import { covers, within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
 import { tenantOf } from "../db/tenancy.ts";
-import { changes, events, localRepos, orgs, prOutcomes, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
+import { changes, events, localRepos, orgs, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { titleOf } from "./runs.ts";
 import { goalOfChange, type GoalView } from "./routes/programs.ts";
-import { goalWaits, groupOf, hiddenRun, pausedRuns, pausedSay, prReads, retriedRuns, standReader } from "./routes/work.ts";
+import { goalWaits, groupOf, hiddenRun, outcomeRows, pausedRuns, pausedSay, prReads, retriedRuns, standReader } from "./routes/work.ts";
 
 const DAY_MS = 86_400_000;
 export const FACTS_TTL_MS = 30_000;
@@ -48,7 +48,7 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
     }
   }
   for (const part of chunk([...want])) {
-    for (const o of db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, part)).all()) {
+    for (const o of outcomeRows(db, part)) {
       const have = out.get(o.prUrl), merged = o.state === "merged", said = (o.override === "reverted" || o.override === "not_reverted") && (merged || o.state === null) ? o.override : null;
       const seen = !merged ? null : o.revert === "reverted" ? true : o.revert === "none" ? false : null;
       const reverted = said ? said === "reverted" : have?.reverted === true || seen === true ? true : have?.reverted ?? seen;

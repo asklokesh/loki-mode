@@ -567,9 +567,9 @@ export interface ContractView {
   ok: true; id: string; created_at: string; expires_at: string; input: string; repo: string; options: ContractOptions; command: string;
   acceptance: ContractLine[]; merges: ContractMerges | null; estimate: ContractEstimate | null; cannot: string[]; raw: Record<string, unknown>; state: "ready" | "starting" | "started";
 }
-/** POST /v1/contract { input, repo?, options? }: only those three keys; options only provider, model, budget, roles. A failed dry run is a 422 with the reason. */
-export const previewContract = (input: string, repo: string | undefined, options: ContractOptions = {}): Promise<ContractView> =>
-  postJson("/v1/contract", { input, ...(repo ? { repo } : {}), ...(Object.keys(options).length ? { options } : {}) });
+/** POST /v1/contract { input, repo?, new_app?, options? }: only those keys; options only provider, model, budget, roles. A failed dry run is a 422 with the reason. */
+export const previewContract = (input: string, repo: string | undefined, options: ContractOptions = {}, new_app?: string): Promise<ContractView> =>
+  postJson("/v1/contract", { input, ...(repo ? { repo } : {}), ...(new_app ? { new_app } : {}), ...(Object.keys(options).length ? { options } : {}) });
 /** POST /v1/contract/:id/start {}: starts exactly the previewed plan through POST /v1/start. */
 export const startContract = (id: string): Promise<{ ok: true; pid: number; command: string; contract_id: string; already_started?: boolean }> => postJson(`/v1/contract/${encodeURIComponent(id)}/start`, {});
 
@@ -754,7 +754,7 @@ export interface Scope { org?: string; team?: string; repo?: string; model?: str
 /** One count: the words to print, the note and the change under it, and the address of the rows it counted (n is the length of that list). */
 export interface Figure { id: MeasureId; name: string; value: number | null; n: number; of: number | null; text: string; note: string; change: string | null; rows: string; unmeasured: string | null }
 export interface Row { kind: "work" | "session" | "deploy"; id: string; piece_id: string | null; title: string; org: string | null; repo: string | null; result: string; tries: number; n: number | null; usd: number | null; priced: boolean; at: string | null; source_id: string | null; run_id: string | null; trace_id: string | null; pr_url: string | null; ms: number | null }
-export interface Week { from: string; to: string; delivered: number; not_delivered: number; spent_usd: number; so_far: boolean }
+export interface Week { from: string; to: string; delivered: number; not_delivered: number; /** null: not measured */ spent_usd: number | null; so_far: boolean }
 export interface SplitRow { key: string; name?: string; delivered: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
 export interface ReadAt { runs: string; prs: string | null }
 export interface Late { what: string; last: string }

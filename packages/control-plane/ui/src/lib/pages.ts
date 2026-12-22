@@ -14,11 +14,6 @@ export async function hubGet<T>(path: string): Promise<T> {
 }
 export interface DoctorCheck { name: string; status: "pass" | "warn" | "fail"; detail: string }
 
-export interface CheckLike { kind: string | null; conclusion: string | null; title?: string }
-/** A check that says a test fails: the red ones, which the sidebar counts. Their words and chips are in STATES (components/Checks.tsx). A check from before
- *  kinds were written is read from its title, because Loki 11.247 and 11.248 wrote "failure" for every Not proven. */
-export const isRedCheck = (c: CheckLike | null): boolean => !!c && (c.kind ? c.kind === "FAILED" : /^Not proven: a test fails/.test(c.title?.trim() ?? ""));
-
 /** The one chip rule: the class for a run's display label (VERIFIED, TESTED, NOT PROVEN, FAILED, TAMPERED, RUNNING, ...) and for a check's kind,
  *  so a colour means the same on every page. Colour only: nothing gates on it. */
 export function labelClass(label: string | null | undefined): string {

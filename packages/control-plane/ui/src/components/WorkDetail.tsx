@@ -5,7 +5,7 @@
 // stream, its checks, its result lines and the piece of work; a route an older server does not serve leaves its part out.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ackWork, continueRun, deleteRun, doAction, getDecisions, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, stopRun, unackWork, type AppRef, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, tabOf, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, holdCause, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
+import { ago, attemptsText, goalIdOf, canContinue, canDo, continuesLine, continuesOf, fixableItems, fixNote, tabOf, workHref, workMoney, duration, groupHolding, groupHolds, holdingCount, holdingLine, builtBy, hostOf, isRunning, labelOf, labelWord, money, nextAction, spentPhrase, unpricedWhy, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, workChipClass, workLabelText, type HoldGroup, type NextAction, type RunSection } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { labelClass, labelText } from "../lib/pages";
 import { applyUndo, planUndo } from "../lib/ship";
@@ -253,13 +253,17 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
     else location.hash = work?.change_id ? workHref(work) : href.run(v.run.source_id, v.run.run_id);
   });
   const fc = canDo("fix", caps, { running, issue: !!r.issue_ref });
-  const rerun = fc.ok && lines?.can_rerun !== false && !edited; // another run helps only when the engine says it does
-  const fix: FixAction = {
-    can: rerun, whyNot: fc.ok ? (edited ? "This record was changed after it was signed, so nothing is started from it." : "Another run will not help here.") : fc.why, busy: sw.busy, onFix: retry,
-    note: fixNote({ can: fc.ok, whyNot: fc.why, prUrl: prNow, prDraft: r.pr_draft ?? null, prState: r.pr_state?.state ?? null, issue: !!r.issue_ref, n: fixItems }),
+  const rerun = fc.ok && lines?.can_rerun !== false; // another run helps only when the engine says it does
+  // Off, the button says what comes first, in the run's own next step: "Loki can fix 3" with no button and no reason is a dead end. An edited record starts nothing.
+  const fixWhyNot = rerun ? null : fc.ok ? `Not now. ${(lines?.next ?? "").replace(/[.\s]+$/, "")}.` : fc.why;
+  const fix: FixAction | null = edited || fixItems === 0 ? null : {
+    can: rerun, whyNot: fixWhyNot, busy: sw.busy, onFix: retry,
+    note: fixNote({ can: rerun, whyNot: fixWhyNot, prUrl: prNow, prDraft: r.pr_draft ?? null, prState: r.pr_state?.state ?? null, issue: !!r.issue_ref, n: fixItems }),
   };
+  // The run's next step is the command that opens its pull request: then that button is the main one, as Next says, and the things to check stand beside it.
+  const prFirst = publish.can && !distrusted && !!lines?.command && lines.command === d?.delivery?.publish_command && !actions.some((a) => a.primary);
   const canReady = !!decisions && decisions.decidable && decisions.all_fair && decisions.ready === null;
-  const next: NextAction = running ? null : nextAction({ canPublish: publish.can, canFix: fix.can, findings: fixItems, holding, canReady });
+  const next: NextAction = running ? null : nextAction({ canPublish: publish.can, canFix: rerun && !edited, findings: fixItems, holding, canReady });
   const decideOff = decisions && !decisions.decidable ? `Decisions are taken only on a run labelled TESTED. This one reads ${labelWord(decisions.display_label ?? label) || "no label"}, so the decision buttons are off.` : null;
   // A continued attempt checks the earlier lines again at the end: while none is checked yet, say so instead of an empty "0 of Y". The run detail
   // carries continued_from too, so a long run whose intake event is no longer among the events on screen still shows it. A line once checked is
@@ -348,8 +352,8 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
           <>
             {odd && odd.kind !== "paused" ? <div className={`card ${odd.kind === "edited" ? "lead bad" : ""}`} role={odd.kind === "edited" ? "alert" : "status"}>{odd.kind === "edited" ? <h3>Do not merge</h3> : null}<p className="plain">{odd.say}</p></div> : null}
             {distrusted ? <div className="card lead bad" role="alert"><h3>Marked as not trusted</h3><p className="plain">A person marked this attempt as not trusted, so it is not offered for merging.</p></div> : null}
-            <MainCard distrusted={distrusted} r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} />
-            {d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={false} /> : null}
+            <MainCard distrusted={distrusted} r={r} d={d} lines={lines} resultKnown={resultKnown} actions={actions} onChanged={onChanged} openHref={to("open")} sw={sw} onRetry={retry} edited={edited} holding={holding} prFirst={prFirst} />
+            {d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={prFirst} /> : null}
             <PreviewCard previews={previews} />
             {!edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
             {tl}
@@ -363,13 +367,13 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
               <div className="card lead">
                 <div className="verdict">{holding} thing{holding === 1 ? "" : "s"} to check.</div>
                 <p className="plain">Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
-                <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fixItems > 0 && rerun ? fix : null} primaryFix={next === "fix"} start={sw.view} />
+                <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fix} primaryFix={next === "fix"} start={sw.view} />
               </div>
             ) : items.length > 0 ? (
               <div className="card lead">
                 <div className="verdict">{onlyAdds(items) ? "Every edit only adds. Nothing was taken out." : `${holding} thing${holding === 1 ? "" : "s"} to check.`}</div>
                 <p className="plain">{holdingLine(hg)}</p>
-                <ItemSections items={items} full fix={fixItems > 0 && rerun ? fix : null} decideOff={decideOff} primaryFix={next === "fix"} start={sw.view} />
+                <ItemSections items={items} full fix={fix} decideOff={decideOff} primaryFix={next === "fix"} start={sw.view} />
                 {cut ? <p className="msg">{cut} more {cut === 1 ? "item holds" : "items hold"} the label and {cut === 1 ? "is" : "are"} not listed here.</p> : null}
               </div>
             ) : <div className="card"><p className="plain">{running ? "Nothing is checked yet. Checking happens in Verify." : "Nothing is waiting to be checked."}</p></div>}
@@ -532,15 +536,15 @@ function Buttons({ actions, onChanged, openHref, sw, onRetry }: { actions: NeedA
 
 /** The top of a finished run's Overview: the label and the four lines, then the one main button the server offered. Without lines the page says so and
  *  names the Details; with a question it is the Answer card. */
-function MainCard({ r, d, lines, resultKnown, actions, onChanged, openHref, sw, onRetry, edited, holding, distrusted }: {
-  r: RunRow; d: RunDetail | null; lines: ResultLines | null; resultKnown: boolean; actions: NeedAction[]; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void; edited: boolean; /** how many things there are to check */ holding: number; distrusted: boolean;
+function MainCard({ r, d, lines, resultKnown, actions, onChanged, openHref, sw, onRetry, edited, holding, distrusted, prFirst }: {
+  r: RunRow; d: RunDetail | null; lines: ResultLines | null; resultKnown: boolean; actions: NeedAction[]; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void; edited: boolean; /** how many things there are to check */ holding: number; distrusted: boolean; /** the main button is Open the pull request, in its own card below */ prFirst: boolean;
 }) {
   const card = cardOf(d?.question, d?.blocked_question);
   return (
     <div className="card lead">
       {lines ? <FourLines lines={lines} chip={false} noNext={distrusted} /> : resultKnown ? <p className="plain">This Hub did not send the result for this run. What it recorded is under Details.</p> : <Loading what="the result" rows={2} />}
       {card && !edited ? <QuestionCard card={card} source={r.source_id} run={r.run_id} /> : <Buttons actions={actions} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />}
-      {!card && !edited && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="btns"><a className="btn pri" href={openHref}>See the {holding === 1 ? "thing" : `${holding} things`} to check</a></div> : null}
+      {!card && !edited && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="btns"><a className={prFirst ? "btn" : "btn pri"} href={openHref}>See the {holding === 1 ? "thing" : `${holding} things`} to check</a></div> : null}
       {sw.view ? <p className={`msg${sw.view.phase === "refused" || sw.view.phase === "exited" ? " bad" : ""}`} role="status">{sw.view.text}</p> : null}
     </div>
   );
@@ -613,7 +617,7 @@ function DetailsFold({ app, r, d, work, lines, edited, rounds, events, eventsCut
       </dl>
       {why.length > 0 ? <div className="blk"><h4>The raw line</h4>{why.map((w, i) => <div className="find" key={i}><span className="k LIMIT">{w.k}</span><span>{w.t}</span></div>)}</div> : null}
       <Disclosed rest={rest} openHref={openHref} />
-      {rounds.length > 0 ? <details className="blk"><summary><h4 style={{ display: "inline" }}>Rounds</h4></summary><Rounds rounds={rounds} built={d ?? r} running={false} cut={eventsCut} /></details> : null}
+      {rounds.length > 0 ? <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Rounds</h4></summary><Rounds rounds={rounds} built={d ?? r} running={false} cut={eventsCut} /></details> : null}
       <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Cost and time</h4></summary><Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={false} /></details>
       {workPage && work && work.runs.length > 0 ? <details className="blk" open={open || undefined}><summary><h4 style={{ display: "inline" }}>Attempts</h4></summary><Attempts work={work} current={r} /></details> : null}
       <Safety source={r.source_id} run={r.run_id} tick={r.last_seq} />

@@ -34,6 +34,12 @@ export function hasTable(sqlite: Database, name: string): boolean {
   const q = sqlite instanceof Database ? "select 1 x from sqlite_master where type = 'table' and name = ?" : "select 1 x from pg_tables where tablename = ? and schemaname = current_schema()";
   return !!sqlite.query(q).get(name);
 }
+/** True when the table has this column. Each kind of store is asked in its own words: on Postgres a question it does not know ends the transaction it is
+ *  asked in, so asking in SQLite's words first and catching the error lost every write around it. */
+export function hasColumn(sqlite: Database, table: string, column: string): boolean {
+  const q = sqlite instanceof Database ? "select 1 x from pragma_table_info(?) where name = ?" : "select 1 x from information_schema.columns where table_schema = current_schema() and table_name = ? and column_name = ?";
+  return !!sqlite.query(q).get(table, column);
+}
 
 /** Opens a handle on the store without writing to it: no migration, no journal-mode change. */
 export function openReadOnly(store: string): Database {

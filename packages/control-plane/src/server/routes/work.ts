@@ -8,14 +8,14 @@ import { realpathSync } from "node:fs";
 import { basename, sep } from "node:path";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import { events, localRepos, prOutcomes, prState, runs, runTrust, workAcks } from "../../db/schema.ts";
-import type { Db } from "../../db/migrate.ts";
+import { hasTable, type Db } from "../../db/migrate.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { askedView, currentActor, runInOrg, viewOf } from "../auth.ts";
 import { within, type View } from "../../db/company.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
-import { displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { effectiveVerdict } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
 import { appsDir } from "../spawn.ts";
@@ -117,7 +117,7 @@ const OK_VERDICT = /^(VERIFIED|ALREADY_SATISFIED)/, INTEGRITY_VERDICT = /^(TAMPE
  *  A later attempt replaces the work's newest attempt, and a person's acknowledgement (stored with who and when) holds for that attempt only.
  *  A person's mark "not trusted" comes before every advice to use the work: an edited record that has it no longer waits, an open pull request or items to approve wait with
  *  "do not merge it", and nothing it made is called delivered. A question with an answer that stands is being worked on; a finished new app of this Hub waits to be looked at. */
-export function waitingOf(a: { verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: { command?: unknown; ended?: unknown; next?: unknown; label?: unknown } | null; paused?: string | null; app?: boolean; distrusted?: boolean; answered?: boolean }): { bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null } {
+export function waitingOf(a: { verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: { command?: unknown; ended?: unknown; next?: unknown; label?: unknown } | null; paused?: string | null; app?: boolean; distrusted?: boolean; answered?: boolean; /** it was started from words, so a new start would not go on with its pull request */ words?: boolean }): { bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null } {
   const v = a.verdict.toUpperCase(), who = whoOf(a);
   if (a.distrusted && INTEGRITY_VERDICT.test(v)) return { bucket: "history", waiting: null };
   if (INTEGRITY_VERDICT.test(v)) return { bucket: "needs", waiting: { on: "check", why: recordSay(v) } };
@@ -130,6 +130,7 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (who === "you" && a.hasPr) return { bucket: "needs", waiting: { on: "review", why: a.pr ? "Review and merge the pull request." : "The Hub has not read its pull request from GitHub yet. Look at it there to see whether it still needs you." } };
   if (a.outcome?.command === SIGN_IN_COMMAND) return { bucket: "needs", waiting: { on: "start_again", why: "Your AI provider did not take the sign-in. Sign in again or add credit, then start it again." } };
   if (who === "you") return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
+  if (who === "loki" && a.words && a.hasPr && !String(a.outcome?.command ?? "").startsWith("loki start --resume")) return { bucket: "needs", waiting: a.distrusted ? { on: "check", why: DISTRUSTED_SAY } : { on: "review", why: `${WORDS_PR_NEXT}.` } };
   if (who === "loki") return { bucket: "needs", waiting: { on: "start_again", why: "Loki's turn. Start it again; it works on what is left." } };
   if (STOPPED_VERDICT.test(v) || a.outcome?.ended === "stopped") return { bucket: "history", waiting: null };
   if (OK_VERDICT.test(v) && !a.hasPr && a.distrusted) return { bucket: "history", waiting: null };
@@ -272,13 +273,16 @@ function inRepo(db: Db, repo: string) {
 }
 
 export interface PrRead { state: string; draft: boolean | null; merged_at: string | null; checked_at: string }
+/** What the accuracy ledger kept of these pull requests; nothing on a store without its table, so the pages that read it still answer. */
+export const outcomeRows = (db: Db, urls: readonly string[]): (typeof prOutcomes.$inferSelect)[] =>
+  (hasTable(db.$client, "pr_outcomes") ? db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, [...urls])).all() : []);
 /** What the Hub knows of these pull requests: what it read last (pr_state), else what the accuracy ledger kept (pr_outcomes). One reading for the list and for Montrics,
  *  so a pull request is not merged in one and unread in the other. */
 export function prReads(db: Db, urls: readonly string[]): Map<string, PrRead> {
   const out = new Map<string, PrRead>();
   for (const part of chunk([...urls])) {
     for (const x of db.select().from(prState).where(inArray(prState.prUrl, part)).all()) out.set(x.prUrl, { state: x.state, draft: x.draft === null ? null : x.draft === 1, merged_at: x.mergedAt, checked_at: x.checkedAt });
-    for (const x of db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, part)).all()) {
+    for (const x of outcomeRows(db, part)) {
       const have = out.get(x.prUrl);
       if (have) have.merged_at ??= x.mergedAt;
       else if (x.state) out.set(x.prUrl, { state: x.state, draft: null, merged_at: x.mergedAt, checked_at: x.checkedAt });
@@ -305,7 +309,7 @@ export function standReader(db: Db, now = Date.now()): (a: { id: string; latest:
     const read = { app: made && !showsPath ? { ...made, folder: "" } : made, distrusted };
     if (!r.endedAt && a.paused) return { ...read, bucket: "needs", waiting: { on: "paused", why: a.paused }, later: null, queue: null, ack: null, answered: false };
     const answered = !!r.endedAt && a.verdict.toUpperCase().startsWith("SPEC_CONFLICT") && answerStands(db, r.sourceId, r.runId, now);
-    const queue = queueEnd(r), w = withQueue(r.endedAt ? waitingOf({ verdict: a.verdict, pr: a.pr, hasPr: a.hasPr, outcome: a.outcome, app: !!made, distrusted, answered }) : null, queue, a.pr);
+    const queue = queueEnd(r), w = withQueue(r.endedAt ? waitingOf({ verdict: a.verdict, pr: a.pr, hasPr: a.hasPr, outcome: a.outcome, app: !!made, distrusted, answered, words: !r.issueRef }) : null, queue, a.pr);
     const ack = w.waiting ? acks.get(a.id) ?? acks.get(`change:${r.changeId}`) : undefined; // a mark given while a retry was still a piece of its own is kept under its change id
     if (ack && ack.runId === r.runId) return { ...read, bucket: "history", waiting: null, later: w.later, queue, ack: { by: ack.actor, at: ack.at }, answered };
     return { ...read, ...w, queue, ack: null, answered };

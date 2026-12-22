@@ -10,11 +10,11 @@
 //   N1 needs.ts: the viewer check dropped (959 role). N2 the open items not filtered by decision (959 queue). N3 runner_entry.ts: waiting() left out of one message (959 messages).
 //   L1 Goals.tsx LedgerRow: a proposed drop drawn as left out (974 lines). L2 the statement link dropped (974 lines).
 //   K1 store.ts page: the tenant left out of the query (987 route). K2 Knowledge.tsx: why_stale not drawn (987 states). K3 a missing measurement drawn as 0 (987 states).
-//   D1 Deploys.tsx wordOf: a rolled back deploy drawn as accepted (1016 history). D2 an unsigned line drawn as any other (1016 history). D3 a rate of nothing drawn as 0% (1016 scorecard).
+//   D1 Deploys.tsx wordOf: a rolled back deploy drawn as accepted (1016 history). D2 an unsigned line drawn as any other (1016 history). D3 measures/compute.ts moneyOf: the sum of nothing known (1016 scorecard).
 //   M1 moves.ts: a damaged log left out without a word (1024 route). M2 Moves.tsx: a held slice's reason dropped (1024 states).
 //   A1 company_endpoints.ts endpointRefusal: always null (1003 endpoints). A2 auth.ts: /v1/audit/records given runs:read (1003 role). A3 audit_export.ts
 //   matches: the filter not applied to the export (1003 audit). A4 recordPage: the cursor's marks not kept (1003 audit pages). A5 Org.tsx: mayAdminister always true (1003 viewer).
-//   T1 spawn.ts: ".." refused in a description again (814 server). T2 hub-pages.ts FIELDS without one field (814 every field). T3 NewWork.tsx normalizeTarget keeps the first dash
+//   T1 spawn.ts: ".." refused in a description again (814 server). T2 hub-pages.ts FIELDS without one field (814 every field). T3 lib/issues.ts normalizeTarget keeps the first dash
 //   (814 server, and the browser leg of control-ui.ts).
 //   X5 proof_page.ts pageOf: match by the app's name (925 two apps). X6 pageOf: the source and run no longer tried (925 two apps). A6 endpoints.ts keeps the port (1003 endpoints).
 //   A7 recordFacets without the policy records (1003 audit). R4 lib/detail.ts capped: slice(-MAX_KEPT) alone (949 long run).
@@ -248,7 +248,8 @@ await leg("949 rounds: a run with two rounds and one escalation shows who built 
   const d = finished();
   const html = draw(RunPage, { r: d, d, err: null, section: "rounds", back: null, onGone: () => undefined, events: TWO_ROUNDS });
   const t = text(html);
-  for (const w of ["Rounds 2", "Work went back to the builder once. It moved to a stronger model once.", "Built with claude-code 2.1.0", "Model small-model", "Spent $2.05 and 1 session not measured", "Round 1: the build $1.25", "Then: moved to a stronger model. The same test failed twice.", "Round 2: sent back to the builder $0.80 and 1 session not measured", "Moved to a stronger model from small-model to strong-model. Why: The same test failed twice. A model decided this.", "vitest:tests/total.test.ts (2 times)", "2 independent checks did not pass.", "Then: stopped working on it. Nothing in this run can fix it. Loki's own rule decided this."]) ok(t.includes(w), `missing: ${w} in ${t.slice(t.indexOf("Why it took"))}`);
+  ok(/<details class="blk" open=""><summary><h4[^>]*>Rounds<\/h4>/.test(html), "the old address of Rounds opens it");
+  for (const w of ["Rounds Why it took what it took Work went back to the builder once. It moved to a stronger model once.", "Built with claude-code 2.1.0", "Model small-model", "Spent $2.05 and 1 session not measured", "Round 1: the build $1.25", "Then: moved to a stronger model. The same test failed twice.", "Round 2: sent back to the builder $0.80 and 1 session not measured", "Moved to a stronger model from small-model to strong-model. Why: The same test failed twice. A model decided this.", "vitest:tests/total.test.ts (2 times)", "2 independent checks did not pass.", "Then: stopped working on it. Nothing in this run can fix it. Loki's own rule decided this."]) ok(t.includes(w), `missing: ${w} in ${t.slice(t.indexOf("Why it took"))}`);
   for (const no of ["SAMPLE-A", "SAMPLE-B", "pay.test.ts", "tests/wall"]) ok(!html.includes(no), `the page shows ${no}`);
 });
 await leg("949: an older run with one round says so; a run whose events name no round has no Rounds tab; a round that started and handed nothing back is not one", async () => {
@@ -329,10 +330,10 @@ await leg("959: the page draws one question, one approval and one hold in plain 
   const html = draw(NeedsView, { ...on, a: { items, total: 3, next_cursor: null, can: { answer: true }, others: 0 } });
   const t = text(html);
   for (const w of ["3 things wait on you.", "Export the invoices Loki needs a decision Which format should the export use? CSV PDF Let Loki decide", "Round the totals A test was edited tests/a.test.ts Approve A snapshot changed Approve Approve all 2", "Keep the search text The run left items that need a decision."]) ok(t.includes(w), `missing: ${w} in ${t}`);
-  ok(html.includes('href="#work/b/open"') && !/r&quot;|e10-/.test(html), "links, and no run id in the words");
+  ok(html.includes('href="#work/b"') && !/r&quot;|e10-/.test(html), "links, and no run id in the words");
   const say = (props: Record<string, unknown>): string => text(draw(NeedsView, { ...on, ...props }));
   eq([say({ a: { items: [], total: 0, next_cursor: null, can: { answer: true }, others: 0 } }), say({ a: { items: [], total: 0, next_cursor: null, can: { answer: false }, others: 2 } }), say({ a: null, error: "The Hub did not answer." }), say({ a: null })],
-    ["Nothing is waiting on you. See all work", "Your role reads work and does not answer for it. 2 things wait for people who may. See all work", "The Hub did not answer. Try again", "Reading what waits on you"], "the four states");
+    ["Nothing is waiting on you. Start something", "2 things wait on other people. See the work", "The Hub did not answer. Try again", "Reading what waits on you"], "the four states");
 });
 await leg("959 messages: every chat and ticket message that needs a person links to the page, one that needs nobody does not, and with no Hub there is no link", async () => {
   const { Entry } = await import(join(LK, "features/runner_entry.ts"));
@@ -377,7 +378,7 @@ await leg("974 lines: a goal shows each line in every state with its orders and 
   const html = draw(GoalsView, { list: { ...read, data: { read_at: "", programs: [g], skipped: [] } }, id: g.program_id, one: read, codeOnly: false, back: { href: "#needs", label: "Needs you" } });
   const t = text(html);
   for (const w of ["Who is needed now You. 1 line Loki wants to leave out.", "Everything waiting on you", "The goal, line by line 1 of 5 shown 3 lines are left, and 1 was left out with agreement.", "An owner can invite a person Shown Shown by Invites by email ( its statement )", "The page shows who joined Not shown yet The people page is being built now ; Dates on the page has not started", "An invite works by text message Needs you Loki proposes to leave it out: this project sends no text messages. It stays until you agree.", "Old invites are deleted Not shown yet No order carries it yet.", "The page is in two languages Left out Why: one language is enough for now. Agreed by ana on 2026-12-19."]) ok(t.includes(w), `missing: ${w} in ${t.slice(0, 1600)}`);
-  ok(html.includes('href="#needs/answer"') && html.includes('href="#run/s/e10-p1/proof"'), "the links");
+  ok(html.includes('href="#needs"') && html.includes('href="#run/s/e10-p1/proof"'), "the links");
   const quiet = { ...g, ledger: { ...ledger, lines: lines.slice(0, 1), shown: 1, open: 0, dropped: 0, asks: { total: 0, open: [] } } };
   ok(text(draw(GoalsView, { list: { ...read, data: { read_at: "", programs: [quiet], skipped: [] } }, id: g.program_id, one: { ...read, data: quiet }, codeOnly: false, back: { href: "#needs", label: "Needs you" } })).includes("Who is needed now Nobody. It goes on by itself."), "nobody is needed");
 });
@@ -448,19 +449,27 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
   const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "").replace("What is live where, since when, and what is waiting for a yes.", "").trim();
   eq([say({}), say({ repos: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(",")[0], say({ err: { status: 500, message: "The control service hit an error." } })], ["Reading what was deployed", "Nothing has been deployed through Loki on this computer yet", "Deploys are read from the computer that runs this Hub", "The control service hit an error. Try again"], "the four states");
 });
-await leg("1016 scorecard: the page shows the card's own numbers, a rate of nothing as none yet, an unknown cost as not measured, and claims nothing the card does not", async () => {
-  const { DeploysView } = await view("Deploys.tsx");
-  const { cardLine } = await import(join(LK, "metrics/scorecard.ts"));
-  const outcome = (o: Record<string, unknown> = {}) => ({ state: "merged", edit: { kind: "as-delivered" }, reverted: false, merged_at: "2026-11-01T00:00:00Z", read_at: "2026-12-01T00:00:00Z", merge_checks: null, after_deploy: [], ...o });
-  const row = (o: Record<string, unknown> = {}) => ({ run_id: "r", pr_url: "u", label: "VERIFIED", category: "code", outcome: outcome(), stayed: true, usd: 2, asks: 1, answer_minutes: [12], ...o });
-  const rows = [row(), row({ label: "NOT_PROVEN" }), row({ stayed: false, usd: 5, outcome: outcome({ reverted: true }) })];
-  const card = (lines: unknown[], o: Record<string, unknown> = {}) => ({ repo: "github.com/acme/shop", since: "2026-11-01T00:00:00Z", closed: 3, outcomes_read: { n: 3, of: 4 }, open: 1, stay_days: 14, lines, ...o });
-  const draws = (c: unknown): string => text(draw(DeploysView, { tab: "scorecard", repos: null, cards: [c], err: null, onRetry: () => undefined }));
-  const t = draws(card([cardLine("all", rows, [], []), cardLine("code", rows, [], ["code"])]));
-  for (const w of ["3 closed changes with a label since 2026-11-01, 1 still open. What became of them was read for 3 of 4.", "Stayed 14 days after the merge 2 of 3", "Held for no reason 1 of 1", "Cost of a change that stayed $4.50", "Loki 1 of 3", "People none yet", "Nothing is shown yet: only 0 changes by people in this time, 100 are needed.", "Code Your policy lets these merge without a reviewer. 3 2 of 3 1 of 1 $4.50 1 12"]) ok(t.includes(w), `missing: ${w} in ${t}`);
-  const thin = draws(card([cardLine("all", [row({ usd: null, stayed: null, asks: 0, answer_minutes: [] })], [], [])]));
-  ok(thin.includes("Cost of a change that stayed not measured 1 change has no measured cost"), thin.slice(0, 500));
-  ok(thin.includes("Stayed 14 days after the merge none yet") && !/NaN|(?:^|\s)0%/.test(thin), "nothing invented");
+await leg("1016 scorecard: Montrics, where the scorecard is since 13.8.0, shows what stayed out of what is known, a share of nothing in words, and a cost nobody measured as not measured, never as $0.00 or 0%", async () => {
+  const { MontricsView, askedOf, questionOf } = await view("Montrics.tsx");
+  const { costPerDelivered, figure, split, weeks } = await import(join(LK, "measures/compute.ts"));
+  const { SIX } = await import(join(LK, "measures/defs.ts"));
+  const p = { from: "2026-11-01T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" };
+  const piece = (id: string, stayed: boolean | null, usd: number | null, merged = "2026-11-02T00:00:00Z") => ({ id, title: id, org: null, teams: [], repo: "acme/shop", asked_at: null, goal_id: null, waiting: null, pr: { url: "u", state: "merged", merged_at: merged, reverted: stayed === false, stayed, checked_at: null },
+    tries: [{ source_id: "s", run_id: `e10-${id}`, n: 1, started_at: "2026-11-01T10:00:00Z", ended_at: "2026-11-01T11:00:00Z", last_heard_at: null, state: "ended", label: "VERIFIED", model: null, person: null, usd, partial_usd: 0, agent_sessions: 1, trace_id: null, cause: null, whose: null }] });
+  const draws = (pieces: unknown[]): { t: string; f: unknown } => {
+    const f = { now: "2026-12-21T12:00:00.000Z", pieces, deploys: [], read_at: { runs: "2026-12-21T12:00:00.000Z", prs: null }, late: [], removed_runs: 0 }, fig = (id: string) => figure(id, f, {}, p, () => `/v1/montrics/rows?measure=${id}`);
+    const page = { period: p, before: p, days: 51, scope: {}, tz: "UTC", read_at: f.read_at, late: [], say: "", six: SIX.map(fig), cost_per_delivered: costPerDelivered(f, {}, p), activity: { sessions: fig("sessions"), pieces: pieces.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: 1, people: 0 },
+      weeks: weeks(f, {}), causes: [], waits: [], deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("deploys_held") }, time_buckets: [], removed: null, check: { checked_at: null, differences: null, say: "" }, filters: { orgs: [], teams: [], repos: [] }, people_names: false, definitions: [] };
+    return { t: text(draw(MontricsView, { page, asked: askedOf({}), q: questionOf(askedOf({})), onOpen: () => undefined, onBy: () => undefined, onFilter: () => undefined, said: null, share: () => undefined, csv: () => undefined })), f };
+  };
+  const { t } = draws([piece("a", true, 2), piece("b", true, 2), piece("c", false, 5)]);
+  for (const w of ["2 of 3", "$9.00", "$3.00"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  ok(!t.includes("%"), "a share of three is no percent");
+  const thin = draws([piece("a", null, null, "2026-12-15T00:00:00Z")]);
+  ok(thin.t.includes("Too early to say") && thin.t.includes("Not measured") && !/NaN|(?:^|\s)0%/.test(thin.t) && !thin.t.slice(0, thin.t.indexOf("Activity:")).includes("$0.00"), `nothing invented: ${thin.t}`);
+  eq(weeks(thin.f, {}).filter((w: any) => w.spent_usd !== 0).map((w: any) => [w.from.slice(0, 10), w.spent_usd]), [["2026-10-26", null]], "the one week with a session, whose cost nobody measured");
+  const [one] = split(thin.f, {}, p, "repo", () => "");
+  eq([one.spent.value, one.spent.text, one.per_delivered], [null, "Not measured", "Not measured"], "a row of the split");
 });
 
 // ---- #1024: an old system moved slice by slice ----
@@ -600,11 +609,16 @@ await leg("1003 audit: the page and the export hold the same records; a person, 
 });
 await leg("1003 pages: each admin page draws what it changes in plain words; an organisation's admin is offered no new organisation; the audit page names each record's person and action and offers the export", async () => {
   const { OrgView } = await view("Org.tsx");
-  const acts = Object.fromEntries(["onRole", "onAdd", "onRemove", "onEndpoints", "onRetention", "onTenant", "onRepo", "onFilter", "onOlder", "onExport"].map((k) => [k, async () => undefined]));
+  const acts = Object.fromEntries(["onEndpoints", "onRetention", "onTenant", "onRepo", "onFilter", "onOlder", "onExport"].map((k) => [k, async () => undefined]));
   const admin = { kind: "user", actor: "user:ada@acme", role: "admin", scopes: ["org:admin"] };
   const page = (tab: string, data: Record<string, unknown>, o: Record<string, unknown> = {}): string => draw(OrgView, { tab, who: admin, data, loading: false, page: 0, setPage: () => undefined, q: "", setQ: () => undefined, acts, ...o });
   const has = (t: string, words: string[]): void => { for (const w of words) ok(t.includes(w), `missing: ${w} in ${t}`); };
-  has(text(page("members", { members: [{ user_id: "mia", role: "member", email: "mia@example.com", name: "Mia" }, { user_id: "ana", role: "owner", email: null, name: null }] })), ["Signed in as user:ada@acme, role admin.", "Mia mia mia@example.com", "Remove", "ana owner kept on the command line", "Add a person Email or user name", "operator Also starts and stops work."]);
+  const { PeopleView } = await view("Org.tsx");
+  const people = { members: [{ user_id: "mia", role: "member", email: "mia@example.com", name: "Mia" }, { user_id: "ana", role: "owner", email: null, name: null }], caps: [], grants: [], q: "", setQ: () => undefined, page: 0, setPage: () => undefined, acts: Object.fromEntries(["onRole", "onRemove", "onCap", "onTakeBack"].map((k) => [k, async () => undefined])) };
+  const drawn = draw(PeopleView, people);
+  has(text(drawn), ["Mia mia", "Remove", "ana", "operator Also starts and stops work."]);
+  ok(/<select[^>]*>[^]*?<option[^>]*selected=""[^>]*>member<\/option>/.test(drawn), `a role to choose, the one the person has chosen: ${drawn.slice(0, 1500)}`);
+  has(text(page("endpoints", { endpoints: [] })), ["Signed in as user:ada@acme, role admin."]);
   has(text(page("endpoints", { endpoints: [] })), ["No list is set, so a run may send code to whichever model it was given.", "Allow it"]);
   has(text(page("endpoints", { endpoints: [{ host: "api.example.com", set_by: "user:ada@acme", set_at: "2026-12-20T00:00:00Z" }] })), ["A run starts only when its model is behind one of these.", "api.example.com user:ada@acme 2026-12-20 Remove"]);
   const kept = page("retention", { retention: { runs: null, events: 90, audit: null, facts: null } });
@@ -616,7 +630,6 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   const record = { type: "run", id: "s/e10-1", ts: "2026-12-20T00:00:00Z", actor: "mia", action: "run.start", target: "s/e10-1", result: null, detail: null, repo: "acme/shop", issue: null, started_by: "cli", session: "attended", trigger: "cli", login_kind: "subscription", runner: null, provider: "claude", model: "a-model", loki_version: "13.0.0", pr_url: null, cost_usd: null };
   has(text(page("audit", { audit: { records: [record], next_cursor: "x", facets: { people: ["mia"], actions: ["run.start"] } } }, { filter: { person: "mia" } })), ["everything about run", "mia run.start s/e10-1", "repository: acme/shop", "Show older records", "every record that matches the 1 filter above", "Save as a table"]);
   has(text(page("audit", { audit: { records: [], next_cursor: null, facets: { people: [], actions: [] } } })), ["Nothing has been recorded yet.", "the same rows loki audit export writes"]);
-  ok(text(page("members", {}, { loading: true })).includes("Reading the member list"), "loading");
 });
 await leg("1003 viewer: a person who is no admin is shown one sentence instead of these pages, and no way to them in the sidebar", async () => {
   const { NotAdmin } = await view("Org.tsx");

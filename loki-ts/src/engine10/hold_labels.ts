@@ -231,6 +231,8 @@ export const adviceKey = (it: Pick<DisplayItem, "kind" | "file" | "raw">): strin
 const RERUN_TEXT = /\bloki start\b|\bre-?run\b|\b(run|start|try)\b[^.]*\bagain\b|\brun loki\b/i;
 /** The next step an item gets when the judge says another run cannot help and its sentence still asked for one. */
 export const NO_RERUN_NEXT = "Fix or decide it in the pull request before you merge; another run with the same inputs will not change it";
+/** Work started from words: a new start never reads the pull request it opened (commands/issues_run.ts takeStep), so it is never the advice while that one is open. */
+export const WORDS_PR_NEXT = "Finish it in the pull request. Started again from the same words, Loki begins from nothing and opens a second one";
 const cleanText = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : null);
 /** The advice schema check: {items: [{key, can_another_run_help, next, why}]} for the keys asked, or null. A next sentence that tells the person to run loki
  *  start again while can_another_run_help is false is dropped (that item keeps the fixed sentence). Pure. */
@@ -587,6 +589,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
   // TESTED is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
   if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) {
+    if (o.pr && !o.ref) return you(WORDS_PR_NEXT);
     if (!o.ranOut) return loki(`Start it again${same}; it works on what is left`, start);
     // The run's own steps ran out: the same start would end the same way, so it is never the advice. One thing blocks it, and it is named.
     const asks = o.items.find((i) => i.kind === "review question");

@@ -87,7 +87,7 @@ await leg("OIDC: a person signs in through their organisation's provider and is 
   const s = await oidcIn(h, { sub: "u-1", email: "Mia@Acme.example", name: "Mia", email_verified: true, groups: ["devs"] }, { to: "/runs/a/b" });
   ok(s.status === 200 && s.token && s.page.includes('location.replace("/#/runs/a/b")') && /HttpOnly/i.test(s.cookie) && /SameSite=Lax/i.test(s.cookie), `signed in: ${s.status} ${s.page.slice(0, 200)} ${s.cookie}`);
   const me = await api(h, "GET", "/v1/whoami", s.token);
-  eq([me.json.kind, me.json.user, me.json.org, me.json.role, me.json.scopes], ["user", "mia@acme.example", "acme", "operator", ["runs:read", "runs:write", "org:read", "work:start"]], "whoami");
+  eq([me.json.kind, me.json.user, me.json.org, me.json.role, me.json.scopes], ["user", "mia@acme.example", "acme", "operator", ["runs:read", "runs:write", "org:read", "work:start", "fleet:stop"]], "whoami"); // fleet:stop: the one stop for every runner (13.4.0)
   const row = h.db.$client.query("select expires_at e, name from api_tokens where user_id = 'mia@acme.example'").get() as { e: string; name: string };
   ok(Math.abs(Date.parse(row.e) - Date.now() - people.SESSION_MS) < 60_000 && row.name.startsWith("signin-"), `a session of 12 hours: ${JSON.stringify(row)}`);
   eq((await api(h, "GET", "/v1/audit", s.token)).json.code, "scope_missing", "an operator reads no audit rows");

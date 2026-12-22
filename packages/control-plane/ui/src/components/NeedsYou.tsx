@@ -138,7 +138,7 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
   if (doneAt !== false && doneAt === stamp) {
     return (
       <article className="card" aria-label={title}>
-        <h3><a className="lnk" href={n.link}>{title}</a></h3>
+        <h2><a className="lnk" href={n.link}>{title}</a></h2>
         <p className="msg" role="status">Done.</p>
       </article>
     );
@@ -148,7 +148,7 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
   return (
     <article className="card" aria-label={title}>
       <div className="ihead"><span className="chips"><span className={labelClass(word)}>{word}</span>{rec ? <span className={labelClass(rec)}>{rec}</span> : null}</span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
-      <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></h3>
+      <h2 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></h2>
       {n.question && (n.run || goal) ? <div className="blk"><QuestionCard card={n.question} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></div>
         : n.items.length > 0 && n.run ? <Items n={n} onDone={finish} />
         : n.lines && !n.odd && !n.app ? <FourLines lines={n.lines} chip={false} />

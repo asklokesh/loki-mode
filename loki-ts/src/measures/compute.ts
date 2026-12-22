@@ -73,6 +73,8 @@ const slowestTenth = (a: number[]): number | null => {
   return s[Math.min(s.length - 1, Math.ceil(s.length * 0.9) - 1)]!;
 };
 const microsOf = (rows: readonly Row[]): number => rows.reduce((n, r) => n + Math.round((r.usd ?? 0) * 1e6), 0);
+/** What these sessions cost in dollars, or null when none of them has a known price: that is not measured, never $0.00. */
+const moneyOf = (rows: readonly Row[]): number | null => (rows.some((r) => r.usd !== null && (r.priced || r.usd > 0)) ? microsOf(rows) / 1e6 : null);
 const tally = (rows: readonly Row[]): [string, number][] => {
   const m = new Map<string, number>();
   for (const r of rows) m.set(r.result, (m.get(r.result) ?? 0) + 1);
@@ -87,9 +89,9 @@ const before = (p: Period): { prev: Period; days: number } => {
 /** "Cost per delivered piece": the money spent in the period, failed work included, over the pieces delivered in it. */
 export function costPerDelivered(f: Facts, s: Scope, p: Period): string {
   const sf = scoped(f, s);
-  const delivered = MEASURES.delivered.rows(sf, s, p).length, spent = MEASURES.spent.rows(sf, s, p);
+  const delivered = MEASURES.delivered.rows(sf, s, p).length, spent = moneyOf(MEASURES.spent.rows(sf, s, p));
   if (delivered === 0) return "Nothing delivered";
-  return spent.length === 0 ? "Not measured" : usdText(microsOf(spent) / 1e6 / delivered);
+  return usdText(spent === null ? null : spent / delivered);
 }
 
 /** One number with the rows it counts. n === rowsOf(...).length always; a count never reads 0 where nothing was recorded at all. */
@@ -136,7 +138,7 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
     case "spent": {
       const cut = rows.filter((r) => r.result.toUpperCase().startsWith("TAMPERED")).length;
       const unpriced = other("unpriced").length;
-      value = n === 0 ? null : microsOf(rows) / 1e6;
+      value = moneyOf(rows);
       text = n === 0 ? "No sessions" : usdText(value);
       note = ["failed work included", unpriced ? `${unpriced} without a full price` : "", cut ? `the money of ${cut} edited ${plural(cut, "record")} left out` : ""].filter(Boolean).join("; ");
       if (unpriced || cut) unmeasured = m.unmeasured;
@@ -176,7 +178,7 @@ export function sentence(f: Facts, s: Scope, p: Period): string {
     + (nd.n ? `${nd.n} ${plural(nd.n, "was", "were")} not delivered${nd.note ? `, ${nd.note}` : ""}.` : "");
 }
 
-export interface Week { from: string; to: string; delivered: number; not_delivered: number; spent_usd: number; so_far: boolean }
+export interface Week { from: string; to: string; delivered: number; not_delivered: number; /** null: sessions ran and none of them has a known price */ spent_usd: number | null; so_far: boolean }
 /** The last `count` weeks (13 by default), each Monday to Monday in UTC, the one in progress last and marked. */
 export function weeks(f: Facts, s: Scope, count = 13): Week[] {
   const sf = scoped(f, s), now = Date.parse(f.now), d = new Date(now);
@@ -184,7 +186,8 @@ export function weeks(f: Facts, s: Scope, count = 13): Week[] {
   const out: Week[] = [];
   for (let i = count - 1; i >= 0; i--) {
     const from = thisMonday - i * 7 * DAY_MS, per = { from: new Date(from).toISOString(), to: new Date(from + 7 * DAY_MS).toISOString() };
-    out.push({ ...per, delivered: MEASURES.delivered.rows(sf, s, per).length, not_delivered: MEASURES.not_delivered.rows(sf, s, per).length, spent_usd: microsOf(MEASURES.spent.rows(sf, s, per)) / 1e6, so_far: from + 7 * DAY_MS > now });
+    const spent = MEASURES.spent.rows(sf, s, per);
+    out.push({ ...per, delivered: MEASURES.delivered.rows(sf, s, per).length, not_delivered: MEASURES.not_delivered.rows(sf, s, per).length, spent_usd: spent.length === 0 ? 0 : moneyOf(spent), so_far: from + 7 * DAY_MS > now });
   }
   return out;
 }

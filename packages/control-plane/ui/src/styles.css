@@ -225,6 +225,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 button.card,a.card{display:block;width:100%;color:inherit;text-align:left;transition:transform .15s}button.card:hover,a.card:hover{transform:translateY(-2px)}
 .verdict{font:700 22px/1.2 var(--disp);letter-spacing:-.025em;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .plain{color:var(--fg2);margin-top:8px;max-width:66ch}
+.plain a:not(.btn),.note a:not(.btn){text-decoration:underline;text-underline-offset:2px}
 /* why a piece of work waits on a person, and Mark as seen (WorkDetail.tsx Seen) */
 .seen{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin-top:14px;padding:12px 16px;border-radius:16px;background:var(--panel);box-shadow:var(--sh);color:var(--fg2)}
 .seen p{flex:1 1 260px;max-width:66ch;margin:0}.seen b{color:var(--fg)}.seen .linkish{margin:0}.seen p[role]{flex-basis:100%;color:var(--fg)}
@@ -349,7 +350,7 @@ textarea.inp{min-height:110px;resize:vertical;font-size:15.5px}
 /* the run page and change page sections (WorkDetail, Changes) */
 .ask{margin:16px 0;border-radius:24px;padding:20px 22px;background:linear-gradient(135deg,var(--panel) 55%,var(--acbg));box-shadow:var(--sh)}
 .ask.warn{background:linear-gradient(135deg,var(--panel) 55%,var(--warnbg))}
-.ask h3{margin:0 0 4px;font:700 18px/1.25 var(--disp);letter-spacing:-.02em}
+.ask h2,.ask h3{margin:0 0 4px;font:700 18px/1.25 var(--disp);letter-spacing:-.02em}
 .ask p{margin:0;color:var(--fg2);max-width:66ch}
 .ask textarea,.inl{width:100%;min-height:72px;resize:vertical;border:1px solid var(--line2);border-radius:16px;padding:10px 14px;background:var(--panel);margin-top:12px}
 .blk{margin-top:26px}

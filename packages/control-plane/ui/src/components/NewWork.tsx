@@ -23,7 +23,7 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
           <h3 id="dlgT">New work</h3>
           <button type="button" className="iconbtn" aria-label="Close" onClick={onClose}><Icon id="x" /></button>
         </div>
-        {open ? <StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus /> : null}
+        {open ? <StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" /> : null}
       </div>
     </dialog>
   );
