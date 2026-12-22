@@ -2,7 +2,7 @@
 // Runners (the one place that says how to add a runner), People and limits and Access and audit (only with tenancy on and for an admin), What is real today,
 // and Start here (the Get started screen App passes in). Each repository's project knowledge moved to its own page (Repo.tsx, Knowledge tab).
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { getHealth, getProviders, getService, restartService, sendJson, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
+import { getHealth, getMontrics, getProviders, getService, restartService, sendJson, setPeopleNames, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { useAct } from "../lib/data";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { Connect } from "./Connect";
@@ -110,6 +110,22 @@ function SignOut({ who }: { who: WhoAmI | null }) {
   );
 }
 
+/** One switch, off by default: whether Montrics names the people behind the work. For an organisation admin only; the reason is one sentence beside it. */
+function PeopleNames({ who }: { who: WhoAmI | null }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const { busy, said, act } = useAct();
+  useEffect(() => { let live = true; getMontrics({}).then((m) => { if (live) setOn(m.people_names); }).catch(() => { if (live) setOn(null); }); return () => { live = false; }; }, []);
+  if (!mayAdminister(who)) return null;
+  const flip = (to: boolean): void => void act(async () => { await setPeopleNames(to); setOn(to); return to ? "Montrics now shows people by name." : "Montrics now shows no names."; });
+  return (
+    <div className="card"><h2>Montrics</h2>
+      <label className="tick"><input type="checkbox" checked={on === true} disabled={busy || on === null} onChange={(e) => flip(e.target.checked)} /> Show people by name on Montrics</label>
+      <p className="sub">Off by default, because a count of work per person can be read as a judgement of the person; turn it on only if your organisation agrees to that.</p>
+      <Said said={said} />
+    </div>
+  );
+}
+
 export type SettingsTab = "hub" | "runners" | "people" | "access" | "real" | "start";
 export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["runners", "Runners"], ["people", "People and limits"], ["access", "Access and audit"], ["real", "What is real today"], ["start", "Start here"]];
 /** The tabs a viewer sees: the two admin tabs only with tenancy on and for an admin. */
@@ -143,7 +159,7 @@ export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "r
   else if (away) body = <EmptyState say={tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
   else if (shown === "hub") body = <Hub tick={tick} who={who} />;
   else if (shown === "runners") body = <Runners tick={tick} />;
-  else if (shown === "people") body = <PeopleLimits who={who} tick={tick} />;
+  else if (shown === "people") body = <><PeopleLimits who={who} tick={tick} /><PeopleNames who={who} /></>;
   else if (shown === "access") body = <Access who={who} />;
   else if (shown === "real") body = <div className="card"><h2>What is real today</h2><Real /></div>;
   else body = <>{start}</>;

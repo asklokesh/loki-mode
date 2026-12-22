@@ -273,7 +273,7 @@ sends nothing.
 
 ### OpenTelemetry (separate, self-hosted)
 
-`loki telemetry enable [endpoint]` and `LOKI_OTEL_ENDPOINT` configure optional
+`LOKI_TRACE_ENDPOINT` turns on optional
 OpenTelemetry tracing to an endpoint YOU run. There is no default endpoint, so
 this never egresses to us; it is opt-in by definition and points only where you
 tell it to.

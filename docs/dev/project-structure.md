@@ -107,7 +107,7 @@ Read and advise only; see `docs/dev/architecture-reference.md` "Why runs fail" f
 | `loki-ts/src/metrics/improve_data.ts` | Marks, agreement, export allow and the opt-in redacted training export |
 | `loki-ts/src/util/pr_lessons.ts` | Puts a trial or kept loop lesson in the brief; learnFromRun steps the loop at run end |
 | `packages/control-plane/src/server/routes/improve.ts` | `GET /v1/improve/causes` for the dashboard |
-| `packages/control-plane/ui/src/components/Causes.tsx` | The dashboard page "Why runs fail" (`#causes`) |
+| `packages/control-plane/ui/src/components/Montrics.tsx` | The dashboard page Montrics (`#montrics`; the old `#causes`, `#spend` and `#results` open it at their figure) |
 | `tests/min/fixtures/improve/` | Drivers: `core.ts` (engine10-e2e-stub), `causes.ts` (outcome-metrics), `loop.ts` (learn-from-runs), `data.ts` (redaction), shared `runs.ts` |
 
 ### Critical Data Flow

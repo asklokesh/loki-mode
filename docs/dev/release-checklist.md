@@ -11,14 +11,23 @@ The bar is 5 of 7 people reaching a label within 15 minutes, on machines that ha
 3. Write one row per person on issue #923: machine and system, step 3 or step 4, total time, label, where they got stuck, and the issue or fix for it.
 4. Every step that stopped someone gets a fix or an issue before launch. A person who gave up counts as not reached; nobody is dropped from the count.
 
-## Local CI Before Every Push
+## Before a ship, and beside it
 
-`bash scripts/local-ci.sh` runs the hermetic tests under `tests/min/` (see `docs/TESTING.md`); it
-is the pre-push gate and the only test gate (GitHub runs distribution workflows only). `.githooks/pre-push`
-enforces the repo-identity check, `bash -n` on `autonomy/loki`, the secret scan,
-and the red-main warning; a push is not "done" until `git ls-remote origin refs/heads/main` matches
-the local HEAD. `scripts/release.sh` runs no test gate: run `bash scripts/local-ci.sh` before
-cutting a release.
+Before a ship, on the merged tree, in minutes and with no model cost except the last one:
+
+1. `bash tests/min/false-verified.sh`: known-wrong changes must not read VERIFIED. This one is never skipped.
+2. The short checks: the typecheck of `loki-ts`, `packages/control-plane` and its `ui`, the builds, `bun tests/min/fixtures/model-gates.ts "$PWD"`,
+   `LOCAL_CI_ONLY=syntax,hygiene,version-consistency,release-notes,docker-and-zip-sources,pack-contents bash scripts/local-ci.sh`, and the secret
+   scan (gitleaks) over the commits that go out.
+3. One real run of the packed build: `npm pack`, install the archive under a throwaway `HOME`, and take one small task to its label with it.
+
+After the ship, beside the next release, `bash scripts/local-ci.sh` runs in full on the released commit: every hermetic test under `tests/min/`
+(see `docs/TESTING.md`). It is the only full suite (GitHub runs distribution workflows only) and it does not hold a ship back; what it finds is
+fixed in the next release. `scripts/release.sh --ship` itself runs only the syntax, typecheck, version-consistency and release-notes checks and
+gitleaks; the false VERIFIED set runs there only when `false-verified` is a required evidence kind, so run it first yourself.
+
+`.githooks/pre-push` enforces the repo-identity check, `bash -n` on `autonomy/loki`, the secret scan, and the red-main warning; a push is not
+"done" until `git ls-remote origin refs/heads/main` matches the local HEAD.
 
 The adapters are held to the conformance suite. `tests/min/providers-supported.sh` runs its cases on a
 stand-in model for every pinned agent version (`agent_pins` in `providers/model_catalog.json`) and fails
@@ -154,13 +163,13 @@ Evidence (GitHub issue 776): `--ship` appends a computed `### Evidence` section 
 
 Stage files by name (never `git add -A` or `git add .`). A VERSION push to main publishes to npm under `latest` and `next` at once; the
 `publish-npm` job needs only `pack-npm` and never waits on Tests, Security Audit, nightly or the backstop.
-For a manual push (`git push origin main`), run `bash scripts/local-ci.sh` first. GitHub Actions publishes
+For a manual push (`git push origin main`), run the checks of "Before a ship, and beside it" first. GitHub Actions publishes
 npm, then creates the tag and GitHub Release, builds/pushes Docker (including `:latest`), and updates the Homebrew tap. Do not manually
 create tags.
 
 Run the engine end-to-end check alone with `cd loki-ts && bun run test:engine10` (it runs `tests/min/engine10-e2e-stub.sh` through `scripts/local-ci.sh`).
 
-`release.sh --ship` requires no GitHub CI run by default: the gate is one full `bash scripts/local-ci.sh` on the release SHA. To require one again, set LOKI_RELEASE_CI_WORKFLOWS to a comma list of workflow names; `--ship` then refuses with exit 6 (SHIP_CI_NOT_GREEN) unless the latest completed run of each on HEAD, or on its parent when HEAD has none, succeeded, and a gh error or a timeout (LOKI_RELEASE_CI_TIMEOUT_S, default 30) also refuses. `bash scripts/release.sh --check-ci` runs the same check alone.
+`release.sh --ship` requires no GitHub CI run by default: the gate is the false VERIFIED set, the short checks and one real run of the packed build ("Before a ship, and beside it"), and the full `bash scripts/local-ci.sh` runs on the released commit after the ship. To require one again, set LOKI_RELEASE_CI_WORKFLOWS to a comma list of workflow names; `--ship` then refuses with exit 6 (SHIP_CI_NOT_GREEN) unless the latest completed run of each on HEAD, or on its parent when HEAD has none, succeeded, and a gh error or a timeout (LOKI_RELEASE_CI_TIMEOUT_S, default 30) also refuses. `bash scripts/release.sh --check-ci` runs the same check alone.
 
 Before pushing the release commit, run `bash scripts/release.sh --check-clean`: it exits 1 naming any tracked file (for example a stamped `loki-ts/dist/loki.js.map`) the commit left modified; `--bump-only` prints the "stage these files:" list.
 

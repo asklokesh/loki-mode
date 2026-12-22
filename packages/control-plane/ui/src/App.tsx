@@ -5,7 +5,7 @@ import { WorkList } from "./components/WorkList";
 import { WorkDetail, WorkPage } from "./components/WorkDetail";
 import { NewWork } from "./components/NewWork";
 import { StartBox } from "./components/StartBox";
-import { Results, type ResultsTab } from "./components/Results";
+import { Montrics } from "./components/Montrics";
 import { Settings, type SettingsTab } from "./components/Settings";
 import { Repos } from "./components/Repos";
 import { Palette, paletteActions } from "./components/Palette";
@@ -21,7 +21,7 @@ import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
 import { getHealth, getService, getWorkCaps } from "./api";
 import { useData, readGoals, useGoals, useRepoKnown, useTableLabels, useTenancy, useTheme, useWork } from "./lib/data";
-import { mayAdminister, mayReadCompany, releaseLine, runKey, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
+import { mayAdminister, releaseLine, runKey, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf } from "./lib/nav";
 import { usePulse } from "./lib/pulse";
 import { href, HUB_TITLES, parse, useRoute } from "./lib/router";
@@ -142,7 +142,7 @@ export function App() {
   else if (hub === "deploys") main = <div className="body"><Deploys /></div>;
   else if (hub === "moves") main = <div className="body"><Moves /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
-  else if (hub === "results") main = <div className="body"><Results tab={(route.tab ?? "spend") as ResultsTab} runs={d.runs} tick={d.tick} repo={repo} who={tenancy.who} /></div>;
+  else if (hub === "montrics") main = <div className="body"><Montrics who={tenancy.who} /></div>;
   else if (hub === "settings") main = <div className="body"><Settings tab={(route.tab ?? "hub") as SettingsTab} repos={repos} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} start={<GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="body"><section className="page"><div className="dwrap"><div className="err" role="alert">{d.error}</div><div className="btns"><button className="btn" onClick={d.reload}>Try again</button></div></div></section></div>;
   else if (fresh && !route.run && !route.work && !route.goal) main = freshHub;
@@ -164,7 +164,7 @@ export function App() {
   return (
     <Shell menu={menu} title={page} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} down={d.down} needs={needs} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme}>
       {main}
-      <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), company: tenancy.on && mayReadCompany(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme }).filter((x) => canStart || x.go !== openNew)} />
+      <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme }).filter((x) => canStart || x.go !== openNew)} />
       <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />
     </Shell>
   );

@@ -1,25 +1,18 @@
-// The company over several organisations: which organisations are in it and who reads it (#1028), and its figures (#1029). New file: routes/workspace.ts owns one organisation's
-// members and tokens; nothing owned the level above. Creating a company and choosing its organisations stay with the Hub's owner (loki enterprise company):
-// an organisation's own admin must not be able to put another one's runs in front of somebody.
-//
-// The figures are not counted here. What was built, its label and its cost are GET /v1/work's own count (routes/work.ts listWork); what became of the changes
-// is the scorecard's (loki-ts metrics/scorecard.ts), made from the rows each repository's machine sent (PUT /v1/scorecards). An organisation and the whole
-// company go through the same two functions, over more rows. Every figure carries `rows`, the address that lists what it counts, answered with the same
-// function or the same question, so the two cannot disagree.
-import { eq, inArray } from "drizzle-orm";
+// The company over several organisations: which organisations are in it and who reads it (#1028), and the rows each repository's machine sends for "still standing"
+// (#1029, PUT /v1/scorecards). New file: routes/workspace.ts owns one organisation's members and tokens; nothing owned the level above. Creating a company and
+// choosing its organisations stay with the Hub's owner (loki enterprise company): an organisation's own admin must not be able to put another one's runs in front
+// of somebody. The company's figures are not made here: GET /v1/montrics answers for every organisation the reader may read (routes/montrics.ts).
+import { eq } from "drizzle-orm";
 import type { Context } from "hono";
-import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
-import { cardOf, PICKS, type CardLine, type CardParts, type CardRow, type HumanChange, type CardPick } from "../../../../../loki-ts/src/metrics/scorecard.ts";
+import type { CardParts, CardRow, HumanChange } from "../../../../../loki-ts/src/metrics/scorecard.ts";
 import { isOutcome } from "../../../../../loki-ts/src/util/repo_record.ts";
-import { companyOrgs, describeCompany, listCompanies, setCompanyMember, type CompanyPlace } from "../../db/company.ts";
-import type { Db } from "../../db/migrate.ts";
+import { describeCompany, listCompanies, setCompanyMember, type CompanyPlace } from "../../db/company.ts";
 import { scorecards } from "../../db/schema.ts";
 import { ROLE_SCOPES, TenancyError, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
-import { LABELS, listWork } from "./work.ts";
 
 /** The company this request is about: the caller's own, or for the Hub's owner the one they name (?company=), else the only one. */
 export function companyAsked(ctx: Pick<RouteCtx, "db">, c: Context): { id: string; place: CompanyPlace | null } | Response {
@@ -54,61 +47,6 @@ export function readParts(v: unknown): CardParts | string {
   return { repo: p.repo.toLowerCase(), rows: p.rows, people: p.people, unread: p.unread, open: p.open, merge_without_review: Array.isArray(p.merge_without_review) ? p.merge_without_review.filter((k): k is string => typeof k === "string") : [] };
 }
 
-type Row = CardRow & { repo: string; org: string };
-type PeopleRow = HumanChange & { repo: string; org: string };
-interface Added { name: string; rows: Row[]; people: PeopleRow[]; unread: number; open: number; repositories: number; oldest: string | null }
-/** The rows of these organisations put together, as one repository's would be. */
-function added(db: Db, name: string, orgs: readonly string[]): Added {
-  const stored = orgs.length ? db.select().from(scorecards).where(inArray(scorecards.orgId, [...orgs])).orderBy(scorecards.orgId, scorecards.repo).all() : [];
-  const cards = stored.map((c) => ({ org: c.orgId, repo: c.repo, sent: c.sentAt, parts: JSON.parse(c.body) as CardParts }));
-  const today = (p: CardParts): CardRow[] => p.rows.map((r) => ({ ...r, label: currentLabel(r.label) })); // a card sent before a label got its present name counts under that name
-  const from = <T,>(pick: (p: CardParts) => T[]): (T & { repo: string; org: string })[] => cards.flatMap((c) => pick(c.parts).map((x) => ({ ...x, repo: c.repo, org: c.org })));
-  return { name, rows: from(today), people: from((p) => p.people), unread: cards.reduce((n, c) => n + c.parts.unread, 0), open: cards.reduce((n, c) => n + c.parts.open, 0), repositories: cards.length, oldest: cards.map((c) => c.sent).sort()[0] ?? null };
-}
-
-/** A figure and the address of the rows it counts. */
-interface Figure { value: number | null; rows: string }
-const address = (path: string, q: Record<string, string | null>): string => `${path}?${new URLSearchParams(Object.entries(q).filter((e): e is [string, string] => e[1] !== null && e[1] !== ""))}`;
-type Scope = { org: string } | { company: string };
-
-/** What was built since a day, by label, and what it cost: the counts of GET /v1/work, which each address answers with the pieces of work themselves. */
-function workFigures(db: Db, orgs: readonly string[], scope: Scope, since: string | null) {
-  const view = { orgs, repos: null };
-  const all = listWork(db, { view, ...(since ? { since } : {}), limit: 1 });
-  const rows = (more: Record<string, string> = {}): string => address("/v1/work", { ...scope, bucket: "all", since, ...more });
-  const r = all.results;
-  return {
-    pieces: { value: all.total, rows: rows() },
-    labels: Object.fromEntries(Object.keys(LABELS).map((l) => [l, { value: listWork(db, { view, ...(since ? { since } : {}), label: l, limit: 1 }).total, rows: rows({ label: l }) }])),
-    running: { value: r.running, rows: rows({ bucket: "running" }) },
-    spend_usd: { value: r.pieces === r.unpriced ? null : r.spend_usd, rows: rows() },
-    unpriced: { value: r.unpriced, rows: rows() },
-    cost_per_verified_usd: { value: r.cost_per_verified_usd, rows: rows({ label: "verified" }) },
-  };
-}
-/** What became of the changes: the scorecard's own card, each count with the address of its rows. */
-function cardFigures(a: Added, scope: Scope) {
-  const card = cardOf({ repo: a.name, rows: a.rows, people: a.people, unread: a.unread, open: a.open, merge_without_review: [] });
-  const rows = (of: string, category: string, label?: string): string => address("/v1/company/analytics/rows", { ...scope, of, ...(category === "all" ? {} : { category }), ...(label ? { label } : {}) });
-  const line = (l: CardLine) => {
-    const at = (of: CardPick, value: number | null): Figure => ({ value, rows: rows(of, l.category) });
-    return {
-      category: l.category,
-      closed: at("closed", l.closed),
-      labels: Object.fromEntries(Object.entries(l.labels).map(([label, counts]) => [label, Object.fromEntries(Object.entries(counts).map(([k, value]) => [k, { value, rows: rows(k, l.category, label) }]))])),
-      stayed: { n: at("stayed", l.stayed.n), of: at("known", l.stayed.of), rate: l.stayed.rate },
-      wrong_holds: { n: at("wrong_holds", l.wrong_holds.n), of: at("held", l.wrong_holds.of) },
-      cost_per_stayed_usd: at("closed", l.cost_per_stayed_usd),
-      unpriced: at("unpriced", l.unpriced),
-      asks_per_change: at("closed", l.asks_per_change),
-      minutes_to_answer: at("closed", l.minutes_to_answer),
-      reverted: { n: at("revert_counted", l.revert.loki.reverted), of: at("revert_known", l.revert.loki.merged), upper: l.revert.loki.upper, say: l.revert.say },
-      people: { reverted: { value: l.revert.human.reverted, rows: rows("people_reverted", l.category) }, merged: { value: l.revert.human.merged, rows: rows("people", l.category) } },
-    };
-  };
-  return { repositories: a.repositories, oldest_sent_at: a.oldest, since: card.since, stay_days: card.stay_days, outcomes_read: card.outcomes_read, open: card.open, lines: card.lines.map(line) };
-}
-const ROWS_PAGE = 200;
 
 export function mount(ctx: RouteCtx): void {
   if (!ctx.tenancy) return;
@@ -164,40 +102,5 @@ export function mount(ctx: RouteCtx): void {
     });
     audit(db, { kind: "scorecard.send", target: p.repo, result: "ok", detail: `${p.rows.length} closed changes`, org: org || undefined });
     return c.json({ ok: true, org, repo: p.repo, rows: p.rows.length });
-  });
-  const sinceOf = (c: Context): string | null | Response => {
-    const s = c.req.query("since");
-    if (!s) return null;
-    return Number.isNaN(Date.parse(s)) ? c.json({ error: "since must be an ISO date" }, 400) : new Date(s).toISOString();
-  };
-  /** The organisations a request may count: the whole company, one of its organisations, or, with no company, the caller's own. */
-  const counted = (c: Context): { scope: Scope; orgs: string[]; company: string | null } | Response => {
-    const asked = c.req.query("org"), a = currentActor();
-    if (asked === undefined || a?.kind === "owner" || !a) {
-      if (asked !== undefined) return { scope: { org: asked }, orgs: [asked], company: null };
-      const at = companyAsked(ctx, c);
-      return at instanceof Response ? at : { scope: { company: at.id }, orgs: companyOrgs(db, at.id), company: at.id };
-    }
-    if (asked !== a.orgId && !a.company?.orgs.includes(asked)) return c.json({ error: "no such organisation in your company", code: "org_not_found" }, 404);
-    return { scope: { org: asked }, orgs: [asked], company: null };
-  };
-  const figures = (name: string, orgs: readonly string[], scope: Scope, since: string | null) => ({ work: workFigures(db, orgs, scope, since), scorecard: cardFigures(added(db, name, orgs), scope) });
-  app.get("/v1/company/analytics", (c) => {
-    const since = sinceOf(c), at = counted(c);
-    if (since instanceof Response) return since;
-    if (at instanceof Response) return at;
-    const each = at.company === null ? [] : at.orgs.map((o) => ({ org: o, ...figures(o, [o], { org: o }, since) }));
-    return c.json({ since, ...(at.company === null ? { org: at.orgs[0] } : { company: at.company }), total: figures(at.company ?? at.orgs[0]!, at.orgs, at.scope, since), organisations: each });
-  });
-  app.get("/v1/company/analytics/rows", (c) => {
-    const at = counted(c);
-    if (at instanceof Response) return at;
-    const of = c.req.query("of") ?? "closed", category = c.req.query("category"), label = c.req.query("label"), from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
-    const a = added(db, "", at.orgs);
-    const page = <T,>(rows: T[]): Response => c.json({ of, total: rows.length, rows: rows.slice(from, from + ROWS_PAGE), next_cursor: from + ROWS_PAGE < rows.length ? String(from + ROWS_PAGE) : null });
-    if (of === "people" || of === "people_reverted") return page(a.people.filter((h) => (of === "people" || h.reverted) && (!category || h.category === category)));
-    if (!Object.hasOwn(PICKS, of)) return c.json({ error: `of must be one of ${Object.keys(PICKS).join(", ")}, people, people_reverted` }, 400);
-    const rows = a.rows.filter((r) => PICKS[of as CardPick](r) && (!category || r.category === category) && (!label || r.label === label));
-    return page(rows.map((r) => ({ org: r.org, repo: r.repo, run_id: r.run_id, pr_url: r.pr_url, label: r.label, category: r.category, state: r.outcome.state, merged_at: r.outcome.merged_at, edit: r.outcome.edit.kind, reverted: r.outcome.reverted, stayed: r.stayed, usd: r.usd, asks: r.asks })));
   });
 }

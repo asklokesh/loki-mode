@@ -73,6 +73,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .side .foot{margin-top:auto;padding-top:16px;display:grid;gap:10px}
 .side .foot .upd{font-size:12px;line-height:1.35;color:var(--fg3);text-decoration:none}.side .foot .upd:hover{color:var(--fg)}
 .tog{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--fg2);padding:2px 12px}
+.tick{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:14px}
 .sw{width:32px;height:19px;border-radius:999px;background:var(--line2);position:relative;flex:none;transition:background .15s}
 .sw::after{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform .15s}
 [aria-pressed="true"] .sw{background:var(--ac)}[aria-pressed="true"] .sw::after{transform:translateX(13px)}
@@ -210,16 +211,6 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:1
 .stg.done b{background:color-mix(in srgb,var(--ac) 55%,var(--line))}.stg.done{color:var(--fg2)}
 .stg.now b{background:var(--ac)}.stg.now{color:var(--fg);font-weight:600}
 .stg.halt b{background:var(--warn)}.stg.halt{color:var(--warn);font-weight:600}
-
-/* the run timeline (components/Timeline.tsx) */
-.scrub{display:flex;gap:6px;background:var(--ink);color:var(--onink);border-radius:22px;padding:8px;margin:14px 0 0;box-shadow:var(--sh);overflow-x:auto;list-style:none}
-.scrub .sg{border-radius:15px;padding:10px 14px;min-width:max-content;background:rgba(127,127,140,.22);font-size:12.5px;white-space:nowrap}
-.scrub .sg b{display:block;font:700 14px var(--disp)}
-.scrub .sg span{opacity:.85}
-.scrub .sg.on{background:var(--panel);color:var(--fg)}
-.scrub .sg.now{background:var(--ac);color:var(--onac)}
-.scrub .sg.fail{background:var(--badbg);color:var(--bad)}
-.scrub .sg.wait{opacity:.78}
 
 /* cards and content */
 .card{background:var(--panel);border-radius:24px;padding:22px 24px;margin-top:14px;box-shadow:var(--sh);min-width:0}
@@ -509,6 +500,8 @@ dialog.pal{width:min(640px,calc(100% - 32px));margin:12vh auto auto;overflow:hid
   .tw td:not([data-label]),.tw td[data-label=""]{padding-left:0;min-height:0}
   .tw td:first-child{font-weight:600}
   .tw td:empty{display:none}
+  .mon .tw td{padding-left:150px}.mon .tw td::before{width:140px}
+  dialog.mrows .tw td:first-child{padding-left:0}dialog.mrows .tw td:first-child::before{content:none}
   .tw td .chip,.tw td .wire{white-space:normal;max-width:100%;line-height:1.25}
 }
 @media (min-width:1900px){.dwrap{max-width:1240px}}
@@ -575,6 +568,93 @@ details.details>summary{cursor:pointer}
 @media (max-width:620px){
   .gh{grid-template-columns:20px minmax(0,1fr)}
   .gh .dim{grid-column:2}
-  .pills{overflow-x:auto;flex-wrap:nowrap}
+  /* room inside the scroller for the pills' shadow, taken back outside so the row stays in line; clear of the search box above */
+  .pills,.lh .pills{overflow-x:auto;flex-wrap:nowrap;padding:4px 16px 14px;margin:10px -16px 0;scrollbar-width:none}
   .pills a{flex:none}
+}
+
+/* Montrics: the page of numbers (components/Montrics.tsx, Chart.tsx), the list a number opens (dialog.mrows) and the path of a run's trace. The class names follow the mockup; the ones the
+   Hub already uses for something else (.bar the top bar, .num a figure cell, .tl a timeline row) are scoped under .mon, .mrows or .trace so they keep their old meaning elsewhere.
+   Tables inside .tw stack by the one rule above; nothing here sets a table breakpoint. */
+.mon .top{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;justify-content:space-between}
+.mon .top .btns{margin-top:0}
+.mon .fresh{color:var(--fg3);font-size:13px;margin-top:4px;flex:1 1 320px}
+.mon .late{color:var(--warn)}
+.mon .say{font:600 19px/1.45 var(--disp);letter-spacing:-.015em;margin:22px 0 0;max-width:64ch}
+.mon .six{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:20px}
+.mon button.num{display:block;width:100%;background:var(--panel);border-radius:20px;box-shadow:var(--sh);padding:16px 18px;text-align:left;border:0;cursor:pointer;color:inherit}
+.mon button.num:hover{box-shadow:var(--sh),0 0 0 2px var(--line2)}
+.mon .num .k{display:block;font-size:13px;color:var(--fg3);font-weight:500}
+.mon .num .v{display:block;font:700 34px/1.05 var(--disp);letter-spacing:-.04em;margin-top:8px;font-variant-numeric:tabular-nums}
+.mon .num .v.nm{font:600 20px/1.3 var(--disp);letter-spacing:-.01em;color:var(--fg2)}
+.mon .num .s{display:block;font-size:13px;color:var(--fg2);margin-top:6px}
+.mon .act{margin-top:14px;color:var(--fg2);font-size:13.5px}
+.mon .lnk,.mrows .lnk{color:var(--ac);font-weight:600;text-decoration:underline;text-underline-offset:2px;background:none;border:0;padding:0;cursor:pointer;text-align:left;font-size:inherit}
+.mon .graphs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:26px}
+.mon .graphs .card{margin-top:0}
+.mon .card.wide{grid-column:1/-1}
+.mon .card .sub{color:var(--fg3);font-size:13px;margin-top:2px}
+.mon svg.g{display:block;width:100%;height:auto;margin-top:12px;overflow:visible}
+.mon svg.g text{font:12px var(--sans);fill:var(--fg3);stroke:none}
+.mon .card:not(.wide) svg.g text{font-size:18px}
+.mon svg.g .hit{cursor:pointer}
+.mon .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--fg2);margin-top:8px}
+.mon .legend i{display:inline-block;width:12px;height:12px;vertical-align:-1px;margin-right:5px;border-radius:3px;background:var(--fg)}
+.mon .legend i.dots{background:var(--badbg) radial-gradient(circle,var(--bad) 1.2px,transparent 1.4px) 0 0/5px 5px;outline:1px solid var(--bad)}
+.mon .bars{margin-top:12px;display:grid;gap:8px}
+.mon .bars .bar{display:grid;grid-template-columns:minmax(0,1fr) 46px;gap:10px;align-items:center;width:100%;padding:0;background:none;border:0;cursor:pointer;color:inherit;text-align:left}
+.mon .bar .t{display:block;font-size:13.5px}
+.mon .bar .track{display:block;height:10px;border-radius:5px;background:var(--sunk);margin-top:3px}
+.mon .bar .fill{display:block;height:10px;border-radius:5px;background:var(--fg)}
+.mon .bar .n{font:700 16px var(--disp);text-align:right;font-variant-numeric:tabular-nums}
+.mon .bar .w{font-size:12.5px;color:var(--fg3)}
+.mon details{margin-top:10px}
+.mon summary{cursor:pointer;color:var(--fg2);font-size:13px;font-weight:600}
+.mon .tabs{display:flex;gap:6px;margin-top:10px;background:none;padding:0;width:auto}
+.mon .tabs button{padding:6px 12px;border-radius:999px;font-weight:600;font-size:13px;color:var(--fg2);background:none;border:0;cursor:pointer}
+.mon .tabs button[aria-pressed="true"]{background:var(--ink);color:var(--onink)}
+.mon .tag,.mrows .tag{display:inline-block;font:600 12px/1 var(--sans);padding:5px 9px;border-radius:999px;background:var(--sunk);color:var(--fg2);white-space:nowrap}
+.mon .tag.b,.mrows .tag.b{background:var(--badbg);color:var(--bad)}
+.mon .tag.w,.mrows .tag.w{background:var(--warnbg);color:var(--warn)}
+.mon .foot{margin-top:22px;color:var(--fg3);font-size:13px}
+.mon .printonly{display:none;color:var(--fg2);font-size:13px;margin-top:8px}
+.mon .filter{margin-top:18px}
+.mon .filter input[type="date"]{background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:5px 8px}
+.mon .drift{margin-top:6px;font-size:13px;color:var(--fg2)}
+/* the list a number opens, and the trace under a row */
+dialog.mrows{width:min(760px,100vw);max-width:100vw;height:100vh;max-height:100vh;margin:0 0 0 auto;border-radius:0;background:var(--bg);box-shadow:-20px 0 60px rgba(0,0,0,.25)}
+dialog.mrows .dh{position:sticky;top:0;background:var(--bg);padding:20px 22px 12px;border-bottom:1px solid var(--line);z-index:1}
+dialog.mrows .dh h2{font-size:20px;padding-right:70px}
+dialog.mrows .dh .btn{position:absolute;right:18px;top:18px}
+dialog.mrows .db{padding:6px 22px 40px}
+dialog.mrows .stack{width:100%;border-collapse:collapse;margin-top:8px;font-size:13.5px}
+.trace .tl,.mrows .tl{display:grid;grid-template-columns:none;gap:5px;margin-top:10px;padding:0;border-top:0}
+.trace .tl .sp,.mrows .tl .sp{display:grid;grid-template-columns:150px minmax(0,1fr) 62px;gap:8px;align-items:center;font-size:12.5px}
+.trace .lane,.mrows .lane{height:10px;background:var(--sunk);border-radius:5px;position:relative}
+.trace .lane i,.mrows .lane i{position:absolute;top:0;height:10px;border-radius:5px;background:var(--fg);min-width:3px}
+.trace .lane i.m,.mrows .lane i.m{background:var(--ac)}
+.trace .lane i.o,.mrows .lane i.o{background:repeating-linear-gradient(45deg,var(--fg) 0 3px,transparent 3px 6px);outline:1px solid var(--fg)}
+.trace .path,.mrows .path{font-size:13px;color:var(--fg2);margin-top:8px}
+.trace .path b,.mrows .path b{color:var(--fg)}
+.mrows .mono,.trace .mono{font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.trace .tl .mono{white-space:nowrap;font-size:11.5px}
+@media (max-width:900px){
+  .mon .six{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .mon button.num{padding:13px 14px}.mon .num .v{font-size:26px}
+  .mon .graphs{grid-template-columns:minmax(0,1fr)}
+  .mon .say{font-size:17px}
+  .mon .filter label{flex:1 1 44%}
+  .mon .filter select,.mon .filter input{width:100%}
+  .mon svg.g text,.mon .card:not(.wide) svg.g text{font-size:21px}
+  .trace .tl .sp,.mrows .tl .sp{grid-template-columns:104px minmax(0,1fr) 62px}
+}
+@media (min-width:621px){dialog.mrows .stack td:last-child:not([colspan]){white-space:nowrap}}
+@media print{
+  body{background:#fff}
+  .app{margin:0;display:block;border-radius:0;background:#fff}
+  .side,.bar,.mon .btns,.mon .filter,.mon .tabs,.mon summary,dialog,.mon .foot .btn,.mon .drift button{display:none!important}
+  .mon details::details-content{content-visibility:visible;display:block}
+  .mon .card,.mon button.num{box-shadow:none;border:1px solid #bbb;break-inside:avoid}
+  .mon .printonly{display:block}
+  .mon .graphs{grid-template-columns:minmax(0,1fr)}
 }

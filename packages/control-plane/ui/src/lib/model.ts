@@ -1,8 +1,8 @@
-// Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and the weekly spend table. No fetches, no React.
+// Pure view logic for the work views: which bucket a run is in, its chip, its stage bar and its words. No fetches, no React.
 import { effectiveVerdict, type ChangeDetail, type ChangeFact, type RunRow, type RunStatement, type WhoAmI, type WorkCaps, type WorkItem, type WorkPr } from "../api";
 
 export type ListView = "needs" | "running" | "delivered" | "history" | "all";
-export type View = ListView | "causes" | "spend" | "setup" | "org";
+export type View = ListView | "setup" | "org";
 export const VIEWS: Record<ListView, [string, string]> = {
   needs: ["Needs you", "Decisions waiting on you"],
   running: ["Running", "Work in progress"],
@@ -12,7 +12,7 @@ export const VIEWS: Record<ListView, [string, string]> = {
 };
 /** The browser tab's title: how many pieces of work wait on a person, then the page, so a tab in the background says when it is needed. */
 export const tabTitle = (needs: number | null | undefined, page: string): string => `${needs ? `(${needs}) ` : ""}${page} - Loki Hub`;
-export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", history: "History", all: "All work", causes: "Why runs fail", spend: "Spend", setup: "Settings", org: "Organisation" };
+export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", history: "History", all: "All work", setup: "Settings", org: "Organisation" };
 
 export const STAGES = ["Preflight", "Contract", "Build", "Verify", "Deliver"] as const;
 /** The one table that maps engine stage names onto the five shown stages. A name not listed folds into the stage before it. */
@@ -122,18 +122,6 @@ export function spentPhrase(r: CostFacts): string {
   return use ? `${use}, no dollar price` : r.status === "running" && r.total_sessions === 0 ? "nothing measured yet" : "no dollar price";
 }
 
-/** A cause group's cost in words: the sum with how many runs had a measured price, or "not measured". Never $0 for an unpriced group. */
-export function causeCost(g: { count: number; cost: { usd: number | null; priced: number } }): string {
-  if (g.cost.usd === null) return "not measured";
-  const left = g.count - g.cost.priced;
-  return `$${g.cost.usd.toFixed(2)} over ${g.cost.priced} priced run${g.cost.priced === 1 ? "" : "s"}${left > 0 ? ` (${left} not measured)` : ""}`;
-}
-/** A cause whose subjects are check names (blame rules B07, B08, B11; loki-ts metrics/improve_causes.ts CHECK_RULES): those show by default. Any other
- *  subject is a stop code or a stage name, and shows only under Details. */
-export const checkCause = (g: { rules: string[] }): boolean => g.rules.length > 0 && g.rules.every((r) => r === "B07" || r === "B08" || r === "B11");
-/** How often, in words: "3 runs on 2 tasks". */
-export const causeHowOften = (g: { count: number; tasks: number }): string => `${g.count} run${g.count === 1 ? "" : "s"} on ${g.tasks} task${g.tasks === 1 ? "" : "s"}`;
-
 export const ago = (iso: string | null | undefined, now = Date.now()): string => {
   if (!iso) return "";
   const s = Math.max(0, (now - Date.parse(iso)) / 1000);
@@ -153,59 +141,8 @@ export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref" | "folder">
 export const plainScope = (msg: string): string =>
   /lacks the \S+ scope|scope_|machine scope/i.test(msg) ? "This sign-in may not do that here. Ask the owner of this Hub to give you access." : msg;
 
-export interface Week { label: string; start: number; runs: number; verified: number; partial: number; failed: number; usd: number; unpriced: number }
-/** Runs grouped by local calendar week (Monday start), newest first. usd sums fully priced runs only; unpriced runs are counted apart, never as $0. */
-export function weekly(rows: RunRow[], now = Date.now()): Week[] {
-  const start = (t: number): number => { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); };
-  const cur = start(now), by = new Map<number, Week>();
-  for (const r of rows) {
-    const t = r.started_at ? Date.parse(r.started_at) : NaN;
-    if (!Number.isFinite(t)) continue;
-    const s = start(t);
-    let w = by.get(s);
-    if (!w) {
-      const n = Math.round((cur - s) / (7 * 86400000));
-      w = { label: n <= 0 ? "This week" : n === 1 ? "Last week" : `${n} weeks ago`, start: s, runs: 0, verified: 0, partial: 0, failed: 0, usd: 0, unpriced: 0 };
-      by.set(s, w);
-    }
-    w.runs++;
-    if (!isRunning(r)) {
-      const v = up(r);
-      if (v === "VERIFIED") w.verified++; else if (v.startsWith("NOT_PROVEN")) w.partial++; else if (/^(FAILED|TAMPERED)/.test(v)) w.failed++;
-    }
-    if (typeof r.cost_usd === "number") w.usd += r.cost_usd; else w.unpriced++;
-  }
-  return [...by.values()].sort((a, b) => b.start - a.start);
-}
-
-/** What is known of a run's pull request. "none": the run has no PR link (not counted in any rate). "checking": GitHub is being asked. "unknown": the lookup gave no answer (never read as not merged). */
 /** A row's words for its pull request, from what the server last read on GitHub; "" when the work has none. */
 export const prWords = (pr: WorkPr | null | undefined): string => (!pr ? "" : pr.state === "merged" ? "PR merged" : pr.state === "closed" ? "PR closed" : pr.state === "open" ? (pr.draft ? "draft PR open" : "PR open") : "PR not read yet");
-export type PrKind = "merged" | "open" | "closed" | "none" | "checking" | "unknown";
-export interface PrView { states: Record<string, { state: "merged" | "open" | "closed" }>; checking: boolean }
-export function prKind(r: Pick<RunRow, "pr_url">, pr: PrView | null): PrKind {
-  if (!r.pr_url) return "none";
-  const s = pr?.states[r.pr_url];
-  if (s) return s.state;
-  return pr === null || pr.checking ? "checking" : "unknown";
-}
-export interface MergeWeek { merged: number; open: number; closed: number; none: number; unknown: number; checking: number; rate: number | null }
-/** Per week (keyed by the week start `weekly` uses) the finished runs by pull request state. Running runs are not delivered yet and are left out.
- *  rate = merged / (merged + open + closed): runs with no PR, unknown or still checking are not in it, and it is null when no PR state is known. */
-export function mergeWeekly(rows: RunRow[], pr: PrView | null): Map<number, MergeWeek> {
-  const by = new Map<number, MergeWeek>();
-  for (const r of rows) {
-    const t = r.started_at ? Date.parse(r.started_at) : NaN;
-    if (!Number.isFinite(t) || isRunning(r)) continue;
-    const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-    const w = by.get(d.getTime()) ?? { merged: 0, open: 0, closed: 0, none: 0, unknown: 0, checking: 0, rate: null };
-    w[prKind(r, pr)]++;
-    by.set(d.getTime(), w);
-  }
-  for (const w of by.values()) { const n = w.merged + w.open + w.closed; w.rate = n > 0 ? w.merged / n : null; }
-  return by;
-}
-
 /** #743: the sentences about the service behind this Hub, in one place so they are tested without a browser. Words between backticks are a command
  *  (Shell.tsx Say draws them as one). */
 export type ServicePhase = "idle" | "restarting" | "back" | "timeout" | "unsupervised" | "stopping" | "stopped" | "error";

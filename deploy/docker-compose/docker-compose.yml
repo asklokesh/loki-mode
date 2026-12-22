@@ -34,7 +34,7 @@ services:
       - LOKI_CONTROL_TOKEN=${LOKI_CONTROL_TOKEN:?set LOKI_CONTROL_TOKEN in .env}
       - LOKI_CONTROL_DB=/workspace/.loki/control/control.db
       # Enterprise features (all opt-in via .env)
-      - LOKI_OTEL_ENDPOINT=${LOKI_OTEL_ENDPOINT:-}
+      - LOKI_TRACE_ENDPOINT=${LOKI_TRACE_ENDPOINT:-${LOKI_OTEL_ENDPOINT:-}}
       - LOKI_ENTERPRISE_AUTH=${LOKI_ENTERPRISE_AUTH:-false}
       # Slack integration (read by `loki slack serve` and the `loki trigger` server)
       - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}

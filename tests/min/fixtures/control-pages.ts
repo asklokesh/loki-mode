@@ -21,6 +21,7 @@
 //   Hub fix release (written with them): F1 work.ts listWork counts a goal or a piece once and drops `distrusted` from the waitingOf call (hub fix needs). F2 answers.ts
 //   answerStands: the ten minutes dropped (hub fix needs). F3 work.ts appOf: the folder sent to everybody (hub fix needs). F4 issues.ts: ISSUE_ONLY or PULL_URL falls through to the
 //   idea (hub fix start). F5 WorkDetail.tsx: the delivery card drawn for an app (hub fix pages).
+//   F1b montrics_facts.ts: the waiting of a piece made without standReader, or `goes_on` or `app` not set (hub fix needs).
 //   F6 work.ts waitingOf: the sign-in line after the one of Loki's turn (hub fix needs). F7 FourLines.tsx: left_raw always drawn (hub fix pages).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -671,7 +672,7 @@ await leg("814 server: a long text of several lines with quotes, a colon, an ell
 });
 
 // ---- the Hub fix release: one number of what waits, the start line, the pages that tell the truth ----
-await leg("hub fix needs: items over all pages, the total and counts.needs are one number at the start, after a mark, an answer and a seen", async () => {
+await leg("hub fix needs: items over all pages, the total, counts.needs and Waiting on people of Montrics are one number at the start, after a mark, an answer and a seen", async () => {
   process.env.LOKI_APPS_DIR = join(T, "apps");
   const app = join(T, "apps", "todo-app");
   mkdirSync(app, { recursive: true });
@@ -685,9 +686,12 @@ await leg("hub fix needs: items over all pages, the total and counts.needs are o
       cur = r.next_cursor;
     } while (cur);
     const counted = (await h.ask("GET", "/v1/work")).json.counts.needs;
-    eq([n, total], [counted, counted], "cards, total, counts.needs");
+    const montrics = (await h.ask("GET", "/v1/montrics")).json, waits = montrics.six.find((f: any) => f.id === "waiting");
+    eq([n, total, waits.n, montrics.waits.reduce((k: number, w: any) => k + w.n, 0)], [counted, counted, counted, counted], "cards, total, counts.needs, Montrics and its reasons");
     return counted;
   };
+  const { forgetFacts } = await import(join(CP, "server/montrics_facts.ts"));
+  const listed = async (m: string): Promise<string[]> => (await h.ask("GET", `/v1/montrics/rows?measure=${m}`)).json.rows.map((r: any) => r.run_id).sort();
   const begun = { type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } };
   await h.ship("src-n", "e10-ask", [begun, { type: "stage.completed", stage: "implement", data: { exit: "spec_conflict", spec_conflict_reason: "Two formats are named.", spec_conflict_question: { summary: "Which way?", choices: ["CSV", "JSON"], decidable: true } } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", cost_usd: 1 } }]);
   await h.ship("src-n", "e10-edited", [begun, { type: "run.completed", data: { verdict: "VERIFIED", cost_usd: 1 } }]);
@@ -703,12 +707,21 @@ await leg("hub fix needs: items over all pages, the total and counts.needs are o
   eq(await one(), before - 1, "after the mark");
   eq((await h.ask("POST", "/v1/runs/src-n/e10-ask/answer", { answer: "CSV" })).status, 200, "the answer");
   eq(await one(), before - 2, "after the answer");
+  eq((await listed("not_delivered")).includes("e10-ask"), false, "a question that has its answer is not work that was not delivered");
   // nothing went on with the answer for more than ten minutes: the question is back in front of the people
   h.db.$client.query("update run_answers set created_at = '2026-12-20T10:00:00.000Z'").run();
+  forgetFacts(h.db);
   eq(await one(), before - 1, "an answer that led nowhere");
   h.db.$client.query("update run_answers set created_at = ?").run(new Date().toISOString());
+  forgetFacts(h.db);
   eq((await h.ask("POST", appCard.actions[1].path, appCard.actions[1].body)).status, 200, "seen");
   eq(await one(), before - 3, "after seen");
+  for (const verdict of ["VERIFIED", "TESTED"]) {
+    h.db.$client.query("update runs set verdict = ? where run_id = 'e10-app'").run(verdict);
+    forgetFacts(h.db);
+    eq([(await listed("finished_no_pr")).includes("e10-app"), (await listed("not_delivered")).includes("e10-app")], [true, false], `a ${verdict} new app somebody looked at is finished, never not delivered`);
+  }
+  h.db.$client.query("update runs set verdict = 'VERIFIED' where run_id = 'e10-app'").run();
   // a refused sign-in is a person's turn, and says which; a record that was edited still comes first
   const { waitingOf } = await import(join(CP, "server/routes/work.ts"));
   const refused = { verdict: "FAILED", pr: null, hasPr: false, outcome: { command: "claude auth login", ended: "finished", next: "Sign in", label: "FAILED" } };

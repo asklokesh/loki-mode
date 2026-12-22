@@ -7,7 +7,7 @@ import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
 import { realpathSync } from "node:fs";
 import { basename, sep } from "node:path";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
-import { events, localRepos, prState, runs, runTrust, workAcks } from "../../db/schema.ts";
+import { events, localRepos, prOutcomes, prState, runs, runTrust, workAcks } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
@@ -23,9 +23,10 @@ import { runFolderOf } from "../repos.ts";
 import { DISPLAY_TYPES, displayFacts, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
+import { queueEnds, type QueueEnd } from "./queue.ts";
 import { unnamedFolders } from "./workspace.ts";
 import { resultLines, whoOf, type ResultLines } from "../result_lines.ts";
-import { actionsOf, heldDeployNeeds, mayDistrust } from "./needs.ts";
+import { actionsOf, heldDeployNeeds, mayDistrust, noQueue } from "./needs.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 
 export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
@@ -98,7 +99,7 @@ function eventsOf(db: Db, rows: Row[], where: ReturnType<typeof and>): Map<strin
 }
 
 /** Who a piece of work waits on, and why in one sentence. Null: nobody. */
-export interface Waiting { on: "answer" | "review" | "decide" | "start_again" | "next_step" | "check" | "paused" | "look"; why: string }
+export interface Waiting { on: "answer" | "review" | "decide" | "start_again" | "next_step" | "check" | "paused" | "held" | "unknown" | "look"; why: string }
 /** A new app this Hub made: its folder's own name and the full path on the machine that runs the Hub (empty for anybody but the owner: no server path leaves the machine). */
 export interface AppRef { name: string; folder: string }
 /** Something stands out about a run: its record was edited after it was signed, the watch paused it, or Loki refused requests it made. */
@@ -171,6 +172,22 @@ export function goalWaits(g: GoalView): GoalWait[] {
   return out;
 }
 
+/** The run's own lines, with whose turn it is and what comes next as the queue has it: the run was written before the queue held the work or put it off. Pure. */
+export function afterQueue(lines: ResultLines | null, q: QueueEnd | null): ResultLines | null {
+  if (!lines || !q) return lines;
+  return { ...lines, who: q.ending === "not_now" ? "loki" : "you", next: q.why, command: null };
+}
+
+/** The same rule once the queue's own ending is known. ended: what waitingOf said of a run that ended, null for one that has not. An item held for a person, or one nobody
+ *  can tell about, waits on them unless its pull request is settled or the run itself asks something first; an item that is not now, or back in the queue, waits on nobody:
+ *  Loki goes on with it, so it is neither lost nor to be started again. */
+export function withQueue(ended: ReturnType<typeof waitingOf> | null, q: QueueEnd | null, prState?: string | null): { bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; later: QueueEnd | null } {
+  const plain = { bucket: ended?.bucket ?? ("running" as const), waiting: ended?.waiting ?? null, later: null }, on = ended?.waiting?.on;
+  if (!q || prState === "merged" || prState === "closed" || on === "check" || on === "answer" || on === "paused") return plain;
+  if (q.ending !== "not_now") return { bucket: "needs", waiting: { on: q.ending, why: q.why }, later: null };
+  return on === "review" || ended?.bucket === "delivered" ? plain : { bucket: "running", waiting: null, later: q };
+}
+
 /** A run the watch paused (event watch.paused) that nobody has resumed or finished since, newest first, at most 100: the one reading of it, for the list and for Needs you.
  *  A pause holds a live run at its next stage, and going on writes no run.resumed: the next stage that starts is what says it went on. Only the newest pause of a run
  *  counts, and only while the run is alive: one whose process is gone cannot go on (reconcile.ts ends it). A person of one organisation sees the runs of theirs. */
@@ -190,7 +207,7 @@ export function pausedRuns(db: Db, actor: ReturnType<typeof currentActor>): Paus
   }
   return out;
 }
-const pausedSay = (why: string | null): string => { const t = (why ?? "The watch saw something that stands out and paused the run").trim().replace(/[.\s]+$/, ""); return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[?!]$/.test(t) ? "" : "."}`; };
+export const pausedSay = (why: string | null): string => { const t = (why ?? "The watch saw something that stands out and paused the run").trim().replace(/[.\s]+$/, ""); return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[?!]$/.test(t) ? "" : "."}`; };
 /** Runs whose sessions had requests refused in the last 30 days (event network.summary), with how many and which places: newest first, at most 500 runs, 20 places each. */
 export function refusedRuns(db: Db): Map<string, { n: number; places: string[] }> {
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
@@ -213,7 +230,7 @@ export function refusedRuns(db: Db): Map<string, { n: number; places: string[] }
 
 const issueKeyOf = (r: Row): string | null => (r.issueRef ? (canonicalIssueRef(r.issueRef, r.originRepo) ?? r.issueRef.toLowerCase()) : null);
 /** One piece of work: every attempt at one issue (any spelling of its reference), else every run of one change id (a brief's retry joins the run it retries), else the run alone. */
-const groupOf = (r: Row): string => { const i = issueKeyOf(r); return i ? `issue:${i}` : r.changeId && r.changeId !== r.runId ? `change:${r.changeId}` : `run:${keyOf(r)}`; };
+export const groupOf = (r: Row): string => { const i = issueKeyOf(r); return i ? `issue:${i}` : r.changeId && r.changeId !== r.runId ? `change:${r.changeId}` : `run:${keyOf(r)}`; };
 const asCursor = (r: Row): string => Buffer.from(JSON.stringify([r.startedAt ?? "", r.sourceId, r.runId])).toString("base64url");
 /** True when run a is after the cursor in the list's order (newest start first, then source and run id). */
 function afterCursor(r: Row, cursor: string): boolean {
@@ -230,6 +247,47 @@ function inRepo(db: Db, repo: string) {
   if (r.includes("/")) return sql`(lower(${runs.originRepo}) = ${r} or ${named})`;
   const folders = Object.entries(unnamedFolders(db)).filter(([, n]) => n.toLowerCase() === r).map(([s]) => s);
   return sql`(lower(${runs.originRepo}) = ${r} or substr(lower(${runs.originRepo}), length(${runs.originRepo}) - ${r.length}) = ${`/${r}`} or ${folders.length ? sql`(${runs.originRepo} is null and ${inArray(runs.sourceId, folders)})` : sql`1 = 0`})`;
+}
+
+export interface PrRead { state: string; draft: boolean | null; merged_at: string | null; checked_at: string }
+/** What the Hub knows of these pull requests: what it read last (pr_state), else what the accuracy ledger kept (pr_outcomes). One reading for the list and for Montrics,
+ *  so a pull request is not merged in one and unread in the other. */
+export function prReads(db: Db, urls: readonly string[]): Map<string, PrRead> {
+  const out = new Map<string, PrRead>();
+  for (const part of chunk([...urls])) {
+    for (const x of db.select().from(prState).where(inArray(prState.prUrl, part)).all()) out.set(x.prUrl, { state: x.state, draft: x.draft === null ? null : x.draft === 1, merged_at: x.mergedAt, checked_at: x.checkedAt });
+    for (const x of db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, part)).all()) {
+      const have = out.get(x.prUrl);
+      if (have) have.merged_at ??= x.mergedAt;
+      else if (x.state) out.set(x.prUrl, { state: x.state, draft: null, merged_at: x.mergedAt, checked_at: x.checkedAt });
+    }
+  }
+  return out;
+}
+/** Where a piece of work stands: its list, what it waits for, and what was read to say so. later: its queue item, when Loki comes back to it by itself. */
+export interface Stand { bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; later: QueueEnd | null; queue: QueueEnd | null; ack: { by: string; at: string } | null; app: AppRef | null; distrusted: boolean; answered: boolean }
+/** The folder this Hub made for a new app (spawn.ts appsDir), read once: its own name and path when p is one. */
+export function appFolders(): (p: string | undefined, originRepo: string | null) => AppRef | null {
+  const root = ((): string => { try { return realpathSync(appsDir()); } catch { return appsDir(); } })();
+  return (p, originRepo) => (p && !originRepo && p.startsWith(`${root}${sep}`) ? { name: basename(p), folder: p } : null);
+}
+/** The one decision of what a piece of work waits for, with everything it depends on read once: waitingOf over its newest attempt, then the queue's ending, then a person's
+ *  mark. The list, the badge, the cards of Needs you (listWork) and Montrics (montrics_facts.ts) all ask this, so what waits is one number. */
+export function standReader(db: Db, now = Date.now()): (a: { id: string; latest: Row; verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: Record<string, unknown> | null; paused?: string | null }) => Stand {
+  const queueEnd = queueEnds(db.$client), acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
+  const marked = new Set(db.select({ s: runTrust.sourceId, r: runTrust.runId }).from(runTrust).where(eq(runTrust.state, "not_trusted")).all().map((x) => `${x.s}/${x.r}`));
+  const homes = new Map(db.select({ s: localRepos.sourceId, p: localRepos.realpath }).from(localRepos).all().map((x) => [x.s, x.p])), appOf = appFolders();
+  const viewer = currentActor(), showsPath = !viewer || viewer.kind === "owner";
+  return (a) => {
+    const r = a.latest, made = appOf(homes.get(r.sourceId), r.originRepo), distrusted = marked.has(keyOf(r));
+    const read = { app: made && !showsPath ? { ...made, folder: "" } : made, distrusted };
+    if (!r.endedAt && a.paused) return { ...read, bucket: "needs", waiting: { on: "paused", why: a.paused }, later: null, queue: null, ack: null, answered: false };
+    const answered = !!r.endedAt && a.verdict.toUpperCase().startsWith("SPEC_CONFLICT") && answerStands(db, r.sourceId, r.runId, now);
+    const queue = queueEnd(r), w = withQueue(r.endedAt ? waitingOf({ verdict: a.verdict, pr: a.pr, hasPr: a.hasPr, outcome: a.outcome, app: !!made, distrusted, answered }) : null, queue, a.pr);
+    const ack = w.waiting ? acks.get(a.id) : undefined;
+    if (ack && ack.runId === r.runId) return { ...read, bucket: "history", waiting: null, later: w.later, queue, ack: { by: ack.actor, at: ack.at }, answered };
+    return { ...read, ...w, queue, ack: null, answered };
+  };
 }
 
 export function listWork(db: Db, q: WorkQuery) {
@@ -259,41 +317,24 @@ export function listWork(db: Db, q: WorkQuery) {
 
   // The pull request of a piece of work is the newest attempt's that has one: a later attempt that opened none does not take it away.
   const prOf = (list: Row[]): Row | undefined => list.find((r) => !!r.prUrl);
-  const prs = new Map<string, { state: string; draft: boolean | null; checked_at: string }>();
-  for (const urls of chunk([...new Set([...groups.values()].map((l) => prOf(l)?.prUrl).filter((u): u is string => !!u))])) for (const x of db.select().from(prState).where(inArray(prState.prUrl, urls)).all()) prs.set(x.prUrl, { state: x.state, draft: x.draft === null ? null : x.draft === 1, checked_at: x.checkedAt });
-  const acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
+  const prs = prReads(db, [...new Set([...groups.values()].map((l) => prOf(l)?.prUrl).filter((u): u is string => !!u))]);
   // The outcome event of every finished newest attempt, in one chunked query: it says whether a person stopped the run and what its next step is.
   const finished = latests.filter((r) => r.endedAt);
   const outcomes = finished.length ? eventsOf(db, finished, eq(events.type, "outcome")) : new Map<string, EventEnvelope[]>();
   const outcomeOf = (r: Row): Record<string, unknown> | null => (outcomes.get(keyOf(r))?.findLast((e) => e.type === "outcome")?.data as Record<string, unknown> | undefined) ?? null;
   const pausedBy = new Map(pausedRuns(db, currentActor()).map((p) => [`${p.source_id}/${p.run_id}`, pausedSay(p.why)]));
-  const refusedBy = refusedRuns(db);
-  // what a person marked as not trusted, and the folders this Hub made for new apps: one read each, for every piece of work
-  const distrusted = new Set((db.select({ s: runTrust.sourceId, r: runTrust.runId }).from(runTrust).where(eq(runTrust.state, "not_trusted")).all()).map((x) => `${x.s}/${x.r}`));
-  const appRoot = ((): string => { try { return realpathSync(appsDir()); } catch { return appsDir(); } })();
-  const homes = new Map(db.select({ s: localRepos.sourceId, p: localRepos.realpath }).from(localRepos).all().map((x) => [x.s, x.p]));
-  const viewer = currentActor(), showsPath = !viewer || viewer.kind === "owner";
-  const appOf = (r: Row): AppRef | null => { const p = homes.get(r.sourceId); return p && !r.originRepo && p.startsWith(`${appRoot}${sep}`) ? { name: basename(p), folder: showsPath ? p : "" } : null; };
+  const refusedBy = refusedRuns(db), standOf = standReader(db);
 
-  interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; odd: Odd | null; hidden: boolean; app: AppRef | null; trust: "not_trusted" | null }
+  interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; odd: Odd | null; hidden: boolean; app: AppRef | null; trust: "not_trusted" | null; /** how the queue stands on its newest attempt, when its item went back there */ queue: QueueEnd | null }
   const items: Item[] = [];
   for (const [id, list] of groups) {
     const latest = list[0]!, prUrl = prOf(list)?.prUrl, pr = prUrl ? prs.get(prUrl) : undefined;
-    let bucket: Item["bucket"], waiting: Waiting | null = null, ack: Item["ack"] = null;
     const pausedSaid = latest.endedAt ? undefined : pausedBy.get(keyOf(latest));
-    if (!latest.endedAt && !pausedSaid) bucket = "running";
-    else if (pausedSaid) { bucket = "needs"; waiting = { on: "paused", why: pausedSaid }; }
-    else {
-      const verdict = verdictOf(latest);
-      const w = waitingOf({ verdict, pr: pr?.state, hasPr: !!prUrl, outcome: outcomeOf(latest), app: !!appOf(latest), distrusted: distrusted.has(keyOf(latest)), answered: verdict.toUpperCase().startsWith("SPEC_CONFLICT") && answerStands(db, latest.sourceId, latest.runId) });
-      bucket = w.bucket; waiting = w.waiting;
-      const a = acks.get(id);
-      if (waiting && a && a.runId === latest.runId) { bucket = "history"; waiting = null; ack = { by: a.actor, at: a.at }; }
-    }
-    const refused = refusedBy.get(keyOf(latest)), distrust = distrusted.has(keyOf(latest));
+    const stand = standOf({ id, latest, verdict: verdictOf(latest), pr: pr?.state, hasPr: !!prUrl, outcome: outcomeOf(latest), paused: pausedSaid }), { bucket, waiting, ack } = stand;
+    const refused = refusedBy.get(keyOf(latest)), distrust = stand.distrusted;
     const record = verdictOf(latest).toUpperCase().startsWith("UNVERIFIED") ? "unsigned" : "edited";
     const odd: Odd | null = distrust ? null : waiting?.on === "check" || (latest.endedAt && INTEGRITY_VERDICT.test(verdictOf(latest))) ? { kind: "edited", say: recordSay(verdictOf(latest)), record } : pausedSaid ? { kind: "paused", say: pausedSaid, ...(refused ? { places: refused.places } : {}) } : refused ? { kind: "refused", say: refusedSay(refused.n), places: refused.places } : null;
-    items.push({ id, list, latest, bucket, waiting, ack, odd, app: appOf(latest), trust: distrust ? "not_trusted" : null, hidden: list.length === 1 && hiddenRun(latest, titles.get(keyOf(latest)) ?? null, sealed.has(keyOf(latest))) });
+    items.push({ id, list, latest, bucket, waiting, ack, odd, app: stand.app, trust: distrust ? "not_trusted" : null, hidden: list.length === 1 && hiddenRun(latest, titles.get(keyOf(latest)) ?? null, sealed.has(keyOf(latest))), queue: stand.queue });
   }
   const hiddenItems = items.filter((w) => w.hidden), shown = q.include_hidden ? items : items.filter((w) => !w.hidden);
   // A goal and its parts are one thing on every list and in every count: the goal's row stands for the part runs, whatever list they would be on.
@@ -357,10 +398,11 @@ export function listWork(db: Db, q: WorkQuery) {
     return { label: d.display_label || verdictOf(r), reason: d.display_reason, holds: d.holds };
   };
   const work = page.map((w) => {
+    const queue = w.queue && (w.waiting?.on === w.queue.ending || (w.queue.ending === "not_now" && w.bucket === "running")) ? w.queue : null;
     const latest = w.latest, lp = parseRun(latest), l = label(latest), costs = w.list.map((r) => r.costUsd), prRun = prOf(w.list), pr = prRun?.prUrl ? prs.get(prRun.prUrl) : undefined;
     return {
       id: w.id, change_id: changeOf(latest), issue_ref: latest.issueRef, title: titleFor(w), origin_repo: w.list.map((r) => r.originRepo).find((o) => !!o) ?? null,
-      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines: latest.endedAt ? resultLines(db, latest.sourceId, latest.runId, prRun ? pr?.state ?? null : null) : null, attempts: w.list.length,
+      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines: latest.endedAt ? afterQueue(resultLines(db, latest.sourceId, latest.runId, prRun ? pr?.state ?? null : null), queue) : null, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
       pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {
@@ -532,7 +574,7 @@ export function mount(ctx: RouteCtx): void {
     const mine = w && w.latest.run_id === run && w.latest.source_id === source ? w : null;
     const lines = mine ? mine.lines : resultLines(db, source, run);
     const odd = mine?.odd ?? null;
-    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? lines : null, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust() }) });
+    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? lines : null, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), queue: mine?.queue ?? null, noQueue: noQueue(ctx) }) });
   });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the
   // bearer token is the gate or the peer is loopback (probeAllowed, as the spawning reads); a scoped token gets the items with diff null.

@@ -86,6 +86,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runStats(rest);
     }
 
+    case "metrics": {
+      const { runMetrics } = await import("./commands/metrics.ts");
+      return runMetrics(rest);
+    }
+
     case "doctor": {
       const { runDoctor } = await import("./commands/doctor.ts");
       const first = await import("./util/first_label.ts");

@@ -31,5 +31,5 @@ data:
   DISABLE_AUTOUPDATER: "1"
   {{- end }}
   {{- if .Values.config.otelEndpoint }}
-  LOKI_OTEL_ENDPOINT: {{ .Values.config.otelEndpoint | quote }}
+  LOKI_TRACE_ENDPOINT: {{ .Values.config.otelEndpoint | quote }}
   {{- end }}
