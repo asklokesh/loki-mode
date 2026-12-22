@@ -20,7 +20,7 @@ export const menuOf = (r: Route): MenuId => {
   if (r.run || r.work || r.goal) return "work";
   switch (r.hub) {
     case "needs": return "needs";
-    case "repos": case "repo": case "checks": case "knowledge": case "moves": return "repos";
+    case "repos": case "holes": case "repo": case "checks": case "knowledge": case "moves": return "repos";
     case "deploys": return "deploys";
     case "montrics": return "montrics";
     case "settings": case "runners": return "settings";

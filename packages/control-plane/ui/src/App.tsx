@@ -20,6 +20,7 @@ import { NeedsYou } from "./components/NeedsYou";
 import { Knowledge } from "./components/Knowledge";
 import { Deploys } from "./components/Deploys";
 import { Moves } from "./components/Moves";
+import { Holes } from "./components/Holes";
 import { GetStarted } from "./components/GetStarted";
 import { StartedLine } from "./components/Started";
 import { getHealth, getService, getWorkCaps, signOut } from "./api";
@@ -146,6 +147,7 @@ export function App() {
   else if (hub === "needs") main = <div className="body"><NeedsYou tick={tick} top={<StartedLine />} /></div>;
   else if (hub === "knowledge") main = <div className="body"><Knowledge /></div>;
   else if (hub === "deploys") main = <div className="body"><Deploys /></div>;
+  else if (hub === "holes") main = <div className="body"><section className="page"><div className="dwrap"><Holes /></div></section></div>;
   else if (hub === "moves") main = <div className="body"><Moves /></div>;
   else if (hub === "checks") main = <div className="body"><Checks tick={d.tick} /></div>;
   else if (hub === "montrics") main = <div className="body"><Montrics who={tenancy.who} /></div>;

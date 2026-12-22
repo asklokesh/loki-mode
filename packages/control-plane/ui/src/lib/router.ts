@@ -6,9 +6,9 @@
 import { useEffect, useState } from "react";
 import { isOrgTab, isSection, type ListView, type OrgTab, type RunSection, type View } from "./model";
 
-export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves" | "repos" | "montrics" | "settings";
-export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves", repos: "Repositories", montrics: "Montrics", settings: "Settings" };
-const HUB_SET = new Set<string>(["checks", "knowledge", "moves", "deploys", "repos", "montrics", "results", "settings"]);
+export type HubPage = "repo" | "runners" | "checks" | "goals" | "needs" | "knowledge" | "deploys" | "moves" | "repos" | "montrics" | "settings" | "holes";
+export const HUB_TITLES: Record<HubPage, string> = { repo: "Repository", runners: "Runners", checks: "Pull request checks", goals: "Goal", needs: "Needs you", knowledge: "Knowledge", deploys: "Deploys", moves: "Moves", repos: "Repositories", montrics: "Montrics", settings: "Settings", holes: "Known holes" };
+const HUB_SET = new Set<string>(["checks", "knowledge", "moves", "deploys", "repos", "holes", "montrics", "results", "settings"]);
 const SHOWS = new Set<string>(["running", "delivered", "history", "all"]);
 /** The tabs of the Work page: the six states of a piece of work (needs is Waiting; delivered is Merged; history is Closed), then All and Recurring. */
 export const WORK_STATES = ["all", "queued", "running", "needs", "ready", "delivered", "history", "recurring"] as const;

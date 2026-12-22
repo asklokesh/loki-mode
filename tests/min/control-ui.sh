@@ -652,4 +652,14 @@ else
     bad "styles: tokens.css or parts.css is missing"
 fi
 
+# Known holes page: built from the shared parts only, no style of its own, buttons from the server.
+H="packages/control-plane/ui/src/components/Holes.tsx"
+if [ -f "$H" ]; then
+    out="$(grep -nE 'style=\{|className="(btn|card|tw|note)|<table|#[0-9a-fA-F]{3,6}\b' "$H" | head -3)"
+    [ -z "$out" ] && ok "holes: Holes.tsx uses only the shared parts and writes no style" || bad "holes: Holes.tsx holds its own style or markup: $out"
+    grep -q '/v1/holes/fix' "$H" && grep -q '/decide' "$H" && grep -q 'r.actions' "$H" && ok "holes: Fix and decisions go through the Hub routes, row buttons come from the server" || bad "holes: Holes.tsx misses a Hub route or the server's actions"
+else
+    bad "holes: components/Holes.tsx is missing"
+fi
+
 finish

@@ -1,0 +1,156 @@
+// Known holes: the dependency holes of every repository a person may see, one row each with its state, and the fixes Loki proposes.
+// Holes {repo?}   self-reading: GET /v1/holes (rows, counts, per repository reads), GET /v1/holes/groups, GET /v1/holes/rule. Pass repo for one repository's tab.
+// Buttons come only from the server: a row's `actions`, a group's `can_fix`. Scan and Fix post to /v1/holes/scan and /v1/holes/fix; a decision posts to /v1/holes/<key>/decide.
+// Built from the shared parts only (Status, Table, Controls); no style of its own.
+import { useCallback, useEffect, useState } from "react";
+import { get, sendJson } from "../api";
+import { Button, Dialog, PageHead, Segmented, Select, Switch, TextField } from "./Controls";
+import { Icon, type IconId, type Tone } from "./Icon";
+import { DataTable, type Column } from "./Table";
+import { Count, Empty, ErrorNote, FactList, Loading, Note, Tag, Time } from "./Status";
+
+type Sev = "critical" | "high" | "moderate" | "low" | "unknown";
+export interface HoleAction { kind: string; label: string }
+export interface HoleRow { key: string; repo: string; name: string; version?: string; file: string; ecosystem: string; ids: string[]; severity: Sev; state: string; say: string; reach?: string; due_at?: string | null; group?: string | null; actions?: HoleAction[] }
+export interface HoleCounts { open: number; past_fix_by: number; gone: number; came_back: number; waiting: number; not_judged: number }
+export interface RepoRead { repo: string; scanned_at: string | null; unread: string[]; withheld: number }
+export interface HolesAnswer { rows: HoleRow[]; counts: HoleCounts; repos: RepoRead[]; can_scan?: boolean }
+export interface HoleStep { name: string; from: string; to: string | null; clears: string[]; stays: string[]; comes: string[] }
+export interface HoleGroup { key: string; repo: string; kind: "safe" | "breaking" | "no fix"; steps: HoleStep[]; say?: string; can_fix?: boolean }
+export interface HoleRule { fix_by_days: Record<string, number>; open_at_once: number | null; use_list_date: boolean; rescan_hours: number | null; hold_new_at: Sev | null; private_prefixes: string[]; send_unknown: boolean }
+
+const SEV: Record<Sev, [string, IconId, Tone]> = { critical: ["Critical", "alert", "bad"], high: ["High", "alert", "bad"], moderate: ["Moderate", "half", "warn"], low: ["Low", "dash", "f3"], unknown: ["Not rated", "dash", "f3"] };
+const KIND: Record<HoleGroup["kind"], string> = { safe: "Safe step", breaking: "Breaking step", "no fix": "No fix yet" };
+const FILTERS = [["open", "Open"], ["fixing", "Being fixed"], ["gone", "Gone"], ["all", "All"]] as const;
+const FIXING = new Set(["fix running", "pull request open", "merged", "waits on a person"]);
+const GONE = new Set(["gone", "live"]);
+const s = (n: number): string => (n === 1 ? "" : "s");
+
+export const sevMark = (v: Sev) => { const [w, i, t] = SEV[v] ?? SEV.unknown; return <span className="lk-mark"><Icon id={i} tone={t} /><span>{w}</span></span>; };
+/** The filter's own rows: Open is what still needs doing, Being fixed is work in flight, Gone is fixed or live. Pure. */
+export function inFilter(r: Pick<HoleRow, "state">, f: string): boolean {
+  if (f === "all") return true;
+  if (f === "gone") return GONE.has(r.state);
+  if (f === "fixing") return FIXING.has(r.state);
+  return !GONE.has(r.state) && !FIXING.has(r.state) && r.state !== "declined" && r.state !== "does not apply";
+}
+/** The one plain first sentence, from the server's counts. Pure. */
+export function lede(c: HoleCounts): string {
+  if (!c.open && !c.waiting && !c.came_back) return c.gone ? `No open hole. ${c.gone} fixed.` : "No known hole in what was read.";
+  const parts = [`${c.open} open hole${s(c.open)}`];
+  if (c.past_fix_by) parts.push(`${c.past_fix_by} past the date to fix`);
+  if (c.came_back) parts.push(`${c.came_back} came back`);
+  if (c.waiting) parts.push(`${c.waiting} wait${c.waiting === 1 ? "s" : ""} on a person`);
+  return `${parts.join(", ")}.`;
+}
+
+function stepSay(g: HoleGroup): string {
+  const clears = new Set(g.steps.flatMap((x) => x.clears)).size, stays = new Set(g.steps.flatMap((x) => x.stays)).size, comes = new Set(g.steps.flatMap((x) => x.comes)).size;
+  return `Clears ${clears}, stays ${stays}, brings ${comes}.`;
+}
+
+function Decide({ row, kind, onClose, onDone }: { row: HoleRow; kind: HoleAction; onClose: () => void; onDone: () => void }) {
+  const [reason, setReason] = useState(""), [until, setUntil] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
+  const needsDate = kind.kind === "accept_until";
+  const go = (): void => {
+    setBusy(true); setErr(null);
+    sendJson("POST", `/v1/holes/${encodeURIComponent(row.key)}/decide`, { kind: kind.kind, reason, ...(needsDate ? { until } : {}) })
+      .then(() => { onDone(); onClose(); }).catch((e: unknown) => { setErr((e as Error).message); setBusy(false); });
+  };
+  return (
+    <Dialog title={kind.label} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} disabled={!reason.trim() || (needsDate && !until)} onClick={go}>{kind.label}</Button></>}>
+      <p>{row.name} in {row.repo}: {row.say}</p>
+      <TextField label="Why" value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" />
+      {needsDate ? <TextField label="Until" type="date" value={until} onChange={(e) => setUntil(e.target.value)} /> : null}
+      {err ? <Note tone="bad">{err}</Note> : null}
+    </Dialog>
+  );
+}
+
+/** The organisation's rule: when each kind must be fixed, how often to look again, and what a new hole does. Written by an admin only; the server refuses anyone else. */
+function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) => void }) {
+  const [v, setV] = useState(rule), [busy, setBusy] = useState(false), [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
+  const days = (k: string): string => (v.fix_by_days[k] === undefined ? "" : String(v.fix_by_days[k]));
+  const setDays = (k: string, t: string): void => { const o = { ...v.fix_by_days }; if (t === "" || !(Number(t) > 0)) delete o[k]; else o[k] = Math.floor(Number(t)); setV({ ...v, fix_by_days: o }); };
+  const save = (): void => {
+    setBusy(true); setSaid(null);
+    sendJson<HoleRule>("PUT", "/v1/holes/rule", v).then((r) => { setSaid({ t: "Saved.", bad: false }); onSaved({ ...v, ...r }); }).catch((e: unknown) => setSaid({ t: (e as Error).message, bad: true })).finally(() => setBusy(false));
+  };
+  return (
+    <section aria-label="The rule">
+      <h2>The rule</h2>
+      <p>Days to fix a hole once it is found, by how dangerous it is. Empty means no date.</p>
+      {(["exploited", "critical", "high", "moderate", "low"] as const).map((k) => <TextField key={k} width="s" label={k === "exploited" ? "Known to be used in attacks" : SEV[k][0]} inputMode="numeric" value={days(k)} onChange={(e) => setDays(k, e.target.value)} />)}
+      <Select label="A new hole at or above" value={v.hold_new_at ?? ""} placeholder="Never holds a label" onChange={(x) => setV({ ...v, hold_new_at: (x || null) as Sev | null })} options={[{ value: "", label: "Never holds a label" }, ...(["critical", "high", "moderate", "low"] as const).map((k) => ({ value: k, label: SEV[k][0] }))]} />
+      <Switch label="Count days from the date the advisory was listed" checked={v.use_list_date} onChange={(b) => setV({ ...v, use_list_date: b })} />
+      <Switch label="Ask the advisory source about packages it does not know by name" checked={v.send_unknown} onChange={(b) => setV({ ...v, send_unknown: b })} />
+      <TextField label="Private package prefixes, one per line or comma" help="Names that start with these are never sent out." value={v.private_prefixes.join(", ")} onChange={(e) => setV({ ...v, private_prefixes: e.target.value.split(/[\n,]/).map((t) => t.trim()).filter(Boolean) })} />
+      <div><Button kind="main" busy={busy} onClick={save}>Save the rule</Button></div>
+      {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
+    </section>
+  );
+}
+
+export function Holes({ repo }: { repo?: string }) {
+  const [a, setA] = useState<HolesAnswer | null>(null), [groups, setGroups] = useState<HoleGroup[]>([]), [rule, setRule] = useState<HoleRule | null>(null);
+  const [err, setErr] = useState<string | null>(null), [f, setF] = useState<string>("open"), [busy, setBusy] = useState<string | null>(null), [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
+  const [deciding, setDeciding] = useState<{ row: HoleRow; kind: HoleAction } | null>(null), [rulesOpen, setRulesOpen] = useState(false);
+  const q = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+  const load = useCallback(() => {
+    get<HolesAnswer>(`/v1/holes${q}`).then((x) => { setA(x); setErr(null); }).catch((e: unknown) => setErr((e as Error).message));
+    get<{ groups: HoleGroup[] }>(`/v1/holes/groups${q}`).then((x) => setGroups(x.groups ?? [])).catch(() => setGroups([]));
+    get<{ rule: HoleRule | null }>("/v1/holes/rule").then((x) => setRule(x.rule)).catch(() => setRule(null));
+  }, [q]);
+  useEffect(() => { load(); }, [load]);
+  const post = (what: string, path: string, body: unknown, done: (r: never) => string): void => {
+    setBusy(what); setSaid(null);
+    sendJson("POST", path, body).then((r) => { setSaid({ t: done(r as never), bad: false }); load(); }).catch((e: unknown) => setSaid({ t: (e as Error).message, bad: true })).finally(() => setBusy(null));
+  };
+  const scan = (): void => post("scan", "/v1/holes/scan", repo ? { repo } : { all: true }, () => "The scan is queued. The list updates when it is read.");
+  const fix = (keys: string[], what: string): void => post(what, "/v1/holes/fix", { groups: keys }, (r: { started?: unknown[]; refused?: { why: string }[] }) => `${r.started?.length ?? 0} fix${(r.started?.length ?? 0) === 1 ? "" : "es"} started${r.refused?.length ? `, ${r.refused.length} refused: ${r.refused[0]!.why}` : ""}.`);
+
+  if (err && !a) return <ErrorNote what="The known holes could not be read." action={<Button onClick={load}>Try again</Button>} details={err} />;
+  if (!a) return <Loading what="Reading the known holes" />;
+  const rows = a.rows.filter((r) => inFilter(r, f)), safe = groups.filter((g) => g.kind === "safe" && g.can_fix !== false);
+  const cols: Column<HoleRow>[] = [
+    { key: "sev", label: "How dangerous", w: 130, cell: (r) => sevMark(r.severity) },
+    { key: "pkg", label: "Package", cell: (r) => <><strong>{r.name}</strong>{r.version ? <span className="lk-f3"> {r.version}</span> : null}{repo ? null : <div className="lk-f3">{r.repo}</div>}</> },
+    { key: "ids", label: "Hole", from: 1280, cell: (r) => <span className="lk-f2">{r.ids.slice(0, 2).join(", ")}{r.ids.length > 2 ? ` and ${r.ids.length - 2} more` : ""}</span> },
+    { key: "state", label: "Where it stands", cell: (r) => <><Tag>{r.state}</Tag><div className="lk-f3">{r.say}{r.due_at ? <> Fix by <Time at={r.due_at} ago={false} />.</> : null}</div></> },
+    { key: "act", label: "Actions", cell: (r) => <>{(r.actions ?? []).map((x) => <Button key={x.kind} small onClick={() => setDeciding({ row: r, kind: x })}>{x.label}</Button>)}</> },
+  ];
+  const gcols: Column<HoleGroup>[] = [
+    { key: "what", label: "Step", cell: (g) => <><strong>{g.steps.slice(0, 2).map((x) => `${x.name} ${x.from} to ${x.to ?? "no fix"}`).join(", ")}{g.steps.length > 2 ? ` and ${g.steps.length - 2} more` : ""}</strong>{repo ? null : <div className="lk-f3">{g.repo}</div>}</> },
+    { key: "kind", label: "Kind", w: 130, cell: (g) => <Tag>{KIND[g.kind]}</Tag> },
+    { key: "eff", label: "What it does", cell: (g) => g.say ?? stepSay(g) },
+    { key: "go", label: "Fix", w: 90, cell: (g) => g.can_fix === false || g.kind === "no fix" ? null : <Button small kind="main" busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
+  ];
+  return (
+    <section aria-label="Known holes">
+      <PageHead title="Known holes" facts={lede(a.counts)} actions={<>
+        {a.can_scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
+        {repo ? null : <Button kind="main" disabled={!safe.length} reason="No safe step is waiting" busy={busy === "all"} onClick={() => fix(safe.map((g) => g.key), "all")}>Fix all safe ones</Button>}
+        <Button href={`/v1/holes/report${q}`} icon="get">Report</Button>
+      </>} />
+      {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
+      {a.repos.filter((r) => !r.scanned_at || r.unread.length || r.withheld).map((r) => (
+        <Note key={r.repo} tone="warn" icon="alert">
+          {r.repo}: {r.scanned_at ? <>not scanned since <Time at={r.scanned_at} /></> : "never scanned"}
+          {r.unread.length ? `. ${r.unread.length} file${s(r.unread.length)} not read (${r.unread.slice(0, 2).join(", ")})` : ""}
+          {r.withheld ? `. ${r.withheld} name${s(r.withheld)} not asked about` : ""}.
+        </Note>
+      ))}
+      <FactList items={[["Open", <Count key="o" n={a.counts.open} />], ["Past the date", <Count key="p" n={a.counts.past_fix_by} hot={a.counts.past_fix_by > 0} />], ["Fixed", <Count key="g" n={a.counts.gone} />], ["Came back", <Count key="c" n={a.counts.came_back} hot={a.counts.came_back > 0} />], ["Not judged", <Count key="n" n={a.counts.not_judged} />]]} />
+      <Segmented label="Show" value={f} options={FILTERS.map(([value, label]) => ({ value, label }))} onChange={setF} />
+      <DataTable<HoleRow> label="Known holes" columns={cols} rows={rows} rowId={(r) => r.key} flush
+        summary={(r) => ({ icon: SEV[r.severity]?.[1] ?? "dash", tone: SEV[r.severity]?.[2], title: `${r.name} ${r.version ?? ""}`.trim(), facts: `${r.state} · ${r.say}` })}
+        empty={<Empty icon="check" title={a.rows.length ? "Nothing here" : "No known hole"}>{a.rows.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
+      {groups.length ? <>
+        <h2>What Loki proposes</h2>
+        <DataTable<HoleGroup> label="Proposed fixes" columns={gcols} rows={groups} rowId={(g) => g.key} flush summary={(g) => ({ icon: "pr", title: g.steps[0] ? `${g.steps[0].name} ${g.steps[0].from} to ${g.steps[0].to ?? "no fix"}` : g.key, facts: `${KIND[g.kind]} · ${g.say ?? stepSay(g)}` })} />
+      </> : null}
+      {rule ? <><Button icon={rulesOpen ? "up" : "down"} onClick={() => setRulesOpen(!rulesOpen)}>The rule</Button>{rulesOpen ? <RuleForm rule={rule} onSaved={setRule} /> : null}</> : null}
+      {deciding ? <Decide row={deciding.row} kind={deciding.kind} onClose={() => setDeciding(null)} onDone={load} /> : null}
+    </section>
+  );
+}
