@@ -145,7 +145,7 @@ const memTimeline: ToolDef = {
     { name: "limit", type: "integer", default: 20, description: "Maximum timeline entries to return" },
     { name: "since_hours", type: "integer", default: 24, description: "Only show entries from the last N hours" },
   ],
-  untrusted: ["actions", "episodes", "decisions"],
+  untrusted: ["actions", "episodes", "decisions", "active_context"],
   readOnly: true,
   log: ["around_id", "limit", "since_hours"],
   run: (a) => {

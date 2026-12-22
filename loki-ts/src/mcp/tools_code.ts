@@ -3,10 +3,10 @@
 // Code search needs a running ChromaDB and the chromadb Python client, because the query text is embedded by that client; a small inline script does the
 // call (arguments go in as JSON on stdin, never into the script text).
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { run, type ShellResult } from "../util/shell.ts";
-import { LokiToolError, type ToolDef } from "./contract.ts";
+import { LokiToolError, validatePath, type ToolDef } from "./contract.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Rec = Record<string, any>;
@@ -197,13 +197,13 @@ const graphQuery: ToolDef = {
   untrusted: ["answer"],
   log: ["question", "budget"],
   run: async (a) => {
-    const path = String(a["path"] || ".");
+    const path = validatePath(String(a["path"] || "."), ["."]);
     const graph = join(path, "graphify-out", "graph.json");
     if (!existsSync(graph))
       return { ok: false, hint: `no knowledge graph found at ${graph}. Build one first: \`graphify ${path}\` (deterministic AST parse, no LLM, no network).` };
     if (!Bun.which("graphify"))
       return { ok: false, hint: "graphify is not installed on PATH" };
-    const p = await run(["graphify", "query", String(a["question"]), "--budget", String(a["budget"])], { cwd: resolve(path), timeoutMs: 120000 });
+    const p = await run(["graphify", "query", String(a["question"]), "--budget", String(a["budget"])], { cwd: path, timeoutMs: 120000 });
     if (p.timedOut)
       return { ok: false, error: "graphify query timed out after 120s" };
     const out = p.stdout.trim();

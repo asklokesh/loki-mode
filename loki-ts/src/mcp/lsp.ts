@@ -8,7 +8,7 @@ import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync,
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getVersion } from "../version.ts";
-import { type ToolDef } from "./contract.ts";
+import { safePathJoin, type ToolDef } from "./contract.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Rec = Record<string, any>;
@@ -269,7 +269,7 @@ export class LSPClient {
 
 // ---- The clients, and the pid file `loki doctor` reads ----
 const clients = new Map<string, LSPClient>();
-const pidsFile = (): string => join(process.cwd(), ".loki", "lsp", "pids.json");
+const pidsFile = (): string => safePathJoin(".loki", "lsp", "pids.json");
 
 function recordPid(language: string, pid: number): void {
   try {

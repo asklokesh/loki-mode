@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
-import { projectRoot } from "./contract.ts";
+import { safePathJoin } from "./contract.ts";
 
 let off = false;
 
@@ -18,16 +18,15 @@ interface Stats {
 
 const stats = new Map<string, Stats>();
 const sigId = (): string => `sig-${randomBytes(4).toString("hex").slice(0, 8)}`;
-const lokiDir = (): string => join(projectRoot(), ".loki");
 
 function writeSignal(sig: Record<string, unknown>): void {
-  const dir = join(lokiDir(), "learning", "signals");
+  const dir = safePathJoin(".loki", "learning", "signals");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `${String(sig["timestamp"]).replace(/:/g, "-")}_${String(sig["id"])}.json`), JSON.stringify(sig, null, 2));
 }
 
 function writeEvent(payload: Record<string, unknown>): void {
-  const dir = join(lokiDir(), "events", "pending");
+  const dir = safePathJoin(".loki", "events", "pending");
   mkdirSync(dir, { recursive: true });
   const id = randomUUID().slice(0, 8);
   const timestamp = new Date().toISOString();

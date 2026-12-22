@@ -112,6 +112,8 @@ await leg("a path outside the project is refused: a symlink hopping out of it, a
     const r = await call(c, "loki_task_queue_add", { title: "t", description: "d" });
     ok(r.isError && r.obj.code === "access_denied", `a symlinked .loki was followed: ${r.text}`);
     ok(!existsSync(join(out, "state")), "the tool wrote through the symlink");
+    await new Promise((r) => setTimeout(r, 200)); // the events of a call are written after its answer
+    ok(readdirSync(out).join() === "secret.md", `an event or a signal was written through the symlink: ${readdirSync(out)}`);
     const s = await call(c, "loki_start_project", { prd_path: "../../../etc/hosts" });
     ok(s.isError && s.obj.code === "access_denied", `a path outside the project was read: ${s.text}`);
     const v = await call(c, "loki_v10_status", { repo_path: "/" });
@@ -293,6 +295,12 @@ sleep 1
   try {
     ok((await v10Run("--evil", d)).error?.includes("invalid ref"), "a ref starting with - was accepted");
     ok((await v10Run("do it", "/")).error?.includes("Access denied"), "a repo outside the project was accepted");
+    for (const word of ["stop", "update", " rollback "])
+      ok((await v10Run(word, d)).error?.includes("one word is a loki command") && (await sealDiff(d, word)).error?.includes("invalid intent"), `the one word ${word} reached loki as a command`);
+    const linked = join(d, "linked"), away = proj();
+    mkdirSync(linked);
+    symlinkSync(away, join(linked, ".loki"));
+    ok((await v10Run("add a function", linked)).error?.includes("Access denied") && (await sealDiff(linked, "change it")).error?.includes("Access denied") && readdirSync(away).length === 0, "a run wrote its log or receipt through a linked .loki");
     const run = await v10Run("add a function", d);
     ok(run.run_id === "e10-new-1" && run.pid > 0 && existsSync(run.log_path), `run: ${JSON.stringify(run)}`);
     const st = v10Status("", d);
@@ -319,7 +327,7 @@ sleep 1
     writeFileSync(join(g, "a.txt"), "1\n");
     git(g, "add", "a.txt");
     git(g, "commit", "-qm", "init");
-    ok((await sealDiff(g, "x")).error?.includes("no changes to seal"), "a clean tree was sealed");
+    ok((await sealDiff(g, "change it")).error?.includes("no changes to seal"), "a clean tree was sealed");
     const d2 = d;
     d = g;
     void d2;
@@ -350,6 +358,10 @@ await leg("loki_verify_fast runs the fast_verify engine and returns its verdict 
   try {
     const r = await call(c, "loki_verify_fast", { path: d });
     ok(!r.isError && ["PASS", "FAIL", "INCONCLUSIVE"].includes(r.obj.verdict) && Array.isArray(r.obj.untrusted_content?.findings ?? r.obj.findings) && r.obj.files_scanned >= 1, `verify_fast: ${r.text.slice(0, 300)}`);
+    const file = join(W, "written-by-git");
+    const opt = await call(c, "loki_verify_fast", { path: d, diff_base: `--output=${file}` });
+    ok(opt.isError && opt.obj.code === "invalid_argument" && !existsSync(file) && !existsSync(`${file}...HEAD`), `diff_base was read as an option of git: ${opt.text.slice(0, 200)}`);
+    ok((await call(c, "loki_verify_fast", { path: "/" })).obj.code === "access_denied", "a folder outside the project was verified");
   }
   finally {
     await c.close();
@@ -488,10 +500,12 @@ await leg("graph query asks graphify from the repo root and says so when there i
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "graphify"), '#!/bin/sh\nif [ "$1" = query ]; then echo "answer to: $2 (budget $4) in $(pwd | sed \'s|.*/||\')"; fi\n');
   chmodSync(join(bin, "graphify"), 0o755);
-  const path0 = process.env.PATH!;
+  const path0 = process.env.PATH!, start = process.cwd();
   process.env.PATH = `${bin}:${path0}`;
   try {
     const t = Object.fromEntries(cc.CODE_TOOLS.map((x: Rec) => [x.name, x.run]));
+    ok(await t.loki_graph_query({ question: "q", budget: 1, path: d }).then(() => false, (e: Error) => e.message.includes("Access denied")), "a graph outside the project was asked");
+    process.chdir(d);
     const none = await t.loki_graph_query({ question: "who calls f", budget: 100, path: d });
     ok(none.ok === false && none.hint.includes("no knowledge graph found") && none.hint.includes("graphify"), `no graph: ${JSON.stringify(none)}`);
     mkdirSync(join(d, "graphify-out"), { recursive: true });
@@ -500,6 +514,7 @@ await leg("graph query asks graphify from the repo root and says so when there i
     ok(a.ok === true && a.answer.startsWith("answer to: who calls f (budget 100) in p") && a.tokens_estimate === Math.floor(a.answer.length / 4) && a.budget === 100 && a.source.includes("graphify"), `graph answer: ${JSON.stringify(a)}`);
     writeFileSync(join(bin, "graphify"), "#!/bin/sh\nexit 0\n");
     ok((await t.loki_graph_query({ question: "q", budget: 1, path: d })).ok === false, "an empty answer was a success");
+    process.chdir(start);
     // ChromaDB: a stand-in `chromadb` module on PYTHONPATH, so the real subprocess path runs.
     const py = join(W, "pychroma/chromadb");
     mkdirSync(py, { recursive: true });
@@ -550,9 +565,30 @@ class HttpClient:
     ok(gone.code === "unavailable" && String(gone.message).includes("Python client is not installed") && String(gone.hint).includes("pip install"), `a missing Python client must not read as a stopped container: ${gone.message}`);
   }
   finally {
+    process.chdir(start);
     process.env.PATH = path0;
     delete process.env.PYTHONPATH;
   }
+});
+
+await leg("memory is not written through a link inside the store, and words out of files are marked as data", async () => {
+  const store = await src("mcp/memory_store.ts"), { allTools } = await src("mcp/registry.ts");
+  const d = proj(), out = proj(), here = process.cwd();
+  mkdirSync(join(d, ".loki/memory"), { recursive: true });
+  symlinkSync(out, join(d, ".loki/memory/semantic"));
+  process.chdir(d);
+  try {
+    let why = "";
+    try { store.ensureStore(); }
+    catch (e) { why = (e as Error).message; }
+    ok(why.includes("Access denied") && readdirSync(out).length === 0, `the store was written through a link: ${why}`);
+  }
+  finally {
+    process.chdir(here);
+  }
+  const marks = Object.fromEntries(allTools().map((t: Rec) => [t.name, t.untrusted ?? []]));
+  for (const [tool, key] of [["loki_seal_diff", "not_proven"], ["loki_v10_verify", "output"], ["mem_timeline", "active_context"], ["loki_magic_tokens_extract", "*"], ["loki_magic_stats", "*"]] as const)
+    ok(marks[tool].includes(key), `${tool} hands over ${key} as if Loki had written it`);
 });
 
 // ---- Managed memory ----

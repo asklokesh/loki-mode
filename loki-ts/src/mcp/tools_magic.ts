@@ -330,7 +330,7 @@ export function extractTokens(root: string): Rec {
   return observed;
 }
 
-const magicTool = (name: string, description: string, params: ToolDef["params"], run: ToolDef["run"], trusted = false): ToolDef => trusted ? { name, description, params, run, trusted: true } : { name, description, params, run, untrusted: ["*"] };
+const magicTool = (name: string, description: string, params: ToolDef["params"], run: ToolDef["run"]): ToolDef => ({ name, description, params, run, untrusted: ["*"] }); // names, tags and tokens are words out of the project's files
 export const MAGIC_TOOLS: readonly ToolDef[] = [
   magicTool("loki_magic_generate", "Generate a new component from a description.\nUse it to create a Magic Modules component with a name, a description and a target. Returns ok, name, spec_path, react_path or webcomponent_path, version and debate_passed; on failure {ok: false, error}.", [
     { name: "name", type: "string", required: true, description: "Component name (must match ^[a-zA-Z][a-zA-Z0-9_-]*$)" },
@@ -357,6 +357,6 @@ export const MAGIC_TOOLS: readonly ToolDef[] = [
     { name: "rounds", type: "integer", default: 3, description: "Number of debate rounds" },
     { name: "personas", type: "string[]", nullable: true, description: "Not supported: the command uses its default personas" },
   ], (a) => debate(a)),
-  magicTool("loki_magic_tokens_extract", "Extract design tokens from the current codebase.\nReturns the colors, spacing, typography, radii and shadows observed in the project's style and component files. Observation only: nothing is saved.", [], () => ok(extractTokens(process.cwd())), true),
-  magicTool("loki_magic_stats", "Magic Modules registry stats: total components, per-target counts, debate pass rate and tag counts.", [], () => stats(), true),
+  magicTool("loki_magic_tokens_extract", "Extract design tokens from the current codebase.\nReturns the colors, spacing, typography, radii and shadows observed in the project's style and component files. Observation only: nothing is saved.", [], () => ok(extractTokens(process.cwd()))),
+  magicTool("loki_magic_stats", "Magic Modules registry stats: total components, per-target counts, debate pass rate and tag counts.", [], () => stats()),
 ];
