@@ -2633,7 +2633,8 @@ wo_legs() {
         has "$label N3b post: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
         wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre" LOKI_E10_RELEVANCE_PER_CASE=0; n3b_pre_off="$(outcome)"
         wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post" LOKI_E10_RELEVANCE_PER_CASE=0; n3b_post_off="$(outcome)"
-        [ "$n3b_pre_off" = "VERIFIED" ] && [ "$n3b_post_off" = "VERIFIED" ] && ok "$label N3b knob 0: LOKI_E10_RELEVANCE_PER_CASE=0 restores the 11.195.0 whole-file labels (pre $n3b_pre_off, post $n3b_post_off)" || bad "$label N3b knob 0: pre $n3b_pre_off, post $n3b_post_off (want VERIFIED, VERIFIED)"
+        # 12.1 (#890): the base run has a stand-in for the added triple, so the exists-only assertion passes there and the pre file has no failing test at all: NOT PROVEN with the knob off too; post is the whole-file reading the knob restores.
+        [ "$n3b_pre_off" = "NOT_PROVEN" ] && [ "$n3b_post_off" = "VERIFIED" ] && ok "$label N3b knob 0: LOKI_E10_RELEVANCE_PER_CASE=0 restores the whole-file reading for post (pre $n3b_pre_off: nothing fails on the base with stand-ins; post $n3b_post_off)" || bad "$label N3b knob 0: pre $n3b_pre_off, post $n3b_post_off (want NOT_PROVEN, VERIFIED)"
         # N3c / N3d (the false-hold guards, #717): the CORRECT double plus an added triple, so the change invents a symbol and the rule is active (the plain $good snippet adds none).
         goodtriple="$good"$'\n}\n\nexport function triple(a: number): number {\n  return a * 3;'
         wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple"
