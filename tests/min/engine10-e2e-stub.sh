@@ -5050,7 +5050,7 @@ case "$DEP_PR" in *"Left:"*"the pull request could not be opened (policy): push 
 # URL): the commit statuses name the run branch's tip, never the checkout's HEAD (main after the run), and no pending loki/deep-verify status is set,
 # since no deep verify follows a publish. Planted defect: runPr without ctx.headSha (the status names main's commit).
 cp -R "$DEP/repo" "$DEP/repo-gh"; git -C "$DEP/repo-gh" remote set-url origin https://github.com/acme/fixture.git
-printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/gh-push.log"\ncase "$1" in push-pr) echo created; echo https://github.com/acme/fixture/pull/7 ;; esac\nexit 0\n' "$DEP" > "$DEP/push-stub.sh"; chmod +x "$DEP/push-stub.sh"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/gh-push.log"\ncase " $* " in *" --push-only "*) echo pushed; exit 0 ;; esac\ncase "$1" in push-pr) echo created; echo https://github.com/acme/fixture/pull/7 ;; esac\nexit 0\n' "$DEP" > "$DEP/push-stub.sh"; chmod +x "$DEP/push-stub.sh"
 DEP_GH="$(cd "$ROOT/loki-ts" && LOKI_RECEIPT_SIGNING_KEY_FILE="$DEP/k.pem" LOKI_PR_LABEL=0 GH_CONFIG_DIR="$DEP/ghcfg" bun -e '
 const ro = await import("./src/util/run_outputs.ts"), pr = await import("./src/engine10/stages/pr.ts"), [repo, id, stub] = process.argv.slice(1);
 const outs = []; const rc = await ro.publishFinished(repo, id, { out: (l) => outs.push(l), runPr: (c, s) => pr.runPr(c, s, { pushScriptPath: stub }) });
@@ -6937,10 +6937,10 @@ say("finder", h.hostileFilesOf(d("src/clean.ts", "export function sanitizeHtml(s
 const reply = "VERDICT: FLAG\n- DEFECT: single pass\nHOSTILE ROW: absent :: javascript: :: java\\nscript:alert(1)\n- `HOSTILE ROW: refused :: - :: ../../x`\nHOSTILE ROW: kept :: a :: b\n";
 const r = x.parseReview("codex", reply);
 say("review", r.reasons.length === 1 && r.reasons[0].startsWith("DEFECT") && !JSON.stringify(r).includes("HOSTILE"));
-say("rows", h.saveHostileRows(RUN, reply) === 2 && h.saveHostileRows(RUN, reply) === 0 && fs.readFileSync(RUN + "/" + h.HOSTILE_ROWS, "utf8") === "absent\tjavascript:\tjava\\nscript:alert(1)\nrefused\t-\t../../x\n");
+say("rows", h.saveHostileRows(RUN, reply) === 2 && h.saveHostileRows(RUN, reply) === 0 && !fs.existsSync(RUN + "/" + h.HOSTILE_ROWS) && fs.readFileSync((await import(ROOT + "/loki-ts/src/util/withheld.ts")).withheldFile(RUN, h.HOSTILE_ROWS), "utf8") === "absent\tjavascript:\tjava\\nscript:alert(1)\nrefused\t-\t../../x\n");
 say("note", /disclosed, does not cap/.test(h.hostileNote(["src/a.ts"], ["login works"])) && h.hostileNote(["src/a.ts"], ["hostile input: x"]) === null && h.hostileNote([], []) === null);' "$ROOT" "$HI/run" 2>&1)"
 [ "$(grep -c '^ok ' <<< "$o")" = 4 ] && ! grep -q '^NO ' <<< "$o" && ok "hostile input: the finder reads code only, a reviewer's rows are kept once and are never findings, and a change with no table is disclosed without holding the label" || bad "hostile input parts: $o"
-cp "$HI/run/loki-hostile-rows.tsv" "$HI/s/"; o="$(hi t.tsv node whole.js)"; rm -f "$HI/s/loki-hostile-rows.tsv"
+cp "$(withheld "$HI/run")/loki-hostile-rows.tsv" "$HI/s/"; o="$(hi t.tsv node whole.js)"; rm -f "$HI/s/loki-hostile-rows.tsv"
 grep -qF 'absent: java\nscript:alert(1)' <<< "$o" && ok "hostile input: Loki runs the reviewer's rows with the table" || bad "hostile input, reviewer rows: $o"
 printf 'absent\tjava(script\tjavascript:alert(1)\nkept\texample\thttps://example.com/a\n' > "$HI/badpat.tsv"
 o="$(hi badpat.tsv node keeps-tab.js)"; rc=$?
