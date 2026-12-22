@@ -7,6 +7,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
+import { agentActorOf, isAgentActor } from "./agent_actor.ts";
 import { companyOrgs, covers, type View } from "../db/company.ts";
 import { apiTokens, runs } from "../db/schema.ts";
 import { ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
@@ -73,6 +74,15 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["DELETE", "/v1/work/:id/ack", "runs:write"],
   ["GET", "/v1/runners", "runs:read"],
   ["GET", "/v1/runs/:source/:run/checks", "runs:read"],
+  // safe at scale (13.2.0): grants (routes/grants.ts), the trust mark (routes/trust.ts) and what a run reached and who acted in it (routes/safety.ts).
+  // An agent's credential holds runs:read alone, so it reads its own run and is refused every one of the writes here.
+  ["GET", "/v1/grants", "runs:read"],
+  ["POST", "/v1/grants", "work:start"],
+  ["POST", "/v1/grants/:id/take-back", "work:start"],
+  ["POST", "/v1/grants/check", "runs:ingest"],
+  ["GET", "/v1/runs/:source/:run/safety", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/trust", "runs:read"],
+  ["POST", "/v1/runs/:source/:run/distrust", "runs:write"],
   // the token's own organisation
   ["GET", "/v1/whoami", "org:read"],
   ["GET", "/v1/org/members", "org:read"],
@@ -343,7 +353,7 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     if (!o.token && !o.tenancy) return currentActor() ?? owner;
     if (o.token && tokenMatches(header, o.token)) return owner;
     const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "", at = o.now?.() ?? new Date();
-    return runActorOf(bearer, ownerSha, at) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
+    return runActorOf(bearer, ownerSha, at) ?? agentActorOf(bearer, ownerSha, at) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
   };
   return async (c, next) => {
     const actor = actorOf(c.req.header("authorization"));
@@ -351,7 +361,7 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;
       const r = o.tenancy ? runOfPath(c.req.path) : null;
-      if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !runInOrg(o.db, r.source, r.run, actor, !["GET", "HEAD"].includes(c.req.method))) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+      if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !(isAgentActor(actor) ? r.run === actor.item : runInOrg(o.db, r.source, r.run, actor, !["GET", "HEAD"].includes(c.req.method)))) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     }
     return actorStore.run(actor, () => next());
   };

@@ -639,3 +639,32 @@ export const knowledgePushes = sqliteTable("knowledge_pushes", {
   indexedAt: text("indexed_at"),
   note: text("note"),
 }, (t) => [primaryKey({ columns: [t.tenant, t.sourceId] }), index("knowledge_pushes_state").on(t.state, t.receivedAt)]);
+
+// ---- Safe at scale (13.2.0). A grant is leave a person gives one goal to take named actions on named repositories until a date or a count
+// (routes/grants.ts); actions, repos and targets hold JSON arrays as text. run_trust is a person's mark that a run is not to be trusted (routes/trust.ts).
+export const grants = sqliteTable("grants", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id"),
+  goal: text("goal").notNull(),
+  actions: text("actions").notNull(),
+  repos: text("repos").notNull(),
+  targets: text("targets").notNull(),
+  until: text("until").notNull(),
+  limitCount: integer("limit_count").notNull(),
+  limitUsd: real("limit_usd"),
+  usedCount: integer("used_count").notNull().default(0),
+  usedUsd: real("used_usd").notNull().default(0),
+  givenBy: text("given_by").notNull(),
+  givenAt: text("given_at").notNull(),
+  takenBackAt: text("taken_back_at"),
+  takenBackBy: text("taken_back_by"),
+}, (t) => [index("grants_goal").on(t.goal)]);
+export const runTrust = sqliteTable("run_trust", {
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  orgId: text("org_id"),
+  state: text("state").notNull(),
+  why: text("why"),
+  markedBy: text("marked_by").notNull(),
+  markedAt: text("marked_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.sourceId, t.runId] })]);
