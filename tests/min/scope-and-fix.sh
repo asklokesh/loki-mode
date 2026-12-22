@@ -7244,7 +7244,7 @@ done <<< "$out"
 #   cut:      a lockfile that still parses and lacks a package it (or the manifest beside it) names is partial; merge marks and a line no reader knows make it unread; a text
 #             block, a long "? " key, Windows line ends and a byte order mark lose no package; a folder the lockfile does not cover is unread; a __proto__ table is only a
 #             table; an address inside a yarn or pnpm entry is never part of a name or version; one requirements file's private index serves the others.
-#   settings: one private address at a time in 13 places (yarn, pnpm, bun, uv, poetry files here, in a sub-folder and at home, and environment names) keeps the names back.
+#   settings: one private address at a time, 14 cases (npm, yarn, pnpm, bun, uv, poetry files here, in a sub-folder and at home, and environment names) keeps the names back.
 #   own:      the repository's own four bun.lock files read in full, with typescript direct and dev.
 # Planted faults (seen red, then restored): sendable returning true for private (names); depFilesAt keeping node_modules paths (files); breaking false below 1.0 (versions);
 # no lockfileVersion check in readPnpm (bad); the text block line dropped from parseYaml, `lf` returning its input, and `raw.missing` left out of finish (cut); privateNames asking
