@@ -1818,6 +1818,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   const ask = async (path: string): Promise<any> => (await worked.app.request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1" } }, peer)).json();
   const { changeIdFor } = await import(join(ROOT, "loki-ts/src/engine10/events.ts")), issueChange = (issueRef: string): string => changeIdFor({ env: {}, issueRef, runId: "x" });
   const folderSource = sourceId(plain);
+  (await import(join(ROOT, "packages/control-plane/src/server/repos.ts"))).rememberRepo(worked.db, plain); // a start in a plain folder remembers it; the sync no longer adds a folder that is no checkout
   const work = async (source: string, run: string, hoursAgo: number, start: Record<string, unknown>, title: string, verdict: string): Promise<void> => {
     const at = new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), line = "The total is rounded to two decimals";
     const evs = [["run.started", null, { task_source: start.issue_ref ? "issue" : "text", provider: "claude", model: "a-model", ...start }], ["stage.completed", "intake", { title, task: title, issue_acceptance: [line] }],
@@ -1836,6 +1837,36 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     await work("src-api", "r-c", 6, { origin_repo: "acme/api", issue_ref: "acme/api#5" }, "The last piece of work", "FAILED");
     for (const [n, v] of [[30, "NOT_PROVEN"], [50, "FAILED"], [70, "SPEC_CONFLICT"]] as const) await work("src-api", `e10-20261209T19331${n}Z-3a49`, n, { origin_repo: "acme/api", issue_ref: "acme/api#1", change_id: "chg-one" }, "First part of one change", v); // earlier attempts, folded into the first piece of work
     const w = await ask("/v1/workspace"); eq([w.folders, JSON.stringify(w).includes(box)], [{ [folderSource]: "plain-folder" }, false], "folder name, never its path");
+  });
+
+  // Which rows of local_repos are repositories to list (repos.ts listedRepos), and what syncLocalRepos removes. Its own store and folders; LOKI_CONTROL_ALLOW_TMP is
+  // passed as env only where the folders (under the temp folder) are meant to count.
+  await leg("repositories: only a checkout of its own, or a folder whose runs name no origin, is listed; a sync drops only rows without runs", async () => {
+    const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts")), { localRepos } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
+    const { repoNames, syncLocalRepos } = await import(join(ROOT, "packages/control-plane/src/server/repos.ts"));
+    const { mkdirSync: mk, writeFileSync: wr, rmSync: rm } = await import("node:fs");
+    const g = realpathSync(mkdtempSync(join((await import("node:os")).tmpdir(), "loki-listed-"))), env = { HOME: join(g, "home"), LOKI_CONTROL_ALLOW_TMP: "1" } as NodeJS.ProcessEnv;
+    try {
+      const real = join(g, "real"), idle = join(g, "idle"), gone = join(g, "gone-noorigin"), goneO = join(g, "gone-origin"), main = join(g, "main"), wt = join(g, "linked"), orphan = join(g, "orphan-wt");
+      for (const d of [real, idle, main, env.HOME!]) mk(join(d, ".git"), { recursive: true });
+      mk(join(real, "tests/fixture-repo"), { recursive: true }); // a fixture folder inside a checkout: no .git of its own
+      mk(join(main, ".git/worktrees/linked"), { recursive: true }); mk(wt, { recursive: true }); wr(join(wt, ".git"), `gitdir: ${join(main, ".git/worktrees/linked")}\n`);
+      mk(orphan, { recursive: true }); wr(join(orphan, ".git"), `gitdir: ${join(g, "no-main/.git/worktrees/orphan")}\n`); // main folder not here: its own
+      const { db, sqlite: sq } = openDb(":memory:") as any, at = new Date().toISOString();
+      const put = (id: string, dir: string, name: string): void => { db.insert(localRepos).values({ sourceId: id, realpath: dir, name, discoveredAt: at }).run(); };
+      const run = (src: string, id: string, origin: string | null): void => { sq.query("insert into runs (source_id, run_id, origin_repo, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values (?, ?, ?, 0, 0, 0, 0, 0, 0, 0)").run(src, id, origin); };
+      put(sourceId(real), real, "real"); put("s-idle", idle, "idle"); put("s-fixture", join(real, "tests/fixture-repo"), "fixture-repo"); put("s-home", env.HOME!, "home"); put("s-linked", wt, "linked");
+      put("s-main", main, "main"); put("s-orphan", orphan, "orphan-wt"); put("s-gone", join(g, "deleted"), "deleted"); put("s-gone-no", gone, "gone-noorigin"); put("s-gone-o", goneO, "gone-origin");
+      run("s-gone-no", "r1", null); run("s-gone-o", "r2", "acme/gone-origin"); run("s-fixture", "r3", "acme/fixture-repo");
+      eq(repoNames(db, env), ["gone-noorigin", "idle", "main", "orphan-wt", "real"], "checkouts of their own, a deleted folder whose runs name no origin; not the fixture folder, the home folder, a linked worktree, a deleted folder, nor a deleted folder with an origin (listed by it)");
+      eq(repoNames(db, { ...env, LOKI_CONTROL_ALLOW_TMP: "" }), [], "under the temp folder nothing is listed without LOKI_CONTROL_ALLOW_TMP=1, even a folder whose runs name no origin");
+      syncLocalRepos(db, real, env);
+      eq((sq.query("select name n from local_repos order by 1").all() as { n: string }[]).map((x) => x.n), ["fixture-repo", "gone-noorigin", "gone-origin", "idle", "main", "orphan-wt", "real"], "removed: the home folder, the linked worktree and the deleted folder without runs; kept: every row that has a run");
+      eq((sq.query("select count(*) n from runs").get() as { n: number }).n, 3, "no run removed");
+      rm(idle, { recursive: true, force: true }); syncLocalRepos(db, real, env);
+      eq((sq.query("select count(*) n from local_repos where source_id = 's-idle'").get() as { n: number }).n, 0, "a folder deleted since is dropped by the next sync");
+      mk(join(idle, ".git"), { recursive: true }); put("s-idle", idle, "idle"); eq(repoNames(db, env).includes("idle"), true, "a folder that came back is listed again");
+    } finally { rm(g, { recursive: true, force: true }); }
   });
 
   // ---- in a real browser engine ----

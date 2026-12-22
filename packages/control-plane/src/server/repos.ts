@@ -8,7 +8,7 @@ import { coveredIssues, draftHolds } from "../../../../loki-ts/src/commands/issu
 import { findRun, listRuns as listRecordRuns, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
 import { appsDir, registryRepos } from "./spawn.ts";
-import { and, asc, desc, eq, gt, isNotNull, sql, type SQL, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql, type SQL, inArray, lt } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, localRepos, prOutcomes, prState, runs } from "../db/schema.ts";
@@ -17,7 +17,7 @@ import { githubActionsObserver } from "../../../../loki-ts/src/integrations/gith
 import { ingest } from "./ingest.ts";
 import { displayFor, parseRun } from "./runs.ts";
 import { readRunJson, runDirFor } from "./diffstat.ts";
-import { discoverLocalRepos } from "../shipper/discover.ts";
+import { discoverLocalRepos, isThrowawayPath } from "../shipper/discover.ts";
 import { fitLines, initWorkflow, isBranchName, keptSettings, newFileLink } from "../../../../loki-ts/src/commands/verify_pr.ts";
 import { originSlug } from "./routes/workspace.ts";
 import { originOk } from "./routes/start.ts";
@@ -28,13 +28,45 @@ import { knowledgeDir, KnowledgeStore } from "../../../../loki-ts/src/knowledge/
 import { ownerOrg } from "../db/tenancy.ts";
 import { actorLabel } from "./actor.ts";
 
-/** Upsert every locally discovered repo. Returns the number of repos known. */
+type RepoRow = { sourceId: string; realpath: string; name: string };
+/** The top folder of a git checkout of its own: a .git directory, or a .git file of a submodule or of a worktree whose main folder is gone. A linked worktree whose
+ *  main folder is here is listed under that main repository, not on its own. */
+function ownCheckout(dir: string): boolean {
+  try {
+    const g = join(dir, ".git");
+    if (statSync(g).isDirectory()) return true;
+    const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(g, "utf8"))?.[1]?.trim(), main = gitdir && /^(.*)[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/.exec(resolve(dir, gitdir))?.[1];
+    if (!main) return true;
+    try { return !statSync(join(main, ".git")).isDirectory(); } catch { return true; }
+  } catch { return false; }
+}
+/** The one rule for which rows of local_repos are repositories of this computer to list: the folder is the top of a checkout of its own, is not the home folder and is
+ *  not a throwaway path (LOKI_CONTROL_ALLOW_TMP=1 lifts that, as for discovery); or it has runs that name no origin_repo, whose folder name is the only name that work has
+ *  (runs with an origin are listed by that origin, reposWithRuns). A throwaway path is never listed. */
+export function listedRepos(db: Db, env: NodeJS.ProcessEnv = process.env): RepoRow[] {
+  const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
+  return db.select({ sourceId: localRepos.sourceId, realpath: localRepos.realpath, name: localRepos.name }).from(localRepos).all().filter((r) => isListed(r, unnamed, env));
+}
+const isListed = (r: RepoRow, unnamed: ReadonlySet<string>, env: NodeJS.ProcessEnv): boolean => {
+  if (env["LOKI_CONTROL_ALLOW_TMP"] !== "1" && isThrowawayPath(r.realpath)) return false;
+  if (unnamed.has(r.sourceId)) return true;
+  const dir = realDir(r.realpath);
+  return !!dir && dir !== realDir(env["HOME"] || homedir()) && ownCheckout(dir);
+};
+
+/** Upsert every locally discovered folder that is a repository to list, and drop a stored row that no longer is one (folder gone, a fixture folder, the home
+ *  folder, a worktree), unless a run on this Hub has its source_id: runs, changes and events are never touched. Returns the number of repos found. */
 export function syncLocalRepos(db: Db, repoDir: string, env: NodeJS.ProcessEnv = process.env): number {
   const now = new Date().toISOString();
-  const found = discoverLocalRepos(repoDir, env);
+  const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
+  const found = discoverLocalRepos(repoDir, env).filter((r) => isListed(r, unnamed, env));
   for (const r of found) {
     db.insert(localRepos).values({ sourceId: r.sourceId, realpath: r.realpath, name: r.name, discoveredAt: now })
       .onConflictDoUpdate({ target: localRepos.sourceId, set: { realpath: r.realpath, name: r.name } }).run();
+  }
+  const withRuns = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).all().map((x) => x.s));
+  for (const r of db.select({ sourceId: localRepos.sourceId, realpath: localRepos.realpath, name: localRepos.name }).from(localRepos).all()) {
+    if (!withRuns.has(r.sourceId) && !isListed(r, unnamed, env)) db.delete(localRepos).where(eq(localRepos.sourceId, r.sourceId)).run();
   }
   return found.length;
 }
@@ -71,7 +103,7 @@ export function knownToKnowledge(db: Db, k: Knowledge, o: { only?: readonly stri
   const going = reading.get(key);
   if (going) return going;
   const run = (async (): Promise<KnownRead> => {
-    const rows = db.select({ real: localRepos.realpath }).from(localRepos).all(), want = o.only ? new Set(o.only) : null;
+    const rows = listedRepos(db).map((r) => ({ real: r.realpath })), want = o.only ? new Set(o.only) : null;
     const have = new Set(k.store.sources().filter((s) => s.kind === "code").map((s) => s.location));
     const out: KnownRead = { known: 0, connected: 0, unread: [] };
     for (const real of [...new Set(rows.map((r) => r.real))].sort()) {
@@ -123,8 +155,8 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
   return { ok: true, repo: r, folder: real, searchable };
 }
 /** Display names only, sorted and de-duplicated. */
-export function repoNames(db: Db): string[] {
-  return [...new Set(db.select({ name: localRepos.name }).from(localRepos).all().map((r) => r.name))].sort();
+export function repoNames(db: Db, env: NodeJS.ProcessEnv = process.env): string[] {
+  return [...new Set(listedRepos(db, env).map((r) => r.name))].sort();
 }
 
 /** GET /v1/repos. `act` is the loopback-only router; `peerIsLoopback` checks the real socket address. */
