@@ -9,10 +9,10 @@ import { codeHostTest } from "../integrations/code_hosts.ts";
 import { testNotice } from "./notify.ts";
 import { sessionProblem } from "../ship/ledger.ts";
 
-export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model";
+export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model" | "trigger";
 export type PartMark = "real" | "stand-in" | "not run";
 export const MARK_WORDS: Record<PartMark, string> = { real: "passed on the real system", "stand-in": "passed on a stand-in", "not run": "not run" };
-export const PART_KINDS: readonly PartKind[] = ["code-host", "deploy", "database", "secrets", "notices", "model"];
+export const PART_KINDS: readonly PartKind[] = ["code-host", "deploy", "database", "secrets", "notices", "model", "trigger"];
 export const KIND_TITLES: Record<PartKind, string> = {
   "code-host": "Where the code lives",
   deploy: "Where apps go",
@@ -20,6 +20,7 @@ export const KIND_TITLES: Record<PartKind, string> = {
   secrets: "Where keys are kept",
   notices: "Where you are told",
   model: "Model endpoints",
+  trigger: "When work starts by itself",
 };
 
 export interface Part {

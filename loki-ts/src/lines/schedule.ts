@@ -1,0 +1,107 @@
+// The five-field cron matcher, ported from the old trigger-schedule.py: star, list, range, step. Minute, hour, day of month,
+// month, day of week (0 is Sunday); every field must match. Due times are kept in UTC; the fields read the local clock unless
+// the line says utc. next, lastDue and periodMs carry no cap of their own.
+import type { Trigger } from "./trigger.ts";
+
+type Zone = "local" | "utc";
+interface Fields { minutes: number[]; hours: number[]; doms: Set<number>; months: Set<number>; dows: Set<number> }
+
+function field(text: string, min: number, max: number): Set<number> {
+  const out = new Set<number>();
+  if (text === "*") { for (let i = min; i <= max; i++) out.add(i); return out; }
+  for (const raw of text.split(",")) {
+    const part = raw.trim();
+    const num = (s: string): number => { if (!/^\d+$/.test(s)) throw new Error(`"${s}" is not a number`); return Number(s); };
+    let start: number, end: number, step = 1;
+    let range = part;
+    if (part.includes("/")) {
+      const [r, s] = part.split("/", 2) as [string, string];
+      step = num(s);
+      if (step < 1) throw new Error("a step must be at least 1");
+      range = r;
+      if (r === "*") { start = min; end = max; }
+      else if (r.includes("-")) { const [a, b] = r.split("-", 2) as [string, string]; start = num(a); end = num(b); }
+      else { start = num(r); end = max; }
+    } else if (range.includes("-")) { const [a, b] = range.split("-", 2) as [string, string]; start = num(a); end = num(b); }
+    else { start = num(range); end = start; }
+    if (start < min || end > max || start > end) throw new Error(`${part} is outside ${min} to ${max}`);
+    for (let i = start; i <= end; i += step) out.add(i);
+  }
+  return out;
+}
+
+function parse(cron: string): Fields {
+  const p = cron.trim().split(/\s+/);
+  if (p.length !== 5) throw new Error("a schedule has five fields: minute hour day-of-month month day-of-week");
+  const dows = field(p[4] as string, 0, 7);
+  if (dows.has(7)) dows.add(0);
+  const sorted = (s: Set<number>): number[] => [...s].sort((a, b) => a - b);
+  return { minutes: sorted(field(p[0] as string, 0, 59)), hours: sorted(field(p[1] as string, 0, 23)), doms: field(p[2] as string, 1, 31), months: field(p[3] as string, 1, 12), dows };
+}
+
+/** null when the five fields are readable, else one plain sentence. */
+export function cronProblem(cron: string): string | null {
+  try { parse(cron); return null; } catch (e) { return (e as Error).message; }
+}
+
+const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+export function scheduleTrigger(cron: string, zone: Zone): Trigger {
+  let f: Fields | null = null;
+  try { f = parse(cron); } catch { f = null; }
+  const describe = (): string => (f ? `on the schedule "${cron.trim()}" (${zone === "utc" ? "UTC" : "this machine's clock"})` : `a schedule that cannot be read: "${cron.trim()}"`);
+  return {
+    kind: "schedule",
+    describe,
+    next(after: string): string | null {
+      if (!f) return null;
+      const t = Date.parse(after);
+      if (Number.isNaN(t)) return null;
+      const start = Math.floor(t / 60000) * 60000 + 60000;
+      const s = new Date(start);
+      const y0 = zone === "utc" ? s.getUTCFullYear() : s.getFullYear();
+      const m0 = zone === "utc" ? s.getUTCMonth() : s.getMonth();
+      const d0 = zone === "utc" ? s.getUTCDate() : s.getDate();
+      // Day by day for up to 12 years: enough for any date that exists (a 29 February), and an impossible one (30 February) ends in null.
+      for (let i = 0; i < 4400; i++) {
+        const day = zone === "utc" ? new Date(Date.UTC(y0, m0, d0 + i)) : new Date(y0, m0, d0 + i);
+        const y = zone === "utc" ? day.getUTCFullYear() : day.getFullYear();
+        const mo = zone === "utc" ? day.getUTCMonth() : day.getMonth();
+        const d = zone === "utc" ? day.getUTCDate() : day.getDate();
+        const dow = zone === "utc" ? day.getUTCDay() : day.getDay();
+        if (!f.months.has(mo + 1) || !f.doms.has(d) || !f.dows.has(dow)) continue;
+        for (const h of f.hours) for (const mi of f.minutes) {
+          if (zone === "utc") { const c = Date.UTC(y, mo, d, h, mi); if (c >= start) return iso(c); continue; }
+          const c = new Date(y, mo, d, h, mi);
+          // A local time that does not exist (the clock jumped over it) reads back as a different hour: skip it.
+          if (c.getHours() !== h || c.getMinutes() !== mi || c.getDate() !== d) continue;
+          if (c.getTime() >= start) return iso(c.getTime());
+        }
+      }
+      return null;
+    },
+  };
+}
+
+/** The newest due time in (after, now]; missed is how many older ones lie in that span. No cap of its own. */
+export function lastDue(t: Trigger, after: string, now: string): { due: string; missed: number } | null {
+  if (!t.next) return null;
+  const limit = Date.parse(now);
+  let cur = after;
+  let last: string | null = null;
+  let count = 0;
+  for (;;) {
+    const n = t.next(cur);
+    if (!n || Date.parse(n) > limit || n <= cur) break;
+    last = n; count++; cur = n;
+  }
+  return last ? { due: last, missed: count - 1 } : null;
+}
+
+/** The time between the next two due times after `at`, in milliseconds. */
+export function periodMs(t: Trigger, at: string): number | null {
+  if (!t.next) return null;
+  const a = t.next(at);
+  const b = a ? t.next(a) : null;
+  return a && b ? Date.parse(b) - Date.parse(a) : null;
+}
