@@ -197,6 +197,13 @@
       "when": 1797895633571,
       "tag": "0027_identity_names",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1797898293219,
+      "tag": "0028_company_scale",
+      "breakpoints": true
     }
   ]
 }

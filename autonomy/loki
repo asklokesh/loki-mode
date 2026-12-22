@@ -15979,7 +15979,7 @@ _loki_tenancy_on() {
 cmd_enterprise() {
     local subcommand="${1:-status}"
     case "$subcommand" in
-        org|user|member|team|token|sign-in|retention|cap)
+        org|user|member|team|token|sign-in|retention|cap|endpoint|company|scope)
             shift
             local _ten_args=()
             if [ "$subcommand" = "token" ]; then
@@ -16048,6 +16048,7 @@ cmd_enterprise() {
             echo "  sign-in <cmd>     Sign-in through an identity provider, OIDC or SAML: set, show, remove"
             echo "  retention <org>   For how many days runs, events, audit rows and facts are kept"
             echo "  cap <org>         What a person or a project may spend in a month"
+            echo "  endpoint <org>    The model endpoints code may be sent to"
             echo ""
             echo "LOKI_CONTROL_TOKEN=<secret> sets the owner token of a Hub other machines reach. LOKI_TENANCY=0 turns organisations off."
             echo "See docs/authentication.md."

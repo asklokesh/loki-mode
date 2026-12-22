@@ -80,6 +80,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/org/sign-in", "org:admin"],
   ["GET", "/v1/org/caps", "org:admin"], // #862
   ["PUT", "/v1/org/caps", "org:admin"],
+  ["GET", "/v1/org/endpoints", "org:read"], // #997: a person's run asks which endpoints it may use
+  ["PUT", "/v1/org/endpoints", "org:admin"],
   ["GET", "/v1/caps/check", "runs:ingest"], // asked before a run spends anything: the owner, or the run token of a queue worker's run, as /v1/cost/usage
   ["GET", "/v1/org/retention", "org:admin"], // #992
   ["PUT", "/v1/org/retention", "org:admin"],

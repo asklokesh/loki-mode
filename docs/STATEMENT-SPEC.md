@@ -164,7 +164,7 @@ receipts sealed by Loki 13.0 or later.
 | `adapter` | Optional. The agent that built the change: `name`, the agent's `version` and the `checksum` of Loki's file for it. |
 | `model_used` | Optional. The models the sessions that wrote the code were started with (`id`), and the host their requests went to (`endpoint_host`). |
 | `isolation` | Optional. What confined the sessions (`tier`), and what was asked for (`asked`). |
-| `checker_roles` | Optional. The models of Loki's own checking sessions: `proof_session`, `blind_test_writer` and `line_mapping`, and each setting that changed one (`override`). |
+| `checker_roles` | Optional. The models of Loki's own checking sessions: `proof_session`, `blind_test_writer` and `line_mapping`, and each setting that changed one (`override`). `calibration` is there when one of them is a model of your own with no held-out count yet, and says which. |
 | `provider` | The coding provider. |
 | `model` | The model the work was given to. |
 | `model_source` | Optional. Who chose it: `explicit`, `default` or `provider`. |

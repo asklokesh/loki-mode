@@ -339,7 +339,14 @@ function classifyStop(msg: Anthropic.Message): JudgeOutcome<string> {
 // Anything else is returned as its named outcome. Never throws.
 /** #741: the one gate of the judges, the consults and every tool-less call: what is sent holds no token. */
 const outbound = <P extends { prompt: string; system?: string }>(p: P): P => ({ ...p, prompt: maskForModel(p.prompt), ...(p.system ? { system: maskForModel(p.system) } : {}) });
+/** Why Loki's own Claude calls may not be made in this run (#997), or null. */
+async function claudeRefusal(): Promise<string | null> {
+  const { endpointRefusal } = await import("../util/company_endpoints.ts"), { modelEndpoint } = await import("./providers.ts");
+  return endpointRefusal(modelEndpoint("claude", process.env));
+}
 async function runJudge(asked: JudgeParams | TextParams, schema: Record<string, unknown> | null): Promise<JudgeOutcome<string>> {
+  const notListed = await claudeRefusal();
+  if (notListed !== null) return { kind: "unsupported", reason: notListed };
   const params = outbound(asked);
   await loadSdk();
   const c = client();
@@ -642,6 +649,8 @@ export async function toolLessCall(asked: ToolLessParams): Promise<ToolLessResul
   const ledger = lokiDir ? { lokiDir, phase: p.ledger?.phase ?? "toolless" } : undefined;
   const remaining = toolLessRemainingUsd(process.env, lokiDir);
   if (providerOf(process.env) === "opencode" && !isClaudeModel(p.model) && roleNamesModel(p.model)) { const reason = `${p.model} is not a Claude model and this call runs on the Anthropic API only (opencode run)`; noteRoleSkip(p.ledger?.phase ?? "toolless", reason); return { outcome: { kind: "unsupported", reason }, route: "api", usd: null, thinkingTokens: null }; } // ROLE-MODELS: skipped with the reason, never sent to the wrong API
+  const refused = await claudeRefusal();
+  if (refused !== null) { noteRoleSkip(p.ledger?.phase ?? "toolless", refused); return { outcome: { kind: "unsupported", reason: refused }, route: "api", usd: null, thinkingTokens: null }; }
   await loadSdk();
   if (remaining !== null && remaining <= 0) return { outcome: { kind: "budget" }, route: client() ? "api" : "agent-sdk", usd: null, thinkingTokens: null };
   if (client() === null) return toolLessViaAgentSdkRetrying(p, ledger, remaining);

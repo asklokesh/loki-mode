@@ -249,7 +249,31 @@ export const orgs = sqliteTable("orgs", {
   name: text("name").notNull(),
   createdAt: text("created_at").notNull(),
   owner: integer("owner").notNull().default(0), // #991: 1 on the one tenant of the person who runs this Hub, which holds every record no other organisation does
+  companyId: text("company_id"), // #1028: the company it is part of; null: of none
 });
+
+// ---- Companies (#1028, db/company.ts). A company is several organisations of one Hub. It holds no record of its own: runs, facts and settings stay each
+// organisation's. role: admin (which organisations are in it, and who may read it) | viewer (reads its organisations' runs and figures).
+export const companies = sqliteTable("companies", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+export const companyMembers = sqliteTable("company_members", {
+  companyId: text("company_id").notNull(),
+  userId: text("user_id").notNull(),
+  role: text("role").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.companyId, t.userId] }), index("company_members_user").on(t.userId)]);
+// What a member of an organisation is held to: a team's repositories, or one repository. No row: the whole organisation, as their role says.
+export const memberScopes = sqliteTable("member_scopes", {
+  orgId: text("org_id").notNull(),
+  userId: text("user_id").notNull(),
+  scope: text("scope").notNull(), // team | repository
+  subject: text("subject").notNull(), // the team's id, or owner/repo in lower case
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.userId, t.scope, t.subject] })]);
 
 export const teams = sqliteTable("teams", {
   orgId: text("org_id").notNull().references(() => orgs.id),
@@ -323,6 +347,25 @@ export const spendCaps = sqliteTable("spend_caps", {
   setBy: text("set_by").notNull(),
   setAt: text("set_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.scope, t.subject] })]);
+
+// Where an organisation lets its code be sent (#997, db/endpoints.ts): the hosts of the model endpoints an admin listed. No row: no list, every endpoint.
+export const modelEndpoints = sqliteTable("model_endpoints", {
+  orgId: text("org_id").notNull(),
+  host: text("host").notNull(), // a host name, with a port when only that port is meant
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.host] })]);
+// The held-out count of a model an organisation checks with that Loki does not ship as a checker: how often it read a wrong change as VERIFIED.
+export const checkerCounts = sqliteTable("checker_counts", {
+  orgId: text("org_id").notNull(),
+  model: text("model").notNull(),
+  labelVersion: integer("label_version").notNull(), // the label definitions it was counted under; others need a count of their own
+  wrongCases: integer("wrong_cases").notNull(),
+  wrongVerified: integer("wrong_verified").notNull(),
+  source: text("source").notNull(), // where the count can be read
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.model, t.labelVersion] })]);
 
 // Where the audit records are sent as they come (#861, server/audit_stream.ts). org_id '' : every organisation's. secret_ref names a place, never the secret.
 export const auditSinks = sqliteTable("audit_sinks", {
@@ -543,3 +586,46 @@ export const runnerRuns = sqliteTable("runner_runs", {
   runnerId: text("runner_id").notNull(),
   linkedAt: text("linked_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.sourceId, t.runId] }), index("runner_runs_runner").on(t.orgId, t.runnerId), index("runner_runs_run").on(t.sourceId, t.runId)]);
+
+// ---- Two people steering one run (#1030, routes/steer.ts and server/answers.ts) ----
+// Every answer a person gave to a run's question. state: given (the run was sent this one, or it waits beside another) | chosen | set_aside. Two given
+// answers that differ hold the run until a person chooses one.
+export const runAnswers = sqliteTable("run_answers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orgId: text("org_id"),
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  questionSha256: text("question_sha256").notNull(),
+  answer: text("answer").notNull(), // what was typed; empty for Let Loki decide
+  decide: integer("decide").notNull().default(0),
+  actor: text("actor").notNull(),
+  createdAt: text("created_at").notNull(),
+  state: text("state").notNull(),
+  decidedBy: text("decided_by"),
+  decidedAt: text("decided_at"),
+}, (t) => [index("run_answers_run").on(t.sourceId, t.runId, t.questionSha256)]);
+// A direction for a run on another machine: its runner takes it with its next heartbeat and puts it where the run reads directions.
+export const runNotes = sqliteTable("run_notes", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id"),
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  actor: text("actor").notNull(),
+  body: text("body").notNull(), // the cleaned directive body
+  sha256: text("sha256").notNull(),
+  createdAt: text("created_at").notNull(),
+  takenAt: text("taken_at"),
+}, (t) => [index("run_notes_run").on(t.sourceId, t.runId)]);
+
+// ---- The index service (#1027, routes/knowledge.ts and loki-ts/src/knowledge/pushes.ts). The newest commit a push event named for a connected repository.
+// Until the index has read that commit, nothing known about the repository is served as current. state: waiting | indexing | done | failed.
+export const knowledgePushes = sqliteTable("knowledge_pushes", {
+  tenant: text("tenant").notNull(),
+  sourceId: text("source_id").notNull(),
+  commitSha: text("commit_sha").notNull(),
+  receivedAt: text("received_at").notNull(), // of the newest push
+  state: text("state").notNull(),
+  startedAt: text("started_at"),
+  indexedAt: text("indexed_at"),
+  note: text("note"),
+}, (t) => [primaryKey({ columns: [t.tenant, t.sourceId] }), index("knowledge_pushes_state").on(t.state, t.receivedAt)]);

@@ -17,6 +17,7 @@ import { outsideItem, ownerOrg, tenantOf, TenancyError } from "../../db/tenancy.
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
 import { checkCaps, listCaps, setCap } from "../../db/caps.ts";
+import { listEndpoints, policyFor, setCheckerCount, setEndpoint } from "../../db/endpoints.ts";
 import { actorLabel, currentActor, signedInPage } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
 
@@ -147,7 +148,16 @@ export function mount(ctx: RouteCtx): void {
     const repo = c.req.query("repo") || null, a = currentActor();
     // a run token asks for the run of its own item; what another organisation spent is not its to read
     if (repo && a && a.kind !== "owner" && a.item && outsideItem(db, a.item, tenantOf(db, repo))) return c.json({ error: "this run token is for another organisation's work", code: "repo_not_in_org" }, 403);
-    return c.json(checkCaps(db, { person: c.req.query("person") || null, repo }));
+    const caps = checkCaps(db, { person: c.req.query("person") || null, repo });
+    return c.json({ ...caps, policy: policyFor(db, caps.org) });
+  });
+  // ---- the model endpoints code may be sent to, and the counts of an organisation's own checker models (#997) ----
+  app.get("/v1/org/endpoints", (c) => { const org = orgAsked(c); return c.json({ org, ...listEndpoints(db, org), policy: policyFor(db, org) }); });
+  app.put("/v1/org/endpoints", async (c) => {
+    const b = await json(c), org = orgAsked(c);
+    if (!b) return c.json({ error: "a JSON object is required" }, 400);
+    if (b.model !== undefined) return change(c, "checker.count", org, String(b.model).slice(0, 200), () => { setCheckerCount(db, org, b, actorLabel()); return listEndpoints(db, org); });
+    return change(c, b.allowed === false ? "endpoint.remove" : "endpoint.add", org, String(b.host).slice(0, 200), () => { setEndpoint(db, org, b, actorLabel()); return listEndpoints(db, org); });
   });
   // ---- retention (#992) ----
   app.get("/v1/org/retention", (c) => { const org = orgAsked(c); return c.json({ org, retention: getRetention(ctx.sqlite!, org) }); });

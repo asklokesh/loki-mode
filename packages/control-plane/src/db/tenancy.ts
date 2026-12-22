@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dropMember, getProvider, giveRole, removeProvider, setProvider } from "./people.ts";
 import { listCaps, setCap } from "./caps.ts";
+import { listEndpoints, setCheckerCount, setEndpoint } from "./endpoints.ts";
 import { getRetention, RETENTION_KINDS, setRetention } from "./prune.ts";
 import { actions, apiTokens, askThreads, audit, campaigns, changes, identities, memberships, orgs, projectRepos, projects, queueItems, runs, teamMembers, teamRepos, teams, users } from "./schema.ts";
 
@@ -406,6 +407,11 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
   cap <org> --person NAME|--project OWNER/REPO|PROJECT-ID [--usd AMOUNT|none] [--warn PERCENT]
                                                 What a person or a project may spend in a calendar month (UTC); * is each one without a
                                                 cap of its own. With no option: every cap and what was spent. There is none until you set one
+  endpoint <org> [--add HOST[,..]] [--remove HOST[,..]]
+                                                The model endpoints code may be sent to. Once one is listed, a run to any other does not start
+  endpoint <org> --checker MODEL --wrong N --verified N --source WHERE
+                                                How a checker model of your own did on wrong changes it had not seen: N tried, N read VERIFIED, and
+                                                where the count can be read. Statements say "not calibrated" until 60 were tried and none was
   retention <org> [--runs DAYS|keep] [--events DAYS|keep] [--audit DAYS|keep] [--facts DAYS|keep]
                                                 For how many days each kind of record is kept (counted from a run's last event); with no
                                                 option, what is set. Everything is kept until you say otherwise
@@ -426,7 +432,7 @@ function positional(args: string[], valued: string[]): string[] {
 }
 
 // review 4 item 7: the commands that change the store, each recorded as one actions row (GET /v1/audit). Lists are not recorded.
-const CHANGING = new Set(["org create", "org repos", "team create", "team add", "team repos", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke", "sign-in set", "sign-in remove", "retention", "cap"]);
+const CHANGING = new Set(["org create", "org repos", "team create", "team add", "team repos", "user create", "member add", "member remove", "token create", "token generate", "token new", "token revoke", "sign-in set", "sign-in remove", "retention", "cap", "endpoint"]);
 const osUser = (): string => { try { return userInfo().username || "unknown"; } catch { return "unknown"; } };
 
 /** Runs one tenancy command against an open store. Returns the exit code; writes only to out and err. A command that changes the store
@@ -435,7 +441,7 @@ const osUser = (): string => { try { return userInfo().username || "unknown"; } 
 export function runTenancyCommand(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
   let errText = "";
   const code = runTenancyInner(db, args, { out: io.out, err: (s) => { errText += s; io.err(s); } }, at);
-  const settings = args[0] === "retention" || args[0] === "cap"; // `<word> <org>` with an option sets, without one shows
+  const settings = ["retention", "cap", "endpoint"].includes(args[0] ?? ""); // `<word> <org>` with an option sets, without one shows
   const key = settings ? (args.some((a) => a.startsWith("--") && a !== "--db") ? args[0]! : "") : `${args[0] ?? ""} ${args[1] ?? ""}`;
   if (CHANGING.has(key) && (code === 0 || code === 1)) {
     const target = args.slice(2).filter((a, i, all) => !a.startsWith("--") && !all[i - 1]?.startsWith("--")).join("/").slice(0, 500);
@@ -458,7 +464,7 @@ function signInLines(db: Db, org: string): string {
 }
 
 function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void; err: (s: string) => void }, at?: Date): number {
-  const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--remove", "--db", "--issuer", "--client-id", "--client-secret", "--sso-url", "--idp-cert", "--base-url", "--default-role", "--group-role", "--group-claim", "--person", "--project", "--usd", "--warn"];
+  const valued = ["--name", "--email", "--role", "--org", "--user", "--scopes", "--expires", "--project", "--add", "--remove", "--db", "--issuer", "--client-id", "--client-secret", "--sso-url", "--idp-cert", "--base-url", "--default-role", "--group-role", "--group-claim", "--person", "--project", "--usd", "--warn", "--checker", "--wrong", "--verified", "--source"];
   const [group, verb] = args;
   const rest = args.slice(2);
   for (const v of valued) { const i = rest.indexOf(v); if (i >= 0 && (rest[i + 1] === undefined || rest[i + 1]!.startsWith("--"))) { io.err(`loki tenancy: ${v} needs a value\n`); return 2; } }
@@ -471,6 +477,19 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
       else if (rest.some((a) => a !== "--db" && a.startsWith("--"))) fail("name who the cap is for: --person NAME or --project OWNER/REPO");
       const { caps, month } = listCaps(db, verb, at);
       io.out(caps.length ? caps.map((c) => `${c.scope} ${c.subject}  $${c.usd.toFixed(2)} a month, warns at ${c.warn_pct}%${c.spent_usd === null ? "" : `, $${c.spent_usd.toFixed(2)} spent in ${month}`}\n`).join("") : `${verb}: no spend caps\n`);
+      return 0;
+    }
+    if (group === "endpoint" && verb) {
+      needOrg(db, verb);
+      const by = `cli:${osUser()}`, names = (v: string | undefined): string[] => (v ?? "").split(",").map((h) => h.trim()).filter(Boolean), model = opt(rest, "--checker");
+      if (model !== undefined) setCheckerCount(db, verb, { model, wrong_cases: Number(opt(rest, "--wrong") ?? NaN), wrong_verified: Number(opt(rest, "--verified") ?? NaN), source: opt(rest, "--source") }, by, at);
+      db.transaction((tx) => {
+        for (const host of names(opt(rest, "--add"))) setEndpoint(tx as unknown as Db, verb, { host }, by, at);
+        for (const host of names(opt(rest, "--remove"))) setEndpoint(tx as unknown as Db, verb, { host, allowed: false }, by, at);
+      });
+      const e = listEndpoints(db, verb);
+      io.out(e.company_mode ? `${verb} sends code to these model endpoints only:\n${e.endpoints.map((x) => `  ${x.host}\n`).join("")}` : `${verb}: no list, so code goes to whatever endpoint a run names\n`);
+      io.out(e.checkers.map((x) => `checker ${x.model}: ${x.wrong_verified} of ${x.wrong_cases} wrong changes read VERIFIED under label definitions ${x.label_version}, ${x.calibrated ? "calibrated" : "not calibrated"} (${x.source})\n`).join(""));
       return 0;
     }
     if (group === "retention" && verb) {

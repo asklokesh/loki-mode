@@ -8,12 +8,13 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "./paths.ts";
-import { ROLE_FLAG_ENV, roleModel } from "./claude_model.ts";
+import { isClaudeModel, ROLE_FLAG_ENV, roleModel } from "./claude_model.ts";
+import { uncalibrated } from "./company_endpoints.ts";
 import { adapterIdentity, adapterNameOf, isolationTier, sessionIsolationTier } from "../runner/providers.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 
 /** The version of schemas/statement.schema.json; a change to the schema file needs a bump here and in the file (tests/min/receipt-roundtrip.sh compares the hash). */
-export const STATEMENT_SCHEMA_VERSION = 1;
+export const STATEMENT_SCHEMA_VERSION = 2;
 
 export interface Unknown { unknown: string }
 export type Known<T> = T | Unknown;
@@ -21,7 +22,7 @@ export interface AdapterBlock { name: string; version: Known<string>; checksum: 
 export interface ModelBlock { id: Known<string>; endpoint_host: Known<string> }
 export interface IsolationBlock { tier: string; asked: string }
 export interface CheckerRole { model: Known<string>; source?: string }
-export interface CheckerRoles { proof_session: CheckerRole | Unknown; blind_test_writer: CheckerRole | Unknown; line_mapping: CheckerRole | Unknown; override: string[] }
+export interface CheckerRoles { proof_session: CheckerRole | Unknown; blind_test_writer: CheckerRole | Unknown; line_mapping: CheckerRole | Unknown; override: string[]; /** #997: why a checker model that is not one Loki ships has not shown it can check; absent when each has */ calibration?: string }
 export interface StatementBlocks { adapter: AdapterBlock; model_used: ModelBlock; isolation: IsolationBlock; checker_roles: CheckerRoles }
 
 export const unknownBecause = (reason: string): Unknown => ({ unknown: reason });
@@ -86,6 +87,7 @@ export function statementBlocks(i: StatementInput): StatementBlocks {
   const set = OVERRIDE_VARS.filter((n) => (env[n] ?? "").trim() !== "").map((n) => `${n}=${(env[n] ?? "").trim()}`);
   const none = i.refused ? REFUSED : i.external ? "no Loki session wrote this code, so no model received it" : null;
   const proof = startedModels(i, ["prove"]), wall = startedModels(i, ["wall"]);
+  const open = uncalibrated([proof, wall, i.lineMappingModel].flatMap((m) => (m ? m.split(", ") : [])), isClaudeModel, env);
   return {
     adapter: adapterBlock(i, env),
     model_used: { id: none ? unknownBecause(none) : startedModels(i, ["implement", "fix"]) ?? i.model, endpoint_host: none ? unknownBecause(none) : endpointHost(i.provider, env) },
@@ -95,6 +97,7 @@ export function statementBlocks(i: StatementInput): StatementBlocks {
       blind_test_writer: wall || i.wallRan ? { model: wall ?? unknownBecause("the tests were written by a call that left no session record"), source: (env["LOKI_E10_WALL_TIER"] ?? "").trim() ? "LOKI_E10_WALL_TIER" : testPin ? "role setting test" : "default" } : unknownBecause("no blind test writer ran in this run"),
       line_mapping: i.lineMappingModel ? { model: i.lineMappingModel, source: "judge call" } : unknownBecause("no line mapping call ran in this run"),
       override: set,
+      ...(open === null ? {} : { calibration: open }),
     },
   };
 }
@@ -112,6 +115,7 @@ export function statementLines(r: Partial<StatementBlocks> & { label_definition_
     const c = r.checker_roles;
     out.push(`- Checker models: ${roleLine("proof session", c.proof_session)}; ${roleLine("blind test writer", c.blind_test_writer)}; ${roleLine("line mapping", c.line_mapping)}`);
     if (c.override.length) out.push(`- Checker model override: ${c.override.join(", ")}`);
+    if (c.calibration) out.push(`- ${c.calibration[0]!.toUpperCase()}${c.calibration.slice(1)}`);
   }
   return out;
 }

@@ -13,6 +13,10 @@ import { audit } from "../audit.ts";
 import type { RouteCtx } from "./index.ts";
 import { REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 import { createSse } from "./stream.ts";
+import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
+import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
+import { policyFor } from "../../db/endpoints.ts";
+import { ownerOrg } from "../../db/tenancy.ts";
 
 export const MAX_QUESTION = 4000;
 const PROVIDERS = VALID_PROVIDERS; // the CLI's own list; opencode is refused by buildInvocation (no read-only guard)
@@ -76,6 +80,11 @@ export function mount(ctx: RouteCtx): void {
     const dry = buildInvocation({ provider, model, mcpConfigPath: "", jobDir: "", maxUsd: 1 });
     if (!dry.ok) return c.json({ error: dry.error }, 400);
     if (activeCount(db) >= num(process.env.LOKI_ASK_MAX_JOBS, 2)) return c.json({ error: "too many Ask jobs running; try again shortly" }, 429, { "retry-after": "10" });
+
+    // #997: Ask sends what it reads to a model, so it is held to the owner's list as a run is
+    const held = { ...process.env }; setPolicy(held, policyFor(db, ownerOrg(db)));
+    const refused = endpointRefusal(modelEndpoint(provider, held), held);
+    if (refused !== null) return c.json({ error: refused, code: "endpoint_not_listed" }, 403);
 
     if (!threadId) threadId = createThread(db, { provider, model, repo });
     const { assistantId } = addTurn(db, threadId, question);
