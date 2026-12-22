@@ -208,6 +208,7 @@ if "$HOST_GUARD"; then
     # body for its closing paren without reading the heredoc, so a quote in the Python broke the whole file.
     _host_guard_classify() {
         python3 - <<'PY'
+import base64
 import os
 import re
 import shlex
@@ -227,15 +228,29 @@ blocked = {
     "security": "the macOS Keychain (where the Claude login and other credentials live)",
     "secret-tool": "the system keyring",
 }
-wrappers = {"command", "env", "exec", "nohup", "time"}
+wrappers = {"builtin", "busybox", "caffeinate", "chroot", "command", "env", "exec", "fakeroot", "flock", "gosu", "ionice", "nice",
+            "nohup", "setsid", "stdbuf", "strace", "su-exec", "time", "timeout", "unbuffer", "watch"}
 wrapper_value_options = {
     "env": {"-u", "--unset", "-C", "--chdir"},
     "exec": {"-a"},
     "time": {"-f", "--format", "-o", "--output"},
+    "timeout": {"-k", "--kill-after", "-s", "--signal"},
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"},
+    "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
+    "strace": {"-a", "-b", "-e", "-E", "-I", "-o", "-O", "-p", "-P", "-s", "-S", "-u", "-U", "-X"},
+    "chroot": {"--userspec", "--groups"},
+    "flock": {"-w", "--timeout", "-E", "--conflict-exit-code"},
+    "watch": {"-n", "--interval"},
+    "caffeinate": {"-t", "-w"},
 }
+# words a wrapper takes before the command it runs (timeout DURATION, chroot NEWROOT, flock FILE, gosu USER)
+wrapper_leading_words = {"timeout": 1, "chroot": 1, "flock": 1, "gosu": 1, "su-exec": 1}
+xargs_value_options = {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-R", "-s", "-S", "--arg-file", "--delimiter", "--eof", "--max-args",
+                       "--max-chars", "--max-lines", "--max-procs", "--process-slot-var"}
 shells = {"bash", "dash", "ksh", "sh", "zsh"}
-separators = {";", "&", "&&", "|", "||", "(", ")"}
 assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.S)
+redirect_word = re.compile(r"^[0-9]*(?:>>?|<<?<?|&>>?|>&|<&|>\|)(.*)$", re.S)
 # STASH-GUARD: an engine session (LOKI_E10_STAGE is set only by engine10/session.ts) never runs `git stash`. A session
 # stopped between the stash and the pop left its whole change in the stash and the run delivered nothing.
 STASH_REASON = "__git_stash__"
@@ -244,6 +259,10 @@ shell_keywords = {"{", "!", "then", "do", "else", "elif", "if", "while", "until"
 git_value_options = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", "--attr-source"}
 # a command substitution inside a quoted word is one token to shlex, so it is read from the text
 stash_substitution = re.compile(r"(?:\$\(|`)\s*(?:[^\s)`]*/)?git\s[^)`]*\bstash\b")
+# A command that cannot be read gets the answer the guard already gives for text it cannot tokenize: it is refused.
+UNPARSED = "command text could not be parsed safely"
+UNREADABLE_NAME = "a command whose name is built at run time and cannot be read"
+UNREADABLE_PIPE = "a script piped into a shell that cannot be read"
 
 
 def git_stash(part):
@@ -283,104 +302,287 @@ def words(value):
 
 
 def first_command(segment):
+    # The command a segment runs: leading assignments, shell keywords and redirections are skipped, then every wrapper
+    # (timeout, nice, ionice, nohup, setsid, stdbuf, env, command, exec, builtin, busybox, chroot, strace, ...) with its own options.
     index = 0
-    while index < len(segment) and assignment.match(segment[index]):
-        index += 1
+    while index < len(segment):
+        if assignment.match(segment[index]) or segment[index] in shell_keywords:
+            index += 1
+            continue
+        redirect = redirect_word.match(segment[index])
+        if redirect:
+            index += 1 if redirect.group(1) else 2
+            continue
+        break
     while index < len(segment):
         name = basename(segment[index])
         if name not in wrappers:
             return name, index
         index += 1
+        leading = wrapper_leading_words.get(name, 0)
+        options_done = False
         while index < len(segment):
             token = segment[index]
-            if assignment.match(token):
-                index += 1
-                continue
-            if token == "--":
-                index += 1
-                break
-            if name == "env" and token in {"-S", "--split-string"}:
-                return "__uninspectable_wrapper__", index
-            if token in wrapper_value_options.get(name, set()):
-                index += 2
-                continue
-            if token.startswith("-"):
+            if not options_done:
+                if assignment.match(token):
+                    index += 1
+                    continue
+                if token == "--":
+                    options_done = True
+                    index += 1
+                    continue
+                if name == "env" and token in {"-S", "--split-string"}:
+                    return "__uninspectable_wrapper__", index
+                if token in wrapper_value_options.get(name, set()):
+                    index += 2
+                    continue
+                if token.startswith("-"):
+                    index += 1
+                    continue
+            if leading:
+                leading -= 1
                 index += 1
                 continue
             break
     return "", index
 
 
-def classify(value, depth=0):
+VAR_REF = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\})")
+ECHOED = re.compile(r"^\s*(?:echo|printf)\s+(?:-[A-Za-z]+\s+)*(?:%s\s+)?(.*?)\s*$", re.S)
+# A substitution that is a whole word is read from the text as one placeholder word (its inner commands are checked on their own), so that
+# $(git rev-parse --show-toplevel)/bin/tool is one word with a plain last part, and $(echo docker) ps names docker.
+SUBST_WORD = re.compile(r"__LOKI_SUBST_([0-9]+)__")
+SUBSTITUTED = {}
+UNKNOWN = "\0"  # a variable assigned from a substitution whose text is not an echo: its value is not known, its commands were checked
+DYNAMIC_NAME = re.compile(r"^(?:\$(?:[A-Za-z_{']|$)|__LOKI_SUBST_[0-9]+__$)")  # a backtick substitution is already a placeholder; a bare backtick word is text
+
+
+def expand(word, variables):
+    # $NAME, ${NAME}, ${NAME:-text} read from the command's own assignments, and $(echo text) as its text; None when anything else is left,
+    # UNKNOWN when the word is one variable that holds the output of a substitution.
+    whole = SUBST_WORD.fullmatch(word)
+    if whole:
+        echoed = ECHOED.match(SUBSTITUTED.get(int(whole.group(1)), ""))
+        try:
+            return " ".join(words(echoed.group(1))) if echoed else None
+        except ValueError:
+            return None
+    unknown = []
+
+    def value(match):
+        name = match.group(1) or match.group(2)
+        if name in variables:
+            return variables[name]
+        if match.group(3) is not None:
+            return match.group(3)
+        unknown.append(name)
+        return ""
+
+    text = VAR_REF.sub(value, word)
+    if UNKNOWN in text:
+        return UNKNOWN if VAR_REF.fullmatch(word) else None
+    return None if unknown or "$" in text or "`" in text or SUBST_WORD.search(text) else text
+
+
+def known(word, variables):
+    # expand() when the value is known, else None
+    text = expand(word, variables)
+    return None if text == UNKNOWN else text
+
+
+def assigned(part, variables):
+    # A segment made only of assignments (also after export, declare, local, readonly) sets variables for the later segments.
+    index = 0
+    if part and basename(part[0]) in {"export", "declare", "typeset", "local", "readonly"}:
+        index = 1
+        while index < len(part) and part[index].startswith("-"):
+            index += 1
+    tokens = part[index:]
+    if not tokens or not all(assignment.match(token) for token in tokens):
+        return
+    for token in tokens:
+        key, _, raw = token.partition("=")
+        text = expand(raw, variables)
+        if text is None:
+            if SUBST_WORD.fullmatch(raw):
+                variables[key] = UNKNOWN
+            else:
+                variables.pop(key, None)
+        else:
+            variables[key] = text
+
+
+HEREDOC_OPEN = re.compile(r"<<(-?)[ \t]*(\\?)(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\3")
+
+
+def substitutions(text, mode="top"):
+    # The (start, end, inner text) of each $( ) and backtick substitution bash runs, outside single quotes, nested ones too. A heredoc
+    # body is skipped when its delimiter is quoted and scanned when it is not. None when the text cannot be scanned: it is then refused.
+    found = []
+    n = len(text)
+
+    def scan(i, kind):
+        depth, pending = 0, []
+        while i < n:
+            c = text[i]
+            if c == "\\" and kind != "body":
+                i += 2
+                continue
+            if (kind == "tick" and c == "`") or (kind == "dq" and c == '"'):
+                return i + 1
+            if kind == "paren":
+                if c == "(":
+                    depth += 1
+                elif c == ")":
+                    if depth == 0:
+                        return i + 1
+                    depth -= 1
+            if c == "'" and kind in ("top", "paren", "tick"):
+                j = text.find("'", i + 1)
+                if j < 0:
+                    raise ValueError("quote")
+                i = j + 1
+                continue
+            if c == '"' and kind != "body":
+                i = scan(i + 1, "dq")
+                continue
+            if c == "`" and kind != "tick":
+                j = scan(i + 1, "tick")
+                found.append((i, j, text[i + 1:j - 1]))
+                i = j
+                continue
+            if text.startswith("$((", i):
+                j = text.find("))", i + 3)
+                if j < 0:
+                    raise ValueError("arithmetic")
+                i = j + 2
+                continue
+            if text.startswith("$(", i):
+                j = scan(i + 2, "paren")
+                found.append((i, j, text[i + 2:j - 1]))
+                i = j
+                continue
+            if kind in ("top", "paren"):
+                if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+                    j = text.find("\n", i)
+                    i = n if j < 0 else j
+                    continue
+                if text.startswith("<<", i) and not text.startswith("<<<", i):
+                    m = HEREDOC_OPEN.match(text, i)
+                    if not m:
+                        raise ValueError("heredoc")
+                    pending.append((m.group(4), m.group(1) == "-", not (m.group(2) or m.group(3))))
+                    i = m.end()
+                    continue
+                if c == "\n" and pending:
+                    i += 1
+                    for delim, strip, unquoted in pending:
+                        start = i
+                        while i < n:
+                            nl = text.find("\n", i)
+                            stop = n if nl < 0 else nl + 1
+                            line = text[i:stop].rstrip("\n")
+                            if (line.lstrip("\t") if strip else line) == delim:
+                                break
+                            i = stop
+                        if unquoted:
+                            body = substitutions(text[start:i], "body")
+                            if body is None:
+                                raise ValueError("body")
+                            found.extend((a + start, b + start, inner) for a, b, inner in body)
+                        nl = text.find("\n", i)
+                        i = n if nl < 0 else nl + 1
+                    pending = []
+                    continue
+            i += 1
+        if kind in ("top", "body"):
+            return n
+        raise ValueError("unclosed")
+
+    try:
+        scan(0, mode)
+    except (ValueError, RecursionError):
+        return None
+    return found
+
+
+def pipe_data(parts, variables):
+    # The text a pipeline hands its last command: echo or printf of words, through base64 -d or cat. None when it cannot be read.
+    text = None
+    for part in parts:
+        name, index = first_command(part)
+        args = part[index + 1:]
+        if text is None:
+            if name not in {"echo", "printf"}:
+                return None
+            args = [a for a in args if not re.fullmatch(r"-[neE]+", a)]
+            if name == "printf" and args and args[0] in {"%s", "%s\\n", "%b", "%b\\n"}:
+                args = args[1:]
+            pieces = [known(a, variables) for a in args]
+            if any(p is None for p in pieces):
+                return None
+            text = " ".join(pieces).replace("\\n", "\n")
+        elif name == "base64" and any(a in {"-d", "-D", "--decode"} for a in args):
+            try:
+                text = base64.b64decode("".join(text.split()), validate=True).decode("utf-8", "replace")
+            except ValueError:
+                return None
+        elif name in {"cat", "tee"} and not [a for a in args if not a.startswith("-")]:
+            continue
+        else:
+            return None
+    return text
+
+
+def classify(value, depth=0, variables=None, nested=True):
     if depth > 2:
         return "command nesting exceeds the safe inspection limit"
+    variables = {} if variables is None else variables
+    flat = value
+    if nested:
+        # a quoted substitution is one token to shlex, so each one is read on its own; a text that cannot be scanned is refused
+        found = substitutions(value)
+        if found is None:
+            return UNPARSED
+        for _, _, text in found:
+            masked = mask_quoted_heredocs(text, True)  # the body of a heredoc inside a substitution is data for its reader; its own substitutions are in `found`
+            reason = classify(text if masked is None else masked, depth + 1, variables, False)
+            if reason:
+                return reason
+        # the outermost ones become one placeholder word each in the text the segments are read from
+        pieces, last = [], 0
+        for start, end, text in sorted(found):
+            if start >= last:
+                SUBSTITUTED[len(SUBSTITUTED)] = text
+                pieces.append(value[last:start] + "__LOKI_SUBST_%d__" % (len(SUBSTITUTED) - 1))
+                last = end
+        flat = "".join(pieces) + value[last:]
     try:
-        tokens = words(value)
+        tokens = words(flat)
     except ValueError:
-        return "command text could not be parsed safely"
+        return UNPARSED
     if stash_guard and stash_substitution.search(value):
         return STASH_REASON
 
-    segment = []
-    segments = []
+    segments, segment, separator = [], [], ""
     for token in tokens:
-        if token in separators:
+        if re.fullmatch(r"[;&|()]+", token):
             if segment:
-                segments.append(segment)
+                segments.append((segment, separator))
                 segment = []
+            separator = token
         else:
             segment.append(token)
     if segment:
-        segments.append(segment)
+        segments.append((segment, separator))
 
-    for part in segments:
-        name, index = first_command(part)
-        if name == "__uninspectable_wrapper__":
-            return "command wrapper cannot be inspected safely"
-        if name in blocked:
-            return blocked[name]
-        if stash_guard and git_stash(part):
-            return STASH_REASON
-
-        args = part[index + 1:]
-        if name in shells:
-            for pos, arg in enumerate(args[:-1]):
-                if arg.startswith("-") and "c" in arg:
-                    nested = classify(args[pos + 1], depth + 1)
-                    if nested:
-                        return nested
-
-        if name == "xargs":
-            for arg in args:
-                if arg.startswith("-"):
-                    continue
-                target = basename(arg)
-                if target in blocked:
-                    return blocked[target]
-                break
-
-        if name == "find":
-            for pos, arg in enumerate(args[:-1]):
-                if arg in {"-exec", "-execdir", "-ok", "-okdir"}:
-                    target = basename(args[pos + 1])
-                    if target in blocked:
-                        return blocked[target]
-
-        if name in {"bunx", "npx"} and args:
-            target = basename(next((arg for arg in args if not arg.startswith("-")), ""))
-            if target in blocked:
-                return blocked[target]
-        if name in {"npm", "pnpm", "yarn"} and args and args[0] in {"exec", "x"}:
-            target = basename(next((arg for arg in args[1:] if not arg.startswith("-")), ""))
-            if target in blocked:
-                return blocked[target]
-
-        if name == "brew" and args and args[0] == "services":
-            return "host service control"
-        if name in {"nc", "ncat", "netcat"} and any(arg == "-l" or arg.startswith("-l") for arg in args):
-            return "host port listener"
-        if name == "socat" and any("LISTEN:" in arg.upper() for arg in args):
-            return "host port listener"
+    pipeline = []
+    for part, separator in segments:
+        pipeline = pipeline + [part] if separator in ("|", "|&") else [part]
+        reason = segment_reason(part, depth, variables, pipeline[:-1])
+        if reason:
+            return reason
+        assigned(part, variables)
 
     port_assignment = re.search(
         r"(?<![A-Za-z0-9_])(?:PORT|HOST_PORT|LISTEN_PORT)\s*=\s*['\"]?([0-9]+)",
@@ -398,6 +600,101 @@ def classify(value, depth=0):
 
     http_server = re.search(r"\bhttp\.server\s+([0-9]+)", command)
     if http_server and int(http_server.group(1)) != 0:
+        return "host port listener"
+    return ""
+
+
+def segment_reason(part, depth, variables, fed):
+    # One command (its words, with the pipeline that feeds it) read through its wrappers; a refusal reason or "".
+    for _ in range(8):
+        name, index = first_command(part)
+        if name == "__uninspectable_wrapper__":
+            return "command wrapper cannot be inspected safely"
+        if not DYNAMIC_NAME.match(name):
+            break
+        text = expand(part[index], variables)
+        if text == UNKNOWN:
+            return ""  # a variable that holds the output of a substitution: the commands inside it were checked on their own
+        if text is None:
+            return UNREADABLE_NAME
+        part = part[:index] + text.split() + part[index + 1:]
+    else:
+        return UNREADABLE_NAME
+    if name in blocked:
+        return blocked[name]
+    if stash_guard and git_stash(part):
+        return STASH_REASON
+
+    args = part[index + 1:]
+    if name in shells:
+        for pos, arg in enumerate(args[:-1]):
+            if arg.startswith("-") and "c" in arg:
+                nested = classify(args[pos + 1], depth + 1, variables)
+                if nested:
+                    return nested
+        if not any(arg.startswith("-") and "c" in arg for arg in args):
+            # a shell that reads its script from stdin: a here-string, or the pipeline that feeds it
+            script, pos, files = None, 0, False
+            while pos < len(args):
+                arg = args[pos]
+                redirect = redirect_word.match(arg)
+                if arg == "<<<" and pos + 1 < len(args):
+                    script = known(args[pos + 1], variables)
+                    if script is None:
+                        return UNREADABLE_PIPE
+                    pos += 2
+                elif redirect:
+                    pos += 1 if redirect.group(1) else 2
+                else:
+                    files = files or not arg.startswith("-")
+                    pos += 1
+            if script is None and fed and not files:
+                script = pipe_data(fed, variables)
+                if script is None:
+                    return UNREADABLE_PIPE
+            if script is not None and not files:
+                nested = classify(script, depth + 1, variables)
+                if nested:
+                    return nested
+
+    if name == "eval":
+        texts = [known(arg, variables) for arg in args]
+        if any(t is None for t in texts):
+            return UNREADABLE_NAME
+        nested = classify(" ".join(texts), depth + 1, variables)
+        if nested:
+            return nested
+
+    if name == "xargs":
+        pos = 0
+        while pos < len(args) and args[pos].startswith("-"):
+            pos += 2 if args[pos] in xargs_value_options else 1
+        if pos < len(args):
+            nested = segment_reason(args[pos:], depth, variables, [])
+            if nested:
+                return nested
+
+    if name == "find":
+        for pos, arg in enumerate(args[:-1]):
+            if arg in {"-exec", "-execdir", "-ok", "-okdir"}:
+                nested = segment_reason(args[pos + 1:], depth, variables, [])
+                if nested:
+                    return nested
+
+    if name in {"bunx", "npx"} and args:
+        target = basename(next((arg for arg in args if not arg.startswith("-")), ""))
+        if target in blocked:
+            return blocked[target]
+    if name in {"npm", "pnpm", "yarn"} and args and args[0] in {"exec", "x"}:
+        target = basename(next((arg for arg in args[1:] if not arg.startswith("-")), ""))
+        if target in blocked:
+            return blocked[target]
+
+    if name == "brew" and args and args[0] == "services":
+        return "host service control"
+    if name in {"nc", "ncat", "netcat"} and any(arg == "-l" or arg.startswith("-l") for arg in args):
+        return "host port listener"
+    if name == "socat" and any("LISTEN:" in arg.upper() for arg in args):
         return "host port listener"
     return ""
 
@@ -423,7 +720,7 @@ PLAIN_COMMAND = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*$")
 RUNS_TEXT = re.compile(r"(?:^|[\s;&|()/])(?:bash|sh|zsh|dash|ksh|eval|source|exec|xargs|ssh|coproc)(?=$|[\s;&|()])|(?:^|[\s;&|()])\.(?=[ \t])")
 
 
-def mask_quoted_heredocs(raw):
+def mask_quoted_heredocs(raw, unquoted_data=False):
     n, i, out, pending = len(raw), 0, [], []
     seg_start, no_pipe = 0, False
     while i < n:
@@ -464,7 +761,13 @@ def mask_quoted_heredocs(raw):
             continue
         if raw.startswith("<<", i):
             m = QUOTED_HEREDOC.match(raw, i)
-            if m:
+            delim, keep = (m.group(3), False) if m else (None, not unquoted_data)
+            if not m:
+                m = UNQUOTED_HEREDOC.match(raw, i)
+                if not m:
+                    return None
+                delim = m.group(2)
+            if not keep:
                 try:
                     head = words(raw[seg_start:i])
                 except ValueError:
@@ -472,13 +775,8 @@ def mask_quoted_heredocs(raw):
                 reader = first_command(head)[0] if head else ""
                 if not PLAIN_COMMAND.match(reader) or reader in NOT_DATA_READERS:
                     return None
-                pending.append((m.group(3), m.group(1) == "-", False))
                 no_pipe = True
-            else:
-                m = UNQUOTED_HEREDOC.match(raw, i)
-                if not m:
-                    return None
-                pending.append((m.group(2), m.group(1) == "-", True))
+            pending.append((delim, m.group(1) == "-", keep))
             out.append(m.group(0))
             i = m.end()
             continue

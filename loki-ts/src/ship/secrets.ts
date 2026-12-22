@@ -150,15 +150,19 @@ export function secretsFor(p: Place, step: Step, env: NodeJS.ProcessEnv = proces
   });
 }
 
-/** The text with every given value, each line of a value of several lines, and their common encodings, replaced; then the general secret rules (util/redact.ts). */
-export function maskValues(text: string, values: Record<string, string>): string {
+/** The text with every given value, each line of a value of several lines, and their common encodings, replaced by [NAME]; nothing else is changed. */
+export function maskExact(text: string, values: Record<string, string>): string {
   let out = text;
   for (const [name, v] of Object.entries(values)) {
     const lines = v.includes("\n") ? v.split(/\r?\n/).filter((l) => l.length >= 8) : [];
     const forms = [v, ...lines].flatMap((x) => [x, encodeURIComponent(x), Buffer.from(x).toString("base64"), Buffer.from(x).toString("base64").replace(/=+$/, ""), Buffer.from(x).toString("base64url"), JSON.stringify(x).slice(1, -1)]);
     for (const f of [...new Set(forms)].filter((x) => x.length >= MASK_MIN).sort((a, b) => b.length - a.length)) out = out.split(f).join(`[${name}]`);
   }
-  return maskOutbound(out);
+  return out;
+}
+/** maskExact, then the general secret rules (util/redact.ts). */
+export function maskValues(text: string, values: Record<string, string>): string {
+  return maskOutbound(maskExact(text, values));
 }
 
 export interface StepRun { code: number; stdout: string; stderr: string }

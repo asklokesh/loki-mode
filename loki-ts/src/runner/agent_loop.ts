@@ -13,7 +13,9 @@ import { APICallError, type LanguageModelV4, type LanguageModelV4FunctionTool, t
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts";
 import { effortArgv } from "../providers/model_routes.ts";
 import { catalogLimits, catalogModelIds, roleModel } from "../util/claude_model.ts";
+import { secretShapedName } from "../util/credential_env.ts";
 import { maskForModel, redactSecrets } from "../util/redact.ts";
+import { maskExact } from "../ship/secrets.ts";
 import { getVersion } from "../version.ts";
 import { createAdapter, endProcesses, processesBelow } from "./agent_adapter.ts";
 import { LOGIN_OUTSIDE, standInLogin } from "./container_network.ts";
@@ -177,15 +179,28 @@ const pause = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((
 });
 /** Marks where an Anthropic-style endpoint may keep what it has read: after the system prompt and after the last message. Other endpoints do it by themselves. */
 const kept = (m: LanguageModelV4Message): LanguageModelV4Message => ({ ...m, providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } } });
-/** #741: the one way out. Every text Loki or a tool put into the conversation is masked; the model's own words go back as it wrote them. */
+/** The secret-shaped variables this session was given (package registry credentials, session.keep_env: util/credential_env.ts), by exact value. Only a value that
+ *  cannot be mistaken for ordinary text counts: at least 8 characters, and either one that is not a letter (a digit or a sign) or at least 20 characters, so
+ *  "password" or "true" never turns half a reply into [NAME]. */
+export function givenSecretValues(env: NodeJS.ProcessEnv = commandEnv()): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, v] of Object.entries(env)) {
+    if (v === undefined || v.length < 8 || !secretShapedName(name, v) || (v.length < 20 && /^[A-Za-z]+$/.test(v)) || /^(.)\1*$/s.test(v)) continue;
+    out[name] = v;
+  }
+  return out;
+}
+/** #741: the one way out. Every text Loki or a tool put into the conversation is masked, by shape and by the exact value of what the session was given; the model's own words go back as it wrote them. */
 const masked = new WeakMap<LanguageModelV4Message, LanguageModelV4Message>();
-function maskMessage(m: LanguageModelV4Message): LanguageModelV4Message {
+export function maskMessage(m: LanguageModelV4Message): LanguageModelV4Message {
   const done = masked.get(m);
   if (done) return done;
+  const given = givenSecretValues();
+  const mask = (t: string): string => maskExact(maskForModel(t), given);
   let out = m;
-  if (m.role === "system") out = { ...m, content: maskForModel(m.content) };
-  if (m.role === "user") out = { ...m, content: m.content.map((c) => (c.type === "text" ? { ...c, text: maskForModel(c.text) } : c)) };
-  if (m.role === "tool") out = { ...m, content: m.content.map((c) => (c.type === "tool-result" && c.output.type === "text" ? { ...c, output: { ...c.output, value: maskForModel(c.output.value) } } : c)) };
+  if (m.role === "system") out = { ...m, content: mask(m.content) };
+  if (m.role === "user") out = { ...m, content: m.content.map((c) => (c.type === "text" ? { ...c, text: mask(c.text) } : c)) };
+  if (m.role === "tool") out = { ...m, content: m.content.map((c) => (c.type === "tool-result" && c.output.type === "text" ? { ...c, output: { ...c.output, value: mask(c.output.value) } } : c)) };
   masked.set(m, out);
   return out;
 }

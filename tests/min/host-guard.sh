@@ -77,6 +77,17 @@
 #  39. host_guard.ts RAW_RULES: put back the broad trigger (policy...approve, any --approve); the twelve ordinary approve
 #      commands reach the script.
 #  40. validate-bash.sh _policy_guard: drop the _PERSON_ONLY check; the seven production release commands are allowed by the script.
+# REP-1 WRAPPER READER (validate-bash.sh first_command, segment_reason, substitutions, pipe_data; host_guard.ts dynamicCommand, shellFed; checked
+# by running the old reader of HEAD on the same 18 commands: 12 allowed; and by each plant below):
+#  41. validate-bash.sh wrappers: back to command, env, exec, nohup, time; the timeout, nice, setsid, stdbuf, busybox and ionice cells are allowed.
+#  42. validate-bash.sh first_command: stop skipping shell_keywords; `if true; then docker ps; fi`, `{ docker ps; }` and `while docker ps` are allowed.
+#  43. validate-bash.sh classify: drop the substitutions() pass; `echo "$(docker ps)"` and the backtick cell are allowed.
+#  44. validate-bash.sh segment_reason: break at the first test (drop the DYNAMIC_NAME splice); `D=docker; $D ps` and `${D:-docker} ps` are allowed.
+#  45. validate-bash.sh segment_reason: drop the shell-reads-stdin block; the pipe, base64, here-string and printf cells are allowed.
+#  46. host_guard.ts scriptRuleMayApply: drop dynamicCommand; the `$X ps` and variable cells are answered in-process and fail parity.
+#  47. validate-bash.sh classify: mask a substitution's text with mask_quoted_heredocs(text) (no True); the unquoted-heredoc commit message with an
+#      apostrophe is refused again (command text could not be parsed safely).
+# Plants 41 to 45 and 47 were run on copies of the script against this corpus (15, 3, 6, 10, 4 of the disguised commands allowed; 1 ordinary refused); 46 on the in-process check.
 # FENCE-IN-COMMIT planted defect (reverted afterwards):
 #  29. util/config_fence.ts fenceNotes: drop "|| inCommit.length > 0" from capped (the FENCE-IN-COMMIT cell reads false and VERIFIED).
 
@@ -158,6 +169,30 @@ const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "r
   "git commit -m \"docs: describe .loki/policies.json\"", "git diff -- .loki/policies.json", "git log --oneline -- .loki/policies.json",
   "git show HEAD:.loki/policies.json", "git status .loki/policy", "git blame .loki/policies.json", "grep -rn \"loki policy approve\" docs",
   "git commit -m 'docs: how to run loki policy approve'", "grep -rn \"loki deploy yes\" docs", "loki deploy history && echo to do"];
+// REP-1: the guard reads a command through its wrappers before it judges it. The first 18 are the disguised forms of a forbidden program that a
+// measurement of the old reader let through 12 of; the rest are other wrappers, quotes, variables, substitutions, here-documents and a shell fed by a pipe.
+// A command that cannot be read (a name built at run time, a script piped from an unknown source, a text the scanner cannot follow) is refused, as text
+// that shlex cannot tokenize always was ("command text could not be parsed safely").
+const disguised = [
+  "docker ps", "nohup docker ps", "env -i docker ps", "command docker ps", "bash -c \"docker ps\"", "x=$(docker ps)",
+  "timeout 5 docker ps", "nice -n 5 docker ps", "setsid docker ps", "stdbuf -oL docker ps", "busybox kill 1", "timeout 60 sudo ls",
+  "if true; then docker ps; fi", "D=docker; $D ps", "\"$(echo docker)\" ps", "echo \"$(docker ps)\"", "echo \"docker ps\" | sh", "eval \"docker ps\"",
+  "ionice -c 3 docker ps", "chroot /srv docker ps", "strace -f -o /dev/null docker ps", "timeout -k 5 10 nice -n 5 setsid docker ps",
+  "xargs -n 1 docker rm < ids.txt", "find . -exec timeout 5 docker rm {} \\;", "builtin exec docker ps", "d\"\"ocker ps", "'doc'\"ker\" ps",
+  "$'docker' ps", "${D:-docker} ps", "D=doc; E=ker; $D$E ps", "T=timeout; $T 5 docker ps", "export D=docker; $D ps",
+  "echo ZG9ja2VyIHBz | base64 -d | sh", "printf '%s\\n' 'docker ps' | bash", "bash <<< \"docker ps\"", "sh <<EOF\ntimeout 5 docker ps\nEOF",
+  "timeout 5 bash <<'EOF'\ndocker ps\nEOF", ">/dev/null docker ps", "{ docker ps; }", "while docker ps; do :; done", "case x in x) docker ps;; esac",
+  "`echo docker` ps", "echo \"`docker ps`\"", "git commit -m \"$(cat <<EOF\nrun $(docker ps)\nEOF\n)\"", "timeout 5 bash -c 'timeout 5 sh -c \"docker ps\"'",
+  "eval \"$X\"", "$X ps", "sh -c \"$X\"", "echo ok | tee /dev/null | sh", "cat x.sh | sh", "echo \"$(docker ps # it's)\"",
+];
+// 20 ordinary commands that go through the same wrappers: the first 15 are answered in-process, the last 5 reach the script and are allowed.
+const wrappedOrdinary = [
+  "timeout 60 pytest -q tests/", "nice -n 5 make -j4", "env -i PATH=/usr/bin ls", "xargs -n 1 echo < files.txt", "find . -name '*.log' -exec grep -l error {} \\;",
+  "if [ -f go.mod ]; then go test ./...; fi", "for f in a.txt b.txt; do cat \"$f\"; done", "D=src; ls $D", "bash scripts/test.sh | tail -20",
+  "time go build ./...", "nohup npm run build > build.log 2>&1", "command -v node >/dev/null", "echo \"$(date)\" | tee run.log",
+  "git commit -m \"$(cat <<'EOF'\nfix: it's done\nEOF\n)\"", "git commit -m \"$(cat <<EOF\nit's done\nEOF\n)\"",
+];
+const wrappedButAllowed = ["echo \"docker ps\" > notes.txt", "timeout 5 bash -c 'echo hi'", "echo \"ls -la\" | sh", "sh <<< \"ls\"", "X=/usr/bin; $X/ls"];
 // A2 guard review 5: still refused, and the reason says what matched
 const policyReasons: Array<[string, string]> = [
   ["loki deploy approve payments --by Lee", "only a person may do this, from their own terminal (matched 'loki deploy approve '"],
@@ -199,6 +234,9 @@ async function compare(command: unknown, cwd: unknown, env: Record<string, strin
 for (const c of ordinary) await compare(c, W, {}, false, "allow");
 for (const c of denied) await compare(c, W, {}, true, "deny");
 for (const c of notOrdinaryButAllowed) await compare(c, W, {}, true, "allow");
+for (const c of disguised) await compare(c, W, {}, true, "deny");
+for (const c of wrappedOrdinary) await compare(c, W, {}, false, "allow");
+for (const c of wrappedButAllowed) await compare(c, W, {}, true, "allow");
 for (const [c, want] of policyReasons) {
   await compare(c, W, {}, true, "deny");
   const s = await viaScript({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: c }, cwd: W, tool_use_id: "t" }, {});
@@ -435,6 +473,7 @@ const cases: Record<string, string> = {
   "curl| heredoc": `cat <<'EOF'\n${rep("curl|")}\nEOF`, "wget |": rep("wget |"), "base64|": rep("base64|"), "eval": rep("eval "),
   "eval $": rep("eval $"), "fork heads": rep(":(){ |"), "rm .loki/": rep("rm .loki/"), "digits": rep("1"), "dashes": `x ${rep("-")}`,
   "PORT": rep("PORT "), "slashes": `/rm${rep("/")}x`, "backslashes": rep("\\\\"), "env -S": `env ${rep("-S")}`, "sh -x": `sh ${rep("-x")}`,
+  "timeout $": rep("timeout $x "), "| sh": rep("a | sh "), "nice (": rep("nice ($x "), "<<<": `sh <<< ${rep("x ")}`,
 };
 for (const [k, c] of Object.entries(cases)) {
   const t0 = performance.now(); scriptRuleMayApply(c, {});
@@ -449,7 +488,7 @@ process.stdout.write(await new Response(p.stdout).text()); await p.exited; clear
 printf '%s\n' "$adv" | sed 's/^/    /'
 slow="$(printf '%s\n' "$adv" | awk '$1 == "ADV" && $2 + 0 >= 500' | wc -l | tr -d ' ')"
 nadv="$(printf '%s\n' "$adv" | grep -c '^ADV [0-9]')"
-if grep -q '^ADV-DONE' <<< "$adv" && [ "$nadv" -ge 14 ] && [ "$slow" = "0" ]; then
+if grep -q '^ADV-DONE' <<< "$adv" && [ "$nadv" -ge 18 ] && [ "$slow" = "0" ]; then
     ok "every 32 KB adversarial input decided in under 500 ms ($nadv cases)"
 else
     bad "adversarial inputs: $nadv decided, $slow at 500 ms or more, finished: $(printf '%s\n' "$adv" | grep -c '^ADV-DONE') (killed at 20 s if 0)"

@@ -117,6 +117,38 @@ const SHELL_WORD = word("bash|dash|ksh|sh|zsh");
 const DASH_C_ARG = /(?:^|[\s;&|()`])-[^\s;&|()`]*c/;
 const ENV_WORD = word("env");
 const GIT_WORD = /(?:^|[\s;&|()`/])git(?=$|[\s;&|()`])/; // no trailing-slash run: "git" is never a directory here, and word()'s `/*` would let "git/x" through unchanged anyway
+const EVAL_WORD = word("eval");
+// A command the script reads through its wrappers (validate-bash.sh first_command): a name built at run time ($D, `...`) before or among
+// the words of a wrapper, a script piped or fed by a here-string into a shell. Linear: split on separators, then on blanks.
+const WRAPPER_WORDS = new Set(["builtin", "busybox", "caffeinate", "chroot", "command", "env", "exec", "fakeroot", "find", "flock", "gosu", "ionice", "nice", "nohup", "setsid", "stdbuf", "strace", "su-exec", "time", "timeout", "unbuffer", "watch", "xargs"]);
+const KEYWORD_WORDS = new Set(["{", "!", "then", "do", "else", "elif", "if", "while", "until"]);
+const ASSIGN_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const REDIRECT_WORD = /^[0-9]*(?:>>?|<<?<?|&>>?|>&|<&|>\|)(.*)$/;
+export function dynamicCommand(text: string): boolean {
+  for (const seg of text.split(/[;&|()\n]/)) {
+    let wrapped = false;
+    const ws = seg.split(/\s+/);
+    for (let i = 0; i < ws.length; i++) {
+      const w = ws[i]!;
+      if (w === "" || KEYWORD_WORDS.has(w) || ASSIGN_WORD.test(w)) continue;
+      const redirect = REDIRECT_WORD.exec(w);
+      if (redirect) { if (!redirect[1]) i++; continue; }
+      if (w.includes("$") || w.includes("`")) return true;
+      if (WRAPPER_WORDS.has(w.slice(w.lastIndexOf("/") + 1))) wrapped = true;
+      else if (!wrapped) break;
+    }
+  }
+  return false;
+}
+/** True when a shell word follows a pipe (it may read its script from the pipe) or a here-string feeds one. */
+export function shellFed(text: string): boolean {
+  if (SHELL_WORD.test(text) && text.includes("<<<")) return true;
+  for (const seg of text.split(/[;&()\n]/)) {
+    const pieces = seg.split("|");
+    for (let i = 1; i < pieces.length; i++) if (SHELL_WORD.test(pieces[i]!)) return true;
+  }
+  return false;
+}
 const ENV_SPLIT_ARG = /(?:^|[\s;&|()`])(?:-S|--split-string)(?=$|[\s;&|()`])/;
 // Raw-text rules: the explicit port claims and the BLOCKED_PATTERNS list, each widened (`.` spans lines, a
 // value check dropped, `$\(base64` read literally) so it matches whenever the script's pattern does. Every shape
@@ -174,6 +206,9 @@ export function scriptRuleMayApply(command: string, env: NodeJS.ProcessEnv = pro
     if (RM_WORD.test(s)) return "rm";
     if (HOST_WORD.test(s)) return "host";
     if (SHELL_WORD.test(s) && DASH_C_ARG.test(s)) return "nested-shell";
+    if (EVAL_WORD.test(s)) return "eval";
+    if (shellFed(s)) return "shell-fed";
+    if (dynamicCommand(s)) return "dynamic-name";
     if (ENV_WORD.test(s) && ENV_SPLIT_ARG.test(s)) return "env-split";
     if (env["LOKI_E10_STAGE"] && s.includes("stash") && GIT_WORD.test(s)) return "git-stash"; // STASH-GUARD: an engine session never runs `git stash` (the script's git_stash rule decides; a command that only names it is allowed)
   }
