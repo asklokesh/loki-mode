@@ -831,3 +831,31 @@ export const riskCalls = sqliteTable("risk_calls", {
   actor: text("actor").notNull(),
   at: text("at").notNull(),
 }, (t) => [uniqueIndex("risk_calls_once").on(t.sourceId, t.runId, t.actor)]);
+
+// A problem an app's alerts name (routes/lines.ts, routes/ship.ts look-after): one row for each job and problem key, however often it fires.
+export const appProblems = sqliteTable("app_problems", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id"),
+  lineId: text("line_id").notNull(),
+  key: text("key").notNull(),
+  title: text("title").notNull(),
+  firstAt: text("first_at").notNull(),
+  lastAt: text("last_at").notNull(),
+  times: integer("times").notNull().default(1),
+  firingId: text("firing_id"),
+  liveAt: text("live_at"),
+  countBefore: integer("count_before"),
+  countAfter: integer("count_after"),
+  sinceLive: integer("since_live").notNull().default(0),
+  checkedAt: text("checked_at"),
+  state: text("state").notNull().default("watching"),
+  note: text("note"),
+}, (t) => [uniqueIndex("app_problems_line_key").on(t.lineId, t.key)]);
+
+// A person's yes that a stand-in model may take over on another host (routes/providers.ts); org_id is "" on a Hub with no organisations.
+export const standInYes = sqliteTable("stand_in_yes", {
+  orgId: text("org_id").notNull(),
+  host: text("host").notNull(),
+  saidBy: text("said_by").notNull(),
+  saidAt: text("said_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.host] })]);

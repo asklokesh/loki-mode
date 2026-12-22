@@ -90,6 +90,12 @@ leg("M4 spent is 35.65 and 3 are unpriced", fig("spent").value === 35.65 && fig(
 leg("M5 every figure's n equals its rows, for all 19 measures", IDS.every((id) => fig(id).n === rows(id).length), IDS.filter((id) => fig(id).n !== rows(id).length));
 leg("M6 still standing is 3 of 4, 1 taken back, 2 too early", fig("standing_known").text === "3 of 4" && fig("taken_back").n === 1 && fig("too_early").n === 2, [fig("standing_known").text, fig("taken_back").n, fig("too_early").n]);
 leg("M7 time to delivered: median 8 hours, slowest tenth over 2.1 days", fig("time_to_delivered").text === "8 hours" && /slowest tenth over 2.1 days/.test(fig("time_to_delivered").note), fig("time_to_delivered"));
+{
+  // the record of a goal may not say since when it waits: the figure says that, and the first sentence leaves the clause out
+  const p12 = pieces.find((x) => x.id === "p12")!, one = (since: string | null) => ({ ...facts, deploys: [], pieces: [{ ...p12, waiting: { ...p12.waiting, since } }] });
+  const got = [null, "2026-12-20T12:00:00Z"].map((x) => [fig("waiting", {}, P, one(x)).note, C.sentence(one(x), {}, P).includes("the oldest has waited"), C.sentence(one(x), {}, P).includes("not measured")]);
+  leg("M8b a wait with no recorded start says so, and the first sentence never says that the oldest has waited not measured", JSON.stringify(got) === JSON.stringify([["since when is not recorded", false, false], ["oldest 2 days", true, false]]), got);
+}
 leg("M8 waiting is 2 and the oldest has waited 2 days", fig("waiting").n === 2 && fig("waiting").note === "oldest 2 days", fig("waiting"));
 leg("M9 not delivered is 6, none without a cause, a stop is a person's", fig("not_delivered").n === 6 && rows("not_delivered").every((r: any) => r.result.length > 0) && rows("not_delivered").some((r: any) => r.result === "A person stopped it"), rows("not_delivered").map((r: any) => r.result));
 const five = { ...facts, pieces: [["done", "VERIFIED", null, null], ["failed", "FAILED", null, null], ["not_now", "FAILED", null, { since: "2026-12-20T09:00:00Z", why: "Not now." }], ["held", "FAILED", { on: "held", since: "2026-12-20T09:00:00Z", why: "Held." }, null], ["unknown", "VERIFIED", { on: "unknown", since: "2026-12-20T10:00:00Z", why: "Cannot tell." }, null]]

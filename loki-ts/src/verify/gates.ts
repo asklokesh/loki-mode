@@ -3,7 +3,7 @@
 // the shell verifier. The engine's own check stage (engine10/stages/verify.ts) works on a run's plan and sandbox; this works on any checkout.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join, resolve } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH } from "../engine10/stages/deep.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { findIsolatedPython3 } from "../util/python.ts";
@@ -84,20 +84,30 @@ export async function buildGate(c: Change, f: Findings): Promise<void> {
 }
 
 // ---- tests ----
+/** The lines a runner counts its tests in. A skipped, ignored or planned test is not one that ran. */
+const COUNTED: Readonly<Record<string, RegExp>> = {
+  "node-test": /^(?:#|\u2139) (?:pass|fail|cancelled) [0-9]+$/gm,
+  jest: /^Tests: .*$/gm,
+  vitest: /^\s*Tests  .*$/gm,
+  pytest: /^(?:=+ )?[0-9]+ [a-z]+\b.* in [0-9.]+s.*$/gm,
+  "cargo-test": /^test result: .*$/gm,
+};
+const ONE_RAN = /\b[1-9][0-9]* (?:passed|failed|errors?|xfailed|xpassed)\b|(?:pass|fail|cancelled) [1-9]/;
+
 /** A runner that ended well without running one test. Only an output that says so counts: a shape nobody knows stays a pass. */
-export function ranNoTests(runner: string, out: string, files: readonly string[] = []): boolean {
-  const has = (re: RegExp): boolean => re.test(out);
+export function ranNoTests(runner: string, out: string, tree: string): boolean {
+  const said = out.replace(/\x1b\[[0-9;]*m/g, ""), has = (re: RegExp): boolean => re.test(said);
+  const counts = COUNTED[runner] ? said.match(COUNTED[runner]) ?? [] : [];
+  if (counts.length > 0 && !counts.some((l) => ONE_RAN.test(l))) return true;
   switch (runner) {
-    case "node-test": { // node reports a file with no test in it as one passing test named after the file
-      const wrappers = new Set(files.flatMap((p) => [p, basename(p)]));
-      const real = [...out.matchAll(/^(?:ok|not ok) [0-9]+ - (.*)$/gm)].filter((m) => !wrappers.has(m[1]!));
-      return real.length === 0 && has(/TAP version|^# tests /m);
+    case "node-test": { // node reports a file with no test in it as one passing test named after the file, in TAP and, from node 23 on, in its own list
+      const named = [...said.matchAll(/^(?:ok|not ok) [0-9]+ - (.*)$/gm), ...said.matchAll(/^\s*[\u2714\u2716\ufe63\u26a0] (.*) \([0-9.]+ms\)/gm)];
+      return named.every((m) => isFile(resolve(tree, m[1]!))) && /TAP version|^(?:#|\u2139) tests /m.test(said);
     }
     case "jest": return has(/no tests found/i) && !has(/^Tests:/m);
-    case "go-test": return has(/\[no test files\]/) && !has(/^(ok|FAIL|--- FAIL)/m);
-    case "cargo-test": return has(/^running 0 tests?/m) && !has(/^running [1-9][0-9]* tests?/m);
+    case "go-test": return has(/\[no test(?: files|s to run)\]/) && !has(/^(?:ok(?!.*\[no tests to run\])|FAIL|--- FAIL)/m);
     case "mocha": return has(/^\s*0 passing/m) && !has(/^\s*([1-9][0-9]* passing|[0-9]+ failing)/m);
-    case "unittest": return has(/^Ran 0 tests/m) || has(/^NO TESTS RAN$/m);
+    case "unittest": return has(/^Ran 0 tests/m) || has(/^NO TESTS RAN$/m) || /^OK \(skipped=([0-9]+)\)$/m.exec(said)?.[1] === (/^Ran ([0-9]+) tests?/m.exec(said)?.[1] ?? "none");
     default: return false;
   }
 }
@@ -140,7 +150,6 @@ function hasPythonTests(tree: string): boolean {
 interface Suite {
   runner: string;
   argv?: string[];
-  files?: string[];
   /** Why it cannot be run. */
   missing?: string;
 }
@@ -160,8 +169,7 @@ function suiteOf(tree: string): Suite | null {
   if (existsSync(join(tree, "go.mod"))) return onPath("go") ? { runner: "go-test", argv: ["go", "test", "./..."] } : { runner: "go-test", missing: "go project detected but go not on PATH" };
   if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: "rust project detected but cargo not on PATH" };
   const files = [...filesNamed(tree, 1, NODE_TEST), ...["test", "tests"].flatMap((d) => filesNamed(join(tree, d), 3, NODE_TEST, NOT_SOURCE))];
-  // The TAP reporter: newer versions of node default to one for people, which the count above does not read.
-  return files.length > 0 && onPath("node") ? { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files], files } : null;
+  return files.length > 0 && onPath("node") ? { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files] } : null;
 }
 
 export async function testsGate(c: Change, f: Findings): Promise<void> {
@@ -171,7 +179,7 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
   const limitS = gateTimeoutS();
   const r: GateRun = await runGate(s.argv, c.tree, limitS);
   if (r.timedOut || r.code === 124) return f.gate("tests", "inconclusive", s.runner, `test run timed out after ${limitS}s`);
-  const none = ranNoTests(s.runner, r.out, s.files);
+  const none = ranNoTests(s.runner, r.out, c.tree);
   if (none && r.code === 0) return f.gate("tests", "inconclusive", s.runner, "runner ran but executed zero tests (source_without_runnable_tests)");
   if (none && r.code === 5 && s.runner === "unittest") return f.gate("tests", "inconclusive", s.runner, "runner ran but discovered zero tests (source_without_runnable_tests)");
   if (r.code === 0) return f.gate("tests", "pass", s.runner, "tests passed");

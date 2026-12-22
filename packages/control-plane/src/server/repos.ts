@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { coveredIssues, draftHolds } from "../../../../loki-ts/src/commands/issues_run.ts";
-import { findRun, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
+import { findRun, listRuns as listRecordRuns, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
 import { appsDir, registryRepos } from "./spawn.ts";
 import { and, asc, desc, eq, gt, isNotNull, sql, type SQL } from "drizzle-orm";
@@ -412,11 +412,12 @@ export function ghTrouble(stderr: string, code: number, what?: string): string {
 /** The folders a person ran Loki in for this repository (the record's checkouts/<id>.json, kind user, the folder still there and still a clone of
  *  this repository, the same checks the start route makes): the id the start route takes, the folder's name (never its path) and when Loki last
  *  saw it. Newest first. */
-export function userCheckouts(dir: string | null): { id: string; name: string; last_seen: string | null }[] {
+export const userCheckouts = (dir: string | null): { id: string; name: string; last_seen: string | null }[] => checkoutsOf(dir).map(({ path: _, ...x }) => x);
+function checkoutsOf(dir: string | null): { id: string; name: string; last_seen: string | null; path: string }[] {
   if (!dir) return [];
   let key = "";
   try { const id = (JSON.parse(readFileSync(join(dir, "record.json"), "utf8")) as { id?: unknown }).id; key = typeof id === "string" ? id : ""; } catch { return []; }
-  const out: { id: string; name: string; last_seen: string | null }[] = [];
+  const out: ReturnType<typeof checkoutsOf> = [];
   let files: string[] = [];
   try { files = readdirSync(join(dir, "checkouts")).filter((f) => /^[0-9a-f]{16}\.json$/.test(f)); } catch { return []; }
   for (const f of files) {
@@ -427,10 +428,19 @@ export function userCheckouts(dir: string | null): { id: string; name: string; l
       if (!real || shipSourceId(real) !== j.source_id) continue;
       let k = ""; try { k = repoId(real).key; } catch { k = ""; }
       if (k !== key) continue;
-      out.push({ id: j.source_id, name: basename(real), last_seen: typeof j.last_seen === "string" ? j.last_seen : null });
+      out.push({ id: j.source_id, name: basename(real), last_seen: typeof j.last_seen === "string" ? j.last_seen : null, path: real });
     } catch { /* unreadable: left out */ }
   }
   return out.sort((a, b) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""));
+}
+/** The folder work a person gave in words is started again in, or null when this machine cannot go on with it: the folder it ran in, or, when it ran in a copy of
+ *  Loki's own, the checkout the person last used Loki in. Only the record of the machine it ran on knows its pull request (loki-ts issues_run.ts takeStep). */
+export function wordsFolder(db: Db, source: string, run: string, originRepo: string | null): string | null {
+  const at = runFolderOf(db, source, run);
+  if (at && !managedWorktree(at)) return at;
+  const key = originRepo ? parseRemote(`https://github.com/${originRepo}`)?.key ?? null : null, rec = key ? recordOf(key) : null;
+  if (!rec || !(at || listRecordRuns(rec).some((x) => x.start.run_id === run && x.start.source_id === source))) return null;
+  return checkoutsOf(rec)[0]?.path ?? null;
 }
 
 /** GET /v1/repos/issues row. updated_at is gh's updatedAt; leased_by is a live lease from the record (never its folder); last_run from the record's issue file. */

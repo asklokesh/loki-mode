@@ -9,6 +9,7 @@
 #   slice: the implement session appends slice_<id>() for the "Slice <id> of N" it was given (tests/min/decompose-and-intake.sh)
 #   milestone: the implement session appends milestone_<n>() for the "Milestone <n> of N" it was given; E2E_STUB_MILESTONE_BREAK=<n> also makes add() wrong there
 #   coverage: multiply() and subtract() on the first turn; negate() only when the prompt carries the coverage brief, or all three on a first turn whose brief carries the folded coverage line (tests/min/scope-and-fix.sh, LOKI_E10_COVERAGE_RESUME)
+#   merge: the implement session merges origin/main, as an update of a pull request asks
 #   wrong: the implement session appends a multiply() that adds (calc.test.ts then fails)
 #   breakadd: a right multiply() plus add() changed to a + b + 1 (calc.test.ts green on base, red on head; tests/min/engine10-e2e-stub.sh measured conflict)
 #   apply: replay a fixed change with no model (benchmarks/h2h calibration configs). The first implement session in the repo
@@ -592,6 +593,8 @@ if [ "$stage" = "implement" ]; then
     grep -q "export function milestone_$msn(" calc.ts || printf '\nexport function milestone_%s(): number {\n  return %s;\n}\n' "$msn" "$msn" >> calc.ts
     if [ "$msn" = "${E2E_STUB_MILESTONE_BREAK:-none}" ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("return a + b;", "return a + b + 1;", 1))'; fi
     echo "LOKI_DONE"
+  elif [ "${E2E_STUB_MODE:-done}" = "merge" ]; then # `loki address --update` (tests/min/one-line-goal.sh DW6): does what the task says, one git merge of the target
+    git -c user.name=e2e -c user.email=e2e@example.invalid merge --no-edit origin/main >&2; echo "LOKI_DONE"
   elif [ "${E2E_STUB_MODE:-done}" = "nochange" ]; then
     echo "LOKI_DONE"
   elif [ "${E2E_STUB_MODE:-done}" = "stack" ]; then # tests/min/stacks.sh: replace the LOKI_STUB_INSERT marker (// or # comment) in E2E_STUB_TARGET with E2E_STUB_SNIPPET; E2E_STUB_REPLACE, when set, names the exact text to replace instead

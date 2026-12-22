@@ -15,7 +15,7 @@ import { run } from "../util/shell.ts";
 import { noteHarnessRestored, resultTree, safeGit, withTrackedRestored } from "../util/safe_git.ts";
 import { CONNECTION_ENV } from "./session.ts";
 import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, type NamesRead, optionalAsk, type ProductRead, readPromise } from "../util/intent_card.ts";
-import { neededServices } from "../util/stack_tools.ts";
+import { cardPathEnv, neededServices } from "../util/stack_tools.ts";
 import { maskForModel, maskOutbound, redactSecrets } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
@@ -559,7 +559,7 @@ async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | unde
       for (const f of HANDED) { try { const su = withheldFile(runDir, f); if (existsSync(su)) copyFileSync(su, join(scratch.dir, f)); } catch { /* a script that needs it says so */ } } // what Loki handed the session (the card's setup, and the setup fix when the setup check found one)
       const emptyDir = join(scratch.dir, "run"); mkdirSync(emptyDir, { mode: 0o700 }); // the script's argument is an EMPTY directory: the scratch itself holds Loki's helper, and a script that checks for emptiness refused it
       const t0 = Date.now(); ran = true;
-      try { const r = await run(withScratchMarker(scratch, ["bash", p.script, emptyDir]), { check: true, cwd: p.cwd, timeoutMs: (p.limitS ?? proofRerunS(env)) * 1000, group: true, signal, env: { ...blank, ...scratchSessionEnv(scratch), ...(p.extra ?? {}), LOKI_PROOF_TOKEN: token, LOKI_PROOF_LOG: resultLog } }); exit = r.exitCode; timedOut = r.timedOut === true; out = `${r.stdout}\n${r.stderr}`; }
+      try { const r = await run(withScratchMarker(scratch, ["bash", p.script, emptyDir]), { check: true, cwd: p.cwd, timeoutMs: (p.limitS ?? proofRerunS(env)) * 1000, group: true, signal, env: { ...blank, ...cardPathEnv(runDir, env), ...scratchSessionEnv(scratch), ...(p.extra ?? {}), LOKI_PROOF_TOKEN: token, LOKI_PROOF_LOG: resultLog } }); exit = r.exitCode; timedOut = r.timedOut === true; out = `${r.stdout}\n${r.stderr}`; }
       finally { seconds = Math.round((Date.now() - t0) / 1000); } // #713: withScratchMarker hands the script the run's marker, kept by a daemon that leaves the group and drops the nonce
     }
   } catch (e) { out = `Loki's re-run did not complete: ${(e as Error).message}`; }

@@ -17,7 +17,7 @@ import { recordAction } from "../audit.ts";
 import { dbOf } from "../../db/migrate.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
 import type { RouteCtx } from "./index.ts";
-import { cancel, enqueue, normRepo, queueGuard, queueLimits, startRefOk, type QueueLimits, type QueueResult } from "./queue.ts";
+import { cancel, enqueue, hasEndings, normRepo, queueGuard, queueLimits, startRefOk, type QueueLimits, type QueueResult } from "./queue.ts";
 
 export const CAMPAIGN_STATES = ["draft", "running", "paused", "done", "stopped"] as const;
 export const ITEM_STATES = ["pending", "queued", "done", "failed", "cancelled", "skipped"] as const;
@@ -221,7 +221,9 @@ function tick(sqlite: Database, id: string, now: string, lim: QueueLimits): void
     record(sqlite, now, "done", c.id, "done", { failed });
     return;
   }
-  let slots = Math.max(0, c.concurrency - open);
+  // an item held for a person runs nothing, so it keeps no place: the others go on, and the campaign is done only once the held one has ended too
+  const held = !hasEndings(sqlite) ? 0 : (sqlite.query("select count(*) n from campaign_items ci join queue_items q on q.id = ci.queue_item_id where ci.campaign_id = ? and ci.state = 'queued' and q.held_reason is not null").get(c.id) as { n: number }).n;
+  let slots = Math.max(0, c.concurrency - (open - held));
   if (c.max_runs !== null) {
     if (started >= c.max_runs && open === 0) { stopNow(sqlite, c, now, `run cap reached (${started} of max_runs ${c.max_runs} started)`, false); return; }
     slots = Math.min(slots, Math.max(0, c.max_runs - started));

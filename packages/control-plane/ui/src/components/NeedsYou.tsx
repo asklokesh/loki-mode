@@ -135,7 +135,7 @@ function Jobs({ n, onDone }: { n: Need; onDone: () => void }) {
           <ActionButtons actions={jobs.length > 1 ? j.actions.map((a) => ({ ...a, primary: false })) : j.actions} onDone={onDone} />
         </section>
       )) : null}
-      {left.length > 0 ? <><h4>Left out</h4><ul className="plainlist">{left.map((x, i) => <li key={`${x.repo} ${x.name} ${i}`}><b>{x.name}</b>: {x.why}.</li>)}</ul></> : null}
+      {left.length > 0 ? <><h3>Left out</h3><ul className="plainlist">{left.map((x, i) => <li key={`${x.repo} ${x.name} ${i}`}><b>{x.name}</b>: {x.why}.</li>)}</ul></> : null}
     </>
   );
 }
@@ -167,17 +167,17 @@ function Asks({ n, finish, again }: { n: Need; finish: () => void; /** reads the
 
 const cardId = (source: string, run: string): string => `need-${source}-${run}`;
 /** One need. A finished change that has a stored reading (n.risk) also says how closely to read it; its question, items and buttons stay as on any card. */
-function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone: () => void }) {
+function Card({ n, stamp, onDone, under = false }: { n: Need; stamp: NeedsAnswer | null; onDone: () => void; /** it stands under a heading of the page, so its title is one level down */ under?: boolean }) {
   // a card whose action worked is taken out at once: it stays only as its Done line until the next read of the list (which starts now) replaces it
   const [doneAt, setDoneAt] = useState<NeedsAnswer | null | false>(false);
   const finish = (): void => { setDoneAt(stamp); onDone(); };
-  const word = wordOf(n), actions = n.actions ?? [], r = n.risk ?? null;
+  const word = wordOf(n), actions = n.actions ?? [], r = n.risk ?? null, Title = under ? "h3" : "h2";
   const title = firstSentence(n.id.startsWith("deploy:") ? `Deploy: ${n.title}` : n.about ?? n.title, 160);
   const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
   if (doneAt !== false && doneAt === stamp) {
     return (
       <article className="card" aria-label={title}>
-        <h3><a className="lnk" href={n.link}>{title}</a></h3>
+        <Title><a className="lnk" href={n.link}>{title}</a></Title>
         <p className="msg" role="status">Done.</p>
       </article>
     );
@@ -187,7 +187,7 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
   return (
     <article className="card" id={n.run ? cardId(n.run.source_id, n.run.run_id) : undefined} tabIndex={-1} aria-label={title}>
       <div className="ihead"><span className="chips">{r ? <span className={tierClass(r.tier)}>{TIER_WORD[r.tier]}</span> : null}<span className={labelClass(word)}>{word}</span>{rec ? <span className={labelClass(rec)}>{rec}</span> : null}</span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
-      <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></h3>
+      <Title style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></Title>
       {r ? <Reading r={r} onDone={onDone} /> : null}
       <Asks n={n} finish={finish} again={onDone} />
       {pressed ? <p className="msg" role="status">{n.jobs ? "Done." : actions.some((a) => a.id === "seen") ? "Done. If this card stays, something still waits on you. Mark as seen takes it away." : "Done. This card goes when the run has moved on."}</p> : null}
@@ -247,7 +247,7 @@ function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
   );
 }
 /** One change: the reading, then whatever its need asks of the person. */
-export function Change({ n, stamp = null, onDone }: { n: Need; stamp?: NeedsAnswer | null; onDone: () => void }) { return <Card n={n} stamp={stamp} onDone={onDone} />; }
+export function Change({ n, stamp = null, onDone }: { n: Need; stamp?: NeedsAnswer | null; onDone: () => void }) { return <Card n={n} stamp={stamp} onDone={onDone} under />; }
 
 /** The group under what waits on a person. Routine ones are folded under one line. Pure in its props. */
 export function Changes({ changes, stamp = null, onDone }: { changes: readonly Need[]; stamp?: NeedsAnswer | null; onDone: () => void }) {

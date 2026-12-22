@@ -193,7 +193,7 @@ for n in $(rb 'import { SETTINGS } from "./src/cli/registry.ts"; console.log(SET
 done
 [ -z "$set_unread" ] && ok "every supported setting is read by code" || bad "settings listed but read by no code:$set_unread"
 set_count="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings-count 2>&1 | sed -n 's/^LOKI_ names read by the code: \([0-9]*\);.*/\1/p')"
-SET_CEILING=1248 # 1241, the name of a followed run (LOKI_FOLLOWED_FROM) and the names of the plan wait (LOKI_PLAN_WAIT) and of the secret stores (LOKI_SECRET_ and its five endings); scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
+SET_CEILING=1256 # 1241, the names 13.11.0 and 13.12.0 came with (jobs that repeat: LOKI_JOB, LOKI_JOB_FIRING, LOKI_JOBS_TICK_MS, LOKI_LINE, LOKI_WORK_ID; notices by mail and Teams: LOKI_SMTP_URL, LOKI_TEAMS_WEBHOOK_URL, LOKI_NOTIFY_*; LOKI_PARTS_ROOT), less the three label settings 13.13.0 took out, the name of a followed run (LOKI_FOLLOWED_FROM) and the names of the plan wait (LOKI_PLAN_WAIT) and of the secret stores (LOKI_SECRET_ and its five endings); scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
 [ -n "$set_count" ] && [ "$set_count" -le "$SET_CEILING" ] && ok "the code reads $set_count LOKI_ names (ceiling $SET_CEILING)" || bad "the code reads ${set_count:-?} LOKI_ names, above the ceiling $SET_CEILING: register the new one in SETTINGS or lower the others"
 # The first-hour pages name no renamed or removed command, say Bun is required, and show the result block the terminal prints (endOfRun).
 gone_names="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").flatMap((c) => [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]).join("|"))')"
@@ -205,6 +205,8 @@ qs_have="$(sed -n '/<!-- generated:summary -->/,/<!-- \/generated -->/p' "$ROOT/
 [ -n "$qs_want" ] && [ "$qs_have" = "$qs_want" ] && ok "the first-hour page shows exactly the result block the terminal prints (endOfRun)" || bad "QUICKSTART summary block differs from endOfRun: '$qs_have' vs '$qs_want'"
 ev_bad="$(rb 'import { REGISTRY, FEATURES, GLOBAL_FLAGS, evidenceOf } from "./src/cli/registry.ts"; const ok = ["real-run", "suite", "code-only"]; const out = []; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; if (!ok.includes(evidenceOf(c).cls) || !evidenceOf(c).basis) out.push(n); for (const f of c.flags ?? []) if (!ok.includes(evidenceOf(f).cls) || !evidenceOf(f).basis) out.push(n + " " + f.name); for (const s of c.subcommands ?? []) walk(s, n); }; REGISTRY.forEach((c) => walk(c, "")); for (const f of FEATURES) if (!ok.includes(f.evidence.cls) || !f.evidence.basis || !["live", "prev", "none"].includes(f.state)) out.push(f.part); console.log(out.join(" | "))')"
 [ -z "$ev_bad" ] && ok "registry: every command, flag and feature has one of the three evidence classes and a basis" || bad "registry entries with a bad evidence class or no basis: $ev_bad"
+ev_old="$(rb 'import { REGISTRY, FEATURES, evidenceOf } from "./src/cli/registry.ts"; const now = Number((await Bun.file("../VERSION").text()).split(".")[0]); const out = new Set(); const see = (e, n) => { if (e.cls === "suite" && [...e.basis.matchAll(/(\d+)\.\d+\.\d+/g)].some((m) => Number(m[1]) < now)) out.add(n); }; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; see(evidenceOf(c), n); for (const f of c.flags ?? []) see(evidenceOf(f), n + " " + f.name); for (const s of c.subcommands ?? []) walk(s, n); }; REGISTRY.forEach((c) => walk(c, "")); for (const f of FEATURES) see(f.evidence, f.part); console.log([...out].join(" | "))')"
+[ -z "$ev_old" ] && ok "registry: no page says that something was last tested on a release of an older major version" || bad "registry entries whose tests name an older major version: $ev_old"
 hub_real="$(cd "$ROOT/packages/control-plane/ui" && bun -e 'import { REAL, REAL_FEATURES, realGroups } from "./src/lib/pages.ts"; import { FEATURES } from "../../../loki-ts/src/cli/registry.ts"; const g = realGroups(REAL); const same = REAL.length + REAL_FEATURES.length === FEATURES.length && FEATURES.every((f) => [...REAL, ...REAL_FEATURES].some((r) => r.part === f.part && r.evidence === f.evidence.cls && r.state === f.state)); console.log(same, g.experimental.every((r) => r.evidence === "code-only" && r.state !== "none"), g.proven.every((r) => r.evidence !== "code-only"))' 2>&1)"
 [ "$hub_real" = "true true true" ] && ok "Hub What is real today reads every registry feature, code-only released parts only under Experimental" || bad "Hub real page vs registry: $hub_real"
 # Every registered start flag is in loki start --help, and the Experimental section of that help lists only code-only flags.
@@ -308,6 +310,18 @@ git -C "$VC" checkout -q -B feat main; printf 'const { test } = require("node:te
 vcv main --no-llm >/dev/null; vc_rc=$?
 [ "$vc_rc" = 1 ] && [ "$(vcf 'g["tests"]["status"], d["verification"]["modified_tests"]["files"]')" = "('inconclusive', [{'path': 'test/a.test.js', 'change': 'modified'}])" ] \
     && ok "VC5 a suite that ran no test is inconclusive: CONCERNS (1), and the record names the test the change took apart" || bad "VC5 rc $vc_rc: $(vcf 'g["tests"]')"
+# The same count read from both lists node prints (TAP up to node 22, its own list from node 23 on), so the answer does not hang on the node of this machine.
+# Plant: read only the TAP lines again: VC5 is red on node 23 and later, VC5b everywhere.
+vc_none="$(cd "$ROOT/loki-ts" && VC="$VC" bun -e 'const { ranNoTests } = await import("./src/verify/gates.ts"); const t = process.env.VC, f = "test/a.test.js";
+const tap = (n) => `TAP version 13\nok 1 - ${n}\n  ---\n  type: "test"\n1..1\n# tests 1\n# pass 1\n`, list = (n) => `\u2714 ${n} (59.46ms)\n\u2139 tests 1\n\u2139 pass 1\n`;
+console.log([tap(f), tap(`${t}/${f}`), list(f), `\u001b[32m${list(f)}`, tap("adds"), list("adds"), `\u25b6 g\n  \u2714 in (0.1ms)\n\u2714 g (0.2ms)\n\u2139 tests 1\n`, "a shape nobody knows"].map((o) => ranNoTests("node-test", o, t)).join(" "))' 2>&1)"
+[ "$vc_none" = "true true true true false false false false" ] && ok "VC5b a file with no test in it is told from a test in both lists node prints" || bad "VC5b gave: $vc_none"
+# A suite whose tests were all skipped ran none either; one test that ran is enough. Plant: ranNoTests without its COUNTED lines: every "true" before the bar turns false.
+vc_skip="$(cd "$ROOT/loki-ts" && VC="$VC" bun -e 'const { ranNoTests } = await import("./src/verify/gates.ts"), t = process.env.VC;
+const none = { "node-test": "TAP version 13\nok 1 - adds # SKIP\n# tests 1\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1\n", jest: "Tests:       2 skipped, 2 total\n", vitest: " Test Files  1 skipped (1)\n      Tests  2 skipped (2)\n", pytest: "===== 1 skipped in 0.00s =====\n", "cargo-test": "running 1 test\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured\n", "go-test": "ok  \tx/none\t0.091s [no tests to run]\n", unittest: "Ran 1 test in 0.000s\n\nOK (skipped=1)\n" };
+const some = { "node-test": "# pass 0\n# fail 0\n# pass 3\n# fail 0\nok 1 - adds\n", jest: "Tests:       2 skipped, 1 passed, 3 total\n", vitest: "      Tests  1 passed | 2 skipped (3)\n", pytest: "===== 1 passed, 1 skipped in 0.00s =====\n", "cargo-test": "test result: ok. 10 passed; 0 failed; 1 ignored\ntest result: ok. 0 passed; 0 failed\n", "go-test": "ok  \tx/none\t0.091s [no tests to run]\nok  \tx/a\t0.1s\n", unittest: "Ran 2 tests in 0.000s\n\nOK (skipped=1)\n" };
+console.log([none, some].map((o) => Object.entries(o).map(([r, x]) => ranNoTests(r, x, t)).join(" ")).join(" | "))' 2>&1)"
+[ "$vc_skip" = "true true true true true true true | false false false false false false false" ] && ok "VC5c a suite whose tests were all skipped ran no test, in the words of each runner; one that ran a test did" || bad "VC5c gave: $vc_skip"
 vcv main other >/dev/null; vc_a=$?; vcv --no-such >/dev/null; vc_b=$?; vcv --base >/dev/null; vc_c=$?; mkdir -p "$T/vc-plain"; (cd "$T/vc-plain" && bash "$ROOT/bin/loki" verify --no-llm >/dev/null 2>&1 </dev/null); vc_d=$?
 [ "$vc_a $vc_b $vc_c $vc_d" = "64 64 64 2" ] && ok "VC6 usage errors exit 64 (an option with no value too), a folder that is no repository exits 2" || bad "VC6 gave $vc_a $vc_b $vc_c $vc_d"
 if command -v lsof >/dev/null 2>&1; then
@@ -321,7 +335,7 @@ if command -v lsof >/dev/null 2>&1; then
 fi
 # Ways a check could pass without having looked.
 vc_find() { vcf 'sorted((f["severity"], f["file"]) for f in d["findings"])'; }
-git -C "$VC" checkout -q -B feat main; mkdir -p "$VC/sub"; printf 'x\n' > "$VC/sub/note.txt"; printf 'const apiKey = "%s";\n' "$vc_key" > "$VC/src/key.js"; vcc sub
+git -C "$VC" checkout -q -B feat main; mkdir -p "$VC/sub" "$VC/src"; printf 'x\n' > "$VC/sub/note.txt"; printf 'const apiKey = "%s";\n' "$vc_key" > "$VC/src/key.js"; vcc sub
 (cd "$VC/sub" && LOKI_RUNTIME_GATE=0 bash "$ROOT/bin/loki" verify main --no-llm --out "$VC/.loki/verify" </dev/null >/dev/null 2>&1); vc_rc=$?
 [ "$vc_rc" = 2 ] && [ "$(vc_find)" = "[('Critical', 'src/key.js')]" ] && ok "VC9 typed in a folder further down, the key elsewhere in the change is still found" || bad "VC9 rc $vc_rc: $(vc_find)"
 printf 'const apiKey = "%s";\n' "$vc_key" > "$VC/-x.js"
@@ -349,7 +363,7 @@ for p in glob.glob(sys.argv[1] + "/*.json"):
     json.dump(d, open(p, "w"))
 PY
 vcv --fast --json > "$T/vf3"; vc_c=$?; vcv --fast --bogus >/dev/null; vc_d=$?; vcv --fast --path "$T/none" >/dev/null; vc_e=$?; unset LOKI_FAST_VERIFY_CACHE_DIR
-[ "$vc_a $vc_c $vc_d $vc_e" = "1 1 64 2" ] && [ "$(python3 -I -c 'import json,sys; a,b,c=[json.load(open(p)) for p in sys.argv[1:]]; print(a["findings"] == b["findings"] == c["findings"], a["findings"][0]["rule"], b["files_from_cache"] == b["files_scanned"] > 0, c["files_from_cache"])' "$T/vf1" "$T/vf2" "$T/vf3")" = "True assertionless_test True 0" ] \
+[ "$vc_a $vc_c $vc_d $vc_e" = "1 1 64 2" ] && [ "$(python3 -I -c 'import json,sys; a,b,c=[json.load(open(p)) for p in sys.argv[1:]]; print(a["findings"] == b["findings"] == c["findings"], a["findings"][0]["rule"], b["files_from_cache"] == b["files_scanned"] > 0, c["files_scanned"] - c["files_from_cache"])' "$T/vf1" "$T/vf2" "$T/vf3")" = "True assertionless_test True 1" ] \
     && ok "VC8 --fast finds a test that cannot fail (1), reads nothing twice, and an altered cache entry is read again; unknown option 64, no such folder 2" || bad "VC8 --fast gave $vc_a $vc_c $vc_d $vc_e: $(cat "$T/vf3")"
 [ ! -e "$T/rm-empty/.loki" ] && ok "removed commands create no .loki state" || bad "a removed command created .loki"
 
@@ -371,8 +385,8 @@ ui_out="$(run bin/loki ui)"; ui_rc=$?
 db_help="$(run bin/loki dashboard --help)"; db_rc=$?
 [ "$db_rc" = "0" ] && grep -q "open the Control Plane" <<< "$db_help" && ok "loki dashboard --help exits 0 and opens the Control Plane" || bad "loki dashboard --help exit $db_rc"
 ui_hits="$(grep -rn "loki ui\b" "$ROOT/autonomy/loki" "$ROOT/autonomy/lib" "$ROOT/bin/loki" "$ROOT/loki-ts/src" "$ROOT/dashboard" 2>/dev/null | head -5)"
-# The hints that remain after #677: the dashboard url miss, the LOKI_LEGACY_DASHBOARD refusal, and the metrics prometheus miss.
-db_hint="$(grep -cE 'Start it with: loki dashboard|Unset it and run: loki dashboard' "$ROOT/autonomy/loki")"
+# The hints that remain after #677: the dashboard url miss, the LOKI_LEGACY_DASHBOARD refusal, and the metrics prometheus miss (in TypeScript since 13.7.0).
+db_hint="$(cat "$ROOT/autonomy/loki" "$ROOT/loki-ts/src/commands/metrics.ts" | grep -cE 'Start it with: loki dashboard|Unset it and run: loki dashboard')"
 [ -z "$ui_hits" ] && [ "$db_hint" -ge 3 ] && ok "CLI hints point at loki dashboard, never the unknown loki ui ($db_hint dashboard hints)" || bad "CLI still hints loki ui or lost the dashboard hint ($db_hint): $ui_hits"
 
 # #677 one backend: no command starts the classic Python dashboard server; its files are gone; its flags refuse (rc 2) and start nothing.
@@ -1037,7 +1051,7 @@ printf '{"run_id":"e10-old","verdict":"NOT_PROVEN"}\n' > "$T/rs856/.loki/runs/e1
 printf '{"run_id":"e10-new","verdict":"VERIFIED"}\n' > "$T/rs856/.loki/runs/e10-new/receipt.json"; touch -t 202602010000 "$T/rs856/.loki/runs/e10-new/receipt.json"
 rs_o="$(ht "$T/rs856" '"$L" receipt show --json')"; rs_l="$(ht "$T/rs856" '"$L" receipt list --json')"
 [[ "$rs_o" == *'"run_id":"e10-new"'*$'\nrc=0' ]] && [[ "$rs_l" == *'"id": "e10-new"'* ]] && ok "receipt show with no run id prints the newest sealed receipt (the first row of receipt list)" || bad "receipt show with no id: $rs_o"
-rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"; mkdir -p "$T/rs856-empty"; rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"
+mkdir -p "$T/rs856-empty"; rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"
 [[ "$rs_e" == *"Missing run id"*$'\nrc=2' ]] && ok "receipt show with no run id and no receipts still says Missing run id (exit 2)" || bad "receipt show with no receipts: $rs_e"
 # ---- LAUNCH lane legs end ----
 

@@ -52,7 +52,7 @@ ${ids.map(([id]) => `      ${offVar(id)}=$(off ${id})`).join("\n")}
     fi
     id="$3"
     case "$4" in
-      --test) if [ "$id" = "deploy/gitops" ]; then echo "{\\"id\\":\\"$id\\",\\"ok\\":false,\\"note\\":\\"the stand-in did not answer\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; else echo "{\\"id\\":\\"$id\\",\\"ok\\":true,\\"note\\":\\"answered on a stand-in\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; fi ;;
+      --test) if [ -f "$S/NOTCALLED" ]; then echo "{\\"id\\":\\"$id\\",\\"ok\\":true,\\"called\\":false,\\"note\\":\\"nothing is missing\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; elif [ "$id" = "deploy/gitops" ]; then echo "{\\"id\\":\\"$id\\",\\"ok\\":false,\\"note\\":\\"the stand-in did not answer\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; else echo "{\\"id\\":\\"$id\\",\\"ok\\":true,\\"note\\":\\"answered on a stand-in\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\"}"; fi ;;
       --off) case "$id" in code-host/git) echo "{\\"id\\":\\"$id\\",\\"off\\":false,\\"ok\\":false,\\"note\\":\\"$id is the default and stays on\\"}" ;; *) touch "$S/$(echo "$id" | tr / _)"; echo "{\\"id\\":\\"$id\\",\\"off\\":true,\\"ok\\":true,\\"note\\":\\"$id was removed\\"}" ;; esac ;;
       --on) rm -f "$S/$(echo "$id" | tr / _)"; echo "{\\"id\\":\\"$id\\",\\"off\\":false,\\"ok\\":true,\\"note\\":\\"$id is back\\"}" ;;
     esac ;;
@@ -105,6 +105,11 @@ const t2 = await call("POST", "/v1/connections/notices/webhook/test", tokens.ann
 say("K2 Test of a notice channel runs the notice test for that channel only", t2.status === 200 && t2.body.ok === true && calls().some((l) => l === "control notify test --channel webhook --json"), [t2, calls()]);
 const vt = await call("POST", "/v1/connections/deploy/gitops/test", tokens.vic!, {});
 say("K2 a viewer cannot Test", vt.status === 403, vt);
+
+writeFileSync(join(state, "NOTCALLED"), "");
+const quiet = await call("POST", "/v1/connections/code-host/git/test", tokens.ann!, {}), kept = row((await call("GET", "/v1/connections", tokens.ann!)).body, "code-host/git");
+rmSync(join(state, "NOTCALLED"));
+say("K2 a part that was only looked at, not called, is never stored or answered as one that passed", quiet.status === 200 && quiet.body.called === false && kept.last_answer === "not called" && kept.last_note === "nothing is missing", [quiet.body, kept]);
 
 // K3
 const before = row(admin.body, "deploy/gitops");

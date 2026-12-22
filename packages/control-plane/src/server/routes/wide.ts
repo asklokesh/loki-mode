@@ -230,7 +230,7 @@ export function mount(ctx: RouteCtx): void {
     if (net(ctx) && !ctx.tenancy) return refuse(c, 409, "nothing_connected", "A Hub that other machines reach reads repositories only with organisations switched on.");
     const sqlite = ctx.sqlite ?? ctx.db.$client;
     const store = new KnowledgeStore(sqlite, knowledgeDir(), seat.owner ? ownerOrg(ctx.db) ?? "" : seat.org ?? "");
-    if (!store.sources().some((s) => s.kind === "code")) return refuse(c, 409, "nothing_connected", "Connect repositories first: loki knowledge add <folder or address>", {}, undefined, false);
+    if (!store.sources().some((s) => s.kind === "code")) return refuse(c, 409, "nothing_connected", "Add repositories first: open Repositories and press Add many.", {}, undefined, false);
     const rec = openWide({ text, by, org: seat.org, asker: seat.userId, only, signs, plan, at: deps.now() }, deps);
     listCache.clear();
     driver.kick();

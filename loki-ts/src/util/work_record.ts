@@ -155,7 +155,8 @@ export const LEFT_HEAD = "What an earlier pull request left open", CONTINUE_HEAD
 /** The hash of what a person wrote: the issue's title and body as fetched, before any masking, with what Loki or the tracker added to them cut off (the labels
  *  and fields under ISSUE_CONTEXT_HEAD, what an earlier pull request left open). The mark in front tells it from the bare hash older runs stored of another text. */
 export const askedSha = (text: string): string => `text:${createHash("sha256").update(ownWords(text).replace(/\s+/g, " ").trim()).digest("hex")}`;
-function ownWords(text: string): string {
+/** What a person wrote, without what a tracker or a continued run added to it. */
+export function ownWords(text: string): string {
   const cuts = [ISSUE_CONTEXT_HEAD, `## ${LEFT_HEAD}`, `## ${CONTINUE_HEAD}`, `## ${FIX_RUN_HEAD}`].map((h) => text.lastIndexOf(`\n\n${h}\n`)).filter((i) => i >= 0);
   return cuts.length ? text.slice(0, Math.min(...cuts)) : text;
 }

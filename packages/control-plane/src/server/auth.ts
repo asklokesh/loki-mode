@@ -297,6 +297,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/wide/:id/undo", "runs:write"],
   // the production release (routes/ship.ts): this machine's own ship records, so the owner's
   ["GET", "/v1/ship/history", "machine"],
+  ["GET", "/v1/ship/look-after", "machine"], ["POST", "/v1/ship/look-after", "machine"],
+  ["POST", "/v1/changes/:id/update", "work:start"],
+  ["GET", "/v1/cost/run", "runs:read"],
+  ["GET", "/v1/providers/stand-ins", "org:read"], ["POST", "/v1/providers/stand-ins/yes", "org:admin"], ["DELETE", "/v1/providers/stand-ins/yes", "org:admin"],
   ["GET", "/v1/programs/:id/plan", "machine"],
   ["POST", "/v1/programs/:id/plan", "machine"],
   ["POST", "/v1/ship/program", "machine"],
@@ -363,7 +367,7 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
 
 /** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
-const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
@@ -382,6 +386,8 @@ function scopeRefusal(c: Context, actor: ScopedActor, remote: boolean): Response
   if (actor.repos !== null && (need === "org:admin" || !HELD_ROUTES.some((r) => r.test(c.req.path.replace(/\/$/, ""))))) return c.json({ error: "this is for people who see the whole organisation; you are held to some of its repositories", code: "whole_organisation" }, 403);
   return null;
 }
+/** The web call of a job. */
+const JOB_CALL = /^\/v1\/jobs\/[^/]+\/fire\/?$/;
 /** The /v1 guard, the one place a request gets its actor; register it with app.use("/v1/*", ...) so Hono's decoded route matching decides coverage, never
  *  the raw URL. The owner token passes as `owner` (the name serve.ts gives it). A run token (#792) reaches only the routes its scope declares. With
  *  tenancy on, an lkt_ token resolves to a scoped actor, which needs the route's declared scope, and a route naming one run needs that run to be in its
@@ -399,6 +405,8 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     const actor = actorOf(c.req.header("authorization"));
     // a run's login ends with its item: a run token whose queue item is no longer leased (cancelled by a stop, finished, expired) is refused
     if (actor && actor.kind !== "owner" && "item" in actor && typeof actor.item === "string" && actor.label.startsWith("run:") && !o.db.select({ id: queueItems.id }).from(queueItems).where(and(eq(queueItems.id, actor.item), eq(queueItems.state, "leased"))).get()) return c.json({ error: "this run's login has ended: its work item is no longer leased", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
+    // an alert sender has one header to prove itself with, and it carries the job's own secret: routes/lines.ts checks that before anything starts, and refuses every other job's call without a sign-in
+    if (!actor && c.req.method === "POST" && JOB_CALL.test(c.req.path)) return next();
     if (!actor) return c.json({ error: "this Loki Hub needs your sign-in: run loki dashboard, or send the token in ~/.loki/control/token", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;

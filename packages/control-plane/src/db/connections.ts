@@ -11,9 +11,9 @@ export function readConnections(db: Db): Map<string, StoredConnection> {
 }
 
 /** Records one Test: answered or did not answer, the note the part gave, and when. */
-export function recordAnswer(db: Db, id: string, answered: boolean, note: string, at: Date = new Date()): void {
+export function recordAnswer(db: Db, id: string, answered: boolean | "not called", note: string, at: Date = new Date()): void {
   const t = at.toISOString();
-  const row = { lastAnsweredAt: t, lastAnswer: answered ? "answered" : "did not answer", lastNote: note, updatedAt: t };
+  const row = { lastAnsweredAt: t, lastAnswer: answered === "not called" ? answered : answered ? "answered" : "did not answer", lastNote: note, updatedAt: t };
   db.insert(connections).values({ id, ...row }).onConflictDoUpdate({ target: connections.id, set: row }).run();
 }
 

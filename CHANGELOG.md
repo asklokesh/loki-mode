@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.15.0 - The Hub says the same thing on every page
+
+### Fixed in the Hub
+- One word for one state. Work that is paused, held, waiting for you or answered reads the same on Needs you, Work, the goal page, Montrics and Runners. Work you answered counts as running again until it ends.
+- A goal that waits says what it waits for and since when, instead of "Running".
+- Montrics no longer says that the oldest has waited "not measured".
+- After you say go or change a line of a plan, the goal page shows the new plan at once.
+- A dropped line of a plan names the person who dropped it. A goal and a change across repositories are named by what they are for, not by an id.
+- A rollback that worked and waits for a yes is no longer shown as an error.
+- "Stop everything" keeps its reason and your words on the page when the stop is refused.
+- Roles and removing people are back on Settings. The last admin of an organisation is told why they cannot remove or lower themselves.
+- A cost nobody measured reads "Not measured".
+- Better focus, labels, headings and links for the keyboard and for screen readers.
+
+### Fixed in Loki
+- On a machine where PostgreSQL is installed but not on the PATH, as Homebrew does with a versioned PostgreSQL, Loki's own check could not find `psql`. Every database check then read as failed, good work was sent back for repair, and the run took longer, cost more and could end without VERIFIED. Loki's own check now finds the same tools the work was done with.
+- Work started from words no longer opens a second pull request while its first one is open. Loki goes on with that pull request where it can, and says so in one sentence where it cannot.
+- `loki verify` no longer passes a suite in which every test was skipped.
+- One held item no longer stops the rest of its campaign, and a campaign does not go over its limit when a held item is let go.
+- The queue worker could end after it handed over a piece of work. It now goes on.
+- A timer on a closed store no longer holds its process for two minutes.
+
+### What changes on upgrade
+- A project whose tests are all skipped now reads as one where no test ran.
+- "Start it again" is not offered for work from words whose pull request is open.
+
+### Known limits
+- "Put it in staging" is still offered for an app that has no staging, and then shows an empty panel.
+- An app whose deploy target names no plan command cannot be deployed from the page yet.
+- Search in the Hub does not find long goals yet.
+- "Who did what" shows some details as raw data.
+
 ## v13.14.1 - Modernize goes on again for Python code
 
 ### Fixed

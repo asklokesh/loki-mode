@@ -131,6 +131,7 @@ export class PgDatabase {
   private readonly port: MessagePort;
   private readonly worker: Worker;
   private depth = 0;
+  private closed = false;
   private asked = 0;
 
   /** Connects, or throws one sentence that names the host and database and never the password. */
@@ -147,6 +148,7 @@ export class PgDatabase {
     }
   }
   private raw(sql: string, args: unknown[]): { rows: unknown[][]; names: string[]; n: number } {
+    if (this.closed) throw new Error(`the database at ${this.filename} is closed`); // as a closed file says: its thread is gone, and waiting for it held the whole process
     const id = ++this.asked, until = Date.now() + ANSWER_MS;
     this.port.postMessage({ id, sql, args: args.map((x) => (x === undefined ? null : x)), inTx: this.depth > 0 });
     for (;;) {
@@ -197,7 +199,7 @@ export class PgDatabase {
       if (last === 0) for (const s of once) this.raw(s, []);
     })();
   }
-  close(): void { this.port.close(); void this.worker.terminate(); }
+  close(): void { this.closed = true; this.port.close(); void this.worker.terminate(); }
 }
 
 /** Copies every row of a store into an empty one (`loki control copy`: a person's file becomes a team's database). All or nothing: one transaction.

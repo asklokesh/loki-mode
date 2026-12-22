@@ -23,7 +23,7 @@
 //   transaction kept with the same pause: green. The store race leg (four hammer processes) goes red under P2 (an item held twice) and stays
 //   green under P1b. Trigger server and consumer plants (trigger-server.sh): see its header; each turned its own leg red on 2026-12-09.
 //   Sealed replay (rel-hub-final, 2026-12-09): campaigns.ts addItems refusing a replayed batch on a sealed campaign again (the old 409) turns K2 red.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, fstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const mode = process.argv[2] === "worker" || process.argv[2] === "hammer" ? process.argv[2] : "legs";
@@ -76,7 +76,8 @@ const out: string[] = [];
 // A leg that never finishes (a planted defect can leave a worker polling forever) fails by name: after 240 s the legs so far are printed with one
 // FAIL for the leg still running, and the driver exits 1.
 let current = "";
-setTimeout(() => { for (const l of out) console.log(l); console.log(`FAIL ${current}: did not finish within 240 s`); process.exit(1); }, 240_000).unref();
+const END_S = process.env.LOKI_TEST_PG ? 900 : 240; // on Postgres every store is a database made and migrated for its leg: 238 s for the whole file on a busy machine
+setTimeout(() => { for (const l of out) console.log(l); console.log(`FAIL ${current}: did not finish within ${END_S} s`); process.exit(1); }, END_S * 1000).unref();
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(() => { current = name; }).then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
@@ -203,26 +204,30 @@ await leg("Q14 review N2: the lease token hash is compared in constant time", ()
   const src = readFileSync(join(CP, "server/routes/queue.ts"), "utf8");
   ok(/!sameHash\(sha\(token\), r\.lease_token_sha256\)/.test(src) && /timingSafeEqual\(x, y\)/.test(src) && !/sha\(token\) !== r\.lease_token_sha256/.test(src), "held() compares with timingSafeEqual");
 });
-await leg("Q7 expiry: an expired lease returns the item to queued with attempts + 1 (old token now 409), and fails it at max_attempts", () => {
+await leg("Q7 expiry: an expired lease returns the item to queued with one more loss and no attempt used (old token now 409), and the third loss holds it for a person (13.5.0)", () => {
   const db = store(); add(db, "acme/api#1", { max_attempts: 2 });
   const l1 = Q.lease(db, { owner: "dead", lease_seconds: 10 }, { now: at(0), limits: LIM });
   const l2 = Q.lease(db, { owner: "w2", lease_seconds: 10 }, { now: at(11), limits: LIM });
-  eq([l2.body.item.id, l2.body.item.attempts, l2.body.item.lease_owner], [l1.body.item.id, 1, "w2"], "re-leased");
+  eq([l2.body.item.id, l2.body.item.attempts, l2.body.item.losses, l2.body.item.lease_owner], [l1.body.item.id, 0, 1, "w2"], "re-leased");
   eq(Q.finish(db, l1.body.item.id, "complete", { lease_token: l1.body.lease_token }).status, 409, "the dead worker's token");
-  eq(Q.lease(db, { owner: "w3" }, { now: at(22), limits: LIM }).body.item, null, "second expiry fails it");
-  const r = db.query("select state, attempts, last_error from queue_items").get() as { state: string; attempts: number; last_error: string };
-  eq([r.state, r.attempts], ["failed", 2], "failed at max"); ok(r.last_error.includes("expired"), r.last_error);
-  eq(actions(db).filter((a) => a.kind === "queue.expire").map((a) => a.result), ["requeued", "failed"], "expire rows");
+  eq(Q.lease(db, { owner: "w3", lease_seconds: 10 }, { now: at(22), limits: LIM }).body.item?.losses, 2, "the second loss: it goes back again");
+  eq(Q.lease(db, { owner: "w4" }, { now: at(33), limits: LIM }).body.item, null, "the third loss: nobody is given it");
+  const r = db.query("select state, attempts, losses, held_cause, held_reason, last_error from queue_items").get() as { state: string; attempts: number; losses: number; held_cause: string; held_reason: string; last_error: string };
+  eq([r.state, r.attempts, r.losses, r.held_cause], ["queued", 0, 3, "lost_three_times"], "held, not failed"); ok(r.last_error.includes("expired") && r.held_reason.startsWith("Lost three times with no new checkpoint"), `${r.last_error} / ${r.held_reason}`);
+  eq(actions(db).filter((a) => a.kind === "queue.expire").map((a) => a.result), ["requeued", "requeued", "held"], "expire rows");
 });
-await leg("R7 review 2 item 4: an hour after a 10 s lease ran out (no sweep in between), heartbeat and release are 409 and the item is queued with attempts 1; complete by that last holder is still taken", () => {
+await leg("R7 review 2 item 4: an hour after a 10 s lease ran out (no sweep in between), the holder renews it while nobody else took it (13.4.0), release is 409 and the item is queued with one loss; complete by that last holder is still taken; once another took it, the heartbeat is 409", () => {
   for (const how of ["heartbeat", "release", "complete"] as const) {
     const db = store(); add(db, "acme/api#1");
     const l = Q.lease(db, { owner: "w", lease_seconds: 10 }, { now: at(0), limits: LIM }), id = l.body.item.id, late = { now: at(3600) };
     const r = how === "heartbeat" ? Q.heartbeat(db, id, { lease_token: l.body.lease_token }, late) : how === "release" ? Q.release(db, id, { lease_token: l.body.lease_token }, late) : Q.finish(db, id, "complete", { lease_token: l.body.lease_token }, late);
-    const row = db.query("select state, attempts from queue_items").get() as { state: string; attempts: number };
+    const row = db.query("select state, attempts, losses, lease_expires_at e from queue_items").get() as { state: string; attempts: number; losses: number; e: string | null };
     if (how === "complete") eq([r.status, row.state], [200, "done"], how);
-    else eq([r.status, r.body.code, row.state, row.attempts], [409, "lease_lost", "queued", 1], how);
+    else if (how === "heartbeat") { eq([r.status, row.state, row.losses], [200, "leased", 0], how); ok(row.e! > at(3600).toISOString(), `the lease was not renewed: ${row.e}`); }
+    else eq([r.status, r.body.code, row.state, row.attempts, row.losses], [409, "lease_lost", "queued", 0, 1], how);
   }
+  const taken = store(); add(taken, "acme/api#1"); const first = Q.lease(taken, { owner: "w1", lease_seconds: 10 }, { now: at(0), limits: LIM }); ok(Q.lease(taken, { owner: "w2" }, { now: at(20), limits: LIM }).body.item, "the second holder");
+  eq(Q.heartbeat(taken, first.body.item.id, { lease_token: first.body.lease_token }, { now: at(21) }).body.code, "lease_lost", "the first holder after another took it");
   const db = store(); add(db, "acme/api#1"); add(db, "acme/api#2");
   const a = Q.lease(db, { owner: "w1", lease_seconds: 10 }, { now: at(0), limits: LIM }), b = Q.lease(db, { owner: "w2", lease_seconds: 600 }, { now: at(0), limits: LIM });
   Q.finish(db, b.body.item.id, "complete", { lease_token: b.body.lease_token }, { now: at(60) });
@@ -540,13 +545,17 @@ await leg("C16 review S4: two workers in one checkout never run at once; a run r
   ok(!existsSync(join(d, ".loki/queue-work.lock")), "the lock is gone after both stop");
   a.close();
 });
+/** The pid a stub wrote. The shell makes the file before it writes into it, and an empty file read as 0 is the whole group of whoever signals it: this driver itself. */
+const pidIn = async (file: string): Promise<number> => {
+  for (let i = 0; i < 500; i++) { const pid = existsSync(file) ? Number(readFileSync(file, "utf8")) : 0; if (pid > 1) return pid; await new Promise((r) => setTimeout(r, 20)); }
+  throw new Error(`no pid in ${file}`);
+};
 await leg("C17 review S4: the default runner starts a worker's run in its own process group, and an abort stops what the run started too", async () => {
   const d = join(T, "c17"); mkdirSync(d, { recursive: true });
   const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nsleep 30 >/dev/null 2>&1 &\necho $! > "${d}/gc.pid"\nwait\n`, { mode: 0o755 });
   const ac = new AbortController();
   const p = queueCmd.makeDefaultRunner(join(d, ".loki"), stub)("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env } });
-  for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
-  const gc = Number(readFileSync(join(d, "gc.pid"), "utf8"));
+  const gc = await pidIn(join(d, "gc.pid"));
   ac.abort(); await p; await new Promise((r) => setTimeout(r, 200));
   let alive = true; try { process.kill(gc, 0); } catch { alive = false; }
   if (alive) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
@@ -558,6 +567,11 @@ await leg("C17b the secrets of a worker's run come over the pipe whole, however 
   const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\n[ -z "\${LEG_API_KEY:-}" ] && echo clean\nexec bun --no-env-file --config=/dev/null -e 'const c = await import("${join(ROOT, "loki-ts/src/util/credential_env.ts")}"); await Bun.sleep(100); console.log(c.takeHandedOver(), (process.env.LEG_API_KEY ?? "").length)'\n`, { mode: 0o755 });
   const r = await queueCmd.makeDefaultRunner(join(d, ".loki"), stub)("acme/api#1", { pr: false, signal: new AbortController().signal, env: { ...process.env, LEG_API_KEY: key } });
   ok(r.output.includes("clean") && r.output.includes(`null ${key.length}`), r.output.slice(0, 300));
+  // the descriptor is closed once, by its owner: closed twice, it takes a file or a connection of the worker that got the same number (plant: closeSync in handTo)
+  const child = Bun.spawn(["head", "-1"], { stdio: ["pipe", "ignore", "ignore", "pipe"] }), fd = child.stdio[3] as unknown as number;
+  await queueCmd.handTo(fd, { A: "b" }, () => false);
+  let open = true; try { fstatSync(fd); } catch { open = false; } child.kill(); await child.exited;
+  ok(open, "the worker closed a descriptor that Bun closes again later");
 });
 await leg("C18 review S5: a worker whose heartbeats go unanswered stops its run before its lease runs out (10 s lease: within 11 s) and records nothing for it", async () => {
   const a = mk({ queue: true }), d = checkout("c18"), c = cli(a, d);
@@ -669,8 +683,7 @@ await leg("C23 review 2 item 3: a grandchild that ignores SIGTERM and holds the 
   const d = join(T, "c23"); mkdirSync(d, { recursive: true });
   const ac = new AbortController(), t0 = Date.now();
   const p = queueCmd.makeDefaultRunner(join(d, ".loki"), tough(d))("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env, LOKI_QUEUE_KILL_GRACE_SEC: "1" } });
-  for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
-  const gc = Number(readFileSync(join(d, "gc.pid"), "utf8"));
+  const gc = await pidIn(join(d, "gc.pid"));
   ac.abort();
   const res = await Promise.race([p, new Promise((r) => setTimeout(() => r("stuck"), 8000))]);
   await new Promise((r) => setTimeout(r, 200));
@@ -682,8 +695,7 @@ await leg("C24 review 2 item 3: the item time limit stops the whole group, not o
   const was = process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN; process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN = "0.02";
   const ac = new AbortController();
   const p = queueCmd.makeDefaultRunner(join(d, ".loki"), tough(d))("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env, LOKI_QUEUE_KILL_GRACE_SEC: "1" } });
-  for (let i = 0; i < 100 && !existsSync(join(d, "gc.pid")); i++) await new Promise((r) => setTimeout(r, 20));
-  const gc = Number(readFileSync(join(d, "gc.pid"), "utf8"));
+  const gc = await pidIn(join(d, "gc.pid"));
   const res = await Promise.race([p, new Promise((r) => setTimeout(() => r("stuck"), 10_000))]);
   if (was === undefined) delete process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN; else process.env.LOKI_QUEUE_ITEM_TIMEOUT_MIN = was;
   await new Promise((r) => setTimeout(r, 200));
@@ -727,7 +739,7 @@ await leg("C5 work --once: leases, runs the stub with LOKI_CHANGE_ID set to the 
   eq([items[0]!.result.verdict, items[0]!.result.pr], ["VERIFIED", "https://github.com/acme/api/pull/9"], "result");
   a.close();
 });
-await leg("C6 a stop signal mid-run aborts the stub's run and leaves the item leased (exit 143); after its lease expires it is queued again, attempts 1", async () => {
+await leg("C6 a stop signal mid-run aborts the stub's run and leaves the item leased (exit 143); after its lease expires it is queued again with one loss", async () => {
   const a = mk({ queue: true }), d = checkout("c6"), c = cli(a, d);
   await c.run(["add", "#1"]);
   const stop = new AbortController(); let aborted = false;
@@ -741,7 +753,7 @@ await leg("C6 a stop signal mid-run aborts the stub's run and leaves the item le
   const sqlite = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
   sqlite.query("update queue_items set lease_expires_at = '2000-01-01T00:00:00.000Z'").run();
   const l = await call(a, "POST", "/v1/queue/lease", { body: { owner: "other" } });
-  eq([(l.body.item as { id: string }).id, (l.body.item as { attempts: number }).attempts], [it.id, 1], "re-leased after expiry");
+  eq([(l.body.item as { id: string }).id, (l.body.item as { attempts: number }).attempts, (l.body.item as { losses: number }).losses], [it.id, 0, 1], "re-leased after expiry");
   a.close();
 });
 await leg("C7 a lease lost while running (the item was cancelled) tells the run who stopped it at the next heartbeat and ends it once its step time is over (#958); the worker records nothing for it", async () => {
@@ -1000,14 +1012,29 @@ await leg("K11 rule 2: with campaigns and campaign_items dropped, enqueue, lease
   eq(Q.cancel(db, l2.body.item.id).body.item.state, "cancelled", "cancel");
   ok(captured.filter((x) => x.includes("campaigns unavailable")).length <= 1, `stderr: ${captured.join("")}`);
 });
-await leg("K12 a campaign item whose lease expires at max_attempts is failed by the sweep, and that same lease records it and leases the next item", () => {
+await leg("K12 a campaign item that lost its lease three times is held for a person by the sweep, that same lease goes on with the next item, and the campaign is done only once the held one ran too", () => {
   const db = store(), id = camp(db, "exp", refsOf(2), { concurrency: 1 });
   K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
   for (let k = 0; k < 3; k++) eq(Q.lease(db, { owner: "w", lease_seconds: 1 }, { now: at(10 + k * 10), limits: KLIM }).body.item.ref, "acme/api#1", `attempt ${k + 1}`);
   const next = Q.lease(db, { owner: "w" }, { now: at(100), limits: KLIM });
   eq(next.body.item?.ref, "acme/api#2", "the next item is leased in the same call");
-  const r = ci(db as DB, id)[0]!;
-  ok(r.state === "failed" && /expired/.test(r.last_error ?? ""), `${r.state} ${r.last_error}`);
+  const r = ci(db as DB, id)[0]!, state = () => (db.query("select state from campaigns where id = ?").get(id) as { state: string }).state;
+  eq([r.state, (db.query("select held_cause from queue_items where id = ?").get(r.queue_item_id!) as { held_cause: string }).held_cause], ["queued", "lost_three_times"], "held, not failed");
+  Q.finish(db, next.body.item.id, "complete", { lease_token: next.body.lease_token }, { now: at(101) }); eq(state(), "running", "one item still waits for a person");
+  Q.unhold(db, r.queue_item_id!, { now: at(102) }); const again = Q.lease(db, { owner: "w" }, { now: at(103), limits: KLIM }); eq(again.body.item?.ref, "acme/api#1", "put back by a person");
+  Q.finish(db, again.body.item.id, "complete", { lease_token: again.body.lease_token }, { now: at(104) }); eq(state(), "done", "every item ended");
+});
+await leg("K12b a held item a person lets go again waits for a place: its campaign never runs more at once than it was given, the machine that asks is told why, and it runs when one is free", () => {
+  const db = store(), id = camp(db, "wide", refsOf(4), { concurrency: 2 }), out = (): number => (db.query("select count(*) n from queue_items where state = 'leased'").get() as { n: number }).n;
+  K.transition(db, id, "start", {}, { now: at(1), limits: KLIM });
+  const a = Q.lease(db, { owner: "w" }, { now: at(2), limits: KLIM }), b = Q.lease(db, { owner: "w" }, { now: at(3), limits: KLIM });
+  eq(Q.hold(db, a.body.item.id, { lease_token: a.body.lease_token, reason: "Loki may not write there.", cause: "access_refused" }, { now: at(4) }).status, 200, "held");
+  const c = Q.lease(db, { owner: "w" }, { now: at(5), limits: KLIM }); eq([c.body.item?.ref, out()], ["acme/api#3", 2], "the held one gave its place to the next");
+  eq(Q.unhold(db, a.body.item.id, { now: at(6) }).status, 200, "let go");
+  const no = Q.lease(db, { owner: "w" }, { now: at(7), limits: KLIM }); eq([no.body.item, no.body.reason, out()], [null, "limit_campaign", 2], "no third one");
+  Q.finish(db, b.body.item.id, "complete", { lease_token: b.body.lease_token }, { now: at(8) });
+  const seen: string[] = []; for (let k = 0; k < 9; k++) { const x = Q.lease(db, { owner: "w" }, { now: at(10 + k * 2), limits: KLIM }); if (!x.body.item) break; ok(out() <= 2, `${out()} at once`); seen.push(x.body.item.ref); Q.finish(db, x.body.item.id, "complete", { lease_token: x.body.lease_token }, { now: at(11 + k * 2) }); }
+  eq([...seen].sort(), ["acme/api#1", "acme/api#4"], "each of the others ran, the one let go as well");
 });
 await leg("K13 a campaign item cancelled from outside (loki queue remove) is recorded cancelled and the campaign moves on to its next item", () => {
   const db = store(), id = camp(db, "rm", refsOf(2), { concurrency: 1 });
@@ -1302,7 +1329,8 @@ await leg("RT1 a run token is made from the owner token's hash and carries its i
 });
 await leg("RT2 through both guards (owner token only, and tenancy): a run token reaches ingest, the run report and budget usage and nothing else; a bad one gets the same 401", async () => {
   for (const tenancy of [false, true]) {
-    const a = mk({ queue: true, token: "own", tenancy }), tok = ten.mintRunToken("own", "q-rt2", new Date(Date.now() + 3600_000))!, m = `(tenancy ${tenancy})`;
+    const a = mk({ queue: true, token: "own", tenancy }), rdb = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client; add(rdb, "acme/api#1");
+    const lease = Q.lease(rdb, { owner: "w" }, { limits: LIM }), item = lease.body.item.id as string, tok = ten.mintRunToken("own", item, new Date(Date.now() + 3600_000))!, m = `(tenancy ${tenancy})`;
     for (const [meth, path, body] of [["POST", "/v1/ingest", { source: "s", run_id: "r", events: [] }], ["POST", "/v1/runners/report", { runner: {} }], ["GET", "/v1/cost/usage?repo=acme/api", undefined]] as [string, string, unknown][]) {
       const r = await call(a, meth, path, { tok, body }); ok(r.status !== 401 && r.status !== 403, `${meth} ${path} ${m}: ${r.status} ${JSON.stringify(r.body)}`);
     }
@@ -1311,11 +1339,12 @@ await leg("RT2 through both guards (owner token only, and tenancy): a run token 
     }
     const junk = await call(a, "GET", "/v1/runs", { tok: "lkr_nothing" });
     const i = tok.length - 10, alt = tok.slice(0, i) + (tok[i] === "A" ? "B" : "A") + tok.slice(i + 1);
-    for (const bad of [ten.mintRunToken("own", "q-rt2", new Date(Date.now() - 1000))!, alt, ten.mintRunToken("other", "q-rt2", new Date(Date.now() + 3600_000))!]) {
+    for (const bad of [ten.mintRunToken("own", item, new Date(Date.now() - 1000))!, alt, ten.mintRunToken("other", item, new Date(Date.now() + 3600_000))!]) {
       const r = await call(a, "POST", "/v1/ingest", { tok: bad, body: { source: "s", run_id: "r", events: [] } });
       eq([r.status, r.body], [401, junk.body], `a bad run token ${m}`);
     }
     eq(junk.status, 401, `a malformed one ${m}`);
+    Q.finish(rdb, item, "complete", { lease_token: lease.body.lease_token }); eq((await call(a, "POST", "/v1/ingest", { tok, body: { source: "s", run_id: "r", events: [] } })).status, 401, `its login ends with its item ${m}`);
     a.close();
   }
   ok(auth.requiredScope("POST", "/v1/ingest") === "runs:ingest" && auth.requiredScope("POST", "/v1/runners/report") === "runs:ingest" && auth.requiredScope("GET", "/v1/cost/usage") === "runs:ingest", "the three routes");
@@ -1528,7 +1557,7 @@ await leg("X2 an item of one organisation that names another's run gets neither 
   a.close();
 });
 await leg("X3 a run token writes and reads for its item's organisation only: another's run, a new run of its repository and its spend are refused", async () => {
-  const a = twoOrgs(), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client, item = (add(db, "acme/api#1").body.item as { id: string }).id, tok = ten.mintRunToken("own", item, new Date(Date.now() + 3600_000))!;
+  const a = twoOrgs(), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client, item = (add(db, "acme/api#1").body.item as { id: string }).id, tok = ten.mintRunToken("own", item, new Date(Date.now() + 3600_000))!; Q.lease(db, { owner: "w" }, { limits: LIM }); // a run's login works while its item is leased (13.4.0)
   const send = async (t: string, run: string, events: unknown[]) => { const r = await call(a, "POST", "/v1/ingest", { tok: t, body: { source: SRC, run_id: run, events } }); return [r.status, r.body.code ?? null]; };
   eq(await send("own", "e10-beta1", [startedEvent("e10-beta1", "beta/web")]), [200, null], "beta's run, by the owner");
   eq(await send(tok, "e10-beta1", [{ ...startedEvent("e10-beta1", "acme/api"), seq: 1 }]), [403, "run_not_in_org"], "an event added to it");

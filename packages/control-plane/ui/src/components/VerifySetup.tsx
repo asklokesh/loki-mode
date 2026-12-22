@@ -175,7 +175,7 @@ export function VerifySetup({ repo }: { repo: string }) {
 /** Names a repository on GitHub and opens its page, where the check is set up. For a first visit, when the Hub knows no repository yet, or another one. */
 export function PickRepo() {
   const [text, setText] = useState(""), [bad, setBad] = useState(false);
-  const go = (e: FormEvent): void => { e.preventDefault(); const slug = ownerName(text); if (slug) location.hash = href.repo(slug); else setBad(true); };
+  const go = (e: FormEvent): void => { e.preventDefault(); const slug = ownerName(text); if (slug) location.hash = href.repo(slug, "checks"); else setBad(true); };
   return (
     <form onSubmit={go}>
       <label className="f">Repository on GitHub, as owner/name

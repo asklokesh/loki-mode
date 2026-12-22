@@ -5,7 +5,7 @@ import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts
 import type { NetworkSummary, WatchCounts } from "../../../../../loki-ts/src/util/safe_types.ts";
 import { traceIdOfLog, traceLink } from "../../../../../loki-ts/src/trace/ids.ts";
 import { readShip, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
-import { spansOf, spansOfHub, spansOfShip, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
+import { HUB_ACTS, spansOf, spansOfHub, spansOfShip, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
 import { recordsHere } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { runTrust, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
@@ -117,7 +117,7 @@ export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$i
   const work = runRow ? groupOf(runRow, isRun) : null;
   const missing: string[] = [];
   if (!traceId) missing.push("This run was made before every run kept a trace id, so it has none to open in a tracing tool.");
-  if (!spans.some((s) => s.kind === "model_call")) missing.push("No model calls were recorded for this run.");
+  if (!spans.some((s) => s.kind === "model_call")) missing.push((runRow?.costUsd ?? 0) > 0 ? "This run used an AI model and its cost is known, but its calls were not recorded one by one, so they are not in this list." : "No model calls were recorded for this run.");
   return {
     trace_id: traceId, link: traceLink(env["LOKI_TRACE_LINK"], traceId), goal_id: goal, work_id: work, missing,
     spans: spans.map((s) => ({ id: s.spanId, parent: s.parentSpanId && ids.has(s.parentSpanId) ? s.parentSpanId : null, kind: s.kind, name: plainName(s), start: iso(s.startUnixNano), end: iso(s.endUnixNano), ok: s.ok,
@@ -144,7 +144,7 @@ export function mount(ctx: RouteCtx): void {
     const row = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
     // a change across repositories writes its line in the record of its home, so every record is read and the trace id picks
     const traceId = traceIdOfLog(events);
-    const hub = traceId ? (ctx.sqlite?.query("select ts, kind, target, detail from actions where detail like ? and kind in ('job.fired','job.off','job.on','notice.sent','risk.wrong_call','ship.to') order by id limit 500").all(`%${traceId}%`) ?? []) as { ts: string; kind: string; target: string | null; detail: string | null }[] : [];
+    const hub = traceId ? (ctx.sqlite?.query(`select ts, kind, target, detail from actions where detail like ? and kind in (${[...HUB_ACTS].map(() => "?").join(",")}) order by id limit 500`).all(`%${traceId}%`, ...HUB_ACTS) ?? []) as { ts: string; kind: string; target: string | null; detail: string | null }[] : [];
     return c.json(traceOf(events, row, retriedRuns(db), process.env, recordsHere().flatMap(({ dir }) => readShip(dir)), hub));
   });
 }

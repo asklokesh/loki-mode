@@ -167,6 +167,12 @@ export interface EnvCardFile { needed: ServiceName[]; found: ServiceFind[]; path
 export function readEnvCardFile(runDir: string): EnvCardFile | null {
   try { const c = JSON.parse(readFileSync(join(runDir, "env-card.json"), "utf8")) as EnvCardFile; return c && Array.isArray(c.needed) && Array.isArray(c.found) ? { ...c, path_appended: Array.isArray(c.path_appended) ? c.path_appended : [] } : null; } catch { return null; }
 }
+/** The PATH with the card's directories after it, for a script Loki runs itself: the session that wrote the script had them (engine10/session.ts), so a check
+ *  that uses psql must find it here too. Without this every such check failed as "command not found" and read as a fault of the change. Empty without a card. */
+export function cardPathEnv(runDir: string, env: NodeJS.ProcessEnv = process.env): { PATH?: string } {
+  const dirs = readEnvCardFile(runDir)?.path_appended ?? [];
+  return dirs.length ? { PATH: [...(env["PATH"] ?? "").split(":").filter(Boolean), ...dirs].join(":") } : {};
+}
 /** Services the repository needs that the card found nowhere on this machine. */
 export const missingServices = (c: EnvCardFile | null): ServiceName[] => (c ? c.needed.filter((s) => !c.found.some((f) => f.service === s)) : []);
 /** The receipt's env_card: only when the card was built and the repository needs a service (needed, found, path appended). */

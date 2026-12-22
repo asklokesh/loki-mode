@@ -7,6 +7,8 @@ import { tenantOf } from "../../db/tenancy.ts";
 import { currentActor } from "../actor.ts";
 import { audit, recordAction } from "../audit.ts";
 import type { RouteCtx } from "./index.ts";
+import { goalWords } from "./programs.ts";
+import { ownerHere } from "./work.ts";
 import { sameOrigin } from "./session_control.ts";
 
 interface Row { id: string; org_id: string | null; goal: string; actions: string; repos: string; targets: string; until: string; limit_count: number; limit_usd: number | null; used_count: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null }
@@ -46,7 +48,8 @@ export function mount(ctx: RouteCtx): void {
   ctx.app.get("/v1/grants", (c) => {
     const goal = (c.req.query("goal") ?? "").trim().slice(0, 200), h = held();
     const rows = sqlite.query(`select * from grants where ${h.sql}${goal ? " and goal = ?" : ""} order by given_at desc, id desc`).all(...h.args, ...(goal ? [goal] : [])) as Row[];
-    return c.json({ grants: rows.map(toGrant) });
+    const words = ownerHere(ctx, c) ? goalWords(ctx.db, ctx.repoDir) : () => null; // the goal's own words are of this machine, so its owner alone reads them
+    return c.json({ grants: rows.map((r) => ({ ...toGrant(r), goal_words: words(r.goal) })) });
   });
 
   ctx.app.post("/v1/grants", async (c) => {

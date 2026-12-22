@@ -367,12 +367,21 @@ PY
         LOKI_CONTROL_TOKEN="$QTOK" B2_WORKER_LEASE_SEC=10 bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$1" "$KD/$r" "$KD/ran-$r.txt" "$KD/stop" >>"$KD/w-$r.log" 2>&1 & kpids+=("$!"); done; }
     kwork "$KU"
     i=0; while [ $i -lt 300 ] && [ "$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")" -lt 12 ]; do sleep 0.05; i=$((i + 1)); done
+    for p in "${kpids[@]: -3}"; do kill -9 "$p" 2>/dev/null; wait "$p" 2>/dev/null; done # the workers first, then one more takes an item and dies with the server, so something is always held at the kill
+    curl -s -o /dev/null -X POST -H "authorization: Bearer $QTOK" -H 'content-type: application/json' --data '{"owner":"killed","lease_seconds":10}' "$KU/v1/queue/lease"
     for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; done; for p in "${kpids[@]}"; do wait "$p" 2>/dev/null; done; kpids=()
     at_kill="$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")"
-    kserve s2; KU2="$(kurl s2)"; kwork "$KU2"
+    held="$(kq "select count(*) from queue_items where state = 'leased'")"
+    kserve s2; KU2="$(kurl s2)"
+    # a server that starts gives every held lease 5 more minutes, for a worker that is still alive (13.4.0); then those 5 minutes are over, and nobody came
+    stood="$(python3 -I -c 'import sqlite3, sys, datetime as d
+c = sqlite3.connect(sys.argv[1], timeout=10); t = lambda s: (d.datetime.now(d.timezone.utc) + d.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+print(c.execute("select count(*) from queue_items where state = ? and lease_expires_at > ?", ("leased", t(240))).fetchone()[0]); c.execute("update queue_items set lease_expires_at = ? where state = ?", (t(-1), "leased")); c.commit()' "$KD/control.db")"
+    { [ "$held" -ge 1 ] && [ "$stood" = "$held" ]; } && ok "a Hub that starts again gives each lease held at the kill ($held) 5 more minutes" || bad "restart: $held leases held at the kill, $stood given more time"
+    kwork "$KU2"
     i=0; while [ $i -lt 600 ] && [ "$(kq "select state from campaigns where name = 'run'")" != done ]; do sleep 0.1; i=$((i + 1)); done
     : > "$KD/stop"; sleep 0.3
-    rv="$(python3 -I - "$KD/control.db" "$KD" <<'PY'
+    rv="$(python3 -I - "$KD/control.db" "$KD" "$held" <<'PY'
 import glob, sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 st = c.execute("select state from campaigns where name = 'run'").fetchone()[0]
@@ -380,7 +389,7 @@ states = dict(c.execute("select ci.state, count(*) from campaign_items ci join c
 ran = [l for f in glob.glob(sys.argv[2] + "/ran-w*.txt") for l in open(f).read().split()]
 twice = sorted(set(r for r in ran if ran.count(r) > 1))
 expired = c.execute("select count(*) from actions where kind = 'queue.expire'").fetchone()[0]
-ok = st == "done" and states.get("done") == 60 and len(set(ran)) == 60 and len(twice) <= 4
+ok = st == "done" and states.get("done") == 60 and len(set(ran)) == 60 and len(twice) <= 4 and 1 <= expired <= int(sys.argv[3]) # a worker that comes back may go on with the lease it held; the one that never does loses it
 print(("OK " if ok else "BAD ") + "state=%s items=%s distinct_ran=%d ran_twice=%d (%s) expired_leases=%d" % (st, states, len(set(ran)), len(twice), " ".join(twice), expired))
 PY
 )"
@@ -492,8 +501,9 @@ if [ ! -f "$ROOT/tests/min/fixtures/control-connections.ts" ]; then echo "SKIP: 
     case "$res" in *PASS*) ;; *) bad "connections driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 fi
 
-# Release 13.12.0: one line per new fixture, each against a throwaway home (changes to look at and open your app, recurring jobs in the Hub, the engine under them, answer once).
-for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once"; do
+# Release 13.12.0: one line per new fixture, each against a throwaway home (changes to look at and open your app, recurring jobs in the Hub, the engine under them, answer once),
+# then the Hub parts for looking after an app, an update of a pull request, what a run costs and who steps in (control-after.ts).
+for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after"; do
     tag="${spec%%:*}"; fx="${spec#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
@@ -523,7 +533,7 @@ const css = await Bun.file(ui + "/src/styles.css").text(), data = await Bun.file
 console.log([
   /<ol class="steps"><li>Open a terminal.<\/li><li>Run claude auth login.<\/li><\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),
   />todo-app<\/strong>[\s\S]*\/apps\/todo-app[\s\S]*Open its page/.test(app),
-  /Edited record/.test(rec) && /ON HOLD/.test(rec),
+  />NEEDS A LOOK<\/span><span[^>]*>Edited record<\/span>/.test(rec),
   /aria-label="Start"/.test(none(true)) && !/aria-label="Start"/.test(none(false)),
   /setSaid\(\{ t: await f\(\), bad: false \}\);\s*pulse\(\);/.test(data),
   /\.nav a \.n\{[^}]*left:calc\(50% \+ 6px\)/.test(css) && !/right:calc\(50% - 22px\)/.test(css),

@@ -146,7 +146,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
           {phase === "done" && todo && todo.failed + todo.waiting > 0 ? <p className="note warn">{todo.failed + todo.waiting} did not go in. Sign in again or free some space if a row says so, then press List them again; what is added stays.</p> : null}
         </div>
       ) : null}
-      {phase === "idle" && !rec && !error ? <p className="note">Loki lists what is there first and adds nothing until you press Add.</p> : null}
+      {phase === "idle" && !rec && !error ? <p className="note">Loki lists what is there first and adds nothing until you press Add. For now a change in every repository runs in a folder of checkouts; repositories added by address can be searched, not changed.</p> : null}
       <div className="btns"><button type="submit" className="btn pri" disabled={busy || where === ""}>{primary}</button></div>
     </form>
   );
