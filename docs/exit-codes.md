@@ -128,10 +128,10 @@ not rank above UNCHECKED.
 |---|---|---|
 | Engine10 (`loki-ts`, `verify_cmd.ts`) | exit 3, `attestation: UNSIGNED, integrity not attested; refusing (pass --allow-unsigned to accept)` | exit 0, `attestation: UNSIGNED (accepted by --allow-unsigned; integrity not attested)` |
 
-### Receipts on the shell verifier
+### `loki verify` on a change
 
-Legacy `loki verify` (`autonomy/verify.sh`: `--fast`, `--json` and the
-other flags) checks the diff in front of it, not a run's receipt, and its banner
+`loki verify` with a base ref, `--fast`, `--json` or another flag of its own
+(`loki-ts/src/verify`) checks the diff in front of it, not a run's receipt, and its banner
 says `receipt: not checked by this verifier (a run's receipt is checked by: loki
 verify <run id>)`. A Loki 10 run receipt is checked by `loki verify <run-id>`
 (`--pubkey FILE` checks it against the signer's public key).

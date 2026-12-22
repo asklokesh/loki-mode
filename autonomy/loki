@@ -5950,9 +5950,7 @@ print(json.dumps({
 
 # _loki_bun_delegate <cmd> [args...]
 # Hand a command to its single Bun implementation (FC-DUP, docs/v10/FAILURE-CLASSES.md).
-# Resolves bun the way bin/loki's _loki_bun does (PATH first, then an npm-installed
-# @oven/bun-* package, including bun.exe on Windows), resolves the CLI (dist, then
-# src), preflights `bun <cli> version` under a 5s timeout (when `timeout` exists),
+# Resolves bun and the CLI with autonomy/lib/bun-entry.sh, preflights `bun <cli> version` under a 5s timeout (when `timeout` exists),
 # then execs. On success it never returns. On failure it returns 1 and sets
 # _LOKI_DELEGATE_WHY (the single reason) and _LOKI_DELEGATE_FIX (one fix line) so
 # the caller can print a minimal diagnostic.
@@ -5969,53 +5967,16 @@ _loki_follow_run() {
 _loki_bun_delegate() {
     local cmd="$1"
     shift
-    local root="${_LOKI_SCRIPT_DIR}/.."
-    local c bun_bin="" cli="" t="" rc=0 found=0
-    _LOKI_DELEGATE_WHY=""
-    _LOKI_DELEGATE_FIX=""
-
-    for c in "$(command -v bun 2>/dev/null || true)" \
-             "$root"/node_modules/@oven/bun-*/bin/bun \
-             "$root"/node_modules/@oven/bun-*/bin/bun.exe \
-             "$root/node_modules/bun/bin/bun.exe"; do
-        [ -n "$c" ] && [ -x "$c" ] || continue
-        found=1
-        if "$c" --version >/dev/null 2>&1; then
-            bun_bin="$c"
-            break
-        fi
-    done
-    if [ -z "$bun_bin" ]; then
-        if [ "$found" = "1" ]; then
-            _LOKI_DELEGATE_WHY="bun failed to start (found but 'bun --version' exited non-zero)"
-            _LOKI_DELEGATE_FIX="Reinstall bun: curl -fsSL https://bun.sh/install | bash"
-        else
-            _LOKI_DELEGATE_WHY="bun missing (not on PATH and no @oven/bun-* package under ${root})"
-            _LOKI_DELEGATE_FIX="Install bun: curl -fsSL https://bun.sh/install | bash (or npm install -g bun)"
-        fi
+    local bun_bin cli t="" rc=0
+    # shellcheck source=autonomy/lib/bun-entry.sh
+    . "${_LOKI_SCRIPT_DIR}/lib/bun-entry.sh" 2>/dev/null || {
+        _LOKI_DELEGATE_WHY="autonomy/lib/bun-entry.sh is missing"
+        _LOKI_DELEGATE_FIX="Reinstall loki-mode (npm install -g loki-mode)"
         return 1
-    fi
-
-    if [ -n "${LOKI_TS_ENTRY:-}" ]; then
-        if [ ! -f "$LOKI_TS_ENTRY" ]; then
-            _LOKI_DELEGATE_WHY="LOKI_TS_ENTRY invalid (${LOKI_TS_ENTRY} does not exist)"
-            _LOKI_DELEGATE_FIX="Unset LOKI_TS_ENTRY or point it at a built loki.js"
-            return 1
-        fi
-        cli="$LOKI_TS_ENTRY"
-    elif [ -f "$root/loki-ts/dist/loki.js" ]; then
-        cli="$root/loki-ts/dist/loki.js"
-        # Dev checkout: a gitignored dist older than src is stale (same rule as bin/loki).
-        if [ -f "$root/loki-ts/src/cli.ts" ] && [ -n "$(find "$root/loki-ts/src" -type f -newer "$cli" -print -quit 2>/dev/null)" ]; then
-            cli="$root/loki-ts/src/cli.ts"
-        fi
-    elif [ -f "$root/loki-ts/src/cli.ts" ]; then
-        cli="$root/loki-ts/src/cli.ts"
-    else
-        _LOKI_DELEGATE_WHY="dist missing (no loki-ts/dist/loki.js or loki-ts/src/cli.ts under ${root})"
-        _LOKI_DELEGATE_FIX="Reinstall loki-mode (npm install -g loki-mode) or run: cd loki-ts && bun run build"
-        return 1
-    fi
+    }
+    loki_bun_entry || return 1
+    bun_bin="$_LOKI_BUN_BIN"
+    cli="$_LOKI_BUN_CLI"
 
     t="$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null || true)"
     if [ -n "$t" ]; then
@@ -8228,7 +8189,7 @@ Tasks:
             case "$provider_name" in
                 claude)
                     _loki_user_source_for "$codebase_path" phase_prompt _LOKI_PERM_ARGV
-                    { (cd "$codebase_path" && if [ -n "$_loki_mig_cm" ]; then SHELL="$_LOKI_CLAUDE_SHELL" CAVEMAN_DEFAULT_MODE="$_loki_mig_cm" claude "${_LOKI_PERM_ARGV[@]}" -p "$phase_prompt" --output-format stream-json --verbose 2>&1; else SHELL="$_LOKI_CLAUDE_SHELL" claude "${_LOKI_PERM_ARGV[@]}" -p "$phase_prompt" --output-format stream-json --verbose 2>&1; fi) | \
+                    { (cd "$codebase_path" && env "SHELL=$_LOKI_CLAUDE_SHELL" ${_loki_mig_cm:+"CAVEMAN_DEFAULT_MODE=$_loki_mig_cm"} bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude "${_LOKI_PERM_ARGV[@]}" -p "$phase_prompt" --output-format stream-json --verbose </dev/null 2>&1) | \
                         while IFS= read -r line; do
                             # Extract text from stream-json
                             if echo "$line" | python3 -c "
@@ -8395,7 +8356,7 @@ IMPORTANT RULES:
         case "$provider_name" in
             claude)
                 _loki_user_source_for "$codebase_path" doc_prompt _LOKI_PERM_ARGV
-                { (cd "$codebase_path" && if [ -n "$_loki_doc_cm" ]; then SHELL="$_LOKI_CLAUDE_SHELL" CAVEMAN_DEFAULT_MODE="$_loki_doc_cm" claude "${_LOKI_PERM_ARGV[@]}" -p "$doc_prompt" --output-format stream-json --verbose 2>&1; else SHELL="$_LOKI_CLAUDE_SHELL" claude "${_LOKI_PERM_ARGV[@]}" -p "$doc_prompt" --output-format stream-json --verbose 2>&1; fi) | \
+                { (cd "$codebase_path" && env "SHELL=$_LOKI_CLAUDE_SHELL" ${_loki_doc_cm:+"CAVEMAN_DEFAULT_MODE=$_loki_doc_cm"} bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude "${_LOKI_PERM_ARGV[@]}" -p "$doc_prompt" --output-format stream-json --verbose </dev/null 2>&1) | \
                     while IFS= read -r line; do
                         if echo "$line" | python3 -c "
 import sys, json
@@ -8505,80 +8466,13 @@ with open(manifest_path, 'w') as f:
 # Modernize legacy codebases incrementally without breaking existing behavior.
 #===============================================================================
 
-# ---------------------------------------------------------------------------
-# loki verify - Autonomi Verify (Verification-as-a-Service MVP)
-#
-# Thin dispatcher that sources autonomy/verify.sh and delegates to its
-# verify_main(). The verification core is deliberately standalone (it does NOT
-# enter the autonomous iteration loop): it computes a PR-style merge-base diff
-# and runs deterministic gates against the current tree, emitting a verdict and
-# a consolidated evidence document. Deterministic-only in this MVP (no LLM
-# review). Exit code is propagated to the caller so the command is CI-gate
-# usable.
-# ---------------------------------------------------------------------------
+# loki verify. Every form runs in TypeScript (loki-ts/src/verify/command.ts); this is a delegator, for LOKI_LEGACY_BASH=1 and
+# for a bun that is only in the package. The delegate execs on success, so reaching the next line means it refused.
 cmd_verify() {
-    # One route decision for every engine10-only verify form. --pubkey FILE / --pubkey=FILE
-    # (any position) verifies a receipt against a given public key (no ~/.loki needed). Never
-    # exec bin/loki from here: under LOKI_LEGACY_BASH=1 bin/loki execs this script straight
-    # back, an unbounded exec loop. A workspace composite (composite.json, or --seal-composite
-    # RUN_DIR) is verified by the engine10 verifier directly; bin/loki sends a bare verify here.
-    # C1: an attestation bundle file (attestation.dsse.json, written only with LOKI_ATTEST=1 or proof bundle --attest) goes there too.
-    local _pk_arg _pk_rc
-    for _pk_arg in "$@"; do
-        case "$_pk_arg" in
-            --pubkey|--pubkey=*|--require-exogenous|--sign-deploy|--sign-provenance|--url|--receipt|composite.json|*/composite.json|--seal-composite|--seal-composite=*|--max-age|--max-age=*|--commit|--commit=*|--trusted-root|--trusted-root=*|*.sigstore.json|.loki/groups/*/receipt.json|*/.loki/groups/*/receipt.json|.loki/runs/e10-*/receipt.json|*/.loki/runs/e10-*/receipt.json|attestation.dsse.json|*/attestation.dsse.json)
-                # The delegate execs on success, so reaching the next line means it refused.
-                _pk_rc=0
-                _loki_bun_delegate engine10 verify "$@" || _pk_rc=$?
-                echo "loki verify: $_pk_arg needs the Bun engine, which is unavailable: ${_LOKI_DELEGATE_WHY:-bun route unavailable}" >&2
-                [ -z "${_LOKI_DELEGATE_FIX:-}" ] || echo "Fix: ${_LOKI_DELEGATE_FIX}" >&2
-                return "$_pk_rc" ;;
-            # A signed deploy record (.loki/deploys/*.json, schema loki.deploy/1) a proven slice's statement (schema loki.transform/1) or a run receipt anywhere (schema loki.v10.receipt) is re-checked by the same verifier.
-            *.json)
-                if [ -f "$_pk_arg" ] && grep -Eq 'loki\.deploy/1|"schema" *: *"loki\.(v10\.receipt|transform/1)|application/vnd\.dev\.sigstore\.bundle|application/vnd\.in-toto\+json' "$_pk_arg" 2>/dev/null; then
-                    _loki_bun_delegate engine10 verify "$@" || return $?
-                    return 0
-                fi ;;
-        esac
-    done
-    # --fast: deterministic checks only, in milliseconds. Measured on this repo
-    # (1,932 tracked files): 298 ms cold, 87 ms warm, 19 ms diff-scoped, against
-    # an 11,040 ms shell-based baseline.
-    #
-    # It runs ONLY exogenous checks -- no model call, no network -- so every
-    # verdict is reproducible by anyone with the same commit. That is the point,
-    # not a limitation: a verdict you can re-derive is a fact, and a fact is what
-    # an IDE, a CI step, or another vendor's agent can safely act on without
-    # trusting our model choices.
-    #
-    # The full `loki verify` remains the deeper, slower path.
-    for _fv_arg in "$@"; do
-        if [ "$_fv_arg" = "--fast" ]; then
-            local _fv_py="$_LOKI_SCRIPT_DIR/lib/fast_verify.py"
-            if [ ! -f "$_fv_py" ]; then
-                echo -e "${RED}Error: fast_verify not found at $_fv_py${NC}" >&2
-                return 3
-            fi
-            local _fv_argv=()
-            for _a in "$@"; do
-                [ "$_a" = "--fast" ] || _fv_argv+=("$_a")
-            done
-            python3 "$_fv_py" "${_fv_argv[@]+"${_fv_argv[@]}"}"
-            return $?
-        fi
-    done
-
-    local verify_mod="$_LOKI_SCRIPT_DIR/verify.sh"
-    if [ ! -f "$verify_mod" ]; then
-        echo -e "${RED}Error: verify module not found at $verify_mod${NC}" >&2
-        return 3
-    fi
-    # shellcheck source=/dev/null
-    source "$verify_mod"
-    # verify_main handles --json natively (evidence document on stdout, banner
-    # on stderr); the generic json-output.sh wrapper must not intercept it.
-    verify_main "$@"
-    return $?
+    _loki_bun_delegate verify "$@" || true
+    echo "loki verify needs the Bun engine, which is unavailable: ${_LOKI_DELEGATE_WHY:-bun route unavailable}" >&2
+    [ -z "${_LOKI_DELEGATE_FIX:-}" ] || echo "Fix: ${_LOKI_DELEGATE_FIX}" >&2
+    return 2
 }
 
 # ---------------------------------------------------------------------------
@@ -9438,7 +9332,7 @@ Begin healing now. Follow the RARV cycle for each action."
             _loki_perm_argv_for "$codebase_path"
             _loki_user_source_for "$codebase_path" heal_prompt _LOKI_PERM_ARGV
             local run_args=("${_LOKI_PERM_ARGV[@]}" -p "$heal_prompt" --output-format stream-json --verbose)
-            (cd "$codebase_path" && if [ -n "$_loki_heal_cm" ]; then SHELL="$_LOKI_CLAUDE_SHELL" CAVEMAN_DEFAULT_MODE="$_loki_heal_cm" claude "${run_args[@]}" 2>&1; else SHELL="$_LOKI_CLAUDE_SHELL" claude "${run_args[@]}" 2>&1; fi) | \
+            (cd "$codebase_path" && env "SHELL=$_LOKI_CLAUDE_SHELL" ${_loki_heal_cm:+"CAVEMAN_DEFAULT_MODE=$_loki_heal_cm"} bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude "${run_args[@]}" </dev/null 2>&1) | \
                 while IFS= read -r line; do
                     if echo "$line" | python3 -c "
 import sys, json
@@ -17486,7 +17380,7 @@ USER TASK: ${prompt}"
                     _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true
                     local _ag_ss=()
                     _loki_user_source_for "$PWD" full_prompt _ag_ss
-                    SHELL="$_LOKI_CLAUDE_SHELL" claude -p "$full_prompt" ${_ag_ss[@]+"${_ag_ss[@]}"} 2>&1 || agent_exit=$?
+                    SHELL="$_LOKI_CLAUDE_SHELL" bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude -p "$full_prompt" ${_ag_ss[@]+"${_ag_ss[@]}"} 2>&1 || agent_exit=$?
                     ;;
                 opencode)
                     # Mirrors the opencode arm in the phase dispatcher.
@@ -17561,7 +17455,7 @@ $diff"
             [ -f ".loki/state/provider" ] && provider=$(cat ".loki/state/provider" 2>/dev/null)
 
             case "$provider" in
-                claude)  _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true; local _rp_ss=(); _loki_user_source_for "$PWD" review_prompt _rp_ss; SHELL="$_LOKI_CLAUDE_SHELL" claude -p "$review_prompt" ${_rp_ss[@]+"${_rp_ss[@]}"} 2>&1 ;;
+                claude)  _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true; local _rp_ss=(); _loki_user_source_for "$PWD" review_prompt _rp_ss; SHELL="$_LOKI_CLAUDE_SHELL" bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude -p "$review_prompt" ${_rp_ss[@]+"${_rp_ss[@]}"} </dev/null 2>&1 ;;
                 opencode) (source "$_LOKI_SCRIPT_DIR/../providers/opencode.sh" && provider_invoke "$review_prompt" 2>&1) ;;
                 *)       echo -e "${RED}Unknown provider: $provider${NC}"; return 1 ;;
             esac
@@ -17864,7 +17758,7 @@ _docs_invoke_provider() {
             local _fmt=()
             [ "$_ledger" = true ] && _fmt=(--output-format json)
             _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true
-            result=$($t_prefix env "SHELL=$_LOKI_CLAUDE_SHELL" CAVEMAN_DEFAULT_MODE=off claude -p ${_lean[@]+"${_lean[@]}"} ${_fmt[@]+"${_fmt[@]}"} --model "${LOKI_DOCS_MODEL:-sonnet}" "$prompt" 2>/dev/null) || exit_code=$?
+            result=$($t_prefix env "SHELL=$_LOKI_CLAUDE_SHELL" CAVEMAN_DEFAULT_MODE=off bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude -p ${_lean[@]+"${_lean[@]}"} ${_fmt[@]+"${_fmt[@]}"} --model "${LOKI_DOCS_MODEL:-sonnet}" "$prompt" </dev/null 2>/dev/null) || exit_code=$?
             if [ "$_ledger" = true ] && [ -n "$result" ]; then
                 loki_child_ledger_append docs "$result" >/dev/null 2>&1 || true
                 result=$(printf '%s' "$result" | python3 -c 'import json,sys
@@ -19924,8 +19818,8 @@ except Exception:
 
     # Gate 2: Security Scan
     # Deny filter for the secret patterns below. This scanner sees RAW DIFF
-    # LINES with no file context, so unlike the other two copies of this matcher
-    # (autonomy/lib/secret-scan.sh, verify.sh) it cannot skip test paths -- it
+    # LINES with no file context, so unlike the matcher in
+    # autonomy/lib/secret-scan.sh it cannot skip test paths -- it
     # has to judge the VALUE. A credential whose value literally says "test",
     # "example", "xxx", or "not-called" is a fixture; real leaked keys are not
     # named after their own fakeness.

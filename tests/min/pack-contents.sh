@@ -16,6 +16,7 @@
 #   6. add "mcp/" to package.json "files" and create mcp/server.py: the Python MCP server check must fail (#970).
 #   5. touch dashboard/server.py: the classic dashboard removal check must fail.
 #   6. add "@anthropic-ai/claude-agent-sdk": "0.3.336" under optionalDependencies in package.json: the agent binary check must fail (#901).
+#   8. git checkout v13.0.1 -- autonomy/verify.sh: the old verifiers check must fail (#947).
 #   7. blank one "integrity" in loki-ts/data/agent-sdk/package-lock.json: the fetch pin check must fail (#901).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -115,6 +116,19 @@ res("no test code, bytecode, cache or stale doc tree is packed", not forbidden, 
 
 py_mcp = [e for e in entries if e.startswith("mcp/")]
 res("no Python MCP server is packed: the MCP server is TypeScript, in loki-ts/dist", not py_mcp, " ".join(py_mcp[:8]))
+
+# #946, #947: one verifier. The old shell and Python ones and what only they used are neither packed nor named by anything that ships.
+old_verifiers = ["autonomy/verify.sh"] + ["autonomy/lib/%s.py" % n for n in ("proof-verify", "fast_verify", "no_mock_scan", "tree_digest", "workspace_diff")]
+packed = [e for e in entries if e in old_verifiers]
+named = re.compile(r"autonomy/verify\.sh|(?<![\w-])(?:proof-verify|fast_verify|no_mock_scan)\b")
+callers = []
+for e in entries:
+    if not (e.endswith((".sh", ".py", ".ts", ".js", ".json", ".yml")) or e in ("autonomy/loki", "bin/loki")) or e.startswith("loki-ts/dist/"):
+        continue
+    with open(e, encoding="utf-8", errors="replace") as fh:
+        if named.search(fh.read()):
+            callers.append(e)
+res("the old verifiers are gone: not in the checkout, not packed, and no shipped file names one", not packed and not callers and not any(os.path.exists(f) for f in old_verifiers), " ".join(packed + callers))
 
 internal = [e for e in entries if e.startswith("internal/")
             or re.search(r"(ROADMAP|BACKLOG|STRATEGY|MOAT|COMPETITIVE|SCORECARD)[^/]*\.(md|html|txt|json)$", e.split("/")[-1], re.I)]

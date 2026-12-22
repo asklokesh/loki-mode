@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
+import { verifyFast as runFast } from "../verify/fast.ts";
 import { runHome } from "../util/repo_record.ts";
 import { LokiToolError, validatePath, type ToolDef } from "./contract.ts";
 
@@ -358,24 +359,17 @@ export async function sealDiff(repoPath: string, intent: string): Promise<Rec> {
 
 // ---- loki_verify_fast ----
 export function verifyFast(path: string, diffBase: string): Rec {
-  const engine = join(REPO_ROOT, "autonomy", "lib", "fast_verify.py");
-  if (!existsSync(engine))
-    throw new LokiToolError("internal_error", `fast_verify engine not found at ${engine}`, "Reinstall loki-mode; autonomy/lib/fast_verify.py is missing.");
   if (diffBase.startsWith("-")) // git diff would read it as an option, and --output=<file> writes that file
     throw new LokiToolError("invalid_argument", "diff_base must be a git ref", "Pass a branch, tag or commit.");
-  const args = [engine, inProject(path || "."), "--json", ...(diffBase ? ["--diff-base", diffBase] : [])];
-  const p = spawnSync("python3", args, { env: process.env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  const root = inProject(path || ".");
   const inconclusive = "Verification did not run; treat the verdict as INCONCLUSIVE and retry.";
-  if (p.error)
-    throw new LokiToolError("internal_error", p.error.message, inconclusive);
-  // Exit 0 PASS, 1 FAIL and 3 INCONCLUSIVE all print the JSON verdict; 2 and 64 are errors.
-  if (p.status !== 0 && p.status !== 1 && p.status !== 3)
-    throw new LokiToolError("internal_error", (p.stderr || "").trim().slice(0, 400) || `fast_verify exited ${p.status}`, inconclusive);
+  if (!existsSync(root) || !statSync(root).isDirectory())
+    throw new LokiToolError("internal_error", `root not found: ${root}`, inconclusive);
   try {
-    return JSON.parse(p.stdout) as Rec;
+    return { ...runFast(root, diffBase) };
   }
-  catch {
-    throw new LokiToolError("internal_error", "fast_verify printed no JSON", inconclusive);
+  catch (e) {
+    throw new LokiToolError("internal_error", (e as Error).message.slice(0, 400), inconclusive);
   }
 }
 

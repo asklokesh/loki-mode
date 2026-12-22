@@ -80,6 +80,12 @@ def claude_permission_argv(project_dir: str | None = None, env: dict | None = No
     return args
 
 
+def model_call(argv: list) -> list:
+    """The command that starts a model program from Python: every text in `argv` is masked on the way (#741,
+    loki-ts/src/runner/sdk_invoker.ts modelCall). argv[0] is claude or opencode, by name or by path."""
+    return ["bash", str(Path(__file__).resolve().with_name("bun-entry.sh")), "internal", "model-call", *argv]
+
+
 def claude_child_call(role: str, prompt: str, project_dir: str | None = None) -> tuple:
     """#668: the argv and prompt for a child `claude -p` call from Python (magic, the wiki).
 

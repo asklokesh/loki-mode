@@ -263,7 +263,7 @@ for args in "--ultra" "--ultra --yes 42" "--staged --ultra"; do
 done
 run bin/loki review --help | grep -q -- '--ultra' && ultra_bad="$ultra_bad [help names --ultra]"
 [ -z "$ultra_bad" ] && [ ! -e "$T/ultra-called" ] && ok "loki review --ultra is gone: exit 2, one line pointing to claude ultrareview, no claude call, and the help no longer names it" || bad "loki review --ultra:$ultra_bad"
-# Every on/off flag the registry lists for loki verify is one the verifier accepts (the registry once listed --pr, which verify.sh refuses as unknown)
+# Every on/off flag the registry lists for loki verify is one the verifier accepts (the registry once listed --pr, which the verifier refuses as unknown)
 mkdir -p "$T/vfy" && git -C "$T/vfy" init -q -b main && printf 'a\n' > "$T/vfy/a.txt" && git -C "$T/vfy" add a.txt && git -C "$T/vfy" -c user.name=t -c user.email=t@example.invalid commit -qm base
 vf_bad=""
 for f in $(rb 'import { findCommand } from "./src/cli/registry.ts"; console.log(findCommand("verify").flags.filter((f) => f.type === "bool").map((f) => f.name).join(" "))'); do
@@ -271,6 +271,62 @@ for f in $(rb 'import { findCommand } from "./src/cli/registry.ts"; console.log(
     grep -qi 'unknown option' "$T/vfy.err" && vf_bad="$vf_bad $f"
 done
 [ -z "$vf_bad" ] && ok "every on/off flag the registry lists for loki verify is accepted by the verifier" || bad "registered loki verify flags the verifier refuses:$vf_bad"
+# #946: loki verify on a change runs in TypeScript (loki-ts/src/verify) with the exit codes, files and fields the shell verifier had. Planted defects (not yet
+# seen red; the suite has not been run since they were written): verdictOf returning VERIFIED for an inconclusive gate (VC5); stopApp without the
+# environment mark (VC7); secretGate reading null as "none found" (VC3).
+VC="$T/vchange"; mkdir -p "$VC/src" "$VC/test" "$T/vc-bin"
+vcv() { (cd "$VC" && LOKI_RUNTIME_GATE="${VC_BOOT:-0}" bash "$ROOT/bin/loki" verify "$@" </dev/null 2>"$T/vc.err"); }
+vcf() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d, "g": {r["gate"]: r for r in d["deterministic_gates"]}}))' "$VC/.loki/verify/evidence.json" "$1" 2>&1; }
+vcc() { git -C "$VC" add -- . && git -C "$VC" -c user.name=t -c user.email=t@example.invalid commit -qm "$1"; }
+git -C "$VC" init -q -b main && printf '.loki/\n' > "$VC/.gitignore"
+printf '{"scripts":{"test":"node --test"}}\n' > "$VC/package.json"
+printf 'const { test } = require("node:test");\nconst assert = require("node:assert");\ntest("adds", () => { assert.equal(1 + 1, 2); });\n' > "$VC/test/a.test.js"
+vcc base; git -C "$VC" checkout -qb feat
+vcv main >/dev/null; [ $? = 3 ] && ok "VC1 an empty change exits 3, never VERIFIED" || bad "VC1 an empty change: $(tail -2 "$T/vc.err")"
+printf 'module.exports = 1;\n' > "$VC/src/one.js"; vcc one
+vc_out="$(vcv main --no-llm)"; vc_rc=$?
+[ "$vc_rc" = 0 ] && grep -q '^VERDICT: VERIFIED (scoped: ' <<< "$vc_out" && [ "$(vcf 'd["verdict"], d["exit_code"], g["tests"]["status"], g["tests"]["runner"], d["llm_review"]["status"], d["verification"]["execution"]["status"]')" = "('VERIFIED', 0, 'pass', 'node-test', 'skipped', 'fresh')" ] && [ -f "$VC/.loki/verify/report.md" ] \
+    && ok "VC2 a sound change is VERIFIED (0), its label names what did not run, and both documents are written" || bad "VC2 rc $vc_rc: $(tail -4 <<< "$vc_out")"
+vc_json="$(vcv main --no-llm --json --explain | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["verdict"])' 2>&1)"
+[ "$vc_json" = VERIFIED ] && grep -q '^VERDICT: ' "$T/vc.err" && ok "VC2b --json prints the document alone on stdout, --explain and the verdict line on stderr" || bad "VC2b --json gave: $vc_json"
+vcv --check-fresh > "$T/vc.fresh"; vc_a=$?; printf 'x\n' > "$VC/src/new.txt"; vcv --check-fresh >> "$T/vc.fresh"; vc_b=$?; rm "$VC/src/new.txt"; vcv --check-fresh --out "$T/none" >> "$T/vc.fresh"; vc_c=$?
+[ "$vc_a $vc_b $vc_c" = "0 2 3" ] && ok "VC4 --check-fresh: 0 while HEAD and the tree are the graded ones, 2 after an edit, 3 with no evidence" || bad "VC4 --check-fresh gave $vc_a $vc_b $vc_c: $(tr '\n' '|' < "$T/vc.fresh")"
+vc_key="sk-$(printf 'A1b2C3d4')E5f6G7h8I9j0K1l2"
+printf 'const apiKey = "%s";\n' "$vc_key" > "$VC/src/key.js"; printf 'def f(:\n' > "$VC/src/bad.py"
+printf 'const orders = [{ id: 1, total: 5, customer: "a" }];\nexport const P = () => <ul>{orders.map((o) => <li key={o.id}>{o.total}</li>)}</ul>;\n' > "$VC/src/p.tsx"; vcc bad
+vcv main --no-llm >/dev/null; vc_rc=$?
+[ "$vc_rc" = 2 ] && [ "$(vcf 'sorted((f["severity"], f["file"], f["blocking"]) for f in d["findings"])')" = "[('Critical', 'src/key.js', True), ('High', 'src/p.tsx', True), ('Medium', 'src/bad.py', False)]" ] && ! grep -rq "$vc_key" "$VC/.loki/verify" \
+    && ok "VC3 a key, a made-up order list and a syntax error are found with their severity, BLOCKED (2), and the key is not in the evidence" || bad "VC3 rc $vc_rc: $(vcf 'd["findings"]')"
+vcv main --no-llm --block-on none >/dev/null; [ $? = 1 ] && ok "VC3b the same findings under --block-on none are CONCERNS (1)" || bad "VC3b --block-on none"
+git -C "$VC" checkout -q -B feat main; printf 'const { test } = require("node:test");\n' > "$VC/test/a.test.js"; vcc notests
+vcv main --no-llm >/dev/null; vc_rc=$?
+[ "$vc_rc" = 1 ] && [ "$(vcf 'g["tests"]["status"], d["verification"]["modified_tests"]["files"]')" = "('inconclusive', [{'path': 'test/a.test.js', 'change': 'modified'}])" ] \
+    && ok "VC5 a suite that ran no test is inconclusive: CONCERNS (1), and the record names the test the change took apart" || bad "VC5 rc $vc_rc: $(vcf 'g["tests"]')"
+vcv main other >/dev/null; vc_a=$?; vcv --no-such >/dev/null; vc_b=$?; vcv --base >/dev/null; vc_c=$?; mkdir -p "$T/vc-plain"; (cd "$T/vc-plain" && bash "$ROOT/bin/loki" verify --no-llm >/dev/null 2>&1 </dev/null); vc_d=$?
+[ "$vc_a $vc_b $vc_c $vc_d" = "64 64 64 2" ] && ok "VC6 usage errors exit 64 (an option with no value too), a folder that is no repository exits 2" || bad "VC6 gave $vc_a $vc_b $vc_c $vc_d"
+if command -v lsof >/dev/null 2>&1; then
+    vc_port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node d.js","test":"node --test"}}\n' > "$VC/package.json"; printf 'S_KEY=abc\n' > "$VC/.env.example"
+    printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"
+    printf 'require("child_process").spawn("node", ["s.js"], { detached: true, stdio: "ignore" }).unref();\n' > "$VC/d.js"; vcc app
+    LOKI_APP_PORT="$vc_port" VC_BOOT=1 vcv main --no-llm >/dev/null
+    [ "$(vcf 'g["runtime"]["status"]')" = pass ] && [ -z "$(lsof -ti "tcp:$vc_port" -sTCP:LISTEN)" ] && grep -q '"S_KEY"' "$VC/.loki/setup-recipe.json" && ! grep -q abc "$VC/.loki/setup-recipe.json" \
+        && ok "VC7 an app that hides behind a daemon is booted, answered and stopped; the recipe holds the names of its settings and no value" || bad "VC7 runtime: $(vcf 'g.get("runtime")') port holder: $(lsof -ti "tcp:$vc_port" -sTCP:LISTEN)"
+fi
+# --fast: the same command, no model and no network. An entry of its cache that was not written with this user's secret hides nothing.
+printf 'test("nothing", () => { run(); });\n' > "$VC/test/b.test.js"; git -C "$VC" add test/b.test.js
+export LOKI_FAST_VERIFY_CACHE_DIR="$T/vc-cache"
+vcv --fast --json > "$T/vf1"; vc_a=$?; vcv --fast --json > "$T/vf2"; python3 -I - "$T/vc-cache" <<'PY'
+import glob, json, sys
+for p in glob.glob(sys.argv[1] + "/*.json"):
+    d = json.load(open(p))
+    for e in d["entries"].values():
+        e["findings"] = []
+    json.dump(d, open(p, "w"))
+PY
+vcv --fast --json > "$T/vf3"; vc_c=$?; vcv --fast --bogus >/dev/null; vc_d=$?; vcv --fast --path "$T/none" >/dev/null; vc_e=$?; unset LOKI_FAST_VERIFY_CACHE_DIR
+[ "$vc_a $vc_c $vc_d $vc_e" = "1 1 64 2" ] && [ "$(python3 -I -c 'import json,sys; a,b,c=[json.load(open(p)) for p in sys.argv[1:]]; print(a["findings"] == b["findings"] == c["findings"], a["findings"][0]["rule"], b["files_from_cache"] == b["files_scanned"] > 0, c["files_from_cache"])' "$T/vf1" "$T/vf2" "$T/vf3")" = "True assertionless_test True 0" ] \
+    && ok "VC8 --fast finds a test that cannot fail (1), reads nothing twice, and an altered cache entry is read again; unknown option 64, no such folder 2" || bad "VC8 --fast gave $vc_a $vc_c $vc_d $vc_e: $(cat "$T/vf3")"
 [ ! -e "$T/rm-empty/.loki" ] && ok "removed commands create no .loki state" || bad "a removed command created .loki"
 
 # outcomes is a live HIDE command (lib/outcome_ledger.py, canary workflow), not a removed one.

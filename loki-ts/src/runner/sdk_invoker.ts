@@ -21,7 +21,9 @@ import { agentModelVar } from "./types.ts";
 import { claudeCallEnv, claudeCallOverlay } from "../util/credential_env.ts";
 import { run } from "../util/shell.ts";
 import { assertStaticSchema, normalizeEnumValue } from "../council/finding_schema.ts";
-import { tmpdir } from "node:os";
+import { spawn } from "node:child_process";
+import { constants, tmpdir } from "node:os";
+import { basename } from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 // The SDK is loaded lazily inside try/catch: a bundle that reaches this module but never calls a model (the control
 // plane's server, built without loki-ts's node_modules) must still build, and bun leaves a try-wrapped dynamic import of
@@ -641,6 +643,59 @@ export async function toolLessViaCli(asked: { model: string; system: string; pro
   } catch {
     return { text: null, usd: null, outcome: "transport" };
   }
+}
+
+/** Options whose value the program keeps for itself. A server definition may hold the token that server needs, so it is passed on as written. */
+const KEPT_BY_PROGRAM: ReadonlySet<string> = new Set(["--mcp-config", "--settings"]);
+/** How long a pipe with nothing in it is waited for: Claude Code's own patience with its standard input. */
+const STDIN_WAIT_MS = 3_000;
+
+/** What was piped into the command, which the program adds to its prompt; null when nothing is there to read, so the program gets this process's own input. */
+async function pipedText(): Promise<string | null> {
+  if (process.stdin.isTTY) return null;
+  const parts: Buffer[] = [];
+  let first = true;
+  const chunks = process.stdin[Symbol.asyncIterator]();
+  for (;;) {
+    const next = chunks.next() as Promise<IteratorResult<Buffer>>;
+    const got = first ? await Promise.race([next, new Promise<null>((r) => setTimeout(() => r(null), STDIN_WAIT_MS))]) : await next;
+    first = false;
+    if (got === null || got.done) return Buffer.concat(parts).toString("utf8");
+    parts.push(Buffer.from(got.value));
+  }
+}
+
+/** `loki internal model-call <claude|opencode> [its arguments]` (#741): the one way the shell and Python commands of Loki (migrate, heal, docs, agent, review, grill,
+ *  quickstart, edit, chat, plan, the wiki, magic) start a model program. Every text it is given, piped input included, is masked first; its answer goes straight to
+ *  the caller, its exit code is this command's, and its environment and folder are the caller's. An endpoint the organisation did not list gets nothing (#997). */
+export async function modelCall(args: readonly string[]): Promise<number> {
+  const [program = "", ...given] = args;
+  const provider = basename(program);
+  if (provider !== "claude" && provider !== "opencode") {
+    process.stderr.write("Usage: loki internal model-call <claude|opencode> [arguments]\n");
+    return 2;
+  }
+  const { endpointRefusal } = await import("../util/company_endpoints.ts");
+  const { modelEndpoint } = await import("./providers.ts");
+  const refused = endpointRefusal(modelEndpoint(provider, process.env));
+  if (refused !== null) {
+    process.stderr.write(`loki: nothing was sent to the model: ${refused}\n`);
+    return 2;
+  }
+  const argv = given.map((a, i) => (KEPT_BY_PROGRAM.has(given[i - 1] ?? "") ? a : outbound({ prompt: a }).prompt));
+  const piped = await pipedText();
+  Object.assign(globalThis, { [Symbol.for("loki.ownsStopSignals")]: true }); // cli.ts: a stop is the program's to answer, and this command ends with it
+  return new Promise((done) => {
+    const child = spawn(program, argv, { stdio: [piped === null ? "inherit" : "pipe", "inherit", "inherit"] });
+    process.on("SIGTERM", () => child.kill("SIGTERM")); // Ctrl-C reaches both: they are in one process group
+    child.once("error", (e) => {
+      process.stderr.write(`loki: could not start ${provider}: ${e.message}\n`);
+      done(127);
+    });
+    child.once("close", (code, signal) => done(code ?? 128 + (signal ? constants.signals[signal] : 0)));
+    child.stdin?.on("error", () => { /* the program ended without reading it */ });
+    child.stdin?.end(piped === null ? "" : outbound({ prompt: piped }).prompt);
+  });
 }
 
 /** One tool-less completion: no tools, no agent loop, thinking off or low, priced into the child ledger (so the receipt and the run's dollar cap count it). Never throws. */
