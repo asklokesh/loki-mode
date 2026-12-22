@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { HttpError, type ContractView } from "../api";
 import { getRunCost, type RunCostAnswer } from "../lib/calls";
 import { usd } from "../lib/pages";
-import { Loading } from "./Shell";
+import { Button } from "./Controls";
+import { ErrorNote, FactList, Loading } from "./Status";
 
 const minutesWord = (m: number): string => { const n = Math.max(1, Math.round(m)); return `about ${n} minute${n === 1 ? "" : "s"}`; };
 interface Quote { usd_low: number; usd_high: number; minutes: number | null; source?: string; runs?: number; size?: "large" }
@@ -20,24 +21,24 @@ export const quoteLine = (q: Quote | null, say: string | null): string => {
 /** The Cost fact of the start box. Pure in its props. */
 export function PriceQuote({ c }: { c: Pick<ContractView, "estimate" | "raw"> }) {
   const line = c.raw["estimate_line"], say = typeof line === "string" && line.trim() ? line.trim() : null;
-  return <div className="fact"><div className="k">Cost</div><div className="s">{quoteLine(c.estimate, say)}</div></div>;
+  return <FactList items={[["Cost", quoteLine(c.estimate, say)]]} />;
 }
 
 export interface RunCostViewProps { a: RunCostAnswer | null; error: { status: number; message: string } | null; onRetry: () => void }
 export function RunCostView({ a, error, onRetry }: RunCostViewProps) {
-  if (error && (error.status === 403 || error.status === 404)) return <p className="note">Your sign-in may not read what this run cost.</p>;
-  if (!a) return error ? <div className="err" role="alert">{error.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading what it cost" rows={1} />;
-  if (a.running) return a.pace && a.pace.usd !== null ? <p className="plain" role="status">{a.pace.say}</p> : null; // the card around it already says what is spent, or that nothing is measured
+  if (error && (error.status === 403 || error.status === 404)) return <p className="lk-f3 lk-sm">Your sign-in may not read what this run cost.</p>;
+  if (!a) return error ? <ErrorNote title="Not read" what={error.message} action={<Button onClick={onRetry}>Try again</Button>} /> : <Loading what="Reading what it cost" rows={1} />;
+  if (a.running) return a.pace && a.pace.usd !== null ? <p className="lk-text" role="status">{a.pace.say}</p> : null; // the card around it already says what is spent, or that nothing is measured
   const b = a.bought;
-  if (!b && a.spent_usd === null) return <p className="note">Not measured: this run recorded no cost.</p>;
+  if (!b && a.spent_usd === null) return <p className="lk-f3 lk-sm">Not measured: this run recorded no cost.</p>;
   return (
-    <dl className="kv">
-      {a.spent_usd !== null ? <><dt>Cost</dt><dd>{usd(a.spent_usd)}{typeof a.minutes === "number" ? `, ${minutesWord(a.minutes)}` : ""}{a.quoted ? `; quoted ${usd(a.quoted.usd_low)} to ${usd(a.quoted.usd_high)}` : ""}</dd></> : null}
-      {b?.per_line_usd != null ? <><dt>Per finished line</dt><dd>{usd(b.per_line_usd)}{b.lines_done !== null ? ` over ${b.lines_done} line${b.lines_done === 1 ? "" : "s"}` : ""}</dd></> : null}
-      {b?.per_merged_usd != null ? <><dt>Per merged change</dt><dd>{usd(b.per_merged_usd)} over {b.tries} {b.tries === 1 ? "try" : "tries"}</dd></> : null}
-      {b?.own_retries_usd != null ? <><dt>Spent on fixing it again in this run</dt><dd>{usd(b.own_retries_usd)}</dd></> : null}
-      {b && a.spent_usd === null && b.say ? <><dt>In words</dt><dd>{b.say}</dd></> : null}
-    </dl>
+    <FactList items={[
+      ["Cost", a.spent_usd !== null ? `${usd(a.spent_usd)}${typeof a.minutes === "number" ? `, ${minutesWord(a.minutes)}` : ""}${a.quoted ? `; quoted ${usd(a.quoted.usd_low)} to ${usd(a.quoted.usd_high)}` : ""}` : null],
+      ["Per finished line", b?.per_line_usd != null ? `${usd(b.per_line_usd)}${b.lines_done !== null ? ` over ${b.lines_done} line${b.lines_done === 1 ? "" : "s"}` : ""}` : null],
+      ["Per merged change", b?.per_merged_usd != null ? `${usd(b.per_merged_usd)} over ${b.tries} ${b.tries === 1 ? "try" : "tries"}` : null],
+      ["Spent on fixing it again in this run", b?.own_retries_usd != null ? usd(b.own_retries_usd) : null],
+      ["In words", b && a.spent_usd === null && b.say ? b.say : null],
+    ]} />
   );
 }
 

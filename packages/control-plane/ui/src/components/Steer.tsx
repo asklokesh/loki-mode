@@ -2,6 +2,8 @@
 // steering; WorkDetail.tsx places it in the Step in card of a running run's overview. The box reads GET /v1/runs/:source/:run/steer for what the server allows
 // (can_steer, why_not, can_stop_after_step) and its direction feed, and reads it again whenever the run's event stream brings events, so "direction
 // received" turns into applied or not applied without a timer of its own. A server that does not serve the route (a non-loopback bind) shows nothing.
+import { Button, TextArea } from "./Controls";
+import { Note } from "./Status";
 import { useEffect, useState } from "react";
 import { getSteer, notServed, postSteer, steerLength, stopAfterStep, STEER_MAX, type SteerState } from "../api";
 import { clock, type RunEvent } from "../lib/detail";
@@ -25,29 +27,29 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
   const n = steerLength(text), over = n > STEER_MAX, pending = st.feed.filter((f) => f.kind === "direction" && f.status === "received");
   const stopAsked = st.feed.find((f) => f.kind === "stop_after_step");
   return (
-    <div className="steer">
-      <h4>Tell the run something</h4>
-      <p className="plain">Say it in a sentence. Loki reads it once, before the run's next plan or build session, and the feed below says whether it was applied.</p>
+    <div className="lk-sect">
+      <h2 className="lk-h2">Tell the run something</h2>
+      <p className="lk-text">Say it in a sentence. Loki reads it once, before the run's next plan or build session, and the feed below says whether it was applied.</p>
       {st.can_steer ? (
         <>
-          <textarea className="inp" aria-label="Tell the run something" value={text} onChange={(e) => onText(e.target.value)} placeholder="For example: keep the public API as it is" />
-          <div className="steerbar">
-            <span className={`cnt${over ? " bad" : ""}`}>{n} of {STEER_MAX} characters{over ? ": shorten it to send" : ""}</span>
-            <button className="btn pri" disabled={busy || over || text.trim() === ""} onClick={onSend}>Send</button>
+          <TextArea label="Tell the run something" value={text} onChange={(e) => onText(e.target.value)} placeholder="For example: keep the public API as it is" />
+          <div className="lk-line">
+            <span className={over ? "lk-sm" : "lk-f3 lk-sm"}>{n} of {STEER_MAX} characters{over ? ": shorten it to send" : ""}</span>
+            <Button kind="main" busy={busy} disabled={over || text.trim() === ""} reason="Write something short first" onClick={onSend}>Send</Button>
           </div>
         </>
-      ) : <p className={`msg${pending.length ? "" : " dim"}`}>{whyNotSentence(st.why_not)}</p>}
+      ) : <p className={pending.length ? "lk-text" : "lk-f3 lk-text"}>{whyNotSentence(st.why_not)}</p>}
       {st.feed.length > 0 ? (
-        <ul className="feed" aria-live="polite">
-          {st.feed.map((f, i) => <li key={`${f.at}-${i}`}><time dateTime={f.at}>{clock(f.at)}</time><span>{f.actor ? `${f.actor}: ` : ""}{f.line}{f.preview ? `: "${f.preview}"` : ""}</span></li>)}
+        <ul className="lk-text" aria-live="polite">
+          {st.feed.map((f, i) => <li key={`${f.at}-${i}`}><time className="lk-f3 lk-mono" dateTime={f.at}>{clock(f.at)} </time><span>{f.actor ? `${f.actor}: ` : ""}{f.line}{f.preview ? `: "${f.preview}"` : ""}</span></li>)}
         </ul>
       ) : null}
-      <div className="btns">
-        {st.can_stop_after_step ? <button className="btn" disabled={busy} onClick={onStopAfterStep}>Stop after this step</button> : null}
+      <div className="lk-line">
+        {st.can_stop_after_step ? <Button disabled={busy} onClick={onStopAfterStep}>Stop after this step</Button> : null}
       </div>
-      {st.can_stop_after_step ? <p className="note">Stop after this step lets the current stage finish, then the run ends as CANCELLED. Nothing is killed.</p>
-        : stopAsked ? <p className="note">{stopAsked.line}.</p> : null}
-      {msg ? <p className={`msg${msg.bad ? " bad" : ""}`} role="status">{msg.t}</p> : null}
+      {st.can_stop_after_step ? <p className="lk-f3 lk-sm">Stop after this step lets the current stage finish, then the run ends as CANCELLED. Nothing is killed.</p>
+        : stopAsked ? <p className="lk-f3 lk-sm">{stopAsked.line}.</p> : null}
+      {msg ? <Note tone={msg.bad ? "bad" : "ok"}>{msg.t}</Note> : null}
     </div>
   );
 }
