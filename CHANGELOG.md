@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.3.0 - Safe at scale, part one: see what every agent did, on whose word, and pause it
+
+This release went out before its full tests, which run beside the releases. Everything marked "code only, not run" has been built and read by a second reader, not proven on real work.
+
+### What is better
+- **A log of what left the box.** A run in a container keeps every network request its sessions made: host, allowed or refused, and size, never the address path or content. It is written outside the container. `loki runs --network` and the Hub's run page show it. [evidence: code only, not run]
+- **Loki notices when an agent goes the wrong way.** When refused hosts, denied commands or reads of places logins live stand out, a model that did not build the change reads the counts and can pause the run. The work is kept, and the run waits under Needs you with the reason. [evidence: code only, not run]
+- **Every agent session has a name of its own and acts for a named person.** An agent cannot answer, approve, stop a run or give consent in the Hub. [evidence: code only, not run]
+- **Consent with an end.** You can allow a goal to open pull requests on named repositories, until a date and up to a count, and take it back at once. Production, data, sign-in, payments and permissions can never be allowed this way. [evidence: code only, not run]
+- **Undo what a tricked run left behind.** `loki undo --distrust <run>` withdraws the facts a run wrote and lists the runs that used them. A fact from a run that read an outsider's text waits until it is confirmed. [evidence: code only, not run]
+- **One trace per goal** in your own tracing tool, over OpenTelemetry. It holds names, times and cost, no content, and no agent can reach it. Off until you set an address. [evidence: code only, not run]
+
+### Upgrading: what changes for you
+- The watch is on. A paused run waits for a person with no time limit; `LOKI_WATCH=0` turns it off. [evidence: code only, not run]
+- A Loki tool server started inside an agent's session only reads. [evidence: code only, not run]
+- A goal that has a consent opens pull requests as drafts outside it, and when the Hub does not answer. [evidence: code only, not run]
+- Facts from a run started by an outsider's issue are not given to later runs until they are confirmed. [evidence: code only, not run]
+
+### Not in this release
+- One stop for every runner, walls stronger than a container, and cloud runtimes. They follow the new runtime design. [evidence: code only, not run]
+
+### Truth meter
+- Truth meter: not measured on this candidate (094075366); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (094075366).
+- False VERIFIED set: not run on this candidate (094075366).
+- Blind score: not run on this candidate (094075366).
+- Prediction file: yes, 4 gate(s) with their bars written as counts, committed on 094075366; bars still owed for gate C1, C2, app.
+- Real runs: not run on this candidate (none recorded for v13.3.0).
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release.
+
 ## v13.2.0 - One verifier, hidden tests stay hidden, and an issue can move to the runner
 
 This release went out before its full tests, which now run beside the releases. Everything marked "code only, not run" has been built and read by a second reader, not proven on real work.
