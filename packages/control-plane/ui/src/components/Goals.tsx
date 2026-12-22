@@ -483,7 +483,7 @@ export function grantLine(gr: Grant, now = Date.now()): { say: string; live: boo
   if (ended) return { say: `Allowed to ${what}. It ended on ${gr.until.slice(0, 10)}.`, live: false };
   return { say: `Allowed to ${what} in ${gr.repos.join(", ") || "no repository"}: ${left} of ${gr.limit} left${money}. Ends ${gr.until.slice(0, 10)}.`, live: true };
 }
-const ACTIONS = ["pr.open", "deploy.preview", "package.add", "merge:main"];
+const ACTIONS = ["pr.open", "deploy.preview", "package.add"];
 function GiveForm({ goal, repo, onGiven }: { goal: string; repo: string; onGiven: () => void }) {
   const [open, setOpen] = useState(false), [actions, setActions] = useState<string[]>(["pr.open"]), [repos, setRepos] = useState(repo), [until, setUntil] = useState(""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
   const { busy, said, act } = useAct(onGiven);

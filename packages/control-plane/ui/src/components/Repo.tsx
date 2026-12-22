@@ -10,6 +10,7 @@ import { Tile, Tiles } from "./Chart";
 import { Checks } from "./Checks";
 import { Icon } from "./Icon";
 import { Knowledge } from "./Knowledge";
+import { Learning } from "./Learning";
 import { Moves } from "./Moves";
 import { IssuesCard } from "./RepoIssues";
 import { DAY30, PROOF_WORD, readAllWork } from "./Repos";
@@ -136,6 +137,6 @@ export function Repo({ name, folder = false, onShowWork, onHandIn, tick = 0, tab
   }, [name]);
   useEffect(() => { if (!name) return; let alive = true; getRunners({ repo: name, include_gone: "1" }).then((r) => { if (alive) setD((o) => ({ ...o, runners: r.runners })); }).catch(() => { if (alive) setD((o) => ({ ...o, runners: null })); }); return () => { alive = false; }; }, [name, tick]);
   return <RepoView name={name} d={d} onShowWork={onShowWork} onHandIn={onHandIn} tab={tab} onRetry={() => setAgain((n) => n + 1)}
-    checks={tab === "checks" && !folder ? <Checks tick={tick} repo={name} /> : null} knowledge={tab === "knowledge" ? <Knowledge repo={name} /> : null} moves={tab === "moves" ? <Moves repo={name} /> : null} wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
+    checks={tab === "checks" && !folder ? <Checks tick={tick} repo={name} /> : null} knowledge={tab === "knowledge" ? <><Learning key={name} repo={name} /><Knowledge repo={name} /></> : null} moves={tab === "moves" ? <Moves repo={name} /> : null} wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
     issues={folder ? <Empty icon="list" title="No issues to list">Loki recorded no GitHub repository for this folder, so it has no issues to list.</Empty> : issuesCard(name)} />;
 }

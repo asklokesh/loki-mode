@@ -464,19 +464,19 @@ await leg("1016 scorecard: Montrics, where the scorecard is since 13.8.0, shows 
   const { costPerDelivered, figure, split, weeks } = await import(join(LK, "measures/compute.ts"));
   const { SIX } = await import(join(LK, "measures/defs.ts"));
   const p = { from: "2026-11-01T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" };
-  const piece = (id: string, stayed: boolean | null, usd: number | null, merged = "2026-11-02T00:00:00Z") => ({ id, title: id, org: null, teams: [], repo: "acme/shop", asked_at: null, goal_id: null, waiting: null, pr: { url: "u", state: "merged", merged_at: merged, reverted: stayed === false, stayed, checked_at: null },
+  const piece = (id: string, stayed: boolean | null, usd: number | null, merged = "2026-11-02T00:00:00Z") => ({ id, title: id, org: null, teams: [], repo: "acme/shop", asked_at: null, goal_id: null, waiting: null, pr: { url: "u", state: "merged", merged_at: merged, reverted: stayed === false, stayed, edited: false, checked_at: null },
     tries: [{ source_id: "s", run_id: `e10-${id}`, n: 1, started_at: "2026-11-01T10:00:00Z", ended_at: "2026-11-01T11:00:00Z", last_heard_at: null, state: "ended", label: "VERIFIED", model: null, person: null, usd, partial_usd: 0, agent_sessions: 1, trace_id: null, cause: null, whose: null }] });
   const draws = (pieces: unknown[]): { t: string; f: unknown } => {
     const f = { now: "2026-12-21T12:00:00.000Z", pieces, deploys: [], read_at: { runs: "2026-12-21T12:00:00.000Z", prs: null }, late: [], removed_runs: 0 }, fig = (id: string) => figure(id, f, {}, p, () => `/v1/montrics/rows?measure=${id}`);
-    const page = { period: p, before: p, days: 51, scope: {}, tz: "UTC", read_at: f.read_at, late: [], say: "", six: SIX.map(fig), cost_per_delivered: costPerDelivered(f, {}, p), activity: { sessions: fig("sessions"), pieces: pieces.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: 1, people: 0 },
+    const page = { period: p, before: p, days: 51, scope: {}, tz: "UTC", read_at: f.read_at, late: [], say: "", six: SIX.map(fig), cost_per_delivered: costPerDelivered(f, {}, p), cost_per_kept: "Not enough yet", activity: { sessions: fig("sessions"), pieces: pieces.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: 1, people: 0 },
       weeks: weeks(f, {}), causes: [], waits: [], deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("deploys_held") }, time_buckets: [], removed: null, check: { checked_at: null, differences: null, say: "" }, filters: { orgs: [], teams: [], repos: [] }, people_names: false, definitions: [] };
     return { t: text(draw(MontricsView, { page, asked: askedOf({}), q: questionOf(askedOf({})), onOpen: () => undefined, onBy: () => undefined, onFilter: () => undefined, said: null, share: () => undefined, csv: () => undefined })), f };
   };
   const { t } = draws([piece("a", true, 2), piece("b", true, 2), piece("c", false, 5)]);
-  for (const w of ["2 of 3", "$9.00", "$3.00"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  for (const w of ["Not enough yet: 2 of 3 settled (10 are needed)", "$9.00", "$3.00"]) ok(t.includes(w), `missing: ${w} in ${t}`);
   ok(!t.includes("%"), "a share of three is no percent");
   const thin = draws([piece("a", null, null, "2026-12-15T00:00:00Z")]);
-  ok(thin.t.includes("Too early to say") && thin.t.includes("Not measured") && !/NaN|(?:^|\s)0%/.test(thin.t) && !thin.t.slice(0, thin.t.indexOf("Activity:")).includes("$0.00"), `nothing invented: ${thin.t}`);
+  ok(thin.t.includes("Not enough yet: no change has settled") && thin.t.includes("Not measured") && !/NaN|(?:^|\s)0%/.test(thin.t) && !thin.t.slice(0, thin.t.indexOf("Activity:")).includes("$0.00"), `nothing invented: ${thin.t}`);
   eq(weeks(thin.f, {}).filter((w: any) => w.spent_usd !== 0).map((w: any) => [w.from.slice(0, 10), w.spent_usd]), [["2026-10-26", null]], "the one week with a session, whose cost nobody measured");
   const [one] = split(thin.f, {}, p, "repo", () => "");
   eq([one.spent.value, one.spent.text, one.per_delivered], [null, "Not measured", "Not measured"], "a row of the split");

@@ -1,5 +1,5 @@
 // The numbers of the Hub: the tile (3.18), the column chart and the bar list (3.19), drawn as svg with no outside library. The browser counts nothing here: heights come from the numbers given.
-// Tile {label, value?, state?, href?, change?, sample?}   state: "value" (default) | "few" ("Too few to say", with sample under it) | "missing" ("not measured") | "loading" | "error".
+// Tile {label, value?, state?, href?, change?, sample?}   state: "value" (default) | "said" (the value is a sentence the server sent, drawn smaller) | "few" ("Too few to say", with sample under it) | "missing" ("not measured") | "loading" | "error".
 //        change is the move against the period before, signed in its words ("+6 against the 30 days before"); sample is the size ("median of 41"). A tile with href is a link to the rows behind it; a zero is a plain 0.
 // Tiles {children, flat?}   a row of tiles split by thin lines: four at 1440, six from 1920, two on a phone. flat drops the line above it.
 // Columns {id, aria, series, items, onOpen, column?, size?: "page"|"panel"}   stacked columns on a fixed box (248 px in a page, 180 on a phone, 120 in a panel), the svg drawn at the pixel size of its box so labels stay 12 px.
@@ -12,13 +12,13 @@ import { Loading } from "./Status";
 import { vars } from "./Controls";
 
 export function Tile({ label, value, state = "value", href, change, sample }: {
-  label: string; value?: ReactNode; state?: "value" | "few" | "missing" | "loading" | "error"; href?: string;
+  label: string; value?: ReactNode; state?: "value" | "said" | "few" | "missing" | "loading" | "error"; href?: string;
   change?: string; sample?: string;
 }) {
   const body = state === "loading" ? <Loading what={`Reading ${label}`} rows={2} shape="tiles" /> : (
     <>
       <span className="lk-label">{label}</span>
-      {state === "few" ? <b className="lk-few">Too few to say</b> : state === "missing" ? <b className="lk-few lk-f3">not measured</b> : state === "error" ? <b className="lk-few lk-f3">could not be read</b> : <b>{value}</b>}
+      {state === "few" ? <b className="lk-few">Too few to say</b> : state === "missing" ? <b className="lk-few lk-f3">not measured</b> : state === "error" ? <b className="lk-few lk-f3">could not be read</b> : state === "said" ? <b className="lk-few">{value}</b> : <b>{value}</b>}
       {change || sample ? <span className="lk-xs lk-f3 lk-line">{change && state === "value" ? change : null}{change && sample && state === "value" ? " · " : null}{sample}</span> : null}
     </>
   );
@@ -29,7 +29,7 @@ export const Tiles = ({ children, flat }: { children: ReactNode; flat?: boolean 
 export type Hatch = "solid" | "dots";
 export interface ColumnSeries { name: string; hatch: Hatch }
 /** One column: its label, and one segment per series (in the order of the series) with the words to print and the address of its rows. */
-export interface ColumnItem { key: string; label: string; note?: string; partial?: boolean; segments: { value: number; text: string; rows: string }[] }
+export interface ColumnItem { key: string; label: string; note?: string; partial?: boolean; segments: { value: number; text: string; rows: string }[]; /** a part of the first series counted on its own: drawn as a narrow column beside the stack, never added to it */ beside?: { value: number; text: string; rows: string } }
 
 function useBox(): [React.RefObject<HTMLDivElement | null>, { w: number; h: number }] {
   const ref = useRef<HTMLDivElement>(null), [box, set] = useState({ w: 640, h: 248 });
@@ -54,7 +54,7 @@ function ticks(max: number): number[] {
 const sum = (it: ColumnItem): number => it.segments.reduce((a, s) => a + s.value, 0);
 const L = 40, R = 8, T = 12, B = 24;
 
-export function Columns({ id, aria, series, items, onOpen, column = "Week from", size = "page" }: { id: string; aria: string; series: readonly ColumnSeries[]; items: readonly ColumnItem[]; onOpen: (rows: string) => void; column?: string; size?: "page" | "panel" }) {
+export function Columns({ id, aria, series, items, onOpen, column = "Week from", size = "page", besideName }: { besideName?: string; id: string; aria: string; series: readonly ColumnSeries[]; items: readonly ColumnItem[]; onOpen: (rows: string) => void; column?: string; size?: "page" | "panel" }) {
   const [ref, { w, h }] = useBox(), [tip, setTip] = useState<number | null>(null);
   const some = items.filter((it) => sum(it) > 0).length;
   const tk = ticks(Math.max(0, ...items.map(sum))), top = tk[tk.length - 1]!;
@@ -64,6 +64,7 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from",
   const cols: Column<ColumnItem>[] = [
     { key: "label", label: column, cell: (it) => `${it.label}${it.note ? ` (${it.note})` : ""}` },
     ...series.map((s, k) => ({ key: s.name, label: s.name, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link" onClick={() => onOpen(it.segments[k]!.rows)}>{it.segments[k]?.text}</button> })),
+    ...(besideName ? [{ key: "beside", label: besideName, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link" onClick={() => onOpen(it.beside!.rows)}>{it.beside?.text}</button> }] : []),
   ];
   const table = <DataTable label={aria} flush columns={cols} rows={[...items]} rowId={(it) => it.key} />;
   if (some < 5) return <div data-testid="chart-table">{table}</div>;
@@ -88,14 +89,17 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from",
                     aria-label={`${it.label}: ${sg.text}, ${series[k]?.name ?? ""}. Show the rows`} onFocus={() => setTip(i)} onBlur={() => setTip(null)} onClick={() => onOpen(sg.rows)}
                     onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(sg.rows); } }} />;
                 })}
+                {besideName && it.beside && it.beside.value > 0 ? <rect className="lk-part" role="button" tabIndex={0} x={cx + bw / 2 + 1} y={y(it.beside.value)} width={bw / 3} height={Math.max(1, y(0) - y(it.beside.value))}
+                  aria-label={`${it.label}: ${it.beside.text}, ${besideName}. Show the rows`} onFocus={() => setTip(i)} onBlur={() => setTip(null)} onClick={() => onOpen(it.beside!.rows)}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(it.beside!.rows); } }} /> : null}
                 {i % every === 0 ? <text x={cx} y={h - 6} textAnchor="middle">{it.label}</text> : null}
               </g>
             );
           })}
         </svg>
-        {tip !== null && items[tip] ? <div className="lk-tip" style={vars({ "--x": `${L + slot * tip + slot / 2}px` })}>{items[tip]!.label}: {items[tip]!.segments.map((s, k) => `${s.text}${series.length > 1 ? ` ${series[k]?.name ?? ""}` : ""}`).join(", ")}</div> : null}
+        {tip !== null && items[tip] ? <div className="lk-tip" style={vars({ "--x": `${L + slot * tip + slot / 2}px` })}>{items[tip]!.label}: {items[tip]!.segments.map((s, k) => `${s.text}${series.length > 1 ? ` ${series[k]?.name ?? ""}` : ""}`).join(", ")}{besideName && items[tip]!.beside ? `, ${items[tip]!.beside!.text} ${besideName}` : ""}</div> : null}
       </div>
-      <div className="lk-legend">{series.map((s, k) => <span key={s.name}>{s.hatch === "dots" ? <svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" fill={`url(#${hatch})`} /></svg> : <i className={k ? "lk-two" : undefined} />}{s.name}</span>)}</div>
+      <div className="lk-legend">{series.map((s, k) => <span key={s.name}>{s.hatch === "dots" ? <svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" fill={`url(#${hatch})`} /></svg> : <i className={k ? "lk-two" : undefined} />}{s.name}</span>)}{besideName ? <span><i className="lk-two" />{besideName} (narrow column)</span> : null}</div>
       <details className="lk-asTable"><summary>The same as a table</summary>{table}</details>
     </>
   );
