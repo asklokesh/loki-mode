@@ -1,0 +1,269 @@
+// The work index: one row per piece of work, kept as events arrive, so the list of work, its counts by state, its sort and its pages are read from a table and never from every run.
+// New file: routes/work.ts owns how a piece of work is derived from its runs (derive) and how one is shown; no module owned storing the result, keeping it true, or asking it
+// questions (a filter, a sort, a cursor, counts that add up). Nothing here decides what waits on a person: it stores what derive and waitingOf say, in the six words of the plan.
+//
+// How it stays true. Events arrive through ingest, which stamps each with received_at (indexed): syncWork reads the runs that got an event since its mark and derives their pieces again.
+// What does not arrive as an event (a pull request merged, a mark of a person, an item back in the queue, an answer) is read as a signature of a few counts and newest times; when it
+// changed, every piece that is still open is derived again. A merged or a closed piece is final until one of its runs gets an event. A store that has no index yet (an upgrade) is
+// filled in full on the first read.
+import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { within, type View } from "../db/company.ts";
+import { hasTable, type Db } from "../db/migrate.ts";
+import { events, runs, workIndex, workRuns } from "../db/schema.ts";
+import { actorStore } from "./actor.ts";
+import { riskOf } from "./risk_reading.ts";
+import { resultLines } from "./result_lines.ts";
+import { titleOf } from "./runs.ts";
+import { goalOfChange } from "./routes/programs.ts";
+import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
+
+export const INDEX_VERSION = "1";
+export const STATES = ["queued", "running", "waiting", "ready", "merged", "closed"] as const;
+export type WorkState = (typeof STATES)[number];
+export const CLOSED_BECAUSE = ["stopped", "done", "given_up", "pr_closed", "seen"] as const;
+export type ClosedBecause = (typeof CLOSED_BECAUSE)[number];
+export const PROOFS = ["verified", "tested", "not_proven", "failed", "not_checked"] as const;
+export type ProofLabel = (typeof PROOFS)[number];
+/** The states a piece can still leave without a new event in its runs. */
+const OPEN = ["queued", "running", "waiting", "ready"] as const;
+export const SORTS = ["updated", "started", "cost", "attempts", "age", "risk"] as const;
+export type IndexRow = typeof workIndex.$inferSelect;
+type Put = typeof workIndex.$inferInsert;
+
+const FLOOR = "1970-01-01T00:00:00.000Z";
+const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
+
+// ---- what a piece is ----
+/** The proof of the newest attempt in the four honest words, with how many promises are met of how many: the seal's final table, else the last proof run, else the lines intake read. */
+export function proofOf(verdict: string, ended: boolean, evs: readonly { type: string; stage: string | null; data: unknown }[]): { label: ProofLabel; proven: number; total: number } {
+  const v = verdict.toUpperCase();
+  const label: ProofLabel = !ended ? "not_checked" : /^(VERIFIED|ALREADY_SATISFIED)/.test(v) ? "verified" : v.startsWith("TESTED") ? "tested" : v.startsWith("FAILED") ? "failed" : /^(NOT_PROVEN|SPEC_CONFLICT|UNVERIFIED|TAMPERED)/.test(v) ? "not_proven" : "not_checked";
+  const data = (e: { data: unknown } | undefined): Record<string, unknown> | undefined => e?.data as Record<string, unknown> | undefined;
+  const seal = data(evs.findLast((e) => e.type === "stage.completed" && e.stage === "seal")), again = data(evs.findLast((e) => e.type === "proof.rerun")), intake = data(evs.find((e) => e.type === "stage.completed" && e.stage === "intake"));
+  const table: unknown[] = Array.isArray(seal?.["issue_acceptance"]) ? (seal!["issue_acceptance"] as unknown[]) : Array.isArray(again?.["statuses"]) ? (again!["statuses"] as unknown[]) : Array.isArray(intake?.["issue_acceptance"]) ? (intake!["issue_acceptance"] as unknown[]).map(() => ({ status: "waiting" })) : [];
+  return { label, proven: table.filter((x) => (x as { status?: unknown } | null)?.status === "met").length, total: table.length };
+}
+
+/** The six words and, for a closed piece, why. One decision over what derive read: the bucket says who it waits on, the pull request says whether it was merged. */
+export function stateOf(it: Pick<Item, "bucket" | "waiting" | "ack" | "doing" | "latest" | "trust">, prState: string | undefined, proof: { label: ProofLabel; proven: number; total: number }, stopped: boolean): { state: WorkState; because: ClosedBecause | null } {
+  switch (it.bucket) {
+    case "delivered": return prState === "merged" ? { state: "merged", because: null } : { state: "closed", because: "done" };
+    case "history": return { state: "closed", because: it.ack ? "seen" : prState === "closed" ? "pr_closed" : stopped ? "stopped" : "given_up" };
+    case "running": return { state: it.doing === "WAITING" ? "queued" : "running", because: null };
+    case "needs": return { state: it.waiting?.on === "review" && proof.label === "verified" && proof.proven >= proof.total ? "ready" : "waiting", because: null };
+  }
+}
+
+/** What a piece waits for, without the numbers, ids and quoted names in the sentence, so that the same cause in the same repository reads as one. */
+export const causeOf = (why: string): string => why.toLowerCase().replace(/`[^`]*`|"[^"]*"/g, "").replace(/\b[0-9a-f]{7,}\b/g, "").replace(/\d+/g, "#").replace(/\s+/g, " ").trim().slice(0, 160);
+
+/** Untitled work is named by where and when it was started (PLAN 5.1): never a run id. */
+const untitled = (repo: string | null, at: string | null): string => `Untitled start in ${repo ?? "this Hub"}, ${(at ?? FLOOR).slice(0, 16).replace("T", " ")}`;
+
+/** The rows of the index for the pieces derive made from these runs. Every run of each piece must be in rows. */
+function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<string, Row[]> } {
+  const d = derive(db, { include_hidden: true }, rows, isRun);
+  const items = d.items, members = new Map<string, Row[]>(items.map((i) => [i.id, i.list]));
+  const intake = eventsOf(db, items.flatMap((i) => i.list), and(eq(events.type, "stage.completed"), eq(events.stage, "intake")));
+  const proofEvs = eventsOf(db, items.map((i) => i.latest), inArray(events.type, ["stage.completed", "proof.rerun"]));
+  const put = items.map((it): Put => {
+    const l = it.latest, prUrl = d.prOf(it.list)?.prUrl, pr = prUrl ? d.prs.get(prUrl)?.state : undefined, verdict = d.verdictOf(l);
+    const proof = proofOf(verdict, !!l.endedAt, proofEvs.get(keyOf(l)) ?? []);
+    const stopped = /^(STOPPED|CANCELLED)/.test(verdict) || d.outcomeOf(l)?.["ended"] === "stopped";
+    const { state, because } = stateOf(it, pr, proof, stopped);
+    const repo = it.list.map((r) => r.originRepo).find((o) => !!o) ?? null, open = state === "waiting" || state === "ready";
+    const said = it.list.map((r) => intake.get(keyOf(r))?.[0]?.data as Record<string, unknown> | undefined);
+    const title = it.list.map((r, i) => (said[i] ? titleOf(said[i]) : null)).find((t) => !!t) ?? l.issueRef ?? untitled(repo, l.startedAt);
+    const request = text(said.find((s) => typeof s?.["task"] === "string")?.["task"])?.slice(0, 2000) ?? "";
+    const tier = open && l.endedAt ? riskOf(db, l.sourceId, l.runId, prUrl ?? null, null)?.tier ?? null : null;
+    const lines = open && l.endedAt ? resultLines(db, l.sourceId, l.runId, pr ?? null) : null;
+    const harm = it.odd?.kind === "edited" ? "record" : it.odd?.kind === "refused" ? "refused" : lines && lines.who === "you" && /\bsecret\b/i.test(lines.next) && /\b(take|took|remove)\b/i.test(lines.next) ? "secret" : null;
+    const costs = it.list.map((r) => r.costUsd), asked = text(l.actor) ?? (l.startedBy && !l.startedBy.startsWith("job:") ? text(l.startedBy) : null);
+    const since = state === "queued" || state === "running" ? l.startedAt : it.queue?.since ?? l.endedAt ?? l.lastEventAt ?? l.startedAt;
+    return {
+      id: it.id, orgId: l.orgId, originRepo: repo, state, closedBecause: because, bucket: it.bucket, waitingOn: it.waiting?.on ?? null,
+      proofLabel: proof.label, proofProven: proof.proven, proofTotal: proof.total, title, askedBy: asked, issueRef: l.issueRef, changeId: l.changeId ?? l.runId, goalId: goalOfChange(l.changeId) ?? l.goalId,
+      latestSource: l.sourceId, latestRun: l.runId, startedAt: l.startedAt, updatedAt: l.lastEventAt ?? l.endedAt ?? l.startedAt ?? FLOOR, stateSince: since ?? FLOOR,
+      costUsd: costs.every((c) => typeof c === "number") ? Math.round((costs as number[]).reduce((a, b) => a + b, 0) * 1e6) / 1e6 : null, attempts: it.list.length,
+      risk: tier, riskRank: tier === "high" ? 0 : tier === "medium" ? 1 : tier === "low" ? 2 : 3, harm, dueAt: it.queue?.until ?? null, cause: open && it.waiting ? causeOf(it.waiting.why) : null,
+      hidden: it.hidden ? 1 : 0, answered: it.doing === "ANSWERED" ? 1 : 0,
+      search: [title, repo ?? "", asked ?? "", l.issueRef ?? "", request].join(" ").toLowerCase(),
+    };
+  });
+  return { put, members };
+}
+
+const upsert = (db: Db, put: Put[], members: Map<string, Row[]>): void => {
+  for (const p of put) {
+    const { id, ...set } = p;
+    db.insert(workIndex).values(p).onConflictDoUpdate({ target: workIndex.id, set }).run();
+    db.delete(workRuns).where(eq(workRuns.workId, id)).run();
+    for (const r of members.get(id) ?? []) db.insert(workRuns).values({ sourceId: r.sourceId, runId: r.runId, workId: id }).onConflictDoUpdate({ target: [workRuns.sourceId, workRuns.runId], set: { workId: id } }).run();
+  }
+};
+
+// ---- keeping it true ----
+const meta = (db: Db, k: string): string | null => (db.$client.query("select v from work_meta where k = ?").get(k) as { v: string } | null | undefined)?.v ?? null;
+const setMeta = (db: Db, k: string, v: string): void => { db.$client.query("insert into work_meta (k, v) values (?, ?) on conflict(k) do update set v = excluded.v").run(k, v); };
+const count = (db: Db, q: string, ...a: string[]): string => { try { const r = db.$client.query(q).get(...a) as Record<string, unknown> | null | undefined; return Object.values(r ?? {}).map((x) => String(x ?? "")).join(","); } catch { return "none"; } };
+
+/** Counts and newest times of what a piece depends on that arrives as no event: the pull requests read, the marks and acks of people, the queue, the answers, the folders of this machine. */
+export const signature = (db: Db): string => [
+  count(db, "select count(*) n, max(checked_at) t from pr_state"), count(db, "select count(*) n, max(at) t from work_acks"), count(db, "select count(*) n, max(marked_at) t from run_trust"),
+  count(db, "select count(*) n, max(updated_at) t from queue_items where state = 'queued'"), count(db, "select count(*) n, max(coalesce(decided_at, created_at)) t from run_answers"), count(db, "select count(*) n from local_repos"),
+].join("|");
+
+/** The runs that make the pieces these runs are in: the attempts the index already holds for them, the runs of the same change, of the same issue and the run a retry names. */
+function around(db: Db, keys: readonly { s: string; r: string }[]): { rows: Row[]; before: Set<string> } {
+  const rows = new Map<string, Row>(), before = new Set<string>(), add = (xs: Row[]): void => { for (const x of xs) rows.set(keyOf(x), x); };
+  const prev = db.$client.query("select work_id w from work_runs where source_id = ? and run_id = ?");
+  for (const k of keys) {
+    const w = (prev.get(k.s, k.r) as { w: string } | null | undefined)?.w;
+    if (w) { before.add(w); add(db.select().from(runs).innerJoin(workRuns, and(eq(workRuns.sourceId, runs.sourceId), eq(workRuns.runId, runs.runId))).where(eq(workRuns.workId, w)).all().map((x) => x.runs)); }
+    const r = db.select().from(runs).where(and(eq(runs.sourceId, k.s), eq(runs.runId, k.r))).get();
+    if (!r) continue;
+    add([r]);
+    if (r.changeId) { add(db.select().from(runs).where(eq(runs.changeId, r.changeId)).all()); add(db.select().from(runs).where(and(eq(runs.sourceId, r.sourceId), eq(runs.runId, r.changeId))).all()); }
+    if (r.issueRef) add(db.select().from(runs).where(eq(runs.issueRef, r.issueRef)).all());
+  }
+  return { rows: [...rows.values()].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "") || a.sourceId.localeCompare(b.sourceId) || a.runId.localeCompare(b.runId)), before };
+}
+
+/** Derives the pieces these runs are in again and stores them; a piece that no run makes any more is taken out. */
+export function refreshRuns(db: Db, keys: readonly { s: string; r: string }[]): void {
+  if (keys.length === 0) return;
+  const { rows, before } = around(db, [...new Map(keys.map((k) => [`${k.s}/${k.r}`, k])).values()]);
+  const { put, members } = build(db, rows, pointIsRun(db)), now = new Set(put.map((p) => p.id));
+  db.$client.transaction(() => {
+    const gone = [...before].filter((w) => !now.has(w));
+    if (gone.length) { db.delete(workIndex).where(inArray(workIndex.id, gone)).run(); db.delete(workRuns).where(inArray(workRuns.workId, gone)).run(); }
+    upsert(db, put, members);
+  })();
+}
+
+/** Fills the whole index from every run. Done once for a store that had none, and when a version of the index changes. */
+export function rebuildWork(db: Db): void {
+  const rows = db.select().from(runs).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all();
+  const { put, members } = build(db, rows);
+  db.$client.transaction(() => {
+    db.delete(workIndex).run(); db.delete(workRuns).run();
+    upsert(db, put, members);
+    setMeta(db, "version", INDEX_VERSION);
+  })();
+  markNow(db);
+}
+const markNow = (db: Db): void => {
+  const m = (db.$client.query("select max(received_at) t from events").get() as { t: string | null } | null)?.t ?? "";
+  setMeta(db, "events_mark", m); setMeta(db, "events_at_mark", count(db, "select count(*) n from events where received_at = ?", m));
+  setMeta(db, "runs", String((db.$client.query("select count(*) n from runs").get() as { n: number }).n)); setMeta(db, "signature", signature(db));
+};
+
+/** Brings the index up to what the store holds now. Cheap when nothing changed: a few counts. Runs outside the request's person, so what is stored is the Hub's and a reader's scope
+ *  is applied when it asks. */
+export function syncWork(db: Db): void {
+  if (!hasTable(db.$client, "work_index")) return;
+  actorStore.exit(() => {
+    const total = (db.$client.query("select count(*) n from runs").get() as { n: number }).n, was = Number(meta(db, "runs") ?? "-1");
+    if (meta(db, "version") !== INDEX_VERSION || total < was) { rebuildWork(db); return; }
+    const mark = meta(db, "events_mark") ?? "", seen = meta(db, "events_at_mark") ?? "";
+    const fresh = (db.$client.query("select count(*) n from events where received_at > ?").get(mark) as { n: number }).n;
+    const dirty = fresh > 0 || count(db, "select count(*) n from events where received_at = ?", mark) !== seen
+      ? (db.$client.query("select distinct source_id s, run_id r from events where received_at >= ?").all(mark) as { s: string; r: string }[]) : [];
+    const sig = signature(db), moved = sig !== meta(db, "signature");
+    const open = (moved ? db.select({ s: workIndex.latestSource, r: workIndex.latestRun }).from(workIndex).where(inArray(workIndex.state, [...OPEN])).all()
+      : db.select({ s: workIndex.latestSource, r: workIndex.latestRun }).from(workIndex).where(eq(workIndex.answered, 1)).all()).map((x) => ({ s: x.s, r: x.r }));
+    refreshRuns(db, [...dirty, ...open]);
+    markNow(db);
+  });
+}
+
+// ---- asking it ----
+export interface IndexQuery {
+  state?: string; sort?: string; dir?: string; limit?: number; cursor?: string; repo?: string; person?: string; proof?: string; q?: string; since?: string; include_hidden?: boolean;
+  view?: View; /** only these pieces */ ids?: readonly string[]; /** only these waits */ waiting?: readonly string[];
+}
+export const INDEX_PAGE = 100, INDEX_PAGE_MAX = 200;
+const like = (s: string): string => `%${s.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+/** The conditions every ask shares: the reader's organisation first, then what the person filtered by. state is left to the caller, so the counts of the other states hold the same filters. */
+function where(q: IndexQuery, withState: boolean): SQL | undefined {
+  const repo = q.repo?.toLowerCase();
+  return and(
+    q.view ? within(q.view, workIndex.orgId, workIndex.originRepo) : undefined,
+    withState && q.state && q.state !== "all" ? eq(workIndex.state, q.state) : undefined,
+    q.include_hidden ? undefined : eq(workIndex.hidden, 0),
+    repo ? (repo.includes("/") ? sql`lower(${workIndex.originRepo}) = ${repo}` : sql`(lower(${workIndex.originRepo}) = ${repo} or lower(${workIndex.originRepo}) like ${`%/${repo.replace(/[\\%_]/g, (c) => `\\${c}`)}`} escape '\\')`) : undefined,
+    q.person ? sql`lower(${workIndex.askedBy}) = ${q.person.toLowerCase()}` : undefined,
+    q.proof ? eq(workIndex.proofLabel, q.proof) : undefined,
+    q.since ? sql`${workIndex.startedAt} >= ${q.since}` : undefined,
+    q.q?.trim() ? sql`${workIndex.search} like ${like(q.q.trim())} escape '\\'` : undefined,
+    q.ids ? (q.ids.length ? inArray(workIndex.id, [...q.ids]) : sql`1 = 0`) : undefined,
+    q.waiting ? inArray(workIndex.waitingOn, [...q.waiting]) : undefined,
+  );
+}
+/** The column a sort orders by, and whether the answer to "newest first" is the largest value of it. */
+const key = (sort: string): { expr: SQL; flip: boolean } => {
+  switch (sort) {
+    case "started": return { expr: sql`coalesce(${workIndex.startedAt}, '')`, flip: false };
+    case "cost": return { expr: sql`coalesce(${workIndex.costUsd}, -1)`, flip: false };
+    case "attempts": return { expr: sql`${workIndex.attempts}`, flip: false };
+    case "age": return { expr: sql`${workIndex.stateSince}`, flip: true };
+    case "risk": return { expr: sql`(3 - ${workIndex.riskRank})`, flip: false };
+    default: return { expr: sql`${workIndex.updatedAt}`, flip: false };
+  }
+};
+
+export interface IndexAnswer { rows: IndexRow[]; total: number; /** by state, under the same filters; all is their sum */ states: Record<WorkState | "all", number>; next_cursor: string | null; hidden: number }
+/** A page of the index in the order asked, with the counts by state under the same filters. The counts add up to all because one column holds the state. */
+export function queryIndex(db: Db, q: IndexQuery): IndexAnswer {
+  const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.floor(q.limit!) : INDEX_PAGE, 1), INDEX_PAGE_MAX);
+  const sort = (SORTS as readonly string[]).includes(q.sort ?? "") ? q.sort! : "updated", { expr, flip } = key(sort);
+  const down = (q.dir === "asc") === flip, ord = (col: SQL | typeof workIndex.id) => (down ? desc(col) : asc(col));
+  let after: SQL | undefined;
+  if (q.cursor) {
+    try {
+      const [v, id] = JSON.parse(Buffer.from(q.cursor, "base64url").toString("utf8")) as [string | number, string];
+      after = down ? sql`(${expr} < ${v} or (${expr} = ${v} and ${workIndex.id} < ${id}))` : sql`(${expr} > ${v} or (${expr} = ${v} and ${workIndex.id} > ${id}))`;
+    } catch { after = sql`1 = 0`; }
+  }
+  const base = where(q, true);
+  const rows = db.select({ row: workIndex, sv: sql<string | number>`${expr}` }).from(workIndex).where(and(base, after)).orderBy(ord(expr), ord(workIndex.id)).limit(limit + 1).all();
+  const more = rows.length > limit, page = rows.slice(0, limit);
+  const counted = db.select({ state: workIndex.state, n: sql<number>`count(*)` }).from(workIndex).where(where(q, false)).groupBy(workIndex.state).all();
+  const states = Object.fromEntries([...STATES.map((s) => [s, 0]), ["all", 0]]) as Record<WorkState | "all", number>;
+  for (const c of counted) { states[c.state as WorkState] = c.n; states.all += c.n; }
+  const last = page[page.length - 1];
+  const hidden = q.include_hidden ? 0 : db.select({ n: sql<number>`count(*)` }).from(workIndex).where(and(where({ ...q, include_hidden: true, state: undefined }, true), eq(workIndex.hidden, 1))).get()?.n ?? 0;
+  return {
+    rows: page.map((x) => x.row), total: q.state && q.state !== "all" ? states[q.state as WorkState] ?? 0 : states.all, states, hidden,
+    next_cursor: more && last ? Buffer.from(JSON.stringify([last.sv, last.row.id])).toString("base64url") : null,
+  };
+}
+
+/** Every piece that waits on a person (waiting or ready to merge), in the reader's scope, held to a repository and a person when asked: what Needs you orders over the whole queue. */
+export const waitingRows = (db: Db, q: Pick<IndexQuery, "view" | "repo" | "person">): IndexRow[] =>
+  db.select().from(workIndex).where(and(inArray(workIndex.state, ["waiting", "ready"]), where(q, false))).all();
+
+/** Every row the same filters keep, in the order asked, without paging: what an export holds. */
+export function everyRow(db: Db, q: IndexQuery): IndexRow[] {
+  const out: IndexRow[] = [];
+  for (let cursor: string | undefined; ;) {
+    const a = queryIndex(db, { ...q, limit: INDEX_PAGE_MAX, ...(cursor ? { cursor } : {}) });
+    out.push(...a.rows);
+    if (!a.next_cursor) return out;
+    cursor = a.next_cursor;
+  }
+}
+
+/** The repositories and people the index holds with how many pieces each has, so a filter box offers every value: the reader's scope applies, the filters do not. */
+export function indexFacets(db: Db, view: View | undefined) {
+  const scope = view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined, n = sql<number>`count(*)`;
+  return {
+    repos: db.select({ value: workIndex.originRepo, n }).from(workIndex).where(and(scope, sql`${workIndex.originRepo} is not null`)).groupBy(workIndex.originRepo).orderBy(desc(n), asc(workIndex.originRepo)).all(),
+    people: db.select({ value: workIndex.askedBy, n }).from(workIndex).where(and(scope, sql`${workIndex.askedBy} is not null`)).groupBy(workIndex.askedBy).orderBy(desc(n), asc(workIndex.askedBy)).all(),
+  };
+}
+
+/** The runs of these pieces, as listWork reads them, in one query. */
+export const runsOfPieces = (db: Db, ids: readonly string[]): Row[] =>
+  ids.length ? db.select().from(runs).innerJoin(workRuns, and(eq(workRuns.sourceId, runs.sourceId), eq(workRuns.runId, runs.runId))).where(inArray(workRuns.workId, [...ids])).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all().map((x) => x.runs) : [];
+
