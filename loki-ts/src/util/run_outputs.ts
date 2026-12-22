@@ -438,11 +438,11 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   const st = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>, provider = String(st["provider"] ?? "claude"), model = String(st["model"] ?? ""), deep = st["deep"] === true;
   const env: NodeJS.ProcessEnv = { ...process.env, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };
   const runDir = join(repoDir, ".loki", "runs", it.runId), eventsPath = join(repoDir, eventsRelPath(it.runId));
-  const pr = noPr ? undefined : async ({ pushEnv, verdict, notProven, recordScan }: { pushEnv: { _LOKI_PINNED_ORIGIN: string }; verdict: Verdict; notProven: string[]; recordScan?: (check: Record<string, unknown>) => void }) => {
+  const pr = noPr ? undefined : async ({ pushEnv, verdict, notProven, recordScan, recordAct }: { pushEnv: { _LOKI_PINNED_ORIGIN: string }; verdict: Verdict; notProven: string[]; recordScan?: (check: Record<string, unknown>) => void; recordAct?: (type: "act.intent" | "act.result", data: Record<string, unknown>) => void }) => {
     const gate = await prGate(repoDir, it.runId), policy = gate.policy ? { policy: gate.policy } : {};
     if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny], ...policy };
     const evs = readEvents(eventsPath), sealed: Record<string, unknown> = { ...((evs.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), not_proven: "note" in gate && gate.note ? [...notProven, gate.note] : notProven }, base = evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
-    const r = await (await import("../engine10/stages/pr.ts")).runPr({ runId: it.runId, repoDir, runDir, branch: br, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, provider, model, baseSha: typeof base === "string" ? base : "", outputs: () => ({ ...loadRunOutputs(runDir, evs), seal: { ...sealed, verdict, receipt_path: sealed["path"] } }), capHit: () => evs.some((e) => e.type === "cap.hit"), draft: gate.draft, emit: (t: string, _s: unknown, x: Record<string, unknown>) => { if (t === "test.result") recordScan?.(x); } } as never, new AbortController().signal);
+    const r = await (await import("../engine10/stages/pr.ts")).runPr({ runId: it.runId, repoDir, runDir, branch: br, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, provider, model, baseSha: typeof base === "string" ? base : "", outputs: () => ({ ...loadRunOutputs(runDir, evs), seal: { ...sealed, verdict, receipt_path: sealed["path"] } }), capHit: () => evs.some((e) => e.type === "cap.hit"), draft: gate.draft, emit: (t: string, _s: unknown, x: Record<string, unknown>) => { if (t === "test.result") recordScan?.(x); else if (t === "act.intent" || t === "act.result") recordAct?.(t, x); } } as never, new AbortController().signal);
     const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null; not_proven?: string[]; push_refused?: PushRefusal };
     if (d.push_refused) return { url: null, draft: false, existing: null, notProven: [String(r.reason)], refused: d.push_refused, ...policy };
     return r.status !== "completed" ? { url: null, draft: false, existing: null, notProven: [notOpenedNote(r.reason, (r.data as { publish_class?: unknown }).publish_class)], ...policy } : { url: d.pr_url ?? null, draft: d.draft === true, existing: d.existing ?? null, notProven: d.not_proven, ...policy };
@@ -518,11 +518,13 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   log.append("run.resumed", null, { phase: "publish", receipt_reused: true, receipt_sha256: sealedData["receipt_sha256"] ?? null });
   if (gate.policy) recordChangeEvent(log, "policy.decided", gate.policy as never, "pr"); // never throws; a deny returned above, before the log is reopened, so it is not recorded here
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), "publish phase resumed after an interruption", ...("note" in gate && gate.note ? [gate.note] : [])];
+  const acts: { t: "act.intent" | "act.result"; d: Record<string, unknown> }[] = []; // the publisher's act lines, recorded with the scan below
   let scan: Record<string, unknown> | null = null; // PUSH-SCAN: recorded with the pull request below; a refused or failed publish appends nothing, so a later resume still reads a log it can trust
-  const r = await publishPr(repoDir, it.runId, it.events, readEvents(log.path), facts, sealedData, notProven, origin, gate.draft, deps, (c) => { scan = c; });
+  const r = await publishPr(repoDir, it.runId, it.events, readEvents(log.path), facts, sealedData, notProven, origin, gate.draft, deps, (c) => { scan = c; }, undefined, (t, x) => { acts.push({ t, d: x }); });
   const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null };
   if (r.status !== "completed" || !d.pr_url) { out(`resume: publish failed: ${r.reason ?? "no PR url"}\n`); return 5; }
   if (scan) log.append("test.result", "pr", scan);
+  for (const a of acts) log.append(a.t, "pr", a.d);
   log.append("pr.opened", "pr", { url: d.pr_url, draft: d.draft === true, existing: d.existing ?? null });
   const now = readEvents(log.path), completed = { verdict, pr_url: d.pr_url, not_proven: notProven, cost_usd: endedCostUsd(now, false, join(repoDir, ".loki")), resumed: true };
   log.append("outcome", null, outcomeData(resultFrom(runDir, it.runId, [...now, { v: 1, seq: -1, ts: "", run: it.runId, type: "run.completed", stage: null, data: completed } as unknown as EventEnvelope])));
@@ -533,7 +535,7 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
 
 /** The pull request stage of a sealed run, from its verified receipt: resumePublish and publishFinished share it. `allEvents` is the whole log; outputs() sees
  *  only the events up to the signed checkpoint (facts.trusted), since anything after it is unauthenticated. */
-async function publishPr(repoDir: string, runId: string, events0: readonly EventEnvelope[], allEvents: readonly EventEnvelope[], facts: { verdict: Verdict; trusted: number }, sealedData: Record<string, unknown>, notProven: string[], origin: string, draft: boolean, deps: ResumeDeps, onScan: (check: Record<string, unknown>) => void, finished?: { headSha: string }): ReturnType<RunPrFn> {
+async function publishPr(repoDir: string, runId: string, events0: readonly EventEnvelope[], allEvents: readonly EventEnvelope[], facts: { verdict: Verdict; trusted: number }, sealedData: Record<string, unknown>, notProven: string[], origin: string, draft: boolean, deps: ResumeDeps, onScan: (check: Record<string, unknown>) => void, finished?: { headSha: string }, onAct?: (type: "act.intent" | "act.result", data: Record<string, unknown>) => void): ReturnType<RunPrFn> {
   const runDir = join(repoDir, ".loki", "runs", runId), started = events0.find((e) => e.type === "run.started")?.data ?? {};
   const runPr = deps.runPr ?? (async (c, s) => (await import("../engine10/stages/pr.ts")).runPr(c as never, s));
   const events = allEvents.slice(0, facts.trusted), baseSha = events0.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
@@ -541,7 +543,7 @@ async function publishPr(repoDir: string, runId: string, events0: readonly Event
     runId, repoDir, runDir, branch: `loki/${runId}`, pinnedOrigin: origin,
     provider: String(started["provider"] ?? "claude"), model: String(started["model"] ?? ""), baseSha: typeof baseSha === "string" ? baseSha : safeGit(repoDir, ["rev-parse", "HEAD"]).trim(),
     outputs: () => ({ ...loadRunOutputs(runDir, events as EventEnvelope[]), seal: { ...sealedData, not_proven: notProven, verdict: facts.verdict, receipt_path: sealedData["path"] } }),
-    capHit: () => allEvents.some((e) => e.type === "cap.hit"), draft, emit: (t: string, _s: unknown, x: Record<string, unknown>) => { if (t === "test.result") onScan(x); }, noDeep: true /* no last check follows a publish, so the pull request never says to wait for one */, ...(finished ? { headSha: finished.headSha } : {}),
+    capHit: () => allEvents.some((e) => e.type === "cap.hit"), draft, emit: (t: string, _s: unknown, x: Record<string, unknown>) => { if (t === "test.result") onScan(x); else if (t === "act.intent" || t === "act.result") onAct?.(t, x); }, noDeep: true /* no last check follows a publish, so the pull request never says to wait for one */, ...(finished ? { headSha: finished.headSha } : {}),
   }, new AbortController().signal);
 }
 
