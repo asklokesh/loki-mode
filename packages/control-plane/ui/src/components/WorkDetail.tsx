@@ -10,12 +10,12 @@ import { href, withQuery } from "../lib/router";
 import { labelClass, labelText } from "../lib/pages";
 import { applyUndo, planUndo } from "../lib/ship";
 import { FourLines } from "./FourLines";
-import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, stageCosts, timelineOf, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
+import { clock, downloadReceipt, extrasOf, feedOf, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, stageCosts, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
 import { Icon } from "./Icon";
 import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
 import { Rounds } from "./Rounds";
-import { Timeline } from "./Timeline";
+import { TraceTimeline } from "./TraceTimeline";
 import { RunTabs, type RunTab } from "./RunTabs";
 import { Decisions, ItemSections, type FixAction } from "./CheckItems";
 import { useAct, useStartWatch, type StartWatch } from "../lib/data";
@@ -264,7 +264,7 @@ export function RunPage({ r, d, err, section, back, onGone, events = null, event
   const eyebrow = [running ? "Running" : null, r.issue_ref ?? repoName(r), r.task_source, r.model].filter(Boolean).join(" · ");
   const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
   const newer = !workPage && work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id) ? work : null;
-  const tl = stages.length > 0 || running ? <Timeline stages={timelineOf(folded, running, r.pr_url)} current={running ? now.name : null} /> : null;
+  const tl = stages.length > 0 || running ? <div className="card" id="trace"><h2>Path and timeline</h2><TraceTimeline source={r.source_id} run={r.run_id} tick={r.last_seq} /></div> : null;
 
   const chip = running ? (paused ? <span className="chip warn">PAUSED</span> : <span className="chip run">{now.name}</span>)
     : <span className={labelClass(lines ? lines.label : labelOf(r))}>{labelText(lines ? lines.label : labelOf(r))}</span>;
