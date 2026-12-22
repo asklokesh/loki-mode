@@ -9,7 +9,7 @@ import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts
 import { readShip, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { blockedCard } from "../answer.ts";
-import { currentActor } from "../auth.ts";
+import { currentActor, runInOrg } from "../auth.ts";
 import { loadEvents } from "../runs.ts";
 import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
@@ -91,6 +91,26 @@ export function needsOfDeploys(repo: string, lines: readonly ReadLine[]): Need[]
   });
 }
 
+/** A run the watch paused (loki-ts util/drift_watch.ts, event watch.paused) that nobody has resumed or finished since: a hold, in the watch's own sentence.
+ *  A pause holds a live run at its next stage, and going on writes no run.resumed: the next stage that starts is what says it went on.
+ *  Only the newest pause of a run counts. A person of one organisation sees the runs of theirs. */
+export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActor>): Need[] {
+  const rows = ctx.db.$client.query(`select p.source_id s, p.run_id r, p.ts ts, p.data d from events p where p.type = 'watch.paused'
+    and p.seq = (select max(x.seq) from events x where x.source_id = p.source_id and x.run_id = p.run_id and x.type = 'watch.paused')
+    and not exists (select 1 from events y where y.source_id = p.source_id and y.run_id = p.run_id and y.seq > p.seq and y.type in ('run.resumed', 'run.completed', 'stage.started'))
+    order by p.ts desc limit 100`).all() as { s: string; r: string; ts: string; d: string }[];
+  const out: Need[] = [];
+  for (const x of rows) {
+    if (actor && actor.kind !== "owner" && !runInOrg(ctx.db, x.s, x.r, actor)) continue;
+    let why: string | null = null;
+    try { why = text((JSON.parse(x.d) as Rec).why); } catch { /* an unreadable line says nothing */ }
+    const origin = ctx.db.$client.query("select origin_repo o from runs where source_id = ? and run_id = ?").get(x.s, x.r) as { o: string | null } | null | undefined;
+    out.push({ id: `watch:${x.s}/${x.r}`, kind: "hold", title: "Loki paused this run", repo: origin?.o ?? null, why: sentence(why ?? "The watch saw something that stands out and paused the run"), at: x.ts,
+      link: `#run/${encodeURIComponent(x.s)}/${encodeURIComponent(x.r)}`, run: { source_id: x.s, run_id: x.r }, question: null, items: [], pr_url: null, goal: null });
+  }
+  return out;
+}
+
 const PAGE = 50;
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
@@ -109,7 +129,12 @@ export function mount(ctx: RouteCtx): void {
     if ((!actor || actor.kind === "owner") && ctx.act === ctx.app && ctx.peerIsLoopback(c) && !c.req.query("cursor")) {
       items.push(...repositories(ctx.repoDir, null).flatMap(({ key }) => needsOfDeploys(key, readShip(recordDir(key)))));
     }
+    // a run the watch paused is one hold, in the watch's sentence: it replaces the plain row work.ts would show for the same run
+    const paused = c.req.query("cursor") ? [] : needsOfWatch(ctx, actor);
+    const isPaused = (r: { source_id: string; run_id: string }): boolean => paused.some((n) => n.run?.source_id === r.source_id && n.run?.run_id === r.run_id);
+    items.push(...paused);
     for (const x of w.work) {
+      if (isPaused(x.latest)) continue;
       const run = { source_id: x.latest.source_id, run_id: x.latest.run_id };
       const base = { id: x.id, title: x.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null };
       if (x.waiting?.on === "answer") {
@@ -124,6 +149,6 @@ export function mount(ctx: RouteCtx): void {
       else if (state?.all_fair) items.push({ ...base, kind: "approval", why: base.pr_url ? "Everything that held it is approved. Review the pull request, then merge it." : "Everything that held it is approved. Open its page to publish it." });
       else items.push({ ...base, kind: x.waiting?.on === "review" ? "approval" : "hold" });
     }
-    return c.json({ items, total, next_cursor: w.next_cursor, can: { answer }, others: 0 } satisfies NeedsAnswer);
+    return c.json({ items, total: total + paused.filter((n) => !w.work.some((x) => x.latest.source_id === n.run?.source_id && x.latest.run_id === n.run?.run_id)).length, next_cursor: w.next_cursor, can: { answer }, others: 0 } satisfies NeedsAnswer);
   });
 }

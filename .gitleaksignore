@@ -257,3 +257,8 @@ schemas/statement-conformance/receipt/signed-by-another-key-under-this-name.json
 schemas/statement-conformance/receipt/signed-by-another-key.json:jwt:1
 schemas/statement-conformance/receipt/subject-another-commit.json:jwt:1
 schemas/statement-conformance/receipt/unknown-field.json:jwt:1
+# made-up lkr_ placeholders of the agent identity fixture; the current file has none
+326aef835a7b9f3b52835cc0660cdb67b64e9b5f:tests/min/fixtures/safe-identity.ts:generic-api-key:28
+326aef835a7b9f3b52835cc0660cdb67b64e9b5f:tests/min/fixtures/safe-identity.ts:generic-api-key:36
+86d41236d39429f1e9477fdc94ae3a931c6b05f4:tests/min/fixtures/safe-identity.ts:generic-api-key:28
+86d41236d39429f1e9477fdc94ae3a931c6b05f4:tests/min/fixtures/safe-identity.ts:generic-api-key:36

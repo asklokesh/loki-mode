@@ -520,3 +520,59 @@ or being built (workers_wanted): an item keeps its worker until it is finished.
 {{- toYaml $t }}
 {{- end }}
 {{- end }}
+
+{{/*
+Boxes (boxes.enabled, default false). Everything below renders nothing and changes no default render.
+*/}}
+{{- define "autonomi.boxes.on" -}}
+{{- if and .Values.boxes (kindIs "map" .Values.boxes) (eq (toString .Values.boxes.enabled) "true") -}}true{{- end -}}
+{{- end }}
+
+{{- define "autonomi.boxes.check" -}}
+{{- if include "autonomi.boxes.on" . -}}
+{{- if and (not .Values.boxes.runtimeClassName) (not .Values.boxes.allowContainerLevel) -}}
+{{- fail "boxes.enabled needs boxes.runtimeClassName (a sandboxed runtime class such as gvisor or kata), or boxes.allowContainerLevel=true to accept plain container isolation." -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- define "autonomi.boxes.namespace" -}}
+{{- default (printf "%s-boxes" .Release.Namespace) .Values.boxes.namespace -}}
+{{- end }}
+
+{{- define "autonomi.boxes.installId" -}}
+{{- default (printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 12) .Values.boxes.installId -}}
+{{- end }}
+
+{{- define "autonomi.boxes.sandboxGroup" -}}
+{{- index (splitList "/" .Values.boxes.sandboxApiVersion) 0 -}}
+{{- end }}
+
+{{- define "autonomi.boxer" -}}
+{{- printf "%s-boxer" (include "autonomi.fullname" .) -}}
+{{- end }}
+
+{{- define "autonomi.stopper" -}}
+{{- printf "%s-stopper" (include "autonomi.fullname" .) -}}
+{{- end }}
+
+{{/* The settings of docs/runtime.md section 7, as env entries. Same names for the worker and the Control Plane. */}}
+{{- define "autonomi.boxes.env" -}}
+{{- include "autonomi.boxes.check" . }}
+- name: LOKI_BOX_DRIVER
+  value: kubernetes
+- name: LOKI_BOX_NAMESPACE
+  value: {{ include "autonomi.boxes.namespace" . | quote }}
+- name: LOKI_BOX_RUNTIME_CLASS
+  value: {{ .Values.boxes.runtimeClassName | default "" | quote }}
+- name: LOKI_BOX_END_MINUTES
+  value: {{ .Values.boxes.endMinutes | quote }}
+- name: LOKI_BOX_NODE_SELECTOR
+  value: {{ .Values.boxes.nodeSelector | default dict | toJson | quote }}
+- name: LOKI_BOX_TOLERATIONS
+  value: {{ .Values.boxes.tolerations | default list | toJson | quote }}
+- name: LOKI_BOX_SANDBOX_API
+  value: {{ .Values.boxes.sandboxApiVersion | quote }}
+- name: LOKI_INSTALL_ID
+  value: {{ include "autonomi.boxes.installId" . | quote }}
+{{- end }}

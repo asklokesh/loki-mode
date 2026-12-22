@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
+import { installId, labelArgs } from "./box/labels.ts";
+import type { EgressLine } from "../util/safe_types.ts";
 
 /** The public package registries, by ecosystem. */
 export const REGISTRY_HOSTS = [
@@ -122,7 +124,8 @@ const script = (args: string[], env: NodeJS.ProcessEnv): { status: number | null
 /** Starts the proxy and the internal network of session `name`; the docker run fragments the session needs. Throws when either cannot start: a session never
  *  runs with an open network instead. */
 export function egressUp(name: string, plan: EgressPlan, image: string, env: NodeJS.ProcessEnv = process.env): { args: string[]; proxy: string } {
-  const r = script(["session-egress-up", name], {
+  const labels = labelArgs({ install: installId(env), org: "local", run: env["LOKI_E10_RUN_ID"] || `pid-${process.pid}`, attempt: "0", role: "gate" }, Math.floor(Date.now() / 1000) + 86_400); // the proxy container carries the box labels, role gate, so a stop finds it first
+  const r = script(["session-egress-up", name, ...labels], {
     ...env, LOKI_SANDBOX_IMAGE: image, LOKI_SANDBOX_ALLOW_HOSTS: plan.hosts.join(","), LOKI_EGRESS_ENDPOINT: plan.endpoint,
     LOKI_EGRESS_UPSTREAMS: JSON.stringify(Object.fromEntries(plan.logins.map((l) => [l.name, { url: l.url, auth: l.auth }]))),
     LOKI_EGRESS_MODEL: plan.gateway ? JSON.stringify(plan.gateway) : "",
@@ -134,4 +137,18 @@ export function egressUp(name: string, plan: EgressPlan, image: string, env: Nod
 /** Removes them; what the proxy refused, as "host:port". */
 export function egressDown(name: string, env: NodeJS.ProcessEnv = process.env): string[] {
   return script(["session-egress-down", name], env).out.split("\n").map((l) => l.trim()).filter(Boolean);
+}
+/** What the proxy served or refused for session `name`, one line per request (host, port, method, outcome, bytes; never a path or a header). Read before egressDown removes the proxy. A line that does not parse, or lacks a host, is dropped. */
+export function egressLog(name: string, env: NodeJS.ProcessEnv = process.env): EgressLine[] {
+  const out: EgressLine[] = [];
+  for (const line of script(["session-egress-log", name], env).out.split("\n")) {
+    try {
+      const r = JSON.parse(line) as Record<string, unknown>;
+      if (typeof r["host"] !== "string" || r["host"] === "" || typeof r["ok"] !== "boolean") continue;
+      const row: EgressLine = { ts: typeof r["ts"] === "string" ? r["ts"] : "", host: r["host"], port: typeof r["port"] === "number" ? r["port"] : 0, method: typeof r["method"] === "string" ? r["method"] : "", allowed: r["ok"], bytes: typeof r["bytes"] === "number" && r["bytes"] >= 0 ? r["bytes"] : 0 };
+      if (typeof r["why"] === "string") row.why = r["why"].slice(0, 120);
+      out.push(row);
+    } catch { /* a malformed line is dropped */ }
+  }
+  return out;
 }

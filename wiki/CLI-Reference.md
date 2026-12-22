@@ -1052,9 +1052,8 @@ working tree (HEAD) against a base ref by computing the PR-style delta,
 that change set. Emits a single verdict plus a machine-readable evidence
 document. Designed as a CI gate: the exit code maps to the verdict.
 
-This MVP is DETERMINISTIC-ONLY. There is no LLM code review in this slice; the
-single-reviewer LLM stage is sequenced for a later phase. The evidence document records `llm_review.status = "skipped"`
-honestly.
+The verdict comes from programs only. A model may read the diff beside them; what
+it says is recorded and never changes the verdict or the exit code.
 
 ```bash
 loki verify [<base-ref>] [options]
@@ -1073,7 +1072,11 @@ loki verify [<base-ref>] [options]
 | `--base <ref>` | -- | Explicit form of the positional base-ref. |
 | `--out <dir>` | `.loki/verify` | Output directory for `evidence.json` and `report.md`. |
 | `--block-on <list>` | `critical,high` | Comma list of severities that BLOCK the verdict. |
-| `--no-llm` | -- | Accepted for forward-compatibility; LLM is already off in this MVP. |
+| `--no-llm` | -- | Do not ask a model to read the diff. The verdict is the same either way. |
+| `--json` | -- | Print the evidence document on stdout; the lines for people go to stderr. |
+| `--fast` | -- | Only the checks that need no model and no network, in milliseconds. |
+| `--explain` | -- | Print every gate, what ran it and how it ended before the verdict. |
+| `--check-fresh` | -- | Check nothing again: does the earlier evidence still hold for this commit and tree? |
 | `-h, --help` | -- | Show help. |
 
 **Deterministic gates (reproducible by construction):**
@@ -1082,10 +1085,12 @@ loki verify [<base-ref>] [options]
 |------|--------------|
 | `build` | runs when a build command is detectable (npm/go/cargo) |
 | `tests` | vitest / jest / mocha / pytest / go test / cargo test |
-| `static_analysis` | syntax check of changed files (node / tsc / py_compile / bash -n) |
+| `static_analysis` | syntax check of changed files (node / tsc or bun / python / bash -n) |
+| `nomock` | finds a rendered list or table whose rows are made up in the source |
 | `secret_scan` | gitleaks if installed, else a high-confidence regex fallback over the diff |
 | `dependency_audit` | npm audit / pip-audit when a lockfile exists |
-| `spec_drift` | runs when a spec lock exists (`.loki/spec/spec.lock`); a drifted spec yields a Medium `SPEC_DRIFT` finding (CONCERNS). See `loki spec`. Graceful no-op (skipped) when there is no lock. |
+| `runtime` | starts a project that serves HTTP, asks for a page and stops it (`LOKI_RUNTIME_GATE=0` leaves it out) |
+| `spec_drift` | runs when a spec lock exists (`.loki/spec/spec.lock`); a drifted spec yields a High `SPEC_DRIFT` finding (BLOCKED). See `loki spec`. Graceful no-op (skipped) when there is no lock. |
 
 **Verdict model:**
 
@@ -1159,12 +1164,12 @@ jobs:
           path: .loki/verify/
 ```
 
-**Notes and limitations (MVP):**
+**Notes and limitations:**
 
 - The diff is the COMMITTED delta `merge-base(base, HEAD)..HEAD` (PR semantics).
   Uncommitted working-tree changes are not verified; commit them first.
-- An empty diff yields CONCERNS (nothing to verify), never VERIFIED.
-- No LLM review in this slice (deterministic gates only).
+- An empty diff yields CONCERNS (nothing to verify, exit 3), never VERIFIED.
+- It needs bun, as every Loki 10 command does.
 
 ### `loki spec`
 

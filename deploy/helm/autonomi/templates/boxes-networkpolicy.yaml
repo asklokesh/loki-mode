@@ -1,0 +1,72 @@
+{{- /*
+Deny all in and out for every pod in the boxes namespace, then open exactly: a box may reach a gate; a gate may reach DNS and
+public 443 and is reached by boxes. Enforced only when the cluster's network plugin enforces policies (loki doctor --cluster).
+*/}}
+{{- if and (include "autonomi.boxes.on" .) .Values.boxes.networkPolicy.enabled }}
+{{- $ns := include "autonomi.boxes.namespace" . }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "autonomi.fullname" . }}-boxes-deny-all
+  namespace: {{ $ns }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "autonomi.fullname" . }}-boxes-to-gate
+  namespace: {{ $ns }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      loki.role: box
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              loki.role: gate
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "autonomi.fullname" . }}-gate
+  namespace: {{ $ns }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      loki.role: gate
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              loki.role: box
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+{{- end }}

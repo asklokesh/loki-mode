@@ -49,19 +49,20 @@ _SUPPORTED_PROVIDERS = {"claude", "opencode"}
 _DEFAULT_TIMEOUT_SECONDS = 120
 
 
-def _claude_child_call(prompt: str, project_dir: str) -> tuple:
-    """#668: lean text-only flags with the user source only, and the prompt with the repository's instruction
-    files in front (autonomy/lib/claude_permissions.py claude_child_call). A copy of magic/ without autonomy/
-    keeps the old argv."""
+def _model_command(argv: List[str], prompt: str, project_dir: str) -> List[str]:
+    """The call that sends `prompt`, masked on the way (autonomy/lib/claude_permissions.py model_call, #741). For
+    claude it has the lean text-only flags with the user source only, and the repository's instruction files in
+    front of the prompt (#668). Raises ImportError in a copy of magic/ without autonomy/: nothing is sent unmasked."""
     root = str(Path(__file__).resolve().parents[2])
     added = root not in sys.path
     if added:
         sys.path.insert(0, root)
     try:
-        from autonomy.lib.claude_permissions import claude_child_call
-        return claude_child_call("docgen", prompt, project_dir)
-    except ImportError:
-        return [], prompt
+        from autonomy.lib.claude_permissions import claude_child_call, model_call
+        if Path(argv[0]).name == "claude":
+            flags, prompt = claude_child_call("docgen", prompt, project_dir)
+            argv = [*argv, *flags, "-p"]
+        return model_call([*argv, prompt])
     finally:
         if added:
             try:
@@ -198,24 +199,18 @@ class ComponentGenerator:
         if timeout_bin:
             base_cmd.extend([timeout_bin, str(self.timeout_seconds)])
 
-        if provider == "claude":
-            flags, prompt = _claude_child_call(prompt, str(self.project_dir))
-            cmd = base_cmd + [binary, *flags, "-p", prompt]
-        elif provider == "opencode":
+        argv = [binary]
+        if provider == "opencode":
             model = os.environ.get("LOKI_OPENCODE_MODEL", "").strip()
-            cmd = base_cmd + [binary, "run", "--auto", *(["-m", model] if model else []), prompt]
-        else:
+            argv += ["run", "--auto", *(["-m", model] if model else [])]
+        try:
+            cmd = base_cmd + _model_command(argv, prompt, str(self.project_dir))
+        except ImportError:
             return ""
 
         try:
-            completed = subprocess.run(
-                cmd,
-                cwd=str(self.project_dir),
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_seconds + 5,
-                check=False,
-            )
+            from autonomy.lib.claude_permissions import run_model  # loaded by _model_command
+            completed = run_model(cmd, self.timeout_seconds + 5, str(self.project_dir))
         except (subprocess.TimeoutExpired, OSError):
             return ""
 

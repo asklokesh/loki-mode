@@ -174,7 +174,7 @@ receipts sealed by Loki 13.0 or later.
 | `implement` | Optional. Present when no Loki session wrote the code: the sha256 of the patch that was checked. |
 | `implement_limit` | Optional. The time or turn limit that stopped the work. |
 | `session_caps` | Optional. Sessions that were stopped at a limit. |
-| `route` | Optional. How the work was split between models. |
+| `model_policy` | Optional. The one model policy of the run: the models the build was to use in order and why (`build`, `basis`), the checker model, what decided after a failed check (`what_next`), and each move to a stronger model with its cost (`escalations`). |
 | `cascade` | Optional. Whether the work moved to a stronger model, from which to which. |
 | `failover` | Optional. Each move to another provider: stage, from, to, reason and the line that showed it. |
 | `tournament` | Optional. Candidates compared and the decision. |

@@ -12,6 +12,7 @@ import { killGroup, SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { withheldFile } from "./withheld.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { siteFor } from "../project_model/resolve.ts";
 import { guideFile, guideSuite } from "../project_model/guides.ts";
@@ -105,8 +106,8 @@ export function testHomeEnv(e: Record<string, string>): Record<string, string> {
   return e;
 }
 export const NO_TESTS_REASON = "no tests executed";
-/** The one owner of where a sealed Wall copy lives: <runDir>/wall/<basename>. Lives here (not wall.ts) because wall.ts imports this module; wall.ts re-exports it. */
-export const sealedWallDir = (runDir: string): string => join(runDir, "wall");
+/** The one owner of where a sealed Wall copy lives: wall/<basename> of the run's withheld files (util/withheld.ts). Lives here (not wall.ts) because wall.ts imports this module; wall.ts re-exports it. */
+export const sealedWallDir = (runDir: string): string => withheldFile(runDir, "wall");
 export const sealedWallCopy = (runDir: string, path: string): string => join(sealedWallDir(runDir), basename(path));
 export const NO_RUNNER_REASON = "no runner of this repo runs this file"; // FC-WALL-FILE-WITHOUT-RUNNER-SILENTLY-DROPPED: the one wording wall.ts (not_run_files) and verify.ts (not_proven) share, so seal dedups them
 /** Machine-readable reason the Wall found no harness runner when bun was off (LOKI_WALL_HARNESS_RUNNER=0) or missing from PATH (the pre-spawn Bun.which check), else the repo simply has no toolchain; recorded as skip_code on the Wall skip. */
@@ -1577,7 +1578,7 @@ export function wallPathProblem(repoDir: string, relPath: string): string | null
   try { return lstatSync(join(repoDir, rel)).isSymbolicLink() ? `Wall path is a symlink: ${relPath}` : null; } catch { return null; }
 }
 export interface SealedWallFile { rel: string; bytes: Buffer; runner?: RunnerName }
-/** Reads a unit's sealed Wall as the receipt recorded it: each runDir/wall/<name> copy must hash to receipt.wall.files[].sha256, else a problem (the caller treats it as a failing Wall). Same sources as publishableWall and verify's wallTamperProblem. */
+/** Reads a unit's sealed Wall as the receipt recorded it: each sealed copy (sealedWallCopy) must hash to receipt.wall.files[].sha256, else a problem (the caller treats it as a failing Wall). Same sources as publishableWall and verify's wallTamperProblem. */
 export function loadSealedWall(runDir: string, unitRepoDir: string): { files: SealedWallFile[]; problems: string[]; receiptMissing?: true } {
   const files: SealedWallFile[] = [], problems: string[] = [];
   let listed: unknown;
@@ -1586,7 +1587,7 @@ export function loadSealedWall(runDir: string, unitRepoDir: string): { files: Se
     const rel = typeof w?.path === "string" ? relative(unitRepoDir, w.path) : "";
     if (!rel || rel.startsWith("..") || isAbsolute(rel)) { problems.push(`sealed Wall path outside the repo: ${String(w?.path)}`); continue; }
     try {
-      const bytes = readFileSync(join(runDir, "wall", basename(rel)));
+      const bytes = readFileSync(sealedWallCopy(runDir, rel));
       if (createHash("sha256").update(bytes).digest("hex") !== w.sha256) throw new Error("hash");
       files.push({ rel, bytes, ...(typeof w.runner === "string" ? { runner: w.runner as RunnerName } : {}) });
     } catch { problems.push(`sealed Wall copy ${basename(rel)} missing or not the sealed bytes`); }
@@ -2773,7 +2774,7 @@ export function briefGroups<C extends { name: string; cmd: string; first_error?:
   return { groups, names };
 }
 /** WALL-FAILOUT: the run-dir file holding the last Wall run's failing output (verify.ts writeWallFailureTail; a failed Wall-only delivery puts it back). */
-export const WALL_FAILURE_TAIL_FILE = "wall-failure-tail.txt";
+export const WALL_FAILURE_TAIL_FILE = "wall-failure-tail.txt"; // among the run's withheld files (util/withheld.ts)
 /** FC-PR-BODY-PUBLIC-HYGIENE: the one wording for a check that also fails on the base tree (verify's pre_red_checks). */
 export const ALREADY_FAILING_ON_BASE = "already failing on base, not caused by this change";
 /** "fail" stays "fail" unless the check is base-red, then it carries the one shared label; every other result is unchanged. */

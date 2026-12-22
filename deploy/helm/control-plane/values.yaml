@@ -79,3 +79,11 @@ containerSecurityContext:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Stopper: lets this Hub stop boxes (the box driver's stop and delete) in the boxes namespace of a cluster. Off by default,
+# and the pod then mounts no service account token. Only sandboxes get/list/patch/delete and pods get/list, in that namespace.
+stopper:
+  enabled: false
+  namespace: ""                  # empty: <release namespace>-boxes
+  sandboxApiVersion: agents.x-k8s.io/v1beta1
+  installId: ""                  # empty: 12 hex of sha256 of the release namespace and name

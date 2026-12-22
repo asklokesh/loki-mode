@@ -4,8 +4,9 @@ Keeps every paid-call and grounding-guarantee concern in one place so the
 generator and the ask script behave identically.
 
 LLM stub contract (CI-safe, zero paid calls in tests):
-  LOKI_WIKI_LLM_STUB unset       -> call the real provider (claude -p)
-                                    via the same mechanism loki docs uses; if no
+  LOKI_WIKI_LLM_STUB unset       -> call the real provider (claude)
+                                    via the same mechanism loki docs uses, the
+                                    text masked on the way (model_call); if no
                                     provider is on PATH, return None (callers then
                                     fall back to extractive/template output).
   LOKI_WIKI_LLM_STUB=<file path> -> read the completion from that file.
@@ -23,15 +24,15 @@ import sys
 from pathlib import Path
 
 
-def _child_call(role, prompt):
+def _claude_command(role, prompt):
+    """The claude call for a role, its text masked on the way out (claude_permissions.model_call)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        from claude_permissions import claude_child_call
-    except ImportError:
-        return [], prompt
+        from claude_permissions import claude_child_call, model_call
     finally:
         sys.path.pop(0)
-    return claude_child_call(role, prompt, os.getcwd())
+    flags, prompt = claude_child_call(role, prompt, os.getcwd())
+    return model_call(["claude", "-p", *flags, prompt])
 
 
 def invoke_llm(prompt, timeout=120, lean=False):
@@ -68,23 +69,15 @@ def invoke_llm(prompt, timeout=120, lean=False):
             timeout_cmd = cand
             break
 
-    cmds = {
-        "claude": ["claude", "-p", prompt],
-    }
-    base = cmds.get(provider)
-    if base is None or not _which(base[0]):
+    if provider != "claude" or not _which("claude"):
         return None
-    if provider == "claude":
-        # #668: user source only, the repository's instruction files leading the prompt (claude-flags.sh through
-        # claude_permissions.claude_child_call). lean=True is the text-only role (no tools); otherwise tools stay.
-        flags, prompt = _child_call("wiki" if lean else "ask", prompt)
-        base = ["claude", "-p"] + flags + [prompt]
+    # #668: user source only, the repository's instruction files leading the prompt (claude-flags.sh through
+    # claude_permissions.claude_child_call). lean=True is the text-only role (no tools); otherwise tools stay.
+    base = _claude_command("wiki" if lean else "ask", prompt)
     cmd = ([timeout_cmd, str(timeout)] + base) if timeout_cmd else base
     try:
-        out = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout + 10,
-            stdin=subprocess.DEVNULL,
-        )
+        from claude_permissions import run_model  # loaded by _claude_command
+        out = run_model(cmd, timeout + 10)
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0 and not out.stdout.strip():

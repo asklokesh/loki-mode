@@ -10,6 +10,7 @@ import { ago } from "../lib/model";
 import { hubGet, usd } from "../lib/pages";
 import { setQuery, useRoute } from "../lib/router";
 import { FilterBar, filterValues, type FilterSpec } from "./FilterBar";
+import { StopPanel } from "./StopPanel";
 
 export interface FleetSummary { /** the projects */ total_runs: number; /** the runs of all of them */ every_run?: number; running_runs: number; stopped_runs: number; total_cost_usd: number | null; total_cost_partial: boolean; skipped_folders?: number }
 const getFleetSummary = (): Promise<FleetSummary> => hubGet<FleetSummary>("/v1/fleet/summary");
@@ -54,6 +55,7 @@ export function RunnersView({ d, origin, owner = true, busy = null, msg = null, 
     <section className="page">
       <div className="dwrap">
         <p className="lede">A runner is anything that runs Loki and reports here: a laptop, a container, a cluster job, a CI step. The Hub itself runs no code.</p>
+        {owner ? <StopPanel /> : null}
         {d.missing ? <div className="card"><p className="plain">This control service does not list runners yet. Update Loki and restart it with <span className="cmd">loki dashboard</span>.</p></div>
           : d.err ? <div className="err" role="status">{d.err}</div>
           : d.rows === null ? <div className="empty">Loading</div>

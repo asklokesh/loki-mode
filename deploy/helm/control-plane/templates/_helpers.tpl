@@ -27,3 +27,9 @@ Refuse any of them in secretKeys or extraEnv, by name, whether given as a value 
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- define "lcp.boxesNamespace" -}}
+{{- default (printf "%s-boxes" .Release.Namespace) .Values.stopper.namespace -}}
+{{- end -}}
+{{- define "lcp.installId" -}}
+{{- default (printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 12) .Values.stopper.installId -}}
+{{- end -}}

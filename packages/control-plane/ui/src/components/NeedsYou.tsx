@@ -2,7 +2,7 @@
 // whole queue is cleared in one place. Messages in team chat and on tickets link here. New file: the list (WorkList.tsx) shows pieces of work of any
 // kind and opens them one at a time. What is waiting is the server's answer (GET /v1/needs); an answer goes where chat sends one.
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { actOnGoal, getNeeds, postDecision, type Need, type NeedKind, type NeedsAnswer } from "../api";
+import { actOnGoal, getNeeds, postDecision, resumeRun, stopRun, type Need, type NeedKind, type NeedsAnswer } from "../api";
 import { useAct } from "../lib/data";
 import { ago, safeHttpsHref } from "../lib/model";
 import { labelClass } from "../lib/pages";
@@ -69,6 +69,28 @@ function Drop({ n, onDone }: { n: Need; onDone: () => void }) {
   );
 }
 
+/** The hold Loki itself puts on a run when the watch pauses it (needs.ts): the reason is on the card, Go on and Stop use the calls the run page already has. */
+export const isWatchPause = (n: Need): boolean => n.kind === "hold" && n.title === "Loki paused this run" && n.run !== null;
+function Paused({ n, onDone }: { n: Need; onDone: () => void }) {
+  const { busy, said: msg, act } = useAct(onDone);
+  const run = n.run!;
+  const goOn = (): void => void act(async () => {
+    const r = await resumeRun(run.source_id, run.run_id);
+    if (!r.ok) throw new Error(r.error ?? "The run could not be continued. Try again, or open its page.");
+    return "Going on. The run continues from where it paused.";
+  });
+  const stop = (): void => void act(async () => { await stopRun(run.source_id, run.run_id); return "Stopped."; });
+  return (
+    <>
+      <div className="btns">
+        <button type="button" className="btn pri" disabled={busy} onClick={goOn}>Go on</button>
+        <button type="button" className="btn" disabled={busy} onClick={stop}>Stop</button>
+      </div>
+      <Said said={msg} />
+    </>
+  );
+}
+
 function Card({ n, onDone }: { n: Need; onDone: () => void }) {
   const g = GROUPS.find((x) => x.kind === n.kind)!;
   const pr = n.kind === "approval" && n.items.length === 0 ? safeHttpsHref(n.pr_url) : null;
@@ -89,7 +111,8 @@ function Card({ n, onDone }: { n: Need; onDone: () => void }) {
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={onDone} /> : null}
       {pr ? <div className="btns"><a className="btn pri" href={pr} target="_blank" rel="noopener noreferrer">Review it on GitHub</a><a className="btn" href={n.link}>What was proven</a></div> : null}
       {n.kind === "approval" && !pr && n.items.length === 0 && !goal ? <div className="btns"><a className="btn pri" href={n.link}>Open its page</a></div> : null}
-      {n.kind === "hold" ? <div className="btns"><a className="btn" href={n.link}>See what holds it</a></div> : null}
+      {isWatchPause(n) ? <Paused n={n} onDone={onDone} /> : null}
+      {n.kind === "hold" ? <div className="btns"><a className="btn" href={n.link}>{isWatchPause(n) ? "See what it reached" : "See what holds it"}</a></div> : null}
     </article>
   );
 }

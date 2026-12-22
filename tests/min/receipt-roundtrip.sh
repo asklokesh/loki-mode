@@ -665,7 +665,7 @@ r="$(cd "$(dirname "$HBD")/../../.." && LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 verdict -
 [ "$(g337 S5b2)" = "m1, m2|p1|haiku-x" ] && ok "S5 the builder, proof session and blind test writer models are the ones the run's events say were started, not the settings (the conflict referee writes no test)" || bad "S5 started models: $(g337 S5b2)"
 [ "$(g337 S8)" = "true|the run was refused before an agent was started|none: no session ran" ] && ok "S8 the receipt of a refused run carries the blocks, says why they are unknown, and validates" || bad "S8 refusal receipt: $(g337 S8)"
 case "$(g337 S5c)" in '{"unknown":"no Loki session wrote this code, so no model received it"}|{"unknown":"opencode --version printed nothing us'*'|{"unknown":"no proof session ran in this run"}|{"unknown":"providers/opencode.sh is not in th'*) ok "S5 a block that cannot be filled says unknown with its reason (an external run names no model; a missing agent and a missing adapter file say why)" ;; *) bad "S5 unknown reasons: $(g337 S5c)" ;; esac
-case "$(g337 S5d)" in *"- Adapter: claude-"*", version 2.9.9, checksum "*"- Model: m1, m2, sent to api.anthropic.com // - Isolation: "*"Label definition: version 1"*"Checker models: proof session p1 (pinned by Loki); blind test writer "*"line mapping judge-x (pinned by Loki) // - Checker model override: LOKI_E10_WALL_TIER=haiku") ok "S6 the receipt text prints the adapter, model and endpoint, isolation, label version, checker models and any override; a receipt without the blocks prints none" ;; *) bad "S6 lines: $(g337 S5d)" ;; esac
+case "$(g337 S5d)" in *"- Adapter: claude-"*", version 2.9.9, checksum "*"- Model: m1, m2, sent to api.anthropic.com // - Isolation: "*"Label definition: version 1"*"Checker models: proof session p1 (pinned by Loki); blind test writer "*"line mapping judge-x (pinned by Loki) // - Checker model override: LOKI_E10_WALL_TIER=haiku // - Checker model not calibrated: p1, judge-x has no held-out count of 60 wrong changes with none read as VERIFIED") ok "S6 the receipt text prints the adapter, model and endpoint, isolation, label version, checker models and any override; a receipt without the blocks prints none" ;; *) bad "S6 lines: $(g337 S5d)" ;; esac
 [ "$(g337 S5e)" = 0 ] || bad "S6 an older receipt printed statement lines"
 HBMD="$(dirname "$HBD")/receipt.md"
 grep -q '^- Adapter: claude' "$HBMD" && grep -q '^- Checker models: ' "$HBMD" && ok "S6 receipt.md of a real run holds the statement lines" || bad "S6 receipt.md lacks the statement lines: $(head -c 400 "$HBMD")"
@@ -1370,7 +1370,7 @@ import glob, json, sys
 r = json.load(open(glob.glob(sys.argv[1] + "/.loki/runs/*/receipt.json")[0])); ru = r.get("ran_under") or {}
 st = next(json.loads(l)["data"] for l in open(glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl")[0]) if '"run.started"' in l)
 keys = ["adapter", "adapter_version", "model", "endpoint", "isolation_tier", "label_definition_version"]
-line = "adapter: %s %s; model: %s; endpoint: %s; label definition: version %s" % tuple(ru.get(k) for k in keys if k != "isolation_tier")
+line = "adapter: %s %s%s; model: %s; endpoint: %s; label definition: version %s" % (ru.get("adapter"), ru.get("adapter_version"), " (unpinned agent)" if ru.get("adapter_pin") == "unpinned agent" else "", ru.get("model"), ru.get("endpoint"), ru.get("label_definition_version"))
 print("|".join(str(ru.get(k)) for k in keys), [k for k in keys if st.get(k) != ru.get(k)] or "same", line in open(sys.argv[2]).read().split("\n"), r["model"] == ru.get("model"))
 PY
 }

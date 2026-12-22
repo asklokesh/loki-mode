@@ -3,6 +3,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { getVersion } from "../version.ts";
+import { agentSeated } from "../util/agent_identity.ts";
 import { type Args, ToolArgError, capResult, classifyException, errorPayload, inputSchemaOf, legacyErrorPayload, markUntrusted, maxResultBytes, parseArgs, type ResourceDef, type ToolDef } from "./contract.ts";
 import { allTools } from "./registry.ts";
 import { setMemoryReadOnly } from "./memory_store.ts";
@@ -121,13 +122,13 @@ export async function readResource(def: ResourceDef): Promise<string> {
 export async function buildServer(opts: ServerOptions = {}): Promise<import("@modelcontextprotocol/sdk/server/index.js").Server> {
   const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
   const types = await import("@modelcontextprotocol/sdk/types.js");
-  const readOnly = opts.readOnly === true;
-  if (readOnly) {
+  const ro = opts.readOnly === true || agentSeated(process.env); // a server started with an agent's seat offers read-only tools only
+  if (ro) {
     setMemoryReadOnly(true);
     setTelemetryOff(true);
     setCodeReadOnly(true);
   }
-  const tools = (opts.tools ?? allTools()).filter((t) => !readOnly || t.readOnly === true);
+  const tools = (opts.tools ?? allTools()).filter((t) => !ro || t.readOnly === true);
   const byName = new Map(tools.map((t) => [t.name, t]));
   const resources = opts.resources ?? PROJECT_RESOURCES;
   const prompts = opts.prompts !== false;

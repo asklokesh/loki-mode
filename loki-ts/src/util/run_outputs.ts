@@ -13,10 +13,10 @@ import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import { conflictReasonOf, partialCost, readEvents, recordChangeEvent, type Folded, endedCostUsd } from "../engine10/events.ts";
+import { conflictReasonOf, partialCost, readEvents, repairTornTail, recordChangeEvent, type Folded, endedCostUsd } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
-import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
+import { eventsRelPath, githubRepoFromUrl, readOriginUrl } from "./engine_origin.ts"; import { askGrant } from "./grants.ts";
 import { stopOrderOf, type StopOrder } from "./run_control.ts";
 import { ALIVE_BEAT_MS, readAliveBeat, runOwnerAlive } from "./run_pid.ts";
 import { editsWhileStopped, withStoppedEdits, type StoppedEdits } from "../e10ext/preexisting_dirty.ts";
@@ -24,7 +24,7 @@ import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
 import { notOpenedNote, plainLine, publishableNote, type Outcome } from "../engine10/output.ts";
 import { LAST_CHECK_FILE, readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
-import { applyArbitrations } from "./conflict_resume.ts";
+import { applyArbitrations, wallFilesBack } from "./conflict_resume.ts";
 import { deepPid } from "./base_guard.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { redactSecrets } from "./redact.ts";
@@ -242,6 +242,7 @@ export function findInterrupted(repoDir: string, runId?: string, includeCancelle
     .map((id) => ({ id, m: statSync(join(repoDir, eventsRelPath(id))).mtimeMs })).sort((a, b) => b.m - a.m);
   const top = rows[0];
   if (!top) return null;
+  if (!runOwnerAlive(join(root, top.id)) && repairTornTail(join(repoDir, eventsRelPath(top.id)))) process.stderr.write(`loki: cut a half-written last line from run ${top.id}'s log\n`); // never a log whose owner is alive: it may be mid-line
   const events = readEvents(join(repoDir, eventsRelPath(top.id)));
   const doneAt = events.findLastIndex((e) => e.type === "run.completed"), tail = events.slice(doneAt + 1 + (events[doneAt + 1]?.type === "log.sealed" ? 1 : 0));
   const cancelDone = doneAt >= 0 && isCancelDone(events[doneAt]!), cancelled = cancelDone && tail.length === 0; // SB-04d: a cancelled run is resumable; events after its cancel seal mean it was resumed and stopped again (an interrupted run) or were appended by hand (refused below)
@@ -336,7 +337,7 @@ export function resumeMachineOpts<F extends string>(ctx: Parameters<typeof seedR
   const all = events; events = effectiveEvents(all); // a pending answer hides the blocked attempt, so its conflicting stage and everything after it re-run
   const done = new Set<string>(STAGE_ORDER.filter((s) => (s === "intake" || s === "plan" || s === "wall" || s === "implement") && settled(events, s))), restored: StageOutputs = {};
   for (const s of done) { const e = events.findLast((x) => x.type === "stage.completed" && x.stage === s); if (e) restored[s] = e.data; }
-  if (restored["wall"]) { const wi = events.findLastIndex((x) => x.type === "stage.completed" && x.stage === "wall"); const w = restored["wall"] as Record<string, unknown>; restored["wall"] = { ...w, ...(Array.isArray(w["files"]) ? { files: (w["files"] as object[]).map((x) => ({ ...x })) } : {}), ...(Array.isArray(w["readOnlyFiles"]) ? { readOnlyFiles: (w["readOnlyFiles"] as object[]).map((x) => ({ ...x })) } : {}) }; applyArbitrations(restored["wall"], events.slice(wi + 1)); } // a Wall check arbitrated after its stage settled keeps its replacement hash and disclosure
+  if (restored["wall"]) { const wi = events.findLastIndex((x) => x.type === "stage.completed" && x.stage === "wall"); const w = restored["wall"] as Record<string, unknown>; restored["wall"] = { ...w, ...(Array.isArray(w["files"]) ? { files: (w["files"] as object[]).map((x) => ({ ...x })) } : {}) }; restored["wall"] = wallFilesBack(String((ctx as { runDir?: unknown }).runDir ?? ""), restored["wall"]); applyArbitrations(restored["wall"], events.slice(wi + 1)); } // a Wall check arbitrated after its stage settled keeps its replacement hash and disclosure
   if (restored["intake"] && typeof restored["intake"]["task"] === "string") restored["intake"] = { ...restored["intake"], task: answeredTask(restored["intake"]["task"], all) }; // the answer joins the locked task text every later stage reads
   if (restored["intake"] && done.has("plan")) { const pe = events.findLast((x) => (x.type === "stage.completed" || x.type === "stage.skipped") && x.stage === "plan"), a = understoodAssumptions(restored["intake"], pe?.data); if (a) restored["intake"] = { ...restored["intake"], assumptions: a }; } // RELEASE A: a settled plan stage's understand decisions and assumptions rejoin intake's, as machine.ts joined them on the first run
   { const moved = runBaseOverride(all); if (restored["intake"] && moved) restored["intake"] = { ...restored["intake"], base_sha: moved }; } // the target was merged in before the run went on
@@ -438,7 +439,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   const env: NodeJS.ProcessEnv = { ...process.env, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };
   const runDir = join(repoDir, ".loki", "runs", it.runId), eventsPath = join(repoDir, eventsRelPath(it.runId));
   const pr = noPr ? undefined : async ({ pushEnv, verdict, notProven, recordScan }: { pushEnv: { _LOKI_PINNED_ORIGIN: string }; verdict: Verdict; notProven: string[]; recordScan?: (check: Record<string, unknown>) => void }) => {
-    const gate = prGate(repoDir, it.runId), policy = gate.policy ? { policy: gate.policy } : {};
+    const gate = await prGate(repoDir, it.runId), policy = gate.policy ? { policy: gate.policy } : {};
     if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny], ...policy };
     const evs = readEvents(eventsPath), sealed: Record<string, unknown> = { ...((evs.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), not_proven: "note" in gate && gate.note ? [...notProven, gate.note] : notProven }, base = evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
     const r = await (await import("../engine10/stages/pr.ts")).runPr({ runId: it.runId, repoDir, runDir, branch: br, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, provider, model, baseSha: typeof base === "string" ? base : "", outputs: () => ({ ...loadRunOutputs(runDir, evs), seal: { ...sealed, verdict, receipt_path: sealed["path"] } }), capHit: () => evs.some((e) => e.type === "cap.hit"), draft: gate.draft, emit: (t: string, _s: unknown, x: Record<string, unknown>) => { if (t === "test.result") recordScan?.(x); } } as never, new AbortController().signal);
@@ -509,7 +510,7 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   const origin = readOriginUrl(repoDir);
   if (!origin) { out("resume: no origin remote; nothing to publish\n"); return 2; }
   const { SupervisorLog } = await import("../engine10/supervisor.ts");
-  const gate = prGate(repoDir, it.runId); // same policy egress as the supervisor pr callback: resume must not bypass autonomy
+  const gate = await prGate(repoDir, it.runId); // same policy egress as the supervisor pr callback: resume must not bypass autonomy
   if ("deny" in gate) { out(`resume: ${gate.deny}\n`); return 5; }
   const headProblem = branchHeadProblem(repoDir, it.runId, facts.receipt); // a commit added to the run branch after the seal is not what the receipt vouches for
   if (headProblem) { out(`resume: refused: ${headProblem}\n`); return 5; }
@@ -566,7 +567,7 @@ export async function publishFinished(repoDir: string, runId: string, deps: Resu
   if (facts.receipt["push_refused"] !== undefined) { out("publish: refused: the security scan refused the push of this run (push_refused in the receipt)\n"); return 5; }
   const origin = readOriginUrl(repoDir);
   if (!origin) { out("publish: no origin remote; nothing to publish\n"); return 2; }
-  const gate = prGate(repoDir, runId);
+  const gate = await prGate(repoDir, runId);
   if ("deny" in gate) { out(`publish: ${gate.deny}\n`); return 5; }
   const sealedData: Record<string, unknown> = { ...((events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), ...facts.seal };
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), ...("note" in gate && gate.note ? [gate.note] : [])];
@@ -754,9 +755,14 @@ export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessE
 }
 /** One PR-egress decision shared by the supervisor pr callback and resumePublish: deny = no PR plus a not-proven line; approval = draft via ctx.draft (never process.env).
  *  `policy` is the decision record to emit as policy.decided (absent with no policy file). Evaluating has no side effect, so a resumability probe may call it too. */
-export function prGate(repoDir: string, runId?: string): ({ deny: string } | { draft: boolean; note?: string }) & { policy?: PolicyDecision } {
+export async function prGate(repoDir: string, runId?: string): Promise<({ deny: string } | { draft: boolean; note?: string }) & { policy?: PolicyDecision }> {
   const gate = policyGate(repoDir, "pr", process.env, undefined, undefined, runId), policy = gate.record ? { policy: gate.record } : {};
   if (gate.decision === "deny") return { deny: `PR not opened: policy denied (${gate.reason})`, ...policy };
+  const goal = process.env["LOKI_GOAL_ID"]; // 13.3.0 grants: a goal that has grants opens a PR only inside one; no goal or no grant: as before
+  if (goal) {
+    const repo = githubRepoFromUrl(readOriginUrl(repoDir)) ?? repoDir, g = await askGrant({ goal, action: "pr.open", repo, ...(runId ? { run: runId } : {}) });
+    if (g.allowed || !g.code) return g.allowed ? { draft: gate.decision === "approval", note: `a grant allows this pull request (${g.grant})`, ...policy } : { draft: true, note: g.ask, ...policy };
+  }
   return gate.decision === "allow" && gate.reason.startsWith("policy NOT evaluated") ? { draft: false, note: gate.reason, ...policy } : { draft: gate.decision === "approval", ...policy };
 }
 /** MASS-2: a stacked slice's PR targets its parent slice's run branch (LOKI_PR_BASE, set by `loki issues run`).

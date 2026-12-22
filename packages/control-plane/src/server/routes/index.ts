@@ -17,6 +17,7 @@ import { mount as control } from "./control.ts";
 import { mount as cost } from "./cost.ts";
 import { mount as costLedger } from "./cost_ledger.ts";
 import { mount as doctor } from "./doctor.ts";
+import { mount as grants } from "./grants.ts";
 import { mount as fleet } from "./fleet.ts";
 import { mount as improve } from "./improve.ts";
 import { mount as knowledge } from "./knowledge.ts";
@@ -24,6 +25,8 @@ import { mount as memory } from "./memory.ts";
 import { mount as metrics } from "./metrics.ts";
 import { mount as moves } from "./moves.ts";
 import { mount as needs } from "./needs.ts";
+import { mount as safety } from "./safety.ts";
+import { mount as stop } from "./stop.ts";
 import { mount as sessionControl } from "./session_control.ts";
 import { mount as providers } from "./providers.ts";
 import { mount as proofPage } from "./proof_page.ts";
@@ -34,6 +37,7 @@ import { mount as start } from "./start.ts";
 import { mount as service } from "./service.ts";
 import { mount as scim } from "./scim.ts";
 import { mount as sso } from "./sso.ts";
+import { mount as trust } from "./trust.ts";
 import { mount as stats } from "./stats.ts";
 import { mount as stream } from "./stream.ts";
 import { mount as verify } from "./verify.ts";
@@ -93,7 +97,7 @@ export interface RouteCtx {
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms, grants, trust, safety, stop];
 
 export function registerRoutes(ctx: RouteCtx): void {
   const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null), prs: ctx.prs ?? prReader(ctx.db, ctx.ghImpl), goals: ctx.goals ?? { rows: [] } };

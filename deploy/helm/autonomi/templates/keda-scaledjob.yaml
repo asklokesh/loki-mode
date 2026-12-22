@@ -86,6 +86,9 @@ spec:
               {{- end }}
               - name: LOKI_DURABLE_STATE
                 value: "1"
+              {{- if include "autonomi.boxes.on" . }}
+              {{- include "autonomi.boxes.env" . | nindent 14 }}
+              {{- end }}
               {{- with .Values.queue.extraEnv }}
               {{- toYaml . | nindent 14 }}
               {{- end }}

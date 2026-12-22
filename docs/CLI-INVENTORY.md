@@ -11,7 +11,7 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 - FOLD: 53
 - REMOVED: 35
 - Total rows: 152
-- Registry paths (commands and nested subcommands): 301
+- Registry paths (commands and nested subcommands): 302
 
 ## Commands
 
@@ -69,7 +69,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | quickstart | autonomy/loki | FOLD | code only | Onboarding path | loki "<idea>" in an empty folder |
 | init | autonomy/loki | REMOVED |  | Templates predate v10 | Use: loki "<idea>" in an empty folder |
 | template | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki start "<one-line goal>" |
-| verify | autonomy/loki | KEEP | test suite | Legacy proof vs v10 verify split |  |
+| verify | loki-ts/src/cli.ts | KEEP | test suite | One command: the change in this folder, or the signed receipt of a run |  |
 | keys | autonomy/loki | FOLD | code only | Receipt signing | loki receipt key |
 | review | autonomy/loki | HIDE | code only | Gates are legacy-shaped |  |
 | dashboard | autonomy/loki | FOLD | code only | Overlaps Control Plane | loki control open |

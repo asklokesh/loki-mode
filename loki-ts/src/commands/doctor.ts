@@ -1550,7 +1550,7 @@ export function bump(t: Tally, s: Status): void {
 
 function printHelp(): void {
   process.stdout.write(`${BOLD}loki doctor${NC} - Check system prerequisites\n\n`);
-  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--fetch-agent] [--airgap] [--repo [--round-trip]]\n\n`);
+  process.stdout.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]]\n\n`);
   process.stdout.write(`Options:\n`);
   process.stdout.write(`  --json    Output machine-readable JSON (includes requirements grouped by execution path)\n`);
   process.stdout.write(`  --quiet   Text mode: print only FAIL and WARN rows plus the Summary footer (also -q); exit code and --json unchanged\n`);
@@ -2269,6 +2269,11 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
       quiet = true;
     } else if (arg === "--requirements") {
       reqs = true;
+    } else if (arg === "--cluster") {
+      const { clusterView, renderClusterView } = await import("../runner/box/cluster_view.ts");
+      const v = await clusterView();
+      process.stdout.write(argv.includes("--json") ? JSON.stringify(v, null, 2) + "\n" : renderClusterView(v));
+      return 0;
     } else if (arg === "--fetch-agent") {
       try { await fetchAgentSdk(process.env); return 0; } catch (e) { process.stderr.write(`${(e as Error).message}\n`); return 1; }
     } else if (arg === "--help" || arg === "-h") {
@@ -2276,7 +2281,7 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
       return 0;
     } else {
       process.stderr.write(`${RED}Unknown option: ${arg}${NC}\n`);
-      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--fetch-agent] [--airgap] [--repo [--round-trip]]\n`);
+      process.stderr.write(`Usage: loki doctor [--json] [--quiet] [--fix [--yes]] [--requirements] [--fetch-agent] [--airgap] [--cluster] [--repo [--round-trip]]\n`);
       return 1;
     }
   }

@@ -19,8 +19,14 @@ spec:
       labels:
         {{- include "lcp.selector" . | nindent 8 }}
     spec:
+      {{- if .Values.stopper.enabled }}
+      # The token is mounted for this pod only, to stop boxes (stopper.enabled).
+      serviceAccountName: {{ include "lcp.fullname" . }}-stopper
+      automountServiceAccountToken: true
+      {{- else }}
       # The Hub never calls the Kubernetes API.
       automountServiceAccountToken: false
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -54,6 +60,16 @@ spec:
                 secretKeyRef:
                   name: {{ required "controlToken.existingSecret is required: set it to a Secret holding LOKI_CONTROL_TOKEN" .Values.controlToken.existingSecret }}
                   key: {{ .Values.controlToken.key }}
+            {{- if .Values.stopper.enabled }}
+            - name: LOKI_BOX_DRIVER
+              value: kubernetes
+            - name: LOKI_BOX_NAMESPACE
+              value: {{ include "lcp.boxesNamespace" . | quote }}
+            - name: LOKI_BOX_SANDBOX_API
+              value: {{ .Values.stopper.sandboxApiVersion | quote }}
+            - name: LOKI_INSTALL_ID
+              value: {{ include "lcp.installId" . | quote }}
+            {{- end }}
             {{- if .Values.tenancy }}
             - name: LOKI_TENANCY
               value: "1"

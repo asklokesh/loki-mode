@@ -325,7 +325,7 @@ _chat_send() {
         if [ "$mode" = "plan" ]; then args+=(--permission-mode plan); else args+=(--permission-mode acceptEdits); fi
         [ -n "$_CHAT_MODEL" ] && args+=(--model "$_CHAT_MODEL")
         [ "$_CHAT_STARTED" = "1" ] && args+=(--continue)
-        claude "${args[@]}" || return $?
+        bash "$(dirname "${BASH_SOURCE[0]}")/bun-entry.sh" internal model-call claude "${args[@]}" || return $?
         _CHAT_STARTED=1
         return 0
     fi
@@ -351,7 +351,7 @@ _chat_send() {
         source "${_LOKI_SCRIPT_DIR:-.}/../providers/loader.sh" 2>/dev/null || exit 1
         load_provider "$_CHAT_PROVIDER" >/dev/null 2>&1 || { _chat_load_fail "$_CHAT_PROVIDER"; exit 1; }
         case "$_CHAT_PROVIDER" in
-            opencode) loki_opencode_boundary && opencode run --agent plan --model "$PROVIDER_MODEL_DEVELOPMENT" "$prompt" < /dev/null ;;
+            opencode) loki_opencode_boundary && bash "$(dirname "${BASH_SOURCE[0]}")/bun-entry.sh" internal model-call opencode run --agent plan --model "$PROVIDER_MODEL_DEVELOPMENT" "$prompt" < /dev/null ;;
             *) provider_invoke "$prompt" ;;
         esac
     ) || rc=$?
@@ -464,7 +464,7 @@ cmd_chat() {
         if declare -F _loki_user_source_for >/dev/null 2>&1; then _loki_user_source_for "$PWD" tsys tss; fi
         local -a targs=(--append-system-prompt "$tsys" ${tss[@]+"${tss[@]}"})
         [ -n "${LOKI_MODEL:-}" ] && targs+=(--model "$LOKI_MODEL")
-        exec claude "${targs[@]}"
+        exec bash "$(dirname "${BASH_SOURCE[0]}")/bun-entry.sh" internal model-call claude "${targs[@]}"
     fi
 
     if [ ! -t 0 ]; then

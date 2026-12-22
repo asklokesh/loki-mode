@@ -10,9 +10,8 @@ the same v10 path as `loki <ref>`. `loki keys` and `loki verify --pubkey`
 always run on Loki 10. Bare `loki verify` (or `loki verify e10-<id>`)
 follows the newest run: when .loki/runs/ holds a v10 run, it re-checks that
 run's signed receipt;
-otherwise, and for a bare call with no bun, it runs the bash verifier
-(autonomy/verify.sh), a check of the working tree against a base ref
-(default origin/main). If bun is missing or
+otherwise it checks the change in this folder against a base ref
+(default origin/main; loki-ts/src/verify). If bun is missing or
 LOKI_PROVIDER is unsupported, the run exits 2 with one stderr line saying
 why. In 11.0.0 (LEGACY-ZERO W1-01) `loki
 legacy` was removed (it exits 2 with a removal message), and later the
@@ -574,9 +573,9 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write
-    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.1.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.4.0
     with:
-      version: '13.1.0'
+      version: '13.4.0'
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
@@ -790,8 +789,11 @@ and says which model stalled.
 
 The builder gets the failures of its own tests, regressions, lint and type errors,
 reviewer findings, and the text of a line that is not shown yet. It is not given the
-tests an independent session wrote, or their output. Two switches that are off by
-default still hand such output back: `LOKI_E10_PROVE=1` and `LOKI_E10_CASCADE_V0=1`.
+tests an independent session wrote, or their output: it reads that an independent
+check failed, and for which line. Those tests, the proof script and what they printed
+are kept in `~/.loki/blind`, a folder only your user can open and no build session may
+read, and the run's folder names the place. You can open them there. One setting shares
+the tests on purpose: `LOKI_E10_WALL_CONCURRENT=0` writes them before the build starts.
 
 ### The checker's own models
 

@@ -1,0 +1,53 @@
+{{- /*
+ValidatingAdmissionPolicy (Kubernetes 1.30 and later) scoped to the boxes namespace by its binding: a pod carries the runtime
+class (when one is set), mounts no service account token, uses no hostPath and no host network, pid or ipc; a Sandbox
+carries spec.shutdownTime.
+*/}}
+{{- if and (include "autonomi.boxes.on" .) .Values.boxes.admission.enabled }}
+{{- $name := printf "%s-boxes" (include "autonomi.fullname" .) }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: [{{ include "autonomi.boxes.sandboxGroup" . | quote }}]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["sandboxes"]
+  validations:
+    {{- if .Values.boxes.runtimeClassName }}
+    - expression: "object.kind != 'Pod' || (has(object.spec.runtimeClassName) && object.spec.runtimeClassName == '{{ .Values.boxes.runtimeClassName }}')"
+      message: "a box pod must carry runtimeClassName {{ .Values.boxes.runtimeClassName }}"
+    {{- end }}
+    - expression: "object.kind != 'Pod' || (has(object.spec.automountServiceAccountToken) && object.spec.automountServiceAccountToken == false)"
+      message: "a box pod must set automountServiceAccountToken to false"
+    - expression: "object.kind != 'Pod' || !has(object.spec.volumes) || !object.spec.volumes.exists(v, has(v.hostPath))"
+      message: "a box pod may not use a hostPath volume"
+    - expression: "object.kind != 'Pod' || ((!has(object.spec.hostNetwork) || !object.spec.hostNetwork) && (!has(object.spec.hostPID) || !object.spec.hostPID) && (!has(object.spec.hostIPC) || !object.spec.hostIPC))"
+      message: "a box pod may not use the host network, pid or ipc namespace"
+    - expression: "object.kind != 'Sandbox' || has(object.spec.shutdownTime)"
+      message: "a Sandbox must carry spec.shutdownTime"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ include "autonomi.boxes.namespace" . }}
+{{- end }}

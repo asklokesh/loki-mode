@@ -681,7 +681,7 @@ console.log([x("tests/page/a.spec.ts"), x("tests/page/b.spec.ts"), x("tests/page
 # ---- end RW-02 ----
 SJ3="$ROOT/loki-ts/src/engine10/stages/seal.ts"
 grep -q 'const xpkg = scopeTestDropEnabled() ? crossPackageTestEdits(ctx.repoDir, staged.filter' "$SJ3" && grep -q 'const dropped = new Set(\[...drop.map(({ f }) => f), ...xpkg\])' "$SJ3" && grep -q 'const notes = \[...xpkg.map(crossPackageTestNote),' "$SJ3" && ok "J3 wiring: the commit stage resets the cross-package test edits before commit, keeps them out of the formatter pass and names each one" || bad "J3 wiring: the commit stage does not reset and name the cross-package test edits"
-grep -q 'out.split("\\0").filter(Boolean), (() => { try { return readFileSync(join(ctx.runDir, PROOF_SCRIPT), "utf8"); } catch { return ""; } })()) : \[\]; // F2' "$SJ3" && ok "F2 wiring: the commit stage passes the kept proof script (runDir loki-proof.sh) to J3" || bad "F2 wiring: J3 is not given the kept proof script"
+grep -q 'out.split("\\0").filter(Boolean), (() => { try { return readFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), "utf8"); } catch { return ""; } })()) : \[\]; // F2' "$SJ3" && ok "F2 wiring: the commit stage passes the kept proof script (runDir loki-proof.sh) to J3" || bad "F2 wiring: J3 is not given the kept proof script"
 
 run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete LOKI_EXOGENOUS_PROOF=0 # proof opt-out: the deleted assertion alone must cap, not the agent-only-proof rule
 git -C "$REPO" show HEAD:calc.test.ts 2>/dev/null | grep -q 'calc.add(2, 3)' && bad "delete: the deleted assertion came back" || ok "delete: the session's deletion of an assertion is kept, not restored"
@@ -897,6 +897,48 @@ has "what next unit: the rule goes on, moves up at a stall, holds with no next m
 has "what next unit: a question with no text, a step with no reason and a bare word are no answer" "$NDU" 'answer null null null {"next":"hold","reason":"r"}'
 has "what next unit: a blind check's name never reaches the builder; its own test does" "$NDU" "words false bun:own.test.ts"
 has "what next unit: the model that writes the builder's instruction does not read a blind check either" "$NDU" "openitems false true"
+
+# WITHHELD (#931): what a build session can open holds no independent test, nothing one printed and no proof script. Planted defects (each turns the named word):
+# eventForLog returns data as given (log); wallFilesBack returns the wall as given (back); proofWords returns its text (words); proofFreeBody returns the body
+# (body); blindPaths returns [] (deny); authorFolder's session denied its own folder (own); closedBy returns [] (closed); containerMasks ignores its closed list
+# (mask); openWithheld takes any key (key); prepareContinue writes the record as it was read (kept); keepAway moves a transcript only when the session ended
+# well (over).
+WHU="$(cd "$ROOT/loki-ts" && T="$T" bun --no-env-file --config=/dev/null -e '
+const fs = await import("node:fs"), path = await import("node:path"), j = path.join, D = j(process.env.T, "withheld-unit");
+const w = await import("./src/util/withheld.ts"), f = await import("./src/engine10/fix_in_run.ts"), cr = await import("./src/util/conflict_resume.ts"), ce = await import("./src/util/credential_env.ts"), s = await import("./src/engine10/session.ts"), ir = await import("./src/commands/issues_run.ts");
+const TEXT = "expect(multiply(2, 3)).toBe(6)", run = j(D, "repo/.loki/runs/e10-u"), file = j(D, "repo/loki_wall_x.test.ts"); fs.mkdirSync(run, { recursive: true });
+fs.mkdirSync(w.withheldPath(run, "wall"), { recursive: true }); fs.writeFileSync(j(w.withheldPath(run, "wall"), "loki_wall_x.test.ts"), TEXT);
+const wall = { files: [{ path: file, sha256: "s" }], readOnlyFiles: [{ path: file, content: TEXT }] }, o = { wall };
+const red = { name: "bun:loki_wall_x.test.ts", cmd: "bun test loki_wall_x.test.ts", result: "fail", first_error: TEXT, ids: [TEXT] }, own = { name: "bun:own.test.ts", result: "fail", first_error: "own failure", ids: ["own"] };
+const logged = [f.eventForLog("stage.completed", "wall", wall, o), f.eventForLog("test.result", "verify", red, o), f.eventForLog("stage.completed", "verify", { checks: [red, own], failures_grouped: [{ signature: "bun:loki_wall_x.test.ts", sample: TEXT }, { signature: "bun:own.test.ts", sample: "own failure" }] }, o),
+  f.eventForLog("wall.arbitrated", "wall", { path: file, content: TEXT, arbitration: { check: "x", old_assertion: TEXT, new_assertion: TEXT, sha256: "s" } }, o), f.eventForLog("stage.completed", "prove", { asks: [{ id: "1", text: "the ask", cmd_line: "curl /x", head: { exit: 1, tail: "returned 404" }, base: "base not run", reason: "exit 1: returned 404" }] }, o)];
+const text = JSON.stringify(logged); console.log("log", !text.includes("multiply(2, 3)") && !/404|curl/.test(text) && text.includes("own failure") && text.includes("the ask"));
+console.log("back", cr.wallFilesBack(run, logged[0]).readOnlyFiles[0]?.content === TEXT);
+const hold = "a check failed in Loki\u0027s own run: posts a vote | exit 1 | cmd: curl /votes"; console.log("words", w.proofWords(hold).includes("curl"), w.proofWords("lint fails: x"));
+const blk = ir.continueTaskBlock({ pr_url: "u", branch: "loki/x", head_sha: "a".repeat(40), base_sha: "a".repeat(40), holds: [hold], holds_from: "the pull request body", context: "| Ask | `curl /votes` | proved |\n- still open: the page" });
+console.log("body", blk.includes("curl"), blk.includes("still open: the page"));
+const deny = (env) => ce.credentialStorePaths({ HOME: process.env.HOME, ...env }), root = j(process.env.HOME, ".loki/blind"); console.log("deny", deny({}).includes(root), (fs.statSync(w.withheldAt(run)).mode & 0o77) === 0);
+const a = w.authorFolder("e10-u-wall"), b = w.authorFolder("e10-u-wall"), mine = deny(a.env); console.log("own", mine.some((p) => a.dir === p || a.dir.startsWith(p + "/")), mine.some((p) => b.dir === p || b.dir.startsWith(p + "/")), mine.includes(j(root, "runs")));
+const reopen = w.closeToSessions([j(D, "elsewhere")]), env = { [w.CLOSED_PATHS_ENV]: JSON.stringify(w.closedToSessions()) }; reopen(); console.log("closed", deny(env).includes(j(D, "elsewhere")), w.closedToSessions().length);
+fs.mkdirSync(j(D, "cwd/.loki/runs/e10-old"), { recursive: true }); fs.mkdirSync(j(D, "m")); const m = s.containerMasks(j(D, "cwd"), j(D, "m"), [j(D, "cwd/.loki/runs/e10-old"), j(D, "not-there")]); console.log("mask", m.length, m[0]?.dst.endsWith("e10-old"), m[0]?.ro, fs.readdirSync(m[0].src).length);
+const key = w.withheldKey("hub-token", "e10-u"), undo = w.sealWithheld(run, key), there = j(D, "there/.loki/runs/e10-u"); fs.cpSync(run, there, { recursive: true }); undo();
+const plain = fs.readFileSync(j(there, w.WITHHELD_SEALED)).includes("multiply"), keep = fs.readFileSync(j(there, w.WITHHELD_SEALED)), wrong = w.openWithheld(there, w.withheldKey("other", "e10-u")); fs.writeFileSync(j(there, w.WITHHELD_SEALED), keep);
+console.log("key", plain, wrong, w.openWithheld(there, key), fs.readFileSync(j(w.withheldFile(there, "wall"), "loki_wall_x.test.ts"), "utf8") === TEXT, w.withheldAt(there) !== w.withheldAt(run), fs.existsSync(j(run, w.WITHHELD_SEALED)));
+const cont = ir.prepareContinue(j(D, "repo"), run, { pr: { url: "u", branch: "loki/x", headSha: "a".repeat(40), baseRef: "main" }, holds: [hold], holdsFrom: "the pull request body", context: "| Ask | `curl /votes` | proved |" }, () => "a".repeat(40)), said = fs.readFileSync(j(run, "continue.json"), "utf8"); console.log("kept", cont.ok, said.includes("curl"));
+const cwd = j(D, "author"), cc = j(D, "cc"), sid = "11111111-2222-3333-4444-555555555555", tr = j(cc, "projects/p", sid + ".jsonl"); fs.mkdirSync(j(cwd, ".loki"), { recursive: true }); fs.mkdirSync(path.dirname(tr), { recursive: true }); fs.writeFileSync(tr, TEXT);
+const sr = await import("./src/runner/session_resume.ts"); sr.writeSessionId(cwd, "e10-u-wall", { sessionId: sid }); process.env.CLAUDE_CONFIG_DIR = cc; s.keepAway({ stage: "wall", iterationId: "e10-u-wall", cwd }, run, j(cwd, ".loki/iteration-e10-u-wall.log")); console.log("over", fs.existsSync(tr));
+' 2>&1)"
+[ "$WHU" = "log true
+back true
+words false lint fails: x
+body false true
+deny true true
+own false true true
+closed true 0
+mask 1 true true 0
+key false false true true true false
+kept true false
+over false" ] && ok "withheld unit: the event log, a hand-back and a continued pull request's text hold no independent test and no proof; sessions are refused the store, a test writer all of it but its own folder; a container sees an empty folder; a handed over run carries it encrypted" || bad "withheld unit gave: $WHU"
 has "what next unit: the author's fix turn is not told where the proof script is" "$NDU" "thin false"
 has "what next unit: a question added for the person leaves the hold of a follow-up that never said what is closed" "$NDU" "unsaid 2 null"
 has "what next unit: a proof that failed reaches the builder as the text of the line only" "$NDU" "lines true false false"
@@ -1681,7 +1723,7 @@ if (fs.existsSync(F + "/repo")) {
   r.fn20head = head ? [head.exit, head.proved, head.failed, head.checks!.filter((c) => c.real).length] : null;
   const own = head ? await m.proofWithoutChange(F + "/repo", F + "/run", base, head, [{ path: "src/cli.js", added: false }, { path: "src/stats.js", added: false }], [], undefined, env, { readersCount: false }) : null;
   r.fn20 = own ? [own.ok, own.steps.length, own.hidden_start ?? 0, (own.without_checks ?? []).map((w) => w.outcome).join(",")] : null;
-  r.fn20leak = fs.readFileSync(F + "/run/proof-rerun.json", "utf8").includes(" MORE ");
+  r.fn20leak = fs.readFileSync((await import(process.env.ROOT + "/loki-ts/src/util/withheld.ts")).withheldFile(F + "/run", "proof-rerun.json"), "utf8").includes(" MORE ");
 }
 console.log(JSON.stringify(r));
 FNTS

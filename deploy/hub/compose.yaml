@@ -54,6 +54,7 @@ services:
       LOKI_CONTROL_URL: http://hub:47821
       LOKI_CONTROL_TOKEN: ${LOKI_CONTROL_TOKEN:?set LOKI_CONTROL_TOKEN to a long random value (openssl rand -hex 32)}
       LOKI_RUNNER_NAME: ${LOKI_RUNNER_NAME:-runner}
+      LOKI_INSTALL_ID: ${LOKI_INSTALL_ID:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
@@ -66,10 +67,17 @@ services:
         condition: service_healthy
     init: true
     stop_grace_period: 1m
+    # Root only to start: the first process holds every setting above, so it must not belong to the user the build sessions run as. Loki becomes the user
+    # loki with no capability before it takes work (bin/loki _loki_runner_hand_over). KILL lets the first process pass a stop on to it.
+    user: "0:0"
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - KILL
     restart: unless-stopped
 
 volumes:

@@ -211,6 +211,20 @@
       "when": 1797900196016,
       "tag": "0029_figures_and_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1797903000000,
+      "tag": "0030_safe_at_scale",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1797906600000,
+      "tag": "0031_runtime",
+      "breakpoints": true
     }
   ]
 }
