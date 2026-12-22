@@ -62,7 +62,7 @@ export function hiddenRun(r: { issueRef: string | null; prUrl: string | null; ta
 
 // ---- GET /v1/work ----
 /** The label pills over a list: a piece of work by the label of its newest attempt. */
-const LABELS: Record<string, (label: string) => boolean> = {
+export const LABELS: Record<string, (label: string) => boolean> = {
   review: (l) => l === "TESTED", verified: (l) => l === "VERIFIED",
   work: (l) => /^(NOT PROVEN|SPEC CONFLICT|UNVERIFIED|FAILED|TAMPERED)/.test(l) || l.includes("NOT CHECKED") || l.includes("UNATTESTED"),
 };
@@ -339,7 +339,7 @@ export function mount(ctx: RouteCtx): void {
     if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);
     if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200) return c.json({ error: "repo and q are at most 200 characters" }, 400);
     if (q.limit !== undefined && !/^[1-9][0-9]{0,3}$/.test(q.limit)) return c.json({ error: `limit must be a whole number from 1 to ${WORK_PAGE_MAX}` }, 400);
-    const asked = askedView(c);
+    const asked = askedView(c, db);
     if (asked instanceof Response) return asked;
     const view = asked.view, checking = !q.cursor && readPrs(c);
     return c.json({ checking, ...listWork(db, { goals: goalsFor(c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", view, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, view) }), caps: capsOf(c, null) });
@@ -375,7 +375,7 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/work/:id", (c) => {
     const id = c.req.param("id");
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
-    const asked = askedView(c);
+    const asked = askedView(c, db);
     if (asked instanceof Response) return asked;
     const w = listWork(db, { include_hidden: true, view: asked.view, change: id }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);

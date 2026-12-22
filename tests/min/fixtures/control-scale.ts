@@ -7,6 +7,8 @@
 //              and an organisation's receiver moves its own repositories only.
 //   company    #1028: two organisations under one company. A person of the company reads the runs of both and no fact, member or setting of the other; a member
 //              held to a team or a repository sees that and nothing else, in every list, in one run, in the queue and in what is known.
+//   figures    #1029: the company's figures are the scorecard's and the work list's own counts over more rows, each figure's address lists exactly what it
+//              counts, and nobody sends a card for, or reads the figures of, an organisation that is not theirs.
 // Usage: bun control-scale.ts <repo root> <scratch dir>   Prints PASS or FAIL lines.
 //
 // Planted defects, not yet planted (the suites are run after the release):
@@ -18,6 +20,8 @@
 //   P4 pushes.ts settle() without commit_sha -> P5; P5 routes/knowledge.ts push: the owner's organisation for every caller -> P6.
 //   C1 auth.ts runInOrg without who.company -> C2; C2 auth.ts runInOrg allows the company to write -> C3; C3 company.ts within() without repos -> C5; C4
 //   auth.ts scopeRefusal without HELD_ROUTES -> C6; C5 access.ts outside() returns false -> C7; C6 company.ts heldTo keeps a repository that left -> C8.
+//   F1 routes/company.ts workFigures: labels counted over runs and not work -> F2; F2 rows route ignores category -> F2; F3 PUT /v1/scorecards without the
+//   organisation check -> F3; F4 scorecard.ts PICKS.stayed counts null -> F1.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -300,6 +304,49 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
   const not = await call(a, "GET", "/v1/company", tokens.cat!);
   const viewer = [(await call(a, "PUT", "/v1/company/members/cat", tokens.ann!, { role: "viewer" })).status, (await call(a, "PUT", "/v1/company/members/bob", tokens.cat!, { role: "admin" })).body.code, (await call(a, "GET", "/v1/company", tokens.cat!)).body.company.members];
   say("C9 a company admin says who reads it; a viewer does not, and does not see who does", mine.body.role === "admin" && mine.body.company.organisations.length === 2 && not.status === 404 && viewer[0] === 200 && viewer[1] === "company_admin_only" && viewer[2] === undefined, [mine.body, not.status, viewer]);
+  a.close();
+}
+
+// ---- the company's figures (#1029) ----
+{
+  const { cardOf } = await import(`${ts}/metrics/scorecard.ts`);
+  const { a, tokens } = hub();
+  for (const args of [["company", "create", "paint"], ["company", "org", "paint", "--add", "red,blue"], ["company", "member", "paint", "ann", "--role", "viewer"]]) tn.runTenancyCommand(a.db, args, { out: () => {}, err: () => {} });
+  await shipRun(a, "e10-f1", "red/api", { usd: 2, issue: 1 });
+  await shipRun(a, "e10-f2", "red/api", { usd: 3, issue: 2, verdict: "FAILED" });
+  await shipRun(a, "e10-f3", "blue/api", { usd: 5, issue: 3, verdict: "FAILED" });
+  await shipRun(a, "e10-f4", "blue/api", { issue: 4, open: true });
+  const card = (n: number, label: string, o: { state?: string; reverted?: unknown; edit?: string; category?: string; usd?: number | null; merged?: string } = {}) => ({
+    run_id: `e10-c${n}`, pr_url: `https://github.com/x/y/pull/${n}`, label, category: o.category ?? "docs", stayed: o.state === "closed" || o.reverted ? false : o.merged ? null : true, usd: o.usd === undefined ? 1 : o.usd, asks: n % 2, answer_minutes: [],
+    outcome: { v: 1, run_id: `e10-c${n}`, pr_url: `https://github.com/x/y/pull/${n}`, read_at: "2026-12-01T00:00:00Z", verdict: label, state: o.state ?? "merged", merged_at: o.state === "closed" ? null : o.merged ?? "2026-10-01T00:00:00Z", delivered_head: null, final_head: null, edit: { kind: o.edit ?? "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: o.reverted ?? false, checks: null },
+  });
+  const people = [{ sha: "a", at: "2026-10-02T00:00:00Z", category: "docs", reverted: true }, { sha: "b", at: "2026-10-03T00:00:00Z", category: "code", reverted: false }];
+  const redRows = [card(1, "VERIFIED"), card(2, "VERIFIED", { reverted: { sha: "f" }, category: "code" }), card(3, "NOT_PROVEN"), card(4, "TESTED", { state: "closed", usd: null })];
+  const blueRows = [card(5, "VERIFIED", { edit: "edited" }), card(6, "NOT_PROVEN", { merged: "2026-11-30T00:00:00Z" })];
+  const parts = (repo: string, rows: unknown[]) => ({ repo, rows, people, unread: 1, open: 2, merge_without_review: [] });
+  const sent = [await call(a, "PUT", "/v1/scorecards", tokens.ann!, parts("red/api", redRows)), await call(a, "PUT", "/v1/scorecards", tokens.cat!, parts("blue/api", blueRows))];
+  const strange = [await call(a, "PUT", "/v1/scorecards", tokens.cat!, parts("red/api", [])), await call(a, "PUT", "/v1/scorecards", tokens.cat!, parts("blue/api", [{ run_id: 1 }]))];
+  const f = await call(a, "GET", "/v1/company/analytics", tokens.ann!);
+  const want = cardOf({ repo: "paint", rows: [...blueRows, ...redRows], people: [...people, ...people], unread: 2, open: 4, merge_without_review: [] }) as any;
+  const all = f.body.total?.scorecard?.lines?.[0];
+  say("F1 the company's card is the scorecard over the rows of both organisations", sent.every((r) => r.status === 200) && all.closed.value === 6 && all.stayed.n.value === want.lines[0].stayed.n && all.stayed.of.value === want.lines[0].stayed.of && all.wrong_holds.n.value === want.lines[0].wrong_holds.n && all.unpriced.value === 1 && all.labels.VERIFIED.reverted.value === 1 && f.body.organisations.map((o: any) => o.scorecard.lines[0].closed.value).join() === "2,4", [sent, f.body.total?.scorecard, want.lines[0]]);
+  // every figure in the answer, asked for its rows
+  const found: { value: number; rows: string; at: string }[] = [];
+  const walk = (x: any, at: string): void => { if (x && typeof x === "object") { if (typeof x.rows === "string" && "value" in x) found.push({ ...x, at }); else for (const [k, v] of Object.entries(x)) walk(v, `${at}.${k}`); } };
+  walk(f.body, "");
+  const wrong: unknown[] = [];
+  const summed = /cost_per|asks_per|minutes|spend_usd|work\.unpriced/;
+  for (const x of found) {
+    const r = await call(a, "GET", x.rows, tokens.ann!);
+    if (r.status !== 200 || (!summed.test(x.at) && r.body.total !== x.value)) wrong.push([x, r.status, r.body.total]);
+    if (x.at.endsWith("spend_usd") && r.body.results.spend_usd !== x.value) wrong.push([x, r.body.results]);
+  }
+  say("F2 every figure links to rows, and they are as many as it says", found.length > 100 && wrong.length === 0, [found.length, wrong.slice(0, 5)]);
+  const outside = [await call(a, "GET", "/v1/company/analytics", tokens.bob!), await call(a, "GET", "/v1/company/analytics?org=blue", tokens.bob!), await call(a, "GET", "/v1/company/analytics/rows?org=red", tokens.cat!), await call(a, "GET", "/v1/work?company=paint", tokens.cat!)];
+  const own = await call(a, "GET", "/v1/company/analytics?org=red", tokens.bob!);
+  say("F3 nobody sends or reads figures of an organisation that is not theirs, and a card that is not one is refused", strange[0]!.status === 403 && strange[1]!.status === 400 && outside.every((r) => r.status === 404) && own.status === 200 && !JSON.stringify(own.body).includes("blue"), [strange.map((r) => r.body), outside.map((r) => r.status), own.status]);
+  const w = f.body.total.work;
+  say("F4 the cost is what the work cost, and work with no price is said", w.spend_usd.value === 10 && w.unpriced.value === 1 && w.running.value === 1 && w.pieces.value === 4, w);
   a.close();
 }
 process.exit(0);

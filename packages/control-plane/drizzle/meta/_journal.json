@@ -204,6 +204,13 @@
       "when": 1797898293219,
       "tag": "0028_company_scale",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1797899590146,
+      "tag": "0029_scorecards",
+      "breakpoints": true
     }
   ]
 }

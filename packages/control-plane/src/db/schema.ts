@@ -587,6 +587,15 @@ export const runnerRuns = sqliteTable("runner_runs", {
   linkedAt: text("linked_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.sourceId, t.runId] }), index("runner_runs_runner").on(t.orgId, t.runnerId), index("runner_runs_run").on(t.sourceId, t.runId)]);
 
+// The scorecard rows of one repository, as `loki report scorecard --send` sent them last (#1029, routes/company.ts). body: loki-ts metrics/scorecard.ts CardParts.
+export const scorecards = sqliteTable("scorecards", {
+  orgId: text("org_id").notNull(),
+  repo: text("repo").notNull(),
+  body: text("body").notNull(),
+  sentAt: text("sent_at").notNull(),
+  sentBy: text("sent_by").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.repo] })]);
+
 // ---- Two people steering one run (#1030, routes/steer.ts and server/answers.ts) ----
 // Every answer a person gave to a run's question. state: given (the run was sent this one, or it waits beside another) | chosen | set_aside. Two given
 // answers that differ hold the run until a person chooses one.

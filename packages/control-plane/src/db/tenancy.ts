@@ -13,7 +13,7 @@ import { listCaps, setCap } from "./caps.ts";
 import { companyPlace, createCompany, heldTo, holdTo, listCompanies, placeOrg, setCompanyMember, type CompanyPlace, type View } from "./company.ts";
 import { listEndpoints, setCheckerCount, setEndpoint } from "./endpoints.ts";
 import { getRetention, RETENTION_KINDS, setRetention } from "./prune.ts";
-import { actions, apiTokens, askThreads, audit, campaigns, changes, identities, memberships, orgs, projectRepos, projects, queueItems, runs, teamMembers, teamRepos, teams, users } from "./schema.ts";
+import { actions, apiTokens, askThreads, audit, campaigns, changes, identities, memberships, orgs, projectRepos, projects, queueItems, runs, scorecards, teamMembers, teamRepos, teams, users } from "./schema.ts";
 
 /** Tenancy is on unless LOKI_TENANCY turns it off (server and CLI). Off: only the owner token is answered and `loki control tenancy` refuses to write. */
 // Exactly the values autonomy/loki _loki_tenancy_on reads as off, so the two never disagree.
@@ -165,6 +165,7 @@ export function restampTenants(db: Db): void {
   db.update(runs).set({ orgId: of(sql`runs.origin_repo`) }).run();
   db.update(changes).set({ orgId: of(sql`changes.repo`) }).run();
   db.update(queueItems).set({ orgId: of(sql`queue_items.repo`) }).run();
+  if (owner !== null) db.update(scorecards).set({ orgId: sql`${of(sql`scorecards.repo`)}` }).run(); // #1029: a repository's figures go with it
 }
 /** The tenant named in a scoped actor's label (user:<id>@<org>, service:<name>@<org>), or null. */
 const labelOrg = (label: string): string | null => /^(?:user|service):.+@([a-z0-9][a-z0-9-]{0,39})$/.exec(label)?.[1] ?? null;

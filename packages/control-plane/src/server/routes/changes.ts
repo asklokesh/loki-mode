@@ -76,13 +76,13 @@ export function changeDetail(db: Db, asked: string, view?: View) {
 
 export function mount(ctx: RouteCtx): void {
   ctx.app.get("/v1/changes", (c) => {
-    const q = c.req.query(), asked = askedView(c);
+    const q = c.req.query(), asked = askedView(c, ctx.db);
     if (asked instanceof Response) return asked;
     const rf = runFilterQuery({ runner: q.runner, actor: q.actor, model: q.model });
     return c.json(listChanges(ctx.db, { view: asked.view, repo: q.repo, status: q.status, since: q.since, until: q.until, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, ...(rf.runner ? { runner: rf.runner } : {}), ...(rf.actor ? { actor: rf.actor } : {}), ...(rf.model ? { model: rf.model } : {}) }));
   });
   ctx.app.get("/v1/changes/:id", (c) => {
-    const asked = askedView(c);
+    const asked = askedView(c, ctx.db);
     if (asked instanceof Response) return asked;
     const d = changeDetail(ctx.db, c.req.param("id"), asked.view);
     return d ? c.json(d) : c.json({ error: "change not found", code: "change_not_found" }, 404);

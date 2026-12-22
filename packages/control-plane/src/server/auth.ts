@@ -7,7 +7,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
-import { covers, type View } from "../db/company.ts";
+import { companyOrgs, covers, type View } from "../db/company.ts";
 import { apiTokens, runs } from "../db/schema.ts";
 import { ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
@@ -92,6 +92,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // #1028, #1029: the company of the token's organisation. The handler asks for a role in it (routes/company.ts)
   ["GET", "/v1/company", "org:read"],
   ["PUT", "/v1/company/members/:user", "org:read"],
+  ["GET", "/v1/company/analytics", "org:read"],
+  ["GET", "/v1/company/analytics/rows", "org:read"],
+  ["PUT", "/v1/scorecards", "runs:write"], // the caller's own organisation's repositories only (routes/company.ts)
   ["DELETE", "/v1/company/members/:user", "org:read"],
   ["PUT", "/v1/org/members/:user/scope", "org:admin"],
   ...(["GET", "POST", "PUT", "PATCH", "DELETE"] as const).map((m) => [m, "/scim/v2/*", "org:provision"] as const), // routes/scim.ts
@@ -276,9 +279,14 @@ export function viewOf(a: Actor | null, asked?: string): View | undefined | null
   if (!asked || asked === a.orgId) return { orgs: a.orgId ? [a.orgId] : [], repos: a.repos };
   return a.company?.orgs.includes(asked) ? { orgs: [asked], repos: null } : null;
 }
-/** The view a request asks for (?org=), or the answer to one that may not. */
-export function askedView(c: Context): { view: View | undefined } | Response {
-  const view = viewOf(currentActor(), c.req.query("org") || undefined);
+/** The view a request asks for (?org=, or ?company= for all of its organisations), or the answer to one that may not. */
+export function askedView(c: Context, db: Db): { view: View | undefined } | Response {
+  const a = currentActor(), company = c.req.query("company");
+  if (company) {
+    const orgs = a && a.kind !== "owner" ? (a.company?.id === company ? a.company.orgs : []) : companyOrgs(db, company);
+    return orgs.length > 0 ? { view: { orgs, repos: null } } : c.json({ error: "no such company", code: "no_company" }, 404);
+  }
+  const view = viewOf(a, c.req.query("org") || undefined);
   return view === null ? c.json({ error: "no such organisation in your company", code: "org_not_found" }, 404) : { view };
 }
 /** True when the run exists and the caller may read it: of their organisation (#991: runs.org_id) and of the repositories they are held to, or of an

@@ -108,7 +108,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
 
   app.get("/v1/runs", (c) => {
-    const q = c.req.query(), asked = askedView(c); // tenancy: a scoped token sees only its organisation's repositories, or those it is held to
+    const q = c.req.query(), asked = askedView(c, db); // tenancy: a scoped token sees only its organisation's repositories, or those it is held to
     if (asked instanceof Response) return asked;
     return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, view: asked.view,
       ...runFilterQuery(q) })); // RELEASE C: runner, actor, model
