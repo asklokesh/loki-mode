@@ -62,6 +62,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [split, setSplit] = useState(false);
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts
   const [sign, setSign] = useState(""); // for a wide change: the text a repository that needs it contains; empty, Loki works it out
+  const [exKind, setExKind] = useState<"commit" | "issue" | "file">("commit"), [exRef, setExRef] = useState(""); // an example of the change done by hand (optional)
   const [wide, setWide] = useState(false); // the third choice: one change, in every repository it applies to (POST /v1/wide)
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -101,8 +102,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     setBusy(true); setErr(null);
     try {
       if (wide) { // nothing is built here: Loki reads the repositories it knows and the page of the change waits for the person
-        const w = await createWide({ text: text.trim(), ...(sign.trim() ? { signs: [{ id: "s1", kind: "text" as const, query: sign.trim(), why: "given by the person who asked" }] } : {}) });
-        setText(""); setWide(false); setSign(""); onStarted(); onFollow?.(); location.hash = href.wide(w.id);
+        const w = await createWide({ text: text.trim(), ...(sign.trim() ? { signs: [{ id: "s1", kind: "text" as const, query: sign.trim(), why: "given by the person who asked" }] } : {}), ...(exRef.trim() ? { example: { kind: exKind, ref: exRef.trim() } } : {}) });
+        setText(""); setWide(false); setSign(""); setExRef(""); onStarted(); onFollow?.(); location.hash = href.wide(w.id);
         return;
       }
       const r = await sendJson<StartAck>("POST", "/v1/start", body());
@@ -164,6 +165,18 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         <span id="sb-wide" className="hint" style={{ gridColumn: 2, color: "var(--fg2)" }}>Loki reads the repositories connected to this machine, shows which ones need this change and the lines that say so, and waits for you before anything is built.</span>
       </label>
       {wide ? <label className="f" style={{ marginTop: 0 }}>Text to look for (optional: empty, Loki works it out from what you wrote)<input className="inp" value={sign} onChange={(e) => setSign(e.target.value)} placeholder="For example: oldlog.write(" autoComplete="off" style={{ marginTop: 4 }} /></label> : null}
+      {wide ? (
+        <div className="fields" style={{ marginTop: 0 }}>
+          <label>An example (optional): a commit where it was already done by hand, an issue, or a file
+            <select aria-label="What the example is" value={exKind} onChange={(e) => setExKind(e.target.value as "commit" | "issue" | "file")} style={{ marginTop: 4 }}>
+              <option value="commit">A commit</option><option value="issue">An issue</option><option value="file">A file</option>
+            </select>
+          </label>
+          <label>{exKind === "commit" ? "Repository and commit" : exKind === "issue" ? "Repository and issue number" : "Repository and file path"}
+            <input className="inp" value={exRef} onChange={(e) => setExRef(e.target.value)} placeholder={exKind === "commit" ? "payments@3f2a9c1" : exKind === "issue" ? "payments#42" : "payments:src/log.ts"} autoComplete="off" style={{ marginTop: 4 }} />
+          </label>
+        </div>
+      ) : null}
       {goalIssue ? <p className="msg bad" role="alert" style={{ marginTop: 0 }}>{wide ? "A change in every repository is written in words, not as an issue link. Say above what should change." : "A long goal is written in words, not as an issue link. Say above what should be true when it is done."}</p> : null}
       <details onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) onMore?.(); }}>
         <summary>More options</summary>
