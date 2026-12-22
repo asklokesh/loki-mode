@@ -14,6 +14,7 @@ import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } f
 import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
+import { cleanHost, ghHost, loginCommand } from "../util/code_host.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
 import { withholdGithubTokens } from "../runner/github_token.ts"; import { outcomesOn, refreshOutcomes } from "../util/receipt_record.ts"; import { ALIVE_BEAT_MS, claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
 import { writeStandardsStartLines } from "../util/knowledge.ts";
@@ -592,7 +593,7 @@ export async function goOnHere(named: string | undefined, o: { noPr: boolean; js
   if (!runId || !started) return resume(); // says why there is nothing to go on with
   if (o.answer && !noPr) { const olg = await import("../util/one_line_goal.ts"), pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>))), note = olg.publishNote(pp.reason); noPr = pp.noPr; if (note) process.stderr.write(`${note}\n`); } // as a start reads it: an answer takes no flag of its own
   const issue = typeof started["issue_ref"] === "string" && started["issue_ref"] ? started["issue_ref"] : null, max = Number(started["max_cost_usd"]);
-  const cap = resolveCap(max > 0 ? String(max) : null, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } const bs = await budgetStart(repoDir, runId, cap); if (bs !== null) return bs;
+  const cap = resolveCap(max > 0 ? String(max) : null, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } const bs = await budgetStart(repoDir, runId, cap, process.env, { provider: String(started["provider"] ?? "claude") }); if (bs !== null) return bs;
   if (issue && !noPr) { const step = await ir.followed(repoDir, issue, runId); if (step) { process.stdout.write(`loki: ${step}\n`); return 0; } } // what became of its pull request is read before anything goes on
   const rec = ir.recordSession({ repoDir, runId, runDir, task: issue ?? "", isIssue: issue !== null, parentEnds, claim: !noPr });
   if (rec && "refused" in rec) { process.stdout.write(`loki: ${rec.refused}\n`); noteRefusal("other"); return 2; }
@@ -690,6 +691,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     else if (a.startsWith("--spec=")) specFile = a.slice(7);
     else if (a === "--prd") { const v = args[i + 1]; if (v === undefined || v === "") { process.stderr.write("loki: --prd needs a file\n"); noteRefusal("prd_missing"); return 2; } prdFile = v; i++; } // BIG-SPEC: a spec of any size arrives as its file, never as one argv string
     else if (a.startsWith("--prd=")) prdFile = a.slice(6);
+    else if (a === "--host" || a.startsWith("--host=")) { const v = a.includes("=") ? a.slice(7) : args[++i], h = v === undefined ? null : cleanHost(v); if (h === null) { process.stderr.write("loki: --host needs the host name of your GitHub server, such as ghe.example.com, with an optional port: no scheme, user or path\n"); noteRefusal("unsupported_flag"); return 2; } process.env.GH_HOST = h; } // #996: the server owner/repo#N means; gh, git and every worker read the one variable
     else if (a === "--resume") resume = true;
     else if (a === WORDS_FLAG) briefWords = true; // #765: the router marked the task as the words of a --brief, never an issue reference
     else if (a === "--allow-unpinned-agent") process.env.LOKI_ALLOW_UNPINNED_AGENT = "1"; // #945: run on an agent other than the one its adapter was tested with; the statement says so
@@ -714,7 +716,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       process.env[ROLE_FLAG_ENV.get(name)!] = v;
     }
     else if (a === "--" && !eoo) eoo = true; // TEN-STABILITY-37: `--` ends options, the rest is task text
-    else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`loki: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--program [--hub]] [--base-current] [--allow-unpinned-agent] [--isolation none|worktree|checkout[,container|,host]] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
+    else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`loki: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--host HOST] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--program [--hub]] [--base-current] [--allow-unpinned-agent] [--isolation none|worktree|checkout[,container|,host]] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
     else words.push(a);
   }
   let task = words.join(" ").trim();
@@ -742,6 +744,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if ((many.limit !== undefined || (many.parallel !== undefined && !program)) && (spec !== null || sealPatch !== null || process.env.LOKI_UNIT_ID || briefWords || (await import("../commands/issues_run.ts")).manyIssueRefs(task, label) === null)) { // MANY: refused before any clone or run state; a malformed many-issue start is refused below with its own reason
     process.stderr.write("loki: --limit and --parallel run several issues at once: loki start owner/repo --label L [--limit N] [--parallel K] (or two or more owner/repo#N refs)\n"); noteRefusal("unsupported_flag"); return 2;
   }
+  { const no = (await import("../util/one_line_goal.ts")).hostRefusal(readOriginUrl(process.cwd())); if (no !== null) { process.stderr.write(`loki: ${no}\n`); noteRefusal("unsupported_flag"); return 2; } } // #996: before any clone, issue read or spend
   if (spec === null && sealPatch === null && !process.env.LOKI_UNIT_ID && !briefWords) { // ANYWHERE: a GitHub issue started outside a checkout of its repository runs in Loki's own clone (util/one_line_goal.ts startPlace)
     const g = await import("../util/one_line_goal.ts"), slug = g.startSlug(task, label), root = join(homedir(), ".loki", "checkouts");
     const inOwn = ((): boolean => { try { return realpathSync(process.cwd()).startsWith(realpathSync(root) + sep); } catch { return false; } })(); // already inside one of Loki's clones: never clone again (a renamed repository would otherwise loop)
@@ -754,7 +757,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       if (g.startPlace(slug, remotes) === "clone") {
         // Builder 2: the repository's record and its Loki-owned bare base mirror.git (fetched under mirror.lock); the run works in a worktree of it
         const ir = await import("../commands/issues_run.ts"), mb = ir.mirrorBase(slug);
-        if (!mb.ok) { process.stderr.write(`loki: this folder is not a checkout of ${slug} and Loki could not prepare its own copy: ${mb.error}. Fix: gh auth login, or cd into a checkout of ${slug}\n`); noteRefusal("other"); return 2; }
+        if (!mb.ok) { process.stderr.write(`loki: this folder is not a checkout of ${slug} and Loki could not prepare its own copy: ${mb.error}. Fix: ${loginCommand(ghHost())}, or cd into a checkout of ${slug}\n`); noteRefusal("other"); return 2; }
         const refs = ir.manyIssueRefs(task, label);
         if (typeof refs === "string") { process.stderr.write(`loki: ${refs}\n`); noteRefusal("unsupported_flag"); return 2; }
         const iso = await settleIsolation(isoFlag, provider, null); if (typeof iso === "number") return iso;
@@ -801,7 +804,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     if (refs) { const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } return ir.startMany({ repoDir, slug: refs.slug, numbers: refs.numbers, label: refs.label, noPr, capUsd: cap.usd, provider: providerNamed ? provider : null, ...many }); }
   }
   const olg = await import("../util/one_line_goal.ts"); // R01: infer provider and publish mode instead of refusing; the one-line note says what was assumed
-  if (spec === null && !briefWords) { const g = olg.goalRef(task, readOriginUrl(repoDir), (s) => ISSUE_RE.test(s) || parseTrackerRef(s) !== null); if (g) { task = g.ref; process.stderr.write(`${g.note}\n`); } else if (/^#\d+$/.test(task.trim()) && process.env.LOKI_GOAL_REF !== "0") { process.stderr.write(`loki: ${task.trim()} names an issue of this checkout's GitHub repository, and this folder has no github.com origin; give the issue as owner/repo#N or its URL\n`); noteRefusal("other"); return 2; } } // FR01: a pasted issue URL, "#N" or "fix #N" reaches the issue path; a bare "#N" with no GitHub origin is refused, never run as the text "#N"
+  if (spec === null && !briefWords) { const g = olg.goalRef(task, readOriginUrl(repoDir), (s) => ISSUE_RE.test(s) || parseTrackerRef(s) !== null); if (g) { task = g.ref; process.stderr.write(`${g.note}\n`); } else if (/^#\d+$/.test(task.trim()) && process.env.LOKI_GOAL_REF !== "0") { process.stderr.write(`loki: ${task.trim()} names an issue of this checkout's GitHub repository, and this folder has no origin on ${ghHost() ?? "github.com"}; give the issue as owner/repo#N or its URL\n`); noteRefusal("other"); return 2; } } // FR01: a pasted issue URL, "#N" or "fix #N" reaches the issue path; a bare "#N" with no GitHub origin is refused, never run as the text "#N"
   const inferred = olg.inferProvider(process.env, providerNamed); if (inferred) { provider = inferred.provider; process.env.LOKI_PROVIDER = provider; process.stderr.write(`${inferred.note}\n`); }
   const isoTier = await readyTier(provider); // ISOLATION TIER (#827, fleet lane 3): after the provider is final; printed with the start lines, on run.started and in the --json result
   if (isoTier.tier.startsWith("container") && !containerAsked(process.env)) setBoundary("none", true, null); // an agent that runs only in a container, chosen after the isolation was settled: its checks go there too

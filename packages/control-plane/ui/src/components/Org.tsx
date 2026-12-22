@@ -1,28 +1,34 @@
 // The pages of an organisation's admin (#1003): the frame, the tabs, who may open them, and the loading of the open tab only. The pages are in Admin.tsx.
 // Shown only when the server reports tenancy on (GET /v1/whoami) and only to the Hub's owner or an admin; the server refuses everybody else as well. Each
-// tab loads and fails alone. The owner may open any organisation, an admin their own.
+// tab loads and fails alone. The owner may open any organisation, an admin their own. The Company tab is for people with a role in the company as well.
 import { useCallback, useEffect, useState } from "react";
 import {
-  addTenant, addTenantRepo, downloadAudit, getAuditRecords, getEndpoints, getMembers, getRetention, getTenants, getTokens, HttpError, removeMember, setEndpoints, setRetention, setRole,
+  addTenant, addTenantRepo, downloadAudit, getAuditRecords, getEndpoints, getMembers, getRetention, getTenants, getTokens, HttpError, removeMember, setEndpoint, setRetention, setRole,
   type AllowedEndpoint, type AuditFilter, type AuditPage, type Member, type Retention, type Tenant, type TokenRow, type WhoAmI,
 } from "../api";
-import { accessText, ago, day, mayAdminister, ORG_CLI, ORG_TABS, pageOf, tokenState, type OrgTab } from "../lib/model";
+import { accessText, ago, day, mayAdminister, mayReadCompany, ORG_CLI, orgTabsOf, pageOf, tokenState, type OrgTab } from "../lib/model";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { Audit, Endpoints, PAGE_ROWS, Pager, People, RetentionForm, Tenants } from "./Admin";
-import { filterValues } from "./FilterBar";
+import { Company } from "./Company";
+import { FilterBar, filterValues, sinceOptions } from "./FilterBar";
 import { EmptyState, Loading } from "./Shell";
 
 type Err = { status: number; code?: string; message?: string };
 const errOf = (e: unknown): Err => (e instanceof HttpError ? { status: e.status, code: e.code, message: e.message } : { status: 0, message: (e as Error)?.message });
 const ADMINS = "admins of the organisation and the owner of this Hub";
-const WHAT: Record<OrgTab, string> = { members: "the member list", endpoints: "the allowed endpoints", retention: "how long records are kept", tenants: "the organisations", tokens: "the API tokens", audit: "the audit list" };
+const WHAT: Record<Exclude<OrgTab, "company">, string> = { members: "the member list", endpoints: "the allowed endpoints", retention: "how long records are kept", tenants: "the organisations", tokens: "the API tokens", audit: "the audit list" };
 const STATE_TONE = { active: "ok", expired: "warn", revoked: "idle" } as const;
 
 export interface OrgData { members?: Member[]; tokens?: TokenRow[]; endpoints?: AllowedEndpoint[]; retention?: Retention; tenants?: Tenant[]; audit?: AuditPage; err?: Err | null }
 export interface OrgActs {
-  onRole: (user: string, role: string) => Promise<void>; onAdd: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onEndpoints: (hosts: string[]) => Promise<void>; onRetention: (r: Partial<Retention>) => Promise<void>;
+  onRole: (user: string, role: string) => Promise<void>; onAdd: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onEndpoint: (host: string, allowed: boolean) => Promise<void>; onRetention: (r: Partial<Retention>) => Promise<void>;
   onTenant: (id: string, name: string) => Promise<void>; onRepo: (id: string, repo: string) => Promise<void>; onFilter: (f: Record<string, string>) => void; onOlder: () => void; onExport: (format: "csv" | "jsonl") => Promise<void>;
 }
+const OrgTabs = ({ tab, who, at = href.org }: { tab: OrgTab; who: WhoAmI | null; at?: (k: OrgTab) => string }) => (
+  <nav className="tabs" aria-label="Organisation">
+    {orgTabsOf(who).map(([k, label], i) => <a key={k} href={at(k)} aria-current={tab === k ? "page" : undefined} title={`Press ${i + 1}`}>{label}</a>)}
+  </nav>
+);
 
 /** Who is signed in, in one sentence. */
 export const whoText = (w: WhoAmI | null): string =>
@@ -51,7 +57,7 @@ function Tokens({ tokens, q, setQ, page, setPage }: { tokens: readonly TokenRow[
 }
 
 export interface OrgViewProps {
-  tab: OrgTab; who: WhoAmI | null; data: OrgData; loading: boolean; page: number; setPage: (n: number) => void; q: string; setQ: (s: string) => void; acts: OrgActs; filter?: AuditFilter;
+  tab: Exclude<OrgTab, "company">; who: WhoAmI | null; data: OrgData; loading: boolean; page: number; setPage: (n: number) => void; q: string; setQ: (s: string) => void; acts: OrgActs; filter?: AuditFilter;
   /** the organisation on screen and every one the owner may choose from; none for an admin, who has one */ org?: string; orgs?: readonly Tenant[]; onOrg?: (id: string) => void;
 }
 /** The pages, pure in their props: the tab bar, then the open tab or the sentence saying what this sign-in may not see. */
@@ -63,9 +69,7 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, acts,
     <section className="page">
       <div className="dwrap">
         <p className="lede">{whoText(who)}</p>
-        <nav className="tabs" aria-label="Organisation">
-          {ORG_TABS.map(([k, label], i) => <a key={k} href={at(k)} aria-current={tab === k ? "page" : undefined} title={`Press ${i + 1}`}>{label}</a>)}
-        </nav>
+        <OrgTabs tab={tab} who={who} at={at} />
         {owner && orgs.length > 1 && tab !== "tenants" && onOrg ? (
           <div className="filter"><label>Organisation <select value={org ?? orgs.find((o) => o.owner)?.id ?? ""} onChange={(e) => onOrg(e.target.value)} aria-label="Organisation">{orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label></div>
         ) : null}
@@ -74,7 +78,7 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, acts,
           {!data.err && loading && !data.audit ? <Loading what={`Reading ${WHAT[tab]}`} /> : null}
           {ready && tab === "members" && data.members ? <People members={data.members} q={q} setQ={setQ} page={page} setPage={setPage} onRole={acts.onRole} onRemove={acts.onRemove} onAdd={acts.onAdd} /> : null}
           {ready && tab === "tokens" && data.tokens ? <Tokens tokens={data.tokens} q={q} setQ={setQ} page={page} setPage={setPage} /> : null}
-          {ready && tab === "endpoints" && data.endpoints ? <Endpoints endpoints={data.endpoints} onSet={acts.onEndpoints} /> : null}
+          {ready && tab === "endpoints" && data.endpoints ? <Endpoints endpoints={data.endpoints} onSet={acts.onEndpoint} /> : null}
           {ready && tab === "retention" && data.retention ? <RetentionForm retention={data.retention} onSet={acts.onRetention} /> : null}
           {ready && tab === "tenants" && data.tenants ? <Tenants tenants={data.tenants} onAdd={owner ? acts.onTenant : null} onRepo={owner ? acts.onRepo : null} /> : null}
           {!data.err && tab === "audit" && data.audit ? <Audit page={data.audit} loading={loading} filter={filter} onFilter={acts.onFilter} onMore={acts.onOlder} onExport={acts.onExport} /> : null}
@@ -86,6 +90,19 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, acts,
 
 const AUDIT_KEYS = ["person", "action", "since"].map((key) => ({ key, label: key, options: [] }));
 export function Org({ tab, who }: { tab: OrgTab; who: WhoAmI | null }) {
+  const { query } = useRoute();
+  if (tab !== "company") return <OrgPage tab={tab} who={who} />;
+  if (!mayReadCompany(who)) return <NotAdmin who={who} />;
+  return (
+    <section className="page"><div className="dwrap">
+      <p className="lede">{whoText(who)} Read only.</p>
+      <OrgTabs tab={tab} who={who} />
+      <FilterBar specs={[{ key: "since", label: "Since", options: sinceOptions(Date.now()) }]} values={{ since: query?.["since"] ?? "" }} onChange={(v) => setQuery({ company: query?.["company"], ...v })} />
+      <div className="card"><Company query={query ?? {}} /></div>
+    </div></section>
+  );
+}
+function OrgPage({ tab, who }: { tab: Exclude<OrgTab, "company">; who: WhoAmI | null }) {
   const [data, setData] = useState<OrgData>({});
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(0);
@@ -125,7 +142,7 @@ export function Org({ tab, who }: { tab: OrgTab; who: WhoAmI | null }) {
     onRole: async (user, role) => { await setRole(org, user, role); await again(); },
     onAdd: async (user, role) => { await setRole(org, user, role, true); await again(); },
     onRemove: async (user) => { await removeMember(org, user); await again(); },
-    onEndpoints: async (hosts) => { setData({ endpoints: (await setEndpoints(org, hosts)).endpoints }); },
+    onEndpoint: async (host, allowed) => { setData({ endpoints: (await setEndpoint(org, host, allowed)).endpoints }); },
     onRetention: async (r) => { setData({ retention: (await setRetention(org, r)).retention }); },
     onTenant: async (id, name) => { const r = await addTenant(id, name); setOrgs(r.orgs); setData({ tenants: r.orgs }); },
     onRepo: async (id, repo) => { const r = await addTenantRepo(id, repo); setOrgs(r.orgs); setData({ tenants: r.orgs }); },

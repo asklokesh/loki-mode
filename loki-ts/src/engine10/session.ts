@@ -20,11 +20,12 @@ import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
 import { agentModelVar, type AdapterEvent, type AdapterSandbox } from "../runner/types.ts";
 import { egressDown, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
 import { borrowedTrees, dockerClientEnv, runLabel } from "../runner/container_check.ts";
+import { endpointRefusal } from "../util/company_endpoints.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
 import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
-import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { BOUNDED_SHELL, BOUNDS_LOG_ENV, boundsHit, commandBoundsEnv, bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { BOUNDED_SHELL, BOUNDS_LOG_ENV, boundsHit, commandBoundsEnv, bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { modelEndpoint, BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
@@ -238,6 +239,8 @@ export type SessionExecutor = "process" | "container";
 export const sessionExecutor = (env: NodeJS.ProcessEnv = process.env, provider = "claude"): SessionExecutor => containerNeeded(provider, env) ? "container" : "process";
 /** entry: what the container runs instead of its own session child (the conformance suite's); extra: more files it sees, read-only. */
 export function launchSession(executor: SessionExecutor, cmd: string, args: string[], o: { cwd?: string; env: NodeJS.ProcessEnv; sessionId?: string; provider?: string; entry?: string[]; extra?: ContainerMount[] }): ChildProcess {
+  const refused = endpointRefusal(modelEndpoint(o.provider ?? "claude", { ...process.env, ...o.env })); // #997: a call may name another model than the run started with
+  if (refused !== null) throw new Error(`session refused: ${refused}`);
   switch (executor) {
     case "process": return spawn(cmd, args, { cwd: o.cwd, env: envWithPwd(o.env, o.cwd), detached: true, stdio: ["ignore", "pipe", "pipe"] });
     case "container": { // cmd and args name this machine's bun and Loki; the container runs the image's own (CONTAINER_LOKI), the same version (the run start checked the label)

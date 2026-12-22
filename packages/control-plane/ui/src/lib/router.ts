@@ -1,6 +1,6 @@
 // Hash routes: #needs #running #delivered #history #all #causes #spend #setup (also #settings) and #run/<source>/<run>[/<section>] (section: promised, open, change, proof, rounds, cost, history, record). #runs/<source>/<run> is the link the CLI prints (runPageUrl).
 // #needs/answer is Needs you as one page: every question, approval and hold with its answer on it. Messages outside the Hub link to it.
-// #org[/<tab>] (tab: members, tokens, audit). A hash that names no page opens Needs you.
+// #org[/<tab>] (tab: members, endpoints, retention, tenants, tokens, audit, company). A hash that names no page opens Needs you.
 // Hub: #work/<change_id>[/<section>] (one piece of work, its latest attempt in full; route.work, view "all"), #repo/<name>, #runners, #checks (Pull request checks), #knowledge, #deploys[?tab=scorecard], #moves (an old system moved slice by slice), #goal/<id> (one long goal). A Hub page sets route.hub (and route.repo for #repo); view stays a list view so every older consumer keeps working.
 import { useEffect, useState } from "react";
 import { isOrgTab, isSection, type OrgTab, type RunSection, type View } from "./model";

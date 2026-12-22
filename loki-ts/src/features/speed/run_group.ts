@@ -22,6 +22,7 @@ import type { sealRefusal as SealRefusalFn } from "../../util/run_outputs.ts";
 import { composeGroupReceipt } from "./seal_group.ts";
 import { safeGitSpawn } from "../../util/safe_git.ts";
 import { atomicWriteJson } from "../../util/atomic.ts";
+import { slugOnHost } from "../../util/code_host.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { discoverCommands } from "../../runner/repo_profile.ts";
 import { checkDecomposable } from "./decompose_check.ts";
@@ -40,7 +41,7 @@ export interface BacklogRun { code: number; stdout: string }
 /** argv is the full python3 argument list after the interpreter; env is already scoped. */
 export type BacklogLauncher = (argv: string[], env: NodeJS.ProcessEnv, cwd: string, onOut?: (chunk: string) => void) => Promise<BacklogRun>;
 
-const ENV_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_ALL|CI|SSH_AUTH_SOCK|GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_API_KEY|LOKI_[A-Z0-9_]+|CLAUDE_[A-Z0-9_]+)$/;
+const ENV_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_ALL|CI|SSH_AUTH_SOCK|GH_HOST|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_API_KEY|LOKI_[A-Z0-9_]+|CLAUDE_[A-Z0-9_]+)$/;
 export function scopedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) if (v !== undefined && ENV_KEEP.test(k)) out[k] = v;
@@ -94,10 +95,9 @@ const git = (dir: string, args: string[]): string => {
   const r = safeGitSpawn(dir, args, { encoding: "utf8" });
   return r.status === 0 ? String(r.stdout).trim() : "";
 };
-// Mirrors origin_slug in autonomy/lib/backlog.py: only a github.com owner/repo origin is accepted.
-const SLUG_RE = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/;
-/** The owner/repo slug of a github.com origin remote, or undefined. The unit launcher (backlog.py) needs it and the route calls this same test, so a group run is never started that the launcher would refuse. */
-export const originSlug = (repoDir: string): string | undefined => SLUG_RE.exec(git(repoDir, ["remote", "get-url", "origin"]))?.[1];
+// Mirrors origin_slug in autonomy/lib/backlog.py: only an owner/repo origin on github.com, or on the server GH_HOST names, is accepted.
+/** The owner/repo slug of the origin remote, or undefined. The unit launcher (backlog.py) needs it and the route calls this same test, so a group run is never started that the launcher would refuse. */
+export const originSlug = (repoDir: string): string | undefined => slugOnHost(git(repoDir, ["remote", "get-url", "origin"])) ?? undefined;
 
 /** Repo test command argv: LOKI_GROUP_TEST_CMD (whitespace split) wins; else the repo profile's first test command (runner/repo_profile.ts); else empty (the suite then did not run). */
 export function testCommand(repoDir: string, env: NodeJS.ProcessEnv): string[] {

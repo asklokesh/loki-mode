@@ -4,17 +4,19 @@ import { truthy } from "../runner/providers.ts"; // E-36 first-run preflight (do
 import { safeGitRun } from "../util/safe_git.ts"; import { canonicalSessionPin } from "../util/claude_model.ts";
 import { claudeLoginProbeDetailed, claudeSignInNote, claudeSdkReady, ghAuthProbeCached, providerAuthPath, providerLoginIssue, requirementFix, sdkBinaryPresent } from "../commands/doctor.ts";
 import { initEmptyRepo, NOT_A_REPO } from "../util/first_run_repo.ts"; import { isProtocolProvider } from "../runner/types.ts";
-import { probePublish, recordPublish } from "../util/engine_origin.ts";
+import { probePublish, recordPublish } from "../util/engine_origin.ts"; import { GITHUB, ghHost, loginCommand, slugOnHost } from "../util/code_host.ts";
 import { run, type ShellOpts, type ShellResult } from "../util/shell.ts"; import { noteRefusal, type PreflightBlocker } from "../util/funnel.ts";
 export const CLI_ENV_VAR: Record<string, string> = { claude: "LOKI_CLAUDE_CLI", opencode: "LOKI_OPENCODE_CLI" }; // provider name doubles as its default CLI
-const GITHUB_ORIGIN_RE = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/;
 export interface PreflightOptions { repoDir: string; provider: string; pr: boolean; env?: Record<string, string | undefined>; runDir?: string; statfs?: (path: string) => { bavail: number | bigint; bsize: number | bigint } }
 export interface PreflightResult { fatal: string | null; warnings: string[]; blocker?: PreflightBlocker; blockers?: PreflightBlocker[] } // AN-08: blocker is the first refusing check's class; L035: blockers lists every one, in fatal's numbered order
 async function sh(argv: readonly string[], opts: ShellOpts): Promise<ShellResult> { try { return await run(argv, opts); } catch { return { stdout: "", stderr: "", exitCode: 127 }; } } // run() throws (Bun.spawn) when argv[0] does not resolve at all; treated as a failed check, never a crash
 /** TEN-STABILITY-36: free MB on the repo volume (same statfsSync math as doctor checkDisk), null when unreadable. */
 function freeMb(dir: string, statfs: NonNullable<PreflightOptions["statfs"]>): number | null { try { const s = statfs(dir); return (Number(s.bavail) * Number(s.bsize)) / (1024 * 1024); } catch { return null; } }
 /** gh installed and logged in. TEN-SPEED-08: 10-min cache of a passing probe. */
-export const ghReady = (env: Record<string, string>): Promise<boolean> => ghAuthProbeCached(env, async () => (await sh(["gh", "--version"], { env, timeoutMs: 5000 })).exitCode === 0 && (await sh(["gh", "auth", "status"], { env, timeoutMs: 10000 })).exitCode === 0);
+export function ghReady(env: Record<string, string>): Promise<boolean> {
+  const host = ghHost(env) ?? GITHUB, ask = host === GITHUB ? [] : ["--hostname", host]; // #996: a login on another server says nothing about this one
+  return ghAuthProbeCached(env, async () => (await sh(["gh", "--version"], { env, timeoutMs: 5000 })).exitCode === 0 && (await sh(["gh", "auth", "status", ...ask], { env, timeoutMs: 10000 })).exitCode === 0);
+}
 export async function checkPreflight(o: PreflightOptions): Promise<PreflightResult> {
   const env = (o.env ?? process.env) as Record<string, string>; const warnings: string[] = []; const git = (a: string[]) => safeGitRun(o.repoDir, a, { env, timeoutMs: 10000 }); // FC-25: the supervisor holds the token; the repo config is untrusted
   const reads = () => Promise.all([git(["rev-parse", "--is-inside-work-tree"]), git(["config", "user.name"]), git(["config", "user.email"]), git(["rev-parse", "--verify", "-q", "HEAD^{commit}"])]); // TEN-SPEED-14: all four git reads start together; TEN-STABILITY-35: git init with nothing committed has no HEAD and dies later in worktree creation
@@ -47,8 +49,8 @@ export async function checkPreflight(o: PreflightOptions): Promise<PreflightResu
     } else { const pl = providerLoginIssue(o.provider, cli, env, o.repoDir); if (pl?.fatal) { probe = "failed"; add(true, "not_logged_in", pl.fatal); } else if (pl?.warn) warnings.push(pl.warn); } // TEN-ADOPTION-34
   }
   if (o.runDir && hits.every(([b]) => b === "not_logged_in")) { try { mkdirSync(o.runDir, { recursive: true }); writeFileSync(join(o.runDir, "preflight.json"), JSON.stringify({ provider: o.provider, auth_path, probe }) + "\n"); } catch { /* the record is evidence, never a gate */ } }
-  if (o.pr && repoOk && GITHUB_ORIGIN_RE.test((await git(["config", "--get", "remote.origin.url"])).stdout.trim())) {
-    if (!(await ghReady(env))) add(true, "other", "gh (GitHub CLI) is missing or not authenticated; run: gh auth login (or pass --no-pr)");
+  if (o.pr && repoOk && slugOnHost((await git(["config", "--get", "remote.origin.url"])).stdout, env) !== null) {
+    if (!(await ghReady(env))) add(true, "other", `gh (GitHub CLI) is missing or not authenticated; run: ${loginCommand(ghHost(env))} (or pass --no-pr)`);
     else if (!hits.length) {
       const plan = await probePublish((await git(["config", "--get", "remote.origin.url"])).stdout.trim(), env); // R100-022: read at intake, never discovered after the work
       if (plan) { if (plan.warning) warnings.push(plan.warning); if (o.runDir) recordPublish(o.runDir, plan); }

@@ -15,7 +15,7 @@ import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { GoalView } from "./programs.ts";
 import { repositories } from "./ship.ts";
-import { goalsSeenBy, listWork, scopedOrg } from "./work.ts";
+import { goalsSeenBy, listWork, ownView } from "./work.ts";
 
 /** question: something only a person can say. approval: a yes. hold: Loki stopped and a person has to look or do something elsewhere. */
 export type NeedKind = "question" | "approval" | "hold";
@@ -97,7 +97,7 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/needs", (c) => {
     const actor = currentActor();
     const answer = !actor || actor.kind === "owner" || actor.scopes.includes("runs:write");
-    const w = listWork(db, { goals: goalsSeenBy(ctx, c), bucket: "needs", org: scopedOrg(), limit: PAGE, cursor: c.req.query("cursor") || undefined });
+    const w = listWork(db, { goals: goalsSeenBy(ctx, c), bucket: "needs", view: ownView(), limit: PAGE, cursor: c.req.query("cursor") || undefined });
     const total = w.counts.needs;
     if (!answer) return c.json({ items: [], total: 0, next_cursor: null, can: { answer }, others: total } satisfies NeedsAnswer);
     const card = (run: string): QuestionCard | null => {

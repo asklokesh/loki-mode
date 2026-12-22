@@ -228,7 +228,7 @@ await leg("S5 late runs are refused: implement started (409 too_late), a Wall th
   ok(!existsSync(a.inbox) && !existsSync(b.inbox), "nothing written when refused");
 });
 
-await leg("S6 guards: a remote peer, a cross-site origin and a form post are 403; no bearer is 401; a scoped API token is 403 scope_missing (auth.ts declares the steer routes machine); unknown source, unknown run and a traversal id are refused", async () => {
+await leg("S6 guards: a remote peer, a cross-site origin and a form post are 403; no bearer is 401; a person of another organisation gets 404, and stopping stays the owner's; unknown source, unknown run and a traversal id are refused", async () => {
   const s = await setup({ token: "owner-tok" });
   eq((await call(s.app, "POST", s.path(), { body: { text: "x" }, tok: "owner-tok", far: true })).body.code, "loopback_only", "remote peer");
   eq((await call(s.app, "POST", s.path(), { body: { text: "x" }, tok: "owner-tok", origin: "https://evil.example" })).body.code, "origin_not_allowed", "origin");
@@ -241,8 +241,8 @@ await leg("S6 guards: a remote peer, a cross-site origin and a form post are 403
   const t = await setup({ token: "owner-tok", tenancy: true });
   ten.createOrg(t.db, { id: "acme" }); ten.createUser(t.db, { id: "ada" }); ten.setMembership(t.db, { orgId: "acme", userId: "ada", role: "admin" });
   const tok = ten.createToken(t.db, { orgId: "acme", name: "ada", userId: "ada" }).token;
-  eq((await call(t.app, "POST", t.path(), { body: { text: "x" }, tok })).body.code, "scope_missing", "scoped token steer");
-  eq((await call(t.app, "GET", t.path(), { tok })).body.code, "scope_missing", "scoped token feed");
+  eq((await call(t.app, "POST", t.path(), { body: { text: "x" }, tok })).body.code, "run_not_found", "a person of another organisation steers nothing");
+  eq((await call(t.app, "GET", t.path(), { tok })).body.code, "run_not_found", "and reads no feed");
   eq((await call(t.app, "POST", t.path("stop-after-step"), { tok })).body.code, "scope_missing", "scoped token stop");
   const { routeModules } = await import(join(ROOT, "packages/control-plane/src/server/routes/index.ts"));
   eq((routeModules as unknown[]).includes(S.registerSteer), true, "routes/index.ts registers registerSteer");

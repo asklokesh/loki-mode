@@ -201,8 +201,15 @@
     {
       "idx": 28,
       "version": "6",
-      "when": 1797899017071,
-      "tag": "0028_allowed_endpoints",
+      "when": 1797898293219,
+      "tag": "0028_company_scale",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1797900196016,
+      "tag": "0029_figures_and_notes",
       "breakpoints": true
     }
   ]

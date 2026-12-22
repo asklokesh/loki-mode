@@ -56,7 +56,7 @@ const dropOrphanSources = (sqlite: Database, ids: Iterable<string>): void => {
 
 /** Hub rows keyed by one run (decisions and the ready record of migration 0015, the runner claim of 0016) go with the run, so a run ingested
  *  again under the same ids starts with no decision. The audit log keeps who decided what. */
-const RUN_SIDE_TABLES = ["run_decisions", "run_ready", "runner_runs"] as const;
+const RUN_SIDE_TABLES = ["run_decisions", "run_ready", "runner_runs", "run_answers", "run_notes"] as const;
 const dropRunSide = (sqlite: Database, k: Key): void => {
   for (const t of RUN_SIDE_TABLES) sqlite.query(`delete from ${t} where source_id = ? and run_id = ?`).run(k.source_id, k.run_id);
 };

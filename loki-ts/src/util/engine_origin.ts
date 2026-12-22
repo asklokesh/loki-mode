@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteText } from "./atomic.ts";
+import { hostUrl, slugOnHost } from "./code_host.ts";
 import { safeGit } from "./safe_git.ts";
 import { run, type ShellOpts, type ShellResult } from "./shell.ts";
 
@@ -22,10 +23,8 @@ export function readOriginUrl(repoDir: string): string | null {
     return null;
   }
 }
-export function githubRepoFromUrl(url: string | null): string | null {
-  const m = url?.match(/^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/]+\/[^/]+?)(?:\.git)?\/?$/);
-  return m?.[1] ?? null;
-}
+/** owner/repo of a remote on github.com, or on the server GH_HOST names (code_host.ts); null for any other. */
+export const githubRepoFromUrl = (url: string | null): string | null => slugOnHost(url);
 async function sh(argv: readonly string[], opts: ShellOpts): Promise<ShellResult> { try { return await run(argv, opts); } catch { return { stdout: "", stderr: "", exitCode: 127 }; } } // run() throws when argv[0] does not resolve; treated as a failed read
 export type PublishMode = "pr" | "fork_pr" | "fork_branch" | "branch" | "local_branch";
 export interface PublishPlan { mode: PublishMode; reason: string | null; warning: string | null; compare: string | null }
@@ -33,7 +32,7 @@ export interface PublishPlan { mode: PublishMode; reason: string | null; warning
 export function classifyPublish(repoSlug: string, repo: Record<string, any>, login: string | null = null): PublishPlan | null {
   const perms = repo["permissions"]; if (!perms || typeof perms !== "object" || typeof perms.push !== "boolean") return null;
   const name = repoSlug.split("/")[1] ?? ""; // compare root: the repo itself when we can push to it, else the caller's fork (default fork name = repo name); null when the fork owner is unknown
-  const mk = (mode: PublishMode, reason: string | null, instead: string): PublishPlan => { const compare = mode === "branch" ? `https://github.com/${repoSlug}/compare` : mode === "fork_branch" && login ? `https://github.com/${login}/${name}/compare` : null; return { mode, reason, compare, warning: reason === null ? null : `publish: a PR cannot be opened on ${repoSlug}: ${reason}. The run still does the work and seals; it will ${instead}${compare ? ` (compare URL: ${compare}/<branch>)` : ""}.` }; };
+  const mk = (mode: PublishMode, reason: string | null, instead: string): PublishPlan => { const compare = mode === "branch" ? hostUrl(`${repoSlug}/compare`) : mode === "fork_branch" && login ? hostUrl(`${login}/${name}/compare`) : null; return { mode, reason, compare, warning: reason === null ? null : `publish: a PR cannot be opened on ${repoSlug}: ${reason}. The run still does the work and seals; it will ${instead}${compare ? ` (compare URL: ${compare}/<branch>)` : ""}.` }; };
   const push = perms.push === true;
   if (repo["archived"] === true || repo["disabled"] === true) return mk("local_branch", `the repository is ${repo["archived"] === true ? "archived" : "disabled"}`, "keep the result on the local branch");
   if (repo["has_pull_requests"] === false) return push ? mk("branch", "pull requests are disabled on this repository", "push the branch to the repository and print a compare URL") : mk("fork_branch", "pull requests are disabled on this repository", "push the branch to your fork and print a compare URL");
@@ -61,7 +60,7 @@ export function publishFallback(runDir: string, branch: string, base?: string | 
   try {
     const j = JSON.parse(readFileSync(join(runDir, "preflight.json"), "utf8")) as { publish?: unknown; publish_reason?: unknown; publish_compare?: unknown };
     if (typeof j.publish !== "string" || j.publish === "pr" || j.publish === "fork_pr") return "";
-    const cmp = typeof j.publish_compare === "string" && /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/compare$/.test(j.publish_compare) ? ` Compare: ${j.publish_compare}/${base ? `${base}...` : ""}${branch}` : "";
+    const cmp = typeof j.publish_compare === "string" && j.publish_compare.startsWith(hostUrl("")) && /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/compare$/.test(j.publish_compare) ? ` Compare: ${j.publish_compare}/${base ? `${base}...` : ""}${branch}` : "";
     return ` | publish expectation set at intake (${j.publish}${typeof j.publish_reason === "string" ? `: ${j.publish_reason}` : ""}). The work is on branch ${branch}.${cmp}`;
   } catch { return ""; }
 }

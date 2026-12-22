@@ -11,6 +11,7 @@ import { currentLabel } from "../engine10/types.ts";
 import { verifyEnvelopeWith } from "../engine10/verify_cmd.ts";
 import { isEnvelope, type DsseEnvelope } from "../features/receipt_dsse.ts";
 import { kidOf } from "./receipt_signer.ts";
+import { slugOnHost } from "./code_host.ts";
 import { passportsIn, runIdOfComment } from "./receipt_surface.ts";
 import { lokiYamlTexts, yamlKey, yamlList } from "./yaml_key.ts";
 import { stripInvisible } from "./redact.ts";
@@ -126,11 +127,10 @@ export function listRemoteRuns(repo: string, keys: ReadonlyMap<string, KeyObject
   return { runs };
 }
 
-/** owner/name of the checkout's origin on github.com, or null. */
+/** owner/name of the checkout's origin on github.com, or on the server GH_HOST names, or null. */
 export function githubRepoOf(repoDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const r = spawnSync("git", ["-C", repoDir, "remote", "get-url", "origin"], { env, encoding: "utf8", timeout: 10_000 });
-  const m = /github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec((r.stdout ?? "").trim());
-  return r.status === 0 && m ? `${m[1]}/${m[2]}` : null;
+  return r.status === 0 ? slugOnHost(r.stdout, env) : null;
 }
 
 /** Adds every remote run with a run id that the machine record does not have yet (a start and an end line, host "remote"), so a fresh
@@ -172,10 +172,10 @@ export async function runRemoteRuns(json: boolean, o: { repoDir?: string; env?: 
 
 /** true public, false private, null unknown (no GitHub origin, no gh, an API error). The receipt comment shows cost only on false. */
 export function repoIsPublic(origin: string, env: NodeJS.ProcessEnv, timeoutMs = 15_000): boolean | null {
-  const m = /github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(origin.trim());
-  if (!m) return null;
+  const slug = slugOnHost(origin, env);
+  if (!slug) return null;
   try {
-    const r = spawnSync("gh", ["api", `repos/${m[1]}/${m[2]}`, "--jq", ".private"], { env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL" });
+    const r = spawnSync("gh", ["api", `repos/${slug}`, "--jq", ".private"], { env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL" });
     const v = (r.stdout ?? "").trim();
     return r.status === 0 && (v === "true" || v === "false") ? v === "false" : null;
   } catch { return null; }

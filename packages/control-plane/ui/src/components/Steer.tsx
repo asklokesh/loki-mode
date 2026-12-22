@@ -12,6 +12,7 @@ export const whyNotSentence = (why: string | null): string =>
     : why === "too_late" ? "The run is past its last plan and build session, so nothing is left to read a direction. Stop it after this step and start again with the direction in the task."
     : why === "wall_frozen" ? "The run is writing its frozen acceptance tests. A direction now would make Seal refuse the run, so start again with the direction in the task instead."
     : why === "direction_pending" ? "Direction received. The run reads it before its next plan or build session; send the next one after that."
+    : why === "read_only" ? "Your role lets you read this run, not direct it."
     : "The run cannot take a direction now.";
 
 export interface SteerViewProps {
@@ -38,7 +39,7 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
       ) : <p className={`msg${pending.length ? "" : " dim"}`}>{whyNotSentence(st.why_not)}</p>}
       {st.feed.length > 0 ? (
         <ul className="feed" aria-live="polite">
-          {st.feed.map((f, i) => <li key={`${f.at}-${i}`}><time dateTime={f.at}>{clock(f.at)}</time><span>{f.line}{f.preview ? `: "${f.preview}"` : ""}</span></li>)}
+          {st.feed.map((f, i) => <li key={`${f.at}-${i}`}><time dateTime={f.at}>{clock(f.at)}</time><span>{f.actor ? `${f.actor}: ` : ""}{f.line}{f.preview ? `: "${f.preview}"` : ""}</span></li>)}
         </ul>
       ) : null}
       <div className="btns">

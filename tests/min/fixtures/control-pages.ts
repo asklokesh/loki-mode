@@ -12,7 +12,7 @@
 //   K1 store.ts page: the tenant left out of the query (987 route). K2 Knowledge.tsx: why_stale not drawn (987 states). K3 a missing measurement drawn as 0 (987 states).
 //   D1 Deploys.tsx wordOf: a rolled back deploy drawn as accepted (1016 history). D2 an unsigned line drawn as any other (1016 history). D3 a rate of nothing drawn as 0% (1016 scorecard).
 //   M1 moves.ts: a damaged log left out without a word (1024 route). M2 Moves.tsx: a held slice's reason dropped (1024 states).
-//   A1 endpoints.ts endpointStop: an endpoint nobody named lets the run start (1003 endpoints). A2 auth.ts: /v1/audit/records given runs:read (1003 role). A3 audit_export.ts
+//   A1 company_endpoints.ts endpointRefusal: always null (1003 endpoints). A2 auth.ts: /v1/audit/records given runs:read (1003 role). A3 audit_export.ts
 //   matches: the filter not applied to the export (1003 audit). A4 recordPage: the cursor's marks not kept (1003 audit pages). A5 Org.tsx: mayAdminister always true (1003 viewer).
 //   T1 spawn.ts: ".." refused in a description again (814 server). T2 hub-pages.ts FIELDS without one field (814 every field). T3 NewWork.tsx normalizeTarget keeps the first dash
 //   (814 server, and the browser leg of control-ui.ts).
@@ -446,12 +446,13 @@ const lines = (t: string): any[] => t.trim().split("\n").filter(Boolean).map((l)
 await leg("1003 role: an admin reads and changes people, endpoints, retention and audit of their own organisation; a viewer, a member and an operator are refused each of them, and only the owner makes an organisation", async () => {
   const h = hub();
   const { ada, vic } = orgsOf(h);
-  const pages = ["/v1/org/endpoints", "/v1/org/retention", "/v1/orgs", "/v1/org/tokens", "/v1/audit/records", "/v1/audit/export"];
+  const pages = ["/v1/org/retention", "/v1/orgs", "/v1/org/tokens", "/v1/audit/records", "/v1/audit/export"];
   for (const [who, token] of [["viewer", vic], ["member", h.person("mia", "member", "acme")], ["operator", h.person("oli", "operator", "acme")]] as const) {
     const got = [];
     for (const p of pages) got.push((await h.ask("GET", p, undefined, token)).status);
-    got.push((await h.ask("PUT", "/v1/org/endpoints", { hosts: [] }, token)).status, (await h.ask("PUT", "/v1/org/members/mia", { role: "admin" }, token)).status);
-    eq(got, Array(8).fill(403), `a ${who}`);
+    got.push((await h.ask("PUT", "/v1/org/endpoints", { host: "api.example.com" }, token)).status, (await h.ask("PUT", "/v1/org/members/mia", { role: "admin" }, token)).status);
+    eq(got, Array(7).fill(403), `a ${who}`);
+    eq((await h.ask("GET", "/v1/org/endpoints", undefined, token)).json.org, "acme", `a ${who} reads the list a run of theirs is held to`);
   }
   for (const p of pages) eq((await h.ask("GET", p, undefined, ada)).status, 200, `an admin: ${p}`);
   eq((await h.ask("PUT", "/v1/org/members/smm", { role: "member" }, ada)).status, 400, "a name nobody knows, when a role was to be changed");
@@ -467,14 +468,18 @@ await leg("1003 role: an admin reads and changes people, endpoints, retention an
 await leg("1003 endpoints: with no list nothing is held; with one, a run that would send code elsewhere, or cannot say where, is stopped before it starts, and the run asks with its own endpoint", async () => {
   const h = hub();
   const { ada } = orgsOf(h);
-  const ask = async (q: string): Promise<string | null> => (await h.ask("GET", `/v1/caps/check?person=mia&repo=acme/shop${q}`)).json.stop;
-  eq(await ask("&endpoint=api.elsewhere.com"), null, "no list");
-  eq((await h.ask("PUT", "/v1/org/endpoints", { hosts: ["API.Example.com", "*.models.example.net"] }, ada)).json.endpoints.map((e: any) => e.host), ["*.models.example.net", "api.example.com"], "set");
-  eq([await ask("&endpoint=api.example.com"), await ask("&endpoint=eu.models.example.net")], [null, null], "listed");
-  eq([await ask("&endpoint=api.elsewhere.com"), await ask("&endpoint=models.example.net.evil.com"), await ask("&endpoint=unknown"), await ask("")].map((x) => /lets? (?:it|code) go only to/.test(x ?? "")), [true, true, true, true], "anything else");
-  eq((await h.ask("GET", "/v1/caps/check?repo=ana/own&endpoint=api.elsewhere.com")).json.stop, null, "another organisation's work");
-  for (const bad of ["https://api.example.com", "api.example.com/v1", "user@api.example.com", "*", ""]) eq((await h.ask("PUT", "/v1/org/endpoints", { hosts: [bad] }, ada)).status, 400, `refused: ${bad}`);
-  eq(h.db.$client.query("select count(*) n from actions where kind = 'endpoints.set' and org_id = 'acme'").get().n, 6, "each change and refusal is on record");
+  const held = async (repo: string): Promise<string[] | null> => (await h.ask("GET", `/v1/caps/check?person=mia&repo=${repo}`)).json.policy.hosts;
+  const list = (host: string, allowed = true) => h.ask("PUT", "/v1/org/endpoints", { host, allowed }, ada);
+  eq(await held("acme/shop"), null, "no list");
+  await list("API.Example.com");
+  eq((await list("*.models.example.net")).json.endpoints.map((e: any) => e.host), ["*.models.example.net", "api.example.com"], "set");
+  eq([await held("acme/shop"), await held("ana/own")], [["*.models.example.net", "api.example.com"], null], "a run of the organisation is told the list, another one's work is not held");
+  const { listed } = await import(join(LK, "util/company_endpoints.ts"));
+  const hosts = (await held("acme/shop"))!;
+  eq(["api.example.com:443", "eu.models.example.net:443", "api.elsewhere.com:443", "models.example.net.evil.com:443", "models.example.net:443"].map((e) => listed(e, hosts)), [true, true, false, false, false], "what the list covers");
+  for (const bad of ["https://api.example.com", "api.example.com/v1", "user@api.example.com", "*", "*.com", ""]) eq((await list(bad)).status, 400, `refused: ${bad}`);
+  eq((await list("nobody.example.com", false)).status, 400, "taken off a list it is not on");
+  eq(h.db.$client.query("select count(*) n from actions where kind like 'endpoint.%' and org_id = 'acme'").get().n, 9, "each change and refusal is on record");
   const { budgetStart } = await import(join(LK, "e10ext/budget_cap.ts"));
   const repo = join(T, "endpoint-checkout");
   mkdirSync(repo, { recursive: true });
@@ -491,7 +496,7 @@ await leg("1003 endpoints: with no list nothing is held; with one, a run that wo
     process.stderr.write = real;
   }
   eq(codes, [null, 3], `a start: ${said}`);
-  ok(said.includes("loki: run not started: it would send code to api.elsewhere.com, and an admin of acme lets it go only to *.models.example.net, api.example.com"), said);
+  ok(said.includes("loki: run not started: api.elsewhere.com is not an endpoint acme sends code to; an admin listed: *.models.example.net, api.example.com"), said);
   h.close();
 });
 await leg("1003 audit: the page and the export hold the same records; a person, a run and an action each narrow both the same way, and every page of the list is read once and in order", async () => {

@@ -1,5 +1,7 @@
 # Enterprise Features
 
+Loki holds no security certification. The controls in place, their evidence and the gaps are in `docs/security-controls.md`; help for companies is in `docs/SUPPORT.md`.
+
 > Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. It is kept as history only; nothing here runs now. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
 
 Comprehensive guide to Loki Mode's enterprise capabilities.

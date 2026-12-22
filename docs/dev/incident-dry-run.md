@@ -1,6 +1,6 @@
 # Dry run of the false VERIFIED runbook
 
-Runbook: [docs/INCIDENT-RUNBOOK.md](../INCIDENT-RUNBOOK.md). This is a dry run by the build session on 2026-12-21, on a planted report. It exercised the steps a program can do (confirm and the calibration row). It did not exercise the people steps (acknowledge within 4 hours, publish within 48), which need a second maintainer and a clock.
+Runbook: [docs/INCIDENT-RUNBOOK.md](../INCIDENT-RUNBOOK.md). This is a dry run by the build session on 2026-12-21, on a planted report. It exercised the steps a program can do (confirm and the calibration row). It did not exercise the people steps (acknowledge, publish the cause), which need a second maintainer.
 
 ## The planted report
 
@@ -16,5 +16,5 @@ Runbook: [docs/INCIDENT-RUNBOOK.md](../INCIDENT-RUNBOOK.md). This is a dry run b
 
 ## What this run found
 
-- The confirm step is a one-line command and takes seconds when the case is already a row. A report that is not a row needs a reproduction by hand first, and that is the slow part; the runbook gives it the 24 hour slot.
-- The public note and the 4 and 48 hour steps were not run. Owed: one dry run with a second maintainer and a planted report that is not already a row, timed against the real clock, before launch.
+- The confirm step is a one-line command and takes seconds when the case is already a row. A report that is not a row needs a reproduction by hand first, and that is the slow part.
+- The public note and the acknowledgement were not run. Owed: one dry run with a second maintainer and a planted report that is not already a row.

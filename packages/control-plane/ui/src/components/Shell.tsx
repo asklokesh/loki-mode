@@ -58,7 +58,7 @@ export function RepoUnknown({ onHandIn, children = null }: { onHandIn: () => voi
 export function Shell({ view, down = false, counts, repos, repo, open, navOpen, setNavOpen, onNew, onToggleTheme, theme, org = false, hub = null, repoPage = null, onSearch, title, who = null, release = null, redChecks = null, children }: {
   view: View; down?: boolean; counts: Record<string, number>; repos: string[]; repo: string | null; onRepo: (r: string | null) => void; open: boolean;
   navOpen: boolean; setNavOpen: (b: boolean) => void; onNew: () => void; onToggleTheme: () => void; theme: Theme;
-  /** the server reports tenancy on and the person signed in is an admin, so the Organisation link shows; else nothing about it appears */ org?: boolean;
+  /** the server reports tenancy on and the person signed in is an admin or reads a company, so the Organisation link shows; else nothing about it appears */ org?: boolean;
   /** the Hub page on screen (#repo, #runners, #checks), which then holds the current mark instead of a list view */ hub?: HubPage | null;
   /** the repository whose page is open (#repo/<name>) */ repoPage?: string | null;
   /** opens "Search or do anything"; without it the search pill is not drawn */ onSearch?: () => void;

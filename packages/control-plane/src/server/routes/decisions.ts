@@ -211,7 +211,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
   const scopedRefusal = (c: Context, source: string, run: string, need: "runs:read" | "runs:write"): Response | null => {
     const a = currentActor();
     if (!a || a.kind === "owner") return null;
-    if (!runInOrg(db, source, run, a.orgId)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+    if (!runInOrg(db, source, run, a, need === "runs:write")) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!a.scopes.includes(need)) return c.json({ error: `this token lacks the ${need} scope`, code: "scope_missing" }, 403);
     return null;
   };

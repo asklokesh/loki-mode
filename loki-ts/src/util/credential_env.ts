@@ -261,7 +261,9 @@ export function modelCallEnv(env: NodeJS.ProcessEnv, provider = "claude", authEn
 /** modelCallEnv for a Claude call, with the Bedrock, Vertex and Foundry switches also read from the person's Claude settings (as childEnv does).
  *  Loaded lazily: runner/providers.ts imports this module. */
 export async function claudeCallEnv(env: NodeJS.ProcessEnv): Promise<Record<string, string>> {
-  const { userAuthSettings } = await import("../runner/providers.ts");
+  const { modelEndpoint, userAuthSettings } = await import("../runner/providers.ts"), { endpointRefusal } = await import("./company_endpoints.ts");
+  const refused = endpointRefusal(modelEndpoint("claude", env), env); // #997: these calls carry code too
+  if (refused !== null) throw new Error(refused);
   return modelCallEnv(env, "claude", { ...userAuthSettings(env).env, ...env }) as Record<string, string>;
 }
 /** claudeCallEnv(process.env) as an overlay for util/shell.ts run(), which lays opts.env over process.env: every withheld name is present with the

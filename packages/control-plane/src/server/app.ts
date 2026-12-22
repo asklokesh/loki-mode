@@ -6,10 +6,11 @@ import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { isPgUrl, openDb, storeLabel } from "../db/migrate.ts";
 import { runs } from "../db/schema.ts";
 import { ingest, strayRun } from "./ingest.ts";
-import { defaultAnswerDir, writeAnswer } from "./answer.ts";
+import { badAnswer, defaultAnswerDir, writeAnswer } from "./answer.ts";
+import { answersOf, askedOf, settle, unnamedAnswer } from "./answers.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail, runFilterQuery } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
-import { actorLabel, anyToken, apiGuard, currentActor, hostGuard, tokenMatches, isLoopbackHost, openRoute, peerIsLoopback, runInOrg } from "./auth.ts";
+import { actorLabel, anyToken, apiGuard, askedView, currentActor, hostGuard, tokenMatches, isLoopbackHost, openRoute, peerIsLoopback, runInOrg } from "./auth.ts";
 import { providerOrgs } from "../db/people.ts";
 import { ensureOwnerTenant, tenantMoveLine } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
@@ -108,8 +109,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
 
   app.get("/v1/runs", (c) => {
-    const q = c.req.query(), actor = currentActor(); // tenancy: a scoped token sees only its organisation's repositories
-    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, org: actor && actor.kind !== "owner" ? actor.orgId : undefined,
+    const q = c.req.query(), asked = askedView(c, db); // tenancy: a scoped token sees only its organisation's repositories, or those it is held to
+    if (asked instanceof Response) return asked;
+    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, view: asked.view,
       ...runFilterQuery(q) })); // RELEASE C: runner, actor, model
   });
   const detail = (c: { json: (b: unknown, s?: 404) => Response }, source: string, run: string) => {
@@ -124,14 +126,16 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     const who = c.get("answeredBy" as never) as { by: string; from: string } | undefined;
     audit(db, { kind: "run.answer", target: `${c.req.param("source")}/${c.req.param("run")}`.slice(0, 300), result: String(c.res.status), ...(who ? { detail: `by ${who.by} from ${who.from}` } : {}) });
   });
+  // #1030: who answered what the run is waiting on, for everybody who may read the run
+  app.get("/v1/runs/:source/:run/answers", (c) => c.json(answersOf(db, askedOf(db, c.req.param("source"), c.req.param("run")), actorLabel())));
   // BLOCKED answer: only for a run blocked on a question; JSON content type required (blocks cross-site form posts).
   app.post("/v1/runs/:source/:run/answer", async (c) => {
     const source = c.req.param("source"), run = c.req.param("run");
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
     const text = await c.req.text();
     if (text.length > 20_000) return c.json({ error: "body too large" }, 413);
-    let body: { answer?: unknown; decide?: unknown } | null;
-    try { body = JSON.parse(text) as { answer?: unknown; decide?: unknown } | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    let body: { answer?: unknown; decide?: unknown; choose?: unknown } | null;
+    try { body = JSON.parse(text) as { answer?: unknown; decide?: unknown; choose?: unknown } | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
     // tenancy (M2): an answer file is read by `loki answer` in a checkout on this machine, so a scoped token may answer only a run of its
     // organisation (the guard checks that) whose source is a repository discovered here; the reply carries no server path for it. Every run
     // was shipped by the owner (no scoped ingest in this release), so no other check is needed.
@@ -145,11 +149,18 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     c.set("answeredBy" as never, by as never);
     const decide = body?.decide === true; // #746 Let Loki decide: a structured flag, never answer text
     if (decide && d.question?.decidable === false) return c.json({ error: "Loki will not decide this one by itself; please answer it" }, 409);
-    // review 4 item 3: a scoped caller never replaces an answer or a Let Loki decide marker already given for the run (the owner may, as before)
-    if (scoped && !source.includes("..") && !run.includes("..") && [".answer.txt", ".decide"].some((x) => existsSync(join(answerDir, source, `${run}${x}`)))) return c.json({ error: "this run already has an answer; it was not replaced", code: "answer_exists" }, 409);
-    const r = writeAnswer(answerDir, source, run, body?.answer, decide);
+    const at = askedOf(db, source, run) ?? { source, run, question: d.blocked_question };
+    const deps = { db, sqlite, answerDir };
+    const bad = body?.choose === undefined ? badAnswer(source, run, body?.answer, decide) : Number.isInteger(body.choose) && body.answer === undefined && !decide ? null : { status: 400 as const, body: { error: "choose is the id of one answer, sent alone" } };
+    if (bad) return c.json(bad.body, bad.status);
+    // review 4 item 3: a scoped caller never replaces an answer nobody is written down for (the owner may, as before)
+    if (scoped && unnamedAnswer(deps, at)) return c.json({ error: "this run already has an answer; it was not replaced", code: "answer_exists" }, 409);
+    // #1030: two people may answer one question; different answers wait until one is chosen
+    const got = settle(deps, at, typeof body?.choose === "number" ? { by: by.by, choose: body.choose } : { by: by.by, answer: typeof body?.answer === "string" ? body.answer : undefined, decide });
+    if ("status" in got) return c.json(got.body, got.status);
+    const r = writeAnswer(answerDir, source, run, got.go.answer, got.go.decide);
     // HUB-QUEUE: a run whose folder is not here gets its answer as a queue item of kind answer: its repository's worker runs loki answer <run>
-    const q = r.status === 200 ? hubAnswerItem(sqlite, !!opts.queue, { source, run, originRepo: d.origin_repo ?? null, answer: typeof body?.answer === "string" ? body.answer : undefined, decide, by }) : null;
+    const q = r.status === 200 ? hubAnswerItem(sqlite, !!opts.queue, { source, run, originRepo: d.origin_repo ?? null, ...got.go, by: { ...by, by: got.go.by }, again: got.again }) : null;
     const sent = q === null ? {} : "item_id" in q ? { queued: q } : { queued: null, queue_error: q.error, queue_code: q.code };
     if (scoped && r.status === 200) { const { path: _path, ...rest } = r.body; return c.json({ ...rest, ...sent }, 200); }
     return c.json(r.status === 200 ? { ...r.body, ...sent } : r.body, r.status);
@@ -196,7 +207,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     const id = c.req.param("id"), i = id.indexOf(":"), actor = currentActor();
     if (i >= 0) return detail(c, id.slice(0, i), id.slice(i + 1));
     const named = db.select({ s: runs.sourceId }).from(runs).where(eq(runs.runId, id)).orderBy(desc(runs.startedAt)).all();
-    return detail(c, named.find((r) => !actor || actor.kind === "owner" || runInOrg(db, r.s, id, actor.orgId))?.s ?? "", id);
+    return detail(c, named.find((r) => !actor || actor.kind === "owner" || runInOrg(db, r.s, id, actor))?.s ?? "", id);
   });
 
   // Static UI with SPA fallback. Registered last so /v1, /health and /ready always win.

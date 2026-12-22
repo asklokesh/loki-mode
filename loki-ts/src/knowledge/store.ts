@@ -126,6 +126,11 @@ export class KnowledgeStore {
     readonly person: () => string = () => LOCAL,
   ) {}
 
+  /** The same store, for another organisation of the Hub. */
+  of(tenant: string): KnowledgeStore {
+    return tenant === this.tenant ? this : new KnowledgeStore(this.db, this.dir, tenant, this.now, this.person);
+  }
+
   private at(): string {
     return this.now().toISOString();
   }
@@ -148,13 +153,22 @@ export class KnowledgeStore {
     return this.source(id)!;
   }
 
+  setConfig(id: string, config: Record<string, unknown>): void {
+    this.db.query("update knowledge_sources set config = ? where tenant = ? and id = ?").run(JSON.stringify(config), this.tenant, id);
+  }
+
+  /** Whether another organisation of this Hub connected the same place: its index is then still in use. */
+  sharedPlace(id: string): boolean {
+    return this.db.query("select 1 x from knowledge_sources where id = ? and tenant != ? limit 1").get(id, this.tenant) !== null;
+  }
+
   noteSync(id: string, commit: string | null, note: string | null): void {
     this.db.query("update knowledge_sources set synced_at = ?, commit_sha = ?, note = ? where tenant = ? and id = ?").run(this.at(), commit, note, this.tenant, id);
   }
 
   removeSource(id: string): void {
     this.db.transaction(() => {
-      for (const table of ["knowledge_items", "knowledge_snapshots", "knowledge_identities"]) {
+      for (const table of ["knowledge_items", "knowledge_snapshots", "knowledge_identities", "knowledge_pushes"]) {
         this.db.query(`delete from ${table} where tenant = ? and source_id = ?`).run(this.tenant, id);
       }
       this.db.query("delete from knowledge_sources where tenant = ? and id = ?").run(this.tenant, id);
@@ -171,10 +185,11 @@ export class KnowledgeStore {
     })();
   }
 
-  /** Every principal a name stands for: itself, everyone, and the accounts its own sign-ins proved, or only what the last read of one source proved. */
-  principalsOf(person: string, sourceId?: string): Set<string> {
-    const rows = this.db.query("select principal from knowledge_identities where tenant = ? and person = ? and source_id = coalesce(?, source_id)").all(this.tenant, person, sourceId ?? null) as { principal: string }[];
-    return new Set([PUBLIC, person, ...rows.map((r) => r.principal)]);
+  /** Every principal a name stands for in one source: itself, everyone, and the accounts the last read of that source proved. One read for all sources. */
+  principalsBySource(person: string): (sourceId: string) => Set<string> {
+    const rows = this.db.query("select source_id, principal from knowledge_identities where tenant = ? and person = ?").all(this.tenant, person) as { source_id: string; principal: string }[];
+    const proved = Map.groupBy(rows, (r) => r.source_id);
+    return (id) => new Set([PUBLIC, person, ...(proved.get(id) ?? []).map((r) => r.principal)]);
   }
 
   // ---- snapshots ----
@@ -182,6 +197,12 @@ export class KnowledgeStore {
     const r = this.db.query("select taken_at, ttl_s, access, report from knowledge_snapshots where tenant = ? and source_id = ?").get(this.tenant, sourceId) as { taken_at: string; ttl_s: number; access: string; report: string } | null;
     if (!r) return null;
     return { taken_at: r.taken_at, ttl_s: r.ttl_s, access: JSON.parse(r.access) as Record<string, string[][]>, report: JSON.parse(r.report) as SyncDifference[] };
+  }
+
+  /** Every source's snapshot, by source id, in one read. */
+  snapshots(): Map<string, Snapshot> {
+    const rows = this.db.query("select source_id, taken_at, ttl_s, access, report from knowledge_snapshots where tenant = ?").all(this.tenant) as { source_id: string; taken_at: string; ttl_s: number; access: string; report: string }[];
+    return new Map(rows.map((r) => [r.source_id, { taken_at: r.taken_at, ttl_s: r.ttl_s, access: JSON.parse(r.access) as Record<string, string[][]>, report: JSON.parse(r.report) as SyncDifference[] }]));
   }
 
   private writeSnapshot(sourceId: string, s: Snapshot): void {
@@ -326,8 +347,8 @@ export const INDEX_FILE = "code.db";
 export const knowledgeConnected = (env: NodeJS.ProcessEnv = process.env): boolean => existsSync(join(knowledgeDir(env), INDEX_FILE));
 
 /** The store of this machine: the Hub's database, a file or the team's Postgres. With `create` false, null when there is no Hub database yet, so a plain
- *  run makes no file. */
-export async function openKnowledge(env: NodeJS.ProcessEnv = process.env, create = true): Promise<{ store: KnowledgeStore; close: () => void } | null> {
+ *  run makes no file. `org`: another organisation of the Hub than the owner's. */
+export async function openKnowledge(env: NodeJS.ProcessEnv = process.env, create = true, org?: string): Promise<{ store: KnowledgeStore; close: () => void } | null> {
   const { storeAt } = await import("../commands/control.ts");
   const { isPgUrl, openDb } = await import("../../../packages/control-plane/src/db/migrate.ts");
   const { ownerOrg } = await import("../../../packages/control-plane/src/db/tenancy.ts");
@@ -339,5 +360,9 @@ export async function openKnowledge(env: NodeJS.ProcessEnv = process.env, create
   }
   const { db, sqlite } = openDb(path);
   const person = (): string => `cli:${hubOwner(env)}`;
-  return { store: new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "", undefined, person), close: () => sqlite.close() };
+  if (org !== undefined && !sqlite.query("select 1 x from orgs where id = ?").get(org)) {
+    sqlite.close();
+    throw new Error(`no organisation ${org}; see: loki enterprise org list`);
+  }
+  return { store: new KnowledgeStore(sqlite, knowledgeDir(env), org ?? ownerOrg(db) ?? "", undefined, person), close: () => sqlite.close() };
 }

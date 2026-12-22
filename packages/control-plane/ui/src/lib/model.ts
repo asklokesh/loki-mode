@@ -412,12 +412,16 @@ export function tenancyFrom(status: number, body: unknown): boolean {
   if (status === 200) return typeof b.kind === "string";
   return status === 403 && (b.code === "scope_missing" || b.code === "scope_undeclared");
 }
-export type OrgTab = "members" | "endpoints" | "retention" | "tenants" | "tokens" | "audit";
-export const ORG_TABS: [OrgTab, string][] = [["members", "People and roles"], ["endpoints", "Allowed endpoints"], ["retention", "Retention"], ["tenants", "Organisations"], ["tokens", "API tokens"], ["audit", "Audit"]];
+export type OrgTab = "members" | "endpoints" | "retention" | "tenants" | "tokens" | "audit" | "company";
+export const ORG_TABS: [OrgTab, string][] = [["members", "People and roles"], ["endpoints", "Allowed endpoints"], ["retention", "Retention"], ["tenants", "Organisations"], ["tokens", "API tokens"], ["audit", "Audit"], ["company", "Company"]];
 export const isOrgTab = (s: string | undefined): s is OrgTab => ORG_TABS.some(([k]) => k === s);
 /** Whether these pages are for the person signed in: the Hub's owner, or somebody whose role holds org:admin. The server refuses the rest as well; this keeps a
  *  person who may not use them from being shown a way in. */
 export const mayAdminister = (who: WhoAmI | null): boolean => who?.kind === "owner" || (who?.scopes ?? []).includes("org:admin");
+/** Whether the company's figures are for them: the Hub's owner, or a person with a role in the company, who may be no admin of their own organisation. */
+export const mayReadCompany = (who: WhoAmI | null): boolean => who?.kind === "owner" || !!who?.company;
+/** The pages of the organisation this person has a way into. */
+export const orgTabsOf = (who: WhoAmI | null): [OrgTab, string][] => ORG_TABS.filter(([k]) => (k === "company" ? mayReadCompany(who) : mayAdminister(who)));
 /** The terminal command that does what a page does not. */
 export const ORG_CLI: Record<"members" | "tokens", string> = {
   members: "loki control tenancy member add <org> <user> --role <owner|admin|operator|member|viewer>",

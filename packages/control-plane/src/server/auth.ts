@@ -7,6 +7,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
+import { companyOrgs, covers, type View } from "../db/company.ts";
 import { apiTokens, runs } from "../db/schema.ts";
 import { ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
@@ -63,6 +64,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:source/:run/events", "runs:read"],
   ["GET", "/v1/runs/:source/:run/stream", "runs:read"],
   ["POST", "/v1/runs/:source/:run/answer", "runs:write"],
+  ["GET", "/v1/runs/:source/:run/answers", "runs:read"],
   // Loki Hub reads: /v1/work and /v1/runners filter by the token's organisation's repositories; checks is one run (runOfPath), its diff owner only
   ["GET", "/v1/work", "runs:read"],
   ["GET", "/v1/work/:id", "runs:read"], // one piece of work, filtered to the token's organisation's repositories like the list
@@ -81,7 +83,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/org/sign-in", "org:admin"],
   ["GET", "/v1/org/caps", "org:admin"], // #862
   ["PUT", "/v1/org/caps", "org:admin"],
-  ["GET", "/v1/org/endpoints", "org:admin"], // #1003
+  ["GET", "/v1/org/endpoints", "org:read"], // #997: a person's run asks which endpoints it may use
   ["PUT", "/v1/org/endpoints", "org:admin"],
   ["GET", "/v1/orgs", "org:admin"], // an admin's own; every one for the owner, who alone makes them
   ["POST", "/v1/orgs", "machine"],
@@ -92,6 +94,14 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["PUT", "/v1/org/sign-in", "machine"],
   ["DELETE", "/v1/org/sign-in", "machine"],
   ["DELETE", "/v1/session", "org:read"], // sign out: this token only
+  // #1028, #1029: the company of the token's organisation. The handler asks for a role in it (routes/company.ts)
+  ["GET", "/v1/company", "org:read"],
+  ["PUT", "/v1/company/members/:user", "org:read"],
+  ["GET", "/v1/company/analytics", "runs:read"],
+  ["GET", "/v1/company/analytics/rows", "runs:read"],
+  ["PUT", "/v1/scorecards", "runs:write"], // the caller's own organisation's repositories only (routes/company.ts)
+  ["DELETE", "/v1/company/members/:user", "org:read"],
+  ["PUT", "/v1/org/members/:user/scope", "org:admin"],
   ...(["GET", "POST", "PUT", "PATCH", "DELETE"] as const).map((m) => [m, "/scim/v2/*", "org:provision"] as const), // routes/scim.ts
   ["GET", "/v1/tenancy", "machine"], // the switch and token counts, for `loki control status` (owner only)
   // this machine, or every organisation at once: owner only until a route is filtered by organisation. The per-run routes here find the run's
@@ -164,13 +174,14 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/memory/patterns/:id", "machine"],
   ["GET", "/v1/memory/skills", "machine"],
   ["GET", "/v1/memory/economics", "machine"],
-  // the knowledge layer (routes/knowledge.ts): what this machine's owner connected, so the owner's until people sign in
+  // the knowledge layer (routes/knowledge.ts): what this machine's owner connected, so the owner's; REMOTE_SCOPES says who reads it on a Hub people sign in to
   ["GET", "/v1/knowledge", "machine"],
   ["GET", "/v1/knowledge/find", "machine"],
   ["GET", "/v1/knowledge/facts", "machine"],
   ["GET", "/v1/knowledge/report", "machine"],
   ["GET", "/v1/knowledge/drift", "machine"],
   ["POST", "/v1/knowledge/sync", "machine"],
+  ["POST", "/v1/knowledge/push", "queue:enqueue"], // #1027: what a webhook receiver holds; it says that a repository moved, and reads nothing
   ["POST", "/v1/knowledge/mcp", "machine"],
   ["DELETE", "/v1/focus", "machine"],
   ["GET", "/v1/metrics", "machine"],
@@ -228,9 +239,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/contract", "machine"],
   ["GET", "/v1/contract/:id", "machine"],
   ["POST", "/v1/contract/:id/start", "machine"],
-  // Hub steering (routes/steer.ts): writes into the run's checkout found by its source id, so the owner's, as stop is
-  ["POST", "/v1/runs/:source/:run/steer", "machine"],
-  ["GET", "/v1/runs/:source/:run/steer", "machine"],
+  // Hub steering (routes/steer.ts): a person of the run's organisation gives it a direction, under their own name (#1030); stopping it is the owner's
+  ["POST", "/v1/runs/:source/:run/steer", "runs:write"],
+  ["GET", "/v1/runs/:source/:run/steer", "runs:read"],
   ["POST", "/v1/runs/:source/:run/stop-after-step", "machine"],
   // long goals (routes/programs.ts): read from, and written in, the folders of this machine, so the owner's
   ["GET", "/v1/programs", "machine"],
@@ -247,7 +258,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
 ];
 /** #860: on a Hub other machines reach, a start is work handed to runners (routes/queue.ts), not a process of this machine, so an operator may ask for one
  *  for their organisation's repositories. On a loopback Hub the same routes spawn here and stay the owner's. */
-const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [["POST", "/v1/start", "work:start"], ["POST", "/v1/runs", "work:start"], ["POST", "/v1/repos/start-issues", "work:start"]];
+const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [["POST", "/v1/start", "work:start"], ["POST", "/v1/runs", "work:start"], ["POST", "/v1/repos/start-issues", "work:start"],
+  // #998: a signed-in person asks for what their own organisation knows (routes/knowledge.ts); on a loopback Hub these read this machine for its owner
+  ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"]];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "org:admin": 5, machine: 6 };
 const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/")}/?$`);
 const compile = (list: typeof ROUTE_SCOPES) => list.map(([m, p, s]) => ({ m, re: toRe(p), s }));
@@ -271,10 +284,35 @@ export function runOfPath(path: string): { source: string; run: string } | null 
   const id = dec(one[1]!), i = id.indexOf(":");
   return i > 0 ? { source: id.slice(0, i), run: id.slice(i + 1) } : null;
 }
-/** True when the run exists and is the organisation's (#991: runs.org_id). */
-export function runInOrg(db: Db, source: string, run: string, orgId: string): boolean {
-  return !!orgId && !!db.select({ r: runs.runId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run), eq(runs.orgId, orgId))).get();
+/** What a caller may read of runs, changes and queue items; undefined: everything (the owner). `asked`: one organisation by name, which a person of the
+ *  company may read when it is in it; null when they may not. */
+export function viewOf(a: Actor | null, asked?: string): View | undefined | null {
+  if (!a || a.kind === "owner") return asked ? { orgs: [asked], repos: null } : undefined;
+  if (!asked || asked === a.orgId) return { orgs: a.orgId ? [a.orgId] : [], repos: a.repos };
+  return a.company?.orgs.includes(asked) ? { orgs: [asked], repos: null } : null;
 }
+/** The view a request asks for (?org=, or ?company= for all of its organisations), or the answer to one that may not. */
+export function askedView(c: Context, db: Db): { view: View | undefined } | Response {
+  const a = currentActor(), company = c.req.query("company");
+  if (company) {
+    const orgs = a && a.kind !== "owner" ? (a.company?.id === company ? a.company.orgs : []) : companyOrgs(db, company);
+    return orgs.length > 0 ? { view: { orgs, repos: null } } : c.json({ error: "no such company", code: "no_company" }, 404);
+  }
+  const view = viewOf(a, c.req.query("org") || undefined);
+  return view === null ? c.json({ error: "no such organisation in your company", code: "org_not_found" }, 404) : { view };
+}
+/** True when the run exists and the caller may read it: of their organisation (#991: runs.org_id) and of the repositories they are held to, or of an
+ *  organisation of their company (#1028). `write`: what changes a run stays with its own organisation. */
+export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, write = false): boolean {
+  if (!who.orgId) return false;
+  const r = db.select({ org: runs.orgId, repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+  if (!r) return false;
+  return covers({ orgs: [who.orgId], repos: who.repos }, r.org, r.repo) || (!write && who.company !== null && r.org !== null && who.company.orgs.includes(r.org));
+}
+
+/** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
+ *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/needs$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/queue\/items(\/[^/]+(\/cancel)?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
@@ -283,13 +321,14 @@ export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: ap
 export function runActorOf(bearer: string, ownerSha256: string | undefined, at: Date): ScopedActor | null {
   if (!bearer.startsWith(RUN_TOKEN_PREFIX)) return null;
   const item = runTokenItem(ownerSha256, bearer, at);
-  return item ? { kind: "service", label: `run:${item}`, orgId: "", tokenId: "", userId: null, role: "viewer", scopes: ["runs:ingest"], item } : null; // role is unused: the scope is fixed here
+  return item ? { kind: "service", label: `run:${item}`, orgId: "", tokenId: "", userId: null, role: "viewer", scopes: ["runs:ingest"], item, repos: null, company: null } : null; // role is unused: the scope is fixed here
 }
 /** The 403 for a scoped actor on a route its scopes do not reach, or null. */
 function scopeRefusal(c: Context, actor: ScopedActor, remote: boolean): Response | null {
   const need = requiredScope(c.req.method, c.req.path, remote);
   if (!need) return c.json({ error: "this route is not open to API tokens", code: "scope_undeclared" }, 403);
   if (!actor.scopes.includes(need)) return c.json({ error: `this token lacks the ${need} scope`, code: "scope_missing" }, 403);
+  if (actor.repos !== null && (need === "org:admin" || !HELD_ROUTES.some((r) => r.test(c.req.path.replace(/\/$/, ""))))) return c.json({ error: "this is for people who see the whole organisation; you are held to some of its repositories", code: "whole_organisation" }, 403);
   return null;
 }
 /** The /v1 guard, the one place a request gets its actor; register it with app.use("/v1/*", ...) so Hono's decoded route matching decides coverage, never
@@ -311,7 +350,7 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;
       const r = o.tenancy ? runOfPath(c.req.path) : null;
-      if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !runInOrg(o.db, r.source, r.run, actor.orgId)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+      if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !runInOrg(o.db, r.source, r.run, actor, !["GET", "HEAD"].includes(c.req.method))) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     }
     return actorStore.run(actor, () => next());
   };

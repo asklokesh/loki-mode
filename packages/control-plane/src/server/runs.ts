@@ -14,6 +14,7 @@ import { namedChangeIds, refoldSafely } from "./changes.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
 import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts";
+import { within, type View } from "../db/company.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
 
@@ -276,8 +277,8 @@ export function recomputeLegacy(db: Db): number {
 }
 
 export interface ListQuery extends Omit<RunFilter, "since"> { verdict?: string; repo?: string; since?: string; until?: string; group_id?: string; limit?: number; cursor?: string;
-  /** Tenancy: only runs of this organisation. Absent: no filter (the owner). */
-  org?: string }
+  /** Tenancy: only runs the caller may read. Absent: no filter (the owner). */
+  view?: View }
 
 export function listRuns(db: Db, q: ListQuery) {
   const limit = Math.min(Math.max(q.limit ?? 50, 1), 200);
@@ -288,7 +289,7 @@ export function listRuns(db: Db, q: ListQuery) {
     q.group_id ? eq(runs.groupId, q.group_id) : undefined,
     q.since ? gte(runs.startedAt, q.since) : undefined,
     q.until ? lt(runs.startedAt, q.until) : undefined,
-    q.org !== undefined ? eq(runs.orgId, q.org) : undefined,
+    q.view ? within(q.view, runs.orgId, runs.originRepo) : undefined,
     runFilterSql({ runner: q.runner, actor: q.actor, model: q.model, localId: q.localId }),
   );
   const total = db.select({ n: sql<number>`count(*)` }).from(runs).where(where).get()?.n ?? 0;

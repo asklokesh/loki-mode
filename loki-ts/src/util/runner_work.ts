@@ -200,9 +200,9 @@ export const resumeOf = (item: { ref: string; request: Record<string, unknown> |
 export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEnv): Promise<{ cwd: string; env: NodeJS.ProcessEnv } | { fail: string }> {
   const { partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts");
   if (!partOriginOk(r.origin) || r.branch !== `loki/${r.run_id}` || r.evidence !== `refs/loki/evidence/${r.run_id}`) return { fail: "the handed over run names an address or a branch this runner does not take" };
-  const { ENV_TOKEN_HELPER } = await import("../commands/queue.ts");
+  const { envCredential, hostUrl } = await import("./code_host.ts"), cred = envCredential(env);
   const cwd = join(runnerDir(lokiDir), "given", r.run_id), runDir = join(cwd, ".loki", "runs", r.run_id), keys = join(runnerDir(lokiDir), "keys");
-  const github = r.origin.startsWith("https://github.com/");
+  const github = r.origin.startsWith(hostUrl("", env));
   const git = (args: string[]): { code: number; err: string } => {
     const p = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 15 * 60_000 });
     return { code: p.exitCode ?? 1, err: String(p.stderr ?? "").trim().split("\n").pop()?.slice(0, 300) ?? "" };
@@ -210,7 +210,7 @@ export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEn
   if (!existsSync(join(runDir, "events.jsonl"))) {
     rmSync(cwd, { recursive: true, force: true });
     mkdirSync(cwd, { recursive: true });
-    const steps: string[][] = [["init", "--quiet"], ["remote", "add", "origin", r.origin], ...(github ? [["config", "credential.https://github.com.helper", ENV_TOKEN_HELPER]] : []), ["fetch", "--quiet", "origin"]];
+    const steps: string[][] = [["init", "--quiet"], ["remote", "add", "origin", r.origin], ...(github ? [["config", cred.key, cred.value]] : []), ["fetch", "--quiet", "origin"]];
     for (const s of steps) {
       const g = git(s);
       if (g.code !== 0) return { fail: `could not read ${r.origin} (git said: ${g.err}); give the runner a git credential that can read and push it` };

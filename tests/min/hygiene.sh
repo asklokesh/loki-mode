@@ -280,6 +280,26 @@ case "$claims_out" in
     *) bad "${claims_out#NO }" ;;
 esac
 
+# #1001: every public page that speaks to a company says that nothing is certified, until a report exists; and no page says the opposite.
+cert_out="$(python3 -I - <<'PY'
+import re, subprocess
+PAGES = ["README.md", "SECURITY.md", "docs/index.html", "docs/overview.html", "docs/SUPPORT.md", "docs/security-controls.md", "wiki/Home.md", "wiki/Enterprise-Features.md"]
+SAID = re.compile(r"holds no security certification|Nothing here is certified")
+CLAIM = re.compile(r"\b(?:is|are|fully|now|been) (?:security[- ])?(?:certified|accredited)\b|\b(?:certified|compliance|audit)[- ]ready\b|\b(?:certified|compliant) (?:by|with|under|to) ", re.I)
+def text(f):
+    return open(f, encoding="utf-8", errors="replace").read()
+missing = [f for f in PAGES if not SAID.search(text(f))]
+files = [f for f in subprocess.check_output(["git", "ls-files", "-z", "*.md", "*.html"]).decode().split("\0") if f and f != "CHANGELOG.md" and not f.startswith(("tests/", "benchmarks/", "eval/"))]
+claims = ["%s:%d" % (f, n) for f in files for n, line in enumerate(text(f).split("\n"), 1) if CLAIM.search(line) and not re.search(r"\bnothing\b|\bno\b|\bnot\b|WCAG", line, re.I)]
+print("OK every page for companies says nothing is certified, and none of %d pages claims it" % len(files) if not missing and not claims
+      else "NO missing on: %s; claims at: %s" % (", ".join(missing) or "none", ", ".join(claims[:15]) or "none"))
+PY
+)"
+case "$cert_out" in
+    "OK "*) ok "${cert_out#OK }" ;;
+    *) bad "${cert_out#NO }" ;;
+esac
+
 # Retired label words (issue 892). Labels follow definition version 1 (docs/PROOF-PASSPORT.md): VERIFIED, TESTED, NOT PROVEN, FAILED. The words they replaced
 # may stand only in the one reader of older records (loki-ts/src/engine10/types.ts RETIRED_LABELS and currentLabel) and in CHANGELOG.md, which keeps history. Every
 # other shipped file is read: code, docs, the plugin, the workflows. Benchmarks hold sealed records, tests hold old receipts on purpose. The plugin's old result
@@ -469,15 +489,15 @@ for m in $(grep -ohE '(from|import) dashboard\.[a-z_]+' "$ROOT"/autonomy/loki "$
 done
 [ -z "$imp_bad" ] && ok "every dashboard module the bash CLI imports exists" || bad "the bash CLI imports a module that is not in the tree:$imp_bad"
 
-# #922 incident runbook for a reported false VERIFIED: the runbook names the 48 hour step and the calibration set, the report template exists and links to
-# it, the README links to both, and the dry run is recorded. Plant: delete the README line that links docs/INCIDENT-RUNBOOK.md, or change "48" in the runbook.
+# #922 incident runbook for a reported false VERIFIED: the runbook names the step that publishes the cause and the calibration set, the report template exists and links to
+# it, the README links to both, and the dry run is recorded. Plant: delete the README line that links docs/INCIDENT-RUNBOOK.md, or drop "Publish the cause" from the runbook.
 rb_bad=""
 [ -f "$ROOT/docs/INCIDENT-RUNBOOK.md" ] || rb_bad="$rb_bad [no runbook]"
-grep -q 'Hour 48' "$ROOT/docs/INCIDENT-RUNBOOK.md" 2>/dev/null && grep -q 'tests/min/false-verified.sh' "$ROOT/docs/INCIDENT-RUNBOOK.md" && grep -q 'Where the public note goes' "$ROOT/docs/INCIDENT-RUNBOOK.md" || rb_bad="$rb_bad [runbook lacks the 48 hour step, the calibration row or the public note place]"
+grep -q 'Publish the cause' "$ROOT/docs/INCIDENT-RUNBOOK.md" 2>/dev/null && grep -q 'tests/min/false-verified.sh' "$ROOT/docs/INCIDENT-RUNBOOK.md" && grep -q 'Where the public note goes' "$ROOT/docs/INCIDENT-RUNBOOK.md" || rb_bad="$rb_bad [runbook lacks the step that publishes the cause, the calibration row or the public note place]"
 grep -q 'docs/INCIDENT-RUNBOOK.md' "$ROOT/.github/ISSUE_TEMPLATE/false_verified.md" 2>/dev/null || rb_bad="$rb_bad [report template missing or does not link the runbook]"
 grep -q 'docs/INCIDENT-RUNBOOK.md' "$ROOT/README.md" && grep -q 'template=false_verified.md' "$ROOT/README.md" || rb_bad="$rb_bad [README does not link the runbook and the report template]"
 [ -s "$ROOT/docs/dev/incident-dry-run.md" ] || rb_bad="$rb_bad [dry run not recorded]"
-[ -z "$rb_bad" ] && ok "false VERIFIED runbook: the 48 hour step, the report template, the README link and the dry run record are all there" || bad "false VERIFIED runbook:$rb_bad"
+[ -z "$rb_bad" ] && ok "false VERIFIED runbook: the published cause, the report template, the README link and the dry run record are all there" || bad "false VERIFIED runbook:$rb_bad"
 
 
 # The launch page (docs/launch.html, #921): it says what the plan fixes, claims nothing on the not-claimed list, and stays a marked draft while a number or a

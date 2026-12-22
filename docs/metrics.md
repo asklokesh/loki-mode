@@ -21,6 +21,20 @@ interface, code) it shows:
 "Not shown worse than the human baseline" is written only when that upper bound is at or below the human rate, and the human rate comes from at least 100
 changes. With a human rate of 2%, that takes about 150 changes with no revert. How many outcomes could be read is always shown.
 
+### Across organisations
+
+```bash
+loki report scorecard --all --send    # send the rows of these repositories to the Hub; run it on a schedule
+```
+
+The Hub adds the rows up for each organisation and for the company they are in, with the definitions above: it runs the same code over more rows. Beside
+them it shows what was built, by label, and what it cost, counted as the work list counts it. Open **Organisation**, then **Company** in the Hub, or
+ask `GET /v1/company/analytics`. Every figure in the answer has `rows`, the address that lists exactly what it counts.
+
+People with a role in the company see it (`loki enterprise company member`, see [authorization.md](authorization.md)); a member of one organisation can ask
+for their own with `?org=<id>`. The names of the files a person edited are not sent. A repository that sent nothing is not in these figures, and the page says
+from how many repositories they come and how old the oldest answer is.
+
 ### What it replaces
 
 Four reports counted different things (iterations, runs, receipts, commits) and gave different answers to how much was verified. Each thing a person could

@@ -11,8 +11,8 @@ import { readOriginUrl } from "../util/engine_origin.ts";
 import { safeGit } from "../util/safe_git.ts";
 import type { FetchFn } from "../features/tracker_intake.ts";
 import type { GhExec } from "../integrations/github.ts";
-import { allowedSources, KnowledgeRefusal, ME, type Allowed, type Who } from "./access.ts";
-import { CodeIndex, type Hit, type IndexReport } from "./code_index.ts";
+import { allowedSources, KnowledgeRefusal, snapshotAge, ME, ORG, signedIn, type Allowed, type Who } from "./access.ts";
+import { CodeIndex, searchKept, type Hit, type IndexReport } from "./code_index.ts";
 import { readConfluence } from "./connect_documents.ts";
 import { readGithub } from "./connect_github.ts";
 import { readTracker } from "./connect_tracker.ts";
@@ -20,6 +20,7 @@ import { NoAccess, type Reading } from "./connectors.ts";
 import { driftReport, type Drift } from "./drift.ts";
 import { declaredBy, edgesBetween, ownersOf, readTraces, type Edge, type Owner } from "./edges.ts";
 import { CLOSE_TAG, factsBlock, headOf, importCommitted, importDecisions, markStale, OPEN_TAG, reread, runCheck, sourceWords, type CheckRunner, type Reread } from "./facts.ts";
+import { isAddress, isKept, holdsCommit, keepClone, markRead, moveClone, settle, takeNext, unread, type PushRow } from "./pushes.ts";
 import { INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, SOURCE_KEY, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
 
 export const FIND = ["symbol", "references", "text", "facts"] as const;
@@ -72,7 +73,7 @@ export interface SyncResult {
   facts?: Reread;
 }
 export interface KnowledgeMap {
-  sources: { id: string; name: string; kind: SourceKind; synced_at: string | null; commit: string | null; items: Record<ItemRow["state"], number>; owners: Owner[]; engine: IndexReport["engine"]; behind: boolean; note: string | null }[];
+  sources: { id: string; name: string; kind: SourceKind; synced_at: string | null; commit: string | null; items: Record<ItemRow["state"], number>; owners: Owner[]; engine: IndexReport["engine"]; behind: boolean; /** the pushed commit that has not been read yet */ waiting_for?: string; note: string | null }[];
   /** `from` calls or uses `to`. */
   edges: Edge[];
 }
@@ -92,30 +93,96 @@ export class Knowledge {
       const kind: SourceKind = remote[1] === "github" ? "code_host" : remote[1] === "confluence" ? "documents" : "tracker";
       return this.store.addSource({ kind, name: place, location: place, config });
     }
+    if (isAddress(place)) {
+      const c = keepClone(this.store.dir, this.store.tenant, place, this.env);
+      this.refuseSecond(c.name, c.location);
+      return this.store.addSource({ kind: "code", name: c.name, location: c.location, config: { ...config, kept: true, branch: c.branch } });
+    }
     const dir = realpathSync(resolve(place));
     if (headOf(dir) === null) throw new Error(`${place} is not a git checkout with a commit`);
     if (o.traces) readTraces(o.traces);
     const id = parseRemote(readOriginUrl(dir) ?? "");
-    const taken = this.store.sources().find((s) => s.kind === "code" && s.location !== dir && s.name === (id ? id.segments.join("/") : basename(dir)));
+    const name = id ? id.segments.join("/") : basename(dir);
+    this.refuseSecond(name, dir);
+    return this.store.addSource({ kind: "code", name, location: dir, config });
+  }
+  private refuseSecond(name: string, location: string): void {
+    const taken = this.store.sources().find((s) => s.kind === "code" && s.location !== location && s.name === name);
     if (taken) throw new Error(`${taken.name} is already connected, from ${taken.location}; remove it first: loki knowledge remove ${taken.name}`);
-    return this.store.addSource({ kind: "code", name: id ? id.segments.join("/") : basename(dir), location: dir, config });
+  }
+
+  /** Who may read a checkout besides the person whose machine it is on: the whole organisation (`org`), a team (`team:web`) or one signed-in person
+   *  (`user:ann@example.com`). A checkout has no readers of its own beyond this machine, so nobody else reads it until an admin says who. An issue
+   *  tracker, a code host and a document store say themselves who may read what. */
+  share(source: SourceRow, readers: readonly string[]): SyncDifference[] {
+    if (source.kind !== "code") throw new Error(`${source.name} says itself who may read it; say who a person is there instead: loki knowledge link <user> <account> --source ${source.name}`);
+    const wrong = readers.find((r) => r !== ORG && !/^(team|user):[^\s:]{1,200}$/.test(r));
+    if (wrong !== undefined) throw new Error(`share with org, team:NAME or user:NAME, not ${wrong}`);
+    this.store.setConfig(source.id, { ...source.config, shared: [...new Set(readers)].sort() });
+    const now = this.store.source(source.id)!;
+    this.store.setReaders(source.id, this.codeReaders(now));
+    this.store.audit(LOCAL, "knowledge.share", source.name, "ok", readers.join(", ") || "nobody but the owner of this machine");
+    return this.store.snapshot(source.id)!.report;
+  }
+
+  /** An admin says which account of a source's system a signed-in person has, for a system that does not know the Hub's sign-in. */
+  link(source: SourceRow, userId: string, accounts: readonly string[]): void {
+    if (source.kind === "code") throw new Error(`${source.name} is a checkout: share it instead`);
+    this.store.setIdentity(signedIn(userId), source.id, accounts);
+    this.store.audit(LOCAL, "knowledge.link", `${source.name} ${userId}`, "ok", accounts.join(", ") || "no account");
+  }
+
+  private codeReaders(source: SourceRow): string[] {
+    if (!this.readable(source)) return [];
+    const shared = Array.isArray(source.config.shared) ? (source.config.shared as string[]) : [];
+    return [LOCAL, ...shared];
   }
 
   remove(source: SourceRow): void {
-    this.index.remove(source.id);
+    if (!this.store.sharedPlace(source.id)) this.index.remove(source.id);
+    if (isKept(source)) rmSync(source.location, { recursive: true, force: true });
     this.store.removeSource(source.id);
   }
 
   // ---- sync ----
   /** Reads a source again: its rights, then what changed in it. `full` reads everything a code host has, not only what changed. */
-  async sync(source: SourceRow, o: { full?: boolean } = {}): Promise<SyncResult> {
-    const result = source.kind === "code" ? this.syncCode(source) : await this.syncRemote(source, o.full === true);
-    if (source.kind === "code" || source.kind === "documents") driftReport(this.store, this.store.sources());
+  async sync(source: SourceRow, o: { full?: boolean; drift?: boolean } = {}): Promise<SyncResult> {
+    const result = source.kind === "code" ? this.syncCode(source, o.full === true) : await this.syncRemote(source, o.full === true);
+    if (o.drift !== false && (source.kind === "code" || source.kind === "documents")) driftReport(this.store, this.store.sources());
     this.store.audit(LOCAL, "knowledge.sync", source.name, result.ok ? "ok" : "failed", `${result.items} items, ${result.differences.length} differences${result.note ? `; ${result.note}` : ""}`);
     return { ...result, source: this.store.source(source.id)! };
   }
 
-  private syncCode(source: SourceRow): SyncResult {
+  /** Reads every pushed repository again that waits for it, of every organisation in this store, one after the other. What a push did not touch is not read. */
+  async readPushes(each: (r: { row: PushRow; source: SourceRow | null; note: string | null; index?: IndexReport }) => void = () => {}): Promise<number> {
+    let done = 0;
+    const touched = new Map<string, Knowledge>();
+    for (let row = takeNext(this.store.db, this.store.now()); row !== null; row = takeNext(this.store.db, this.store.now())) {
+      const k = touched.get(row.tenant) ?? new Knowledge(this.store.of(row.tenant), this.index, this.deps);
+      touched.set(row.tenant, k);
+      const source = k.store.source(row.source_id);
+      let note: string | null = null;
+      let index: IndexReport | undefined;
+      try {
+        if (!source) note = "the repository is not connected any more";
+        else if (!isKept(source) && !holdsCommit(source, row.commit_sha, this.env)) note = `${source.location} is a person's checkout and does not hold ${row.commit_sha.slice(0, 12)} yet; pull it, then run loki knowledge sync`;
+        else {
+          const r = await k.sync(source, { drift: false });
+          index = r.index;
+          note = r.ok ? null : r.note;
+        }
+      } catch (e) {
+        note = (e as Error).message;
+      }
+      settle(this.store.db, row, note === null ? { ok: true } : { ok: false, note }, this.store.now());
+      each({ row, source, note, ...(index ? { index } : {}) });
+      done++;
+    }
+    for (const k of touched.values()) driftReport(k.store, k.store.sources());
+    return done;
+  }
+
+  private syncCode(source: SourceRow, full: boolean): SyncResult {
     if (!this.readable(source)) {
       this.store.setReaders(source.id, []);
       const note = `${source.location} cannot be read any more`;
@@ -123,12 +190,16 @@ export class Knowledge {
       return { source, ok: false, note, items: 0, differences: this.store.snapshot(source.id)!.report };
     }
     const scip = Array.isArray(source.config.scip) ? (source.config.scip as string[]) : [];
-    const index = this.index.index(source.id, source.location, scip);
-    this.store.setReaders(source.id, [LOCAL]);
+    const kept = isKept(source);
+    if (kept) moveClone(source, this.env);
+    const index = this.index.index(source.id, source.location, scip, { since: full ? null : this.index.report(source.id)?.commit ?? null, kept });
+    this.store.setReaders(source.id, this.codeReaders(source));
     const facts = reread(this.store, source, this.deps.check ?? runCheck);
     importCommitted(this.store, source);
     importDecisions(this.store, source);
     this.store.noteSync(source.id, index.commit, null);
+    const push = unread(this.store).get(source.id);
+    if (push && holdsCommit(source, push.commit_sha, this.env)) markRead(this.store, push);
     return { source, ok: true, note: null, items: this.store.items(source.id).length, differences: this.store.snapshot(source.id)!.report, index, facts };
   }
 
@@ -174,17 +245,22 @@ export class Knowledge {
 
   /** The sources this query may read. A checkout's rights are the folder's own, so they are read again here; its facts are checked against its files. */
   private open(who: Who, only?: string): Allowed[] {
+    const snapshots = this.store.snapshots();
     for (const s of this.store.sources()) {
-      if (s.kind !== "code" || !this.store.snapshot(s.id)) continue;
-      this.store.setReaders(s.id, this.readable(s) ? [LOCAL] : []);
-      markStale(this.store, s);
+      const snap = snapshots.get(s.id);
+      if (s.kind !== "code" || !snap) continue;
+      // nobody but the service moves a kept clone, and it reads the facts again when it does; its readers are the ones an admin named
+      if (isKept(s) && snapshotAge(snap, this.store.now()) < snap.ttl_s / 2) continue;
+      this.store.setReaders(s.id, this.codeReaders(s));
+      if (!isKept(s)) markStale(this.store, s);
     }
     return allowedSources(this.store, who, only);
   }
 
   /** Runs a read under its permission check and puts it on record, answered or refused, before anything is returned. */
   private recorded<T>(what: string, who: Who, only: string | undefined, read: (allowed: Allowed[]) => { value: T; rows: number }): T {
-    const actor = who.run ? `${who.asker} for ${who.run}` : who.asker;
+    const name = who.label ?? who.asker;
+    const actor = who.run ? `${name} for ${who.run}` : name;
     let allowed: Allowed[];
     try {
       allowed = this.open(who, only);
@@ -203,8 +279,9 @@ export class Knowledge {
     const limit = Math.min(Math.max(Math.trunc(o.limit ?? 30), 1), MAX_LIMIT);
     return this.recorded(`${what}: ${q}`, who, o.source, (allowed) => {
       const code = allowed.filter((a) => a.source.kind === "code");
-      const notes = code.flatMap((a) => this.engineNotes(a.source, what));
-      const hits = what === "facts" ? [] : what === "text" ? this.textHits(code, q, limit) : this.symbolHits(what, code, q, limit);
+      const waiting = unread(this.store);
+      const notes = shortened(code.flatMap((a) => this.engineNotes(a.source, what, waiting)));
+      const hits = what === "facts" ? [] : what === "text" ? this.textHits(code, q, limit, notes) : this.symbolHits(what, code, q, limit, notes);
       const names = new Map(allowed.map((a) => [a.source.id, a.source.name]));
       const facts = what === "facts" || what === "text" ? this.factRows(allowed, q.split(/\s+/), limit, o.all === true) : [];
       const answer: Answer = {
@@ -217,33 +294,50 @@ export class Knowledge {
     });
   }
 
-  private textHits(code: readonly Allowed[], q: string, limit: number): Hit[] {
-    return code.flatMap((a) => this.index.text(a.source.id, a.source.location, q, limit).hits);
+  private textHits(code: readonly Allowed[], q: string, limit: number, notes: string[] = []): Hit[] {
+    const kept = code.filter((a) => isKept(a.source));
+    const hits = code.filter((a) => !isKept(a.source)).flatMap((a) => this.index.text(a.source.id, a.source.location, q, limit).hits);
+    const found = searchKept(this.index, kept.map((a) => a.source.id), q, limit);
+    if (found !== null) return [...hits, ...found];
+    // no search engine here: git reads one repository after the other, for as long as a person waits for an answer
+    const until = Date.now() + WITHOUT_ENGINE_MS;
+    let read = 0;
+    for (const a of kept) {
+      if (hits.length >= limit || Date.now() > until) break;
+      hits.push(...this.index.text(a.source.id, a.source.location, q, limit).hits);
+      read++;
+    }
+    if (read < kept.length && hits.length < limit) notes.push(`only ${read} of ${kept.length} repositories were searched in ${WITHOUT_ENGINE_MS / 1000} s; install the search index to search them all (loki knowledge sources)`);
+    return hits;
   }
 
-  private symbolHits(what: "symbol" | "references", code: readonly Allowed[], name: string, limit: number): Hit[] {
+  private symbolHits(what: "symbol" | "references", code: readonly Allowed[], name: string, limit: number, notes: string[]): Hit[] {
+    let byText: Hit[] | null = null; // read once: it is the slow part where no search engine is installed
+    const asText = (): Hit[] => (byText ??= this.textHits(code, name, MAX_HOLDERS, notes));
     const ids = code.map((a) => a.source.id);
     const defs = this.index.definitions(ids, name, MAX_LIMIT);
-    if (what === "symbol") return defs.length > 0 ? defs : this.textHits(code, name, limit);
+    if (what === "symbol") return defs.length > 0 ? defs : asText();
     const refs = this.index.references(ids, name, MAX_LIMIT);
     // A repository that uses the package but has no reference in its symbol index: read the files of it that import the package.
     const edges = this.edges(code).filter((e) => e.kind === "package");
     const seen = new Set(refs.map((r) => r.source_id));
-    const holders = new Set(defs.length > 0 ? defs.map((d) => d.source_id) : code.filter((a) => this.index.text(a.source.id, a.source.location, name, 1).hits.length > 0).map((a) => a.source.id));
+    const holders = new Set(defs.length > 0 ? defs.map((d) => d.source_id) : asText().map((h) => h.source_id));
     const byName = new Map(code.map((a) => [a.source.name, a.source]));
     for (const e of edges) {
       const from = byName.get(e.from)!;
       if (seen.has(from.id) || !holders.has(byName.get(e.to)!.id)) continue;
       refs.push(...this.index.importsOf(from.id, from.location, e.name, name, limit));
     }
-    return refs.length > 0 ? refs : this.textHits(code, name, limit);
+    return refs.length > 0 ? refs : asText();
   }
 
-  private engineNotes(source: SourceRow, what: Find): string[] {
+  private engineNotes(source: SourceRow, what: Find, waiting: ReadonlyMap<string, PushRow>): string[] {
+    const push = waiting.get(source.id);
+    if (push) return [`${source.name} was pushed to ${push.commit_sha.slice(0, 12)} at ${push.received_at.slice(0, 16)} and has not been read since${push.note ? ` (${push.note})` : ""}; what is known about it is older`];
     if (what === "facts") return [];
     const report = this.index.report(source.id);
     if (!report) return [`${source.name} has no index yet; run loki knowledge sync ${source.name}`];
-    const head = headOf(source.location);
+    const head = isKept(source) ? source.commit_sha : headOf(source.location);
     const out = report.commit === head ? [] : [`${source.name} was indexed at ${report.commit.slice(0, 12)} and is now at ${(head ?? "").slice(0, 12)}; run loki knowledge sync ${source.name}`];
     if (what === "text") return out;
     return [...out, ...report.engine.filter((e) => e.state !== "indexed" && e.part !== "Text search").map((e) => `${source.name}: no ${e.part} symbol index (${e.state === "missing" ? `install it: ${e.note}` : e.note}); matches there are by text`)];
@@ -251,8 +345,9 @@ export class Knowledge {
 
   private factRows(allowed: readonly Allowed[], words: readonly string[], limit: number, all: boolean): FactRow[] {
     const names = new Map(allowed.map((a) => [a.source.id, a.source.name]));
+    const waiting = unread(this.store);
     const rows = this.store.search(allowed.map((a) => ({ source: a.source.id, keys: a.keys })), words, all ? ["current", "stale", "retired"] : ["current", "stale"], limit);
-    return rows.map((r) => ({
+    return rows.map((r) => agedBy(r, waiting.get(r.source_id))).map((r) => ({
       id: r.id, source: names.get(r.source_id)!, kind: r.kind, title: r.title, text: r.body, date: r.at, commit: r.commit_sha, url: r.url, state: r.state, ...(r.state === "current" ? {} : { why_stale: r.state_note ?? r.state }),
     }));
   }
@@ -267,7 +362,8 @@ export class Knowledge {
       const keys = allowed.map((a) => ({ source: a.source.id, keys: a.keys }));
       const found = words.length ? this.store.search(keys, words, states, limit) : null;
       const page = found ? { rows: found, total: found.length } : this.store.page(keys, states, limit, Math.max(Math.trunc(o.offset ?? 0), 0));
-      const facts = page.rows.map((r) => ({
+      const waiting = unread(this.store);
+      const facts = page.rows.map((r) => agedBy(r, waiting.get(r.source_id))).map((r) => ({
         id: r.id, source: names.get(r.source_id)!, kind: r.kind, title: r.title, text: r.body, date: r.at, commit: r.commit_sha, url: r.url, path: r.path, state: r.state, ...(r.state === "current" ? {} : { why_stale: r.state_note ?? r.state }),
       }));
       return { value: { facts, total: page.total }, rows: facts.length };
@@ -276,8 +372,9 @@ export class Knowledge {
 
   private edges(code: readonly Allowed[]): Edge[] {
     const repos = code.map((a) => ({ name: a.source.name, dir: a.source.location }));
+    const held = this.index.declaredBy(code.map((a) => a.source.id));
     const declared = new Map(code.flatMap((a) => {
-      const d = this.index.declared(a.source.id);
+      const d = held.get(a.source.id);
       return d ? [[a.source.name, d] as const] : [];
     }));
     const traced = code.map((a) => a.source.config.traces).find((t): t is string => typeof t === "string");
@@ -287,17 +384,21 @@ export class Knowledge {
   /** What is connected, how fresh it is, who owns it, and which repository calls which. */
   map(who: Who = ME, only?: string): KnowledgeMap {
     return this.recorded("map", who, only, (allowed) => {
+      const waiting = unread(this.store);
       const sources = allowed.map(({ source, keys }) => {
+        const push = waiting.get(source.id);
         const items = this.store.items(source.id).filter((i) => keys.includes(i.access_key));
         const count = (s: ItemRow["state"]): number => items.filter((i) => i.state === s).length;
         const report = source.kind === "code" ? this.index.report(source.id) : null;
         return {
           id: source.id, name: source.name, kind: source.kind, synced_at: source.synced_at, commit: source.commit_sha, items: { current: count("current"), stale: count("stale"), retired: count("retired") },
           owners: source.kind === "code" ? ownersOf(source.location, null, this.index.declared(source.id)?.catalogueOwner ?? null) : [],
-          engine: report?.engine ?? [], behind: source.kind === "code" && report?.commit !== headOf(source.location), note: source.note,
+          engine: report?.engine ?? [], behind: source.kind === "code" && (push !== undefined || report?.commit !== (isKept(source) ? source.commit_sha : headOf(source.location))), ...(push ? { waiting_for: push.commit_sha } : {}), note: push?.note ?? source.note,
         };
       });
-      return { value: { sources, edges: this.edges(allowed.filter((a) => a.source.kind === "code")) }, rows: sources.length };
+      const edges = this.edges(allowed.filter((a) => a.source.kind === "code"));
+      // where the traces file lies on the Hub's machine is told to the person of that machine only
+      return { value: { sources, edges: who.asker === LOCAL ? edges : edges.map((e) => (e.kind === "trace" ? { ...e, path: basename(e.path) } : e)) }, rows: sources.length };
     });
   }
 
@@ -336,8 +437,9 @@ export class Knowledge {
       const code = allowed.filter((a) => a.source.kind === "code");
       const names = new Map(allowed.map((a) => [a.source.id, a.source.name]));
       const paths = [...new Set(task.match(/[\w@.-]+(?:\/[\w@.-]+)+/g) ?? [])].filter((p) => existsSync(join(dir, p))).slice(0, 10);
-      const edges = this.edges(code);
-      const rows = this.store.search(allowed.map((a) => ({ source: a.source.id, keys: a.keys })), taskKeywords(task), ["current"], 20);
+      const edges = this.edges(code.filter((a) => a.source.id === here.id || !unread(this.store).has(a.source.id)));
+      const waiting = unread(this.store); // a repository that was pushed to and not read since tells a run nothing
+      const rows = this.store.search(allowed.filter((a) => !waiting.has(a.source.id)).map((a) => ({ source: a.source.id, keys: a.keys })), taskKeywords(task), ["current"], 20);
       const out = [
         ...edges.filter((e) => e.to === here.name).map((e) => `- caller: ${e.from} uses ${e.name} of this repository [${e.from} ${e.path}:${e.line}]`),
         ...edges.filter((e) => e.from === here.name).map((e) => `- this repository uses ${e.name} of ${e.to} [${e.path}:${e.line}]`),
@@ -348,6 +450,17 @@ export class Knowledge {
     });
     return factsBlock(lines, BRIEF_BYTES);
   }
+}
+
+/** Enough hits to know which repositories hold a name that no symbol index has. */
+const MAX_HOLDERS = 2000;
+const WITHOUT_ENGINE_MS = 3000;
+const MAX_NOTES = 20;
+const shortened = (notes: readonly string[]): string[] => (notes.length <= MAX_NOTES ? [...notes] : [...notes.slice(0, MAX_NOTES), `and ${notes.length - MAX_NOTES} more like these; see: loki knowledge sources`]);
+/** A fact of a repository that was pushed to and not read since: it may still hold, and nobody has looked, so it is not served as current. */
+function agedBy(r: ItemRow, push: PushRow | undefined): ItemRow {
+  if (push === undefined || r.state !== "current") return r;
+  return { ...r, state: "stale", state_note: `its repository was pushed to ${push.commit_sha.slice(0, 12)} and has not been read since` };
 }
 
 /** The checkout a linked worktree belongs to: a run on an issue, and each part of a larger goal, works in one of its own. */
@@ -361,15 +474,15 @@ function mainCheckout(dir: string): string | null {
 }
 
 /** The knowledge layer of this machine. With `create` false, null when nothing is connected, so a plain run opens and writes nothing. */
-export async function openLayer(env: NodeJS.ProcessEnv = process.env, o: { create: boolean } & Deps = { create: true }): Promise<{ k: Knowledge; close: () => void } | null> {
+export async function openLayer(env: NodeJS.ProcessEnv = process.env, o: { create: boolean; org?: string } & Deps = { create: true }): Promise<{ k: Knowledge; close: () => void } | null> {
   if (!o.create && !knowledgeConnected(env)) return null;
-  const opened = await openKnowledge(env, o.create);
+  const opened = await openKnowledge(env, o.create, o.org);
   if (!opened) return null;
   const index = new CodeIndex(knowledgeDir(env), env);
   return {
     k: new Knowledge(opened.store, index, { env, ...o }),
     close: () => {
-      const empty = opened.store.sources().length === 0;
+      const empty = opened.store.db.query("select 1 x from knowledge_sources limit 1").get() === null; // of any organisation
       index.close();
       opened.close();
       if (empty) for (const end of ["", "-wal", "-shm"]) rmSync(join(knowledgeDir(env), `${INDEX_FILE}${end}`), { force: true }); // nothing is connected any more

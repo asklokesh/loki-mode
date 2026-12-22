@@ -30,13 +30,42 @@ A token's scopes are always intersected with its role's at the moment of the req
 
 | Scope | Allows |
 |---|---|
-| `runs:read` | list the organisation's runs, work, changes and queue items; read one run, its events and its live stream; the live stream of all its runs. For a finished run whose source is a checkout on the Control Plane's machine, the run also carries `diff_stat`: the changed file paths and their added and removed line counts, read from that checkout |
-| `runs:write` | answer a blocked question of a run of its organisation whose source is a repository on the Control Plane's machine |
+| `runs:read` | list the organisation's runs, work, changes and queue items; read one run, its events and its live stream; the live stream of all its runs; the figures of its own organisation, and of the company for a person with a role there. For a finished run whose source is a checkout on the Control Plane's machine, the run also carries `diff_stat`: the changed file paths and their added and removed line counts, read from that checkout |
+| `runs:write` | answer the question a run of its organisation is stopped on, choose between two answers, and give a running one a direction. The run is on the Control Plane's machine, or on a runner when the Hub hands out work |
 | `work:start` | on a Hub other machines reach: start work for the organisation's repositories (it goes to the work queue) and cancel its queue items. On a loopback Hub a start is a process of that machine, so it stays the owner's |
-| `org:read` | `GET /v1/whoami`, `GET /v1/org/members`, `DELETE /v1/session` (sign out) |
-| `org:admin` | the organisation's audit rows (`GET /v1/audit`, `/v1/audit/export`, `/v1/audit/streams`), its tokens (never a token or its hash), giving and taking roles (`PUT` and `DELETE /v1/org/members/<person>`), and its retention and spend caps |
+| `org:read` | `GET /v1/whoami`, `GET /v1/org/members`, `GET /v1/org/endpoints`, `DELETE /v1/session` (sign out). On a Hub other machines reach, a signed-in person also asks what their organisation knows (`/v1/knowledge`, `/v1/knowledge/mcp`); who may read each source is decided there ([ARCHITECTURE.md](ARCHITECTURE.md#organisation-knowledge)) |
+| `org:admin` | the organisation's audit rows (`GET /v1/audit`, `/v1/audit/export`, `/v1/audit/streams`), its tokens (never a token or its hash), giving and taking roles (`PUT` and `DELETE /v1/org/members/<person>`), and its retention, spend caps and model endpoints |
 | `org:provision` | `/scim/v2`, nothing else |
 | `machine` | shipping runs (`POST /v1/ingest`, `/v1/import`: runs reach the store only through the owner token in this release), `/v1/tenancy`, the sign-in and audit stream settings (they name a file or an address of the Hub's machine), and everything that spans organisations or acts on this machine: stats, cost, fleet, Ask, workspace, settings, memory, starting runs on this machine, removing runs, service restart and stop, and a run's artifacts, stop, retry, resume and verify (these find the run's checkout on this machine by its source id, which an ingesting client chooses) |
+
+## Company, organisation, team, repository
+
+| Level | Who has it | What they see |
+|---|---|---|
+| Company | `loki enterprise company member <company> <person> --role admin` or `viewer` | the runs, work, changes and figures of every organisation in the company, read only (`?org=<id>` on `/v1/runs`, `/v1/work` and `/v1/changes`). An admin also says who else reads it. Never an organisation's facts, members, settings or audit rows, and never a write |
+| Organisation | every member, as their role allows | everything of their organisation. This is what a member has when nothing narrower is set |
+| Team | `loki enterprise scope <org> <person> --team <team>` | the repositories the team has now |
+| Repository | `loki enterprise scope <org> <person> --repo owner/repo` | that repository |
+
+- The Hub's owner makes a company and puts organisations in it (`loki enterprise company create`, `company org`). An organisation is in one company at
+  most. A company holds no record of its own.
+- A person held to teams or repositories keeps their role for those repositories only: runs, work, changes, the live stream, starting and cancelling
+  work, and what is known. Any route that spans the organisation answers 403 with `code: whole_organisation`, and they have no company role meanwhile.
+- A team that is deleted, or a repository that leaves the organisation, takes the access away. It never widens. `--whole` gives the organisation back.
+- No fact crosses from one organisation to another, whatever a person's role in the company.
+
+## Two people on one run
+
+Anyone who may answer a run may also direct it, and each answer and each direction carries the name of the person who gave it.
+
+- **Answers.** The first answer goes to the run. If somebody else answers differently before the run has taken it, it is taken back: both people see both
+  answers on the run's page, and the run waits until one of them is chosen, by either of them or by anybody else who
+  may answer. The same words from two people are one answer, and a person may change their own. Once the run has taken an answer, a later one is refused and says so.
+- **Directions.** Loki reads one at a time, before its next plan or build session. For a run on a runner several may wait; the runner gets them within seconds
+  and gives them to the run in the order they came. The run's feed says for each whether it was applied, and if not, why.
+- Stopping a run after its current step, and the questions and directions of a long goal, stay with the owner of the Hub.
+
+`GET /v1/runs/<source>/<run>/answers` lists the answers; `POST .../answer` with `{"choose": <id>}` chooses one.
 
 ## Which route needs which scope
 
@@ -50,7 +79,7 @@ A run belongs to an organisation when its `origin_repo` is one of the organisati
 
 ## Not implemented
 
-- Permissions per team: a group from the identity provider can give a role; a team made by hand grants nothing.
+- Holding a person to a team from the identity provider: a group there can give a role; which repositories a person is held to is set here.
 - Per-organisation versions of the `machine` views (a viewer cannot see their organisation's stats or cost yet).
 - An HTTP API to create organisations or tokens; use `loki enterprise`.
 

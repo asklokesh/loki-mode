@@ -8,8 +8,8 @@ import { href } from "../lib/router";
 
 export interface PaletteAction { group: string; label: string; cli: string; go: () => void; words?: string }
 
-/** The fixed entries: every view the shell reaches, plus New work and the theme switch. org adds Organisation only for an admin with tenancy on. */
-export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => void; onToggleTheme: () => void }): PaletteAction[] {
+/** The fixed entries: every view the shell reaches, plus New work and the theme switch. org adds Organisation only for an admin with tenancy on, company the figures for a person who may read them. */
+export function paletteActions(o: { repos: string[]; org: boolean; company?: boolean; onNew: () => void; onToggleTheme: () => void }): PaletteAction[] {
   const to = (h: string) => () => { location.hash = h; };
   const a: PaletteAction[] = [
     // One row for New work: the contract preview is a button inside it, so a second row that opened the same dialog was a duplicate.
@@ -34,6 +34,7 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
   for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 9"], ["Start new work", "n"], ["Open this search", "Shift K or Ctrl K"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
   if (o.org) a.push({ group: "Go to", label: "Organisation", cli: "loki control tenancy help", go: to(href.org()), words: "admin people members roles endpoints retention tenants tokens audit export" });
+  if (o.company) a.push({ group: "Go to", label: "Company figures", cli: "loki enterprise company list", go: to(href.org("company")), words: "company organisations analytics scorecard" });
   for (const r of o.repos) a.push({ group: "Repositories", label: r, cli: "", go: to(href.repo(r)), words: "repository repo" });
   return a;
 }

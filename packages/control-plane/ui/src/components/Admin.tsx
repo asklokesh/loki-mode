@@ -90,18 +90,17 @@ export function People({ members, q, setQ, page, setPage, onRole, onRemove, onAd
 // ---- allowed endpoints ----
 /** The host of an address that was pasted whole; anything else as it was typed, for the server to refuse by name. */
 const hostText = (t: string): string => /^https?:\/\/([^/?#\s]+)[^\s]*$/i.exec(t.trim())?.[1] ?? t.trim();
-export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEndpoint[]; onSet: (hosts: string[]) => Promise<void> }) {
+export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEndpoint[]; onSet: (host: string, allowed: boolean) => Promise<void> }) {
   const [host, setHost] = useState("");
   const { busy, said, act } = useAct();
-  const hosts = endpoints.map((e) => e.host);
   const add: Act = async () => {
-    await onSet([...hosts, hostText(host)]);
+    await onSet(hostText(host), true);
     setHost("");
     return "Saved. Runs that start from now on are held to this list.";
   };
   const drop = (h: string): Act => async () => {
-    await onSet(hosts.filter((x) => x !== h));
-    return hosts.length === 1 ? "Saved. With an empty list, code may go to any endpoint." : "Saved.";
+    await onSet(h, false);
+    return endpoints.length === 1 ? "Saved. With an empty list, code may go to any endpoint." : "Saved.";
   };
   return <>
     <p className="plain">{endpoints.length ? "A run starts only when its model is behind one of these. Any other is stopped before it sends any code." : "No list is set, so a run may send code to whichever model it was given. Add an endpoint, and only listed ones are used from then on."}</p>
@@ -115,7 +114,7 @@ export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEnd
       <div className="btns"><button type="submit" className="btn pri" disabled={busy || !host.trim()}>Allow it</button></div>
     </form>
     <Said said={said} />
-    <p className="note">The endpoint is the one a run builds with, as the run itself says it when it asks this Hub to start. A run that cannot reach this Hub is not held to the list.</p>
+    <p className="note">A run asks this Hub for the list when it starts, and every session and model call of that run is held to it. When this Hub does not answer, the last list it gave holds.</p>
   </>;
 }
 

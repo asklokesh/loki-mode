@@ -637,7 +637,7 @@ export function claudeAccess(env: NodeJS.ProcessEnv): ModelAccess | { why: strin
   const cloud = truthy(all["CLAUDE_CODE_USE_BEDROCK"]) ? "Bedrock" : truthy(all["CLAUDE_CODE_USE_VERTEX"]) ? "Vertex" : truthy(all["CLAUDE_CODE_USE_FOUNDRY"]) ? "Foundry" : null;
   if (cloud && !route["ANTHROPIC_BASE_URL"]) {
     const host = claudeEndpoint(env);
-    return host ? { endpoint: `${host}:443`, env: {}, login: `inside the session: ${cloud} signs each request with the login itself` } : { why: `the ${cloud} address is not known; set its region or base URL` };
+    return host ? { endpoint: host, env: {}, login: `inside the session: ${cloud} signs each request with the login itself` } : { why: `the ${cloud} address is not known; set its region or base URL` };
   }
   let base: URL;
   try { base = new URL(all["ANTHROPIC_BASE_URL"] || "https://api.anthropic.com"); } catch { return { why: "ANTHROPIC_BASE_URL is not a URL" }; }
@@ -1484,27 +1484,28 @@ export const adapterNameOf = (provider: string, env: Readonly<Record<string, str
 export function adapterIdentity(provider: string, env: NodeJS.ProcessEnv = process.env): { adapter: string; adapter_version: string; adapter_pin: PinState | "not compared"; endpoint: string } {
   const adapter = adapterNameOf(provider, env), seen = agentSeen(env);
   const version = seen?.adapter === adapter ? seen.version : containerNeeded(provider, env) ? agentPins()[adapter] : sessionBinaryVersion(env);
-  return { adapter, adapter_version: version || "unknown", adapter_pin: seen?.adapter === adapter ? seen.pin : "not compared", endpoint: endpointOf(provider, env) };
+  return { adapter, adapter_version: version || "unknown", adapter_pin: seen?.adapter === adapter ? seen.pin : "not compared", endpoint: modelEndpoint(provider, env).replace(/:\d+$/, "") || "unknown" };
 }
 /** What the run's start found when it held the agent against its pin (engine10/supervisor.ts settleAgent), carried to every process of the run. */
 function agentSeen(env: Readonly<Record<string, string | undefined>>): AgentSeen | null {
   try { return env[AGENT_SEEN_ENV] ? JSON.parse(env[AGENT_SEEN_ENV]!) as AgentSeen : null; } catch { return null; }
 }
-/** The host of the model endpoint alone, asked before a run starts (e10ext/budget_cap.ts), or "unknown". */
-export const endpointOf = (provider: string, env: NodeJS.ProcessEnv = process.env): string => (provider === "claude" ? claudeEndpoint(env) : agentEndpoint(provider, env)) || "unknown";
-const hostOf = (url: string | undefined): string => { try { return new URL(url ?? "").hostname; } catch { return ""; } };
-function agentEndpoint(provider: string, env: NodeJS.ProcessEnv): string {
+/** The host:port a session of this provider sends its requests to, code included; "" when Loki cannot name it. The statement and the check of an
+ *  organisation's allowed endpoints (util/company_endpoints.ts) both read it here. */
+export function modelEndpoint(provider: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (provider === "claude") return claudeEndpoint(env);
   const access = agentAccess(provider, env);
-  return "endpoint" in access ? access.endpoint.replace(/:\d+$/, "") : "";
+  return "endpoint" in access ? access.endpoint : "";
 }
+const hostOf = (url: string | undefined): string => { try { const u = new URL(url ?? ""); return `${u.hostname}:${u.port || (u.protocol === "http:" ? "80" : "443")}`; } catch { return ""; } };
 /** The host Claude Code sends the session to: a model route or base URL when one is set, the cloud it was told to use, else Anthropic's API. */
 function claudeEndpoint(env: NodeJS.ProcessEnv): string {
   const all: Record<string, string | undefined> = { ...userAuthSettings(env).env, ...env, ...modelRouteEnv(env) };
   if (all["ANTHROPIC_BASE_URL"]) return hostOf(all["ANTHROPIC_BASE_URL"]);
-  if (truthy(all["CLAUDE_CODE_USE_BEDROCK"])) return hostOf(all["ANTHROPIC_BEDROCK_BASE_URL"]) || (all["AWS_REGION"] ? `bedrock-runtime.${all["AWS_REGION"]}.amazonaws.com` : "");
-  if (truthy(all["CLAUDE_CODE_USE_VERTEX"])) return hostOf(all["ANTHROPIC_VERTEX_BASE_URL"]) || (all["CLOUD_ML_REGION"] ? `${all["CLOUD_ML_REGION"]}-aiplatform.googleapis.com` : "");
-  if (truthy(all["CLAUDE_CODE_USE_FOUNDRY"])) return hostOf(all["ANTHROPIC_FOUNDRY_BASE_URL"]) || (all["ANTHROPIC_FOUNDRY_RESOURCE"] ? `${all["ANTHROPIC_FOUNDRY_RESOURCE"]}.services.ai.azure.com` : "");
-  return "api.anthropic.com";
+  if (truthy(all["CLAUDE_CODE_USE_BEDROCK"])) return hostOf(all["ANTHROPIC_BEDROCK_BASE_URL"]) || (all["AWS_REGION"] ? `bedrock-runtime.${all["AWS_REGION"]}.amazonaws.com:443` : "");
+  if (truthy(all["CLAUDE_CODE_USE_VERTEX"])) return hostOf(all["ANTHROPIC_VERTEX_BASE_URL"]) || (all["CLOUD_ML_REGION"] ? `${all["CLOUD_ML_REGION"]}-aiplatform.googleapis.com:443` : "");
+  if (truthy(all["CLAUDE_CODE_USE_FOUNDRY"])) return hostOf(all["ANTHROPIC_FOUNDRY_BASE_URL"]) || (all["ANTHROPIC_FOUNDRY_RESOURCE"] ? `${all["ANTHROPIC_FOUNDRY_RESOURCE"]}.services.ai.azure.com:443` : "");
+  return "api.anthropic.com:443";
 }
 
 // Commit hygiene for opencode, which takes no system prompt. Byte-identical to

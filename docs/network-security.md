@@ -244,6 +244,45 @@ openssl x509 -in cert.pem -text -noout
 curl -k https://<proxy-host>/health
 ```
 
+## Which model endpoints code may go to
+
+An organisation's admin can list the hosts its code may be sent to. From the first host on, a run to any other endpoint does not start and says so in one line. With no list, a run goes to whatever endpoint it names.
+
+```bash
+loki enterprise endpoint acme --add llm.example.com:8443      # only this port; without a port, every port
+loki enterprise endpoint acme --add api.anthropic.com
+loki enterprise endpoint acme --add '*.models.example.com'    # every host under this name
+loki enterprise endpoint acme                                 # what is listed
+```
+
+Or on the Hub: Organisation, Allowed endpoints, or `GET` and `PUT /v1/org/endpoints` (`{"host": "...", "allowed": true}`). Every change is in the audit log.
+
+- A run asks the Hub for the list when it starts. The build sessions, the checking sessions and Loki's own judge calls of that run are all held to it. When you list only your own model, the judge calls that go to Claude are not made, and what they would have settled is read by rules instead.
+- It covers runs, and Ask in the Hub. Commands that ask a model without a run, such as `loki verify-pr` and `loki issues run --triage`, do not read the list yet.
+- The last list the Hub gave is kept on the machine for each repository. When the Hub is away, or refuses the token, that list holds. With `LOKI_ENTERPRISE=true` and a Hub named in `LOKI_CONTROL_URL`, a run also does not start when no list was ever read.
+- Every receipt names the endpoint its code went to.
+- This holds people who use Loki as it is installed. It is not a firewall: close the network as well where it matters.
+
+### A model of your own
+
+opencode reaches any endpoint that speaks the common chat API, in a container that can reach that endpoint and nothing else. Name it in your own `~/.config/opencode/opencode.json` and start with it:
+
+```json
+{ "provider": { "own": { "npm": "@ai-sdk/openai-compatible", "options": { "baseURL": "https://llm.example.com:8443/v1", "apiKey": "{env:OWN_LLM_KEY}" }, "models": { "coder": {} } } } }
+```
+
+```bash
+LOKI_OPENCODE_MODEL=own/coder loki start --provider opencode owner/repo#123
+```
+
+The session that proves a change follows the model that built it, so your model also checks. Until it has a held-out count, the receipt says "checker model not calibrated". Try it on at least 60 wrong changes it has not seen, count how many read VERIFIED, and record it:
+
+```bash
+loki enterprise endpoint acme --checker own/coder --wrong 60 --verified 0 --source https://example.com/our-count
+```
+
+The count is your own statement. It is kept with who recorded it and where it can be read, and it holds for one version of the label definitions.
+
 ## See Also
 
 - [Authentication Guide](authentication.md) - owner token, sign-in through an identity provider, and scoped API tokens

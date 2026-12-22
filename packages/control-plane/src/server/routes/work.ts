@@ -9,7 +9,8 @@ import { events, prState, runs, workAcks } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
-import { currentActor } from "../auth.ts";
+import { askedView, currentActor, viewOf } from "../auth.ts";
+import { within, type View } from "../../db/company.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
 import { displayLabel, holdClassOf } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
@@ -61,7 +62,7 @@ export function hiddenRun(r: { issueRef: string | null; prUrl: string | null; ta
 
 // ---- GET /v1/work ----
 /** The label pills over a list: a piece of work by the label of its newest attempt. */
-const LABELS: Record<string, (label: string) => boolean> = {
+export const LABELS: Record<string, (label: string) => boolean> = {
   review: (l) => l === "TESTED", verified: (l) => l === "VERIFIED",
   work: (l) => /^(NOT PROVEN|SPEC CONFLICT|UNVERIFIED|FAILED|TAMPERED)/.test(l) || l.includes("NOT CHECKED") || l.includes("UNATTESTED"),
 };
@@ -70,7 +71,7 @@ const LABELS: Record<string, (label: string) => boolean> = {
  *  repo: owner/name, or the name of a folder whose runs name no repository. label: one of LABELS.
  *  goals: the long goals the caller may see. A goal's row stands for its part runs: they are left out of the list and the counts, and the goal is counted on its own
  *  list. A runner, person, model or period picks runs, so under one of those the parts are listed as work and the goals are not. */
-export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; org?: string; change?: string; limit?: number; cursor?: string }
+export interface WorkQuery extends RunFilter { goals?: readonly GoalView[]; label?: string; bucket?: string; repo?: string; q?: string; include_hidden?: boolean; view?: View; change?: string; limit?: number; cursor?: string }
 const changeOf = (r: Row): string => r.changeId ?? r.runId;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const asEnv = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
@@ -137,7 +138,7 @@ function inRepo(db: Db, repo: string) {
 export function listWork(db: Db, q: WorkQuery) {
   const where = and(
     q.repo ? inRepo(db, q.repo) : undefined,
-    q.org !== undefined ? eq(runs.orgId, q.org) : undefined,
+    q.view ? within(q.view, runs.orgId, runs.originRepo) : undefined,
   );
   // Every run in scope is read, so a count is a count of the store and never of a sample, and the newest attempt of a piece of work is the newest even when
   // a person, model or runner filter would not keep it. The filters choose pieces afterwards. The lookups below run once for all groups, in chunks.
@@ -252,8 +253,8 @@ export function listWork(db: Db, q: WorkQuery) {
 
 /** The people, models, runners and repositories the store holds, with how many runs each has, so a filter box offers every value and not the ones on screen.
  *  Scope (a scoped token's organisation) applies; the filters do not, or choosing one value would hide the rest. */
-export function workFacets(db: Db, org: string | undefined) {
-  const scope = org !== undefined ? eq(runs.orgId, org) : undefined;
+export function workFacets(db: Db, view: View | undefined) {
+  const scope = view ? within(view, runs.orgId, runs.originRepo) : undefined;
   const n = sql<number>`count(*)`;
   const by = (col: any) => db.select({ value: col, n }).from(runs).where(and(scope, sql`${col} is not null`)).groupBy(col).orderBy(desc(n), asc(col)).limit(FACET_MAX + 1).all() as { value: string; n: number }[];
   const cut = <T,>(xs: T[]): { values: T[]; more: boolean } => ({ values: xs.slice(0, FACET_MAX), more: xs.length > FACET_MAX });
@@ -320,11 +321,9 @@ const fileOfLine = (kind: string, raw: string): string | null => (kind !== "othe
  *  work queue routes are on) and, for one attempt, repo_local (its repository folder is on this machine; null when no attempt was named). The UI's
  *  canDo reads these to draw a control that cannot succeed as disabled, with the reason. */
 export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null }
-/** The organisation a scoped token is limited to; undefined for the owner, who sees every one. */
-export const scopedOrg = (): string | undefined => {
-  const a = currentActor();
-  return a && a.kind !== "owner" ? a.orgId : undefined;
-};
+/** What the caller may read of their own organisation, undefined for the owner, who sees every one. The marks of /ack are written in it, so a company's
+ *  reader makes none in another. */
+export const ownView = (): View | undefined => viewOf(currentActor()) ?? undefined;
 /** The goals GET /v1/programs read in the folders of this machine, for the person whose machine it is; a scoped token sees only runs. */
 export const goalsSeenBy = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): readonly GoalView[] => {
   const a = currentActor();
@@ -344,8 +343,11 @@ export function mount(ctx: RouteCtx): void {
     if (q.include_hidden !== undefined && !["0", "1"].includes(q.include_hidden)) return c.json({ error: "include_hidden must be 0 or 1" }, 400);
     if ((q.repo ?? "").length > 200 || (q.q ?? "").length > 200) return c.json({ error: "repo and q are at most 200 characters" }, 400);
     if (q.limit !== undefined && !/^[1-9][0-9]{0,3}$/.test(q.limit)) return c.json({ error: `limit must be a whole number from 1 to ${WORK_PAGE_MAX}` }, 400);
-    const org = scopedOrg(), checking = !q.cursor && readPrs(c);
-    return c.json({ checking, ...listWork(db, { goals: goalsSeenBy(ctx, c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", org, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, org) }), caps: capsOf(c, null) });
+    const asked = askedView(c, db);
+    if (asked instanceof Response) return asked;
+    // the goals are this machine's own: a list asked for by organisation or company counts what the company page counts, and nothing beside it
+    const view = asked.view, checking = !q.cursor && readPrs(c);
+    return c.json({ checking, ...listWork(db, { goals: view ? [] : goalsSeenBy(ctx, c), label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", view, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, view) }), caps: capsOf(c, null) });
   });
   // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
   // attempt it was given on (the body names it, so a person never marks an attempt they have not seen), and a later attempt puts the work back in front of people. Only work that is waiting can be marked.
@@ -356,7 +358,7 @@ export function mount(ctx: RouteCtx): void {
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
     const seen = ((await c.req.json().catch(() => null)) as { run_id?: unknown } | null)?.run_id;
     if (typeof seen !== "string" || !seen || seen.length > 300) return c.json({ error: "run_id is the attempt the person was looking at", code: "bad_run_id" }, 400);
-    const w = listWork(db, { include_hidden: true, org: scopedOrg(), change: id }).work[0];
+    const w = listWork(db, { include_hidden: true, view: ownView(), change: id }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     if (w.latest.run_id !== seen) return c.json({ error: "A newer attempt has arrived. Open it.", code: "newer_attempt", run_id: w.latest.run_id }, 409);
     if (w.bucket !== "needs") return c.json({ error: "Nothing is waiting on a person for this work.", code: "not_waiting" }, 409);
@@ -367,7 +369,7 @@ export function mount(ctx: RouteCtx): void {
   });
   app.delete("/v1/work/:id/ack", (c) => {
     if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
-    const w = listWork(db, { include_hidden: true, org: scopedOrg(), change: c.req.param("id") }).work[0];
+    const w = listWork(db, { include_hidden: true, view: ownView(), change: c.req.param("id") }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     db.delete(workAcks).where(eq(workAcks.workId, w.id)).run();
     audit(db, { kind: "work.unack", target: w.id, result: "ok" });
@@ -378,7 +380,9 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/work/:id", (c) => {
     const id = c.req.param("id");
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
-    const w = listWork(db, { include_hidden: true, org: scopedOrg(), change: id }).work[0];
+    const asked = askedView(c, db);
+    if (asked instanceof Response) return asked;
+    const w = listWork(db, { include_hidden: true, view: asked.view, change: id }).work[0];
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     return c.json({ work: w, checking: readPrs(c), caps: capsOf(c, w.latest) });
   });

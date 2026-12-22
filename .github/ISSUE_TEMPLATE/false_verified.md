@@ -6,7 +6,7 @@ labels: false-verified
 assignees: ''
 ---
 
-From the hour a maintainer reads a report like this, we answer within 4 hours and publish the cause within 48. The steps and the clock are in [docs/INCIDENT-RUNBOOK.md](../../docs/INCIDENT-RUNBOOK.md).
+A maintainer answers a report like this here, and the cause is published here too. The steps are in [docs/INCIDENT-RUNBOOK.md](../../docs/INCIDENT-RUNBOOK.md).
 
 ## Which change
 

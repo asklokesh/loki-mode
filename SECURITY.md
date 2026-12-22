@@ -16,6 +16,10 @@ Please do not open a public issue, pull request or discussion for a suspected vu
 - We confirm or dispute the finding, and share a plan, within 10 business days.
 - We credit reporters in the release notes unless you ask us not to.
 
+## Other questions
+
+This path is for security problems only. For help with using Loki at a company, see [docs/SUPPORT.md](docs/SUPPORT.md). For the controls that are in place and what is missing, see [docs/security-controls.md](docs/security-controls.md). Loki holds no security certification.
+
 ## Supported versions
 
 Security fixes land on the latest published release of `loki-mode`. Upgrade to the latest version before reporting.

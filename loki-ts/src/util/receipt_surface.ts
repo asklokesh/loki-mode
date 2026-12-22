@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pageRe } from "./code_host.ts";
 import type { Passport } from "./receipt_bundle.ts"; import { quoteSafe } from "../engine10/hold_labels.ts"; import { signedLine } from "../engine10/pr_body.ts";
 
 export interface ReceiptCommentInput {
@@ -136,8 +137,7 @@ export function passportsIn(body: string): { envelope: string; jwk: string | nul
 
 /** GitHub PR number from a push-pr URL. Local and GitLab URLs return null (no comment). */
 export function prNumberFromUrl(url: string): string | null {
-  const m = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)$/.exec(url);
-  return m?.[1] ?? null;
+  return pageRe("pull", true).exec(url)?.[2] ?? null;
 }
 
 /**

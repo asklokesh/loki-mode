@@ -21,7 +21,7 @@ import { Moves } from "./components/Moves";
 import { GetStarted } from "./components/GetStarted";
 import { getService } from "./api";
 import { useData, readGoals, useGoals, usePrState, useRedChecks, useRepoKnown, useTableLabels, useTenancy, useTheme, useWork } from "./lib/data";
-import { isRunning, mayAdminister, releaseLine, runKey, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
+import { isRunning, mayAdminister, mayReadCompany, orgTabsOf, releaseLine, runKey, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { href, HUB_TITLES, parse, useRoute } from "./lib/router";
 
 const isListView = (v: View): v is ListView => v in VIEWS;
@@ -125,7 +125,7 @@ export function App() {
   else if (view === "spend") main = <div className="body"><Spend runs={d.runs} tick={d.tick} /></div>;
   else if (view === "causes") main = <div className="body"><Causes repo={repo} finished={d.runs.filter((r) => !isRunning(r)).length} /></div>;
   else if (view === "setup") main = <div className="body"><Settings repos={repos} tick={d.tick} /></div>;
-  else if (orgOn) main = <div className="body"><Org tab={route.org ?? "members"} who={tenancy.who} /></div>;
+  else if (orgOn) main = <div className="body"><Org tab={route.org ?? orgTabsOf(tenancy.who)[0]?.[0] ?? "members"} who={tenancy.who} /></div>;
   else if (fresh && !route.run && !route.work && !route.goal) main = (
     <div className="body" style={{ overflow: "auto" }}><div style={{ gridColumn: "1/-1" }}>
       <section className="page"><div className="dwrap"><EmptyState say="No work here yet. Each piece of work shows up here as soon as Loki starts on it." /></div></section>
@@ -148,9 +148,9 @@ export function App() {
   );
 
   return (
-    <Shell view={isPage ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} redChecks={red} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || !!route.goal) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on && mayAdminister(tenancy.who)}>
+    <Shell view={isPage ? view : listView} hub={hub} repoPage={route.repo ?? null} onSearch={() => setPalOpen(true)} who={tenancy.who} release={release} redChecks={red} down={d.down} counts={counts} repos={repos} repo={repo} onRepo={setRepo} open={(!!route.run || !!route.work || !!route.goal) && !isPage} navOpen={navOpen} setNavOpen={setNavOpen} onNew={() => setNewOpen(true)} onToggleTheme={toggleTheme} theme={theme} org={tenancy.on && orgTabsOf(tenancy.who).length > 0}>
       {main}
-      <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
+      <Palette open={palOpen} onClose={() => setPalOpen(false)} actions={paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), company: tenancy.on && mayReadCompany(tenancy.who), onNew: () => setNewOpen(true), onToggleTheme: toggleTheme })} />
       <NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo ?? repo} onStarted={d.reload} />
     </Shell>
   );

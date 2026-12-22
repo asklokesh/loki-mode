@@ -1,43 +1,51 @@
-// The model endpoints an organisation lets its runs send code to (#1003, PLAN-FINAL section 3: in company mode only listed endpoints). New file: caps.ts
-// owns money. No list, no limit: Loki has none of its own. A run says where it would send its code before it starts (GET /v1/caps/check, loki-ts
-// e10ext/budget_cap.ts), and one that would send it anywhere else, or cannot say, does not start.
-import { eq } from "drizzle-orm";
+// The model endpoints an organisation lets its code be sent to, and the held-out counts of the checker models it uses in place of Loki's (#997). New file:
+// caps.ts owns limits on dollars; nothing owned where code may go. The run asks when it starts (GET /v1/caps/check, loki-ts util/company_endpoints.ts).
+import { and, eq } from "drizzle-orm";
+import { LABEL_DEFINITION_VERSION } from "../../../../loki-ts/src/engine10/types.ts";
+import { cleanRule, passes, type CompanyPolicy } from "../../../../loki-ts/src/util/company_endpoints.ts";
 import type { Db } from "./migrate.ts";
-import { allowedEndpoints } from "./schema.ts";
-import { tenantOf, TenancyError } from "./tenancy.ts";
+import { checkerCounts, modelEndpoints } from "./schema.ts";
+import { TenancyError } from "./tenancy.ts";
 
-/** A host, or "*." and the end of one ("*.amazonaws.com"), with a port when it is not the usual one. Never an address with a path or a login in it. */
-const HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d{1,5})?$/;
-const MAX = 100;
+const MAX_ENDPOINTS = 200;
+const refuse = (m: string): never => { throw new TenancyError(m); };
 
-export interface AllowedEndpoint { host: string; set_by: string; set_at: string }
-export const listEndpoints = (db: Db, org: string): AllowedEndpoint[] =>
-  db.select({ host: allowedEndpoints.host, set_by: allowedEndpoints.setBy, set_at: allowedEndpoints.setAt }).from(allowedEndpoints).where(eq(allowedEndpoints.orgId, org)).orderBy(allowedEndpoints.host).all();
-
-/** Replaces the organisation's list; an empty one lifts the limit. An endpoint that stays keeps who set it and when. */
-export function setEndpoints(db: Db, org: string, hosts: unknown, by: string, at = new Date()): void {
-  if (!Array.isArray(hosts) || hosts.length > MAX) throw new TenancyError(`hosts must be a list of at most ${MAX} endpoints`);
-  const want = [...new Set(hosts.map((h) => String(h).trim().toLowerCase()))];
-  const bad = want.find((h) => h.length > 253 || !HOST.test(h));
-  if (bad !== undefined) throw new TenancyError(`'${bad.slice(0, 80)}' is not a host name: give one such as api.example.com, or *.example.com for every host under it`);
-  const had = new Map(listEndpoints(db, org).map((e) => [e.host, e]));
-  db.transaction((tx) => {
-    tx.delete(allowedEndpoints).where(eq(allowedEndpoints.orgId, org)).run();
-    for (const host of want) {
-      const old = had.get(host);
-      tx.insert(allowedEndpoints).values({ orgId: org, host, setBy: old?.set_by ?? by, setAt: old?.set_at ?? at.toISOString() }).run();
-    }
-  });
+/** Lists a host, or takes it off the list. The first host listed turns the list on: from then on a run to any other endpoint is refused. */
+export function setEndpoint(db: Db, org: string, b: { host?: unknown; allowed?: unknown }, by: string, at = new Date()): void {
+  const host = typeof b.host === "string" ? cleanRule(b.host) : null;
+  if (host === null) return refuse("host must be a host name such as llm.example.com, with a port when only that port is meant, or *.example.com for every host under it: no scheme, user or path");
+  const one = and(eq(modelEndpoints.orgId, org), eq(modelEndpoints.host, host));
+  if (b.allowed === false) {
+    if (db.delete(modelEndpoints).where(one).returning().all().length === 0) refuse(`${host} is not on the list of ${org}`);
+    return;
+  }
+  if (db.select().from(modelEndpoints).where(eq(modelEndpoints.orgId, org)).all().length >= MAX_ENDPOINTS) refuse(`at most ${MAX_ENDPOINTS} endpoints`);
+  db.insert(modelEndpoints).values({ orgId: org, host, setBy: by, setAt: at.toISOString() }).onConflictDoNothing().run();
 }
 
-const allows = (rule: string, host: string): boolean => (rule.startsWith("*.") ? host.endsWith(rule.slice(1)) : host === rule);
-/** Why a run in this repository may not start, or null. endpoint: the host its code would go to, as the run says it; null when it did not say. */
-export function endpointStop(db: Db, repo: string | null, endpoint: string | null): string | null {
-  const org = tenantOf(db, repo);
-  const rules = org ? listEndpoints(db, org).map((e) => e.host) : [];
-  if (rules.length === 0) return null;
-  const host = (endpoint ?? "").trim().toLowerCase();
-  const named = rules.join(", ");
-  if (!host || host === "unknown") return `an admin of ${org} lets code go only to ${named}, and this run cannot say where it would send it`;
-  return rules.some((r) => allows(r, host)) ? null : `it would send code to ${host}, and an admin of ${org} lets it go only to ${named}`;
+const whole = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 1_000_000;
+/** Records how a checker model did on wrong changes it had never seen, under the label definitions in use. The count is the organisation's own statement:
+ *  who recorded it and where it can be read are kept with it. */
+export function setCheckerCount(db: Db, org: string, b: { model?: unknown; wrong_cases?: unknown; wrong_verified?: unknown; source?: unknown }, by: string, at = new Date()): void {
+  const model = typeof b.model === "string" ? b.model.trim() : "";
+  const source = typeof b.source === "string" ? b.source.trim() : "";
+  if (model === "" || model.length > 200) return refuse("model must be the model id the checker runs with");
+  if (!whole(b.wrong_cases) || !whole(b.wrong_verified) || b.wrong_verified > b.wrong_cases) return refuse("wrong_cases and wrong_verified must be whole numbers: how many wrong changes were tried, and how many of them read VERIFIED");
+  if (source === "" || source.length > 500) return refuse("source must say where the count can be read (a link or a file)");
+  const row = { orgId: org, model, labelVersion: LABEL_DEFINITION_VERSION, wrongCases: b.wrong_cases, wrongVerified: b.wrong_verified, source, setBy: by, setAt: at.toISOString() };
+  db.insert(checkerCounts).values(row).onConflictDoUpdate({ target: [checkerCounts.orgId, checkerCounts.model, checkerCounts.labelVersion], set: row }).run();
+}
+
+const countsOf = (db: Db, org: string) => db.select().from(checkerCounts).where(eq(checkerCounts.orgId, org)).orderBy(checkerCounts.model, checkerCounts.labelVersion).all()
+  .map((c) => ({ model: c.model, label_version: c.labelVersion, wrong_cases: c.wrongCases, wrong_verified: c.wrongVerified, source: c.source, set_by: c.setBy, set_at: c.setAt }));
+
+export function listEndpoints(db: Db, org: string) {
+  const rows = db.select().from(modelEndpoints).where(eq(modelEndpoints.orgId, org)).orderBy(modelEndpoints.host).all();
+  return { company_mode: rows.length > 0, endpoints: rows.map((r) => ({ host: r.host, set_by: r.setBy, set_at: r.setAt })), checkers: countsOf(db, org).map((c) => ({ ...c, calibrated: passes(c) })) };
+}
+/** What a run of this organisation is held to. */
+export function policyFor(db: Db, org: string | null): CompanyPolicy | null {
+  if (!org) return null;
+  const rows = db.select({ host: modelEndpoints.host }).from(modelEndpoints).where(eq(modelEndpoints.orgId, org)).orderBy(modelEndpoints.host).all();
+  return { org, hosts: rows.length > 0 ? rows.map((r) => r.host) : null, checkers: countsOf(db, org).map(({ set_by: _by, set_at: _at, ...c }) => c) };
 }

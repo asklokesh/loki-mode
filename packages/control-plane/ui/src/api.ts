@@ -180,12 +180,17 @@ export function getRun(source: string, run: string): Promise<RunDetailResponse> 
 }
 
 /** POST the answer to a BLOCKED run; resolves with the file it was written to. queued: true when a runner takes it, a sentence when it could not be sent to one. */
-export async function postAnswer(source: string, run: string, answer: string | { decide: true }): Promise<{ path: string; resume: string; queued: boolean | string }> { // #746: { decide: true } is Let Loki decide
-  const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : { decide: true }) });
+export async function postAnswer(source: string, run: string, answer: string | { decide: true } | { choose: number }): Promise<{ path: string; resume: string; queued: boolean | string }> { // #746: { decide: true } is Let Loki decide
+  const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : answer) });
   await failIfNotOk(res);
   const j = (await res.json()) as { path?: string; resume?: string; queued?: object | null; queue_error?: string };
   return { path: j.path ?? "", resume: j.resume ?? "", queued: j.queued ? true : j.queue_error ?? false };
 }
+
+/** #1030: who answered the question the run waits on. conflict: two people said different things, and the run waits until one is chosen. */
+export interface RunAnswer { id: number; by: string; at: string; answer: string | null; decide: boolean; state: string; decided_by: string | null; yours: boolean }
+export interface RunAnswers { question: string | null; answers: RunAnswer[]; conflict: boolean }
+export const getAnswers = (source: string, run: string): Promise<RunAnswers> => get<RunAnswers>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answers`);
 
 async function sendJson<T>(method: "POST" | "PUT" | "DELETE", path: string, body: unknown): Promise<T> {
   const res = await fetch(`${base()}${path}`, { method, headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
@@ -353,7 +358,7 @@ export const filterQs = (f: ViewFilter = {}, extra: Record<string, string | null
 export const getStats = (since: string | null, f: ViewFilter = {}): Promise<StatsReport> => get<StatsReport>(`/v1/stats${filterQs(f, { since })}`);
 
 // ---- Organisation (mounted only with LOKI_TENANCY=1). `org` is asked for by the Hub's owner, who may open any; a token's own is used whatever is asked. ----
-export interface WhoAmI { kind: "owner" | "user" | "service"; actor?: string; org?: string; user?: string | null; role?: string; scopes?: string[]; token_id?: string }
+export interface WhoAmI { kind: "owner" | "user" | "service"; actor?: string; org?: string; user?: string | null; role?: string; scopes?: string[]; token_id?: string; /** the repositories they are held to; null: all of the organisation's */ held_to?: string[] | null; company?: { id: string; role: string } | null }
 /** What GET /v1/whoami said: status and body, read with a plain fetch (no /health follow-up), so tenancy off costs one request and nothing else. */
 export async function probeWhoami(): Promise<{ status: number; body: unknown }> {
   try {
@@ -369,7 +374,8 @@ export const setRole = (org: InOrg, user: string, role: string, add = false): Pr
 export const removeMember = (org: InOrg, user: string): Promise<unknown> => sendJson("DELETE", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, {});
 export interface AllowedEndpoint { host: string; set_by: string; set_at: string }
 export const getEndpoints = (org?: InOrg): Promise<{ org: string; endpoints: AllowedEndpoint[] }> => get(`/v1/org/endpoints${filterQs({}, { org })}`);
-export const setEndpoints = (org: InOrg, hosts: string[]): Promise<{ endpoints: AllowedEndpoint[] }> => sendJson("PUT", `/v1/org/endpoints${filterQs({}, { org })}`, { hosts });
+/** Lists one host, or takes it off the list. */
+export const setEndpoint = (org: InOrg, host: string, allowed: boolean): Promise<{ endpoints: AllowedEndpoint[] }> => sendJson("PUT", `/v1/org/endpoints${filterQs({}, { org })}`, { host, allowed });
 /** Days each kind of record is kept; null: until somebody sets it. */
 export type Retention = Record<"runs" | "events" | "audit" | "facts", number | null>;
 export const getRetention = (org?: InOrg): Promise<{ org: string; retention: Retention }> => get(`/v1/org/retention${filterQs({}, { org })}`);
@@ -549,7 +555,7 @@ export async function sendBack(retry: RetryRequest): Promise<{ ok?: boolean; com
 export const STEER_MAX = 2000;
 export const steerLength = (s: string): number => [...s].length;
 export interface SteerFeedItem { kind: "direction" | "stop_after_step"; id?: string; at: string; actor: string; status: string; line: string; why?: string; applied_at?: string; stage?: string | null; rev?: number; chars?: number; preview?: string; still_in_inbox?: boolean }
-/** GET /v1/runs/:source/:run/steer. why_not: run_not_running, too_late, wall_frozen or direction_pending. */
+/** GET /v1/runs/:source/:run/steer. why_not: run_not_running, too_late, wall_frozen, direction_pending or read_only. */
 export interface SteerState { feed: SteerFeedItem[]; can_steer: boolean; why_not: string | null; can_stop_after_step: boolean }
 export const getSteer = (source: string, run: string): Promise<SteerState> => get<SteerState>(runPath(source, run, "steer"));
 export interface SteerResult { ok: true; id: string; rev: number; status: string; deduped?: boolean; chars?: number; applies?: string; feed: string }
@@ -672,3 +678,17 @@ export interface MoveSlice {
 }
 export interface MoveOf { id: string; repo: string; to: string; branch: string; old_commit: string; started_at: string; pr_url: string | null; slices: MoveSlice[] }
 export const getMoves = (): Promise<{ moves: MoveOf[]; unread: { repo: string; id: string }[] }> => get("/v1/transforms");
+
+// ---- the company's figures (#1029, routes/company.ts) ----
+/** One count, and the address that lists exactly what it counts. */
+export interface Figure { value: number | null; rows: string }
+export interface FigureSet {
+  work: Record<"pieces" | "running" | "spend_usd" | "unpriced" | "cost_per_verified_usd", Figure> & { labels: Record<string, Figure> };
+  scorecard: { repositories: number; oldest_sent_at: string | null; stay_days: number; outcomes_read: { n: number; of: number }; lines: { category: string; closed: Figure; stayed: { n: Figure; of: Figure }; reverted: { n: Figure; of: Figure } }[] };
+}
+export interface CompanyFigures { since: string | null; company?: string; total: FigureSet; organisations: (FigureSet & { org: string })[] }
+/** Pieces of work (GET /v1/work), or closed changes and people's changes (GET /v1/company/analytics/rows). */
+export interface FigureRows { total: number; work?: WorkItem[]; rows?: { org: string; repo: string; pr_url?: string; sha?: string; label?: string; state?: string; reverted?: unknown; usd?: number | null }[] }
+export const getCompanyFigures = (company: string | null, since: string | null): Promise<CompanyFigures> => get(`/v1/company/analytics?${new URLSearchParams([["company", company ?? ""], ["since", since ?? ""]].filter(([, v]) => v) as [string, string][])}`);
+/** The address comes from the page's own hash, so only the two lists a figure can name are asked. */
+export const getFigureRows = (path: string): Promise<FigureRows> => (/^\/v1\/(work|company\/analytics\/rows)\?[^#]*$/.test(path) ? get(path) : Promise.reject(new Error("This link names no list of rows.")));

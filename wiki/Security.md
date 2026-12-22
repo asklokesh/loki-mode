@@ -260,5 +260,5 @@ If you discover a security vulnerability:
 
 - [[Enterprise Features]] - Enterprise security features
 - [[Sandbox Mode]] - Docker isolation
-- [[Audit Logging]] - Compliance logging
+- [[Audit Logging]] - What is recorded
 - [[Configuration]] - Security configuration options

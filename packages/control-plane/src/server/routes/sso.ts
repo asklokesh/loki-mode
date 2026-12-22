@@ -17,7 +17,8 @@ import { addProjectRepos, createOrg, listOrgs, outsideItem, ownerOrg, tenantOf, 
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
 import { checkCaps, listCaps, setCap } from "../../db/caps.ts";
-import { endpointStop, listEndpoints, setEndpoints } from "../../db/endpoints.ts";
+import { heldTo, holdTo } from "../../db/company.ts";
+import { listEndpoints, policyFor, setCheckerCount, setEndpoint } from "../../db/endpoints.ts";
 import { actorLabel, currentActor, signedInPage } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
 
@@ -138,6 +139,11 @@ export function mount(ctx: RouteCtx): void {
     const org = orgAsked(c), user = c.req.param("user");
     return change(c, "member.remove", org, user, () => { ownersOnly(org, user, null); if (!dropMember(db, { orgId: org, userId: user })) throw new TenancyError(`${user} is not a member of ${org}`); });
   });
+  // ---- a member held to teams or repositories (#1028) ----
+  app.put("/v1/org/members/:user/scope", async (c) => {
+    const b = await json(c), org = orgAsked(c), user = c.req.param("user"), names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+    return b ? change(c, "member.scope", org, user, () => { ownersOnly(org, user, null); holdTo(db, { org, userId: user, teams: names(b.teams), repos: names(b.repos), by: actorLabel() }); return { user, held_to: heldTo(db, org, user) }; }) : c.json({ error: "a JSON object is required" }, 400);
+  });
   // ---- spend caps (#862) ----
   app.get("/v1/org/caps", (c) => { const org = orgAsked(c); return c.json({ org, ...listCaps(db, org) }); });
   app.put("/v1/org/caps", async (c) => {
@@ -149,18 +155,15 @@ export function mount(ctx: RouteCtx): void {
     // a run token asks for the run of its own item; what another organisation spent is not its to read
     if (repo && a && a.kind !== "owner" && a.item && outsideItem(db, a.item, tenantOf(db, repo))) return c.json({ error: "this run token is for another organisation's work", code: "repo_not_in_org" }, 403);
     const caps = checkCaps(db, { person: c.req.query("person") || null, repo });
-    return c.json({ ...caps, stop: caps.stop ?? endpointStop(db, repo, c.req.query("endpoint") || null) });
+    return c.json({ ...caps, policy: policyFor(db, caps.org) });
   });
-  // ---- the endpoints code may go to (#1003) ----
-  app.get("/v1/org/endpoints", (c) => { const org = orgAsked(c); return c.json({ org, endpoints: listEndpoints(db, org) }); });
+  // ---- the model endpoints code may be sent to, and the counts of an organisation's own checker models (#997) ----
+  app.get("/v1/org/endpoints", (c) => { const org = orgAsked(c); return c.json({ org, ...listEndpoints(db, org), policy: policyFor(db, org) }); });
   app.put("/v1/org/endpoints", async (c) => {
-    const b = await json(c);
-    const org = orgAsked(c);
+    const b = await json(c), org = orgAsked(c);
     if (!b) return c.json({ error: "a JSON object is required" }, 400);
-    return change(c, "endpoints.set", org, (Array.isArray(b.hosts) ? b.hosts.join(", ") || "any" : "").slice(0, 300), () => {
-      setEndpoints(db, org, b.hosts, actorLabel());
-      return { endpoints: listEndpoints(db, org) };
-    });
+    if (b.model !== undefined) return change(c, "checker.count", org, String(b.model).slice(0, 200), () => { setCheckerCount(db, org, b, actorLabel()); return listEndpoints(db, org); });
+    return change(c, b.allowed === false ? "endpoint.remove" : "endpoint.add", org, String(b.host).slice(0, 200), () => { setEndpoint(db, org, b, actorLabel()); return listEndpoints(db, org); });
   });
   // ---- the organisations of this Hub (#1003): the owner sees and makes them; an admin sees their own ----
   const orgsSeen = () => {

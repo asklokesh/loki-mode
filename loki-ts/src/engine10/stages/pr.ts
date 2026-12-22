@@ -15,7 +15,7 @@ import { specPrLine } from "../../util/spec_file.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLine, prTargetRef, writeMergeFact } from "../../util/base_guard.ts";
 import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readJudgedSize } from "../sizing.ts";
-import { branchHeadProblem, parseSliceHead, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts";
+import { branchHeadProblem, parseSliceHead, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts"; import { ghHost, GITHUB, pageRe, tokenVars } from "../../util/code_host.ts";
 import { postReceiptComment, renderReceiptComment, unsignedReceiptNote } from "../../util/receipt_surface.ts";
 import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
 import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { idempotencyKey, runOnce } from "../../util/outbox.ts";
@@ -46,7 +46,8 @@ export interface PrOptions {
   secretScanShPath?: string; // PUSH-SCAN: secret-scan.sh override, tests only
 }
 export const DEFAULT_PUSH_SH = join(REPO_ROOT, "autonomy/lib/engine10-push.sh");
-export const PR_URL_RE = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
+/** The address of a pull request on github.com, or on the server GH_HOST names (#996). */
+export const isPrUrl = (url: string): boolean => pageRe("pull", true).test(url);
 export const DEFAULT_PUSH_GITLAB_SH = join(REPO_ROOT, "autonomy/lib/engine10-push-gitlab.sh"); export const MR_URL_RE = /^https:\/\/gitlab\.com\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\/-\/merge_requests\/\d+$/; export const isGitlabOrigin = (o: string): boolean => /^(?:https:\/\/gitlab\.com\/|git@gitlab\.com:|ssh:\/\/git@gitlab\.com\/)/i.test(o); // TEN-ADOPTION-09: a literal gitlab.com pinned origin routes to engine10-push-gitlab.sh push-mr (the script re-validates the URL), whose MR URL must match MR_URL_RE.
 export const SHA_RE = /^[0-9a-f]{40}$/;
 function lastNonEmptyLine(s: string): string {
@@ -65,7 +66,7 @@ function failReason(script: string, mode: string, r: ReturnType<typeof spawnBoun
 export function pushEnv(repoDir: string, pinnedOrigin: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: pinnedOrigin };
   if (resolvePrAuthor(repoDir) === "bot") {
-    const botToken = process.env.LOKI_PR_BOT_TOKEN; if (botToken) env.GH_TOKEN = botToken; // child env only; never logged
+    const botToken = process.env.LOKI_PR_BOT_TOKEN; if (botToken) env[tokenVars(ghHost() ?? GITHUB, process.env)[0] ?? "GH_TOKEN"] = botToken; // child env only; never logged
     else process.stderr.write("loki: pr.author is bot but LOKI_PR_BOT_TOKEN is not set; opening the PR as me\n");
   }
   return env;
@@ -96,7 +97,7 @@ export function runPushPr(a: { repoDir: string; branch: string; title: string; b
   const url = lastNonEmptyLine(r.stdout ?? ""), markers = (r.stdout ?? "").split("\n").map((l) => l.trim());
   // E-41: for a local bare origin (the eval harness) push-pr prints exactly local://<pinned origin>#<branch>; accepted only for an absolute, colon-free pin.
   const localOk = a.pinnedOrigin.startsWith("/") && !a.pinnedOrigin.includes(":") && url === `local://${a.pinnedOrigin}#${a.branch}`;
-  if (!localOk && !PR_URL_RE.test(url)) return { ok: false, reason: `engine10-push.sh push-pr printed no valid PR URL (got: ${url || "(empty)"})` };
+  if (!localOk && !isPrUrl(url)) return { ok: false, reason: `engine10-push.sh push-pr printed no valid PR URL (got: ${url || "(empty)"})` };
   return { ok: true, url, localOk, existing: markers.includes("reused") ? true : markers.includes("created") ? false : null }; // null = unknown, never fabricated
 }
 function runPushMr(a: Parameters<typeof runPushPr>[0]): PushPrResult { if (a.base) return { ok: false, reason: "engine10-push-gitlab.sh push-mr has no --base: refusing a stacked push to a gitlab.com origin" }; const r = spawnBounded([a.gitlabScriptPath ?? DEFAULT_PUSH_GITLAB_SH, "push-mr", a.repoDir, a.branch, a.title, a.bodyFile, ...(a.draft ? ["--draft"] : [])], a.env ?? pushEnv(a.repoDir, a.pinnedOrigin)); if (r.status !== 0) return { ok: false, reason: failReason("engine10-push-gitlab.sh", "push-mr", r), class: publishClassOf(r) }; const url = lastNonEmptyLine(r.stdout ?? ""); return MR_URL_RE.test(url) ? { ok: true, url, localOk: false, existing: null } : { ok: false, reason: `engine10-push-gitlab.sh push-mr printed no valid MR URL (got: ${url || "(empty)"})` }; } // TEN-ADOPTION-09: runPushPr's GitLab twin. push-mr has no --base (refused, never dropped) and prints only the MR URL, so existing stays null (never fabricated).
@@ -302,7 +303,7 @@ export function driftSection(receipt: Record<string, unknown> | null): string {
 /** Puts Loki's one label on the pull request and on the issue it works: a single edit adds it and takes the earlier one away, so neither ever shows two. Labels
  *  that cannot be read are left alone. Best effort: a miss is returned as a note, never a failed stage. */
 export function applyLokiLabel(a: { label: string; url: string; runDir: string; env: NodeJS.ProcessEnv; timeoutMs: number }): string | null {
-  const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(a.url); if (!m) return null; // GitHub pull requests only
+  const m = pageRe("pull", false).exec(a.url); if (!m) return null; // GitHub pull requests only
   const repo = m[1]!, want = lokiLabelFor(a.label), others: string[] = [...Object.values(LOKI_LABELS).filter((l) => l !== want).map((l) => l.name), OLD_LABEL];
   const gh = (args: string[]): string | null => { try { const r = spawnSync("gh", args, { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }); return r.status === 0 ? r.stdout ?? "" : null; } catch { return null; } };
   const put = (kind: "pr" | "issue", n: string): boolean => {
@@ -339,7 +340,7 @@ export function receiptStatusOf(r: RunResult, acceptedBy: string | null = null):
 export async function publishResult(a: { r: RunResult; notes?: readonly string[]; repoDir: string; runDir: string; headSha: string; pinnedOrigin: string; env: NodeJS.ProcessEnv; scriptPath?: string }): Promise<string[]> {
   let theirs = false; // a later run owns what the pull request shows
   const out: string[] = [], url = a.r.pr_url ?? "", sh = a.scriptPath ?? DEFAULT_PUSH_SH, push = (args: string[]): number | null => { const rc = spawnBounded([sh, ...args], a.env).status; if (rc === 6) theirs = true; return rc; }; // 6: the push script's claim fence
-  if (!PR_URL_RE.test(url)) return out;
+  if (!isPrUrl(url)) return out;
   const view = spawnSync("gh", ["pr", "view", url, "--json", "title,body,headRefName,state"], { env: a.env, encoding: "utf8", timeout: prChildTimeoutMs(), killSignal: "SIGKILL" });
   const pr = ((): { title?: string; body?: string; headRefName?: string; state?: string } | null => { try { return view.status === 0 ? JSON.parse(view.stdout) as object : null; } catch { return null; } })(), body = pr ? withResultBlock(String(pr.body ?? ""), a.r, a.notes) : null, shown = RESULT_BEGIN.exec(String(pr?.body ?? ""))?.[1];
   if (body === null && shown) { theirs = true; out.push(`the pull request shows the result of ${shown}, so it was left as it is`); }
