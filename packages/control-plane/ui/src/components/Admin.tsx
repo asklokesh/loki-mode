@@ -42,14 +42,14 @@ function Person({ m, onRole, onRemove }: { m: Member; onRole: (user: string, rol
       <td>{name}{m.name ? <div className="sub mono">{m.user_id}</div> : null}<Said said={said} /></td>
       <td>{m.email ?? ""}</td>
       <td>{given ? (
-        <select className="inp" style={{ margin: 0, padding: "6px 12px", width: "auto" }} aria-label={`Role of ${name}`} value={m.role} disabled={busy} onChange={(e) => { const role = e.target.value; void act(async () => { await onRole(m.user_id, role); return `Now ${role}.`; }); }}>
+        <select className="inp" style={{ margin: 0, padding: "6px 12px", width: "auto" }} aria-label={`Role of ${m.user_id}`} value={m.role} disabled={busy} onChange={(e) => { const role = e.target.value; void act(async () => { await onRole(m.user_id, role); return `Now ${role}.`; }); }}>
           {ROLES.map(([r]) => <option key={r} value={r}>{r}</option>)}
         </select>
       ) : m.role}</td>
       <td>{!given ? <span className="sub">kept on the command line</span> : sure ? <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button type="button" className="btn bad" disabled={busy} onClick={() => void act(async () => { await onRemove(m.user_id); return "Removed."; })}>Remove {name}</button>
         <button type="button" className="btn" disabled={busy} onClick={() => setSure(false)}>Keep</button></span>
-        : <button type="button" className="btn ghost" aria-label={`Remove ${name}`} onClick={() => setSure(true)}>Remove</button>}</td>
+        : <button type="button" className="btn ghost" aria-label={`Remove ${m.user_id}`} onClick={() => setSure(true)}>Remove</button>}</td>
     </tr>
   );
 }
