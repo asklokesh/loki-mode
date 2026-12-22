@@ -21,3 +21,9 @@ Counts are `wc -l` of the files named, taken from the commit before the change.
 Net, from the commit before #969 to the end of #970 (`git diff --numstat <before> HEAD`): Python lines deleted 9,293 (`mcp/*.py` 7,372 and `state/manager.py` 1,921),
 TypeScript lines deleted 1,835 (`state/manager.ts`, `state/index.ts`), bash lines deleted 559 (`mcp-launch.sh`); TypeScript added in `loki-ts/src/mcp` and
 `loki-ts/src/commands/mcp.ts`: see the `### Diet` section of the release notes, which `scripts/diet-ledger.py` counts from git.
+
+## Kept for now: the workspace runner (#965)
+
+| Folder or file | Lines | Action | Reason |
+|---|---|---|---|
+| `loki-ts/src/workspace/` | see `wc -l loki-ts/src/workspace/*.ts` | kept | `loki-ts/src/workspace/run.ts:1` to `5` runs one issue as a separate engine run in each repository of a `loki.yaml` workspace, with one integration command and its own signed composite. It is reached from `loki workspace` (`loki-ts/src/cli.ts:419`) and from `loki start --workspace` (`loki-ts/src/ship/front.ts:147`), and it has its own suite, `tests/min/workspace.sh`. `plan/` delivers one goal in change order and already reads the same repository list (`workspaceOf`, `loki-ts/src/plan/orders.ts:215`). It goes when a workspace start is planned as work orders by `plan/` and `tests/min/workspace.sh` passes on that path; the two signed composites then become one. |
