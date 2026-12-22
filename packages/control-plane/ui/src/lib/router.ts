@@ -15,7 +15,7 @@ export const WORK_STATES = ["all", "queued", "running", "needs", "ready", "deliv
 export type WorkState = (typeof WORK_STATES)[number];
 const STATE_SET = new Set<string>(WORK_STATES);
 /** What a Work address may carry after the "?": the filters, the one sort, the columns, the saved view and the row open in the panel. */
-export const WORK_QUERY_KEYS = ["person", "repo", "proof", "age", "q", "view", "sort", "dir", "cols", "open"] as const;
+export const WORK_QUERY_KEYS = ["person", "repo", "proof", "age", "q", "hidden", "view", "sort", "dir", "cols", "open"] as const;
 const REPO_TABS = new Set<string>(["work", "issues", "checks", "knowledge", "moves"]);
 /** The rows a figure opens: the Montrics address of one measure; the page adds the period and filters it is showing. */
 export const montricsRows = (measure: string): string => `/v1/montrics/rows?measure=${measure}`;
