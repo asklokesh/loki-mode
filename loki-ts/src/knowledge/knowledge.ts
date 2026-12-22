@@ -11,7 +11,7 @@ import { readOriginUrl } from "../util/engine_origin.ts";
 import { safeGit } from "../util/safe_git.ts";
 import type { FetchFn } from "../features/tracker_intake.ts";
 import type { GhExec } from "../integrations/github.ts";
-import { allowedSources, KnowledgeRefusal, snapshotAge, ME, ORG, repoPrincipal, signedIn, type Allowed, type Who } from "./access.ts";
+import { allowedSources, KnowledgeRefusal, snapshotAge, ME, ORG, signedIn, type Allowed, type Who } from "./access.ts";
 import { CodeIndex, searchKept, type Hit, type IndexReport } from "./code_index.ts";
 import { readConfluence } from "./connect_documents.ts";
 import { readGithub } from "./connect_github.ts";
@@ -135,8 +135,7 @@ export class Knowledge {
   private codeReaders(source: SourceRow): string[] {
     if (!this.readable(source)) return [];
     const shared = Array.isArray(source.config.shared) ? (source.config.shared as string[]) : [];
-    // someone held to single repositories is in the organisation, but reads what is shared with it only where the repository is theirs
-    return [LOCAL, ...shared, ...(shared.includes(ORG) ? [repoPrincipal(source.name)] : [])];
+    return [LOCAL, ...shared];
   }
 
   remove(source: SourceRow): void {

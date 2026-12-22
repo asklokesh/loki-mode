@@ -5,6 +5,8 @@
 //              no service and no old permission snapshot gets an answer, and every read is in the audit stream.
 //   pushes     #1027: a push event marks a repository unread at once, only what changed is read again, a fact the push made wrong is never served as current,
 //              and an organisation's receiver moves its own repositories only.
+//   company    #1028: two organisations under one company. A person of the company reads the runs of both and no fact, member or setting of the other; a member
+//              held to a team or a repository sees that and nothing else, in every list, in one run, in the queue and in what is known.
 // Usage: bun control-scale.ts <repo root> <scratch dir>   Prints PASS or FAIL lines.
 //
 // Planted defects, not yet planted (the suites are run after the release):
@@ -14,6 +16,8 @@
 //   codeReaders: every checkout shared with org -> K2; K4 access.ts snapshotStale returns false -> K4; K5 knowledge.ts recorded() writes no row -> K5.
 //   P1 knowledge.ts factRows without agedBy -> P2; P2 knowledge.ts brief() without the waiting filter -> P2; P3 code_index.ts index(): since ignored -> P3;
 //   P4 pushes.ts settle() without commit_sha -> P5; P5 routes/knowledge.ts push: the owner's organisation for every caller -> P6.
+//   C1 auth.ts runInOrg without who.company -> C2; C2 auth.ts runInOrg allows the company to write -> C3; C3 company.ts within() without repos -> C5; C4
+//   auth.ts scopeRefusal without HELD_ROUTES -> C6; C5 access.ts outside() returns false -> C7; C6 company.ts heldTo keeps a repository that left -> C8.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -229,6 +233,73 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   const person = await call(a, "POST", "/v1/knowledge/push", tokens.ann!, { repo: "red/api", commit: wrong });
   const bad = await call(a, "POST", "/v1/knowledge/push", intake, { repo: "red/api", commit: "main" });
   say("P6 another organisation's receiver, another branch, a person's token and a half event move nothing", !!theirs.body.ignored && !!branch.body.ignored && person.status === 403 && bad.status === 400 && px.unread(k.store).size === 0, [theirs.body, branch.body, person.status, bad.status]);
+  a.close();
+}
+
+// ---- two organisations under one company (#1028) ----
+const ev = (run: string, seq: number, type: string, data: Record<string, unknown>, stage: string | null = null) => ({ v: 1, seq, ts: new Date(Date.UTC(2026, 11, 1, 0, 0, seq)).toISOString(), run, type, stage, data });
+/** One finished run of a repository, sent as a runner sends it. */
+async function shipRun(a: App, run: string, repo: string, o: { verdict?: string; usd?: number; events?: unknown[]; open?: boolean; issue?: number } = {}): Promise<Answer> {
+  const events = [ev(run, 0, "run.started", { origin_repo: repo, provider: "claude", model: "sonnet", change_id: `c-${run}`, issue_ref: `${repo}#${o.issue ?? 1}` }), ...(o.events ?? []) as any[]];
+  if (o.usd !== undefined) events.push(ev(run, events.length, "cost", { usd: o.usd, session_id: `${run}-s`, tokens: { input: 1, output: 1 } }));
+  if (!o.open) events.push(ev(run, events.length, "run.completed", { verdict: o.verdict ?? "NOT_PROVEN", not_proven: [] }));
+  return call(a, "POST", "/v1/ingest", "owner-token", { source: `src-${repo.replace("/", "-")}`, run_id: run, events });
+}
+{
+  const { KnowledgeStore } = await import(`${ts}/knowledge/store.ts`);
+  const { setProvider } = await import(`${cp}/db/people.ts`);
+  const { a, tokens } = hub({ loopbackOnly: false, queue: true });
+  tn.addProjectRepos(a.db, { orgId: "red", repos: ["red/web"] });
+  const cli = (...args: string[]): { code: number; out: string } => {
+    let out = "";
+    const code = tn.runTenancyCommand(a.db, args, { out: (s: string) => { out += s; }, err: (s: string) => { out += s; } });
+    return { code, out };
+  };
+  const shipped = [await shipRun(a, "e10-red1", "red/api"), await shipRun(a, "e10-red2", "red/web"), await shipRun(a, "e10-blue1", "blue/api")];
+  const setUp = [cli("company", "create", "paint"), cli("company", "org", "paint", "--add", "red,blue"), cli("company", "member", "paint", "ann", "--role", "admin")];
+  say("C1 a company is made of organisations, and its people are members of one of them", shipped.every((r) => r.status === 200) && setUp.every((r) => r.code === 0) && cli("company", "org", "paint", "--add", "main").code === 1 && cli("company", "member", "paint", "stranger", "--role", "viewer").code === 1, [shipped, setUp]);
+  const runs = async (token: string, q = "") => { const r = await call(a, "GET", `/v1/runs${q}`, token); return r.status === 200 ? r.body.runs.map((x: any) => x.run_id).sort().join() : r.body.code; };
+  const got = [await runs(tokens.ann!), await runs(tokens.ann!, "?org=blue"), await runs(tokens.bob!, "?org=blue"), await runs(tokens.cat!, "?org=red")];
+  const one = [(await call(a, "GET", "/v1/runs/src-blue-api/e10-blue1", tokens.ann!)).status, (await call(a, "GET", "/v1/runs/src-blue-api/e10-blue1", tokens.bob!)).status];
+  say("C2 a person of the company reads the runs of each organisation in it; everybody else only their own", JSON.stringify(got) === JSON.stringify(["e10-red1,e10-red2", "e10-blue1", "org_not_found", "org_not_found"]) && one.join() === "200,404", [got, one]);
+  const answer = await call(a, "POST", "/v1/runs/src-blue-api/e10-blue1/answer", tokens.ann!, { answer: "x" });
+  const people = await call(a, "GET", "/v1/org/members", tokens.ann!);
+  say("C3 the company writes nothing in another organisation and reads none of its people", answer.status === 404 && !JSON.stringify(people.body).includes("cat"), [answer.status, people.body]);
+  for (const org of ["red", "blue"]) {
+    setProvider(a.db, org, { kind: "oidc", issuer: "https://idp.example", client_id: "x", base_url: "https://hub.example", default_role: "member" });
+    const store = new KnowledgeStore(a.db.$client, join(HOME, "company-index"), org);
+    for (const repo of org === "red" ? ["red/api", "red/web"] : ["blue/api"]) {
+      const s = store.addSource({ kind: "code_host", name: `github:${repo}`, location: `github:${repo}` });
+      store.replace(s.id, { readers: ["*"], items: [{ id: "issue-1", kind: "issue", title: `ledger of ${repo}`, body: "x", at: "2026-01-01T00:00:00Z" }] });
+    }
+  }
+  const known = async (token: string) => (await call(a, "GET", "/v1/knowledge/find?what=facts&q=ledger", token)).body.facts.map((f: any) => f.title).sort().join();
+  const facts = [await known(tokens.ann!), await known(tokens.cat!)];
+  say("C4 no fact crosses from one organisation to the other, also for the company's admin", facts[0] === "ledger of red/api,ledger of red/web" && facts[1] === "ledger of blue/api", facts);
+  tn.createTeam(a.db, { orgId: "red", id: "front" });
+  tn.addTeamRepos(a.db, { orgId: "red", teamId: "front", repos: ["red/web"] });
+  const held = await call(a, "PUT", "/v1/org/members/bob/scope", tokens.ann!, { teams: ["front"], repos: [] });
+  const work = await call(a, "GET", "/v1/work?bucket=all", tokens.bob!);
+  const change = [(await call(a, "GET", "/v1/changes/c-e10-red1", tokens.bob!)).status, (await call(a, "GET", "/v1/changes", tokens.bob!)).body.total];
+  say("C5 a member held to a team sees its repositories only: in the lists, in one run and in one change", held.status === 200 && held.body.held_to.repos.join() === "red/web" && (await runs(tokens.bob!)) === "e10-red2" && (await call(a, "GET", "/v1/runs/src-red-api/e10-red1", tokens.bob!)).status === 404 && work.body.runs === 1 && !JSON.stringify(work.body).includes("red/api") && change[0] === 404 && change[1] === 1, [held.body, await runs(tokens.bob!), work.body, change]);
+  tn.setMembership(a.db, { orgId: "red", userId: "bob", role: "operator" });
+  tokens.bob = tn.createToken(a.db, { orgId: "red", name: "bob-operator", userId: "bob" }).token;
+  const start = async (repo: string) => (await call(a, "POST", "/v1/queue/items", tn.createToken(a.db, { orgId: "red", name: `i-${repo.replace("/", "-")}`, role: "intake" }).token, { kind: "start", ref: `${repo}#5`, repo })).body.item.id as string;
+  const [api, web] = [await start("red/api"), await start("red/web")];
+  const queue = await call(a, "GET", "/v1/queue/items", tokens.bob!);
+  const cancel = [(await call(a, "POST", `/v1/queue/items/${api}/cancel`, tokens.bob!, {})).status, (await call(a, "POST", `/v1/queue/items/${web}/cancel`, tokens.bob!, {})).status];
+  const begin = [(await call(a, "POST", "/v1/start", tokens.bob!, { target: "red/api#9" })).body.code, (await call(a, "POST", "/v1/start", tokens.bob!, { target: "red/web#9" })).status];
+  const wide = [(await call(a, "GET", "/v1/runners", tokens.bob!)).body.code, (await call(a, "GET", "/v1/org/members", tokens.bob!)).body.code];
+  say("C6 they start and stop work for those repositories only, and no route that spans the organisation answers them", queue.body.total === 1 && cancel.join() === "404,200" && begin[0] === "repo_not_in_org" && begin[1] === 200 && wide.every((x) => x === "whole_organisation"), [queue.body, cancel, begin, wide]);
+  say("C7 what is known follows the same scope", (await known(tokens.bob!)) === "ledger of red/web", await known(tokens.bob!));
+  cli("org", "repos", "red", "--remove", "red/web");
+  const gone = await runs(tokens.bob!);
+  const whole = cli("scope", "red", "bob", "--whole");
+  say("C8 a repository that leaves the team's organisation leaves their view, and only an admin gives the whole back", gone === "" && whole.code === 0 && (await runs(tokens.bob!)) === "e10-red1", [gone, whole, await runs(tokens.bob!)]);
+  const mine = await call(a, "GET", "/v1/company", tokens.ann!);
+  const not = await call(a, "GET", "/v1/company", tokens.cat!);
+  const viewer = [(await call(a, "PUT", "/v1/company/members/cat", tokens.ann!, { role: "viewer" })).status, (await call(a, "PUT", "/v1/company/members/bob", tokens.cat!, { role: "admin" })).body.code, (await call(a, "GET", "/v1/company", tokens.cat!)).body.company.members];
+  say("C9 a company admin says who reads it; a viewer does not, and does not see who does", mine.body.role === "admin" && mine.body.company.organisations.length === 2 && not.status === 404 && viewer[0] === 200 && viewer[1] === "company_admin_only" && viewer[2] === undefined, [mine.body, not.status, viewer]);
   a.close();
 }
 process.exit(0);

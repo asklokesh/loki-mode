@@ -115,7 +115,7 @@ export function mount(ctx: RouteCtx): void {
     if (!a || a.kind !== "user" || a.userId === null) return c.json({ error: "knowledge is read by a signed-in person on this Hub, with their own token, not by a service or the Hub's own token", code: "person_required" }, 403);
     if (!getProvider(ctx.db, a.orgId)) return c.json({ error: "knowledge is served to other machines only once this organisation has a sign-in set up (loki enterprise sign-in set)", code: "sign_in_required" }, 403);
     const store = new KnowledgeStore(sqlite, dir, a.orgId, undefined, actorLabel);
-    return { k: layer(store), who: { asker: signedIn(a.userId), label: a.label, holds: holdsOf(ctx.db, a.orgId, a.userId), run: c.req.header(RUN_HEADER)?.slice(0, 200) || null } };
+    return { k: layer(store), who: { asker: signedIn(a.userId), label: a.label, holds: holdsOf(ctx.db, a.orgId, a.userId), repos: a.repos, run: c.req.header(RUN_HEADER)?.slice(0, 200) || null } };
   };
   const answered = (c: Context, answer: (k: Knowledge, w: Who) => unknown): Response => {
     const from = asked(c);

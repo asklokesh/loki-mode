@@ -17,6 +17,7 @@ import { outsideItem, ownerOrg, tenantOf, TenancyError } from "../../db/tenancy.
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
 import { checkCaps, listCaps, setCap } from "../../db/caps.ts";
+import { heldTo, holdTo } from "../../db/company.ts";
 import { listEndpoints, policyFor, setCheckerCount, setEndpoint } from "../../db/endpoints.ts";
 import { actorLabel, currentActor, signedInPage } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
@@ -137,6 +138,11 @@ export function mount(ctx: RouteCtx): void {
   app.delete("/v1/org/members/:user", (c) => {
     const org = orgAsked(c), user = c.req.param("user");
     return change(c, "member.remove", org, user, () => { ownersOnly(org, user, null); if (!dropMember(db, { orgId: org, userId: user })) throw new TenancyError(`${user} is not a member of ${org}`); });
+  });
+  // ---- a member held to teams or repositories (#1028) ----
+  app.put("/v1/org/members/:user/scope", async (c) => {
+    const b = await json(c), org = orgAsked(c), user = c.req.param("user"), names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+    return b ? change(c, "member.scope", org, user, () => { ownersOnly(org, user, null); holdTo(db, { org, userId: user, teams: names(b.teams), repos: names(b.repos), by: actorLabel() }); return { user, held_to: heldTo(db, org, user) }; }) : c.json({ error: "a JSON object is required" }, 400);
   });
   // ---- spend caps (#862) ----
   app.get("/v1/org/caps", (c) => { const org = orgAsked(c); return c.json({ org, ...listCaps(db, org) }); });

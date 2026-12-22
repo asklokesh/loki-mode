@@ -9,7 +9,7 @@ import { ingest, strayRun } from "./ingest.ts";
 import { defaultAnswerDir, writeAnswer } from "./answer.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail, runFilterQuery } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
-import { actorLabel, anyToken, apiGuard, currentActor, hostGuard, tokenMatches, isLoopbackHost, openRoute, peerIsLoopback, runInOrg } from "./auth.ts";
+import { actorLabel, anyToken, apiGuard, askedView, currentActor, hostGuard, tokenMatches, isLoopbackHost, openRoute, peerIsLoopback, runInOrg } from "./auth.ts";
 import { providerOrgs } from "../db/people.ts";
 import { ensureOwnerTenant, tenantMoveLine } from "../db/tenancy.ts";
 import { audit } from "./audit.ts";
@@ -108,8 +108,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
 
   app.get("/v1/runs", (c) => {
-    const q = c.req.query(), actor = currentActor(); // tenancy: a scoped token sees only its organisation's repositories
-    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, org: actor && actor.kind !== "owner" ? actor.orgId : undefined,
+    const q = c.req.query(), asked = askedView(c); // tenancy: a scoped token sees only its organisation's repositories, or those it is held to
+    if (asked instanceof Response) return asked;
+    return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, view: asked.view,
       ...runFilterQuery(q) })); // RELEASE C: runner, actor, model
   });
   const detail = (c: { json: (b: unknown, s?: 404) => Response }, source: string, run: string) => {
@@ -196,7 +197,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     const id = c.req.param("id"), i = id.indexOf(":"), actor = currentActor();
     if (i >= 0) return detail(c, id.slice(0, i), id.slice(i + 1));
     const named = db.select({ s: runs.sourceId }).from(runs).where(eq(runs.runId, id)).orderBy(desc(runs.startedAt)).all();
-    return detail(c, named.find((r) => !actor || actor.kind === "owner" || runInOrg(db, r.s, id, actor.orgId))?.s ?? "", id);
+    return detail(c, named.find((r) => !actor || actor.kind === "owner" || runInOrg(db, r.s, id, actor))?.s ?? "", id);
   });
 
   // Static UI with SPA fallback. Registered last so /v1, /health and /ready always win.

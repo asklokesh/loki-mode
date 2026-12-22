@@ -142,7 +142,7 @@ groups, and someone it deactivates or removes is out at once. Users and groups a
   without a price is named, not guessed. A Hub that does not answer never stops a run. A person is held under the name their runs record: `LOKI_ACTOR`, else
   the GitHub login, else the git name; work a signed-in person starts from the Hub is recorded under the name they sign in with.
 
-The same settings are at `/v1/org/retention`, `/v1/org/caps`, `/v1/org/sign-in` and `/v1/org/members/<person>`.
+The same settings are at `/v1/org/endpoints`, `/v1/org/members/<person>/scope`, `/v1/org/retention`, `/v1/org/caps`, `/v1/org/sign-in` and `/v1/org/members/<person>`.
 
 ## What does not work
 
@@ -150,7 +150,7 @@ The same settings are at `/v1/org/retention`, `/v1/org/caps`, `/v1/org/sign-in` 
 - `~/.loki/dashboard/tokens.json` from an older version: nothing reads it, and nothing writes it any more.
 - Single logout, and sign-in started from the provider's own page: start at `/auth/login`.
 - Creating or revoking tokens over HTTP: there is no such route; use the commands, which edit the store directly.
-- Teams are recorded but grant nothing yet; access is decided by the organisation role and the token's scopes.
+- Being in a team grants nothing by itself; a member is held to a team's repositories with `loki enterprise scope` ([authorization.md](authorization.md)).
 - A signed-in person or a token cannot use the views that span every organisation or touch the Hub's machine (stats, cost, fleet, Ask, workspace,
   settings). They are the owner's until each is filtered by organisation.
 - Sign-in, SCIM and organisations are tested against made-up providers and people in `tests/min/control-ui.sh`, not yet against a real provider or team.

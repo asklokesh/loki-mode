@@ -11,6 +11,8 @@ export interface Who {
   run?: string | null;
   /** What a Hub's sign-in proved about the asker: the organisation, their teams, their repositories. Never taken from the request. */
   holds?: readonly string[];
+  /** The repositories they are held to (owner/repo, lower case): a source that is another repository is hidden. Absent or null: no such limit. */
+  repos?: readonly string[] | null;
   /** The name the audit log records, when it is not the asker's own. */
   label?: string;
 }
@@ -18,7 +20,9 @@ export interface Who {
 export const signedIn = (userId: string): string => `user:${userId}`;
 /** Everyone in the organisation. */
 export const ORG = "org";
-export const repoPrincipal = (repo: string): string => `repo:${repo.toLowerCase()}`;
+/** The repository a source is, or null for a tracker or a document store, which say themselves who may read what. */
+const repoOf = (s: SourceRow): string | null => (s.kind === "code" ? s.name : s.kind === "code_host" ? s.location.replace(/^[a-z]+:/, "") : null)?.toLowerCase() ?? null;
+const outside = (s: SourceRow, who: Who): boolean => !!who.repos && repoOf(s) !== null && !who.repos.includes(repoOf(s)!);
 export const ME: Who = { asker: LOCAL };
 
 /** A read that was refused. `code` is for a program, the message for a person. */
@@ -67,7 +71,7 @@ export interface Allowed {
 export function allowedSources(store: KnowledgeStore, who: Who, only?: string): Allowed[] {
   const out: Allowed[] = [];
   const stale: SourceRow[] = [];
-  const wanted = store.sources().filter((s) => only === undefined || s.id === only || s.name === only);
+  const wanted = store.sources().filter((s) => (only === undefined || s.id === only || s.name === only) && !outside(s, who));
   const snapshots = store.snapshots();
   const them = principals(store, who);
   for (const source of wanted) {
