@@ -89,7 +89,7 @@ a run, the writers share that run's cost limit when it has one, and nothing is m
 statement says how many writers ran, on which model, what each test did in every run, what taking the change back broke,
 and what it cost. No price or error rate is quoted for version 2: neither has been measured yet.
 
-`loki trust`, `loki stats` and the Hub read a rate from the runs of one label definition version, the newest there is, and
+`loki stats` and the Hub read a rate from the runs of one label definition version, the newest there is, and
 show the others beside it.
 
 ## Passport on every PR

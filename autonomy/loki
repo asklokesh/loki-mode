@@ -11283,7 +11283,8 @@ main() {
             cmd_estimate "$@"
             ;;
         trust)
-            _loki_needs_bun trust "$@"
+            echo "loki trust is gone: loki merge policy shows the record of each kind of change" >&2
+            return 2
             ;;
         telemetry|otel)
             # CLI consolidation (Phase A): 'otel' is a deprecated alias of 'telemetry'.
@@ -12814,87 +12815,16 @@ _pr_record_merge() {
     return 0
 }
 
-# Owner opt-in earned merge (LOKI_EARNED_MERGE=1, off by default). Every path
-# the PR changes (the new name and, for a rename, the previous name, listed by
-# paginated REST and required to match the PR's changedFiles count) must have a
-# Seal record, judged by `loki trust --check` (the rules live in
-# loki-ts/src/commands/trust.ts, which `loki trust` also displays), with at least
-# LOKI_EARNED_MERGE_MIN_VERIFIED (default 20, floor 1) VERIFIED receipts and
-# exactly 0 reverts in git history. A revert count of null (history
-# unreadable), a missing record, an unreadable trust output or an unreadable or
-# truncated file list or an unreadable diff all refuse, as does any PR whose
-# diff touches a symlink (120000) or submodule (160000) mode, including a pure
-# rename of one (modes read from git on the base and head). Protected paths (.github/, .loki/, .env*,
-# .envrc, CODEOWNERS, plus the space-separated globs in
-# LOKI_EARNED_MERGE_PROTECTED), matched case-insensitively, always stay
-# PR-only. The reason for a refusal goes to stdout; the return code is 1.
-_pr_earned_merge_check() {
-    local pr="$1" min="${LOKI_EARNED_MERGE_MIN_VERIFIED:-20}" meta="" num="" want="" lines="" seals=""
-    local kind p g plist="" sent=() verdicts got=0 diff="" bad_mode="" renames="" refs="" base="" head="" from to m_old m_new
-    case "$min" in ''|*[!0-9]*) min=20 ;; esac
-    [ "$min" -ge 1 ] || min=1
-    meta="$(gh pr view "$pr" --json number,changedFiles -q '"\(.number) \(.changedFiles)"' 2>/dev/null)" || meta=""
-    num="${meta%% *}"; want="${meta#* }"
-    case "$num$want" in ''|*[!0-9]*) echo "the PR's changed files are unreadable"; return 1 ;; esac
-    lines="$(gh api --paginate "repos/{owner}/{repo}/pulls/${num}/files" -q '.[] | ("F\t" + .filename), (select(.previous_filename != null) | "P\t" + .previous_filename)' 2>/dev/null)" || lines=""
-    [ -n "$lines" ] || { echo "the PR's changed files are unreadable"; return 1; }
-    while IFS="$(printf '\t')" read -r kind p; do
-        [ -n "$p" ] || continue
-        [ "$kind" = "F" ] && got=$((got + 1))
-        plist="${plist}${p}"$'\n'
-        sent+=("$p")
-    done <<EOF_FILES
-$lines
-EOF_FILES
-    # One reader: `loki trust --check` applies the protected-path, revert and
-    # VERIFIED-floor rules (the same function `loki trust` displays). One line
-    # per path, in order: "ok<TAB>path" or "refuse<TAB>path<TAB>reason".
-    seals="$(printf '%s' "$plist" | LOKI_EARNED_MERGE_MIN_VERIFIED="$min" LOKI_EARNED_MERGE_PROTECTED="${LOKI_EARNED_MERGE_PROTECTED:-}" "$_LOKI_SCRIPT_DIR/../bin/loki" trust --check 2>/dev/null)" || seals=""
-    verdicts=0
-    while IFS="$(printf '\t')" read -r kind p g; do
-        [ -n "$kind" ] || continue
-        # Each verdict must echo the path sent at the same position.
-        [ "$p" = "${sent[$verdicts]-}" ] || { echo "the Seal record is unreadable"; return 1; }
-        verdicts=$((verdicts + 1))
-        case "$kind" in
-            ok) ;;
-            refuse) echo "${g:-$p is refused}"; return 1 ;;
-            *) echo "the Seal record is unreadable"; return 1 ;;
-        esac
-    done <<EOF_VERDICTS
-$seals
-EOF_VERDICTS
-    [ "$verdicts" = "$(printf '%s' "$plist" | grep -c '')" ] || { echo "the Seal record is unreadable"; return 1; }
-    [ "$got" = "$want" ] || { echo "the PR lists $want changed files but $got were readable"; return 1; }
-    # A symlink (120000) or submodule (160000) can point an earned path anywhere:
-    # refuse any PR whose diff adds, removes, changes or re-modes one.
-    diff="$(gh pr diff "$pr" 2>/dev/null)" || diff=""
-    [ -n "$diff" ] || { echo "the PR's file modes are unreadable"; return 1; }
-    bad_mode="$(printf '%s\n' "$diff" | awk '/^diff --git /{h=$0} /^(new file mode|deleted file mode|old mode|new mode) (120000|160000)$/{print h; exit} /^index [0-9a-f.]+ (120000|160000)$/{print h; exit}')"
-    [ -z "$bad_mode" ] || { echo "${bad_mode#diff --git } involves a symlink or submodule"; return 1; }
-    # A pure rename (100% similarity) carries no mode or index line, so the scan
-    # above cannot see a symlink moving. Read both sides' modes from git.
-    renames="$(printf '%s\n' "$diff" | awk '/^rename from /{f=substr($0,13)} /^rename to /{print f "\t" substr($0,11); f=""}')"
-    if [ -n "$renames" ]; then
-        refs="$(gh pr view "$pr" --json baseRefOid,headRefOid -q '.baseRefOid + " " + .headRefOid' 2>/dev/null)" || refs=""
-        base="${refs%% *}"; head="${refs#* }"
-        case "$base$head" in ''|*[!0-9a-f]*) echo "the PR's rename modes are unreadable"; return 1 ;; esac
-        if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
-            GIT_TERMINAL_PROMPT=0 git fetch -q origin "pull/${num}/head" >/dev/null 2>&1 || true
-        fi
-        while IFS="$(printf '\t')" read -r from to; do
-            [ -n "$to" ] || continue
-            m_old="$(git ls-tree --full-tree "$base" -- "$from" 2>/dev/null | awk '{print $1; exit}')"
-            m_new="$(git ls-tree --full-tree "$head" -- "$to" 2>/dev/null | awk '{print $1; exit}')"
-            case "$m_old:$m_new" in
-                120000:*|160000:*|*:120000|*:160000) echo "rename from $from to $to involves a symlink or submodule"; return 1 ;;
-                '':*|*:'') echo "rename from $from to $to has unreadable file modes"; return 1 ;;
-            esac
-        done <<EOF_RENAMES
-$renames
-EOF_RENAMES
-    fi
-    return 0
+# _pr_trust_refusal <pr>: LOKI_EARNED_MERGE=1 (off by default) lets `loki merge pr` merge only what the merge policy allows without a reviewer
+# (`loki merge policy check`). Returns 0 to go on; 1 with the first reason on stdout to leave the pull request open.
+_pr_trust_refusal() {
+    local pr="$1" out="" why="" rc=0
+    out="$("$_LOKI_SCRIPT_DIR/../bin/loki" merge policy check --pr "$pr" 2>&1)" || rc=$?
+    [ "$rc" != "0" ] || return 0
+    why="$(printf '%s\n' "$out" | sed -n 's/^  - //p' | head -n 1)"
+    [ -n "$why" ] || why="$(printf '%s\n' "$out" | sed -n '/./{p;q;}')"
+    echo "${why:-the merge policy could not be checked (exit $rc)}"
+    return 1
 }
 
 # _merge_policy_refusal <pr> <head> [repo top]: the merge policy decision, asked last, after every
@@ -13043,7 +12973,7 @@ _merge_pr_gated() {
     fi
     if [ "${LOKI_EARNED_MERGE:-0}" = "1" ]; then
         local trust_why=""
-        trust_why="$(_pr_earned_merge_check "$pr")" || {
+        trust_why="$(_pr_trust_refusal "$pr")" || {
             echo "$pr: not merged, gate: trust ($trust_why); PR left open" >&2
             _pr_record_merge "$pr" "blocked:trust" "trust"
             return 1
@@ -16896,7 +16826,7 @@ cmd_canary() {
     python3 "$tool" "$@"
 }
 
-# loki outcomes: the Control Plane accuracy ledger (LOKI_OUTCOMES_SOURCE=control, loki-ts trust.ts runOutcomesControl), its owner corrections, and the
+# loki outcomes: the Control Plane accuracy ledger (LOKI_OUTCOMES_SOURCE=control, loki-ts outcomes.ts runOutcomesControl), its owner corrections, and the
 # canary workflow. The ledger computed from local commits is replaced by `loki report scorecard`, which counts changes and what became of them.
 cmd_outcomes() {
     if [ "${1:-}" = "canary" ]; then

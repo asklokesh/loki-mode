@@ -1306,7 +1306,11 @@ loki grill --apply prd.md
 
 ### `loki trust-metrics` (removed)
 
-`loki trust-metrics` read the event log the legacy loop wrote (`.loki/metrics/trust-events.jsonl`). Nothing writes it since that loop was removed, so the command was removed too and exits 2 with a pointer to `loki status --json`. `loki trust detail` was its grouped form and is gone with it: `loki trust` prints the per-path record behind an earned merge, and `detail` is an unknown argument there (exit 1).
+`loki trust-metrics` read the event log the legacy loop wrote (`.loki/metrics/trust-events.jsonl`). Nothing writes it since that loop was removed, so the command was removed too and exits 2 with a pointer to `loki status --json`. `loki trust` and its grouped form `loki trust detail` are gone too: `loki trust` exits 2 and points to `loki merge policy`.
+
+### `loki merge policy`
+
+`loki merge policy` shows which kinds of VERIFIED change may merge without a reviewer and the record of each kind; `allow KIND... --by NAME`, `none --by NAME` and `take-back KIND --by NAME` change it, for a person only. The kinds are docs, tests, dependencies, user-interface and code (a change to data, the schema kind, is never allowed alone). A person may allow a kind only when, of its newest 10 settled changes by Loki in that repository, at least 9 merged as delivered and stayed and none was taken back. The first revert, rollback or incident of a change of that kind takes it back.
 
 ---
 

@@ -285,8 +285,8 @@ removed legacy loop and are read by nothing. What exists today:
 
 - `LOKI_CONFIRM=1` asks you, on a terminal, to confirm the plan's intent card
   before the run builds (docs/spec-first-intent.md).
-- A pull request Loki opens is reviewed and merged by people, unless you turn
-  on earned merge (`LOKI_EARNED_MERGE=1`, docs/environment-variables.md).
+- A pull request Loki opens is reviewed and merged by people, unless a person
+  has allowed its kind of change with `loki merge policy`. The kinds are docs, tests, dependencies, user-interface and code (a change to data, the schema kind, is never allowed alone). A person may allow a kind only when, of its newest 10 settled changes by Loki in that repository, at least 9 merged as delivered and stayed and none was taken back. The first revert, rollback or incident of a change of that kind takes it back.
 
 ---
 

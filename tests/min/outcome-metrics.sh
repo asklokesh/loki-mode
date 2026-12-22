@@ -488,8 +488,8 @@ case "$res" in *PASS*) ;; *) bad "change graph driver printed no legs: $(head -3
 # call): a reverted VERIFIED Change counted against the right Change (D1), a tampered VERIFIED run never VERIFIED (D2), unknown never success
 # (D3), a squash merge matched (D4), a three-run Change counted once (D5), rates withheld below the minimum sample (D6), a gh failure keeping
 # the old values (D7), no pass or gh call and unchanged CLI output with the switches off (D8), a dropped pr_outcomes table failing nothing (D9),
-# owner-only scope (D10), no GitHub text stored (D11), the per-pass bound at 5000 Changes (D12), and `loki trust` and `loki outcomes` with
-# LOKI_OUTCOMES_SOURCE=control (D13, D14; the real bin/loki, committed bundle), the 0013 migration (D15), a full revert pull
+# owner-only scope (D10), no GitHub text stored (D11), the per-pass bound at 5000 Changes (D12), and `loki outcomes` with
+# LOKI_OUTCOMES_SOURCE=control (D13; the real bin/loki, committed bundle), the 0013 migration (D15), a full revert pull
 # request page (D16), a pull request resolved by pr view (D17) and the gh jq filter run by the real jq (D18). Planted defects: the driver's header.
 mkdir -p "$T/accuracy-ledger"
 res="$(bun "$ROOT/tests/min/fixtures/accuracy-ledger.ts" "$T/accuracy-ledger" "$HOME/.loki/keys/receipt-ed25519.pem" 2>&1)"; arc=$?
@@ -745,5 +745,26 @@ rm -rf "$OD"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$od_res"
 [ "$(grep -c '^PASS ' <<< "$od_res")" = 8 ] || bad "odd input: expected 8 legs: $(tail -6 <<< "$od_res")"
 # ---- odd input legs end ----
+
+# THE EARNED MERGE IS GONE (13.22.0). R-T1: `loki trust` says so and exits 2. R-T2: with LOKI_EARNED_MERGE=1 the merge gate asks `loki merge policy check`
+# (a stub loki beside a copy of the script) and refuses on its exit 1 with the first reason. Planted: the gate passes on any exit; `trust` routed back.
+rt_out="$("$ROOT/bin/loki" trust 2>"$T/rt1.err")"; rt_rc=$?
+[ "$rt_rc" = 2 ] && [ -z "$rt_out" ] && [ "$(cat "$T/rt1.err")" = "loki trust is gone: loki merge policy shows the record of each kind of change" ] && ok "R-T1 loki trust exits 2 with its line" || bad "R-T1 loki trust: rc $rt_rc '$rt_out' $(head -3 "$T/rt1.err")"
+mkdir -p "$T/rt2/autonomy" "$T/rt2/bin"
+printf '#!/bin/sh\necho "$*" >> "%s"\nprintf "Needs a reviewer:\\n  - docs changes need a reviewer\\n  - second reason\\n"\nexit "${RT_RC:-1}"\n' "$T/rt2/calls" > "$T/rt2/bin/loki"
+chmod +x "$T/rt2/bin/loki"
+sed -n '/^_pr_trust_refusal()/,/^}/p' "$ROOT/autonomy/loki" > "$T/rt2/gate.sh"
+rt_why="$(_LOKI_SCRIPT_DIR="$T/rt2/autonomy" bash -c '. "$1"; _pr_trust_refusal 5' _ "$T/rt2/gate.sh" 2>&1)"; rt_rc=$?
+RT_RC=0 _LOKI_SCRIPT_DIR="$T/rt2/autonomy" bash -c '. "$1"; _pr_trust_refusal 5' _ "$T/rt2/gate.sh" >/dev/null 2>&1; rt_yes=$?
+[ "$rt_rc" = 1 ] && [ "$rt_yes" = 0 ] && [ "$rt_why" = "docs changes need a reviewer" ] && [ "$(head -1 "$T/rt2/calls")" = "merge policy check --pr 5" ] && grep -q 'trust_why="$(_pr_trust_refusal "$pr")"' "$ROOT/autonomy/loki" \
+    && ok "R-T2 the earned merge gate asks loki merge policy check and refuses on exit 1" || bad "R-T2: rc $rt_rc yes $rt_yes why '$rt_why' calls '$(cat "$T/rt2/calls" 2>/dev/null)'"
+
+# LEARNING (13.22.0): one fixture per lane.
+for k in follow earn hub; do
+    f="$ROOT/tests/min/fixtures/learning-$k.ts"
+    [ -f "$f" ] || { echo "skipped: learning-$k (no fixture)"; continue; }
+    mkdir -p "$T/home-learning-$k" "$T/learning-$k"
+    if HOME="$T/home-learning-$k" LOKI_CONTROL=0 bun --no-env-file "$f" "$ROOT" "$T/learning-$k" >"$T/out-learning-$k.txt" 2>&1; then ok "learning-$k"; else sed 's/^/    /' "$T/out-learning-$k.txt" | tail -20; bad "learning-$k"; fi
+done
 
 finish

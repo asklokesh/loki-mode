@@ -594,8 +594,8 @@ await leg("the token goes only to the Hub this person started, never to another 
 });
 await leg("the Hub written as localhost works for loki control runners, loki outcomes, loki stats, the MCP tools and both SDKs, with no token set by hand", async () => {
   const env = { ...henv, LOKI_CONTROL_URL: bound.url.replace("127.0.0.1", "localhost") }, said: string[] = [];
-  const trust = await import(join(ROOT, "loki-ts/src/commands/trust.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), say = (s: string) => void said.push(s);
-  eq([await control.runnersCmd(["keys"], env, fetch, say, say), typeof await trust.fetchLedger(env), (await stats.runMetering(["--metering"], env)).exitCode], [0, "object", 0], `loki: ${said.join("")}`);
+  const ledger = await import(join(ROOT, "loki-ts/src/commands/outcomes.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), say = (s: string) => void said.push(s);
+  eq([await control.runnersCmd(["keys"], env, fetch, say, say), typeof await ledger.fetchLedger(env), (await stats.runMetering(["--metering"], env)).exitCode], [0, "object", 0], `loki: ${said.join("")}`);
   // a program of someone else on [::1], the other address localhost means, at the Hub's port: it must hear no token (plant: ship_hook.ts without hubUrl, so the run never arrives)
   const tok = readFileSync(tokFile, "utf8").trim(), heard: string[] = [], other = ((): { stop: (now: boolean) => void } | null => { try { return Bun.serve({ hostname: "::1", port: Number(new URL(bound.url).port), fetch: (r) => { heard.push(r.headers.get("authorization") ?? ""); return new Response("", { status: 404 }); } }); } catch { return null; } })();
   const ship = await import(join(ROOT, "loki-ts/src/e10ext/ship_hook.ts")), lrepo = join(T, "shipped-by-name"), lrun = join(lrepo, ".loki/runs/ship0"); mkdirSync(lrun, { recursive: true });
@@ -614,12 +614,12 @@ await leg("the Hub written as localhost works for loki control runners, loki out
   try { eq([new CpClient({ env }).token, PY("stranger"), JS()[1]], ["", null, null], "a record whose process is gone"); eq(heard.filter((h) => h.includes(tok)), [], "what the program on [::1] heard"); } finally { other?.stop(true); writeFileSync(inst, JSON.stringify({ pid: hub.pid, url: bound.url })); }
 });
 await leg("a running run, loki outcomes and loki stats reach the Hub with the file's token; a session is given neither it nor a way to read it", async () => {
-  const ship = await import(join(ROOT, "loki-ts/src/e10ext/ship_hook.ts")), trust = await import(join(ROOT, "loki-ts/src/commands/trust.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), ses = await import(join(ROOT, "loki-ts/src/engine10/session.ts"));
+  const ship = await import(join(ROOT, "loki-ts/src/e10ext/ship_hook.ts")), ledger = await import(join(ROOT, "loki-ts/src/commands/outcomes.ts")), stats = await import(join(ROOT, "loki-ts/src/commands/stats.ts")), ses = await import(join(ROOT, "loki-ts/src/engine10/session.ts"));
   const repo = join(T, "shipped"), rd = join(repo, ".loki/runs/ship1"), tok = readFileSync(tokFile, "utf8").trim(), env = { ...henv, LOKI_CONTROL_ALLOW_TMP: "1" }; mkdirSync(rd, { recursive: true });
   writeFileSync(join(rd, "events.jsonl"), `${JSON.stringify(started("ship1", "acme/api"))}\n`); await ship.startShip(repo, join(rd, "events.jsonl"), env);
   const seen = async () => ((await (await fetch(`${bound.url}/v1/runs`, { headers: { authorization: `Bearer ${tok}` } })).json()) as { runs: { run_id: string }[] }).runs.map((r) => r.run_id);
   for (let i = 0; i < 100 && !(await seen()).includes("ship1"); i++) await new Promise((r) => setTimeout(r, 50));
-  eq([(await seen()).filter((r) => r === "ship1"), typeof await trust.fetchLedger(env), (await stats.runMetering(["--metering"], env)).exitCode], [["ship1"], "object", 0], "shipped, outcomes, metering");
+  eq([(await seen()).filter((r) => r === "ship1"), typeof await ledger.fetchLedger(env), (await stats.runMetering(["--metering"], env)).exitCode], [["ship1"], "object", 0], "shipped, outcomes, metering");
   const was = { ...process.env }; Object.assign(process.env, henv, { LOKI_CONTROL_TOKEN: tok });
   try {
     const given = ses.childEnv({ stage: "implement", brief: "p", iterationId: "1", cwd: repo, limitS: 60, silenceS: 60, maxTurns: 1, tier: "development" }, { provider: "claude", repoDir: repo, runDir: rd }) as Record<string, string>;

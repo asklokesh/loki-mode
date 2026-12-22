@@ -129,13 +129,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return 2;
     }
 
-    case "trust": {
-      // The per-path Seal record behind an earned merge, and the merge gate's own decision (--check). bash cmd_trust hands off here.
-      // D3: LOKI_OUTCOMES_SOURCE=control adds the Control Plane accuracy ledger; unset, the call below is the only one made
-      const { runTrust, runTrustControl, outcomesFromControl } = await import("./commands/trust.ts");
-      if (outcomesFromControl()) return runTrustControl(rest);
-      return runTrust(rest);
-    }
+    case "trust":
+      process.stderr.write("loki trust is gone: loki merge policy shows the record of each kind of change\n");
+      return 2;
 
     case "rollback": {
       // v7.5.2: wire the checkpoint rollback API (was dead code per H4).
@@ -484,7 +480,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       // D3: `loki outcomes` is a bash command; autonomy/loki cmd_outcomes hands it here only with LOKI_OUTCOMES_SOURCE=control. Unset, it is
       // an unknown command here, as before.
       if (cmd === "outcomes" && process.env.LOKI_OUTCOMES_SOURCE === "control") {
-        const { runOutcomesControl } = await import("./commands/trust.ts");
+        const { runOutcomesControl } = await import("./commands/outcomes.ts");
         return runOutcomesControl(rest);
       }
       // Unknown command: print help and exit 2. Bash-owned commands are
