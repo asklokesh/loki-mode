@@ -11,15 +11,14 @@
 # outside src/ (v11.118.0's image build broke on ../../data/model-pricing.json).
 #
 # Also: the control-plane server bundles the way deploy/hub/Dockerfile builds it: a tree holding only
-# packages/control-plane (with its own dependencies), loki-ts/src, loki-ts/data, schemas and autonomy/lib/secret-paths.json, and NO loki-ts node_modules.
-# Any loki-ts file the server reaches must not need a loki-ts dependency at build time (v11.135.0's image broke on a
-# static "@anthropic-ai/sdk" import reached through engine10/stages/implement.ts). Skipped when bun or the install is unavailable.
+# packages/control-plane and loki-ts/src, loki-ts/data, schemas and autonomy/lib/secret-paths.json, each package with only the dependencies its own
+# lock file installs, by the install line both Dockerfiles run (that line, and the two files it reads, must be in both). Skipped when bun or an install is unavailable.
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. docker/Dockerfile: add `COPY --chown=loki:loki plantdir/ ./plantdir/`
 #      (a directory that does not exist).
 #   2. .github/workflows/release.yml: put `plantdir` in the `for d in ...` loop.
-#   3. loki-ts/src/runner/sdk_invoker.ts: restore v11.135.0's file (the static value import of "@anthropic-ai/sdk"):
+#   3. either Dockerfile: drop the loki-ts `bun install` line: its install leg fails. A server import of a package no lock file names:
 #      the control-plane bundle leg fails with Could not resolve.
 #   4. docker/docker-compose.yml: publish "57374:57374" again: the no-57374 leg fails.
 #   5. docker/Dockerfile.sandbox: drop `ENV LOKI_IN_CONTAINER=1`: its EXPOSE/ENV leg fails.
@@ -268,17 +267,24 @@ while IFS= read -r l; do
     esac
 done < "$T/res.txt"
 
-# --- The control-plane server bundles without loki-ts's node_modules (docker/Dockerfile.control-plane build stage) ---
+# --- The control-plane server bundles as the build stages of docker/Dockerfile and deploy/hub/Dockerfile do: loki-ts gets its own packages first ---
+LTS_INSTALL="bun install --frozen-lockfile --ignore-scripts --cwd"
+for df in docker/Dockerfile deploy/hub/Dockerfile; do
+    c="$(grep -nE '^COPY loki-ts/package\.json loki-ts/bun\.lock /src/loki-ts/$' "$ROOT/$df" | head -1 | cut -d: -f1)"
+    i="$(grep -nE "^RUN $LTS_INSTALL /src/loki-ts\$" "$ROOT/$df" | head -1 | cut -d: -f1)"
+    b="$(grep -nE '^RUN bun run build:all$' "$ROOT/$df" | head -1 | cut -d: -f1)"
+    if [ -n "$c" ] && [ -n "$i" ] && [ -n "$b" ] && [ "$c" -lt "$i" ] && [ "$i" -lt "$b" ]; then ok "$df: installs loki-ts's packages before it builds the Hub"; else bad "$df: does not install loki-ts's packages before it builds the Hub (copy line ${c:-none}, install line ${i:-none}, build line ${b:-none})"; fi
+done
 if command -v bun >/dev/null 2>&1; then
     CP="$T/cp-build"; mkdir -p "$CP/packages" "$CP/loki-ts"
     cp -R "$ROOT/packages/control-plane" "$CP/packages/control-plane"; rm -rf "$CP/packages/control-plane/node_modules" "$CP/packages/control-plane/dist"
-    cp -R "$ROOT/loki-ts/src" "$ROOT/loki-ts/data" "$CP/loki-ts/"; cp -R "$ROOT/schemas" "$CP/schemas"
+    cp -R "$ROOT/loki-ts/src" "$ROOT/loki-ts/data" "$ROOT/loki-ts/package.json" "$ROOT/loki-ts/bun.lock" "$CP/loki-ts/"; cp -R "$ROOT/schemas" "$CP/schemas"
     mkdir -p "$CP/autonomy/lib"; cp "$ROOT/autonomy/lib/secret-paths.json" "$CP/autonomy/lib/"
-    if (cd "$CP/packages/control-plane" && timeout 300 bun install --frozen-lockfile >"$T/cp-install.log" 2>&1); then
+    if (cd "$CP/packages/control-plane" && timeout 300 bun install --frozen-lockfile >"$T/cp-install.log" 2>&1) && timeout 300 $LTS_INSTALL "$CP/loki-ts" >>"$T/cp-install.log" 2>&1; then
         if (cd "$CP/packages/control-plane" && timeout 300 bun run build:server >"$T/cp-build.log" 2>&1); then
-            ok "control-plane server bundles with only its own dependencies, as the Docker build stage does"
+            ok "control-plane server bundles with the packages the Docker build stages install"
         else
-            bad "control-plane server does not bundle without loki-ts's node_modules: $(grep -m1 -E 'error' "$T/cp-build.log")"
+            bad "control-plane server does not bundle with the packages the Docker build stages install: $(grep -m1 -E 'error' "$T/cp-build.log")"
         fi
     else
         echo "  SKIP: control-plane bundle: bun install failed (offline?)"
