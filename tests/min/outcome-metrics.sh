@@ -375,7 +375,7 @@ qa_rcpt q7 "$EST" '"NOT RECORDED"'; qa_rcpt q8 '"NOT AVAILABLE (no project shape
 mkdir -p "$QA/.loki/runs/q9"; echo '{not json' > "$QA/.loki/runs/q9/receipt.json"; mkdir -p "$QA/.loki/runs/q10"
 # errors |actual-mid|/actual: q1 0.3333, q2 0.3333, q3 0, q4 0.6667, q5 |0.4-0.26|/0.4 = 0.35, q6 |0.5-0.26|/0.5 = 0.48
 # sorted 0, .3333, .3333, .35, .48, .6667 -> median (0.3333+0.35)/2 = 0.34167
-QAJS='const m = await import("./src/runner/router/cost_preview.ts"); console.log(JSON.stringify(m.quoteAccuracy(process.argv[1]!)));'
+QAJS='const m = await import("./src/runner/router/cost_preview.ts"), rr = await import("./src/util/repo_record.ts"); console.log(JSON.stringify(m.quoteAccuracy(rr.runDirsIn(process.argv[1]!))));'
 qa="$(cd "$ROOT/loki-ts" && bun -e "$QAJS" "$QA/.loki/runs" 2>&1)"
 [ "$(printf '%s' "$qa" | jq -c '[.n,.within_range]' 2>/dev/null)" = "[6,5]" ] && ok "quoteAccuracy: n=6, 5 in range (usd_high inclusive); NOT RECORDED, NOT AVAILABLE, unreadable and missing receipts skipped" || bad "quoteAccuracy counts: $qa"
 [ "$(printf '%s' "$qa" | jq -r '(.median_abs_pct_error*10000|round)' 2>/dev/null)" = "3417" ] && ok "quoteAccuracy: median error 34.17% (hand-computed)" || bad "quoteAccuracy median: $qa"
@@ -626,5 +626,62 @@ const rr = JSON.parse(fs.readFileSync(m + "/result-cost-r1-rr.json", "utf8"));
 console.log([ph, s.phases.map((r) => r.phase + ":" + r.usd + ":" + r.turns).join(","), String(s.total_usd), s.measured_usd, rr.re_reads + "/" + rr.repeated_read_paths].join("|"));' 2>&1)"
 [ "$ICS" = "first_build,retry,review_findings,proof_missing,finish,conflict,wall_referee,reviewer,other_resume,unattributed|first_build:3.9:41,review_findings:1.3:6,proof_missing:null:null,line_check:0.2:null|null|5.4|2/1" ] \
     && ok "implement cost split: sessions named by why they ran, unmeasured fields null (never 0), measured_usd sums only what was measured, re-reads counted once per call" || bad "implement cost split gave: $ICS"
+
+# EVERY RUN (#980, #229): a run works in a worktree of its own by default, so a count that reads only the checkout misses it. One repository with a run in the
+# checkout (A), one in a worktree that stands (B) and one whose worktree is gone and whose copy is in the machine's record (C); the record also holds a copy of
+# B, and a second clone shares B and C. stats, cost, runs, loki_state_get, the Hub's cost page and the backfill each count A, B and C once.
+# Planted defects, not yet planted (the suites are run after the release): ER1 stats.ts localRuns over .loki/runs only -> ER1; ER2 autonomy/loki cmd_cost without
+#   run-dirs -> ER2; ER3 repo_record.ts runsOfFolders without `taken` -> ER3; ER4 tools_project.ts stateGet over .loki/runs -> ER4; ER5 cost_ledger.ts
+#   sessionsElsewhere returns [] -> ER5; ER6 backfill.ts without worktreeRuns, or with the checkout's source for them -> ER6; ER7 repoRuns ignores LOKI_DIR -> ER7.
+ER="$T/every-run"; ER_REC="$HOME/.loki/repos/example.invalid/acme/api"
+A=e10-20261201T000000Z-aaaa; B=e10-20261202T000000Z-bbbb; C=e10-20261203T000000Z-cccc
+mkdir -p "$ER/one" "$ER_REC"
+git -C "$ER/one" init -q; git -C "$ER/one" remote add origin https://example.invalid/acme/api.git
+git -C "$ER/one" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m a; git clone -q "$ER/one" "$ER/two" 2>/dev/null; git -C "$ER/two" remote set-url origin https://example.invalid/acme/api.git
+er_run() { # folder id usd
+    mkdir -p "$1/$2"
+    printf '{"v":1,"seq":0,"ts":"2026-12-01T00:00:00.000Z","run":"%s","type":"run.started","stage":null,"data":{"origin_repo":"acme/api","provider":"claude","model":"sonnet"}}\n{"v":1,"seq":1,"ts":"2026-12-01T00:00:01.000Z","run":"%s","type":"cost","stage":"implement","data":{"session_id":"s","model":"sonnet","usd":%s,"input_tokens":10,"output_tokens":1,"cache_read_tokens":0,"cache_creation_tokens":0}}\n{"v":1,"seq":2,"ts":"2026-12-01T00:01:00.000Z","run":"%s","type":"run.completed","stage":null,"data":{"verdict":"NOT_PROVEN","not_proven":[],"cost_usd":%s}}\n' "$2" "$2" "$3" "$2" "$3" > "$1/$2/events.jsonl"
+    printf '{"run_id":"%s","verdict":"NOT_PROVEN","model":"sonnet","cost":{"usd":%s}}\n' "$2" "$3" > "$1/$2/receipt.json"
+}
+er_run "$ER/one/.loki/runs" "$A" 1; er_run "$ER_REC/worktrees/$B/.loki/runs" "$B" 2; er_run "$ER_REC/runs" "$B" 2; er_run "$ER_REC/runs" "$C" 4
+for id in "$B" "$C"; do
+    printf '{"ev":"start","run_id":"%s","host_id":"h","source_id":"%s","path":"%s","kind":"managed","issue":null,"branch":"loki/%s","started_at":"2026-12-01T00:00:00.000Z"}\n' "$id" "$(printf '%s' "$id" | shasum -a 256 | cut -c1-16)" "$ER_REC/worktrees/$id" "$id" >> "$ER_REC/runs.jsonl"
+done
+er_cli() { (cd "$ER/one" && env -u LOKI_DIR LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" bash "$ROOT/bin/loki" "$@" 2>"$T/er.err"); }
+er1="$(er_cli stats --outcomes --json | jq -c '[.runs_total, .runs_finished, ([.runs[].cost_usd] | add)]' 2>/dev/null)"
+[ "$er1" = "[3,3,7]" ] && ok "ER1 loki stats counts every run of the repository once, wherever it worked" || bad "ER1 stats: $er1 $(head -c 300 "$T/er.err")"
+er2="$(er_cli cost --json | jq -c --arg c "$C" '[.runs_count == 3, .project_total_usd == 7, .current_run.run_id == $c, .current_run.cost_usd == 4]' 2>/dev/null)"
+[ "$er2" = "[true,true,true,true]" ] && ok "ER2 loki cost adds up the same runs, and its newest run is the newest of them all" || bad "ER2 cost: $er2 $(head -c 300 "$T/er.err")"
+cat > "$T/every-run.ts" <<'TS'
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, dir, A, B, C, elsewhere] = process.argv.slice(2) as [string, string, string, string, string, string];
+const one = join(dir, "one"), two = join(dir, "two"), cp = join(root, "packages/control-plane/src");
+const leg = (n: string, c: boolean, d: unknown): void => console.log(`${c ? "PASS" : "FAIL"} ${n}${c ? "" : `: ${JSON.stringify(d).slice(0, 500)}`}`);
+const rr = await import(`${root}/loki-ts/src/util/repo_record.ts`);
+const st = await import(`${root}/loki-ts/src/commands/run_status.ts`);
+mkdirSync(join(process.env.HOME!, ".loki", "dashboard"), { recursive: true });
+writeFileSync(join(process.env.HOME!, ".loki", "dashboard", "projects.json"), JSON.stringify({ projects: { a: { path: one, name: "one" }, b: { path: two, name: "two" } } }));
+const split = rr.runsOfFolders([one, two]), rows = st.collectRuns(process.env, Date.now());
+leg("ER3 two clones of one repository share its runs, and none is counted twice", split.get(one).length === 3 && split.get(two).length === 0 && rows.length === 3, [[...split], rows]);
+process.chdir(one);
+const { PROJECT_TOOLS } = await import(`${root}/loki-ts/src/mcp/tools_project.ts`);
+const state = await PROJECT_TOOLS.find((t: { name: string }) => t.name === "loki_state_get").run({});
+leg("ER4 loki_state_get tells the number of runs and the newest one, though it worked elsewhere", state.runs === 3 && state.latest_run.run_id === C && state.latest_run.verdict === "NOT_PROVEN", state);
+const cl = await import(`${cp}/server/routes/cost_ledger.ts`);
+const page = cl.costSnapshot(join(one, ".loki"), cl.sessionsElsewhere(one));
+leg("ER5 the Hub's cost page adds the sessions of runs that worked elsewhere, by model and stage", page.estimated_cost_usd === 6 && page.by_phase.implement.cost_usd === 6 && page.total_input_tokens === 20, page);
+const { backfill } = await import(`${cp}/shipper/backfill.ts`), { sourceId } = await import(`${cp}/shipper/ship.ts`);
+const sent = new Map<string, string>();
+const fetchImpl = (async (_u: string, i: RequestInit) => { const b = JSON.parse(String(i.body)); sent.set(b.run_id, b.source); return Response.json({ ok: true, last_seq: b.events.at(-1).seq }); }) as unknown as typeof fetch;
+const done = await backfill({ repoDir: one, env: { ...process.env, LOKI_CONTROL: "1", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: "x" }, attempts: 1, fetchImpl });
+const wt = rr.worktreeRuns(one).find((r: { dir: string }) => r.dir.endsWith(B))!;
+leg("ER6 the backfill sends each run once, under the source it sent its own events with", done.runs === 3 && sent.get(A) === sourceId(one) && sent.get(B) === wt.source && wt.source !== sourceId(one) && sent.get(C) === rr.worktreeRuns(one).find((r: { dir: string }) => r.dir.endsWith(C)).source, [done, [...sent]]);
+leg("ER7 a .loki folder the person named is read alone", rr.repoRuns(one, elsewhere).length === 0, rr.repoRuns(one, elsewhere));
+TS
+mkdir -p "$ER/named/runs"
+res="$(env -u LOKI_DIR bun "$T/every-run.ts" "$ROOT" "$ER" "$A" "$B" "$C" "$ER/named" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 5 ] || bad "every run: expected 5 legs: $(tail -5 <<< "$res")"
 
 finish

@@ -1,12 +1,12 @@
 // What a run is likely to cost, said before it spends: the lowest, the typical (median) and the highest cost of the runs that finished in this repository, failed
 // and stopped ones included, because those cost money too. Nothing else is quoted: with no finished run of a measured cost here the line says so. Once the run's one size is
 // known the band is that size's, when enough runs of it finished (SIZE_RUNS). LOKI_COST_PREVIEW=0 turns every quote off.
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoKey } from "../../engine10/cache.ts";
 import { readEvents } from "../../engine10/events.ts";
 import { readOriginUrl } from "../../util/engine_origin.ts";
-import { recordDir, repoId } from "../../util/repo_record.ts";
+import { repoRuns } from "../../util/repo_record.ts";
 import { resolveRunProvider } from "../state.ts";
 import { REMOVED_PROVIDERS, VALID_PROVIDERS, unsupportedProviderMessage } from "../types.ts";
 import { appendRunOutcome, shapeKeyForRepo, WALL_KIND, type RunOutcome } from "./history.ts";
@@ -37,11 +37,9 @@ export function finishedRun(dir: string): FinishedRun | null {
     return { run: start.run, usd, wallS: num(r?.time?.total_s) ?? (ev.some((e) => e.type === "run.resumed") ? null : num((Date.parse(end.ts) - Date.parse(start.ts)) / 1000)), ...(size ? { size } : {}) };
   } catch { return null; }
 }
-/** The newest finished runs of a repository: this checkout's, and the copies its record keeps of runs in managed worktrees. */
+/** The newest finished runs of a repository, those that worked in a worktree of their own included. */
 export function finishedRuns(repoDir: string, env: Env = process.env): FinishedRun[] {
-  const at = new Map<string, string>(), add = (root: string): void => { try { for (const id of readdirSync(root)) if (!at.has(id)) at.set(id, join(root, id)); } catch { /* no runs there */ } };
-  add(join(repoDir, ".loki", "runs")); try { add(join(recordDir(repoId(repoDir), env as NodeJS.ProcessEnv), "runs")); } catch { /* no record */ }
-  return [...at.keys()].sort().slice(-WINDOW).flatMap((id) => finishedRun(at.get(id)!) ?? []);
+  return repoRuns(repoDir, undefined, env as NodeJS.ProcessEnv).slice(-WINDOW).flatMap((r) => finishedRun(r.dir) ?? []);
 }
 const median = (v: number[]): number => { const a = [...v].sort((x, y) => x - y), m = a.length >> 1; return a.length % 2 ? a[m]! : (a[m - 1]! + a[m]!) / 2; };
 export function bandOf(runs: readonly FinishedRun[]): Estimate | null {
@@ -55,7 +53,7 @@ export function estimateFrom(runs: readonly FinishedRun[]): EstimateResult {
   return { ok: true, est, by_size };
 }
 export function estimateFor(repoDir: string): EstimateResult {
-  const r = estimateFrom(finishedRuns(repoDir)), t = quoteAccuracy(join(repoDir, ".loki", "runs"), TRACK_LAST);
+  const r = estimateFrom(finishedRuns(repoDir)), t = quoteAccuracy(repoRuns(repoDir).map((x) => x.dir), TRACK_LAST);
   return r.ok && t.n >= TRACK_MIN ? { ...r, track: { n: t.n, within: t.within_range } } : r;
 }
 /** Why a quote is a guess, or null when it is not: too few finished runs behind it, or the last quotes here mostly missed the real cost. */
@@ -121,14 +119,12 @@ export function recordRun(env: Env, repoDir: string, model: string, verdict: str
 }
 
 export interface QuoteAccuracy { n: number; within_range: number; median_abs_pct_error: number | null }
-/** How accurate the quote was over the newest `last` sealed runs (receipt.json cost_preview). Receipts with no numeric estimate or no metered actual are skipped, never counted as 0. */
-export function quoteAccuracy(runsDir: string, last = 50): QuoteAccuracy {
+/** How accurate the quote was over the last `last` of these run folders (receipt.json cost_preview). Receipts with no numeric estimate or no metered actual are skipped, never counted as 0. */
+export function quoteAccuracy(runDirs: readonly string[], last = 50): QuoteAccuracy {
   const res: QuoteAccuracy = { n: 0, within_range: 0, median_abs_pct_error: null }, errs: number[] = [];
-  let ids: string[];
-  try { ids = readdirSync(runsDir).sort().slice(-last); } catch { return res; }
-  for (const id of ids) {
+  for (const dir of runDirs.slice(-last)) {
     let cp: Record<string, unknown> | undefined;
-    try { cp = (JSON.parse(readFileSync(join(runsDir, id, "receipt.json"), "utf8")) as { cost_preview?: Record<string, unknown> }).cost_preview; } catch { continue; }
+    try { cp = (JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8")) as { cost_preview?: Record<string, unknown> }).cost_preview; } catch { continue; }
     const est = cp?.["estimate"] as Record<string, unknown> | undefined, actual = (cp?.["actual"] as Record<string, unknown> | undefined)?.["usd"], lo = est?.["usd_low"], hi = est?.["usd_high"], mid = est?.["usd_mid"];
     if (typeof lo !== "number" || typeof hi !== "number" || typeof actual !== "number" || !(actual > 0)) continue;
     res.n++;

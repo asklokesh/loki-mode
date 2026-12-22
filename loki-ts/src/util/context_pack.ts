@@ -2,7 +2,7 @@
 // (the bodies of the code that matters, inline in the implement brief under a fixed token budget) and the receipt's
 // context coverage record. Deterministic, no LLM. One file owns "which code the brief shows": repomap.ts takes its
 // symbols for the newer languages here, ts_signatures.ts its signatures, e10ext/context.ts the pack, seal.ts the record.
-import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { identTokens, taskKeywords } from "./relevance.ts";
 import { safeGit } from "./safe_git.ts";
@@ -401,15 +401,13 @@ export function contextCoverage(implement: Record<string, unknown> | undefined, 
 }
 export const contextCoverageBlock = (implement: Record<string, unknown> | undefined, nameStatus: readonly string[], repoDir: string): { context?: ContextCoverage } => { const c = contextCoverage(implement, nameStatus, repoDir); return c ? { context: c } : {}; };
 
-/** L022: median context_recall over the last `last` sealed runs (receipt.json, by modification time) that measured it. */
-export function contextRecallMedian(runsDir: string, last = 20): { median: number | null; n: number; runs_considered: number } {
+/** L022: median context_recall over the last `last` sealed runs among these run folders (receipt.json, by modification time) that measured it. */
+export function contextRecallMedian(runDirs: readonly string[], last = 20): { median: number | null; n: number; runs_considered: number } {
   let sealed: { mtime: number; recall: unknown }[] = [];
-  try {
-    for (const id of readdirSync(runsDir)) {
-      const p = join(runsDir, id, "receipt.json");
-      try { const r = JSON.parse(readFileSync(p, "utf8")) as { context?: { context_recall?: unknown } }; sealed.push({ mtime: statSync(p).mtimeMs, recall: r.context?.context_recall }); } catch { /* not sealed */ }
-    }
-  } catch { /* no runs yet */ }
+  for (const dir of runDirs) {
+    const p = join(dir, "receipt.json");
+    try { const r = JSON.parse(readFileSync(p, "utf8")) as { context?: { context_recall?: unknown } }; sealed.push({ mtime: statSync(p).mtimeMs, recall: r.context?.context_recall }); } catch { /* not sealed */ }
+  }
   sealed = sealed.sort((a, b) => a.mtime - b.mtime).slice(-last);
   const xs = sealed.map((s) => s.recall).filter((x): x is number => typeof x === "number").sort((a, b) => a - b);
   const mid = xs.length >> 1;

@@ -2,11 +2,11 @@
 // trajectory it also printed (labels over time, VERIFIED rate) is replaced by `loki report scorecard`, which counts changes and what became of them.
 // Exit codes: 0 on success, 1 only on a flag parse error.
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { lokiDir as defaultLokiDir } from "../util/paths.ts";
-import { readOutcomes, recordDir, repoId } from "../util/repo_record.ts";
+import { readOutcomes, recordDir, repoId, repoRuns } from "../util/repo_record.ts";
 import { byLabelVersion, labelVersionOf } from "../engine10/types.ts";
 
 export interface PathSeal {
@@ -71,16 +71,9 @@ export function computePathSeals(lokiDir: string, repoDir: string = dirname(loki
   const byPath = new Map<string, PathSeal>();
   const merged = mergedRunIds(repoDir, env);
   const reverts = revertCounts(repoDir);
-  const dir = join(lokiDir, "runs");
-  let ids: string[] = [];
-  try {
-    ids = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
-  } catch {
-    return [];
-  }
-  const read = ids.flatMap((id) => {
+  const read = repoRuns(repoDir, lokiDir, env).flatMap(({ id, dir }) => {
     try {
-      return [{ id, d: JSON.parse(readFileSync(join(dir, id, "receipt.json"), "utf8")) as { verdict?: unknown; base_sha?: unknown; head_sha?: unknown } }];
+      return [{ id, d: JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8")) as { verdict?: unknown; base_sha?: unknown; head_sha?: unknown } }];
     } catch {
       return [];
     }

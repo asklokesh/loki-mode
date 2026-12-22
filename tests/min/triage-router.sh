@@ -155,7 +155,7 @@ console.log("IJ4 " + outc.join(" "));
 // IJ5: what the stored runs say: the size read before the build, and the word rule, against the files the change touched
 const runs = PT + "/runs", put = (id, size, task, files) => { fs.mkdirSync(runs + "/" + id, { recursive: true }); fs.writeFileSync(runs + "/" + id + "/judged-size.json", j({ size, plan_or_skip: "skip", reason: "r" })); fs.writeFileSync(runs + "/" + id + "/repomap.json", j({ files: ["a.ts"], entries: [], truncated: false })); fs.writeFileSync(runs + "/" + id + "/receipt.json", j({ context: { changed_files: files } })); new ev.EventLog(runs + "/" + id + "/events.jsonl", id).append("stage.completed", "intake", { task }); };
 const ev = await import(r + "engine10/events.ts"); put("e1", "large", "Move billing to Go", 14); put("e2", "small", "Fix a.ts", 1); put("e3", "small", "x", 0);
-const a = sz.sizingAgreement(runs); console.log("IJ5 " + [a.runs, a.model_agrees, a.rule_agrees].join(" "));
+const { runDirsIn } = await import(r + "util/repo_record.ts"); const a = sz.sizingAgreement(runDirsIn(runs)); console.log("IJ5 " + [a.runs, a.model_agrees, a.rule_agrees].join(" "));
 ' 2>&1)"
 printf '%s\n' "$JOB" | sed 's/^/    job: /'
 grep -qxF 'IJ1 large:transformation/XL small:change/S normal:change/M large:change/L small:none small:none small:none small:none' <<< "$JOB" \

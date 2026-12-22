@@ -1,8 +1,11 @@
 // CPE24-P1: the per-checkout cost ledger, ported from dashboard/server.py (/api/cost, /api/cost/timeline). Same on-disk sources:
 // <repo>/.loki/metrics/efficiency/iteration-*.json, metrics/budget.json, context/tracking.json, proofs/<run>/proof.json, pricing.json.
+// A run works in a worktree of its own by default, so its sessions are not in those files: they are read from the cost events of its log (readRun).
 // Honest data: a present record is not a measurement. Anything not measured is null, never a summed 0.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { endedCostUsd, fold, readEvents, runCostUsd } from "../../../../../loki-ts/src/engine10/events.ts";
+import { repoRuns, runDirsIn, runHome } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { PRICING } from "../../../../../loki-ts/src/runner/budget.ts";
 
@@ -52,6 +55,50 @@ export function iterationRecords(lokiDir: string): Rec[] {
   return out;
 }
 
+/** What one run's own log says of it: where it is, when it began and ended, what it cost, and one record for each session, in the shape of an iteration
+ *  record. usd null: not every session had a price, or the log was changed. */
+export interface RunRead { phase: string; started_at: string | null; ended_at: string | null; usd: number | null; sessions: Rec[] }
+const NOTHING_READ: RunRead = { phase: "", started_at: null, ended_at: null, usd: null, sessions: [] };
+const runsRead = new Map<string, { size: number; mtime: number; read: RunRead }>();
+/** Read once for each state of the file: a repository can hold hundreds of ended runs, and a page asks for all of them every few seconds. */
+export function readRun(dir: string): RunRead {
+  const file = join(dir, "events.jsonl");
+  const st = statSync(file, { throwIfNoEntry: false });
+  if (!st) return NOTHING_READ;
+  const had = runsRead.get(file);
+  if (had && had.size === st.size && had.mtime === st.mtimeMs) return had.read;
+  let events: ReturnType<typeof readEvents>;
+  try {
+    events = readEvents(file);
+  } catch {
+    return NOTHING_READ;
+  }
+  const f = fold(events);
+  const done = f.run.completed?.data.cost_usd;
+  const lokiDir = dirname(dirname(dir));
+  const summed = (f.run.completed ? endedCostUsd : runCostUsd)(events, f.run.tampered, lokiDir);
+  const usd = f.run.tampered ? null : isNum(done) ? done : summed; // the total sealed at its end counts helper calls whose records went with the worktree
+  const read: RunRead = {
+    phase: events.findLast((e) => !!e.stage)?.stage ?? "",
+    started_at: f.run.started?.ts ?? null,
+    ended_at: f.run.completed?.ts ?? null,
+    usd: usd === null ? null : r6(usd),
+    sessions: f.run.tampered ? [] : events.filter((e) => e.type === "cost").map((e, i) => ({ ...e.data, cost_usd: e.data.usd, stage: e.stage, iteration: i + 1, timestamp: e.ts })),
+  };
+  runsRead.set(file, { size: st.size, mtime: st.mtimeMs, read });
+  return read;
+}
+/** The sessions of this repository's runs that worked outside this folder. */
+export function sessionsElsewhere(repoDir: string): Rec[] {
+  const here = join(lokiDirOf(repoDir), "runs");
+  return repoRuns(repoDir).filter((r) => dirname(r.dir) !== here).flatMap((r) => readRun(r.dir).sessions);
+}
+/** The sessions of the newest run when it worked outside this folder. */
+function newestElsewhere(repoDir: string): Rec[] | undefined {
+  const at = runHome(repoDir);
+  return at ? readRun(join(at.loki, "runs", at.runId)).sessions : undefined;
+}
+
 const num0 = (v: unknown) => (isNum(v) ? v : 0);
 /** One record's dollars: its own figure, else its tokens at its model's price, else null (not measured). A record with no tokens cost nothing. */
 const priced = (table: Record<string, Rec>, d: Rec): number | null =>
@@ -61,18 +108,19 @@ const priced = (table: Record<string, Rec>, d: Rec): number | null =>
 
 interface Bucket { input_tokens: number; output_tokens: number; cost_usd: number; measured: boolean; tokens_measured: boolean; unpriced?: boolean }
 
-export function costSnapshot(lokiDir: string) {
+/** `elsewhere`: the sessions of runs that worked outside this folder. */
+export function costSnapshot(lokiDir: string, elsewhere: readonly Rec[] = []) {
   const table = pricing(lokiDir);
   let tIn = 0, tOut = 0, tCr = 0, tCw = 0, est = 0;
   let recorded = false, unknownUsd = false;
   const byPhase: Record<string, Bucket> = {}, byModel: Record<string, Bucket> = {};
-  for (const d of iterationRecords(lokiDir)) {
+  for (const d of [...iterationRecords(lokiDir), ...elsewhere]) {
     const measured = recordIsMeasured(d);
     if (measured) recorded = true;
     const tokMeasured = recordIsMeasured(d, "cost_usd");
     const inp = num0(d.input_tokens), out = num0(d.output_tokens), cr = num0(d.cache_read_tokens), cw = num0(d.cache_creation_tokens);
     const model = String(d.model ?? "unknown").toLowerCase();
-    const phase = String(d.phase ?? "unknown");
+    const phase = String(d.phase ?? d.stage ?? "unknown");
     tIn += inp; tOut += out; tCr += cr; tCw += cw;
     const cost = priced(table, d);
     if (cost === null) unknownUsd = true;
@@ -131,10 +179,10 @@ export function budgetStatus(used: number | null, limit: number | null): "none" 
   return used >= BUDGET_WARN_FRACTION * limit ? "warn" : "ok";
 }
 
-export function budgetSnapshot(lokiDir: string) {
+export function budgetSnapshot(lokiDir: string, elsewhere: readonly Rec[] = []) {
   const table = pricing(lokiDir);
   let total = 0, recorded = false, unmeasured = 0;
-  for (const d of iterationRecords(lokiDir)) {
+  for (const d of [...iterationRecords(lokiDir), ...elsewhere]) {
     const usd = priced(table, d);
     if (recordIsMeasured(d) && usd !== null) recorded = true; else unmeasured++;
     total += usd ?? 0;
@@ -152,9 +200,13 @@ export function budgetSnapshot(lokiDir: string) {
   };
 }
 
-export function costTimeline(lokiDir: string) {
+/** `runs`: every run of the repository, oldest first. `current`: the sessions of the newest run, where it worked outside this folder. `elsewhere`: the
+ *  sessions of all that did. */
+export function costTimeline(lokiDir: string, o: { runs?: readonly string[]; current?: readonly Rec[]; elsewhere?: readonly Rec[] } = {}) {
+  const runDirs = o.runs ?? runDirsIn(join(lokiDir, "runs"));
+  const current = o.current ?? iterationRecords(lokiDir);
   const table = pricing(lokiDir);
-  const recs = iterationRecords(lokiDir).map((d, i) => ({ d, i }))
+  const recs = current.map((d, i) => ({ d, i }))
     .sort((a, b) => (num0(Number(a.d.iteration)) - num0(Number(b.d.iteration))) || a.i - b.i).map((x) => x.d);
   const iterations: Rec[] = [];
   let cum = 0, recorded = false, unmeasured = 0;
@@ -171,12 +223,9 @@ export function costTimeline(lokiDir: string) {
   }
   const runs: Rec[] = [];
   let projectTotal = 0, runsMeasured = 0;
-  // One row per sealed run receipt (.loki/runs/<id>/receipt.json); generated_at is when the receipt was written.
-  const runsDir = join(lokiDir, "runs");
-  let entries: string[] = [];
-  try { entries = readdirSync(runsDir).sort(); } catch { /* none */ }
-  for (const e of entries) {
-    const rp = join(runsDir, e, "receipt.json");
+  // One row per sealed run receipt; generated_at is when the receipt was written.
+  for (const dir of runDirs) {
+    const rp = join(dir, "receipt.json");
     let sealed: string | null = null;
     try { sealed = statSync(rp).mtime.toISOString(); } catch { continue; }
     const p = readJson(rp);
@@ -185,7 +234,7 @@ export function costTimeline(lokiDir: string) {
     const usd = isNum(cost.usd) ? cost.usd : null;
     if (usd !== null) { projectTotal += usd; runsMeasured++; }
     runs.push({
-      run_id: p.run_id ?? e, generated_at: sealed, model: typeof p.model === "string" ? p.model : null,
+      run_id: p.run_id ?? basename(dir), generated_at: sealed, model: typeof p.model === "string" ? p.model : null,
       cost_usd: usd !== null ? r6(usd) : null, cost_partial: isNum(cost.measured_sessions) && isNum(cost.total_sessions) && cost.measured_sessions < cost.total_sessions,
       final_verdict: typeof p.verdict === "string" ? p.verdict : null,
     });
@@ -195,7 +244,7 @@ export function costTimeline(lokiDir: string) {
     current_run: { iterations, total_usd: recorded ? r6(cum) : null, cost_recorded: recorded, partial: recorded && unmeasured > 0, unmeasured_iterations: unmeasured },
     runs, runs_count: runs.length,
     project_total_usd: runsMeasured ? r6(projectTotal) : null, project_total_partial: runsMeasured > 0 && runsMeasured < runs.length,
-    budget: budgetSnapshot(lokiDir),
+    budget: budgetSnapshot(lokiDir, o.elsewhere),
     ...(recorded || runsMeasured ? {} : { not_measured: NOT_MEASURED }),
   };
 }
@@ -206,6 +255,6 @@ export const lokiDirExists = (repoDir: string) => existsSync(lokiDirOf(repoDir))
 export function mount(ctx: RouteCtx): void {
   // Disk-reading routes: with a token the bearer (tokenGuard) is the gate; without one they are loopback-only, like the probe routes.
   const deny = { error: "loopback only without a token" };
-  ctx.app.get("/v1/cost/snapshot", (c) => (probeAllowed(ctx, c) ? c.json(costSnapshot(lokiDirOf(ctx.repoDir))) : c.json(deny, 403)));
-  ctx.app.get("/v1/cost/timeline", (c) => (probeAllowed(ctx, c) ? c.json(costTimeline(lokiDirOf(ctx.repoDir))) : c.json(deny, 403)));
+  ctx.app.get("/v1/cost/snapshot", (c) => (probeAllowed(ctx, c) ? c.json(costSnapshot(lokiDirOf(ctx.repoDir), sessionsElsewhere(ctx.repoDir))) : c.json(deny, 403)));
+  ctx.app.get("/v1/cost/timeline", (c) => (probeAllowed(ctx, c) ? c.json(costTimeline(lokiDirOf(ctx.repoDir), { runs: repoRuns(ctx.repoDir).map((r) => r.dir), current: newestElsewhere(ctx.repoDir), elsewhere: sessionsElsewhere(ctx.repoDir) })) : c.json(deny, 403)));
 }

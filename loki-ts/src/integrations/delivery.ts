@@ -12,7 +12,7 @@ import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { canonicalJson, kidOf, loadSigningKey, pubFor } from "../util/receipt_signer.ts";
-import { allRunDirs } from "../util/repo_record.ts";
+import { repoRuns } from "../util/repo_record.ts";
 import { validateEnvelope } from "../engine10/events.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { CHANGE_ID_RE, type Obj } from "../engine10/types.ts";
@@ -124,12 +124,8 @@ function a2Resolver(): ((dir: string, commit: string) => string | null) | null {
 
 /** A run in .loki/runs whose receipt.json names `commit` as its head: its id, the change_id its run.started recorded, the receipt path and digest. */
 export interface SealingRun { runId: string; changeId: string | null; receiptPath: string; receiptSha256: string | null }
-/** The newest 500 run folders of this repository, each run once: this folder's own, and those of runs that worked in a worktree of their own (the default). */
-function newestRunDirs(repoDir: string): string[] {
-  const byId = new Map<string, string>();
-  for (const d of allRunDirs(repoDir)) if (!byId.has(basename(d))) byId.set(basename(d), d);
-  return [...byId.keys()].sort().reverse().slice(0, 500).map((id) => byId.get(id)!);
-}
+/** The newest 500 run folders of this repository, those of runs that worked in a worktree of their own (the default) included. */
+const newestRunDirs = (repoDir: string): string[] => repoRuns(repoDir).slice(-500).reverse().map((r) => r.dir);
 /** The runs whose receipt sealed `commit`, newest first (at most the newest 500 run directories; a linked directory is skipped, as A2's resolver does). */
 export function runsThatSealed(repoDir: string, commit: string): SealingRun[] {
   const dirs = newestRunDirs(repoDir);
