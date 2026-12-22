@@ -1,4 +1,4 @@
-// Stop drill (13.6.0 contract section 6): three stand-in runners (child processes), each holding a leased item on a Hub store opened in memory, a stand-in
+// Stop drill: three stand-in runners (child processes), each holding a leased item on a Hub store opened in memory, a stand-in
 // box, and a writer that sends bytes through a stand-in gate. The three loops are killed first; then stopNow (packages/control-plane/src/server/stopper.ts,
 // imported and not changed) is called, and the drill says how long after the stop the last byte went through and the last box was gone.
 // Every time here is a stand-in time on one machine: it says nothing about a cluster, a real gate or a real container daemon.

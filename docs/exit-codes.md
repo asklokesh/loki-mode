@@ -98,7 +98,7 @@ A run or a queue item ends in one of five ways. The ending is decided by rule fr
 
 What stays as it was: the `loki start` run outcome ladder (0, 1, 3, 4, 5, 6, 130), `LOKI_DURABLE_STATE=1` and its 20, and 2 for usage errors, a missing provider CLI and a folder that is not a repository.
 
-What is new, for `loki queue work --once` only: 75 when the item was handed back for not now, 77 when it was held. 2 is no longer used for an item that was handed back. `loki start` keeps its ladder: no return of 2 in `loki start` stands for a not-now or held cause (they are all usage or preflight refusals), so 75 and 77 are not used there in 13.6.0.
+What is new, for `loki queue work --once` only: 75 when the item was handed back for not now, 77 when it was held. 2 is no longer used for an item that was handed back. `loki start` keeps its ladder: no return of 2 in `loki start` stands for a not-now or held cause (they are all usage or preflight refusals), so 75 and 77 are not used there yet.
 
 ## `loki quick`
 

@@ -1,4 +1,4 @@
-// What a run did outside this machine (13.6.0): its acts (comments, labels, replies, merges, deploys, pushes), its newest checkpoint and the box it ran in.
+// What a run did outside this machine: its acts (comments, labels, replies, merges, deploys, pushes), its newest checkpoint and the box it ran in.
 // New file: no route owns the run page's "outside" data. Read only. Nothing is guessed: a part with no record is null, and the acts come from the run's own
 // action ledger when its repository is on this machine, else from the act.intent and act.result events the Hub holds.
 import { existsSync } from "node:fs";

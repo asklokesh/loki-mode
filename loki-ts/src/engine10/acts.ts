@@ -1,4 +1,4 @@
-// The rest of the action ledger (13.6.0 contract section 5): comments, labels, chat replies, merges and deploys go through publish() with an intent row
+// The rest of the action ledger: comments, labels, chat replies, merges and deploys go through publish() with an intent row
 // before the send and a result row after it. Every helper builds an ActPlan: the key comes from the run, the step and the intent (the target plus a hash
 // of the body), never from model text alone. With no run (actCtxOf gives null) a caller sends as it did before.
 import { createHash } from "node:crypto";

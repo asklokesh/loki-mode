@@ -1,4 +1,4 @@
-// Driver for the ledger lane of 13.6.0: the rest of the action ledger (engine10/acts.ts) and the run page's outside data (routes/outside.ts).
+// Driver for the ledger lane: the rest of the action ledger (engine10/acts.ts) and the run page's outside data (routes/outside.ts).
 // Usage: bun runtime2-ledger.ts <repo root>. Prints `ok <name>` or `bad <name>`; exits 1 on any bad. Throwaway HOME and folder, no network, no model.
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -247,7 +247,7 @@ export const registryCredentialsKeptIn = (env: NodeJS.ProcessEnv): number => sec
  *  isolationTier). "container" (#828, fleet lane 7): the same session child, started inside a fresh container (containerRunArgv) and removed when the
  *  session ends. A microVM executor (a later lane) is a new case here, and nothing else in the session runner changes. */
 export type SessionExecutor = "process" | "container" | "box";
-/** "box" (13.6.0): LOKI_BOX_DRIVER=container and LOKI_ISOLATION does not name host; the session runs in a box made through the driver (runner/box/session_box.ts).
+/** "box": LOKI_BOX_DRIVER=container and LOKI_ISOLATION does not name host; the session runs in a box made through the driver (runner/box/session_box.ts).
  *  kubernetes keeps today's value: a cluster box has no gate of its own yet, so a session there would carry the model key; said once per process. */
 let kubernetesSaid = false;
 export const sessionExecutor = (env: NodeJS.ProcessEnv = process.env, provider = "claude"): SessionExecutor => {
@@ -295,7 +295,7 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
       }
       return child;
     }
-    case "box": { // 13.6.0: the same gate, limits and hidden files as the container case, then one box through the driver; its work comes back as a bundle (runner/box/session_box.ts)
+    case "box": { // the same gate, limits and hidden files as the container case, then one box through the driver; its work comes back as a bundle (runner/box/session_box.ts)
       const flags = sandboxHardeningFlags();
       if (typeof flags === "string") throw new Error(`container session refused: ${flags}`);
       const cwd = resolve(o.cwd ?? process.cwd()), provider = o.provider ?? "claude", image = sandboxImage(o.env), name = `loki-session-${(o.sessionId ?? "s").replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 40)}-${randomUUID().slice(0, 8)}`;

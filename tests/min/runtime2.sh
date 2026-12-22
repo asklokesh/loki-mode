@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runtime 2 (13.6.0): runs one fixture per lane, then the stop drill. Each fixture is a bun script that prints ok/bad lines and exits 1 on any bad.
+# Runtime 2: runs one fixture per lane, then the stop drill. Each fixture is a bun script that prints ok/bad lines and exits 1 on any bad.
 # A new suite beside runtime.sh; it is not in scripts/local-ci.sh.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
