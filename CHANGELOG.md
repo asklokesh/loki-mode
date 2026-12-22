@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.9.1 - A command guard that reads what a command really does, secrets hidden by value, and schedules that run
+
+### Fixed
+- **The command guard sees through wrappers.** A forbidden command inside `timeout`, `env`, `xargs`, `eval`, `sh -c`, a pipe into a shell or odd quoting is refused as the plain command is.
+- **Fewer ordinary commands are refused.** Text in a file being written, a commit message or a search no longer counts as a command.
+- **Secrets are hidden by their exact value.** A key or token given to a session is masked wherever it shows up in a tool result, also when the result is cut. Short or everyday values are left alone, so the text stays readable.
+- **Scheduled runs finish.** A schedule used to say "firing" and stop at the first line of output. Its output now goes to `.loki/triggers/schedule-<name>.log`. A schedule follows the clock of the machine it runs on; the time it last ran is kept in UTC, so it no longer fires twice in one minute.
+
+### Not in this release
+- The guard is a seat belt, not a wall. It does not read what a script, `make`, `npm run` or another language runs. Use a container when you need a hard limit.
+
 ## v13.9.0 - A Hub you can finish things in: your new app has its own place, and cards can be cleared where they stand
 
 ### What is better
