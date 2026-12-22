@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.14.1 - Modernize goes on again for Python code
+
+### Fixed
+- Since 13.13.0, `loki modernize` stopped after it had written the new code of a Python part, although every recorded test gave the same result on the old and the new code. The run is now pointed at the recorded tests of the old code, which fail without the new code and pass with it, and the part goes on.
+
+### Known limits
+- A part that is run as a program, such as a shell script, is still held after its new code is written, also when all its recorded tests are equal. This was so before 13.13.0 too. The new code stays on its branch and the message names the branch.
+
+## v13.14.0 - Rounds you can read, findings that say where, and a reader for what was asked
+
+### What is better
+- A reader compares what was asked with what changed. When two readings agree and can quote the lines, the change stays below VERIFIED and Loki says in plain words what is missing, what differs, or what was taken away that nobody asked for. It can never give VERIFIED. It rides on a reading that already runs, so there is no extra model call.
+- When work goes back to the builder, the run records each round: how many findings were raised and closed, which files were changed again, and how large the change is now against the start. One sentence says it on the receipt and on the work page in the Hub, with each round on expand.
+- Each review finding now says where it points: a file and line with the quoted code, an acceptance line, or "names no place".
+- When a change keeps growing over rounds, the step that decides what happens next is told so. It can now also choose to take something out, go back, or make a smaller change. A crash, a security hole or lost data is always fixed.
+- Loki run from a source checkout leaves the Hub of the installed Loki alone, also when that Hub is stopped. Add `--from-source`, or set `LOKI_CONTROL_FROM_SOURCE=1`, when you want a Hub from the checkout.
+- A model call that reports far more input tokens than Loki sent is marked beside the cost. It stays in the total and is left out of cost estimates on the command line.
+
+### What changes on upgrade
+- Some changes that read VERIFIED before now read NOT PROVEN, with the asked line and the changed line quoted. `LOKI_E10_ASKED_READER=0` turns the reader off.
+- A review finding that names a line of a source file is no longer taken for one that names an acceptance line.
+
+### Known limits
+- The reader does not read a change so large that it is read in parts, and says so.
+- A line that was moved to another place can still hold a change when both readings call it taken away.
+- The rounds sentence appears when the run finishes, not while it is still going.
+- Averages on the Montrics page still include a run with a marked call.
+- A Hub last served by an older Loki is protected from a checkout after it has been served once by this version.
+- The reader has no switch in the Hub yet.
+
 ## v13.13.0 - VERIFIED now rests on one check that shows the change
 
 ### Changed

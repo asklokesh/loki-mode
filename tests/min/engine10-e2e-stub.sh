@@ -5089,7 +5089,7 @@ impl = next((e["data"] for e in ev if e["type"] == "stage.completed" and e.get("
 rr = impl.get("review_rounds") or []
 reads = [e["data"] for e in ev if e["type"] == "review.early"]
 rs = impl.get("review_state") or {}
-print("rounds=%s undone=%s reads=%d follows=%d closing=%d fix_undone=%s" % (len(rr), ",".join(str(r.get("undone")).lower() for r in rr) or "-", len(reads), sum(1 for d in reads if d.get("follow")), sum(1 for d in reads if d.get("closing")), str((impl.get("fix_turn") or {}).get("undone", "none")).lower())
+print("rounds=%s undone=%s reads=%d follows=%d closing=%d fix_undone=%s" % (len(rr), ",".join(str(not r.get("kept")).lower() for r in rr) or "-", len(reads), sum(1 for d in reads if d.get("follow")), sum(1 for d in reads if d.get("closing")), str((impl.get("fix_turn") or {}).get("undone", "none")).lower())
       + ("" if not rs.get("still_open") else " open=%s full=%s" % (rs.get("still_open"), rs.get("still_open_full"))))
 DEPY
 }
@@ -6966,5 +6966,90 @@ console.log(had, again, i.priorProof(run) !== null, fs.readFileSync(run + "/loki
 NT="$T/notifier"; mkdir -p "$NT/home"
 o="$(env HOME="$NT/home" bun "$ROOT/tests/min/fixtures/notifier.ts" "$ROOT" "$NT" 2>&1)"
 [ "$(grep -c '^ok ' <<< "$o")" = 18 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
+
+# QUOTED (lane quoted): quoteIn is the one test of "the quote is there"; placeOf records where a review finding points (a record only); the line check's reader holds only what it quotes.
+# Plants: quoted.ts quoteIn drops the length rule (the short-quote cell goes red); xreview.ts withPlaces filters on level (the splitFlags cell goes red); quoted.ts askedResult holds on one reading (the one-alone cell goes red).
+QT="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const q = await import("./src/engine10/quoted.ts"), x = await import("./src/engine10/stages/xreview.ts");
+const out = []; const t = (name, got, want) => out.push((JSON.stringify(got) === JSON.stringify(want) ? "ok " : "NO ") + name + (JSON.stringify(got) === JSON.stringify(want) ? "" : " got " + JSON.stringify(got)));
+const diff = ["diff --git a/src/m.ts b/src/m.ts", "--- a/src/m.ts", "+++ b/src/m.ts", "@@ -1,2 +1,2 @@", "-export const mean = (a, b) => (a + b) / 2;", "+export const sum = (a, b) => a + b;"].join("\n");
+const body = "line one\nline two\nexport const sum = (a, b) => a + b;\nunchanged helper stays\n";
+const src = { changed: ["src/m.ts"], diff, file: (p) => (p === "src/m.ts" ? body : null), asks: ["Add average(a, b) to m.ts"] };
+t("quoteIn whitespace and case", [q.quoteIn("a   b\n c", "a b c"), q.quoteIn("ABC def", "abc def"), q.quoteIn("one  two\tthree", " one two three ")], [true, false, true]);
+t("quoteIn one leading sign dropped, short never there", [q.quoteIn("let x = 1;", "+let x = 1;"), q.quoteIn("abc", "abc"), q.quoteIn("abcd", "-abcd")], [true, false, true]);
+t("diffSides leaves headers out", [q.diffSides(diff).added.map((l) => l.path + ":" + l.text), q.diffSides(diff).removed.length], [["src/m.ts:export const sum = (a, b) => a + b;"], 1]);
+t("placeOf says: line of the change", q.placeOf(1, "m.ts:3 `a + b` is wrong", src).says, "src/m.ts:3, with a line of the change quoted");
+t("placeOf says: line of that file", q.placeOf(2, "src/m.ts has `unchanged helper` odd", src).says, "src/m.ts, with a line of that file quoted");
+t("placeOf says: no line quoted", q.placeOf(3, "src/m.ts:2 breaks", src).says, "src/m.ts:2, no line quoted");
+t("placeOf says: acceptance line", q.placeOf(4, "acceptance line 1 is not delivered", src).says, "acceptance line 1");
+t("placeOf says: names no place", q.placeOf(5, "it is slow", src).says, "names no place");
+t("placeOf: a quote not in the change or the file reads no line quoted", q.placeOf(6, "src/m.ts `export const avg = 9;` is wrong", src), { n: 6, path: "src/m.ts", line: null, quote: null, where: null, asked_line: null, says: "src/m.ts, no line quoted" });
+t("placeOf: a line past the end of the file is not kept", q.placeOf(7, "src/m.ts:99 `a + b`", src).line, null);
+t("askedLineOf", [q.askedLineOf("see acceptance line 1 and line 7", ["a long ask"]), q.askedLineOf("the ADD AVERAGE(A, B) TO M.TS thing", ["Add average(a, b) to m.ts"]), x.linesNamed("line 1", ["x"]), x.linesNamed("DEFECT: src/calc.ts line 1 drops the sign", ["Add average(a, b) to m.ts"]), x.linesNamed("cross-review claude (flag): UNMET: line 1 is not there", ["x"])], [[1], [1], [], [], [1]]);
+const kinds = ["DEFECT", "LIMIT", null, "UNMET"], notes = kinds.map((k, i) => "cross-review claude (flag): " + (k ? k + ": " : "") + "src/m.ts finding " + i);
+const xr = { provider: "claude", level: "flag", notes, kinds }, withP = x.withPlaces(xr, src), ctx = { touched: ["src/m.ts"], preRedFiles: [] };
+t("places on DEFECT, UNMET and no kind only, n is the note index", withP.places.map((p) => p.n), [1, 3, 4]);
+t("a quote in backticks, which the note has lost, still gives the place", x.withPlaces({ provider: "claude", level: "flag", notes: ["cross-review claude (flag): DEFECT: src/m.ts:3  a + b  is wrong"], kinds: ["DEFECT"] }, { ...src, written: new Map([["DEFECT: src/m.ts:3  a + b  is wrong", "DEFECT: src/m.ts:3 `a + b` is wrong"]]) }).places[0].says, "src/m.ts:3, with a line of the change quoted");
+t("splitFlags is the same with and without places", JSON.stringify(x.splitFlags(withP, ctx)) === JSON.stringify(x.splitFlags(xr, ctx)) && withP.level === "flag" && JSON.stringify(withP.notes) === JSON.stringify(notes) && JSON.stringify(withP.kinds) === JSON.stringify(kinds), true);
+const rr = x.reviewReceipt("claude", withP, { LOKI_XVENDOR_DEFAULT: "1" });
+t("receipt review block has places and one observation each", [rr.review.places.length, rr.review.observations.filter((o) => /^review finding \d names /.test(o)).length, x.reviewReceipt("claude", xr, {}).review.places], [3, 3, undefined]);
+t("a finding that names no place reads so in the observations", x.reviewReceipt("claude", x.withPlaces({ provider: "claude", level: "flag", notes: ["cross-review claude (flag): it is slow"] }, src), {}).review.observations, ["review finding 1 names no place"]);
+const asks = ["Add average(a, b) to m.ts"], rd = q.askedReader(asks, diff, (p) => /\.test\./.test(p)), at = { met: [], unmet: [1] };
+const one = (line, marks = at) => rd.read(line, marks).findings[0];
+t("reader MISSING quoted", one("READER MISSING 1: \"average(a, b)\" -- no average").quoted, true);
+t("reader MISSING: words not in the asked line", one("READER MISSING 1: \"median(a)\" -- no median").why_not, "the quoted words are not in the asked line");
+t("reader MISSING: the same reading counts the line as delivered", one("READER MISSING 1: \"average(a, b)\" -- no average", { met: [1], unmet: [] }).why_not, "the same reading counts the line as delivered");
+t("reader DIFFERENT quoted, path from the added line", [one("READER DIFFERENT 1: \"average(a, b)\" || \"+export const sum = (a, b) => a + b;\" -- sum").quoted, one("READER DIFFERENT 1: \"average(a, b)\" || \"export const sum = (a, b) => a + b;\" -- sum").path], [true, "src/m.ts"]);
+t("reader DIFFERENT: the changed words hold a double quote", one("READER DIFFERENT 1: \"average(a, b)\" || \"+let s = \"x\" + 1;\" -- s").why_not, "the quoted line is not in the change");
+const dq = "diff --git a/s.ts b/s.ts\n--- a/s.ts\n+++ b/s.ts\n@@ -1 +1 @@\n+let s = \"x\" + 1;\n";
+t("reader DIFFERENT: a changed line with a double quote is read to the last quote", q.askedReader(asks, dq, () => false).read("READER DIFFERENT 1: \"average(a, b)\" || \"let s = \"x\" + 1;\" -- wrong", at).findings[0].quoted, true);
+t("reader DIFFERENT: not in the change", one("READER DIFFERENT 1: \"average(a, b)\" || \"export const avg = 1;\" -- avg").why_not, "the quoted line is not in the change");
+t("reader DIFFERENT: the line is delivered by the same reading", one("READER DIFFERENT 1: \"average(a, b)\" || \"export const sum = (a, b) => a + b;\" -- sum", { met: [1], unmet: [] }).why_not, "the same reading counts the line as delivered");
+t("reader BESIDE quoted whatever the reading answered for the line", [one("READER BESIDE 1: \"average(a, b)\" || \"-export const mean = (a, b) => (a + b) / 2;\" -- mean", { met: [1], unmet: [] }).quoted, one("READER BESIDE 1: \"average(a, b)\" || \"export const mean = (a, b) => (a + b) / 2;\" -- mean").path], [true, "src/m.ts"]);
+t("reader BESIDE: a removed line of a test file is not quoted", q.askedReader(asks, diff.replaceAll("src/m.ts", "src/m.test.ts"), (p) => /\.test\./.test(p)).read("READER BESIDE 1: \"average(a, b)\" || \"export const mean = (a, b) => (a + b) / 2;\" -- mean", at).findings[0].why_not, "the quoted line is not in the change");
+t("reader BESIDE: an added line is not a removed one", one("READER BESIDE 1: \"average(a, b)\" || \"export const sum = (a, b) => a + b;\" -- sum").why_not, "the quoted line is not in the change");
+t("reader UNSURE", rd.read("READER UNSURE: could not tell if the helper is used", at).unsure, ["could not tell if the helper is used"]);
+const m1 = rd.read("READER MISSING 1: \"average(a, b)\" -- no average\nREADER UNSURE: dunno", at), m2 = rd.read("READER MISSING 1: \"average(a, b)\" -- no average", at), m3 = rd.read("READER MISSING 1: \"median(a)\" -- no", at);
+t("two readings agreeing hold", [q.askedResult([m1, m2]).held.length, q.askedResult([m1, m2]).say.startsWith("A reader holds 1 thing: asked \"average(a, b)\"")], [1, true]);
+t("one reading alone is said", [q.askedResult([m1, m3]).held.length, q.askedResult([m1, m3]).said.map((f) => f.why_not)], [0, ["only one reading said it", "the quoted words are not in the asked line"]]);
+// Other forms of a reader line: each is read, or said on the receipt; none is dropped. \\u2013 and \\u2014 are the long dashes, \\u201c and \\u201d the curly quotes.
+const A = "average(a, b)", forms = ["READER MISSING 1: \"" + A + "\" \u2014 none", "READER MISSING 1: \"" + A + "\" \u2013 none", "READER MISSING 1: \"" + A + "\" - none", "READER MISSING 1: \u201c" + A + "\u201d -- none", "READER MISSING 1: `" + A + "` -- none", "READER MISSING <1>: \"" + A + "\" -- none", "1. READER MISSING 1: \"" + A + "\" -- none", "**READER MISSING 1:** \"" + A + "\" -- none", "> READER MISSING 1: \"" + A + "\" -- none", "READER MISSING 1: \"" + A + "\"", "READER MISSING line 1: \"" + A + "\" -- none", "READER DIFFERENT 1: \u201c" + A + "\u201d || `export const sum = (a, b) => a + b;` \u2014 sum"];
+t("reader forms: each is held when two readings give it", forms.map((l) => { const r = rd.read(l, at); return q.askedResult([r, r]).held.length; }), forms.map(() => 1));
+const odd = rd.read("READER MISSING 1 average has no code", at), oddR = q.askedResult([odd, odd]);
+t("a reader line that cannot be read is said, and the result does not read as nothing found", [oddR.held.length, oddR.unsure, oddR.say], [0, ["Loki could not read this line of the reader: READER MISSING 1 average has no code"], "A reader compared what was asked with the change: it holds nothing and leaves 1 note."]);
+t("an empty note is no note", rd.read("READER UNSURE: none\nREADER MISSING: n/a\nREADER UNSURE: nothing.\nReader lines follow", at), { findings: [], unsure: [] });
+const k1 = rd.read("READER MISSING 1: \"" + A + "\" -- no average", at), k2 = rd.read("READER DIFFERENT 1: \"to m.ts\" || \"export const sum = (a, b) => a + b;\" -- a sum", at), kr = q.askedResult([k1, k2]);
+t("two readings that reject one line in two ways hold it, and the second way is said too", [kr.held.length, kr.said.map((f) => f.kind + ": " + f.why_not)], [1, ["DIFFERENT: more on what a reader already holds"]]);
+const two = ["Add average(a, b) to m.ts", "Round the average"], rd2 = q.askedReader(two, diff, () => false), b1 = rd2.read("READER BESIDE 1: \"" + A + "\" || \"export const mean = (a, b) => (a + b) / 2;\" -- mean", at), b2 = rd2.read("READER BESIDE 2: \"Round the average\" || \"export const mean\" -- mean", at);
+t("BESIDE: one removed line under two asked lines is one point", q.askedResult([b1, b2]).held.length, 1);
+const far = ["diff --git a/src/m.ts b/src/m.ts", "--- a/src/m.ts", "+++ b/src/m.ts", "@@ -1,2 +1,2 @@", "-export const mean = 1;", "+export const avg = 1;", "+export const other = 2;", " // same", "@@ -40,2 +40,3 @@", "-const keep = 1;", "+if (x) {", "+  const keep = 1;", "-export const other = 2;"].join("\n"), rf = q.askedReader(asks, far, () => false), at2 = { findings: [], unsure: [] }, bs = (l) => rf.read("READER BESIDE 1: \"" + A + "\" || \"" + l + "\" -- gone", at);
+t("BESIDE: two readings that quote two removed lines of one file hold it, one reading that quotes both does not", [q.askedResult([bs("export const mean = 1;"), bs("export const other = 2;")]).held.length, q.askedResult([{ findings: [...bs("export const mean = 1;").findings, ...bs("export const other = 2;").findings], unsure: [] }, at2]).held.length], [1, 0]);
+t("BESIDE: a line indented again is not taken away, one that only stands somewhere else is", [bs("const keep = 1;").findings[0].why_not, bs("export const other = 2;").findings[0].quoted], ["the quoted line is still there, indented again", true]);
+t("the reader is told what it cannot see", /not the rest of the repository[\s\S]*write READER UNSURE for it, never READER MISSING/.test(q.ASKED_READER_BLOCK), true);
+t("no readings, or a reason, reads false", [q.askedResult(undefined).read, q.askedResult([m1, m2], "the change was read in parts").why], [false, "the change was read in parts"]);
+t("askedNotes: unmet, beside and disclosed", (() => { const r = q.askedResult([m1, m2]), n = q.askedNotes(r); return [n.unmet[1], n.beside.length, n.disclosed]; })(), ["a reader compared what was asked with the change: \"average(a, b)\" has nothing in the change: no average", 0, ["reader note, not a hold: dunno (disclosed, does not cap)"]]);
+t("a reader that is off, or a change read in parts, is said on the receipt; no line check is not", [q.askedNotes(q.askedResult([m1], "the asked reader is off")).disclosed, q.askedNotes(q.askedResult([m1], q.READ_IN_PARTS)).disclosed.length, q.askedNotes(q.askedResult([])).disclosed], [["A reader did not compare what was asked with the change: the asked reader is off. (disclosed, does not cap)"], 1, []]);
+t("the reader knob", [q.askedReaderOn({}), q.askedReaderOn({ LOKI_E10_ASKED_READER: "off" }), q.askedReaderOn({ LOKI_E10_ASKED_READER: "1" })], [true, false, true]);
+const base = x.lineCheckPrompt(["a"], "d", [], [], "r"), withX = x.lineCheckPrompt(["a"], "d", [], [], "r", [], undefined, [0], "EXTRA PARAGRAPH");
+t("the default line check prompt is unchanged, extra sits directly before the changed files", [base === x.lineCheckPrompt(["a"], "d", [], [], "r", [], undefined, [0], undefined), withX.includes("EXTRA PARAGRAPH\n\nChanged files:"), withX.replace("EXTRA PARAGRAPH\n\n", "") === base], [true, true, true]);
+t("majorityOf joins readings and leaves them out with none", (() => { const r = (k) => ({ model: "m", outcome: "ok", usd: null, calls: 1, input_chars: 1, diff_cut: [], diff_truncated: false, marks: { met: [1], unmet: [] }, evidence: { 1: "e" }, reasons: {}, ...(k ? { readings: [k] } : {}) }); return [x.majorityOf([r("a"), r("b")], 1).readings, x.majorityOf([r(), r()], 1).readings]; })(), [["a", "b"], undefined]);
+const tick = ["`average(a, b)` returns the mean"], tr = q.askedReader(tick, diff, () => false), tf = tr.read("READER MISSING 1: \"`average(a, b)`\" -- no average", at);
+t("a quote with backticks is there as it stands in the asked line", tf.findings[0].quoted, true);
+const st = await import("./src/engine10/receipt_story.ts"), held = q.askedResult([tf, tf]);
+t("a second look at the same change keeps the hold the receipt recorded, and reads again once the asked line moved", [q.askedCarried(JSON.parse(JSON.stringify(held)), tick), q.askedCarried(held, ["another line"]), q.askedCarried(undefined, tick), q.askedCarried({ read: true, held: 1 }, tick), q.askedCarried(q.askedResult([tf], "the asked reader is off"), tick), q.askedCarried(q.askedResult([tf], q.READ_IN_PARTS), tick)].map((r) => (r && r.held ? r.held.length : r)), [1, "read again", "read again", "read again", "read again", 0]);
+t("the receipt body keeps why the reader did not read", [st.storyBody(null, q.askedResult([tf], "the asked reader is off")).asked.why, st.storyBody(null, q.askedResult([])).asked], ["the asked reader is off", undefined]);
+const hl = await import("./src/engine10/hold_labels.ts"), cl = await import("./src/engine10/closure.ts"), rm = rf.read("READER BESIDE 1: \"" + A + "\" || \"export const mean = 1;\" -- log(\"informational\") timed out after 30s", at), note = "unrelated edit: src/m.ts: " + q.askedNotes(q.askedResult([rm, rm])).beside[0].text;
+t("a reader hold is named by its lead, whatever words the code holds", [cl.openItems({ not_proven: [note, "not addressed: say does not cap, timed out after 30s"] }).map((i) => i.kind), cl.openItems({ not_proven: ["pre red: x"] }).length], [["unrelated edit", "acceptance line not addressed"], 0]);
+const lab = hl.displayLabel({ verdict: "NOT_PROVEN", notProven: [note], heldBy: [{ kind: "open note", detail: note }] }).items[0];
+t("a reader hold reads as what a reader thinks, with the line", [lab.what, lab.file.startsWith("src/m.ts: \"export const mean = 1;\"")], ["a reader thinks this change takes away something you did not ask to change", true]);
+t("a row a reader holds does not say its checks did not count", hl.measuredAcceptance({ status: "unmet", reason: q.askedNotes(q.askedResult([m1, m2])).unmet[1] }).what, "a reader thinks this requirement is not done: \"average(a, b)\" has nothing in the change: no average");
+t("checkedChange carries it", x.checkedChange({ run_id: "r", base_sha: "a".repeat(40), head_sha: "b".repeat(40), asked: held }).asked.held.length, 1);
+const key = "sk-ant-api03-" + "Ab1".repeat(12), sec = st.maskAsked({ ...held, held: [{ ...held.held[0], changed: "k = " + key, words: key }], unsure: [key], say: key });
+t("no key a reader copied leaves in the result", JSON.stringify(sec).includes(key), false);
+const sl = await import("./src/engine10/stages/seal.ts"), pv = { ...withP, reviewed_by: "model" }, fr = { provider: "claude", level: "flag", notes: [notes[0]], kinds: ["DEFECT"], reviewed_by: "model", still_open: [3], places: [{ ...withP.places[0] }] }, mg = sl.followMerged(pv, fr);
+t("a follow-up read keeps each place beside its own note", [mg.notes.length, mg.places.map((p) => p.n)], [2, [1, 2]]);
+console.log(out.join("\n"));
+' 2>&1)"
+[ "$(grep -c '^ok ' <<< "$QT")" = 53 ] && ! grep -q '^NO ' <<< "$QT" && ok "quoted: one test of a quote, five says forms of a place, a place never moves a hold, and the reader holds only what it quotes (two readings hold, one alone is said)" || bad "quoted gave: $QT"
 
 finish

@@ -208,3 +208,12 @@ export function stageMedianGapMs(lokiRoot: string, stage: string): number | null
   } catch { return null; }
   return gaps.length > 0 ? median(gaps) : null;
 }
+
+/** Room for the agent program's own instructions in one call's input; a measure for oddInput, never a limit. */
+export const AGENT_FRAME_TOKENS = 50_000;
+/** A call whose input tokens (input + cache read + cache creation of ONE call) exceed what the characters Loki sent could hold plus the agent's own frame. One token never holds less than one character. */
+export const oddInput = (inputTokens: number, charsSent: number): boolean => inputTokens > charsSent + AGENT_FRAME_TOKENS;
+export interface OddInput { calls: number; input_tokens: number; chars_sent: number; phases: string[]; text: string }
+export function oddInputText(o: Omit<OddInput, "text">): string {
+  return `${o.calls} call${o.calls === 1 ? "" : "s"} reported ${o.input_tokens.toLocaleString("en-US")} input tokens for ${o.chars_sent.toLocaleString("en-US")} characters sent: as reported by the agent program, not explained by what Loki sent`;
+}

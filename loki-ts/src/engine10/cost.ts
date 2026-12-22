@@ -1,8 +1,8 @@
 // E-06: harvest result-cost side files (`<lokiRoot>/metrics/result-cost-<iter>.json`, the exact shape writeResultCost in src/runner/sdk_stream_parser.ts writes: {total_cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, model}) into cost-event data. Absent/unreadable/no-total_cost_usd, or a dollar figure with all-zero usage (E-69, the EV-8 failure mode), all mean UNKNOWN: usd null, never 0. E-06b: also writes `<lokiRoot>/metrics/efficiency/iteration-<N>.json`, the shape ENGINE.md section 10 and autonomy/lib/cost-summary.py read (not ours to change). Unlike the removed legacy bash writer (autonomy/run.sh), which always wrote cost_usd (defaulting to 0 when unknown), this omits cost_usd when there is no dollar figure.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"; import type { CostRecords, CostTotals, EventEnvelope, SpendNowData } from "./types.ts"; import { hooks } from "./hooks.ts"; import { type CostBreakdown, costBreakdown } from "../util/cost_breakdown.ts";
-import { join } from "node:path"; import { type ChildBucket, runCost, sumChildLedger, withChildren } from "../util/child_ledger.ts"; export { sumChildLedger }; import { sessionPlanEnabled } from "../runner/router/flag.ts";
+import { join } from "node:path"; import { type ChildBucket, runCost, sumChildLedger, sumOddInput, withChildren } from "../util/child_ledger.ts"; export { sumChildLedger }; import { sessionPlanEnabled } from "../runner/router/flag.ts";
 
-import { UNMETERED } from "../providers/provider_cost.ts"; export { UNMETERED }; // D48 marker, defined beside neverRan
+import { type OddInput, UNMETERED } from "../providers/provider_cost.ts"; export { UNMETERED }; // D48 marker, defined beside neverRan
 
 export interface RouterUsage {
   requests_total: number;
@@ -31,7 +31,7 @@ export interface CostResult {
   cache_read_seen?: boolean;
   cache_creation_seen?: boolean;
   tokens_measured?: { k: number; n: number }; // set only when k < n: sessions whose tokens went into the sums
-  records?: CostRecords; // COST-RECORDS / FIX-RESUME: per-model, scope, turns, resume verdict; absent when no file was read
+  records?: CostRecords & { odd_input?: OddInput }; // COST-RECORDS / FIX-RESUME: per-model, scope, turns, resume verdict; absent when no file was read. odd_input: this run's tool-less calls whose input tokens the characters sent cannot hold (a record, no total changes)
   duration_ms?: number; // sum of the SDK result line duration_ms over the files that carried one; absent when none did
   breakdown?: CostBreakdown; // P12-21: per-stage and retry attribution; per_stage + children_usd = usd
   children?: ChildBucket; // this run's child sessions (reviewers, judge, council); present only when the run had some. tokens, records, router, per_stage, retry and savings are STAGE sessions only
@@ -161,7 +161,10 @@ export function recordSessionCost(lokiRoot: string, iterationId: string, info: E
   return cost;
 }
 // The run's one cost: stage deltas plus this run's child sessions (withChildren, the rule runCost uses for the event log); unknown if any part is unknown.
-export const sumRunCosts = (lokiRoot: string, iterations: string[], context: string[] = [], runId?: string): CostResult => withChildren(sumResultCosts(lokiRoot, iterations, context), lokiRoot, runId);
+export function sumRunCosts(lokiRoot: string, iterations: string[], context: string[] = [], runId?: string): CostResult {
+  const c = withChildren(sumResultCosts(lokiRoot, iterations, context), lokiRoot, runId), odd = runId ? sumOddInput(lokiRoot, runId) : null;
+  return odd ? { ...c, records: { ...c.records, odd_input: odd } } : c;
+}
 
 /** Map the file-summed CostResult to the machine's CostTotals; a cache key no file carried stays unseen (NOT RECORDED), never 0. */
 export function costTotalsOf(c: CostResult): CostTotals {

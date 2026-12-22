@@ -24,6 +24,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
+import { sumOddInput } from "./child_ledger.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { formatDuration } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts"; 
@@ -146,6 +147,8 @@ export interface HandoffInput {
   riskTier?: string | null; deferred?: string[]; usd: number | null; partialUsd?: number; measuredSessions?: number; totalSessions?: number;
   /** Dollars spent in retry sessions (a subset of usd, from costBreakdown().retry_usd); null, 0 or absent prints nothing. */
   retryUsd?: number | null;
+  /** The receipt's cost.odd_input.text, printed once after the dollars when a call reported input tokens its characters cannot hold; changes no figure. */
+  oddInputText?: string | null;
   elapsedS: number | null; interventions: number | null; baseSha?: string | null;
   /** By-type counts and wall-clock waited seconds from interventions.json; absent for event-counted or unrecorded runs. */
   interventionDetail?: { by_type: Record<string, number>; waited_s: number | null } | null;
@@ -183,10 +186,11 @@ function standardsLines(st: HandoffStandards): string[] {
 }
 const W = 110, clip = (s: string, n = W): string => { const t = redactSecrets(String(s)).replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 3)}...` : t; };
 /** Spend text: measured dollars, a partial figure, or "not measured". Never $0.00 for an unknown. */
-export function spendText(i: Pick<HandoffInput, "usd" | "partialUsd" | "measuredSessions" | "totalSessions" | "retryUsd">): string {
-  if (i.usd != null) return `$${i.usd.toFixed(2)} (measured)${typeof i.retryUsd === "number" && Number.isFinite(i.retryUsd) && i.retryUsd > 0 ? ` ($${i.retryUsd.toFixed(2)} on retries)` : ""}`;
-  if (i.measuredSessions) return `partial: $${(i.partialUsd ?? 0).toFixed(2)} for ${i.measuredSessions} of ${i.totalSessions ?? i.measuredSessions} sessions, rest not measured`;
-  return "not measured";
+export function spendText(i: Pick<HandoffInput, "usd" | "partialUsd" | "measuredSessions" | "totalSessions" | "retryUsd" | "oddInputText">): string {
+  const odd = typeof i.oddInputText === "string" && i.oddInputText ? ` (${i.oddInputText})` : "";
+  if (i.usd != null) return `$${i.usd.toFixed(2)} (measured)${typeof i.retryUsd === "number" && Number.isFinite(i.retryUsd) && i.retryUsd > 0 ? ` ($${i.retryUsd.toFixed(2)} on retries)` : ""}${odd}`;
+  if (i.measuredSessions) return `partial: $${(i.partialUsd ?? 0).toFixed(2)} for ${i.measuredSessions} of ${i.totalSessions ?? i.measuredSessions} sessions, rest not measured${odd}`;
+  return `not measured${odd}`;
 }
 /** "2 (input 1, authorization 1); waited 4m00s", or "not recorded". Zero types are omitted; waited is an upper bound. */
 function interventionsText(i: Pick<HandoffInput, "interventions" | "interventionDetail">): string {
@@ -299,7 +303,7 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
     task: f.task ?? String(done("intake").task ?? "").split("\n").find((l) => l.trim()) ?? "", outcome: f.outcome, reason: f.reason, runId: f.runId, branch: typeof started.branch === "string" && !(f.stats?.files === 0 && !branchExists(f.repoDir, started.branch)) ? started.branch : null,
     prUrl: f.prUrl, draft: f.draft, checks, notProven: f.notProven, failures: failed, requirements: Array.isArray(rm?.requirements) ? rm.requirements : null,
     filesChanged: f.stats?.files ?? null, insertions: f.stats?.ins ?? null, deletions: f.stats?.del ?? null, hunks, riskTier: risk ?? null, deferred,
-    usd: f.usd, partialUsd: f.partialUsd, retryUsd: f.retryUsd, measuredSessions: f.measuredSessions, totalSessions: f.totalSessions, elapsedS: f.elapsedS, interventions: count, interventionDetail: detail, merge, baseSha: f.baseSha,
+    usd: f.usd, partialUsd: f.partialUsd, retryUsd: f.retryUsd, oddInputText: sumOddInput(join(f.repoDir, ".loki"), f.runId)?.text ?? null, measuredSessions: f.measuredSessions, totalSessions: f.totalSessions, elapsedS: f.elapsedS, interventions: count, interventionDetail: detail, merge, baseSha: f.baseSha,
     ...(standardsOf(f.events) ? { standards: standardsOf(f.events) } : {}),
     ...((a) => (a.assumptions.length || a.understand?.outcome === "failed" ? { assumed: { ...a, rerun: rerunCommand(join(f.repoDir, ".loki", "runs", f.runId)) } } : {}))(assumedOf(f.events)),
     ...(f.result ? { result: f.result } : {}),

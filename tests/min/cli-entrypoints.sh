@@ -1067,4 +1067,56 @@ parts_d="$(ht "$T/parts" 'HOME="'"$T"'/parts/home" LOKI_PARTS_ROOT="'"$T"'/parts
 [[ "$parts_d" == *"cannot be removed"*$'\nrc=1' ]] && ok "loki doctor --parts <default part> --off is refused" || bad "doctor --parts default --off: $parts_d"
 # ---- parts legs end ----
 
+# ---- source checkout leaves the installed Hub alone ----
+# From a source checkout, while instance.json names another install that exists, Loki starts no Hub, stops none and rewrites no record; --from-source or
+# LOKI_CONTROL_FROM_SOURCE=1 is as before; no record starts as before; `control serve --help` prints help and leaves nothing. Throwaway HOME, a port that is not 47821.
+# Plant: in loki-ts/src/commands/control.ts make mayOwnHub return { ok: true } first; the no-start and no-stop legs fail.
+mkdir -p "$T/hubguard/other" "$T/hubguard/home-a/.loki/control" "$T/hubguard/home-b" "$T/hubguard/home-c"
+cat > "$T/hubguard/leg.ts" <<'TS'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, base] = process.argv.slice(2) as [string, string];
+const ctl = await import(join(root, "loki-ts/src/commands/control.ts"));
+const out: string[] = [];
+const leg = (name: string, pass: boolean, why: unknown = ""): void => { out.push(`${pass ? "PASS" : "FAIL"} ${name}${pass ? "" : `: ${JSON.stringify(why)}`}`); };
+const envOf = (home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ ...process.env, HOME: home, LOKI_CONTROL: "1", LOKI_CONTROL_DEFAULT_PORT: "47993", LOKI_CONTROL_START_WAIT_MS: "150", ...extra });
+const rec = join(base, "home-a/.loki/control/instance.json");
+writeFileSync(rec, `${JSON.stringify({ install_path: join(base, "other"), url: "http://127.0.0.1:47993", version: "0.0.1" })}\n`);
+const before = readFileSync(rec, "utf8");
+leg("HG0 this tree is a source checkout", ctl.isSourceCheckout() === true);
+let starts = 0;
+const stub = (): undefined => { starts++; return undefined; };
+let blocked = "";
+try { await ctl.ensureControlPlane(envOf(join(base, "home-a")), { cwd: root, waitMs: 150, startImpl: stub }); } catch (e) { blocked = (e as Error).message; }
+leg("HG1 another install's Hub on record and a checkout: no start, the sentence is the reason", starts === 0 && blocked.startsWith("This is a source checkout, and the Hub on this machine belongs to the Loki installed at ") && blocked.endsWith("so it is left alone. To run a Hub from here, add --from-source."), { starts, blocked });
+const stopRc = await ctl.runControl(["stop"], envOf(join(base, "home-a")));
+leg("HG2 control stop from the checkout exits 2 and leaves the record and the service file alone", stopRc === 2 && readFileSync(rec, "utf8") === before && !existsSync(join(base, "home-a/.loki/control/service.json")), { stopRc });
+const serveRc = await ctl.runControl(["serve"], envOf(join(base, "home-a")));
+leg("HG3 a typed control serve without --from-source exits 2", serveRc === 2, { serveRc });
+leg("HG4 the record is not rewritten", readFileSync(rec, "utf8") === before);
+let named = "";
+try { await ctl.ensureControlPlane(envOf(join(base, "home-a"), { LOKI_CONTROL_FROM_SOURCE: "1" }), { cwd: root, waitMs: 150, startImpl: stub }); } catch (e) { named = (e as Error).message; }
+leg("HG5 LOKI_CONTROL_FROM_SOURCE=1 starts as before", starts === 1 && !named.startsWith("This is a source checkout"), { starts, named });
+leg("HG6 mayOwnHub by name, and with no other install recorded, is ok", ctl.mayOwnHub(envOf(join(base, "home-a")), true).ok === true && ctl.mayOwnHub(envOf(join(base, "home-b")), false).ok === true);
+let fresh = "";
+try { await ctl.ensureControlPlane(envOf(join(base, "home-b")), { cwd: root, waitMs: 150, startImpl: stub }); } catch (e) { fresh = (e as Error).message; }
+leg("HG7 no record on the machine starts as before", starts === 2 && !fresh.startsWith("This is a source checkout"), { starts, fresh });
+const helpRc = await ctl.runControl(["serve", "--help"], envOf(join(base, "home-c")));
+leg("HG8 control serve --help prints help, exits 0 and leaves no instance file", helpRc === 0 && !existsSync(join(base, "home-c/.loki/control/instance.json")) && starts === 2, { helpRc });
+// the installed Hub was stopped: its record is gone, and service.json still names it. Then the checkout may not end the stop the person asked for.
+const homeD = join(base, "home-d"), svc = join(homeD, ".loki/control/service.json"), stopped = `${JSON.stringify({ stopped: { at: "2026-12-22T10:00:00Z", by: "person" }, failed: null, restarts: [], install_path: join(base, "other") })}\n`;
+mkdirSync(join(homeD, ".loki/control"), { recursive: true }); writeFileSync(svc, stopped);
+leg("HG9 a stopped Hub of another install is still that install's", ctl.mayOwnHub(envOf(homeD), false).ok === false && ctl.mayOwnHub(envOf(homeD), true).ok === true);
+const kept = await ctl.keepControlPlane(envOf(homeD), { repoDir: root, why: "start", throwaway: false, waitMs: 150, startImpl: stub }), left = readFileSync(svc, "utf8") === stopped;
+const openRc = ctl.mayOwnHub(envOf(homeD), false).ok ? -1 : await ctl.runControl(["open", "--no-open"], envOf(homeD)); // asked only when it is refused: it would start a real Hub
+leg("HG10 a refused open or start leaves the stop the person asked for", openRc === 2 && left && starts === 2 && readFileSync(svc, "utf8") === stopped, { openRc, left, starts, kept });
+const has = (p: string): boolean => p.endsWith("/.git"), clone = join(homeD, ".claude/skills/loki-mode");
+leg("HG11 the documented clone at the skill path is an install, a clone anywhere else is a checkout", ctl.isSourceCheckout(clone, has, homeD) === false && ctl.isSourceCheckout(join(homeD, "git/loki-mode"), has, homeD) === true);
+console.log(out.join("\n"));
+TS
+hg_res="$(HOME="$T/hubguard/home-c" bun --no-env-file "$T/hubguard/leg.ts" "$ROOT" "$T/hubguard" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$hg_res"
+[ "$(grep -c '^PASS ' <<< "$hg_res")" = 12 ] || bad "hub guard: expected 12 legs: $(tail -6 <<< "$hg_res")"
+# ---- hub guard legs end ----
+
 finish

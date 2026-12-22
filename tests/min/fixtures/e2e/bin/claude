@@ -325,7 +325,7 @@ if [ "${E2E_STUB_MODE:-}" = "apply" ]; then
     implement)
       if [ ! -f "${E2E_STUB_APPLY_MARK:?}" ]; then git apply --whitespace=nowarn "${E2E_STUB_APPLY_PATCH:?}" >&2 && : > "$E2E_STUB_APPLY_MARK"; fi
       echo "LOKI_DONE"; exit 0 ;;
-    linecheck) python3 -I -c 'import json; print(json.dumps({"type": "result", "result": "\n".join("MET %d: replay stand-in (no model reading)" % n for n in range(1, 41)), "total_cost_usd": 0}))'; exit 0 ;;
+    linecheck) [ -f "${E2E_STUB_LINECHECK_FILE:-}" ] || { python3 -I -c 'import json; print(json.dumps({"type": "result", "result": "\n".join("MET %d: replay stand-in (no model reading)" % n for n in range(1, 41)), "total_cost_usd": 0}))'; exit 0; } ;; # a row with a reading of its own is answered below
     review) echo '{"type":"result","result":"VERDICT: PASS","total_cost_usd":0}'; exit 0 ;;
     *) exit 0 ;;
   esac
@@ -510,7 +510,13 @@ esac
 case "$flags" in *"--model claude (provider default)"*) echo "There's an issue with the selected model (claude (provider default)). It may not exist or you may not have access to it." >&2; exit 1 ;; esac # the real CLI rejects the recorded label as a model id (FireLater#24 s2: every default-model review exited 1)
 if [ "$stage" = linecheck ]; then
   if [ -n "${E2E_STUB_LINECHECK_LOG:-}" ]; then printf '%s\n' "$prompt" > "$E2E_STUB_LINECHECK_LOG.$$" && mv "$E2E_STUB_LINECHECK_LOG.$$" "$E2E_STUB_LINECHECK_LOG"; fi # two readings run at once: written in place, their lines mix
-  if [ -f "${E2E_STUB_LINECHECK_FILE:-}" ]; then python3 -I -c 'import json, sys; print(json.dumps({"type": "result", "result": open(sys.argv[1]).read(), "total_cost_usd": 0.002}))' "$E2E_STUB_LINECHECK_FILE"; else echo '{"type":"result","is_error":true,"result":"","total_cost_usd":0}'; fi
+  if [ -f "${E2E_STUB_LINECHECK_FILE:-}" ]; then python3 -I -c 'import json, os, sys
+f, k = sys.argv[1], 0
+says = open(f).read().split("\n=====\n") # a line of ===== parts the replies of the first, the second and every later reading
+while k < len(says) - 1:
+    try: os.mkdir("%s.%d" % (f, k)); break
+    except FileExistsError: k += 1
+print(json.dumps({"type": "result", "result": says[k], "total_cost_usd": 0.002}))' "$E2E_STUB_LINECHECK_FILE"; else echo '{"type":"result","is_error":true,"result":"","total_cost_usd":0}'; fi
   exit 0
 fi
 if [ "$stage" = review ]; then # the seal cross-review (stages/xreview.ts): E2E_STUB_REVIEW=PASS|FLAG|BLOCK answers in claude's --output-format json shape, with a cost

@@ -110,6 +110,7 @@ const FLEET_STOP_FLAGS: FlagSpec[] = [
 ];
 const port: FlagSpec = { name: "--port", type: "int", placeholder: "<port>", desc: "Port" };
 const dbFlag: FlagSpec = { name: "--db", type: "path", desc: "Database path" };
+const fromSource: FlagSpec = { name: "--from-source", type: "bool", desc: "From a source checkout: act on this machine's Hub even when it belongs to another installed Loki" };
 const runId: PositionalSpec = { name: "id", type: "dynamic", dynamic: "runs" };
 
 function cmd(name: string, cls: CmdClass, where: "bash" | "bun" | "both", desc: string, reason: string, extra: Partial<CmdSpec> = {}): CmdSpec {
@@ -245,11 +246,11 @@ export const REGISTRY: readonly CmdSpec[] = [
     evidence: suite("control-ui, on the code after 13.12.1"),
     subcommands: [
       sub("notify", "Send a test notice through each channel that is set", { positionals: [{ name: "action", type: "enum", values: ["test"] }], flags: [str("--channel", "<name>", "One channel only"), json] }),
-      sub("open", "Open the dashboard in your browser (starts it when needed)", { flags: [bool("--no-open", "Print the URL only")] }),
-      sub("serve", "Run the control plane and UI", { flags: [port, dbFlag] }),
+      sub("open", "Open the dashboard in your browser (starts it when needed)", { flags: [bool("--no-open", "Print the URL only"), fromSource] }),
+      sub("serve", "Run the control plane and UI", { flags: [port, dbFlag, fromSource] }),
       sub("backfill", "Ship DIR/.loki/runs to the control plane", { positionals: [{ name: "dir", type: "path" }] }),
       sub("prune", "Delete matching runs", { flags: [str("--repo", "<owner/name>", "Repository to prune"), str("--before", "<iso-date>", "Prune runs before this date"), bool("--dry-run", "Report only"), dbFlag] }),
-      sub("stop", "Stop the running control plane; with --all, the kill switch (same as loki stop --all): mark every open program stopped and stop every live Loki 10 run", { flags: [bool("--all", "The kill switch"), ...FLEET_STOP_FLAGS] }),
+      sub("stop", "Stop the running control plane; with --all, the kill switch (same as loki stop --all): mark every open program stopped and stop every live Loki 10 run", { flags: [bool("--all", "The kill switch"), fromSource, ...FLEET_STOP_FLAGS] }),
       sub("status", "Show control plane reachability", { flags: [bool("--json", "Print one JSON object")] }),
       sub("jobs", "Recurring jobs, work that starts by itself: list them with when each starts, how it is doing, last start, cost and pace; add one; turn one on or off; run one now; move the old schedules over", { positionals: [{ name: "action", type: "enum", values: ["list", "add", "on", "off", "run", "move"] }], flags: [str("--when", "<time>", "add: when it starts, such as \"every day at 02:00\""), str("--what", "<work>", "add: owner/repo#12, or the task in words"), str("--owner", "<name>", "add: who answers for it (default: you)"), str("--stand-in", "<name>", "add: who answers when the owner is away (default: the owner)"), json], evidence: codeOnly("new; shown against a stand-in Hub only") }),
       sub("runners", "Experimental: the receipt keys Hub runners reported (keys), and the owner's trust or revocation of one (trust, revoke <runner-id> <kid>); a loki start --program --hub part counts only under a trusted key", { positionals: [{ name: "action", type: "enum", values: ["keys", "trust", "revoke"] }] }),
@@ -683,6 +684,10 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Every run keeps a trace id and a trace of its own, with or without a collector; a collector or a folder only receives a copy", "trace_id in run.started; LOKI_TRACE_FILE", codeOnly("new; the trace is built from the run's own events and sent to a stand-in only")),
   feat("A check that the numbers agree: each figure against its rows, the page against the CSV, a run's stored row against its events, and this machine against the Hub", "loki doctor --numbers; Numbers agree in the Hub", codeOnly("new; shown on a store with planted differences, not on a real organisation's")),
   feat("What happened to earlier Loki pull requests (merged as delivered or edited, closed, reverted, checks) is recorded and read into the next issue run's brief", "loki runs --outcomes; LOKI_OUTCOMES=off", NO_EVIDENCE),
+  feat("A rounds record: how many times work went back to the builder, what each round raised, closed and declined, and its size against the starting commit, read in the Hub's Rounds fold", "rounds.json in the run folder; story.rounds in the seal event", codeOnly("new; shown from made-up seal events, no real run has been read")),
+  feat("Where a finding that holds a change points: the file, the line and a quoted line, read in the Hub", "story.findings in the seal event", codeOnly("new; shown from made-up seal events, no real run has been read")),
+  feat("The asked reader: the acceptance line check also names an asked part with no code, code that does something else, or behaviour taken away beside it; it holds the label only when two readings quote both sides, and it never gives VERIFIED", "LOKI_E10_ASKED_READER=0 turns it off; asked in the receipt", codeOnly("new; shown from made-up seal events and a stand-in model, no real run has been read")),
+  feat("The odd input mark: a call that reported far more input than Loki sent, noted beside the cost and never changing it", "story.odd_input in the seal event", codeOnly("new; shown from made-up seal events, no real run has been read")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page

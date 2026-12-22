@@ -33,6 +33,7 @@
 #      and a cut-over takes the branch's head: TF8 "while the next slice is built".
 #  20. record.ts casesPath: leave the hash out of the name: TF12 "recorded again under the same id".
 #  21. slices.ts cutSlices: never set `twin`: TF2 "differ only in their extension".
+#  23. build.ts sliceTask: give the recorded test as a module, not as a path, or its names without code marks: TF10 "the run's label rests on the recorded test".
 #  22. inventory.ts: keep `how` and `version` as they are written: TF1 "a password in a start line".
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -101,6 +102,8 @@ has "TF10 --dry-run prints the slices" "$out" "rates: rates.py (5 lines, 1 funct
 out="$(loki modernize . --to "a table" --cases "$T/cases.jsonl")"; rc=$?
 [ "$rc" = 0 ] && ok "TF10 a real engine run on the stub writes the slice, and the command exits 0" || bad "TF10 the run: rc $rc: $(tail -25 <<< "$out")"
 has "TF10 it says the slice is proven equal and how many tests say so" "$out" "rates: proven equal: 5 of 5 recorded tests, old code deleted"
+by="$(python3 -I -c 'import glob,json,sys; print(*[json.load(open(f)).get("proof",{}).get("by") for f in glob.glob(sys.argv[1]+"/.loki/transform/mod-*/tree/.loki/runs/*/receipt.json")])' "$R")"
+case "$by" in "loki_transform/rates/test_behaviour.py > "*) ok "TF10 the run's label rests on the recorded test of the old code, which fails without the new code" ;; *) bad "TF10 the run's label rests on: $by" ;; esac
 has "TF10 one pull request is opened for the branch" "$out" "Pull request: local://$T/origin.git#loki/transform-"
 [ "$(git -C "$T/origin.git" for-each-ref --format='%(refname)' 'refs/heads/loki/*' | wc -l | tr -d ' ')" = 1 ] && ok "TF10 and only the transformation's branch was pushed" || bad "TF10 pushed: $(git -C "$T/origin.git" for-each-ref --format='%(refname)')"
 grep -q '| rates | proven equal | 5 |' "$R"/.loki/transform/mod-*/pull-request.md && ok "TF10 its text gives each slice, the result and the number of tests" || bad "TF10 pull request text: $(cat "$R"/.loki/transform/mod-*/pull-request.md)"
