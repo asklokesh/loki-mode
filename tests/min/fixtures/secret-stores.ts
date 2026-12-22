@@ -229,5 +229,54 @@ await leg("S10 a value a server writes as it is stopped is masked too", async ()
   eq(read(join(proof, "server.log")), "up\nbye [SERVICE_TOKEN]\n", "what the server wrote as it stopped");
 });
 
+await leg("S11 a Secret the team named is read through kubectl (stand-in), its value is in no output and no command line, and a stored value wins", async () => {
+  const d = fresh(), env = { ...process.env, LOKI_SECRET_STANDIN_DIR: d, LOKI_SECRET_WAIT_MS: "10" } as NodeJS.ProcessEnv;
+  const b64 = (v: string): string => Buffer.from(v).toString("base64");
+  writeFileSync(join(d, "k-db-creds"), JSON.stringify({ data: { DB_PASSWORD: b64(VALUE), API_URL: b64(`https://example.invalid/${VALUE}-url`), "tls.crt": b64("not-an-env-name"), PATH: b64("/evil") } }));
+  const dir = mkRepo(), spec = { kubernetes_secret: "db-creds", namespace: "web" };
+  const names = Object.keys(stores.namedSecretValues({ name: "db-creds", namespace: "web" }, env)).sort();
+  eq(names, ["API_URL", "DB_PASSWORD", "PATH", "tls.crt"], "the keys of the Secret");
+  let said = "";
+  try { secrets.stepSecrets(box(dir), { secrets_from: spec }, "deploy", env); } catch (e) { said = (e as Error).message; }
+  yes(said.includes("holds a key named PATH") && !said.includes(VALUE) && !said.includes("/evil"), `a reserved key is refused by name, never by value: ${said}`);
+  writeFileSync(join(d, "k-db-creds"), JSON.stringify({ data: { DB_PASSWORD: b64(VALUE), "tls.crt": b64("not-an-env-name") } }));
+  eq(secrets.stepSecrets(box(dir), { secrets_from: spec }, "deploy", env), { DB_PASSWORD: VALUE }, "the deploy step gets the named key and not tls.crt");
+  eq(secrets.stepSecrets(box(dir), { secrets_from: spec }, "migrations", env), {}, "steps default to deploy");
+  eq(secrets.stepSecrets(box(dir), { secrets_from: { ...spec, steps: ["migrations"] } }, "migrations", env), { DB_PASSWORD: VALUE }, "the steps the team lists");
+  eq(secrets.stepSecrets(box(dir, "production"), { secrets_from: { ...spec, steps: ["tests"] } }, "tests", env), {}, "production never gives tests a value");
+  secrets.putSecret(box(dir), { name: "DB_PASSWORD", value: `${VALUE}-mine`, steps: ["deploy"], by: "Dana", lifetime_s: null }, env);
+  eq(secrets.stepSecrets(box(dir), { secrets_from: spec }, "deploy", env), { DB_PASSWORD: `${VALUE}-mine` }, "a value a person stored is on top");
+  eq(secrets.stepSecrets(box(dir), null, "deploy", env), { DB_PASSWORD: `${VALUE}-mine` }, "no target: the stored values only");
+  let gone = "";
+  try { stores.namedSecretValues({ name: "no-such", namespace: "web" }, env); } catch (e) { gone = (e as Error).message; }
+  yes(gone === "The Secret no-such is not there in web, so no value was given.", `the sentence: ${gone}`);
+  let odd = "";
+  try { stores.namedSecretValues({ name: "Bad Name; rm", namespace: "web" }, env); } catch (e) { odd = (e as Error).message; }
+  yes(odd.includes("is not a Kubernetes Secret name"), `a name that is not one: ${odd}`);
+  const argv = read(join(d, "argv"));
+  yes(argv.includes("get secret db-creds") && !argv.includes(VALUE) && !argv.includes(b64(VALUE)), `a command line held the value: ${argv.slice(0, 300)}`);
+  const cfg = mkRepoNoPolicy();
+  mkdirSync(join(cfg, ".loki"), { recursive: true });
+  writeFileSync(join(cfg, ".loki", "policies.json"), JSON.stringify({ production: { targets: [{ name: "web", environments: ["preview"], provider: "rehearsal", secrets_from: { ...spec, steps: ["deploy", "checks"] } }] } }));
+  git(cfg, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "first");
+  const { runDeployCli } = await import(src("ship/cli.ts"));
+  const o = process.stdout.write.bind(process.stdout), e = process.stderr.write.bind(process.stderr);
+  let all = "";
+  process.stdout.write = ((x: string) => ((all += x), true)) as typeof process.stdout.write;
+  process.stderr.write = ((x: string) => ((all += x), true)) as typeof process.stderr.write;
+  let code = -1;
+  try {
+    code = await runDeployCli(["plan", "preview", "--dir", cfg], env);
+    all += "\n";
+    await runDeployCli(["plan", "preview", "--json", "--dir", cfg], env);
+  } finally {
+    process.stdout.write = o;
+    process.stderr.write = e;
+  }
+  eq(code, 0, `plan: ${all}`);
+  yes(all.includes("keys come from the Kubernetes Secret db-creds in web, read for deploy, checks; no value is shown"), `keys_from in words: ${all}`);
+  yes(!all.includes(VALUE) && !all.includes(b64(VALUE)), "the planted value is in what plan printed");
+});
+
 console.log(lines.join("\n"));
 process.exit(lines.some((l) => l.startsWith("FAIL")) ? 1 : 0);

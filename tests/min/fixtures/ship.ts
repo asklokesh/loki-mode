@@ -1121,6 +1121,28 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
   eq([requiredScope("GET", "/v1/ship/history"), requiredScope("GET", "/v1/ship/scorecard")], ["machine", "machine"], "no scoped token reads them");
 });
 
+await leg("P1 loki deploy plan on the rehearsal says what would be put where, and leaves the record and the rehearsal place unchanged", async () => {
+  const dir = mkRepo({ targets: [target(), target({ name: "nowhere", provider: "nosuchhost" })] });
+  const snap = (): string => {
+    const walk = (d: string): string[] => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [`${join(d, e.name)}:${readFileSync(join(d, e.name), "utf8")}`])) : []);
+    return walk(place(dir).recordDir).sort().join("\n");
+  };
+  const before = snap();
+  const r = await said(() => runDeployCli(["plan", "preview", "--target", "web", "--dir", dir]));
+  eq(r.code, 0, `plan: ${r.out}${r.err}`);
+  yes(r.out.includes("would put") && r.out.includes("nothing leaves this machine") && r.out.includes("Nothing was changed, recorded or asked for."), `the words: ${r.out}`);
+  const j = JSON.parse((await said(() => runDeployCli(["plan", "--target", "web", "--json", "--dir", dir]))).out) as { plans: { target: string; environment: string; provider: string; ok: boolean; changes: string[]; keys_from: string | null }[] };
+  eq(j.plans.map((x) => [x.target, x.environment, x.provider, x.ok, x.changes.length, x.keys_from]), [["web", "preview", "rehearsal", true, 1, null], ["web", "staging", "rehearsal", true, 1, null], ["web", "production", "rehearsal", true, 1, null]], "one plan for each environment");
+  eq(snap(), before, "the record and the rehearsal place after the plans");
+  await move(dir, "preview");
+  const after1 = snap();
+  const again = JSON.parse((await said(() => runDeployCli(["plan", "preview", "--target", "web", "--json", "--dir", dir]))).out) as { plans: { changes: string[] }[] };
+  eq([again.plans[0]!.changes, snap()], [[], after1], "a build that is there already: nothing would change, and nothing was written");
+  const bad = await said(() => runDeployCli(["plan", "--target", "nowhere", "--dir", dir]));
+  yes(bad.code === 1 && bad.out.includes("Loki has no deploy provider nosuchhost (it has local, gitops, kubernetes, command, pipeline, cli, rehearsal)"), `an unknown name is refused with the names Loki has: ${bad.out}${bad.err}`);
+  has((await envs.moveTo(place(dir), { target: "nowhere", environment: "preview", commit: head(dir) })).refused, "Loki has no deploy provider nosuchhost", "a move to it is refused the same way");
+});
+
 server.stop(true);
 __setJudgeCallForTests(null);
 console.log(lines.join("\n"));

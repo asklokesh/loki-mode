@@ -204,6 +204,33 @@ function keychainStore(env: NodeJS.ProcessEnv, standIn: boolean): SecretStore {
   };
 }
 
+// ---------- a Secret the team named ----------
+
+const KUBE_WORD = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
+/** The keys and values of a Kubernetes Secret the team named, read only (`kubectl get secret`). A value is never an argument and never printed: errors say the
+ *  name of the Secret and one line of kubectl's own words with the general secret rules applied. Throws one plain sentence. */
+export function namedSecretValues(a: { name: string; namespace?: string; context?: string }, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  if (!KUBE_WORD.test(a.name)) throw new Error(`"${oneLine(a.name)}" is not a Kubernetes Secret name`);
+  if (a.namespace !== undefined && !KUBE_WORD.test(a.namespace)) throw new Error(`"${oneLine(a.namespace)}" is not a Kubernetes namespace`);
+  if (a.context !== undefined && (/^-|\s/.test(a.context) || a.context === "")) throw new Error(`"${oneLine(a.context)}" is not a kubectl context`);
+  const argv = ["kubectl", ...(a.context ? ["--context", a.context] : []), ...(a.namespace ? ["-n", a.namespace] : []), "get", "secret", a.name, "-o", "json"];
+  return tried<Record<string, string>>(`Kubernetes Secret ${a.name}`, env, () => {
+    const r = call(argv, "", env);
+    if (r.code !== 0) {
+      if (/\(NotFound\)/.test(r.err)) throw new Error(`The Secret ${a.name} is not there${a.namespace ? ` in ${a.namespace}` : ""}, so no value was given.`);
+      if (/\(Forbidden\)|forbidden/.test(r.err)) throw new Error(`Loki may not read the Secret ${a.name}${a.namespace ? ` in ${a.namespace}` : ""}, so no value was given: ${oneLine(r.err)}`);
+      return { again: r.err };
+    }
+    let data: Record<string, unknown>;
+    try {
+      data = ((JSON.parse(r.out) as { data?: Record<string, unknown> }).data ?? {});
+    } catch {
+      return { again: "kubectl gave an answer that is not JSON" };
+    }
+    return { done: Object.fromEntries(Object.entries(data).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, Buffer.from(v as string, "base64").toString("utf8")])) };
+  });
+}
+
 /** LOKI_SECRET_STORE: file (default, the ~/.loki/secrets layout), keychain, kubernetes or command. LOKI_SECRET_STAND_IN=1 says the tool it calls is a test script. */
 export function secretStore(env: NodeJS.ProcessEnv = process.env): SecretStore {
   const which = (env["LOKI_SECRET_STORE"] || "file").trim().toLowerCase(), standIn = env["LOKI_SECRET_STAND_IN"] === "1";
