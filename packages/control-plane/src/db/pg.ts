@@ -46,7 +46,7 @@ export function toPg(sql: string): string {
   if (hit !== undefined) return hit;
   let ignore = false, n = 0;
   let out = sql.replace(/\bcast\(round\(([^()]+)\)\s+as\s+integer\)/gi, "cast(round(($1)::numeric) as bigint)") // half away from zero, as SQLite rounds
-    .replace(/json_extract\(\s*([^,()]+?)\s*,\s*'\$\.([a-z_]+)'\s*\)/gi, "(($1)::json->>'$2')");
+    .replace(/json_extract\(\s*([^,()]+?)\s*,\s*'\$\.([a-z_]+(?:\.[a-z_]+)*)'\s*\)/gi, (_, col: string, path: string) => (path.includes(".") ? `((${col})::json#>>'{${path.split(".").join(",")}}')` : `((${col})::json->>'${path}')`));
   out = searchToPg(out).replace(/\bselect\s+value\s+from\s+json_each\(\s*\?\s*\)/gi, "select value from json_array_elements_text((?)::json) as value");
   out = out.replace(/\bon conflict \(([^)]*)\)/gi, (_, cols: string) => `on conflict (${cols.replace(/"[a-z_]+"\."/g, '"')})`); // the table is not named there
   out = outsideQuotes(out, (code) => code
