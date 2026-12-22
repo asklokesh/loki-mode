@@ -58,6 +58,13 @@ loki modernize ./shop --to "Python 3.12 with type hints"
    the old file's place. The old code moves beside it (`tax__old.py`), and the
    recorded tests go to `loki_transform/<slice>/`. Loki writes this commit
    without a model, then runs all recorded tests on the old code through it.
+   Every slice gets one test file, `loki_transform/<slice>/test_behaviour.py`, a
+   Python 3 test that `python3 -m unittest` or pytest runs, for a program as well
+   as for functions: it runs the new program on every recorded input that is in
+   the repository and fails when the new program is missing, cannot be executed,
+   or gives another exit code, output or file. It never runs the old program. The
+   task of the run names this file by its path. Without python3 on the machine the
+   slice is held here, with that reason.
 3. **Build.** An ordinary `loki start` run writes the new code (`tax__new.py`),
    with its own checks and its own signed receipt.
 4. **Prove.** Loki deletes the old code in a throwaway copy and runs every
