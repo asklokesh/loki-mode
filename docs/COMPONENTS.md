@@ -14,7 +14,6 @@ gates. It runs on Claude Code (CLI or Anthropic Agent SDK) and opencode (any mod
 |---|---|---|
 | `autonomy/` | Bash + Python | CLI and orchestration engine (RARV loop) |
 | `loki-ts/` | TypeScript (Bun) | Modern runner: CLI, runner, council, providers, metrics |
-| `memory/` | Python | Episodic/semantic/procedural memory with vector search |
 | `providers/` | Bash + Python | Multi-provider config and model registry |
 | `dashboard/` | Python (FastAPI) | Web dashboard API and control plane |
 | `packages/control-plane/` | TypeScript | Control Plane (browser UI and service) |
@@ -44,7 +43,7 @@ management.
 - `crash.sh`, `grill.sh`, `docker-run.sh` - Crash capture, spec interrogation
   and containerized runs.
 - `hooks/` - Lifecycle hooks: `migration-hooks.sh` (healing safety gates),
-  `quality-gate.sh`, `store-episode.sh`, `track-metrics.sh`, `validate-bash.sh`.
+  `quality-gate.sh`, `track-metrics.sh`, `validate-bash.sh`.
 - `lib/` - Helper library: proof text (`proof-pr.sh`,
   `proof_redact.py`), crash redaction (`crash_capture.py`, `crash_redact.py`),
   claude flags, MCP config and launch kit.
@@ -61,7 +60,6 @@ management.
 
 **Dependencies:**
 - `providers/` for provider-aware invocation and model selection.
-- `memory/` for episodic trace storage and context retrieval.
 - `events/` for event emission.
 - `loki-ts/` as the default modern runner (bash route is the fallback via
   `LOKI_LEGACY_BASH=1`).
@@ -98,42 +96,6 @@ provider abstraction, and metrics.
 
 ---
 
-## memory/
-
-The memory system: episodic interaction traces, generalized semantic patterns,
-learned procedural skills, with optional vector search and cross-project recall.
-
-**Purpose:** Persist and retrieve task-relevant context across iterations and
-across projects.
-
-**Key files:**
-- `engine.py` - Memory orchestrator.
-- `schemas.py` - Pydantic schemas (includes healing `FrictionPoint`,
-  `FailureMode`).
-- `storage.py` - File-based storage backend (`.loki/memory/`).
-- `retrieval.py` - Task-aware retrieval.
-- `consolidation.py` - Episodic-to-semantic consolidation pipeline.
-- `token_economics.py` - Discovery vs read token accounting.
-- `embeddings.py`, `vector_index.py` - Optional embedding-based similarity.
-- `error_log.py`, `ingest.py`, `namespace.py`, `replay.py`,
-  `unified_access.py` - Supporting modules.
-- `layers/` - Progressive disclosure (index, timeline, full detail).
-- `managed_memory/` - Managed memory client, gated on
-  `LOKI_MANAGED_MEMORY=true`.
-- `tests/` - Memory test suite.
-
-**Public interface:**
-- `loki memory index|timeline|consolidate|economics|retrieve|episode|pattern|skill|vectors`.
-- REST endpoints at `/api/memory/*` (via the API/dashboard layers).
-- Python package API consumed by the runner (the MCP memory tools read the same files from TypeScript).
-
-**Dependencies:**
-- Consumed by `autonomy/` (trace storage bridge), `dashboard/`,
-  and `api/`.
-- Optional `sentence-transformers` for vector search.
-
----
-
 ## providers/
 
 Multi-provider support. Shell-sourceable provider configs and a model registry
@@ -147,7 +109,6 @@ shared by both the bash route and loki-ts.
 - Non-Claude engine10 sessions run under `loki-ts/src/providers/provider_guard.ts` (timeout, budget stop, post-iteration diff scan with revert).
 - `loader.sh` - Provider loader utility.
 - `models.sh`, `model_catalog.json` - Model name registry and catalog.
-- `managed.py` - Managed provider client.
 
 Note: cline and aider were removed; selecting one exits 2 with a
 one-line migration message (`loki_removed_provider_message` in `loader.sh`).
@@ -175,8 +136,7 @@ runs, plus auth, tenancy, telemetry, and migration tooling.
   multi-tenancy, secret storage.
 - `database.py`, `models.py`, `registry.py` - Persistence and models.
 - `activity_logger.py`, `audit.py`, `telemetry.py` - Logging and telemetry.
-- `failure_extractor.py`, `prompt_optimizer.py`, `migration_engine.py`,
-  `rigour_integration.py` - Failure analysis, prompt tuning, healing/migration.
+- `migration_engine.py`, `rigour_integration.py` - Healing and migration.
 - `static/` - Built frontend (`index.html`, served by the API).
 - `frontend/` - Frontend source assets.
 - `run.py`, `Dockerfile`, `docker-compose.yml`, `requirements.txt` - Runtime.
@@ -187,7 +147,6 @@ runs, plus auth, tenancy, telemetry, and migration tooling.
 - Served by `loki web` / `loki start --api`.
 
 **Dependencies:**
-- `memory/` for memory views.
 - `events/` for live event streaming.
 - `.loki/` state from `autonomy/` runs.
 
@@ -259,7 +218,6 @@ phase.
 **Key files:**
 - `agents/types.json` - Agent type definitions (agent types across 8 domains).
 - `hub_install.py` - Agent hub install.
-- `managed_registry.py` - Managed agent registry.
 
 **Public interface:**
 - Agent type definitions consumed during prompt construction.
