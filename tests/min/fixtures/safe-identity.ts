@@ -25,7 +25,7 @@ try {
   check("token of another key reads as null", id.readAgentToken(other, tok, now) === null);
   check("no key reads as null", id.readAgentToken(undefined, tok, now) === null);
   check("revoked claim reads as null", id.readAgentToken(key, tok, now, () => true) === null);
-  check("run token prefix is not an agent token", id.readAgentToken(key, "lkr_abc.1234567890.xyz", now) === null);
+  check("run token prefix is not an agent token", id.readAgentToken(key, `lkr_${"a".repeat(8)}.1.b`, now) === null);
   check("roles of stages", id.roleOfStage("implement") === "builder" && id.roleOfStage("verify") === "checker" && id.roleOfStage("xreview") === "reviewer" && id.roleOfStage("plan") === "planner" && id.roleOfStage("other") === "judge");
   check("two sessions of one run get different ids", id.agentIdOf("r1", "s1") !== id.agentIdOf("r1", "s2"));
   const seat = { runId: "r1", sessionId: "s1", stage: "implement", provider: "claude", role: "builder", agentId: "r1/s1", forPerson: "pat", repoDir: home, runDir: null, cwd: home, box: "process" };
@@ -33,7 +33,7 @@ try {
   check("no owner token: identity names, no token", none["LOKI_AGENT_ID"] === "r1/s1" && none["LOKI_AGENT_ROLE"] === "builder" && none["LOKI_AGENT_TOKEN"] === undefined);
   const owned = id.seatEnv(seat, { LOKI_CONTROL_TOKEN: "owner-token-a" });
   check("owner token: a token the Hub key reads", id.readAgentToken(key, owned["LOKI_AGENT_TOKEN"] ?? "", now)?.session === "s1");
-  check("a run token never mints an agent token", id.seatEnv(seat, { LOKI_CONTROL_TOKEN: "lkr_x.1234567890.y" })["LOKI_AGENT_TOKEN"] === undefined);
+  check("a run token never mints an agent token", id.seatEnv(seat, { LOKI_CONTROL_TOKEN: `lkr_${"a".repeat(8)}.1.b` })["LOKI_AGENT_TOKEN"] === undefined);
   check("an organisation's API token never mints an agent token", id.seatEnv(seat, { LOKI_CONTROL_TOKEN: "lkt_abc" })["LOKI_AGENT_TOKEN"] === undefined);
   check("agentSeated", id.agentSeated({ LOKI_AGENT_ROLE: "judge" }) && !id.agentSeated({ LOKI_AGENT_ROLE: "root" }) && !id.agentSeated({}));
   const { redactSecrets } = await import(`${root}/loki-ts/src/util/redact.ts`);
