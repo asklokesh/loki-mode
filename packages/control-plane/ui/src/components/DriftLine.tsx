@@ -4,6 +4,9 @@ import { useEffect, useState } from "react";
 import { getMontricsCheck, probeWhoami, runMontricsCheck, type DriftReport, type MontricsPage, type WhoAmI } from "../api";
 import { useAct } from "../lib/data";
 import { ago, mayAdminister } from "../lib/model";
+import { Button } from "./Controls";
+import { DataTable, type Column } from "./Table";
+import { Note } from "./Status";
 import { Said } from "./Shell";
 
 const diffWord = (n: number): string => `${n} ${n === 1 ? "difference" : "differences"}`;
@@ -27,25 +30,19 @@ export function DriftLine({ check, canCheck }: { check: MontricsPage["check"]; c
   const look = (): void => { setProblem(null); getMontricsCheck().then(setReport).catch((e: Error) => setProblem(e.message)); };
   const again = (): void => void act(async () => { const r = await runMontricsCheck(); setReport(r); return `Checked just now: ${r.differences.length === 0 ? "everything agrees" : diffWord(r.differences.length)}.`; });
   const list = report && report.differences.length > 0 ? report.differences : null;
+  const cols: Column<DriftReport["differences"][number]>[] = [
+    { key: "what", label: "What", cell: (d) => d.what },
+    { key: "a", label: "One place", cell: (d) => `${d.a.where}: ${d.a.value}` },
+    { key: "b", label: "Another place", cell: (d) => `${d.b.where}: ${d.b.value}` },
+    { key: "mend", label: "Mended", cell: (d) => (d.mended ? `Mended: ${d.mend}.` : d.mend === "none" ? "Not mended; there is nothing to work out again." : `Not mended yet; it can be mended by: ${d.mend}.`) },
+  ];
   return (
-    <div className="drift">
-      <p className="sub">{line}{n ? <> <button type="button" className="lnk" onClick={look}>Show the differences</button></> : null}
-        {(canCheck ?? allowed) ? <> <button type="button" className="btn" disabled={busy} onClick={again}>Check now</button></> : null}</p>
+    <section className="lk-sect" data-testid="drift">
+      {n ? <Note>{line}{" "}<Button small kind="plain" onClick={look}>Show the differences</Button></Note> : <p className="lk-f3 lk-sm">{line}</p>}
+      {(canCheck ?? allowed) ? <p><Button small busy={busy} onClick={again}>Check now</Button></p> : null}
       <Said said={said} />
-      {problem ? <div className="err" role="alert">{problem}</div> : null}
-      {list ? (
-        <details open><summary>{diffWord(list.length)} found</summary>
-          <div className="tw"><table className="stack"><thead><tr><th>What</th><th>One place</th><th>Another place</th><th>Mended</th></tr></thead>
-            <tbody>{list.map((d, i) => (
-              <tr key={`${d.what}-${i}`}>
-                <td data-l="What">{d.what}</td>
-                <td data-l="One place">{d.a.where}: {d.a.value}</td>
-                <td data-l="Another place">{d.b.where}: {d.b.value}</td>
-                <td data-l="Mended">{d.mended ? `Mended: ${d.mend}.` : d.mend === "none" ? "Not mended; there is nothing to work out again." : `Not mended yet; it can be mended by: ${d.mend}.`}</td>
-              </tr>
-            ))}</tbody></table></div>
-        </details>
-      ) : null}
-    </div>
+      {problem ? <Note tone="bad">{problem}</Note> : null}
+      {list ? <DataTable label={`${diffWord(list.length)} found`} flush columns={cols} rows={list} rowId={(d) => d.what} /> : null}
+    </section>
   );
 }
