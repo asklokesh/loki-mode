@@ -600,6 +600,7 @@ cc="$(for i in 1 2 3; do printf '{}' | sh "$ROOT/autonomy/hooks/child-cap.sh" 2 
 # the statement and the start line. Plants: supply_guard.ts comparePin: return pinned (the version, program and refusal cells); pinRefusal: return null.
 mkdir -p "$T/pin/bin" "$T/pin/home"; printf '#!/bin/sh\necho "2.1.336 (Claude Code)"\n' > "$T/pin/bin/claude"; chmod +x "$T/pin/bin/claude"
 printf '#!/bin/sh\necho "2.9.9 (Claude Code)"\n' > "$T/pin/bin/newer"; chmod +x "$T/pin/bin/newer"
+printf '#!/bin/sh\necho "2.0.1 (Claude Code)"\n' > "$T/pin/bin/older"; chmod +x "$T/pin/bin/older" # a newer Claude Code you installed runs as an unpinned agent since 13.0; an older one is still refused
 pn="$(cd "$ROOT/loki-ts" && PB="$T/pin/bin" HOME="$T/pin/home" env -u LOKI_ALLOW_UNPINNED_AGENT -u LOKI_AGENT_SEEN bun -e '
 const g = await import("./src/supply/supply_guard.ts"), p = await import("./src/runner/providers.ts"), r = await import("./src/util/run_outputs.ts"), c = await import("./src/util/claude_model.ts"), b = process.env.PB;
 const sum = c.agentChecksums("claude")["linux-x64"], at = (v, s, plat = "linux-x64") => g.comparePin("claude-cli", "claude", { version: v, sha256: s }, plat);
@@ -616,7 +617,7 @@ null true
 2.9.9 unpinned agent | adapter: claude-cli 2.9.9 (unpinned agent)
 true true' ] && ok "pins: an agent is held to its version and checksum, refused in one line when it is another, named an unpinned agent when it is let run, and named on every matrix row" || { bad "pins"; sed 's/^/    | /' <<< "$pn"; }
 mkdir -p "$T/pin/repo"; cp "$FIX/repo/calc.ts" "$T/pin/repo/"; git -C "$T/pin/repo" init -q -b main; git -C "$T/pin/repo" add .; git -C "$T/pin/repo" -c user.name=t -c user.email=t@example.invalid commit -q -m base
-pr="$(cd "$T/pin/repo" && env -u LOKI_ALLOW_UNPINNED_AGENT HOME="$T/pin/home" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$T/pin/bin/newer" bash "$ROOT/bin/loki" start "add a function" --no-pr --isolation none </dev/null 2>&1)"; prc=$?
+pr="$(cd "$T/pin/repo" && env -u LOKI_ALLOW_UNPINNED_AGENT HOME="$T/pin/home" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$T/pin/bin/older" bash "$ROOT/bin/loki" start "add a function" --no-pr --isolation none </dev/null 2>&1)"; prc=$?
 [ "$prc" = 2 ] && [ "$(grep -c 'Loki was tested with 2.1.336' <<< "$pr")" = 1 ] && [ ! -d "$T/pin/repo/.loki/runs" ] && ok "pins: a run on another version is refused at the start with one line and runs nothing" || bad "pins, refusal: rc=$prc $(tail -3 <<< "$pr" | tr '\n' ' ')"
 
 # --- protocol: the Agent Client Protocol client on a stub agent (#941) ----------------------------------------------------
