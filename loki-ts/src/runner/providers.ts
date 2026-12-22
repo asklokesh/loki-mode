@@ -53,7 +53,7 @@ import { fenceEnabled, fencedDenyRules, harnessOutputs, stateDenyRules } from ".
 import { createStopChecksHook, parseStopChecks, STOP_HOOK_MARGIN_S } from "./stop_checks.ts";
 import { compactCardOn, createCompactCardHook, createPostCompactRecordHook, TASK_CARD_ENV } from "./compact_card.ts";
 import { advisorPair, probeAdvisor, routerAdvisorModel } from "./router/advisor_probe.ts";
-import { advisorOnlyEnabled, routerEnabled, routerPreset, sessionPlanEnabled } from "./router/flag.ts";
+import { advisorOnlyEnabled, routerEnabled, sessionPlanEnabled } from "./router/flag.ts";
 import type {
   AdapterCapabilities,
   AdapterTurn,
@@ -464,8 +464,7 @@ export interface RouterSessionPlan {
   effort?: string;
 }
 
-// Pure: both flags off -> null (caller adds nothing). Flag on -> advisor settings when the probe says available;
-// otherwise the executor is Sonnet, never Haiku (L1 amendment, 4.4: Haiku runs only with the advisor attached).
+// Pure: both flags off -> null (caller adds nothing). Flag on -> advisor settings when the probe says available; the executor is never changed here.
 export function planRouterSession(args: {
   model: string;
   runDir: string;
@@ -475,7 +474,7 @@ export function planRouterSession(args: {
   const env = args.env ?? process.env;
   const routed = routerEnabled(env);
   if (!routed && !advisorOnlyEnabled(env)) return null;
-  if (routed && routerPreset(env) && /opus/i.test(args.model)) return null; // LOKI_ROUTER=auto: an Opus executor (a plan, or a fix round that climbed to Opus) gets no Opus advisor
+  if (routed && /opus/i.test(args.model)) return null; // an Opus executor (a plan, or a fix round that climbed to Opus) gets no Opus advisor
   const probe = probeAdvisor(env, "claude", args.claudeCodeVersion, args.runDir, advisorPair(env, args.model));
   // Advisor alone (#246): the advisor and nothing else. No executor swap, no compact window, so the only variable is the advisor.
   if (!routed) return probe.available ? { model: args.model, settings: { advisorModel: routerAdvisorModel(env) } } : null;
@@ -489,8 +488,8 @@ export function planRouterSession(args: {
       },
     };
   }
-  if (routerPreset(env) && env["LOKI_ADVISOR_SCOPE"] === "off") return null; // LOKI_ROUTER=auto: a stage the advisor is not scoped to (implement, Wall) keeps its executor; the no-advisor floor is for an advisor that is unavailable, not one Loki left off
-  return { model: isHaikuModel(args.model) ? "sonnet" : args.model, advisorReason: probe.reason };
+  if (env["LOKI_ADVISOR_SCOPE"] === "off") return null; // a stage the advisor is not scoped to (implement, Wall)
+  return { model: args.model, advisorReason: probe.reason }; // the model policy picked the executor: a missing advisor never replaces it
 }
 
 // One --settings JSON for the CLI route: the host guard hooks (when required) merged with the router's

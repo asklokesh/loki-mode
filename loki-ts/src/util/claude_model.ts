@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { REPO_ROOT } from "./paths.ts";
-import { presetExecutor, routerPreset } from "../runner/router/flag.ts";
+import { presetExecutor, routerEnabled } from "../runner/router/flag.ts";
 import { agentModelVar } from "../runner/types.ts";
 
 /** Recorded when a claude run has no configured model: the provider CLI runs its own default, exactly like raw `claude -p` (L1). */
@@ -30,13 +30,25 @@ export function resolveLabelModel(want: string): string {
     return want;
   }
 }
+/** True for an address of Anthropic's own API. */
+export function anthropicHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "anthropic.com" || host.endsWith(".anthropic.com");
+  } catch {
+    return false;
+  }
+}
+/** True when Claude's family names are answered by something else than Anthropic's own API: a route, a gateway or a cloud, which name their models themselves. */
+export const claudeModelsNamedElsewhere = (family: string, env: NodeJS.ProcessEnv = process.env): boolean =>
+  (!!env["ANTHROPIC_BASE_URL"]?.trim() && !anthropicHost(env["ANTHROPIC_BASE_URL"]))
+  || ["LOKI_MODEL_ROUTE", `ANTHROPIC_DEFAULT_${family.toUpperCase()}_MODEL`].some((k) => (env[k] ?? "").trim() !== "")
+  || ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].some((k) => /^(1|true|yes|on)$/i.test((env[k] ?? "").trim()));
 /** The same for a session or reviewer the Claude CLI starts, which is given a bare alias today: the pinned id on Anthropic's own API, and the alias unchanged
- *  behind a route, a gateway or a cloud, which name their models themselves. */
+ *  behind a route, a gateway or a cloud. */
 export function labelSessionModel(model: string | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (!model || !isUnresolvedClaudeAlias(model)) return model;
-  const elsewhere = ["ANTHROPIC_BASE_URL", "LOKI_MODEL_ROUTE", `ANTHROPIC_DEFAULT_${model.toUpperCase()}_MODEL`].some((k) => (env[k] ?? "").trim() !== "")
-    || ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].some((k) => /^(1|true|yes|on)$/i.test((env[k] ?? "").trim()));
-  return elsewhere ? model : resolveLabelModel(model);
+  return claudeModelsNamedElsewhere(model, env) ? model : resolveLabelModel(model);
 }
 
 /** True when a model string is still a bare family alias, which the API would reject with a 404. */
@@ -310,9 +322,8 @@ export function chooseSessionModel(e: NodeJS.ProcessEnv = process.env): SessionM
 /** Q1 HAIKU-SCOPE: true when this run will implement on Haiku, as far as the environment decides it before any session. Covered, in the order the
  *  engine resolves the implement model (engine10/session.ts resolveModel, runner/router): opencode with a Haiku LOKI_OPENCODE_MODEL; LOKI_MODEL_OVERRIDE,
  *  LOKI_MODEL_ROUTE, LOKI_CLAUDE_MODEL_DEVELOPMENT or LOKI_MODEL_DEVELOPMENT naming Haiku; a session pin (--session-model, LOKI_SESSION_MODEL, or the default
- *  chooseSessionModel applies, LOKI_DEFAULT_SESSION_MODEL) of haiku, or of small/fast whose fast tier is Haiku; LOKI_ROUTER=auto (also --haiku and
- *  --cost lean) with no pin, whose executor is Haiku unless LOKI_ALLOW_HAIKU=false or LOKI_ROUTER_EXECUTOR names another. Not covered: LOKI_ROUTER=1, where
- *  the plan session's route record may send implement to Haiku after this decision. LOKI_ALLOW_HAIKU=true alone moves only the fast tier (plan), not implement. */
+ *  chooseSessionModel applies, LOKI_DEFAULT_SESSION_MODEL) of haiku, or of small/fast whose fast tier is Haiku; LOKI_ROUTER on (also --haiku and
+ *  --cost lean) with no pin, whose executor is Haiku unless LOKI_ALLOW_HAIKU=false or LOKI_ROUTER_EXECUTOR names another. LOKI_ALLOW_HAIKU=true alone moves only the fast tier (plan), not implement. */
 export function haikuRun(e: NodeJS.ProcessEnv = process.env): boolean {
   const H = /haiku/i, val = (k: string): string => (e[k] ?? "").trim();
   const dev = roleModel("dev", e); if (dev !== undefined) return H.test(dev); // ROLE-MODELS: a dev role is the implement model, ahead of every rule below
@@ -323,7 +334,7 @@ export function haikuRun(e: NodeJS.ProcessEnv = process.env): boolean {
   if (pin === "haiku") return true;
   if (pin === "fast") return H.test(explicitSetupModel("fast", e) ?? (val("LOKI_CLAUDE_MODEL_FAST") || val("LOKI_MODEL_FAST") || (e["LOKI_ALLOW_HAIKU"] === "true" ? "haiku" : "sonnet")));
   if (pin) return false;
-  return routerPreset(e) && H.test(presetExecutor(e).model);
+  return routerEnabled(e) && H.test(presetExecutor(e).model);
 }
 
 /** ROLE-MODELS (founder 2026-11-19): the user picks the model per role. A role is set by --<role>-model (start.ts exports LOKI_ROLE_<ROLE>), or by one
@@ -370,14 +381,19 @@ const editDistance = (a: string, b: string): number => { let prev = Array.from({
  *  preflight with the accepted aliases and the nearest known id. On opencode the provider validates its own ids (the start line says so). Null when valid. */
 export function roleValueError(e: NodeJS.ProcessEnv = process.env, provider: string = providerOf(e)): string | null {
   if (agentModelVar(provider)) return null;
-  const ids = catalogClaudeIds(), known = new Set(["haiku", "sonnet", "opus", "fable", ...ids]);
   for (const [role, v] of Object.entries(roleSettings(e))) {
-    if (known.has(v)) continue;
     if (ROUTE_ID.test(v)) return `role ${role}: '${v}' is a route; set a route for the whole run with --model, per-role routes are not supported`;
-    const near = [...known].sort((a, b) => editDistance(v.toLowerCase(), a) - editDistance(v.toLowerCase(), b))[0];
-    return `role ${role}: unknown model '${v}' on the claude provider; use haiku, sonnet, opus or fable, or a model id from the catalog${near ? ` (nearest: ${near})` : ""}`;
+    const bad = unknownClaudeModel(v);
+    if (bad) return `role ${role}: ${bad}`;
   }
   return null;
+}
+/** Why `v` is no model the claude provider knows, with the nearest one it does, or null when it is one. */
+export function unknownClaudeModel(v: string): string | null {
+  const known = new Set([...FAMILY_ALIASES, ...catalogClaudeIds()]);
+  if (known.has(v)) return null;
+  const near = [...known].sort((a, b) => editDistance(v.toLowerCase(), a) - editDistance(v.toLowerCase(), b))[0];
+  return `unknown model '${v}' on the claude provider; use haiku, sonnet, opus or fable, or a model id from the catalog${near ? ` (nearest: ${near})` : ""}`;
 }
 /** A role that the run's other settings would silently override is refused, so the user resolves the conflict (no setting ever does nothing):
  *  a Claude role under LOKI_MODEL_ROUTE (the route serves every call of the run), and a role above LOKI_MAX_TIER (haiku < sonnet < opus < fable; the

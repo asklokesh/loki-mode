@@ -6,8 +6,7 @@
 // Static imports stay off seal.ts, machine.ts and implement.ts (seal and pr import this file; implement imports seal): machine.ts loads lazily.
 // THIN-WRAP (#712): runProofAuthor below is the independent proof session of the implement stage's thin route; implement imports it, so the same rule
 // keeps this file from importing implement.ts back.
-import { labelSessionModel } from "../../util/claude_model.ts";
-import { sessionPinModel } from "../../runner/providers.ts";
+import { checkerPin } from "../../runner/router/policy.ts";
 import { cmdSilenceS, defaultBudgetsOn, MAX_TIMER_MS, noProgressRounds } from "../types.ts";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -312,7 +311,7 @@ export const proveStage: Stage = {
       let accepted: string[] | null = null, rejected: string[] = [];
       for (let attempt = 1; attempt <= 2 && !signal.aborted && accepted === null; attempt++) {
         const out = join(dir, `asks-list-${attempt}.json`), cwd = mkdtempSync(join(tmpdir(), "loki-prove-list-")), id = `${ctx.runId}-prove-ls${attempt}`; rec.iteration_ids.push(id);
-        try { await ctx.sessions.run({ stage: "prove", brief: listBrief(issue, out, rejected), tier: "development", iterationId: id, limitS: LIST_S, ...(proveListTurns() ? { maxTurns: proveListTurns() } : {}), signal, cwd, outputs: [out] }); } finally { rmSync(cwd, { recursive: true, force: true }); }
+        try { await ctx.sessions.run({ stage: "prove", brief: listBrief(issue, out, rejected), tier: "development", ...checkerPin("proof-session", ctx.provider, ctx.model), iterationId: id, limitS: LIST_S, ...(proveListTurns() ? { maxTurns: proveListTurns() } : {}), signal, cwd, outputs: [out] }); } finally { rmSync(cwd, { recursive: true, force: true }); }
         let raw: string | null = null; try { raw = readFileSync(out, "utf8"); } catch { /* nothing written */ }
         const c = checkAsks(raw, issue);
         if (!c.error && c.bad.length === 0) accepted = c.asks; else rejected = c.bad.length ? c.bad : [c.error ?? "no list"];
@@ -326,7 +325,7 @@ export const proveStage: Stage = {
       const pre = snapshotDiff(ctx.repoDir, ctx.baseSha), proverId = `${ctx.runId}-prove`; rec.iteration_ids.push(proverId);
       const proverS = defaultBudgetsOn() ? Math.max(60, Math.min(PROVER_MAX_S, Math.floor(budgetS * 0.5))) : Infinity; // NO-LIMITS (#827): PROVER_MAX_S only with budgets on (machine.ts already gives every session no limit then)
       const proverScratch = createSessionScratch(ctx.runDir); // the prover runs its own scripts: its TMPDIR is a harness scratch, cleaned after the session
-      const ps = await ctx.sessions.run({ stage: "prove", brief: proverBrief(issue, fixed, dir, card?.line ?? "", scriptS), tier: "development", iterationId: proverId, limitS: proverS, signal, cwd: ctx.repoDir, outputs: proverOutputs(dir, fixed.length), ...(pathAppend.length ? { pathAppend } : {}), sessionEnv: scratchSessionEnv(proverScratch) });
+      const ps = await ctx.sessions.run({ stage: "prove", brief: proverBrief(issue, fixed, dir, card?.line ?? "", scriptS), tier: "development", ...checkerPin("proof-session", ctx.provider, ctx.model), iterationId: proverId, limitS: proverS, signal, cwd: ctx.repoDir, outputs: proverOutputs(dir, fixed.length), ...(pathAppend.length ? { pathAppend } : {}), sessionEnv: scratchSessionEnv(proverScratch) });
       { const c = cleanupSessionScratch(proverScratch); if (c.stopped.length) rec.notes.push(`prove: the prover's own runs left ${c.stopped.length} process(es) running; stopped by the harness: ${clean(c.stopped.map((x) => `${x.pid} (${x.why})`).join(", "), 200)}`); if (c.kept) rec.notes.push(`prove: ${c.kept}`); } // its self-run (setup, asks, teardown) may leave services behind; proven ownership, as for implement
       const put = guardTree(ctx.repoDir, ctx.baseSha, pre); rec.tree_restored.push(...put);
       const edited = put.filter((f) => existsSync(join(ctx.repoDir, f))), added = put.filter((f) => !edited.includes(f)); // after the put-back an edited or deleted file is there again; a file the prover's own run created is gone
@@ -459,7 +458,7 @@ export function proofAuthorBrief(issueText: string, cardLine: string | null, kno
 }
 export interface ProofAuthorOpts {
   issue: string; cardLine: string | null; knownText: string | null; extra: string;
-  scratch: SessionScratch; model?: string; pathAppend?: string[]; limitS: number; signal: AbortSignal;
+  scratch: SessionScratch; pathAppend?: string[]; limitS: number; signal: AbortSignal;
   hasAuthor?: boolean; // an author session exists to repair what the proof finds; false on --seal-existing, which keeps the 11.193.0 brief
   prior?: { opts: SessionRunOptions; session: SessionResult }; // a later round: one resume of this same prover session, never a new one
 }
@@ -472,8 +471,6 @@ export function putBackTree(repoDir: string, baseSha: string, pre: ReturnType<ty
   } catch { return { restored: [], created: [] }; }
 }
 const scriptLeft = (dir: string): boolean => { try { const st = statSync(join(dir, PROOF_SCRIPT)); return st.isFile() && st.size > 0; } catch { return false; } };
-/** The proof writer's model decides a label, so a family alias is the catalog's pinned model of that family (util/claude_model.ts label_models), not the newest. */
-const proverModel = (provider: string, model: string | undefined): string | undefined => provider === "claude" ? labelSessionModel(model ?? sessionPinModel(process.env)) : model;
 /** One prover round: a fresh session (`${runId}-prv`, stage "prove") in the repository with the author's scratch as LOKI_SCRATCH and TMPDIR, or, with
  *  o.prior, one resume of that session. Afterwards every repository path it changed is put back. `script`: the scratch holds a non-empty loki-proof.sh. */
 export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promise<ProofAuthorRun> {
@@ -484,7 +481,7 @@ export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promi
     const r = o.signal.aborted ? null : await resumeForProve(ctx, o.prior.opts, o.prior.session, brief, "-r");
     if (r) { iterationId = r.iterationId; session = r.reply; } else { ran = false; iterationId = o.prior.opts.iterationId; session = o.prior.session; }
   } else {
-    opts = { stage: "prove", brief, tier: "development", iterationId: `${ctx.runId}-prv`, limitS: o.limitS, signal: o.signal, cwd: ctx.repoDir, ...(proverModel(ctx.provider, o.model) ? { model: proverModel(ctx.provider, o.model) } : {}), ...(o.pathAppend?.length ? { pathAppend: o.pathAppend } : {}), sessionEnv: scratchSessionEnv(o.scratch) };
+    opts = { stage: "prove", brief, tier: "development", iterationId: `${ctx.runId}-prv`, limitS: o.limitS, signal: o.signal, cwd: ctx.repoDir, ...checkerPin("proof-session", ctx.provider, ctx.model), ...(o.pathAppend?.length ? { pathAppend: o.pathAppend } : {}), sessionEnv: scratchSessionEnv(o.scratch) };
     iterationId = opts.iterationId; session = await ctx.sessions.run(opts);
   }
   const back = putBackTree(ctx.repoDir, ctx.baseSha, pre);

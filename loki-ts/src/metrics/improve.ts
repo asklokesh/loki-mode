@@ -177,7 +177,7 @@ export const improveDir = (repoDir: string): string => storeDir(repoDir, "improv
 export type FixPlace = "brief_or_lesson" | "tool_or_setup" | "route" | "loki_bug" | "training_data" | "users_task" | "not_known";
 /** A model name that runner/model_rank.ts knows (a family it ranks), not a label such as "claude (provider default)". */
 const rankedModel = (m: string | null): m is string => m !== null && !/[\s()]/.test(m) && modelRank(m) < modelRank("not-a-known-model-id");
-/** Where a group of runs gets fixed (the plan's table in 2.4). Pure: `topRank` is the rank of escalationModel's target, computed by the caller. */
+/** Where a group of runs gets fixed (the plan's table in 2.4). Pure: `topRank` is the rank of the strongest model a run may move to, computed by the caller. */
 export function fixPlaceOf(g: { layer: BlameLayer; models: readonly (string | null)[]; hasRunLesson: boolean; topRank: number }): FixPlace {
   switch (g.layer) {
     case "task": return "users_task";

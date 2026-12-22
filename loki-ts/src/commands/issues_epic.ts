@@ -306,7 +306,7 @@ export interface PlanAsk { repoDir: string; lokiDir: string; provider: string; i
 export async function planSession(a: PlanAsk): Promise<{ text: string; kind: string | null; limit: { line: string; resets: string | null } | null }> {
   const { mkdirSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
-  const { envOverride } = await import("../runner/router/decision.ts");
+  const { envOverride } = await import("../runner/router/policy.ts");
   const dir = join(a.lokiDir, "issues-run", "decompose");
   mkdirSync(dir, { recursive: true });
   const stamp = Date.now(), outPath = join(dir, `issue-${a.issue.number}-${stamp}.json`), iterationId = `issues-decompose-${a.issue.number}-${stamp}`;

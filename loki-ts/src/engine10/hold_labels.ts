@@ -75,6 +75,7 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["verify not proven"], plain: "Checking left something unproven." },
   { kinds: ["config in commit"], plain: "The change edits test, build or lint settings the task did not ask for." },
   { kinds: ["review open"], plain: "Review findings from the coding stage are still open." },
+  { kinds: ["no stronger model allowed"], plain: "The model this run was allowed to use could not finish this. Loki needs your word to use a stronger one." },
   { kinds: ["review question"], plain: "The reviewer and the builder disagree on what the issue asks. Loki needs your answer." },
   { kinds: ["review note"], plain: "The reviewer left a note. It does not hold the label." },
   { kinds: ["one reviewer", "reviewer"], plain: "No second reviewer looked at this change." },
@@ -109,7 +110,7 @@ export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
   "container sandbox": "environment", "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "test command does not run": "environment", "system interpreter": "environment",
   "verify stopped at the run cap": "environment", "time ran out": "environment",
   // task (3): REVIEW-CONVERGE "review question" is a reviewer and builder disagreement on what the issue means
-  "open choice the issue does not decide": "task", "spec conflict": "task", "review question": "task",
+  "open choice the issue does not decide": "task", "spec conflict": "task", "review question": "task", "no stronger model allowed": "task",
   // unknown (3): each is a mixed bag in seal.ts; the detail is resolved first, and what is left names no owner
   "open note": "unknown", "verify not proven": "unknown", "secret match": "unknown",
 };
@@ -178,7 +179,7 @@ export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
   "unrelated edit": "decision", "protected file changed": "decision", "intended change to a test": "decision", "merge result fails": "work", "merge result not checked": "proof",
   "weakened or changed tests": "decision", "weakened test": "decision", "open choice the issue does not decide": "decision", "open note": "decision", "branch does not merge": "work", "config in commit": "decision",
   "review note": "disclosure", "one reviewer": "disclosure", "reviewer": "disclosure", "full suite": "disclosure", "full test command": "disclosure", "security scan": "disclosure",
-  "conflict claimed, not measured": "disclosure", "disclosure": "disclosure", "review question": "decision",
+  "conflict claimed, not measured": "disclosure", "disclosure": "disclosure", "review question": "decision", "no stronger model allowed": "decision",
 };
 export const holdClassOf = (kind: string): HoldClass => HOLD_CLASS[kind] ?? "work";
 export const DISPLAY_READY = "TESTED", MAX_READY_ITEMS = 5;
@@ -200,6 +201,8 @@ export interface DisplayFacts {
   /** The issue intake preflight's stop (features/issue_preflight.ts PreflightStop, receipt issue_preflight.stop): the run made no change because prior art
    *  already covers the issue. null when the run was not stopped. */
   preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown; evidence?: unknown; tested?: unknown; shown?: unknown } | null;
+  /** False when the run itself decided, after rounds that moved nothing, that no step left could help: the same start again would end the same way. */
+  rerunHelps?: boolean;
   /** What was found after the receipt was sealed and holds the label whatever the receipt says: the pull request step's own scan, and the last check (lastCheckItems). */
   late?: readonly DisplayItem[];
 }
@@ -251,6 +254,8 @@ export function adviceFromEvents(events: readonly Ev[]): Record<string, ItemAdvi
   return a ? (a as Record<string, ItemAdvice>) : null;
 }
 export function readAdvice(runDir: string): Record<string, ItemAdvice> | null { const j = readReceiptJson(`${runDir}/${ADVICE_FILE}`); return j ? (j as unknown as Record<string, ItemAdvice>) : null; }
+/** The items of a run whose own work ran out: none of them tells the person to start another run with the same inputs. Pure. */
+const withoutRerun = (dl: DisplayLabel): DisplayLabel => ({ ...dl, items: dl.items.map((it) => (it.kind !== "no stronger model allowed" && it.kind !== "review question" && RERUN_TEXT.test(it.todo) ? { ...it, todo: NO_RERUN_NEXT } : it)) });
 /** The label with each work or decision item's todo replaced by its advice (display only: the label, reason and counts are unchanged). An item the judge
  *  showed already done (already_done with a passing check as evidence) becomes a decision for the person; its label is never changed here. An item whose advice
  *  says another run cannot help never keeps a fixed "run loki start again" sentence. Pure. */
@@ -273,6 +278,8 @@ const DO_DECIDE: Readonly<Record<string, [string, string]>> = {
   "config in commit": ["test, build or lint settings were changed", "Check the settings change in the pull request; if it is right, this is ready"],
   "open choice the issue does not decide": ["the issue left a choice open and Loki picked one", "Confirm the choice in the pull request; if it is the one you want, this is ready"],
 };
+/** What a person can do when the work stalled and they allowed no stronger model (fix_in_run.ts noStrongerLine). */
+const ALLOW_STRONGER = "Allow a stronger model (--escalate-model <model>, or a longer build list under model_policy in loki.yaml), then run loki start on this task again";
 const lower1 = (t: string): string => t.replace(/\.$/, "").replace(/^(?!Loki\b)[A-Z](?![A-Z])/, (c) => c.toLowerCase());
 /** Kinds whose held_by detail is the file or check name itself. */
 const NAME_DETAIL = new Set(["check fails", "check not run", "weakened test", "Wall test fails at its committed path", "changed symbol not referenced", "public function not exercised", "spec site uncovered"]);
@@ -286,6 +293,8 @@ const FINDING_OPEN = "reviewer finding still open after the fix: ";
  *  `loki answer --accept` writes the same key. */
 export const holdItemId = (raw: string): string => createHash("sha256").update(raw).digest("hex").slice(0, 16);
 export const QUESTION_OPEN = `${FINDING_OPEN}QUESTION: `;
+/** The lead of a question Loki itself raised at the end of its work (machine.ts), in place of a finding. */
+export const LOKI_ASKS = "Loki asks: ";
 export const QUESTION_TODO = "Answer it: accept the change as it is (decide it fair on the Hub, or mark the pull request ready), or say what you want with loki answer, then run loki start on it again";
 /** MEASURED-WORDING (e10-20261210T173128Z-1a40): an "acceptance line not addressed" item says what Loki measured for its line (the receipt's
  *  issue_acceptance row): a failed step names the failure and stays work; a line with no step reads "no check was written for this requirement" (class
@@ -301,12 +310,13 @@ export function measuredAcceptance(row: { status?: unknown; reason?: unknown } |
   return { class: "work", what: `this requirement's checks did not count: ${firstSentence(reason, 200)}`, todo: "Read the reason in the pull request; if it does not apply to this change, decide the item fair" };
 }
 function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>, acceptance?: DisplayFacts["acceptance"]): DisplayItem {
-  if (detail.startsWith(QUESTION_OPEN)) return { kind: "review question", class: "decision", what: "the reviewer and the builder disagree on what the issue asks, so Loki asks you", file: detail.slice(QUESTION_OPEN.length).trim().slice(0, 400), todo: QUESTION_TODO, raw: detail };
+  if (detail.startsWith(QUESTION_OPEN)) return { kind: "review question", class: "decision", what: detail.startsWith(`${QUESTION_OPEN}${LOKI_ASKS}`) ? "Loki needs your answer to finish this" : "the reviewer and the builder disagree on what the issue asks, so Loki asks you", file: detail.slice(QUESTION_OPEN.length + (detail.startsWith(`${QUESTION_OPEN}${LOKI_ASKS}`) ? LOKI_ASKS.length : 0)).trim().slice(0, 400), todo: QUESTION_TODO, raw: detail };
   if (REVIEW_HOLD.test(detail)) return detail.startsWith(FINDING_OPEN)
     ? { kind: "review open", class: "work", what: "a reviewer finding is still open", file: detail.slice(FINDING_OPEN.length).trim().slice(0, 160), todo: "Fix it in the pull request before you merge, or run loki start on this task again", raw: detail }
     : { kind: "review open", class: "work", what: lower1(BY_KIND.get("review open")!.plain), file: null, todo: "Run loki start on this task again to finish it", raw: detail };
   if (detail.startsWith(NO_MERGE_NOTE)) return { kind: "branch does not merge", class: "work", what: detail.slice(0, detail.indexOf(":") > 0 ? detail.indexOf(":") : undefined).trim(), file: detail.includes(": ") ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : null, todo: "Bring the target in and resolve the conflicts, or run loki start on this task again", raw: detail };
   if (PR_SCOPE_NOTE.test(detail)) return { kind: "pull request scope", class: "work", what: "the pull request would merge something this run did not check", file: null, todo: "Run loki start on this task again so it checks what will merge", raw: detail };
+  if (detail.startsWith("no stronger model is allowed: ")) return { kind: "no stronger model allowed", class: "decision", what: "the work stalled and no stronger model is allowed", file: detail.slice("no stronger model is allowed: ".length, 400), todo: ALLOW_STRONGER, raw: detail };
   const refused = REFUSED_WORK.exec(detail); if (refused) return { kind: "commit hook refused", class: "work", what: lower1(BY_KIND.get("commit hook refused")!.plain), file: firstSentence(refused[1]!, 200), todo: `The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout, git cherry-pick -n ${refused[2]!} brings it back`, raw: detail };
   if (detail.startsWith("spec conflict the run settled itself")) kind0 = "open note"; // features/opus_consult.ts neverStopNotes: an open choice also where only the line is read, not the receipt's kind for it
   const rule = openItems({ not_proven: [detail] })[0], ruled = rule && !rule.kind.startsWith("other: ") ? rule.kind : null;
@@ -341,7 +351,7 @@ const HOLD_QUESTION: Readonly<Record<string, string>> = {
   "changed symbol not referenced": "Does a test reach this code", "added public function not exercised": "Does a test reach this function", "public function not exercised": "Does a test reach this function",
   "named spec site uncovered": "Does a test reach this place", "spec site uncovered": "Does a test reach this place", "review block or UNMET": "Is the reviewer right", "review block": "Is the reviewer right",
   "review open": "Is the reviewer right", "weakened or changed tests": "Is this edit of the test right", "named file elsewhere": "Is this the right place", "time ran out": "Can the change merge as it stands",
-  "only agent-authored tests": "Is a test written by the same session enough here", "no agent-independent proof": "Is a test written by the same session enough here", "unfinished session": "Is the work it left needed", "implement stopped at its limit": "Is the change complete without the rest", "review question": "Which of the two do you want",
+  "only agent-authored tests": "Is a test written by the same session enough here", "no agent-independent proof": "Is a test written by the same session enough here", "unfinished session": "Is the work it left needed", "implement stopped at its limit": "Is the change complete without the rest", "review question": "Which of the two do you want", "no stronger model allowed": "May Loki use a stronger model",
 };
 const CLASS_QUESTION: Readonly<Record<HoldClass, string>> = { proof: "Can the change merge without this check", decision: "Is this right", work: "Does this keep the change from being done", disclosure: "Does this matter for the change" };
 /** The rule that raised one hold as seal records it (kind and detail) and its basis. */
@@ -384,7 +394,8 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   const reviewerNotes = rest.filter((l) => REVIEWER_NOTE.test(l)).length, disclosures = rest.length - reviewerNotes;
   if (f.preflightStop?.shown === false && base === "NOT_PROVEN") { const what = String(f.preflightStop.reason ?? "Loki read this as already in the code; no test shows it"); return { label: "NOT_PROVEN", reason: null, items: [{ kind: "already there, not shown", class: "decision", what, file: null, todo: THERE_LOOK, raw: what, cause: "person" }], reviewerNotes, disclosures, rest, next: THERE_LOOK }; } // nothing was built: the one open thing is whether that reading is right
   if (f.preflightStop && f.preflightStop.shown !== false && typeof f.preflightStop === "object" && (base === "NOT_PROVEN" || base === "ALREADY_SATISFIED")) { const t = preflightStopText(f.preflightStop); return { label: "ALREADY_SATISFIED", reason: t.reason, items: [], reviewerNotes, disclosures, rest, next: t.next }; } // no change was made, so nothing is work and nothing failed
-  if (base !== "NOT_PROVEN") return applyAdvice({ label: base, reason: null, items, reviewerNotes, disclosures, rest }, f.advice);
+  const ended = (dl: DisplayLabel): DisplayLabel => applyAdvice(f.rerunHelps === false ? withoutRerun(dl) : dl, f.advice);
+  if (base !== "NOT_PROVEN") return ended({ label: base, reason: null, items, reviewerNotes, disclosures, rest });
   const acc = f.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, failing = f.failingChecks ?? [];
   const work = items.filter((i) => i.class === "work").length;
   const why = given ? (f.prScopeOk === false || !(f.prExists && f.branchMerges === false) ? (work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` : null) : `does not merge into ${targetName(f.target)}`)
@@ -398,7 +409,7 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
     : labelKeys.size > MAX_READY_ITEMS ? `${labelKeys.size} items to check, more than ${MAX_READY_ITEMS}`
     : items.length === 0 ? "the receipt does not say what held the label"
     : null;
-  return applyAdvice(why ? { label: "NOT_PROVEN", reason: why, items, reviewerNotes, disclosures, rest } : { label: DISPLAY_READY, reason: `${items.length} item${items.length === 1 ? "" : "s"} to check`, items, reviewerNotes, disclosures, rest }, f.advice); // JUDGE: advice changes todo text only, after the label is decided
+  return ended(why ? { label: "NOT_PROVEN", reason: why, items, reviewerNotes, disclosures, rest } : { label: DISPLAY_READY, reason: `${items.length} item${items.length === 1 ? "" : "s"} to check`, items, reviewerNotes, disclosures, rest }); // JUDGE: advice changes todo text only, after the label is decided
 }
 /** One line per holding item: "<what>: <file>. <todo>" (or "<what>. <todo>" when it names no file). */
 const lineOf = (i: DisplayItem): string => `${i.what}${i.file ? `: ${i.file}` : ""}. ${i.todo}`;
@@ -441,9 +452,17 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     baselineLine: typeof v?.["baseline_line"] === "string" ? (v["baseline_line"] as string) : null,
     acceptance: acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, conflicts: bm.conflicts, target: typeof target === "string" ? target : null,
-    prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events),
+    prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events), rerunHelps: !workRanOut(events),
     preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
   };
+}
+/** True when this attempt ended because no step was left that could move the work: a stop after rounds that moved nothing, a model that read the evidence and
+ *  said nothing in this run can fix it, or a stronger model that nobody allowed (fix_in_run.ts, the next.decided event). */
+export function workRanOut(events: readonly Ev[]): boolean {
+  const from = events.findLastIndex((e) => e.type === "run.started" || e.type === "run.resumed");
+  const last = events.slice(Math.max(0, from)).findLast((e) => e.type === "next.decided")?.data;
+  if (last?.["next"] === "change_model") return last["next_model"] === null;
+  return last?.["next"] === "hold" && (last["by"] === "model" || (Number(last["round"] ?? 0) > 0 && typeof last["signal"] === "string"));
 }
 /** The stop a run recorded because the work was there: the receipt's issue_preflight.stop, else the plan's or intake's (the Hub reads events only). null when there is none. */
 function preflightStopOf(receipt: Record<string, unknown> | null, intake: Record<string, unknown> | undefined, plan: Record<string, unknown> | undefined, implement?: Record<string, unknown>): DisplayFacts["preflightStop"] {
@@ -525,7 +544,7 @@ function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started
 }
 const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = currentAttempt(events).findLast((e) => e.type === "escalated")?.data["stop"]; return typeof x === "string" ? x : null; };
 /** Whose turn it is and the one step they take. Exactly one command, or none when the step is a person's reading. */
-function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; prBranch: string | null /* the branch of the pull request this run goes on with */; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; say?: string }): Pick<RunResult, "who" | "next"> {
+function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; prBranch: string | null /* the branch of the pull request this run goes on with */; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; ranOut: boolean /* the run tried every step it could and none moved the work */; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
   const start = o.ref ? `loki start ${o.ref}` : null, same = start ? "" : " with the same words";
   if (o.say) return { who: o.say === THERE_UNTESTED || o.say === THERE_LOOK ? "you" : "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
@@ -548,7 +567,14 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
   // TESTED is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
-  if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) return loki(`Start it again${same}; it works on what is left`, start);
+  if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) {
+    if (!o.ranOut) return loki(`Start it again${same}; it works on what is left`, start);
+    // The run's own steps ran out: the same start would end the same way, so it is never the advice. One thing blocks it, and it is named.
+    const asks = o.items.find((i) => i.kind === "review question");
+    if (asks) return you(asks.todo);
+    if (o.items.some((i) => i.kind === "no stronger model allowed")) return you("Allow a stronger model and start it again, or finish the rest in the change yourself", start ? `${start} --escalate-model <model>` : null);
+    return you(NO_RERUN_NEXT);
+  }
   const one = o.items.length === 1 ? o.items[0]! : null, then = o.pr ? ", then merge the pull request" : "";
   return you(one?.todo ? one.todo : o.items.length ? `Decide the ${o.items.length} things left${then}` : o.pr ? "Read the pull request and decide whether it is good enough" : "Read the change and decide whether it is good enough");
 }
@@ -587,7 +613,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const items = [...notOpen, ...(given || tampered ? [] : askedFirst([...failing, ...dl.items]).filter((i) => unopened?.kind !== "secret" || (i.kind !== "secret match" && i.file !== "security scan")))], all = why ? [why, ...items] : items; // the failed scan and the seal's hold are the same match: one item
   const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: clean(i.raw), ...(i === why ? {} : cleanBasis(basisOfItem(i), clean)) })); // `why` is how the run ended, not a hold
   const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "NOT_PROVEN" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
-  const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), prBranch: s((o.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["continued_from"] as { branch?: unknown } | undefined)?.branch), signIn: started["no_pr"] === "gh_unauthenticated", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ...(say ? { say } : {}) });
+  const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), prBranch: s((o.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["continued_from"] as { branch?: unknown } | undefined)?.branch), signIn: started["no_pr"] === "gh_unauthenticated", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ranOut: workRanOut(o.events), ...(say ? { say } : {}) });
   return {
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
     done: say ? clean(dl.reason ?? "") || null : tampered ? null : doneOf(facts.acceptance ?? []), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },

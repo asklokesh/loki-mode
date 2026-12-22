@@ -8,8 +8,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "./paths.ts";
-import { ROLE_FLAG_ENV, roleModel } from "./claude_model.ts";
+import { ROLE_FLAG_ENV } from "./claude_model.ts";
 import { adapterIdentity, adapterNameOf, isolationTier, sessionIsolationTier } from "../runner/providers.ts";
+import { type CheckerModel, policyInForce } from "../runner/router/policy.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 
 /** The version of schemas/statement.schema.json; a change to the schema file needs a bump here and in the file (tests/min/receipt-roundtrip.sh compares the hash). */
@@ -64,7 +65,7 @@ function startedModels(i: StatementInput, stages: readonly string[]): string | n
   return out.length ? out.join(", ") : null;
 }
 
-const OVERRIDE_VARS = ["LOKI_E10_WALL_TIER", ROLE_FLAG_ENV.get("--test-model") ?? "", "LOKI_MODELS", "LOKI_MODEL_OVERRIDE"].filter(Boolean); // the test role's variable is read from the role table, so its name is written once
+const OVERRIDE_VARS = ["LOKI_E10_WALL_TIER", "LOKI_E10_ISSUE_ACCEPTANCE_MODEL", ROLE_FLAG_ENV.get("--test-model") ?? "", "LOKI_MODELS"].filter(Boolean); // the test role's variable is read from the role table, so its name is written once
 
 const REFUSED = "the run was refused before an agent was started";
 function adapterBlock(i: StatementInput, env: Env): AdapterBlock {
@@ -77,12 +78,15 @@ function adapterBlock(i: StatementInput, env: Env): AdapterBlock {
   return { name: who.adapter, version: v ?? unknownBecause(`${who.adapter} --version printed nothing usable or the binary was not found`), checksum };
 }
 
+/** What chose a checker role's model (runner/router/policy.ts), in words. */
+const chosenBy = (c: CheckerModel): string => (c.how === "pinned" ? "pinned by Loki" : c.how === "override" ? `named by ${c.by}` : "this site's own model");
+
 /** The blocks, built from what the run ran under. Never throws: a block that cannot be built is unknown with the reason. */
 export function statementBlocks(i: StatementInput): StatementBlocks {
   const env = i.env ?? process.env;
   let isolation: IsolationBlock;
   try { isolation = { tier: i.refused ? "none: no session ran" : sessionIsolationTier(i.provider, env), asked: isolationTier(i.provider, env).asked }; } catch (e) { isolation = { tier: `unknown: ${String((e as Error)?.message ?? e).slice(0, 120)}`, asked: "unknown" }; }
-  const testPin = roleModel("test", env);
+  const checker = policyInForce(i.provider, i.model, env).checker;
   const set = OVERRIDE_VARS.filter((n) => (env[n] ?? "").trim() !== "").map((n) => `${n}=${(env[n] ?? "").trim()}`);
   const none = i.refused ? REFUSED : i.external ? "no Loki session wrote this code, so no model received it" : null;
   const proof = startedModels(i, ["prove"]), wall = startedModels(i, ["wall"]);
@@ -91,9 +95,9 @@ export function statementBlocks(i: StatementInput): StatementBlocks {
     model_used: { id: none ? unknownBecause(none) : startedModels(i, ["implement", "fix"]) ?? i.model, endpoint_host: none ? unknownBecause(none) : endpointHost(i.provider, env) },
     isolation,
     checker_roles: {
-      proof_session: proof ? { model: proof, source: testPin ? "role setting test" : "follows the builder" } : unknownBecause("no proof session ran in this run"),
-      blind_test_writer: wall || i.wallRan ? { model: wall ?? unknownBecause("the tests were written by a call that left no session record"), source: (env["LOKI_E10_WALL_TIER"] ?? "").trim() ? "LOKI_E10_WALL_TIER" : testPin ? "role setting test" : "default" } : unknownBecause("no blind test writer ran in this run"),
-      line_mapping: i.lineMappingModel ? { model: i.lineMappingModel, source: "judge call" } : unknownBecause("no line mapping call ran in this run"),
+      proof_session: proof ? { model: proof, source: chosenBy(checker["proof-session"]) } : unknownBecause("no proof session ran in this run"),
+      blind_test_writer: wall || i.wallRan ? { model: wall ?? unknownBecause("the tests were written by a call that left no session record"), source: chosenBy(checker["blind-writer"]) } : unknownBecause("no blind test writer ran in this run"),
+      line_mapping: i.lineMappingModel ? { model: i.lineMappingModel, source: chosenBy(checker["line-mapping"]) } : unknownBecause("no line mapping call ran in this run"),
       override: set,
     },
   };

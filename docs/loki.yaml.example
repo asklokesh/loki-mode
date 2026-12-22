@@ -15,6 +15,14 @@ models:
   default: sonnet          # development model       (env: LOKI_MODEL_DEVELOPMENT)
   cheap: haiku             # fast/cheap model        (env: LOKI_MODEL_FAST)
 
+# Which models each role may use, per adapter, weakest first. Read once, when a run starts.
+# The build starts on the first and moves to the next when its work stalls. Other roles
+# (what-next, proof-session, blind-writer, line-mapping) use the first one; left out, Loki
+# uses its own fixed model for the last three, whatever model builds.
+model_policy:
+  claude:
+    build: [sonnet, opus]
+
 git:
   # NAME of the env var holding a GitHub PAT, e.g. export LOKI_GITHUB_PAT=ghp_...
   token_env: LOKI_GITHUB_PAT                          # (env: LOKI_GIT_TOKEN_ENV)

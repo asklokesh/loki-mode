@@ -27,6 +27,57 @@
         }
       }
     },
+    "model_policy": {
+      "description": "Which models each role may use, per adapter, weakest first. Read once, when a run starts. A model you name on the command line has to be in the list.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "claude": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "build": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "Models the build may use. It starts on the first; work that stalls moves to the next." },
+            "what-next": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model that decides what happens after a failed check. The first one is used." },
+            "proof-session": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model of the session that writes the proof. The first one is used, and the statement says you named it." },
+            "blind-writer": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model of the session that writes tests without seeing the change. The first one is used, and the statement says you named it." },
+            "line-mapping": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model that reads which acceptance lines are shown. The first one is used, and the statement says you named it." }
+          }
+        },
+        "opencode": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "build": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "Models the build may use. It starts on the first; work that stalls moves to the next." },
+            "what-next": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model that decides what happens after a failed check. The first one is used." },
+            "proof-session": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model of the session that writes the proof. The first one is used, and the statement says you named it." },
+            "blind-writer": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model of the session that writes tests without seeing the change. The first one is used, and the statement says you named it." },
+            "line-mapping": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model that reads which acceptance lines are shown. The first one is used, and the statement says you named it." }
+          }
+        },
+        "codex": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "build": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "Models the build may use. It starts on the first; work that stalls moves to the next." },
+            "what-next": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model that decides what happens after a failed check. The first one is used." },
+            "proof-session": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model of the session that writes the proof. The first one is used, and the statement says you named it." },
+            "blind-writer": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model of the session that writes tests without seeing the change. The first one is used, and the statement says you named it." },
+            "line-mapping": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model that reads which acceptance lines are shown. The first one is used, and the statement says you named it." }
+          }
+        },
+        "gemini": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "build": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "Models the build may use. It starts on the first; work that stalls moves to the next." },
+            "what-next": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model that decides what happens after a failed check. The first one is used." },
+            "proof-session": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model of the session that writes the proof. The first one is used, and the statement says you named it." },
+            "blind-writer": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model of the session that writes tests without seeing the change. The first one is used, and the statement says you named it." },
+            "line-mapping": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$" }, "description": "The model that reads which acceptance lines are shown. The first one is used, and the statement says you named it." }
+          }
+        }
+      }
+    },
     "git": {
       "type": "object",
       "additionalProperties": false,

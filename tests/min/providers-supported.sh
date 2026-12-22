@@ -832,11 +832,11 @@ for f in ("opus", "sonnet", "haiku"): a[f] = "claude-%s-9-9" % f
 json.dump(c, open(sys.argv[2], "w"))
 PY
 mdl='const cm = await import("./src/util/claude_model.ts"), oc = await import("./src/features/opus_consult.ts"), sz = await import("./src/engine10/sizing.ts"), xr = await import("./src/engine10/stages/xreview.ts"), tm = await import("./src/features/tournament.ts"), at = await import("./src/features/attempts.ts");
-console.log(["helper", oc.consultModel({}), tm.tournamentModel({}), cm.resolveClaudeModel("sonnet"), "label", xr.lineCheckModel(undefined, {}), xr.lineCheckModel("opus", {}), xr.lineCheckModel("claude-opus-9-9", {}), sz.wallPinModel({}), sz.wallFirstModel("normal", { LOKI_E10_WALL_CONCURRENT: "0" }), oc.judgeModel({ LOKI_SESSION_MODEL: "sonnet" }), cm.roleModel("review", { LOKI_ROLE_REVIEW: "sonnet" }), cm.labelSessionModel("sonnet", {}), cm.labelSessionModel("sonnet", { CLAUDE_CODE_USE_BEDROCK: "1" })].join(" "));'
+console.log(["helper", oc.consultModel({}), tm.tournamentModel({}), cm.resolveClaudeModel("sonnet"), "label", xr.lineCheckModel({ provider: "claude", model: "sonnet" }, {}), xr.lineCheckModel({ provider: "claude", model: "claude-opus-9-9" }, {}), sz.wallPinModel({}), sz.wallModel({}), oc.judgeModel({ LOKI_SESSION_MODEL: "sonnet" }), cm.roleModel("review", { LOKI_ROLE_REVIEW: "sonnet" }), cm.labelSessionModel("sonnet", {}), cm.labelSessionModel("sonnet", { CLAUDE_CODE_USE_BEDROCK: "1" })].join(" "));'
 m1="$(cd "$ROOT/loki-ts" && env -u LOKI_MODEL_CATALOG bun -e "$mdl" 2>&1)"; m2="$(cd "$ROOT/loki-ts" && LOKI_MODEL_CATALOG="$T/next-catalog.json" bun -e "$mdl" 2>&1)"
-lab="label claude-sonnet-5-5 claude-opus-5-5 claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 claude-opus-5-5 claude-sonnet-5-5 claude-sonnet-5-5 sonnet"
+lab="label claude-sonnet-5-5 claude-sonnet-5-5 claude-sonnet-5-5 claude-sonnet-5-5 claude-opus-5-5 claude-sonnet-5-5 claude-sonnet-5-5 sonnet"
 [ "$m1" = "helper claude-opus-5-6 claude-haiku-5-5 claude-sonnet-5-6 $lab" ] && [ "$m2" = "helper claude-opus-9-9 claude-haiku-9-9 claude-sonnet-9-9 $lab" ] \
-    && ok "models: helpers follow the catalog's newest id; the line check, judge, reviewer, test writer and proof writer stay on the pinned ones when the aliases move" || { bad "models: roles"; printf '    | %s\n' "$m1" "$m2"; }
+    && ok "models: helpers follow the catalog's newest id; the line check, judge, reviewer, test writer and proof writer stay on the pinned ones when the aliases move or another model builds" || { bad "models: roles"; printf '    | %s\n' "$m1" "$m2"; }
 prc="$(cd "$ROOT/loki-ts" && D="$T/prc" env -u LOKI_PRICE_TABLE -u LOKI_E10_RUN_ID bun -e '
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const b = await import("./src/runner/budget.ts"), pt = await import("./src/providers/price_table.ts"), cl = await import("./src/util/child_ledger.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers.claude;

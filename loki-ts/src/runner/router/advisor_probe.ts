@@ -4,14 +4,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { claudeTierRank, roleValue } from "../../util/claude_model.ts";
+import { anthropicHost, claudeTierRank, roleValue } from "../../util/claude_model.ts";
 import { isNewer } from "../../util/update_check.ts";
-import { envOverride } from "./decision.ts";
+import { envOverride } from "./policy.ts";
 
 export const ADVISOR_MIN_CLAUDE_CODE = "2.1.293";
 export const ADVISOR_ERROR_MARKER = "advisor-error.txt";
-/** Advisor errors in one session after which route_block stops attaching the advisor. */
-export const ADVISOR_ERROR_LIMIT = 3;
 
 /** The one advisor every router caller attaches. */
 export const ROUTER_ADVISOR_MODEL = "opus";
@@ -36,16 +34,6 @@ const CLOUD_FLAGS = [
   "CLAUDE_CODE_USE_VERTEX",
   "CLAUDE_CODE_USE_FOUNDRY",
 ] as const;
-
-function isAnthropicHost(raw: string): boolean {
-  let host: string;
-  try {
-    host = new URL(raw).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  return host === "anthropic.com" || host.endsWith(".anthropic.com");
-}
 
 function readMarker(runDir: string): string | null {
   try {
@@ -73,7 +61,7 @@ export function probeAdvisor(
     if (env[flag]) return no(`${flag} is set`);
   }
   const base = env["ANTHROPIC_BASE_URL"];
-  if (base && !isAnthropicHost(base)) {
+  if (base && !anthropicHost(base)) {
     return no("ANTHROPIC_BASE_URL points at a non-Anthropic host");
   }
   const m = /^\s*(\d+\.\d+\.\d+)/.exec(claudeCodeVersion ?? "");

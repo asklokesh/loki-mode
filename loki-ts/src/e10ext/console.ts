@@ -3,6 +3,7 @@
 // Presentation only: it reads the run's events (the same tail LiveLine reads) and never changes a stage, a verdict or a model call. It replaces LiveLine
 // on a TTY (LOKI_CONSOLE=0 keeps the one-line status); pipes and CI keep LiveLine's plain lines. ASCII only, colors off under NO_COLOR.
 // (New file: liveline.ts owns the one-line status and the candidate diff; a multi-line panel with keys is a different surface.)
+import { decisionLine } from "../engine10/fix_in_run.ts";
 import { formatDuration, spendSoFar, spentWords } from "../engine10/output.ts";
 import { labelOf } from "../engine10/hold_labels.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
@@ -179,6 +180,8 @@ export class LiveConsole {
     if (e.type === "heartbeat" && d["diff"] && typeof d["diff"] === "object") { const x = d["diff"] as Record<string, unknown>; this.diff = `${Number(x["files"] ?? 0)} files changed, +${Number(x["insertions"] ?? 0)} -${Number(x["deletions"] ?? 0)}`; }
     if (e.type === "test.result") { if (d["result"] === "pass") this.tests.pass++; else if (d["result"] === "fail") this.tests.fail++; }
     if (e.type === "proof.rerun") { this.proof = `Loki ran the proof itself, round ${Number(d["round"] ?? 1)}: ${d["exit"] === 0 ? "passed" : "did not pass"}, ${Number(d["proved"] ?? 0)} passing and ${Number(d["failed"] ?? 0)} failing checks in ${Number(d["seconds"] ?? 0)}s`; this.note(this.proof); if (Array.isArray(d["statuses"])) this.setLines(d["statuses"] as Record<string, unknown>[], d["source"]); }
+    const decided = decisionLine(e);
+    if (decided) this.note(decided);
     if (e.type === "pr.opened" && typeof d["url"] === "string") this.pr = String(d["url"]);
     if (e.type === "run.completed") { let label: string | undefined; try { label = this.o.repoDir && this.runId ? resultOfRun(join(this.o.repoDir, ".loki", "runs", this.runId), this.runId)?.label : undefined; } catch { /* the signed word stays */ } this.outcome = label ?? (this.outcome || String(d["verdict"] ?? "")); if (!this.pr && typeof d["pr_url"] === "string") this.pr = String(d["pr_url"]); }
     if (e.type === "proof.base" && !d["cached"]) this.note(d["available"] ? `proof run against the base commit too: ${Number(d["also_pass_on_base"] ?? 0)} of ${Number(d["passing"] ?? 0)} passing checks also pass without the change` : `proof not compared with the base commit: ${String(d["why"] ?? "not available").slice(0, 160)}`);

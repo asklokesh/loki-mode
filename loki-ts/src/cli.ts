@@ -285,11 +285,14 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         // ROLE-MODELS: the role part of `loki start <owner/repo#N> --dry-run`. autonomy/route.sh calls it before it prints the route, with the
         // run's provider (--provider P, as route.sh resolved it) and the role settings in env. Exit 0 with the lines on stdout, or 2 with the
         // refusal on stderr and nothing on stdout (the same refusal the real start makes).
-        const { rolePreview } = await import("./util/claude_model.ts");
+        const { providerOf, rolePreview } = await import("./util/claude_model.ts");
         const pi = rest.indexOf("--provider"), provider = (pi >= 0 ? rest[pi + 1] ?? "" : "").trim().toLowerCase() || undefined;
         const r = rolePreview(process.env, provider);
         if ("error" in r) { process.stderr.write(`start: ${r.error}\n`); return 2; }
-        process.stdout.write(r.lines.map((l) => `${l}\n`).join(""));
+        const { policyPreview } = await import("./runner/router/policy.ts");
+        const pp = policyPreview(process.env, provider ?? providerOf(process.env), process.cwd());
+        if ("error" in pp) { process.stderr.write(`start: ${pp.error}\n`); return 2; }
+        process.stdout.write([...r.lines, ...pp.lines].map((l) => `${l}\n`).join(""));
         return 0;
       }
       if (subcmd === "spec-text") {

@@ -44,6 +44,18 @@
         "sonnet": "claude-sonnet-5-5",
         "haiku": "claude-haiku-5-5"
       },
+      "checker_models": {
+        "_comment": "The one model each checker role runs on, whatever model builds: the session that writes the proof, the blind test writer, and the reading that maps acceptance lines to what shows them. A person can name another (--test-model, --review-model, loki.yaml model_policy); the statement then says so. calibrated: model id to the result file of its held-out count. A model that is not in it is said to have no count on record.",
+        "proof-session": "claude-sonnet-5-5",
+        "blind-writer": "claude-sonnet-5-5",
+        "line-mapping": "claude-sonnet-5-5",
+        "calibrated": {}
+      },
+      "model_policy": {
+        "_comment": "What a run with no model_policy in loki.yaml may build with, weakest first. It starts on the run's model (util/claude_model.ts DEFAULT_SESSION_MODEL when nobody named one) and moves up only when work stalls. Fable is left out for its price: a person allows it by naming it.",
+        "basis": "Loki's default; solving with a move to a stronger model is not measured yet",
+        "build": ["haiku", "sonnet", "opus"]
+      },
       "models": [
         {
           "id": "claude-fable-5-2",

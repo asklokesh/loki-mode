@@ -21,7 +21,7 @@ import { agentModelVar, type AdapterEvent, type AdapterSandbox } from "../runner
 import { egressDown, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
 import { borrowedTrees, dockerClientEnv, runLabel } from "../runner/container_check.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
-import { exitKind, routedCostFields, routerMarkers, routerSessionPin } from "../runner/router/session_route.ts";
+import { exitKind, routedCostFields, routerMarkers } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
 import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
 import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { BOUNDED_SHELL, BOUNDS_LOG_ENV, boundsHit, commandBoundsEnv, bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
@@ -44,8 +44,6 @@ export interface SessionRunnerConfig {
   heartbeatMs?: number; // default 30_000 (E-68: at least every 30s); tests use a smaller value
   childCommand?: [string, string[]]; // test-only: replaces the self-respawn
   lokiRoot?: string; remaining?: () => number | null; // lokiRoot: where efficiency records and result-cost files live (the repo's .loki); remaining: dollars left under the run cap, null or absent = no cap
-  /** ROUTER-1 R1-09: advisor availability for this run (R1-06 probe). Only read under LOKI_ROUTER=1. */
-  advisor?: { available: boolean; reason?: string };
 }
 /** Recorded when a claude run has no configured model: the provider CLI runs its own default, exactly like raw `claude -p` (L1). */
 export { PROVIDER_DEFAULT_MODEL }; // label lives in util/claude_model.ts (a leaf the runner can import without a cycle)
@@ -62,9 +60,10 @@ export function resolveModel(provider: string): string {
   return e.LOKI_CLAUDE_MODEL_DEVELOPMENT || e.LOKI_MODEL_DEVELOPMENT || PROVIDER_DEFAULT_MODEL;
 }
 /** ROLE-MODELS: the call's options with its role's model applied. The role is opts.role, else the stage's (stageRole). A model an older per-call
- *  variable chose (pinSource "specific") wins. roleModel on the result marks a role pin: childEnv then pins it past the session pin, the router
- *  floor and the provider's tier mapping (LOKI_E10_ROLE_MODEL), and on opencode passes it as LOKI_OPENCODE_MODEL. Every started model is noted per role. */
+ *  variable chose (pinSource "specific") wins. roleModel on the result marks a role pin: childEnv then pins it past the session pin
+ *  and the provider's tier mapping (LOKI_E10_ROLE_MODEL), and on opencode passes it as LOKI_OPENCODE_MODEL. Every started model is noted per role. */
 export function withRoleModel(opts: SessionRunOptions, provider: string): SessionRunOptions {
+  if (opts.pinSource === "policy" && opts.model) return { ...opts, roleModel: opts.model }; // the model policy already read the roles
   const role = opts.role ?? stageRole(opts.stage), m = opts.pinSource === "specific" ? undefined : roleModel(role, process.env, provider);
   const out = m === undefined ? opts : { ...opts, model: m, roleModel: m };
   return out;
@@ -210,7 +209,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   const modelVar = agentModelVar(cfg.provider);
   if (opts.roleModel && modelVar) env[modelVar] = opts.roleModel; // an agent other than Claude Code takes its model from its own variable only
   else if (opts.roleModel) env["LOKI_E10_ROLE_MODEL"] = opts.roleModel; // providers.ts claudeModelFor returns it first: exact, past the tier mapping, LOKI_MAX_TIER and the override
-  const pin = opts.roleModel ?? routerSessionPin(env, cfg.provider, cfg.advisor, opts); // ROLE-MODELS: a role pin skips the router floor (exact); ROUTER-1 (runner/router/session_route.ts): identical to opts.model with the router off or a user override set
+  const pin = opts.roleModel ?? opts.model;
   if (pin && pin !== PROVIDER_DEFAULT_MODEL) { // the label is a record, never a --model value
     const t = String(opts.tier).toUpperCase(); // E-45: pin wins over any inherited tier model
     env[`LOKI_CLAUDE_MODEL_${t}`] = pin;

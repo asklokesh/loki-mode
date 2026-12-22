@@ -1647,7 +1647,7 @@ PY
 [ "$f" = "FAILED 1 True 0 False" ] && ok "FAILED run: a draft PR opened (receipt FAILED, no deep verify, no push refusal)" || { bad "FAILED run facts: $f"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ -n "$(git -C "$D/origin.git" rev-parse --verify -q "loki/$(basename "$RUNDIR")")" ] && ok "FAILED run: the run branch was pushed" || bad "FAILED run: loki/<run> is not on the origin"
 grep -qx '## Loki: FAILED' "$RUNDIR/pr-body.md" && sed -n '/<!-- loki-result /,/\/loki-result/p' "$RUNDIR/pr-body.md" | grep -q 'a check failed: bun:calc.test.ts' && ok "FAILED run: the result at the top of the body names the failing check" || bad "FAILED run: the result does not name the failing check: $(head -12 "$RUNDIR/pr-body.md" 2>&1 | tr '\n' '|')"
-[ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["label"], r["who"])' "$RUNDIR/result.json" 2>/dev/null)" = "STALLED loki" ] && ok "FAILED run: the result is settled at the end of the run, since no last check follows" || bad "FAILED run: result.json: $(head -c 300 "$RUNDIR/result.json" 2>&1 | tr '\n' ' ')"
+[ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["label"], r["who"])' "$RUNDIR/result.json" 2>/dev/null)" = "STALLED you" ] && ok "FAILED run: the result is settled at the end of the run, since no last check follows" || bad "FAILED run: result.json: $(head -c 300 "$RUNDIR/result.json" 2>&1 | tr '\n' ' ')"
 case "$OUT" in *"stays local (not pushed)"*) bad "FAILED run: the branch-stays-local line printed" ;; *) ok "FAILED run: no branch-stays-local line" ;; esac
 
 run_pr secret none LOKI_RISK_TIER=high E2E_STUB_SECRET=1 E2E_STUB_FIX=noprogress
@@ -2020,55 +2020,24 @@ E2E_STUB_WALL=multiply LOKI_E10_WALL=1 LOKI_E10_WALL_ON_LEAN=1 LOKI_E10_WALL_SNA
 f="$(wall_facts)"; set -- $f
 [ "$1" = stage.failed ] && ok "snapshot fallback: without the cascade flag a failed snapshot still fails the Wall stage, as before ($f)" || bad "snapshot no-flag facts: $f"
 
-# VERIFY-PLAN V6 REPLAN (LOKI_E10_REPLAN, off by default; LOKI_E10_REPLAN_MAX default 1, 0 allows none). At a stalled fix loop that no designed stop already
-# decided, one more fix round runs in a fresh session past the round cap, with a STEP BACK block (the earlier rounds' own summaries and the class-of-failure
-# sentence) in place of the ESCALATED ROUND paragraph. E2E_STUB_FIX=stepback fixes multiply() only from a STEP BACK brief. Plants (each reverted): replanDue
-# ignores the knob (R2 gains an event); the fix stage keeps the cap for a replan (R1 STALLED); fixChain keeps the old session id (R1b); buildFixBrief drops the
-# STEP BACK block (R5, R1 STALLED); the block sits beside ESCALATED ROUND instead of replacing it (R5); replanMax read through posEnv (R4); replanDue drops the
-# wallOnly (R6), suiteOnly (R7) or fixExit (R8) test; stopped not reset after a moving replan (R1c reads STALLED; a green replan reads VERIFIED either way).
-rp_facts() { python3 -I - "$RUNDIR/events.jsonl" "$RUNDIR/receipt.json" <<'PY'
-import json, sys
-ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
-rp = [e for e in ev if e["type"] == "loop.repeat" and (e.get("data") or {}).get("reason", "").startswith("re-plan:")]
-fx = [e.get("data") or {} for e in ev if e.get("stage") == "fix" and e["type"] == "stage.completed"]
-try: rec = json.load(open(sys.argv[2]))
-except Exception: rec = {}
-last = ((fx[-1].get("fix_rounds") or [{}])[-1]) if fx else {}
-print(rec.get("verdict"), "replans=%d" % len(rp), "lastreplan=%s" % bool(last.get("replan")), "diagnoses=%s" % any("diagnoses" in d for d in fx))
-PY
-}
-rp_brief() { python3 -I -c 'import sys; t = open(sys.argv[1]).read() if __import__("os").path.exists(sys.argv[1]) else ""; seg = t.split("The previous Fast verify run failed.")[-1] if "STEP BACK." in t else ""; print("stepback" if "STEP BACK." in seg else "nostep", "carried" if "stub fix: kept the add approach" in seg else "notcarried", "escalated" if "ESCALATED ROUND" in seg else "clean")' "$T/rp.prompt.implement0"; }
-rm -f "$T"/rp.prompt*; E2E_STUB_FIX=stepback E2E_STUB_PROMPT_LOG="$T/rp.prompt" LOKI_E10_REPLAN=1 run_engine wrong
-r1="$(rp_facts) $(rp_brief) $(outcome)"
-[ "$r1" = "VERIFIED replans=1 lastreplan=True diagnoses=True stepback carried clean VERIFIED" ] && ok "V6 R1: a stalled fix loop re-plans once in a fresh round whose STEP BACK brief carries the earlier summary and no ESCALATED ROUND; it fixes multiply() and the run is VERIFIED ($r1)" || bad "V6 R1 gave: $r1 (outcome $(outcome))"
-E2E_STUB_FIX=stepbackhalf LOKI_E10_REPLAN=1 run_engine wrong
-r1c="$(rp_facts) $(outcome)"
-case "$r1c" in *" replans=1 "*" FAILED") ok "V6 R1c: a replan round that moves but leaves a failure ends the stall: the run is labeled from its tree (FAILED), not STALLED ($r1c)" ;; *) bad "V6 R1c gave: $r1c" ;; esac
-E2E_STUB_FIX=stepback run_engine wrong
-r2="$(rp_facts) $(outcome)"
-[ "$r2" = "FAILED replans=0 lastreplan=False diagnoses=False STALLED" ] && ok "V6 R2: with the knob unset the stall ends as today (STALLED, receipt FAILED), no re-plan event and no diagnoses key ($r2)" || bad "V6 R2 gave: $r2"
-LOKI_E10_REPLAN=1 run_engine wrong
-r3="$(rp_facts) $(outcome)"
-case "$r3" in *" replans=1 "*" STALLED") ok "V6 R3: a replan that does not move leaves the run STALLED after exactly one re-plan ($r3)" ;; *) bad "V6 R3 gave: $r3" ;; esac
+# ANOTHER APPROACH (#931): the brief of a round that starts again with a different idea. scope-and-fix.sh owns the decision and its runs (what next ND2). Plants
+# (each reverted): fixChain keeps the old session id (R1b); buildFixBrief drops the STEP BACK block, or sets it beside ESCALATED ROUND (R5).
 RPU="$(cd "$ROOT/loki-ts" && bun -e '
-import { replanDue, replanMax, replanOn } from "./src/engine10/types.ts"; import { buildFixBrief, fixChain, stepBackBlock } from "./src/engine10/stages/fix.ts";
+import { buildClosureBrief, buildFixBrief, fixChain, stepBackBlock } from "./src/engine10/stages/fix.ts";
 const prior = { fix: { session_id: "s-fix", model: "m-fix" }, implement: { session_id: "s-imp", model: "m-imp" } } as never;
 console.log("R1b", JSON.stringify(fixChain(prior, true, "m-act", "m-run")), JSON.stringify(fixChain(prior, false, "m-act", "m-run")), JSON.stringify(fixChain({} as never, false, "m-act", "m-run")));
-const st = { replans: 0, roundsRan: 1, fatal: false, capHit: false, stopped: "stalled", stillRounds: 0, failures: true, wallOnly: false, suiteOnly: false, fixExit: undefined, implementExit: "done", verifyStoppedAt: undefined };
-const on = { LOKI_E10_REPLAN: "1" }, due = (o: object, e: object = on) => replanDue({ ...st, ...o } as never, e as never);
-console.log("R4", replanMax({ LOKI_E10_REPLAN_MAX: "0" } as never), due({}, { ...on, LOKI_E10_REPLAN_MAX: "0" }), replanMax({} as never), replanMax({ LOKI_E10_REPLAN_MAX: "x" } as never), replanMax({ LOKI_E10_REPLAN_MAX: "2" } as never), due({ replans: 1 }, { ...on, LOKI_E10_REPLAN_MAX: "2" }));
-console.log("R6", due({}), due({ wallOnly: true }), "R7", due({ suiteOnly: true }), "R8", due({ fixExit: "spec_conflict" }), "R9", due({ stopped: null, stillRounds: 0 }), due({ stopped: null, stillRounds: 1 }), "off", due({}, {}), replanOn({ LOKI_E10_REPLAN: "yes" } as never));
 const g = [{ signature: "bun:calc.test.ts", count: 1, sample: "expected 12 got 7" }] as never;
 const sb = buildFixBrief("t", g, "diff", { priorDiagnosis: "d", stepBack: ["a", "b"] });
 console.log("R5", sb.includes(stepBackBlock(["a", "b"])), sb.includes("1. a") && sb.includes("2. b"), sb.includes("Fix the whole class of each failure"), !sb.includes("ESCALATED ROUND"));
 const esc = buildFixBrief("t", g, "diff", { priorDiagnosis: "d" }), none = buildFixBrief("t", g, "diff", undefined);
 console.log("R5b", esc.includes("ESCALATED ROUND: the same failure repeated after your previous fix. Re-read the full failure output above, find the root cause, and do not repeat the earlier approach.\nYour previous diagnosis: d"), !esc.includes("STEP BACK"), !none.includes("ESCALATED ROUND") && !none.includes("STEP BACK"));
+const it = [{ kind: "review block", why: "DEFECT: x" }], cb = buildClosureBrief("t", it, "diff"), cs = buildClosureBrief("t", it, "diff", ["a"]);
+console.log("R6", cb.includes("DECLINED <number>: <why>"), !cb.includes("STEP BACK"), cs.includes(stepBackBlock(["a"])));
 ' 2>&1)"
-has "V6 R1b: fixChain starts a replan round fresh on the round's model, and keeps today's chain otherwise" "$RPU" 'R1b {"sessionId":null,"model":"m-act"} {"sessionId":"s-fix","model":"m-fix"} {"sessionId":null,"model":"m-run"}'
-has "V6 R4: LOKI_E10_REPLAN_MAX 0 allows none, unset and garbage read 1, 2 allows a second" "$RPU" "R4 0 false 1 1 2 true"
-has "V6 R6 to R9: a stalled state re-plans; a Wall-only, full-suite-only or spec-conflict stop, a last round that moved, or the knob off never does" "$RPU" "R6 true false R7 false R8 false R9 false true off false true"
-has "V6 R5: a replan brief carries both summaries numbered and the class sentence, in place of the ESCALATED ROUND paragraph" "$RPU" "R5 true true true true"
-has "V6 R5: without stepBack the ESCALATED ROUND paragraph is today's text, and an ordinary brief has neither block" "$RPU" "R5b true true true"
+has "another approach R1b: fixChain starts such a round fresh on the round's model, and keeps the chain otherwise" "$RPU" 'R1b {"sessionId":null,"model":"m-act"} {"sessionId":"s-fix","model":"m-fix"} {"sessionId":null,"model":"m-run"}'
+has "another approach R5: the brief carries both summaries numbered and the class sentence, in place of the ESCALATED ROUND paragraph" "$RPU" "R5 true true true true"
+has "another approach R5: without it the ESCALATED ROUND paragraph is unchanged, and an ordinary brief has neither block" "$RPU" "R5b true true true"
+has "another approach R6: a round on the open items may answer one with a reason, and carries what was tried only when it starts again" "$RPU" "R6 true true true"
 
 # THE REPOSITORY'S CHECKLIST. A tracked .loki-checklist.json read only from the base commit; an item fires when the diff
 # matches its trigger. K4 runs the engine on the stub with a base checklist whose forbid_added item fires on the multiply() line the done change adds.
@@ -3306,6 +3275,8 @@ unset -f rw3_vm
 #               issue time cap rule; with a prose body, the title line.
 #   cap:        a text task on the road is resized to the issue floor (2400 s); every other text task stays at 900 s.
 #   resume:     a road run cut in implement and started again is still on the road.
+# One acceptance check is two or three readings of the lines (xreview.ts issueLineCheck), some beside the review: one_check prints them as one linecheck.
+one_check() { awk '$0 == "linecheck" { if (seen) next; seen = 1; print; next } $0 != "review" { seen = 0 } { print }'; }
 # Model calls per run, read from the stub's log by the legs below (implement = one implement turn; linecheck = one tool-less acceptance check; review = the
 # independent review session):
 #   plain road (prose, short, opt-outs):            implement implement                                    2 calls, as on main
@@ -3365,7 +3336,7 @@ rw_engine() { # rw_engine <name> <task or file> [VAR=value...] -> RWOUT, RWRUN (
     RWOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_ISSUE_JSON -u LOKI_E10_WORK_ROAD LOKI_E10_DEFAULT_BUDGETS=1 LOKI_E10_THIN_WRAP=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$RWD/bin/claude" PATH="$FIX/bin:$PATH" \
         E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_PROMPT_LOG="$RWP" E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$task" --no-pr </dev/null 2>&1)" # the work road is the default (RELEASE B2); a leg that passes LOKI_E10_ONE_ROAD=0 takes the plain road
-    RWRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"; RWSTAGES="$(tr '\n' ' ' < "$d/stub.log" 2>/dev/null)"
+    RWRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"; RWSTAGES="$(one_check < "$d/stub.log" 2>/dev/null | tr '\n' ' ')"
     echo "    sessions $name: $RWSTAGES"
 }
 rw_facts() { python3 -I - "$RWRUN" <<'RWPY'
@@ -3717,15 +3688,15 @@ case "$TWF" in *" pa=script rounds=1 restored=calc.ts created=prover-made.txt "*
 tw_cfg; echo wrong > "$TWD/cfg/first"; echo fixit > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'
 tw_engine failing; TWF="$(tw_facts)"; TWFIX="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf$' | head -1)"
 case "$TWF" in *" pa=script rounds=2 "*" undone=false "*" reruns=3 last=0/0 "*)
-    [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ -n "$TWFIX" ] && grep -qF 'Do not edit $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$TWFIX" && grep -qF 'item one' "$TWDIR/prompts/$TWFIX" \
-        && ok "THIN-WRAP stub run 9: a failing check gives one author turn (its text names the check and says not to edit the proof), then one prover resume, then a passing run of Loki's copy; no second author turn" || bad "THIN-WRAP stub run 9 sessions: '$TWSESS', fix prompt '$TWFIX'" ;;
+    [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ -n "$TWFIX" ] && [ ! -e "$TWDIR/author-saw-proof" ] && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$TWFIX" && grep -qF 'item one' "$TWDIR/prompts/$TWFIX" \
+        && ok "THIN-WRAP stub run 9: a failing check gives one author turn (its text names the line, and the proof script is out of its scratch directory), then one prover resume, then a passing run of Loki's copy; no second author turn" || bad "THIN-WRAP stub run 9 sessions: '$TWSESS', fix prompt '$TWFIX'" ;;
     *) bad "THIN-WRAP stub run 9 gave: $TWF (sessions '$TWSESS')" ;; esac
 # Cell 10: the author's one fix turn breaks a check that passed. The turn is undone, fix_turn.undone is true, the finding handed back is still open, and the run is NOT PROVEN held by review open.
 tw_cfg; echo break > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "multiply-docs" calc.ts'
 tw_engine undo LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; TWF="$(tw_facts)"
 case "$TWF" in "NOT_PROVEN thin=true "*" rounds=1 "*" undone=true "*" open=yes "*" leak=no")
     TWFIX="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf$' | head -1)"
-    [ "$TWSESS" = "author prover author-fix " ] && [ -n "$TWFIX" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$TWFIX" && ! grep -qF 'add a check for it to $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$TWFIX" && grep -qF 'Do not edit $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$TWFIX" && ok "THIN-WRAP stub run 10 (the hand-back carries the reviewer finding, no add-a-check sentence and the do-not-edit line): a fix turn that breaks a passing check is undone (nothing of it is committed), no prover resume follows, and the run is NOT PROVEN held by review open" || bad "THIN-WRAP stub run 10 sessions: '$TWSESS'" ;;
+    [ "$TWSESS" = "author prover author-fix " ] && [ -n "$TWFIX" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$TWFIX" && ! grep -qF 'add a check for it to $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$TWFIX" && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$TWFIX" && ok "THIN-WRAP stub run 10 (the hand-back carries the reviewer finding, no add-a-check sentence and the do-not-edit line): a fix turn that breaks a passing check is undone (nothing of it is committed), no prover resume follows, and the run is NOT PROVEN held by review open" || bad "THIN-WRAP stub run 10 sessions: '$TWSESS'" ;;
     *) bad "THIN-WRAP stub run 10 gave: $TWF (sessions '$TWSESS')" ;; esac
 # Cell 11: the prover leaves no script while the author leaves its own passing one. The author's script never counts; the run is NOT PROVEN with the new note and
 # never VERIFIED, and no author turn asks for a script. Plant: noOwnProofNotes ignores `independent` and this leg reads VERIFIED (the line check marks both MET).
@@ -3774,7 +3745,7 @@ dt_engine() { # dt_engine <name> [VAR=value...] -> DTOUT, DTRUN, DTSESS; DT_REUS
     DTOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_ISSUE_JSON -u LOKI_E10_WORK_ROAD -u LOKI_E10_THIN_WRAP -u E2E_STUB_PROOF -u E2E_STUB_PROVER LOKI_E10_DEFAULT_BUDGETS=1 \
         LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$DTD/bin/claude" PATH="$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_LOG="$d/stub.log" E2E_STUB_PROMPT_LOG="$d/prompt" \
         E2E_STUB_LINECHECK_FILE="$RWD/met.txt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" "$@" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$RWD/list.md" --no-pr </dev/null 2>&1)"
-    DTRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"; DTSESS="$(tr '\n' ' ' < "$d/stub.log" 2>/dev/null)"
+    DTRUN="$(dirname "$(ls "$d"/repo/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"; DTSESS="$(one_check < "$d/stub.log" 2>/dev/null | tr '\n' ' ')"
     echo "    default route $name: sessions $DTSESS"
 }
 dt_facts() { python3 -I - "$DTRUN" <<'DTPY'
@@ -5107,7 +5078,7 @@ DEPY
 tw_cfg; echo note > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 tw_engine rounds LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG; DE_RR="$(de_rr)"; DE_FIX2="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf-pf$' | head -1)"
 [ "$DE_RR" = "rounds=1 undone=false reads=3 follows=2 closing=0 fix_undone=false" ] && [ "$TWSESS" = "author prover author-fix author-fix prover-resume " ] \
-    && [ -n "$DE_FIX2" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$DE_FIX2" && grep -qF 'Do not edit $LOKI_SCRATCH/loki-proof.sh' "$TWDIR/prompts/$DE_FIX2" \
+    && [ -n "$DE_FIX2" ] && grep -qF 'stub reviewer concern' "$TWDIR/prompts/$DE_FIX2" && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$DE_FIX2" \
     && ok "DELIVER-ENG D: a fix turn the follow-up review still flags gets one more author turn with the finding; the next follow-up read that does not lower the count ends the loop ($DE_RR)" \
     || bad "DELIVER-ENG D: extra round: $DE_RR sessions '$TWSESS' fix2 '$DE_FIX2'"
 rm -f "$TWD/cfg/fix2"; tw_engine rounds0 LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG LOKI_E10_REVIEW_EXTRA_ROUNDS=0; DE_RR0="$(de_rr)"
@@ -5321,6 +5292,8 @@ case "$DRF" in "VERIFIED road=text "*) ok "DR-4 opt-out: LOKI_E10_ONE_ROAD=0 kee
 #  F5. machine.ts closeOpenItems undo: drop the preDirty `keep` list (FIR-3: the round's commit holds the notes.md edit, the reverse diff removes it).
 #  F4. fix_in_run.ts outcomeLine: drop "(disclosed, not blocking)" (the item lines hold the label: FIR-1 reads NOT PROVEN).
 #  F6. machine.ts closeOpenItems: break when the first reading is NOT PROVEN (FIR-4 reads NOT PROVEN, no closure session: a seal-only finding is held).
+#  F8. machine.ts putToPerson: return false (FIR-5: the disputed finding holds as a defect). F9. xreview.ts requalifyAsked: only UNMET lines (FIR-5: the same).
+#      F10. hold_labels.ts nextOfRun: ignore ranOut (FIR-3: the advice is to start the run again). F8 to F10 are written, not yet run.
 #  F7. fix_in_run.ts openItemsOf: skip the review kinds as it skips "review note" (FIR-4: the seal's block never reaches the judge or the builder).
 FIRD="$T/fir"; mkdir -p "$FIRD/bin"
 cat > "$FIRD/bin/claude" <<'FIRSTUB'
@@ -5357,6 +5330,7 @@ if [ "${LOKI_E10_STAGE:-}" = fix ]; then case "$p" in *"commit hook accepts it"*
     fixit) python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:])' ;;
     touch) printf '// closure round touched this\n' >> calc.ts ;;
     fixbreak) python3 -I -c 's=open("calc.ts").read(); i=s.rfind("return a + b;"); open("calc.ts","w").write(s[:i]+"return a * b;"+s[i+13:])'; printf '{"ok": false}\n' > data.json ;;
+    decline) printf 'DECLINED 1: the request does not ask for negative numbers\nLOKI_DONE\n'; exit 0 ;;
     negtest) printf '\ntest("multiply negative", () => {\n  expect((calc as unknown as { multiply: (a: number, b: number) => number }).multiply(-2, 3)).toBe(-6);\n});\n' >> calc.test.ts ;;
   esac
   echo "LOKI_DONE"; exit 0 ;; esac; fi
@@ -5417,6 +5391,12 @@ FIR4_READS="$(cat "$T"/fir.seal.*/fir.log.reviews 2>/dev/null | wc -l | tr -d ' 
 case "$FIR_FACTS $FIR4_EV" in "VERIFIED sessions=1 head_ok=yes dirty=kept items=fixed in this run summary=fix in run: 1 round run, 1 kept; the first reading was NOT_PROVEN, the published one is VERIFIED"*" early_handed=0 closure_rounds=1")
     [ "${FIR4_READS:-0}" -ge 2 ] && ok "FIR-4 fix in run (#800): a finding only the seal review raised gets one builder turn on the default settings, the seal review reads the fix and the NOT PROVEN run is published VERIFIED ($FIR_FACTS $FIR4_EV reads=$FIR4_READS)" || bad "FIR-4: the seal review read only $FIR4_READS time(s) ($FIR_FACTS $FIR4_EV)" ;;
     *) bad "FIR-4 fix in run (#800) gave: $FIR_FACTS $FIR4_EV reads=$FIR4_READS ($(grep -E '^(Outcome|Reason)' <<< "$FIR_OUT" | tr '\n' ' '))" ;; esac
+# FIR-5 (#769): a finding the builder answers with a reason is a question for the person, never a finding that holds, and no other run is advised.
+fir_run declined FIR_MODE=fix FIR_FIX=decline FIR_REVIEW=late E2E_STUB_FIX=fixit LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1
+case "$FIR_FACTS" in "NOT_PROVEN sessions=1 head_ok=yes "*" items=the builder disagrees with it, so it is a question for you summary="*) ok "FIR-5 fix in run (#769): one turn on the finding, nothing else is changed, and the record never calls it fixed ($FIR_FACTS)" ;; *) bad "FIR-5 fix in run gave: $FIR_FACTS" ;; esac
+grep -Eq '^Outcome:[[:space:]]+TESTED' <<< "$FIR_OUT" && grep -Eq '^Who:[[:space:]]+you' <<< "$FIR_OUT" && ! grep -q "has to be fixed" <<< "$FIR_OUT" && ! grep -q "Start it again" <<< "$FIR_OUT" \
+    && ok "FIR-5 fix in run: the disputed finding is one question to the person, not a held finding" || { bad "FIR-5 fix in run: the result is not one question"; printf '%s\n' "$FIR_OUT" | tail -12 | sed 's/^/    | /'; }
+has "FIR-4 and the record: the round says whether a test shows the fix" "$(cat "$T"/fir.seal.*/repo/.loki/runs/*/receipt.md 2>/dev/null)" "closure round 1: 1 reviewer finding went back to the builder; "
 # ---- FIX IN RUN end ----
 
 # ---- SCOPED ROUNDS: a fix-in-run round with a session is measured by verify's quick path (the checks that went to the builder, then the tests of the
@@ -6241,9 +6221,9 @@ console.log("HC3", sp.held.length, sp.held[0]?.includes("DEFECT: valid requests"
 const c = { name: "security scan", result: "fail", secret_matches: ["a.ts:1", "a.ts:12"], reason: "secret match: a.ts:1, a.ts:12; secure-scan: eval: b.ts:4" };
 console.log("HC4", s.scanWhy(c, (_f, n) => n === 1 ? "const first = \"sk-FAKEnotarealkey0000000000\"; // prod" : "const twelfth = \"$& $1 other\"").reason);
 console.log("MASK", ["DB_PASS=abc1234", "PASSWORD=ab;cdEFgh12345", "machine api.example.com login bot password S3cretPw9zz", "API_KEY=sk-FAKE0000000000000 DB_PASS=ab1", "login bot:pw1 x", "mysql -pS3cretPw", "Authorization: Bearer ab.cd"].map((l) => s.maskedLine(l)).join(" ~ "));
-const ev = f.checkEvidence({ checks: [{ name: "bun:a.test.ts", result: "fail", ids: ["a > b"], first_error: "expected 5 to be 6" }, { name: "lint:x", result: "pass" }, { name: "bun:c.test.ts", result: "not_run", reason: "no tests executed" }], pre_red_checks: [] }, { lines: { "2": { proved: 1, failed: 1, first_failed: "the export has 3 rows | exit 1" } } } as never);
+const ev = f.checkEvidence({ verify: { checks: [{ name: "bun:a.test.ts", result: "fail", ids: ["a > b"], first_error: "expected 5 to be 6" }, { name: "lint:x", result: "pass" }, { name: "bun:c.test.ts", result: "not_run", reason: "no tests executed" }], pre_red_checks: [] } }, { lines: { "2": { proved: 1, failed: 1, first_failed: "the export has 3 rows | exit 1" } } } as never);
 const it = f.openItemsOf([{ kind: "check fails", detail: "bun:a.test.ts", cause: "change" }]), ask = f.openItemsAsk("t", it, ev, []), v = f.judgmentsOf({ items: [{ n: 1, outcome: "fix", reason: "r", instruction: "i", confidence: 1 }] }, it)!;
-console.log("HC5", ev.length, ask.evidence.join(" ").includes("expected 5 to be 6"), ask.evidence.join(" ").includes("the export has 3 rows"), JSON.stringify(ask.eventData(v).read));
+console.log("HC5", ev.length, ask.evidence.join(" ").includes("expected 5 to be 6"), ask.evidence.join(" ").includes("line 2 of the request"), ask.evidence.join(" ").includes("the export has 3 rows"), JSON.stringify(ask.eventData(v).read));
 process.env.LOKI_MUTATION_STRICT = "0"; console.log("HC6", typeof m.mutationStrict, s.needsChangeProof(true, "VERIFIED", 1), s.needsChangeProof(true, "VERIFIED", 0));
 console.log("HC7", s.typedSubject("Add a search box."), "|", s.typedSubject("Fixes crash on login"), "|", s.typedSubject("API key page"));
 ' 2>&1)"
@@ -6255,7 +6235,7 @@ has "one writer: only the session that writes the proof is told to start from th
 has "hold cause HC-3: a block holds on its findings; what the reviewer says about itself is not one, and a block that names no kind still holds all" "$HCU" "HC3 1 true 2 1"
 has "hold cause HC-4: a failed scan shows the line it matched with the value masked" "$HCU" 'HC4 secret match: a.ts:1 (const first = ***), a.ts:12 (const twelfth = ***); secure-scan: eval: b.ts:4'
 has "hold cause HC-4: a short password, the text after it and a second secret on the line never show" "$HCU" 'MASK DB_PASS=*** ~ PASSWORD=*** ~ machine api.example.com login bot password *** ~ API_KEY=*** ~ login bot:*** ~ mysql *** ~ Authorization: ***'
-has "hold cause HC-5: the judge reads the failing tests, the first error and the failed proof step, and the log names what it read" "$HCU" 'HC5 3 true true ["bun:a.test.ts: fails on the change","bun:c.test.ts: did not run","proof, requirement 2: 1 step(s) failed in Loki'"'"'s own run"]'
+has "hold cause HC-5: the judge reads the failing tests, the first error and the line a proof did not show, never what the proof runs, and the log names what it read" "$HCU" 'HC5 3 true true false ["bun:a.test.ts: fails on the change","bun:c.test.ts: did not run","line 2 of the request: 1 step(s) of an independent proof failed in Loki'"'"'s own run (their content is withheld)"]'
 has "hold cause HC-6: what VERIFIED asks of a change is the same whatever the environment says" "$HCU" "HC6 undefined true false"
 has "commit hook: the typed form of Loki's subject" "$HCU" "HC7 feat: add a search box | fix: fixes crash on login | feat: API key page"
 # FRESH INSTALL: the line Loki adds in a repository with a database does not judge a change that touches only tests or text. Plants: seal.ts `freshCan = true`; drop installText from freshCan.
@@ -6298,7 +6278,7 @@ case "$FIR_FACTS | $FH" in "NOT_PROVEN sessions=1 head_ok=yes dirty=kept "*"| li
 fir_run hookmeet "${FIR_SEAL[@]}" FIR_MEET=1; unset FIR_PREP
 case "$FIR_FACTS" in "VERIFIED sessions=1 head_ok=yes dirty=kept "*) git -C "$FIR_REPO" show "$(fir_tip):calc.test.ts" | grep -q 'licence: MIT' && [ -z "$(git -C "$FIR_REPO" for-each-ref refs/loki/refused)" ] && ok "commit hook F7: the session meets the hook, so the paid round is kept and the run reads VERIFIED" || bad "commit hook F7: the tip has no licence line or a refused ref is left" ;; *) bad "commit hook F7: $FIR_FACTS" ;; esac
 cat > "$T/hookunit.ts" <<'TS'
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process"; import { join } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process"; import { join } from "node:path";
 const S = process.env.HU_SRC!, D = process.env.HU_DIR!, R = join(D, "repo"), git = (d: string, ...a: string[]): string => execFileSync("git", ["-C", d, ...a], { encoding: "utf8" }).trim();
 const seal = await import(`${S}/engine10/stages/seal.ts`), ir = await import(`${S}/commands/issues_run.ts`), m = await import(`${S}/engine10/machine.ts`);
 mkdirSync(R, { recursive: true }); git(R, "init", "-q", "-b", "main"); git(R, "config", "user.name", "e2e"); git(R, "config", "user.email", "e2e@example.invalid");
@@ -6317,11 +6297,16 @@ let n = 0, seen: unknown = null; const st = (name: string, run: () => Promise<un
 const stages: Record<string, unknown> = { implement: st("implement", async () => ({ status: "completed", data: { exit: "done" } })), verify: st("verify", async () => (n++ ? { status: "failed", data: {}, reason: "cut" } : { status: "completed", data: { checks: [{ name: "x", result: "pass", n: 1 }], failures_grouped: [], not_proven: [] } })), commit: st("commit", async () => ({ status: "completed", data: { committed: true, hook_rewrote: true } })) };
 const D2 = join(D, "m"); mkdirSync(D2, { recursive: true }); stages.seal = { ...st("seal", async () => ({ status: "completed", data: {} })), run: async (c: { outputs: () => Record<string, { not_proven?: unknown }> }) => { seen = c.outputs().verify?.not_proven; return { status: "completed", data: {} }; } };
 process.env.LOKI_JUDGE = "0"; await m.runMachine({ ...ctx, repoDir: R, runDir: D2, deep: false, capS: 2000, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (stages[x] ?? null) as never, flow: ["implement", "verify", "commit", "seal"] as never, startedAtMs: Date.now() });
-console.log("CUT", n, JSON.stringify(seen)); process.exit(0);
+console.log("CUT", n, JSON.stringify(seen));
+// a run stopped inside a fix round goes on: the blind test it had taken out of the tree is back before verify looks
+const blindTest = join(R, "loki_wall_x.test.ts"), D3 = join(D, "m3"); let back = ""; mkdirSync(D3, { recursive: true }); stages.verify = st("verify", async () => { try { back = readFileSync(blindTest, "utf8"); } catch { back = "missing"; } return { status: "completed", data: { checks: [], failures_grouped: [], not_proven: [] } }; });
+await m.runMachine({ ...ctx, repoDir: R, runDir: D3, deep: false, capS: 2000, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (stages[x] ?? null) as never, flow: ["verify"] as never, startedAtMs: Date.now(), restored: { implement: { exit: "done" }, wall: { files: [{ path: "loki_wall_x.test.ts" }], readOnlyFiles: [{ path: blindTest, content: "blind" }] } } as never });
+console.log("BACK", back); process.exit(0);
 TS
 HU="$(cd "$ROOT/loki-ts" && HU_SRC="$ROOT/loki-ts/src" HU_DIR="$T/hookunit" bun "$T/hookunit.ts" 2>&1)"
 has "commit hook H6: a file name is progress, a time, a line number or a random word is not" "$HU" "KEY true false true"
 has "commit hook H8: a part whose worktree is removed leaves its refused work under a ref, on no branch, and one command brings it back" "$HU" "PART failed no ticket main | export const a = 2;"
+has "blind tests: a run stopped inside a fix round has them back in the tree before its next check" "$HU" "BACK blind"
 has "commit hook H9: when the verify after the hook's rewrite does not end, the label says so" "$HU" 'CUT 2 ["the files changed around the commit (the repository'"'"'s commit hook) and Loki did not finish checking them again"]'
 # A TEST THAT NEEDS A DATABASE PROVES THE CHANGE TOO, and what the result says is left (FireLater#129: Loki started the database for the check, not for the same
 # test on the code before the change). initdb and pg_ctl are the stand-ins above; node runs the tests. Plants (each makes the named leg fail):

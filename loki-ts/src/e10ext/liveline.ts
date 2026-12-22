@@ -1,6 +1,7 @@
 // D82-LIVELINE: quiet-mode live status line. Presentation only, kept in e10ext so the D29 core budget holds.
 // AWE-1 (LOKI_AWE_DIFF_EARLY): the candidate diff the moment implement ends, labelled "candidate, not yet checked" until a verify stage completes, with each check ticking in under it.
 // AWE-3 (LOKI_AWE_LIVE_COST): the status line carries the run's elapsed time and its spend so far from cost events. Both read events only: no model call, no stage order change.
+import { decisionLine } from "../engine10/fix_in_run.ts";
 import { formatDuration, spendSoFar, spentWords } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { terminalWidth } from "../util/term_width.ts";
@@ -106,6 +107,7 @@ export class LiveLine {
     else if (e.type === "proof.rerun") { const p = num("proved"), f = num("failed"); if (p !== null && f !== null) msg = `Loki ran the proof: ${p} passed, ${f} failed`; }
     else if (e.type === "acceptance.round") { const r = num("round"), m = num("met"), u = num("unmet"); if (r !== null && m !== null && u !== null) msg = `acceptance check, round ${r}: ${m} of ${m + u} lines met`; }
     else if (e.type === "review.early") { const n = num("findings"); if (typeof d["level"] === "string" && n !== null) msg = `independent review: ${safeLine(String(d["level"]), 40)}, ${n} finding${n === 1 ? "" : "s"}`; }
+    else msg = decisionLine(e);
     if (msg !== null && c.announced) { this.o.write(`[${c.stage}] ${msg}\n`); this.lastLine = this.now(); }
   }
   /** Heartbeat: redraws the TTY line (elapsed ticks) or announces a stage that outlived the grace period. */

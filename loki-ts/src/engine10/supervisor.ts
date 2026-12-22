@@ -1,6 +1,5 @@
 // Loki 10 supervisor (P0, docs/v10/ENGINE.md sections 5, 6, 10): eval marker first, origin pinned once, worker spawned with withheld tokens; single writer of events.jsonl (seq, hash, tamper refusal) id; post-PR: detached deep verify, then Slack notify.
 import { cleanupScratchRecord, cleanupStaleScratches, readExitCleanup } from "../runner/worker_proc.ts";
-import { routeStartLine } from "../runner/router/route_block.ts";
 import { spawnSync } from "node:child_process"; import { currentBranch, restoreBranch } from "../e10ext/stop_restore.ts";
 import { createHash, createPublicKey, sign, type Hash } from "node:crypto";
 import { diffAgainstBase } from "../util/safe_git.ts"; import { redactEventData } from "../util/redact.ts"; import { deadlineCapS, localBranchNote, parseDurationS, resolveRunCapS, TIME_FLAGS } from "../util/run_cap.ts"; import { safeGit } from "../util/safe_git.ts";
@@ -9,7 +8,7 @@ import { dashboardLink, diffStat, runHead, writeHandoff } from "../util/run_summ
 import { commitUnsealedWork, deepAfterPr, deliverAsDraft, guardedBackstop, validBase } from "../e10ext/commit_filter.ts";
 import { kidOf, loadSigningKey, secretPushLine, secretPushRefusal } from "./stages/seal.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"; import { homedir } from "node:os";
-import { ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { cascadeEnabled, planMode, SPLIT_PART_ENV, wallEnabled } from "./sizing.ts";
+import { ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { planMode, SPLIT_PART_ENV, wallEnabled } from "./sizing.ts"; import { MODEL_POLICY_ENV, policyLines, resolveModelPolicy, startSettings } from "../runner/router/policy.ts";
 import { routerEnabled } from "../runner/router/flag.ts"; import { attemptsK } from "../features/attempts.ts"; import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { verifiedFinishOn } from "../features/self_review.ts"; import { adapterIdentity, containerAsked, HOST_REASON_ENV, parseIsolation, selectClaudeInvokerKind } from "../runner/providers.ts"; // BARE-SESSION scope and conflicts
 import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
@@ -62,10 +61,9 @@ export function sessionRunScope(env: NodeJS.ProcessEnv, provider: string, o: { i
 export function sessionModeConflicts(env: NodeJS.ProcessEnv, implModel?: string): SessionModeConflict[] {
   const out: SessionModeConflict[] = [], add = (setting: string, why: string): void => { out.push({ setting, why }); }, v = (k: string): string => (env[k] ?? "").trim();
   if (planMode(env) === "always") add(`LOKI_E10_PLAN=${v("LOKI_E10_PLAN")}`, "a plan session would run and its plan would lead the implement session");
-  if (routerEnabled(env)) add(`LOKI_ROUTER=${v("LOKI_ROUTER")}`, "the router picks the implement model per unit and redoes the session on another model");
+  if (routerEnabled(env)) add(`LOKI_ROUTER=${v("LOKI_ROUTER")}`, "the build starts on a smaller model and may do the session again on a stronger one");
   if (v("LOKI_E10_FIX_RESUME") === "1") add("LOKI_E10_FIX_RESUME=1", "fix rounds would resume the implement session as another stage");
   if (attemptsK(implModel, env) > 0) add(["LOKI_E10_ATTEMPTS", "LOKI_E10_ATTEMPTS_EARLY", "LOKI_E10_CASCADE_V0"].find((k) => v(k) !== "") ?? "LOKI_E10_ATTEMPTS", "extra attempts start new implement sessions from the full brief");
-  if (cascadeEnabled(env)) add(`LOKI_E10_CASCADE=${v("LOKI_E10_CASCADE")}`, "the cascade changes the implement model after the start");
   if (v("LOKI_E10_REPRO") === "1") add("LOKI_E10_REPRO=1", "it starts another implement session with the full brief");
   if (verifiedFinishOn(env)) add(`LOKI_E10_VERIFIED_FINISH=${v("LOKI_E10_VERIFIED_FINISH")}`, "it starts another implement session with the full brief");
   if (wallEnabled(env)) add(`LOKI_E10_WALL=${v("LOKI_E10_WALL") || "on"}`, "the Wall's read-only tests would be put back with no word to the session");
@@ -824,6 +822,12 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     process.env.LOKI_SESSION_MODEL_SOURCE = ch.source; modelWhy = ch.why;
   }
   let roleLine = ""; try { const cm = await import("../util/claude_model.ts"); cm.roleSettings(process.env); const ce = cm.roleValueError(process.env, provider) ?? cm.roleConflictError(process.env, provider); if (ce) throw new Error(ce); roleLine = [cm.roleStartLine(process.env, provider), provider === "claude" ? cm.fableRawApiNote(process.env) : ""].filter(Boolean).join("\n"); } catch (err) { process.stderr.write(`loki: ${err instanceof Error ? err.message : String(err)}\n`); return 2; } // ROLE-MODELS: a bad role value is refused before any call, never dropped
+  const checkoutYaml = (process.env[ISOLATED_ENV] ?? "") !== "" ? join((await import("../util/run_outputs.ts")).policyRootDir(repoDir), "loki.yaml") : ""; // a run in a worktree of its own: the person's file is in the checkout, committed or not
+  const policy = resolveModelPolicy({ env: process.env, adapter: provider, runModel: resolveModel(provider), repoDir, ...(checkoutYaml && existsSync(checkoutYaml) ? { file: checkoutYaml } : {}) });
+  if ("error" in policy) { process.stderr.write(`loki: ${policy.error}\n`); noteRefusal("other"); return 2; }
+  const startOn = startSettings(policy, process.env, resolveModel(provider));
+  for (const [k, v] of Object.entries(startOn)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  if (startOn["LOKI_SESSION_MODEL_SOURCE"]) modelWhy = `${policy.file} model_policy`;
   const preset = process.env[irm.PRESET_RUN_ENV] ?? ""; delete process.env[irm.PRESET_RUN_ENV]; delete process.env[irm.RECORD_END_ENV]; // Builder 2: read once, never inherited further
   const runId = irm.RUN_ID_RE.test(preset) && (process.env[ISOLATED_ENV] ?? "") !== "" ? preset : irm.freshRunId(); // a managed parent named the worktree and branch after this id
   const runDir = join(repoDir, ".loki", "runs", runId);
@@ -903,7 +907,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   const buildMode = cmb.sessionModeChoice(process.env, { provider, implModel, inScope: sScope === null, ...(sScope ? { scopeWhy: sScope } : {}), conflicts: sessionModeConflicts(process.env, implModel) });
   if (buildMode.refuse) { process.stderr.write(`${buildMode.refuse}\n`); noteRefusal("unsupported_flag"); return 2; }
   for (const e of [env, process.env]) { if (buildMode.mode === "bare") e[SESSION_MODE_ENV] = "bare"; else delete e[SESSION_MODE_ENV]; delete e.LOKI_E10_BARE_SESSION; }
-  const routeStart = routeStartLine(process.env, provider); // FC-35: printed before any stage, so it states the pre-plan state only (route.json does not exist yet). R1-15: null unless LOKI_ROUTER is on, so the start line is byte-identical otherwise
+  env[MODEL_POLICY_ENV] = JSON.stringify(policy); // decided here, once: a build session that edits loki.yaml changes nothing
   const costEst = encodeEstimate(process.env, repoDir); if (costEst) env.LOKI_E10_COST_ESTIMATE = costEst; // 11.3.0 T1: null under LOKI_COST_PREVIEW=0
   const downgrades = modelDowngrades(provider); // D86 L1: any downgrade is printed here and recorded on run.started (key only when non-empty, receipt hashes stay stable)
   if (noPr || sealPatch !== null) env.LOKI_KNOWLEDGE_NO_PR = "1"; // KNOWLEDGE: on by default only for a run that opens a pull request (knowledge_facts.ts writeConsent)
@@ -911,11 +915,11 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
   if (prPlan?.start_sha) env.LOKI_E10_START_FROM = prPlan.start_sha;
   if (continueFrom) env.LOKI_E10_START_FROM = continueFrom; if (continueTarget) env.LOKI_E10_PR_TARGET = continueTarget; // BASE-SYNC: a continued draft is measured against its own pull request's base // #687: a continued draft starts on its own base; intake moves the run branch to the draft head after the baseline
   if (prPlan?.pr_base) process.env.LOKI_PR_BASE = env.LOKI_PR_BASE = prPlan.pr_base; // the push opens the pull request into the user's branch (stages/pr.ts stackBase)
-  // The header is at most three short lines: target and base; the model and how to change it; the cap (when one is set), the estimate and, under --verified, the verified-mode bounds. The rest (no-cap note, downgrades) is behind --verbose. Only a run with LOKI_ROUTER on gets a fourth line: its route and the downgrades that route makes.
+  // The header is at most three short lines: target and base; the model and how to change it; the cap (when one is set), the estimate and, under --verified, the verified-mode bounds. The rest (no-cap note, downgrades) is behind --verbose.
   const downLine = downgrades.length ? `downgrade: ${downgrades.map((d) => `${d.stage} ${d.model} (${d.reason})`).join(", ")}` : "";
-  const headLines = [`${START_LINE}, ${prPlan?.header ?? baseLine(repoDir)}`, modelWhy ? `model ${model} (${modelWhy})` : "", roleLine, [cap.usd > 0 ? capNote(cap.usd, cap.source) : "", verifiedOn(env) ? verifiedHeader(env) : ""].filter(Boolean).join("; "), multiAgentLine(process.env) ?? "", routeStart ? [routeStart, downLine].filter(Boolean).join("; ") : "",
-    verbose ? [cap.usd > 0 ? "" : capNote(cap.usd, cap.source), routeStart ? "" : downLine].filter(Boolean).join("; ") : ""].filter(Boolean);
-  if (!json) process.stdout.write(`${headLines.join("\n")}\n${isoTier.line}\n`); if (!json) process.stdout.write(`${identityLine({ ...adapterIdentity(provider, process.env), model, label_definition_version: LABEL_DEFINITION_VERSION })}\n`); if (verbose && !json && cap.source === "subscription") process.stdout.write(`${SUBSCRIPTION_NOTE}\n`); // D48: the start lines name the engine; provider, model and run id are in the receipt
+  const headLines = [`${START_LINE}, ${prPlan?.header ?? baseLine(repoDir)}`, modelWhy ? `model ${model} (${modelWhy})` : "", roleLine, [cap.usd > 0 ? capNote(cap.usd, cap.source) : "", verifiedOn(env) ? verifiedHeader(env) : ""].filter(Boolean).join("; "), multiAgentLine(process.env) ?? "",
+    verbose ? [cap.usd > 0 ? "" : capNote(cap.usd, cap.source), downLine].filter(Boolean).join("; ") : ""].filter(Boolean);
+  if (!json) process.stdout.write(`${headLines.join("\n")}\n${isoTier.line}\n`); if (!json) process.stdout.write(`${identityLine({ ...adapterIdentity(provider, process.env), model, label_definition_version: LABEL_DEFINITION_VERSION })}\n${policyLines(policy).join("\n")}\n`); if (verbose && !json && cap.source === "subscription") process.stdout.write(`${SUBSCRIPTION_NOTE}\n`); // D48: the start lines name the engine; provider, model and run id are in the receipt
   if (!json && buildMode.mode === "bare") process.stdout.write(`${BARE_START_LINE}\n`); else if (!json && buildMode.set) process.stdout.write(`Build session: full (${buildMode.why}).\n`); // BARE-SESSION D8: nothing when LOKI_SESSION is unset and the mode is full, so the default header is unchanged
   if (prPlan?.line) (json ? process.stderr : process.stdout).write(`${prPlan.line}\n`); // said once, in plain words, before any session
   if (from.cont && irm.continuedWork(runDir)?.checks_only) (json ? process.stderr : process.stdout).write("loki: No open item needs a change in the code, so Loki only runs the open checks again; no build session is started.\n"); // said here, once the base was read: a conflict with it needs a session
@@ -939,7 +943,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
     started: {
       task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(baseUnread ? { base_unread: baseUnread } : {}), ...(localReason ? { no_pr: localReason } : {}), ...(costEst ? { quote: JSON.parse(costEst) as unknown } : {}), ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd, // CLEAN-TITLE: the title
       model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`,
-      ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
+      model_policy: policy, ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
       ...(await import("../e10ext/runner_report.ts").then((m) => m.recordedRunner(process.env, provider)).catch(() => ({}))), // RELEASE C: the runner and who started it, and how (#850), recorded in the signed log
       ...(buildMode.set || buildMode.mode === "bare" ? { session_mode: buildMode.mode } : {}), // BARE-SESSION D8: key only when LOKI_SESSION is set or the mode is bare (as downgrades), so a default run.started is unchanged
     },
