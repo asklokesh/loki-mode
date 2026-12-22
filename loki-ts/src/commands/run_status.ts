@@ -12,7 +12,7 @@ import { STAGE_ORDER, controlRunLink, resultOfRun, statusNextStep, workItemBlock
 import { liveRun, liveRuns, readRunControl, stopRunNow, writeRunControl, type RunControlAction } from "../util/run_control.ts";
 import { readRunPid, runOwnerAlive } from "../util/run_pid.ts";
 import { isRunId } from "./undo.ts";
-import { registeredCheckouts } from "../util/repo_record.ts";
+import { registeredCheckouts, runsOfFolders } from "../util/repo_record.ts";
 import { cardWithIssueLines, INTENT_ANSWER_FILE, issueAcceptanceOf, renderIntent } from "../util/intent_card.ts";
 
 export const NO_RUN_HINT = "No Loki 10 runs here yet. Start one with: loki \"<task>\" or loki owner/repo#N";
@@ -383,12 +383,14 @@ export function registeredProjects(env: NodeJS.ProcessEnv): Array<{ name: string
   return out;
 }
 
-/** One row per run in every registered project, newest first (run ids embed a sortable UTC timestamp). */
+/** One row per run in every registered project, those that worked in a worktree of their own included, newest first (run ids embed a sortable UTC timestamp). */
 export function collectRuns(env: NodeJS.ProcessEnv, nowMs: number): RunRow[] {
   const rows: RunRow[] = [];
-  for (const proj of registeredProjects(env)) {
-    const root = join(proj.path, ".loki", "runs"); // never LOKI_DIR: one env path cannot name N projects
-    for (const id of listRunIds(root)) {
+  const projects = registeredProjects(env);
+  const found = runsOfFolders(projects.map((p) => p.path), env); // never LOKI_DIR: one env path cannot name N projects
+  for (const proj of projects) {
+    for (const { id, dir } of found.get(proj.path) ?? []) {
+      const root = dirname(dir);
       const events = readEvents(eventsPath(root, id));
       if (events.length === 0) continue;
       const s = summarize(id, events, root, nowMs);

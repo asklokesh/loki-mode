@@ -1,6 +1,6 @@
 // A run's size is the model's, read once by the understand call (#971: job kind and S, M, L or XL); the word rule here (sizeTask) is only what stands in when that call gave no answer. And knobs; missing intake inputs size "normal". E-64: the small-task lean path (skip Plan+Wall).
 import { cascadeV0On } from "../util/wall_knobs.ts";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { readRepoMapCache, repoCacheDir, repoKey } from "./cache.ts";
 import { speedLikelyFiles } from "../features/speed/lean_select.ts"; import { deliverables } from "../features/decompose.ts";
@@ -95,15 +95,12 @@ export const sizeFor = (runDir: string | undefined, task: string, map: RepoMap |
  *  LARGE_NAMED_FILES). A run that sealed no file count says nothing. */
 export const sizeOfChange = (files: number): TaskSize => (files > LARGE_NAMED_FILES ? "large" : files > 2 ? "normal" : "small");
 export interface SizingAgreement { runs: number; model_agrees: number; rule_agrees: number; rows: { run_id: string; model: TaskSize; rule: TaskSize; files: number; outcome: TaskSize }[] }
-/** Stored runs (<runs dir>/<run id>/) whose size a model read and whose receipt says how many files the change touched, each with the size the word rule gives
+/** Of these run folders, the runs whose size a model read and whose receipt says how many files the change touched, each with the size the word rule gives
  *  the same request on the same repository map. `loki stats --outcomes` prints it: the measure behind keeping the rule only as the fallback. */
-export function sizingAgreement(runsDir: string): SizingAgreement {
+export function sizingAgreement(runDirs: readonly string[]): SizingAgreement {
   const out: SizingAgreement = { runs: 0, model_agrees: 0, rule_agrees: 0, rows: [] };
-  let ids: string[] = [];
-  try { ids = readdirSync(runsDir).sort(); } catch { return out; }
   const json = (p: string): Record<string, unknown> | null => { try { return JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>; } catch { return null; } };
-  for (const id of ids) {
-    const dir = join(runsDir, id);
+  for (const dir of runDirs) {
     const judged = readJudgedSize(dir);
     const receipt = judged ? json(join(dir, "receipt.json")) : null;
     const files = (receipt?.["context"] as { changed_files?: unknown } | undefined)?.changed_files;
@@ -113,7 +110,7 @@ export function sizingAgreement(runsDir: string): SizingAgreement {
     const map = loadRepoMap(join(dir, "repomap.json"));
     const rule = sizeTask(task, map, { runners: ["unknown"], tests: [] } as unknown as TestMap).size; // a runner is assumed: its absence is about the repository, not the request
     const outcome = sizeOfChange(files);
-    out.rows.push({ run_id: id, model: judged.size, rule, files, outcome });
+    out.rows.push({ run_id: basename(dir), model: judged.size, rule, files, outcome });
     out.runs++;
     if (judged.size === outcome) out.model_agrees++;
     if (rule === outcome) out.rule_agrees++;

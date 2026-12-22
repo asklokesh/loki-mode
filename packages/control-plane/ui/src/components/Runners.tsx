@@ -11,7 +11,7 @@ import { hubGet, usd } from "../lib/pages";
 import { setQuery, useRoute } from "../lib/router";
 import { FilterBar, filterValues, type FilterSpec } from "./FilterBar";
 
-export interface FleetSummary { total_runs: number; running_runs: number; stopped_runs: number; total_cost_usd: number | null; total_cost_partial: boolean; skipped_folders?: number }
+export interface FleetSummary { /** the projects */ total_runs: number; /** the runs of all of them */ every_run?: number; running_runs: number; stopped_runs: number; total_cost_usd: number | null; total_cost_partial: boolean; skipped_folders?: number }
 const getFleetSummary = (): Promise<FleetSummary> => hubGet<FleetSummary>("/v1/fleet/summary");
 
 export interface RunnersData { rows: Runner[] | null; thresholds: RunnersResponse["thresholds"] | null; err: string | null; missing: boolean; fleet: FleetSummary | null; hiddenGone?: number; runningNow?: number | null }
@@ -111,9 +111,9 @@ export function RunnersView({ d, origin, owner = true, busy = null, msg = null, 
             <h2>Projects on the machine that serves this page</h2>
             <p className="plain">From that machine's own Loki project registry, counting only folders that still exist and are not temporary.{d.fleet.skipped_folders ? ` ${d.fleet.skipped_folders} registered folder${d.fleet.skipped_folders === 1 ? " is" : "s are"} gone or temporary and not counted.` : ""}</p>
             <div className="grid3">
-              <div className="fact"><div className="k">Projects</div><div className="v">{d.fleet.total_runs}</div></div>
+              <div className="fact"><div className="k">Projects</div><div className="v">{d.fleet.total_runs}</div>{d.fleet.every_run ? <div className="s">{d.fleet.every_run} run{d.fleet.every_run === 1 ? "" : "s"} in all, wherever each one worked</div> : null}</div>
               <div className="fact"><div className="k">Running now</div><div className="v">{d.runningNow ?? d.fleet.running_runs}</div>{d.runningNow !== undefined && d.runningNow !== null ? <div className="s">the same runs as the Running list</div> : null}</div>
-              <div className="fact"><div className="k">Measured spend</div><div className="v">{d.fleet.total_cost_usd !== null ? usd(d.fleet.total_cost_usd) : "not measured"}</div>{d.fleet.total_cost_partial ? <div className="s">some projects have no measured cost</div> : null}</div>
+              <div className="fact"><div className="k">Measured spend</div><div className="v">{d.fleet.total_cost_usd !== null ? usd(d.fleet.total_cost_usd) : "not measured"}</div>{d.fleet.total_cost_partial ? <div className="s">some runs have no measured cost</div> : null}</div>
             </div>
           </div>
         ) : null}

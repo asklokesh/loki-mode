@@ -9,6 +9,8 @@ import { changes, events, prOutcomes, prState, runs } from "../../db/schema.ts";
 import { effectiveVerdict, pubkeysFromEnv } from "../integrity.ts";
 import { prKeyOf } from "../repos.ts";
 import { actorLabel } from "../actor.ts";
+import { askedView } from "../auth.ts";
+import { covers, type View } from "../../db/company.ts";
 import { audit } from "../audit.ts";
 import type { Hono } from "hono";
 import { byLabelVersion, labelVersionOf } from "../../../../../loki-ts/src/engine10/types.ts";
@@ -74,7 +76,7 @@ export function labelVersions<R extends { sourceId: string; runId: string }>(db:
 /** The rows a number about labels is read from: those of the newest label definition among them. A number is never carried from one version to another. */
 const oneLabelVersion = <R extends { labelVersion?: number }>(rows: readonly R[]): readonly R[] => byLabelVersion(rows, (r) => r.labelVersion ?? 0)[0]?.rows ?? [];
 
-export function computeStats(db: Db, since: string | null, keep: (r: { sourceId: string; runId: string; originRepo: string | null }) => boolean = () => true): Stats {
+export function computeStats(db: Db, since: string | null, keep: (r: { sourceId: string; runId: string; originRepo: string | null; orgId: string | null }) => boolean = () => true): Stats {
   const all = db.select().from(runs).all().filter((r) => (!since || (r.startedAt !== null && r.startedAt >= since)) && keep(r)); // HUB FILTERS R2: keep is the view's repository, runner, person and model filter
   const by: Record<string, number> = {};
   let finished = 0, running = 0, blocked = 0, verified = 0, unchecked = 0, failed = 0, satisfied = 0, other = 0;
@@ -342,7 +344,7 @@ const byLabel = (rows: readonly LedgerRow[], ctx: { minAgeDays: number; lastChec
 };
 
 /** Every Change in the window, with its label and its pull request outcome. Reads the store only; never calls GitHub. */
-export function ledgerRows(db: Db, since: string | null, repo: string | null, now: number = Date.now(), minAgeDays: number = ledgerMinAgeDays()): LedgerRow[] {
+export function ledgerRows(db: Db, since: string | null, repo: string | null, now: number = Date.now(), minAgeDays: number = ledgerMinAgeDays(), view?: View): LedgerRow[] {
   const ageMs = minAgeDays * 86_400_000;
   // merged and no revert found: too recent while the merge is younger than the minimum age; kept only when a covering scan saw it at that age
   const unreverted = (mergedAt: string | null, revert: string | null, checked: string | null): LedgerOutcome => {
@@ -350,15 +352,15 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
     if (!Number.isNaN(m) && now - m < ageMs) return "merged_too_recent";
     return revert === "none" && checked && !Number.isNaN(m) && Date.parse(checked) - m >= ageMs ? "kept" : "merged_revert_unknown";
   };
-  const ch = db.select({ id: changes.changeId, repo: changes.repo, pr: changes.prUrl, first: changes.firstSeen }).from(changes).all()
-    .filter((c) => (!since || (c.first !== null && c.first >= since)) && (repo === null || (c.repo ?? "(unknown)") === repo));
+  const ch = db.select({ id: changes.changeId, repo: changes.repo, org: changes.orgId, pr: changes.prUrl, first: changes.firstSeen }).from(changes).all()
+    .filter((c) => (!view || covers(view, c.org, c.repo)) && (!since || (c.first !== null && c.first >= since)) && (repo === null || (c.repo ?? "(unknown)") === repo));
   if (ch.length === 0) return [];
   // every run row of the Changes in the window, in one pass: the pull requests each Change's runs ever opened (runs.pr_url, per run), and the
   // finished runs that may label them
   type R0 = Pick<Run, "changeId" | "prUrl" | "endedAt" | "runId" | "verdict" | "tampered" | "attested" | "sigChecked">;
   const want = new Set(ch.map((c) => c.id)), byChange = new Map<string, R0[]>();
-  for (const r of db.select({ changeId: runs.changeId, prUrl: runs.prUrl, endedAt: runs.endedAt, runId: runs.runId, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked }).from(runs).all()) {
-    if (r.changeId && want.has(r.changeId)) byChange.set(r.changeId, [...(byChange.get(r.changeId) ?? []), r]);
+  for (const r of db.select({ changeId: runs.changeId, orgId: runs.orgId, originRepo: runs.originRepo, prUrl: runs.prUrl, endedAt: runs.endedAt, runId: runs.runId, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked }).from(runs).all()) {
+    if (r.changeId && want.has(r.changeId) && (!view || covers(view, r.orgId, r.originRepo))) byChange.set(r.changeId, [...(byChange.get(r.changeId) ?? []), r]);
   }
   const latestOf = (rs: R0[]): R0 | undefined => rs.filter((r) => r.endedAt).sort((a, b) => b.endedAt!.localeCompare(a.endedAt!) || b.runId.localeCompare(a.runId))[0];
   const outs = new Map(db.select().from(prOutcomes).all().map((r) => [r.prUrl, r]));
@@ -410,11 +412,12 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
 }
 
 /** The accuracy block of GET /v1/stats/outcomes: overall and per repository, each split by label. */
-export function accuracyReport(db: Db, since: string | null, repo: string | null, now: number = Date.now(), minAgeDays: number = ledgerMinAgeDays()) {
-  const rows = ledgerRows(db, since, repo, now, minAgeDays);
+export function accuracyReport(db: Db, since: string | null, repo: string | null, now: number = Date.now(), minAgeDays: number = ledgerMinAgeDays(), view?: View) {
+  const rows = ledgerRows(db, since, repo, now, minAgeDays, view);
   const repos = new Map<string, LedgerRow[]>();
   for (const r of rows) repos.set(r.repo, [...(repos.get(r.repo) ?? []), r]);
-  const fresh = db.select({ n: prOutcomes.prUrl, t: prOutcomes.checkedAt }).from(prOutcomes).all();
+  const mine = view ? new Set(rows.map((r) => r.pr_key)) : null; // how fresh the caller's own pull requests are, not everybody's
+  const fresh = db.select({ n: prOutcomes.prUrl, t: prOutcomes.checkedAt }).from(prOutcomes).all().filter((x) => mine === null || mine.has(prKeyOf(x.n)?.key ?? null));
   const ctx = { minAgeDays, lastChecked: fresh.map((x) => x.t).sort().pop() ?? null };
   return {
     min_sample: LEDGER_MIN_SAMPLE, min_age_days: minAgeDays, changes: new Set(rows.map((r) => r.change_id)).size, rows: rows.length, by_label: byLabel(rows, ctx),
@@ -424,8 +427,8 @@ export function accuracyReport(db: Db, since: string | null, repo: string | null
   };
 }
 /** Never fails the route it is added to (lesson 2): an unreadable ledger is one stderr line and an error field. */
-function safeAccuracy(db: Db, since: string | null, repo: string | null) {
-  try { return accuracyReport(db, since, repo); } catch (err) {
+function safeAccuracy(db: Db, since: string | null, repo: string | null, view?: View) {
+  try { return accuracyReport(db, since, repo, undefined, undefined, view); } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     try { process.stderr.write(`loki-control: accuracy ledger not computed: ${msg}\n`); } catch { /* nothing more */ }
     return { error: `accuracy ledger unavailable: ${msg.slice(0, 200)}` };
@@ -435,25 +438,30 @@ function safeAccuracy(db: Db, since: string | null, repo: string | null) {
 const badSince = (s: string): boolean => !/^\d{4}-\d{2}-\d{2}/.test(s) || Number.isNaN(Date.parse(s));
 
 /** HUB FILTERS R2: a view's row filter from its query: repo (case-insensitive owner/name), and runner, actor and model through runs.ts runFilterSql (the
- *  rule the run and work lists use), read once as a key set. Keeps every row when none is set. since stays with each route (its own parse). */
-export function viewFilter(db: Db, q: (k: string) => string | undefined): (r: { sourceId: string; runId: string; originRepo: string | null }) => boolean {
+ *  rule the run and work lists use), read once as a key set. Keeps every row when none is set. view: what the caller may read (auth.ts askedView; the owner's
+ *  is everything). since stays with each route (its own parse). */
+export function viewFilter(db: Db, q: (k: string) => string | undefined, view?: View): (r: { sourceId: string; runId: string; originRepo: string | null; orgId: string | null }) => boolean {
   const repo = (q("repo") ?? "").trim().toLowerCase(), f = runFilterQuery({ runner: q("runner"), actor: q("actor"), model: q("model") }), keys = runKeysMatching(db, f);
-  return (r) => (!repo || (r.originRepo ?? "").toLowerCase() === repo) && (!keys || keys.has(`${r.sourceId}\0${r.runId}`));
+  return (r) => (!view || covers(view, r.orgId, r.originRepo)) && (!repo || (r.originRepo ?? "").toLowerCase() === repo) && (!keys || keys.has(`${r.sourceId}\0${r.runId}`));
 }
 // Typed by the two fields it reads (not RouteCtx) so `loki stats --outcomes` can import this file without type-checking the whole route registry.
 export function mount(ctx: { app: Hono; db: Db }): void {
   ctx.app.get("/v1/stats", (c) => {
     const since = c.req.query("since") ?? null;
     if (since !== null && badSince(since)) return c.json({ error: "since must be an ISO date or timestamp" }, 400);
-    return c.json(computeStats(ctx.db, since === null ? null : new Date(since).toISOString(), viewFilter(ctx.db, (k) => c.req.query(k))));
+    const asked = askedView(c, ctx.db); // #991: a person of an organisation counts its runs, and of those the repositories they are held to
+    if (asked instanceof Response) return asked;
+    return c.json(computeStats(ctx.db, since === null ? null : new Date(since).toISOString(), viewFilter(ctx.db, (k) => c.req.query(k), asked.view)));
   });
   ctx.app.get("/v1/stats/outcomes", (c) => {
     const since = c.req.query("since") ?? null, repo = c.req.query("repo") ?? null;
     if (since !== null && badSince(since)) return c.json({ error: "since must be an ISO date or timestamp" }, 400);
+    const asked = askedView(c, ctx.db);
+    if (asked instanceof Response) return asked;
     const iso = since === null ? null : new Date(since).toISOString();
-    const keep = viewFilter(ctx.db, (k) => (k === "repo" ? undefined : c.req.query(k))); // HUB FILTERS R2: runner, person and model; repo keeps its own exact rule below
+    const keep = viewFilter(ctx.db, (k) => (k === "repo" ? undefined : c.req.query(k)), asked.view); // HUB FILTERS R2: runner, person and model; repo keeps its own exact rule below
     const rows = ctx.db.select().from(runs).all().filter((r) => (!iso || (r.startedAt !== null && r.startedAt >= iso)) && (repo === null || (r.originRepo ?? "(unknown)") === repo) && keep(r));
-    return c.json({ since: iso, repo, ...outcomesReport(labelVersions(ctx.db, rows)), accuracy: safeAccuracy(ctx.db, iso, repo) });
+    return c.json({ since: iso, repo, ...outcomesReport(labelVersions(ctx.db, rows)), accuracy: safeAccuracy(ctx.db, iso, repo, asked.view) });
   });
   // D3: an owner correction of one pull request's revert outcome (`loki outcomes override`). Owner only (ROUTE_SCOPES "machine"), JSON only, a
   // browser Origin must match the host. Recorded on the row with who, when and why, audited, and shown as an override; "clear" removes it.
@@ -484,14 +492,16 @@ export function mount(ctx: { app: Hono; db: Db }): void {
     audit(ctx.db, { actor: who, kind: "accuracy.override", target: k.url, result: "ok", detail: JSON.stringify({ outcome: b.outcome, reason: b.reason }) });
     return c.json({ pr_url: k.url, pr_key: k.key, outcome: b.outcome, by: who, at, reason: b.reason });
   });
-  // D3: the per-Change rows behind the accuracy block. Owner only (auth.ts ROUTE_SCOPES "machine"), like /v1/stats/outcomes.
+  // D3: the per-Change rows behind the accuracy block, of the caller's organisation, like /v1/stats/outcomes.
   ctx.app.get("/v1/stats/accuracy", (c) => {
     const since = c.req.query("since") ?? null, repo = c.req.query("repo") ?? null, label = c.req.query("label") ?? null;
     if (since !== null && badSince(since)) return c.json({ error: "since must be an ISO date or timestamp" }, 400);
     const lim = Math.min(1000, Math.max(1, Number(c.req.query("limit") ?? 200) || 200));
+    const asked = askedView(c, ctx.db);
+    if (asked instanceof Response) return asked;
     const iso = since === null ? null : new Date(since).toISOString();
     try {
-      const rows = ledgerRows(ctx.db, iso, repo).filter((r) => label === null || r.label === label)
+      const rows = ledgerRows(ctx.db, iso, repo, undefined, undefined, asked.view).filter((r) => label === null || r.label === label)
         .sort((a, b) => (b.first_seen ?? "").localeCompare(a.first_seen ?? "") || a.change_id.localeCompare(b.change_id));
       return c.json({ since: iso, repo, label, min_sample: LEDGER_MIN_SAMPLE, min_age_days: ledgerMinAgeDays(), total: rows.length, changes: rows.slice(0, lim), definitions: ledgerDefinitions(ledgerMinAgeDays()) });
     } catch (err) {

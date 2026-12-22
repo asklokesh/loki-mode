@@ -259,13 +259,35 @@ await leg("threat: a viewer token cannot call a write route; a member can; scope
   ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" });
 });
 await leg("threat: machine routes and the owner's views are refused to every scoped token, even an org admin", async () => {
-  for (const [m, p, b] of [["GET", "/v1/workspace"], ["GET", "/v1/repo/knowledge?repo=beta/web"], ["GET", "/v1/stats"], ["GET", "/v1/cost/repos"], ["DELETE", "/v1/runs/srcA/ra1", {}], ["POST", "/v1/start", {}], ["PUT", "/v1/config", {}],
+  for (const [m, p, b] of [["GET", "/v1/workspace"], ["GET", "/v1/repo/knowledge?repo=beta/web"], ["GET", "/v1/cost/snapshot"], ["GET", "/v1/metrics"], ["DELETE", "/v1/runs/srcA/ra1", {}], ["POST", "/v1/start", {}], ["PUT", "/v1/config", {}],
     ["POST", "/v1/runs/srcA/ra1/stop", {}], ["POST", "/v1/runs/srcA/ra1/retry", {}], ["POST", "/v1/runs/srcA/ra1/resume", {}], ["POST", "/v1/runs/srcA/ra1/verify", {}], ["GET", "/v1/runs/srcA/ra1/artifact/receipt.json"]] as [string, string, unknown?][]) {
     const r = await call(t, m, p, { tok: tk.ada.token, body: b });
     eq([r.status, r.json?.code], [403, "scope_missing"], `${m} ${p}`);
   }
   eq((await call(t, "GET", "/v1/audit", { tok: OWNER })).status, 200, "the owner token still reaches them");
   eq((await call(t, "GET", "/v1/audit")).status, 401, "no token is still a 401 when LOKI_CONTROL_TOKEN is set");
+});
+// Planted defects, not yet planted (the suites are run after the release): P28 stats.ts viewFilter without view; P29 stats.ts ledgerRows without view; P30 cost.ts
+// without mine(asked.view) on /v1/cost/repos, /v1/stats/cost or metering(); P31 metering() without named(); P32 cost.ts usage without outsideItem; P33 fleet.ts asked()
+// returns undefined for everybody.
+await leg("#991: stats, cost and fleet count a person's own organisation only; the owner counts all of it, or one organisation by name", async () => {
+  const month = "period=month&at=2026-12-20T00:00:00Z";
+  const seen = async (tok: string, q = "") => {
+    const get = async (p: string) => (await call(t, "GET", `${p}${q === "" ? "" : `${p.includes("?") ? "&" : "?"}${q}`}`, { tok })).json as Record<string, any>;
+    const repos = (rows: { repo: string }[]) => rows.map((r) => r.repo).sort();
+    return [(await get("/v1/stats")).runs_total, Object.keys((await get("/v1/stats/outcomes")).by_repo), repos((await get("/v1/stats/cost?group=repo")).rows), repos((await get("/v1/cost/repos")).rows),
+      repos((await get(`/v1/cost/metering?by=repo&${month}`)).rows), (await get(`/v1/cost/metering?by=org&${month}`)).rows.map((r: { org: string }) => r.org), (await get("/v1/stats/accuracy")).changes.map((c: { repo: string }) => c.repo).sort()];
+  };
+  const only = (repo: string, org: string) => [1, [repo], [repo], [repo], [repo], [org], [repo]];
+  eq(await seen(tk.alice.token), only("acme/api", "acme"), "acme");
+  eq(await seen(tk.bob.token), only("beta/web", "beta"), "beta");
+  eq((await seen(OWNER))[0], 3, "the owner");
+  eq(await seen(OWNER, "org=beta"), only("beta/web", "beta"), "the owner, one organisation");
+  eq([(await call(t, "GET", "/v1/stats?org=beta", { tok: tk.alice.token })).json.code, (await call(t, "GET", "/v1/stats", { tok: tk.svc.token })).json.code], ["org_not_found", "scope_missing"], "another organisation by name; a token without runs:read");
+  eq((await call(t, "GET", "/v1/fleet/summary", { tok: tk.alice.token })).status, 200, "fleet");
+  const F = await import(join(CP, "server/routes/fleet.ts")), reg = join(T, "reg-fleet.json");
+  writeFileSync(reg, JSON.stringify({ projects: { a: { path: join(ROOT, "packages") }, b: { path: join(ROOT, "docs") } } }));
+  eq(F.fleetRuns(true, reg, (p: string) => p.endsWith("docs")).map((r: { name: string }) => r.name), ["docs"], "only the folders the caller may see");
 });
 await leg("threat: a revoked token, an expired token and a removed member's token are refused with a bare 401", async () => {
   const x = ten.createToken(t.db, { orgId: "acme", name: "temp", userId: "alice" });

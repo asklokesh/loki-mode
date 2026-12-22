@@ -4,7 +4,9 @@
 import { and, gte, lt, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { projectRepos, runs, teamRepos } from "../../db/schema.ts";
-import { orgRepos, teamRepoList } from "../../db/tenancy.ts";
+import { orgRepos, outsideItem, teamRepoList, tenantOf } from "../../db/tenancy.ts";
+import { within, type View } from "../../db/company.ts";
+import { askedView, currentActor } from "../auth.ts";
 import { meterPeriod, USAGE_COLS, usageOf, ZERO, type UsageAgg } from "../../db/usage.ts";
 export { meterPeriod };
 import type { RouteCtx } from "./index.ts";
@@ -16,12 +18,15 @@ import { costPerVerified, labelVersions } from "./stats.ts";
 // inclusive, until exclusive; UTC ISO times ending in Z); a row with no started_at is in no period. Dollars are summed as whole micro-dollars
 // (each run's cost_usd rounded half away from zero to 1e-6 USD first), so every sum adds exactly and the repositories sum to their organisation.
 // Organisation and team membership come only from the owner-written project_repos and team_repos rows (lesson 1), never from a checkout.
-// Owner only in this release: both routes are `machine` in auth.ts ROUTE_SCOPES (not filtered by organisation for scoped tokens).
+// Every route here answers a person of an organisation for its runs only, and for one held to teams or repositories for those (auth.ts askedView). The
+// usage read is for the owner and for a run, which is told nothing of another organisation's spend.
 const ISO_Z = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/;
 export const METER_BY = ["org", "team", "repo", "change"] as const;
 type MeterBy = (typeof METER_BY)[number];
 const addAgg = (a: UsageAgg, b: UsageAgg): UsageAgg => Object.fromEntries(Object.keys(ZERO).map((k) => [k, a[k as keyof UsageAgg] + Number(b[k as keyof UsageAgg] ?? 0)])) as UsageAgg;
 const inPeriod = (since: string, until: string): SQL => and(gte(runs.startedAt, since), lt(runs.startedAt, until))!;
+/** The runs a view covers. */
+const mine = (view: View): SQL => within(view, runs.orgId, runs.originRepo);
 const repoIn = (list: readonly string[]): SQL => (list.length ? sql`lower(${runs.originRepo}) in (${sql.join(list.map((r) => sql`${r}`), sql`, `)})` : sql`1 = 0`);
 
 /** since/until from the query: both given (UTC ISO, ending in Z), or period (day|week|month, default month) at `at` (default now). */
@@ -63,19 +68,22 @@ const SHARED_NOTE: Partial<Record<MeterBy, string>> = {
 };
 
 /** The metering statement for one period grouped by org, team, repo or change. org and team fold the per-repository aggregates through
- *  project_repos and team_repos, so a group's figure is the exact sum of its repositories' (integers). `totals` is every run in the period. */
-export function metering(db: Db, by: MeterBy, since: string, until: string) {
-  const where = inPeriod(since, until);
+ *  project_repos and team_repos, so a group's figure is the exact sum of its repositories' (integers). `totals` is every run in the period. view: only the
+ *  runs it covers are counted, and no other organisation is named. */
+export function metering(db: Db, by: MeterBy, since: string, until: string, view?: View) {
+  const where = view ? and(inPeriod(since, until), mine(view))! : inPeriod(since, until);
+  const named = (org: string): boolean => !view || view.orgs.includes(org);
+  const unnamed = by === "org" && view?.orgs.length === 1 ? view.orgs[0]! : NONE_KEY[by]; // the owner's organisation also holds what nobody put in one
   const rows = new Map<string, UsageAgg>();
   if (by === "change") {
     for (const r of db.select({ k: runs.changeId, ...USAGE_COLS }).from(runs).where(where).groupBy(runs.changeId).all()) rows.set(r.k ?? NONE_KEY.change, addAgg(rows.get(r.k ?? NONE_KEY.change) ?? ZERO, r));
   } else {
     const perRepo = db.select({ k: sql<string>`lower(coalesce(${runs.originRepo}, ''))`, ...USAGE_COLS }).from(runs).where(where).groupBy(sql`lower(coalesce(${runs.originRepo}, ''))`).all();
     const groupsOf = new Map<string, Set<string>>(), put = (repo: string, g: string) => { const k = repo.toLowerCase(); if (!groupsOf.has(k)) groupsOf.set(k, new Set()); groupsOf.get(k)!.add(g); };
-    if (by === "org") for (const x of db.select().from(projectRepos).all()) put(x.repo, x.orgId);
-    if (by === "team") for (const x of db.select().from(teamRepos).all()) put(x.repo, `${x.orgId}/${x.teamId}`);
+    if (by === "org") for (const x of db.select().from(projectRepos).all()) if (named(x.orgId)) put(x.repo, x.orgId);
+    if (by === "team") for (const x of db.select().from(teamRepos).all()) if (named(x.orgId)) put(x.repo, `${x.orgId}/${x.teamId}`);
     for (const r of perRepo) {
-      const keys = by === "repo" ? [r.k || NONE_KEY.repo] : [...(groupsOf.get(r.k) ?? [NONE_KEY[by]])];
+      const keys = by === "repo" ? [r.k || NONE_KEY.repo] : [...(groupsOf.get(r.k) ?? [unnamed])];
       for (const k of keys) rows.set(k, addAgg(rows.get(k) ?? ZERO, r));
     }
   }
@@ -127,10 +135,15 @@ export function mount(ctx: RouteCtx): void {
     if ("error" in w) return c.json({ error: w.error }, 400);
     const repo = c.req.query("repo")?.trim().toLowerCase(), org = c.req.query("org")?.trim(), team = c.req.query("team")?.trim(), runRepo = c.req.query("run_repo")?.trim().toLowerCase();
     if ((repo ? 1 : 0) + (org ? 1 : 0) !== 1 || (team && !org)) return c.json({ error: "name exactly one scope: repo, org, or org with team" }, 400);
+    const scope = repo ? { repo } : team ? { org, team } : { org };
+    const who = currentActor();
+    const item = who && who.kind !== "owner" ? who.item : undefined;
+    // a run asked about another organisation's scope: no budget on it is the run's, and it learns nothing else of it
+    if (item && outsideItem(ctx.db, item, repo ? tenantOf(ctx.db, repo) : org!)) return c.json({ scope, since: w.since, until: w.until, applies: false });
     const list = repo ? [repo] : team ? teamRepoList(ctx.db, org!, team) : orgRepos(ctx.db, org!);
     if (list.length === 0) return c.json({ error: `usage not determinable: ${team ? `team ${org}/${team}` : `organisation ${org}`} has no repositories in this Control Plane (loki control tenancy ${team ? `team repos ${org} ${team} owner/repo` : `org repos ${org} --add owner/repo`})`, not_determinable: true }, 404);
     const a = usageOf(ctx.db, and(inPeriod(w.since, w.until), repoIn(list))!);
-    return c.json({ scope: repo ? { repo } : team ? { org, team } : { org }, since: w.since, until: w.until, repositories: list.length, ...(runRepo !== undefined ? { applies: list.includes(runRepo) } : {}), ...meterRow(a) });
+    return c.json({ scope, since: w.since, until: w.until, repositories: list.length, ...(runRepo !== undefined ? { applies: list.includes(runRepo) } : {}), ...meterRow(a) });
   });
   // B3: the metering statement, JSON or CSV (format=csv), grouped by org, team, repo or change (by=, default org) for one period.
   ctx.app.get("/v1/cost/metering", (c) => {
@@ -138,14 +151,18 @@ export function mount(ctx: RouteCtx): void {
     if ("error" in w) return c.json({ error: w.error }, 400);
     const by = (c.req.query("by") ?? "org") as MeterBy;
     if (!METER_BY.includes(by)) return c.json({ error: `by must be one of ${METER_BY.join(", ")}` }, 400);
-    const m = { ...metering(ctx.db, by, w.since, w.until), period: w.period };
+    const asked = askedView(c, ctx.db);
+    if (asked instanceof Response) return asked;
+    const m = { ...metering(ctx.db, by, w.since, w.until, asked.view), period: w.period };
     return c.req.query("format") === "csv" ? c.body(meteringCsv(m), 200, { "content-type": "text/csv; charset=utf-8" }) : c.json(m);
   });
   // B8: per-repo breakdown. total_usd sums measured runs only (never invents a zero); avg_usd is over measured runs.
   // L002: verified_runs and usd_per_verified come from stats.ts costPerVerified, the one cost-per-VERIFIED definition (plain VERIFIED only, finished priced runs).
   ctx.app.get("/v1/cost/repos", (c) => {
+    const asked = askedView(c, ctx.db);
+    if (asked instanceof Response) return asked;
     const g = new Map<string, Run[]>();
-    for (const r of labelVersions(ctx.db, ctx.db.select().from(runs).all())) {
+    for (const r of labelVersions(ctx.db, ctx.db.select().from(runs).where(asked.view ? mine(asked.view) : undefined).all())) {
       const k = r.originRepo ?? "(unknown)";
       g.set(k, [...(g.get(k) ?? []), r]);
     }
@@ -165,8 +182,9 @@ export function mount(ctx: RouteCtx): void {
     }
     const since = c.req.query("since");
     if (since !== undefined && Number.isNaN(Date.parse(since))) return c.json({ error: "since must be an ISO date" }, 400);
-    const q = ctx.db.select().from(runs);
-    const all = since ? q.where(gte(runs.startedAt, since)).all() : q.all();
+    const asked = askedView(c, ctx.db);
+    if (asked instanceof Response) return asked;
+    const all = ctx.db.select().from(runs).where(and(since ? gte(runs.startedAt, since) : undefined, asked.view ? mine(asked.view) : undefined)).all();
 
     const groups = new Map<string, Acc>();
     const total = mk({});

@@ -2,9 +2,9 @@
 // The session panel this command used to print read files of the removed loop that nothing writes, so every gate and review in it was 0; what became of
 // Loki's changes is `loki report scorecard`.
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
-import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { lokiDir } from "../util/paths.ts";
+import { repoRuns } from "../util/repo_record.ts";
 import { BOLD, NC } from "../util/colors.ts";
 import { readEvents } from "../engine10/events.ts";
 import { labelVersionOf, labelVersionWords } from "../engine10/types.ts";
@@ -15,20 +15,13 @@ import { projectRun } from "../../../packages/control-plane/src/server/runs.ts";
 import { cacheReadShare, computeOutcomes, outcomesReport } from "../../../packages/control-plane/src/server/routes/stats.ts";
 import { effectiveVerdict } from "../../../packages/control-plane/src/server/integrity.ts";
 
-function isDir(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 function padRight(s: string, width: number): string {
   return s.length >= width ? s : s + " ".repeat(width - s.length);
 }
 
-// ---- Outcomes (L002): engine10 runs, read from .loki/runs/<id>/events.jsonl ----
+// ---- Outcomes (L002): engine10 runs, read from each run's events.jsonl ----
 //
+// Every run of the repository on this machine counts, wherever it worked (util/repo_record.ts repoRuns): a run works in a worktree of its own by default.
 // Each run goes through the control plane's own projection (runs.ts projectRun)
 // and metrics (routes/stats.ts computeOutcomes), so these numbers equal what
 // GET /v1/stats/outcomes reports for the same runs.
@@ -36,12 +29,10 @@ function padRight(s: string, width: number): string {
 type Outcome = ReturnType<typeof computeOutcomes>;
 type LocalRun = ReturnType<typeof projectRun> & { labelVersion: number };
 
-function localRuns(loki: string, since: string | null): LocalRun[] {
-  const dir = join(loki, "runs");
-  if (!isDir(dir)) return [];
+function localRuns(found: readonly { id: string; dir: string }[], since: string | null): LocalRun[] {
   const out: LocalRun[] = [];
-  for (const id of readdirSync(dir).sort()) {
-    const evs = readEvents(join(dir, id, "events.jsonl"));
+  for (const { id, dir } of found) {
+    const evs = readEvents(join(dir, "events.jsonl"));
     if (evs.length === 0) continue;
     const row = projectRun(evs, "local", id);
     if (since === null || (row.startedAt !== null && row.startedAt >= since)) out.push({ ...row, labelVersion: labelVersionOf(evs.find((e) => e.type === "run.started")?.data) });
@@ -70,11 +61,11 @@ function outcomeLines(o: Outcome, indent: string): string[] {
   return lines;
 }
 
-function renderOutcomes(rows: LocalRun[], json: boolean, loki: string): string {
+function renderOutcomes(rows: LocalRun[], json: boolean, dirs: readonly string[]): string {
   const report = outcomesReport(rows);
-  const cr = contextRecallMedian(join(loki, "runs")); // L022: how often the brief named the files the run changed
-  const qa = quoteAccuracy(join(loki, "runs")); // FR09: how accurate the start-line quote was
-  const sizing = sizingAgreement(join(loki, "runs")); // #971: how often the size read before the build was the size the change turned out to be
+  const cr = contextRecallMedian(dirs); // L022: how often the brief named the files the run changed
+  const qa = quoteAccuracy(dirs); // FR09: how accurate the start-line quote was
+  const sizing = sizingAgreement(dirs); // #971: how often the size read before the build was the size the change turned out to be
   if (json) {
     const runs = rows.map((r) => ({
       run_id: r.runId, origin_repo: r.originRepo, status: r.endedAt ? "completed" : "running",
@@ -85,7 +76,7 @@ function renderOutcomes(rows: LocalRun[], json: boolean, loki: string): string {
     }));
     return JSON.stringify({ source: "events.jsonl", runs_total: rows.length, ...report, context_recall: { median: cr.median, n: cr.n, last_sealed_runs: cr.runs_considered }, quote_accuracy: qa, sizing: { runs: sizing.runs, model_agrees: sizing.model_agrees, word_rule_agrees: sizing.rule_agrees }, runs }, null, 2);
   }
-  const lines = [`${BOLD}Loki Mode -- run outcomes${NC} (${rows.length} runs, ${report.runs_finished} finished, from .loki/runs/*/events.jsonl)`, ""];
+  const lines = [`${BOLD}Loki Mode -- run outcomes${NC} (${rows.length} runs, ${report.runs_finished} finished, those in a worktree of their own included)`, ""];
   lines.push(...outcomeLines(report, "  "));
   lines.push(`  ${padRight("Context recall (median)", 24)}${padRight(cr.median === null ? nm : `${(cr.median * 100).toFixed(1)}%`, 22)}n=${cr.n} of the last ${cr.runs_considered} sealed runs`);
   lines.push(`  ${padRight("Quote accuracy", 24)}${padRight(qa.n === 0 ? nm : `${qa.within_range} of ${qa.n} in range, median error ${Math.round((qa.median_abs_pct_error ?? 0) * 100)}%`, 22)}n=${qa.n} of the last 50 sealed runs`);
@@ -112,7 +103,7 @@ const STATS_HELP = [
   "",
   "Options:",
   "  --json          JSON output (machine-readable)",
-  "  --outcomes      Outcomes of this repo's runs (.loki/runs): cost per VERIFIED run,",
+  "  --outcomes      Outcomes of this repo's runs, those in a worktree of their own included: cost per VERIFIED run,",
   "                  first-pass rate, sessions, fix rounds, escalations, cache-read",
   "                  share, wall time percentiles, median context recall and quote accuracy",
   "                  (how often the start-line cost quote held, last 50 sealed runs), each with its n",
@@ -156,8 +147,8 @@ export function computeStats(argv: readonly string[]): StatsResult {
   }
 
   if (!showOutcomes) return { exitCode: 2, stdout: "", stderr: "loki stats needs --outcomes or --metering; the session panel is gone (use: loki report scorecard)" };
-  const loki = lokiDir();
-  return { exitCode: 0, stdout: renderOutcomes(localRuns(loki, since), showJson, loki) };
+  const found = repoRuns(process.cwd(), lokiDir());
+  return { exitCode: 0, stdout: renderOutcomes(localRuns(found, since), showJson, found.map((r) => r.dir)) };
 }
 
 /** B3 metering: `loki stats --metering [--by org|team|repo|change] [--period day|week|month] [--at ISO | --since ISO --until ISO] [--json]`.

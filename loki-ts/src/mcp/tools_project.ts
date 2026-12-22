@@ -3,6 +3,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
+import { repoRuns } from "../util/repo_record.ts";
 import { LokiToolError, projectRoot, safePathJoin, validatePath, type ResourceDef, type ToolDef } from "./contract.ts";
 import { getStats, memoryRoot, readJson } from "./memory_store.ts";
 
@@ -129,25 +130,20 @@ const taskQueueUpdate: ToolDef = {
 // ---- State ----
 const stateGet: ToolDef = {
   name: "loki_state_get",
-  description: "Get the current Loki Mode state: the newest run and memory presence.\nUse it for a quick read of the newest run (run_id, the stage it reached, its verdict, start and end times) and memory stats from the .loki directory. Do not use it for task counts and agent activity (use loki_project_status) or for token and cost numbers (use loki_metrics_efficiency).",
+  description: "Get the current Loki Mode state: how many runs this repository has, the newest one, and memory presence.\nUse it for a quick read of the newest run (run_id, the stage it reached, its verdict, start and end times), wherever it worked, and memory stats from the .loki directory. Do not use it for task counts and agent activity (use loki_project_status) or for token and cost numbers (use loki_metrics_efficiency).",
   params: [],
   untrusted: ["*"],
   readOnly: true,
   run: () => {
     const lokiDir = safePathJoin(".loki");
-    const state: Rec = { initialized: existsSync(lokiDir), latest_run: null, timestamp: now() };
-    const runsDir = safePathJoin(".loki", "runs");
-    let ids: string[] = [];
-    try {
-      ids = readdirSync(runsDir).filter((d) => existsSync(join(runsDir, d, "events.jsonl")) && statSync(join(runsDir, d, "events.jsonl")).isFile()).sort();
-    }
-    catch {
-      ids = [];
-    }
-    if (ids.length) {
-      const id = ids[ids.length - 1]!;
+    const isLog = (file: string): boolean => existsSync(file) && statSync(file).isFile();
+    const runs = repoRuns(projectRoot(), lokiDir).filter((r) => isLog(join(r.dir, "events.jsonl"))); // a run works in a worktree of its own by default
+    const state: Rec = { initialized: existsSync(lokiDir), runs: runs.length, latest_run: null, timestamp: now() };
+    const newest = runs.at(-1);
+    if (newest) {
+      const { id, dir } = newest;
       const run: Rec = { run_id: id, stage: null, verdict: null, started_at: null, ended_at: null };
-      for (const line of readFileSync(join(runsDir, id, "events.jsonl"), "utf8").split("\n")) {
+      for (const line of readFileSync(join(dir, "events.jsonl"), "utf8").split("\n")) {
         let e: Rec;
         try {
           e = JSON.parse(line);

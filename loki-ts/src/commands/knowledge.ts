@@ -15,7 +15,8 @@ export const LAYER_USAGE = `Across repositories, trackers and documents:
                                 connect a source and read it once (--scip: a symbol index your own build made; --traces: service calls as [{"parent","child"}])
        loki knowledge add <address> [--org <id>]   the same for a repository Loki clones and keeps for itself (https, ssh or git@), which push events
                                 keep fresh (docs/ARCHITECTURE.md)
-       loki knowledge index [--watch]          read again every repository a push event named and nobody has read since; --watch goes on until stopped
+       loki knowledge index [--watch]          read again every repository a push event named and nobody has read since, and those that moved with no
+                                event (each is asked every 15 minutes at most); a running Hub does this by itself; --watch goes on until stopped
        loki knowledge sync [<name>] [--full]   read the sources again: who can read them, then what changed
        loki knowledge sources                  what is connected, how fresh it is, who owns it, which repository calls which
        loki knowledge find <${FIND.join("|")}> <words> [--source <name>] [--limit <n>] [--all] [--as <account>] [--run-as <account>]
@@ -275,7 +276,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
   }
   for (const s of m.sources) {
     const items = `${s.items.current} current${s.items.stale ? `, ${s.items.stale} stale` : ""}${s.items.retired ? `, ${s.items.retired} retired` : ""}`;
-    out(`${s.name} (${s.kind.replace("_", " ")}): ${items}; ${s.synced_at ? `read ${s.synced_at.slice(0, 16)}` : "never read"}${s.commit ? ` at ${s.commit.slice(0, 12)}` : ""}${s.waiting_for ? `; pushed to ${s.waiting_for.slice(0, 12)} and not read since` : s.behind ? "; the checkout has moved since, run loki knowledge sync" : ""}`);
+    out(`${s.name} (${s.kind.replace("_", " ")}): ${items}; ${s.synced_at ? `read ${s.synced_at.slice(0, 16)}` : "never read"}${s.commit ? ` at ${s.commit.slice(0, 12)}` : ""}${s.waiting_for ? `; pushed to ${s.waiting_for.slice(0, 12)} and not read since` : s.behind ? "; the checkout has moved since: the Hub reads it again once its edits are committed, or run loki knowledge sync" : ""}`);
     if (s.owners.length > 0) out(`  owned by ${s.owners.map((o) => o.owner).join(", ")} [${s.owners[0]!.source}]`);
     for (const e of s.engine.filter((x) => x.state !== "indexed")) out(`  ${e.part}: ${e.state === "missing" ? `not installed; to add it: ${e.note}` : `failed (${plain(e.note, 200)})`}`);
     if (s.note) out(`  ${plain(s.note, 300)}`);

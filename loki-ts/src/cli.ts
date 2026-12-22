@@ -233,6 +233,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  the unknown-command line of the bash dispatcher.",
           "  run-home        Print the .loki folder of the newest run when it works",
           "                  outside this checkout",
+          "  run-dirs        Print the folder of every run of this repository, oldest",
+          "                  first, wherever it worked. Driven by loki cost.",
           "  stop-run        Stop this folder's live Loki 10 run now (SIGTERM after the",
           "                  run.pid checks). Driven by loki stop.",
           "  role-preview    Check the per-role models and print one line per role",
@@ -267,6 +269,12 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         const { runHome } = await import("./util/repo_record.ts"), at = runHome(process.cwd(), rest[1]);
         if (at) process.stdout.write(`${at.loki}\n`);
         return at ? 0 : 1;
+      }
+      if (subcmd === "run-dirs") {
+        const { repoRuns } = await import("./util/repo_record.ts");
+        const { lokiDir } = await import("./util/paths.ts");
+        process.stdout.write(repoRuns(process.cwd(), lokiDir()).map((r) => `${r.dir}\n`).join(""));
+        return 0;
       }
       if (subcmd === "stop-run") {
         // `loki stop` (autonomy/loki cmd_stop) on a Loki 10 run: SIGTERM to this folder's live run after the run.pid checks.

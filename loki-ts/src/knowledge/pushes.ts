@@ -2,6 +2,9 @@
 // changed (code_index.ts index). New file: knowledge.ts reads a source when a person asks for it; nothing owned events, their order, or the clones the
 // service keeps for itself. One row per repository (knowledge_pushes, migration 0028): the newest push replaces an older one nobody has read yet.
 //
+// A push nobody told Loki about is found by asking (whereNow): every LOOK_EVERY_MS the reader compares what it read with where the branch is on its host, or,
+// for a checkout a person works in, with the commit that checkout was pulled to. What moved is written down as a push like any other.
+//
 // Between the push and the end of the read, everything known about that repository is old, so knowledge.ts serves none of it as current (unread below).
 // Several processes may read at once, each its own repository: a row is taken in one transaction, and one whose reader died is taken again.
 import type { Database } from "bun:sqlite";
@@ -16,6 +19,9 @@ import type { KnowledgeStore, SourceRow } from "./store.ts";
 const TAKEN_TOO_LONG_MS = 45 * 60_000;
 const RETRY_AFTER_MS = 10 * 60_000;
 const GIT_TIMEOUT_MS = 20 * 60_000;
+const ASK_TIMEOUT_MS = 30_000;
+/** How long what was read of a repository counts as looked at. */
+export const LOOK_EVERY_MS = 15 * 60_000;
 
 export interface Push {
   /** owner/repo, as the code host names it. */
@@ -59,12 +65,16 @@ export function recordPush(store: KnowledgeStore, p: Push): { source: SourceRow;
   if (!source) return { ignored: "no connected repository has this name" };
   const wanted = text(source.config.branch) ?? p.default_branch;
   if (p.branch !== null && wanted !== null && p.branch !== wanted) return { ignored: `only pushes to ${wanted} are read` };
-  const state = source.commit_sha === p.commit ? "done" : "waiting";
+  return { source, state: recordMove(store, source, p.commit) };
+}
+/** Writes down that a repository is at this commit now, whoever said so. */
+export function recordMove(store: KnowledgeStore, source: SourceRow, commit: string): PushRow["state"] {
+  const state = source.commit_sha === commit ? "done" : "waiting";
   const at = store.now().toISOString();
   store.db.query(`insert into knowledge_pushes (tenant, source_id, commit_sha, received_at, state, started_at, indexed_at, note) values (?, ?, ?, ?, ?, null, ?, null)
     on conflict (tenant, source_id) do update set commit_sha = excluded.commit_sha, received_at = excluded.received_at, state = excluded.state, started_at = null, indexed_at = excluded.indexed_at, note = null`)
-    .run(store.tenant, source.id, p.commit, at, state, state === "done" ? at : null);
-  return { source, state };
+    .run(store.tenant, source.id, commit, at, state, state === "done" ? at : null);
+  return state;
 }
 
 /** The repositories of a tenant whose newest push has not been read, by source id. */
@@ -102,11 +112,11 @@ export function markRead(store: KnowledgeStore, row: PushRow): void {
 export const isAddress = (place: string): boolean => /^(https:\/\/|ssh:\/\/|git@[\w.-]+:|file:\/\/)/.test(place);
 export const isKept = (s: SourceRow): boolean => s.config.kept === true;
 
-function git(args: readonly string[], url: string, env: NodeJS.ProcessEnv): string {
+function git(args: readonly string[], url: string, env: NodeJS.ProcessEnv, timeout = GIT_TIMEOUT_MS): string {
   const cred = envCredential(env);
   const token = tokenVars(ghHost(env) ?? GITHUB, env).some((n) => (env[n] ?? "") !== "");
   const auth = [...credArgs(url, env), ...(token && url.startsWith("https://") ? ["-c", `${cred.key}=${cred.value}`] : [])];
-  return execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...auth, ...args], { encoding: "utf8", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: GIT_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
+  return execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...auth, ...args], { encoding: "utf8", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
 }
 const reason = (e: unknown): string => String((e as { stderr?: unknown }).stderr ?? (e as Error).message).trim().split("\n").at(-1)!.replace(/(:\/\/)[^/@\s]*@/g, "$1").slice(0, 300);
 
@@ -141,6 +151,46 @@ export function moveClone(source: SourceRow, env: NodeJS.ProcessEnv): string {
   } catch (e) {
     throw new Error(`could not read ${source.name} from its host (git said: ${reason(e)})`);
   }
+}
+/** Nobody at that address answered at all, which says the same of every other repository there. */
+export class HostSilent extends Error {}
+const SILENT = /could not resolve host|failed to connect|couldn't connect|connection (refused|timed out|reset)|operation timed out|network is unreachable|no route to host|ETIMEDOUT/i;
+/** The commit a repository is at now, asked without reading it: a kept clone's branch on its host, or the commit a person's checkout is at. Null for a
+ *  checkout with edits in it, or on a line of work that does not hold what was read: a rule's check run there would say nothing about the repository, so it
+ *  is read again when the person asks. */
+export function whereNow(source: SourceRow, env: NodeJS.ProcessEnv): string | null {
+  const at = ["-C", source.location];
+  try {
+    if (!isKept(source)) {
+      const head = git([...at, "rev-parse", "HEAD"], "", env, ASK_TIMEOUT_MS);
+      if (head === source.commit_sha) return head;
+      const edited = git([...at, "status", "--porcelain", "--untracked-files=no"], "", { ...env, GIT_OPTIONAL_LOCKS: "0" }, ASK_TIMEOUT_MS) !== "";
+      return !edited && holdsCommit(source, source.commit_sha!, env) ? head : null;
+    }
+    const url = git([...at, "config", "--get", "remote.origin.url"], "", env, ASK_TIMEOUT_MS);
+    const ref = `refs/heads/${String(source.config.branch)}`;
+    const said = git(["ls-remote", "--", url, ref], url, env, ASK_TIMEOUT_MS).split("\n").map((l) => l.split("\t")).find(([, name]) => name === ref)?.[0];
+    if (said) return said;
+  } catch (e) {
+    const said = `could not ask whether ${source.name} has moved (git said: ${reason(e)})`;
+    const all = `${String((e as { stderr?: unknown }).stderr ?? "")} ${(e as Error).message} ${(e as { code?: string }).code ?? ""}`;
+    throw SILENT.test(all) ? new HostSilent(said) : new Error(said);
+  }
+  throw new Error(`${source.name} has no branch ${String(source.config.branch)} on its host any more`);
+}
+/** The place a kept clone comes from, so one host that does not answer is asked once and not once for each of its repositories. */
+export function hostOf(source: SourceRow, env: NodeJS.ProcessEnv): string {
+  try {
+    const url = git(["-C", source.location, "config", "--get", "remote.origin.url"], "", env, ASK_TIMEOUT_MS);
+    return parseRemote(url)?.host ?? url;
+  } catch {
+    return source.location;
+  }
+}
+/** The repositories, of any organisation, that nobody has looked at for LOOK_EVERY_MS, the longest ago first. */
+export function dueForLook(db: Database, now = new Date()): { tenant: string; id: string }[] {
+  const before = new Date(now.getTime() - LOOK_EVERY_MS).toISOString();
+  return db.query("select tenant, id from knowledge_sources where kind = 'code' and commit_sha is not null and (synced_at is null or synced_at < ?) order by synced_at").all(before) as { tenant: string; id: string }[];
 }
 /** Whether a checkout already holds this commit: a person pulled it before the event was read. */
 export function holdsCommit(source: SourceRow, commit: string, env: NodeJS.ProcessEnv): boolean {

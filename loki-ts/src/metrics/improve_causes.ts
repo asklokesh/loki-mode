@@ -2,14 +2,14 @@
 // causes (stats --outcomes owns numbers per run, lessons owns PR lessons). The dashboard route (control-plane routes/improve.ts) builds the
 // same report with the same functions from the events it stores. FixPlace and fixPlaceOf live in CORE's improve.ts, so LOOP does not depend
 // on this file. Read and advise only: nothing here writes a file, changes a label, a check or a verdict, or makes a model or network call.
+import { dirname } from "node:path";
 import { HOLD_LABELS } from "../engine10/hold_labels.ts";
 import { plainLine } from "../engine10/output.ts";
-import { runsRoot } from "../commands/run_status.ts";
 import { modelRank } from "../runner/model_rank.ts";
 import { policyInForce } from "../runner/router/policy.ts";
 import { PROVIDER_DEFAULT_MODEL } from "../util/claude_model.ts";
 import type { BlameLayer, Confidence } from "./blame.ts";
-import { fixPlaceOf, readRunDir, recordsFor, runLessonIdsOf, type FixPlace, type ImproveRecord, type LaneMain, type SkipReason } from "./improve.ts";
+import { fixPlaceOf, readRunDir, recordsFor, runLessonIdsOf, runsHere, type FixPlace, type ImproveRecord, type LaneMain, type SkipReason } from "./improve.ts";
 
 export interface CauseGroup {
   key: string;                 // layer + "|" + cause
@@ -216,9 +216,10 @@ export const runCauses: LaneMain = async (argv) => {
       if (since === null) { process.stderr.write("loki improve: --since takes a count of days or hours (30d, 12h) or a date (YYYY-MM-DD)\n"); return 2; }
     } else { process.stderr.write(`loki improve: unknown argument ${say(a, 40)}. Run 'loki improve --help'.\n`); return 2; }
   }
-  const repoDir = process.cwd(), root = runsRoot(process.env, repoDir);
+  const repoDir = process.cwd();
+  const at = new Map(runsHere(repoDir).map((r) => [r.id, r.dir]));
   const records = recordsFor(repoDir, { since });
-  const rep = causesOf(records, { topRank: escalationTopRank(), hasRunLesson: (id) => runLessonIdsOf(repoDir, readRunDir(root, id).events).length > 0 });
+  const rep = causesOf(records, { topRank: escalationTopRank(), hasRunLesson: (id) => runLessonIdsOf(repoDir, readRunDir(dirname(at.get(id) ?? ""), id).events).length > 0 });
   // a window that --since emptied is not a repository with no runs: say which it is
   const sinceEmpty = since !== null && rep.window.runs_read === 0;
   process.stdout.write(json ? JSON.stringify(rep, null, 2) + "\n" : sinceEmpty ? `No run here started after ${say(since, 40)}. Use a longer --since, or leave it out.\n` : renderCauses(rep, detail));

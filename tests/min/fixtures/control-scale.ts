@@ -19,7 +19,9 @@
 //   K1 routes/knowledge.ts asked(): the store of the owner's organisation for everybody -> K2, K3; K2 no getProvider check -> K1; K3 knowledge.ts
 //   codeReaders: every checkout shared with org -> K2; K4 access.ts snapshotStale returns false -> K4; K5 knowledge.ts recorded() writes no row -> K5.
 //   P1 knowledge.ts factRows without agedBy -> P2; P2 knowledge.ts brief() without the waiting filter -> P2; P3 code_index.ts index(): since ignored -> P3;
-//   P4 pushes.ts settle() without commit_sha -> P5; P5 routes/knowledge.ts push: the owner's organisation for every caller -> P6.
+//   P4 pushes.ts settle() without commit_sha -> P5; P5 routes/knowledge.ts push: the owner's organisation for every caller -> P6; P6 knowledge.ts readPushes
+//   without look() -> P7, P8; P7 pushes.ts whereNow: a checkout with edits is read -> P8; P8 pushes.ts dueForLook without the time -> P7; P9 knowledge.ts look():
+//   a silent host is not remembered -> P9; P10 store.ts STATE_NOW is i.state alone -> P10.
 //   C1 auth.ts runInOrg without who.company -> C2; C2 auth.ts runInOrg allows the company to write -> C3; C3 company.ts within() without repos -> C5; C4
 //   auth.ts scopeRefusal without HELD_ROUTES -> C6; C5 access.ts outside() returns false -> C7; C6 company.ts heldTo keeps a repository that left -> C8.
 //   F1 routes/company.ts workFigures: labels counted over runs and not work -> F2; F2 rows route ignores category -> F2; F3 PUT /v1/scorecards without the
@@ -217,7 +219,9 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   const runs = (): number => (existsSync(ran) ? readFileSync(ran, "utf8").split("\n").length - 1 : 0);
   push({ "package.json": '{"name":"api"}', "src/a.ts": "export function fee() { return 1; }\n", "README.md": "a\n" });
   const index = new CodeIndex(join(HOME, "index"), { ...process.env, PATH: `${bin}:/usr/bin:/bin` });
-  const k = new Knowledge(new KnowledgeStore(a.db.$client, join(HOME, "index"), "red"), index);
+  let ahead = 0; // minutes this store's clock is ahead
+  const k = new Knowledge(new KnowledgeStore(a.db.$client, join(HOME, "index"), "red", () => new Date(Date.now() + ahead * 60_000)), index);
+  const after = async (minutes: number): Promise<number> => { ahead += minutes; return k.readPushes(); };
   const s = k.connect(`file://${host}`);
   await k.sync(s);
   addCodeFact(k.store, k.store.source(s.id), { text: "the fee is one", path: "src/a.ts", symbol: "fee" });
@@ -252,6 +256,57 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   const person = await call(a, "POST", "/v1/knowledge/push", tokens.ann!, { repo: "red/api", commit: wrong });
   const bad = await call(a, "POST", "/v1/knowledge/push", intake, { repo: "red/api", commit: "main" });
   say("P6 another organisation's receiver, another branch, a person's token and a half event move nothing", !!theirs.body.ignored && !!branch.body.ignored && person.status === 403 && bad.status === 400 && px.unread(k.store).size === 0, [theirs.body, branch.body, person.status, bad.status]);
+  // a push nobody reported: the reader asks the host once the last look is old enough
+  addCodeFact(k.store, k.store.source(s.id), { text: "the fee is two", path: "src/a.ts", symbol: "fee" });
+  const silent = push({ "src/a.ts": "export function fee() { return 3; }\n" });
+  const early = await after(5);
+  const late = await after(15);
+  const again = await after(5);
+  say("P7 a push nobody reported is found by asking, not before it is time, and read like any other", early === 0 && late === 1 && again === 0 && k.store.source(s.id).commit_sha === silent && k.find("text", "return 3").code.length === 1 && k.find("facts", "fee two").facts[0].state === "stale", [early, late, again]);
+  await send(intake, push({ "README.md": "e\n" }));
+  const shown = k.facts(undefined, { states: ["current"] }).total;
+  const m = k.map().sources[0];
+  say("P10 while a push waits nothing of its repository is counted, listed or filtered as current", shown === 0 && m.items.current === 0 && m.items.stale > 0 && k.facts(undefined, { states: ["stale"] }).total === m.items.stale, [shown, m.items]);
+  await k.readPushes();
+  // a checkout a person works in: read again when it was pulled, left alone while it has edits
+  const mine = join(scratch, "mine", "api");
+  mkdirSync(join(scratch, "mine"), { recursive: true });
+  execFileSync("git", ["clone", "-q", host, mine]);
+  k.remove(k.store.source(s.id));
+  const own = k.connect(mine);
+  await k.sync(own);
+  const next = push({ "src/a.ts": "export function fee() { return 4; }\n" });
+  git(mine, "pull", "-q");
+  writeFileSync(join(mine, "README.md"), "my edit\n");
+  const edited = await after(20);
+  git(mine, "checkout", "--", "README.md");
+  const clean = await after(20);
+  say("P8 a person's checkout is read again once it was pulled and has no edits", edited === 0 && clean === 1 && k.store.source(own.id).commit_sha === next, [edited, clean]);
+  // a checkout that is too slow to answer says nothing of the next one: the look goes on. Planted defect, not yet planted: knowledge.ts look() asked("") -> P11.
+  const slow = join(scratch, "slow", "red", "other"), slowBin = join(scratch, "slow-bin");
+  mkdirSync(join(scratch, "slow", "red"), { recursive: true });
+  mkdirSync(slowBin, { recursive: true });
+  execFileSync("git", ["clone", "-q", host, slow]);
+  const lag = k.connect(slow);
+  await k.sync(lag);
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(slowBin, "git"), `#!/bin/sh\ncase "$*" in *${k.store.source(lag.id).location}*rev-parse*) echo "operation timed out" >&2; exit 1 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const looker = new Knowledge(k.store, index, { env: { ...process.env, PATH: `${slowBin}:${process.env.PATH}` } });
+  k.store.db.query("update knowledge_sources set synced_at = '2020-01-01T00:00:00Z' where id = ?").run(lag.id);
+  k.store.db.query("update knowledge_sources set synced_at = '2020-01-02T00:00:00Z' where id = ?").run(own.id);
+  await looker.readPushes();
+  say("P11 one checkout that does not answer in time does not keep the others from being looked at", String(k.store.source(lag.id).note).includes("could not ask whether") && k.store.source(own.id).synced_at > "2020-01-02T00:00:00Z", [k.store.source(lag.id), k.store.source(own.id)]);
+  k.remove(k.store.source(lag.id));
+  // a host that does not answer is asked once, and said beside the repository; what is known stays as it was read
+  const kept = k.connect(`file://${host}`);
+  await k.sync(kept);
+  git(k.store.source(kept.id).location, "config", "remote.origin.url", "https://127.0.0.1:1/red/api.git");
+  await after(20);
+  const note = k.store.source(kept.id).note;
+  k.store.noteLook(kept.id, "asked before");
+  k.store.db.query("update knowledge_sources set synced_at = '2020-01-01T00:00:00Z' where id = ?").run(kept.id);
+  await after(0);
+  say("P9 a host that does not answer is named beside its repository and not asked again at once", String(note).includes("could not ask whether") && k.store.source(kept.id).note === "asked before" && px.unread(k.store).size === 0, note);
   a.close();
 }
 
@@ -299,6 +354,8 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
   tn.addTeamRepos(a.db, { orgId: "red", teamId: "front", repos: ["red/web"] });
   const held = await call(a, "PUT", "/v1/org/members/bob/scope", tokens.ann!, { teams: ["front"], repos: [] });
   const work = await call(a, "GET", "/v1/work?bucket=all", tokens.bob!);
+  const figures = [(await call(a, "GET", "/v1/stats", tokens.bob!)).body.runs_total, (await call(a, "GET", "/v1/cost/repos", tokens.bob!)).body.rows.map((r: any) => r.repo).join()];
+  say("C5b the figures of a member held to a team are of its repositories only", figures.join() === "1,red/web", figures);
   const change = [(await call(a, "GET", "/v1/changes/c-e10-red1", tokens.bob!)).status, (await call(a, "GET", "/v1/changes", tokens.bob!)).body.total];
   say("C5 a member held to a team sees its repositories only: in the lists, in one run and in one change", held.status === 200 && held.body.held_to.repos.join() === "red/web" && (await runs(tokens.bob!)) === "e10-red2" && (await call(a, "GET", "/v1/runs/src-red-api/e10-red1", tokens.bob!)).status === 404 && work.body.runs === 1 && !JSON.stringify(work.body).includes("red/api") && change[0] === 404 && change[1] === 1, [held.body, await runs(tokens.bob!), work.body, change]);
   tn.setMembership(a.db, { orgId: "red", userId: "bob", role: "operator" });

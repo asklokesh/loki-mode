@@ -20,7 +20,7 @@ import { NoAccess, type Reading } from "./connectors.ts";
 import { driftReport, type Drift } from "./drift.ts";
 import { declaredBy, edgesBetween, ownersOf, readTraces, type Edge, type Owner } from "./edges.ts";
 import { CLOSE_TAG, factsBlock, headOf, importCommitted, importDecisions, markStale, OPEN_TAG, reread, runCheck, sourceWords, type CheckRunner, type Reread } from "./facts.ts";
-import { isAddress, isKept, holdsCommit, keepClone, markRead, moveClone, settle, takeNext, unread, type PushRow } from "./pushes.ts";
+import { dueForLook, hostOf, HostSilent, isAddress, isKept, holdsCommit, keepClone, LOOK_EVERY_MS, markRead, moveClone, recordMove, settle, takeNext, unread, whereNow, type PushRow } from "./pushes.ts";
 import { INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, SOURCE_KEY, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
 
 export const FIND = ["symbol", "references", "text", "facts"] as const;
@@ -80,6 +80,8 @@ export interface KnowledgeMap {
 
 export class Knowledge {
   private readonly env: NodeJS.ProcessEnv;
+  /** Repositories and hosts that were asked, and when they may be asked again: `loki knowledge index --watch` comes by every few seconds. */
+  private readonly askAgain = new Map<string, number>();
   constructor(readonly store: KnowledgeStore, readonly index: CodeIndex, private readonly deps: Deps = {}) {
     this.env = deps.env ?? process.env;
   }
@@ -153,11 +155,21 @@ export class Knowledge {
     return { ...result, source: this.store.source(source.id)! };
   }
 
-  /** Reads every pushed repository again that waits for it, of every organisation in this store, one after the other. What a push did not touch is not read. */
+  /** Reads every pushed repository again that waits for it, of every organisation in this store, one after the other. What a push did not touch is not read.
+   *  When none waits it asks the repositories nobody has looked at for a while whether they moved without a push being reported, and reads those too. */
   async readPushes(each: (r: { row: PushRow; source: SourceRow | null; note: string | null; index?: IndexReport }) => void = () => {}): Promise<number> {
     let done = 0;
     const touched = new Map<string, Knowledge>();
-    for (let row = takeNext(this.store.db, this.store.now()); row !== null; row = takeNext(this.store.db, this.store.now())) {
+    let due: { tenant: string; id: string }[] | null = null;
+    for (;;) {
+      const row = takeNext(this.store.db, this.store.now()); // first, so a reported push never waits for the questions below
+      if (row === null) {
+        due ??= dueForLook(this.store.db, this.store.now()).filter((d) => this.mayAsk(`${d.tenant}/${d.id}`));
+        const next = due.shift();
+        if (next === undefined) break;
+        this.look(this.store.of(next.tenant), next.id);
+        continue;
+      }
       const k = touched.get(row.tenant) ?? new Knowledge(this.store.of(row.tenant), this.index, this.deps);
       touched.set(row.tenant, k);
       const source = k.store.source(row.source_id);
@@ -180,6 +192,34 @@ export class Knowledge {
     }
     for (const k of touched.values()) driftReport(k.store, k.store.sources());
     return done;
+  }
+
+  private mayAsk = (key: string): boolean => (this.askAgain.get(key) ?? 0) <= this.store.now().getTime();
+  private asked(key: string): void {
+    this.askAgain.set(key, this.store.now().getTime() + LOOK_EVERY_MS);
+  }
+  /** Asks where one repository is now and writes down a move nobody reported. A push that waits, or failed, for this repository is left as it is, unless
+   *  the host now names another commit. */
+  private look(store: KnowledgeStore, id: string): void {
+    const source = store.source(id);
+    if (!source) return;
+    const host = isKept(source) ? hostOf(source, this.env) : ""; // a host that did not answer is asked once, not once for each of its repositories
+    if (!this.mayAsk(host)) return;
+    this.asked(`${store.tenant}/${id}`);
+    const pending = unread(store).get(id);
+    if (pending && !isKept(source)) return;
+    try {
+      const now = whereNow(source, this.env);
+      if (now === null) return;
+      if (now === (pending?.commit_sha ?? source.commit_sha)) {
+        if (!pending) store.noteLook(id, null);
+        return;
+      }
+      recordMove(store, source, now);
+    } catch (e) {
+      store.noteLook(id, (e as Error).message);
+      if (e instanceof HostSilent && host !== "") this.asked(host); // a slow checkout on this machine says nothing of the others
+    }
   }
 
   private syncCode(source: SourceRow, full: boolean): SyncResult {
@@ -346,7 +386,7 @@ export class Knowledge {
   private factRows(allowed: readonly Allowed[], words: readonly string[], limit: number, all: boolean): FactRow[] {
     const names = new Map(allowed.map((a) => [a.source.id, a.source.name]));
     const waiting = unread(this.store);
-    const rows = this.store.search(allowed.map((a) => ({ source: a.source.id, keys: a.keys })), words, all ? ["current", "stale", "retired"] : ["current", "stale"], limit);
+    const rows = this.store.search(allowed.map((a) => ({ source: a.source.id, keys: a.keys })), words, all ? ["current", "stale", "retired"] : ["current", "stale"], limit, [...waiting.keys()]);
     return rows.map((r) => agedBy(r, waiting.get(r.source_id))).map((r) => ({
       id: r.id, source: names.get(r.source_id)!, kind: r.kind, title: r.title, text: r.body, date: r.at, commit: r.commit_sha, url: r.url, state: r.state, ...(r.state === "current" ? {} : { why_stale: r.state_note ?? r.state }),
     }));
@@ -360,9 +400,10 @@ export class Knowledge {
     return this.recorded(words.length ? `facts: ${words.join(" ").slice(0, 200)}` : "facts", who, o.source, (allowed) => {
       const names = new Map(allowed.map((a) => [a.source.id, a.source.name]));
       const keys = allowed.map((a) => ({ source: a.source.id, keys: a.keys }));
-      const found = words.length ? this.store.search(keys, words, states, limit) : null;
-      const page = found ? { rows: found, total: found.length } : this.store.page(keys, states, limit, Math.max(Math.trunc(o.offset ?? 0), 0));
       const waiting = unread(this.store);
+      const aged = [...waiting.keys()];
+      const found = words.length ? this.store.search(keys, words, states, limit, aged) : null;
+      const page = found ? { rows: found, total: found.length } : this.store.page(keys, states, limit, Math.max(Math.trunc(o.offset ?? 0), 0), aged);
       const facts = page.rows.map((r) => agedBy(r, waiting.get(r.source_id))).map((r) => ({
         id: r.id, source: names.get(r.source_id)!, kind: r.kind, title: r.title, text: r.body, date: r.at, commit: r.commit_sha, url: r.url, path: r.path, state: r.state, ...(r.state === "current" ? {} : { why_stale: r.state_note ?? r.state }),
       }));
@@ -387,7 +428,7 @@ export class Knowledge {
       const waiting = unread(this.store);
       const sources = allowed.map(({ source, keys }) => {
         const push = waiting.get(source.id);
-        const items = this.store.items(source.id).filter((i) => keys.includes(i.access_key));
+        const items = this.store.items(source.id).filter((i) => keys.includes(i.access_key)).map((i) => agedBy(i, push));
         const count = (s: ItemRow["state"]): number => items.filter((i) => i.state === s).length;
         const report = source.kind === "code" ? this.index.report(source.id) : null;
         return {

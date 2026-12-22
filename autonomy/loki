@@ -16721,9 +16721,10 @@ cmd_cost() {
                 echo ""
                 echo "Usage: loki cost [options]"
                 echo ""
-                echo "Shows the newest run's spend (its receipt, else its cost events, in .loki/runs/),"
-                echo "per-run history (the receipts in .loki/runs/), model routing by spend, and"
-                echo "budget status. Budgets warn at 80% and hard-stop at 100%."
+                echo "Shows the newest run's spend (its receipt, else its cost events), per-run"
+                echo "history (the receipts of this repository's runs, those in a worktree of their"
+                echo "own included), model routing by spend, and budget status. Budgets warn at 80%"
+                echo "and hard-stop at 100%."
                 echo ""
                 echo "Options:"
                 echo "  --json               Machine-readable JSON output"
@@ -16797,7 +16798,12 @@ cmd_cost() {
         # cost-summary.py takes the WORKSPACE (it appends .loki itself), while
         # LOKI_DIR is the .loki path and is genuinely relocatable
         # (a caller may export a non-default). Derive the parent so
-        # --detail describes the same workspace the budget view does.
+        # --detail describes the same workspace the budget view does. The newest run's
+        # own folder when it worked in a worktree of its own: its iterations are there.
+        # Once that worktree is gone its iteration records are gone too, and this folder's are shown.
+        local own_dir="${LOKI_DIR:-.loki}"
+        _loki_follow_run
+        [ "$(basename "$LOKI_DIR")" = ".loki" ] || LOKI_DIR="$own_dir"
         local ws_args=("$(dirname "${LOKI_DIR:-.loki}")")
         [ "$show_json" = "true" ] && ws_args+=("--json")
         python3 "$cost_summary_py" "${ws_args[@]}"
@@ -16811,6 +16817,14 @@ cmd_cost() {
         exit 1
     fi
 
+    # Every run of the repository, wherever it worked, one folder per line on fd 3.
+    # Empty without bun: the view then reads this checkout's runs only, and says so.
+    local run_dirs=""
+    run_dirs="$(LOKI_DIR="$loki_dir" _loki_bun_delegate internal run-dirs 2>/dev/null)" || {
+        run_dirs=""
+        echo "loki cost: bun did not start, so runs that worked in a worktree of their own are not counted" >&2
+    }
+
     LOKI_DIR="$loki_dir" \
     LOKI_SKILL_DIR="$SKILL_DIR" \
     COST_JSON="$show_json" \
@@ -16818,7 +16832,7 @@ cmd_cost() {
     COST_MONTH="$month" \
     COST_CSV="$csv" \
     COST_BUDGET_LIMIT="${LOKI_BUDGET_LIMIT:-}" \
-    python3 << 'COST_SCRIPT'
+    python3 3<<< "$run_dirs" << 'COST_SCRIPT'
 import json
 import os
 import sys
@@ -16859,7 +16873,15 @@ def _fmt_usd(v):
         s += "0"
     return "$" + s
 
-# --- current run: the newest run in .loki/runs (by run id) ---------------
+# --- the runs: id -> folder. The list bash was given, else this checkout's own ---
+with os.fdopen(3, encoding="utf-8") as _fh:
+    run_dirs = [l for l in _fh.read().split("\n") if l]
+if not run_dirs:
+    _own = os.path.join(loki_dir, "runs")
+    run_dirs = [os.path.join(_own, n) for n in sorted(os.listdir(_own))] if os.path.isdir(_own) else []
+run_at = {os.path.basename(d): d for d in run_dirs}
+
+# --- current run: the newest run (by run id) -----------------------------
 # Its sealed receipt's cost.usd when there is one, else the sum of the usd its
 # cost events carry; tokens are summed from the same cost events. None, never
 # 0.0, when nothing recorded a figure.
@@ -16867,14 +16889,10 @@ current_run = None
 current_cost = None
 current_tokens = None
 current_model = ""
-_runs_dir = os.path.join(loki_dir, "runs")
-try:
-    _ids = sorted(d for d in os.listdir(_runs_dir) if os.path.isfile(os.path.join(_runs_dir, d, "events.jsonl")))
-except OSError:
-    _ids = []
+_ids = sorted(n for n, d in run_at.items() if os.path.isfile(os.path.join(d, "events.jsonl")))
 if _ids:
     current_run = _ids[-1]
-    _rd = os.path.join(_runs_dir, current_run)
+    _rd = run_at[current_run]
     _sum, _found = 0.0, False
     _tk = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0}
     try:
@@ -16913,37 +16931,35 @@ if _ids:
         current_tokens = dict(_tk, total_tokens=sum(_tk.values()),
                               cache_hit_ratio=round(_tk["cache_read_tokens"] / _read_in, 4) if _read_in > 0 else None)
 
-# --- per-run history from the sealed receipts in .loki/runs/<id>/receipt.json ---
+# --- per-run history from the sealed receipts (<run>/receipt.json) ---
 runs = []
 project_total = 0.0
-runs_dir = os.path.join(loki_dir, "runs")
-if os.path.isdir(runs_dir):
-    for name in sorted(os.listdir(runs_dir)):
-        rp = os.path.join(runs_dir, name, "receipt.json")
-        if not os.path.isfile(rp):
-            continue
+for name in sorted(run_at):
+    rp = os.path.join(run_at[name], "receipt.json")
+    if not os.path.isfile(rp):
+        continue
+    try:
+        d = json.load(open(rp))
+        sealed = datetime.fromtimestamp(os.path.getmtime(rp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        continue
+    if not isinstance(d, dict):
+        continue
+    run_cost = (d.get("cost") or {}).get("usd")
+    run_cost_num = None
+    if run_cost is not None:
         try:
-            d = json.load(open(rp))
-            sealed = datetime.fromtimestamp(os.path.getmtime(rp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        except Exception:
-            continue
-        if not isinstance(d, dict):
-            continue
-        run_cost = (d.get("cost") or {}).get("usd")
-        run_cost_num = None
-        if run_cost is not None:
-            try:
-                run_cost_num = float(run_cost)
-                project_total += run_cost_num
-            except (TypeError, ValueError):
-                run_cost_num = None
-        runs.append({
-            "run_id": d.get("run_id", name),
-            "generated_at": sealed,
-            "model": d.get("model"),
-            "cost_usd": run_cost_num,
-            "final_verdict": d.get("verdict"),
-        })
+            run_cost_num = float(run_cost)
+            project_total += run_cost_num
+        except (TypeError, ValueError):
+            run_cost_num = None
+    runs.append({
+        "run_id": d.get("run_id", name),
+        "generated_at": sealed,
+        "model": d.get("model"),
+        "cost_usd": run_cost_num,
+        "final_verdict": d.get("verdict"),
+    })
 if cost_month:
     runs = [r for r in runs if (r.get("generated_at") or "").startswith(cost_month)]
     project_total = sum(r["cost_usd"] for r in runs if r.get("cost_usd") is not None)
