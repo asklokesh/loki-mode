@@ -76,7 +76,8 @@ const out: string[] = [];
 // A leg that never finishes (a planted defect can leave a worker polling forever) fails by name: after 240 s the legs so far are printed with one
 // FAIL for the leg still running, and the driver exits 1.
 let current = "";
-setTimeout(() => { for (const l of out) console.log(l); console.log(`FAIL ${current}: did not finish within 240 s`); process.exit(1); }, 240_000).unref();
+const END_S = process.env.LOKI_TEST_PG ? 900 : 240; // on Postgres every store is a database made and migrated for its leg: 238 s for the whole file on a busy machine
+setTimeout(() => { for (const l of out) console.log(l); console.log(`FAIL ${current}: did not finish within ${END_S} s`); process.exit(1); }, END_S * 1000).unref();
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(() => { current = name; }).then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
