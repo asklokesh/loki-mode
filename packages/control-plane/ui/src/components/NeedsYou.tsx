@@ -2,10 +2,11 @@
 // nothing here is counted or worded by the browser. Each Need is a card: title, repository, the result in four lines (or the question, or the items to say
 // yes to) and the buttons the server said exist for this viewer (need.actions), run through doAction. An answer goes where chat sends one.
 import { useEffect, useState, type ReactNode } from "react";
-import { actOnGoal, doAction, HttpError, postDecision, type Need, type NeedAction, type NeedsAnswer } from "../api";
+import { actOnGoal, doAction, getQuestionState, HttpError, postDecision, type Need, type NeedAction, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
 import { useAct, useNeeds } from "../lib/data";
 import { ago, safeHttpsHref } from "../lib/model";
 import { labelClass, labelText } from "../lib/pages";
+import { questionOf, useRoute } from "../lib/router";
 import { FourLines } from "./FourLines";
 import { PausedPlaces } from "./PausedPlaces";
 import { firstSentence, QuestionCard } from "./QuestionCard";
@@ -70,7 +71,7 @@ function Drop({ n, onDone }: { n: Need; onDone: () => void }) {
 
 /** A button is drawn only for an action the server listed. One that needs words (ask) or a sentence first (confirm) opens its small form; one the viewer cannot do here
  *  shows the server's sentence in place of the button. */
-function ActionButtons({ actions, onDone }: { actions: readonly NeedAction[]; onDone: () => void }) {
+export function ActionButtons({ actions, onDone }: { actions: readonly NeedAction[]; onDone: () => void }) {
   const [open, setOpen] = useState<string | null>(null);
   const [asked, setAsked] = useState<Record<string, string>>({});
   const { busy, said: msg, act } = useAct(onDone);
@@ -163,14 +164,93 @@ function Card({ n, stamp, onDone }: { n: Need; stamp: NeedsAnswer | null; onDone
   );
 }
 
-export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** drawn above the page: the line of a start that was just made */ top?: ReactNode }
+// ---- Changes to look at: finished changes that have a stored reading, by how closely Loki thinks each should be read. Drawn from NeedsAnswer.changes as the server sent
+// them; the group never offers approve or merge, and Wrong call records what a person says about the reading without changing it. ----
+const TIER_WORD: Record<RiskView["tier"], string> = { high: "HIGH", medium: "MEDIUM", low: "LOW" };
+/** The chip's class by tier, through the one chip rule: the colour of FAILED, NOT PROVEN, or none. */
+const tierClass = (t: RiskView["tier"]): string => labelClass(t === "high" ? "FAILED" : t === "medium" ? "NOT PROVEN" : "");
+/** The record of a kind of change, in one sentence: how often people said Loki read it wrongly. */
+export const recordSay = (r: RiskView["record"]): string => (r.calls === 0 ? "Nobody has said whether Loki read changes of this kind rightly yet." : `People said Loki was wrong on ${r.wrong} of ${r.calls} change${s(r.calls)} of this kind.`);
+export const NOTHING_LEFT_OUT = "Nothing was left out.";
+const SAID_WORD: Record<NonNullable<RiskView["mine"]>, string> = { too_high: "You said Loki read this too high.", too_low: "You said Loki read this too low." };
+
+/** Wrong call: too high or too low and an optional why, sent to the server's own route. For a viewer who may not, the server's sentence stands in place of the button. */
+function WrongCall({ a, mine, onDone }: { a: NeedAction; mine: RiskView["mine"]; onDone: () => void }) {
+  const [open, setOpen] = useState(false), [said, setSaid] = useState<"too_high" | "too_low" | "">(""), [note, setNote] = useState("");
+  const { busy, said: msg, act } = useAct(onDone);
+  if (a.instead) return <p className="note">{a.instead}</p>;
+  return (
+    <div>
+      {mine ? <p className="note">{SAID_WORD[mine]}</p> : null}
+      <div className="btns"><button type="button" className="btn" aria-expanded={open} onClick={() => setOpen(!open)}>{a.label}</button></div>
+      {open ? (
+        <form className="blk" onSubmit={(e) => { e.preventDefault(); if (said) void act(() => doAction(a, { said, ...(note.trim() ? { note: note.trim() } : {}) })).then((ok) => { if (ok) setOpen(false); }); }}>
+          <label className="fld">Too high or too low
+            <select className="inp" value={said} required onChange={(e) => setSaid(e.target.value as "too_high" | "too_low" | "")}><option value="">Choose one</option><option value="too_high">Too high</option><option value="too_low">Too low</option></select>
+          </label>
+          <label className="fld">Why (optional)<input className="inp" type="text" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} autoComplete="off" /></label>
+          <div className="btns"><button type="submit" className="btn pri" disabled={busy || !said}>Send</button><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button></div>
+        </form>
+      ) : null}
+      <Said said={msg} />
+    </div>
+  );
+}
+
+/** One change: its tier, why, where to look first, what was not looked at, the record of its kind, and Wrong call. */
+export function Change({ n, onDone }: { n: Need; onDone: () => void }) {
+  const r = n.risk!;
+  const title = firstSentence(n.about ?? n.title, 160);
+  return (
+    <article className="card" aria-label={title}>
+      <div className="ihead"><span className="chips"><span className={tierClass(r.tier)}>{TIER_WORD[r.tier]}</span></span><span className="sub">{[n.repo?.replace(/^github\.com\//, ""), n.at ? ago(n.at) : null].filter(Boolean).join(" \u00b7 ")}</span></div>
+      <h3 style={{ marginTop: 12 }}><a className="lnk" href={n.link}>{title}</a></h3>
+      <p className="plain">{r.reading === "routine" ? "Loki read this as a routine change." : "Loki thinks this change is worth reading closely."}</p>
+      {r.reasons.length > 0 ? <ul className="plainlist">{r.reasons.map((x, i) => <li key={i}>{x}</li>)}</ul> : null}
+      {r.look.length > 0 ? (
+        <>
+          <h4>Look here first</h4>
+          <ul className="plainlist">{r.look.slice(0, 3).map((l, i) => { const at = `${l.path}${l.line ? `:${l.line}` : ""}`, h = safeHttpsHref(l.href); return <li key={i}>{h ? <a className="lnk mono" href={h} target="_blank" rel="noopener noreferrer">{at}</a> : <span className="mono">{at}</span>} {l.why}</li>; })}</ul>
+        </>
+      ) : null}
+      <h4>Not looked at</h4>
+      {r.not_checked.length > 0 ? <ul className="plainlist">{r.not_checked.map((x, i) => <li key={i}>{x}</li>)}</ul> : <p className="plain">{NOTHING_LEFT_OUT}</p>}
+      <details><summary>Details</summary><p className="plain">{recordSay(r.record)}</p></details>
+      <WrongCall a={r.wrong_call} mine={r.mine} onDone={onDone} />
+    </article>
+  );
+}
+
+/** The group above the other cards. Routine ones are folded under one line. Pure in its props. */
+export function Changes({ changes, onDone }: { changes: readonly Need[]; onDone: () => void }) {
+  const [routineOpen, setRoutineOpen] = useState(false);
+  const shown = changes.filter((n) => n.risk), look = shown.filter((n) => n.risk!.reading !== "routine"), routine = shown.filter((n) => n.risk!.reading === "routine");
+  if (shown.length === 0) return null;
+  return (
+    <section aria-labelledby="changes-h">
+      <h2 id="changes-h">Changes to look at</h2>
+      <p className="plain">Finished changes, the ones to read closely first. Nothing here approves or merges anything.</p>
+      {look.map((n) => <Change key={`change ${n.id}`} n={n} onDone={onDone} />)}
+      {routine.length > 0 ? (
+        <>
+          <p className="note"><button type="button" className="attempts" style={{ margin: 0 }} aria-expanded={routineOpen} onClick={() => setRoutineOpen(!routineOpen)}>{routine.length} routine change{s(routine.length)}</button></p>
+          {routineOpen ? routine.map((n) => <Change key={`routine ${n.id}`} n={n} onDone={onDone} />) : null}
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** what an old address to a question says now: answered or gone */ told?: QuestionState | null; /** drawn above the page: the line of a start that was just made */ top?: ReactNode }
 /** The page, pure in its props. The count is a.total, the server's. */
-export function NeedsView({ a, error, loading, onRetry, onDone, onMore, top = null }: NeedsViewProps) {
+export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = null, top = null }: NeedsViewProps) {
   const [oddOpen, setOddOpen] = useState(false);
   const odd = a?.odd ?? [];
   let body: React.ReactNode;
   if (!a) body = error ? <div className="err" role="alert">{error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading what waits on you" />;
   else if (!a.can.answer) body = <EmptyState say={`${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.`} next={<a className="btn" href="#work">See the work</a>} />;
+  else if (a.items.length === 0 && (a.changes ?? []).length > 0) body = null;
+  else if (a.items.length === 0 && told && told.state !== "waiting") body = <EmptyState say={told.say} next={<a className="btn" href="#work">See the work</a>} />;
   else if (a.items.length === 0) body = <EmptyState say="Nothing is waiting on you." next={a.can.start === false ? <a className="btn" href="#work">See the work</a> : <a className="btn pri" href="#settings/start">Start something</a>} />;
   else body = a.items.map((n) => <Card key={`${n.id} ${n.goal?.repo ?? ""}`} n={n} stamp={a} onDone={onDone} />);
   return (
@@ -183,6 +263,8 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, top = nu
           {oddOpen ? odd.map((n) => <Card key={`odd ${n.id}`} n={n} stamp={a} onDone={onDone} />) : null}
         </>
       ) : null}
+      {told && told.state !== "waiting" && a && (a.items.length > 0 || (a.changes ?? []).length > 0) ? <p className="note info" role="status">{told.say}</p> : null}
+      {a?.can.answer ? <Changes changes={a.changes ?? []} onDone={onDone} /> : null}
       {a && error ? <div className="err" role="alert">Could not refresh: {error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : null}
       {body}
       {a?.next_cursor && onMore ? <button type="button" className="more" disabled={loading} onClick={onMore}>{loading ? "Loading" : "Show more"}</button> : null}
@@ -193,5 +275,13 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, top = nu
 /** Loads the queue, and again whenever a run changes or a button was pressed anywhere (tick). A card whose action worked shows only Done until that read replaces it, and the read starts at once. */
 export function NeedsYou({ tick, top = null }: { tick: string; top?: ReactNode }) {
   const { a, error, loading, retry, more } = useNeeds(tick);
-  return <NeedsView a={a} error={error} loading={loading} onRetry={retry} onDone={retry} onMore={more} top={top} />;
+  const q = questionOf(useRoute()), key = q ? `${q.source}/${q.run}` : "", [told, setTold] = useState<QuestionState | null>(null);
+  useEffect(() => {
+    setTold(null);
+    if (!q) return;
+    let live = true;
+    getQuestionState(q.source, q.run).then((x) => { if (live) setTold(x); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <NeedsView a={a} error={error} loading={loading} onRetry={retry} onDone={retry} onMore={more} told={told} top={top} />;
 }

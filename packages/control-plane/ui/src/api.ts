@@ -632,7 +632,7 @@ export interface ResultLines {
 export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
+  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "open_app" | "off" | "on" | "run_once"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
@@ -650,8 +650,17 @@ export interface Need {
   id: string; kind: NeedKind; title: string; about?: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
   question: QuestionCard | null; items: { id: string; plain: string; file: string | null }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
   lines?: ResultLines | null; actions?: NeedAction[]; odd?: Odd | null; steps: string[]; app: AppRef | null;
+  /** the stored reading of a finished run (routes/needs.ts riskOf); null when the run has none: no reading is never "routine" */ risk?: RiskView | null;
 }
-export interface NeedsAnswer { items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean; /** may start work from this page; absent on an older server */ start?: boolean }; others: number; odd?: Need[] }
+/** How closely a change should be read (server risk_reading.ts). Copied from the engine's reading; the page never decides a tier. */
+export interface RiskView {
+  tier: "high" | "medium" | "low"; reading: "look" | "routine"; reasons: string[]; look: { path: string; line: number | null; why: string; href: string | null }[]; not_checked: string[]; kind: string;
+  record: { kind: string; calls: number; wrong: number }; mine: "too_high" | "too_low" | null; wrong_call: NeedAction;
+}
+export interface NeedsAnswer { /** the finished changes that have a reading, in the server's order; sent whole on the first page only */ changes?: Need[]; items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean; /** may start work from this page; absent on an older server */ start?: boolean }; others: number; odd?: Need[] }
+/** Where a question's address leads (GET /v1/notices/question): waiting, or the sentence that says who answered or that nothing waits. */
+export interface QuestionState { state: "waiting" | "answered" | "gone"; by: string | null; at: string | null; say: string }
+export const getQuestionState = (source: string, run: string): Promise<QuestionState> => get<QuestionState>(`/v1/notices/question${filterQs({}, { source, run })}`);
 export const getNeeds = (cursor: string | null = null): Promise<NeedsAnswer> => get<NeedsAnswer>(`/v1/needs${filterQs({}, { cursor })}`);
 /** One action on a long goal (server routes/programs.ts). repo names its folder, because the same goal may be open in two. */
 export const actOnGoal = (id: string, verb: "steer" | "answer" | "stop", repo: string, body: object): Promise<{ applies?: string; effect?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/${verb}`, { ...body, repo });
@@ -703,7 +712,13 @@ export interface ShipProgram {
   /** its process is still there; a move that started, did not end and does not run was cut off */ running?: boolean;
   /** on the newest move of a place: what each step's place holds today of the build it put there; gone: another build, or it was taken back by itself */ now?: Record<string, "live" | "held" | "unknown" | "empty" | "gone">;
 }
-export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[] }
+/** One target's door (server routes/ship.ts): the best address, and the moves the record says may be asked. */
+export interface AppDoor { target: string; open: { environment: string; url: string } | null; actions: NeedAction[] }
+export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[]; /** absent on a Hub from before 13.13 */ door?: AppDoor[] }
+/** The plan of a move and how its provider was tried (GET /v1/ship/plan). */
+export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; tried: { adapter: string; mark: PartMark; words: string; against: string | null; checked_at: string | null } }
+export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
+export const getShipPlan = (repo: string, target: string, environment: string): Promise<ShipPlanAnswer> => get<ShipPlanAnswer>(`/v1/ship/plan${filterQs({}, { repo, target, environment })}`);
 export const getShipHistory = (): Promise<{ repos: ShipRepo[]; /** this viewer may accept, roll back and move a change here; the server decides it, as caps.act */ can_decide?: boolean }> => get("/v1/ship/history");
 /** One step of a program move, as `loki deploy program --json` prints it. repo_dir is a path on the machine and is never drawn. */
 export interface ProgramStepMove { step: string; repo_dir: string; commit: string; ship_id: string | null; end: "accepted" | "held" | "failed" | "rolled back" | "refused" | "not reached" | string; say: string[] }
@@ -809,3 +824,21 @@ export const testConnection = (r: { kind: string; name: string }): Promise<{ id:
 export const removeConnection = (r: { kind: string; name: string }): Promise<{ id: string; off: true; note: string }> => sendJson("DELETE", partPath(r), {});
 export const restoreConnection = (r: { kind: string; name: string }): Promise<{ id: string; off: false; note: string }> => sendJson("POST", `${partPath(r)}/restore`, {});
 export const testNotices = (channel?: string): Promise<NoticeTest> => sendJson("POST", "/v1/notices/test", channel ? { channel } : {});
+
+
+// ---- Lines: work that starts by itself (server routes/lines.ts, 13.13 contract). ----
+export interface LineRun { firing: string; due_at: string; fired_at: string | null; cause: "schedule" | "webhook" | "once"; late: boolean; state: "fired" | "refused" | "skipped_off"; note: string | null; by: string | null; run: { source_id: string; run_id: string } | null; label: string | null; usd: number | null }
+export interface LineView {
+  id: string; name: string; repo: string; file: string; when: string; what: string; where: string; leave: string; owner: string; stand_in: string; off: boolean; off_by: string | null; off_at: string | null; next_due: string | null;
+  lamp: "green" | "red" | "off" | "new"; lamp_why: string; runs: LineRun[]; runs_total: number; usd_total: number | null; pace_usd_week: number | null; pace_say: string; moved_from: string | null; trace_id: string | null; actions: NeedAction[];
+}
+export interface LinesAnswer { lines: LineView[]; bad: { repo: string; file: string; why: string }[]; read_at: string; keeper: { alive: boolean; last_tick_at: string | null } }
+export const getLines = (): Promise<LinesAnswer> => get<LinesAnswer>("/v1/lines");
+
+// ---- Where a person is told (server routes/connections.ts, notices.ts). ----
+export interface NoticeChoice {
+  person: string; channels: string[]; available: { channel: string; set: boolean; off: boolean; where: string; stand_in: boolean }[];
+  record: { question_key: string; channel: string; outcome: "delivered" | "failed" | "unknown"; note: string | null; stand_in: boolean; at: string; run: { source_id: string; run_id: string } | null }[];
+}
+export const getNoticeChoice = (): Promise<NoticeChoice> => get<NoticeChoice>("/v1/notices/choice");
+export const putNoticeChoice = (channels: string[]): Promise<NoticeChoice> => sendJson("PUT", "/v1/notices/choice", { channels });

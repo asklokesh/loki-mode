@@ -1611,6 +1611,68 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     ok(!shell({}).includes("with a failing test") && shell({ redChecks: 2 }).includes('2<span class="sr"> with a failing test</span>'), "shown only when known");
   });
 
+  // ---- Release 13.13.0: four things drawn on the pages that exist (changes to look at, the app door with its plan, lines, tell me here), each from fixed data. Plants (written, not run):
+  // Change draws an approve button (D15); triedLine words "not run" as a pass (D16); usd null drawn as $0.00 (D17); the person's order is sorted by name (D18). ----
+  {
+    const ne = await import(join(ui, "components/NeedsYou.tsx")), ad = await import(join(ui, "components/AppDoor.tsx")), ln = await import(join(ui, "components/Lines.tsx")), cx = await import(join(ui, "components/Connect.tsx"));
+    const noop = () => {};
+    const plain = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+    const act = (id: string, o: Record<string, unknown> = {}) => ({ id, label: id, primary: false, method: "POST", path: `/v1/x/${id}`, body: null, ask: [], confirm: null, instead: null, ...o });
+    const risk = (o: Record<string, unknown> = {}) => ({ tier: "high", reading: "look", reasons: ["It changes how sign-in works."], look: [{ path: "src/auth.ts", line: 12, why: "The check on the token moved.", href: "https://github.com/acme/api/pull/7/files" }, { path: "src/db.ts", line: null, why: "A query was added.", href: null }], not_checked: ["The migration was not run."], kind: "api", record: { kind: "api", calls: 9, wrong: 2 }, mine: null, wrong_call: act("wrong_call", { label: "Wrong call", path: "/v1/needs/wrong-call" }), ...o });
+    const need = (id: string, r: unknown) => ({ id, kind: "approval", title: `Change ${id}`, repo: "acme/api", why: "w", at: "2026-12-20T10:00:00Z", link: `#run/s/${id}`, run: { source_id: "s", run_id: id }, question: null, items: [], pr_url: null, goal: null, steps: [], app: null, risk: r });
+    const answer = (changes: unknown[]) => ({ changes, items: [], total: changes.length, next_cursor: null, can: { answer: true }, others: 0 });
+    await leg("frame D15: Changes to look at is one group above the cards; a change says its tier, why, where to look first, what was not looked at, the record of its kind and Wrong call; routine ones fold under one line; nothing offers approve or merge", () => {
+      const h = draw(ne.NeedsView, { a: answer([need("a", risk()), need("b", risk({ tier: "low", reading: "routine", not_checked: [], wrong_call: act("wrong_call", { instead: "A person says whether Loki read this change wrongly." }) }))]), error: null, loading: false, onRetry: noop, onDone: noop }), t = plain(h);
+      ok(t.includes("Changes to look at") && t.includes("Look here first") && t.includes("Not looked at") && t.includes("The migration was not run."), `group or its parts missing: ${t.slice(0, 300)}`);
+      ok(t.includes("People said Loki was wrong on 2 of 9 changes of this kind."), "the record of the kind");
+      ok(/<a [^>]*href="https:\/\/github.com\/acme\/api\/pull\/7\/files"/.test(h) && t.includes("src/db.ts A query was added."), "a place links only when the server gave an address");
+      ok(t.includes("1 routine change") && !t.includes("Nothing was left out.") /* folded */, "the routine one is folded under one line");
+      ok(t.includes("Wrong call") && !/Approve|Merge/i.test(t.replace(/Nothing here approves or merges anything\./, "")), "Wrong call is there and nothing approves or merges");
+      const only = plain(draw(ne.NeedsView, { a: answer([need("b", risk({ reading: "routine", not_checked: [], wrong_call: act("wrong_call", { instead: "A person says whether Loki read this change wrongly." }) }))]), error: null, loading: false, onRetry: noop, onDone: noop }));
+      ok(only.includes("1 routine change") && !only.includes("Wrong call"), "an agent sees the sentence and no button");
+      const none = plain(draw(ne.Change, { n: need("c", risk({ not_checked: [] })), onDone: noop })); ok(none.includes("Nothing was left out."), "an empty not_checked reads Nothing was left out.");
+      ok(draw(ne.Changes, { changes: [need("n", null)], onDone: noop }) === "", "a need with no stored reading is not drawn as a change");
+    });
+    await leg("frame D15b: an old question address says what became of it above the list, and opens as it always did", () => {
+      eq([router.questionOf(router.parse("#needs/answer?run=src-api%2Fe10-1")), router.questionOf(router.parse("#needs/answer")), router.parse("#needs/answer").hub], [{ source: "src-api", run: "e10-1" }, null, "needs"], "address");
+      const t = plain(draw(ne.NeedsView, { a: answer([]), error: null, loading: false, onRetry: noop, onDone: noop, told: { state: "answered", by: "ana", at: "2026-12-20", say: "This question was answered by ana on 2026-12-20." } }));
+      ok(t.includes("This question was answered by ana on 2026-12-20.") && !t.includes("Nothing is waiting on you."), t);
+    });
+    await leg("frame D16: the door shows Open your app and a put button only when the server listed it; the plan says one line per change and how it was tried; not run is never a pass", () => {
+      const door = { target: "web", open: { environment: "staging", url: "https://stg.example.com" }, actions: [act("put_staging", { label: "Put on staging" }), act("put_live", { label: "Put live", ask: [{ name: "confirm", label: "Type production to confirm", required: true }] }), act("take_back", { label: "Take it back" })] };
+      const t = plain(draw(ad.AppDoor, { repo: "github.com/acme/api", door }));
+      ok(t.includes("Open your app") && t.includes("Put on staging") && t.includes("Put live") && t.includes("Take it back"), t);
+      const no = plain(draw(ad.AppDoor, { repo: "r", door: { target: "web", open: null, actions: [act("put_live", { instead: "The person who runs this Hub decides this." })] } }));
+      ok(!no.includes("Open your app") && !no.includes("Put live") && no.includes("The person who runs this Hub decides this."), no);
+      const p = (tried: unknown) => plain(draw(ad.PlanText, { plans: [{ target: "web", environment: "staging", provider: "x", commit: "abc", keys_from: "env", ok: true, changes: ["Replace build abc with def", "Run the migration"], note: "Takes about a minute.", tried }] }));
+      const standIn = p({ adapter: "deploy/x", mark: "stand-in", words: "passed on a stand-in", against: "local-sim", checked_at: "2026-12-20T09:00:00Z" });
+      ok(standIn.includes("Replace build abc with def") && standIn.includes("Run the migration") && standIn.includes("Tried against: passed on a stand-in (local-sim), 2026-12-20"), standIn);
+      const notRun = p({ adapter: "deploy/x", mark: "not run", words: "passed", against: null, checked_at: null }); ok(notRun.includes("Tried against: not run") && !notRun.includes("passed"), notRun);
+    });
+    await leg("frame D17: lines show when, what, where, leave, owner and stand-in in sentences, the lamp with its reason, a cost that was not measured as that, bad files and a stopped keeper above the rows, and the empty state names the file", () => {
+      const line = (o: Record<string, unknown> = {}) => ({ id: "1a2b3c4d5e6f7a8b", name: "nightly", repo: "acme/api", file: "loki/lines/nightly.json", when: "Every day at 02:00", what: "Fix the flaky test", where: "acme/api", leave: "nothing beyond a draft", owner: "ana", stand_in: "bo", off: false, off_by: null, off_at: null, next_due: "2026-12-23T02:00:00Z", lamp: "red", lamp_why: "It was due at 02:00 and did not start.", runs: [{ firing: "f1", due_at: "2026-12-21T02:00:00Z", fired_at: "2026-12-21T02:00:05Z", cause: "schedule", late: false, state: "fired", note: null, by: null, run: { source_id: "s", run_id: "r1" }, label: "VERIFIED", usd: null }], runs_total: 1, usd_total: null, pace_usd_week: null, pace_say: "not measured yet", moved_from: "schedules.json:old", trace_id: null, actions: [act("run_once", { label: "Run once now" })], ...o });
+      const a = { lines: [line(), line({ id: "2", name: "weekly", lamp: "off", off: true, lamp_why: "It is off.", owner: "", moved_from: null, runs: [], runs_total: 0, actions: [act("on", { label: "On" })] })], bad: [{ repo: "acme/api", file: "loki/lines/bad.json", why: "when is missing" }], read_at: "x", keeper: { alive: false, last_tick_at: null } };
+      const t = plain(draw(ln.LinesView, { a, error: null, onRetry: noop, onDone: noop }));
+      ok(t.includes("It was due at 02:00 and did not start.") && t.includes("RED") && t.includes("OFF") && t.includes("Run once now") && t.includes("not measured") && !t.includes("$0.00"), t);
+      ok(t.includes("Every day at 02:00") && t.includes("Fix the flaky test") && t.includes("nothing beyond a draft") && t.includes("moved here from schedules.json:old"), "sentences or the move are missing");
+      ok(t.includes("Nobody owns this line yet. Name an owner and a stand-in in its file.") && t.includes("bad.json") && t.includes("keeper that starts lines is not running"), "owner, bad file or keeper not said");
+      ok(t.indexOf("keeper that starts lines") < t.indexOf("nightly"), "bad files and the keeper are said above the rows");
+      ok(plain(draw(ln.LinesView, { a: { ...a, lines: [], bad: [], keeper: { alive: true, last_tick_at: "x" } }, error: null, onRetry: noop, onDone: noop })).includes("loki/lines/name.json"), "the empty state names the file");
+      ok(plain(draw(ln.LinesView, { a: null, error: null, onRetry: noop, onDone: noop })).includes("Reading the lines"), "loading");
+      ok(plain(draw(ln.LinesView, { a: null, error: { status: 403, message: "x" }, onRetry: noop, onDone: noop })).includes(ln.LINES_NOT_ALLOWED), "not allowed");
+    });
+    await leg("frame D18: Tell me here lists the set channels in the person's order with Up and Down, Save and Test, and the record under Details names a stand-in", () => {
+      const c = { person: "ana", channels: ["slack", "email"], available: [{ channel: "email", set: true, off: false, where: "ana@example.com", stand_in: false }, { channel: "slack", set: true, off: false, where: "a channel", stand_in: true }, { channel: "teams", set: false, off: false, where: "", stand_in: false }], record: [{ question_key: "q", channel: "slack", outcome: "delivered", note: "Slack took it.", stand_in: true, at: "2026-12-20T10:00:00Z", run: null }] };
+      const on = { up: noop, down: noop, use: noop, leave: noop, save: noop, test: noop, retry: noop };
+      const h = draw(cx.TellHereView, { c, order: c.channels, error: null, busy: false, said: null, notice: null, on }), t = plain(h);
+      ok(t.includes("Tell me here") && t.indexOf("slack") < t.indexOf("email") && t.includes("Up") && t.includes("Down") && t.includes("Save") && t.includes("Test"), t);
+      ok(!t.includes("teams is set"), "a channel that is not set is not offered");
+      ok(t.includes("This was a stand-in, not the real service."), "a stand-in row is named as one");
+      ok(plain(draw(cx.TellHereView, { c: { ...c, channels: [] }, order: [], error: null, busy: false, said: null, notice: null, on })).includes(cx.TELL_NOWHERE), "an empty order says nowhere");
+      ok(plain(draw(cx.TellHereView, { c: { ...c, available: [] }, order: [], error: null, busy: false, said: null, notice: null, on })).includes(cx.NO_SET_CHANNEL), "no channel set");
+    });
+  }
+
   // ---- Release 12.0.0: goals in the frame (H1 to H7). Plants run 2026-12-19, each turned its leg red and was restored: programs.ts goalBucket lists a finished goal under Needs you (H1);
   // goalIdOf links every change (H2); readGoals drops its one-minute wait (H7). ----
   const gid = "1a2b3c4d5e6f7a8b", goal = (o: Record<string, unknown> = {}) => ({ program_id: gid, goal: "Add an invoice export. It should write a CSV and a PDF.", state: "waiting", waiting_for: { reason: "an answer", resets_at: null },

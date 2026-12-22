@@ -32,6 +32,11 @@ export function withQuery(path: string, q: Readonly<Record<string, string | null
   const sp = new URLSearchParams(); for (const [k, v] of Object.entries(q)) if (v) sp.set(k, v);
   const s = sp.toString(); return s ? `${path.split("?")[0]}?${s}` : path.split("?")[0]!;
 }
+/** #needs/answer?run=source/run: the question an old notice link names, or null. The page asks the server what became of it. */
+export function questionOf(r: Route): { source: string; run: string } | null {
+  const v = r.hub === "needs" ? r.query?.["run"] : undefined, at = v ? v.indexOf("/") : -1;
+  return v && at > 0 && at < v.length - 1 ? { source: v.slice(0, at), run: v.slice(at + 1) } : null;
+}
 export function parse(hash: string): Route {
   const at = hash.indexOf("?"), r = parsePath(at < 0 ? hash : hash.slice(0, at)), q = at < 0 ? {} : parseQuery(hash.slice(at + 1));
   // the old Deploys scorecard tab is now Montrics, opened at the figure about what stayed
