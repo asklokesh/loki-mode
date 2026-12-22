@@ -1,4 +1,4 @@
-// Spend and results (#spend): what was spent, how much of the finished work is verified and the cost per verified piece of work (the results of GET /v1/work, the one
+// Spend (the Spend tab of Results.tsx, which draws the page and its heading): what was spent, how much of the finished work is verified and the cost per verified piece of work (the results of GET /v1/work, the one
 // count every page uses), one row per piece of work, and the per-week table of the recorded runs. Work with no full price is counted apart, never as $0. Merge
 // columns come from the pull request state GitHub reported (GET /v1/pr-state, on the machine that runs Loki): a run with no pull request is "No PR" and is not in the
 // rate; a pull request whose state could not be read is unknown, never "not merged".
@@ -25,9 +25,7 @@ export function SpendView({ work: w, err, runs, prs, onMore, bar = null }: { wor
   const merge = mergeWeekly(runs, prs);
   const res = w?.results, left = w ? w.total - w.work.length : 0;
   return (
-    <section className="page">
-      <div className="dwrap">
-        <p className="lede">What the money bought. Every figure here comes from the runs this Hub holds.</p>
+    <>
         {bar}
         <div className="grid3">
           <div className="card fact"><div className="k">Spent</div><div className="v">{spentText(res)}</div><div className="s">{spentCaption(res)}</div></div>
@@ -75,8 +73,7 @@ export function SpendView({ work: w, err, runs, prs, onMore, bar = null }: { wor
             <p className="note">Merge columns count finished runs by the state GitHub reports for their pull request. The rate is merged over merged, open and closed unmerged; a run with no pull request link is under No PR and not in it, and a pull request whose state could not be read is left out, never counted as not merged.</p>
           </details>
         </div>
-      </div>
-    </section>
+    </>
   );
 }
 

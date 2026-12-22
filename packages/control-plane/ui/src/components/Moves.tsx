@@ -1,6 +1,6 @@
 // An old system moved slice by slice (#1024): for each slice, the tests recorded from the old code, whether the new code is proven equal, and which side each
 // target runs. New file: no page showed a transformation (loki-ts/src/transform/). Drawn from GET /v1/transforms. Nothing here cuts over: that is a
-// person's yes for one target, from their own terminal, and a slice goes back the same way.
+// person's yes for one target, and a slice goes back the same way. Deploys draws it (quiet) only when a move exists.
 import { useCallback, useEffect, useState } from "react";
 import { getMoves, HttpError, type MoveOf, type MoveSlice } from "../api";
 import { day, safeHttpsHref } from "../lib/model";
@@ -51,9 +51,11 @@ function Move({ m }: { m: MoveOf }) {
   );
 }
 
-export interface MovesViewProps { moves: readonly MoveOf[] | null; unread: readonly { repo: string; id: string }[]; err: { status: number; message: string } | null; onRetry: () => void }
+/** quiet: drawn inside Deploys, so with no move, while reading, and on a failed read nothing about moves appears at all. */
+export interface MovesViewProps { moves: readonly MoveOf[] | null; unread: readonly { repo: string; id: string }[]; err: { status: number; message: string } | null; onRetry: () => void; quiet?: boolean }
 /** The page, pure in its props. A plan nobody went on with is folded away, so a dry run never hides a move under way. */
-export function MovesView({ moves, unread, err, onRetry }: MovesViewProps) {
+export function MovesView({ moves, unread, err, onRetry, quiet = false }: MovesViewProps) {
+  if (quiet && (err || !moves || (moves.length === 0 && unread.length === 0))) return null;
   const begun = (moves ?? []).filter((m) => m.slices.some((x) => x.step !== "planned"));
   const plans = (moves ?? []).filter((m) => !begun.includes(m));
   let body: React.ReactNode;
@@ -66,10 +68,12 @@ export function MovesView({ moves, unread, err, onRetry }: MovesViewProps) {
     {begun.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />)}
     {plans.length === 0 ? null : begun.length === 0 ? plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />) : <details><summary>{plans.length} plan{s(plans.length)} nobody went on with</summary>{plans.map((m) => <Move key={`${m.repo} ${m.id}`} m={m} />)}</details>}
   </>;
-  return <section className="page"><div className="dwrap"><p className="lede">An old system moved in slices: each is proven to do what the old code did before anything runs it.</p>{body}</div></section>;
+  const lede = <p className="lede">An old system moved in slices: each is proven to do what the old code did before anything runs it.</p>;
+  if (quiet) return <section aria-label="Moves"><h2>Moves</h2>{lede}{body}</section>;
+  return <section className="page"><div className="dwrap">{lede}{body}</div></section>;
 }
 
-export function Moves() {
+export function Moves({ quiet = false }: { quiet?: boolean } = {}) {
   const [got, setGot] = useState<{ moves: MoveOf[]; unread: { repo: string; id: string }[] } | null>(null);
   const [err, setErr] = useState<MovesViewProps["err"]>(null);
   const [again, setAgain] = useState(0);
@@ -80,5 +84,5 @@ export function Moves() {
     return () => { live = false; };
   }, [again]);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
-  return <MovesView moves={got?.moves ?? null} unread={got?.unread ?? []} err={err} onRetry={retry} />;
+  return <MovesView moves={got?.moves ?? null} unread={got?.unread ?? []} err={err} onRetry={retry} quiet={quiet} />;
 }
