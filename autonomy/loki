@@ -1402,6 +1402,8 @@ cmd_stop() {
         esac
     done
 
+    if [ -z "$target_session" ] && [ "$stop_all" != true ]; then _loki_follow_live_run; fi
+
     # --graceful: the stage-boundary request the cancel writer makes for a Loki 10 run (cmd_cancel), else the
     # legacy PAUSE file (cmd_pause). Nothing is killed.
     if [ "$graceful" = true ]; then
@@ -1776,6 +1778,7 @@ cmd_cancel() {
             return 0
             ;;
     esac
+    _loki_follow_live_run
     if _loki_e10_active_run; then
         ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate cancel ) || {
             echo "loki cancel needs the Bun engine, which is unavailable: ${_LOKI_DELEGATE_WHY:-bun route unavailable}" >&2
@@ -1806,6 +1809,7 @@ cmd_pause() {
             return 0
             ;;
     esac
+    _loki_follow_live_run
     if [ ! -d "$LOKI_DIR" ]; then
         echo -e "${YELLOW}No .loki directory found.${NC}"
         echo "No active session to pause."
@@ -1935,6 +1939,8 @@ cmd_resume() {
             return 0
             ;;
     esac
+    local _rz_here="$LOKI_DIR"
+    _loki_follow_run
     if [ ! -d "$LOKI_DIR" ]; then
         echo -e "${YELLOW}No .loki directory found.${NC}"
         echo "No session to resume. Start a session with: loki start"
@@ -1952,7 +1958,7 @@ cmd_resume() {
     # (exit 0 resumed, 4 phase reported, 5 publish failed, anything else: nothing for it, fall through).
     if ls "$LOKI_DIR"/runs/e10-*/events.jsonl >/dev/null 2>&1; then
         local _e10_rc=0
-        ( _loki_bun_delegate engine10 resume "$@" ) || _e10_rc=$?
+        ( LOKI_DIR="$_rz_here"; _loki_bun_delegate engine10 resume "$@" ) || _e10_rc=$? # the engine goes to the run's own worktree by itself (cli.ts followRun)
         if _loki_e10_resume_map "$_e10_rc"; then return "$_LOKI_E10_RC"; fi
     fi
 
@@ -6013,6 +6019,13 @@ _loki_follow_run() {
     at="$(_loki_bun_delegate internal run-home 2>/dev/null)" || return 0
     [ -d "$at" ] || return 0
     LOKI_DIR="$at"
+}
+# The same for a command about a live run (stop, pause, cancel): only when no run is live in this folder and the newest one is live where it works.
+_loki_follow_live_run() {
+    local was="$LOKI_DIR"
+    _loki_e10_active_run && return 0
+    _loki_follow_run
+    [ "$LOKI_DIR" = "$was" ] || _loki_e10_active_run || LOKI_DIR="$was"
 }
 
 _loki_bun_delegate() {
