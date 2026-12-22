@@ -15,6 +15,7 @@ const rec = await src("record");
 const rep = await src("replay");
 const run = await src("run");
 const cut = await src("cutover");
+const cli = await src("cli");
 const tree = await src("tree");
 const pro = await src("propose");
 const prv = await src("prove");
@@ -444,6 +445,24 @@ let sent: { head: string; records: string; clean: string } | null = null;
 const late = turn(good, "jobs_pad", "production", "old", { deploy: (args: string[], cwd: string, records: string) => { sent = { head: git(cwd, "rev-parse", "HEAD"), records, clean: git(cwd, "status", "--porcelain") }; return deployer(good.dir, good.id)(args); } });
 res("TF8 a rollback works while the branch is somewhere else, and deploys the commit the target runs, never a newer one", late.ok && sent!.head === ran && sent!.clean === "" && sent!.records === join(rec.treeDir(good.dir, good.id), ".loki") && sideOn(good, "jobs_pad", "production") === "old", [late, sent, ran]);
 res("TF8 a branch that moved since the proof is not deployed", /not where Loki left it/.test(turn(good, "jobs_stamp", "live", "new").reasons[0]));
+
+{ // an agent session is not a person, whatever --yes says
+  const here = process.cwd();
+  process.chdir(good.dir);
+  process.env["LOKI_E10_STAGE"] = "implement";
+  const byAgent = await quiet(() => cli.main(["cutover", "billing_tax", "--target", "production", "--yes", "production", "--id", good.id]));
+  delete process.env["LOKI_E10_STAGE"];
+  process.chdir(here);
+  res("TF8 an agent session cannot cut a slice over", byAgent.r === 1 && byAgent.out.includes("only a person can do this"), byAgent.out);
+}
+{ // the new side was written by a session: neither side sees the person's sign-ins
+  const box = join(WORK, "env-box");
+  put(box, { "env.sh": '#!/bin/sh\necho "${VERCEL_TOKEN:-none} ${DATABASE_URL:-none} ${AWS_SECRET_ACCESS_KEY:-none}"\n' });
+  Object.assign(process.env, { VERCEL_TOKEN: "t-not-real", DATABASE_URL: `postgres://app:${PASSWORD}@db.example.invalid/app`, AWS_SECRET_ACCESS_KEY: "k-not-real" });
+  const seen = rep.replay({ tree: box, slice: { id: "env", kind: "command", files: ["env.sh"], switched: ["env.sh"], entries: [], runner: "sh", lines: 1, uses: [] }, cases: [{ case: "1", args: [] }], sides: { env: "new" }, python: "python3" });
+  for (const k of ["VERCEL_TOKEN", "DATABASE_URL", "AWS_SECRET_ACCESS_KEY"]) delete process.env[k];
+  res("TF3 no deploy, database or cloud credential reaches the code that is run", seen.results[0].got?.stdout?.v === "none none none\n", seen.results[0]);
+}
 
 // ---- TF9 a person's own code ----
 const mine = makeRepo();

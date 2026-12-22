@@ -27,7 +27,7 @@ import { originSlug, testCommand } from "../features/speed/run_group.ts";
 import { applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
 import { inScope, scopesOverlap, workspaceOf, withWorkspaceOrder, type Workspace, type WorkOrder } from "./orders.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
-import { closeOnFinal, commandsOf, judgeFault, redLine, runCommand, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
+import { checkEnv, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
 import { planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
 import * as rg from "./record.ts";
 import type * as R from "./record.ts";
@@ -194,7 +194,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
   for (const r of o.repos ?? []) { const c = ownCheckout(resolve(o.repoDir, r)); if ("error" in c) { d.out(`loki: --repo ${r}: ${c.error}; nothing was run\n`); return 2; } const hc = ownCheckout(o.repoDir); if ("dir" in hc && c.dir === hc.dir) { d.out(`loki: --repo ${r} is this checkout itself; nothing was run\n`); return 2; } named.push(c.dir); }
   const verifyReceipt = d.verifyReceipt ?? (await import("../engine10/verify_cmd.ts")).verifyReceipt;
   const reprove = d.reprove ?? (async (repo: string, runDir: string) => (await import("../engine10/proof_rerun.ts")).rerunProof(repo, runDir, undefined, env));
-  const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => run(["sh", "-c", cmd], { cwd, group: true, timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
+  const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => run(["sh", "-c", cmd], { cwd, group: true, env: checkEnv(env), timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
   const landDeps = d.landDeps ?? (async (iwt: string, modelDir: string, changed: readonly string[], rid: string) => (await import("../project_model/install.ts")).landingDeps(iwt, modelDir, changed, `land-${rid}`, new AbortController().signal));
   // B1: one driver per folder, taken before the record is opened (openProgram stamps the opener); a part run passes as the owner's child.
   const fc = pid.claimFolder(o.repoDir, progId, { env });
@@ -911,7 +911,7 @@ async function sealedTestsRun(repoDir: string, p: R.Program, env: NodeJS.Process
     safeGit(repoDir, ["worktree", "add", "-q", "--detach", wt, at]);
     for (const f of removed) rmSync(join(wt, f), { force: true });
     safeGit(wt, ["checkout", or.commit, "--", ...or.files.map((f) => f.path)]);
-    const code = (d.runTests ?? ((cwd, argv) => spawnSync(argv[0]!, argv.slice(1), { cwd, env, stdio: "ignore" }).status ?? 128))(wt, cmd);
+    const code = (d.runTests ?? ((cwd, argv) => spawnSync(argv[0]!, argv.slice(1), { cwd, env: checkEnv(env), stdio: "ignore" }).status ?? 128))(wt, cmd);
     return { command: cmd.join(" "), exit_code: code, removed };
   } catch (e) { return { why: (e as Error).message.split("\n")[0] ?? "the check could not run" }; }
   finally { try { safeGit(repoDir, ["worktree", "remove", "--force", wt]); } catch { rmSync(wt, { recursive: true, force: true }); } }

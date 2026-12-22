@@ -171,9 +171,9 @@ export class KnowledgeStore {
     })();
   }
 
-  /** Every principal a name stands for: itself, everyone, and the accounts its own sign-ins proved. */
-  principalsOf(person: string): Set<string> {
-    const rows = this.db.query("select principal from knowledge_identities where tenant = ? and person = ?").all(this.tenant, person) as { principal: string }[];
+  /** Every principal a name stands for: itself, everyone, and the accounts its own sign-ins proved, or only what the last read of one source proved. */
+  principalsOf(person: string, sourceId?: string): Set<string> {
+    const rows = this.db.query("select principal from knowledge_identities where tenant = ? and person = ? and source_id = coalesce(?, source_id)").all(this.tenant, person, sourceId ?? null) as { principal: string }[];
     return new Set([PUBLIC, person, ...rows.map((r) => r.principal)]);
   }
 

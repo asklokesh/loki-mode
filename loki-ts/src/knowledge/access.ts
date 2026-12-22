@@ -33,10 +33,11 @@ export function snapshotStale(s: Snapshot | null, now: Date): boolean {
 /** One of every list. No list at all is held by nobody: an entry with nothing in it came from a source nobody could name a reader of. */
 const holds = (readers: readonly string[][], who: ReadonlySet<string>): boolean => readers.length > 0 && readers.every((l) => l.some((r) => who.has(r)));
 
-/** The snapshot keys both the asker and the run hold; empty: the source is hidden from them. No item is readable to someone who cannot read its source. */
-export function heldKeys(store: KnowledgeStore, snap: Snapshot, who: Who): string[] {
-  const asker = store.principalsOf(who.asker);
-  const run = who.run ? store.principalsOf(who.run) : null;
+/** The snapshot keys both the asker and the run hold, as the accounts this source's own last read proved to be theirs: a group another source saw them in
+ *  may be one they left since, and that source's age is not looked at here. Empty: the source is hidden from them. No item is readable to someone who cannot read its source. */
+export function heldKeys(store: KnowledgeStore, sourceId: string, snap: Snapshot, who: Who): string[] {
+  const asker = store.principalsOf(who.asker, sourceId);
+  const run = who.run ? store.principalsOf(who.run, sourceId) : null;
   const both = (readers: string[][]): boolean => holds(readers, asker) && (run === null || holds(readers, run));
   if (!both(snap.access[SOURCE_KEY] ?? [])) return [];
   return Object.entries(snap.access).filter(([, readers]) => both(readers)).map(([key]) => key);
@@ -55,7 +56,7 @@ export function allowedSources(store: KnowledgeStore, who: Who, only?: string): 
   const wanted = store.sources().filter((s) => only === undefined || s.id === only || s.name === only);
   for (const source of wanted) {
     const snap = store.snapshot(source.id);
-    const keys = snap ? heldKeys(store, snap, who) : [];
+    const keys = snap ? heldKeys(store, source.id, snap, who) : [];
     if (snapshotStale(snap, store.now())) {
       const theirs = snap ? keys.length > 0 : who.asker === LOCAL;
       if (theirs) stale.push(source);

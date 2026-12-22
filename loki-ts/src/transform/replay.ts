@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { canonicalJson } from "../util/receipt_signer.ts";
-import { tokenFreeEnv } from "../util/safe_git.ts";
+import { repoCodeEnv } from "../util/credential_env.ts";
 import type { Side } from "./record.ts";
 import { type Slice, switchVariable } from "./slices.ts";
 
@@ -79,14 +79,14 @@ function runCommand(o: ReplayOptions, c: CaseInput, env: NodeJS.ProcessEnv): Cas
 }
 
 const versionOf = (program: string): string => {
-  const r = spawnSync(program, ["--version"], { encoding: "utf8", env: tokenFreeEnv(), timeout: 10_000 });
+  const r = spawnSync(program, ["--version"], { encoding: "utf8", env: repoCodeEnv(), timeout: 10_000 });
   const first = `${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").find((l) => /\d/.test(l));
   return first?.trim() ?? program;
 };
 
-/** The environment both sides run in: no credentials, a fixed zone, locale and hash order, and the switches. */
+/** The environment both sides run in: no credentials (the new side was written by a session), a fixed zone, locale and hash order, and the switches. */
 function replayEnv(sides: ReplayOptions["sides"]): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...tokenFreeEnv(), TZ: "UTC", LANG: "C.UTF-8", LC_ALL: "C.UTF-8", PYTHONHASHSEED: "0", PYTHONDONTWRITEBYTECODE: "1" };
+  const env: NodeJS.ProcessEnv = { ...repoCodeEnv(), TZ: "UTC", LANG: "C.UTF-8", LC_ALL: "C.UTF-8", PYTHONHASHSEED: "0", PYTHONDONTWRITEBYTECODE: "1" };
   for (const [id, side] of Object.entries(sides)) env[switchVariable({ id })] = side;
   return env;
 }

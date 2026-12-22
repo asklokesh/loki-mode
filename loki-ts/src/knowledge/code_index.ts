@@ -6,7 +6,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { redactSecrets, stripInvisible } from "../util/redact.ts";
-import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
+import { repoCodeEnv } from "../util/credential_env.ts";
+import { safeGit } from "../util/safe_git.ts";
 import { declaredBy, type Declared } from "./edges.ts";
 import { parseSymbol, readScip } from "./scip.ts";
 import { INDEX_FILE } from "./store.ts";
@@ -83,7 +84,7 @@ export class CodeIndex {
   }
 
   private run(bin: string, args: string[], cwd: string): { ok: boolean; missing: boolean; out: string; err: string } {
-    const r = spawnSync(bin, args, { cwd, env: tokenFreeEnv(this.env), encoding: "utf8", timeout: INDEX_TIMEOUT_MS, maxBuffer: MAX_OUTPUT });
+    const r = spawnSync(bin, args, { cwd, env: repoCodeEnv(this.env), encoding: "utf8", timeout: INDEX_TIMEOUT_MS, maxBuffer: MAX_OUTPUT });
     const missing = (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
     return { ok: r.status === 0, missing, out: r.stdout ?? "", err: (r.stderr ?? "").trim().split("\n").at(-1) ?? "" };
   }
