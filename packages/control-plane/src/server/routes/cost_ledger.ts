@@ -8,6 +8,14 @@ import { endedCostUsd, fold, readEvents, runCostUsd } from "../../../../../loki-
 import { repoRuns, runDirsIn, runHome } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { PRICING } from "../../../../../loki-ts/src/runner/budget.ts";
+import { quotedBand } from "../../../../../loki-ts/src/runner/router/cost_preview.ts";
+import { and, eq } from "drizzle-orm";
+import type { Db } from "../../db/migrate.ts";
+import { prState, runs } from "../../db/schema.ts";
+import { within, type View } from "../../db/company.ts";
+import { askedView } from "../auth.ts";
+import { resultLines } from "../result_lines.ts";
+import { loadEvents } from "../runs.ts";
 
 type Rec = Record<string, unknown>;
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -251,12 +259,85 @@ export function costTimeline(lokiDir: string, o: { runs?: readonly string[]; cur
   };
 }
 
-export const lokiDirOf = (repoDir: string) => join(repoDir, ".loki");
+// ---- GET /v1/cost/run: what one run has cost, what it is on the way to, and what it bought ----
+// Every figure is the run's stored cost (runs.cost_usd, else its priced part), the one the Spent measure reads per try (measures/defs.ts sessionRow) and the ledger sums.
+// A run with no stored cost answers null, never 0. Nothing here stops, caps or refuses a run.
+const micros = (n: number): number => Math.round(n * 1e6) / 1e6;
+const usdText = (n: number): string => (n < 0.005 ? "<$0.01" : `$${n.toFixed(2)}`);
+type CostRow = Pick<typeof runs.$inferSelect, "costUsd" | "partialUsd" | "tampered">;
+/** One try's money as Spent counts it: its price, else its priced part; null when nothing was priced or the record was edited. */
+export function storedCost(r: CostRow): number | null {
+  if (r.tampered === 1) return null;
+  const usd = r.costUsd ?? (r.partialUsd > 0 ? r.partialUsd : null);
+  return usd === null ? null : micros(usd);
+}
+/** The number of acceptance lines the run proved, read from the sentence resultLines gives (the engine's own words: "all 3 things asked for are proven"); null when the run recorded no list. */
+export function linesThatHold(done: string | null | undefined): number | null {
+  const d = done ?? "";
+  if (/^the one thing asked for is proven/.test(d)) return 1;
+  const all = /^all (\d+) things asked for are proven/.exec(d);
+  if (all) return Number(all[1]);
+  const some = /^(\d+) of \d+ things asked for (?:is|are) proven/.exec(d);
+  return some ? Number(some[1]) : null;
+}
+export interface RunCostView {
+  ok: true; running: boolean; spent_usd: number | null; minutes: number | null;
+  quoted: { usd_low: number; usd_high: number; from: "here" | "other-projects"; runs: number } | null;
+  pace: { usd: number | null; say: string } | null;
+  bought: { lines_done: number | null; per_line_usd: number | null; merged: boolean | null; tries: number; per_merged_usd: number | null; own_retries_usd: number | null; say: string } | null;
+}
+/** Null when the run is unknown or outside `view` (the caller's organisation and the repositories they are held to). */
+export function runCostOf(db: Db, source: string, run: string, view?: View, nowMs: number = Date.now()): RunCostView | null {
+  const row = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run), view ? within(view, runs.orgId, runs.originRepo) : undefined)).get();
+  if (!row) return null;
+  const running = !row.endedAt, spent = storedCost(row);
+  const t0 = row.startedAt ? Date.parse(row.startedAt) : NaN, t1 = row.endedAt ? Date.parse(row.endedAt) : nowMs;
+  const mins = Number.isFinite(t0) && Number.isFinite(t1) && t1 >= t0 ? Math.max(0, Math.round((t1 - t0) / 60000)) : null;
+  const evs = loadEvents(db, source, run);
+  const q = quotedBand(evs.find((e) => e.type === "run.started")?.data["quote"], row.size);
+  const quoted = q ? { usd_low: q.usd_low, usd_high: q.usd_high, from: q.from, runs: q.runs } : null;
+  let pace: RunCostView["pace"];
+  if (spent === null) pace = { usd: null, say: "Not measured: this run has no stored cost." };
+  else {
+    const at = running && q?.minutes != null && mins !== null && mins >= 1 && q.minutes > mins ? micros(spent * q.minutes / mins) : null;
+    pace = at !== null ? { usd: at, say: `has cost ${usdText(spent)} in ${mins} minutes; at this pace about ${usdText(at)}` } : { usd: null, say: mins === null ? `has cost ${usdText(spent)}` : `has cost ${usdText(spent)} in ${mins} minute${mins === 1 ? "" : "s"}` };
+  }
+  let bought: RunCostView["bought"] = null;
+  if (!running) {
+    const rl = resultLines(db, source, run), lines = linesThatHold(rl?.done);
+    const perLine = spent !== null && lines !== null && lines > 0 ? micros(spent / lines) : null;
+    const pr = row.prUrl ? db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state ?? null : null;
+    const merged = pr === "merged" ? true : pr === "open" || pr === "closed" ? false : null;
+    const same = row.changeId ? db.select().from(runs).where(and(eq(runs.changeId, row.changeId), row.orgId === null ? undefined : eq(runs.orgId, row.orgId))).all() : [row];
+    const priced = same.map(storedCost).filter((x): x is number => x !== null);
+    const perMerged = merged === true && priced.length > 0 ? micros(priced.reduce((n, x) => n + x, 0)) : null;
+    const costEvents = evs.filter((e) => e.type === "cost" && typeof e.data["usd"] === "number");
+    const fixed = costEvents.filter((e) => e.stage === "fix");
+    const retries = row.tampered === 1 ? null : fixed.length > 0 ? micros(fixed.reduce((n, e) => n + (e.data["usd"] as number), 0)) : row.fixRounds === 0 && costEvents.length > 0 ? 0 : null;
+    const say = [
+      spent === null ? "This run has no stored cost, so nothing is priced per line." : lines === null ? `This run cost ${usdText(spent)}; it recorded no list of lines to count.` : lines === 0 ? `This run cost ${usdText(spent)} and none of its lines hold.` : `This run cost ${usdText(spent)} for ${lines} line${lines === 1 ? "" : "s"} that hold, ${usdText(perLine!)} a line.`,
+      merged === true ? (perMerged !== null ? `The change merged; with ${same.length === 1 ? "its one try" : `all ${same.length} tries, failed ones included,`} it cost ${usdText(perMerged)}.` : "The change merged, but no try has a stored cost.") : merged === false ? "The change has not merged." : "Whether the change merged is not known.",
+      retries !== null && retries > 0 ? `${usdText(retries)} of this run went into retries.` : retries === 0 ? "None of it went into retries." : "",
+    ].filter((x) => x !== "").join(" ");
+    bought = { lines_done: lines, per_line_usd: perLine, merged, tries: same.length, per_merged_usd: perMerged, own_retries_usd: retries, say };
+  }
+  return { ok: true, running, spent_usd: spent, minutes: mins, quoted, pace, bought };
+}
+
+export const lokiDirOf =(repoDir: string) => join(repoDir, ".loki");
 export const lokiDirExists = (repoDir: string) => existsSync(lokiDirOf(repoDir));
 
 export function mount(ctx: RouteCtx): void {
   // Disk-reading routes: with a token the bearer (tokenGuard) is the gate; without one they are loopback-only, like the probe routes.
   const deny = { error: "loopback only without a token" };
-  ctx.app.get("/v1/cost/snapshot", (c) => (probeAllowed(ctx, c) ? c.json(costSnapshot(lokiDirOf(ctx.repoDir), sessionsElsewhere(ctx.repoDir))) : c.json(deny, 403)));
+  ctx.app.get("/v1/cost/run", (c) => {
+    const asked = askedView(c, ctx.db);
+    if (asked instanceof Response) return asked;
+    const source = (c.req.query("source") ?? "").slice(0, 128), run = (c.req.query("run") ?? "").slice(0, 128);
+    if (!source || !run) return c.json({ error: "source and run are both needed", code: "bad_query" }, 400);
+    const v = runCostOf(ctx.db, source, run, asked.view);
+    return v ? c.json(v) : c.json({ error: "no such run", code: "not_found" }, 404);
+  });
+  ctx.app.get("/v1/cost/snapshot",(c) => (probeAllowed(ctx, c) ? c.json(costSnapshot(lokiDirOf(ctx.repoDir), sessionsElsewhere(ctx.repoDir))) : c.json(deny, 403)));
   ctx.app.get("/v1/cost/timeline", (c) => (probeAllowed(ctx, c) ? c.json(costTimeline(lokiDirOf(ctx.repoDir), { runs: repoRuns(ctx.repoDir).map((r) => r.dir), current: newestElsewhere(ctx.repoDir), elsewhere: sessionsElsewhere(ctx.repoDir) })) : c.json(deny, 403)));
 }
