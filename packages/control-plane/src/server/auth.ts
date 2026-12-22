@@ -64,6 +64,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:source/:run/events", "runs:read"],
   ["GET", "/v1/runs/:source/:run/stream", "runs:read"],
   ["POST", "/v1/runs/:source/:run/answer", "runs:write"],
+  ["GET", "/v1/runs/:source/:run/answers", "runs:read"],
   // Loki Hub reads: /v1/work and /v1/runners filter by the token's organisation's repositories; checks is one run (runOfPath), its diff owner only
   ["GET", "/v1/work", "runs:read"],
   ["GET", "/v1/work/:id", "runs:read"], // one piece of work, filtered to the token's organisation's repositories like the list
@@ -228,9 +229,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/contract", "machine"],
   ["GET", "/v1/contract/:id", "machine"],
   ["POST", "/v1/contract/:id/start", "machine"],
-  // Hub steering (routes/steer.ts): writes into the run's checkout found by its source id, so the owner's, as stop is
-  ["POST", "/v1/runs/:source/:run/steer", "machine"],
-  ["GET", "/v1/runs/:source/:run/steer", "machine"],
+  // Hub steering (routes/steer.ts): a person of the run's organisation gives it a direction, under their own name (#1030); stopping it is the owner's
+  ["POST", "/v1/runs/:source/:run/steer", "runs:write"],
+  ["GET", "/v1/runs/:source/:run/steer", "runs:read"],
   ["POST", "/v1/runs/:source/:run/stop-after-step", "machine"],
   // long goals (routes/programs.ts): read from, and written in, the folders of this machine, so the owner's
   ["GET", "/v1/programs", "machine"],

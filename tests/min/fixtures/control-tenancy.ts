@@ -172,16 +172,21 @@ await leg("threat (M2): a scoped token cannot answer a run whose source is not a
   eq((await call(t, "POST", "/v1/runs/srcLA/rq2/answer", { tok: tk.bob.token, body: { answer: "x" } })).status, 404, "another organisation cannot answer it (the run is not in its organisation)");
   const own = await call(t, "POST", "/v1/runs/srcLA/rq2/answer", { tok: OWNER, body: { answer: "keep the test" } });
   eq([own.status, typeof own.json.path], [200, "string"], "the owner's reply keeps the path, as before");
-  // review 4 item 3: an answer or a decide marker already there is never replaced by a scoped caller; the owner's own behaviour is unchanged
+  // review 4 item 3, #1030: an answer already there is never replaced by another person: both wait until one is chosen. One nobody is written down for stays
   process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
   try { eq((await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcLA", run_id: "rq3", events: blocked("rq3", "acme/api") } })).status, 200, "a second blocked local run"); }
   finally { delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; }
   const dec = await call(t, "POST", "/v1/runs/srcLA/rq3/answer", { tok: OWNER, body: { decide: true } });
   eq(dec.status, 200, "the owner clicks Let Loki decide");
-  const ansFile = String(dec.json.path), mark = ansFile.replace(/\.answer\.txt$/, ".decide"), before = readFileSync(ansFile, "utf8");
+  const ansFile = String(dec.json.path), mark = ansFile.replace(/\.answer\.txt$/, ".decide"), before = readFileSync(ansFile, "utf8"), marked = readFileSync(mark, "utf8");
   const over = await call(t, "POST", "/v1/runs/srcLA/rq3/answer", { tok: tk.alice.token, body: { answer: "member text" } });
-  eq([over.status, over.json.code], [409, "answer_exists"], "a member cannot replace the owner's answer");
+  eq([over.status, over.json.code, existsSync(ansFile), existsSync(mark)], [409, "answers_conflict", false, false], "a member cannot replace the owner's answer, and the run gets neither");
+  const first = (over.json.answers as { id: number; decide: boolean }[]).find((x) => x.decide)!;
+  eq((await call(t, "POST", "/v1/runs/srcLA/rq3/answer", { tok: tk.alice.token, body: { choose: first.id } })).status, 200, "the member chooses the owner's");
   eq([readFileSync(ansFile, "utf8"), existsSync(mark)], [before, true], "the owner's answer and decide marker are untouched");
+  t.db.delete(schema.runAnswers).run(); // as an older Hub left it: files and nobody written down
+  eq((await call(t, "POST", "/v1/runs/srcLA/rq3/answer", { tok: tk.alice.token, body: { answer: "member text" } })).json.code, "answer_exists", "an answer nobody is written down for is not replaced");
+  eq(readFileSync(mark, "utf8"), marked, "the marker is as it was");
   const { unlinkSync } = await import("node:fs"); unlinkSync(ansFile); // a decide marker alone also counts as an answer given
   eq((await call(t, "POST", "/v1/runs/srcLA/rq3/answer", { tok: tk.alice.token, body: { answer: "member text" } })).json.code, "answer_exists", "a decide marker alone is not replaced either");
   eq(existsSync(mark), true, "the marker is untouched");

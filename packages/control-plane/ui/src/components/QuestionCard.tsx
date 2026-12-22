@@ -1,7 +1,7 @@
 // #746: a BLOCKED run's question in plain words: the summary, one button per offered answer, Let Loki decide, a typed answer, and the full text under
 // Details. Drawn in the Hub's lead card style (verdict line, plain sentence, pill buttons). Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
 import { useEffect, useRef, useState } from "react";
-import { postAnswer, resumeRun, type PlainHold, type QuestionCard as Card } from "../api";
+import { getAnswers, postAnswer, resumeRun, type PlainHold, type QuestionCard as Card, type RunAnswer, type RunAnswers } from "../api";
 
 /** The first sentence of a line, cut at a word (never mid-word). Mirrors loki-ts/src/util/term_width.ts firstSentence for a server that sends no card. */
 export function firstSentence(s: string, max = 200): string {
@@ -31,6 +31,28 @@ export function sentLine(r: { ok: boolean; status: number }, runId: string, deci
   return { t: `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500 };
 }
 
+/** Who has answered already. Two different answers wait for a person to choose one; the run goes on with that one only. */
+export function Answers({ said, off, onChoose }: { said: RunAnswers; off: boolean; onChoose: (a: RunAnswer) => void }) {
+  const shown = said.answers.filter((a) => said.conflict ? a.state !== "set_aside" : true);
+  if (shown.length === 0) return null;
+  const words = (a: RunAnswer): string => a.decide ? "Let Loki decide" : a.answer ?? "";
+  return (
+    <div className="qanswers" role="status">
+      <p className="plain">{said.conflict ? "Two people answered differently. The run waits until one of the answers is chosen." : shown.length === 1 ? "This question has an answer." : "This question has been answered."}</p>
+      {shown.map((a) => (
+        <div className="ln" key={a.id}>
+          <span className="st idle" />
+          <span><b>{a.yours ? "You" : a.by}</b>: {words(a)}{a.state === "chosen" ? <span className="qtag">Chosen by {a.decided_by}</span> : null}{a.state === "set_aside" ? <span className="qtag">Not used</span> : null}
+            {said.conflict ? <span className="btns"><button className="btn" disabled={off} onClick={() => onChoose(a)} aria-label={`Use ${a.yours ? "your answer" : `the answer of ${a.by}`}: ${words(a)}`}>Use this answer</button></span> : null}
+          </span>
+          <span />
+        </div>
+      ))}
+    </div>
+  );
+}
+const ASK_AGAIN_MS = 5000;
+
 export function QuestionCard({ card, source, run }: { card: Card; source: string; run: string }) {
   const [text, setText] = useState("");
   const [own, setOwn] = useState(card.choices.length === 0);
@@ -38,21 +60,33 @@ export function QuestionCard({ card, source, run }: { card: Card; source: string
   const [sent, setSent] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
+  const [said, setSaid] = useState<RunAnswers | null>(null);
+  const [asked, setAsked] = useState(0);
+  // Another person's answer changes nothing in the run's own events, so it is asked for while the question is on screen.
+  useEffect(() => {
+    let live = true;
+    const read = (): void => { getAnswers(source, run).then((x) => { if (live) setSaid(x); }, () => undefined); };
+    read();
+    const t = setInterval(read, ASK_AGAIN_MS);
+    return () => { live = false; clearInterval(t); };
+  }, [source, run, asked]);
   useEffect(() => { setText(""); setOwn(card.choices.length === 0); setSent(false); setMsg(null); }, [source, run, card.choices.length]);
   useEffect(() => { if (msg) status.current?.focus(); }, [msg]);
-  const send = async (answer: string | { decide: true }): Promise<void> => {
+  const send = async (answer: string | { decide: true } | { choose: number }): Promise<void> => {
     setBusy(true);
     try {
-      await postAnswer(source, run, answer);
+      const { queued } = await postAnswer(source, run, answer);
       setSent(true); // the answer file is stored; a second send would leave a new one behind after the run read this one
-      setMsg(sentLine(await resumeRun(source, run), run, typeof answer !== "string"));
-    } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); }
+      if (queued) setMsg({ t: "Answer sent. The run starts again on its runner.", bad: false });
+      else setMsg(sentLine(await resumeRun(source, run), run, typeof answer !== "string" && "decide" in answer));
+    } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setAsked((n) => n + 1); }
   };
-  const off = busy || sent;
+  const off = busy || (sent && !said?.conflict);
   return (
     <div className="qcard">
       <div className="verdict">Loki needs a decision</div>
       <p className="plain qsum">{card.summary}</p>
+      {said ? <Answers said={said} off={busy} onChoose={(a) => void send({ choose: a.id })} /> : null}
       {card.choices.length > 0 || card.decidable ? (
         <div className="btns qchoices">
           {card.choices.map((c, i) => <button key={i} className="btn qbtn" disabled={off} onClick={() => void send(c)}>{c}</button>)}

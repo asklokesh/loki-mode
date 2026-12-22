@@ -757,6 +757,17 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const a401 = view({ status: 401 }, "audit"), a404 = view({ status: 404 }, "audit");
     if (!a401.includes("Sign in to see the audit list") || !a404.includes("does not serve the audit list")) throw new Error("401 or 404 not worded");
   });
+  // Not yet planted: QuestionCard.tsx Answers draws the choose buttons without a conflict (the last test).
+  await leg("two answers (#1030): both are shown with who gave them and a button for each; a chosen one says who chose it and offers no button", async () => {
+    const qa = await import(join(ui, "components/QuestionCard.tsx"));
+    const said = (o: Record<string, unknown>) => ({ id: 1, by: "user:ann@acme", at: "2026-12-01T00:00:00Z", answer: "Use tabs", decide: false, state: "open", decided_by: null, yours: true, ...o });
+    const card = (answers: unknown[], conflict: boolean): string => draw(qa.Answers, { said: { question: "tabs or spaces", answers, conflict }, off: false, onChoose: () => {} });
+    const both = card([said({}), said({ id: 2, by: "user:bob@acme", answer: "Use spaces", yours: false })], true);
+    for (const x of ["Two people answered differently.", "<b>You</b>: Use tabs", "<b>user:bob@acme</b>: Use spaces", 'aria-label="Use your answer: Use tabs"', 'aria-label="Use the answer of user:bob@acme: Use spaces"']) if (!both.includes(x)) throw new Error(`missing: ${x}`);
+    const done = card([said({ state: "set_aside" }), said({ id: 2, by: "user:bob@acme", answer: null, decide: true, state: "chosen", decided_by: "user:ann@acme", yours: false })], false);
+    if (!done.includes("Let Loki decide") || !done.includes("Chosen by user:ann@acme") || !done.includes("Not used") || done.includes("<button")) throw new Error(`after the choice: ${done}`);
+    eq(card([], false), "", "nobody answered");
+  });
   // Not yet planted: Company.tsx Cell draws a null value as 0 (the "not measured" test); getFigureRows without its test of the address (the last line).
   await leg("company (#1029): each figure links to the rows it counts, what was not measured says so, and a link that names no list of rows is not asked", async () => {
     const co = await import(join(ui, "components/Company.tsx")), api = await import(join(ui, "api.ts"));

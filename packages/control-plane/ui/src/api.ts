@@ -180,12 +180,17 @@ export function getRun(source: string, run: string): Promise<RunDetailResponse> 
 }
 
 /** POST the answer to a BLOCKED run; resolves with the file it was written to. */
-export async function postAnswer(source: string, run: string, answer: string | { decide: true }): Promise<{ path: string; resume: string }> { // #746: { decide: true } is Let Loki decide
-  const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : { decide: true }) });
+export async function postAnswer(source: string, run: string, answer: string | { decide: true } | { choose: number }): Promise<{ path: string; resume: string; /** a runner takes it from the work queue */ queued: boolean }> { // #746: { decide: true } is Let Loki decide
+  const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : answer) });
   await failIfNotOk(res);
-  const j = (await res.json()) as { path?: string; resume?: string };
-  return { path: j.path ?? "", resume: j.resume ?? "" };
+  const j = (await res.json()) as { path?: string; resume?: string; queued?: unknown };
+  return { path: j.path ?? "", resume: j.resume ?? "", queued: !!j.queued };
 }
+
+/** #1030: who answered the question the run waits on. conflict: two people said different things, and the run waits until one is chosen. */
+export interface RunAnswer { id: number; by: string; at: string; answer: string | null; decide: boolean; state: string; decided_by: string | null; yours: boolean }
+export interface RunAnswers { question: string | null; answers: RunAnswer[]; conflict: boolean }
+export const getAnswers = (source: string, run: string): Promise<RunAnswers> => get<RunAnswers>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answers`);
 
 async function postJson<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`${base()}${path}`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
@@ -503,7 +508,7 @@ export async function sendBack(retry: RetryRequest): Promise<{ ok?: boolean; com
 export const STEER_MAX = 2000;
 export const steerLength = (s: string): number => [...s].length;
 export interface SteerFeedItem { kind: "direction" | "stop_after_step"; id?: string; at: string; actor: string; status: string; line: string; why?: string; applied_at?: string; stage?: string | null; rev?: number; chars?: number; preview?: string; still_in_inbox?: boolean }
-/** GET /v1/runs/:source/:run/steer. why_not: run_not_running, too_late, wall_frozen or direction_pending. */
+/** GET /v1/runs/:source/:run/steer. why_not: run_not_running, too_late, wall_frozen, direction_pending or read_only. */
 export interface SteerState { feed: SteerFeedItem[]; can_steer: boolean; why_not: string | null; can_stop_after_step: boolean }
 export const getSteer = (source: string, run: string): Promise<SteerState> => get<SteerState>(runPath(source, run, "steer"));
 export interface SteerResult { ok: true; id: string; rev: number; status: string; deduped?: boolean; chars?: number; applies?: string; feed: string }

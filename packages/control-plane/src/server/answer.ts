@@ -28,12 +28,23 @@ export function blockedQuestion(evs: EventEnvelope[], verdict: string | null): s
 
 export type AnswerResult = { status: 200; body: { ok: true; path: string; resume: string; decide: boolean } } | { status: 400 | 413; body: { error: string } };
 
-export function writeAnswer(dir: string, source: string, run: string, answer: unknown, decide = false): AnswerResult {
+/** Takes an answer back before the run has read it. */
+export function removeAnswer(dir: string, source: string, run: string): void {
+  if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return;
+  for (const x of [".decide", ".answer.txt"]) rmSync(join(dir, source, `${run}${x}`), { force: true });
+}
+/** What is wrong with an answer, before anything is written down; null when it can be given. */
+export function badAnswer(source: string, run: string, answer: unknown, decide: boolean): Exclude<AnswerResult, { status: 200 }> | null {
   if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return { status: 400, body: { error: "invalid run id" } };
   if (decide && answer !== undefined) return { status: 400, body: { error: "send either an answer or decide, not both" } };
-  const text = decide ? DECIDE_ANSWER : answer;
-  if (typeof text !== "string" || text.trim() === "") return { status: 400, body: { error: "answer must be a non-empty string" } };
-  if (text.length > MAX_ANSWER) return { status: 413, body: { error: `answer over ${MAX_ANSWER} characters` } };
+  if (decide) return null;
+  if (typeof answer !== "string" || answer.trim() === "") return { status: 400, body: { error: "answer must be a non-empty string" } };
+  return answer.length > MAX_ANSWER ? { status: 413, body: { error: `answer over ${MAX_ANSWER} characters` } } : null;
+}
+export function writeAnswer(dir: string, source: string, run: string, answer: unknown, decide = false): AnswerResult {
+  const bad = badAnswer(source, run, answer, decide);
+  if (bad) return bad;
+  const text = decide ? DECIDE_ANSWER : (answer as string);
   const d = join(dir, source);
   mkdirSync(d, { recursive: true, mode: 0o700 });
   const path = join(d, `${run}.answer.txt`), marker = join(d, `${run}.decide`), body = `${text.trim()}\n`;

@@ -26,6 +26,7 @@ import { armTimer } from "../engine10/types.ts";
 import { printForecast, readingFromGovernorJson, recordWindowDelta, type UsageReading } from "../contrib/forecast.ts";
 import { runnerReportsOn, startWorkerReports } from "../e10ext/runner_report.ts";
 import * as work from "../util/runner_work.ts";
+import { deliverNote, isNote } from "../util/steer_inbox.ts";
 import { RUN_CONTROL_ENV, STOP_HEAR_S, STOP_STEP_S, stopOrderOf, stopWords, writeControlFile, type StopOrder } from "../util/run_control.ts";
 
 export interface QueueItem {
@@ -941,6 +942,17 @@ export async function pushPart(pp: PartPrep, env: NodeJS.ProcessEnv): Promise<{ 
   return { ok: true, head, evidence: ev.sha };
 }
 
+/** #1030: the directions people gave in the Hub for the run this item is, put where the run reads them. What it could not place yet comes again. */
+async function notesIn(said: unknown, itemLoki: string, env: NodeJS.ProcessEnv): Promise<{ id: string; why?: string }[]> {
+  const done: { id: string; why?: string }[] = [];
+  for (const n of (Array.isArray(said) ? said : []).filter(isNote)) {
+    const at = existsSync(join(itemLoki, "runs", n.run)) ? itemLoki : await work.folderOfRun(itemLoki, n.run, env).then((f) => (f === null ? null : join(f, ".loki")));
+    const r = at === null ? "later" : deliverNote(at, n);
+    if (r === "later") continue;
+    done.push(r === "done" ? { id: n.id } : { id: n.id, why: r.why });
+  }
+  return done;
+}
 /** #956: who answered, for the run's own record (util/run_outputs.ts ANSWERED_BY_ENV). */
 function answeredByEnv(item: { kind: string; request: Record<string, unknown> | null }): NodeJS.ProcessEnv {
   const who = item.kind === "answer" ? stopOrderOf(item.request) : null;
@@ -1232,6 +1244,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         try { writeControlFile(work.stopFile(d.lokiDir, item.id), "cancel", order); } catch { /* the run is ended all the same; its record then names no one */ }
         stepEnd = setTimeout(() => runAbort.abort(), o.ci.stopStepMs ?? STOP_STEP_S * 1000);
       };
+      let notesDone: { id: string; why?: string }[] = []; // #1030: the directions of the last heartbeat that are where the run reads them, said with the next one
       let waitSeen: string | null = null; // fleet lane 5: a part run that is waiting out a provider usage limit is stopped and handed back (A0.6), never held here
       const hb = setInterval(async () => {
         refreshCheckoutLock(itemLoki, lockId);
@@ -1239,7 +1252,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         if (part && !waitSeen) { const w = await providerWaitOf(part.wt, part.runId); if (w.waiting) { waitSeen = w.resetsAt ?? ""; runAbort.abort(); return; } }
         let okBeat = false;
         try {
-          const h = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec, ...(part ? { stage: "running" } : {}) });
+          const h = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, { lease_token: token, lease_seconds: leaseSec, ...(part ? { stage: "running" } : {}), ...(notesDone.length ? { notes_done: notesDone } : {}) });
+          if (h.status === 200 && !o.task && !part) notesDone = await notesIn(h.body.notes, itemLoki, o.ci.env ?? process.env).catch(() => []);
           if (h.status === 409 && h.body.state === "cancelled" && !o.task && !part) { stopRun(stopOrderOf(h.body.stop) ?? { by: "the Hub", from: "hub" }); return; }
           if (h.status === 409 || h.status === 404) { lost = true; runAbort.abort(); return; }
           okBeat = h.status === 200;

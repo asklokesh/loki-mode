@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "86bcefbd-3621-4321-8d2b-e4272a7185bb",
+  "id": "ac9c054d-3246-4c7b-876c-9118ac130df2",
   "prevId": "929a5143-e75f-45bc-b7d9-5cf7987da199",
   "tables": {
     "actions": {
@@ -2691,6 +2691,13 @@
         },
         "taken_at": {
           "name": "taken_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "refused": {
+          "name": "refused",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

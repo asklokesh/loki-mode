@@ -623,7 +623,8 @@ export const runNotes = sqliteTable("run_notes", {
   body: text("body").notNull(), // the cleaned directive body
   sha256: text("sha256").notNull(),
   createdAt: text("created_at").notNull(),
-  takenAt: text("taken_at"),
+  takenAt: text("taken_at"), // the runner put it where the run reads directions, or cannot (refused says why)
+  refused: text("refused"),
 }, (t) => [index("run_notes_run").on(t.sourceId, t.runId)]);
 
 // ---- The index service (#1027, routes/knowledge.ts and loki-ts/src/knowledge/pushes.ts). The newest commit a push event named for a connected repository.

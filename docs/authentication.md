@@ -86,8 +86,8 @@ Runs reach the store only through the owner token in this release. The shipper o
 backfill` and the dashboard import) uses `LOKI_CONTROL_TOKEN`; `POST /v1/ingest` and `/v1/import` need the owner's `machine` scope, and an API
 token is refused there (403 `scope_missing`) before its request body is read. Scoped tokens read their organisation's runs and answer its
 blocked runs; they write no run, event, approval or other change record. Per-organisation runner tokens (a CI runner of one organisation
-shipping its own runs) are not built yet. A scoped token may answer a blocked run only when the run is in its organisation and its source is
-a repository discovered on this Control Plane's machine, where `loki answer` reads the answer.
+shipping its own runs) are not built yet. A scoped token may answer or direct a run only when the run is in its organisation, and either its source
+is a repository discovered on this Control Plane's machine or the Hub hands out work and a runner takes the answer ([authorization.md](authorization.md#two-people-on-one-run)).
 
 Audit: actions taken with a scoped token are recorded in the `actions` table (`GET /v1/audit`) with the actor `user:<id>@<org>` or
 `service:<token name>@<org>` (answers, for example). The owner's are recorded under the owner's name (above).

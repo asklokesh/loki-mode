@@ -614,7 +614,7 @@ export function mount(ctx: RouteCtx): void {
   app.post("/v1/queue/settings", async (c) => send(c, await guard(c, (b) => setQueueSettings(sqlite, b))));
   // #828: a worker token leases only items of its organisation's repositories; the owner leases any
   app.post("/v1/queue/lease", async (c) => send(c, await guard(c, (b) => { const org = scoped(); return lease(sqlite, b, org === null ? {} : { org }); })));
-  app.post("/v1/queue/items/:id/heartbeat", async (c) => send(c, await guard(c, (b) => heartbeat(sqlite, c.req.param("id"), b))));
+  app.post("/v1/queue/items/:id/heartbeat", async (c) => send(c, await guard(c, (b) => beatWithNotes(ctx, sqlite, c.req.param("id"), b))));
   app.post("/v1/queue/items/:id/complete", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "complete", b))));
   app.post("/v1/queue/items/:id/fail", async (c) => send(c, await guard(c, (b) => finish(sqlite, c.req.param("id"), "fail", b))));
   app.post("/v1/queue/items/:id/release", async (c) => send(c, await guard(c, (b) => release(sqlite, c.req.param("id"), b))));
@@ -781,9 +781,46 @@ export function hubCancelRun(ctx: RouteCtx, source: string, run: string, stop: S
   return { status: 200, body: { ok: true, cancelled: true, item_id: open.id, item: itemView(ctx.sqlite, row), stop, within_s: STOP_BOUND_S, sentence: `The run's queue item was cancelled; its runner stops the run within ${STOP_BOUND_S} seconds and keeps the branch.` } };
 }
 
+/** The answers for this run that a runner has, or will take; an item of another organisation than the run's is never one. */
+const openAnswers = (sqlite: Database, source: string, run: string): { id: string; state: string; request: string }[] => sqlite.query(`select id, state, request from queue_items where kind = 'answer' and ref = ?
+  and coalesce(org_id, '') = coalesce((select org_id from runs where source_id = ? and run_id = ?), org_id, '') and state in ${OPEN}`).all(`answer:${run}`, source, run) as { id: string; state: string; request: string }[];
+/** #1030: a runner is working on the run with an answer already. */
+export const runnerHasAnswer = (sqlite: Database, source: string, run: string): boolean => openAnswers(sqlite, source, run).some((x) => x.state === "leased");
+/** #1030: takes back the answers no runner has taken yet. */
+export function withdrawAnswerItems(sqlite: Database, source: string, run: string): void {
+  for (const x of openAnswers(sqlite, source, run)) if (x.state === "queued") cancel(sqlite, x.id);
+}
+
+// ---- directions for a run a runner has (#1030, routes/steer.ts) ----
+/** The runner's item of this run, when it is being worked on now. */
+export function heldBy(ctx: Pick<RouteCtx, "db" | "queue" | "sqlite">, source: string, run: string): string | null {
+  if (!ctx.queue || !ctx.sqlite) return null;
+  const item = itemOfRun(ctx.sqlite, source, run, changeOf(ctx, source, run), true);
+  return item?.state === "leased" ? item.id : null;
+}
+const MAX_NOTES = 20;
+/** What the runner said about the directions it was given: they are where the run reads them, or why they cannot be. */
+function notesDone(sqlite: Database, said: unknown, now: string): void {
+  for (const x of Array.isArray(said) ? said.slice(0, MAX_NOTES) : []) {
+    const n = (x ?? {}) as { id?: unknown; why?: unknown };
+    if (typeof n.id === "string") sqlite.query("update run_notes set taken_at = ?, refused = ? where id = ? and taken_at is null").run(now, typeof n.why === "string" ? clip(n.why, 300) : null, n.id);
+  }
+}
+/** A heartbeat of a held item: it carries the directions people gave for its run since the last one. Every one is sent until the runner says it has it. */
+function beatWithNotes(ctx: RouteCtx, sqlite: Database, id: string, b: Record<string, unknown>): QueueResult {
+  const r = heartbeat(sqlite, id, b);
+  if (r.status !== 200) return r;
+  const waiting = sqlite.query("select id, source_id, run_id, actor, body from run_notes where taken_at is null order by created_at, id limit 200").all() as { id: string; source_id: string; run_id: string; actor: string; body: string }[];
+  const mine = waiting.filter((n) => heldBy(ctx, n.source_id, n.run_id) === id);
+  const done = Array.isArray(b.notes_done) ? b.notes_done.filter((x) => mine.some((n) => n.id === (x as { id?: unknown } | null)?.id)) : [];
+  notesDone(sqlite, done, new Date().toISOString());
+  const left = mine.filter((n) => !done.some((x) => (x as { id: string }).id === n.id)).slice(0, MAX_NOTES);
+  return left.length ? { status: 200, body: { ...r.body, notes: left.map((n) => ({ id: n.id, run: n.run_id, actor: n.actor, body: n.body })) } } : r;
+}
+
 /** An answer saved on the Hub for a run whose repository is not on this machine, as an answer item for that repository's worker. null when the
  *  queue is off or the run is local (its answer file is read here, as before); else the item or the reason it could not be queued. */
-export function hubAnswerItem(sqlite: Database | undefined, queueOn: boolean, a: { source: string; run: string; originRepo: string | null; answer?: string; decide: boolean; by?: StopOrder }): { item_id: string; deduped: boolean } | { error: string; code: string } | null {
+export function hubAnswerItem(sqlite: Database | undefined, queueOn: boolean, a: { source: string; run: string; originRepo: string | null; answer?: string; decide: boolean; by?: StopOrder; /** new words for the key: this answer went to the queue before and was taken back */ again?: string }): { item_id: string; deduped: boolean } | { error: string; code: string } | null {
   if (!queueOn || !sqlite) return null;
   const held = itemOfRun(sqlite, a.source, a.run, null); // #955: a run handed to a runner is answered there, also when its first folder is on this machine
   if (!held && sqlite.query("select 1 from local_repos where source_id = ?").get(a.source)) return null;
@@ -791,7 +828,9 @@ export function hubAnswerItem(sqlite: Database | undefined, queueOn: boolean, a:
   const repo = itemRepo ?? (a.originRepo ? normRepo(a.originRepo.replace(/^https?:\/\/github\.com\//i, "")) : "");
   if (!REPO_RE.test(repo)) return { error: "the run recorded no GitHub repository, so no worker can be chosen for this answer; run loki answer in its folder", code: "no_repo" };
   const text = a.decide ? null : (a.answer ?? "").trim();
-  const key = `answer:${sha(`${a.source}\n${a.run}\n${text ?? "decide"}`).slice(0, 32)}`;
+  const waiting = openAnswers(sqlite, a.source, a.run).find((x) => { const rq = JSON.parse(x.request) as { answer?: string; decide?: boolean }; return a.decide ? rq.decide === true : rq.answer === text; });
+  if (waiting) return { item_id: waiting.id, deduped: true };
+  const key = `answer:${sha(`${a.source}\n${a.run}\n${text ?? "decide"}${a.again ? `\n${a.again}` : ""}`).slice(0, 32)}`;
   const said = a.decide ? { decide: true } : { answer: text };
   const r = enqueue(sqlite, { kind: "answer", ref: `answer:${a.run}`, repo, request: { run: a.run, source: a.source, ...said, ...(a.by ? { by: a.by.by, from: a.by.from } : {}) }, dedupe_key: key });
   if (r.status === 200 || r.status === 201) return { item_id: (r.body.item as QueueItemOut).id, deduped: r.body.deduped === true };

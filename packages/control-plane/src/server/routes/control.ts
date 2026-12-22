@@ -22,6 +22,7 @@ import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { loadEvents } from "../runs.ts";
 import { cleanSteerText, deliverDirection } from "./steer.ts";
+import { answersOf, askedOf, markTaken } from "../answers.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues, stopOf } from "./queue.ts";
 import { stopRunNow } from "../../../../../loki-ts/src/util/run_control.ts";
@@ -198,7 +199,10 @@ export function mount(ctx: RouteCtx): void {
     const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get();
     if (!row) return done(404, "refused", { error: "No run with this id on this machine.", code: "run_not_found" });
     if (!blockedQuestion(loadEvents(db, a.source, a.run), row.verdict)) return done(409, "refused", { error: "run is not BLOCKED, so there is nothing to resume", code: "not_blocked" });
+    const asked = askedOf(db, a.source, a.run);
+    if (asked && answersOf(db, asked, actorLabel()).conflict) return done(409, "refused", { error: "two people answered differently; the run waits until one of the answers is chosen", code: "answers_conflict" });
     if (!existsSync(join(answerDir, a.source, `${a.run}.answer.txt`))) return done(409, "refused", { error: "no answer recorded for this run; answer it first", code: "no_answer" });
+    if (asked) markTaken(db, asked);
     const r = requests.open({ kind: "run.resume", target: a.run, cwd: a.repo });
     return launch(r, [bin, "answer", a.run], a.repo, done, hubEnv(a.c.req.url), [`cwd:${a.repo}`]);
   });

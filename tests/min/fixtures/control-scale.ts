@@ -9,6 +9,8 @@
 //              held to a team or a repository sees that and nothing else, in every list, in one run, in the queue and in what is known.
 //   figures    #1029: the company's figures are the scorecard's and the work list's own counts over more rows, each figure's address lists exactly what it
 //              counts, and nobody sends a card for, or reads the figures of, an organisation that is not theirs.
+//   two people #1030: two different answers to one ask stop there, both see both, and the run gets the one that is chosen; two people direct one run, on this
+//              machine and on a runner, each under their own name.
 // Usage: bun control-scale.ts <repo root> <scratch dir>   Prints PASS or FAIL lines.
 //
 // Planted defects, not yet planted (the suites are run after the release):
@@ -22,6 +24,9 @@
 //   auth.ts scopeRefusal without HELD_ROUTES -> C6; C5 access.ts outside() returns false -> C7; C6 company.ts heldTo keeps a repository that left -> C8.
 //   F1 routes/company.ts workFigures: labels counted over runs and not work -> F2; F2 rows route ignores category -> F2; F3 PUT /v1/scorecards without the
 //   organisation check -> F3; F4 scorecard.ts PICKS.stayed counts null -> F1.
+//   A1 answers.ts differ() returns false -> A1; A2 answers.ts settle: no withdraw on a conflict -> A1, A5; A3 answers.ts gone() returns false -> A4; A4
+//   queue.ts hubAnswerItem without `again` in the key -> A5; A5 routes/queue.ts beatWithNotes: notes of every item -> A7; A6 steer_inbox.ts deliverNote without the
+//   test of intent-revisions.jsonl -> A8; A7 routes/control.ts resume without the conflict test -> A3.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -347,6 +352,93 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
   say("F3 nobody sends or reads figures of an organisation that is not theirs, and a card that is not one is refused", strange[0]!.status === 403 && strange[1]!.status === 400 && outside.every((r) => r.status === 404) && own.status === 200 && !JSON.stringify(own.body).includes("blue"), [strange.map((r) => r.body), outside.map((r) => r.status), own.status]);
   const w = f.body.total.work;
   say("F4 the cost is what the work cost, and work with no price is said", w.spend_usd.value === 10 && w.unpriced.value === 1 && w.running.value === 1 && w.pieces.value === 4, w);
+  a.close();
+}
+
+// ---- two people, one run (#1030) ----
+const conflict = [ev("x", 0, "stage.failed", { reason: "SPEC_CONFLICT: the issue asks for tabs, the style guide says spaces" }, "plan")];
+const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(a, run, repo, { verdict: "SPEC_CONFLICT", events: conflict.map((e) => ({ ...e, run, seq: 1 })) });
+{
+  const { localRepos } = await import(`${cp}/db/schema.ts`);
+  const answers = join(scratch, "two-answers");
+  const { a, tokens } = hub({ answerDir: answers, loopbackOnly: true });
+  const checkout = join(scratch, "red-checkout");
+  mkdirSync(join(checkout, ".loki", "runs", "e10-ask"), { recursive: true });
+  process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
+  a.db.insert(localRepos).values({ sourceId: "src-red-api", realpath: checkout, name: "api", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  await blocked(a, "e10-ask", "red/api");
+  const at = "/v1/runs/src-red-api/e10-ask";
+  const file = join(answers, "src-red-api", "e10-ask.answer.txt");
+  const say1 = await call(a, "POST", `${at}/answer`, tokens.ann!, { answer: "Use tabs" });
+  const had = existsSync(file);
+  const say2 = await call(a, "POST", `${at}/answer`, tokens.bob!, { answer: "Use spaces" });
+  const seen = [await call(a, "GET", `${at}/answers`, tokens.ann!), await call(a, "GET", `${at}/answers`, tokens.bob!)];
+  say("A1 two answers to one ask: the second stops the first, and both people see both with who said it", say1.status === 200 && had && say2.status === 409 && say2.body.code === "answers_conflict" && !existsSync(file) && seen.every((r) => r.body.conflict === true && r.body.answers.map((x: any) => `${x.by}=${x.answer}`).join() === "user:ann@red=Use tabs,user:bob@red=Use spaces") && seen[0]!.body.answers.map((x: any) => x.yours).join() === "true,false", [say1, had, say2, seen.map((r) => r.body)]);
+  const outsider = [await call(a, "GET", `${at}/answers`, tokens.cat!), await call(a, "POST", `${at}/answer`, tokens.cat!, { choose: say2.body.answers?.[0]?.id })];
+  say("A2 another organisation sees and chooses nothing", outsider.every((r) => r.status === 404), outsider);
+  const early = await call(a, "POST", `${at}/resume`, "owner-token", {});
+  const id = say2.body.answers.find((x: any) => x.by === "user:bob@red").id;
+  const chose = await call(a, "POST", `${at}/answer`, tokens.ann!, { choose: id });
+  const after = (await call(a, "GET", `${at}/answers`, tokens.bob!)).body;
+  say("A3 the run waits while they differ, and gets the one that is chosen, with who chose it", early.body.code === "answers_conflict" && chose.status === 200 && readFileSync(file, "utf8").trim() === "Use spaces" && after.conflict === false && after.answers.map((x: any) => `${x.answer}:${x.state}:${x.decided_by}`).join() === "Use tabs:set_aside:user:ann@red,Use spaces:chosen:user:ann@red", [early, chose, after]);
+  await blocked(a, "e10-same", "red/api");
+  const same = [await call(a, "POST", "/v1/runs/src-red-api/e10-same/answer", tokens.ann!, { answer: "Use tabs" }), await call(a, "POST", "/v1/runs/src-red-api/e10-same/answer", tokens.bob!, { answer: "Use tabs" }), await call(a, "POST", "/v1/runs/src-red-api/e10-same/answer", tokens.ann!, { decide: true })];
+  const mind = await call(a, "POST", "/v1/runs/src-red-api/e10-same/answer", tokens.bob!, { decide: true });
+  say("A4 the same words from two people are one answer, and a person may change their own", same.map((r) => r.status).join() === "200,200,409" && mind.status === 200, [same, mind]);
+  delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES;
+  a.close();
+}
+{
+  const { deliverNote, isNote } = await import(`${ts}/util/steer_inbox.ts`);
+  const { a, tokens } = hub({ loopbackOnly: false, queue: true });
+  const worker = tn.createToken(a.db, { orgId: "red", name: "worker", role: "worker" }).token;
+  const at = "/v1/runs/src-red-api/e10-far";
+  await blocked(a, "e10-far", "red/api");
+  const open = async () => (await call(a, "GET", "/v1/queue/items?kind=answer&state=queued,leased", "owner-token")).body.items.map((x: any) => `${x.request.answer}:${x.state}`).join();
+  const first = await call(a, "POST", `${at}/answer`, tokens.ann!, { answer: "Use tabs" });
+  const q1 = await open();
+  const second = await call(a, "POST", `${at}/answer`, tokens.bob!, { answer: "Use spaces" });
+  const q2 = await open();
+  const pick = await call(a, "POST", `${at}/answer`, tokens.bob!, { choose: second.body.answers.find((x: any) => x.answer === "Use tabs").id });
+  const q3 = await open();
+  const lease = async (): Promise<any> => (await call(a, "POST", "/v1/queue/lease", worker, { owner: "w1", kinds: ["start", "answer"] })).body;
+  const got = await lease();
+  const late = await call(a, "POST", `${at}/answer`, tokens.bob!, { answer: "No, spaces" });
+  say("A5 for a run on a runner the answer leaves the queue while they differ, the chosen one goes there again, and after the runner has it none is taken", first.status === 200 && q1 === "Use tabs:queued" && second.status === 409 && q2 === "" && pick.status === 200 && q3 === "Use tabs:queued" && got.item?.request.answer === "Use tabs" && late.body.code === "answer_taken", [first, q1, second, q2, pick, q3, got, late]);
+  // a run on a runner, and what two people tell it
+  const queued = await call(a, "POST", "/v1/queue/items", "owner-token", { kind: "start", ref: "red/web2#4", repo: "red/web2" });
+  tn.addProjectRepos(a.db, { orgId: "red", repos: ["red/web2"] });
+  const held = await lease();
+  await shipRun(a, "e10-live", "red/web2", { issue: 4, open: true });
+  a.db.$client.query("update runs set change_id = ? where run_id = 'e10-live'").run(queued.body.item.change_id);
+  a.db.$client.query("update events set data = json_set(data, '$.change_id', ?) where run_id = 'e10-live' and type = 'run.started'").run(queued.body.item.change_id);
+  const live = "/v1/runs/src-red-web2/e10-live/steer";
+  const told = [await call(a, "POST", live, tokens.ann!, { text: "Keep the public API" }), await call(a, "POST", live, tokens.bob!, { text: "Prefer small functions" }), await call(a, "POST", live, tokens.ann!, { text: "Keep the public API" }), await call(a, "POST", live, tokens.cat!, { text: "x" })];
+  const beat = (body: Record<string, unknown> = {}) => call(a, "POST", `/v1/queue/items/${held.item.id}/heartbeat`, worker, { lease_token: held.lease_token, ...body });
+  const other = await call(a, "POST", `/v1/queue/items/${got.item.id}/heartbeat`, worker, { lease_token: got.lease_token });
+  const one = await beat();
+  say("A6 two people direct one run on a runner; the same words again are one direction, and another organisation gives none", told.map((r) => r.status).join() === "202,202,200,404" && told[2]!.body.deduped === true, told);
+  say("A7 its runner's next heartbeat carries both, in order, with who said it, and another item's carries none", one.body.notes?.map((n: any) => n.actor).join() === "user:ann@red,user:bob@red" && one.body.notes.every(isNote) && other.status === 200 && other.body.notes === undefined, [one, other]);
+  // the runner's side: one after the other, never twice
+  const loki = join(scratch, "runner", ".loki");
+  const runDir = join(loki, "runs", "e10-live");
+  mkdirSync(runDir, { recursive: true });
+  const [n1, n2] = one.body.notes;
+  const before = deliverNote(loki, n1);
+  writeFileSync(join(runDir, "events.jsonl"), `${JSON.stringify(ev("e10-live", 0, "run.started", {}))}\n`);
+  const { writeRunPid } = await import(`${ts}/util/run_pid.ts`);
+  writeRunPid(runDir, "e10-live", process.ppid); // a process that lives as long as this one
+  const placed = [deliverNote(loki, n1), deliverNote(loki, n1), deliverNote(loki, n2)];
+  const inbox = readFileSync(join(loki, "HUMAN_INPUT.md"), "utf8");
+  const { consumeSteer } = await import(`${ts}/util/steer.ts`);
+  const revisions: any[] = [];
+  consumeSteer(join(scratch, "runner"), {}, () => new Date(), revisions, undefined, { runId: "e10-live" });
+  const again = [deliverNote(loki, n1), deliverNote(loki, n2)];
+  say("A8 the runner gives the run one direction at a time, with its author's name, and none twice", before === "later" && placed.join() === "done,done,later" && inbox.includes("actor=user-ann@red") && inbox.includes("> Keep the public API") && revisions.length === 1 && revisions[0].actor === "user-ann@red" && again.join() === "done,done", [before, placed, inbox, revisions, again]);
+  const two = await beat({ notes_done: [{ id: n1.id }, { id: n2.id, why: "the run has reached its verify stage" }] });
+  await call(a, "POST", "/v1/ingest", "owner-token", { source: "src-red-web2", run_id: "e10-live", events: [ev("e10-live", 1, "intent.revised", { revisions }, "plan")] });
+  const feed = (await call(a, "GET", live, tokens.bob!)).body;
+  say("A9 what became of each direction is in the run's feed, for both", two.body.notes === undefined && feed.can_steer === true && feed.feed.map((f: any) => `${f.actor}:${f.status}`).join() === "user:ann@red:applied,user:bob@red:not_applied", [two, feed]);
   a.close();
 }
 process.exit(0);

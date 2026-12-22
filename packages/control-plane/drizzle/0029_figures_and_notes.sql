@@ -6,3 +6,5 @@ CREATE TABLE `scorecards` (
 	`sent_by` text NOT NULL,
 	PRIMARY KEY(`org_id`, `repo`)
 );
+--> statement-breakpoint
+ALTER TABLE `run_notes` ADD `refused` text;

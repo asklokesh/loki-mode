@@ -31,7 +31,7 @@ A token's scopes are always intersected with its role's at the moment of the req
 | Scope | Allows |
 |---|---|
 | `runs:read` | list the organisation's runs, work, changes and queue items; read one run, its events and its live stream; the live stream of all its runs. For a finished run whose source is a checkout on the Control Plane's machine, the run also carries `diff_stat`: the changed file paths and their added and removed line counts, read from that checkout |
-| `runs:write` | answer a blocked question of a run of its organisation whose source is a repository on the Control Plane's machine |
+| `runs:write` | answer the question a run of its organisation is stopped on, choose between two answers, and give a running one a direction. The run is on the Control Plane's machine, or on a runner when the Hub hands out work |
 | `work:start` | on a Hub other machines reach: start work for the organisation's repositories (it goes to the work queue) and cancel its queue items. On a loopback Hub a start is a process of that machine, so it stays the owner's |
 | `org:read` | `GET /v1/whoami`, `GET /v1/org/members`, `GET /v1/org/endpoints`, `DELETE /v1/session` (sign out). On a Hub other machines reach, a signed-in person also asks what their organisation knows (`/v1/knowledge`, `/v1/knowledge/mcp`); who may read each source is decided there ([ARCHITECTURE.md](ARCHITECTURE.md#organisation-knowledge)) |
 | `org:admin` | the organisation's audit rows (`GET /v1/audit`, `/v1/audit/export`, `/v1/audit/streams`), its tokens (never a token or its hash), giving and taking roles (`PUT` and `DELETE /v1/org/members/<person>`), and its retention, spend caps and model endpoints |
@@ -53,6 +53,19 @@ A token's scopes are always intersected with its role's at the moment of the req
   work, and what is known. Any route that spans the organisation answers 403 with `code: whole_organisation`, and they have no company role meanwhile.
 - A team that is deleted, or a repository that leaves the organisation, takes the access away. It never widens. `--whole` gives the organisation back.
 - No fact crosses from one organisation to another, whatever a person's role in the company.
+
+## Two people on one run
+
+Anyone who may answer a run may also direct it, and each answer and each direction carries the name of the person who gave it.
+
+- **Answers.** The first answer goes to the run. If somebody else answers differently before the run has taken it, it is taken back: both people see both
+  answers on the run's page, and the run waits until one of them is chosen, by either of them or by anybody else who
+  may answer. The same words from two people are one answer, and a person may change their own. Once the run has taken an answer, a later one is refused and says so.
+- **Directions.** Loki reads one at a time, before its next plan or build session. For a run on a runner several may wait; the runner gets them within seconds
+  and gives them to the run in the order they came. The run's feed says for each whether it was applied, and if not, why.
+- Stopping a run after its current step, and the questions and directions of a long goal, stay with the owner of the Hub.
+
+`GET /v1/runs/<source>/<run>/answers` lists the answers; `POST .../answer` with `{"choose": <id>}` chooses one.
 
 ## Which route needs which scope
 
