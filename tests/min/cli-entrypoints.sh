@@ -1174,4 +1174,17 @@ while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "
 [ "$(grep -c '^PASS ' <<< "$kh_res")" = 9 ] || bad "known holes: expected 9 legs: $(tail -6 <<< "$kh_res")"
 # ---- known holes legs end ----
 
+# ---- delivery and journeys (13.23.0) ----
+mkdir -p "$T/deliver/home" "$T/deliver/repo"
+git init -q "$T/deliver/repo"
+dl() { (cd "$T/deliver/repo" && HOME="$T/deliver/home" env -u LOKI_DIR "$@" 2>&1); }
+dl_lines() { find "$T/deliver/home" -name ship.jsonl -exec cat {} + 2>/dev/null | wc -l | tr -d ' '; }
+for dl_cmd in "deliver on" "journeys confirm sign-in"; do
+  dl_out="$(dl env LOKI_E10_STAGE=build "$ROOT/bin/loki" $dl_cmd --by "A Person")"; dl_rc=$?
+  { [ "$dl_rc" != 0 ] && [ "$(dl_lines)" = 0 ]; } && ok "an agent session cannot run loki $dl_cmd, and no line is written" || bad "loki $dl_cmd in an agent session: rc $dl_rc, $(dl_lines) line(s): $dl_out"
+done
+dl_out="$(dl "$ROOT/bin/loki" deliver status --json)"
+printf '%s' "$dl_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d["ok"] and d["state"]["on"] is False and d["can"]==["on"] else 1)' && ok "loki deliver status --json says off where no line exists" || bad "loki deliver status --json gave: $dl_out"
+# ---- delivery and journeys end ----
+
 finish
