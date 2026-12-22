@@ -214,6 +214,28 @@ export function jobOf(v: unknown): JobRead | null {
   const reason = typeof o["reason"] === "string" ? o["reason"].replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) : "";
   return kind && size && reason ? { kind, size, reason } : null;
 }
+/** NAME-READING: what the names in the acceptance lines stand for, asked with the understand question. It is asked before any code exists on purpose: a reader shown
+ *  the change mixes up what the line needs with what the code does, and calls a stub named Stripe "only a local class". The text rule of engine10/proof_rerun.ts
+ *  (outsideNames) only nominates a name; this answer says what it is, and a name in neither list stays held. The building session never answers it. */
+export const NAMES_ASK = `Add one more key to the same JSON object, "names": what the names in the acceptance lines stand for, both the lines the request states and the ones you write. Judge what the request wants. No code for it exists yet, so never judge by what the code may end up doing.
+- outside: every product or service made by somebody else that the finished change has to talk to, or be built on, for a line to be true: a payment, mail, message, search, storage, sign-in or translation service, a database or cache server, a library the request asks for. List it however it is written: in lower case, in backticks, as a call, as an example ("a service such as X"), or as part of a longer name (a line about an XError or an XClient needs the product X, so X is listed here and XError under other). name is the product's own name as the line writes it. packages is what dependency manifests call the packages made for that product, in the languages of this repository, with the plugins made for it; when the line allows another product instead, also the packages of the usual others; never a general library that serves other vendors' products as well (an HTTP, mail, test or sign-in library, a database toolkit); an empty list when you know none. common is true when the name turns up in repositories that do not use the product, because it is also an ordinary word (Square, Segment, Notion) or a site that code and documents link to (GitHub, Google); else false.
+- other: every other word in those lines that is written with a capital inside a sentence or stands in backticks, exactly as written, grouped by what it is, each group with a short why: an error type or another part of the language; a type, function, field, file or path of the code; a tool that only builds, runs or tests the code; a unit, day, month, place, person, human language, format or standard; a label or title; a product whose style or dialect is only followed or printed; sample data.
+- Leave a name out of both lists when you are not sure: a person is asked about it then.
+In this shape: "names":{"outside":[{"name":"...","packages":["..."],"common":true|false}],"other":[{"words":["...","..."],"why":"..."}]}`;
+export interface ProductRead { name: string; packages: string[]; /** the name turns up where the product is not used, so the word alone shows no use of it */ common?: true }
+export interface NamesRead { outside: ProductRead[]; other: { words: string[]; why: string }[] }
+/** The checked names answer, or undefined: anything but the two lists is no answer, an outside entry that names nothing (it said there is a product and not which) makes the whole
+ *  answer none, and a group with no why settles nothing. Pure. */
+export function namesOf(v: unknown): NamesRead | undefined {
+  const o = v as Record<string, unknown> | null | undefined;
+  if (!o || typeof o !== "object" || !Array.isArray(o["outside"]) || !Array.isArray(o["other"])) return undefined;
+  const text = (x: unknown): string => (typeof x === "string" ? oneLine(x, 200) : ""), texts = (x: unknown): string[] => (Array.isArray(x) ? x.map(text).filter(Boolean) : []);
+  const outside = (o["outside"] as unknown[]).map((x): ProductRead => { const p = (typeof x === "string" ? { name: x } : x ?? {}) as Record<string, unknown>; return { name: text(p["name"]), packages: texts(p["packages"]), ...(p["common"] === true ? { common: true as const } : {}) }; });
+  if (outside.some((p) => !/[\p{L}\p{N}]/u.test(p.name))) return undefined;
+  return { outside, other: (o["other"] as Record<string, unknown>[]).flatMap((x) => (text(x?.["why"]) && texts(x["words"]).length ? [{ words: texts(x["words"]), why: text(x["why"]) }] : [])) };
+}
+/** The names answer the run holds: joined onto the intake record by joinUnderstood, never read from a file the building session could write; undefined when there is none. */
+export const runNames = (intake: Record<string, unknown> | undefined): NamesRead | undefined => namesOf(intake?.["line_names"]);
 /** The size word the stages read, from the job's size. XL is large too: what is different about it is that one run is not the way to build it. */
 export const sizeOfJob = (s: JobSize): "small" | "normal" | "large" => (s === "S" ? "small" : s === "M" ? "normal" : "large");
 export type AcceptanceSource = "stated" | "implied" | "added";
@@ -228,6 +250,8 @@ export interface Understanding {
   not_here: { reason: string; evidence: string } | null;
   /** #971: absent when the answer had none, or one that does not check. */
   job?: JobRead;
+  /** NAME-READING: absent when the answer had none, or one that does not check. */
+  names?: NamesRead;
 }
 const S = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 /** The checked answer, or null (unjudged). A wrong core field is null; a malformed list item is dropped; questions past three are dropped. Pure. */
@@ -248,8 +272,8 @@ export function understandOf(v: unknown): Understanding | null {
   }).slice(0, 3);
   const nh = o["not_here"] as Record<string, unknown> | null | undefined;
   const not_here = nh && typeof nh === "object" && !Array.isArray(nh) && S(nh["reason"]) ? { reason: S(nh["reason"]), evidence: S(nh["evidence"]) } : null;
-  const job = jobOf(o["job"]);
-  return { size: job ? sizeOfJob(job.size) : size, title: S(o["title"]).slice(0, 70), acceptance, assumptions, contradictions, questions, not_here, ...(job ? { job } : {}) };
+  const job = jobOf(o["job"]), names = namesOf(o["names"]);
+  return { size: job ? sizeOfJob(job.size) : size, title: S(o["title"]).slice(0, 70), acceptance, assumptions, contradictions, questions, not_here, ...(job ? { job } : {}), ...(names ? { names } : {}) };
 }
 /** The index of a question's default among its choices (exact, then case-insensitive, then a choice that starts with it), or null when it names none. Pure. */
 export function defaultIndex(q: Pick<UnderstandQuestion, "choices" | "default">): number | null {
@@ -310,6 +334,14 @@ export function understoodAssumptions(intake: Record<string, unknown> | undefine
   const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x !== "") : []);
   const have = strs(intake?.["assumptions"]), add = [...strs(plan?.["understand_decisions"]), ...strs(plan?.["understand_assumptions"])].filter((a) => !have.includes(a));
   return intake && add.length ? [...have, ...new Set(add)] : null;
+}
+/** What the plan stage's understand answer adds to the intake record, in place (the record is shared): its decisions and assumptions, and what the names in the
+ *  acceptance lines stand for. Joined there because a skipped plan stage, the usual one, leaves no output of its own for the later stages to read. */
+export function joinUnderstood(intake: Record<string, unknown> | undefined, plan: Record<string, unknown> | undefined): void {
+  if (!intake) return;
+  const a = understoodAssumptions(intake, plan), names = namesOf((plan?.["understand"] as { names?: unknown } | undefined)?.names);
+  if (a) intake["assumptions"] = a;
+  if (names) intake["line_names"] = names;
 }
 /** The intent card the understand answer prints before the build (the plan session's card, moved here): the title, the issue's own lines and the stated lines
  *  as "Acceptance:" lines (the only ones acceptanceLines and the label read), then the implied and added lines as "Also (...)" lines, then the assumptions. */

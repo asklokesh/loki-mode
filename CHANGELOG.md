@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.12.1 - Correct work is no longer held over a capitalized word
+
+### Fixed
+- **A capitalized word in a request is no longer taken for an outside product.** Work that named an error type such as `RangeError`, a month, a person or a button label could stop with a question about an integration that nobody asked for. Loki now decides what each name stands for before any code is written, and keeps the reasons on the run.
+- **A stand-in for a real service is caught in more cases.** When a request asks for a service such as Stripe or Slack, the change must declare that service's own package or send it a request. A folder with the same name, an alias, a comment, a test file or the change's own endpoint no longer counts.
+- Loki reads the packages a project really declares, in the manifests of JavaScript, Python, Go, Rust, Ruby, PHP, Java, Kotlin and .NET projects.
+- A long request keeps the whole of Loki's first reading. It could be cut before.
+
+### Known limits
+- A package that is added but never used can still pass for a real integration.
+- A real integration with no package and no request in its checks is still held, as a question to you.
+
 ## v13.12.0 - Recurring jobs, and finished work you can open, ship and take back
 
 ### What is better
