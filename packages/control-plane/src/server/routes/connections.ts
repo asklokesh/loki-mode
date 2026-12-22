@@ -7,12 +7,18 @@ import type { Context } from "hono";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { orgs } from "../../db/schema.ts";
-import { clearRemoved, markRemoved, readConnections, recordAnswer } from "../../db/connections.ts";
+import { clearRemoved, deliveriesOf, markRemoved, readChoice, readConnections, recordAnswer, writeChoice } from "../../db/connections.ts";
+import { ownerOrg } from "../../db/tenancy.ts";
+import { NOTIFIERS, ASKS, cleanLink, type Notice, type NoticeIds } from "../../../../../loki-ts/src/util/notify.ts";
+import { partOff } from "../../../../../loki-ts/src/util/parts_off.ts";
+import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { needsYouLink } from "../../shipper/discover.ts";
+import { questionLink, questionState, sendForQuestion } from "../notices.ts";
 import { childEnv } from "../spawn.ts";
 import { ttlCache, type RouteCtx } from "./index.ts";
 import { originOk } from "./start.ts";
 
-const KINDS = ["code-host", "deploy", "database", "secrets", "notices", "model"] as const;
+const KINDS = ["code-host", "deploy", "database", "secrets", "notices", "model", "trigger"] as const;
 type Kind = (typeof KINDS)[number];
 const GROUPS: { kind: Kind; title: string }[] = [
   { kind: "code-host", title: "Where the code lives" },
@@ -21,11 +27,16 @@ const GROUPS: { kind: Kind; title: string }[] = [
   { kind: "secrets", title: "Where keys are kept" },
   { kind: "notices", title: "Where you are told" },
   { kind: "model", title: "Model endpoints" },
+  { kind: "trigger", title: "When work starts by itself" },
 ];
 const MARK_WORDS: Record<string, string> = { real: "passed on the real system", "stand-in": "passed on a stand-in", "not run": "not run" };
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const OUTCOMES = new Set(["delivered", "failed", "unknown"]);
 const MAX_OUT = 1_000_000;
+const NOTICE_KINDS = new Set(["question", "finished", "blocked", "pr_opened", "alarm", "test"]);
+const ID_KEYS = ["source_id", "run_id", "goal", "work", "session", "trace_id"] as const;
+const clip = (v: unknown, n: number): string | null => (typeof v === "string" && v !== "" ? v.slice(0, n) : null);
+const loopbackAddress = (a: string): boolean => { try { return ["localhost", "127.0.0.1", "[::1]", "::1"].includes(new URL(a).hostname); } catch { return false; } };
 const LIST_TTL_MS = 3_000;
 const BAD = "loki did not return the parts in a form the Hub can read, so none are shown";
 
@@ -199,5 +210,76 @@ export function mount(ctx: RouteCtx): void {
     try {
       return c.json(notices(await runLoki(bin(), ["control", "notify", "test", ...(channel ? ["--channel", channel] : []), "--json"])));
     } catch (e) { return err(c, e); }
+  });
+
+  // One notice per question (13.13.0). Rule 1 (no agent answers or approves for a person) on every state-changing route but send, which answers nothing and
+  // approves nothing; rule 2 (every query held to the caller's organisation) on all. A record of another organisation answers 404, never 403.
+  const mine = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
+  const orgKey = (): string => mine() ?? ownerOrg(ctx.db) ?? "";
+  const person = (): string => { const a = currentActor(); return !a || a.kind === "owner" ? "owner" : a.userId ?? a.label; };
+  const refused = (c: Context): Response | null => {
+    const a = currentActor();
+    if (a && isAgentActor(a)) return c.json({ error: "An agent cannot do this for a person.", code: "agent_refused" }, 403);
+    if (a && a.kind === "service") return c.json({ error: "A service cannot do this for a person.", code: "agent_refused" }, 403);
+    return null;
+  };
+  const runOrg = (source: string | null, run: string | null): { found: boolean; org: string | null } => {
+    if (!run) return { found: false, org: null };
+    const r = (source ? ctx.db.$client.query("select org_id o from runs where source_id = ? and run_id = ?").get(source, run) : ctx.db.$client.query("select org_id o from runs where run_id = ? limit 1").get(run)) as { o: string | null } | null;
+    return { found: !!r, org: r?.o ?? null };
+  };
+  const choiceAnswer = () => {
+    const env = process.env, me = person(), org = orgKey();
+    return {
+      person: me,
+      channels: readChoice(ctx.db, org, me) ?? [],
+      available: Object.values(NOTIFIERS).map((n) => { const to = n.address(env); return { channel: n.channel, set: !!to, off: partOff(`notices/${n.channel}`, env), where: n.where(env), stand_in: !!to && loopbackAddress(to) }; }),
+      record: deliveriesOf(ctx.db, mine(), { person: me, limit: 20 }).map((r) => ({ question_key: r.question_key, channel: r.channel, outcome: r.outcome, note: r.note, stand_in: r.stand_in, at: r.at, run: r.source_id && r.run_id ? { source_id: r.source_id, run_id: r.run_id } : null })),
+    };
+  };
+
+  ctx.app.post("/v1/notices/send", async (c) => {
+    let b: Record<string, unknown> | null = null;
+    try { b = obj(await c.req.json()); } catch { /* refused below */ }
+    const n = obj(b?.notice), i = obj(b?.ids);
+    if (!b || !n || !i) return refuse(c, 400, "body must be { notice, ids }");
+    const kind = str(n.kind), id = clip(n.id, 200), title = clip(n.title, 500);
+    if (!kind || !NOTICE_KINDS.has(kind) || !id || !title || !Array.isArray(n.lines) || n.lines.length > 50) return refuse(c, 400, "notice needs an id, a kind, a title and lines");
+    const lines: [string, string][] = [];
+    for (const l of n.lines) { if (!Array.isArray(l) || typeof l[0] !== "string" || typeof l[1] !== "string") return refuse(c, 400, "each line is [name, text]"); lines.push([redactSecrets(l[0].slice(0, 200)), redactSecrets(l[1].slice(0, 4000))]); }
+    const ids = Object.fromEntries(ID_KEYS.map((k) => [k, clip(i[k], 300)])) as unknown as NoticeIds;
+    const a = currentActor(), have = runOrg(ids.source_id, ids.run_id);
+    if (have.found && a && a.kind !== "owner" && a.orgId && have.org !== null && have.org !== a.orgId) return refuse(c, 404, "no such run");
+    const org = (have.found ? have.org : null) ?? mine() ?? ownerOrg(ctx.db);
+    let link = cleanLink(str(n.link));
+    if ((ASKS as readonly string[]).includes(kind) && ids.source_id && ids.run_id) {
+      const base = (await needsYouLink(process.env).catch(() => null)) ?? `${new URL(c.req.url).origin}/#needs/answer`;
+      link = cleanLink(questionLink(base, ids.source_id, ids.run_id)) ?? link;
+    }
+    const extra = obj(n.extra);
+    const notice: Notice = { id, kind: kind as Notice["kind"], title: redactSecrets(title), lines, link, ...(extra ? { extra: { ...(obj(extra.webhook) ? { webhook: obj(extra.webhook)! } : {}), ...("slack" in extra ? { slack: extra.slack } : {}) } } : {}) };
+    const sent = await sendForQuestion(ctx.db, notice, ids, org);
+    return "records" in sent ? c.json({ records: sent.records }) : c.json({ error: sent.error, code: sent.code }, sent.status);
+  });
+
+  ctx.app.get("/v1/notices/choice", (c) => c.json(choiceAnswer()));
+
+  ctx.app.put("/v1/notices/choice", async (c) => {
+    const no = refused(c); if (no) return no;
+    if (!ctx.local(c)) return refuse(c, 403, "loopback JSON requests only");
+    if (!originOk(c.req.header("origin"))) return refuse(c, 403, "origin not allowed");
+    let b: Record<string, unknown> | null = null;
+    try { b = obj(await c.req.json()); } catch { /* refused below */ }
+    const ch = b?.channels;
+    if (!Array.isArray(ch) || !ch.every((x) => typeof x === "string" && Object.hasOwn(NOTIFIERS, x)) || new Set(ch).size !== ch.length) return refuse(c, 400, `channels is a list of channel names with no doubles; the channels are ${Object.keys(NOTIFIERS).join(", ")}`);
+    writeChoice(ctx.db, orgKey(), person(), ch as string[]);
+    return c.json(choiceAnswer());
+  });
+
+  ctx.app.get("/v1/notices/question", (c) => {
+    const source = c.req.query("source") ?? "", run = c.req.query("run") ?? "";
+    const org = mine(), have = runOrg(source || null, run || null);
+    if (!source || !run || !have.found || (org !== null && have.org !== org)) return refuse(c, 404, "no such run");
+    return c.json(questionState(ctx.db, source, run));
   });
 }
