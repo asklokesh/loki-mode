@@ -29,6 +29,10 @@ match the code, the code is the bug; please open an issue.
   analytics on`, `LOKI_ANALYTICS=on` (`1` also works), `LOKI_POSTHOG=on`, or
   `ANALYTICS_ENABLED=true` in `~/.loki/config`. See sections 4 and 5.
 
+- Known holes (`loki control holes scan`, and the same check inside a run that changes a dependency file) asks a scanner which packages have a known
+  hole. With the default scanner that is the ecosystem, name and version of each public package: never code, a path or a repository name, and never a
+  name your registry settings or the organisation mark as private. `LOKI_HOLE_SCANNER=none` turns it off. See `docs/known-holes.md`.
+
 ## Two collection paths exist
 
 ### 1. Crash reporting (Phase 0: local-only, no network)

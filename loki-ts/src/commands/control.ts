@@ -30,7 +30,7 @@ import { hubOwner } from "../util/run_identity.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -76,6 +76,9 @@ Commands:
                                  move turns the old schedules of this folder into jobs, which are off until you turn them on
   jobs add NAME --when "every day at 02:00" --what "<owner/repo#12, or the task in words>" [--owner NAME] [--stand-in NAME]
                                  Make a recurring job in this repository (loki/jobs/NAME.json) and turn it on
+  holes scan | list | fix | decide KEY ... | rule | report [--json]
+                                 The known holes in the dependency files: scan and list need no Hub; fix, decide, rule and report use the Hub's records
+                                 (\`loki control holes help\`)
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
                                  The receipt keys Hub runners reported (runner, key id, claimed, trusted or revoked); trust or revoke one
                                  with the owner token. A program run with --hub counts a remote part only under a trusted key
@@ -1695,6 +1698,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "copy": return copy(rest, env);
     case "runners": return runnersCmd(rest, env);
     case "jobs": return jobsCmd(rest, env);
+    case "holes": return (await import("./holes.ts")).holesCmd(rest, env, { url: baseUrl(env) });
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());
