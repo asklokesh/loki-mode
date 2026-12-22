@@ -5347,6 +5347,8 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_WEBHOOK_URL|custom webhook notifications"
     "LOKI_SLACK_WEBHOOK|Slack notifications"
     "LOKI_SLACK_WEBHOOK_URL|Slack run events (loki-ts)"
+    "LOKI_TEAMS_WEBHOOK_URL|Microsoft Teams notices"
+    "LOKI_SMTP_URL|mail server for notices"
     "LOKI_DISCORD_WEBHOOK|Discord notifications"
     "LOKI_TRACE_ENDPOINT|run trace export (spans of names, times, cost and labels)"
     "LOKI_OTEL_ENDPOINT|run trace export (older name of LOKI_TRACE_ENDPOINT)"

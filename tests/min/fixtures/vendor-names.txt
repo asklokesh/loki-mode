@@ -1,4 +1,4 @@
-32
+33
 cli.ts
 commands/app_proof.ts
 commands/control.ts
@@ -27,6 +27,7 @@ store/types.ts
 transform/inventory.ts
 util/child_ledger.ts
 util/credential_env.ts
+util/notify.ts
 util/redact.ts
 util/slack_events.ts
 util/stack_tools.ts
