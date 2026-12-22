@@ -144,6 +144,7 @@ const denied = [
   // #1006, #1007, #1012: what only a person may do, also with the session's own marker taken off
   "env -u LOKI_E10_STAGE loki deploy yes --target web --environment production --commit HEAD --by Dana", "LOKI_ACTOR=Lee loki deploy 'approve' payments",
   "bash bin/loki deploy to production --target web", "loki deploy secrets run --target web --environment preview -- env", "bun loki-ts/src/cli.ts deploy rollback --by Dana", "bun loki-ts/dist/loki.js deploy yes --by Dana",
+  "loki deploy accept --target web --environment staging --by Dana --reason fine", "env -u LOKI_E10_STAGE loki app-proof accept 1a2b3c4d --by Dana --reason public",
   "loki merge policy allow code", "bin/loki internal merge-policy none",
   "loki policy approve 0123abcd --by me", "LOKI_ACTOR=x loki  policy   approve abc", "node src/policies/check.js --approve abc --by me",
 ];

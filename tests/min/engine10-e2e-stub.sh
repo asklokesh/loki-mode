@@ -6577,6 +6577,7 @@ L4ST="$(cd "$L4D/repo" && bash "$ROOT/bin/loki" status 2>&1)"
 # E4 a line with no route named is never seen to fail; L1, L2, L3 the live link: a line that holds here and not there is not shown on the live link and holds
 # the label (#914); S0 to S5 the safety list, one planted case per item and a clean app (#912); H1 the Hub's artifact allowlist serves the record and each
 # line's script and recording; C1 to C3 the real command.
+# S12 to S16 (13.1) not yet planted: ledger.ts asAccepted ignores l.trusted; app_safety.ts withAccepted ignores of (S14); withImports returns its files only (S14).
 # Plants: app_proof.ts scriptEnv passes every variable (E5 reads NOT_PROVEN); stubbedApp hit() always false (E1 reads NOT_PROVEN and every stub column "passes"); lineState ignores a stub that passes (E2 reads VERIFIED);
 # labelOf counts not_runnable as shown (E3 reads VERIFIED); rerunLive passes null for live (L1 reads VERIFIED); app_safety.ts rlsOff returns no findings (S3);
 # proveLines ignores sa.hits() (E6 reads VERIFIED); under() drops the ":id" test (E7); scriptEnv drops secretShapedName (E5 reads NOT_PROVEN); clearRecord does nothing (E9
@@ -6743,6 +6744,56 @@ const sNoBuild = await sf.safetyCheck({ dir: mkDir("safe-nobuild", { "index.html
 say("S10", [sServed.ok, why(sServed, "client_secret"), sNoBuild.ok, ranOf(sNoBuild, "client_secret")].join("|"));
 const sDbName = await sf.safetyCheck({ dir: mkDir("safe-dbname", { ".env": "DATABASE_URL=postgres://u:p@db.example.com/shop_production", ".env.production": "REDIS=1" }), url: cleanApp.url });
 say("S11", why(sDbName, "dev_db_prod"));
+// S12 to S15: a named person accepts one finding of one app; it lapses when its route or file changes, and another app, another finding or an edited line is not covered
+const { accept12, code12 } = await (async () => {
+  const dir = mkDir("safe-yes", { ...pg, "server.js": 'const { list } = require("./db.js");\napp.get("/api/todos", list);', "db.js": "exports.list = () => 1;", "1.sql": "create table a (id int);\ncreate table b (id int);" });
+  const cli = await import(`${SRC}/commands/app_proof.ts`);
+  const code12 = async (...argv: string[]) => { let out = ""; const rc = await cli.runAppProof(argv, { cwd: dir, out: (s: string) => (out += s), err: (s: string) => (out += s) }); return { rc, out }; };
+  return { accept12: dir, code12 };
+})();
+const read12 = async () => (await import(`${SRC}/ship/ledger.ts`)).asAccepted(accept12, await sf.safetyCheck({ dir: accept12, url: app.url }));
+const r12 = await read12(), byWhere = (r: any, w: string) => r.findings.find((f: any) => f.plain.includes(w));
+const names12 = [byWhere(r12, "/api/todos").id, byWhere(r12, "public.a").id], who12 = ["--by", "Dana", "--reason", "it is a public list", "--url", app.url];
+const some = await code12("accept", ...names12, ...who12), left = await read12();
+say("S12", [r12.ok, some.rc, left.ok, sf.openFindings(left).map((f: any) => f.plain.split(" ")[1]).join(","), byWhere(left, "/api/todos").accepted.by].join("|"));
+await code12("accept", byWhere(r12, "public.b").id, ...who12);
+const all12 = await code12("safety", "--url", app.url);
+say("S13", [all12.rc, all12.out.includes("nothing open") && all12.out.includes("accepted on purpose by Dana")].join("|"));
+writeFileSync(join(accept12, "db.js"), "exports.list = () => 2;"); writeFileSync(join(accept12, "2.sql"), "alter table a add column ssn text;");
+const later = await code12("safety", "--url", app.url), lapsed = await read12();
+say("S14", [later.rc, sf.openFindings(lapsed).map((f: any) => f.changed?.by).join(","), later.out.includes("changed since, so it counts again")].join("|"));
+process.env.LOKI_E10_STAGE = "implement"; const agent = await code12("accept", names12[0], ...who12); delete process.env.LOKI_E10_STAGE;
+const noWhy = await code12("accept", names12[0], "--by", "Dana", "--url", app.url), noSuch = await code12("accept", "00000000", ...who12);
+await code12("accept", names12[0], ...who12); const again = sf.openFindings(await read12()).length;
+await code12("accept", names12[0], "--withdraw", "--by", "Dana", "--url", app.url);
+say("S15", [agent.rc, noWhy.rc, noSuch.rc, again, sf.openFindings(await read12()).length].join("|"));
+const blindOnes = [sNoSql, sBlind].map((r: any) => r.findings.map((f: any) => typeof f.of === "string" && sf.withAccepted(r, r.findings.map((x: any) => ({ id: x.id, of: x.of, by: "Dana", at: "2026-12-21T00:00:00Z", reason: "known" }))).ok).every(Boolean));
+say("S16", blindOnes.join("|"));
+// S17: a yes is taken back with the app not running, and only a yes that stands can be. S18: a kept reading that names one finding in two folders, whose files differ, is
+// accepted whole. S19: the command the list prints is about the list it was printed with, not an older reading kept here. S20: a yes to one silent route is none to another
+const openNow = async (dir: string, more: object = {}): Promise<number> => sf.openFindings((await import(`${SRC}/ship/ledger.ts`)).asAccepted(dir, await sf.safetyCheck({ dir, ...more }))).length;
+const says = async (dir: string, ...argv: string[]) => { let out = ""; const rc = await (await import(`${SRC}/commands/app_proof.ts`)).runAppProof(argv, { cwd: dir, out: (s: string) => (out += s), err: (s: string) => (out += s) }); return { rc, out }; };
+const dana = ["--by", "Dana", "--reason", "known"];
+await code12("accept", names12[0], ...who12); const before17 = sf.openFindings(await read12()).length;
+const gone17 = await code12("accept", names12[0], "--withdraw", "--by", "Dana"), none17 = await code12("accept", names12[0], "--withdraw", "--by", "Dana");
+say("S17", [before17, gone17.rc, sf.openFindings(await read12()).length, none17.rc].join("|"));
+const keep = (dir: string, safety: any): void => { const d = join(dir, ".loki", "runs", "e10-kept"); mkdirSync(d, { recursive: true }); ap.writeRecord(d, { ...p1, run_id: "e10-kept", receipt_sha256: null, safety }); };
+const two = mkDir("safe-two", { ".env": "VITE_API_SECRET=placeholder" }), own = mkDir("safe-two-own", { ".env": "VITE_API_SECRET=placeholder\nPORT=1" });
+const r18 = await sf.safetyCheck({ dir: two, envDir: own, url: cleanApp.url }); keep(two, r18);
+const id18 = r18.findings.filter((f: any) => f.where === ".env").map((f: any) => f.id);
+await says(two, "accept", id18[0], ...dana);
+say("S18", [id18.length, new Set(id18).size, (await import(`${SRC}/ship/ledger.ts`)).asAccepted(two, r18).findings.filter((f: any) => f.where === ".env" && f.accepted).length].join("|"));
+const old = mkDir("safe-old", { ...pg, "1.sql": "create table a (id int);" });
+keep(old, await sf.safetyCheck({ dir: old, url: cleanApp.url }));
+writeFileSync(join(old, "1.sql"), "create table a (id int, note text);");
+const list19 = await says(old, "safety", "--url", cleanApp.url), cmd19 = /loki (app-proof accept \S+ .*?) --by/.exec(list19.out)?.[1]?.split(" ").slice(1) ?? [];
+await says(old, ...cmd19, ...dana);
+const static19 = await says(old, "safety"), again19 = /table public\.a [^\n]*\n\s+accepted on purpose by Dana/.test(static19.out);
+say("S19", [await openNow(old, { url: cleanApp.url }), again19, / --dir \. --by/.test(static19.out)].join("|"));
+const hush = mkDir("safe-quiet", { "server.js": 'app.get("/slow", f); app.get("/private", f); app.get("/fine", f);' });
+const silentAt = (path: string) => sf.safetyCheck({ dir: hush, url: "http://127.0.0.1:9", fetchFn: (async (u: string) => { if (String(u).endsWith(path)) throw new Error("timeout"); return new Response("no", { status: 401 }); }) as any });
+const slow = await silentAt("/slow"), other = await silentAt("/private"), yes20 = slow.findings.map((f: any) => ({ id: f.id, of: f.of, by: "Dana", at: "2026-12-21T00:00:00Z", reason: "known" }));
+say("S20", [slow.findings.length, sf.withAccepted(slow, yes20).ok, sf.withAccepted(other, yes20).ok].join("|"));
 // the artifact allowlist the Hub route serves the proof through
 const { NAME } = await import(`${process.env.AP_ROOT}/packages/control-plane/src/server/routes/artifacts.ts`);
 say("H1", [NAME.test("app-proof.json"), NAME.test("app-proof/line-2.stub.log"), NAME.test("app-proof/line-2.live.webm"), NAME.test("app-proof/line-2.mjs"), NAME.test("app-proof/../receipt.json"), NAME.test("app-proof/line-x.local.log"), NAME.test("app-proof/checkout/.env")].join(","));
@@ -6802,6 +6853,15 @@ apeq S8 'false|false' "safety list S8: a Postgres app with no SQL file has its r
 apeq S9 'public.a,public.b' "safety list S9: the last statement about a table counts (switched off later is off), and one inside a comment does not"
 case "$(apg S10)" in 'false|what the running app sends to the browser/script-1.js:1|false|false') ok "safety list S10: a secret in a script the running app serves is found with no built folder, and a page with neither is unknown, which blocks" ;; *) bad "safety list S10: $(apg S10)" ;; esac
 apeq S11 '.env' "safety list S11: a database whose own name says production is found"
+apeq S12 'false|0|false|public.b|Dana' "safety list S12 (#912): a named person accepts two of three findings, each by its name, and only the third still blocks"
+apeq S13 '0|true' "safety list S13: with every finding accepted the list passes, and says what was accepted and by whom"
+apeq S14 '1|Dana,Dana|true' "safety list S14: a file the route imports, or a column added to the table in another file, ends the yes, and the list says who gave it"
+apeq S15 '1|2|1|1|2' "safety list S15: a session, no reason and an unknown name accept nothing; a yes that was taken back counts again"
+apeq S16 'true|true' "safety list S16: a finding that means the check could not find out is accepted the same way"
+apeq S17 '1|0|2|1' "safety list S17 (#912): a yes is taken back without the app running, and a yes nobody gave cannot be"
+apeq S18 '2|1|2' "safety list S18: one name read in two folders whose files differ is accepted in both"
+apeq S19 '0|true|true' "safety list S19: the printed command accepts the finding as it was just listed, not as an older record here has it"
+apeq S20 '1|true|false' "safety list S20: a yes to one route that did not answer is no yes to another"
 apeq H1 'true,true,true,true,false,false,false' "app proof H1: the Hub's artifact route allows the record, a line's script and its recordings, and nothing outside app-proof/line-N"
 case "$(apg F1)" in skipped*) echo "SKIP: app proof F1 (port 3000 is in use on this machine)" ;; *) apeq F1 'npm start|true|true|false|false|true|stopped' "app proof F1 (#910): the app starts from a clean checkout of the commit with its documented command and answers; the working copy's .env and database are not in it; the stop ends the process it started" ;; esac
 mkdir -p "$T/ap/lk/runs"; cp -R "$T/ap/run1" "$T/ap/lk/runs/e10-ap-1"

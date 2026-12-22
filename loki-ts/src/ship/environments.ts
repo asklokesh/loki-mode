@@ -11,7 +11,7 @@ import { labelWords } from "../engine10/output.ts";
 import { currentLabel, type Obj } from "../engine10/types.ts";
 import { copyTree, ensureSub, withGate } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { checkAfter, decideAfter, healthUrl, judgeDir, liveUrl, probeHealth, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
+import { checkAfter, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, proofAtReceipt, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { changeOf, type Change } from "./change.ts";
 import { databaseProvider } from "./database.ts";
 import { hostTool, type DeployOpts } from "./deploy.ts";
@@ -54,7 +54,7 @@ function layersOf(lines: readonly ReadLine[], target: string, environment: Envir
     const back = l.data["rolled_back"] as { to?: string | null; data?: DataBack } | null | undefined;
     if (!n?.commit || l.data["end"] === "failed") continue;
     if (!back?.to) {
-      if (l.kind === "deploy") lay(n, l);
+      if (l.kind !== "rollback") lay(n, l);
       continue;
     }
     const to = layers.findLastIndex((x) => x.commit === back.to);
@@ -292,7 +292,8 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     if (deployed.ok) {
       const live = liveUrl(target, a.environment, deployed.url);
       p.tell(`checking ${live ?? "nothing: no address is set"}${target.errors ? `, then watching errors for ${target.errors.window_s ?? 300} seconds` : ""}`);
-      checks = await checkAfter({ repoDir: p.repoDir, target, live, secrets: checksSecrets, errors, env: p.env });
+      const proof = receipt ? proofAtReceipt(join(receipt.folder, "receipt.json")) : proofAtCommit(p.repoDir, a.commit, p.env);
+      checks = await checkAfter({ repoDir: p.repoDir, target, live, proof, logs: linesDir(p.recordDir, id), secrets: checksSecrets, errors, env: p.env });
       decision = await decideAfter({ runDir: judgeDir(p.recordDir, id), repoDir: p.repoDir }, checks, p.env);
       if (deployed.unhealthy && decision.action === "accept") decision = { action: "hold", reason: deployed.note, by: "rule" }; // measured by the provider's own check
       say.push(`${decision.action === "accept" ? "accepted" : decision.action === "hold" ? "held for you" : "rolling back"}: ${decision.reason}`);
@@ -318,7 +319,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     kind: "deploy", id, receipt_sha256: receipt?.sha256 ?? "", authorizing_run_id: receipt?.run_id ?? "", head_sha: a.commit, anchor_sha: a.commit, tree_sha: safeGit(p.repoDir, ["rev-parse", `${a.commit}^{tree}`]).trim(),
     target: target.name, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal, label: receipt ? "VERIFIED build" : a.environment === "preview" ? UNPROVEN : "unproven build",
     started_at: started, finished_at: finished, recorded_at: finished, command: `${provider.name} deploy`, exit_code: deployed.ok ? 0 : 1, provider_ref: deployed.ref, note: deployed.note, deployed_url: deployed.url ?? "",
-    health_status: checks?.health.status ?? "unchecked", health_url: checks?.health.url ?? "", health_http_code: checks?.health.http ?? null, read_only_checks: checks?.scripts ?? [], errors_after: checks?.errors ?? null,
+    health_status: checks?.health.status ?? "unchecked", health_url: checks?.health.url ?? "", health_http_code: checks?.health.http ?? null, app_proof_lines: checks?.lines ?? null, read_only_checks: checks?.scripts ?? [], errors_after: checks?.errors ?? null,
     decision, data: step ? kept(step) : null, said_yes: got.yes ? { by: got.yes.by, at: got.yes.at } : null, holds: got.holds,
     rollback_attempted: back !== null, rollback_exit: back ? (back.ok ? 0 : 1) : null, post_rollback_health: back?.health?.status ?? "unchecked", rollback: back, end,
   });
@@ -326,6 +327,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   await onItsChange(p, statement);
   if (unproven) say.unshift(a.environment === "preview" ? `this is a ${UNPROVEN}` : "this build is not proven");
   if (provider.rehearsal) say.unshift("rehearsal: nothing left this machine");
+  if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment)}`);
   return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }) };
 }
 
@@ -344,6 +346,42 @@ function stepOf(p: Place, l: ReadLine): DataStep | null {
   const { migrations } = migrationsOf({ base: null, head: l.commit, files }, read);
   const same = migrationsSha(migrations) === s.proof.sha256;
   return { ...s, proof: { ...s.proof, proven: s.proof.proven && same }, migrations };
+}
+
+const acceptCommand = (target: string, environment: Environment): string => `loki deploy accept --target ${target} --environment ${environment} --by "<name>" --reason "<why>"`;
+/** `loki deploy accept`: a named person takes the build that is held in an environment, with a reason. The app is asked once more whether it answers, and one that
+ *  does not is not accepted. Nothing that was measured is changed: the deploy's own statement stays as it is, and this one names it. */
+export async function acceptHeld(asked: Place, a: { target: string; environment: Environment; by: string; reason: string }): Promise<MoveResult> {
+  const target = asked.policy.targets.find((t) => t.name === a.target);
+  if (!target) return refusedMove([`no target ${a.target} is set up in .loki/policies.json`]);
+  const lines = linesFor(asked.lines, target);
+  const cur = standing(lines, a.target, a.environment);
+  if (!cur?.commit) return refusedMove([`nothing Loki put there is in ${a.environment} of ${a.target}`]);
+  if (cur.state !== "held") return refusedMove([cur.state === "live" ? `build ${cur.commit.slice(0, 12)} in ${a.environment} of ${a.target} is not held` : `what is in ${a.environment} of ${a.target} is not known, so there is nothing to accept: deploy it again`]);
+  const refusal = policyRefusal(asked.repoDir, { target: a.target, environment: a.environment, commit: cur.commit }, asked.env);
+  if (refusal) return refusedMove([refusal]);
+  const url = liveUrl(target, a.environment, cur.url);
+  const health = await probeHealth(healthUrl(target, url), asked.env);
+  if (health.status === "FAILED_HEALTH") return refusedMove([`the app ${health.note} at ${health.url}, and a build that does not answer cannot be accepted: loki deploy rollback --target ${a.target} --environment ${a.environment}`]);
+  const receipt = await verifiedReceipt(asked.repoDir, asked.recordDir, cur.commit);
+  const deployed = settled(lines).findLast((l) => l.id === cur.deploy);
+  const why = deployed?.data as { decision?: AfterDecision | null; rolled_back?: { data?: DataBack } | null; data?: { note?: string } | null } | undefined;
+  const heldFor = why?.decision?.reason ?? why?.rolled_back?.data?.note ?? why?.data?.note ?? "no reason was recorded";
+  const id = newShipId(asked.now());
+  const at = stamp(asked.now());
+  const provider = PROVIDERS[target.provider];
+  const said = { accepts: cur.deploy, held_for: heldFor, reason: a.reason };
+  return withGate(`${shipFile(asked.recordDir)}.gate`, () => { // read again: the yes is to the build that was looked at, not to one that came meanwhile
+    const latest = linesFor(readShip(asked.recordDir), target);
+    const there = standing(latest, a.target, a.environment);
+    if (running(latest, a.target, a.environment) || there?.deploy !== cur.deploy || there.state !== "held") return refusedMove([`what is in ${a.environment} of ${a.target} changed while it was looked at: look at it again with loki deploy environments`]);
+    const statement = writeStatement(asked.recordDir, id, {
+      kind: "accept", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, authorizing_run_id: "why" in receipt ? "" : receipt.run_id, head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal,
+      started_at: at, finished_at: at, recorded_at: at, command: "a person accepted a held deploy", exit_code: 0, health_status: health.status, health_url: health.url ?? "", health_http_code: health.http, accepted_by: a.by, ...said,
+    });
+    appendShip(asked.recordDir, { id, kind: "accept", at, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { end: "accepted", now: { commit: cur.commit, state: "live", healthy: health.status === "healthy", url }, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, ...said } });
+    return { ok: true, refused: [], id, end: "accepted", statement, say: [`${a.by} accepted build ${cur.commit!.slice(0, 12)}, which was held: ${heldFor}`, `health: ${health.note}`] };
+  });
 }
 
 /** `loki deploy rollback`: takes the newest deploy of an environment back, code and data, whenever a person asks. */

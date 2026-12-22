@@ -146,6 +146,21 @@ const seal = (dir: string, o: { verdict?: string; asked?: string; badsig?: boole
   writeFileSync(join(d, "receipt.json"), JSON.stringify(r, null, 2));
   return id;
 };
+const { APP_PROOF_SCHEMA, writeRecord } = await import(src("features/app_proof.ts"));
+/** The app proof of a sealed run: each line held before the deploy and failed with its routes stubbed out. */
+const prove = (dir: string, id: string, made: { line: string; routes: string[]; script: string; stub?: string }[]): void => {
+  const d = join(dir, ".loki", "runs", id);
+  mkdirSync(join(d, "app-proof"), { recursive: true });
+  const receipt = JSON.parse(readFileSync(join(d, "receipt.json"), "utf8"));
+  const held = (reason: string) => ({ state: "shown", reason, recording: null });
+  const rows = made.map((m, i) => {
+    writeFileSync(join(d, "app-proof", `line-${i + 1}.mjs`), m.script);
+    return { n: i + 1, line: m.line, kind: "http", routes: m.routes, script_file: `app-proof/line-${i + 1}.mjs`, script_sha256: createHash("sha256").update(m.script).digest("hex"), local: held("held here"), stub_out: { result: m.stub ?? "fails", reason: "404" }, live: null, state: "shown", reason: "held here" };
+  });
+  writeRecord(d, { schema: APP_PROOF_SCHEMA, run_id: id, receipt_sha256: receipt.receipt_sha256, head_sha: receipt.head_sha, proof_kind: "used the running app", start: { command: "npm start", result: "started", database: "fresh" }, url_local: "http://127.0.0.1:1", url_live: null, lines_from: "the run's receipt", lines: rows, safety: null, label: "VERIFIED", label_reason: "all", made_at: "2026-12-21T09:00:00Z" });
+};
+const READS_PAGE = 'const t = await (await fetch(process.env.APP_URL + "/hello")).text(); console.log("read " + t); process.exit(t === "page /hello" ? 0 : 1);';
+const WRITES = 'const r = await fetch(process.env.APP_URL + "/orders", { method: "POST", body: "a=1" }); console.log("wrote " + r.status); process.exit(r.status === 200 ? 0 : 1);';
 let clock = Date.parse("2026-12-21T10:00:00Z");
 const at = (): Date => new Date((clock += 1000));
 const place = (dir: string) => envs.placeOf(dir, process.env, at);
@@ -780,6 +795,84 @@ await leg("D4 a model decides from the evidence, but may not accept over a check
   eq(await ask('{"action":"accept","reason":"the script says so"}', wrong, "d"), ["hold", "rule"], "accept over a failed script, whatever its output says");
   eq(await ask('{"action":"accept","reason":"few"}', { ...good, errors: { state: "watched", new_errors: 9, allowed: 2, note: "9 new errors" } }, "e"), ["roll_back", "rule"], "accept over too many errors");
   eq(await ask('{"action":"launch"}', good, "c"), ["accept", "rule"], "an answer that is not one of the three");
+});
+
+await leg("D5 the build's own app proof lines run on the live address: one that reads is checked, one that writes is left out by its routes or refused at the door, and no secret or write goes through", async () => {
+  const dir = mkRepo();
+  secrets.putSecret(box(dir), { name: "PROBE_TOKEN", value: CANARY, steps: ["checks"], by: "Dana", lifetime_s: null });
+  prove(dir, seal(dir), [
+    { line: "The page greets a visitor", routes: ["GET /hello"], script: `if (process.env.PROBE_TOKEN) { console.log("saw a secret"); process.exit(1); } ${READS_PAGE}` },
+    { line: "A visitor can order", routes: ["POST /orders"], script: WRITES },
+    { line: "The list is shown", routes: ["GET /orders"], script: WRITES },
+    { line: "Never seen to fail", routes: ["GET /"], script: "process.exit(0);", stub: "passes" },
+  ]);
+  app.writes = 0;
+  const r = await move(dir, "preview");
+  const s = JSON.parse(readFileSync(r.statement, "utf8")).app_proof_lines;
+  eq([r.end, app.writes, s.lines.map((l: { state: string }) => l.state), s.note], ["accepted", 0, ["shown", "not_run", "not_run", "not_run"], "1 of 1 lines shown on the live address; 3 not run there"], JSON.stringify(s));
+  eq(s.lines.map((l: { reason: string }) => l.reason.split(",")[0]), ["read page /hello", "it writes", "it tried to write and was refused", "it was not shown before the deploy"], "each says why");
+  yes((await said(() => runDeployCli(["history", "--dir", dir]))).out.includes("app proof: 1 of 1 lines shown on the live address"), "in the history");
+  const plain = mkRepo();
+  eq(JSON.parse(readFileSync((await move(plain, "preview")).statement, "utf8")).app_proof_lines.note, "this build has no app proof, so none of its own lines were checked (loki app-proof run)", "a build with none says so");
+});
+await leg("D6 a line that fails on the live address holds the deploy whatever a model says, and a script changed since the proof is not run", async () => {
+  const dir = mkRepo();
+  const id = seal(dir);
+  prove(dir, id, [{ line: "The page says goodbye", routes: ["GET /hello"], script: 'console.log("no goodbye on the page"); process.exit(1);' }]);
+  __setJudgeCallForTests(async () => ({ text: '{"action":"accept","reason":"fine"}', usd: 0, outcome: "ok" }));
+  const r = await envs.moveTo(envs.placeOf(dir, { ...process.env, LOKI_JUDGE: "on" }, at), { target: "web", environment: "preview", commit: head(dir) });
+  __setJudgeCallForTests(null);
+  eq([r.end, now(dir, "preview").state], ["held", "held"], JSON.stringify(r.say));
+  has(r.say, "line 1 (The page says goodbye) does not hold on the live address: no goodbye on the page", "which line, and what it saw");
+  has(r.say, "loki deploy accept --target web --environment preview", "how a person takes it");
+  writeFileSync(join(dir, ".loki", "runs", id, "app-proof", "line-1.mjs"), "process.exit(0);");
+  has((await move(dir, "preview")).say, "missing or was changed since the record was made", "a changed script is no pass");
+});
+await leg("D7 a held deploy is accepted by a named person with a reason, only when the app answers, never by a session; then the next environment opens", async () => {
+  const dir = mkRepo({ targets: [target({ read_only_checks: ["line.sh"] })] });
+  put(dir, { "line.sh": "echo the total is wrong; exit 1\n" });
+  seal(dir);
+  const held = await move(dir, "preview");
+  const accept = (argv: string[], env: NodeJS.ProcessEnv = process.env) => said(() => runDeployCli(["accept", "--target", "web", "--environment", "preview", ...argv, "--dir", dir], env));
+  const who = ["--by", "Dana", "--reason", "the script reads an old label"];
+  eq([(await accept(["--by", "Dana"])).code, (await accept(["--reason", "x"], { ...process.env, LOKI_ACTOR: "" })).code, (await accept(who, { ...process.env, LOKI_E10_STAGE: "implement" })).code], [2, 2, 1], "no reason, no name, a session");
+  app.status = 500;
+  const dead = await accept(who);
+  app.status = 200;
+  yes(dead.code === 1 && dead.err.includes("a build that does not answer cannot be accepted"), dead.err);
+  eq(now(dir, "preview").state, "held", "still held");
+  const ok = await accept(who);
+  eq(ok.code, 0, ok.err);
+  const s = now(dir, "preview");
+  eq([s.state, s.healthy, s.commit, s.deploy], ["live", true, head(dir), held.id], "live, and still known by its deploy");
+  const line = place(dir).lines.at(-1);
+  eq([line.kind, line.by, line.data.accepts, line.data.held_for, line.data.reason], ["accept", "Dana", held.id, "line.sh: the total is wrong", "the script reads an old label"], "the record");
+  eq(JSON.parse(readFileSync(held.statement, "utf8")).end, "held", "the deploy's own statement is unchanged");
+  const cli = spawnSync("bun", [src("cli.ts"), "engine10", "verify", join(place(dir).recordDir, line.data.statement)], { cwd: dir, encoding: "utf8", env: process.env });
+  eq(cli.status, 0, `verify: ${cli.stdout}${cli.stderr}`);
+  yes((await accept(who)).err.includes("is not held"), "a build that is not held");
+  eq((await move(dir, "staging")).refused, [], "staging opens");
+  put(dir, { "line.sh": "exit 0\n" });
+  eq((await move(dir, "preview")).end, "accepted", "a newer build");
+  const back = await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+  eq([back.end, now(dir, "preview").commit], ["rolled back", s.commit], "an accepted build is one to go back to");
+});
+await leg("D8 a redirect the live app makes to its own address stays behind the read-only door", async () => {
+  const moved = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (q) => (new URL(q.url).pathname === "/old" ? new Response(null, { status: 307, headers: { location: `${new URL(q.url).origin}/new?a=1` } }) : new Response(null, { status: 302, headers: { location: "/next" } })) });
+  const door = after.readOnlyDoor(`http://127.0.0.1:${moved.port}`);
+  const to = async (path: string) => (await fetch(`${door.url}${path}`, { redirect: "manual" })).headers.get("location");
+  eq([await to("/old"), await to("/other")], [`${door.url}/new?a=1`, "/next"], "absolute and relative");
+  door.close();
+  void moved.stop(true);
+});
+
+await leg("D9 a line that cannot be started after the deploy is recorded as that, and the deploy still gets its record", async () => {
+  const dir = mkRepo();
+  const id = seal(dir);
+  prove(dir, id, [{ line: "The page greets a visitor", routes: ["GET /hello"], script: READS_PAGE }]);
+  put(dir, { "not-a-folder": "x" });
+  const r = await after.runLines({ runDir: join(dir, ".loki", "runs", id), head: JSON.parse(readFileSync(join(dir, ".loki", "runs", id, "receipt.json"), "utf8")).head_sha }, "http://127.0.0.1:9", join(dir, "not-a-folder", "logs"));
+  eq([r.lines.map((l: { state: string }) => l.state), after.failedLines(r).length], [["not_runnable"], 1], JSON.stringify(r));
 });
 
 // ---------- P: the company's pipeline (#1013) ----------

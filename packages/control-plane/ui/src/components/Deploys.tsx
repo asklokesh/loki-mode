@@ -33,6 +33,7 @@ function wordOf(l: ShipLine): { word: string; cls: string; tone: string } {
     if (end === "held") return { word: "ON HOLD", cls: labelClass("NOT_PROVEN"), tone: "warn" };
     return end === "started" ? { word: "NOT FINISHED", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: "FAILED", cls: labelClass("FAILED"), tone: "bad" };
   }
+  if (l.kind === "accept") return l.data.withdrawn ? { word: "ACCEPTANCE TAKEN BACK", cls: labelClass("NOT_PROVEN"), tone: "warn" } : { word: "ACCEPTED BY A PERSON", cls: labelClass("TESTED"), tone: "ok" };
   const other = { yes: "YES GIVEN", approval: "APPROVED", database: "DATABASE", incident: "INCIDENT" }[l.kind];
   return { word: other, cls: labelClass(l.kind === "incident" ? "FAILED" : ""), tone: l.kind === "incident" ? "bad" : "idle" };
 }
@@ -41,6 +42,8 @@ function sayOf(l: ShipLine): string {
   const by = l.by ? ` by ${l.by}` : "";
   if (l.kind === "yes") return `A yes for this build${by}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
+  if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;
+  if (l.kind === "accept") return `${ended(`accepted${by}: ${d.reason ?? "no reason was recorded"}`)}${d.held_for ? ` It was held because: ${ended(d.held_for)}` : ""}`;
   if (l.kind === "database") return `A database was made${by}.`;
   if (l.kind === "incident") return `An incident was linked to this build${by}.`;
   const back = d.rolled_back ? ` It went back to ${short(d.rolled_back.to)}.` : "";
@@ -51,11 +54,14 @@ function sayOf(l: ShipLine): string {
 
 function Checks({ c }: { c: DeployChecks }) {
   const passed = c.scripts.filter((x) => x.ok).length;
+  const lines = c.lines?.lines ?? [];
+  const broken = lines.filter((x) => x.state === "not_shown" || x.state === "not_runnable");
   const over = (c.errors.new_errors ?? 0) > (c.errors.allowed ?? 0);
   const health = c.health.status === "healthy" ? "ok" : c.health.status === "unchecked" ? "idle" : "bad";
   return (
     <ul className="checks" style={{ display: "block" }}>
       <li><span className={`st ${health}`} /><span>Does it answer: {c.health.note}</span></li>
+      {c.lines ? <li><span className={`st ${broken.length ? "bad" : lines.some((x) => x.state === "shown") ? "ok" : "idle"}`} /><span>Its own lines: {ended(c.lines.note)}{broken.map((x) => ` ${ended(`line ${x.n}, ${x.line}: ${x.reason}`)}`)}</span></li> : null}
       <li><span className={`st ${c.scripts.length === 0 ? "idle" : passed === c.scripts.length ? "ok" : "bad"}`} /><span>{c.scripts.length === 0 ? "No acceptance script ran against it." : `${passed} of ${c.scripts.length} acceptance script${s(c.scripts.length)} passed against it.`}{c.scripts.filter((x) => !x.ok).map((x) => ` ${x.script}: ${ended(x.note)}`)}</span></li>
       <li><span className={`st ${c.errors.state !== "watched" ? "idle" : over ? "bad" : "ok"}`} /><span>Errors after it: {c.errors.note}</span></li>
     </ul>
@@ -91,6 +97,7 @@ function Place({ now, lines, target, environment }: { now: Standing | undefined;
     <div className="card">
       <div className="ihead" style={{ flexWrap: "wrap" }}><h3>{environment.charAt(0).toUpperCase()}{environment.slice(1)} of {target}</h3>{now ? <span className={STATE[now.state][1]}>{STATE[now.state][0]}</span> : null}</div>
       {now ? <p className="plain">{standingLine(now)}{now.commit && (now.state === "live" || now.state === "held") ? ` Build ${short(now.commit)}, ${now.verified ? "shipped with a VERIFIED receipt" : "not proven when it shipped"}, there since ${day(now.at)}.` : ""}{now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : null}
+      {now?.state === "held" ? <p className="plain"><Say text={`To accept it, in a terminal: \`loki deploy accept --target ${target} --environment ${environment} --by "<name>" --reason "<why>"\`.`} /></p> : null}
       {url ? <div className="btns"><a className="btn" href={url} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open it</a></div> : null}
       <ul style={{ listStyle: "none", margin: "12px 0 0", padding: 0 }}>{(all ? newest : newest.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</ul>
       {newest.length > SHOWN && !all ? <button type="button" className="more" onClick={() => setAll(true)}>Show all {newest.length}</button> : null}

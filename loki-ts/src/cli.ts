@@ -492,6 +492,7 @@ const FILE_VERBS: ReadonlySet<string> = new Set(["proof", "receipt", "verify", "
 async function followRun(argv: readonly string[]): Promise<void> {
   const [first, ...rest] = argv, args = first === "engine10" || first === "internal" ? rest : argv, verb = args[0] ?? "";
   const asks = RUN_VERBS.has(verb) || (verb === "runner" && args[1] === "give"); // the run to hand over is where it worked
+  if (verb === "app-proof" && ["safety", "accept"].includes(args[1] ?? "")) return; // about this folder's app, not about a run
   if (!asks || args.includes("--help") || args.includes("-h") || args.includes("--audit")) return; // --audit takes a commit range of this checkout, not a run
   const here = process.cwd(), named = process.env["LOKI_DIR"], { resolve } = await import("node:path");
   if (process.env["LOKI_E10_REPO_DIR"] || process.env["LOKI_ISOLATED_WORKTREE"] || (named && resolve(named) !== resolve(here, ".loki"))) return;

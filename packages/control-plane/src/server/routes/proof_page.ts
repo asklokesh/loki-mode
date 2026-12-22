@@ -1,5 +1,5 @@
 // #925: the page that shows what was proven about an app, for people with no sign-in: each acceptance line, its recording, its result here and on the live
-// link, and the label with the version of its definition. New file: every other route answers for a signed-in person, and none of them renders a page.
+// link, the label with the version of its definition, and what the safety list said with each finding a person accepted on purpose. New file: every other route answers for a signed-in person, and none of them renders a page.
 //
 //   GET    /v1/runs/:source/:run/app-proof        what the run's app proof says, and the page made for its app, if there is one
 //   POST   /v1/runs/:source/:run/app-proof/page   { videos? }: makes the app's page from this run, or puts this run on the page the app has
@@ -16,7 +16,9 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Context } from "hono";
 import { APP_PROOF_DIR, readRecord, recordProblem, type AppProof, type LineState, type Outcome } from "../../../../../loki-ts/src/features/app_proof.ts";
+import { openFindings } from "../../../../../loki-ts/src/features/app_safety.ts";
 import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
+import { asAccepted } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { maskOutbound, stripInvisible } from "../../../../../loki-ts/src/util/redact.ts";
 import { audit } from "../audit.ts";
 import { runDirFor } from "../diffstat.ts";
@@ -76,6 +78,9 @@ export interface PublicProof {
   unproven: string | null;
   live_url: string | null;
   lines: PublicLine[];
+  /** The safety list: how many findings are open, never which (that would tell a stranger where to look), and each one a named person accepted, without the
+   *  name. null: it was not run. Missing on a page made before 13.1. */
+  safety?: { open: number; accepted: { what: string; reason: string; on: string }[] } | null;
 }
 export interface RunFacts { label: string | null; label_version: string | null }
 
@@ -121,6 +126,7 @@ export function publicProof(proof: AppProof, run: RunFacts, o: ViewOptions): Pub
     unproven: whyUnproven(proof, run, label),
     live_url: publicLink(proof.url_live),
     lines: proof.lines.map((l) => ({ n: l.n, line: say(l.line), state: l.state, reason: say(l.reason), here: result(l.local, l.n, "here"), live: l.live ? result(l.live, l.n, "live") : null })),
+    safety: proof.safety && { open: openFindings(proof.safety).length, accepted: proof.safety.findings.flatMap((f) => (f.accepted ? [{ what: say(f.plain), reason: say(f.accepted.reason), on: f.accepted.at.slice(0, 10) }] : [])) },
   };
 }
 
@@ -145,7 +151,15 @@ p{margin:6px 0;overflow-wrap:anywhere}.sub{color:var(--fg2);font-size:14px}a{col
 li{background:var(--panel);border-radius:20px;padding:18px 20px;margin-top:12px}.head{display:flex;gap:10px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap}.head h2{flex:1 1 260px}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px;margin-top:14px}.two>div{border-top:1px solid var(--line);padding-top:12px;min-width:0}
 video{width:100%;border-radius:12px;background:#000;margin-top:8px}pre{margin:8px 0 0;padding:12px;border-radius:12px;background:var(--sunk);font:12.5px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-summary{cursor:pointer;color:var(--fg2);font-size:14px;margin-top:8px}`;
+.next{margin-top:28px}summary{cursor:pointer;color:var(--fg2);font-size:14px;margin-top:8px}`;
+
+function safetyHtml(p: PublicProof): string {
+  if (!p.safety) return "";
+  const { open, accepted } = p.safety;
+  const word = open ? `${count(open, "finding is", "findings are")} open.` : accepted.length ? "Nothing is open." : "Nothing was found.";
+  const yes = accepted.map((x) => `<li><strong>${h(x.what)}</strong><p class="sub">Accepted on purpose by a named person on ${h(x.on)}. The reason: ${h(x.reason)}</p></li>`).join("");
+  return `\n<h2 class="next">The safety list</h2><p>${h(word)} <span class="sub">It looks for a secret in what the browser downloads, a route that hands out data with no sign-in, a database with no row level rules, and a development database that points at production.</span></p>${yes ? `<ol>${yes}</ol>` : ""}`;
+}
 
 /** `video`: the address of a recording, or the recording itself in a saved file; null when it cannot be given. */
 export function proofHtml(p: PublicProof, video: (file: string) => string | null): string {
@@ -174,7 +188,7 @@ export function proofHtml(p: PublicProof, video: (file: string) => string | null
 <p><strong>${shown} of ${p.lines.length} ${p.lines.length === 1 ? "line" : "lines"} shown</strong> by using the running app.</p>${link}
 <ol>
 ${lines}
-</ol>
+</ol>${safetyHtml(p)}
 <p class="sub">Checked ${h(p.made_at.slice(0, 10))}${p.commit ? `, commit ${h(p.commit)}` : ""}. Each check was written by a session that did not build the app, and had to fail when the part it checks was taken out.</p></main></body></html>
 `;
 }
@@ -234,7 +248,8 @@ export function mount(ctx: RouteCtx): void {
       const file = recordingFile(at.runDir, rec, MAX_VIDEO);
       return file ? readFileSync(file, "utf8") : null;
     };
-    const view = (videos: boolean): PublicProof => publicProof(proof, { label: d.display_label ?? d.effective_verdict ?? null, label_version: d.label_version }, { app: name, folders: [at.runDir, at.repoReal, process.env.HOME ?? homedir()], videos, transcript });
+    const now: AppProof = { ...proof, safety: proof.safety && asAccepted(at.repoReal, proof.safety) }; // what people accepted, or took back, since the proof was made
+    const view = (videos: boolean): PublicProof => publicProof(now, { label: d.display_label ?? d.effective_verdict ?? null, label_version: d.label_version }, { app: name, folders: [at.runDir, at.repoReal, process.env.HOME ?? homedir()], videos, transcript });
     return { proof, problem: recordProblem(at.runDir, run, proof), runDir: at.runDir, app: publicText(name), key, view };
   };
   // current: the page says what this run's proof says now; false for another run's, and once the lines ran again on the live link

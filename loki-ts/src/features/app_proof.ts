@@ -9,13 +9,13 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { plainTestEnv } from "../util/check_result.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { labelWords } from "../engine10/output.ts";
 import { secretShapedName } from "../util/credential_env.ts";
 import { signDeployRecord, signedRecordProblem } from "../util/receipt_signer.ts";
-import type { SafetyResult } from "./app_safety.ts";
+import { safetyText, safetyWords, type SafetyResult } from "./app_safety.ts";
 
 export const APP_PROOF_SCHEMA = "loki.app_proof/1";
 export const APP_PROOF_FILE = "app-proof.json";
@@ -251,7 +251,20 @@ export function recordProblem(runDir: string, runId: string, proof: AppProof): s
   return typeof sealedAs === "string" && sealedAs !== proof.receipt_sha256 ? "the run's receipt was sealed again after this app proof was made" : null;
 }
 
+/** The app proof of the run in this folder, when it can be relied on (recordProblem) and is of the commit `head`; else null. */
+export function proofOfRun(runDir: string, head: string): AppProof | null {
+  const p = runDir ? readRecord(runDir) : null;
+  return p && p.head_sha === head && recordProblem(runDir, basename(runDir), p) === null ? p : null;
+}
+
 const NOT_THE_SAME = "the kept script is missing or was changed since the record was made";
+/** One kept script run again against `url`, only when it is still the one the record was made with. o.dir: where what it prints is kept. */
+export async function rerunLine(runDir: string, l: LineRecord, url: string, o: RunOptions): Promise<Outcome> {
+  const file = scriptFile(join(runDir, APP_PROOF_DIR), l.n);
+  let same = false;
+  try { same = sha256(readFileSync(file)) === l.script_sha256; } catch { /* missing */ }
+  return same ? runScript(file, url, "live", l.n, o) : { state: "not_runnable", reason: NOT_THE_SAME, recording: null };
+}
 /** The live link run again with the scripts already kept: each result goes beside the local one, and a line that held locally but not there is not shown. The caller checks the record first (recordProblem). */
 export async function rerunLive(runDir: string, liveUrl: string, timeoutMs?: number): Promise<AppProof | null> {
   const proof = readRecord(runDir);
@@ -259,12 +272,7 @@ export async function rerunLive(runDir: string, liveUrl: string, timeoutMs?: num
   const dir = join(runDir, APP_PROOF_DIR);
   const lines: LineRecord[] = [];
   for (const l of proof.lines) {
-    let live: Outcome | null = null;
-    if (l.local.state === "shown") {
-      let same = false;
-      try { same = sha256(readFileSync(scriptFile(dir, l.n))) === l.script_sha256; } catch { /* missing */ }
-      live = same ? await runScript(scriptFile(dir, l.n), liveUrl, "live", l.n, { dir, ...(timeoutMs ? { timeoutMs } : {}) }) : { state: "not_runnable", reason: NOT_THE_SAME, recording: null };
-    }
+    const live = l.local.state === "shown" ? await rerunLine(runDir, l, liveUrl, { dir, ...(timeoutMs ? { timeoutMs } : {}) }) : null;
     lines.push({ ...l, live, ...lineState(l.local, l.stub_out, live) });
   }
   const { signature: _s, label: _l, label_reason: _r, ...rest } = proof;
@@ -283,6 +291,10 @@ export function writeRecord(runDir: string, proof: AppProof): void {
   writeFileSync(join(runDir, APP_PROOF_FILE), `${JSON.stringify(signed ?? body, null, 2)}\n`);
 }
 
+function safetyOf(r: SafetyResult | null): string[] {
+  if (!r) return ["Safety list: not run."];
+  return r.findings.length === 0 ? [`Safety list: ${safetyWords(r)}.`] : safetyText(r);
+}
 /** The record in plain words: the label, the start, each line with its runs, and the safety list. */
 export function proofText(p: AppProof): string[] {
   const word = (s: LineState): string => (s === "shown" ? "shown" : s === "not_shown" ? "NOT SHOWN" : "NOT RUNNABLE");
@@ -295,6 +307,6 @@ export function proofText(p: AppProof): string[] {
       `    ${l.reason}`,
       `    local: ${l.local.state}; stubbed out: ${l.stub_out.result}${l.live ? `; live link: ${l.live.state}` : ""}${l.local.recording ? `; recording: ${l.local.recording}` : ""}`,
     ]),
-    ...(p.safety ? [p.safety.ok ? "Safety list: nothing found." : `Safety list: ${p.safety.findings.length} problem${p.safety.findings.length === 1 ? "" : "s"} (the preview is not published until they are fixed)`, ...p.safety.findings.map((f) => `  - ${f.plain}`)] : ["Safety list: not run."]),
+    ...safetyOf(p.safety),
   ];
 }
