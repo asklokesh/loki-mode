@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.2.0 - One verifier, hidden tests stay hidden, and an issue can move to the runner
+
+This release went out before its full tests, which now run beside the releases. Everything marked "code only, not run" has been built and read by a second reader, not proven on real work.
+
+### What is better
+- **One verifier.** Every form of `loki verify` now runs in the same program as the rest of Loki. The three old verifiers are deleted, about 4,200 lines fewer in all. [evidence: code only, not run]
+- **`loki verify` no longer passes a check that looked at nothing.** In a subfolder it reads the changes of the whole repository. A security audit with no network, or a start check answered by another program on the same port, now says it could not tell. [evidence: code only, not run]
+- **The agent that builds cannot open the tests written to check it.** They are kept outside the run's folder, with their output and the notes of the session that wrote them. [evidence: code only, not run]
+- **Secrets are masked in the last commands that skipped it:** migrate, heal, docs, agent, review, grill, quickstart, edit, chat, the wiki and magic. [evidence: code only, not run]
+- **`loki runner give owner/repo#12`** hands an issue to your always-on runner, with its work, its claim and its pull request. [evidence: code only, not run]
+- **The runner keeps the Hub's token out of the environment of the sessions it starts.** [evidence: code only, not run]
+
+### Upgrading: what changes for you
+- Some checks that said VERIFIED with `loki verify` now say CONCERNS (exit code 1) or BLOCKED (exit code 2), for example a project with a package lock file checked offline. [evidence: code only, not run]
+- The runner's container starts as root for a moment to hand over its settings, then works as an ordinary user. A runner started the old way still works. [evidence: code only, not run]
+
+### Truth meter
+- Truth meter: not measured on this candidate (a0fd353c3); no score exists on this machine.
+
+### Evidence
+- Full local suite: not run on this candidate (a0fd353c3).
+- False VERIFIED set: not run on this candidate (a0fd353c3).
+- Blind score: not run on this candidate (a0fd353c3).
+- Prediction file: yes, 4 gate(s) with their bars written as counts, committed on a0fd353c3; bars still owed for gate C1, C2, app.
+- Real runs: not run on this candidate (none recorded for v13.2.0).
+- This release went out before its tests. The full suite, the label replay and the real cases run after it, and what they find is fixed in a later release.
+
 ## v13.1.0 - Any model with no agent program, proof as files on the pull request, and numbers that count every run
 
 This release went out before its full tests. Everything marked "code only, not run" has been built and read, not proven on real work.
