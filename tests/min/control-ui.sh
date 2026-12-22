@@ -32,6 +32,9 @@
 #   stage.completed for the plan (the skipped row reads null) (B-P1); drop the intake-promise judge-event fallback (the cut row reads null) (B-P2);
 #   detail.ts skippedSay: drop the why (the line names the stage alone) (B-P3); skippedWhy: take the first member's reason instead of the plan's (the
 #   strip row reads the Wall's default reason) (B-P4).
+#   Hub fix release, Needs you cards (leg written, not run; the founder deferred suites to the final pass): NeedsYou.tsx stops drawing need.steps (C1);
+#   NeedsYou.tsx draws the Odd.record chip through the label chip, so the label changes (C2); NeedsYou.tsx drops need.app (C3); Shell.tsx draws the Start
+#   pill when canStart is false (C4); lib/data.ts useAct no longer calls pulse() (C5); styles.css puts the phone badge back at right:calc(50% - 22px) (C6).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -477,5 +480,33 @@ for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:contr
     done <<< "$res"
     case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 done
+
+# Hub fix release, the cards of Needs you and the frame: a card draws the steps the server sent as a numbered list above its buttons, the seen action like any
+# other, the app's name and folder, a second chip for an edited or unsigned record beside the unchanged label; the frame draws no Start pill when the viewer may
+# not start; every act calls pulse() so the badge, the title and the list are read again at once; the phone badge sits at the icon's top right corner. Plants C1 to C6 are listed in the header.
+NYC="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT, ui = R + "/packages/control-plane/ui", { renderToStaticMarkup } = await import(ui + "/node_modules/react-dom/server.js"), { createElement: h } = await import(ui + "/node_modules/react/index.js");
+const { NeedsView } = await import(ui + "/src/components/NeedsYou.tsx"), { Shell } = await import(ui + "/src/components/Shell.tsx");
+const act = (id: string, label: string, method: string, path: string) => ({ id, label, primary: id !== "seen", method, path, body: null, ask: [], confirm: null, instead: null });
+const need = (o: object) => ({ id: "w1", kind: "hold", title: "Fix login", repo: "acme/api", why: "Waiting.", at: null, link: "#work/w1", run: { source_id: "s", run_id: "r" }, question: null, items: [], pr_url: null, goal: null, steps: [], app: null, ...o });
+const a = (items: object[]) => ({ items, total: items.length, next_cursor: null, can: { answer: true }, others: 0 });
+const view = (items: object[]) => renderToStaticMarkup(h(NeedsView, { a: a(items), error: null, loading: false, onRetry() {}, onDone() {} }));
+const steps = view([need({ steps: ["Open a terminal.", "Run claude auth login."], actions: [act("start_again", "Start it again", "POST", "/v1/runs/s/r/retry"), act("seen", "Mark as seen", "POST", "/v1/work/w1/ack")] })]);
+const app = view([need({ app: { name: "todo-app", folder: "/apps/todo-app" }, actions: [act("open", "Open its page", "LINK", "#work/w1")] })]);
+const rec = view([need({ lines: null, odd: { kind: "edited", say: "x", record: "edited" } })]);
+const none = (can: boolean) => renderToStaticMarkup(h(Shell, { menu: "needs", title: "Needs you", open: false, onStart() {}, onToggleTheme() {}, theme: null, canStart: can }, null));
+const css = await Bun.file(ui + "/src/styles.css").text(), data = await Bun.file(ui + "/src/lib/data.ts").text();
+console.log([
+  /<ol class="steps"><li>Open a terminal.<\/li><li>Run claude auth login.<\/li><\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),
+  />todo-app<\/strong>[\s\S]*\/apps\/todo-app[\s\S]*Open its page/.test(app),
+  /Edited record/.test(rec) && /ON HOLD/.test(rec),
+  /aria-label="Start"/.test(none(true)) && !/aria-label="Start"/.test(none(false)),
+  /setSaid\(\{ t: await f\(\), bad: false \}\);\s*pulse\(\);/.test(data),
+  /\.nav a \.n\{[^}]*left:calc\(50% \+ 6px\)/.test(css) && !/right:calc\(50% - 22px\)/.test(css),
+].join(","));
+' 2>&1 | tail -1)"
+[ "$NYC" = "true,true,true,true,true,true" ] \
+    && ok "Hub cards: steps as a numbered list above the buttons with the seen action, the app's name and folder, the record chip beside the unchanged label, no Start pill without leave to start, pulse after every act, the phone badge off the icon" \
+    || bad "Hub cards gave: $NYC"
 
 finish

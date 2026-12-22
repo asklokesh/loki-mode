@@ -5,7 +5,7 @@
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { getShipHistory, HttpError, type DeployChecks, type ShipEnvironment, type ShipLine, type ShipRepo, type Standing } from "../api";
 import { ago, day, safeHttpsHref } from "../lib/model";
-import { useAct, useTenancy } from "../lib/data";
+import { useAct } from "../lib/data";
 import { labelClass } from "../lib/pages";
 import { useRoute } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
@@ -182,20 +182,18 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
 
 export function Deploys() {
   const route = useRoute();
-  const tenancy = useTenancy();
-  const [repos, setRepos] = useState<ShipRepo[] | null>(null);
+  const [repos, setRepos] = useState<ShipRepo[] | null>(null), [canDecide, setCanDecide] = useState(false);
   const [err, setErr] = useState<DeploysViewProps["err"]>(null);
   const [again, setAgain] = useState(0);
   const only = route.query?.["repo"];
   useEffect(() => {
     let live = true;
     setErr(null);
-    getShipHistory().then((x) => { if (live) setRepos(x.repos); }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+    getShipHistory().then((x) => { if (live) { setRepos(x.repos); setCanDecide(x.can_decide === true); } }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
     return () => { live = false; };
   }, [again]);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   // the held count is part of Needs you: the rest of the page reads it again
   const decided = useCallback((): void => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
-  const canDecide = !tenancy.on || tenancy.who?.kind === "owner";
   return <DeploysView repos={repos && only ? repos.filter((r) => r.repo === only) : repos} err={err} onRetry={retry} canDecide={canDecide} onDecided={decided} after={<Moves quiet />} />;
 }

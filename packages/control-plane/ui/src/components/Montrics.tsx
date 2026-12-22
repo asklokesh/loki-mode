@@ -73,7 +73,7 @@ function Tile({ f, name, value, onOpen }: { f: Figure; name?: string; value?: st
 }
 
 const CAP = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
-const WAIT_WORD: Record<string, string> = { answer: "An answer", review: "A review", decide: "A decision", start_again: "Starting again", next_step: "A next step", check: "A check", paused: "Paused", held: "Held for a person", unknown: "Loki cannot tell" };
+const WAIT_WORD: Record<string, string> = { answer: "An answer", review: "A review", decide: "A decision", start_again: "Starting again", next_step: "A next step", check: "A check", paused: "Paused", held: "Held for a person", unknown: "Loki cannot tell", look: "A look at a new app" };
 /** How long the oldest has waited, from the ISO time the Hub sent; a text that is no time is printed as sent. */
 const oldestText = (o: string | null): string => (!o ? "" : Number.isFinite(Date.parse(o)) ? `oldest ${ago(o).replace(/ ago$/, "")}` : o);
 
@@ -199,7 +199,7 @@ export function MontricsView({ page, asked, q, onOpen, onBy, onFilter, said, sha
           </div>
           <div className="card">
             <h2>What is waiting on us?</h2>
-            <p className="sub">{page.waits.length ? "Work that stands still until a person acts, now." : "Nothing is waiting on a person."}</p>
+            <p className="sub">{page.waits.length ? "Work that stands still until a person acts, now." : waiting?.note.includes("held") ? `No work is waiting on a person. ${waiting.note}.` : "Nothing is waiting on a person."}</p>
             {page.waits.length ? <Bars aria="Waiting on" onOpen={onOpen} items={page.waits.map((w) => ({ key: w.on, label: WAIT_WORD[w.on] ?? CAP(w.on), note: oldestText(w.oldest), n: w.n, text: String(w.n), rows: w.rows }))} /> : null}
           </div>
           <div className="card">

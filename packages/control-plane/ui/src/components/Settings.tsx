@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getHealth, getMontrics, getProviders, getService, restartService, sendJson, setPeopleNames, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { useAct } from "../lib/data";
-import { releaseLine, mayAdminister, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
+import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { Connect } from "./Connect";
 import { Access, PeopleLimits } from "./Org";
 import { Real } from "./Real";
@@ -140,7 +140,7 @@ function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
       <Dashboard tick={tick} />
       <p className="plain">Runners report here when they work. <a href="#settings/runners">How to add a runner</a></p>
       <div className="card"><h2>Providers</h2>
-        {err ? <div className="err">{err}</div> : <ProvidersTable rows={rows} />}
+        {err ? <div className="err">{plainScope(err)}</div> : <ProvidersTable rows={rows} />}
       </div>
       <details className="card"><summary><b>Deploy and connect</b></summary><Connect /></details>
       <SignOut who={who} />
@@ -148,12 +148,15 @@ function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
   );
 }
 
-export function Settings({ tab, tick = 0, who, tenancy, start }: { tab: SettingsTab; repos?: string[]; tick?: number; who: WhoAmI | null; tenancy: boolean; start: ReactNode }) {
+/** tenancyState: whether the read of organisations has finished (cards-ui passes it from useTenancy); without it the answer is taken as read. error is its sentence, onRetry reads again. */
+export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "ready", tenancyError = null, onRetry = () => location.reload() }: { tab: SettingsTab; repos?: string[]; tick?: number; who: WhoAmI | null; tenancy: boolean; start: ReactNode; tenancyState?: "loading" | "ready" | "error"; tenancyError?: string | null; onRetry?: () => void }) {
   const tabs = settingsTabsOf(tenancy, who);
   const shown: SettingsTab = tabs.some(([k]) => k === tab) ? tab : "hub";
   const away = tab !== shown && (tab === "people" || tab === "access");
   let body: ReactNode;
-  if (away) body = <EmptyState say={tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
+  if (away && tenancyState === "loading") body = <Loading what="Reading who may use this Hub" />;
+  else if (away && tenancyState === "error") body = <div><div className="err" role="alert">{plainScope(tenancyError ?? "Who may use this Hub could not be read.")}</div><div className="btns"><button type="button" className="btn" onClick={onRetry}>Try again</button></div></div>;
+  else if (away) body = <EmptyState say={tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."} next={<a className="btn" href="#settings/hub">Go to This Hub</a>} />;
   else if (shown === "hub") body = <Hub tick={tick} who={who} />;
   else if (shown === "runners") body = <Runners tick={tick} />;
   else if (shown === "people") body = <><PeopleLimits who={who} tick={tick} /><PeopleNames who={who} /></>;

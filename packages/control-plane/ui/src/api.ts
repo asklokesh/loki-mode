@@ -296,7 +296,7 @@ export const continueRun = (source: string, run: string): Promise<StartAck> => p
 
 /** What every Hub start click answers once the CLI has had a moment (HUB-ACTIONS): starting or running with the new run, or exited. A refusal is a
  *  409 (code cli_refused) and throws HttpError with the CLI's own sentence, so it never reads as started. poll: GET it for the state later. */
-export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused" | "queued"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string; queued?: boolean; item_id?: string }
+export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused" | "queued"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string; queued?: boolean; item_id?: string; folder?: string; app?: string; code?: string; retry_after_s?: number }
 /** GET /v1/start-requests/:id: one start's state now. reason: why it was refused or exited, in the CLI's words when it said one. */
 export interface StartRequestState { id: string; kind: string; state: "starting" | "running" | "refused" | "exited"; run_id: string | null; source_id: string | null; reason: string | null; exit: number | null; tail: string[] }
 /** Reads a start's state from the poll path the click answered with (only a /v1/start-requests/ path is read). */
@@ -420,7 +420,7 @@ export interface WorkItem {
   /** The list it is on, decided by the server (routes/work.ts waitingOf); waiting says on what and why in one sentence, null when it waits on nobody; ack is who marked the newest attempt as seen. */
   bucket: Exclude<WorkBucket, "all">; waiting?: { on: string; why: string } | null; ack?: { by: string; at: string } | null; pr?: WorkPr | null; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
   /** The engine's four lines for a finished run (rows of the page only), and the odd thing about it (an edited record, a pause, refused requests). */
-  lines?: ResultLines | null; odd?: Odd | null;
+  lines?: ResultLines | null; odd?: Odd | null; app: AppRef | null; trust: "not_trusted" | null;
   /** The queue holds it for a person (held, unknown) or comes back to it by itself (not_now). */
   queue?: { ending: "held" | "unknown" | "not_now"; item: string; why: string; since: string; until: string | null } | null;
 }
@@ -433,7 +433,7 @@ export type WorkFacets = Record<"actors" | "models" | "runners" | "repos", Facet
 /** hidden: rows that are not work (a Loki command line recorded as a run); never a run with an issue_ref, a pull request or a receipt. */
 /** What this Hub can do from this page (routes/work.ts WorkCaps): act routes registered and the caller on this machine, the queue on, and for one
  *  attempt whether its repository folder is on this machine (null: not asked). Absent on an older server: every control is drawn as before. */
-export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null }
+export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null; /** this viewer may start work from this page; absent on an older server */ start?: boolean; /** when start is false: one line that says who can */ start_who?: string | null }
 /** total and runs: the pieces of work this list holds and the runs behind them, over every page; next_cursor: where the next page starts, null at the end. goals: the long goals of this list
  *  (first page). facets: first page. checking: the Hub is reading pull requests from GitHub right now, so a later answer may differ. */
 export interface WorkResponse {
@@ -626,12 +626,13 @@ export const unshareAppProof = (source: string, run: string): Promise<AppProofAn
 export type Who = "you" | "loki" | "nobody";
 export interface ResultLines {
   label: string; done: string; left: string; who: Who; next: string; command: string | null;
-  left_items: { id: string; what: string; question: string | null }[]; left_count: number; can_rerun: boolean;
+  left_items: { id: string; what: string; question: string | null; raw: string }[]; left_raw: string | null; left_count: number; can_rerun: boolean;
   ended: "finished" | "stopped" | "not_started" | "unfinished";
 }
-export interface Odd { kind: "edited" | "paused" | "refused"; say: string }
+export interface AppRef { name: string; folder: string }
+export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
+  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue"; label: string; primary: boolean; method: "POST" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
@@ -648,9 +649,9 @@ export type NeedKind = "question" | "approval" | "hold";
 export interface Need {
   id: string; kind: NeedKind; title: string; about?: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
   question: QuestionCard | null; items: { id: string; plain: string; file: string | null }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
-  lines?: ResultLines | null; actions?: NeedAction[]; odd?: Odd | null;
+  lines?: ResultLines | null; actions?: NeedAction[]; odd?: Odd | null; steps: string[]; app: AppRef | null;
 }
-export interface NeedsAnswer { items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean }; others: number; odd?: Need[] }
+export interface NeedsAnswer { items: Need[]; total: number; next_cursor: string | null; can: { answer: boolean; /** may start work from this page; absent on an older server */ start?: boolean }; others: number; odd?: Need[] }
 export const getNeeds = (cursor: string | null = null): Promise<NeedsAnswer> => get<NeedsAnswer>(`/v1/needs${filterQs({}, { cursor })}`);
 /** One action on a long goal (server routes/programs.ts). repo names its folder, because the same goal may be open in two. */
 export const actOnGoal = (id: string, verb: "steer" | "answer" | "stop", repo: string, body: object): Promise<{ applies?: string; effect?: string }> => postJson(`/v1/programs/${encodeURIComponent(id)}/${verb}`, { ...body, repo });
@@ -702,7 +703,7 @@ export interface ShipProgram {
   /** on the newest move of a place: what each step's place holds today of the build it put there; gone: another build, or it was taken back by itself */ now?: Record<string, "live" | "held" | "unknown" | "empty" | "gone">;
 }
 export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[] }
-export const getShipHistory = (): Promise<{ repos: ShipRepo[] }> => get("/v1/ship/history");
+export const getShipHistory = (): Promise<{ repos: ShipRepo[]; /** this viewer may accept, roll back and move a change here; the server decides it, as caps.act */ can_decide?: boolean }> => get("/v1/ship/history");
 /** One step of a program move, as `loki deploy program --json` prints it. repo_dir is a path on the machine and is never drawn. */
 export interface ProgramStepMove { step: string; repo_dir: string; commit: string; ship_id: string | null; end: "accepted" | "held" | "failed" | "rolled back" | "refused" | "not reached" | string; say: string[] }
 export interface ProgramMove { ok: boolean; program: string; target: string; environment: ShipEnvironment; order: string[]; moved: ProgramStepMove[]; rolled_back: ProgramStepMove[]; refused: string[]; rehearsal: boolean; waits?: string | null }

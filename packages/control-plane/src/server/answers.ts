@@ -15,7 +15,7 @@ import { events, runAnswers, runs } from "../db/schema.ts";
 import { blockedCard, removeAnswer } from "./answer.ts";
 import { runFolderOf } from "./repos.ts";
 import { loadEvents } from "./runs.ts";
-import { runnerHasAnswer, withdrawAnswerItems } from "./routes/queue.ts";
+import { answerOnItsWay, runnerHasAnswer, withdrawAnswerItems } from "./routes/queue.ts";
 
 type Row = typeof runAnswers.$inferSelect;
 /** open: given; chosen: a person picked it; set_aside: another one was; replaced: its author said something else; taken: the run is starting with it. */
@@ -23,6 +23,8 @@ type State = "open" | "chosen" | "set_aside" | "replaced" | "taken";
 const STANDING: State[] = ["open", "chosen", "taken"];
 /** How long a resume that was asked for may take until the run shows as alive. */
 const STARTING_MS = 60_000;
+/** How long an answered run may still read as stopped on its question before it waits for a person again: the start with the answer did not go through. */
+const ANSWERED_MS = 10 * 60_000;
 
 /** One answer as people see it. answer is null for Let Loki decide. */
 export interface AnswerView { id: number; by: string; at: string; answer: string | null; decide: boolean; state: State; decided_by: string | null; yours: boolean }
@@ -117,4 +119,13 @@ export function unnamedAnswer(d: Deps, a: Asked): boolean {
 export function markTaken(db: Db, a: Asked, now = new Date()): void {
   const ids = standing(rowsOf(db, a, shaOf(db, a))).map((r) => r.id);
   if (ids.length) db.update(runAnswers).set({ state: "taken", decidedAt: now.toISOString() }).where(inArray(runAnswers.id, ids)).run();
+}
+/** True when an answer stands (open, chosen or taken) for the question the run is stopped on now and no two answers differ. An answer nothing went on with (no
+ *  runner has it or waits to take it, and the run is still stopped after ten minutes) stands no longer: the question goes back to the people. */
+export function answerStands(db: Db, source: string, run: string, now = Date.now()): boolean {
+  const a = askedOf(db, source, run);
+  if (!a) return false;
+  const rows = standing(rowsOf(db, a, shaOf(db, a)));
+  if (rows.length === 0 || differ(rows)) return false;
+  return rows.some((r) => now - Date.parse(r.decidedAt ?? r.createdAt) < ANSWERED_MS) || answerOnItsWay(db.$client, source, run);
 }

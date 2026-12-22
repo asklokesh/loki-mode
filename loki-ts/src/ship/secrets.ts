@@ -166,15 +166,22 @@ export function testValues(repoDir: string, env: NodeJS.ProcessEnv = process.env
   return out;
 }
 
-/** The text with every given value, each line of a value of several lines, and their common encodings, replaced; then the general secret rules (util/redact.ts). */
-export function maskValues(text: string, values: Record<string, string>): string {
-  let out = text;
+/** The text with every given value, each line of a value of several lines (not the frame lines of a PEM key), and their common encodings, replaced by
+ *  [NAME], the longest first, so a value that begins with another one leaves no tail; nothing else is changed. */
+export function maskExact(text: string, values: Record<string, string>): string {
+  const named = new Map<string, string>();
   for (const [name, v] of Object.entries(values)) {
-    const lines = v.includes("\n") ? v.split(/\r?\n/).filter((l) => l.length >= 8) : [];
+    const lines = v.includes("\n") ? v.split(/\r?\n/).filter((l) => l.length >= 8 && !/^-----(BEGIN|END) [A-Z0-9 ]+-----$/.test(l)) : [];
     const forms = [v, ...lines].flatMap((x) => [x, encodeURIComponent(x), Buffer.from(x).toString("base64"), Buffer.from(x).toString("base64").replace(/=+$/, ""), Buffer.from(x).toString("base64url"), JSON.stringify(x).slice(1, -1)]);
-    for (const f of [...new Set(forms)].filter((x) => x.length >= MASK_MIN).sort((a, b) => b.length - a.length)) out = out.split(f).join(`[${name}]`);
+    for (const f of forms) if (f.length >= MASK_MIN && !named.has(f)) named.set(f, name);
   }
-  return maskOutbound(out);
+  let out = text;
+  for (const [f, name] of [...named].sort((a, b) => b[0].length - a[0].length)) out = out.split(f).join(`[${name}]`);
+  return out;
+}
+/** maskExact, then the general secret rules (util/redact.ts). */
+export function maskValues(text: string, values: Record<string, string>): string {
+  return maskOutbound(maskExact(text, values));
 }
 
 export interface StepRun { code: number; stdout: string; stderr: string }

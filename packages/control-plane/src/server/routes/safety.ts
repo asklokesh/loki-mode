@@ -13,7 +13,7 @@ import { isAgentActor } from "../agent_actor.ts";
 import { runInOrg } from "../auth.ts";
 import { loadEvents } from "../runs.ts";
 import type { RouteCtx } from "./index.ts";
-import { groupOf } from "./work.ts";
+import { groupOf, retriedRuns, type IsRun } from "./work.ts";
 
 export interface RunSafety {
   trace: { id: string | null; link: string | null };
@@ -105,14 +105,14 @@ function plainName(s: Span): string {
     }
   }
 }
-export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, env: NodeJS.ProcessEnv = process.env, ships: readonly ReadLine[] = []): RunTrace {
+export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, isRun: IsRun = () => false, env: NodeJS.ProcessEnv = process.env, ships: readonly ReadLine[] = []): RunTrace {
   const started = events.find((e) => e.type === "run.started")?.data ?? {};
   const traceId = traceIdOfLog(events), goal = str(started["goal_id"]);
   const run = events[0]?.run, spans = spansOf(events, traceId ?? "0".repeat(32), goal ?? undefined);
   // what became of its build, from the ship records of this machine: the acts about this run, and those of its whole goal
   if (traceId) spans.push(...spansOfShip(ships).filter((s) => s.traceId === traceId && (s.run === run || String(s.attributes["loki.act"]).startsWith("deploy.program"))));
   const ids = new Set(spans.map((s) => s.spanId));
-  const work = runRow ? groupOf(runRow) : null;
+  const work = runRow ? groupOf(runRow, isRun) : null;
   const missing: string[] = [];
   if (!traceId) missing.push("This run was made before every run kept a trace id, so it has none to open in a tracing tool.");
   if (!spans.some((s) => s.kind === "model_call")) missing.push("No model calls were recorded for this run.");
@@ -141,6 +141,6 @@ export function mount(ctx: RouteCtx): void {
     if (events.length === 0) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const row = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
     // a change across repositories writes its line in the record of its home, so every record is read and the trace id picks
-    return c.json(traceOf(events, row, process.env, recordsHere().flatMap(({ dir }) => readShip(dir))));
+    return c.json(traceOf(events, row, retriedRuns(db), process.env, recordsHere().flatMap(({ dir }) => readShip(dir))));
   });
 }

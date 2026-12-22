@@ -22,6 +22,8 @@ export const isRedCheck = (c: CheckLike | null): boolean => !!c && (c.kind ? c.k
 /** The one chip rule: the class for a run's display label (VERIFIED, TESTED, NOT PROVEN, FAILED, TAMPERED, RUNNING, ...) and for a check's kind,
  *  so a colour means the same on every page. Colour only: nothing gates on it. */
 export function labelClass(label: string | null | undefined): string {
+  if (/^EDITED RECORD$/i.test(String(label ?? "").trim())) return "chip warn"; // the second chip of a record that does not hold (Odd.record), never a result label
+  if (/^NOT SIGNED$/i.test(String(label ?? "").trim())) return "chip bad";
   if (/^NO[ _]PROOF$/i.test(String(label ?? "").trim())) return "chip idle"; // a check's kind (Checks.tsx STATES), not a run's label: nothing ran, so nothing is claimed
   const w = labelWord(label);
   if (w === "RUNNING") return "chip run";

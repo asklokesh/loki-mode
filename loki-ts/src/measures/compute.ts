@@ -18,7 +18,7 @@ export function scoped(f: Facts, s: Scope): Facts {
   if (have?.key === key) return have.facts;
   let pieces: Piece[] = f.pieces.map((p) => ({ ...p, repo: p.repo === null ? null : p.repo.toLowerCase() })).filter((p) => same(p.org, s.org) && teamIs(p, s.team) && same(p.repo, s.repo));
   if (s.model || s.person) {
-    pieces = pieces.map((p) => { const tries = p.tries.filter((t) => same(t.model, s.model) && same(t.person, s.person)); return { ...p, tries, ...(tries[tries.length - 1] === p.tries[p.tries.length - 1] ? {} : { elsewhere: true }) }; }).filter((p) => p.tries.length > 0);
+    pieces = pieces.filter((p) => !p.run || (same(p.run.model, s.model) && same(p.run.person, s.person))).map((p) => { const tries = p.tries.filter((t) => same(t.model, s.model) && same(t.person, s.person)); return { ...p, tries, ...(tries[tries.length - 1] === p.tries[p.tries.length - 1] ? {} : { elsewhere: true }) }; }).filter((p) => p.tries.length > 0 || !!p.run);
   }
   const ids = new Set(pieces.map((p) => p.id)), repos = new Set(pieces.map((p) => p.repo));
   const keep = (d: Deploy): boolean => {

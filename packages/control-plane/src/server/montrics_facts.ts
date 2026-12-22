@@ -12,19 +12,18 @@ import type { DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
 import { covers, within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
 import { tenantOf } from "../db/tenancy.ts";
-import { changes, events, localRepos, orgs, prOutcomes, prState, runs, scorecards, teamRepos, teams, workAcks } from "../db/schema.ts";
+import { changes, events, localRepos, orgs, prOutcomes, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
 import { effectiveVerdict } from "./integrity.ts";
 import { titleOf } from "./runs.ts";
-import { queueEnds } from "./routes/queue.ts";
-import { needsOfGoal } from "./routes/needs.ts";
 import { goalOfChange, type GoalView } from "./routes/programs.ts";
-import { groupOf, hiddenRun, pausedRuns, waitingOf, withQueue } from "./routes/work.ts";
+import { goalWaits, groupOf, hiddenRun, pausedRuns, pausedSay, prReads, retriedRuns, standReader } from "./routes/work.ts";
 
 const DAY_MS = 86_400_000;
 export const FACTS_TTL_MS = 30_000;
 type Run = typeof runs.$inferSelect;
 const keyOf = (r: { sourceId: string; runId: string }): string => `${r.sourceId}/${r.runId}`;
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const iso = (ms: number): string => new Date(ms).toISOString();
 
 /** The repository a piece of work is in, lower case: the one its runs recorded, else the one its issue reference names. */
@@ -74,12 +73,13 @@ const deployStatus = (s: string | null): Deploy["status"] | null => {
   return null; // a deploy that is only started is not yet one the page counts
 };
 
-/** A long goal as Needs you and Work count it: one row that stands for its parts. wait: what it asks of a person, null when it asks nothing; open: it has not ended. */
-interface Standing { id: string; goal: string; repo: string | null; open: boolean; wait: { on: "answer" | "decide" | "held"; why: string } | null }
-const standingOf = (g: GoalView): Standing => {
-  const need = g.bucket === "needs" ? needsOfGoal(g, () => null)[0] : undefined;
-  return { id: g.program_id, goal: g.goal, repo: g.origin?.toLowerCase() ?? null, open: g.bucket === "needs" || g.bucket === "running", wait: need ? { on: need.kind === "question" ? "answer" : need.kind === "approval" ? "decide" : "held", why: need.why } : null };
-};
+/** A long goal as Needs you and Work count it: it stands for its parts, and waits once for each thing it asks of a person (routes/work.ts goalWaits). open: it has not ended. */
+interface Standing { id: string; goal: string; repo: string | null; open: boolean; waits: { id: string; on: "answer" | "decide" | "held"; why: string; run_id: string | null }[] }
+const ON = { question: "answer", approval: "decide", hold: "held" } as const;
+const standingOf = (g: GoalView): Standing => ({
+  id: g.program_id, goal: g.goal, repo: g.origin?.toLowerCase() ?? null, open: g.bucket === "needs" || g.bucket === "running",
+  waits: g.bucket === "needs" ? goalWaits(g).map((w) => ({ id: w.id, on: ON[w.kind], why: w.asked ?? w.why, run_id: w.run_id })) : [],
+});
 
 /** The titles of these runs, by run key: what the intake stage said of the task. */
 function titlesOf(db: Db, want: ReadonlySet<string>): Map<string, string | null> {
@@ -90,11 +90,13 @@ function titlesOf(db: Db, want: ReadonlySet<string>): Map<string, string | null>
 
 function build(db: Db, view: View | undefined, now: number, goals: readonly Standing[], ships: readonly ShipRecord[]): Facts {
   const rows = db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all();
-  rows.sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "") || a.sourceId.localeCompare(b.sourceId) || a.runId.localeCompare(b.runId)); // oldest first
+  rows.sort((a, b) => cmp(a.startedAt ?? "", b.startedAt ?? "") || cmp(b.sourceId, a.sourceId) || cmp(b.runId, a.runId)); // oldest first, exactly the reverse of Work's order, so the newest try is the same one
   const groups = new Map<string, Run[]>();
-  for (const r of rows) { const g = groupOf(r); const l = groups.get(g); if (l) l.push(r); else groups.set(g, [r]); }
+  const isRun = retriedRuns(db);
+  for (const r of rows) { const g = groupOf(r, isRun); const l = groups.get(g); if (l) l.push(r); else groups.set(g, [r]); }
   // a Loki command line that was recorded as a task is not work: Work does not list it (routes/work.ts hiddenRun), so nothing here counts it
-  const titles = titlesOf(db, new Set([...groups.values()].map((l) => keyOf(l[l.length - 1]!))));
+  const paused = new Map(pausedRuns(db, null).map((p) => [`${p.source_id}/${p.run_id}`, p]));
+  const titles = titlesOf(db, new Set([...[...groups.values()].map((l) => keyOf(l[l.length - 1]!)), ...paused.keys()]));
   const commands = [...groups].filter(([, l]) => l.length === 1 && hiddenRun(l[0]!, titles.get(keyOf(l[0]!)) ?? null, false));
   for (const part of chunk(commands)) {
     const sealed = new Set(db.select({ s: events.sourceId, r: events.runId }).from(events).where(and(eq(events.type, "receipt.sealed"), inArray(events.runId, part.map(([, l]) => l[0]!.runId)))).all().map((x) => `${x.s}/${x.r}`));
@@ -113,29 +115,23 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   for (const x of db.select({ s: events.sourceId, r: events.runId, d: events.data, q: events.seq }).from(events).where(eq(events.type, "outcome")).orderBy(events.seq).all()) if (wantKeys.has(`${x.s}/${x.r}`)) outcomes.set(`${x.s}/${x.r}`, x.d as Record<string, unknown>);
 
   const prUrls = [...new Set([...groups.values()].map((l) => l.findLast((r) => !!r.prUrl)?.prUrl).filter((u): u is string => !!u))];
-  const states = new Map<string, { state: string; mergedAt: string | null; checkedAt: string }>();
-  for (const part of chunk(prUrls)) for (const x of db.select().from(prState).where(inArray(prState.prUrl, part)).all()) states.set(x.prUrl, { state: x.state, mergedAt: x.mergedAt, checkedAt: x.checkedAt });
-  const ledger = new Map<string, { state: string | null; mergedAt: string | null; checkedAt: string }>();
-  for (const part of chunk(prUrls)) for (const x of db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, part)).all()) ledger.set(x.prUrl, { state: x.state, mergedAt: x.mergedAt, checkedAt: x.checkedAt });
+  const prs = prReads(db, prUrls);
   const outcome = outcomesOf(db, view, prUrls);
 
   const teamsOf = new Map<string, string[]>();
   for (const t of db.select().from(teamRepos).all()) { const k = `${t.orgId}/${t.repo.toLowerCase()}`; const l = teamsOf.get(k); if (l) l.push(t.teamId); else teamsOf.set(k, [t.teamId]); }
-  const acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
-  const paused = new Map(pausedRuns(db, null).map((p) => [`${p.source_id}/${p.run_id}`, p]));
 
-  const queueEnd = queueEnds(db.$client), goalBy = new Map(goals.map((g) => [g.id, g])), partOf = new Map<string, Piece>(); // the newest part of each goal
+  const standOf = standReader(db, now), goalBy = new Map(goals.map((g) => [g.id, g])), partOf = new Map<string, Piece>(); // the newest part of each goal
 
-  const pieces: Piece[] = [];
+  const pieces: Piece[] = [], asked = new Set<string>(); // asked: the paused runs a piece of work asks for
   for (const [id, list] of groups) {
     const latest = list[list.length - 1]!;
     const prRun = list.findLast((r) => !!r.prUrl);
     const url = prRun?.prUrl ?? null;
-    const seen = url ? states.get(url) ?? null : null, kept = url ? ledger.get(url) ?? null : null;
-    const state = seen?.state ?? kept?.state ?? null;
+    const seen = url ? prs.get(url) : undefined, state = seen?.state ?? null;
     const pr: Pr | null = url ? {
-      url, state: state === "merged" || state === "open" || state === "closed" ? state : null, merged_at: seen?.mergedAt ?? kept?.mergedAt ?? null,
-      reverted: outcome.get(url)?.reverted ?? null, stayed: state === "merged" ? outcome.get(url)?.stayed ?? null : null, checked_at: seen?.checkedAt ?? kept?.checkedAt ?? null,
+      url, state: state === "merged" || state === "open" || state === "closed" ? state : null, merged_at: seen?.merged_at ?? null,
+      reverted: outcome.get(url)?.reverted ?? null, stayed: state === "merged" ? outcome.get(url)?.stayed ?? null : null, checked_at: seen?.checked_at ?? null,
     } : null;
     const verdict = (r: Run): string => String(effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) ?? "UNKNOWN");
     const sayOutcome = outcomes.get(keyOf(latest)) ?? null;
@@ -149,29 +145,34 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
         usd: r.costUsd, partial_usd: r.partialUsd, agent_sessions: r.totalSessions, trace_id: r.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null,
       };
     });
-    let waiting: Piece["waiting"] = null, later: Piece["later"] = null;
-    const p = paused.get(keyOf(latest));
-    if (!latest.endedAt && p) waiting = { on: "paused", since: p.at, why: p.why ?? "The watch paused the run" };
-    else {
-      const q = queueEnd(latest), a = acks.get(id);
-      const w = withQueue(latest.endedAt ? waitingOf({ verdict: verdict(latest), pr: pr?.state, hasPr: !!url, outcome: sayOutcome }) : null, q, pr?.state);
-      if (w.waiting && !(a && a.runId === latest.runId)) waiting = { on: w.waiting.on, since: w.waiting.on === q?.ending ? q.since : latest.endedAt, why: w.waiting.why };
-      if (w.later) later = { since: w.later.since, why: w.later.why };
-      // its item is back in the queue, so no process works on it: a try with no end is waiting, never running or lost
-      if ((w.later || waiting) && !latest.endedAt) tries[tries.length - 1]!.state = "waiting";
-    }
+    // what it waits for is the Hub's own answer (routes/work.ts standReader), the one Needs you, Work and the badge count
+    const p = latest.endedAt ? undefined : paused.get(keyOf(latest));
+    const s = standOf({ id, latest, verdict: verdict(latest), pr: pr?.state, hasPr: !!url, outcome: sayOutcome, paused: p ? pausedSay(p.why) : null });
+    const later: Piece["later"] = s.later ? { since: s.later.since, why: s.later.why } : null;
+    let waiting: Piece["waiting"] = s.waiting ? { on: s.waiting.on, since: p ? p.at : s.waiting.on === s.queue?.ending ? s.queue.since : latest.endedAt, why: s.waiting.why } : null;
+    if (p) asked.add(keyOf(latest));
+    // its item is back in the queue, so no process works on it: a try with no end is waiting, never running or lost
+    else if ((later || waiting) && !latest.endedAt) tries[tries.length - 1]!.state = "waiting";
     const repo = repoOf(latest), org = latest.orgId, goal = goalBy.get(goalOfChange(latest.changeId) ?? "");
     if (goal && waiting?.on !== "paused") waiting = null; // the goal's row asks for all of its parts; a part the watch paused is asked for by itself, as in Needs you
     pieces.push({
       id, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
-      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting, later, ...(goal?.open ? { goes_on: true } : {}),
+      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? null, tries, pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),
     });
     if (goal) { const p = pieces[pieces.length - 1]!, have = partOf.get(goal.id); if (!have || (latest.startedAt ?? "") > (have.tries[have.tries.length - 1]!.started_at ?? "")) partOf.set(goal.id, p); }
   }
   for (const g of goals) {
-    if (!g.wait) continue;
-    const part = partOf.get(g.id), t = part?.tries[part.tries.length - 1];
-    pieces.push({ id: `goal:${g.id}`, title: g.goal, org: part?.org ?? null, teams: part?.teams ?? [], repo: part?.repo ?? g.repo, asked_at: null, goal_id: g.id, tries: [], pr: null, waiting: { on: g.wait.on, since: t?.ended_at ?? t?.started_at ?? null, why: g.wait.why } });
+    const part = partOf.get(g.id), newestTry = part?.tries[part.tries.length - 1];
+    for (const w of g.waits) {
+      const own = w.run_id ? rows.find((r) => r.runId === w.run_id) : undefined, since = own?.endedAt ?? newestTry?.ended_at ?? newestTry?.started_at ?? null;
+      pieces.push({ id: w.id, title: g.goal, org: part?.org ?? null, teams: part?.teams ?? [], repo: part?.repo ?? g.repo, asked_at: null, goal_id: g.id, tries: [], pr: null, waiting: { on: w.on, since, why: w.why } });
+    }
+  }
+  // a paused run that no piece above asks for (an older try, a command typed as a task) is still a card of Needs you, so it is a row here: it is counted nowhere else
+  for (const r of rows) {
+    const k = keyOf(r), p = paused.get(k), org = r.orgId, repo = repoOf(r);
+    if (!p || r.endedAt || asked.has(k)) continue;
+    pieces.push({ id: `paused:${k}`, title: titles.get(k) ?? r.issueRef ?? r.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: null, goal_id: null, tries: [], run: { source_id: r.sourceId, run_id: r.runId, model: r.model, person: r.startedBy ?? r.actor }, pr: null, waiting: { on: "paused", since: p.at, why: pausedSay(p.why) } });
   }
 
   const pieceOfChange = new Map<string, string>();
@@ -212,7 +213,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const removed = db.$client.query(`select count(*) n from audit where action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}`).get(...(view ? view.orgs : [])) as { n: number };
   const lastRun = rows.reduce((m, r) => (r.lastEventAt && r.lastEventAt > m ? r.lastEventAt : m), "");
   return {
-    now: iso(now), pieces, deploys, ship_records: ships.length, read_at: { runs: lastRun || iso(now), prs: [...states.values()].map((s) => s.checkedAt).sort().pop() ?? null },
+    now: iso(now), pieces, deploys, ship_records: ships.length, read_at: { runs: lastRun || iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
     late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removed.n, names,
   };
 }

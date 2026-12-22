@@ -929,6 +929,8 @@ export function hubCancelRun(ctx: RouteCtx, source: string, run: string, stop: S
 /** The answers for this run that a runner has, or will take; an item of another organisation than the run's is never one. */
 const openAnswers = (sqlite: Database, source: string, run: string): { id: string; state: string; request: string }[] => sqlite.query(`select id, state, request from queue_items where kind = 'answer' and ref = ?
   and coalesce(org_id, '') = coalesce((select org_id from runs where source_id = ? and run_id = ?), org_id, '') and state in ${OPEN}`).all(`answer:${run}`, source, run) as { id: string; state: string; request: string }[];
+/** True while an answer to this run is with a runner or waits for one. */
+export const answerOnItsWay = (sqlite: Database, source: string, run: string): boolean => openAnswers(sqlite, source, run).length > 0;
 /** #1030: a runner is working on the run with an answer already. */
 export const runnerHasAnswer = (sqlite: Database, source: string, run: string): boolean => openAnswers(sqlite, source, run).some((x) => x.state === "leased");
 /** #1030: takes back the answers no runner has taken yet. */

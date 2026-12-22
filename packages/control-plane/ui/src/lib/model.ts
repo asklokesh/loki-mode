@@ -135,8 +135,11 @@ export const duration = (s: number | null | undefined): string => {
 };
 export const runTitle = (r: Pick<RunRow, "title" | "issue_ref" | "run_id">): string => r.title || r.issue_ref || r.run_id;
 /** The repository a run or a piece of work names, else the folder it was made in (folder, from lib/data.ts), else "unknown". */
-export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref" | "folder">): string =>
-  r.origin_repo ?? (r.issue_ref && /^[^/\s]+\/[^#\s]+#\d+$/.test(r.issue_ref) ? r.issue_ref.split("#")[0]! : r.folder ?? "unknown");
+export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref" | "folder"> & { app?: { name: string } | null }): string =>
+  r.origin_repo ?? (r.issue_ref && /^[^/\s]+\/[^#\s]+#\d+$/.test(r.issue_ref) ? r.issue_ref.split("#")[0]! : r.app?.name ?? r.folder ?? "unknown");
+/** A server refusal that names a missing scope, in plain words for the person who got it; any other text is returned as it came. */
+export const plainScope = (msg: string): string =>
+  /lacks the \S+ scope|scope_|machine scope/i.test(msg) ? "This sign-in may not do that here. Ask the owner of this Hub to give you access." : msg;
 
 /** A row's words for its pull request, from what the server last read on GitHub; "" when the work has none. */
 export const prWords = (pr: WorkPr | null | undefined): string => (!pr ? "" : pr.state === "merged" ? "PR merged" : pr.state === "closed" ? "PR closed" : pr.state === "open" ? (pr.draft ? "draft PR open" : "PR open") : "PR not read yet");
@@ -439,6 +442,7 @@ export function canDo(action: WorkAction, caps: WorkCaps | null | undefined, o: 
   if (retry && o.running) return no("the latest attempt is still running");
   if (action === "publish" && o.running) return no("the run is still running");
   if (!caps) return { ok: true, why: null };
+  if (action === "start" && caps.start === false) return { ok: false, why: caps.start_who ?? "You cannot start work from this page." };
   if (action === "start") return caps.act || caps.queue ? { ok: true, why: null } : no(NO_ACT);
   if (!caps.act) return no(NO_ACT);
   if (retry && caps.repo_local === false && !o.issue) return no("this task ran from a folder that is not on this machine, so it can only be started again where it ran");

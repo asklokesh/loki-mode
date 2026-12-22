@@ -57,7 +57,7 @@ export function MontricsRows({ address, onClose }: { address: string; onClose: (
                   <td data-l={KIND_HEAD[r.kind]}>
                     {canTrace ? <button type="button" className="lnk" aria-expanded={on} onClick={() => setOpen(on ? null : k)}>{r.title}</button> : r.title}
                     {canTrace ? <> <a className="lnk" href={`#run/${encodeURIComponent(r.source_id!)}/${encodeURIComponent(r.run_id!)}`} onClick={onClose}>Open the run page</a></> : null}
-                    {r.piece_id?.startsWith("goal:") ? <> <a className="lnk" href={`#goal/${encodeURIComponent(r.piece_id.slice(5))}`} onClick={onClose}>Open the goal</a></> : null}
+                    {r.piece_id?.startsWith("goal:") ? <> <a className="lnk" href={`#goal/${encodeURIComponent(r.piece_id.split(":")[1]!)}`} onClick={onClose}>Open the goal</a></> : null}
                   </td>
                   <td data-l="Repository">{r.repo ?? "not known"}</td>
                   <td data-l="Result">{r.result}</td>

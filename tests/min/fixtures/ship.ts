@@ -1109,6 +1109,7 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
   try {
     const r = await fetch(`http://127.0.0.1:${hub.port}/v1/ship/history`);
     const j = (await r.json()) as { repos: { repo: string; environments: { environment: string; commit: string }[]; history: { kind: string; trusted: boolean }[] }[] };
+    eq((j as unknown as { can_decide?: boolean }).can_decide, true, "the owner on this machine may decide");
     const mine = j.repos.find((x) => x.repo === ledgerKey(dir))!;
     eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["deploy", true]]], "history");
     const s = await fetch(`http://127.0.0.1:${hub.port}/v1/ship/scorecard`);

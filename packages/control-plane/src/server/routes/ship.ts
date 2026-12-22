@@ -14,6 +14,7 @@ import { tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spawn.ts";
 import { originOk } from "./start.ts";
+import { ownerHere } from "./work.ts";
 import { scorecard } from "../../../../../loki-ts/src/metrics/scorecard.ts";
 import { alive, deployEnds, readShip, settled, standings, stepsNow } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
@@ -181,7 +182,8 @@ export function mount(ctx: RouteCtx): void {
       const programs = changes.map((l) => ({ ...l, running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
       return { repo: key, environments: standings(lines), history: all.filter((l) => l.kind !== "program"), programs };
     });
-    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length > 0) });
+    // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)
+    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length > 0), can_decide: ownerHere(ctx, c) });
   });
   ctx.act.get("/v1/ship/scorecard", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);

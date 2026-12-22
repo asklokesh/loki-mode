@@ -820,4 +820,36 @@ grep -q 'str(activity.get("text") or "")\[:20000\]' "$TS" && ! grep -q 'loki mer
 PARTIAL_ESC="$(grep -rn 'new RegExp(' "$ROOT/loki-ts/src" | grep -F '.replace(/[$]/g, "\\$")' | head -5)"
 [ -z "$PARTIAL_ESC" ] && ok "no string reaches new RegExp after escaping the dollar sign only" || bad "a partial regex escape is back: $PARTIAL_ESC"
 
+# --- SCHEDULER (autonomy/trigger-schedule.py): the child writes to a log file, and the stamp is real UTC ------------------------------------------
+# A stand-in loki prints 3.5 MB and then leaves a marker. With two pipes nobody reads the child died at its first output (EPIPE once the daemon pass
+# had exited), and last_run was the local clock with a Z on it. Plants: stdout=subprocess.PIPE again (the marker leg), utc_stamp() back to
+# datetime.now() (the stamp leg, under TZ=America/New_York), the old same-minute test (the repeat leg).
+SCH="$T/sched"; mkdir -p "$SCH/bin" "$SCH/work/.loki/triggers"
+cat > "$SCH/bin/loki" <<'SH'
+#!/usr/bin/env bash
+i=0; while [ "$i" -lt 40000 ]; do echo "line $i of the stand-in output, long enough to fill a pipe in a few lines"; i=$((i+1)); done
+echo "finished $*" > "$SCH_MARK"
+SH
+chmod +x "$SCH/bin/loki"
+printf '%s\n' '[{"name": "chatty one", "cron_expr": "* * * * *", "action": "status", "args": [], "enabled": true, "last_run": null}]' > "$SCH/work/.loki/triggers/schedules.json"
+(cd "$SCH/work" && SCH_MARK="$SCH/mark" TZ=America/New_York PATH="$SCH/bin:$PATH" python3 -I "$ROOT/autonomy/trigger-schedule.py" daemon > "$SCH/daemon.out" 2>&1)
+for _ in $(seq 1 100); do [ -f "$SCH/mark" ] && break; sleep 0.2; done
+[ "$(cat "$SCH/mark" 2>/dev/null)" = "finished status" ] \
+    && ok "scheduler: a firing loki that prints 3.5 MB runs to its end after the daemon pass has exited" || bad "scheduler: the child did not finish ($(tail -c 200 "$SCH/daemon.out"))"
+LOGB="$(wc -c < "$SCH/work/.loki/triggers/schedule-chatty_one.log" 2>/dev/null | tr -d ' ')"
+[ "${LOGB:-0}" -gt 3000000 ] && ok "scheduler: its output is in .loki/triggers/schedule-chatty_one.log ($LOGB bytes)" || bad "scheduler: the log holds ${LOGB:-nothing}"
+SCH_OUT="$(ROOT="$ROOT" SCH_FILE="$SCH/work/.loki/triggers/schedules.json" TZ=America/New_York python3 -I - <<'PY'
+import importlib.util, json, os
+from datetime import datetime, timezone
+spec = importlib.util.spec_from_file_location("ts", os.environ["ROOT"] + "/autonomy/trigger-schedule.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stamp = json.load(open(os.environ["SCH_FILE"]))[0]["last_run"]
+age = abs((datetime.now(timezone.utc) - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds())
+now = datetime.now()
+done = {"name": "x", "cron_expr": "* * * * *", "enabled": True, "last_run": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+print("stamp=%s repeat=%s" % (age < 120, m.should_run(done, now)))
+PY
+)"
+[ "$SCH_OUT" = "stamp=True repeat=False" ] && ok "scheduler: last_run is the UTC time, and a schedule that fired this minute does not fire again on a clock that is not UTC" || bad "scheduler: $SCH_OUT"
+
 finish

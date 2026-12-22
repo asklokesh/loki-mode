@@ -13,7 +13,7 @@
 //   M5 the page answers a store of 10,000 runs; its time is printed (the target is under 300 ms)
 // Plants (each restored): routes/montrics.ts total taken from a second rowsOf with another period -> M1; viewFor() returning undefined for everyone -> M2; the names_off test removed -> M3;
 // runs.ts projectRun without traceId -> M4; queueEnds without the organisation in its key, or withQueue returning plain -> M6.
-// outcomesOf taking the card before the ledger, factsOf without the goals or without the hiddenRun filter, local.ts without waitingOf, app.ts without forgetFacts, drift.ts mending with true -> M7;
+// outcomesOf taking the card before the ledger, the order of the rows no longer the reverse of Work's, a piece per paused older try dropped, prReads without pr_outcomes, factsOf without the goals or without the hiddenRun filter, local.ts without waitingOf, app.ts without forgetFacts, drift.ts mending with true -> M7;
 // unhold off auth.ts HELD_ROUTES -> M8. montrics_facts.ts: told never read, or ships without covers -> M9.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -186,7 +186,7 @@ for (const [who, token] of askers) {
   say("M6 the waits name both, and Work says the same", ["held", "unknown"].every((on) => page.waits.some((x: any) => x.on === on && x.n === 1)) && page.activity.not_now.n === 2 && w("held").bucket === "needs" && w("held").waiting.on === "held" && w("held").waiting.why === "Loki may not write to red/api." && w("unknown").waiting.on === "unknown" && w("later").bucket === "running" && w("later").waiting === null && w("later").queue.ending === "not_now" && w("silent").queue.ending === "not_now", [page.waits, w("held")?.waiting, w("later")?.bucket]);
   say("M6 another organisation's item says nothing here, and its own run is untouched", w("plain").queue === null && w("plain").waiting?.on !== "held" && !JSON.stringify([page, work]).includes("stranger"), w("plain"));
   const needs = (await call(h, "GET", "/v1/needs", "owner-token")).body, card = needs.items?.find((x: any) => x.run?.run_id === "held"), ids = (card?.actions ?? []).map((x: any) => x.id);
-  say("M6 Needs you offers to put it back or take it out, and says the held reason", JSON.stringify(ids) === JSON.stringify(["put_back", "stop", "open"]) && card.why === "Loki may not write to red/api." && card.actions[0].path === "/v1/queue/items/q-held/unhold", card);
+  say("M6 Needs you offers to put it back or take it out, and says the held reason", JSON.stringify(ids) === JSON.stringify(["put_back", "stop", "open", "seen"]) && card.why === "Loki may not write to red/api." && card.actions[0].path === "/v1/queue/items/q-held/unhold", card);
   const L = (r: string): any => w(r).lines;
   say("M6 the four lines say the queue's reason and whose turn it is", L("held").next === "Loki may not write to red/api." && L("held").who === "you" && L("later").who === "loki" && L("later").next === w("later").queue.why && L("plain").next !== L("held").next, [L("held"), L("later")]);
   // names
@@ -219,8 +219,22 @@ for (const [who, token] of askers) {
   await ingest(g, "src-cmd", "cmd", cmd);
   const goalRow = (bucket: string, o: Record<string, unknown> = {}): any => ({ program_id: gid, goal: "Let teams share one account", bucket, repo: "api", origin: "red/api", ...o });
   const both = (goals: any[]): unknown[] => { const f = mf.factsOf(g.db, undefined, NOW, goals), w = work.listWork(g.db, { goals }); return [ids(f, "waiting").length, w.counts.needs, ids(f, "not_delivered").length, ids(f, "sessions").length]; };
-  const seen = [both([]), both([goalRow("running")]), both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }] })])];
-  say("M7 a goal waits once, as the goal, and its failed parts are not work that was not delivered; a command typed as a task is no session", JSON.stringify(seen) === JSON.stringify([[3, 3, 0, 3], [0, 0, 0, 3], [1, 1, 0, 3]]), seen);
+  const seen = [both([]), both([goalRow("running")]), both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }] })]),
+    both([goalRow("needs", { questions: [{ run_id: "part-1", question: "Which one?" }], ledger: { asks: { open: [{ id: "a1", text: "Which currency?" }, { id: "a2", kind: "drop", text: "Leave L2 out?" }] }, lines: [{ id: "L2", text: "The export has a PDF", proposed_drop: "no library for it" }] } })])];
+  say("M7 a goal waits once for each thing it asks, as in Needs you, and its failed parts are not work that was not delivered; a command typed as a task is no session", JSON.stringify(seen) === JSON.stringify([[3, 3, 0, 3], [0, 0, 0, 3], [1, 1, 0, 3], [3, 3, 0, 3]]), seen);
+  // an older try that is still paused, two tries that began in the same moment, and a merge only the accuracy ledger knows
+  const { a: o } = hub(), oddly = async (): Promise<number[]> => { const f = mf.factsOf(o.db, undefined, NOW); return [ids(f, "waiting").length, work.listWork(o.db, {}).counts.needs]; };
+  await ingest(o, "src-p", "p-old", [...eventsOf("p-old", "red/api", "running", 3, { issue_ref: "red/api#9" }), ev("p-old", 2, at(3, 2), "watch.paused", { why: "It asked for a place" })]);
+  await ingest(o, "src-p", "p-new", eventsOf("p-new", "red/api", "failed", 2, { issue_ref: "red/api#9" }));
+  const o1 = await oddly(), sess = ids(mf.factsOf(o.db, undefined, NOW), "sessions").length;
+  for (const [id, kind] of [["t-a", "failed"], ["t-b", "verified_no_pr"]] as const) await ingest(o, "src-t", id, eventsOf(id, "red/api", kind, 4, { issue_ref: "red/api#10" }));
+  o.db.$client.query("update runs set attested = 1, sig_checked = 1 where run_id = 't-b'").run();
+  const o2 = await oddly();
+  await ingest(o, "src-l", "l-pr", [...eventsOf("l-pr", "red/api", "verified_no_pr", 5).slice(0, -1), ev("l-pr", 3, at(5, 10), "run.completed", { verdict: "VERIFIED", pr_url: "https://github.com/red/api/pull/77", cost_usd: 1 })]);
+  o.db.$client.query("update runs set attested = 1, sig_checked = 1 where run_id = 'l-pr'").run();
+  o.db.insert(schema.prOutcomes).values({ prUrl: "https://github.com/red/api/pull/77", repo: "red/api", state: "merged", mergedAt: at(4), revert: null, checkedAt: at(1) }).run();
+  const o3 = await oddly();
+  say("M7 an older paused try, two tries of one moment and a merge read by the ledger count the same in Montrics and in Work", JSON.stringify([o1, sess, o2, o3]) === JSON.stringify([[2, 2], 2, [3, 3], [3, 3]]), [o1, sess, o2, o3]);
   // the same logs with no Hub
   const repo = join(scratch, "checkout"), { a: l } = hub(), local = await import(`${root}/loki-ts/src/measures/local.ts`);
   const unsigned = eventsOf("l-ok", "red/api", "verified_no_pr", 2), conflict = [...eventsOf("l-ask", "red/api", "failed", 2).slice(0, -2), ev("l-ask", 2, at(2, 5), "run.completed", { verdict: "SPEC_CONFLICT" })];
