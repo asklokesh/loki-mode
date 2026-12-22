@@ -990,7 +990,7 @@ grep -q "^api repos/acme/one/statuses/$JW8H -f state=success -f context=loki/dee
     && ok "joins JW12: one edit each sets Loki's one label on the pull request and the issue" || { bad "joins JW12: $(grep -- '-label' "$OW/gh.log" | tr '\n' '|')"; }
 JW13="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1]+"/receipt.json")); x=json.load(open(sys.argv[1]+"/result.json")); print(r["cost"]["usd"], x["cost_usd"], any("cost not measured" in n for n in r["not_proven"]))' "$OWN/.loki/runs/$JW8B" 2>&1)"
 printf '[{"name":"loki: safe to merge"}]' > "$OW/labels.json"; rm -f "$OW/oldlabels"; JW8O="$OUT"; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
-[ "$JW13" = "0 0 False" ] && grep -Eq '^Cost: +\$0\.00 \(no model was used\)$' <<< "$JW8O" && grep -q '^loki: This issue so far: 2 runs, \$0\.02\.$' <<< "$OUT" \
+[ "$JW13" = "0 0 False" ] && grep -Eq '^Cost: +\$0\.00 \(no model was used\)(, quoted \$[0-9.]+ to \$[0-9.]+)?$' <<< "$JW8O" && grep -q '^loki: This issue so far: 2 runs, \$0\.02\.$' <<< "$OUT" \
     && ok "joins JW13: a run that called no model cost nothing, in its end, its receipt and the next start" || { bad "joins JW13: '$JW13' $(grep '^Cost' <<< "$JW8O") | $(grep 'so far' <<< "$OUT")"; }
 JW14A="$RC $(grep -c '^loki: Nothing is left for Loki to do; ' <<< "$OUT") $(wc -l < "$OW/stub.log" | tr -d ' ')"
 python3 -I - "$OW/home19/.loki/repos/github.com/acme/one/work" <<'PY'
