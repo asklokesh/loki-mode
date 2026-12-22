@@ -126,6 +126,7 @@ export interface DeployResult {
   url: string | null;
   note: string; // one plain sentence
   unhealthy?: true; // it is there, and the provider's own check says it is not right
+  unsure?: true; // not ok, and it may still arrive: nobody knows what the provider did
   exit?: number; // how the provider command ended, when one ran
 }
 export interface DeployProvider {

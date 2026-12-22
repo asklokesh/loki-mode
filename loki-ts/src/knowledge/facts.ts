@@ -10,7 +10,9 @@ import { createHash } from "node:crypto";
 import { readKnowledge } from "../e10ext/knowledge_facts.ts";
 import { fence } from "../util/pr_lessons.ts";
 import { redactSecrets, stripInvisible } from "../util/redact.ts";
-import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
+import { sessionProblem } from "../ship/ledger.ts";
+import { repoCodeEnv } from "../util/credential_env.ts";
+import { safeGit } from "../util/safe_git.ts";
 import type { ItemRow, KnowledgeStore, SourceRow } from "./store.ts";
 
 const CHECK_TIMEOUT_MS = 120_000;
@@ -86,7 +88,7 @@ export function markStale(store: KnowledgeStore, source: SourceRow): string[] {
 export type CheckRunner = (command: string, dir: string) => { ok: boolean; ran: boolean; note: string };
 /** The command runs in the checkout with no credential in its environment. Only a person at this machine can store one (loki knowledge fact --check). */
 export const runCheck: CheckRunner = (command, dir) => {
-  const r = spawnSync("bash", ["-c", command], { cwd: dir, env: tokenFreeEnv(process.env), encoding: "utf8", timeout: CHECK_TIMEOUT_MS });
+  const r = spawnSync("bash", ["-c", command], { cwd: dir, env: repoCodeEnv(), encoding: "utf8", timeout: CHECK_TIMEOUT_MS });
   if (r.error) return { ok: false, ran: false, note: `the check did not run to its end (${r.error.message})` };
   return { ok: r.status === 0, ran: r.status !== null, note: `the check exited ${r.status}` };
 };
@@ -146,6 +148,8 @@ export function addCodeFact(store: KnowledgeStore, source: SourceRow, f: { text:
   const anchor = anchorAt(source.location, f.path, f.symbol);
   if (anchor === null) throw new Error(`${f.symbol} is not in ${f.path} at ${commit.slice(0, 12)}, so there is nothing to tie this fact to`);
   if (f.check) {
+    const session = sessionProblem(); // the command is kept, and a later sync runs it outside every session
+    if (session) throw new Error(`the rule was not added: ${session}`);
     const r = check(f.check, source.location);
     if (!r.ok) throw new Error(`the check does not pass now (${r.note}), so the rule was not added`);
   }
@@ -155,6 +159,8 @@ export function addCodeFact(store: KnowledgeStore, source: SourceRow, f: { text:
 
 /** A person says a stale or retired fact is still true of the code as it is now. */
 export function confirmFact(store: KnowledgeStore, source: SourceRow, item: ItemRow, check: CheckRunner = runCheck): string | null {
+  const session = sessionProblem();
+  if (session) return session;
   const commit = headOf(source.location);
   const anchor = item.path === null ? null : anchorAt(source.location, item.path, item.symbol);
   if (commit === null || anchor === null) return `${item.symbol ?? "the cited text"} is no longer in ${item.path ?? "the repository"}; write a new fact instead`;

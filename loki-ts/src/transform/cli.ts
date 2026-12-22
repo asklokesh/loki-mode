@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveRunProvider } from "../runner/state.ts";
 import { unsupportedProviderMessage, VALID_PROVIDERS } from "../runner/types.ts";
+import { sessionProblem } from "../ship/ledger.ts";
 import { type CutoverInput, switchSlice, TARGETS, type Target } from "./cutover.ts";
 import { isTransformId, newestTransform, readPlan, readStatus, type Side, TransformLog } from "./record.ts";
 import { type Deps, type RunOptions, runTransform, checkSlice, statusText } from "./run.ts";
@@ -111,6 +112,8 @@ function onRecord(p: Parsed, command: string): number {
   const slice = p.words[0];
   if (slice === undefined) return fail(`${command}: name the slice`);
   if (command === "prove") return checkSlice(repoDir, id, slice, p.values["--from"] ?? null);
+  const session = sessionProblem(process.env); // --yes is a person's word for the target, and a session is not a person
+  if (session) return fail(`${command}: ${session}`, 1);
   const target = p.values["--target"] as Target | undefined;
   if (!target || !TARGETS.includes(target)) return fail(`${command}: --target must be one of ${TARGETS.join(", ")}`);
   const envFile = p.values["--env-file"] ?? null;

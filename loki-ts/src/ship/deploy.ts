@@ -521,6 +521,8 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
   const o = parseDeployArgs(args, env);
   if ("done" in o) return o.done;
   if ("error" in o) { err(o.error); return o.code; }
+  const session = o.execute ? sessionProblem(env) : null; // with or without --target: nothing leaves this machine on an agent's word
+  if (session) { err(`loki deploy --execute: ${session}`); return 1; }
   if (o.execute && o.destination === "preview") return (await runPreview(o, env)).rc;
   const cicd = detectCicd(o.dir);
   const type = detectType(o.dir);

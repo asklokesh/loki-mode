@@ -483,6 +483,8 @@ async function settleAgent(provider: string): Promise<number | null> {
     if (!bin) return null; // nothing installed: the pinned copy is fetched on first use, checked by npm against its lock, or the session says what is missing
     seen = sg.agentOnHost(adapter, provider, bin, doc.sessionBinaryVersion(process.env));
     why = sg.pinRefusal(seen, `the installed ${provider}`, "Get that one with loki doctor --fetch-agent", process.env);
+    // A newer Claude Code the person installed is the one they use every day, and it updates itself: it runs, and the statement says unpinned agent.
+    if (why && provider === "claude" && af.newerThanTested(seen.version)) why = null;
     if (why && adapter === "claude-sdk" && !named) {
       process.stderr.write(`loki: the installed Claude Code is ${seen.version}; this run uses the one Loki was tested with (--allow-unpinned-agent uses yours)\n`);
       try {

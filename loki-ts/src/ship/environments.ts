@@ -120,8 +120,21 @@ export function placeOf(repoDir: string, env: NodeJS.ProcessEnv = process.env, n
 
 export const databaseLine = (lines: readonly ReadLine[], target: string, environment: Environment): ReadLine | null =>
   lines.findLast((l) => l.trusted && l.kind === "database" && l.target === target && l.environment === environment) ?? null;
-export const yesLine = (lines: readonly ReadLine[], target: string, environment: Environment, commit: string | null): ReadLine | null =>
-  lines.findLast((l) => l.trusted && l.kind === "yes" && l.by !== null && l.target === target && l.environment === environment && (commit === null || l.commit === commit)) ?? null;
+/** What a yes was said to, kept in its line: a yes to a rehearsal, or to another provider under the same name, is not a yes to this target. */
+export const yesTo = (t: TargetSpec): Obj => ({ provider: t.provider, database: t.database?.provider ?? null });
+/** The yes that counts now: to this target as it is set up, for this build (null: for the target itself, so its database), and not from before the build
+ *  was taken back: going there again is a new decision. */
+export function yesLine(lines: readonly ReadLine[], target: TargetSpec, environment: Environment, commit: string | null): ReadLine | null {
+  const here = (l: ReadLine): boolean => l.trusted && l.target === target.name && l.environment === environment && l.commit === commit;
+  const same = (l: ReadLine, k: string): boolean => l.data[k] === undefined || l.data[k] === yesTo(target)[k];
+  const at = lines.findLastIndex((l) => l.kind === "yes" && here(l) && l.by !== null && same(l, "provider") && (commit !== null || same(l, "database")));
+  const takenBack = commit !== null && lines.slice(at + 1).some((l) => here(l) && !!(l.data["rolled_back"] as { to?: string | null } | null | undefined)?.to);
+  return at < 0 || takenBack ? null : lines[at]!;
+}
+/** The build a change is measured from: what is there now. A move that was cut off before it touched the data counts for nothing here: read as the
+ *  base, its own schema change would never be made and its holds never asked. */
+export const baseOf = (lines: readonly ReadLine[], target: string, environment: Environment): string | null =>
+  standing(lines.filter((l) => l.kind !== "deploy" || l.data["end"] !== "started" || !!l.data["data"]), target, environment)?.commit ?? null;
 
 export interface Prepared {
   target: TargetSpec | null;
@@ -157,15 +170,16 @@ export async function prepare(p: Place, a: { target: string; environment: Enviro
     else if (there?.commit !== a.commit) no(`this build is not on ${before} yet: loki deploy to ${before} --target ${target.name} --commit ${a.commit.slice(0, 12)}`);
     else if (there.state !== "live" || !there.healthy) no(`this build is on ${before} but ${there.state === "live" ? "nobody saw it answer there" : `it is ${there.state === "held" ? "held" : "in an unknown state"} there`}`);
   }
-  got.change = changeOf(p.repoDir, standing(lines, target.name, a.environment)?.commit ?? null, a.commit);
+  got.change = changeOf(p.repoDir, baseOf(lines, target.name, a.environment), a.commit);
   got.plan = migrationsOf(got.change, readAt(p.repoDir, a.commit));
   for (const x of got.plan.problems) no(x);
   if (got.plan.migrations.length && !target.database) no(`this build changes the database schema (${got.plan.migrations[0]!.name}) and target ${target.name} names no database, so the change cannot be proven`);
   else if (got.plan.migrations.length && !databaseProvider(target)) no(`Loki has no database provider ${target.database!.provider}`);
   else if (got.plan.migrations.length && !databaseLine(lines, target.name, a.environment)) no(`this build changes the database schema and ${a.environment} has no database yet: loki deploy database create --target ${target.name} --environment ${a.environment}`);
   if (a.environment !== "production") return got;
-  got.yes = yesLine(p.lines, target.name, "production", a.commit);
-  if (!got.yes) no(`production needs a yes for ${target.name} and this build from a named person: loki deploy yes --target ${target.name} --environment production --commit ${a.commit.slice(0, 12)} --by "<name>"`);
+  got.yes = yesLine(p.lines, target, "production", a.commit);
+  const saidBefore = p.lines.some((l) => l.trusted && l.kind === "yes" && l.target === target.name && l.environment === "production" && l.commit === a.commit);
+  if (!got.yes) no(`production needs a yes for ${target.name} and this build from a named person${saidBefore ? " (the one there is was said before the build was taken back, or to another provider)" : ""}: loki deploy yes --target ${target.name} --environment production --commit ${a.commit.slice(0, 12)} --by "<name>"`);
   const asked = got.receipt?.asked ?? "";
   const found = holdsOf(got.change, asked);
   const more = got.refused.length ? [] : await moreHolds({ runDir: judgeDir(p.recordDir, a.commit.slice(0, 12)), repoDir: p.repoDir }, got.change, asked, found, p.env);
@@ -194,7 +208,7 @@ export interface MoveResult { ok: boolean; refused: string[]; id: string | null;
 const refusedMove = (refused: string[]): MoveResult => ({ ok: false, refused, id: null, end: null, statement: null, say: [] });
 
 /** The part of a data step that is kept: no SQL and no value, only names, digests, counts and what happened. */
-interface KeptStep { database: string; snapshot: string; applied: boolean; note: string; proof: MigrationProof }
+type KeptStep = Omit<DataStep, "migrations">;
 const kept = ({ migrations: _sql, ...s }: DataStep): KeptStep => s;
 
 const dbPlace = (p: Place, target: TargetSpec, environment: Environment): DatabasePlace => ({ recordDir: p.recordDir, target, environment, secrets: secretsFor({ recordDir: p.recordDir, target: target.name, environment }, "migrations", p.env, p.now()) });
@@ -225,7 +239,7 @@ async function reverseAll(p: Place, target: TargetSpec, environment: Environment
     done.push(await reverseData(databaseProvider(target)!, dbPlace(p, target, environment), s));
     if (!done.at(-1)!.ok) break;
   }
-  return { ok: done.every((d) => d.ok), how: done.some((d) => d.how === "snapshot") ? "snapshot" : "reversal", note: done.map((d) => d.note).join("; then the one before it: ") };
+  return { ok: done.every((d) => d.ok), how: done.at(-1)!.how === "none" ? "none" : done.some((d) => d.how === "snapshot") ? "snapshot" : "reversal", note: done.map((d) => d.note).join("; then the one before it: ") };
 }
 
 const after = (b: TakenBack, bad: string): Now => (b.commit === null ? { commit: bad, state: "held", healthy: false, url: null } : { commit: b.commit, state: b.ok ? "live" : "held", healthy: b.health?.status === "healthy", url: b.health?.url ?? null });
@@ -268,7 +282,10 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     say.push(`data: ${step.note}`);
     if (step.applied) begun();
   }
-  if (!step || step.applied) {
+  if (step?.left) { // the old build runs on a schema that is half changed
+    now = { ...now, state: "held", healthy: false };
+    end = "held";
+  } else if (!step || step.applied) {
     p.tell(`${provider.name}: putting ${a.commit.slice(0, 12)} in ${a.environment}`);
     deployed = await provider.deploy({ id, repoDir: p.repoDir, recordDir: p.recordDir, target, environment: a.environment, commit: a.commit, secrets: secretsFor(place, "deploy", p.env, p.now()), env: p.env, ...(a.options ? { options: a.options } : {}) });
     say.push(deployed.note);
@@ -282,7 +299,11 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       now = { commit: a.commit, state: decision.action === "accept" ? "live" : "held", healthy: checks.health.status === "healthy", url: live };
       end = decision.action === "accept" ? "accepted" : "held";
     }
-    if (decision?.action === "roll_back" || (!deployed.ok && step?.applied)) {
+    if (!deployed.ok && deployed.unsure && step?.applied) { // going back now could put the old schema under a build that still arrives
+      say.push("the data was left as it is, because the new build may still arrive");
+      now = { commit: a.commit, state: "unknown", healthy: false, url: null };
+      end = "held";
+    } else if (decision?.action === "roll_back" || (!deployed.ok && step?.applied)) {
       back = await takeBack(p, target, a.environment, id, { commit: a.commit, step });
       say.push(`${back.commit ? `went back to ${back.commit.slice(0, 12)}` : back.code.note}; data: ${back.data.note}`);
       now = after(back, a.commit);
@@ -338,10 +359,17 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   if (refusal) return refusedMove([refusal]);
   const id = newShipId(p.now());
   const started = stamp(p.now());
+  const provider = PROVIDERS[target.provider];
+  // written before anything changes, as a deploy's is: no move starts meanwhile, and a rollback that is cut off never reads as the build still being live
+  const overtaken = withGate(`${shipFile(p.recordDir)}.gate`, () => {
+    const other = running(readShip(p.recordDir), a.target, a.environment);
+    if (!other) appendShip(p.recordDir, { id, kind: "rollback", at: started, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { end: "started", pid: process.pid, now: { commit: cur.commit, state: "unknown", healthy: false, url: cur.url }, rehearsal: provider.rehearsal, provider: provider.name, reason: a.reason } });
+    return other;
+  });
+  if (overtaken) return refusedMove([`${overtaken.id} is moving a build to ${a.environment} of ${a.target} now; wait for it, or stop it first`]);
   const back = await takeBack(p, target, a.environment, id, { commit: cur.commit, step: null });
   const receipt = await verifiedReceipt(p.repoDir, p.recordDir, cur.commit);
   const finished = stamp(p.now());
-  const provider = PROVIDERS[target.provider];
   const now = after(back, cur.commit);
   const statement = writeStatement(p.recordDir, id, {
     kind: "rollback", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal, started_at: started, finished_at: finished, recorded_at: finished,

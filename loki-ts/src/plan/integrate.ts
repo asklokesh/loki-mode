@@ -6,6 +6,8 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ProofRerun } from "../engine10/proof_rerun.ts";
 import { readEvents } from "../engine10/events.ts";
 import { judge } from "../features/opus_consult.ts";
+import { withoutDeployCredentials } from "../ship/credentials.ts";
+import { plainTestEnv } from "../util/check_result.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { cmdSilenceS } from "../engine10/types.ts";
 import * as co from "../knowledge/change_order.ts";
@@ -43,6 +45,11 @@ export function commandsOf(receipt: string): OrderCommand[] {
   }
   return [...out.values()];
 }
+/** What a check on a merged tree runs with: the environment the order's own checks had (check_result.ts plainTestEnv), so no setting of the person's database,
+ *  and no deploy sign-in. The command and the code it runs were written by a session. A name of this process that is left out is there as undefined, because
+ *  util/shell.ts run() lays this over the process environment. */
+export const checkEnv = (env: NodeJS.ProcessEnv): Record<string, string> =>
+  ({ ...Object.fromEntries(Object.keys(process.env).map((k) => [k, undefined])), ...withoutDeployCredentials(plainTestEnv(env)) }) as Record<string, string>;
 const TAIL = 4000;
 /** One recorded command, run in its folder of a tree. */
 export async function runCommand(tree: string, c: OrderCommand, run: RunCheck): Promise<CommandRun> {

@@ -3082,6 +3082,9 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
   const loose = lg.lineChanges("change L2 to be built first\ndrop L2-related code from the page\nkeep going").length; ap("drop L2: not now"); const d = p.rec.acceptance[1].state, back = ap("keep L2"), b = p.rec.acceptance[1].state; ap("add line: tests pass"); rg.proposeDrop(p, "L4", "no linter here", 1); const w = lg.waitingDrops(p.rec).length; ap("accept drop L4");
   const gl = dr.goalLineIds(["L1", "L2"], new Set(["L1", "L2", "L3"]), [{ id: "L1", text: "L0: a" }, { id: "L2", text: "L1: b" }, { id: "L3", text: "L2: c" }]).ids.join("+"), low = od.parseRound(JSON.stringify({ orders: [ORD("a", { lines: ["l1"] })], dropped: [{ line: "l2", reason: "r" }] }), { known: ["L1", "L2"], open: ["L1", "L2"] });
   const ig = await import(ROOT + "/loki-ts/src/plan/integrate.ts"), miss = await ig.runCommand(R, { cmd: "true", cwd: "gone" }, async () => { throw new Error("ENOENT"); });
+  { const put = { DATABASE_URL: "postgres://app:not-real@db.example.invalid/app", VERCEL_TOKEN: "t-not-real" }; Object.assign(process.env, put);
+    const r = await (await import(ROOT + "/loki-ts/src/util/shell.ts")).run(["sh", "-c", 'echo "${DATABASE_URL:-none}/${VERCEL_TOKEN:-none}/${PATH:+path}"'], { env: ig.checkEnv(process.env) }); for (const k of Object.keys(put)) delete process.env[k];
+    f.push("GL11 " + r.stdout.trim()); }
   f.push("GL10 " + [loose, d, b, back.changed, lg.goalLines(p.rec).map((l) => l.id).join("+"), w, p.rec.acceptance[3].state, lg.frozenProblem(p.rec) === null, "|", gl, low.orders[0].lines.join() + "/" + low.dropped[0].line, "|", ig.redLine(miss).replace(/ /g, "_")].join(" ")); }
 oc.__setJudgeCallForTests(null);
 
@@ -3167,6 +3170,7 @@ grep -qxF 'GL8 40 40 0 2 2 60 true 2 | wave 1' <<< "$PD" \
     && ok "goal GL8: a round holds 40 orders and a goal 40 lines with nothing set; a usage limit in a part is waited out by the driver and the same round goes on, and one in the planner is waited out by the planner" || bad "GL8: $(grep '^GL8 ' <<< "$PD")"
 grep -qxF 'GL9 0 true/one:proven+two_and_a_half:proven 1 | 0 true/one:proven+two_and_a_half:proven | 0 true/one:proven+two_and_a_half:proven a:done,b:held/withdrawn,c:held/withdrawn,d:done | 0' <<< "$PD" \
     && ok "goal GL9: a line changed while a round is planned is planned again before anything is built for the old words, and one changed during the closing check is shown on its new words before the goal is finished; the orders that still waited are taken back and do not hold the label; a start after LOKI_CONFIRM=1 answers the plan" || bad "GL9: $(grep '^GL9 ' <<< "$PD")"
+grep -qxF 'GL11 none/none/path' <<< "$PD" && ok "goal GL11: a check on the merged tree sees no database address and no deploy sign-in of the person" || bad "GL11: $(grep '^GL11 ' <<< "$PD")"
 grep -qxF 'GL10 0 dropped open true L1+L2+L3 1 dropped true | L1+L2 L1/L2 | `true`_in_gone_exits_127' <<< "$PD" \
     && ok "goal GL10: only the documented words change a line; a line taken back is open again, an order's own check can become a goal line or be let go; the record's ids win over labels in the goal's text; a recorded folder that is gone is a red check, not a crash" || bad "GL10: $(grep '^GL10 ' <<< "$PD")"
 # GL11 a person who leaves the plan prompt with Ctrl-C or Ctrl-D has not said yes: nothing is built, and the next start shows the plan again (a real terminal, the prompt the driver opens itself)

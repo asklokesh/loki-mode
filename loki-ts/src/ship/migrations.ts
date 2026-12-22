@@ -98,6 +98,7 @@ export interface MigrationProof {
   rows: number; // how many rows the copy held: a proof on an empty copy says so
   before: string;
   after_reversal: string | null;
+  after?: string; // the copy with the migrations on it: the real database is the same only while nobody has written to it since the snapshot
 }
 const rowsIn = (f: DatabaseFacts): number => Object.values(f).reduce((n, t) => n + t.rows, 0);
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
@@ -133,14 +134,14 @@ export async function proveOnCopy(db: DatabaseProvider, p: DatabasePlace, snapsh
     if (diff.length) return { ...proof, after_reversal: digest(back), reversal: { ok: false, note: `it does not bring the data back: ${diff.slice(0, 5).join("; ")}` } };
     const again = await runAll(db, p, copy, forward(m));
     const reversal = again ? { ok: false, note: `after it the migration does not run again: ${again}` } : { ok: true, note: `brought back ${proof.tables} tables and ${proof.rows} rows as they were` };
-    return { ...proof, proven: again === null, after_reversal: digest(back), reversal };
+    return { ...proof, proven: again === null, after_reversal: digest(back), ...(again === null ? { after: digest(await db.facts(p, copy)) } : {}), reversal };
   } finally {
     await db.drop(p, copy).catch(() => undefined);
   }
 }
 
 /** What a deploy did to the data, kept in its statement and read back by a rollback. */
-export interface DataStep { database: string; snapshot: string; proof: MigrationProof; applied: boolean; note: string; migrations: Migration[] }
+export interface DataStep { database: string; snapshot: string; proof: MigrationProof; applied: boolean; note: string; migrations: Migration[]; left?: true /* it stopped half way, and a person must look */ }
 
 /** Snapshot, proof on a copy of that snapshot, then the environment's own database. Not applied unless proven. */
 export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id: string, m: readonly Migration[]): Promise<DataStep> {
@@ -157,24 +158,38 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
   // since the snapshot is lost
   const undone = await runAll(db, p, id, backward(m.slice(0, ran)));
   if (!undone && !otherColumns(await db.facts(p, snapshot), await db.facts(p, id)).length) return { ...step, note: `it failed on ${p.environment} (${failed}); the schema is as it was and no row was lost` };
-  await db.restore(p, id, snapshot);
-  return { ...step, note: `it failed on ${p.environment} (${failed}) and the snapshot was restored; what was written since the snapshot is gone` };
+  return { ...step, left: true, note: `it failed on ${p.environment} (${failed}) and ${undone ? `could not be taken back (${undone})` : "the schema is not as it was"}. The snapshot from before is ${snapshot}; it was not put back, because that would lose what was written since` };
 }
 
 const otherColumns = (before: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys({ ...before, ...now }).filter((t) => before[t]?.schema !== now[t]?.schema);
 
 export interface DataBack { ok: boolean; how: "reversal" | "snapshot" | "none"; note: string }
-/** Takes a deploy's data step back: its proven reversal, else the snapshot (which loses what was written since). */
+/** What went away with a reversal: a table the deploy had added, with its rows, or rows of a table that stays. */
+const goneRows = (had: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys(had).sort().flatMap((t) => {
+  const less = had[t]!.rows - (now[t]?.rows ?? 0);
+  return less > 0 ? [`${less} row${less === 1 ? "" : "s"} of ${t}`] : [];
+});
+
+/** Takes a deploy's data step back by its proven reversal. When that does not work the snapshot is put back only while the database still is what the
+ *  proof ended with, so nothing anybody wrote since can be lost; else the data stays and a person decides. Data somebody wrote is copied first. */
 export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: DataStep): Promise<DataBack> {
   if (!step.applied) return { ok: true, how: "none", note: "the deploy changed no data" };
   const before = await db.facts(p, step.snapshot);
+  const had = await db.facts(p, step.database);
+  const untouched = step.proof.after !== undefined && digest(had) === step.proof.after;
+  const copy = untouched ? "" : `; the data as it was before this rollback is kept as ${await db.snapshot(p, step.database)}`;
   const failed = step.proof.proven ? await runAll(db, p, step.database, backward(step.migrations)) : "its reversal was never proven";
   if (!failed) {
     const now = await db.facts(p, step.database);
-    if (!otherColumns(before, now).length) return { ok: true, how: "reversal", note: digest(before) === digest(now) ? "the reversal ran and every table is as it was before the deploy" : "the reversal ran; rows written since the deploy are kept" };
+    if (!otherColumns(before, now).length) {
+      const gone = untouched ? [] : goneRows(had, now);
+      const said = digest(before) === digest(now) ? "the reversal ran and every table is as it was before the deploy" : "the reversal ran; rows written since the deploy are kept";
+      return { ok: true, how: "reversal", note: `${gone.length ? `the reversal ran, and took ${gone.join(" and ")} with it` : said}${copy}` };
+    }
   }
+  const reason = failed ?? "the reversal left other columns behind";
+  if (!untouched) return { ok: false, how: "none", note: `${reason}. The snapshot from before the deploy, ${step.snapshot}, was not put back, because that would lose what was written since${copy}` };
   await db.restore(p, step.database, step.snapshot);
   const same = digest(await db.facts(p, step.database)) === digest(before);
-  const reason = failed ?? "the reversal left other columns behind";
-  return { ok: same, how: "snapshot", note: `${reason}, so the snapshot was restored; what was written after ${p.environment} was deployed is gone` };
+  return { ok: same, how: "snapshot", note: `${reason}, so the snapshot was restored; nothing had been written since` };
 }

@@ -4,6 +4,7 @@
 // pass (hasExecutedProof). Every site that sets result "pass" for a test run routes through classifyCheck.
 
 import { checkCommand, SANDBOX_HOLD, sandboxRefused } from "../runner/container_check.ts";
+import { isDeployCredential } from "../ship/credentials.ts";
 import { gradleInitScript, repoTestCommand } from "./stack_tools.ts";
 import { dotnetBuildFailedBeforeAnyTest, dotnetFullCmd, dotnetSummary, dotnetTestCmd } from "./dotnet_test.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -33,7 +34,7 @@ import { escapeRegex } from "./regex_escape.ts";
  *  Loki was started from. */
 export function plainTestEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const e: Record<string, string> = {};
-  for (const [k, v] of Object.entries(tokenFreeEnv(base))) if (typeof v === "string" && !CONNECTION_ENV.test(k)) e[k] = v;
+  for (const [k, v] of Object.entries(tokenFreeEnv(base))) if (typeof v === "string" && !CONNECTION_ENV.test(k) && !isDeployCredential(k)) e[k] = v; // a deploy login belongs to the deploy step alone (ship/credentials.ts), also when the start had no --deploy
   e["FORCE_COLOR"] = "0"; e["NO_COLOR"] = "1";
   e["CI"] = "1"; // SAME-ENV-AS-BASE: the base runs (repo_profile.ts shellRunner, asyncShellRunner) set CI=1, and pytest prints its short summary untruncated only under CI; a head run without it read "FAILED id - Mod..." where base read the whole error, so a failure identical on base looked different (realpr 10 on 11.200.0)
   e["NX_DAEMON"] = "false"; // an Nx daemon outlives the check and keeps rewriting files (pnpm-lock.yaml) after the commit stage

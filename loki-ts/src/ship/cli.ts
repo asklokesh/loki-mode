@@ -8,7 +8,7 @@ import { openBrowser } from "../commands/control.ts";
 import type { AfterDeploy } from "./after_deploy.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase } from "./database.ts";
-import { linesFor, moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, type MoveResult, type Place } from "./environments.ts";
+import { baseOf, linesFor, moveTo, placeOf, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { branchRule, mergeAnswer, setCategories, statusArgs } from "./merge_policy.ts";
@@ -145,9 +145,10 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   const target = need(a.get("--target"), "--target");
   const where = environment(a.get("--environment"));
   const by = person(a, env);
-  if (!p.policy.targets.some((t) => t.name === target && t.environments.includes(where))) throw new Error(`${target} in ${where} is not on the allow list in .loki/policies.json`);
+  const listed = p.policy.targets.find((t) => t.name === target && t.environments.includes(where));
+  if (!listed) throw new Error(`${target} in ${where} is not on the allow list in .loki/policies.json`);
   const c = a.get("--commit") ? commit(p, a.get("--commit")) : null;
-  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: {} });
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: yesTo(listed) });
   out(`Recorded: ${by} says yes to ${target} in ${where}${c ? ` for build ${short(c)}` : ""}.`);
   if (where === "production" && !c) out("This covers the target (for example its database). A production deploy also needs a yes for the build: add --commit.");
   return 0;
@@ -156,7 +157,7 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
 async function holdsCmd(p: Place, a: Args): Promise<number> {
   const head = commit(p, a.get("--commit"));
   const target = p.policy.targets.find((t) => t.name === a.get("--target"));
-  const live = target ? standings(linesFor(p.lines, target)).find((s) => s.target === target.name && s.environment === "production")?.commit ?? null : null;
+  const live = target ? baseOf(linesFor(p.lines, target), target.name, "production") : null;
   const base = a.get("--base") ? commit(p, a.get("--base")) : live;
   const r = await verifiedReceipt(p.repoDir, p.recordDir, head);
   const states = holdStates(holdsOf(changeOf(p.repoDir, base, head), "why" in r ? "" : r.asked), head, p.policy, p.lines);

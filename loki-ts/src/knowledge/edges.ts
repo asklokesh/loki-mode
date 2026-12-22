@@ -188,7 +188,7 @@ function catalogue(path: string, content: string, out: Declared): void {
       out.services.push(name);
       out.provides.push({ key: `service:${name}`, path, line: lineOf(content, name) });
     }
-    out.catalogueOwner = out.catalogueOwner ?? (text(spec.owner) || null);
+    out.catalogueOwner = out.catalogueOwner ?? (OWNER.test(text(spec.owner)) ? text(spec.owner) : null);
     for (const a of list(spec.providesApis)) out.provides.push({ key: `service:${bare(a)}`, path, line: lineOf(content, text(a)) });
     for (const a of [...list(spec.dependsOn), ...list(spec.consumesApis)]) out.uses.push({ key: `service:${bare(a)}`, path, line: lineOf(content, text(a)) });
   }
@@ -252,6 +252,9 @@ export interface Owner {
   source: string;
   scope: string;
 }
+/** An owner is one name (@user, @org/team, an address, a catalogue entry such as group:team). Anything else on the line is a sentence somebody wrote, and an
+ *  owner is repeated to a planner, so it is left out. */
+const OWNER = /^[\w.:/@+-]{1,100}$/;
 const OWNER_FILES = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 const ownerRe = (pattern: string): RegExp => {
   const anchored = pattern.startsWith("/") || pattern.slice(0, -1).includes("/");
@@ -268,7 +271,7 @@ export function ownersOf(dir: string, path: string | null = null, catalogueOwner
       const [pattern, ...owners] = raw.replace(/(^|\s)#.*/, "").trim().split(/\s+/);
       if (!pattern) return;
       const matches = path === null ? /^\/?\*{1,2}$/.test(pattern) : pattern === "*" || ownerRe(pattern).test(path);
-      if (matches) hit = owners.map((owner) => ({ owner, source: `${f}:${i + 1}`, scope: pattern }));
+      if (matches) hit = owners.filter((o) => o.includes("@") && OWNER.test(o)).map((owner) => ({ owner, source: `${f}:${i + 1}`, scope: pattern }));
     });
     return hit;
   }

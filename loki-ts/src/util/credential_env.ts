@@ -240,6 +240,16 @@ export function withholdSessionSecrets(env: NodeJS.ProcessEnv, keep: (name: stri
   return out;
 }
 
+/** The environment for a repository's own code that Loki runs outside a session (the check of a fact, an indexer, the recorded cases of a transformation):
+ *  no GitHub sign-in, no SSH agent and no secret-shaped name, except the package-registry class and what the person keeps (session.keep_env). A copy. */
+export function repoCodeEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out = { ...env };
+  delete out["SSH_AUTH_SOCK"];
+  hardenCredentialEnv(out);
+  withholdSessionSecrets(out, () => false);
+  return out;
+}
+
 /** The environment for a model call that is not an agent session (a tool-less judge or consult, the patch protocol, the review agent): every
  *  secret-shaped name leaves except the provider's own login (authEnv: where the Bedrock, Vertex and Foundry switches are read) and the package-registry
  *  class. The person's keep list does not apply: such a call has no use for their project secrets. A copy; env is not changed. */

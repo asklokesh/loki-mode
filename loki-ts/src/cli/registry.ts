@@ -604,7 +604,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_SANDBOX_MEMORY", type: "string", unset: "4g", desc: "Memory for each of those containers.", group: "safety" },
   { name: "LOKI_SANDBOX_CPUS", type: "string", unset: "2", desc: "CPUs for each of those containers.", group: "safety" },
   { name: "LOKI_SANDBOX_PIDS", type: "int", unset: "256", desc: "How many processes each of those containers may hold.", group: "safety" },
-  { name: "LOKI_ALLOW_UNPINNED_AGENT", flag: "--allow-unpinned-agent", type: "bool", unset: "off: an agent program that is not the one Loki was tested with is not run", desc: "Set to 1 to run it all the same; the statement then says unpinned agent.", group: "safety" },
+  { name: "LOKI_ALLOW_UNPINNED_AGENT", flag: "--allow-unpinned-agent", type: "bool", unset: "off: an agent program that is not the one Loki was tested with is not run, except a newer Claude Code you installed yourself", desc: "Set to 1 to run it all the same; the statement then says unpinned agent.", group: "safety" },
   { name: "LOKI_CMD_MAX_S", type: "int", unset: "Claude Code's own limit; the same time for any other agent", desc: "Seconds one command of a session may run before it is stopped.", group: "safety" },
   { name: "LOKI_CMD_MAX_OUTPUT_BYTES", type: "int", unset: "no limit on Claude Code; 100000000 on any other agent", desc: "How much one command of a session may print before it is stopped.", group: "safety" },
   { name: "LOKI_CMD_MAX_PROCS", type: "int", unset: "no limit on Claude Code; 192 on any other agent", desc: "How many processes one command of a session may hold before it is stopped.", group: "safety" },

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
-import { LokiToolError, safePathJoin } from "./contract.ts";
+import { LokiToolError, safePathJoin, validatePath } from "./contract.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Rec = Record<string, any>;
@@ -33,8 +33,12 @@ export function readJson(file: string): Rec | null {
   }
 }
 
+/** A path of the store as it may be written: in the project's own store no link inside it leads out of the project. */
+const inStore = (path: string): string => (process.env["LOKI_MEMORY_BASE_PATH"] ? path : validatePath(path));
+
 function writeJson(file: string, data: unknown): void {
   writable();
+  inStore(file);
   mkdirSync(dirname(file), { recursive: true });
   atomicWriteJson(file, data);
 }
@@ -76,7 +80,7 @@ export function ensureStore(): string {
   writable();
   const base = memoryRoot();
   for (const d of ["episodic", "semantic", "skills", "ledgers", "handoffs", "learnings"])
-    mkdirSync(join(base, d), { recursive: true });
+    mkdirSync(inStore(join(base, d)), { recursive: true });
   if (!readJson(join(base, "index.json")))
     writeJson(join(base, "index.json"), { version: "1.1.0", last_updated: nowIso(), topics: [], total_memories: 0, total_tokens_available: 0 });
   if (!readJson(join(base, "timeline.json")))

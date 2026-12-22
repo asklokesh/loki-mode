@@ -103,6 +103,8 @@ export function installedClaudeCode(env: Record<string, string | undefined> = pr
   installedCache.set(bin, found);
   return found;
 }
+/** The person's own Claude Code is a later release than the one Loki was tested with. */
+export const newerThanTested = (version: string): boolean => /^\d+\.\d+\.\d+$/.test(version) && version !== SDK_BUNDLED_CLAUDE_CODE && atLeast(version, SDK_BUNDLED_CLAUDE_CODE);
 function atLeast(have: string, min: string): boolean {
   const h = have.split(".").map(Number), m = min.split(".").map(Number);
   for (let i = 0; i < 3; i++) if (h[i] !== m[i]) return (h[i] ?? 0) > (m[i] ?? 0);

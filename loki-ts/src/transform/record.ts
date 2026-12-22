@@ -170,6 +170,9 @@ export function headCommit(repoDir: string, id: string): string | null {
   return head;
 }
 
+/** The newest proven commit of the branch: what a cut-over deploys. A slice that is prepared or being built after it is not part of it, and has no receipt. */
+export const provenCommit = (repoDir: string, id: string): string | null => (transformEvents(repoDir, id).findLast((e) => e.type === "slice.proven")?.data["commit"] as string | undefined) ?? null;
+
 /** The commit a target runs: the last one a switch, a rollback or a put-back deployed there. */
 export function deployedCommit(repoDir: string, id: string, target: string): string | null {
   const last = transformEvents(repoDir, id).findLast((e) => e.type === "slice.cutover" && e.data["target"] === target && (e.data["ok"] === true || e.data["restored"] === true));

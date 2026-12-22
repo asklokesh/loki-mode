@@ -25,6 +25,8 @@ const KILL_AFTER_MS = 10000;
 const TERMINAL = new Set(["stage.completed", "stage.failed", "stage.skipped"]);
 const inProject = (p: string): string => validatePath(p, ["."]);
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** One bare word is a command of loki (stop, update, rollback), never a task: bin/loki would run it. A tracker key such as SHOP-12 is no such word. */
+const loneWord = (s: string): boolean => /^[A-Za-z][\w-]*$/.test(s.trim()) && !/^[A-Za-z][A-Za-z0-9]*-\d+$/.test(s.trim());
 
 /** The environment a started run sees: this server's, without tokens that belong to the Hub, this server or Slack, with the browser off. */
 export function runEnv(): NodeJS.ProcessEnv {
@@ -131,9 +133,13 @@ const runsRoot = (repo: string, id = ""): { root: string; newest: string | null 
 export async function v10Run(ref: string, repoPath: string): Promise<Rec> {
   if (typeof ref !== "string" || !ref.trim() || ref.startsWith("-") || ref.includes("\0"))
     return { error: "invalid ref: must be a non-empty task or issue reference that does not start with '-'" };
+  if (loneWord(ref))
+    return { error: "invalid ref: one word is a loki command, not a task; describe the task in a sentence, or give an issue reference" };
   let repo: string;
+  let logDir: string;
   try {
     repo = inProject(repoPath);
+    logDir = inProject(join(repo, ".loki")); // a link here would put the log outside the project
   }
   catch (e) {
     return { error: (e as Error).message };
@@ -141,7 +147,6 @@ export async function v10Run(ref: string, repoPath: string): Promise<Rec> {
   if (!existsSync(repo) || !statSync(repo).isDirectory())
     return { error: `repo_path is not a directory: ${repoPath}` };
   const before = new Set(runIds(repo));
-  const logDir = join(repo, ".loki");
   mkdirSync(logDir, { recursive: true });
   const logPath = join(logDir, `v10-mcp-${Date.now()}.log`);
   const fd = openSync(logPath, "a");
@@ -275,9 +280,13 @@ const tail = (b: Buffer | null | undefined, n: number): string => (b ? b.toStrin
 export async function sealDiff(repoPath: string, intent: string): Promise<Rec> {
   if (typeof intent !== "string" || !intent.trim() || intent.startsWith("-") || intent.includes("\0"))
     return { error: "invalid intent: must be a non-empty description that does not start with '-'" };
+  if (loneWord(intent))
+    return { error: "invalid intent: say in a sentence what the changes are meant to do" };
   let repo: string;
+  let runsDir: string;
   try {
     repo = inProject(repoPath);
+    runsDir = inProject(join(repo, RUNS_REL)); // the receipt is copied back here
   }
   catch (e) {
     return { error: (e as Error).message };
@@ -325,7 +334,7 @@ export async function sealDiff(repoPath: string, intent: string): Promise<Rec> {
       return { error: `loki exited ${p.status} without a receipt. Output tail:\n${out.slice(-1500)}` };
     }
     const src = join(clone, RUNS_REL, runId);
-    const dest = join(repo, RUNS_REL, runId);
+    const dest = join(runsDir, runId);
     mkdirSync(dirname(dest), { recursive: true });
     cpSync(src, dest, { recursive: true, force: true });
     // Bring the sealed commit into the user repo under a non-branch ref so `loki verify <id>` resolves the sealed head without
@@ -352,7 +361,9 @@ export function verifyFast(path: string, diffBase: string): Rec {
   const engine = join(REPO_ROOT, "autonomy", "lib", "fast_verify.py");
   if (!existsSync(engine))
     throw new LokiToolError("internal_error", `fast_verify engine not found at ${engine}`, "Reinstall loki-mode; autonomy/lib/fast_verify.py is missing.");
-  const args = [engine, path || ".", "--json", ...(diffBase ? ["--diff-base", diffBase] : [])];
+  if (diffBase.startsWith("-")) // git diff would read it as an option, and --output=<file> writes that file
+    throw new LokiToolError("invalid_argument", "diff_base must be a git ref", "Pass a branch, tag or commit.");
+  const args = [engine, inProject(path || "."), "--json", ...(diffBase ? ["--diff-base", diffBase] : [])];
   const p = spawnSync("python3", args, { env: process.env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
   const inconclusive = "Verification did not run; treat the verdict as INCONCLUSIVE and retry.";
   if (p.error)
@@ -400,7 +411,7 @@ const v10Verify_: ToolDef = {
     { name: "receipt_path", type: "string", default: "", description: "Path to a receipt.json (takes priority)" },
     { name: "repo_path", type: "string", default: "", description: "Repository directory; verifies its newest run" },
   ],
-  trusted: true,
+  untrusted: ["output"],
   log: ["receipt_path", "repo_path"],
   run: (a) => v10Verify(String(a["receipt_path"]), String(a["repo_path"])),
 };
@@ -412,7 +423,7 @@ const sealDiff_: ToolDef = {
     { name: "repo_path", type: "string", required: true, description: "Git repository with uncommitted changes to seal" },
     { name: "intent", type: "string", required: true, description: "What the changes are meant to do, in plain words" },
   ],
-  trusted: true,
+  untrusted: ["not_proven"],
   log: ["repo_path", "intent"],
   run: (a) => sealDiff(String(a["repo_path"]), String(a["intent"])),
 };

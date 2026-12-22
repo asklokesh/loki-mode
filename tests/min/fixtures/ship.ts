@@ -29,6 +29,8 @@ const db = await import(src("ship/database.ts"));
 const merge = await import(src("ship/merge_policy.ts"));
 const ship = await import(src("ship/after_ship.ts"));
 const { runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
+const { runDeploy } = await import(src("ship/deploy.ts"));
+const { pipelineDeploy } = await import(src("ship/pipeline.ts"));
 const { __setJudgeCallForTests } = await import(src("features/opus_consult.ts"));
 const { signReceipt, loadSigningKey } = await import(src("util/receipt_signer.ts"));
 const { computeReceiptHash } = await import(src("engine10/verify_cmd.ts"));
@@ -237,6 +239,10 @@ await leg("E8 an agent session of a run may not say yes, approve, deploy or read
     const r = await said(() => runDeployCli([...argv, "--dir", dir], env));
     eq([r.code, r.err.includes("only a person can do this")], [1, true], argv[0]!);
   }
+  for (const more of [[], ["--target", "web"]]) {
+    const r = await said(() => runDeploy(["--execute", "--dir", dir, ...more], { ...env }));
+    eq([r.code, r.err.includes("only a person can do this")], [1, true], `--execute ${more.join(" ")}`);
+  }
 });
 await leg("E10 a move that is cut off leaves a line that says so, and the next step does not trust what is there", async () => {
   const dir = mkRepo();
@@ -257,6 +263,18 @@ await leg("E11 a move that another one overtook while it was being prepared does
   ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "deploy", at: p.now().toISOString(), target: "web", environment: "preview", commit: head(dir), by: null, data: { end: "started", pid: process.ppid, rehearsal: true, now: { commit: head(dir), state: "unknown", healthy: false, url: null } } });
   has((await envs.moveTo(p, { target: "web", environment: "preview", commit: head(dir) })).refused, "is moving a build to preview of web now", "read again before it starts");
   eq(prov.rehearsedCommit(p.recordDir, "web", "preview"), null, "nothing was put there");
+});
+await leg("E12 a yes said to a rehearsal, or to a build, is no yes to a real provider or to a new database", async () => {
+  const dir = mkRepo({ targets: [target()] });
+  seal(dir);
+  for (const more of [["--commit", "HEAD"], []]) eq((await said(() => runDeployCli(["yes", "--target", "web", "--environment", "production", "--by", "Dana", "--dir", dir, ...more]))).code, 0, "yes to the rehearsal");
+  const real = target({ provider: "pipeline", pipeline: { workflow: "deploy.yml", repo: "acme/shop" }, database: { provider: "neon", project: "p", database: "d", role: "r" } });
+  writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [real] } }));
+  has((await move(dir, "production")).refused, "or to another provider", "the build");
+  has((await db.createDatabase(place(dir), { target: "web", environment: "production", by: "Dana" })).refused, "needs a yes from a named person", "the database");
+  eq((await said(() => runDeployCli(["yes", "--target", "web", "--environment", "production", "--commit", "HEAD", "--by", "Dana", "--dir", dir]))).code, 0, "yes to the build");
+  has((await db.createDatabase(place(dir), { target: "web", environment: "production", by: "Dana" })).refused, "needs a yes from a named person", "a yes to a build is not one to a database");
+  yes(!(await move(dir, "production")).refused.some((x: string) => x.includes("needs a yes")), "the build has its yes now");
 });
 await leg("E9 the work record of a change names what is in each environment", async () => {
   const dir = mkRepo();
@@ -543,6 +561,31 @@ await leg("M6 a migration that fails on the real database after it passed on the
   eq([step.proof.proven, step.applied, now_.users.rows, now_.users.schema === schema, Object.keys(now_)], [true, false, 3, true, ["users"]], step.note);
   yes(step.note.includes("no row was lost"), step.note);
 });
+await leg("M7 a migration that stops half way and cannot be taken back is left for a person, with every row and the snapshot's name", async () => {
+  const p = dbOf(mkRepo(withData), "staging");
+  const real = prov.rehearsalDatabase;
+  const { id } = await real.create(p);
+  await real.run(p, id, M1["migrations/001_users.up.sql"]!);
+  const m = [{ name: "002", up: M2["migrations/002_email.up.sql"]!, down: M2["migrations/002_email.down.sql"]! }, { name: "003", up: "create table c (x integer);", down: "drop table c;" }];
+  const stuck = { ...real, run: async (q: unknown, on: string, sql: string) => {
+    if (on === id && (sql === m[1]!.up || sql === m[0]!.down)) throw new Error("lock timeout");
+    await real.run(q, on, sql);
+    if (on === id && sql === m[0]!.up) await real.run(q, on, "insert into users (id, name) values (3, 'meanwhile')");
+  } };
+  const step = await mig.applyMigrations(stuck, p, id, m);
+  eq([step.applied, step.left, (await real.facts(p, id)).users.rows, step.note.includes(step.snapshot)], [false, true, 3, true], step.note);
+});
+await leg("M8 a build whose first move was cut off before the data step still gets its schema change", async () => {
+  const dir = mkRepo(withData);
+  await makeDb(dir, "preview");
+  put(dir, M1);
+  await move(dir, "preview");
+  put(dir, M2);
+  const p = place(dir);
+  ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "deploy", at: p.now().toISOString(), target: "web", environment: "preview", commit: head(dir), by: null, data: { end: "started", pid: 999_999, rehearsal: true, data: null, now: { commit: head(dir), state: "unknown", healthy: false, url: null } } });
+  const r = await move(dir, "preview");
+  eq([r.end, JSON.parse(readFileSync(r.statement, "utf8")).data?.applied], ["accepted", true], JSON.stringify(r.say));
+});
 await leg("M5 the build brief asks for a migration with its reversal only where a target has a database", () => {
   eq([mig.migrationAsk(mkRepo(withData)).includes("name.down.sql"), mig.migrationAsk(mkRepo()), mig.migrationAsk(T)], [true, "", ""], "asked");
 });
@@ -593,17 +636,66 @@ await leg("R2 a person can take the last deploy back; rows written since are kep
   eq([(await facts(dir, "production")).users.rows, prov.rehearsedCommit(place(dir).recordDir, "web", "production"), place(dir).lines.at(-1).by], [3, good, "Dana"], "after");
   yes(r.out.includes("rows written since the deploy are kept"), r.out);
 });
-await leg("R3 when the reversal fails the snapshot is restored, and the record says what was lost", async () => {
+await leg("R3 when the reversal fails the snapshot is put back only while nobody wrote since; else the data stays, whole, and a person decides", async () => {
   const p = dbOf(mkRepo(withData), "staging");
-  const { id } = await prov.rehearsalDatabase.create(p);
-  await prov.rehearsalDatabase.run(p, id, M1["migrations/001_users.up.sql"]!);
-  const before = await prov.rehearsalDatabase.facts(p, id);
+  const real = prov.rehearsalDatabase;
+  const { id } = await real.create(p);
+  await real.run(p, id, M1["migrations/001_users.up.sql"]!);
+  const before = await real.facts(p, id);
   const m = [{ name: "002", up: M2["migrations/002_email.up.sql"]!, down: M2["migrations/002_email.down.sql"]! }];
-  const step = await mig.applyMigrations(prov.rehearsalDatabase, p, id, m);
-  await prov.rehearsalDatabase.run(p, id, "alter table users rename column email to mail");
-  const back = await mig.reverseData(prov.rehearsalDatabase, p, step);
-  eq([step.applied, back.ok, back.how, await prov.rehearsalDatabase.facts(p, id)], [true, true, "snapshot", before], back.note);
-  yes(back.note.includes("is gone"), back.note);
+  const stuck = { ...real, run: async (q: unknown, on: string, sql: string) => {
+    if (sql === m[0]!.down) throw new Error("lock timeout");
+    await real.run(q, on, sql);
+  } };
+  const quiet = await mig.applyMigrations(real, p, id, m);
+  const back = await mig.reverseData(stuck, p, quiet);
+  eq([quiet.applied, back.ok, back.how, await real.facts(p, id)], [true, true, "snapshot", before], back.note);
+  yes(back.note.includes("nothing had been written since"), back.note);
+  const busy = await mig.applyMigrations(real, p, id, m);
+  await real.run(p, id, "insert into users (id, name) values (3, 'since')");
+  const left = await mig.reverseData(stuck, p, busy);
+  eq([busy.applied, left.ok, left.how, (await real.facts(p, id)).users.rows], [true, false, "none", 3], left.note);
+  yes(left.note.includes(busy.snapshot) && left.note.includes("would lose what was written since"), left.note);
+  const older = { ...busy, proof: { ...busy.proof, after: undefined } };
+  eq((await mig.reverseData(stuck, p, older)).how, "none", "a record that does not say what the proof ended with never restores");
+});
+await leg("R7 a reversal that drops what was written into a new table says so, and a copy of the data from before it is kept", async () => {
+  const p = dbOf(mkRepo(withData), "staging");
+  const real = prov.rehearsalDatabase;
+  const { id } = await real.create(p);
+  const step = await mig.applyMigrations(real, p, id, [{ name: "003", up: "create table orders (id integer);", down: "drop table orders;" }]);
+  await real.run(p, id, "insert into orders values (1), (2)");
+  const back = await mig.reverseData(real, p, step);
+  eq([back.ok, back.how, Object.keys(await real.facts(p, id))], [true, "reversal", []], back.note);
+  yes(back.note.includes("took 2 rows of orders with it"), back.note);
+  eq((await real.facts(p, / is kept as (\S+)$/.exec(back.note)![1]!)).orders.rows, 2, "the copy holds them");
+});
+await leg("R8 a build that was taken back needs a new yes to go to production again", async () => {
+  const dir = mkRepo();
+  seal(dir);
+  await toProduction(dir);
+  put(dir, { "app.js": "// two\n" });
+  seal(dir);
+  await toProduction(dir);
+  eq((await envs.rollBack(place(dir), { target: "web", environment: "production", by: "Dana", reason: "x" })).end, "rolled back", "taken back");
+  has((await move(dir, "production")).refused, "said before the build was taken back", "the old yes");
+  sayYes(dir);
+  eq((await move(dir, "production")).end, "accepted", "a new one");
+});
+await leg("R9 a rollback writes its start before it changes anything, and one that is cut off leaves the place unknown", async () => {
+  const dir = mkRepo();
+  for (const c of [head(dir), put(dir, { "app.js": "// two\n" })]) await move(dir, "preview", c);
+  const r = await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+  eq(place(dir).lines.filter((l: { id: string }) => l.id === r.id).map((l: { data: { end: string } }) => l.data.end), ["started", "rolled back"], "both lines");
+  const p = place(dir);
+  const cut = (pid: number) => ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "rollback", at: p.now().toISOString(), target: "web", environment: "preview", commit: head(dir), by: "Dana", data: { end: "started", pid, rehearsal: true, now: { commit: head(dir), state: "unknown", healthy: false, url: null } } });
+  cut(999_999);
+  eq(now(dir, "preview").state, "unknown", "cut off");
+  cut(process.ppid);
+  has((await move(dir, "preview")).refused, "is moving a build to preview of web now", "no deploy starts beside a rollback");
+  const running = place(dir).lines.at(-1);
+  writeFileSync(ledger.shipFile(p.recordDir), `${readFileSync(ledger.shipFile(p.recordDir), "utf8")}${JSON.stringify({ v: 1, id: running.id, kind: "rollback", at: running.at, target: "web", environment: "preview", commit: head(dir), by: null, data: { end: "held" } })}\n`);
+  has((await move(dir, "preview")).refused, "is moving a build to preview of web now", "a line typed in by hand ends nothing");
 });
 await leg("R4 with no earlier version nothing is taken back, and the deploy is held", async () => {
   const dir = mkRepo();
@@ -717,6 +809,8 @@ await leg("P2 a pipeline that fails, or whose run cannot be found, is never read
   const lost = await move(dir, "preview");
   has(lost.say, "What it did is not known", "lost");
   eq(lost.end, "failed", "not deployed");
+  const raw = await pipelineDeploy.deploy({ id: "ship-lost", repoDir: dir, recordDir: place(dir).recordDir, target: piped, environment: "preview", commit: head(dir), secrets: { PIPELINE_TOKEN: CANARY }, env: process.env });
+  eq([raw.ok, raw.unsure], [false, true], "it says that nobody knows");
   spawnSync("rm", ["-f", join(HOME, "gh.title"), join(HOME, "gh.end")]);
 });
 

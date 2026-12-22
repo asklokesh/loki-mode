@@ -110,9 +110,9 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
 }
 
 /** The lines a person reads: a move is written when it starts and again when it ends, and the start is left out once its end is there. A start with no
- *  end is a move that was interrupted, or is still running. */
-export const settled = <L extends ShipLine>(lines: readonly L[]): L[] => {
-  const ended = new Set(lines.filter((l) => l.data["end"] !== "started").map((l) => l.id));
+ *  end is a move that was interrupted, or is still running. An unsigned line ends nothing: it would hide a move that is running. */
+export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: readonly L[]): L[] => {
+  const ended = new Set(lines.filter((l) => l.trusted !== false && l.data["end"] !== "started").map((l) => l.id));
   return lines.filter((l) => l.data["end"] !== "started" || !ended.has(l.id));
 };
 
