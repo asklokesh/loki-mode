@@ -1,0 +1,13 @@
+{{- /* The namespace boxes run in. No secret is ever rendered into it. */}}
+{{- if include "autonomi.boxes.on" . }}
+{{- include "autonomi.boxes.check" . }}
+{{- if .Values.boxes.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "autonomi.boxes.namespace" . }}
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: boxes
+{{- end }}
+{{- end }}

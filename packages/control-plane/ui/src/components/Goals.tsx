@@ -4,16 +4,16 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { actOnGoal, getPrState, getRunDetail, HttpError, startRun, STEER_MAX, steerLength, type PrStates, type QuestionCard as Card } from "../api";
-import { useStartWatch } from "../lib/data";
-import { duration } from "../lib/model";
+import { actOnGoal, getPrState, getRunDetail, getShipHistory, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
+import { useAct, useStartWatch } from "../lib/data";
+import { duration, safeHttpsHref } from "../lib/model";
 import { hubGet, labelClass, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
 import { Icon, type IconId } from "./Icon";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
 import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
-import { EmptyState, Loading } from "./Shell";
+import { EmptyState, Loading, Said } from "./Shell";
 import { dollarText } from "../lib/issues";
 
 // ---- the routes' answers: the program object of `loki status --json` (loki-ts/src/commands/status.ts ProgramStatus) and what the Hub adds ----
@@ -424,6 +424,28 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
   );
 }
 
+const BEST: readonly string[] = ["production", "staging", "preview"];
+/** The address a deploy record of this goal's repository holds, the most settled environment first; null when no record holds one. */
+export function appAddress(repos: readonly { repo: string; environments: readonly { environment: string; url: string | null }[] }[], repo: string): string | null {
+  const name = repo.replace(/^github\.com\//, "");
+  const found = repos.filter((r) => r.repo === repo || r.repo.replace(/^github\.com\//, "") === name || r.repo.endsWith(`/${name}`));
+  const envs = found.flatMap((r) => r.environments).filter((e) => safeHttpsHref(e.url)).sort((a, b) => BEST.indexOf(a.environment) - BEST.indexOf(b.environment));
+  return envs.length ? safeHttpsHref(envs[0]!.url) : null;
+}
+/** A finished goal opens with the app, when a deploy record holds an address for its repository; otherwise one sentence and the way to Deploys. */
+function OpenApp({ repo }: { repo: string }) {
+  const [at, setAt] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    getShipHistory().then((x) => { if (live) setAt(appAddress(x.repos, repo)); }).catch(() => { if (live) setAt(null); });
+    return () => { live = false; };
+  }, [repo]);
+  if (at === undefined) return null;
+  return at
+    ? <div className="card"><div className="btns"><a className="btn pri" href={at} target="_blank" rel="noopener noreferrer"><Icon id="ext" />Open your app</a></div></div>
+    : <div className="card"><p className="plain">No running address was recorded. <a className="lnk" href="#deploys">Open Deploys</a></p></div>;
+}
+
 function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; back: Back; children?: ReactNode } & Acts) {
   // What a stop does, in the route's words, for as long as it is true; the focus goes there, because the button that had it is gone. The same when a goal goes on.
   const [effect, setEffect] = useState<{ t: string; ending: boolean } | null>(null), now = useRef<HTMLParagraphElement>(null), ending = stopping(g), still = isStopped(g), did = useRef<"stop" | "go" | null>(null);
@@ -431,11 +453,15 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
     if ((did.current === "stop" || (did.current === "go" && !still)) && (!document.activeElement || document.activeElement === document.body)) now.current?.focus();
     if (going) did.current = "go"; else if (!still || did.current === "stop") did.current = null;
   }, [effect, still, going]);
+  const first = g.state !== "finished" && (g.state === "waiting" || still || waitsFor(g) !== null); // a paused or waiting goal shows its one next step before anything else
+  const next = <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
   const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), more = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, kept = g.parts.filter((p) => p.receipt), wrote = g.parts.filter((p) => p.note);
   return (
     <div className="in">
       <div className="ihead"><a className="back" href={back.href}><Icon id="back" />{back.label}</a><button type="button" className="btn ghost" onClick={acts.onActed}>Refresh</button></div>
       {children}
+      {g.state === "finished" ? <OpenApp repo={g.repo} /> : null}
+      {first ? <div className="ask"><h3>Next step</h3>{next}</div> : null}
       <div className="dh">
         <p className="meta" style={{ ...FG2, marginTop: 4 }}>{g.repo}</p>
         <h2 tabIndex={-1}>{title}</h2>
@@ -444,13 +470,14 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
       <div className="card">
         <span className={chip.cls}>{chip.word}</span>
         <p className="qsum" style={{ marginTop: 12, fontWeight: 600 }} role="status">{sentenceOf(g)}</p>
-        <p className="plain" ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>
+        {first ? null : next}
       </div>
       {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
       <Waiting g={g} onActed={acts.onActed} onAnswered={acts.onAnswered} />
       {still ? <Continue g={g} going={going} {...acts} /> : null}
       {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
       <Parts g={g} />
+      <Grants g={g} />
       {g.pull_request ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
       <details className="card">
         <summary>Details</summary>
@@ -472,6 +499,69 @@ function Detail({ g, prs, going, back, children, ...acts }: { g: Goal; prs: PrSt
       {g.change_id && g.parts.some((p) => p.run) ? <p className="note"><a href={href.work(g.change_id)} style={{ ...FG2, textDecoration: "underline" }}>All of its runs, as one piece of work</a></p> : null}
     </div>
   );
+}
+
+// ---- what the goal was given leave to do (GET /v1/grants?goal=) ----
+const ACTION_WORDS: Record<string, string> = { "pr.open": "open a pull request", "deploy.preview": "deploy a preview", "package.add": "add a package" };
+const actionWord = (a: string): string => ACTION_WORDS[a] ?? (a.startsWith("merge:") ? `merge into ${a.slice(6)}` : a);
+/** One grant in a sentence: what it allows, what is left and when it ends. Pure. */
+export function grantLine(gr: Grant, now = Date.now()): { say: string; live: boolean } {
+  const left = Math.max(0, gr.limit - gr.used), ended = Date.parse(gr.until) <= now;
+  const what = gr.actions.map(actionWord).join(", ") || "nothing";
+  const money = gr.limit_usd === null ? "" : `, $${Math.max(0, gr.limit_usd - gr.used_usd).toFixed(2)} of $${gr.limit_usd.toFixed(2)} left`;
+  if (gr.taken_back_at) return { say: `Allowed to ${what}. Taken back${gr.taken_back_by ? ` by ${gr.taken_back_by}` : ""}.`, live: false };
+  if (ended) return { say: `Allowed to ${what}. It ended on ${gr.until.slice(0, 10)}.`, live: false };
+  return { say: `Allowed to ${what} in ${gr.repos.join(", ") || "no repository"}: ${left} of ${gr.limit} left${money}. Ends ${gr.until.slice(0, 10)}.`, live: true };
+}
+const ACTIONS = ["pr.open", "deploy.preview", "package.add", "merge:main"];
+function GiveForm({ goal, repo, onGiven }: { goal: string; repo: string; onGiven: () => void }) {
+  const [open, setOpen] = useState(false), [actions, setActions] = useState<string[]>(["pr.open"]), [repos, setRepos] = useState(repo), [until, setUntil] = useState(""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
+  const { busy, said, act } = useAct(onGiven);
+  if (!open) return <div className="btns"><button type="button" className="btn" onClick={() => setOpen(true)}>Give leave</button></div>;
+  const give = (): void => void act(async () => {
+    const day = until.length === 10 ? `${until}T23:59:59Z` : until;
+    await giveGrant({ goal, actions, repos: repos.split(",").map((x) => x.trim()).filter(Boolean), targets: [], until: day, limit: Number(limit), limit_usd: usd.trim() === "" ? null : Number(usd) });
+    setOpen(false);
+    return "Given.";
+  });
+  return (
+    <div className="blk">
+      <div className="fields">
+        <fieldset style={{ border: 0, padding: 0, margin: 0 }}><legend className="sub">What it may do</legend>
+          {ACTIONS.map((a) => <label key={a} style={{ display: "block", fontSize: 13 }}><input type="checkbox" checked={actions.includes(a)} onChange={(e) => setActions(e.target.checked ? [...actions, a] : actions.filter((x) => x !== a))} /> {actionWord(a)}</label>)}
+        </fieldset>
+        <label>Repositories (comma separated)<input className="inp" value={repos} onChange={(e) => setRepos(e.target.value)} /></label>
+        <label>Until (date)<input className="inp" type="date" value={until} onChange={(e) => setUntil(e.target.value)} /></label>
+        <label>How many times<input className="inp" type="number" min={1} value={limit} onChange={(e) => setLimit(e.target.value)} /></label>
+        <label>Most to spend in dollars (optional)<input className="inp" type="number" min={0} value={usd} onChange={(e) => setUsd(e.target.value)} /></label>
+      </div>
+      <div className="btns"><button type="button" className="btn pri" disabled={busy || actions.length === 0 || until === "" || !(Number(limit) >= 1)} onClick={give}>Give</button><button type="button" className="btn" disabled={busy} onClick={() => setOpen(false)}>Cancel</button></div>
+      <Said said={said} />
+    </div>
+  );
+}
+/** Pure in its props: grants null is loading. */
+export function GrantsView({ grants, error, goal, repo, onChanged }: { grants: Grant[] | null; error: string | null; goal: string; repo: string; onChanged: () => void }) {
+  const { busy, said, act } = useAct(onChanged);
+  const back = (id: string): void => void act(async () => { await takeBackGrant(id); return "Taken back."; });
+  return (
+    <div className="card"><h3>What it may do without asking</h3>
+      {!grants ? (error ? <div className="err" role="alert">{error}</div> : <Loading what="Reading its leave" />) : grants.length === 0 ? <p className="plain">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
+        <ul className="plainlist">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}>{l.say} {l.live ? <button type="button" className="btn" disabled={busy} onClick={() => back(gr.id)}>Take back</button> : null}</li>; })}</ul>
+      )}
+      <Said said={said} />
+      <GiveForm goal={goal} repo={repo} onGiven={onChanged} />
+    </div>
+  );
+}
+function Grants({ g }: { g: Goal }) {
+  const [grants, setGrants] = useState<Grant[] | null>(null), [error, setError] = useState<string | null>(null), [again, setAgain] = useState(0);
+  useEffect(() => {
+    let live = true;
+    listGrants(g.program_id).then((x) => { if (live) { setGrants(x); setError(null); } }).catch((e: Error) => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [g.program_id, again]);
+  return <GrantsView grants={grants} error={error} goal={g.program_id} repo={g.repo} onChanged={() => setAgain((n) => n + 1)} />;
 }
 
 // ---- the page ----

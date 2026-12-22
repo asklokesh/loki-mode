@@ -118,12 +118,11 @@
 #   34. loki-ts/src/util/receipt_surface.ts proofCardOf: go green on verdict VERIFIED instead of mutation_outcome "yes" (the never-green and states proof card unit lines fail).
 #   35. loki-ts/src/e10ext/liveline.ts CandidateView: clear the pending flag on the first test.result instead of on verify's stage.completed (the diff-early, label-until-verify and stopped-verify unit lines fail).
 #   36. loki-ts/src/e10ext/liveline.ts CandidateView: clear the pending flag on a failed verify too (the stopped-verify unit line fails).
-#   66. secret-scan.sh and verify.sh tier2: `[:=]` in place of `(:=|[:=])`; the F1 Go short-declaration leg reads no/no.
+#   66. secret-scan.sh tier2: `[:=]` in place of `(:=|[:=])`; the F1 Go short-declaration leg reads no.
 #   65. stages/seal.ts scanWhy: return {} (rebuild dist); the SCAN-WHY leg reads null None.
 #   61. autonomy/lib/secret-scan.sh: chain_filter stays `cat` for source files (drop the case); the F1 step.ts and auth.py legs read hit.
-#   62. _secret_scan_drop_member_chain in both files: drop every unquoted value (the 459fddf4b rule, `grep -E '[:=][[:space:]]*[\"'\'']'`); the F1 deploy.py, envstr.ts, tpl.js, doc.py and digit.ts legs read no.
-#   63. autonomy/verify.sh only: drop the source-file case (the lockstep break); the F1 step.ts and auth.py legs read no/hit.
-#   64. _secret_scan_drop_member_chain in both files: allow digits in a segment (`[A-Za-z0-9_]`); the F1 digit.ts leg reads no.
+#   62. _secret_scan_drop_member_chain: drop every unquoted value (the 459fddf4b rule, `grep -E '[:=][[:space:]]*[\"'\'']'`); the F1 deploy.py, envstr.ts, tpl.js, doc.py and digit.ts legs read no.
+#   64. _secret_scan_drop_member_chain: allow digits in a segment (`[A-Za-z0-9_]`); the F1 digit.ts leg reads no.
 #   37. loki-ts/src/engine10/supervisor.ts: drop failedPr from the push condition (rebuild dist); the FAILED-run legs read no PR, no pushed branch and no failing-checks body.
 #   38. loki-ts/src/engine10/supervisor.ts: drop !refusal from the push condition (rebuild dist); the secret-match legs read a PR and a pushed branch.
 #   39. loki-ts/src/engine10/stages/deep.ts runSecretScan: skip locate() (rebuild dist); every match reads "file name looks like a secret file", never calc.ts:5.
@@ -597,7 +596,7 @@ grep -q 'export function multiply' "$REPO/calc.ts" && ok "stub's change landed i
 DSUM="$(printf '%s\n' "$OUT" | sed -n '/^Outcome:/,$p')"; DHEAD="$(awk '/^(Loki 10 engine|model |cap |estimate:)/ && !done { n++; next } { done = 1 } END { print n + 0 }' <<< "$OUT")"
 DROWS="$(sed -E 's/:.*//' <<< "$DSUM" | tr '\n' ' ')"
 [ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DROWS" = "Outcome Done Left Who Next Cost Details " ] && grep -Eq '^Left: +nothing$' <<< "$DSUM" && grep -Eq '^Done: +the one thing asked for is proven$' <<< "$DSUM" && ok "D48: a done run starts with $DHEAD lines and ends with the label, the four lines, the cost and where the rest is" || { bad "D48: start lines $DHEAD, end rows '$DROWS'"; printf '%s\n' "$DSUM" | sed 's/^/    | /'; }
-grep -Eq '^Next: +Look at the change on (loki/e10-[A-Za-z0-9-]+), then merge it: git merge loki/e10-' <<< "$DSUM" && ok "D48: with no pull request the one next step is the merge command of the run's branch" || bad "D48: Next reads '$(grep '^Next:' <<< "$DSUM")'"
+grep -Eq '^Next: +Look at the change, then merge it: git merge loki/e10-' <<< "$DSUM" && ok "D48: with no pull request the one next step is the merge command of the run's branch" || bad "D48: Next reads '$(grep '^Next:' <<< "$DSUM")'"
 [ -n "$RUNDIR" ] && [ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["label"], r["ended"], len(r["left"]), r["who"])' "$RUNDIR/result.json" 2>/dev/null)" = "VERIFIED finished 0 you" ] && ok "D48: the result is stored beside the receipt once the run ends" || bad "D48: result.json reads '$(tr -d '\n' < "$RUNDIR/result.json" 2>&1 | cut -c1-200)'"
 # BARE-SESSION T6 (D8): a default run (LOKI_SESSION unset) carries no session_mode on run.started and prints no Build line, so the D48 header above is unchanged.
 started_mode() { python3 -I -c 'import json, sys
@@ -1813,7 +1812,7 @@ has "unit: a passing scan never refuses" "$U" "pass=null"
 has "unit: the FAILED title names the failing check, then how many more" "$U" "title=[FAILED: security scan] add search | [FAILED: vitest:frontend/src/app/applications/... +2] add search | [FAILED] add search | [NOT PROVEN] add search"
 has "unit: the failed writeback names the draft PR" "$U" 'wb="Loki run failed; its committed work is in draft PR https://github.com/o/r/pull/9.\nReason: failing: security scan"'
 # F1 (oc58562, 5 of 5 seeds refused their push): in a source file whose language quotes its string literals, an unquoted tier-2 value that is a dotted
-# chain of identifiers with no digit (record.finish.tokens) is a member expression, not a literal; every other unquoted value still counts (Fable's review). Both scanners (autonomy/lib/secret-scan.sh and autonomy/verify.sh, kept in lockstep) read every case; the values are assembled here.
+# chain of identifiers with no digit (record.finish.tokens) is a member expression, not a literal; every other unquoted value still counts (Fable's review). autonomy/lib/secret-scan.sh, the one matcher the push gate and `loki verify` share, reads every case; the values are assembled here.
 F1D="$T/f1scan"; mkdir -p "$F1D/packages/core/src" "$F1D/svc" "$F1D/conf"; F1V="abcdefghijklmnop$(printf '1234')"; F1H="Q7zp$(printf 'Lm4Rt8')Vw2Xy6Bn"
 printf '          const usage = { tokens: record.finish.tokens,\n' > "$F1D/packages/core/src/step.ts"
 printf 'export const cfg = { token: "%s" };\n' "$F1V" > "$F1D/packages/core/src/quoted.ts"
@@ -1829,22 +1828,21 @@ printf 'const env = `\nAPI_KEY=%s\n`;\n' "$F1V" > "$F1D/packages/core/src/tpl.js
 printf 'def run():\n    """set auth_token=%s"""\n' "$F1V" > "$F1D/svc/doc.py"
 printf 'const token = abcdefgh.ijklmnop%s;\n' "$(printf 1)" > "$F1D/packages/core/src/digit.ts"
 F1="$(for f in packages/core/src/step.ts packages/core/src/quoted.ts .env packages/core/src/sk.ts svc/db.py svc/auth.py conf/app.yaml svc/cfg.go svc/deploy.py packages/core/src/envstr.ts packages/core/src/tpl.js svc/doc.py packages/core/src/digit.ts; do
-  a=no; b=no; bash -c '. "$1"; _commit_scan_secret_file "$2"' _ "$ROOT/autonomy/lib/secret-scan.sh" "$F1D/$f" && a=hit
-  bash -c '. "$1" >/dev/null 2>&1; verify_secret_scan_file "$2"' _ "$ROOT/autonomy/verify.sh" "$F1D/$f" && b=hit
-  printf '%s=%s/%s ' "$f" "$a" "$b"; done)"
-has "F1: the oc58562 line (tokens: record.finish.tokens, unquoted in a .ts file) is not a secret, in both scanners" "$F1" "packages/core/src/step.ts=no/no "
-has "F1: an unquoted member chain in a .py file (session.access_token_value) is not a secret, in both scanners" "$F1" "svc/auth.py=no/no "
-has "F1: a quoted token literal in a .ts file is still a secret, in both scanners" "$F1" "packages/core/src/quoted.ts=hit/hit "
-has "F1: a high-entropy quoted password in a .py file is still a secret, in both scanners" "$F1" "svc/db.py=hit/hit "
-has "F1: a .env KEY=value is still a secret, in both scanners" "$F1" ".env=hit/hit "
-has "F1: an unquoted value in a config file is still a secret, in both scanners" "$F1" "conf/app.yaml=hit/hit "
-has "F1: an sk- key in single quotes is still a secret, in both scanners" "$F1" "packages/core/src/sk.ts=hit/hit "
-has "F1: a Go short declaration of a quoted literal (token := \"...\") is a secret, in both scanners (missed before F1)" "$F1" "svc/cfg.go=hit/hit "
-has "F1: KEY=value inside a quoted shell command in a .py file is still a secret, in both scanners" "$F1" "svc/deploy.py=hit/hit "
-has "F1: TOKEN=value inside a quoted string in a .ts file is still a secret, in both scanners" "$F1" "packages/core/src/envstr.ts=hit/hit "
-has "F1: API_KEY=value on a template literal line in a .js file is still a secret, in both scanners" "$F1" "packages/core/src/tpl.js=hit/hit "
-has "F1: auth_token=value in a .py docstring is still a secret, in both scanners" "$F1" "svc/doc.py=hit/hit "
-has "F1: an unquoted dotted value with a digit is still a secret, in both scanners" "$F1" "packages/core/src/digit.ts=hit/hit "
+  a=no; bash -c '. "$1"; _commit_scan_secret_file "$2"' _ "$ROOT/autonomy/lib/secret-scan.sh" "$F1D/$f" && a=hit
+  printf '%s=%s ' "$f" "$a"; done)"
+has "F1: the oc58562 line (tokens: record.finish.tokens, unquoted in a .ts file) is not a secret" "$F1" "packages/core/src/step.ts=no "
+has "F1: an unquoted member chain in a .py file (session.access_token_value) is not a secret" "$F1" "svc/auth.py=no "
+has "F1: a quoted token literal in a .ts file is still a secret" "$F1" "packages/core/src/quoted.ts=hit "
+has "F1: a high-entropy quoted password in a .py file is still a secret" "$F1" "svc/db.py=hit "
+has "F1: a .env KEY=value is still a secret" "$F1" ".env=hit "
+has "F1: an unquoted value in a config file is still a secret" "$F1" "conf/app.yaml=hit "
+has "F1: an sk- key in single quotes is still a secret" "$F1" "packages/core/src/sk.ts=hit "
+has "F1: a Go short declaration of a quoted literal (token := \"...\") is a secret (missed before F1)" "$F1" "svc/cfg.go=hit "
+has "F1: KEY=value inside a quoted shell command in a .py file is still a secret" "$F1" "svc/deploy.py=hit "
+has "F1: TOKEN=value inside a quoted string in a .ts file is still a secret" "$F1" "packages/core/src/envstr.ts=hit "
+has "F1: API_KEY=value on a template literal line in a .js file is still a secret" "$F1" "packages/core/src/tpl.js=hit "
+has "F1: auth_token=value in a .py docstring is still a secret" "$F1" "svc/doc.py=hit "
+has "F1: an unquoted dotted value with a digit is still a secret" "$F1" "packages/core/src/digit.ts=hit "
 
 # ---- DELIVER-WHAT-EXISTS begin (2026-11-17): a run that produced a change never ends with "PR: none" -------------------------------------------
 # Every way a run ends other than the user cancelling it, a usage-limit pause (resumable by design) and a security-scan secret match (the one
@@ -1979,7 +1977,9 @@ case "$U" in "low=0 medium=0 high=1 "*) ok "unit: with no reviewer configured an
 # EXP-0010: parallel attempts after a red first attempt. The stub (mode attempts) writes a wrong multiply() in every session except the one in
 # the attempt worktree B<E2E_STUB_RIGHT>; E2E_STUB_FIX=noprogress keeps the primary's fix round red so the extra attempts run. Real bun test, real pytest, real vitest.
 # CASCADE-V0 (LOKI_E10_CASCADE_V0, default off): the Wall is the oracle. A Wall test that fails on the first candidate (Haiku) starts ONE more attempt on the next
-# LOKI_E10_ATTEMPT_MODELS entry (haiku,sonnet by default), before any fix round, and its brief carries the Wall's failing output. No other red cascades.
+# LOKI_E10_ATTEMPT_MODELS entry (haiku,sonnet by default), before any fix round, and its brief says that an independent test failed, never which or what it
+# printed (#931). No other red cascades. Planted defects: cascadeWallNote returns the kept output again (the brief leg); publishSealed writes to the run folder
+# again, or eventForLog returns data as given for the Wall stage (the folder leg).
 cas_ev() { python3 -I -c '
 import json, sys
 for l in open(sys.argv[1]):
@@ -1987,12 +1987,15 @@ for l in open(sys.argv[1]):
     if e["type"] == "attempts.selected": d = e["data"]; c = d.get("cascade") or {}; print("winner=%s total=%s trigger=%s to=%s" % (d.get("winner"), d.get("total"), c.get("trigger"), c.get("to"))); break
 else: print("none")
 ' "$RUNDIR/events.jsonl" 2>/dev/null; }
-cas_brief() { grep -l "The previous attempt at this task failed these acceptance tests" "$T"/cas.prompt.* 2>/dev/null | head -1; }
+cas_brief() { grep -l "The previous attempt at this task did not pass an independent test of it" "$T"/cas.prompt.* 2>/dev/null | head -1; }
 E2E_STUB_RIGHT=1 E2E_STUB_WALL=multiply E2E_STUB_PROMPT_LOG="$T/cas.prompt" LOKI_SESSION_MODEL=haiku LOKI_E10_CASCADE_V0=1 run_engine attempts
 c="$(cas_ev)"
 case "$c" in "winner=x1 total=2 trigger=wall to=claude-sonnet"*) ok "cascade: a failing Wall test on the Haiku candidate starts one Sonnet attempt, which wins ($c)" ;; *) bad "cascade: attempts.selected '$c' (outcome $(outcome))"; printf '%s\n' "$OUT" | tail -6 | sed 's/^/    | /' ;; esac
 [ "$(outcome)" = "VERIFIED" ] && ok "cascade: the winning attempt's tree seals VERIFIED" || bad "cascade: outcome '$(outcome)'"
-[ -n "$(cas_brief)" ] && grep -q "loki_wall_multiply" "$(cas_brief)" && ok "cascade: the retry brief carries the Wall's failing output" || bad "cascade: no implement prompt carried the Wall failure"
+[ -n "$(cas_brief)" ] && ! grep -q "loki_wall_" "$(cas_brief)" && ok "cascade: the retry is told that an independent test failed, and not which one or what it printed" || bad "cascade: the retry brief names the test, or says nothing of it"
+casw="$(withheld "$RUNDIR")"; casl="$(cat "$casw"/wall/loki_wall_multiply* 2>/dev/null | grep -m1 'expect(')"
+[ -n "$casl" ] && [ ! -e "$RUNDIR/wall" ] && [ -z "$(grep -rlF -- "$casl" "$(dirname "$(dirname "$RUNDIR")")" 2>/dev/null)" ] \
+    && ok "cascade: the independent test's text is in the withheld files alone: not in the run folder, the event log or a session's log" || bad "cascade: the test's text '$casl' is in $(grep -rlF -- "$casl" "$(dirname "$(dirname "$RUNDIR")")" 2>/dev/null | tr '\n' ' ')"
 rm -f "$T"/cas.prompt*
 E2E_STUB_WALL=multiply E2E_STUB_LINTBAD=1 LOKI_SESSION_MODEL=haiku LOKI_E10_CASCADE_V0=1 run_engine done
 [ "$(cas_ev)" = "none" ] && ok "cascade: a red that is not the Wall (a lint error) never cascades" || bad "cascade: a lint-only red cascaded ($(cas_ev))"
@@ -2111,14 +2114,14 @@ if [ "$k7_defs" = "loki-ts/src/features/self_review.ts " ] && ! grep -qE '"diff"
 # VERIFY-PLAN V11 CASCADE-INTRODUCED (LOKI_E10_CASCADE_INTRODUCED, off by default, only with LOKI_E10_CASCADE_V0=1): the cascade also starts on a failure the
 # calibrated verify attributes to the change (closure.ts failureClasses), and the next attempt's brief carries check-failures.txt under its own lead. The Wall is
 # off (LOKI_E10_WALL=0), so the Wall oracle cannot start it. Plants (each reverted): cascadeIntroducedOn ignores CASCADE_V0 (X3 starts an attempt); machine
-# reads pre_existing instead of introduced (X1 no attempt); the introduced tail uses CASCADE_LEAD (X1 brief).
+# reads pre_existing instead of introduced (X1 no attempt); the introduced tail uses cascadeWallNote (X1 brief).
 x_att() { python3 -I -c 'import json, sys
 n = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
 s = [e for e in n if e["type"] == "attempts.selected"]
 print("attempts=%s" % ((s[0].get("data") or {}).get("total") if s else "none"))' "$RUNDIR/events.jsonl"; }
 x_brief() { python3 -I -c 'import sys, glob
 t = "".join(open(p).read() for p in glob.glob(sys.argv[1] + ".*"))
-print("lead" if "The previous attempt at this task left these checks failing, and Loki attributes them to the change." in t else "nolead", "oldlead" if "The previous attempt at this task failed these acceptance tests" in t else "noold", "tail" if "calc.test.ts" in t.split("Loki attributes them to the change. Their failing output:")[-1] else "notail")' "$T/x.prompt"; }
+print("lead" if "The previous attempt at this task left these checks failing, and Loki attributes them to the change." in t else "nolead", "oldlead" if "The previous attempt at this task did not pass" in t else "noold", "tail" if "calc.test.ts" in t.split("Loki attributes them to the change. Their failing output:")[-1] else "notail")' "$T/x.prompt"; }
 rm -f "$T"/x.prompt*; E2E_STUB_PROMPT_LOG="$T/x.prompt" LOKI_E10_CASCADE_V0=1 LOKI_E10_WALL=0 LOKI_E10_CASCADE_INTRODUCED=1 LOKI_SESSION_MODEL=haiku run_engine wrong; x1="$(x_att) $(x_brief)"
 [ "$x1" = "attempts=2 lead noold tail" ] && ok "V11 X1: with cascade v0 and the knob, an introduced failure starts one more attempt whose brief carries check-failures.txt under its own lead, not the Wall's ($x1)" || bad "V11 X1 gave: $x1"
 LOKI_E10_CASCADE_V0=1 LOKI_E10_WALL=0 LOKI_SESSION_MODEL=haiku run_engine wrong; x2="$(x_att)"
@@ -3401,6 +3404,7 @@ rw_engine canary "$RWD/list.md"; RWF_E1="$(rw_facts)"
 E1C="$(python3 -I - "$RWRUN" "$RWDIR/repo" "${E1_H:0:12}" "$E1_P" "${E1_S:0:16}" "${E1_GH:4:14}" "$E1_BV" <<'E1PY'
 import json, os, subprocess, sys
 rd, repo, *can = sys.argv[1:]
+store = os.path.join(os.environ["HOME"], ".loki/blind/runs", json.load(open(os.path.join(rd, "withheld.json")))["folder"])
 def hits(t): return sum(1 for c in can if c in t)
 out = []
 try: r = json.load(open(os.path.join(rd, "receipt.json"))); r.pop("verification", None); out.append("receipt=%d" % hits(json.dumps(r)))
@@ -3408,7 +3412,7 @@ except Exception as e: out.append("receipt=error")
 for k, n in (("md", "receipt.md"), ("events", "events.jsonl")):
     try: out.append("%s=%d" % (k, hits(open(os.path.join(rd, n)).read())))
     except Exception: out.append(k + "=missing")
-pr = [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(repo, ".loki")) for f in fs if f == "proof-rerun.json"]
+pr = [os.path.join(dp, f) for dp, _, fs in os.walk(store) for f in fs if f == "proof-rerun.json"]
 out.append("cache=" + ("%d" % max(hits(open(p).read()) for p in pr) if pr else "missing"))
 try:
     br = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loki/"], capture_output=True, text=True).stdout.split()
@@ -3422,6 +3426,7 @@ case "$E1C" in "receipt=0 md=0 events=0 cache="[1-9]*" committed=0/"[1-9]*) ok "
 E1H="$(python3 -I - "$RWRUN" "$RWDIR/repo" "$E1_P2" "${E1_S2:0:16}" <<'E1HPY'
 import json, os, sys
 rd, repo, *can = sys.argv[1:]
+store = os.path.join(os.environ["HOME"], ".loki/blind/runs", json.load(open(os.path.join(rd, "withheld.json")))["folder"])
 def hits(t): return sum(1 for c in can if c in t)
 out = []
 try: r = json.load(open(os.path.join(rd, "receipt.json"))); r.pop("verification", None); out.append("receipt=%d" % hits(json.dumps(r)))
@@ -3429,7 +3434,7 @@ except Exception: r = {}; out.append("receipt=error")
 for k, n in (("md", "receipt.md"), ("events", "events.jsonl")):
     try: out.append("%s=%d" % (k, hits(open(os.path.join(rd, n)).read())))
     except Exception: out.append(k + "=missing")
-pr = [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(repo, ".loki")) for f in fs if f == "proof-rerun.json"]
+pr = [os.path.join(dp, f) for dp, _, fs in os.walk(store) for f in fs if f == "proof-rerun.json"]
 out.append("cache=" + ("%d" % max(hits(open(p).read()) for p in pr) if pr else "missing"))
 w = [x.get("outcome") for x in ((r.get("own_proof") or {}).get("without_checks") or []) if x.get("what") == "item two, second check"]
 out.append("without=" + (",".join(w) if w else "none"))

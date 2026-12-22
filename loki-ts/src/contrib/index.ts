@@ -1,7 +1,14 @@
 // Contrib bootstrap (D91 / CTO RG-06): the one place that fills core's hook slots (engine10/hooks.ts) and lazy module
 // registry. Called once from the CLI entry (src/cli.ts) and from tests/preload.ts. Core never imports contrib/;
 // each module is optional, and core falls back to its pre-feature behavior for an empty slot.
-import { hooks } from "../engine10/hooks.ts";
+import { join } from "node:path";
+import { hooks, outer } from "../engine10/hooks.ts";
+import { seatEnv } from "../util/agent_identity.ts";
+import { recordSession } from "../util/outside_log.ts";
+import { watchSession } from "../util/drift_watch.ts";
+import { TRACE_OUTER_ONLY } from "../trace/ids.ts";
+import { traceSeatEnv } from "../trace/record.ts";
+import { flushTrace, onAppended, sendPending } from "../trace/send.ts";
 import { registerModule } from "../engine10/registry.ts";
 import { writeAiBom } from "./ai_bom.ts";
 import { buildRecords, resumeVerdicts } from "./cost_records.ts";
@@ -14,6 +21,14 @@ import { fragmentWriterOn, scaffoldRecord, writeReleaseNoteFragment } from "../p
 import { changedSinceBase, MANIFESTS, snapshotTree } from "./wall_snapshot.ts";
 
 export function registerContrib(): void {
+  if (outer.sessionEnv.length === 0) { // a second call adds nothing
+    outer.sessionEnv.push(seatEnv);
+    outer.sessionEnv.push(traceSeatEnv); // LOKI_TRACE_ID, LOKI_TRACEPARENT and TRACEPARENT for the box
+    outer.outerOnlyEnv.push(...TRACE_OUTER_ONLY);
+    outer.sessionEnded.push(recordSession, watchSession); // this order: the outside record is written before the watch reads it
+    outer.appended.push(onAppended); outer.runEnded.push(flushTrace);
+    void sendPending(join(process.cwd(), ".loki")).catch(() => undefined); // what an earlier run kept goes out now; not awaited, and nothing happens with no collector set
+  }
   hooks.time = { build: buildTime, firstEventMs, reconciled: reconciledTotalS };
   hooks.costRecords = { resumeVerdicts, build: buildRecords };
   hooks.effort = { resolve: (stage, eff) => resolveEffort(stage, eff), fix: (info) => fixEffort(info), caps: (stage, model) => sessionCaps(stage, model) };

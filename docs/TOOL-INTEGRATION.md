@@ -10,7 +10,7 @@ This document shows how all Loki Mode tools work together to create a unified au
 | **Hub API** | `loki control serve` (`loki api start`) | Runs, start, stop, events, metrics (the Control Plane) | HTTP `/v1/*` |
 | **MCP** | Claude tools | Claude Code integration | STDIO/MCP protocol |
 | **SKILL** | SKILL.md | Autonomy rules and behavior | File reads |
-| **Memory** | `memory/` | Cross-session learning | File storage |
+| **Memory** | `loki memory`, the MCP memory tools | Cross-session learning | File storage |
 | **Events** | `events/` | Cross-tool communication | File pub/sub |
 
 ## Data Flow Architecture

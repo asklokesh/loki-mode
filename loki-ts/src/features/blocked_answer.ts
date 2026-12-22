@@ -169,7 +169,15 @@ async function answerReview(r: ReviewRun, o: { accept: boolean; text?: string },
   if (issue) {
     const origin = (await import("../util/engine_origin.ts")).readOriginUrl(d.repoDir), body = join(r.runDir, "review-answer.md");
     writeFileSync(body, `${text}\n\n(The answer to the review question on Loki run ${r.runId}.)\n`);
-    const res = origin ? (d.issueComment ?? ((args: readonly string[]) => ir.claimSh(d.repoDir, origin, { env: d.env })(args)))(["issue-comment", `${issue.repo}#${issue.number}`, body]) : null;
+    const sendIssue = d.issueComment ?? ((args: readonly string[]) => ir.claimSh(d.repoDir, origin ?? "", { env: d.env })(args));
+    let res = null as { status: number | null; stdout: string; stderr: string } | null;
+    const ctx = origin ? (await import("../engine10/acts.ts")).actCtxOf(d.repoDir, d.env) : null;
+    if (origin && !ctx) res = sendIssue(["issue-comment", `${issue.repo}#${issue.number}`, body]);
+    else if (origin && ctx) { // with a run: intent before, result after; the script cannot be asked what the issue holds, so a failed send is unknown
+      await (await import("../engine10/acts.ts")).commentAct(ctx, { act: "issue.comment", step: "blocked-answer", target: `${issue.repo}#${issue.number}`, body: text,
+        send: () => { res = sendIssue(["issue-comment", `${issue.repo}#${issue.number}`, body]); const x = res as { status: number | null } | null; if (!x || x.status !== 0) throw new Error(`the comment script exited ${x?.status ?? "unknown"}`); },
+        bodies: () => { throw new Error("the issue comments are read by the script only"); } });
+    }
     posted = res && res.status === 0 && !/^skipped:/m.test(res.stdout) ? `Your answer is on issue ${issue.repo}#${issue.number}. ` : `Your answer was not posted on the issue (${res ? (res.stdout.match(/^skipped: (.*)$/m)?.[1] ?? `exit ${res.status}`) : "no origin"}); it is kept with the run. `;
   }
   d.out(`${posted}Run loki start ${issue ? `${issue.repo}#${issue.number}` : "<the same issue>"} again: it continues the draft with your answer as the open item.`);

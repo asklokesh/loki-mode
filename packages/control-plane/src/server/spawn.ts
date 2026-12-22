@@ -1,5 +1,6 @@
 // Start-a-run planning and spawning for the UI (CPE-07). A run is started by spawning the same `loki start` path an operator would type (argv array, no shell).
-import { spawn, execFile } from "node:child_process";
+import { initEmptyRepo } from "../../../../loki-ts/src/util/first_run_repo.ts";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -69,7 +70,40 @@ export function repoRefusal(cwd: string, env: NodeJS.ProcessEnv = process.env): 
   return `${cwd} is not a git repository; pick a registered project repository`;
 }
 
-export type StartPlan = { ok: true; argv: string[]; cwd: string; env: Record<string, string> } | { ok: false; error: string };
+export type StartPlan = { ok: true; argv: string[]; cwd: string; env: Record<string, string>; newApp?: string } | { ok: false; error: string; status?: 400 | 409 };
+
+/** A new app's name, and the folder it lives in: LOKI_APPS_DIR, else ~/loki-apps. */
+export const NEW_APP = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export const appsDir = (env: NodeJS.ProcessEnv = process.env): string => resolve(env.LOKI_APPS_DIR?.trim() || join(env.HOME || homedir(), "loki-apps"));
+/** Folders this Hub made for a new app (a preview or a start) that may be used again while nothing but .git is in them. */
+const MADE_APPS = new Set<string>();
+const onlyGit = (dir: string): boolean => { try { return readdirSync(dir).every((n) => n === ".git"); } catch { return false; } };
+/** Free to use again: nothing but .git, and made by this Hub or (after a restart) with no commit beyond the first. */
+const freeApp = (dir: string): boolean => {
+  if (!onlyGit(dir)) return false;
+  if (MADE_APPS.has(dir)) return true;
+  try { return Number(execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: dir, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim()) <= 1; } catch { return false; }
+};
+/** Removes a folder this Hub made for a preview when nothing but .git is in it. True when it is gone or was never made by this Hub. */
+export function dropUnusedApp(cwd: string): boolean {
+  if (!existsSync(cwd)) return true;
+  if (!MADE_APPS.has(cwd) || dirname(cwd) !== appsDir()) return true;
+  if (!onlyGit(cwd)) return false;
+  try { rmSync(cwd, { recursive: true }); } catch { return false; }
+  MADE_APPS.delete(cwd);
+  return true;
+}
+export const APP_EXISTS = "A folder with this name is already there. Pick another name.";
+/** Makes the folder of a new app and starts git in it as a first run in an empty folder does (branch main, a first commit, an identity when git has none): a run is refused where nothing is
+ *  committed. A folder this Hub made and nobody used yet is used again. */
+export async function makeAppFolder(cwd: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (existsSync(cwd)) return freeApp(cwd) ? { ok: true } : { ok: false, error: APP_EXISTS };
+  try { mkdirSync(dirname(cwd), { recursive: true }); mkdirSync(cwd); } catch (e) { return { ok: false, error: (e as NodeJS.ErrnoException).code === "EEXIST" ? APP_EXISTS : "Loki could not make the folder for the new app. Check that its parent folder can be written, then press Start again." }; }
+  MADE_APPS.add(cwd);
+  const r = await initEmptyRepo(cwd, { ...process.env, LOKI_AUTO_GIT_INIT: undefined, LOKI_FIRST_RUN_FILES: undefined });
+  if (r.fatal) { try { rmSync(cwd, { recursive: true }); } catch { /* left empty */ } MADE_APPS.delete(cwd); return { ok: false, error: "git could not start the new app's folder. Check that git is installed, then press Start again." }; }
+  return { ok: true };
+}
 
 /** Registered project paths from ~/.loki/dashboard/projects.json (the `loki projects` registry), existing directories only. */
 export function registryRepos(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -81,7 +115,7 @@ export function registryRepos(env: NodeJS.ProcessEnv = process.env): string[] {
 
 /** Validate a start request. The repo must be one the server already knows (registry or cwd), never an arbitrary path. */
 export function planStart(body: unknown, known: string[], bin = "loki", env: NodeJS.ProcessEnv = process.env): StartPlan {
-  const b = (body && typeof body === "object" ? body : {}) as { target?: unknown; repo?: unknown; model?: unknown; provider?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown; split?: unknown; program?: unknown };
+  const b = (body && typeof body === "object" ? body : {}) as { new_app?: unknown; target?: unknown; repo?: unknown; model?: unknown; provider?: unknown; budget?: unknown; workspace?: unknown; roles?: unknown; split?: unknown; program?: unknown };
   if (typeof b.target !== "string") return { ok: false, error: "target must be a string" };
   const target = b.target.trim();
   const issue = ISSUE.test(target);
@@ -90,7 +124,16 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   // an issue or a workspace target names a place; in a description ".." is only what a person wrote ("import it from ../utils"), one argument that is never a path
   if ((issue || (b.workspace !== undefined && b.workspace !== "")) && hasDotDot(target)) return { ok: false, error: "target must not contain a .. path segment" };
   let cwd = process.cwd();
-  if (b.repo !== undefined && b.repo !== "") {
+  const newApp = typeof b.new_app === "string" && b.new_app !== "" ? b.new_app : undefined;
+  if (b.new_app !== undefined && b.new_app !== "" && newApp === undefined) return { ok: false, error: "The new app's name must be text. Change the name and press Start again." };
+  if (newApp !== undefined) {
+    if (!NEW_APP.test(newApp)) return { ok: false, error: "A new app's name uses lowercase letters, digits and hyphens, up to 40 characters. Change the name and press Start again." };
+    if (b.repo !== undefined && b.repo !== "") return { ok: false, error: "Pick a repository or a new app, not both. Clear one of them and press Start again." };
+    if (issue) return { ok: false, error: "An issue belongs to its repository. Pick that repository, or write the idea in words to start a new app." };
+    if (b.workspace !== undefined && b.workspace !== "") return { ok: false, error: "A workspace run cannot start a new app. Pick the workspace's repository, or clear the workspace." };
+    cwd = join(appsDir(env), newApp);
+    if (existsSync(cwd) && !freeApp(cwd)) return { ok: false, status: 409, error: APP_EXISTS };
+  } else if (b.repo !== undefined && b.repo !== "") {
     if (typeof b.repo !== "string" || b.repo.includes("\0")) return { ok: false, error: "repo must be a path string" };
     // GET /v1/repos exposes display names only, so a repo may be given as a known path or as the unique display name of a known project.
     const want = resolve(b.repo);
@@ -101,7 +144,7 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
     if (!hit) return { ok: false, error: named.length > 1 ? `${named.length} folders on this machine are named ${b.repo}: ${named.join(", ")}. Start the run from the one you mean with loki start` : "repo is not a known project" };
     cwd = hit;
   }
-  const refusal = repoRefusal(cwd, env);
+  const refusal = newApp !== undefined ? null : repoRefusal(cwd, env);
   if (refusal) return { ok: false, error: refusal };
   const f = runFlags(b, env);
   if (!f.ok) return f;
@@ -112,7 +155,7 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   if (workspace !== undefined && f.roleArgs.length > 0) return { ok: false, error: "workspace runs do not take role models; set them per repo in loki.yaml" };
   // A workspace run is `loki workspace run <name> <ref>` (the existing multi-repo path). Otherwise free text goes as an explicit brief, never auto-detected as a PRD path.
   if (workspace !== undefined) return { ok: true, argv: [bin, "workspace", "run", workspace, target], cwd, env: f.env };
-  return { ok: true, argv: issue ? [bin, "start", target, ...f.flags] : [bin, "start", "--brief", target, ...f.flags], cwd, env: f.env };
+  return { ok: true, argv: issue ? [bin, "start", target, ...f.flags] : [bin, "start", "--brief", target, ...f.flags], cwd, env: f.env, ...(newApp !== undefined ? { newApp } : {}) };
 }
 
 /** The run options a start carries (provider, model, budget, workspace, per-role models), each validated against its allowlist. flags holds

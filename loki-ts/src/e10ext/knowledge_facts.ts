@@ -18,6 +18,7 @@ import { yamlKey } from "../util/yaml_key.ts";
 import { knowledgeOn } from "../util/knowledge.ts";
 import { mergedCard } from "./repomemory.ts";
 import { comparisonId } from "../metrics/compare_arms.ts";
+import { outsideTextsOf, recordMade, recordUsed, standingOf } from "../util/provenance.ts";
 
 export const KNOW_DIR = ".loki-knowledge", KNOW_INDEX = ".loki-knowledge/INDEX.md", KNOW_RUNS = ".loki-knowledge/runs", KNOW_MD = ".loki-knowledge/KNOWLEDGE.md", SCHEMA = "loki.knowledge/1";
 export const MAX_FILE_BYTES = 65536, MAX_TEXT = 300, MAX_FILES = 500, READ_BUDGET_CHARS = 3000;
@@ -26,7 +27,8 @@ export const SOURCES = ["code", "issue-text", "external"] as const;
 export type Kind = (typeof KINDS)[number]; export type Source = (typeof SOURCES)[number];
 export interface Citation { path: string; symbol: string }
 export interface Fact { id: string; kind: Kind; scope: string; text: string; citation: Citation; source: Source; supersedes: string[] }
-export type NewFact = Omit<Fact, "id" | "supersedes"> & { supersedes?: string[] };
+/** confirmedBy: "check:<name>" when a check that ran is what the run learned the fact from; it keeps the fact out of the unproven list (util/provenance.ts). */
+export type NewFact = Omit<Fact, "id" | "supersedes"> & { supersedes?: string[]; confirmedBy?: string };
 export interface Dropped { id: string; file: string; text: string; reason: string }
 
 import { stripInvisible } from "../util/redact.ts"; export { stripInvisible }; // Unicode format and bidirectional controls (ADR trust section): one shared function
@@ -143,24 +145,27 @@ export function renderKnowFile(h: { run: string; base: string; visibility?: stri
 
 export interface Read { ref: string | null; files: string[]; kept: (Fact & { file: string })[]; dropped: Dropped[] }
 /** Every knowledge file at `ref`; each fact kept only if its shape is valid, it is not superseded, its citation holds at `ref`, and it fits the budget. */
-export function readKnowledge(repoDir: string, ref: string | null, budget = READ_BUDGET_CHARS): Read {
+export function readKnowledge(repoDir: string, ref: string | null, budget = READ_BUDGET_CHARS, env: NodeJS.ProcessEnv = process.env): Read {
   const r: Read = { ref, files: [], kept: [], dropped: [] };
   if (!ref) return r;
-  const all: (Fact & { file: string })[] = [];
+  const all: (Fact & { file: string })[] = [], runOf = new Map<string, string>();
   knowEntries(repoDir, ref).sort((a, b) => (a.path === KNOW_INDEX ? -1 : b.path === KNOW_INDEX ? 1 : a.path < b.path ? -1 : 1)).forEach((e, i) => {
     if (i >= MAX_FILES) { r.dropped.push({ id: "", file: e.path, text: "", reason: `more than ${MAX_FILES} knowledge files; run loki knowledge compact` }); return; }
     if (e.size > MAX_FILE_BYTES) { r.dropped.push({ id: "", file: e.path, text: "", reason: `larger than ${MAX_FILE_BYTES} bytes` }); return; }
     const t = gitOut(repoDir, ["cat-file", "blob", e.blob]); if (t === null) { r.dropped.push({ id: "", file: e.path, text: "", reason: "unreadable" }); return; }
-    const p = parseKnowFile(t); r.files.push(e.path);
+    const p = parseKnowFile(t); r.files.push(e.path); runOf.set(e.path, p.run);
     for (const b of p.bad) r.dropped.push({ id: "", file: e.path, text: "", reason: b });
     for (const f of p.facts) all.push({ ...f, file: e.path });
   });
-  const gone = new Set(all.flatMap((f) => f.supersedes)), seen = new Set<string>();
+  const gone = new Set(all.flatMap((f) => f.supersedes)), seen = new Set<string>(), standing = standingOf(repoDir, env);
   let used = 0;
   for (const f of all) {
     if (seen.has(f.id)) continue; seen.add(f.id);
     const drop = (reason: string): void => { r.dropped.push({ id: f.id, file: f.file, text: f.text.slice(0, 80), reason }); };
     if (gone.has(f.id)) { drop("superseded by a later fact"); continue; }
+    const fileRun = runOf.get(f.file) ?? "", item = `fact:${f.id}`;
+    if (standing.item(item) === "withdrawn" || (fileRun !== "" && standing.run(fileRun) === "not_trusted")) { drop(`withdrawn: run ${fileRun || "that made it"} is marked not trusted`); continue; }
+    if (standing.item(item) === "unproven") { drop("unproven: learned in a run that read text from outside the team, and no check or person has confirmed it"); continue; }
     if (!citationHolds(repoDir, ref, f.citation)) { drop(`cited symbol ${JSON.stringify(f.citation.symbol)} is not in ${f.citation.path} at ${ref.slice(0, 12)}`); continue; }
     const size = f.text.length + f.citation.path.length + f.citation.symbol.length + 16;
     if (used + size > budget) { drop(`over the ${budget} character budget`); continue; }
@@ -181,8 +186,9 @@ export function runKnowledge(repoDir: string, baseSha: string | undefined, env: 
   try {
     if (!knowledgeOn(env) || !baseSha) return null;
     const ref = readRef(repoDir, baseSha); if (!ref || !knowEntries(repoDir, ref).length) return null;
-    const r = readKnowledge(repoDir, ref);
+    const r = readKnowledge(repoDir, ref, READ_BUDGET_CHARS, env);
     const text = factsBlock(r.kept);
+    if (env["LOKI_E10_RUN_ID"]) recordUsed(repoDir, env["LOKI_E10_RUN_ID"], r.kept.map((f) => `fact:${f.id}`), env);
     return { text, record: { files: r.files.length, pages: [...new Set(r.kept.map((f) => f.file))].slice(0, 50), kept: r.kept.length, bytes: Buffer.byteLength(text), dropped: r.dropped.slice(0, 50).map(({ id, file, reason }) => ({ id, file, reason })) } };
   } catch { return null; }
 }
@@ -214,23 +220,25 @@ export const runFileName = (runId: string, now: Date): string => `${KNOW_RUNS}/$
 /** Writes this run's own file under `dir`. Each fact must pass the shape check, cite a file and symbol that holds
  *  in the working tree (head) or at the read commit (base), and not be one the read commit already carries. `external` facts are refused: their
  *  audience is not known, so they stay in the machine record (no write-down). Never touches another run's file. Never throws. */
-export function writeRunKnowledge(repoDir: string, ref: string, runId: string, add: NewFact[], dir: string, now: Date = new Date()): WriteResult {
+export function writeRunKnowledge(repoDir: string, ref: string, runId: string, add: NewFact[], dir: string, now: Date = new Date(), opts: { runDir?: string; env?: NodeJS.ProcessEnv } = {}): WriteResult {
   const refused: WriteResult["refused"] = [], r0: WriteResult = { file: null, written: 0, known: 0, refused };
   try {
     const known = new Set(readKnowledge(repoDir, ref, Number.MAX_SAFE_INTEGER).kept.map((f) => f.id)); r0.known = known.size;
-    const keep: Fact[] = [], ids = new Set<string>();
+    const keep: Fact[] = [], ids = new Set<string>(), by = new Map<string, string | undefined>();
     for (const f of add) {
       const why = refuseShape(f) ?? (f.source === "external" ? "an external fact's audience is not known (kept on this machine only)" : null); if (why) { refused.push({ text: String(f.text).slice(0, 80), reason: why }); continue; }
       const n = normalize(f);
       if (!citationHolds(repoDir, null, n.citation) && !citationHolds(repoDir, ref, n.citation)) { refused.push({ text: n.text.slice(0, 80), reason: `cited symbol not in ${n.citation.path} at base or head` }); continue; }
       if (known.has(n.id) || ids.has(n.id)) continue;
-      ids.add(n.id); keep.push(n);
+      ids.add(n.id); keep.push(n); by.set(n.id, f.confirmedBy);
     }
     while (keep.length && Buffer.byteLength(renderKnowFile({ run: runId, base: ref }, keep, "x")) > MAX_FILE_BYTES) { const x = keep.pop()!; refused.push({ text: x.text.slice(0, 80), reason: `the run's file would pass ${MAX_FILE_BYTES} bytes` }); }
     if (!keep.length) return r0;
     const rel = runFileName(runId, now), abs = join(dir, rel);
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, renderKnowFile({ run: RUN_RE.test(runId) ? runId : "run", base: ref }, keep, `Loki knowledge from run ${RUN_RE.test(runId) ? runId : "run"}`));
+    const outside = opts.runDir ? outsideTextsOf(opts.runDir) : [];
+    for (const n of keep) recordMade(repoDir, { item: `fact:${n.id}`, run: runId, agent: null, outside, ...(by.get(n.id) ? { confirmedBy: by.get(n.id)! } : {}) }, opts.env ?? process.env);
     return { file: rel, written: keep.length, known: known.size, refused };
   } catch (e) { refused.push({ text: "", reason: `write failed: ${String((e as Error)?.message ?? e).slice(0, 120)}` }); return r0; }
 }
@@ -270,7 +278,7 @@ export function learnedFacts(repoDir: string, ref: string, checks: { name?: unkn
   for (const c of checks) {
     if (c.result !== "pass" || !/^full suite/.test(String(c.name ?? "")) || typeof c.cmd !== "string" || !squash(c.cmd)) continue;
     const cite = citeCommand(repoDir, ref, c.cmd); if (!cite) { uncited++; continue; }
-    out.push({ kind: "test", scope: ".", text: `The full test suite runs with: ${squash(c.cmd)}`, citation: cite, source: "code" });
+    out.push({ kind: "test", scope: ".", text: `The full test suite runs with: ${squash(c.cmd)}`, citation: cite, source: "code", confirmedBy: `check:${squash(String(c.name)).slice(0, 80)}` });
   }
   try {
     for (const f of mergedCard(repoDir).card.facts) {
@@ -361,7 +369,7 @@ export async function deliverSeparateKnowledge(a: { repoDir: string; runDir: str
   try {
     const rec = JSON.parse(readFileSync(join(a.runDir, "receipt.json"), "utf8")) as { base_sha?: unknown; checks?: unknown }, base = String(rec.base_sha ?? "");
     const c = /^[0-9a-f]{40,64}$/.test(base) ? writeConsent(a.repoDir, base) : null; if (!c?.on || !c.ref) return null;
-    const r = writeRunKnowledge(a.repoDir, c.ref, a.runId, learnedFacts(a.repoDir, c.ref, Array.isArray(rec.checks) ? rec.checks as { name?: unknown }[] : []).facts, out); if (!r.file) return null;
+    const r = writeRunKnowledge(a.repoDir, c.ref, a.runId, learnedFacts(a.repoDir, c.ref, Array.isArray(rec.checks) ? rec.checks as { name?: unknown }[] : []).facts, out, undefined, { runDir: a.runDir }); if (!r.file) return null;
     Object.assign(sep, { path: r.file, saved: join(out, r.file), base });
   } catch { return null; }
   const fail = (why: string): string => `loki: the knowledge pull request was not opened (${why}); the file is kept at ${sep.saved}`;

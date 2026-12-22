@@ -1,31 +1,36 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
 import { REPO_ROOT } from "../util/paths.ts";
 import { maskForModel } from "../util/redact.ts";
-import { readRunning, RUNNING_STALE_S, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
+import { readRunning, RUNNING_STALE_S, runningFilePath, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
 import { classifyExitCause, SAFE_BUN_FLAGS } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
 import { limitMarkerTail, neutralizeEngineMarkers, sdkAuthCause } from "../runner/retry_class.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { diffShortstat, diffSignature, untrackedList } from "../util/anti_loop.ts"; export { diffShortstat, diffSignature, untrackedList }; // watchdog diff signature lives with the other tree-change detectors
 import { cancelSessions, sessionsCancelled, trackSession } from "../util/run_pid.ts"; export { cancelSessions }; // one registry covers every provider child (docs/cost-controls.md)
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { CLOSED_PATHS_ENV, closedBy, closedToSessions, OWN_FOLDER_ENV, setAside, transcriptsOf, withheldPath } from "../util/withheld.ts";
 import { dirname, join, resolve } from "node:path"; import { tmpdir } from "node:os"; import { randomUUID } from "node:crypto";
 import { archivePriorCosts, readProviderCost, writeProviderCost, writeReportedCost, stageMedianGapMs, type UsageEvent } from "../providers/provider_cost.ts";
 import { MODEL_ROUTES, modelRouteModel, routeSpecFromEnv } from "../providers/model_routes.ts";
 import { ownedTempDir, providerAuthName, untrackedSecretFiles, withholdSessionSecrets, sessionSecretsOf, takeKeepHint, userKeepsName, secretShapedName } from "../util/credential_env.ts";
 import { claudeEffortLevels, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel, stageRole } from "../util/claude_model.ts";
 import { passedTwice, recordSessionCost, resultCostPath, spendNow, tokensUnmeasured, UNMETERED } from "./cost.ts"; import { readEvents } from "./events.ts"; import { runIsolation } from "../providers/claude_flags.ts"; import { quotedUsd } from "../runner/router/cost_preview.ts";
-import { hooks } from "./hooks.ts";
+import { hooks, outer } from "./hooks.ts";
+import { agentIdOf, roleOfStage } from "../util/agent_identity.ts";
+import { actorOf, accountName } from "../util/run_identity.ts";
+import { outsideRoot, type EgressLine, type SessionEnd, type SessionSeat } from "../util/safe_types.ts";
 import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
 import { agentModelVar, type AdapterEvent, type AdapterSandbox } from "../runner/types.ts";
-import { egressDown, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
-import { borrowedTrees, dockerClientEnv, runLabel } from "../runner/container_check.ts";
+import { egressDown, egressLog, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
+import { boxDriverName, boxEndMinutes } from "../runner/box/open.ts"; import { boxPulseFile, boxRowsFile, type BoxSessionPlan } from "../runner/box/session_box.ts";
+import { borrowedTrees, dockerClientEnv, extraLabelArgs, runLabel } from "../runner/container_check.ts";
 import { endpointRefusal } from "../util/company_endpoints.ts";
 import { routerEnabled } from "../runner/router/flag.ts";
 import { exitKind, routedCostFields, routerMarkers } from "../runner/router/session_route.ts";
 import type { SessionMarkers, SessionResult, SessionRunner, SessionRunOptions, SpendNowData } from "./types.ts";
 import { ARGV_PROMPT_MAX, armTimer, SESSION_MODE_ENV } from "./types.ts";
-import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { BOUNDED_SHELL, BOUNDS_LOG_ENV, boundsHit, commandBoundsEnv, bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { modelEndpoint, BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
+import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import { BOUNDED_SHELL, BOUNDS_LOG_ENV, boundsHit, commandBoundsEnv, bareBashMaxMs, bareBashTimeoutEnv, clampBashTimeoutEnv, retryWatchdogEnv, envWithPwd, pinBashShellEnv, BOX_KILL_GRACE_MS, killGroupWithGrace, reapLiveGroup } from "../runner/worker_proc.ts"; import { modelEndpoint, BARE_SESSION_ENV, containerAccess, containerNeeded, engine10StaticPrefix, IN_SESSION_CONTAINER_ENV, isolationTier, parseIsolation, sandboxHardeningFlags, sandboxImage, sessionIsolationTier, userAuthSettings, sessionPinModel, ULTRACODE_MIN_CLAUDE_CODE, ULTRACODE_SESSION_ENV, ultracodeOn } from "../runner/providers.ts"; export { sessionPinModel }; import { capToSessionPin } from "../runner/model_rank.ts"; import { idleGapMs, prefixParts, prefixSha } from "../util/cost_breakdown.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
@@ -147,6 +152,8 @@ export const CONNECTION_ENV = /^(DATABASE_UR[LI]|DB_(URL|URI|HOST|PORT|USER|USER
  *  A session stopped between the stash and the pop left its whole change in the stash (opencode 63310). The rule is the second layer: the command guard
  *  (runner/host_guard.ts, validate-bash.sh git_stash) is the one that reads compound commands. Reviewer sessions already deny it (REVIEW_GUARD_DENYLIST). */
 export const WRITER_STAGES: ReadonlySet<string> = new Set(["implement", "fix", "prove"]), STASH_DENY_RULE = "Bash(git stash:*)";
+/** The sessions whose work a build session may not see: the ones that write independent tests and the independent proof. */
+export const BLIND_STAGES: ReadonlySet<string> = new Set(["wall", "prove"]);
 export const writerDenyList = (stage: string, stageDeny: string | undefined): string => [...new Set([...(stageDeny ?? "").split(",").filter(Boolean), ...(WRITER_STAGES.has(stage) ? [STASH_DENY_RULE] : [])])].join(",");
 /** BARE-SESSION: the one predicate for a bare call: claude, stage implement, the run scratch in the call's sessionEnv (the implement session, every resume that
  *  spreads it, the failed-resume retry, the router redo and the prove stage's repair round), and the run-level mode bare. Prover sessions (stage prove) and calls
@@ -175,7 +182,10 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
     delete env["LOKI_E10_BRIEF"]; env["LOKI_E10_BRIEF_FILE"] = f;
   } else env["LOKI_E10_BRIEF"] = brief;
   delete env["LOKI_SCRATCH"]; delete env["LOKI_SCRATCH_SINCE"]; delete env["LOKI_E10_TASK_MEMORY_DIR"]; delete env["LOKI_E10_TASK_CARD"]; delete env["LOKI_E10_CARD_BASE"]; delete env["LOKI_E10_CARD_RUN_DIR"]; // Q1 RUN-SCRATCH: never inherited, so a user's own value can never relax the host guard; TASK MEMORY: only the implement stage's sessionEnv names a memory directory
+  delete env[OWN_FOLDER_ENV]; delete env[CLOSED_PATHS_ENV];
   if (opts.sessionEnv) for (const [k, v] of Object.entries(opts.sessionEnv)) env[k] = v;
+  const closed = env[OWN_FOLDER_ENV] ? [] : closedToSessions();
+  if (closed.length > 0) env[CLOSED_PATHS_ENV] = JSON.stringify(closed);
   if (ultracodeDecision(opts, cfg)?.on) env[ULTRACODE_SESSION_ENV] = "1"; else delete env[ULTRACODE_SESSION_ENV]; // ULTRACODE: the one decision; an inherited or sessionEnv value never decides it
   let connWithheld = 0; // SESSION-KEEP: a connection setting the person listed (session.keep_env) is kept; a secret-shaped one removed here counts as withheld
   if (opts.sessionEnv?.["LOKI_SCRATCH"]) for (const k of Object.keys(env)) if (CONNECTION_ENV.test(k) && !userKeepsName(k)) { if (secretShapedName(k, env[k])) connWithheld++; delete env[k]; } // an issue run's implement session is told to start its own database and apply migrations: it must never inherit settings that point at the user's
@@ -224,6 +234,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   const routeVars = cfg.provider === "claude" && routeSpecFromEnv(env) !== "" ? [...Object.values(MODEL_ROUTES).flatMap((r) => (r.tokenVar ? [r.tokenVar] : [])), "LOKI_MODEL_API_KEY"] : [];
   const own = new Set(Object.keys(opts.sessionEnv ?? {})), authEnv = cfg.provider === "claude" ? { ...userAuthSettings(env).env, ...env } : env;
   secretsWithheld.set(env, withholdSessionSecrets(env, (k) => own.has(k) || providerAuthName(k, cfg.provider, authEnv, routeVars), undefined, connWithheld));
+  for (const k of outer.outerOnlyEnv) delete env[k];
   return env;
 }
 const secretsWithheld = new WeakMap<NodeJS.ProcessEnv, { withheld: number; registryKept: number }>();
@@ -235,10 +246,21 @@ export const registryCredentialsKeptIn = (env: NodeJS.ProcessEnv): number => sec
  *  in its own process group (detached) so the whole tree is killed together; the OS sandbox inside it is Claude Code's own (providers.ts
  *  isolationTier). "container" (#828, fleet lane 7): the same session child, started inside a fresh container (containerRunArgv) and removed when the
  *  session ends. A microVM executor (a later lane) is a new case here, and nothing else in the session runner changes. */
-export type SessionExecutor = "process" | "container";
-export const sessionExecutor = (env: NodeJS.ProcessEnv = process.env, provider = "claude"): SessionExecutor => containerNeeded(provider, env) ? "container" : "process";
+export type SessionExecutor = "process" | "container" | "box";
+/** "box": LOKI_BOX_DRIVER=container and LOKI_ISOLATION does not name host; the session runs in a box made through the driver (runner/box/session_box.ts).
+ *  kubernetes keeps today's value: a cluster box has no gate of its own yet, so a session there would carry the model key; said once per process. */
+let kubernetesSaid = false;
+export const sessionExecutor = (env: NodeJS.ProcessEnv = process.env, provider = "claude"): SessionExecutor => {
+  const driver = boxDriverName(env), iso = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim());
+  if (driver === "container" && !("error" in iso) && !iso.host) return "box";
+  if (driver === "kubernetes" && !kubernetesSaid) {
+    kubernetesSaid = true;
+    process.stderr.write("loki: sessions stay in this process: a cluster box has no gate of its own yet, so a session there would carry the model key\n");
+  }
+  return containerNeeded(provider, env) ? "container" : "process";
+};
 /** entry: what the container runs instead of its own session child (the conformance suite's); extra: more files it sees, read-only. */
-export function launchSession(executor: SessionExecutor, cmd: string, args: string[], o: { cwd?: string; env: NodeJS.ProcessEnv; sessionId?: string; provider?: string; entry?: string[]; extra?: ContainerMount[] }): ChildProcess {
+export function launchSession(executor: SessionExecutor, cmd: string, args: string[], o: { cwd?: string; env: NodeJS.ProcessEnv; sessionId?: string; provider?: string; entry?: string[]; extra?: ContainerMount[]; runDir?: string | null; onRow?: (row: { type: string; data: Record<string, unknown> }) => void }): ChildProcess {
   const refused = endpointRefusal(modelEndpoint(o.provider ?? "claude", { ...process.env, ...o.env })); // #997: a call may name another model than the run started with
   if (refused !== null) throw new Error(`session refused: ${refused}`);
   switch (executor) {
@@ -255,7 +277,7 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
       try {
         const masks = ownedTempDir("loki-mask-", o.env);
         if (!masks) throw new Error("container session refused: no private folder for the files it must not see");
-        const run = containerRunArgv({ image, name, cwd, uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, hardening: flags, mounts: [...containerMounts(cwd, o.env), ...containerMasks(cwd, masks), ...(o.extra ?? [])], env: { ...gitIdentity(cwd, o.env), ...o.env }, provider,
+        const run = containerRunArgv({ image, name, cwd, uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, hardening: flags, mounts: [...containerMounts(cwd, o.env), ...containerMasks(cwd, masks, closedBy(o.env)), ...(o.extra ?? [])], env: { ...gitIdentity(cwd, o.env), ...o.env }, provider,
           given: { ...access.env, ...model, ...registryEnv(logins, egress.proxy), LOKI_ISOLATION: "container", ...(o.env[BOUNDS_LOG_ENV] ? { SHELL: `${IMAGE_ROOT}/${BOUNDED_SHELL}` } : {}) }, network: egress.args, ...(o.entry ? { entry: o.entry } : {}) });
         child = spawn("docker", run.argv, { env: run.clientEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] });
         if (run.dropped.length > 0) containerDropped.set(child, run.dropped);
@@ -263,6 +285,7 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
         // it by name, synchronously: this listener runs before the runner's own "close", so the fence restore and work recovery never race a live container
         child.on("exit", () => {
           spawnSync("docker", ["rm", "-f", name], { env: run.clientEnv, stdio: "ignore", timeout: 30000 });
+          containerRequests.set(child, egressLog(name));
           containerRefused.set(child, egressDown(name));
           rmSync(masks, { recursive: true, force: true });
         });
@@ -272,12 +295,77 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
       }
       return child;
     }
+    case "box": { // the same gate, limits and hidden files as the container case, then one box through the driver; its work comes back as a bundle (runner/box/session_box.ts)
+      const flags = sandboxHardeningFlags();
+      if (typeof flags === "string") throw new Error(`container session refused: ${flags}`);
+      const cwd = resolve(o.cwd ?? process.cwd()), provider = o.provider ?? "claude", image = sandboxImage(o.env), name = `loki-session-${(o.sessionId ?? "s").replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 40)}-${randomUUID().slice(0, 8)}`;
+      const modelVar = agentModelVar(provider), access = containerAccess(provider, provider === "claude" ? o.env : { ...process.env, ...(modelVar ? { [modelVar]: o.env[modelVar] } : {}) });
+      if ("why" in access) throw new Error(`container session refused: ${access.why}`);
+      const plan = egressPlan(access, cwd), egress = egressUp(name, plan, image), logins = plan.logins;
+      const model = access.gateway && access.addressIn ? access.addressIn(modelAddress(egress.proxy)) : {};
+      const dir = ownedTempDir("loki-box-plan-", o.env);
+      let child: ChildProcess;
+      try {
+        if (!dir) throw new Error("container session refused: no private folder for the box plan");
+        const names = containerRunArgv({ image, name, cwd, uid: 0, gid: 0, hardening: [], mounts: containerMounts(cwd, o.env), env: { ...gitIdentity(cwd, o.env), ...o.env }, provider,
+          given: { ...access.env, ...model, ...registryEnv(logins, egress.proxy), LOKI_ISOLATION: "container", ...(o.env[BOUNDS_LOG_ENV] ? { SHELL: `${IMAGE_ROOT}/${BOUNDED_SHELL}` } : {}) } }); // its argv is not used: the env rules are
+        const env: Record<string, string> = {};
+        for (const k of names.names) { const v = names.clientEnv[k]; if (typeof v === "string") env[k] = v; }
+        env["HOME"] = CONTAINER_TMP; env["TMPDIR"] = env["LOKI_SCRATCH"] ?? CONTAINER_TMP; env[IN_SESSION_CONTAINER_ENV] = "1";
+        for (let i = 0; i + 1 < egress.args.length; i++) { // the gate's own fragments: --network=<name> and --env K=V pairs
+          if (egress.args[i] === "--env") { const kv = egress.args[i + 1]!, at = kv.indexOf("="); if (at > 0) env[kv.slice(0, at)] = kv.slice(at + 1); }
+        }
+        const gate = egress.args.find((a) => a.startsWith("--network="))?.slice("--network=".length) ?? "";
+        const run = o.env["LOKI_E10_RUN_ID"] || `pid-${process.pid}`, runDir = o.runDir ?? null, rows = runDir ? boxRowsFile(runDir) : null;
+        const planFile = join(dir, "plan.json");
+        const bp: BoxSessionPlan = { run, attempt: "0", org: "local", sessionId: o.sessionId ?? "s", image, workDir: cwd, runDir, command: ["bun", ...SAFE_BUN_FLAGS, ...(o.entry ?? [CONTAINER_LOKI, "engine10", "session"])], env, network: { gate }, endMinutes: boxEndMinutes(process.env), checkpointEveryMs: 15 * 60_000, ...boxLimitsOf(flags), hide: [...closedBy(o.env).filter((p) => within(p, cwd)), ...untrackedSecretFiles(cwd)] };
+        writeFileSync(planFile, JSON.stringify(bp), { mode: 0o600 });
+        const seen = rows && existsSync(rows) ? statSync(rows).size : 0;
+        const entry = args.length > 0 && args[args.length - 1] === "session" ? [...args.slice(0, -1), "box-session"] : args;
+        child = spawn(cmd, entry, { env: { ...process.env, LOKI_BOX_PLAN_FILE: planFile, LOKI_BOX_DRIVER: "container" }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+        if (names.dropped.length > 0) containerDropped.set(child, names.dropped);
+        child.on("exit", () => {
+          containerRequests.set(child, egressLog(name));
+          containerRefused.set(child, egressDown(name));
+          try {
+            let open: string | null = null;
+            if (rows && o.onRow && existsSync(rows)) for (const line of readFileSync(rows).subarray(seen).toString("utf8").split("\n")) {
+              if (!line.trim()) continue;
+              try {
+                const r = JSON.parse(line) as { type?: unknown; session?: unknown; data?: unknown };
+                if (r.session !== bp.sessionId || typeof r.type !== "string" || !r.data || typeof r.data !== "object") continue; // another session of this run writes the same file
+                const data = r.data as Record<string, unknown>;
+                if (r.type === "box.created") open = String(data["box"] ?? "");
+                if (r.type === "box.ended") open = null;
+                o.onRow({ type: r.type, data });
+              } catch { /* a torn line is skipped */ }
+            }
+            if (open !== null) o.onRow?.({ type: "box.ended", data: { box: open, state: "lost", exit: null } }); // its watcher was killed before it could say so
+          } catch { /* the rows stay in box.jsonl */ }
+          rmSync(dir, { recursive: true, force: true });
+        });
+      } catch (e) {
+        egressDown(name);
+        if (dir) rmSync(dir, { recursive: true, force: true });
+        throw e;
+      }
+      return child;
+    }
   }
+}
+/** The shared hardening list as a box spec: cpu and memory for the box, the rest for the driver (runner/box/container.ts BoxLimits). */
+function boxLimitsOf(flags: readonly string[]): Pick<BoxSessionPlan, "size" | "limits"> {
+  const of = (k: string): string | undefined => flags.find((f) => f.startsWith(`${k}=`))?.slice(k.length + 1);
+  const m = /^(\d+)([bkmg]?)$/i.exec(of("--memory") ?? ""), unit = { b: 1 / 1048576, k: 1 / 1024, m: 1, g: 1024 }[(m?.[2] || "b").toLowerCase() as "b" | "k" | "m" | "g"];
+  const cpu = Number(of("--cpus")), pids = Number(of("--pids-limit")), swap = of("--memory-swap"), seccomp = flags.find((f) => f.startsWith("seccomp="));
+  return { size: { cpu: cpu > 0 ? cpu : 2, memory_mb: m ? Math.max(6, Math.floor(Number(m[1]) * unit)) : 4096 }, limits: { ...(seccomp ? { seccomp } : {}), ...(pids > 0 ? { pids } : {}), ...(swap ? { swap } : {}) } };
 }
 /** The names a container session did not get because their value is a path the container cannot see (session.started env_not_in_container). */
 export const containerDropped = new WeakMap<ChildProcess, string[]>();
 /** The host:port pairs a container session asked for and its proxy refused (session.ended network_refused). */
 export const containerRefused = new WeakMap<ChildProcess, string[]>();
+/** What a container session's proxy logged (host, port, bytes), read before the proxy is taken down: the outside record of its network use. */
+export const containerRequests = new WeakMap<ChildProcess, EgressLine[]>();
 /** The person's git identity for a container session that has none in its environment: the container sees no ~/.gitconfig, so `git config user.name`
  *  and `user.email` are read here, in the session's folder, and passed as the author and committer names (a managed worktree run already sets them). */
 function gitIdentity(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -292,7 +380,7 @@ const CONTAINER_TMP = "/tmp"; // a tmpfs in the container: HOME and TMPDIR (Clau
  *  settings and login, git identity, locale and terminal. Never PATH, HOME or TMPDIR from this machine, never a toolchain variable that names a host
  *  path, and never a package-registry credential (the proxy outside adds those, container_network.ts). A LOKI_ value that is a
  *  path outside every mount is dropped: the container cannot see it. */
-const CONTAINER_ENV = /^(LOKI_[A-Z0-9_]+|CLAUDE_CODE_[A-Z0-9_]+|MAX_THINKING_TOKENS|MAX_MCP_OUTPUT_TOKENS|BASH_(DEFAULT|MAX)_TIMEOUT_MS|DISABLE_[A-Z0-9_]+|GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|LANG|LC_ALL|LC_CTYPE|TERM|NO_COLOR|FORCE_COLOR|TZ)$/;
+const CONTAINER_ENV = /^(LOKI_[A-Z0-9_]+|CLAUDE_CODE_[A-Z0-9_]+|MAX_THINKING_TOKENS|MAX_MCP_OUTPUT_TOKENS|BASH_(DEFAULT|MAX)_TIMEOUT_MS|DISABLE_[A-Z0-9_]+|GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|TRACEPARENT|LANG|LC_ALL|LC_CTYPE|TERM|NO_COLOR|FORCE_COLOR|TZ)$/;
 export type ContainerMount = { src: string; dst: string; ro: boolean };
 /** What a container session sees of this machine, each at the same absolute path so every path the session env carries still resolves: the session's
  *  working folder (read-write), the run's scratch and the config-fence deny log (read-write), and, when the folder is a git checkout or worktree, the
@@ -315,11 +403,16 @@ export function containerMounts(cwd: string, env: NodeJS.ProcessEnv, git: (args:
   }
   return out;
 }
-/** What a container session must not see inside the folders it does see: the checkout's untracked secret files (.env and the like) read as empty, and a
+/** What a container session must not see inside the folders it does see: the paths closed to it (util/withheld.ts) and the checkout's untracked secret files (.env and the like) read as empty, and a
  *  repository config that carries a login (a user:password in a remote, an Authorization header) reads without it. dir: a private folder for the stand-ins. */
-export function containerMasks(cwd: string, dir: string): ContainerMount[] {
-  const out: ContainerMount[] = [], empty = join(dir, "empty");
+export function containerMasks(cwd: string, dir: string, closed: readonly string[] = []): ContainerMount[] {
+  const out: ContainerMount[] = [], empty = join(dir, "empty"), none = join(dir, "none");
   writeFileSync(empty, "", { mode: 0o444 });
+  mkdirSync(none, { mode: 0o555 });
+  for (const p of closed) {
+    if (!within(p, cwd) || !existsSync(p)) continue;
+    out.push({ src: statSync(p).isDirectory() ? none : empty, dst: p, ro: true });
+  }
   for (const f of untrackedSecretFiles(cwd)) out.push({ src: empty, dst: f, ro: true });
   const r = spawnSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] }), config = join(r.stdout?.trim() ?? "", "config");
   if (r.status !== 0 || !existsSync(config)) return out;
@@ -348,7 +441,7 @@ export function containerRunArgv(o: { image: string; name: string; cwd: string; 
   const clientEnv = dockerClientEnv();
   for (const k of names) clientEnv[k] = auth[k];
   for (const m of o.mounts) if (/[,\n]/.test(m.src)) throw new Error(`container session refused: a mounted path holds a comma or newline: ${m.src}`);
-  const argv = ["run", "--rm", "--init", "--name", o.name, "--label", "loki.session=1", "--label", runLabel(o.env), ...o.hardening, "--read-only", "--tmpfs", `${CONTAINER_TMP}:rw,exec,nosuid,nodev,size=2g,mode=1777`,
+  const argv = ["run", "--rm", "--init", "--name", o.name, "--label", "loki.session=1", "--label", runLabel(o.env), ...extraLabelArgs("box"), ...o.hardening, "--read-only", "--tmpfs", `${CONTAINER_TMP}:rw,exec,nosuid,nodev,size=2g,mode=1777`,
     "--user", `${o.uid}:${o.gid}`, ...(o.network ?? ["--network", "none"]), "--workdir", o.cwd,
     ...o.mounts.flatMap((m) => ["--mount", `type=bind,src=${m.src},dst=${m.dst}${m.ro ? ",readonly" : ""}`]),
     "--env", `HOME=${CONTAINER_TMP}`, "--env", `TMPDIR=${o.env["LOKI_SCRATCH"] && inMount(o.env["LOKI_SCRATCH"]) ? o.env["LOKI_SCRATCH"] : CONTAINER_TMP}`, "--env", `${IN_SESSION_CONTAINER_ENV}=1`, ...names.flatMap((k) => ["--env", k]),
@@ -430,7 +523,21 @@ export function recoverSessionWork(cfg: SessionRunnerConfig, run: { repoDir: str
   if (r.recovered.length > 0) cfg.emit?.("work.recovered", stage, { session_id: sessionId, files: r.recovered.reduce((n, x) => n + x.files, 0), stashes: r.recovered.map((x) => x.sha), from: "stash", when: `session ${when}` });
   if (r.kept.length > 0) cfg.emit?.("work.kept", stage, { session_id: sessionId, stashes: r.kept.map((x) => ({ ref: x.sha, reason: x.reason })) });
 }
+/** What a session of BLIND_STAGES left behind, put with the run's withheld files: its reply, its brief, the commands it ran, and the agent's own
+ *  transcript of it, however the session ended (one that ended in an error may have written tests that are used). A proof session's transcript goes later
+ *  (stages/implement.ts thinProof, stages/prove.ts): that session is resumed. */
+export function keepAway(opts: Pick<SessionRunOptions, "stage" | "iterationId" | "cwd">, runDir: string | null, log: string): void {
+  const cwd = opts.cwd ?? process.cwd(), left = [log, join(dirname(log), `iteration-${opts.iterationId}.brief`), runningFilePath(cwd, opts.iterationId)];
+  if (opts.stage === "wall") left.push(...transcriptsOf(readSessionId(cwd, opts.iterationId)));
+  try {
+    if (runDir === null) throw new Error("no run folder");
+    setAside(left, withheldPath(runDir, join("sessions", opts.iterationId)));
+  } catch {
+    for (const f of left) rmSync(f, { recursive: true, force: true });
+  }
+}
 export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
+  let actsFor: string | undefined; // the person this runner's sessions act for
   let allowOnce: string[] = []; // E1: config paths a spec conflict named, editable by the very next session only (the resume)
   return {
     run(opts: SessionRunOptions): Promise<SessionResult & { stderrTail: string }> {
@@ -447,6 +554,13 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       const boundary = cfg.childCommand || cfg.provider === "claude" ? undefined : isolationTier(cfg.provider, process.env).refuse;
       if (boundary) return Promise.resolve(refused(boundary));
       const env = childEnv(opts, cfg);
+      const seatRunId = process.env["LOKI_E10_RUN_ID"] ?? "", seatCwd = opts.cwd ?? process.cwd(), seatRepo = cfg.lokiRoot ? dirname(resolve(cfg.lokiRoot)) : seatCwd; // the run's repository: a Wall or attempt session works in another folder
+      if (actsFor === undefined) { // both read once, before the first session: nothing a session writes into the git config changes who it acts for or where its record is kept
+        actsFor = actorOf(seatRepo, null).who ?? accountName();
+        if (seatRunId) outsideRoot(seatRepo);
+      }
+      const seat: SessionSeat = { runId: seatRunId, sessionId: opts.iterationId, stage: opts.stage, provider: cfg.provider, role: roleOfStage(opts.stage), agentId: agentIdOf(seatRunId, opts.iterationId), forPerson: actsFor, repoDir: seatRepo, runDir: cfg.lokiRoot && seatRunId ? join(cfg.lokiRoot, "runs", seatRunId) : null, cwd: seatCwd, box: cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider) === "process" ? "process" : "container" };
+      for (const f of outer.sessionEnv) Object.assign(env, f(seat, process.env));
       const fenceCwd = opts.cwd ?? process.cwd(), fenceOn = fenceEnabled(opts.stage, process.env); // E1
       const fenceRunId = process.env["LOKI_E10_RUN_ID"], fenceRunDir = fenceRunId ? join(cfg.lokiRoot ?? join(fenceCwd, ".loki"), "runs", fenceRunId) : null;
       const fenceDenyLog = join(tmpdir(), `loki-fence-${randomUUID()}.jsonl`); // private to this session: outside the repo, and not in the model's own environment
@@ -464,9 +578,10 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       const sessionId = opts.iterationId;
       // stderr is piped and kept (tail only, E-61) for stage.failed diagnostics; always drained via the "data" listener below so a full pipe can never stall the child.
       const guardSnap = isGuarded(cfg.provider) && cfg.lokiRoot ? beginGuard(opts.cwd ?? process.cwd(), cfg.lokiRoot) : null; // PARITY-ENFORCE
+      const executor = cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider);
       let child: ChildProcess;
       try {
-        child = launchSession(cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider), cmd, args, { cwd: opts.cwd, env, sessionId, provider: cfg.provider }); // #828, #897: a container per session when the run asked for one or its agent needs one; childCommand: a test's own child
+        child = launchSession(executor, cmd, args, { cwd: opts.cwd, env, sessionId, provider: cfg.provider, runDir: seat.runDir, onRow: (r) => cfg.emit?.(r.type, opts.stage, r.data) }); // #828, #897: a container per session when the run asked for one or its agent needs one; childCommand: a test's own child
       } catch (e) {
         if (workRun) liveInRepo.set(workRun.runDir, Math.max(0, (liveInRepo.get(workRun.runDir) ?? 1) - 1));
         return Promise.resolve(refused(e instanceof Error ? e.message : String(e)));
@@ -487,24 +602,26 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
         if (killed) return;
         killed = true;
         killCause = cause;
-        killGroupWithGrace(pgid);
+        killGroupWithGrace(pgid, executor === "box" ? BOX_KILL_GRACE_MS : undefined);
       };
       const uc = ultracodeDecision(opts, cfg), ultra = uc?.on === true; const ranNow: Parameters<typeof longestCommands>[0][number][] = []; // ULTRACODE: the decision childEnv made
       const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider)); // ROLE-MODELS: the receipt's models_by_role
-      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
+      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, agent_id: seat.agentId, role: seat.role, acts_for: seat.forPerson, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { model_role: startedRole } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT
       const watchdog = createWatchdog(Date.now), { stallS: stallKill, loopS: loopKill0 } = sessionKillsS(opts.limitS), bare = bareSession(opts, cfg); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
       const loopKill = loopKillFor(loopKill0, bare, opts.limitS); // FC-17: 0 (default) never kills; NO-DEFAULT-BUDGET: a session with no time limit ends on silence (1800 s) or on output with no tree change (3600 s)
       liveUsage.set(sessionId, join(opts.cwd ?? process.cwd(), ".loki"));
+      const blind = BLIND_STAGES.has(opts.stage), said = <T extends { what?: string }>(r: T): Omit<T, "what"> => { const { what, ...rest } = r; return blind || what === undefined ? rest : r; }; // what such a session runs is not in the event log
+      const pulseOf = (): string => { if (executor !== "box" || !seat.runDir) return ""; try { return ` box ${readFileSync(boxPulseFile(seat.runDir, sessionId), "utf8")}`; } catch { return ""; } }; // the folder here stays still while a box works
       const heartbeatTimer = setInterval(() => {
         const rs = readRunning(opts.cwd ?? process.cwd(), opts.iterationId), running = rs ? runningNow(rs, Date.now()) : null; // RM5: the tool the session is waiting on; progress keeps its value so every reader is unchanged
         if (running) ranNow.push({ at: Date.now(), ...running });
         const nest = ultra ? rs?.nested : undefined, nestFresh = !!nest && Date.now() - nest.at <= RUNNING_STALE_S * 1000;
-        const un = untrackedList(opts.cwd), diff = diffShortstat(opts.cwd, un), w = watchdog.tick(stdout.length + errBytes, diffSignature(opts.cwd, diff, un), (bare || ultra) && (running !== null || nestFresh)); // one ls-files per tick, shared (TEN-SPEED-21); BARE-SESSION C3: a bare session waiting on a tool with fresh frames is alive (a dead one sends none); ULTRACODE: so is one whose nested agents send fresh task frames (silence clock only)
+        const un = untrackedList(opts.cwd), diff = diffShortstat(opts.cwd, un), w = watchdog.tick(stdout.length + errBytes, diffSignature(opts.cwd, diff, un) + pulseOf(), (bare || ultra) && (running !== null || nestFresh)); // one ls-files per tick, shared (TEN-SPEED-21); BARE-SESSION C3: a bare session waiting on a tool with fresh frames is alive (a dead one sends none); ULTRACODE: so is one whose nested agents send fresh task frames (silence clock only)
         const live = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId); // mirrors the provider session id into the append-only log so a SIGKILL cannot lose it; key absent until known
-        cfg.emit?.("heartbeat", opts.stage, { waiting_on: opts.stage, elapsed_s: (Date.now() - start) / 1000, diff, progress: w.cls, ...(live ? { provider_session_id: live } : {}), ...(running ? { running } : {}) });
+        cfg.emit?.("heartbeat", opts.stage, { waiting_on: opts.stage, elapsed_s: (Date.now() - start) / 1000, diff, progress: w.cls, ...(live ? { provider_session_id: live } : {}), ...(running ? { running: said(running) } : {}) });
         emitSpend(cfg, opts.stage);
         if (w.stalledNow) cfg.emit?.("session.stalled", opts.stage, { session_id: sessionId, idle_s: w.idleS, threshold_s: stallThresholdS() }); if (stallKill > 0 && w.idleS >= stallKill) { if (!killed) dogCause = "stalled"; kill("stalled"); } else if (loopKill > 0 && w.diffIdleS >= loopKill) { cfg.emit?.("session.looping", opts.stage, { session_id: sessionId, no_tree_change_s: Math.round(w.diffIdleS), threshold_s: loopKill }); if (!killed) dogCause = "looping"; kill("stalled"); }
       }, cfg.heartbeatMs ?? HEARTBEAT_MS_DEFAULT);
@@ -532,6 +649,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
             } catch (e) { if (fenceRunDir) appendFence(fenceRunDir, { k: "failure", text: `restore crashed (${e instanceof Error ? e.message.slice(0, 120) : "error"})` }); } // a fence bug never fails the session
             allowOnce = []; // consumed by this session
           }
+          let fenceDenied: { what: string; why: string }[] = []; try { fenceDenied = readFileSync(fenceDenyLog, "utf8").split("\n").flatMap((l) => { try { const d = JSON.parse(l) as { path?: unknown }; return typeof d.path === "string" ? [{ what: d.path, why: "config fence" }] : []; } catch { return []; } }); } catch { /* unreadable: none */ }
           if (fenceRunDir) { mergeDenials(fenceRunDir, fenceDenyLog); healRecord(fenceRunDir); } // the ledger is the record: whatever the session did to the run file is undone
           // The CLI invoker writes only to its iteration log, never stdout.
           const log = join(opts.cwd ?? process.cwd(), ".loki", `iteration-${sessionId}.log`);
@@ -542,9 +660,14 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
           }
           const durationS = (Date.now() - start) / 1000, authCause = code === 0 ? null : sdkAuthCause(logText); // FC-AUTH-CAUSE-ONLY-IN-IMPL-LOG: the provider text rides the event so the Reason line can name it
           cfg.emit?.("session.ended", opts.stage, {
-            session_id: sessionId, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(containerRefused.get(child)?.length ? { network_refused: containerRefused.get(child) } : {}), ...((hit) => (hit.length > 0 ? { bounds_hit: hit } : {}))(boundsHit(env[BOUNDS_LOG_ENV])), ...(authCause !== null ? { provider_error: authCause } : {}), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
+            session_id: sessionId, agent_id: seat.agentId, role: seat.role, acts_for: seat.forPerson, exit: exitKind(guard.ok ? code : 1, killed, markers), cause: classifyExitCause(code, killed, killCause ?? undefined), ...(containerRefused.get(child)?.length ? { network_refused: containerRefused.get(child) } : {}), ...((hit) => (hit.length > 0 ? { bounds_hit: hit } : {}))(boundsHit(env[BOUNDS_LOG_ENV])), ...(authCause !== null ? { provider_error: authCause } : {}), duration_s: durationS, ...(killCause === "stalled" ? { reason: "stalled" } : {}), ...(ultra ? ultracodeEnded(readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.nested, existsSync(resultCostPath(join(opts.cwd ?? process.cwd(), ".loki"), opts.iterationId))) : {}),
           });
-          const longest = longestCommands(ranNow, readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands); if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest });
+          const longest = longestCommands(ranNow, readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands); if (longest.length > 0) cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest.map(said) });
+          if (outer.sessionEnded.length > 0) { // the outside record of this session: what the proxy logged, what the stream reported, what Loki's guards refused
+            const end: SessionEnd = { exit: exitKind(guard.ok ? code : 1, killed, markers), requests: containerRequests.get(child) ?? [], commands: longest.map((c) => ({ tool: c.tool, what: blind ? "" : c.what ?? "", elapsed_s: c.seconds })), denied: [...(guard.ok ? [] : guard.violations.map((v) => ({ what: blind ? "kept away: a session that writes independent tests" : v.detail, why: v.kind }))), ...boundsHit(env[BOUNDS_LOG_ENV]).map((b) => ({ what: b.bound, why: `limit ${b.limit} s reached after ${b.after_s} s` })), ...(blind ? fenceDenied.map((x) => ({ ...x, what: "kept away: a session that writes independent tests" })) : fenceDenied)] };
+            for (const f of outer.sessionEnded) { try { f(seat, end, (t, d) => cfg.emit?.(t, opts.stage, d)); } catch { /* a record never fails a session */ } }
+          }
+          if (blind) keepAway(opts, fenceRunDir, log);
           const psid = readSessionId(opts.cwd ?? process.cwd(), opts.iterationId), ran = sessionEffortFor(opts).effort; if (psid && ran) rememberSessionEffort(psid, ran); // ER-05: what the next resume of this session must keep
           recordCost(cfg, opts, killed ? "killed" : code === 0 ? "completed" : "failed", durationS, stdout + logText);
           untrack();

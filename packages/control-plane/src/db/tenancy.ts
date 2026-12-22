@@ -31,13 +31,13 @@ export type Role = (typeof ROLES)[number];
 // receiver holds instead of the owner token. No other role gains it.
 // #860: `work:start` (start and cancel work for the organisation's repositories, on a Hub that hands work to runners) belongs to operator, admin and owner;
 // `org:provision` (/scim/v2 only) to the one role `provisioner`: what an identity provider holds to keep people and groups.
-export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "work:start", "org:provision", "runs:ingest", "queue:work", "queue:stats", "queue:enqueue", "machine"] as const;
+export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "work:start", "org:provision", "runs:ingest", "queue:work", "queue:stats", "queue:enqueue", "fleet:stop", "machine"] as const;
 export type Scope = (typeof SCOPES)[number];
 /** The most a role allows. A token's scopes are always intersected with its role's, so demoting a member narrows their tokens at once. */
 export const ROLE_SCOPES: Readonly<Record<Role, readonly Scope[]>> = {
-  owner: ["runs:read", "runs:write", "org:read", "work:start", "org:admin"],
-  admin: ["runs:read", "runs:write", "org:read", "work:start", "org:admin"],
-  operator: ["runs:read", "runs:write", "org:read", "work:start"],
+  owner: ["runs:read", "runs:write", "org:read", "work:start", "org:admin", "fleet:stop"],
+  admin: ["runs:read", "runs:write", "org:read", "work:start", "org:admin", "fleet:stop"],
+  operator: ["runs:read", "runs:write", "org:read", "work:start", "fleet:stop"],
   member: ["runs:read", "runs:write", "org:read"],
   viewer: ["runs:read", "org:read"],
   worker: ["queue:work", "queue:stats"], // #828: a queue worker's service token: create it with --role worker
@@ -292,7 +292,7 @@ export interface ScopedActor { kind: "user" | "service"; label: string; orgId: s
 /** RUN TOKEN (#792): what a queue worker hands the run it starts, in place of its own Hub token: lkr_<item id>.<expiry, epoch seconds>.<mac>, where mac is
  *  HMAC-SHA256 over "lkr1|<item>|<expiry>" keyed by the sha256 of the owner token, so the server needs only that hash, never the raw token, and no row is
  *  stored. It holds the one scope runs:ingest. Limits: the guard checks routes; ingest (server/ingest.ts strayRun) refuses a run of
- *  another organisation than the item's, but not another run of the same one; and a run token cannot be revoked before it expires, except by changing the owner token. */
+ *  another organisation than the item's, but not another run of the same one; and it ends when its item is no longer leased (auth.ts apiGuard) or when it expires. */
 export const RUN_TOKEN_PREFIX = "lkr_";
 const RUN_TOKEN_RE = /^lkr_([A-Za-z0-9-]{1,64})\.(\d{10})\.([A-Za-z0-9_-]{43})$/;
 const runMac = (ownerSha256: string, item: string, exp: string): Buffer => createHmac("sha256", ownerSha256).update(`lkr1|${item}|${exp}`).digest();

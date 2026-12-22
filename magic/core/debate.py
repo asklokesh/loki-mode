@@ -442,7 +442,7 @@ class DebateRunner:
         provider has its own flag layout for autonomous + prompt input.
         """
         cmd = self._build_command(prompt)
-        cli = cmd[0]
+        cli = self.provider.lower()
         if shutil.which(cli) is None:
             raise DebateProviderError(
                 f"Provider CLI '{cli}' not found on PATH. "
@@ -450,14 +450,8 @@ class DebateRunner:
             )
 
         try:
-            completed = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-                check=False,
-                cwd=str(self.project_dir),
-            )
+            from autonomy.lib.claude_permissions import run_model  # loaded by _build_command
+            completed = run_model(cmd, self.timeout, str(self.project_dir))
         except subprocess.TimeoutExpired as exc:
             raise DebateProviderError(
                 f"Provider '{self.provider}' timed out after {self.timeout}s"
@@ -476,63 +470,39 @@ class DebateRunner:
 
         return completed.stdout or ""
 
-    def _permission_argv(self) -> list:
-        """Claude permission argv via autonomy/lib/claude_permissions.py.
-
-        autonomy/ and magic/ are siblings under the package root, but magic/
-        can be vendored or copied without autonomy/. A missing or shadowed
-        module must not break the debate: unset policy keeps the legacy flag,
-        LOKI_PERMISSION_POLICY=compiled fails closed to plan.
-        """
-        root = str(Path(__file__).resolve().parents[2])
-        added = root not in sys.path
-        if added:
-            sys.path.insert(0, root)
-        try:
-            from autonomy.lib.claude_permissions import claude_permission_argv
-            return list(claude_permission_argv(str(self.project_dir)))
-        except ImportError:
-            if os.environ.get("LOKI_PERMISSION_POLICY", "") == "compiled":
-                return ["--permission-mode", "plan"]
-            return ["--dangerously-skip-permissions"]
-        finally:
-            if added:
-                try:
-                    sys.path.remove(root)
-                except ValueError:
-                    pass
-
-    def _child_call(self, prompt: str) -> tuple:
-        """#668: lean text-only flags with the user source only, and the prompt with the repository's
-        instruction files in front (autonomy/lib/claude_permissions.py claude_child_call). A copy of magic/
-        without autonomy/ keeps the old argv."""
-        root = str(Path(__file__).resolve().parents[2])
-        added = root not in sys.path
-        if added:
-            sys.path.insert(0, root)
-        try:
-            from autonomy.lib.claude_permissions import claude_child_call
-            return claude_child_call("review", prompt, str(self.project_dir))
-        except ImportError:
-            return [], prompt
-        finally:
-            if added:
-                try:
-                    sys.path.remove(root)
-                except ValueError:
-                    pass
-
     def _build_command(self, prompt: str) -> list:
-        """Map self.provider to an argv list."""
+        """The argv that sends `prompt` to self.provider, masked on the way
+        (autonomy/lib/claude_permissions.py model_call, #741).
+
+        claude gets the permission argv, the lean text-only flags with the
+        user source only, and the repository's instruction files in front of
+        the prompt (#668); opencode the argv of
+        loki-ts/src/runner/provider_opencode.ts. A copy of magic/ without
+        autonomy/ has no way to mask, so nothing is sent from one.
+        """
         provider = self.provider.lower()
-        if provider == "claude":
-            flags, prompt = self._child_call(prompt)
-            return ["claude", *self._permission_argv(), *flags, "-p", prompt]
-        if provider == "opencode":
-            # Same argv as loki-ts/src/runner/provider_opencode.ts: run --auto [-m provider/model] <prompt>.
-            model = os.environ.get("LOKI_OPENCODE_MODEL", "").strip()
-            return ["opencode", "run", "--auto", *(["-m", model] if model else []), prompt]
-        raise DebateProviderError(f"Unknown provider: {self.provider!r}")
+        if provider not in ("claude", "opencode"):
+            raise DebateProviderError(f"Unknown provider: {self.provider!r}")
+        root = str(Path(__file__).resolve().parents[2])
+        added = root not in sys.path
+        if added:
+            sys.path.insert(0, root)
+        try:
+            from autonomy.lib.claude_permissions import claude_child_call, claude_permission_argv, model_call
+            if provider == "opencode":
+                model = os.environ.get("LOKI_OPENCODE_MODEL", "").strip()
+                return model_call(["opencode", "run", "--auto", *(["-m", model] if model else []), prompt])
+            project = str(self.project_dir)
+            flags, prompt = claude_child_call("review", prompt, project)
+            return model_call(["claude", *claude_permission_argv(project), *flags, "-p", prompt])
+        except ImportError as exc:
+            raise DebateProviderError(f"autonomy/lib is missing, so nothing is sent: {exc}") from exc
+        finally:
+            if added:
+                try:
+                    sys.path.remove(root)
+                except ValueError:
+                    pass
 
     # ---- Parsing ------------------------------------------------------
 

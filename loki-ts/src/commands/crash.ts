@@ -13,11 +13,6 @@
 //   loki crash show <id>        -- pretty-print one scrubbed report
 //   loki crash submit [<id>]    -- print the scrubbed payload + a prefilled
 //                                  github.com/asklokesh/loki-mode issue URL
-//
-// Parity note: the bash cmd_crash (autonomy/loki) did not yet exist when this
-// port was written, so the user-facing strings here are the de-facto Phase 0
-// spec. The bash author matches THIS output. See the report flag in
-// docs/CRASH-REPORTING-PLAN.md Phase 0.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

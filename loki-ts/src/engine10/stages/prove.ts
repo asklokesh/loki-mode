@@ -8,11 +8,13 @@
 // keeps this file from importing implement.ts back.
 import { checkerPin } from "../../runner/router/policy.ts";
 import { cmdSilenceS, defaultBudgetsOn, MAX_TIMER_MS, noProgressRounds } from "../types.ts";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { cleanupSessionScratch, createSessionScratch, killGroup, ownedProcesses, scratchSessionEnv, withScratchMarker, type ScratchCleanup, type SessionScratch } from "../../runner/worker_proc.ts";
 import { plainTestEnv } from "../../util/check_result.ts";
+import { setAside, transcriptsOf, withheldFile, withheldName, withheldPath } from "../../util/withheld.ts";
+import { readSessionId } from "../../runner/session_resume.ts";
 import { checksInContainer } from "../../runner/container_check.ts";
 import { treeFingerprint } from "../../util/anti_loop.ts";
 import { snapshotDiff } from "../../e10ext/treeswap.ts";
@@ -100,12 +102,13 @@ export function proverBrief(issue: string, asks: { id: string; text: string }[],
   ].join("\n\n");
 }
 
-/** The repair brief: one line per unproved ask with its command and the end of its output. Stage-own text, after the resumed session's own context. */
-export function repairBrief(round: number, failing: ProveAsk[], dirRel: string): string {
+/** The repair brief: the asks that are not proved, in the issue's own words. Never the scripts, their commands or what they printed: the builder does not see
+ *  what an independent session wrote. Stage-own text, after the resumed session's own context. */
+export function repairBrief(round: number, failing: ProveAsk[]): string {
   return [
-    `Prove repair, round ${round}. A separate session that did not write your change wrote a script for each of the issue's asks that runs it against a fresh environment built by the repository's own setup path (${dirRel}: setup.sh, ask-<id>.sh, teardown.sh). The harness ran them, and these asks are not proved:`,
-    failing.map((a) => `- ask ${a.id} (${a.text}): bash ${dirRel}/${askFile(a.id)}: ${a.reason}`).join("\n"),
-    "Read each failing script and its output, find why the ask fails for a real user of the fresh environment, and fix the code. Do not edit the scripts and do not weaken any check. The harness runs the same scripts again when you finish.",
+    `Prove repair, round ${round}. A separate session that did not write your change wrote a check for each of the issue's asks that runs it against a fresh environment built by the repository's own setup path. The harness ran them, and these asks are not proved:`,
+    failing.map((a) => `- ask ${a.id}: ${a.text}`).join("\n"),
+    "What the checks run and what they printed is withheld. For each ask, build a fresh environment by the repository's own setup path, use the product the way a real user of it would, find what does not happen as the ask says, and fix the code. The harness runs the same checks again when you finish.",
     ISSUE_FINISH_LINE, // an issue run's own finish rule (LOKI_UNFINISHED included), as its implement brief has
   ].join("\n\n");
 }
@@ -229,10 +232,10 @@ export interface PassResult { setup: ScriptOutcome; asks: Record<string, ScriptO
 /** One pass on `root`: setup, the endpoint check, each ask, teardown (again on its own when the pass was cut before it), then the recorded ids and the
  *  files still held under $PROVE_TMP. The driver runs in its own process group (runner/worker_proc.ts killGroup on the limit, on abort and always at the
  *  end, the group kill util/shell.ts run() uses) with the token-free env verify's checks get (util/check_result.ts plainTestEnv). */
-export async function runPass(root: string, dir: string, out: string, ids: string[], signal: AbortSignal, o: { scriptS?: number; passS?: number; teardownS?: number; pathAppend?: string[] } = {}): Promise<PassResult> {
+export async function runPass(root: string, dir: string, out: string, ids: string[], signal: AbortSignal, o: { scriptS?: number; passS?: number; teardownS?: number; pathAppend?: string[]; runDir?: string /* the run's folder, which names the pass's scratch */ } = {}): Promise<PassResult> {
   rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true });
   for (const f of ["endpoints", "pids"]) rmSync(join(dir, f), { force: true });
-  const scratch = createSessionScratch(join(dir, "..")), tmp = scratch.dir, since = Date.now(), // a harness scratch: short path, marker, the pass's nonce in every script's environment, recorded in the run dir
+  const scratch = createSessionScratch(o.runDir ?? join(dir, "..")), tmp = scratch.dir, since = Date.now(), // a harness scratch: short path, marker, the pass's nonce in every script's environment, recorded in the run dir
     scriptS = o.scriptS ?? scriptLimitS(), passS = o.passS ?? 480, teardownS = o.teardownS ?? TEARDOWN_S;
   const base = plainTestEnv(), env = { ...base, ...(o.pathAppend?.length ? { PATH: [...(base["PATH"] ?? "").split(":").filter(Boolean), ...o.pathAppend].join(":") } : {}), ...scratchSessionEnv(scratch), PROVE_ROOT: root, PROVE_TMP: tmp, PROVE_DIR: dir }; // the env card's directories, appended as the implement session had them
   const before = listeningPorts();
@@ -280,6 +283,15 @@ export function headVerdict(p: PassResult, id: string, scriptS = scriptLimitS())
   if (h.exit === "not run") return { result: "not proved", reason: "not run: the pass stopped at its time limit" };
   return { result: "not proved", reason: `exit ${h.exit}${last ? `: ${last}` : ""}` };
 }
+/** Copies what the prover wrote to where Loki keeps and runs it: regular files only (a live service leaves sockets), with the prover's folder renamed in its scripts. */
+function keepProverFiles(from: string, to: string): void {
+  cpSync(from, to, { recursive: true, filter: (p) => { const st = lstatSync(p); return st.isFile() || st.isDirectory(); } });
+  for (const f of readdirSync(to)) {
+    if (!f.endsWith(".sh")) continue;
+    const text = readFileSync(join(to, f), "utf8");
+    if (text.includes(from)) writeFileSync(join(to, f), text.split(from).join(to));
+  }
+}
 const cmdLineOf = (p: string): string => { try { return clean(readFileSync(p, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !/^set\s+-/.test(l)).pop() ?? "", 120); } catch { return ""; } };
 /** Puts back any tree change made since `pre` (the review-turn guard's restore path); returns the paths put back. */
 function guardTree(repoDir: string, baseSha: string, pre: ReturnType<typeof snapshotDiff>): string[] {
@@ -298,7 +310,7 @@ export const proveStage: Stage = {
   async run(ctx: ProveCtx, signal: AbortSignal): Promise<StageResult> {
     const o = ctx.outputs(), t0 = ctx.clock.now(), budgetS = ctx.proveBudgetS ?? proveBudgetS(), scriptS = scriptLimitS();
     const deadline = t0 + Math.max(0, budgetS - TEARDOWN_S - MARGIN_S) * 1000, leftS = (): number => (deadline - ctx.clock.now()) / 1000;
-    const dir = join(ctx.runDir, PROVE_DIR), dirRel = relative(ctx.repoDir, dir), rec: ProveRecord = { ...proveNotRun("not_run", ""), status: "ran", dir: dirRel };
+    const dir = withheldPath(ctx.runDir, PROVE_DIR), dirRel = withheldName(ctx.runDir, PROVE_DIR), rec: ProveRecord = { ...proveNotRun("not_run", ""), status: "ran", dir: dirRel };
     delete rec.reason;
     const issue = issueText(ctx.runDir, String(o.intake?.task ?? "")), card = readEnvCardFile(ctx.runDir), pathAppend = card?.path_appended ?? []; // util/stack_tools.ts envCard, written before implement
     const finish = (): StageResult => { rec.wall_s = Math.round((ctx.clock.now() - t0) / 100) / 10; rec.tree_fp = treeFingerprint(ctx.repoDir, ctx.baseSha); ctx.emit("prove.completed", "prove", { asks: rec.asks.length, proved: rec.asks.filter((a) => a.result === "proved").length, base: rec.base, wall_s: rec.wall_s }); return { status: "completed", data: rec as unknown as Obj }; };
@@ -307,13 +319,13 @@ export const proveStage: Stage = {
     try { const d = JSON.parse(readFileSync(join(dir, "prover.done"), "utf8")) as { asks?: { id: string; text: string }[] }; if (Array.isArray(d.asks) && d.asks.length) { fixed = d.asks; rec.reused = true; } } catch { /* a first run */ }
     ctx.emit("prove.started", "prove", { dir: dirRel, budget_s: budgetS, reused: fixed !== null });
     if (!fixed) {
-      rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
+      rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true, mode: 0o700 });
       // 1. The listing: a short session that sees the issue only; every ask must be a verbatim line of the issue, one retry naming the failures.
       let accepted: string[] | null = null, rejected: string[] = [];
       for (let attempt = 1; attempt <= 2 && !signal.aborted && accepted === null; attempt++) {
-        const out = join(dir, `asks-list-${attempt}.json`), cwd = mkdtempSync(join(tmpdir(), "loki-prove-list-")), id = `${ctx.runId}-prove-ls${attempt}`; rec.iteration_ids.push(id);
-        try { await ctx.sessions.run({ stage: "prove", brief: listBrief(issue, out, rejected), tier: "development", ...checkerPin("proof-session", ctx.provider, ctx.model), iterationId: id, limitS: LIST_S, ...(proveListTurns() ? { maxTurns: proveListTurns() } : {}), signal, cwd, outputs: [out] }); } finally { rmSync(cwd, { recursive: true, force: true }); }
-        let raw: string | null = null; try { raw = readFileSync(out, "utf8"); } catch { /* nothing written */ }
+        const cwd = mkdtempSync(join(tmpdir(), "loki-prove-list-")), out = join(cwd, `asks-list-${attempt}.json`), id = `${ctx.runId}-prove-ls${attempt}`; rec.iteration_ids.push(id);
+        let raw: string | null = null;
+        try { await ctx.sessions.run({ stage: "prove", brief: listBrief(issue, out, rejected), tier: "development", ...checkerPin("proof-session", ctx.provider, ctx.model), iterationId: id, limitS: LIST_S, ...(proveListTurns() ? { maxTurns: proveListTurns() } : {}), signal, cwd, outputs: [out] }); try { raw = readFileSync(out, "utf8"); } catch { /* nothing written */ } } finally { rmSync(cwd, { recursive: true, force: true }); }
         const c = checkAsks(raw, issue);
         if (!c.error && c.bad.length === 0) accepted = c.asks; else rejected = c.bad.length ? c.bad : [c.error ?? "no list"];
       }
@@ -325,8 +337,11 @@ export const proveStage: Stage = {
       // 2. The prover: a fresh session on the session model; the issue, the card, the fixed asks and the tree; never the implementer's reply.
       const pre = snapshotDiff(ctx.repoDir, ctx.baseSha), proverId = `${ctx.runId}-prove`; rec.iteration_ids.push(proverId);
       const proverS = defaultBudgetsOn() ? Math.max(60, Math.min(PROVER_MAX_S, Math.floor(budgetS * 0.5))) : Infinity; // NO-LIMITS (#827): PROVER_MAX_S only with budgets on (machine.ts already gives every session no limit then)
-      const proverScratch = createSessionScratch(ctx.runDir); // the prover runs its own scripts: its TMPDIR is a harness scratch, cleaned after the session
-      const ps = await ctx.sessions.run({ stage: "prove", brief: proverBrief(issue, fixed, dir, card?.line ?? "", scriptS), tier: "development", ...checkerPin("proof-session", ctx.provider, ctx.model), iterationId: proverId, limitS: proverS, signal, cwd: ctx.repoDir, outputs: proverOutputs(dir, fixed.length), ...(pathAppend.length ? { pathAppend } : {}), sessionEnv: scratchSessionEnv(proverScratch) });
+      const proverScratch = createSessionScratch(ctx.runDir), work = join(proverScratch.dir, PROVE_DIR); // the prover runs its own scripts: its TMPDIR is a harness scratch, cleaned after the session; it writes them there, and Loki keeps them where no build session can open them
+      mkdirSync(work, { mode: 0o700 });
+      const ps = await ctx.sessions.run({ stage: "prove", brief: proverBrief(issue, fixed, work, card?.line ?? "", scriptS), tier: "development", ...checkerPin("proof-session", ctx.provider, ctx.model), iterationId: proverId, limitS: proverS, signal, cwd: ctx.repoDir, outputs: proverOutputs(work, fixed.length), ...(pathAppend.length ? { pathAppend } : {}), sessionEnv: scratchSessionEnv(proverScratch) });
+      keepProverFiles(work, dir);
+      setAside(transcriptsOf(readSessionId(ctx.repoDir, proverId)), withheldPath(ctx.runDir, "sessions"));
       { const c = cleanupSessionScratch(proverScratch); if (c.stopped.length) rec.notes.push(`prove: the prover's own runs left ${c.stopped.length} process(es) running; stopped by the harness: ${clean(c.stopped.map((x) => `${x.pid} (${x.why})`).join(", "), 200)}`); if (c.kept) rec.notes.push(`prove: ${c.kept}`); } // its self-run (setup, asks, teardown) may leave services behind; proven ownership, as for implement
       const put = guardTree(ctx.repoDir, ctx.baseSha, pre); rec.tree_restored.push(...put);
       const edited = put.filter((f) => existsSync(join(ctx.repoDir, f))), added = put.filter((f) => !edited.includes(f)); // after the put-back an edited or deleted file is there again; a file the prover's own run created is gone
@@ -341,7 +356,7 @@ export const proveStage: Stage = {
     if (leftS() < 30 || signal.aborted) { rec.notes.push("not proved: no stage time was left to run the scripts"); return finish(); }
     const headPass = async (round: number, iterationId?: string): Promise<void> => {
       const before = snapshotDiff(ctx.repoDir, ctx.baseSha);
-      const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend });
+      const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend, runDir: ctx.runDir });
       const back = guardTree(ctx.repoDir, ctx.baseSha, before); rec.tree_restored.push(...back);
       if (back.length) rec.notes.push(`prove: the scripts changed ${back.length} file(s) in the tree; they were put back: ${clean(back.join(", "), 200)}`);
       rec.setup = p.setup; rec.endpoints = p.endpoints; rec.leftovers.push(...p.leftovers);
@@ -363,7 +378,7 @@ export const proveStage: Stage = {
       for (let round = 1; first && (!budgets || round <= MAX_REPAIR_ROUNDS) && repairable().length && !signal.aborted; round++) {
         if (leftS() < 90) { rec.notes.push(`prove: repair round ${round} not started (too little stage time left)`); break; }
         const repScratch = createSessionScratch(ctx.runDir);
-        const r = await resumeForProve(ctx, { ...first, sessionEnv: scratchSessionEnv(repScratch) }, done, repairBrief(round, repairable(), dirRel), `-pv${round}`);
+        const r = await resumeForProve(ctx, { ...first, sessionEnv: scratchSessionEnv(repScratch) }, done, repairBrief(round, repairable()), `-pv${round}`);
         { const c = cleanupSessionScratch(repScratch); if (c.stopped.length) rec.notes.push(`prove: repair round ${round} left ${c.stopped.length} process(es) running; stopped by the harness`); }
         if (!r) { rec.notes.push(`prove: repair round ${round} not started (too little implement time left)`); break; }
         rec.iteration_ids.push(r.iterationId); first = { ...first, iterationId: r.iterationId };
@@ -382,7 +397,7 @@ export const proveStage: Stage = {
       const { freshBaseCheckout } = await import("../machine.ts"), bdir = freshBaseCheckout(ctx.repoDir, ctx.baseSha);
       if (!bdir) rec.base = "base not run: no checkout of the base commit could be made";
       else try {
-        const b = await runPass(bdir, dir, join(dir, "run-base"), onHead, signal, { scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend });
+        const b = await runPass(bdir, dir, join(dir, "run-base"), onHead, signal, { scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend, runDir: ctx.runDir });
         rec.leftovers.push(...b.leftovers);
         rec.base = b.setup.exit !== 0 ? `base not run: setup failed on base (${b.setup.exit})` : b.skipped ? `base not run: ${b.skipped}` : "run";
         if (rec.base === "run") for (const id of onHead) { const a = rec.asks.find((x) => x.id === id)!; a.base = b.asks[id]!; if (a.base.exit === 0) { a.result = "not proved"; a.reason = ALSO_ON_BASE; } }
@@ -401,8 +416,8 @@ export async function recheckProve(ctx: RunContext, rec: ProveRecord, leftS: num
   const fp = treeFingerprint(ctx.repoDir, ctx.baseSha);
   if (fp !== null && fp === rec.tree_fp) return rec;
   if (leftS < 30 || signal.aborted) return { ...rec, notes: [...rec.notes, "not proved: the tree changed after the prove scripts ran (a fix round) and there was no time to run them again"] };
-  const dir = join(ctx.repoDir, rec.dir), ids = rec.asks.map((a) => a.id), before = snapshotDiff(ctx.repoDir, ctx.baseSha), round = rec.rounds.length;
-  const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { passS: Math.max(1, Math.floor(leftS)), pathAppend: readEnvCardFile(ctx.runDir)?.path_appended ?? [] });
+  const dir = withheldFile(ctx.runDir, PROVE_DIR), ids = rec.asks.map((a) => a.id), before = snapshotDiff(ctx.repoDir, ctx.baseSha), round = rec.rounds.length;
+  const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { passS: Math.max(1, Math.floor(leftS)), pathAppend: readEnvCardFile(ctx.runDir)?.path_appended ?? [], runDir: ctx.runDir });
   const back = guardTree(ctx.repoDir, ctx.baseSha, before);
   const asks = rec.asks.map((a) => { const v = headVerdict(p, a.id), onBase = a.reason === ALSO_ON_BASE && v.result === "proved"; const n: ProveAsk = { ...a, head: p.asks[a.id]!, result: onBase ? "not proved" : v.result, reason: onBase ? ALSO_ON_BASE : v.reason }; ctx.emit("prove.ask", "prove", { round, id: a.id, text: a.text, exit: n.head.exit, result: n.result, recheck: true }); return n; });
   return { ...rec, asks, setup: p.setup, endpoints: p.endpoints, leftovers: [...rec.leftovers, ...p.leftovers], rounds: [...rec.rounds, { round, failing: asks.filter((a) => a.result !== "proved").map((a) => a.id) }], tree_fp: treeFingerprint(ctx.repoDir, ctx.baseSha), tree_restored: [...rec.tree_restored, ...back], notes: back.length ? [...rec.notes, `prove: the scripts changed ${back.length} file(s) in the tree; they were put back: ${clean(back.join(", "), 200)}`] : rec.notes };
@@ -472,7 +487,7 @@ export function putBackTree(repoDir: string, baseSha: string, pre: ReturnType<ty
   } catch { return { restored: [], created: [] }; }
 }
 const scriptLeft = (dir: string): boolean => { try { const st = statSync(join(dir, PROOF_SCRIPT)); return st.isFile() && st.size > 0; } catch { return false; } };
-/** One prover round: a fresh session (`${runId}-prv`, stage "prove") in the repository with the author's scratch as LOKI_SCRATCH and TMPDIR, or, with
+/** One prover round: a fresh session (`${runId}-prv`, stage "prove") in the repository with the prover's own scratch as LOKI_SCRATCH and TMPDIR, or, with
  *  o.prior, one resume of that session. Afterwards every repository path it changed is put back. `script`: the scratch holds a non-empty loki-proof.sh. */
 export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promise<ProofAuthorRun> {
   const hostile = o.prior ? [] : hostileFiles(ctx.repoDir, ctx.baseSha), extra = hostile.length ? [hostileProofLine(hostile), o.extra].filter(Boolean).join("\n\n") : o.extra; // #689

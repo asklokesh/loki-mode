@@ -89,14 +89,6 @@ function _loki {
                         '--detail[Per-iteration cache and trend breakdown]' \
                         '--help[Show help]'
                     ;;
-                next)
-                    _arguments \
-                        '--yes[Skip the confirmation prompt]' \
-                        '--dry-run[Show what would run without running it]' \
-                        '--suggest[With no active run, propose up to 3 small tasks]' \
-                        '--json[Output machine-readable JSON]' \
-                        '--help[Show help]'
-                    ;;
                 estimate)
                     _arguments \
                         '--json[Output machine-readable JSON]' \
@@ -182,11 +174,12 @@ function _loki {
                     ;;
                 metrics)
                     _arguments \
+                        '--days[The last N days (default 30)]:number:' \
+                        '--from[First day, YYYY-MM-DD]:day:' \
+                        '--to[Last day, YYYY-MM-DD]:day:' \
+                        '--repo[One repository, owner/name]:repository:' \
                         '--json[Machine-readable JSON output]' \
-                        '--last[Analyze last N sessions]:number:' \
-                        '--save[Write report to METRICS.md]' \
-                        '--share[Upload report as a secret GitHub Gist]' \
-                        '--public[With --share, create a PUBLIC gist]' \
+                        '--csv[The figures as CSV]' \
                         '--help[Show help]' \
                         '1:subcommand:(prometheus)'
                     ;;
@@ -516,8 +509,8 @@ function _loki_telemetry {
     local -a cmds
     cmds=(
         'status:Show telemetry config'
-        'enable:Enable OTEL'
-        'disable:Disable OTEL for current project'
+        'enable:Print the line that sends traces to a collector'
+        'disable:Print the line that stops traces'
         'stop:Permanently opt out across all sessions'
         'start:Remove persistent opt-out'
         'show:Show telemetry schema and last debug events'

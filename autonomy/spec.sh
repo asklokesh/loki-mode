@@ -3,7 +3,7 @@
 #
 # "The spec is the contract; we keep it true."
 #
-# This is a STANDALONE module (like autonomy/verify.sh). It was written apart
+# This is a STANDALONE module. It was written apart
 # from the in-loop GENERATED_PRD reconcile of the removed autonomy/run.sh, which
 # was welded to the autonomous build loop, fired only as an LLM prompt, and
 # silently rewrote the PRD without producing a divergence report a human can
@@ -583,7 +583,7 @@ PYEOF
 # ---------------------------------------------------------------------------
 # Verify integration hook.
 #
-# Called by autonomy/verify.sh when .loki/spec/spec.lock exists. Runs the
+# Called by the spec gate of loki verify (loki-ts/src/verify/gates.ts) when .loki/spec/spec.lock exists. Runs the
 # drift check quietly and, on drift, emits ONE SPEC_DRIFT record to stdout in
 # the verify finding TSV shape:
 #     severity \t category \t source \t file \t line \t message

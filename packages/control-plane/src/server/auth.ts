@@ -7,8 +7,9 @@ import type { Context, MiddlewareHandler } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
+import { agentActorOf, isAgentActor } from "./agent_actor.ts";
 import { companyOrgs, covers, type View } from "../db/company.ts";
-import { apiTokens, runs } from "../db/schema.ts";
+import { apiTokens, queueItems, runs } from "../db/schema.ts";
 import { ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 export { tenancyOn };
 
@@ -59,6 +60,8 @@ export { actorLabel, currentActor, type Actor } from "./actor.ts";
 export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [
   // one run, checked against the token's organisation (runOfPath)
   ["GET", "/v1/runs", "runs:read"],
+  // the one stop (routes/stop.ts): a person with fleet:stop stops; any reader of runs sees the stops; lifting one is an administrator's
+  ["POST", "/v1/stop", "fleet:stop"], ["GET", "/v1/stop", "runs:read"], ["POST", "/v1/stop/:id/lift", "org:admin"],
   ["GET", "/v1/runs/:id", "runs:read"],
   ["GET", "/v1/runs/:source/:run", "runs:read"],
   ["GET", "/v1/runs/:source/:run/events", "runs:read"],
@@ -73,6 +76,18 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["DELETE", "/v1/work/:id/ack", "runs:write"],
   ["GET", "/v1/runners", "runs:read"],
   ["GET", "/v1/runs/:source/:run/checks", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/result", "runs:read"], // the four lines of one run (runOfPath, and runInOrg in the route)
+  // safe at scale (13.3.0): grants (routes/grants.ts), the trust mark (routes/trust.ts) and what a run reached and who acted in it (routes/safety.ts).
+  // An agent's credential holds runs:read alone, so it reads its own run and is refused every one of the writes here.
+  ["GET", "/v1/grants", "runs:read"],
+  ["POST", "/v1/grants", "work:start"],
+  ["POST", "/v1/grants/:id/take-back", "work:start"],
+  ["POST", "/v1/grants/check", "runs:ingest"],
+  ["GET", "/v1/runs/:source/:run/safety", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/trace", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/trust", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/outside", "runs:read"],
+  ["POST", "/v1/runs/:source/:run/distrust", "runs:write"],
   // the token's own organisation
   ["GET", "/v1/whoami", "org:read"],
   ["GET", "/v1/org/members", "org:read"],
@@ -97,8 +112,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // #1028, #1029: the company of the token's organisation. The handler asks for a role in it (routes/company.ts)
   ["GET", "/v1/company", "org:read"],
   ["PUT", "/v1/company/members/:user", "org:read"],
-  ["GET", "/v1/company/analytics", "runs:read"],
-  ["GET", "/v1/company/analytics/rows", "runs:read"],
+  ["GET", "/v1/montrics", "runs:read"], // the one answer for every number (routes/montrics.ts)
+  ["GET", "/v1/montrics.csv", "runs:read"],
+  ["GET", "/v1/montrics/*", "runs:read"],
+  ["POST", "/v1/montrics/check", "org:admin"],
+  ["PUT", "/v1/montrics/settings", "org:admin"],
   ["PUT", "/v1/scorecards", "runs:write"], // the caller's own organisation's repositories only (routes/company.ts)
   ["DELETE", "/v1/company/members/:user", "org:read"],
   ["PUT", "/v1/org/members/:user/scope", "org:admin"],
@@ -115,6 +133,11 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/runs/:source/:run/retry", "machine"],
   ["POST", "/v1/runs/:source/:run/resume", "machine"],
   ["POST", "/v1/runs/:source/:run/verify", "machine"],
+  // each runs a command, or writes a folder, on this machine: its owner's
+  ["POST", "/v1/runs/:source/:run/undo", "machine"],
+  ["POST", "/v1/ship/accept", "machine"],
+  ["POST", "/v1/ship/rollback", "machine"],
+  ["POST", "/v1/repos/add", "machine"],
   // ingest (#792): the owner, or a run token a queue worker derived for the run it started (runs:ingest, which no role and so no API token holds);
   // a scoped API token is refused here before the body is read.
   ["POST", "/v1/ingest", "runs:ingest"],
@@ -208,6 +231,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/queue/items/:id/fail", "queue:work"],
   ["POST", "/v1/queue/items/:id/cancel", "work:start"], // #860: of its own organisation
   ["POST", "/v1/queue/items/:id/release", "queue:work"],
+  ["POST", "/v1/queue/items/:id/hold", "queue:work"], // the ending held, as the release row
+  ["POST", "/v1/queue/items/:id/unhold", "work:start"], // a person puts a held item back, as the cancel row; an agent's credential cannot
   ["GET", "/v1/queue/settings", "machine"], // F4 (#828): the Hub halt switch and open-item caps, owner only
   ["POST", "/v1/queue/settings", "machine"],
   // lane B2 campaigns (mounted only with LOKI_QUEUE=control on the server, behind the queue's guard): owner only in this release
@@ -259,10 +284,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
 ];
 /** #860: on a Hub other machines reach, a start is work handed to runners (routes/queue.ts), not a process of this machine, so an operator may ask for one
  *  for their organisation's repositories. On a loopback Hub the same routes spawn here and stay the owner's. */
-const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [["POST", "/v1/start", "work:start"], ["POST", "/v1/runs", "work:start"], ["POST", "/v1/repos/start-issues", "work:start"],
+const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> = [["POST", "/v1/start", "work:start"], ["POST", "/v1/runs", "work:start"], ["POST", "/v1/repos/start-issues", "work:start"], ["POST", "/v1/stop", "fleet:stop"],
   // #998: a signed-in person asks for what their own organisation knows (routes/knowledge.ts); on a loopback Hub these read this machine for its owner
   ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"]];
-const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "org:admin": 5, machine: 6 };
+const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "fleet:stop": 4, "org:admin": 5, machine: 6 };
 const toRe = (p: string): RegExp => new RegExp(`^${p.split("/").map((seg) => (seg === "*" ? ".*" : seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/")}/?$`);
 const compile = (list: typeof ROUTE_SCOPES) => list.map(([m, p, s]) => ({ m, re: toRe(p), s }));
 const COMPILED = compile(ROUTE_SCOPES), REMOTE = compile(REMOTE_SCOPES);
@@ -313,7 +338,7 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
 
 /** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
-const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/needs$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/cancel)?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check))?$/, /^\/v1\/needs$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/session$/, /^\/v1\/org\/endpoints$/];
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
@@ -343,15 +368,18 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     if (!o.token && !o.tenancy) return currentActor() ?? owner;
     if (o.token && tokenMatches(header, o.token)) return owner;
     const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "", at = o.now?.() ?? new Date();
-    return runActorOf(bearer, ownerSha, at) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
+    return runActorOf(bearer, ownerSha, at) ?? agentActorOf(bearer, ownerSha, at) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
   };
   return async (c, next) => {
     const actor = actorOf(c.req.header("authorization"));
+    // a run's login ends with its item: a run token whose queue item is no longer leased (cancelled by a stop, finished, expired) is refused
+    if (actor && actor.kind !== "owner" && "item" in actor && typeof actor.item === "string" && actor.label.startsWith("run:") && !o.db.select({ id: queueItems.id }).from(queueItems).where(and(eq(queueItems.id, actor.item), eq(queueItems.state, "leased"))).get()) return c.json({ error: "this run's login has ended: its work item is no longer leased", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (!actor) return c.json({ error: "this Loki Hub needs your sign-in: run loki dashboard, or send the token in ~/.loki/control/token", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     if (actor.kind !== "owner") {
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;
       const r = o.tenancy ? runOfPath(c.req.path) : null;
-      if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !runInOrg(o.db, r.source, r.run, actor, !["GET", "HEAD"].includes(c.req.method))) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+      if (o.tenancy && !r && isAgentActor(actor)) return c.json({ error: "an agent's credential reads its own run only", code: "own_run_only" }, 403); // it names no organisation, so no list may answer it
+      if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !(isAgentActor(actor) ? r.run === actor.item : runInOrg(o.db, r.source, r.run, actor, !["GET", "HEAD"].includes(c.req.method)))) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     }
     return actorStore.run(actor, () => next());
   };

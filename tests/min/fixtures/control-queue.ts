@@ -552,6 +552,13 @@ await leg("C17 review S4: the default runner starts a worker's run in its own pr
   if (alive) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
   ok(gc > 1 && !alive, `the run's own child ${gc} is ${alive ? "still running" : "gone"}`);
 });
+await leg("C17b the secrets of a worker's run come over the pipe whole, however long they are, and are not in the environment it is started with", async () => {
+  // Planted defects: handTo without its EAGAIN branch (the pipe takes 8 KiB at a time on macOS: nothing can be read); splitForHandOver returns everything open.
+  const d = join(T, "c17b"), key = `k-${"x".repeat(40_000)}`; mkdirSync(d, { recursive: true });
+  const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\n[ -z "\${LEG_API_KEY:-}" ] && echo clean\nexec bun --no-env-file --config=/dev/null -e 'const c = await import("${join(ROOT, "loki-ts/src/util/credential_env.ts")}"); await Bun.sleep(100); console.log(c.takeHandedOver(), (process.env.LEG_API_KEY ?? "").length)'\n`, { mode: 0o755 });
+  const r = await queueCmd.makeDefaultRunner(join(d, ".loki"), stub)("acme/api#1", { pr: false, signal: new AbortController().signal, env: { ...process.env, LEG_API_KEY: key } });
+  ok(r.output.includes("clean") && r.output.includes(`null ${key.length}`), r.output.slice(0, 300));
+});
 await leg("C18 review S5: a worker whose heartbeats go unanswered stops its run before its lease runs out (10 s lease: within 11 s) and records nothing for it", async () => {
   const a = mk({ queue: true }), d = checkout("c18"), c = cli(a, d);
   await c.run(["add", "#1"]);

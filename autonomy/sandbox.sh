@@ -1096,7 +1096,7 @@ _sandbox_egress_hosts() {
 # tests can exercise it with an injected resolver; no network needed.
 _sandbox_egress_proxy_source() {
     cat <<'PYEOF'
-import ipaddress, json, os, socket, ssl, sys, threading
+import datetime, ipaddress, json, os, socket, ssl, sys, threading
 
 ALLOW = {h.strip().lower() for h in os.environ.get("ALLOW_HOSTS", "").split(",") if h.strip()}
 BLOCKED = [ipaddress.ip_network(c) for c in os.environ.get("BLOCKED_CIDRS", "").split()]
@@ -1110,6 +1110,25 @@ GATEWAY = "/_loki/"
 # would be; the login is put in here, in the request's headers only, so it never enters the session and works for no other host.
 MODEL = json.loads(os.environ.get("LOKI_EGRESS_MODEL") or "{}")
 MODEL_PATH = "/_model"
+
+
+class Count:
+    """Bytes of one request, both directions, as pipe() moved them."""
+    def __init__(self):
+        self.n = 0
+        self.lock = threading.Lock()
+
+    def add(self, k):
+        with self.lock:
+            self.n += k
+
+
+def log_req(host, port, method, ok, nbytes, why=None):
+    """One line per request when it closes: host, port, method, outcome and bytes. Never a path, a header or a body."""
+    row = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": host, "port": port, "method": method, "ok": ok, "bytes": nbytes}
+    if not ok:
+        row["why"] = why or "refused"
+    print("req " + json.dumps(row), flush=True)
 
 
 def ip_blocked(ip):
@@ -1165,18 +1184,25 @@ def gateway(c, method, path):
     req = gateway_request(method, path)
     if req is None:
         print("refused registry request %s" % method, flush=True)
+        log_req("registry", 0, method, False, 0, "registry request refused")
         c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
         return
     host, port, tls, data = req
-    up = socket.create_connection((host, port), timeout=20)
-    if tls:
-        up = ssl.create_default_context().wrap_socket(up, server_hostname=host)
-    up.sendall(data)
-    while True:
-        d = up.recv(65536)
-        if not d:
-            break
-        c.sendall(d)
+    count = Count()
+    try:
+        up = socket.create_connection((host, port), timeout=20)
+        if tls:
+            up = ssl.create_default_context().wrap_socket(up, server_hostname=host)
+        up.sendall(data)
+        count.add(len(data))
+        while True:
+            d = up.recv(65536)
+            if not d:
+                break
+            count.add(len(d))
+            c.sendall(d)
+    finally:
+        log_req(host, port, method, True, count.n)
 
 
 def model_request(head, path):
@@ -1203,25 +1229,34 @@ def model_request(head, path):
 def model_call(c, head, path, rest):
     req = model_request(head, path)
     if req is None:
+        log_req("model", 0, "POST", False, 0, "model not routed here")
         c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
         return
     host, port, tls, data = req
-    up = socket.create_connection((host, port), timeout=20)
-    if tls:
-        up = ssl.create_default_context().wrap_socket(up, server_hostname=host)
-    up.settimeout(None)  # a model can think for minutes before its next byte
-    up.sendall(data + rest)
-    t = threading.Thread(target=pipe, args=(c, up), daemon=True)
-    t.start()
-    pipe(up, c)
+    count = Count()
+    try:
+        up = socket.create_connection((host, port), timeout=20)
+        if tls:
+            up = ssl.create_default_context().wrap_socket(up, server_hostname=host)
+        up.settimeout(None)  # a model can think for minutes before its next byte
+        up.sendall(data + rest)
+        count.add(len(data) + len(rest))
+        t = threading.Thread(target=pipe, args=(c, up, count), daemon=True)
+        t.start()
+        pipe(up, c, count)
+        t.join(5)
+    finally:
+        log_req(host, port, head.split(b" ", 1)[0].decode("latin1"), True, count.n)
 
 
-def pipe(a, b):
+def pipe(a, b, count=None):
     try:
         while True:
             d = a.recv(65536)
             if not d:
                 break
+            if count is not None:
+                count.add(len(d))
             b.sendall(d)
     except OSError:
         pass
@@ -1234,6 +1269,8 @@ def pipe(a, b):
 
 
 def handle(c):
+    seen = None
+    count = Count()
     try:
         buf = b""
         while b"\r\n\r\n" not in buf and len(buf) < 65536:
@@ -1265,20 +1302,31 @@ def handle(c):
         ok, info = check_target(host, port=port)
         if not ok:
             print("refused %s:%s" % (host, port), flush=True)
+            log_req(host, port, method.upper(), False, 0, info)
             c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             return
-        up = socket.create_connection((info, port), timeout=20)
+        try:
+            up = socket.create_connection((info, port), timeout=20)
+        except OSError:
+            log_req(host, port, method.upper(), False, 0, "connect failed")
+            c.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            return
+        seen = (host, port, method.upper())
         up.settimeout(None)
         if method.upper() == "CONNECT":
             c.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
         else:
             up.sendall(rest_out)
-        t = threading.Thread(target=pipe, args=(up, c), daemon=True)
+            count.add(len(rest_out))
+        t = threading.Thread(target=pipe, args=(up, c, count), daemon=True)
         t.start()
-        pipe(c, up)
+        pipe(c, up, count)
+        t.join(5)
     except Exception:
         pass
     finally:
+        if seen is not None:
+            log_req(seen[0], seen[1], seen[2], True, count.n)
         c.close()
 
 
@@ -1327,7 +1375,7 @@ _sandbox_egress_container_args() {
 # Echo the docker run argv for the proxy sidecar (test-visible, no side effects).
 _sandbox_egress_proxy_args() {
     local script="$1" hosts="$2"
-    printf '%s\n' run --detach --name "${CONTAINER_NAME}-egress" \
+    printf '%s\n' run --detach --name "${CONTAINER_NAME}-egress" ${EGRESS_EXTRA_LABELS[@]+"${EGRESS_EXTRA_LABELS[@]}"} \
         --network=bridge --cap-drop=ALL --security-opt=no-new-privileges:true \
         --read-only --pids-limit=128 --memory=256m \
         --env "ALLOW_HOSTS=$hosts" --env "BLOCKED_CIDRS=$EGRESS_BLOCKED_CIDRS" \
@@ -1389,11 +1437,25 @@ _sandbox_egress_down() {
 # endpoint, the registry logins and the model's own login from LOKI_EGRESS_ENDPOINT, LOKI_EGRESS_UPSTREAMS and LOKI_EGRESS_MODEL (environment only,
 # never an argument).
 # session-egress-down NAME prints each host:port the proxy refused, then removes both.
+# session-egress-log NAME prints one JSON line per request (host, port, method, ok, bytes) the proxy handled; read it before down.
 _session_egress() {
     local way="$1" name="$2" hosts net
     [[ "$name" =~ ^loki-session-[A-Za-z0-9_.-]+$ ]] || { log_error "session egress: not a session name: $name"; return 2; }
+    EGRESS_EXTRA_LABELS=() # session-egress-up NAME [--label k=v ...]: the box labels, role gate, put on the proxy container (argv only)
+    if [[ "$way" == up ]]; then
+        shift 2
+        while [[ $# -gt 0 ]]; do
+            [[ "$1" == --label && "${2:-}" =~ ^loki\.[a-z]+=[A-Za-z0-9_.:-]*$ ]] || { log_error "session egress: not a loki label: ${2:-}"; return 2; }
+            EGRESS_EXTRA_LABELS+=(--label "$2")
+            shift 2
+        done
+    fi
     CONTAINER_NAME="$name"
     unset LOKI_RUN_TMP # each session has its own directory, removed with its proxy
+    if [[ "$way" == log ]]; then # one JSON line per request the proxy served or refused: host, port, method, bytes; never a path or header
+        docker logs "${CONTAINER_NAME}-egress" 2>/dev/null | sed -n 's/^req //p' | tail -5000
+        return 0
+    fi
     if [[ "$way" == down ]]; then
         docker logs "${CONTAINER_NAME}-egress" 2>/dev/null | sed -n 's/^refused //p' | sort -u | head -50
         _sandbox_egress_down
@@ -2392,8 +2454,8 @@ main() {
         hardening-flags) # the container session tier (#828) reads the shared flag list here; prints only, starts nothing
             _sandbox_hardening_args
             ;;
-        session-egress-up | session-egress-down)
-            _session_egress "${command##*-}" "${args[0]:-}"
+        session-egress-up | session-egress-down | session-egress-log)
+            _session_egress "${command##*-}" "${args[0]:-}" ${args[@]+"${args[@]:1}"}
             ;;
         help|--help|-h)
             show_help

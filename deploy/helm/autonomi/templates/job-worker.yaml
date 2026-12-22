@@ -134,6 +134,9 @@ spec:
             # exitCodeOf), the code podFailurePolicy above fails the Job on.
             - name: LOKI_DURABLE_STATE
               value: "1"
+            {{- if include "autonomi.boxes.on" . }}
+            {{- include "autonomi.boxes.env" . | nindent 12 }}
+            {{- end }}
             {{- with .Values.worker.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

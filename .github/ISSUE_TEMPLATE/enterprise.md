@@ -38,7 +38,7 @@ Which environment variables are set? (redact secrets)
 LOKI_TENANCY=
 LOKI_CONTROL_TOKEN=(set/unset)
 LOKI_RECEIPT_SIGNING_KEY_FILE=(set/unset)
-LOKI_OTEL_ENDPOINT=
+LOKI_TRACE_ENDPOINT=
 LOKI_JIRA_URL=
 SLACK_BOT_TOKEN=(set/unset)
 ```

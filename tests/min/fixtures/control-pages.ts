@@ -18,6 +18,13 @@
 //   (814 server, and the browser leg of control-ui.ts).
 //   X5 proof_page.ts pageOf: match by the app's name (925 two apps). X6 pageOf: the source and run no longer tried (925 two apps). A6 endpoints.ts keeps the port (1003 endpoints).
 //   A7 recordFacets without the policy records (1003 audit). R4 lib/detail.ts capped: slice(-MAX_KEPT) alone (949 long run).
+//   Hub fix release (written with them): F1 work.ts listWork counts a goal or a piece once and drops `distrusted` from the waitingOf call (hub fix needs). F2 answers.ts
+//   answerStands: the ten minutes dropped (hub fix needs). F3 work.ts appOf: the folder sent to everybody (hub fix needs). F4 issues.ts: ISSUE_ONLY or PULL_URL falls through to the
+//   idea (hub fix start). F5 WorkDetail.tsx: the delivery card drawn for an app (hub fix pages).
+//   F1b montrics_facts.ts: the waiting of a piece made without standReader, or `goes_on` or `app` not set (hub fix needs).
+//   F6 work.ts waitingOf: the sign-in line after the one of Loki's turn (hub fix needs). F7 FourLines.tsx: left_raw always drawn (hub fix pages).
+//   Hub review fixes: G1 work.ts groupOf: `change:` for every retry (hub fix again). G2 waitingOf without the DISTRUSTED_SAY line (hub fix untrusted). G3 mayStart: any caller on
+//   this machine (hub fix leave to start). G4 routes/montrics.ts: `held` left out of the note (hub fix held deploy).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -275,12 +282,12 @@ await leg("959 queue: one list holds every question, approval and hold of the ca
   const q = a.items.find((n: any) => n.run?.run_id === "e10-q1");
   eq([q?.kind, q?.title, q?.question?.summary, q?.question?.choices, q?.link], ["question", "Export the invoices", "Which format should the export use?", ["CSV", "PDF"], `#work/e10-q1`], "the question itself");
   const held = a.items.find((n: any) => n.run?.run_id === "e10-t1");
-  eq([held?.kind, held?.why], ["hold", "Name a test command, then start it again."], "a hold with its next step");
+  eq([held?.kind, held?.why], ["hold", "Loki's turn. Start it again; it works on what is left."], "a hold with its next step");
   eq((await h.ask("POST", "/v1/runs/src-a/e10-q1/answer", { answer: "CSV" })).status, 200, "the route chat answers on");
   // a finished run that reads TESTED: one edited test waits for a yes, as chat lists it
   const tested = JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/display-label-run.json"), "utf8")).events as { type: string; stage: string | null; data: any }[];
   const np = tested.find((e) => e.type === "stage.completed" && e.stage === "seal")!.data.not_proven;
-  const events = [{ type: "run.started", data: start }, ...tested, { type: "run.completed", data: { verdict: "NOT_PROVEN", not_proven: np } }];
+  const events = [{ type: "run.started", data: start }, ...tested, { type: "outcome", data: { label: "TESTED", ended: "finished", command: null, next: "Read the change" } }, { type: "run.completed", data: { verdict: "NOT_PROVEN", not_proven: np } }];
   for (const e of events) if (e.type === "receipt.sealed") (e.data as any).receipt_sha256 = "ab".repeat(32);
   await h.ship("src-a", "e10-y1", events as never);
   const waits = async () => (await h.ask("GET", "/v1/needs")).json.items.find((n: any) => n.run?.run_id === "e10-y1");
@@ -295,10 +302,10 @@ await leg("959 role: a viewer is shown no question to answer and told how much w
   const h = hub();
   await h.ship("src-a", "e10-q1", [{ type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", not_proven: [] } }]);
   const viewer = (await h.ask("GET", "/v1/needs", undefined, h.person("vic", "viewer"))).json;
-  eq([viewer.items, viewer.can, viewer.others], [[], { answer: false }, 1], "a viewer");
+  eq([viewer.items, viewer.can, viewer.others], [[], { answer: false, start: false }, 1], "a viewer");
   eq((await h.ask("GET", "/v1/needs", undefined, h.person("mia", "member"))).json.items.length, 1, "a member may answer");
   tenancy.createOrg(h.db, { id: "beta" });
-  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], total: 0, next_cursor: null, can: { answer: true }, others: 0 }, "another organisation");
+  eq((await h.ask("GET", "/v1/needs", undefined, h.person("bob", "member", "beta"))).json, { items: [], odd: [], total: 0, next_cursor: null, can: { answer: true, start: false }, others: 0 }, "another organisation");
   h.close();
 });
 const goalRow = (o: Record<string, unknown> = {}): any => ({ program_id: "1a2b3c4d5e6f7a8b", goal: "Add an invoice export.", repo: "shop", origin: "acme/shop", bucket: "needs", state: "waiting", questions: [], waiting_for: null, ...o });
@@ -321,7 +328,7 @@ await leg("959: the page draws one question, one approval and one hold in plain 
   const on = { error: null, loading: false, onRetry: () => undefined, onDone: () => undefined };
   const html = draw(NeedsView, { ...on, a: { items, total: 3, next_cursor: null, can: { answer: true }, others: 0 } });
   const t = text(html);
-  for (const w of ["3 things wait on you.", "Questions 1", "Which format should the export use? CSV PDF Let Loki decide", "Approvals 1", "A test was edited tests/a.test.ts Approve", "Read the edits first Approve all 2", "On hold 1", "Keep the search text The run left items that need a decision. See what holds it"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  for (const w of ["3 things wait on you.", "Export the invoices Loki needs a decision Which format should the export use? CSV PDF Let Loki decide", "Round the totals A test was edited tests/a.test.ts Approve A snapshot changed Approve Approve all 2", "Keep the search text The run left items that need a decision."]) ok(t.includes(w), `missing: ${w} in ${t}`);
   ok(html.includes('href="#work/b/open"') && !/r&quot;|e10-/.test(html), "links, and no run id in the words");
   const say = (props: Record<string, unknown>): string => text(draw(NeedsView, { ...on, ...props }));
   eq([say({ a: { items: [], total: 0, next_cursor: null, can: { answer: true }, others: 0 } }), say({ a: { items: [], total: 0, next_cursor: null, can: { answer: false }, others: 2 } }), say({ a: null, error: "The Hub did not answer." }), say({ a: null })],
@@ -664,6 +671,197 @@ await leg("814 server: a long text of several lines with quotes, a colon, an ell
   for (const words of [WORDS, LINE]) eq([cleanSteerText(words).ok, cleanSteerText(words).text], [true, words], "a goal and a run take the same cleaning");
   eq((await h.ask("POST", "/v1/orgs", { id: "north", name: `Acme "EU" & Sons: it's the north...` })).json.orgs.find((o: any) => o.id === "north").name, `Acme "EU" & Sons: it's the north...`, "a name");
   h.close();
+});
+
+// ---- the Hub fix release: one number of what waits, the start line, the pages that tell the truth ----
+await leg("hub fix needs: items over all pages, the total, counts.needs and Waiting on people of Montrics are one number at the start, after a mark, an answer and a seen", async () => {
+  process.env.LOKI_APPS_DIR = join(T, "apps");
+  const app = join(T, "apps", "todo-app");
+  mkdirSync(app, { recursive: true });
+  const h = hub();
+  const one = async (): Promise<number> => {
+    let cur: string | null = null, n = 0, total = -1;
+    do {
+      const r = (await h.ask("GET", `/v1/needs${cur ? `?cursor=${cur}` : ""}`)).json;
+      n += r.items.length;
+      total = r.total;
+      cur = r.next_cursor;
+    } while (cur);
+    const counted = (await h.ask("GET", "/v1/work")).json.counts.needs;
+    const montrics = (await h.ask("GET", "/v1/montrics")).json, waits = montrics.six.find((f: any) => f.id === "waiting");
+    eq([n, total, waits.n, montrics.waits.reduce((k: number, w: any) => k + w.n, 0)], [counted, counted, counted, counted], "cards, total, counts.needs, Montrics and its reasons");
+    return counted;
+  };
+  const { forgetFacts } = await import(join(CP, "server/montrics_facts.ts"));
+  const listed = async (m: string): Promise<string[]> => (await h.ask("GET", `/v1/montrics/rows?measure=${m}`)).json.rows.map((r: any) => r.run_id).sort();
+  const begun = { type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } };
+  await h.ship("src-n", "e10-ask", [begun, { type: "stage.completed", stage: "implement", data: { exit: "spec_conflict", spec_conflict_reason: "Two formats are named.", spec_conflict_question: { summary: "Which way?", choices: ["CSV", "JSON"], decidable: true } } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", cost_usd: 1 } }]);
+  await h.ship("src-n", "e10-edited", [begun, { type: "run.completed", data: { verdict: "VERIFIED", cost_usd: 1 } }]);
+  await h.ship("src-app", "e10-app", [{ type: "run.started", data: { task_source: "text" } }, { type: "run.completed", data: { verdict: "VERIFIED", cost_usd: 1 } }]);
+  h.db.$client.query("update runs set tampered = 1 where run_id = 'e10-edited'").run();
+  h.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1 where run_id = 'e10-app'").run();
+  h.db.insert(schema.localRepos).values({ sourceId: "src-app", realpath: app, name: "todo-app", discoveredAt: "2026-12-20T10:00:00Z" }).run();
+  const before = await one();
+  const cards = (await h.ask("GET", "/v1/needs")).json.items;
+  const appCard = cards.find((n: any) => n.app);
+  eq([appCard?.app, appCard?.actions.map((a: any) => a.label)], [{ name: "todo-app", folder: app }, ["Open its page", "Mark as seen"]], "the card of a finished new app");
+  eq((await h.ask("POST", "/v1/runs/src-n/e10-edited/distrust", { why: "I did not make this" })).status, 200, "the mark");
+  eq(await one(), before - 1, "after the mark");
+  eq((await h.ask("POST", "/v1/runs/src-n/e10-ask/answer", { answer: "CSV" })).status, 200, "the answer");
+  eq(await one(), before - 2, "after the answer");
+  eq((await listed("not_delivered")).includes("e10-ask"), false, "a question that has its answer is not work that was not delivered");
+  // nothing went on with the answer for more than ten minutes: the question is back in front of the people
+  h.db.$client.query("update run_answers set created_at = '2026-12-20T10:00:00.000Z'").run();
+  forgetFacts(h.db);
+  eq(await one(), before - 1, "an answer that led nowhere");
+  h.db.$client.query("update run_answers set created_at = ?").run(new Date().toISOString());
+  forgetFacts(h.db);
+  eq((await h.ask("POST", appCard.actions[1].path, appCard.actions[1].body)).status, 200, "seen");
+  eq(await one(), before - 3, "after seen");
+  for (const verdict of ["VERIFIED", "TESTED"]) {
+    h.db.$client.query("update runs set verdict = ? where run_id = 'e10-app'").run(verdict);
+    forgetFacts(h.db);
+    eq([(await listed("finished_no_pr")).includes("e10-app"), (await listed("not_delivered")).includes("e10-app")], [true, false], `a ${verdict} new app somebody looked at is finished, never not delivered`);
+  }
+  h.db.$client.query("update runs set verdict = 'VERIFIED' where run_id = 'e10-app'").run();
+  // a refused sign-in is a person's turn, and says which; a record that was edited still comes first
+  const { waitingOf } = await import(join(CP, "server/routes/work.ts"));
+  const refused = { verdict: "FAILED", pr: null, hasPr: false, outcome: { command: "claude auth login", ended: "finished", next: "Sign in", label: "FAILED" } };
+  ok(waitingOf(refused).waiting.why.startsWith("Your AI provider did not take the sign-in."), "a refused sign-in");
+  eq(waitingOf({ ...refused, verdict: "TAMPERED" }).waiting.on, "check", "an edited record comes first");
+  // a person of the organisation is told the app's name and never a path of this machine
+  h.db.$client.query("update runs set org_id = ? where run_id = 'e10-app'").run(tenancy.ownerOrg(h.db));
+  const theirs = await h.ask("GET", "/v1/work", undefined, h.person("bo", "member"));
+  ok(!theirs.text.includes(join(T, "apps")), "a path of this machine reached a person who is not the owner");
+  h.close();
+  delete process.env.LOKI_APPS_DIR;
+});
+/** What the badge, the cards and Montrics say waits, which is one number; and the cards. */
+const waitsOn = async (h: ReturnType<typeof hub>): Promise<{ n: number; cards: any[]; note: string }> => {
+  const needs = (await h.ask("GET", "/v1/needs")).json, counted = (await h.ask("GET", "/v1/work")).json.counts, tile = (await h.ask("GET", "/v1/montrics")).json.six.find((f: any) => f.id === "waiting");
+  eq([needs.total, needs.items.length, tile.n + counted.held_deploys], [counted.needs, counted.needs, counted.needs], "total, cards, Montrics with the held deploys");
+  return { n: counted.needs, cards: needs.items, note: tile.note };
+};
+await leg("hub fix again: starting a task given in words again moves the same piece on, so its card and the four numbers follow; a mark kept under the change id still holds", async () => {
+  const h = hub(), begun = { task_source: "text", origin_repo: "acme/shop" };
+  const refused = [{ type: "escalated", data: { stop: "fatal:auth" } }, { type: "run.completed", data: { verdict: "FAILED", not_proven: [] } }].map((e, i) => ({ ...e, ts: `2026-12-20T11:0${i + 5}:00Z` }));
+  await h.ship("src-r", "e10-r1", [{ type: "run.started", data: { ...begun, change_id: "e10-r1" } }, ...refused.map((e) => ({ ...e, ts: undefined }))]);
+  const one = await waitsOn(h);
+  eq([one.n, one.cards[0].id, one.cards[0].actions[0].label], [1, "run:src-r/e10-r1", "Start it again"], "the card of a refused sign-in");
+  // what Start it again makes: a run of the same source that records the first run's change (routes/control.ts retry)
+  const again = { type: "run.started", ts: "2026-12-20T11:00:00Z", data: { ...begun, change_id: "e10-r1" } };
+  await h.ship("src-r", "e10-r2", [again]);
+  const list = (await h.ask("GET", "/v1/work")).json;
+  eq([(await waitsOn(h)).n, list.work.map((w: any) => [w.id, w.bucket, w.attempts])], [0, [["run:src-r/e10-r1", "running", 2]]], "one piece, running, and nothing waits");
+  eq((await h.ask("GET", "/v1/runs/src-r/e10-r2/trace")).json.work_id, "run:src-r/e10-r1", "the trace names the same piece");
+  await h.ship("src-r", "e10-r2", [again, ...refused]);
+  eq((await waitsOn(h)).n, 1, "the retry failed the same way: one card, not two");
+  h.db.$client.query("insert into work_acks (work_id, run_id, actor, at) values ('change:e10-r1', 'e10-r2', 'ana', '2026-12-20T12:00:00Z')").run();
+  (await import(join(CP, "server/montrics_facts.ts"))).forgetFacts(h.db);
+  eq((await waitsOn(h)).n, 0, "a mark made before the two were one piece");
+  eq([(await h.ask("DELETE", `/v1/work/${encodeURIComponent("run:src-r/e10-r1")}/ack`)).status, (await waitsOn(h)).n], [200, 1], "and it can be taken back");
+  // the same change id on another source, or one that names no run, joins nothing it does not belong to
+  await h.ship("src-x", "e10-x1", [{ type: "run.started", data: { ...begun, change_id: "e10-r1" } }]);
+  await h.ship("src-x", "e10-x2", [{ type: "run.started", data: { ...begun, change_id: "chg-1" } }]);
+  eq((await h.ask("GET", "/v1/work")).json.work.map((w: any) => w.id).sort(), ["change:chg-1", "change:e10-r1", "run:src-r/e10-r1"], "other sources");
+  h.close();
+});
+await leg("hub fix untrusted: a verified run with an open pull request that a person does not trust is never offered for merging, on the card, the work page or the list", async () => {
+  const h = hub(), url = "https://github.com/acme/shop/pull/9";
+  await h.ship("src-u", "e10-u1", [{ type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } }, { type: "pr.opened", data: { url, draft: false } }, { type: "receipt.sealed", data: { verdict: "VERIFIED", signed: true, receipt_sha256: "c".repeat(64), path: null, not_proven: [] } }, { type: "run.completed", data: { verdict: "VERIFIED", not_proven: [], pr_url: url } }]);
+  h.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1").run();
+  h.db.insert(schema.prState).values({ prUrl: url, state: "open", mergedAt: null, checkedAt: new Date().toISOString() }).run();
+  const ids = (n: any): string[] => n.actions.map((x: any) => x.id), result = async () => (await h.ask("GET", "/v1/runs/src-u/e10-u1/result")).json;
+  const before = await waitsOn(h);
+  eq([ids(before.cards[0]), ids(await result()).includes("open_pr")], [["open_pr", "open", "seen"], true], "before the mark");
+  eq((await h.ask("POST", "/v1/runs/src-u/e10-u1/distrust", { why: "I did not ask for this" })).status, 200, "the mark");
+  const { n, cards: [card] } = await waitsOn(h), page = await result(), row = (await h.ask("GET", "/v1/work")).json.work[0];
+  eq([n, card.kind, card.why, card.lines, ids(card), ids(page).includes("open_pr")], [1, "hold", "A person marked this run as not trusted. Do not merge it.", null, ["open", "seen"], false], "the card");
+  for (const [w, x] of [["card", card], ["result", page], ["row", row]] as const) ok(!/Review and merge|then merge it/.test(JSON.stringify(x)), `the ${w} still says to merge it: ${JSON.stringify(x).slice(0, 300)}`);
+  const { NeedsView } = await view("NeedsYou.tsx");
+  ok(!text(draw(NeedsView, { a: { items: [card], total: 1, next_cursor: null, can: { answer: true }, others: 0 }, error: null, loading: false, onRetry: () => undefined, onDone: () => undefined })).includes("VERIFIED"), "the card still carries the label nobody trusts");
+  h.db.$client.query("update pr_state set state = 'merged', merged_at = ?").run(new Date().toISOString());
+  (await import(join(CP, "server/montrics_facts.ts"))).forgetFacts(h.db);
+  eq((await h.ask("GET", "/v1/montrics/rows?measure=delivered")).json.rows.map((r: any) => r.result), ["delivered, marked as not trusted"], "merged all the same");
+  h.close();
+});
+await leg("hub fix leave to start: on a Hub only this machine reaches, nobody but the owner is offered Start; on a shared Hub with a queue, a person with leave is", async () => {
+  const { canDo } = await import(join(UI, "src/lib/model.ts"));
+  const { NeedsView } = await view("NeedsYou.tsx");
+  const on = { error: null, loading: false, onRetry: () => undefined, onDone: () => undefined };
+  const asked = async (h: ReturnType<typeof hub>, role: string | null): Promise<unknown[]> => {
+    const token = role ? h.person(`p-${role}`, role) : undefined, caps = (await h.ask("GET", "/v1/work?limit=1", undefined, token)).json.caps, start = await h.ask("POST", "/v1/start", { target: "", repo: "x" }, token);
+    const none = text(draw(NeedsView, { ...on, a: { ...(await h.ask("GET", "/v1/needs", undefined, token)).json, items: [], can: { answer: true, start: caps.start } } }));
+    eq([caps.start, canDo("start", caps).ok, caps.start_who === null, none.includes("Start something")], Array(4).fill(start.status !== 403), `${role ?? "owner"}: what is offered is what POST /v1/start (${start.status}) takes`);
+    return [caps.act, caps.start];
+  };
+  for (const queue of [false, true]) {
+    const h = hub({ more: { queue } });
+    eq([await asked(h, null), await asked(h, "viewer"), await asked(h, "member"), await asked(h, "operator")], [[true, true], [false, false], [false, false], [false, false]], `this machine only, queue ${queue}`);
+    h.close();
+  }
+  const shared = hub({ loopback: false, more: { queue: true } });
+  eq([await asked(shared, "viewer"), await asked(shared, "operator")], [[false, false], [false, true]], "a shared Hub");
+  shared.close();
+});
+await leg("hub fix held deploy: the Montrics tile says how many held deploys are counted in Needs you and not in it, to the owner alone", async () => {
+  const { appendShip } = await import(join(LK, "ship/ledger.ts")), { recordDir, repoId } = await import(join(LK, "util/repo_record.ts")), { loadSigningKey } = await import(join(LK, "util/receipt_signer.ts"));
+  const dir = join(T, "held"), git = (...a: string[]) => Bun.spawnSync(["git", "-C", dir, ...a]);
+  mkdirSync(dir, { recursive: true });
+  git("init", "-q"); git("remote", "add", "origin", "https://github.com/acme/held.git");
+  const h = hub({ repoDir: dir }), rec = recordDir(repoId(dir).key);
+  mkdirSync(rec, { recursive: true });
+  loadSigningKey(true);
+  eq((await waitsOn(h)).note.includes("held"), false, "none is held");
+  appendShip(rec, { id: "ship-1", kind: "deploy", at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "c", by: "ana", data: { end: "held", now: { commit: "c", state: "held", healthy: true, url: null } } });
+  (await import(join(CP, "server/montrics_facts.ts"))).forgetFacts(h.db);
+  await h.ship("src-h", "e10-h1", [{ type: "run.started", data: { task_source: "text", origin_repo: "acme/held" } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", not_proven: [] } }]);
+  const w = await waitsOn(h), note = async (q: string, token?: string): Promise<string> => (await h.ask("GET", `/v1/montrics${q}`, undefined, token)).json.six.find((f: any) => f.id === "waiting").note;
+  ok(w.n === 2 && w.note.endsWith("; 1 held deploy is counted in Needs you, not here"), w.note);
+  eq([(await note("?repo=acme/held")).includes("held deploy"), (await note("?repo=acme/other")).includes("held deploy"), (await note("", h.person("vic", "viewer"))).includes("held deploy")], [true, false, false], "by repository, and to nobody who has no such card");
+  h.close();
+});
+await leg("hub fix start: a bare issue number and a pull request link are never a new app, and the line of a start names it and leads to it", async () => {
+  const { readStartText, startLine } = await import(join(UI, "src/lib/issues.ts"));
+  const { noteStarted, startedFrom, clearStarted } = await import(join(UI, "src/lib/started.ts"));
+  const { StartedLine } = await view("Started.tsx");
+  const shop = { value: "shop", label: "acme/shop" };
+  const chosen = readStartText("#46", [shop], shop), none = readStartText("#46", [shop]), pull = readStartText("https://github.com/acme/shop/pull/7", [shop]);
+  eq([chosen.kind, chosen.target, chosen.known], ["issue", "acme/shop#46", true], "#46 with a repository chosen");
+  eq([none.kind, none.repo, none.known], ["issue", null, false], "#46 with none chosen");
+  ok(startLine(none, { chosen: null, app: "" }).startsWith("Which repository is issue 46 in?"), "the question it asks");
+  eq([pull.kind, startLine(pull, { chosen: null, app: "" })], ["pull", "This is a pull request. Paste its issue, or say in words what should change."], "a pull request link");
+  noteStarted(startedFrom({ state: "running", run_id: "e10-s1", source_id: "src-s", folder: "/apps/todo" }, { text: "Build a todo list. With tags.", kind: "app", where: "todo" }));
+  const html = draw(StartedLine, {});
+  ok(html.includes('role="status"') && html.includes("#run/src-s/e10-s1") && text(html).includes('Loki is building "Build a todo list" in todo. Follow it'), text(html));
+  clearStarted();
+  eq(draw(StartedLine, {}), "", "closed");
+});
+await leg("hub fix pages: a new app has a folder and no pull request, a pause names its places first, untrusted work has no next step, and a list that is loading or failed is not called empty", async () => {
+  const { RunPage } = await view("WorkDetail.tsx");
+  const { Repos } = await view("Repos.tsx");
+  const { Settings } = await view("Settings.tsx");
+  const d = { source_id: "s", run_id: "e10-w", title: "Todo", status: "completed", verdict: "VERIFIED", started_at: "2026-12-20T10:00:00Z", ended_at: "2026-12-20T10:05:00Z", last_event_at: "2026-12-20T10:05:00Z", stages: [], stages_completed: [], receipt: null, acceptance: [], not_proven: [], cost_usd: 1, pr_url: null, origin_repo: null, issue_ref: null, task_source: "text" };
+  const lines = { label: "VERIFIED", done: "all of it", left: "nothing", left_raw: null, who: "you", next: "Look at the change, then merge it", command: "git merge loki/e10-w", left_items: [], left_count: 0, can_rerun: false, ended: "finished" };
+  const work = { id: "run:s/e10-w", change_id: "e10-w", bucket: "delivered", waiting: null, ack: null, attempts: 1, runs: [], latest: { source_id: "s", run_id: "e10-w" }, lines, odd: null, app: null, trust: null };
+  const page = (o: Record<string, unknown>, r: Record<string, unknown> = {}): string => draw(RunPage, { r: { ...d, ...r }, d: { ...d, ...r }, err: null, section: "overview", back: null, onGone: () => undefined, events: [], work: { ...work, ...o } });
+  const todo = { app: { name: "todo-app", folder: "/apps/todo-app" } }, app = text(page(todo));
+  ok(!text(page(todo, { ended_at: null, status: "running", verdict: null })).includes("See its proof"), "a proof is offered while the app is still being built");
+  for (const w of ["todo-app", "/apps/todo-app", "See its proof"]) ok(app.includes(w), `missing: ${w}`);
+  for (const w of ["No pull request was opened", "Open the pull request"]) ok(!app.includes(w), `said of an app: ${w}`);
+  const held = text(page({ odd: { kind: "paused", say: "It paused.", places: ["a.example", "b.example"] } }, { ended_at: null, status: "running", verdict: null }));
+  ok(held.includes("It asked for: a.example, b.example."), "the places of a pause");
+  const marked = page({ trust: "not_trusted" });
+  ok(text(marked).includes("Marked as not trusted") && !marked.includes("<dt>Next</dt>"), "untrusted work");
+  const { FourLines } = await view("FourLines.tsx");
+  const four = (left: string, left_raw: string | null): boolean => draw(FourLines, { lines: { ...lines, left, left_raw } }).includes("<details>");
+  eq([four("It was not shown.", "it was not shown"), four("It was not shown.", "no fail-then-pass test"), four("nothing", null)], [false, true, false], "the engine's own line only when it says more");
+  const repos = (o: Record<string, unknown>): string => text(draw(Repos, { repos: [], tick: 0, onHandIn: () => undefined, loading: false, error: null, onRetry: () => undefined, ...o }));
+  ok(repos({ loading: true }).includes("Reading the repositories") && !repos({ loading: true }).includes("No repository yet"), "loading");
+  ok(repos({ error: "The Hub did not answer." }).includes("Try again") && !repos({ error: "x" }).includes("No repository yet"), "failed");
+  ok(repos({}).includes("No repository yet"), "empty");
+  const people = (tenancyState: string): string => text(draw(Settings, { tab: "people", who: null, tenancy: false, start: null, tenancyState }));
+  ok(!people("loading").includes("not turned on") && people("error").includes("Try again") && people("ready").includes("not turned on"), "people and limits");
 });
 
 console.log(out.join("\n"));

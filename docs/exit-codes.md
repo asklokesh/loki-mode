@@ -84,6 +84,22 @@ Helm wires this up for you: `worker.exitCodes.terminalFailure` (default 20)
 feeds the Job's `podFailurePolicy`, so a deterministic failure fails the Job
 immediately instead of burning `backoffLimit`. Requires Kubernetes 1.31+.
 
+## Five endings
+
+A run or a queue item ends in one of five ways. The ending is decided by rule from facts the worker already holds (`loki-ts/src/runner/endings.ts`), not by a model.
+
+| Ending | Plain words | What happens next | Counts against the three tries |
+|---|---|---|---|
+| done | Done. | Completed. | No |
+| failed | It ran and the checks said no. | Failed; the queue does not retry it. | Yes |
+| not now | Not now. Loki will come back to it. | Handed back with a time to try again (the provider away, a usage limit, a code host that does not answer, a lost box). After 24 hours of not now in all it is held. | No |
+| held | Held. A person is needed. | Waits, never leased, until a person runs `loki queue unhold <item>`. Causes: access refused (401, 403, 404), an expired login, lost three times with no new checkpoint, 24 hours of not now. | No |
+| unknown | Loki cannot tell whether something it sent arrived. A person needs to look. | Held with the cause unknown act. | No |
+
+What stays as it was: the `loki start` run outcome ladder (0, 1, 3, 4, 5, 6, 130), `LOKI_DURABLE_STATE=1` and its 20, and 2 for usage errors, a missing provider CLI and a folder that is not a repository.
+
+What is new, for `loki queue work --once` only: 75 when the item was handed back for not now, 77 when it was held. 2 is no longer used for an item that was handed back. `loki start` keeps its ladder: no return of 2 in `loki start` stands for a not-now or held cause (they are all usage or preflight refusals), so 75 and 77 are not used there yet.
+
 ## `loki quick`
 
 | Code | Meaning |
@@ -128,10 +144,10 @@ not rank above UNCHECKED.
 |---|---|---|
 | Engine10 (`loki-ts`, `verify_cmd.ts`) | exit 3, `attestation: UNSIGNED, integrity not attested; refusing (pass --allow-unsigned to accept)` | exit 0, `attestation: UNSIGNED (accepted by --allow-unsigned; integrity not attested)` |
 
-### Receipts on the shell verifier
+### `loki verify` on a change
 
-Legacy `loki verify` (`autonomy/verify.sh`: `--fast`, `--json` and the
-other flags) checks the diff in front of it, not a run's receipt, and its banner
+`loki verify` with a base ref, `--fast`, `--json` or another flag of its own
+(`loki-ts/src/verify`) checks the diff in front of it, not a run's receipt, and its banner
 says `receipt: not checked by this verifier (a run's receipt is checked by: loki
 verify <run id>)`. A Loki 10 run receipt is checked by `loki verify <run-id>`
 (`--pubkey FILE` checks it against the signer's public key).

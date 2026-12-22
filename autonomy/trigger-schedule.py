@@ -34,6 +34,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+def utc_stamp():
+    """The current time in UTC, as the Z-suffixed text the schedule file keeps."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def get_loki_dir():
     """Return .loki/triggers directory, creating it if needed."""
     loki_dir = Path(".loki") / "triggers"
@@ -151,9 +156,8 @@ def should_run(schedule, now):
         try:
             # Check if we already ran this minute
             last_dt = datetime.fromisoformat(last_run.replace("Z", "+00:00"))
-            if last_dt.year == now.year and last_dt.month == now.month and \
-               last_dt.day == now.day and last_dt.hour == now.hour and \
-               last_dt.minute == now.minute:
+            # last_run is UTC: compare it with the current minute in UTC (now is the local clock the cron fields match)
+            if last_dt.astimezone(timezone.utc).strftime("%Y%m%d%H%M") == now.astimezone(timezone.utc).strftime("%Y%m%d%H%M"):
                 return False
         except (ValueError, AttributeError):
             pass
@@ -195,12 +199,16 @@ def run_schedule(schedule, dry_run=False):
 
     logging.info("Schedule '%s' firing: %s", name, " ".join(cmd))
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        logging.info("Schedule '%s' started pid=%d", name, proc.pid)
+        # The child writes to a file: a pipe nobody reads fills up, and one whose reader has gone kills the child at its first output.
+        safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name) or "unnamed"
+        with open(get_loki_dir() / ("schedule-%s.log" % safe), "ab") as out:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+            )
+        logging.info("Schedule '%s' started pid=%d, output in .loki/triggers/schedule-%s.log", name, proc.pid, safe)
         return True
     except (FileNotFoundError, OSError) as e:
         logging.error("Schedule '%s' failed: %s", name, e)
@@ -210,9 +218,8 @@ def run_schedule(schedule, dry_run=False):
 def log_event(name, action_desc, status):
     """Log schedule fire to events.log."""
     log_path = get_loki_dir() / "events.log"
-    timestamp = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
     entry = {
-        "timestamp": timestamp,
+        "timestamp": utc_stamp(),
         "event": "schedule",
         "action": action_desc,
         "summary": name,
@@ -237,7 +244,7 @@ def run_daemon(dry_run=False, once=False):
             status = "fired" if success else "error"
             log_event(schedule.get("name", "?"), schedule.get("action", "?"), status)
             if not dry_run:
-                schedules[i]["last_run"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+                schedules[i]["last_run"] = utc_stamp()
                 changed = True
 
     if changed:

@@ -3,6 +3,7 @@ import { firstLabelLine, firstRunStep, startFirstRunClock } from "../util/first_
 import { cleanupScratchRecord, cleanupStaleScratches, readExitCleanup } from "../runner/worker_proc.ts";
 import { spawnSync } from "node:child_process"; import { currentBranch, restoreBranch } from "../e10ext/stop_restore.ts";
 import { createHash, createPublicKey, sign, type Hash } from "node:crypto";
+import { outer, settleWithin } from "./hooks.ts"; import { traceIdFor, traceIdOfLog } from "../trace/ids.ts"; import { noteCalls } from "../trace/record.ts";
 import { diffAgainstBase } from "../util/safe_git.ts"; import { redactEventData } from "../util/redact.ts"; import { deadlineCapS, localBranchNote, parseDurationS, resolveRunCapS, TIME_FLAGS } from "../util/run_cap.ts"; import { safeGit } from "../util/safe_git.ts";
 import { taskTitle, terminalWidth } from "../util/term_width.ts"; import { ROLE_FLAG_ENV, type SessionModeConflict } from "../util/claude_model.ts";
 import { dashboardLink, diffStat, runHead, writeHandoff } from "../util/run_summary.ts";
@@ -16,7 +17,7 @@ import { loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.t
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
 import { cleanHost, ghHost, loginCommand } from "../util/code_host.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
-import { withholdGithubTokens } from "../runner/github_token.ts"; import { outcomesOn, refreshOutcomes } from "../util/receipt_record.ts"; import { ALIVE_BEAT_MS, claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
+import { withholdGithubTokens } from "../runner/github_token.ts"; import { closeProcView } from "../util/credential_env.ts"; import { outcomesOn, refreshOutcomes } from "../util/receipt_record.ts"; import { ALIVE_BEAT_MS, claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
 import { writeStandardsStartLines } from "../util/knowledge.ts";
 import { EventLog, changeIdFor, changeLinkFromEnv, fold, partialCost, recordChangeEvent, endedCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
 import { disclosureLine } from "../providers/provider_guard.ts";
@@ -24,7 +25,7 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { budgetStart, capNote, groupEnv, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
 import { fetchIssueToFile } from "./fetch_issue.ts";
 import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_intake.ts";
-import { clearRunControl, readStopOrder, stopWords } from "../util/run_control.ts"; import { idempotencyKey } from "../util/outbox.ts";
+import { clearRunControl, readStopOrder, stopWords } from "../util/run_control.ts";
 import { costText, currentAttempt, endOfRun, NO_MODEL_COST, EXIT, exitCodeOf, formatHeartbeatLine, formatStageLine, notOpenedNote, outcomeOf, preModelTiming, prFailureOf, shownOutcome, spendSoFar, usageLimitOfRun, type Outcome } from "./output.ts"; import { displayFactsOf, displayLabel, leftLine, readMergeState, readReceiptJson, RESULT_FILE, ADVICE_FILE, type RunResult } from "./hold_labels.ts"; import { spendNow } from "./cost.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, holdConsoles, LiveConsole } from "../e10ext/console.ts";
 import { SAFE_BUN_FLAGS, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
@@ -75,7 +76,7 @@ export function sessionModeConflicts(env: NodeJS.ProcessEnv, implModel?: string)
 }
 export const TAMPER_NOT_PROVEN = "event log modified outside the engine";
 async function slackEvent(...a: Parameters<typeof import("../util/slack_events.ts").notifyEvent>): Promise<void> { try { await (await import("../util/slack_events.ts")).notifyEvent(...a); } catch { /* best-effort */ } }
-const SUPERVISOR_ONLY = new Set(["watchdog.silent", "run.started", "run.completed", "tamper.detected", "run.resumed", "pr.opened", "log.sealed", "deep.started", "policy.decided", "approval.recorded", "deploy.recorded", "change.linked", "work.step", "outcome"]); // types only the supervisor may write; same types from the worker are dropped
+const SUPERVISOR_ONLY = new Set(["watchdog.silent", "run.started", "run.completed", "tamper.detected", "run.resumed", "pr.opened", "log.sealed", "deep.started", "policy.decided", "approval.recorded", "deploy.recorded", "change.linked", "work.step", "outcome", "model.call", "act.intent", "act.result"]); // types only the supervisor may write; same types from the worker are dropped
 /** WATCHDOG (LOKI_E10_WATCHDOG_SILENT_S, default 120; 0 turns it off): after this many seconds with no worker event, the supervisor records one watchdog.silent
  *  event, and another each further interval of silence, with the last stage and event type and the names (executable basenames, never arguments) of every
  *  process under the supervisor. A silence the worker's own heartbeats cannot report (a step outside any session, or a blocked event loop) then names its step. */
@@ -136,6 +137,7 @@ export interface PrOutcome { url: string | null; draft: boolean; existing: boole
 export type PrStep = (p: {
   env: NodeJS.ProcessEnv; // the supervisor's own credentialed env (read-only by contract)
   pushEnv: PushEnv; // origin pin from memory, never from the log
+  recordAct?: (type: "act.intent" | "act.result", data: Record<string, unknown>) => void; // the publisher's act events, written by the supervisor
   recordScan?: (check: Record<string, unknown>) => void; // PUSH-SCAN: the pr stage hands over the security scan it ran on the pushed commit, recorded as a test.result of stage pr
   runId: string; repoDir: string; verdict: Verdict;
   notProven: string[]; // accumulated so far (backstop/tamper included): the only place the PR body learns why when a killed worker never sealed a receipt
@@ -179,6 +181,7 @@ export class SupervisorLog { // single writer with a running sha256 of the bytes
   append(type: string, stage: StageName | null, data: Record<string, unknown>): EventEnvelope {
     const e = this.log.append(type, stage, redactEventData(type, data) as Record<string, unknown>); // EL-FC08b: redact before the line is written, hashed and sealed, so the CP hashes the same bytes; seal crypto fields are exempt by type
     this.hash.update(JSON.stringify(e) + "\n");
+    for (const f of outer.appended) { try { f(e, dirname(this.path)); } catch { /* never fails a run */ } }
     return e;
   }
   ingest(line: string): EventEnvelope | null { // validates one untrusted worker stdout line; returns the appended event or null when dropped
@@ -234,8 +237,12 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const aliveDir = join(opts.repoDir, ".loki", "runs", opts.runId), lastAlive = opts.resume ? readAliveBeat(aliveDir) : null; // P12-07n: read before the first fresh beat overwrites it
   const originRepo = githubRepoFromUrl(origin), issueRefStarted = opts.started?.["issue_ref"];
   const workerEnv: NodeJS.ProcessEnv = { ...env }; withholdGithubTokens(workerEnv); // withholdGithubTokens mutates its argument: always a copy, never env itself
+  for (const k of outer.outerOnlyEnv) delete workerEnv[k]; // only this process sends a trace: the worker, and so the checks it runs from the changed repository, never hold the collector's address or login
+  delete workerEnv["LOKI_CONTROL_TOKEN"]; // #955: only this process talks to the Hub for the run, and a session could read what the worker was started with
+  await closeProcView(); // this process holds the GitHub token and the Hub's: no session of the run may read them from its /proc entry
   if (opts.resume) for (const f of [RESULT_FILE, "receipt-addendum-1.json", ADVICE_FILE]) rmSync(join(aliveDir, f), { force: true }); // what the earlier end said is over: the run goes on, and its new end says it again
   log.append(opts.resume ? "run.resumed" : "run.started", null, { ...opts.started, ...ranUnder(opts.repoDir, typeof startedProvider === "string" ? startedProvider : "claude", workerEnv, typeof opts.started?.["model"] === "string" ? opts.started["model"] : undefined), ...(opts.resume ? { phase: "stage", ...(lastAlive ? { last_alive_ts: new Date(lastAlive).toISOString() } : {}) } : {}), origin_repo: originRepo,
+    ...{ trace_id: opts.resume ? (traceIdOfLog(readEvents(log.path)) ?? traceIdFor(process.env, opts.runId)) : traceIdFor(process.env, opts.runId) }, // always: every run has a trace id, collector or not; a resume reads the first line's, never works it out again
     ...(opts.resume ? {} : { change_id: changeIdFor({ env, issueRef: typeof issueRefStarted === "string" ? issueRefStarted : null, originRepo, runId: opts.runId }) }), // A1 CHANGE GRAPH: the Change this run belongs to (run.started only; a resume keeps the first)
   });
   if (!opts.resume && env.LOKI_CHANGE_LINK) { // D2: an outside reference the starter named (the trigger server's incident), recorded by the supervisor inside the signed prefix; invalid is one stderr line, never a failed start
@@ -327,7 +334,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   else if (pushable && verdict !== "ALREADY_SATISFIED" && verdict !== "VERIFIED" && verdict !== "NOT_PROVEN" && !failedPr) process.stderr.write(localBranchNote(opts.runId, verdict, opts.repoDir)); // FC-NO-PUSH-UNVERIFIED: SPEC_CONFLICT, and a FAILED run with no receipt
   if (opts.pr && pushable && !refusal && origin && (verdict === "VERIFIED" || verdict === "NOT_PROVEN" || failedPr)) { // FC-NO-PUSH-UNVERIFIED: VERIFIED opens a ready PR, NOT PROVEN and FAILED a labelled DRAFT PR ("[NOT PROVEN]" title, Not proven first; a PR beats no PR, 2026-10-31; a FAILED run with a receipt, 2026-11-16); SPEC_CONFLICT, a FAILED run with no receipt, a secret match and cancelled stay local; ALREADY_SATISFIED opens no PR (E-66)
     const pushEnv: PushEnv = { _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin };
-    const out = await opts.pr({ env, pushEnv, runId: opts.runId, repoDir: opts.repoDir, verdict, notProven, recordScan: (check) => { log.append("test.result", "pr", check); } });
+    const out = await opts.pr({ env, pushEnv, runId: opts.runId, repoDir: opts.repoDir, verdict, notProven, recordScan: (check) => { log.append("test.result", "pr", check); }, recordAct: (t, d) => { log.append(t, "pr", d); } });
     if (out?.refused) { refusal = out.refused; process.stderr.write(`loki: run ${opts.runId}: ${secretPushLine(refusal)}\n`); } // PUSH-SCAN (stages/pr.ts scanBeforePush): verify did not scan this change (below the high tier), the push step did
     if (out?.policy) recordChangeEvent(log, "policy.decided", out.policy as never, "pr"); // only when a policy file was evaluated (a default stream is unchanged); never throws, so a bad shape cannot stop the run
     notProven.push(...(out?.notProven ?? []));
@@ -354,9 +361,10 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   if (opts.status && outcome !== "ALREADY_SATISFIED") { const st = await opts.status(result); log.append("issue.commented", null, { argv: st?.argv ?? [], ok: st?.ok ?? false, ...(st?.skipped ? { skipped: true } : {}), reason: result.label }); } // a run that only found the work there says so on the terminal: it comments on nothing by itself
   if (prUrl) await slackEvent(env, "pr_opened", noticeOf(opts.repoDir, aliveDir, result)); // D51-A4
   { const rg = await rungsP; if (rg) log.append("rungs", null, { ...rg }); }
+  try { noteCalls((t, d) => { log.append(t, null, d); }, lokiRoot, opts.runId); } catch { /* the model calls are a record, never a reason to fail the end */ } // model.call lines for this run's child sessions, before run.completed so none lands after the seal
   log.append("outcome", null, outcomeData(result)); // the result in short, for readers that have only the log; before run.completed, whose seal line must follow it
   log.append("run.completed", null, completed);
-  log.sealLog(); log.state("closed", outcome); recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "failed", failedCheckNames(folded.stages["verify"]?.data.checks, folded.stages["verify"]?.data.pre_red_checks as string[] | undefined), cleanTreeId(opts.repoDir)); // Q17-03/FC-LINT-PRE-RED: real failing checks minus base-red, read by decideRecovery so a flaky check does not mask them
+  log.sealLog(); log.state("closed", outcome); await settleWithin(Promise.allSettled(outer.runEnded.map((f) => f({ runDir: aliveDir, runId: opts.runId }))), 5000); recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "failed", failedCheckNames(folded.stages["verify"]?.data.checks, folded.stages["verify"]?.data.pre_red_checks as string[] | undefined), cleanTreeId(opts.repoDir)); // Q17-03/FC-LINT-PRE-RED: real failing checks minus base-red, read by decideRecovery so a flaky check does not mask them
   try { const pl = await import("../util/pr_lessons.ts"); if (cancelled) pl.takeStopBlocks(opts.repoDir, opts.runId); else pl.learnFromRun(opts.repoDir, opts.runId, allEvents, verdict); } catch { /* memory is best-effort; a cancelled run learns nothing but still drops its stop-block lines */ } // learn from runs: every run's mistakes become categorized lessons the next brief can retrieve; here because only the supervisor holds the complete log, killed workers included
   recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "flaky", folded.stages["verify"]?.data.flaky, cleanTreeId(opts.repoDir));
   if (prUrl === null && (cancelled || !receiptVerdict || (verdict !== "VERIFIED" && verdict !== "NOT_PROVEN" && verdict !== "ALREADY_SATISFIED"))) commitUnsealedWork(intact && !log.tampered, opts.repoDir, workerEnv, opts.runId, folded.stages["intake"]?.type === "stage.completed" ? folded.stages["intake"].data : undefined); // run safety: unsealed work is committed on the run branch so the checkout can return to the start branch (e10ext/commit_filter.ts)
@@ -420,12 +428,17 @@ export function isolationMode(flag: string | null, env: NodeJS.ProcessEnv = proc
   const nested = (env[ISOLATED_ENV] ?? "") !== "" || (env.LOKI_UNIT_ID ?? "") !== "" || (env[RUN_OWNER_ENV] ?? "") !== ""; // the isolated child, a unit run and a run another run started are in a worktree already, and never nest
   if ("error" in p) return nested ? { mode: "none", container: null, named: true } : { error: `${from} must be none, or one or two of worktree or checkout with container or host: ${p.error}` }; // fail closed: never a weaker isolation than asked for
   const kept = parseIsolation(setting), said = p.container || p.host || "error" in kept ? p : kept; // a flag that names only the worktree leaves the boundary to the setting
-  const container = said.container ? true : said.host ? false : null;
+  const container = said.container ? true : said.host ? false : (env.LOKI_BOX_DRIVER ?? "").trim() === "container" ? true : null;
   if (nested) return { mode: "none", container, named: true };
   return { mode: raw === "" ? ISOLATION_DEFAULT : p.worktree ? "worktree" : "none", container, named: raw !== "" };
 }
 /** The tier of a run on `provider`; the default session image is built when it is all that is missing (or is another Loki's). */
 async function readyTier(provider: string): Promise<import("../runner/providers.ts").TierLine> {
+  const t = await builtTier(provider), box = await import("../runner/box/open.ts");
+  const no = t.refuse ? null : box.isolationRefusal(t.tier.startsWith("container") ? "container" : "none", box.requiredIsolation(process.env));
+  return no ? { ...t, refuse: no } : t;
+}
+async function builtTier(provider: string): Promise<import("../runner/providers.ts").TierLine> {
   const pv = await import("../runner/providers.ts"), t = pv.isolationTier(provider, process.env);
   if (!t.build || pv.sandboxImage(process.env) !== pv.SANDBOX_IMAGE_DEFAULT) return t;
   process.stderr.write(`loki: building the session image ${pv.SANDBOX_IMAGE_DEFAULT} with loki sandbox build (once for each version of Loki; a few minutes)\n`);
@@ -599,7 +612,6 @@ export async function goOnHere(named: string | undefined, o: { noPr: boolean; js
   if (rec && "refused" in rec) { process.stdout.write(`loki: ${rec.refused}\n`); noteRefusal("other"); return 2; }
   if (rec?.note) process.stderr.write(`loki: ${rec.note}\n`);
   rec?.start(`loki/${runId}`); clearRunControl(runDir); const seen = readEvents(path).length;
-  rmSync(join(runDir, `outbox-${idempotencyKey("pr", runId, `loki/${runId}`)}.json`), { force: true }); // stages/pr.ts remembers a push by run and branch: what this run adds now has to be pushed too (push-pr finds the open pull request again)
   let view = (): void => {}; const provider = String(started["provider"] ?? "claude"), model = String(started["model"] ?? "");
   const t0 = Date.now(); let outcome: Outcome | null = null;
   try {
@@ -959,8 +971,8 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       ...(buildMode.set || buildMode.mode === "bare" ? { session_mode: buildMode.mode } : {}), // BARE-SESSION D8: key only when LOKI_SESSION is set or the mode is bare (as downgrades), so a default run.started is unchanged
     },
     work: from.work,
-    pr: noPr ? undefined : heldPr(async ({ pushEnv, verdict, notProven, recordScan }) => {
-      const gate = prGate(repoDir, runId), policy = gate.policy ? { policy: gate.policy } : {}; // autonomy ladder: deny = no PR plus a not-proven line; require_approval = draft PR (unless an approval is recorded for this run's decision)
+    pr: noPr ? undefined : heldPr(async ({ pushEnv, verdict, notProven, recordScan, recordAct }) => {
+      const gate = await prGate(repoDir, runId), policy = gate.policy ? { policy: gate.policy } : {}; // autonomy ladder: deny = no PR plus a not-proven line; require_approval = draft PR (unless an approval is recorded for this run's decision)
       if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny], ...policy };
       const { loadRunOutputs } = await import("../util/run_outputs.ts"), { runPr } = await import("./stages/pr.ts"); // supervisor-only: the worker never loads pr.ts
       const events = readEvents(eventsPath);
@@ -969,7 +981,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
         runId, repoDir, runDir, branch: `loki/${runId}`, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, provider, model,
         outputs: () => ({ ...loadRunOutputs(runDir, events), seal: { ...sealed, verdict, receipt_path: sealed.path } }), // L7: the PR body reads recorded intake, plan and verify data, not only seal
         capHit: () => events.some((e) => e.type === "cap.hit"), draft: gate.draft,
-        emit: (t: string, _s: unknown, d: Record<string, unknown>) => { if (t === "test.result") recordScan?.(d); }, // only the scan before the push; pr.opened is appended by runSupervisor from the outcome
+        emit: (t: string, _s: unknown, d: Record<string, unknown>) => { if (t === "test.result") recordScan?.(d); else if (t === "act.intent" || t === "act.result") recordAct?.(t, d); }, // the scan before the push and the publisher's act lines before the push; pr.opened is appended by runSupervisor from the outcome
       } as unknown as PrContext, new AbortController().signal);
       const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null; not_proven?: string[] };
       const refused = (r.data as { push_refused?: PushRefusal }).push_refused; if (refused) return { url: null, draft: false, existing: null, notProven: [String(r.reason)], refused, ...policy };

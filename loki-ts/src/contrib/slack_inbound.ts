@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactSecrets } from "../util/redact.ts";
 import { conflictReasonOf, readEvents } from "../engine10/events.ts";
+import { actCtxOf, replyAct } from "../engine10/acts.ts";
 
 export const MAX_SKEW_S = 300;
 
@@ -63,14 +64,20 @@ function appendDedup(file: string, id: string): void {
   } catch { /* best effort */ }
 }
 /** False for an event id that came before (Slack sends an event again when the first answer was slow); an event with no id always counts. */
-export function firstSeen(state: Pick<InboundState, "seen" | "dedupFile">, eventId: string): boolean {
+export function firstSeen(state: Pick<InboundState, "seen" | "dedupFile">, eventId: string, persist = true): boolean {
   if (!eventId) return true;
   if (state.seen.has(eventId)) return false;
   state.seen.add(eventId);
-  if (state.dedupFile) appendDedup(state.dedupFile, eventId);
+  if (persist && state.dedupFile) appendDedup(state.dedupFile, eventId);
   if (state.seen.size > 1000) state.seen.delete(state.seen.values().next().value as string);
   return true;
 }
+/** The id of an event whose work is queued reaches the dedup file only now; until then it is held in memory alone (firstSeen with persist false). */
+export function confirmSeen(state: Pick<InboundState, "dedupFile">, eventId: string): void {
+  if (eventId && state.dedupFile) appendDedup(state.dedupFile, eventId);
+}
+/** An event whose work was not queued is forgotten, so Slack's resend counts as new. */
+export function forgetSeen(state: Pick<InboundState, "seen">, eventId: string): void { state.seen.delete(eventId); }
 export const newInboundState = (dedupFile?: string): InboundState => {
   const seen = new Set<string>();
   try { if (dedupFile) for (const l of readFileSync(dedupFile, "utf8").split("\n").slice(-1000)) if (l) seen.add(l); } catch { /* first run */ }
@@ -228,13 +235,22 @@ export function spawnRunDeps(repoDir: string, env: NodeJS.ProcessEnv, cliPath: s
 
 export function slackPoster(token: string, fetchFn: typeof fetch = fetch, log: (line: string) => void = (l) => { process.stderr.write(l + "\n"); }): InboundDeps["post"] {
   const fail = (why: string): void => log(`slack: post failed (${why.split(token).join("[redacted]").replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 120)})`);
+  // One send: the message ts, undefined when Slack did not confirm, and a throw when the post failed (so the ledger records what it could not tell).
+  const sendOnce = async (channel: string, threadTs: string | undefined, text: string): Promise<string | undefined> => {
+    const r = await fetchFn("https://slack.com/api/chat.postMessage", { method: "POST", headers: { "content-type": "application/json; charset=utf-8", authorization: `Bearer ${token}` }, body: JSON.stringify({ channel, thread_ts: threadTs, text }) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json().catch(() => undefined) as { ok?: boolean; error?: string; ts?: string } | undefined;
+    if (j && j.ok === false) throw new Error(`slack error: ${j.error ?? "unknown"}`);
+    return typeof j?.ts === "string" ? j.ts : undefined;
+  };
   return async (channel, threadTs, text) => {
     try {
-      const r = await fetchFn("https://slack.com/api/chat.postMessage", { method: "POST", headers: { "content-type": "application/json; charset=utf-8", authorization: `Bearer ${token}` }, body: JSON.stringify({ channel, thread_ts: threadTs, text }) });
-      if (!r.ok) { fail(`HTTP ${r.status}`); return; }
-      const j = await r.json().catch(() => undefined) as { ok?: boolean; error?: string; ts?: string } | undefined;
-      if (j && j.ok === false) fail(`slack error: ${j.error ?? "unknown"}`);
-      else if (typeof j?.ts === "string") return j.ts;
+      const ctx = actCtxOf(process.cwd());
+      if (!ctx) return await sendOnce(channel, threadTs, text);
+      // No cheap read of a chat thread here, so a send that failed and cannot be looked at is recorded as unknown and not sent again by itself.
+      const r = await replyAct(ctx, { step: "chat", target: `${channel}${threadTs ? `/${threadTs}` : ""}`, text, send: () => sendOnce(channel, threadTs, text) });
+      if (r.outcome === "done") return typeof r.value === "string" ? r.value : undefined;
+      fail(r.why);
     } catch (e) { fail(String((e as Error)?.message ?? "network error")); }
     return undefined;
   };

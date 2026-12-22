@@ -430,9 +430,10 @@ else
     [ "$rc" -eq 2 ] && ok "L009 no bun: exits 2" || bad "L009 no bun: exited $rc"
     has "L009 no bun: prints the install command" "$out" "curl -fsSL https://bun.sh/install | bash"
     no_legacy "$REPO" "no bun"
-    # A bare verify needs no model: with no bun it reads the run with the bash verify instead of refusing.
+    # verify is one TypeScript command: with no bun every form of it is refused with the way to get one.
     out="$(cd "$T/l009-prd" && "${l009_env[@]}" PATH="$E2E/bin:$NOBUN" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" verify </dev/null 2>&1)"; rc=$?
-    case "$out" in *"no working bun"*) bad "L009 no bun: bare verify refused (exit $rc)" ;; *) ok "L009 no bun: bare verify falls back to the bash verify (exit $rc)" ;; esac
+    [ "$rc" -eq 2 ] && ok "L009 no bun: bare verify exits 2" || bad "L009 no bun: bare verify exited $rc"
+    has "L009 no bun: bare verify prints the install command" "$out" "curl -fsSL https://bun.sh/install | bash"
     out="$(cd "$T/l009-prd" && "${l009_env[@]}" PATH="$E2E/bin:$NOBUN" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" verify e10-20260101T000000Z-abcd </dev/null 2>&1)"; rc=$?
     [ "$rc" -eq 2 ] && ok "L009 no bun: verify <run-id> exits 2" || bad "L009 no bun: verify <run-id> exited $rc"
     has "L009 no bun: verify <run-id> prints the install command" "$out" "curl -fsSL https://bun.sh/install | bash"

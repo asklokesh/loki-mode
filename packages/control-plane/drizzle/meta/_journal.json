@@ -211,6 +211,34 @@
       "when": 1797900196016,
       "tag": "0029_figures_and_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1797903000000,
+      "tag": "0030_safe_at_scale",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1797906600000,
+      "tag": "0031_runtime",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1797910200000,
+      "tag": "0032_endings",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1797913800000,
+      "tag": "0033_montrics",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,14 @@
+# WRITTEN, NEVER STARTED. No Docker daemon ran this file. It is an override for the runner profile of compose.yaml:
+#   docker compose -f deploy/hub/compose.yaml -f deploy/hub/compose.boxes.yaml --profile runner up -d
+# It gives the runner the Docker socket and the container box driver. The socket is root on the host: use it on a machine
+# you own, never on a shared one. LOKI_BOX_DRIVER=container asks for a container for each session (docs/runtime.md).
+# The work folder is bound at the same path inside and outside, so a sibling box started through the socket sees the
+# same files. LOKI_BOX_WORK is read by compose only, as an absolute folder on the host.
+
+services:
+  runner:
+    environment:
+      LOKI_BOX_DRIVER: container
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${LOKI_BOX_WORK:?set LOKI_BOX_WORK to an absolute folder on the host}:${LOKI_BOX_WORK}

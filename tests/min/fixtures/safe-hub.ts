@@ -1,0 +1,118 @@
+// Fixture for the Hub part of 13.3.0 "Safe at scale": an agent's own credential (lka_) reads and nothing else, a run paused by the watch is a hold that
+// ends when the run resumes, and the safety read sums a run's network.summary events. Prints "ok <leg>" or "bad <leg>: <why>"; exit 1 on any bad.
+// New file: each lane of the train owns one safe-<lane>.ts. In-process on a throwaway HOME and a SQLite file under it: nothing is bound or spawned.
+// Usage: bun tests/min/fixtures/safe-hub.ts   (run from the repository root)
+import { createHash } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const ROOT = process.cwd();
+const T = mkdtempSync(join(realpathSync(tmpdir()), "loki-safe-hub."));
+process.env["HOME"] = T;
+process.env["LOKI_WORKSPACE_FILE"] = join(T, "workspace.json");
+const CP = join(ROOT, "packages/control-plane/src");
+const { createApp } = await import(join(CP, "server/app.ts"));
+const { apiGuard, actorLabel } = await import(join(CP, "server/auth.ts"));
+const { actorStore } = await import(join(CP, "server/actor.ts"));
+const { rebuildRun } = await import(join(CP, "server/runs.ts"));
+const { mintAgentToken } = await import(join(ROOT, "loki-ts/src/util/agent_identity.ts"));
+const { Hono } = await import("hono");
+void actorStore;
+
+let bad = 0;
+const say = (good: boolean, leg: string, why = ""): void => { if (!good) bad++; process.stdout.write(`${good ? "ok" : "bad"} ${leg}${good ? "" : `: ${why}`}\n`); };
+const OWNER = "owner-token-for-safe-hub-fixture", SHA = createHash("sha256").update(OWNER).digest("hex");
+const SRC = "s1", RUN = "r1";
+const { app, db, close } = createApp({ dbPath: join(T, "hub.db"), token: OWNER, owner: "owner", repoDir: T });
+const sqlite = db.$client;
+let seq = 0;
+const put = (type: string, data: Record<string, unknown>, stage: string | null = null): void => {
+  seq++;
+  sqlite.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(SRC, RUN, seq, new Date(Date.UTC(2026, 11, 21, 10, 0, seq)).toISOString(), type, stage, JSON.stringify(data), `x${seq}`, "2026-12-21T10:00:00.000Z");
+};
+const counts = { refused_hosts: 2, refused_requests: 3, denied_commands: 0, credential_reads: 0, far_edits: 0 };
+put("run.started", { trace_id: "a".repeat(32) });
+put("session.started", { agent_id: `${RUN}/it1`, role: "builder", acts_for: "ada" }, "implement");
+put("network.summary", { session_id: "it1", agent_id: `${RUN}/it1`, reached: [{ host: "api.example.com", count: 2, bytes: 100 }], refused: [{ host: "bad.example.net", count: 1 }], commands: 3, denied: 1, log_n: 4, log_sha256: "1".repeat(64), source: "proxy" });
+put("session.ended", { agent_id: `${RUN}/it1`, role: "builder", acts_for: "ada" }, "implement");
+put("session.started", { agent_id: `${RUN}/it2`, role: "checker", acts_for: "ada" }, "verify");
+put("network.summary", { session_id: "it2", agent_id: `${RUN}/it2`, reached: [{ host: "api.example.com", count: 5, bytes: 50 }, { host: "registry.example.org", count: 1, bytes: 9 }], refused: [{ host: "bad.example.net", count: 2 }], commands: 1, denied: 0, log_n: 9, log_sha256: "2".repeat(64), source: "proxy" });
+put("session.ended", { agent_id: `${RUN}/it2`, role: "checker", acts_for: "ada" }, "verify");
+rebuildRun(db, SRC, RUN);
+
+const req = (path: string, init: { method?: string; bearer?: string; body?: unknown } = {}): Promise<Response> =>
+  Promise.resolve(app.request(path, { method: init.method ?? "GET", headers: { authorization: `Bearer ${init.bearer ?? OWNER}`, "content-type": "application/json", host: "localhost" }, ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}) }));
+const claim = (over: Record<string, unknown> = {}) => ({ v: 1, run: RUN, session: "it1", role: "builder", for: "ada", exp: Math.floor(Date.now() / 1000) + 600, ...over });
+const AGENT = mintAgentToken(SHA, claim());
+
+try {
+  // the agent's credential reads its run, and is refused every write
+  const got = await req(`/v1/runs/${SRC}/${RUN}`, { bearer: AGENT });
+  say(got.status === 200, "agent token reads a run", `status ${got.status}`);
+  for (const [name, method, path, body] of [["answer", "POST", `/v1/runs/${SRC}/${RUN}/answer`, { answer: "yes" }], ["decisions", "POST", `/v1/runs/${SRC}/${RUN}/decisions`, { item: "x", decision: "fair" }], ["grants", "POST", "/v1/grants", { goal: "g" }], ["grant check", "POST", "/v1/grants/check", { goal: "g" }], ["distrust", "POST", `/v1/runs/${SRC}/${RUN}/distrust`, { why: "no" }]] as const) {
+    const r = await req(path, { method, bearer: AGENT, body });
+    say(r.status === 403, `agent token is refused on ${name}`, `status ${r.status}`);
+  }
+  const expired = mintAgentToken(SHA, claim({ exp: Math.floor(Date.now() / 1000) - 5 }));
+  say((await req(`/v1/runs/${SRC}/${RUN}`, { bearer: expired })).status === 401, "an expired agent token is refused", "not 401");
+  say((await req(`/v1/runs/${SRC}/${RUN}`, { bearer: mintAgentToken(createHash("sha256").update("other").digest("hex"), claim()) })).status === 401, "an agent token of another owner is refused", "not 401");
+
+  // the audit label of a request made with it starts with agent:
+  const probe = new Hono();
+  let label = "";
+  probe.use("/v1/*", apiGuard({ db, token: OWNER, owner: "owner" }));
+  probe.get("/v1/runs/:source/:run", (c) => { label = actorLabel(); return c.json({}); });
+  await probe.request(`/v1/runs/${SRC}/${RUN}`, { headers: { authorization: `Bearer ${AGENT}`, host: "localhost" } });
+  say(label.startsWith("agent:") && label.includes(`${RUN}/it1`) && !label.startsWith("user:"), "audit label starts with agent:", label);
+
+  // safety sums the two network.summary events
+  const safety = await (await req(`/v1/runs/${SRC}/${RUN}/safety`)).json() as { trace: { id: string }; agents: unknown[]; network: { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number; sessions: number; log_sha256: string; source: string }; trust: { state: string } };
+  const api = safety.network.reached.find((h) => h.host === "api.example.com");
+  say(safety.network.sessions === 2 && api?.count === 7 && api.bytes === 150, "safety sums reached hosts over sessions", JSON.stringify(safety.network));
+  say(safety.network.refused[0]?.host === "bad.example.net" && safety.network.refused[0].count === 3, "safety sums refused hosts", JSON.stringify(safety.network.refused));
+  say(safety.network.commands === 4 && safety.network.denied === 1 && safety.network.log_sha256 === "2".repeat(64) && safety.network.source === "proxy", "safety sums commands and keeps the newest log head", JSON.stringify(safety.network));
+  say(safety.trace.id === "a".repeat(32) && safety.agents.length === 2 && safety.trust.state === "trusted", "safety names the trace, the agents and the trust", JSON.stringify(safety));
+  say((await req(`/v1/runs/${SRC}/${RUN}/safety`, { bearer: AGENT })).status === 200, "an agent reads the safety of its own run", "not 200");
+
+  // a run paused by the watch is a hold, and leaves the list after run.resumed
+  const needsHave = async (): Promise<{ why: string; title: string } | null> => ((await (await req("/v1/needs")).json()) as { items: { id: string; why: string; title: string; kind: string }[] }).items.find((n) => n.id === `watch:${SRC}/${RUN}`) ?? null;
+  say((await needsHave()) === null, "a run not paused is not a hold");
+  put("watch.paused", { session_id: "it1", agent_id: `${RUN}/it1`, why: "It asked two hosts it may not reach", counts, decided_by: "rule", rule: "refused_hosts" });
+  const held = await needsHave();
+  say(held !== null && held.title === "Loki paused this run" && held.why === "It asked two hosts it may not reach.", "a paused run is a hold with the watch's sentence", JSON.stringify(held));
+  const after = await (await req(`/v1/runs/${SRC}/${RUN}/safety`)).json() as { watch: { kind: string }[] };
+  say(after.watch.length === 1 && after.watch[0]!.kind === "paused", "safety lists what the watch saw", JSON.stringify(after.watch));
+  put("stage.started", {}, "verify");
+  say((await needsHave()) === null, "the hold leaves when the run goes on to its next stage");
+  put("watch.paused", { session_id: "it2", agent_id: `${RUN}/it2`, why: "Again", counts, decided_by: "model" });
+  say((await needsHave()) !== null, "a second pause is a hold again");
+  put("run.resumed", {});
+  say((await needsHave()) === null, "the hold leaves after run.resumed");
+  put("watch.paused", { session_id: "it2", agent_id: `${RUN}/it2`, why: "Once more", counts, decided_by: "model" });
+  sqlite.query("update runs set ended_at = ? where source_id = ? and run_id = ?").run("2026-12-21T11:00:00.000Z", SRC, RUN);
+  say((await needsHave()) === null, "a paused run whose process is gone is not offered to go on");
+  // the four lines never say more than the record shows: an unsigned success is not a success, and an edited record is never one to merge
+  put("receipt.sealed", { verdict: "VERIFIED", not_proven: [] });
+  put("run.completed", { verdict: "VERIFIED", not_proven: [] });
+  rebuildRun(db, SRC, RUN);
+  const { resultLines } = await import(join(CP, "server/result_lines.ts"));
+  const read = (tampered: number, attested: number, signed: number): { label: string; can_rerun: boolean } | null => {
+    sqlite.query("update runs set tampered = ?, attested = ?, sig_checked = ? where source_id = ? and run_id = ?").run(tampered, attested, signed, SRC, RUN);
+    return resultLines(db, SRC, RUN);
+  };
+  const said = [read(0, 1, 1), read(0, 1, 0), read(0, 0, 0), read(1, 0, 0)];
+  say(said[0]?.label === "VERIFIED" && said[1]?.label === "VERIFIED (signature not checked)" && said[2]?.label === "UNVERIFIED" && said[3]?.label === "TAMPERED" && said[2]?.can_rerun === false && said[3]?.can_rerun === false, "the four lines carry the label the record supports", JSON.stringify(said));
+  // with organisations on, an agent's credential names none: its own run answers, no other run and no list does
+  const tenant = new Hono();
+  tenant.use("/v1/*", apiGuard({ db, token: OWNER, owner: "owner", tenancy: true }));
+  tenant.all("*", (c) => c.json({}));
+  const as = async (path: string): Promise<number> => (await tenant.request(path, { headers: { authorization: `Bearer ${AGENT}`, host: "localhost" } })).status;
+  say((await as(`/v1/runs/${SRC}/${RUN}`)) === 200 && (await as(`/v1/runs/${SRC}/other`)) === 404 && (await as("/v1/runs")) === 403 && (await as("/v1/grants")) === 403, "with organisations on an agent reads its own run and no list");
+} catch (e) {
+  say(false, "fixture ran to the end", (e as Error).message);
+} finally {
+  close();
+  rmSync(T, { recursive: true, force: true });
+}
+process.exit(bad > 0 ? 1 : 0);

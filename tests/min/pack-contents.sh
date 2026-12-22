@@ -16,6 +16,7 @@
 #   6. add "mcp/" to package.json "files" and create mcp/server.py: the Python MCP server check must fail (#970).
 #   5. touch dashboard/server.py: the classic dashboard removal check must fail.
 #   6. add "@anthropic-ai/claude-agent-sdk": "0.3.336" under optionalDependencies in package.json: the agent binary check must fail (#901).
+#   8. git checkout v13.0.1 -- autonomy/verify.sh: the old verifiers check must fail (#947).
 #   7. blank one "integrity" in loki-ts/data/agent-sdk/package-lock.json: the fetch pin check must fail (#901).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -91,6 +92,16 @@ res("the classic dashboard server is removed: no dashboard/server.py, requiremen
     not classic and not classic_listed and not os.path.exists("dashboard/server.py") and "dashboard/registry.py" in entries,
     " ".join(classic + classic_listed))
 
+# The slimming release: memory/ and learning/ ship in no channel, and dead modules are gone.
+GONE = ["dashboard/failure_extractor.py", "dashboard/prompt_optimizer.py", "tools/audit-docs.py",
+        "providers/managed.py", "agents/managed_registry.py", "tools/hybrid_search.py", "tools/bench_memory_retrieval.py", "autonomy/hooks/store-episode.sh",
+        "magic/core/memory_bridge.py"]
+gone_packed = [e for e in entries if e.startswith(("memory/", "learning/")) or e in GONE]
+gone_listed = [f for f in pkg["files"] if f.startswith(("memory", "learning")) or f in GONE]
+res("memory/, learning/ and the removed modules are not packed or listed (%d files packed)" % len(entries),
+    not gone_packed and not gone_listed and not any(os.path.exists(f) for f in GONE),
+    " ".join(gone_packed + gone_listed))
+
 have = set(entries)
 absent = [r for r in required if r not in have]
 res("required runtime entries are packed", not absent, " ".join(absent))
@@ -115,6 +126,19 @@ res("no test code, bytecode, cache or stale doc tree is packed", not forbidden, 
 
 py_mcp = [e for e in entries if e.startswith("mcp/")]
 res("no Python MCP server is packed: the MCP server is TypeScript, in loki-ts/dist", not py_mcp, " ".join(py_mcp[:8]))
+
+# #946, #947: one verifier. The old shell and Python ones and what only they used are neither packed nor named by anything that ships.
+old_verifiers = ["autonomy/verify.sh"] + ["autonomy/lib/%s.py" % n for n in ("proof-verify", "fast_verify", "no_mock_scan", "tree_digest", "workspace_diff")]
+packed = [e for e in entries if e in old_verifiers]
+named = re.compile(r"autonomy/verify\.sh|(?<![\w-])(?:proof-verify|fast_verify|no_mock_scan)\b")
+callers = []
+for e in entries:
+    if not (e.endswith((".sh", ".py", ".ts", ".js", ".json", ".yml")) or e in ("autonomy/loki", "bin/loki")) or e.startswith("loki-ts/dist/"):
+        continue
+    with open(e, encoding="utf-8", errors="replace") as fh:
+        if named.search(fh.read()):
+            callers.append(e)
+res("the old verifiers are gone: not in the checkout, not packed, and no shipped file names one", not packed and not callers and not any(os.path.exists(f) for f in old_verifiers), " ".join(packed + callers))
 
 internal = [e for e in entries if e.startswith("internal/")
             or re.search(r"(ROADMAP|BACKLOG|STRATEGY|MOAT|COMPETITIVE|SCORECARD)[^/]*\.(md|html|txt|json)$", e.split("/")[-1], re.I)]

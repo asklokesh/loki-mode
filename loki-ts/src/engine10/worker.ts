@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readEvents } from "./events.ts";
 import { eventsRelPath } from "../util/engine_origin.ts";
-import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
+import { closeProcView, GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { costTotalsOf, liveArchivedCosts, sumRunCosts, UNMETERED } from "./cost.ts"; import { childSpendDelta, sealedRunCost } from "../util/child_ledger.ts";
 import { capMeter, type BudgetCrossing } from "../e10ext/budget_cap.ts";
 import { resizeCap } from "../util/run_cap.ts"; import { loadProjectApi } from "../project_model/resolve.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
@@ -14,6 +14,8 @@ import { cancelSessions, createSessionRunner, resolveModel, type EmitFn } from "
 import { RealTestMapProvider } from "./testmap.ts";
 import { budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, type EventType, type RunContext, type StageName } from "./types.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { closeOtherRuns } from "../util/withheld.ts";
+import { watchParent } from "../util/run_control.ts";
 import { cancelProve } from "./stages/prove.ts"; import { cancelReviews } from "./stages/xreview.ts";
 export type WorkerEmit = (type: EventType, stage: StageName | null, data: Record<string, unknown>) => void;
 /** The stage driver; `main` below passes machine.ts. */
@@ -33,6 +35,7 @@ export async function runWorker(
   opts: { env?: NodeJS.ProcessEnv; write?: (line: string) => void } = {},
 ): Promise<void> {
   assertWorkerEnv(opts.env ?? process.env);
+  await closeProcView(); // the sign-in of a provider this run does not use is no session's to read
   const write = opts.write ?? ((line: string) => { process.stdout.write(line); });
   await drive((type, stage, data) => write(JSON.stringify({ type, stage, data }) + "\n"));
 }
@@ -61,6 +64,8 @@ export async function main(args: string[]): Promise<number> {
   // Supervisor cancel (SIGINT/SIGTERM): stop every live session so each records its partial usage, then exit.
   (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true; // cli.ts's blanket exit(130/143) stands down: the handler below owns the stop
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => { cancelProve(); cancelReviews(); void cancelSessions().finally(() => process.exit(sig === "SIGINT" ? 130 : 143)); }); // Q1 PROVE: a live prove pass gets its teardown, its group killed and its recorded ids stopped first
+  // A supervisor that is gone leaves no one to read this worker's events: end the session's group the way a stop does, and exit without another event
+  watchParent(() => { cancelProve(); cancelReviews(); void cancelSessions().finally(() => process.exit(143)); });
   await runWorker(async (rawEmit) => {
     const { emit, over, remaining, cost } = workerEmits(rawEmit, runId, repoDir, lokiRoot, process.env, (b) => { void import("../util/slack_events.ts").then((m) => m.notifyEvent(process.env, "budget", { cost: `$${b.usd_so_far.toFixed(2)} of $${b.cap_usd.toFixed(2)} (${b.threshold_pct}% of cap)`, cap: `$${b.cap_usd.toFixed(2)}`, summary: `Budget: ${b.threshold_pct}% of the $${b.cap_usd.toFixed(2)} cap reached ($${b.usd_so_far.toFixed(2)} spent)` })).catch(() => {}); });
     const base = createSessionRunner({ provider, model, emit: emit as EmitFn, lokiRoot, remaining });
@@ -99,6 +104,8 @@ export async function main(args: string[]): Promise<number> {
       if (process.env.LOKI_E10_SEAL_ONLY === "1") { flow = (["commit", "seal"] as const).filter((st) => (flow as readonly unknown[]).some((f) => f === st || (Array.isArray(f) && f.includes(st)))) as unknown as typeof flow; if (!rs.implement) rs.implement = { exit: "killed", limit_s: Number(process.env.LOKI_E10_CAP_S) || 0, summary_tail: "" }; }
     }
     process.env["LOKI_E10_BASE_SHA"] = ctx.baseSha; // READ PATH (ADR-0007 section 5): every session reads CLAUDE.md and the rules files at this base (runner/providers.ts projectGuidanceRead), never the run branch
+    const rr = await import("../util/repo_record.ts"), record = ((): string | null => { try { return rr.recordDir(rr.repoId(repoDir)); } catch { return null; } })();
+    closeOtherRuns(repoDir, runId, record);
     const { stopped, usageLimit } = await runMachine(ctx, { flow, ...(restored ? { restored } : {}), ...(resize ? { resize } : {}) });
     if (stopped) emit("escalated", null, { stop: stopped, ...(usageLimit ? { usage_limit: { ...usageLimit } } : {}) }); // A-110: the supervisor maps the stop reason to an outcome; USAGE-LIMIT: the limit rides on the stop
   });

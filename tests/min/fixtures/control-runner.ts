@@ -14,6 +14,8 @@
 //   RW9. util/runner_work.ts hasAnswer: return false: answered (the same answer joins the task twice).
 //   RW10. (written at review, not run yet; expected) features/runner_entry.ts heard: drop the command-word branch before start: chat ("approve all" is queued as a goal).
 //   RW7. util/runner_work.ts runEnvOf: return env: restart (a deploy credential reaches a session and a check).
+//   RW11. bin/loki: exec without unsetting the names, commands/queue.ts makeDefaultRunner: pass env as it is, or engine10/supervisor.ts: keep
+//      LOKI_CONTROL_TOKEN in workerEnv: restart (a process of the runner shows the Hub's token or the run's).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -40,12 +42,23 @@ const git = (dir: string, ...a: string[]): string => {
   if (r.status !== 0) throw new Error(`git ${a[0]}: ${r.stderr}`);
   return r.stdout.trim();
 };
-/** A process and everything it started, by parent: what a machine that loses power stops at once. */
-function killTree(pid: number): void {
+/** The processes among a runner's own and those it started that show `needle` in the environment they were started with, as a session could read it. */
+function showing(pid: number, needle: string): string[] {
+  return tree(pid).filter((p) => {
+    const env = existsSync(`/proc/${p}`) ? (() => { try { return readFileSync(`/proc/${p}/environ`, "latin1"); } catch { return ""; } })() : spawnSync("ps", ["-Eww", "-o", "command=", "-p", String(p)], { encoding: "utf8" }).stdout;
+    return env.includes(needle);
+  }).map((p) => spawnSync("ps", ["-o", "command=", "-p", String(p)], { encoding: "utf8" }).stdout.trim().slice(0, 120));
+}
+/** A process and everything it started, by parent. */
+function tree(pid: number): number[] {
   const rows = spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }).stdout.split("\n").map((l) => l.trim().split(/\s+/).map(Number));
   const all = [pid];
   for (let i = 0; i < all.length; i++) for (const [p, up] of rows) if (up === all[i] && p) all.push(p);
-  for (const p of all) try { process.kill(p, "SIGKILL"); } catch { /* gone */ }
+  return all;
+}
+/** What a machine that loses power stops at once. */
+function killTree(pid: number): void {
+  for (const p of tree(pid)) try { process.kill(p, "SIGKILL"); } catch { /* gone */ }
 }
 
 // One bare origin that https://github.com/acme/calc resolves to, through this throwaway HOME's own git config.
@@ -104,7 +117,7 @@ async function world(name: string, extra: Record<string, string> = {}, hubEnv: R
   const dir = join(T, name), work = join(dir, "work"), mark = join(dir, "mark"), log = join(dir, "runner.log");
   mkdirSync(work, { recursive: true });
   const h = await hub(join(dir, "hub"), hubEnv);
-  const env = { LOKI_CONTROL_URL: h.url, LOKI_CONTROL_TOKEN: TOKEN, LOKI_E10_INVOKER: "cli", LOKI_CLAUDE_CLI: join(BIN, "claude"), PATH: `${BIN}:${FIX}/bin:${process.env.PATH}`, LOKI_E10_NO_FETCH: "1", LOKI_NONINTERACTIVE: "1", LOKI_QUEUE_POLL_SEC: "0.3", LOKI_CONTROL: "1", RW_MARK: mark, RW_ENV_LOG: join(dir, "env.log"), LOKI_RUNNER_NAME: `runner-${name}`, VERCEL_TOKEN: "deploy-canary", KUBECONFIG: "/deploy/canary", ...extra };
+  const env = { LOKI_CONTROL_URL: h.url, LOKI_CONTROL_TOKEN: TOKEN, RW_GH_PAT: "pat-of-the-leg", LOKI_E10_INVOKER: "cli", LOKI_CLAUDE_CLI: join(BIN, "claude"), PATH: `${BIN}:${FIX}/bin:${process.env.PATH}`, LOKI_E10_NO_FETCH: "1", LOKI_NONINTERACTIVE: "1", LOKI_QUEUE_POLL_SEC: "0.3", LOKI_CONTROL: "1", RW_MARK: mark, RW_ENV_LOG: join(dir, "env.log"), LOKI_RUNNER_NAME: `runner-${name}`, VERCEL_TOKEN: "deploy-canary", KUBECONFIG: "/deploy/canary", ...extra };
   return { h, dir, env, log, mark, start: () => loki(["runner", "start", "--no-pr"], work, env, log) };
 }
 const brief = (goal: string): Record<string, unknown> => ({ target: goal, repo: "acme/calc" });
@@ -168,6 +181,7 @@ const legs: Record<string, () => Promise<void>> = {
     const q = await w.h.api("POST", "/v1/start", brief(GOAL));
     eq([q.status, q.body.state], [200, "queued"], "the goal is queued");
     await working(w);
+    eq([showing(first.pid!, TOKEN), showing(first.pid!, "LOKI_CONTROL_TOKEN="), showing(first.pid!, "RW_GH_PAT=")], [[], [], []], "processes that show the Hub's token, the run's or another login to a session");
     killTree(first.pid!);
     const before = (await runs(w.h))[0]; await wait(500);
     writeFileSync(`${w.mark}.go`, "");

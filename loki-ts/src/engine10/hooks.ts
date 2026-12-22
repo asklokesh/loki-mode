@@ -1,4 +1,5 @@
 // Typed hook slots filled at startup by the extension layer (registerContrib). Core never imports it; an empty slot means the feature is absent and core falls back to its pre-feature behavior.
+import type { OuterHooks } from "../util/safe_types.ts";
 import type { CostRecords, ReceiptTime, RunContext, StageName } from "./types.ts";
 type Rec = Record<string, unknown>;
 
@@ -13,6 +14,8 @@ export interface Hooks {
   standards?(p: { repoDir: string; runDir: string; baseSha: string; budgetS: number; changed: () => string[]; emit: (type: string, data: Rec) => void }): Promise<void> | null; // D1 standards packs: after the build, right before seal; null (synchronously, nothing awaited) when no pack is configured; reported only (events), never an output, the verdict or the label
 }
 export const hooks: Hooks = {};
+/** Outer-process listeners the extension layer fills (registerContrib): a session's seat, what it is told, and what the outside saw of it. */
+export const outer: OuterHooks = { sessionEnv: [], outerOnlyEnv: [], sessionEnded: [], appended: [], runEnded: [] };
 /** D1: wait for a hook's promise at most `ms`; never rejects. "error" when it rejected, "timeout" when it did not settle in time (the caller goes on;
  *  a command check still running is killed by its own timeout, which is never longer than the time it was given). */
 export function settleWithin(p: Promise<unknown>, ms: number): Promise<"done" | "error" | "timeout"> {

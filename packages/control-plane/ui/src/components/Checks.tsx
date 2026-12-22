@@ -166,14 +166,14 @@ function nextLine(r: CheckRow, t: CheckText, checked: boolean): ReactNode {
     : <>If this repository does not run the check yet, <a href={href.repo(r.repo)}>set it up on its page</a>. If it does, push a commit, or close and reopen the pull request.</>;
 }
 
-function Detail({ r, checked, now }: { r: CheckRow; checked: boolean; now: number }) {
+function Detail({ r, checked, now, at }: { r: CheckRow; checked: boolean; now: number; at: string }) {
   const { pr, state } = r, t = splitCheck(pr.check?.summary ?? ""), line = nextLine(r, t, checked), github = web(pr.url), aside = state === "FAILED" || state === "BLOCKED";
   // A Tested result whose package suite could not be judged says so in view, not only under Details: other tests were not checked.
   const unchecked = state === "TESTED" ? reasonsOf(t).filter((r) => /^other tests were not checked/.test(r)) : [];
   const why = state === "FAILED" || state === "NOT_PROVEN" || state === "NO_PROOF" ? reasonsOf(t) : []; // Blocked says its reason under What to do next
   return (
     <div className="in">
-      <a className="back" href={listHref()}><Icon id="back" />Pull request checks</a>
+      <a className="back" href={listHref(at)}><Icon id="back" />Pull request checks</a>
       <div className="dh">
         <p className="meta" style={FG2}>{r.repo} #{pr.number}{pr.author ? <span>by {pr.author}</span> : null}{pr.head_sha ? <span>commit <span className="mono">{pr.head_sha.slice(0, 7)}</span></span> : null}</p>
         <h2 tabIndex={-1}>{pr.title}</h2>
@@ -223,7 +223,7 @@ const signIn = (e: string): string => (/not (signed|logged) in|sign-in has expir
 const SIGN_IN = "Sign in with gh auth login on the machine that serves this page.";
 export const NOT_HERE = "This page reads GitHub with the login of the machine that serves the Hub, so it works only when you open the Hub on that machine.";
 const FG2 = { color: "var(--fg2)" };
-const listHref = (): string => { const q = { ...(typeof location === "undefined" ? {} : Object.fromEntries(new URLSearchParams(location.hash.split("?")[1] ?? ""))) } as Record<string, string>; delete q["pr"]; return withQuery(href.hub("checks"), q); };
+const listHref = (at: string = href.hub("checks")): string => { const q = { ...(typeof location === "undefined" ? {} : Object.fromEntries(new URLSearchParams(location.hash.split("?")[1] ?? ""))) } as Record<string, string>; delete q["pr"]; return withQuery(at, q); };
 const showOf = (v: string | undefined): Show => (SHOWS.some(([k]) => k === v) ? (v as Show) : "needs");
 /** The repository of the pull request the address names, when it is one. */
 const repoOf = (pr: string | undefined): string | null => { const r = /^(.+)#\d+$/.exec(pr ?? "")?.[1]; return r && OWNER_NAME.test(r) ? r : null; };
@@ -240,6 +240,7 @@ export interface ChecksViewProps {
   /** The list of repositories is still loading, though some are known already. */ listing?: boolean; /** The detail is not on screen until a row is opened (a narrow window). */ narrow?: boolean;
   /** The ones a person added on this page. */ added?: readonly string[]; reads: Reads; query?: Readonly<Record<string, string>>; now?: number;
   onFilter?: (q: Record<string, string | null>) => void; onRefresh?: () => void; onAdd?: (repo: string) => void; onRemove?: (repo: string) => void;
+  /** The address of the page this list is drawn on: a repository page draws it under its own Checks tab. */ at?: string;
 }
 
 /** `said`: it stands in a region that is read aloud anyway. */
@@ -264,7 +265,7 @@ function AddRepo({ added, onAdd, onRemove }: { added: readonly string[]; onAdd?:
   );
 }
 
-export function ChecksView({ known, knownError = null, listing = false, narrow = false, added = [], reads, query = {}, now = Date.now(), onFilter, onRefresh, onAdd, onRemove }: ChecksViewProps) {
+export function ChecksView({ known, knownError = null, listing = false, narrow = false, added = [], reads, query = {}, now = Date.now(), onFilter, onRefresh, onAdd, onRemove, at = href.hub("checks") }: ChecksViewProps) {
   const picked = query["repo"], show = showOf(query["show"]), asked = askFor(known ?? [], picked, query["pr"]), got = asked.map((r) => reads[r]);
   const all = checkRows(reads, asked).filter((r) => !picked || r.repo === picked || r.key === query["pr"]), rows = all.filter((r) => show === "all" || STATES[r.state].show === show);
   const busy = got.some((g) => !g || g.loading), settled = (picked !== undefined || (known !== null && !listing)) && got.every((g) => g && (g.answer || g.error));
@@ -295,7 +296,7 @@ export function ChecksView({ known, knownError = null, listing = false, narrow =
         <div className="empty" style={FG2}>{show === "needs" ? (settled ? (some ? clear : "") : "Nothing needs a look so far.") : `No pull request here has this result.${missed}`}
           <div className="btns" style={{ justifyContent: "center" }}><button className="btn" onClick={() => onFilter?.({ show: "all" })}>{all.length === 1 ? "Show the open pull request" : `Show all ${all.length} open pull requests`}</button></div></div>
       ) : rows.map((r) => (
-        <a key={r.key} className="row" href={withQuery(href.hub("checks"), { ...query, pr: r.key })} aria-current={inView?.key === r.key ? "true" : undefined} data-pr={r.key}>
+        <a key={r.key} className="row" href={withQuery(at, { ...query, pr: r.key })} aria-current={inView?.key === r.key ? "true" : undefined} data-pr={r.key}>
           <span className="ic"><span className={`st ${toneOf(r.state)}`}><Icon id={STATES[r.state].icon} /></span></span>
           <span className="t">{r.pr.title}</span>
           <span className="r" style={{ gridRow: "auto" }}><Chip state={r.state} /></span>
@@ -353,8 +354,8 @@ export function ChecksView({ known, knownError = null, listing = false, narrow =
         )}
       </section>
       <section className="detail" aria-live="polite" aria-label="The pull request">
-        {inView ? <Detail key={inView.key} r={inView} checked={all.some((x) => x.repo === inView.repo && x.pr.check)} now={now} />
-          : query["pr"] ? <div className="in"><a className="back" href={listHref()}><Icon id="back" />Pull request checks</a>{noRow(query["pr"])}</div>
+        {inView ? <Detail key={inView.key} r={inView} checked={all.some((x) => x.repo === inView.repo && x.pr.check)} now={now} at={at} />
+          : query["pr"] ? <div className="in"><a className="back" href={listHref(at)}><Icon id="back" />Pull request checks</a>{noRow(query["pr"])}</div>
           : all.length && settled ? <div className="empty" style={{ ...FG2, paddingTop: 120 }}>Pick a pull request to see what ran and what to do next.</div> : null}
       </section>
     </div>
@@ -379,17 +380,20 @@ function read(repo: string, force: boolean): void {
 const ADDED = "loki-control-checks-repos";
 const savedRepos = (): string[] => { try { const v = JSON.parse(localStorage.getItem(ADDED) ?? "[]") as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && OWNER_NAME.test(x)) : []; } catch { return []; } };
 
-export function Checks({ tick }: { tick: number }) {
-  const query = useRoute().query ?? {}, all = useSyncExternalStore(onReads, () => reads);
+/** repo: one repository (its page draws this under its Checks tab); without it, every repository this Hub knows. */
+export function Checks({ tick, repo }: { tick: number; repo?: string }) {
+  const at = repo ? `${href.repo(repo)}/checks` : href.hub("checks"), route = useRoute();
+  const query = repo ? { ...(route.query ?? {}), repo } : route.query ?? {}, all = useSyncExternalStore(onReads, () => reads);
   const [worked, setWorked] = useState<string[] | null>(null), [knownError, setKnownError] = useState<string | null>(null);
   const [added, setAdded] = useState<string[]>(savedRepos), [now, setNow] = useState(Date.now), [again, setAgain] = useState(0);
   // The repositories added here, the last one first, then the ones Loki has worked in, the most runs first: only the first ten are read.
   useEffect(() => {
+    if (repo) { setWorked([repo]); return; }
     let alive = true;
     getWork({ limit: 1 }).then((w) => { if (alive) { setWorked((w.facets?.repos.values ?? []).map((r) => r.value).filter((r) => OWNER_NAME.test(r))); setKnownError(null); } })
       .catch((e: unknown) => { if (alive) setKnownError((e as Error).message || "Could not load the repositories."); });
     return () => { alive = false; };
-  }, [tick, again]);
+  }, [tick, again, repo]);
   const known = useMemo(() => (worked ? [...new Set([...added, ...worked])] : added.length ? added : null), [worked, added]);
   const picked = query["repo"], askKey = askFor(known ?? [], picked, query["pr"]).join(" ");
   useEffect(() => { for (const r of askKey.split(" ").filter(Boolean)) read(r, false); }, [askKey, tick]);
@@ -402,7 +406,7 @@ export function Checks({ tick }: { tick: number }) {
   // because the open row may be under a closed filter.
   useEffect(() => {
     const on = (e: KeyboardEvent): void => {
-      if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open], .app.nav-open")) return; // a dialog or the menu drawer is in front
+      if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open]")) return; // a dialog or the menu drawer is in front
       const step = { j: 1, k: -1 }[e.key];
       if (step) {
         const links = [...document.querySelectorAll<HTMLAnchorElement>(".list a.row")], i = links.findIndex((a) => a.getAttribute("aria-current") === "true");
@@ -410,11 +414,11 @@ export function Checks({ tick }: { tick: number }) {
         if (!links.length) return;
         const next = links[i < 0 ? 0 : Math.min(links.length - 1, Math.max(0, i + step))]!;
         e.preventDefault(); location.hash = next.getAttribute("href")!; next.scrollIntoView({ block: "nearest" });
-      } else if (e.key === "Escape" && new URLSearchParams(location.hash.split("?")[1] ?? "").has("pr")) { e.preventDefault(); e.stopPropagation(); location.hash = listHref(); }
+      } else if (e.key === "Escape" && new URLSearchParams(location.hash.split("?")[1] ?? "").has("pr")) { e.preventDefault(); e.stopPropagation(); location.hash = listHref(at); }
     };
     addEventListener("keydown", on, true);
     return () => removeEventListener("keydown", on, true);
-  }, []);
+  }, [at]);
   // A narrow window hides the detail until a row is opened (styles.css), so no row may be marked as the one on screen.
   const pr = query["pr"], [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
@@ -431,6 +435,6 @@ export function Checks({ tick }: { tick: number }) {
     else if (!pr && before && (!document.activeElement || document.activeElement === document.body || document.activeElement.closest(".detail"))) [...document.querySelectorAll<HTMLAnchorElement>(".list a.row")].find((a) => a.dataset["pr"] === before)?.focus();
   }, [pr]);
 
-  return <ChecksView known={known} knownError={knownError} listing={worked === null && knownError === null} narrow={narrow} added={added} reads={all} query={query} now={now} onRefresh={refresh}
+  return <ChecksView at={at} known={known} knownError={knownError} listing={worked === null && knownError === null} narrow={narrow} added={added} reads={all} query={query} now={now} onRefresh={refresh}
     onFilter={(q) => setQuery({ ...query, ...q, pr: null })} onAdd={(r) => save((o) => [r, ...o.filter((x) => x !== r)])} onRemove={(r) => save((o) => o.filter((x) => x !== r))} />;
 }

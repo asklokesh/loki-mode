@@ -73,9 +73,13 @@ export const runs = sqliteTable("runs", {
   trigger: text("trigger"), // hub | queue | github:<event> | ci | cli
   loginKind: text("login_kind"), // subscription | oauth_token | api_key | bedrock | vertex | foundry
   orgId: text("org_id"), // #991: the tenant the run belongs to (tenancy.ts tenantOf): the organisation holding its repository, else the owner's
+  traceId: text("trace_id"), // from run.started: the 32 hex the run's spans share
+  goalId: text("goal_id"), // from run.started: the long goal the run is a part of
+  labelVersion: integer("label_version"), // from run.started: which wording of the labels the run was named under
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId] }),
   index("runs_started").on(t.startedAt),
+  index("runs_ended").on(t.endedAt),
   index("runs_verdict").on(t.verdict),
   index("runs_group").on(t.groupId),
   index("runs_change").on(t.changeId),
@@ -463,6 +467,14 @@ export const queueItems = sqliteTable("queue_items", {
   lastError: text("last_error"),
   result: text("result"),
   orgId: text("org_id"), // #991: the tenant of its repository
+  leaseEpoch: integer("lease_epoch").notNull().default(0), // raised by every lease; a write carrying an older one is refused
+  heldReason: text("held_reason"), // set: the item waits for a person and is never leased (state stays queued)
+  heldCause: text("held_cause"),
+  heldAt: text("held_at"),
+  notNowSince: text("not_now_since"), // the first not-now hand-back of this stretch; 24 hours of them hold the item
+  losses: integer("losses").notNull().default(0), // expired leases since the last new checkpoint; three hold the item
+  lastCheckpoint: text("last_checkpoint"),
+  traceId: text("trace_id"), // set at enqueue, sent with the claimed item, so the run it becomes joins one trace
 }, (t) => [
   index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt),
   index("queue_items_lease").on(t.state, t.leaseExpiresAt),
@@ -639,3 +651,97 @@ export const knowledgePushes = sqliteTable("knowledge_pushes", {
   indexedAt: text("indexed_at"),
   note: text("note"),
 }, (t) => [primaryKey({ columns: [t.tenant, t.sourceId] }), index("knowledge_pushes_state").on(t.state, t.receivedAt)]);
+
+// ---- Safe at scale (13.3.0). A grant is leave a person gives one goal to take named actions on named repositories until a date or a count
+// (routes/grants.ts); actions, repos and targets hold JSON arrays as text. run_trust is a person's mark that a run is not to be trusted (routes/trust.ts).
+export const grants = sqliteTable("grants", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id"),
+  goal: text("goal").notNull(),
+  actions: text("actions").notNull(),
+  repos: text("repos").notNull(),
+  targets: text("targets").notNull(),
+  until: text("until").notNull(),
+  limitCount: integer("limit_count").notNull(),
+  limitUsd: real("limit_usd"),
+  usedCount: integer("used_count").notNull().default(0),
+  usedUsd: real("used_usd").notNull().default(0),
+  givenBy: text("given_by").notNull(),
+  givenAt: text("given_at").notNull(),
+  takenBackAt: text("taken_back_at"),
+  takenBackBy: text("taken_back_by"),
+}, (t) => [index("grants_goal").on(t.goal)]);
+export const runTrust = sqliteTable("run_trust", {
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  orgId: text("org_id"),
+  state: text("state").notNull(),
+  why: text("why"),
+  markedBy: text("marked_by").notNull(),
+  markedAt: text("marked_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.sourceId, t.runId] })]);
+
+// ---- Runtime store (13.4.0). The record of one run behind one contract (loki-ts/src/store): events by (run, seq), the late bodies a stale epoch sent,
+// one lease per run (the token kept as sha256), timers and an inbox. stops is the fleet stop (routes/stop.ts): kind is run, goal, org or all.
+export const storeEvents = sqliteTable("store_events", {
+  run: text("run").notNull(),
+  seq: integer("seq").notNull(),
+  epoch: integer("epoch").notNull(),
+  body: text("body").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.run, t.seq] })]);
+export const storeLate = sqliteTable("store_late", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  run: text("run").notNull(),
+  seq: integer("seq").notNull(),
+  epoch: integer("epoch").notNull(),
+  body: text("body").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+export const storeLeases = sqliteTable("store_leases", {
+  run: text("run").primaryKey(),
+  orgId: text("org_id"),
+  holder: text("holder"),
+  tokenSha256: text("token_sha256"),
+  epoch: integer("epoch").notNull().default(0),
+  expiresAt: text("expires_at"),
+});
+export const storeTimers = sqliteTable("store_timers", {
+  run: text("run").notNull(),
+  name: text("name").notNull(),
+  dueAt: text("due_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.run, t.name] })]);
+export const storeInbox = sqliteTable("store_inbox", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  run: text("run").notNull(),
+  sender: text("sender").notNull(),
+  body: text("body").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("store_inbox_run").on(t.run, t.id)]);
+export const stops = sqliteTable("stops", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull(),
+  target: text("target").notNull(),
+  orgId: text("org_id"),
+  reason: text("reason"),
+  stoppedBy: text("stopped_by").notNull(),
+  stoppedAt: text("stopped_at").notNull(),
+  reached: text("reached"),
+  liftedAt: text("lifted_at"),
+  liftedBy: text("lifted_by"),
+}, (t) => [index("stops_open").on(t.kind, t.target, t.liftedAt)]);
+
+// The newest comparison of the Hub's numbers with each other (GET /v1/montrics/check): how many differences and the report as the check wrote it.
+export const montricsChecks = sqliteTable("montrics_checks", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  checkedAt: text("checked_at").notNull(),
+  differences: integer("differences").notNull(),
+  body: text("body").notNull(),
+});
+// Whether an organisation's page may be split by person. No row: names are off.
+export const montricsSettings = sqliteTable("montrics_settings", {
+  orgId: text("org_id").primaryKey(),
+  peopleNames: integer("people_names").notNull().default(0),
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+});

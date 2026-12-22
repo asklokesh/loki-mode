@@ -17,6 +17,7 @@ export interface NormalizedIssue {
   comments?: IssueComment[]; // L039: trusted comments only, oldest first, capped; also rendered into body
   comments_omitted?: number; // trusted comments dropped by the cap (oldest first)
   comments_excluded?: number; // comments left out by the trust rule: counted, never quoted
+  author_association?: string; // GitHub's word on who wrote the issue (OWNER, MEMBER, NONE, ...); absent when it could not be read, which util/provenance.ts counts as outside the team
 }
 /** One comment intake kept. `association` is GitHub's authorAssociation, or the steer-actor list that trusted a Jira/Linear author. */
 export interface IssueComment { author: string; association: string; created_at: string; body: string }
@@ -77,7 +78,7 @@ export function fetchIssue(ref: string, execer: Execer = defaultExec): Normalize
   const raw = execer("bash", ["-c", `source "${ISSUE_PROVIDERS_SH}" && fetch_issue "$1"`, "--", ref]);
   const base = JSON.parse(raw) as Omit<NormalizedIssue, "state">;
   let state: string | null = null;
-  let trusted: IssueComment[] = [], excluded = 0;
+  let trusted: IssueComment[] = [], excluded = 0, association: string | null = null;
   if (base.provider === "github" && base.repo && base.number) {
     try {
       const extra = JSON.parse(
@@ -90,8 +91,11 @@ export function fetchIssue(ref: string, execer: Execer = defaultExec): Normalize
     } catch {
       // gh unavailable or the lookup failed: leave state null, not a claim of "open".
     }
+    try { // `gh issue view --json` does not offer it
+      association = /^[A-Z_]{2,30}$/.exec(execer("gh", ["api", `repos/${base.repo}/issues/${base.number}`, "--jq", ".author_association"]).trim())?.[0] ?? null;
+    } catch { /* not read */ }
   }
-  return withIssueContext({ ...base, state }, trusted, excluded);
+  return withIssueContext({ ...base, state, ...(association ? { author_association: association } : {}) }, trusted, excluded);
 }
 /** CLI/child-process entry point for the future P1 wiring (E-03/E-11): writes  the normalized issue to `outFile` (Intake then reads it from `<runDir>/issue.json`). */
 export function fetchIssueToFile(ref: string, outFile: string, exec: Execer = defaultExec): NormalizedIssue {

@@ -25,7 +25,7 @@ import { cleanSteerText, deliverDirection } from "./steer.ts";
 import { answersOf, askedOf, markTaken } from "../answers.ts";
 import type { RouteCtx } from "./index.ts";
 import { enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues, stopOf } from "./queue.ts";
-import { stopRunNow } from "../../../../../loki-ts/src/util/run_control.ts";
+import { readRunControl, stopRunNow, writeRunControl } from "../../../../../loki-ts/src/util/run_control.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const CHANGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -116,7 +116,7 @@ export function mount(ctx: RouteCtx): void {
 
   /** Spawns one watched start for a request, holding its in-flight keys until the process ends; answers the click with spawn.ts startAnswer. */
   const launch = async (r: StartRequest, argv: string[], cwd: string, done: Done, env: Record<string, string>, keys: string[], extra: Record<string, unknown> = {}): Promise<Response> => {
-    if (startClash(keys, busy)) return done(409, "refused", { error: "a run is already starting or running in this repo, or this issue is already starting from this Hub", code: "in_flight" });
+    if (startClash(keys, busy)) return done(409, "refused", { error: "a run is already starting or running in this repo, or this issue is already starting from this Hub", code: "start_busy", retry_after_s: 20 });
     const free = (): void => { for (const k of keys) busy.delete(k); };
     for (const k of keys) busy.add(k);
     const res = await spawnWatched(watch, r, argv, cwd, env, free);
@@ -193,8 +193,10 @@ export function mount(ctx: RouteCtx): void {
     return launch(r, plan.argv, plan.cwd, done, { ...plan.env, LOKI_CHANGE_ID: change, ...hub }, startKeys(brief, a.repo), { where: "checkout", carried: shownCarry, change_id: change, note_carried: note !== null, from_run: a.run });
   }, { folderOptional: true });
 
-  // resume = `loki answer <run>`: the BLOCKED run resumes in place under the same run id (loki-ts/src/features/blocked_answer.ts).
+  // resume = `loki answer <run>`: the BLOCKED run resumes in place under the same run id (loki-ts/src/features/blocked_answer.ts). A run that is alive and
+  // paused (by a person, or by the watch: util/drift_watch.ts) is told to go on.
   guarded("resume", (a, done) => {
+    if (verifyRunPid(a.runDir, a.run).ok && readRunControl(a.runDir) === "pause") { writeRunControl(a.runDir, "resume"); return done(200, "ok", { ok: true, was: "paused" }, "a paused run goes on"); }
     if (verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running", code: "still_running" });
     const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get();
     if (!row) return done(404, "refused", { error: "No run with this id on this machine.", code: "run_not_found" });

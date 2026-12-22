@@ -1,0 +1,163 @@
+// Trace out (contract section 2). Usage: bun safe-trace.ts <repo root>. Run with a throwaway HOME. Prints ok or bad lines; exit 1 on any bad.
+// Every send here goes to a stand-in collector (otlp-stand-in.ts) or a folder: a pass says the sender behaves, not that a real collector accepts it.
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startStandIn } from "./otlp-stand-in.ts";
+const root = process.argv[2] ?? process.cwd();
+const send = await import(`${root}/loki-ts/src/trace/send.ts`);
+const ids = await import(`${root}/loki-ts/src/trace/ids.ts`);
+const sp = await import(`${root}/loki-ts/src/trace/spans.ts`);
+const cred = await import(`${root}/loki-ts/src/util/credential_env.ts`);
+let failed = 0;
+const ok = (n: string) => console.log(`ok ${n}`);
+const bad = (n: string) => { failed++; console.log(`bad ${n}`); };
+const check = (c: boolean, n: string) => (c ? ok(n) : bad(n));
+
+const SECRET_TASK = "rewrite the invoice parser for ACME-PRIVATE-TASK";
+const SECRET_PATH = "/Users/someone/work/secret-repo/src/billing.ts";
+let seq = 0;
+const ev = (type: string, sec: number, stage: string | null, data: Record<string, unknown>, run = "run-1") => ({ v: 1 as const, seq: ++seq, ts: new Date(Date.UTC(2026, 0, 1, 0, 0, sec)).toISOString(), run, type, stage, data });
+const tid = "0123456789abcdef0123456789abcdef";
+const eventsOf = (run: string) => [
+  ev("run.started", 0, null, { task: SECRET_TASK, trace_id: tid }, run),
+  ev("stage.started", 1, "intake", { brief: SECRET_TASK }, run),
+  ev("stage.completed", 2, "intake", { path: SECRET_PATH }, run),
+  ev("stage.started", 3, "implement", {}, run),
+  ev("session.started", 4, "implement", { session_id: "s1", provider: "claude", model: "m-1", agent_id: `${run}/s1`, role: "builder", cwd: SECRET_PATH }, run),
+  ev("session.ended", 20, "implement", { session_id: "s1", exit: "completed", brief: SECRET_TASK }, run),
+  ev("cost", 21, "implement", { session_id: "s1", usd: 0.25, input_tokens: 10, output_tokens: 4 }, run),
+  ev("stage.completed", 22, "implement", {}, run),
+  ev("test.result", 30, "implement", { name: "vitest:src/billing.test.ts", result: "pass", output: SECRET_PATH, duration_s: 6 }, run),
+  ev("run.completed", 32, null, { verdict: "VERIFIED" }, run),
+];
+const events = eventsOf("run-1");
+const spans = sp.spansOf(events, tid);
+check(spans.length > 0 && spans.every((s: { traceId: string }) => s.traceId === tid), "one trace id on every span");
+check(JSON.stringify(sp.spansOf(events, tid)) === JSON.stringify(spans), "ids are deterministic");
+check(!JSON.stringify(spans).includes("ACME-PRIVATE-TASK") && !JSON.stringify(spans).includes("secret-repo"), "task text and file path appear in no span");
+
+// How it went: a success only for a run that reached its goal, "not known" for an act with no answer and a run with no end; a model's name with its maker leaves, a path does not.
+const spanOf = (evs: unknown[], kind: string) => sp.spansOf(evs, tid).find((s: { kind: string }) => s.kind === kind), ends = (verdict: string) => spanOf([...events.slice(0, -1), ev("run.completed", 40, null, { verdict })], "run").ok;
+check(ends("VERIFIED") === true && ends("ALREADY_SATISFIED") === true && ["NOT_PROVEN", "SPEC_CONFLICT", "TAMPERED", "CANCELLED", "FAILED"].every((v) => ends(v) === false) && spanOf(events.slice(0, -1), "run").ok === null, "a run is a success only when it reached its goal, and not known before it ends");
+const act = (outcome?: string) => spanOf([events[0], ev("act.intent", 1, "pr", { key: "k", act: "push" }), ...(outcome ? [ev("act.result", 2, "pr", { key: "k", outcome })] : []), ev("cost", 3, null, {})], "act");
+check(act().ok === null && act("unknown").ok === null && act("done").ok === true && act("absent").ok === false && /"status":\{"code":0\}/.test(send.bodyOf([act()])), "an outside act with no answer is not known, never failed");
+const modelOf = (model: string) => spanOf([events[0], ev("model.call", 1, "plan", { call_id: "c", model, outcome: "ok" })], "model_call").attributes["loki.model"];
+check(modelOf("maker/model-x") === "maker/model-x" && modelOf("service/maker/model-x:free") === "service/maker/model-x:free" && [SECRET_PATH, "../x/y", "a/b/c/d", "a b/c"].every((m) => modelOf(m) === undefined), "a model keeps its maker's name, and a path is still left out");
+
+const base = mkdtempSync(join(tmpdir(), "loki-safe-trace-"));
+const newRun = (lokiRoot: string, id: string) => { const d = join(lokiRoot, "runs", id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "events.jsonl"), `${eventsOf(id).map((e) => JSON.stringify(e)).join("\n")}\n`); return d; };
+const play = async (runDir: string, id: string) => { for (const e of eventsOf(id)) send.onAppended(e, runDir); await send.flushTrace({ runDir, runId: id }); };
+const state = (runDir: string) => JSON.parse(readFileSync(join(runDir, "trace-sent.json"), "utf8"));
+const total = (id: string) => sp.spansOf(eventsOf(id), tid).length;
+for (const k of ["LOKI_TRACE_ENDPOINT", "LOKI_OTEL_ENDPOINT", "LOKI_TRACE_HEADERS", "LOKI_TRACE_FILE", "LOKI_TRACE_ID", "LOKI_GOAL_ID", "OTEL_EXPORTER_OTLP_HEADERS"]) delete process.env[k];
+try {
+  // Unset: nothing is sent and no state is written.
+  const rootA = join(base, "a"), dirA = newRun(rootA, "run-1");
+  await play(dirA, "run-1");
+  check(send.sinksFor({}).length === 0, "no address set: no sink");
+  check((() => { try { readFileSync(join(dirA, "trace-sent.json")); return false; } catch { return true; } })(), "no address set: nothing is written");
+
+  // Collector away, then back: everything arrives once.
+  const rootB = join(base, "b"), dirB = newRun(rootB, "run-2");
+  process.env["LOKI_TRACE_ENDPOINT"] = "http://127.0.0.1:1";
+  await play(dirB, "run-2");
+  const away = state(dirB);
+  check(away.sent.length === 0 && away.kept === total("run-2"), "collector away: nothing is marked sent, every span is kept");
+  const back = await startStandIn("200");
+  process.env["LOKI_TRACE_ENDPOINT"] = back.url;
+  process.env["LOKI_TRACE_HEADERS"] = "x-key=abc123";
+  const early = await send.sendPending(rootB);
+  check(early.runs === 0 && early.kept === total("run-2") && back.got.length === 0 && Date.parse(away.not_before) > Date.now() - 1000, "within the wait after a failed try, nothing is tried again and the spans stay kept");
+  const r = await send.sendPending(rootB, process.env, 5000, true);
+  const got = back.spanIds();
+  check(r.sent === total("run-2") && r.kept === 0, "collector back: sendPending sends what was kept");
+  check(got.length === total("run-2") && new Set(got).size === got.length, "collector back: every span arrives once");
+  check(back.got[0]?.url === "/v1/traces" && back.got[0]?.headers["x-key"] === "abc123", "posted to /v1/traces with the headers");
+  check(!back.got.map((g) => g.body).join("").includes("ACME-PRIVATE-TASK") && !back.got.map((g) => g.body).join("").includes("secret-repo"), "task text and path appear nowhere in what was sent");
+  check(back.got.every((g) => /"service.name"/.test(g.body) && /"service.version"/.test(g.body) && /"scope":\{"name":"loki","version":"[^"]+"/.test(g.body)), "resource has service.name and service.version, scope has a version");
+  const again = await send.sendPending(rootB);
+  check(again.runs === 0 && back.spanIds().length === got.length, "a second start sends nothing more");
+  check(state(dirB).kept === 0 && state(dirB).sent.length === total("run-2"), "state: all sent, none kept");
+
+  // 503 with Retry-After is kept, not dropped.
+  const rootC = join(base, "c"), dirC = newRun(rootC, "run-3");
+  back.mode = "503";
+  await play(dirC, "run-3");
+  check(state(dirC).sent.length === 0 && state(dirC).kept === total("run-3") && state(dirC).dropped === 0, "503: kept for later, not dropped, none marked sent");
+  back.mode = "500";
+  const r500 = await send.sendPending(rootC, process.env, 5000, true);
+  check(state(dirC).dropped === total("run-3") && r500.kept === 0, "500: dropped and counted");
+
+  // 400 is dropped and counted, and never sent again.
+  const rootD = join(base, "d"), dirD = newRun(rootD, "run-4");
+  back.mode = "400";
+  await play(dirD, "run-4");
+  const st4 = state(dirD), sentTo = back.got.length;
+  check(st4.dropped === total("run-4") && st4.sent.length === 0 && st4.kept === 0 && !!st4.last_error, "400: dropped, counted, with the reason");
+  await send.sendPending(rootD);
+  check(back.got.length === sentTo, "400: not tried again");
+  await back.stop();
+
+  // A folder beside a collector that is away: the folder gets every span once, however often the collector is tried, and the collector gets them all when it is back.
+  const rootI = join(base, "i"), dirI = newRun(rootI, "run-9"), both = join(base, "both"), flaky = await startStandIn("503"), inFolder = (): string[] => readFileSync(join(both, "traces.jsonl"), "utf8").split("\n").filter(Boolean).flatMap((l) => JSON.parse(l).resourceSpans[0].scopeSpans[0].spans.map((s: { spanId: string }) => s.spanId));
+  process.env["LOKI_TRACE_ENDPOINT"] = flaky.url; process.env["LOKI_TRACE_FILE"] = both;
+  await play(dirI, "run-9");
+  for (let i = 0; i < 2; i++) await send.sendPending(rootI, process.env, 5000, true);
+  const keptThen = state(dirI).kept;
+  flaky.mode = "200"; const from = flaky.got.length, r9 = await send.sendPending(rootI, process.env, 5000, true), st9 = state(dirI);
+  const arrived = flaky.got.slice(from).flatMap((g) => JSON.parse(g.body).resourceSpans[0].scopeSpans[0].spans.map((s: { spanId: string }) => s.spanId));
+  check(keptThen === total("run-9") && inFolder().length === total("run-9") && new Set(inFolder()).size === total("run-9"), `a folder beside a collector that is away gets every span once (${inFolder().length} of ${total("run-9")})`);
+  check(r9.sent === total("run-9") && arrived.length === total("run-9") && st9.kept === 0 && st9.dropped === 0 && JSON.stringify(st9.by) === "{}", "the collector gets them all when it is back, and nothing is left over");
+  delete process.env["LOKI_TRACE_FILE"]; await flaky.stop();
+
+  // Slow collector: the run's end waits no more than five seconds, spans kept.
+  const rootE = join(base, "e"), dirE = newRun(rootE, "run-5");
+  const slow = await startStandIn("slow");
+  process.env["LOKI_TRACE_ENDPOINT"] = slow.url;
+  const t0 = Date.now();
+  await play(dirE, "run-5");
+  const took = Date.now() - t0;
+  check(took < 5800, `slow collector: the end waited ${took} ms, five seconds at most`);
+  check(state(dirE).sent.length === 0 && state(dirE).kept === total("run-5"), "slow collector: spans kept, none marked sent");
+  await slow.stop();
+
+  // The older name still sends, and one line says the new one; the new name wins when both are set.
+  const alias = await startStandIn("200"), told: string[] = [], write = process.stderr.write.bind(process.stderr);
+  delete process.env["LOKI_TRACE_ENDPOINT"]; process.env["LOKI_OTEL_ENDPOINT"] = alias.url;
+  process.stderr.write = ((s: string) => { told.push(String(s)); return true; }) as never;
+  try { await play(newRun(join(base, "h"), "run-8"), "run-8"); } finally { process.stderr.write = write; }
+  check(alias.spanIds().length === total("run-8") && told.filter((l) => l.includes("is now called LOKI_TRACE_ENDPOINT")).length === 1, `LOKI_OTEL_ENDPOINT still sends, and one line names LOKI_TRACE_ENDPOINT (${told.length} lines)`);
+  check(send.oldNameLine({ LOKI_TRACE_ENDPOINT: "http://a", LOKI_OTEL_ENDPOINT: "http://b" }) === null && send.oldNameLine({}) === null, "no line when the new name is set, or neither");
+  delete process.env["LOKI_OTEL_ENDPOINT"]; await alias.stop();
+  const mid = () => 0.5;
+  check([1, 2, 3, 30].map((n) => send.waitMs(n, mid)).join() === "2000,4000,8000,600000" && send.waitMs(1, () => 0) === 1000, "the wait grows from two seconds to ten minutes at most, spread so runs do not come back together");
+
+  // A dead address never throws.
+  process.env["LOKI_TRACE_ENDPOINT"] = "http://127.0.0.1:1";
+  await play(newRun(join(base, "f"), "run-6"), "run-6");
+  ok("a dead address does not throw");
+  delete process.env["LOKI_TRACE_ENDPOINT"]; delete process.env["LOKI_TRACE_HEADERS"];
+
+  // The file sink: the same lines, and the same conformance as the network sink.
+  const folder = join(base, "out");
+  process.env["LOKI_TRACE_FILE"] = folder;
+  await play(newRun(join(base, "g"), "run-7"), "run-7");
+  const lines = readFileSync(join(folder, "traces.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const fileIds = lines.flatMap((l) => l.resourceSpans[0].scopeSpans[0].spans.map((s: { spanId: string }) => s.spanId));
+  check(fileIds.length === total("run-7") && new Set(fileIds).size === fileIds.length, "file sink: every span once, as OTLP JSON lines");
+  delete process.env["LOKI_TRACE_FILE"];
+  const stand = await startStandIn("200");
+  const httpBad = await send.sinkConformance(send.otlpHttpSink({ LOKI_TRACE_ENDPOINT: stand.url }));
+  const fileBad = await send.sinkConformance(send.fileSink(join(base, "conf")));
+  check(httpBad.length === 0, `network sink conforms${httpBad.length ? `: ${httpBad.join("; ")}` : ""}`);
+  check(fileBad.length === 0, `file sink conforms${fileBad.length ? `: ${fileBad.join("; ")}` : ""}`);
+  await stand.stop();
+} finally {
+  rmSync(base, { recursive: true, force: true });
+}
+
+check(ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_ENDPOINT") && ids.TRACE_OUTER_ONLY.includes("LOKI_OTEL_ENDPOINT") && ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_HEADERS") && ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_FILE"), "endpoint, headers and folder are outer-only");
+check(cred.secretShapedName("LOKI_TRACE_HEADERS", "x-key=abc") && cred.secretShapedName("OTEL_EXPORTER_OTLP_HEADERS", "x-key=abc"), "both header names are secrets by name");
+check(ids.traceLink("https://t.example/{trace_id}", tid) === `https://t.example/${tid}` && ids.traceLink("http://t.example/{trace_id}", tid) === null, "traceLink is https only");
+process.exit(failed > 0 ? 1 : 0);

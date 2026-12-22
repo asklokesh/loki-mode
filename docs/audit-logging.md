@@ -248,11 +248,10 @@ actions and policy decisions, oldest first. `loki audit stream add` sends the sa
 
 ## OpenTelemetry is not an audit log
 
-The OTEL bridge (`src/observability/otel-bridge.js`) is a process you start by
-hand with `LOKI_OTEL_ENDPOINT` set; with `LOKI_OTEL_GENAI=1` it exports each
-finished run under `.loki/runs/` as spans. It is for tracing and dashboards: it
-is not signed, not complete if the bridge was not running, and nothing checks
-it. See [OTEL-COLLECTOR.md](OTEL-COLLECTOR.md).
+Trace export (`LOKI_TRACE_ENDPOINT`, or `LOKI_TRACE_FILE` for a folder) sends a run's spans
+while it runs. It is for tracing and dashboards: it is not signed, a span the
+collector could not take is only kept for the next start, and nothing checks it.
+See [environment-variables.md](environment-variables.md).
 
 ## Logs from older installs
 

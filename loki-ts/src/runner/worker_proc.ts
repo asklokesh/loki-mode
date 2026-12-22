@@ -19,13 +19,16 @@ export function killGroup(pid: number | undefined, sig: NodeJS.Signals): void {
   try { process.kill(-pid, sig); } catch { /* group already gone */ }
 }
 const KILL_GRACE_MS = 2000; // ENGINE.md section 10: SIGKILL 2s after SIGTERM
+/** A box session told to stop fetches its last work first (runner/box/session_box.ts), so it gets longer. */
+export const BOX_KILL_GRACE_MS = 120_000;
 // SIGTERM now, SIGKILL after the grace, against the whole group; shared by the limit timeout and an external abort.
-export function killGroupWithGrace(pgid: number | undefined): void {
+export function killGroupWithGrace(pgid: number | undefined, graceMs = KILL_GRACE_MS): void {
   if (!pgid) return;
   const send = (signal: NodeJS.Signals) => { try { process.kill(-pgid, signal); } catch { /* already exited */ } };
   send("SIGTERM");
   // Re-check before SIGKILL: a group that is gone may have its pgid reused by an unrelated process.
-  setTimeout(() => { try { process.kill(-pgid, 0); } catch { return; } send("SIGKILL"); }, KILL_GRACE_MS);
+  const t = setTimeout(() => { try { process.kill(-pgid, 0); } catch { return; } send("SIGKILL"); }, graceMs);
+  if (graceMs > KILL_GRACE_MS) t.unref(); // a long wait never keeps this process alive
 }
 /** On a child's exit, reap its own group (recorded pgid only) when anything is still alive in it; onReap runs first, only then. */
 export function reapLiveGroup(pgid: number | undefined, onReap: () => void): void {
@@ -285,17 +288,17 @@ export function spawnDetached(cmd: string, args: string[], opts: { cwd?: string;
 // and sits in its data directory; npm exec tsx and its node children carry it or descend from it; `redis-server --daemonize yes` loses it (its process
 // title overwrites the environment area) and is found only when its --dir is in scratch. macOS also hides the environment of its own platform binaries
 // (/bin/sleep and the like) from ps; such a process is found only by its directory, its command line or its parent.
-export const SCRATCH_MARKER = ".loki-scratch-owned", SCRATCH_RECORD = "scratch.json", OWNER_ENV = "LOKI_RUN_OWNER";
+export const SCRATCH_MARKER = ".loki-scratch-owned", SCRATCH_RECORD = "scratch.json", PROVER_SCRATCH_RECORD = "scratch-prover.json", OWNER_ENV = "LOKI_RUN_OWNER";
 /** TASK MEMORY: the read-only subdirectory of an implement scratch that holds Loki's MEMORY.md (engine10/proof_rerun.ts writeTaskMemory). */
 export const TASK_MEMORY_SUBDIR = "task-memory";
 export interface SessionScratch { dir: string; since: number; nonce: string }
-export function createSessionScratch(runDir?: string): SessionScratch {
+export function createSessionScratch(runDir?: string, record: string = SCRATCH_RECORD): SessionScratch {
   const base = existsSync("/tmp") ? realpathSync("/tmp") : realpathSync(tmpdir());
   const dir = realpathSync(mkdtempSync(join(base, "lk-")));
   chmodSync(dir, 0o700);
   writeFileSync(join(dir, SCRATCH_MARKER), dir, { mode: 0o600 });
   const s = { dir, since: Math.floor(Date.now() / 1000), nonce: `o${randomBytes(9).toString("hex")}` };
-  if (runDir) { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, SCRATCH_RECORD), JSON.stringify({ ...s, worker_pid: process.pid }) + "\n", { mode: 0o600 }); } catch { /* the in-process hooks still clean up */ } }
+  if (runDir) { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, record), JSON.stringify({ ...s, worker_pid: process.pid }) + "\n", { mode: 0o600 }); } catch { /* the in-process hooks still clean up */ } }
   return s;
 }
 /** The LOKI_RUN_OWNER value and the env a session of this scratch gets. */
@@ -459,8 +462,8 @@ export function cleanupSessionScratch(s: SessionScratch, o: { signal?: (pid: num
   return { dir: s.dir, stopped, left, removed, ...(outside_removed.length ? { outside_removed } : {}), ...(outside_kept.length ? { outside_kept } : {}), ...sus };
 }
 /** The record a run wrote at scratch creation, when its directory still exists. */
-export function readScratchRecord(runDir: string): (SessionScratch & { worker_pid?: number }) | null {
-  try { const r = JSON.parse(readFileSync(join(runDir, SCRATCH_RECORD), "utf8")) as SessionScratch & { worker_pid?: number }; return typeof r.dir === "string" && typeof r.since === "number" && existsSync(r.dir) ? r : null; } catch { return null; }
+export function readScratchRecord(runDir: string, record: string = SCRATCH_RECORD): (SessionScratch & { worker_pid?: number }) | null {
+  try { const r = JSON.parse(readFileSync(join(runDir, record), "utf8")) as SessionScratch & { worker_pid?: number }; return typeof r.dir === "string" && typeof r.since === "number" && existsSync(r.dir) ? r : null; } catch { return null; }
 }
 /** Q1 SCRATCH-FINAL: what the worker's exit hook cleaned (a cancelled or aborted run ends before implement records anything), kept in the run directory
  *  for the supervisor to turn into the scratch.cleanup event. */
@@ -468,10 +471,22 @@ export const SCRATCH_EXIT_RECORD = "scratch-cleanup.json";
 export function writeExitCleanup(runDir: string, r: ScratchCleanup): void { try { writeFileSync(join(runDir, SCRATCH_EXIT_RECORD), JSON.stringify(r) + "\n", { mode: 0o600 }); } catch { /* the event is a record, never a reason to fail */ } }
 export function readExitCleanup(runDir: string): ScratchCleanup | null { try { const r = JSON.parse(readFileSync(join(runDir, SCRATCH_EXIT_RECORD), "utf8")) as ScratchCleanup; return Array.isArray(r.stopped) && Array.isArray(r.left) ? r : null; } catch { return null; } }
 /** The supervisor's pass after the worker exited, and the next run's pass over records whose worker is gone: the same ownership cleanup. */
-export function cleanupScratchRecord(runDir: string): ScratchCleanup | null { const r = readScratchRecord(runDir); return r ? cleanupSessionScratch({ dir: r.dir, since: r.since, nonce: r.nonce ?? "" }) : null; }
+export function cleanupScratchRecord(runDir: string): ScratchCleanup | null {
+  return [SCRATCH_RECORD, PROVER_SCRATCH_RECORD].map((f) => {
+    const r = readScratchRecord(runDir, f);
+    return r ? cleanupSessionScratch({ dir: r.dir, since: r.since, nonce: r.nonce ?? "" }) : null;
+  }).reduce(bothCleanups);
+}
+/** The cleanups of the builder's scratch and of the independent prover's as one record. */
+export function bothCleanups(a: ScratchCleanup | null, b: ScratchCleanup | null): ScratchCleanup | null {
+  if (a === null || b === null) return a ?? b;
+  const kept = [a.kept, b.kept].filter(Boolean).join("; ");
+  const all = <K extends "outside_removed" | "outside_kept" | "suspects">(k: K): Partial<ScratchCleanup> => (a[k] || b[k] ? { [k]: [...(a[k] ?? []), ...(b[k] ?? [])] } : {});
+  return { dir: a.dir, stopped: [...a.stopped, ...b.stopped], left: [...a.left, ...b.left], removed: a.removed && b.removed, ...(kept ? { kept } : {}), ...all("outside_removed"), ...all("outside_kept"), ...all("suspects") };
+}
 export function cleanupStaleScratches(lokiRoot: string): ScratchCleanup[] {
   const out: ScratchCleanup[] = []; let runs: string[] = [];
   try { runs = readdirSync(join(lokiRoot, "runs")); } catch { return out; }
-  for (const id of runs) { const d = join(lokiRoot, "runs", id), r = readScratchRecord(d); if (r && typeof r.worker_pid === "number" && !alive(r.worker_pid)) { const c = cleanupScratchRecord(d); if (c) out.push(c); } }
+  for (const id of runs) { const d = join(lokiRoot, "runs", id), r = readScratchRecord(d) ?? readScratchRecord(d, PROVER_SCRATCH_RECORD); if (r && typeof r.worker_pid === "number" && !alive(r.worker_pid)) { const c = cleanupScratchRecord(d); if (c) out.push(c); } }
   return out;
 }

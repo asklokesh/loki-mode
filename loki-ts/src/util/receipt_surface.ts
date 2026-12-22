@@ -1,7 +1,7 @@
 // The receipt comment: the signed record of a run on its pull request. The result itself is in the pull request body (engine10/pr_body.ts) and is not said again here.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, normalize } from "node:path";
+import { dirname, isAbsolute, join, normalize } from "node:path";
 import { pageRe } from "./code_host.ts";
 import type { Passport } from "./receipt_bundle.ts"; import { noLocalPaths, quoteSafe } from "../engine10/hold_labels.ts"; import { signedLine } from "../engine10/pr_body.ts";
 import { checkScreens, evidenceKind, sha256File, type EvidenceScreen } from "../features/visual_evidence.ts";
@@ -175,6 +175,17 @@ export function postReceiptComment(a: {
   } catch {
     return "receipt comment not posted";
   }
+}
+
+/** postReceiptComment through the action ledger (intent before, result after) when the run is named. */
+export async function postReceiptCommentLedgered(a: Parameters<typeof postReceiptComment>[0]): Promise<string | null> {
+  const { actCtxOf, commentUpdateAct } = await import("../engine10/acts.ts");
+  const num = prNumberFromUrl(a.url), ctx = num ? actCtxOf(dirname(dirname(dirname(a.runDir))), a.env) : null;
+  if (!num || !ctx || ctx.runDir !== a.runDir) return postReceiptComment(a);
+  let miss: string | null = null;
+  const r = await commentUpdateAct(ctx, { step: "receipt", target: a.url, body: a.comment,
+    send: () => { miss = postReceiptComment(a); if (miss) throw new Error(miss); } });
+  return r.outcome === "done" ? null : miss ?? `receipt comment not posted (${r.why})`;
 }
 
 /** The first line of the comment releases before 12 posted for their last check; pr_lessons.ts reads such a comment as Loki's own, never as a request. */

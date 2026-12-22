@@ -1,15 +1,17 @@
 // Loki 10 state machine (ENGINE.md section 4): stage table, Plan || Wall, optional() loader, stage limits, global cap, stop reasons (stalled, fatal). Siblings arrive only through RunContext; stages come from ./stages/<name>.ts.
 import { understoodAssumptions } from "../util/intent_card.ts";
 import { spawnSync } from "node:child_process";
+import { boxDriverName } from "../runner/box/open.ts";
+import { BOX_KILL_GRACE_MS } from "../runner/worker_proc.ts";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { baseDepsLinker } from "../util/base_guard.ts";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path"; import { closeToSessions } from "../util/withheld.ts";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
-import { readEvents } from "./events.ts"; import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, CASCADE_LEAD, cascadeIntroducedTail, cascadeWallTail, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
+import { readEvents } from "./events.ts"; import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, cascadeIntroducedTail, cascadeWallNote, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
 import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts";
 import { assumptionOf, consultAvailable, judge, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
 import { LOKI_ASKS } from "./hold_labels.ts"; import { issueAcceptanceOf } from "../util/intent_card.ts"; import { REGISTRY } from "./registry.ts"; import { cachedRerun } from "./proof_rerun.ts"; import { environmentShaped } from "./failures.ts";
-import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { declinedLines, linesNamed } from "./stages/xreview.ts"; import { attemptDeps, QUESTION_HOLD_LEAD, questionSentence, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { buildModelNow, type Escalation, escalateBuild, nextBuildModel, policyInForce } from "../runner/router/policy.ts"; import { blindChecks, builderWords, decideNext, isBlind, type NextDecision, nextEvent, type NextState, type NextStep, noStrongerLine } from "./fix_in_run.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
+import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { declinedLines, linesNamed } from "./stages/xreview.ts"; import { attemptDeps, QUESTION_HOLD_LEAD, questionSentence, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { buildModelNow, type Escalation, escalateBuild, nextBuildModel, policyInForce } from "../runner/router/policy.ts"; import { blindChecks, eventForLog, builderWords, decideNext, isBlind, type NextDecision, nextEvent, type NextState, type NextStep, noStrongerLine } from "./fix_in_run.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
 import { backstopS, clockHold, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
 import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
 import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, proveScope, recheckProve, type ProveRecord } from "./stages/prove.ts"; import { capCeilingS } from "../util/run_cap.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
@@ -152,6 +154,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const outputs: Partial<Record<StageName, Obj>> = {};
   const partials: Partial<Record<StageName, Obj>> = {}; // latest evidence a running stage published (verify), kept if the stage is stopped
   let capHit = false, fatal: string | null = null; if (opts.restored) Object.assign(outputs, opts.restored);
+  const toLog = ctx.emit;
+  ctx.emit = (type, stage, data) => toLog(type, stage, eventForLog(type, stage, data, outputs as Parameters<typeof eventForLog>[3]));
   if (opts.restored?.wall && !opts.restored.commit) restoreReadOnly((opts.restored.wall.readOnlyFiles as ReadOnlyFile[] | undefined) ?? []); // a run stopped inside a fix round left its blind tests out of the tree (stages/fix.ts hideBlindTests): they are back before anything is checked
   let limited: UsageLimitHit | null = null; const limitCtl = new AbortController(); // USAGE-LIMIT: the first limit hit; aborting limitCtl cuts every running stage
   let startMs = opts.startedAtMs ?? ctx.clock.now(); // moved forward by the time a person took to answer (holdClock)
@@ -283,7 +287,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         let graceTimer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
           p.then((x) => { settled = x; }, () => {}),
-          new Promise<void>((res) => { graceTimer = setTimeout(res, KILL_GRACE_MS); }),
+          new Promise<void>((res) => { graceTimer = setTimeout(res, boxDriverName(process.env) === "container" ? BOX_KILL_GRACE_MS : KILL_GRACE_MS); }), // a session in a box brings its last work back first
         ]);
         clearTimeout(graceTimer);
       }
@@ -320,13 +324,14 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const note = (why: string): typeof none => { outputs.implement = { ...impl, attempts: { skipped: why } }; return none; };
     const brief0 = savedImplementBrief(ctx);
     if (!brief0) return note("the implement brief was not saved");
-    const wallTail = cascadeV0On() ? cascadeWallTail(ctx.runDir, outputs.verify) : null, introTail = !wallTail && cascadeIntroducedOn() ? cascadeIntroducedTail(ctx.runDir) : null; // CASCADE-V0: the retry sees the oracle's own failing output; VERIFY-PLAN V11: else verify's own introduced failures
-    const brief = wallTail ? `${brief0}\n\n${CASCADE_LEAD}\n${wallTail}` : introTail ? `${brief0}\n\n${CASCADE_INTRODUCED_LEAD}\n${introTail}` : brief0;
+    const wallNote = cascadeV0On() ? cascadeWallNote(outputs.verify) : null, introTail = !wallNote && cascadeIntroducedOn() ? cascadeIntroducedTail(ctx.runDir) : null; // CASCADE-V0: the retry is told that independent tests failed, never what they are; VERIFY-PLAN V11: else verify's own introduced failures
+    const brief = wallNote ? `${brief0}\n\n${wallNote}` : introTail ? `${brief0}\n\n${CASCADE_INTRODUCED_LEAD}\n${introTail}` : brief0;
     const room = Math.floor(softCapS(ctx.capS) - elapsedS() - ATTEMPTS_TAIL_S), limitS = unbounded ? Infinity : Math.min(STAGE_BUDGETS.implement.limitS, room);
     if (limitS < MIN_ATTEMPT_WINDOW_S) return note(`not enough run time left (${Math.max(room, 0)}s)`);
     if (capReached()) return note("cost or time cap reached");
     implementBudgetS = limitS; implementStartMs = ctx.clock.now(); // the session wrapper clamps an implement session to the window left since implementStartMs
-    const t0 = ctx.clock.now();
+    const t0 = ctx.clock.now(), wallFiles = ((outputs.wall?.files as { path: string }[] | undefined) ?? []).map((f) => resolve(ctx.repoDir, f.path));
+    const reopen = closeToSessions(wallFiles); // the independent tests are in the first attempt's tree while the other attempts work
     try {
       // Each extra attempt gets Loki's normal verify on its tree; the first attempt's own verify (fix rounds included) is its score. The winner's verify and fix outputs are what seal reads.
       const saved = new Map<number, { verify?: Obj; fix?: Obj }>([[0, { verify: outputs.verify, fix: outputs.fix }]]), first = attemptSignalOf(outputs, impl.exit === "spec_conflict");
@@ -341,13 +346,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const w = saved.get(r.winner) ?? saved.get(0)!;
       outputs.verify = w.verify; if (w.fix) outputs.fix = w.fix; else delete outputs.fix;
       const { spec_conflict_reason: _c, ...rest } = impl; // an extra attempt that won was never in the first attempt's conflict
-      outputs.implement = { ...(r.tookExtra ? { ...rest, exit: "done" } : impl), attempts: { ...r.summary, ...(wallTail ? { cascade: { trigger: "wall", from: String(impl.model ?? ctx.model), to: attemptModel(1, model) ?? "session model" } } : {}) }, iteration_ids: [...(Array.isArray(impl.iteration_ids) ? impl.iteration_ids as string[] : []), ...r.ids] };
+      outputs.implement = { ...(r.tookExtra ? { ...rest, exit: "done" } : impl), attempts: { ...r.summary, ...(wallNote ? { cascade: { trigger: "wall", from: String(impl.model ?? ctx.model), to: attemptModel(1, model) ?? "session model" } } : {}) }, iteration_ids: [...(Array.isArray(impl.iteration_ids) ? impl.iteration_ids as string[] : []), ...r.ids] };
       ctx.emit("attempts.selected", "implement", (outputs.implement as Obj).attempts as Obj); // CASCADE-V0: the cascade marker rides on the same event
       return { changed: r.tookExtra, ran: r.launched > 0 };
     } catch (err) {
       if (err instanceof AttemptsRestoreError) { outputs.implement = { ...impl, exit: "killed", attempts: { error: err.message } }; process.stderr.write(`loki: ${err.message}; the run cannot be sealed as delivered work\n`); return { changed: false, ran: true }; } // exit=killed: seal never reads this as VERIFIED (FC-21 (a))
       return note(`attempts could not run: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`); }
-    finally { timeline.push({ stage: "implement", startMs: t0, endMs: ctx.clock.now() }); }
+    finally { reopen(); timeline.push({ stage: "implement", startMs: t0, endMs: ctx.clock.now() }); }
   };
   /** Q1 PROVE: once, after implement and before the first verify, on the runs stages/prove.ts proveApplies names (issue runs on claude, implement done).
    *  It gets the run time left before verify's window and the tail; with too little, or when it does not complete, its record says why and seal caps the label. */

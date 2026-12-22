@@ -792,10 +792,9 @@ _qs_detect_brownfield() {
 # classification. Its own function so tests can override it, mirroring
 # _loki_prd_enrich_invoke (autonomy/lib/prd-enrich.sh:43).
 #
-# Calls `claude -p` directly rather than the provider_invoke shell function
-# because `timeout` execs a real command, not a function -- the same documented
-# reason prd-enrich gives. No HTTP: this repo is provider-agnostic over CLIs and
-# has zero chat/completions calls in source.
+# Goes through lib/bun-entry.sh `internal model-call`, which masks the text (#741),
+# rather than the provider_invoke shell function: `timeout` execs a real command,
+# not a function.
 #
 # The timeout is deliberately short. Quickstart is the first thing a new user
 # runs, so a stalled provider must degrade to the offline scorer in seconds
@@ -848,13 +847,9 @@ _qs_classify_invoke() {
     # #668: user source only, the repository's instruction files leading the prompt (autonomy/loki _loki_user_source_for).
     local _qs_lean=()
     if declare -F _loki_user_source_for >/dev/null 2>&1; then _loki_user_source_for "$PWD" prompt _qs_lean; fi
-    if [ -n "$to" ]; then
-        out=$(SHELL="$_qs_shell" CAVEMAN_DEFAULT_MODE=off "$to" "${LOKI_QUICKSTART_CLASSIFY_TIMEOUT}" \
-                  claude "${_LOKI_PERM_ARGV[@]}" ${_qs_lean[@]+"${_qs_lean[@]}"} -p "$prompt" 2>/dev/null) || rc=$?
-    else
-        out=$(SHELL="$_qs_shell" CAVEMAN_DEFAULT_MODE=off \
-                  claude "${_LOKI_PERM_ARGV[@]}" ${_qs_lean[@]+"${_qs_lean[@]}"} -p "$prompt" 2>/dev/null) || rc=$?
-    fi
+    # Its input is closed: the answers still to come on quickstart's own input are not the model's to read.
+    out=$(SHELL="$_qs_shell" CAVEMAN_DEFAULT_MODE=off ${to:+"$to" "$LOKI_QUICKSTART_CLASSIFY_TIMEOUT"} \
+              bash "$(dirname "${BASH_SOURCE[0]}")/lib/bun-entry.sh" internal model-call claude "${_LOKI_PERM_ARGV[@]}" ${_qs_lean[@]+"${_qs_lean[@]}"} -p "$prompt" </dev/null 2>/dev/null) || rc=$?
     [ "$rc" -ne 0 ] && return 1
     [ -z "$out" ] && return 1
     printf '%s' "$out"

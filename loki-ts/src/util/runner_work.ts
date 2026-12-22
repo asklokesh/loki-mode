@@ -15,6 +15,7 @@ import { rawHostId } from "./outbox.ts";
 import { kidOf } from "./receipt_signer.ts";
 import { stopWords, type StopOrder } from "./run_control.ts";
 import { processStartTime, runOwnerAlive } from "./run_pid.ts";
+import { withheldKey } from "./withheld.ts";
 
 const RUN_ID = /^e10-[A-Za-z0-9-]{1,80}$/;
 const fileOf = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120);
@@ -26,18 +27,20 @@ const heldFile = (lokiDir: string, itemId: string): string => join(runnerDir(lok
 export interface Held<T = Record<string, unknown>> {
   item: T & { id: string };
   lease_token: string;
+  /** The lease's epoch, sent with the token on every later call about the item. */
+  lease_epoch?: number;
   pid: number;
   start: string | null;
   host: string;
   group: { pid: number; start: string | null } | null;
   /** Set once the work has ended and the Hub has not been told yet. */
-  end?: { how: "complete" | "fail"; body: Record<string, unknown> };
+  end?: { how: "complete" | "fail" | "release" | "hold"; body: Record<string, unknown> };
 }
 const HELD_STALE_MS = 60_000; // a live worker touches its held file with every heartbeat (10 s or less)
 
-export function writeHeld<T>(lokiDir: string, h: { item: T & { id: string }; lease_token: string; group?: number; end?: Held["end"] }): void {
+export function writeHeld<T>(lokiDir: string, h: { item: T & { id: string }; lease_token: string; lease_epoch?: number; group?: number; end?: Held["end"] }): void {
   const group = h.group ? { pid: h.group, start: processStartTime(h.group) } : null;
-  const rec: Held<T> = { item: h.item, lease_token: h.lease_token, pid: process.pid, start: processStartTime(process.pid), host: rawHostId(), group, ...(h.end ? { end: h.end } : {}) };
+  const rec: Held<T> = { item: h.item, lease_token: h.lease_token, ...(h.lease_epoch === undefined ? {} : { lease_epoch: h.lease_epoch }), pid: process.pid, start: processStartTime(process.pid), host: rawHostId(), group, ...(h.end ? { end: h.end } : {}) };
   try {
     mkdirSync(runnerDir(lokiDir), { recursive: true, mode: 0o700 });
     const path = heldFile(lokiDir, h.item.id), tmp = `${path}.${process.pid}.tmp`;
@@ -197,7 +200,7 @@ export const resumeOf = (item: { ref: string; request: Record<string, unknown> |
 };
 /** Puts a handed over run in a clone of its own, on its own branch with its record beside it, ready for `loki start --resume <run>`. The clone made before a
  *  restart is used again as it is: the run has gone on there since. */
-export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEnv): Promise<{ cwd: string; env: NodeJS.ProcessEnv } | { fail: string }> {
+export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEnv, hubToken?: string): Promise<{ cwd: string; env: NodeJS.ProcessEnv } | { fail: string }> {
   const { partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts");
   if (!partOriginOk(r.origin) || r.branch !== `loki/${r.run_id}` || r.evidence !== `refs/loki/evidence/${r.run_id}`) return { fail: "the handed over run names an address or a branch this runner does not take" };
   const { envCredential, hostUrl } = await import("./code_host.ts"), cred = envCredential(env);
@@ -216,7 +219,7 @@ export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEn
       if (g.code !== 0) return { fail: `could not read ${r.origin} (git said: ${g.err}); give the runner a git credential that can read and push it` };
     }
     git(["remote", "set-head", "origin", "--auto"]);
-    const got = await (await import("./group_integrate.ts")).fetchAttempt(cwd, r.origin, { branch: r.branch, evidence: r.evidence }, r.run_id, cwd, env);
+    const got = await (await import("./group_integrate.ts")).fetchAttempt(cwd, r.origin, { branch: r.branch, evidence: r.evidence }, r.run_id, cwd, env, withheldKey(hubToken, r.run_id));
     if ("why" in got) return { fail: `could not take the run over: ${got.why}` };
     if (got.head !== r.head) return { fail: `the branch ${r.branch} moved on origin since the run was handed over (${got.head.slice(0, 12)}, not ${r.head.slice(0, 12)})` };
     const out = git(["checkout", "--quiet", "-B", r.branch, got.head]);
