@@ -790,4 +790,10 @@ for c in memory rollback crash trust; do
     [ "$rc" = 1 ] && grep -q "loki $c: needs the Bun engine" <<< "$out" && ok "store: with no engine loki $c says so and exits 1" || bad "store: no engine, loki $c gave $rc: $out"
 done
 
+# Update and check again (fixtures/update-head.ts): a pull request behind its target, against a local bare repository and a stub run.
+mkdir -p "$T/update-head/home"
+res="$(HOME="$T/update-head/home" bun "$ROOT/tests/min/fixtures/update-head.ts" "$ROOT" "$T/update-head" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "update: ${l#PASS }" ;; FAIL\ *) bad "update: ${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 21 ] || bad "update: expected 21 legs: $(tail -5 <<< "$res")"
+
 finish

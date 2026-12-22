@@ -5407,6 +5407,7 @@ _LOKI_AIRGAP_EGRESS_NOT=(
     "LOKI_WEBHOOK_SECRET|a secret, not a host"
     "LOKI_PAGERDUTY_WEBHOOK_SECRET|a secret, not a host"
     "LOKI_COMPANY_ENDPOINTS|the list of model hosts an admin allows, handed to a run's own processes, not a destination"
+    "LOKI_CODE_HOSTS|which system a code host runs; the host contacted is the repository's own origin, not this name"
     "LOKI_GITHUB_HOST|the host an issue link is compared with (read from GH_HOST), never contacted"
     "LOKI_LIVE_URL|the loopback read-only door a deploy hands to the app's own check scripts, set per run"
     "LOKI_PROOF_FILES_URL|a link to the workflow run written into the pull request comment, never contacted"

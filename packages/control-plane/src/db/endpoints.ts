@@ -2,8 +2,8 @@
 // caps.ts owns limits on dollars; nothing owned where code may go. The run asks when it starts (GET /v1/caps/check, loki-ts util/company_endpoints.ts).
 import { and, eq } from "drizzle-orm";
 import { LABEL_DEFINITION_VERSION } from "../../../../loki-ts/src/engine10/types.ts";
-import { cleanRule, passes, type CompanyPolicy } from "../../../../loki-ts/src/util/company_endpoints.ts";
-import type { Db } from "./migrate.ts";
+import { cleanRule, noYesTo, passes, type CompanyPolicy } from "../../../../loki-ts/src/util/company_endpoints.ts";
+import { hasTable, type Db } from "./migrate.ts";
 import { checkerCounts, modelEndpoints } from "./schema.ts";
 import { TenancyError } from "./tenancy.ts";
 
@@ -43,9 +43,33 @@ export function listEndpoints(db: Db, org: string) {
   const rows = db.select().from(modelEndpoints).where(eq(modelEndpoints.orgId, org)).orderBy(modelEndpoints.host).all();
   return { company_mode: rows.length > 0, endpoints: rows.map((r) => ({ host: r.host, set_by: r.setBy, set_at: r.setAt })), checkers: countsOf(db, org).map((c) => ({ ...c, calibrated: passes(c) })) };
 }
+// ---- a person's yes to a stand-in model on another host: one per organisation and host (table stand_in_yes) ----
+const yesOrg = (org: string | null): string => org ?? "";
+/** The hosts this organisation said yes to; "" is the organisation of a Hub that has none. Another organisation's yes is never in it. */
+export function standInYes(db: Db, org: string | null): string[] {
+  if (!hasTable(db.$client, "stand_in_yes")) return [];
+  return (db.$client.query("select host from stand_in_yes where org_id = ? order by host").all(yesOrg(org)) as { host: string }[]).map((r) => r.host);
+}
+/** Records the yes. A host that is not a host name is refused. False when the table is not there (a store this version has not updated). */
+export function sayStandInYes(db: Db, org: string | null, host: unknown, by: string, at = new Date()): boolean {
+  const why = noYesTo(String(host ?? "")), h = cleanRule(String(host ?? ""));
+  if (why !== null || h === null) return refuse(why ?? "host is not a host name");
+  if (!hasTable(db.$client, "stand_in_yes")) return false;
+  db.$client.query("insert into stand_in_yes (org_id, host, said_by, said_at) values (?, ?, ?, ?) on conflict (org_id, host) do nothing").run(yesOrg(org), h, by, at.toISOString());
+  return true;
+}
+/** Takes the yes back. True when there was one. */
+export function takeStandInYesBack(db: Db, org: string | null, host: unknown): boolean {
+  const h = typeof host === "string" ? cleanRule(host) : null;
+  if (h === null || !hasTable(db.$client, "stand_in_yes")) return false;
+  return db.$client.query("delete from stand_in_yes where org_id = ? and host = ? returning host").all(yesOrg(org), h).length > 0;
+}
+
 /** What a run of this organisation is held to. */
 export function policyFor(db: Db, org: string | null): CompanyPolicy | null {
-  if (!org) return null;
+  const yes = standInYes(db, org);
+  const said = yes.length ? { stand_in_yes: yes } : {};
+  if (!org) return yes.length ? { org: "", hosts: null, checkers: [], ...said } : null;
   const rows = db.select({ host: modelEndpoints.host }).from(modelEndpoints).where(eq(modelEndpoints.orgId, org)).orderBy(modelEndpoints.host).all();
-  return { org, hosts: rows.length > 0 ? rows.map((r) => r.host) : null, checkers: countsOf(db, org).map(({ set_by: _by, set_at: _at, ...c }) => c) };
+  return { org, hosts: rows.length > 0 ? rows.map((r) => r.host) : null, checkers: countsOf(db, org).map(({ set_by: _by, set_at: _at, ...c }) => c), ...said };
 }

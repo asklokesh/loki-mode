@@ -1,0 +1,47 @@
+{{- /*
+Wakes a Hub that sleeps. Off by default. On the schedule a team writes in values.yaml (jobs.wake.schedule) it asks the Hub's own service to read its
+job files (POST /v1/jobs/read), so a Hub that scaled to nothing starts, reads what is due and fires each due job once (a firing the Hub already holds is
+dropped, so a second wake of the same minute starts nothing twice). It holds the control token from the chart's existing token Secret and nothing else.
+*/}}
+{{- if include "autonomi.on" (list .Values "jobs" "wake" "enabled") }}
+{{- $schedule := include "autonomi.str" (list .Values "jobs" "wake" "schedule") }}
+{{- if not $schedule }}{{ fail "jobs.wake.enabled needs jobs.wake.schedule (a cron line such as */5 * * * *)" }}{{ end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "autonomi.fullname" . }}-jobs-wake
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: jobs-wake
+spec:
+  schedule: {{ $schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            {{- include "autonomi.labels" . | nindent 12 }}
+            app.kubernetes.io/component: jobs-wake
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: wake
+              image: {{ include "autonomi.testImage" . }}
+              env:
+                {{- include "autonomi.controlTokenEnv" . | nindent 16 }}
+              command:
+                - sh
+                - -c
+                - >-
+                  curl --fail --silent --show-error
+                  -X POST
+                  -H "Authorization: Bearer ${LOKI_CONTROL_TOKEN}"
+                  -H "Content-Type: application/json"
+                  --data "{}"
+                  "http://{{ include "autonomi.fullname" . }}-controlplane:{{ .Values.service.port }}/v1/jobs/read"
+{{- end }}

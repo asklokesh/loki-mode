@@ -4010,6 +4010,13 @@ PSO="$(cd "$T/ps" && env -u LOKI_DIR -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$PSO"
 [ "$PSRC" -eq 0 ] && [ "$(grep -c '^  PASS: ' <<< "$PSO")" -eq 13 ] || bad "program status: the fixture did not finish its 13 legs (exit $PSRC): $(tail -5 <<< "$PSO")"
 
+# The pull request stage and the code hosts (tests/min/fixtures/pr-host.ts): GitHub keeps its road, an origin on another host goes through its adapter.
+echo "TEST: the pull request stage on another code host (pr-host.ts)"
+mkdir -p "$T/ph/home"
+PHO="$(ROOT="$ROOT" PH_T="$T/ph" HOME="$T/ph/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/pr-host.ts" 2>&1)"
+while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$PHO"
+[ "$(grep -c '^  PASS: ' <<< "$PHO")" -eq 11 ] || bad "pull request on another host: expected 11 legs: $(tail -5 <<< "$PHO")"
+
 # ---- LANE 1 legs (12.0.0) begin ----
 # ---- LANE 1 legs (12.0.0) end ----
 

@@ -30,29 +30,54 @@ export const VALID_PROVIDERS: ReadonlySet<string> = new Set([...PROVIDERS, ...IM
 /** The variable that carries the model id of a provider that is not Claude Code, passed to its agent as given; null for claude and an unknown name. */
 export const agentModelVar = (provider: string): "LOKI_OPENCODE_MODEL" | "LOKI_ACP_MODEL" | null => provider === "opencode" ? "LOKI_OPENCODE_MODEL" : inSandboxImage(provider) ? "LOKI_ACP_MODEL" : null;
 
-/** The model hosts Loki knows by name: a model id that starts with one of these names goes to that address with the key in that variable. Read by the opencode
- *  adapter and by Loki's own loop. wire: how the loop talks to it, "chat" for the OpenAI-style chat API and "messages" for Anthropic's; absent when the
- *  loop cannot use it. chatUrl: where the chat API is, when that is another path. */
-export interface ModelHost { url: string; keys: readonly [string, ...string[]]; wire?: LoopWire; chatUrl?: string }
+/** How Loki's own loop talks to a host: "chat" for the OpenAI-style chat API, "messages" for Anthropic's. */
 export type LoopWire = "chat" | "messages";
-export const MODEL_HOSTS: Readonly<Record<string, ModelHost>> = {
-  openrouter: { url: "https://openrouter.ai/api/v1", keys: ["OPENROUTER_API_KEY"], wire: "chat" },
-  anthropic: { url: "https://api.anthropic.com/v1", keys: ["ANTHROPIC_API_KEY"], wire: "messages" },
-  openai: { url: "https://api.openai.com/v1", keys: ["OPENAI_API_KEY"], wire: "chat" },
-  google: { url: "https://generativelanguage.googleapis.com/v1beta", keys: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"], wire: "chat", chatUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
-  deepseek: { url: "https://api.deepseek.com", keys: ["DEEPSEEK_API_KEY"], wire: "chat" },
-  xai: { url: "https://api.x.ai/v1", keys: ["XAI_API_KEY"], wire: "chat" },
-  groq: { url: "https://api.groq.com/openai/v1", keys: ["GROQ_API_KEY"], wire: "chat" },
-  mistral: { url: "https://api.mistral.ai/v1", keys: ["MISTRAL_API_KEY"], wire: "chat" },
-  opencode: { url: "https://opencode.ai/zen/v1", keys: ["OPENCODE_API_KEY"] },
+/** A model host Loki knows by name: a model id that starts with its name goes to url with the key in the first variable of keys that is set. Read by the opencode
+ *  adapter and by Loki's own loop. wire: how the loop talks to it; absent when the loop cannot use it. chatUrl: where the chat API is, when that is another path. */
+export interface ModelHost { url: string; keys: readonly [string, ...string[]]; wire?: LoopWire; chatUrl?: string }
+interface ModelEntry {
+  host?: ModelHost;
+  /** The address a claude child is pointed at for this name (LOKI_MODEL_ROUTE), and the variable that holds its token. */
+  route?: { baseUrl: string; tokenVar?: string };
+}
+/** The one table of model hosts. Order is the order of the names shown to a person. */
+export const MODEL_TABLE: Readonly<Record<string, ModelEntry>> = {
+  openrouter: { host: { url: "https://openrouter.ai/api/v1", keys: ["OPENROUTER_API_KEY"], wire: "chat" }, route: { baseUrl: "https://openrouter.ai/api", tokenVar: "OPENROUTER_API_KEY" } },
+  anthropic: { host: { url: "https://api.anthropic.com/v1", keys: ["ANTHROPIC_API_KEY"], wire: "messages" } },
+  openai: { host: { url: "https://api.openai.com/v1", keys: ["OPENAI_API_KEY"], wire: "chat" } },
+  google: { host: { url: "https://generativelanguage.googleapis.com/v1beta", keys: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"], wire: "chat", chatUrl: "https://generativelanguage.googleapis.com/v1beta/openai" } },
+  deepseek: { host: { url: "https://api.deepseek.com", keys: ["DEEPSEEK_API_KEY"], wire: "chat" } },
+  xai: { host: { url: "https://api.x.ai/v1", keys: ["XAI_API_KEY"], wire: "chat" } },
+  groq: { host: { url: "https://api.groq.com/openai/v1", keys: ["GROQ_API_KEY"], wire: "chat" } },
+  mistral: { host: { url: "https://api.mistral.ai/v1", keys: ["MISTRAL_API_KEY"], wire: "chat" } },
+  opencode: { host: { url: "https://opencode.ai/zen/v1", keys: ["OPENCODE_API_KEY"] } },
+  ollama: { route: { baseUrl: "http://localhost:11434" } },
+  lmstudio: { route: { baseUrl: "http://localhost:1234" } },
+  llamacpp: { route: { baseUrl: "http://localhost:8080" } },
+  vllm: { route: { baseUrl: "http://localhost:8000" } },
 };
+/** The host a name stands for, or null. */
+export const modelHost = (name: string): ModelHost | null => (Object.hasOwn(MODEL_TABLE, name) ? MODEL_TABLE[name]!.host ?? null : null);
+/** Every name that is a model host, in table order. */
+export const modelHostNames = (): string[] => Object.keys(MODEL_TABLE).filter((n) => MODEL_TABLE[n]!.host);
+/** Where a model's calls go, as the host name a person can say yes to, or null when the id names no host (an id of the agent's own provider). A name the table does
+ *  not hold is one the person set up in their agent: it stands for itself, so it needs a yes like any other host. */
+export function endpointHostOf(model: string): string | null {
+  const slash = model.indexOf("/");
+  if (slash <= 0) return null;
+  const name = model.slice(0, slash);
+  const entry = Object.hasOwn(MODEL_TABLE, name) ? MODEL_TABLE[name]! : null;
+  const url = entry?.host?.chatUrl ?? entry?.host?.url ?? entry?.route?.baseUrl;
+  if (!url) return name.toLowerCase();
+  return new URL(url).host;
+}
 /** The variables that say where a person's own model server is, and how it talks. An Anthropic-style address is written without its /v1, as Claude Code reads it. */
 const OWN_SERVERS = [
   { name: "openai", baseVar: "OPENAI_BASE_URL" },
   { name: "anthropic", baseVar: "ANTHROPIC_BASE_URL" },
 ] as const;
 /** Every variable that can make Loki's own loop ready to run, for a page that says whether it is. */
-export const LOOP_READY_VARS: readonly string[] = [...new Set([...Object.values(MODEL_HOSTS).flatMap((h) => (h.wire ? h.keys : [])), ...OWN_SERVERS.map((s) => s.baseVar)])];
+export const LOOP_READY_VARS: readonly string[] = [...new Set([...modelHostNames().flatMap((n) => { const h = modelHost(n)!; return h.wire ? h.keys : []; }), ...OWN_SERVERS.map((s) => s.baseVar)])];
 /** Where Loki's own loop sends a model's calls. */
 export interface LoopTarget {
   wire: LoopWire;
@@ -62,17 +87,17 @@ export interface LoopTarget {
   /** Absent: the server is the person's own and no key is set. */
   keyName?: string;
 }
-/** The endpoint of a model id for Loki's own loop. `openrouter/...` and the other names of MODEL_HOSTS go there; any other id goes, whole, to the server that
+/** The endpoint of a model id for Loki's own loop. `openrouter/...` and the other names of the model table go there; any other id goes, whole, to the server that
  *  OPENAI_BASE_URL (or else ANTHROPIC_BASE_URL) names. `openai/<id>` and `anthropic/<id>` go to that server too when its variable is set. */
 export function loopTarget(id: string, env: Readonly<Record<string, string | undefined>>): LoopTarget | { why: string } {
   if (id === "") return { why: "no model is named; name one with --model, for example openrouter/deepseek/deepseek-v3.2, or the id your own server gives it with OPENAI_BASE_URL set" };
   const set = (name: string): string => (env[name] ?? "").trim();
   const slash = id.indexOf("/");
-  const named = slash > 0 && Object.hasOwn(MODEL_HOSTS, id.slice(0, slash)) ? id.slice(0, slash) : null;
+  const named = slash > 0 && modelHost(id.slice(0, slash)) !== null ? id.slice(0, slash) : null;
   const own = named === null ? OWN_SERVERS.find((s) => set(s.baseVar) !== "") : OWN_SERVERS.find((s) => s.name === named && set(s.baseVar) !== "");
   const name = named ?? own?.name;
-  if (name === undefined) return { why: `the model ${id} names no provider Loki knows (${Object.keys(MODEL_HOSTS).filter((h) => MODEL_HOSTS[h]!.wire).join(", ")}), and neither OPENAI_BASE_URL nor ANTHROPIC_BASE_URL says where your own server is` };
-  const host = MODEL_HOSTS[name]!;
+  if (name === undefined) return { why: `the model ${id} names no provider Loki knows (${modelHostNames().filter((h) => modelHost(h)!.wire).join(", ")}), and neither OPENAI_BASE_URL nor ANTHROPIC_BASE_URL says where your own server is` };
+  const host = modelHost(name)!;
   if (!host.wire) return { why: `Loki's own loop does not reach ${name}; use --provider opencode for it` };
   const keyName = host.keys.find((k) => set(k) !== "");
   if (!own && !keyName) return { why: `no API key for ${name} is here; export ${host.keys[0]}` };

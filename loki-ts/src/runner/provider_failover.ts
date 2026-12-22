@@ -1,6 +1,7 @@
 // T9 provider failover v1: when a stage session fails with a classified provider outage or rate limit, retry that stage once on the
 // next provider. A code failure is never an outage; a removed provider is never chosen. LOKI_FAILOVER=0 leaves the runner untouched.
 import type { SessionResult, SessionRunOptions, SessionRunner } from "../engine10/types.ts";
+import type { PolicyRole } from "./router/policy.ts";
 import { PROVIDERS } from "./types.ts";
 
 export interface FailoverRecord {
@@ -10,6 +11,11 @@ export interface FailoverRecord {
   reason: "rate_limit" | "outage";
   evidence: string; // the classified provider output line
   note?: string; // "failover: none available" when to is null
+  /** A stand-in named by the policy file: the role, the model that stopped, the one named to take over, and the host that waits. */
+  role?: PolicyRole;
+  from_model?: string;
+  to_model?: string;
+  waits_for_yes?: string;
 }
 export const NONE_AVAILABLE = "failover: none available";
 const DEFAULT_ORDER: readonly string[] = PROVIDERS; // providers/loader.sh auto_detect_provider order
@@ -50,6 +56,14 @@ export interface FailoverDeps {
   env?: NodeJS.ProcessEnv;
   installed?: (p: string) => boolean;
   onFailover: (rec: FailoverRecord) => void;
+  /** The model the policy file names to step in for the model that stopped in this stage, or null. model: the one this session named, when it named one.
+   *  Absent: the provider order alone. */
+  standIn?: (stage: string, model?: string) => { role: PolicyRole; from: string; to: string | null } | null;
+  makeModelRunner?: (model: string) => SessionRunner;
+  /** The host a model's calls go to, or null for the agent's own provider. */
+  endpointOf?: (model: string) => string | null;
+  /** A person said yes to sending code to this host as a stand-in. */
+  saidYes?: (host: string) => boolean;
 }
 /** Wraps the stage session runner. Disabled (LOKI_FAILOVER=0) returns `base` itself, so behavior is byte-identical. */
 export function withFailover(d: FailoverDeps): SessionRunner {
@@ -63,6 +77,17 @@ export function withFailover(d: FailoverDeps): SessionRunner {
       const tail = (r as { stderrTail?: string }).stderrTail ?? "";
       const c = classifyOutage(tail, r.exit, r.killed);
       if (!c) return r;
+      const named = d.standIn && d.makeModelRunner ? d.standIn(opts.stage, opts.model) : null;
+      if (named?.to) {
+        // Another host needs a person's yes first; with none, nothing switches and the record says which host waits.
+        const host = d.endpointOf?.(named.to) ?? null;
+        const waits = host !== null && host !== (d.endpointOf?.(named.from) ?? null) && !(d.saidYes?.(host) ?? false) ? host : null;
+        const rec: FailoverRecord = { stage: opts.stage, from: d.provider, to: waits ? null : d.provider, reason: c.reason, evidence: c.evidence, role: named.role, from_model: named.from, to_model: named.to, ...(waits ? { waits_for_yes: waits, note: `failover: ${named.to} waits for a yes for ${waits}` } : {}) };
+        d.onFailover(rec);
+        if (waits) return r;
+        // The session may name the model that stopped: the stand-in replaces that name too, or it would run on the stopped model.
+        return d.makeModelRunner!(named.to).run({ ...opts, model: named.to, pinSource: "policy" });
+      }
       const to = nextProvider(d.provider, env, installed);
       const rec: FailoverRecord = { stage: opts.stage, from: d.provider, to, reason: c.reason, evidence: c.evidence, ...(to ? {} : { note: NONE_AVAILABLE }) };
       d.onFailover(rec);
