@@ -87,29 +87,7 @@ await leg("the sidebar release line shows only a newer stable release", () => {
   eq(model.releaseLine({ version: "11.212.1", latest_version: "11.220.0" }), "11.220.0 is available; this Hub runs 11.212.1", "newer");
   eq([model.releaseLine({ version: "11.10.0", latest_version: "11.9.0" }), model.releaseLine({ version: "11.220.0", latest_version: "11.220.0" }), model.releaseLine({ version: "11.220.0", latest_version: null }), model.releaseLine({ version: "unknown", latest_version: "11.220.0" }), model.releaseLine({ version: "11.1.0", latest_version: "12.0.0-rc.1" })], [null, null, null, null, null], "older, same, unknown, prerelease");
 });
-await leg("weekly spend counts unpriced runs apart", () => {
-  const now = Date.parse("2026-11-26T12:00:00Z");
-  const w = model.weekly([row({ verdict: "VERIFIED", status: "completed", cost_usd: 2 }), row({ verdict: "FAILED", status: "completed" }), row({ verdict: "VERIFIED", status: "completed", cost_usd: 1, started_at: "2026-11-10T10:00:00Z" })], now);
-  eq(w.length, 2, "weeks");
-  eq([w[0].runs, w[0].verified, w[0].failed, w[0].usd, w[0].unpriced], [2, 1, 1, 2, 1], "this week");
-});
-await leg("merge rate: per week from PR state, no PR not counted, unknown never read as not merged", () => {
-  const now = Date.parse("2026-11-26T12:00:00Z");
-  const pr = (n: number) => `https://github.com/o/r/pull/${n}`;
-  const done = (o: Record<string, unknown>) => row({ verdict: "VERIFIED", status: "completed", ...o });
-  const rows = [done({ pr_url: pr(1) }), done({ pr_url: pr(2) }), done({ pr_url: pr(3) }), done({ pr_url: pr(4) }), done({}), done({ pr_url: pr(5) }), row({ status: "running", pr_url: pr(6) }),
-    done({ pr_url: pr(7), started_at: "2026-11-10T10:00:00Z" })];
-  const st = (s: "merged" | "open" | "closed") => ({ state: s });
-  const view = { states: { [pr(1)]: st("merged"), [pr(2)]: st("merged"), [pr(3)]: st("open"), [pr(4)]: st("closed") }, checking: false }; // pr 5 and 7 have no answer
-  const m = model.mergeWeekly(rows, view), w = model.weekly(rows, now);
-  const cur = m.get(w[0].start), old = m.get(w[1].start);
-  eq([cur.merged, cur.open, cur.closed, cur.none, cur.unknown, cur.checking], [2, 1, 1, 1, 1, 0], "this week counts (running run left out)");
-  eq(cur.rate, 0.5, "rate is merged over the known PR states only: no PR and unknown are not in it");
-  eq([old.unknown, old.rate], [1, null], "a week whose only PR is unknown has no rate, not 0%");
-  eq(model.prKind(done({ pr_url: pr(5) }), { states: {}, checking: true }), "checking", "asked, not answered yet");
-  eq(model.prKind(done({ pr_url: pr(5) }), null), "checking", "no answer from the server yet");
-  eq(model.prKind(done({}), view), "none", "no link");
-});
+// The counting by week that these legs held is the Hub's now (the measures module's weeks); Montrics prints it as sent.
 if (nw) await leg("an issue URL becomes owner/repo#N", () => {
   eq(nw.normalizeTarget("https://github.com/acme/api/issues/42"), "acme/api#42", "url");
   eq(nw.normalizeTarget("  fix the typo "), "fix the typo", "brief");
@@ -290,7 +268,6 @@ await leg("pr-state: a failing gh stores nothing, so the page reads unknown not 
   for (let i = 0; i < 50 && (await get()).checking; i++) await new Promise((r) => setTimeout(r, 20));
   const r = await get();
   eq([r.checking, Object.keys(r.states).length, t.db.select().from(prT).all().length], [false, 0, 0], "no state and nothing stored");
-  eq(model.prKind(row({ pr_url: "https://github.com/o/r/pull/9" }), { states: r.states as never, checking: r.checking }), "unknown", "the view says unknown");
 });
 
 // #744: a missing run or an unknown repository is named, and "out of date" appears only when /health shows a version mismatch.
@@ -542,36 +519,17 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   rmSync(sdir, { recursive: true, force: true });
 }
 
-// loki improve B7: the "Why runs fail" view (components/Causes.tsx) rendered from a report, with no fetch.
+// loki improve B7: the words of a cause's cost and how often; the Why runs fail page itself is Montrics now (its legs are at the end).
 {
   const router = await import(join(ui, "lib/router.ts"));
-  const cv = await import(join(ui, "components/Causes.tsx"));
   const g = (o: Record<string, unknown>) => ({ key: "model|a check fails", layer: "model", cause: "a check fails", plain: "A check fails with the change.", count: 4, tasks: 3, cost: { usd: 1, priced: 3 }, wall_s: { total: null, measured: 0 }, last_at: null,
     runs: ["e10-r1", "e10-r2"], rules: ["B07"], confidence: { recorded: 4, mapped: 0, wording: 0 }, subjects: [{ subject: "bun:x.test.ts", count: 3, tasks: 3 }], note: null, fix: "brief_or_lesson", fix_plain: "A note for the next session (a lesson)", next_step: "Run loki improve loop to watch a lesson for this cause on the next runs.", ...o });
   const report = { schema: "loki.improve.causes/1", window: { runs_read: 9, ok: 2, blamed: 6, skipped: {} }, groups: [g({}), g({ key: "environment|dirty_tracked_tree", layer: "environment", cause: "dirty_tracked_tree", plain: "Loki stopped before any work started.", count: 2, tasks: 2, cost: { usd: null, priced: 0 }, fix: "tool_or_setup", fix_plain: "Your setup", next_step: "Fix the setup." })] };
-  await leg("causes view (B7): #causes parses, its title is Why runs fail", () => { eq(router.parse("#causes").view, "causes", "#causes"); eq(model.TITLES.causes, "Why runs fail", "title"); });
+  await leg("causes view (B7): #causes parses, its title is Why runs fail", () => { eq(router.parse("#causes").hub, "montrics", "#causes opens Montrics"); eq(router.parse("#causes").query, { open: "/v1/montrics/rows?measure=not_delivered" }, "at not delivered"); eq(model.TITLES.causes, "Why runs fail", "title"); });
   await leg("causes view (B7): a null cost reads not measured, a priced one names its priced count", () => {
     eq(model.causeCost({ count: 2, cost: { usd: null, priced: 0 } }), "not measured", "null");
     eq(model.causeCost({ count: 4, cost: { usd: 1, priced: 3 } }), "$1.00 over 3 priced runs (1 not measured)", "mixed");
     eq(model.causeHowOften({ count: 1, tasks: 1 }), "1 run on 1 task", "how often");
-  });
-  await leg("causes view (B7): the plain sentence comes first, Details are closed by default and hold the layer, cause key, rules, confidence and runs", async () => {
-    const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
-    const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
-    const html: string = renderToStaticMarkup(createElement(cv.CausesView, { report, repo: null, error: null }));
-    const outside = html.replace(/<details[\s\S]*?<\/details>/g, "");
-    const at = (s: string) => outside.indexOf(s);
-    if (at("A check fails with the change.") < 0 || !(at("A check fails with the change.") < at("4 runs on 3 tasks") && at("4 runs on 3 tasks") < at("Where it is fixed") && at("Where it is fixed") < at("Next:"))) throw new Error("plain sentence, how often, fix place and next step are not in that order");
-    if (!outside.includes("Cost: not measured")) throw new Error("the unpriced group does not read not measured");
-    if (/<details[^>]*\sopen/.test(html)) throw new Error("Details open by default");
-    if (outside.includes("layer:") || outside.includes("e10-r1") || outside.includes("B07")) throw new Error("detail outside the closed Details box");
-    if (!/<details[^>]*>[\s\S]*layer: model[\s\S]*rules: B07[\s\S]*e10-r1[\s\S]*<\/details>/.test(html)) throw new Error("Details lack the layer, rules or runs");
-    if (!outside.includes("Most often: bun:x.test.ts (3 runs on 3 tasks)")) throw new Error("the check names of a check cause are not shown");
-    const code: string = renderToStaticMarkup(createElement(cv.CauseCard, { g: g({ key: "environment|dirty_tracked_tree", layer: "environment", cause: "dirty_tracked_tree", rules: ["B04"], subjects: [{ subject: "dirty_tracked_tree", count: 2, tasks: 2 }] }), rank: 1 }));
-    const codeOutside = code.replace(/<details[\s\S]*?<\/details>/g, "");
-    if (codeOutside.includes("dirty_tracked_tree") || !/<details[^>]*>[\s\S]*subjects: dirty_tracked_tree[\s\S]*<\/details>/.test(code)) throw new Error("a stop code shows outside Details, or not inside it");
-    const empty: string = renderToStaticMarkup(createElement(cv.CausesView, { report: { ...report, groups: [] }, repo: "acme/api", error: null }));
-    if (!empty.includes("No run here ended below VERIFIED")) throw new Error("empty report sentence");
   });
 }
 
@@ -672,7 +630,6 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   const router = await import(join(ui, "lib/router.ts"));
   const rc = await import(join(ui, "components/Record.tsx"));
   const og = await import(join(ui, "components/Org.tsx"));
-  const sp = await import(join(ui, "components/Spend.tsx"));
   const sh = await import(join(ui, "components/Shell.tsx"));
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
   const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
@@ -719,7 +676,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   await leg("router (E1/E2): the addresses round-trip, a hash that names no page opens Needs you, and the pages that became tabs or rows have no address of their own", () => {
     eq(router.parse(router.href.org("tokens")), { view: "org", run: null, org: "tokens" }, "org tab");
     eq(router.parse("#org").org, "members", "org default tab");
-    const old: [string, unknown][] = [["#needs", { view: "needs", run: null }], ["#all", { view: "all", run: null }], ["#spend", { view: "spend", run: null }], ["#causes", { view: "causes", run: null }],
+    const old: [string, unknown][] = [["#needs", { view: "needs", run: null }], ["#all", { view: "all", run: null }], ["#spend", { view: "all", run: null, hub: "montrics", query: { open: "/v1/montrics/rows?measure=spent" } }], ["#causes", { view: "all", run: null, hub: "montrics", query: { open: "/v1/montrics/rows?measure=not_delivered" } }],
       ["#settings", { view: "setup", run: null }], ["#setup", { view: "setup", run: null }], ["", { view: "needs", run: null }], ["#junk", { view: "needs", run: null }],
       ["#changes", { view: "needs", run: null }], ["#overview", { view: "needs", run: null }], ["#change/chg-1", { view: "needs", run: null }], ["#goals", { view: "needs", run: null }], ["#real", { view: "needs", run: null }], ["#get-started", { view: "needs", run: null }], ["#connect", { view: "needs", run: null }],
       ["#run/s/r/promised", { view: "all", run: { source: "s", run: "r", section: "promised" } }], ["#runs/s/r", { view: "all", run: { source: "s", run: "r", section: "overview" } }],
@@ -768,23 +725,6 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (!done.includes("Let Loki decide") || !done.includes("Chosen by user:ann@acme") || !done.includes("Not used") || done.includes("<button")) throw new Error(`after the choice: ${done}`);
     eq(card([], false), "", "nobody answered");
   });
-  // Not yet planted: Company.tsx Cell draws a null value as 0 (the "not measured" test); getFigureRows without its test of the address (the last line).
-  await leg("company (#1029): each figure links to the rows it counts, what was not measured says so, and a link that names no list of rows is not asked", async () => {
-    const co = await import(join(ui, "components/Company.tsx")), api = await import(join(ui, "api.ts"));
-    const fig = (value: number | null, rows: string) => ({ value, rows });
-    const set = (n: number, sent: number) => ({
-      work: { pieces: fig(n, "/v1/work?org=red"), running: fig(0, "/v1/work?r"), spend_usd: fig(null, "/v1/work?s"), unpriced: fig(n, "/v1/work?u"), cost_per_verified_usd: fig(null, "/v1/work?v"), labels: { verified: fig(1, "/v1/work?label=verified"), review: fig(0, "/v1/work?label=review"), work: fig(0, "/v1/work?label=work") } },
-      scorecard: { repositories: sent, oldest_sent_at: sent ? "2026-12-01T00:00:00Z" : null, stay_days: 14, outcomes_read: { n: 1, of: 2 }, lines: sent ? [{ category: "all", closed: fig(7, "/v1/company/analytics/rows?of=closed"), stayed: { n: fig(3, "/v1/company/analytics/rows?of=stayed"), of: fig(4, "/v1/company/analytics/rows?of=known") }, reverted: { n: fig(0, "/v1/company/analytics/rows?of=revert_counted"), of: fig(4, "/v1/company/analytics/rows?of=revert_known") } }] : [] },
-    });
-    const page = (o: Record<string, unknown>): string => draw(co.CompanyView, { data: null, err: null, rows: null, rowsErr: null, open: null, since: null, ...o });
-    const full = page({ data: { since: null, company: "paint", total: set(5, 1), organisations: [{ org: "red", ...set(5, 1) }] } });
-    for (const x of ['href="#org/company?rows=%2Fv1%2Fcompany%2Fanalytics%2Frows%3Fof%3Dclosed"', "Whole company, Spent: not measured. Show the rows", "1 of 2 outcomes could be read"]) if (!full.includes(x)) throw new Error(`missing: ${x}`);
-    if (full.includes("$0.00")) throw new Error("money that was not measured is drawn as $0.00");
-    if (!page({ data: { since: null, total: set(5, 0), organisations: [] } }).includes("loki report scorecard --all --send")) throw new Error("no way to send the scorecards");
-    const rows = page({ data: { since: null, total: set(1, 1), organisations: [] }, open: "x", rows: { total: 2, rows: [{ org: "red", repo: "red/api", pr_url: "javascript:alert(1)", label: "VERIFIED", state: "merged", reverted: false, usd: null }] } });
-    if (rows.includes('href="javascript') || !rows.includes("The first 1 of 2")) throw new Error("the rows");
-    for (const bad of ["/v1/runs", "https://example.com/v1/work?x", "/v1/work", "/v1/company/analytics/rowsx?a"]) if (await api.getFigureRows(bad).then(() => true, (e: Error) => !e.message.includes("names no list of rows"))) throw new Error(`asked: ${bad}`);
-  });
   await leg("hostile text (E1/E2): names, refs and audit details render as text; a pull request links only as an https pull request URL", () => {
     const bad = '<img src=x onerror=alert(1)><script>alert(2)</script><a href="javascript:alert(3)">x</a>';
     eq([model.safePrHref("javascript:alert(1)"), model.safePrHref("acme/api#12"), model.safePrHref("/acme/api/pull/1"), model.safePrHref("http://github.com/a/b/pull/1"), model.safePrHref("https://u:p@github.com/a/b/pull/1")], [null, null, null, null, null], "refused");
@@ -813,12 +753,6 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const host = await run('{"error":"host not allowed"}');
       if (host.down !== 1 || host.calls < 2) throw new Error(`a 403 with no tenancy code must still count as a miss: ${JSON.stringify(host)}`);
     } finally { globalThis.fetch = real; }
-  });
-  await leg("spend: the three numbers are the server's one count of pieces of work; unpriced work is said, and a signature nobody checked is never counted as verified", () => {
-    const res = (o: Record<string, unknown>) => ({ since: null, pieces: 9, ended: 8, running: 1, verified: 2, unchecked: 0, spend_usd: 12.5, unpriced: 3, cost_per_verified_usd: 3.25, cost_per_verified_n: 2, ...o });
-    const page = (o: Record<string, unknown>): string => draw(sp.SpendView, { work: { work: [], total: 0, next_cursor: null, counts: {}, hidden: { count: 0, examples: [] }, results: res(o) }, err: null, runs: [], prs: null }).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
-    const a = page({}); for (const t of ["Spent $12.50 6 of 9 pieces of work priced, the rest left out", "Verified 2 of 8 finished pieces of work", "Cost per verified piece $3.25 all finished work, over the 2 verified"]) if (!a.includes(t)) throw new Error(`lacks "${t}": ${a.slice(0, 500)}`);
-    const b = page({ verified: 0, unchecked: 3, cost_per_verified_usd: null, cost_per_verified_n: 0, unpriced: 9, spend_usd: 0 }); for (const t of ["Spent not measured", "3 more say verified, but nobody checked their signature", "Cost per verified piece not measured nothing verified yet"]) if (!b.includes(t)) throw new Error(`lacks "${t}": ${b.slice(0, 500)}`);
   });
   await leg("record (E2, review): an entry the server did not count is unsigned even when it says it is in a signed log; the run page links only an https pull request", () => {
     const d = detail({ approval_count: 0, unsigned_approval_count: 1, approvals: [{ ...fact("2026-12-01T01:00:00Z", { action: "merge", decision: "approved", approver: "uncounted" }, true), counted: false }] });
@@ -1223,12 +1157,10 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   // HUB FILTERS R2 (written, not run). Defects: FilterBar.tsx choicesOf drops runners (the runner count reads 0); Spend.tsx runMatches ignores runner (match
   // row reads 2); Admin.tsx auditSpecs drops the action groups (actions read 2); api.ts getAuditRecords drops action (the path lacks action=run.).
   await leg("hub wiring: Changes, Spend, Why runs fail and the audit log share the filter choices, filter runs the server's way, and send their filters", async () => {
-    const fb = await import(join(ui, "components/FilterBar.tsx")), sp = await import(join(ui, "components/Spend.tsx")), org = await import(join(ui, "components/Admin.tsx"));
-    const rows = [{ origin_repo: "a/b", runner: { id: "rn_x", name: "pod-1" }, actor: "ana", model: "sonnet", started_at: "2026-12-09T00:00:00Z" }, { origin_repo: "c/d", runner: null, actor: "bo", model: "haiku", started_at: "2026-11-01T00:00:00Z" }];
-    const f = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false }), c = fb.choicesOf({ repos: f("c/d", "a/b"), actors: f("bo", "ana"), models: f("sonnet", "haiku"), runners: { values: [{ value: "rn_x", name: "pod-1", n: 3 }, { value: "rn_y", name: null, n: 1 }], more: false } });
+    const fb = await import(join(ui, "components/FilterBar.tsx")), org = await import(join(ui, "components/Admin.tsx"));
+        const f = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false }), c = fb.choicesOf({ repos: f("c/d", "a/b"), actors: f("bo", "ana"), models: f("sonnet", "haiku"), runners: { values: [{ value: "rn_x", name: "pod-1", n: 3 }, { value: "rn_y", name: null, n: 1 }], more: false } });
     eq([c, fb.choicesOf(undefined).repos], [{ repos: ["a/b", "c/d"], runners: [["rn_x", "pod-1"], ["rn_y", "rn_y"]], actors: ["ana", "bo"], models: ["haiku", "sonnet"] }, []], "the server's facets, each by name");
     eq([c.repos.length, c.runners.length, c.actors.length, c.models.length, fb.viewSpecs(c, ["runner", "since"], 0).map((x: { key: string }) => x.key).join(",")], [2, 2, 2, 2, "runner,since"], "choices");
-    eq([rows.filter((r) => sp.runMatches(r, { runner: "rn_x" })).length, rows.filter((r) => sp.runMatches(r, { repo: "C/D" })).length, rows.filter((r) => sp.runMatches(r, { since: "2026-12-01" })).length], [1, 1, 1], "client match");
     eq(org.auditSpecs({ people: ["owner"], actions: ["run.start", "runner.seen"] }, 0)[1].options.length, 4, "actions and groups");
     sent = []; answer = () => json({ records: [], next_cursor: null });
     await api.getAuditRecords({ person: "ana", action: "run.", run: "e10-1", since: "2026-12-01" });
@@ -2074,6 +2006,34 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   }
   worked.close?.(); process.env.HOME = was.home; if (was.tmp === undefined) delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; else process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = was.tmp; rmSync(box, { recursive: true, force: true });
 }
+
+// Montrics (the page of numbers): its addresses, its filters and its states. The numbers are the Hub's (the montrics legs of control-hub.ts); the page prints them as sent.
+await leg("montrics page: the old Results addresses open it at their figure, the menu names it, and the page prints what it is sent, with the empty state and the filters from the address", async () => {
+  const router = await import(join(ui, "lib/router.ts")), nav = await import(join(ui, "lib/nav.ts")), m = await import(join(ui, "components/Montrics.tsx"));
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+  const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  eq(nav.MENU.map((x: { label: string }) => x.label), ["Needs you", "Work", "Repositories", "Deploys", "Montrics", "Settings"], "six entries, the fifth is Montrics");
+  for (const [h, open] of [["#results/spend", "spent"], ["#spend", "spent"], ["#causes", "not_delivered"], ["#results/failures", "not_delivered"], ["#results/delivery", "standing_known"], ["#deploys?tab=scorecard", "standing_known"]] as const)
+    eq([router.parse(h).hub, router.parse(h).query?.["open"], nav.menuOf(router.parse(h))], ["montrics", `/v1/montrics/rows?measure=${open}`, "montrics"], h);
+  eq([router.parse("#results").hub, router.parse("#org/company").hub, router.parse("#montrics?repo=a%2Fb").query], ["montrics", "montrics", { repo: "a/b" }], "plain addresses");
+  eq(m.periodOf({ period: "30", from: "", to: "" }, Date.UTC(2026, 11, 21, 12)), { from: "2026-11-22T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" }, "30 days end at the end of today, UTC");
+  eq(m.periodOf({ period: "dates", from: "2026-12-01", to: "2026-12-03" }), { from: "2026-12-01T00:00:00.000Z", to: "2026-12-04T00:00:00.000Z" }, "two dates: to is exclusive");
+  eq(m.askedOf({ open: "https://x/y", period: "9", by: "person" }), { period: "30", from: "", to: "", org: "", team: "", repo: "", by: "person", open: "" }, "an address that is no rows address is dropped");
+  const fig = (id: string, n: number, text: string, change: string | null = null) => ({ id, name: id, value: n, n, of: null, text, note: `note ${id}`, change, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
+  const page = { period: { from: "2026-11-22T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" }, before: { from: "a", to: "b" }, days: 30, scope: {}, tz: "UTC", read_at: { runs: new Date().toISOString(), prs: null }, late: [], say: "Loki delivered 4 pieces of work.",
+    six: [fig("delivered", 4, "4", "2 more than the 30 days before"), fig("standing_known", 0, "Too early to say"), fig("waiting", 3, "3 now"), fig("not_delivered", 2, "2"), fig("time_to_delivered", 4, "5h"), fig("spent", 4, "$9.00")], cost_per_delivered: "$2.25",
+    activity: { sessions: fig("sessions", 7, "7"), pieces: 6, running: fig("running", 1, "1"), lost: fig("lost", 0, "0"), repositories: 2, people: 3 }, weeks: [{ from: "2026-12-14T00:00:00Z", to: "2026-12-21T00:00:00Z", delivered: 3, not_delivered: 1, spent_usd: 4.5, so_far: false }],
+    causes: [{ cause: "Not known", whose: "not known", n: 2, rows: "/v1/montrics/rows?measure=not_delivered&cause=Not+known" }], waits: [], deploys: { made: fig("deploys", 0, "0"), taken_back: fig("rollbacks", 0, "0"), held: fig("deploys_held", 0, "0") }, time_buckets: [], removed: null,
+    check: { checked_at: null, differences: null, say: "Not checked yet" }, filters: { orgs: [], teams: [], repos: ["a/b"] }, people_names: false, definitions: [] };
+  const draw = (p: unknown): string => renderToStaticMarkup(createElement(m.MontricsView, { page: p, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), onOpen() {}, onBy() {}, onFilter() {}, said: null, share() {}, csv() {} }));
+  const h = draw(page);
+  for (const t of ["Loki delivered 4 pieces of work.", "2 more than the 30 days before", "Too early to say", "$2.25", "Cost per delivered piece", "Waiting on people", "Are we delivering, week by week?", "Why was work not delivered?", "Is cost under control?", "The same as a table", "Where does it go well, and where not?", "All times are UTC"])
+    ok0(h.includes(t), `the page lacks: ${t}`);
+  ok0(!h.includes("People</button>"), "People is offered only when the Hub says names are on");
+  ok0(draw({ ...page, people_names: true }).includes(">People</button>"), "People is offered when the Hub says names are on");
+  const none = draw({ ...page, six: page.six.map((f) => ({ ...f, n: 0, value: 0 })), activity: { ...page.activity, sessions: fig("sessions", 0, "0") } });
+  ok0(none.includes("Nothing delivered yet.") && none.includes("loki start"), "the empty state names the first step");
+});
 
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

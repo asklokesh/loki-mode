@@ -13,7 +13,6 @@ import { labelClass } from "../lib/pages";
 import { accessText, ago, day, mayAdminister, mayReadCompany, ORG_CLI, orgTabsOf, pageOf, tokenState, type OrgTab } from "../lib/model";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { Audit, Endpoints, PAGE_ROWS, Pager, People, RetentionForm, Tenants } from "./Admin";
-import { Company } from "./Company";
 import { FilterBar, filterValues, sinceOptions } from "./FilterBar";
 import { EmptyState, Loading, Said } from "./Shell";
 
@@ -94,17 +93,7 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, acts,
 
 const AUDIT_KEYS = ["person", "action", "since"].map((key) => ({ key, label: key, options: [] }));
 export function Org({ tab, who }: { tab: OrgTab; who: WhoAmI | null }) {
-  const { query } = useRoute();
-  if (tab !== "company") return <OrgPage tab={tab} who={who} />;
-  if (!mayReadCompany(who)) return <NotAdmin who={who} />;
-  return (
-    <section className="page"><div className="dwrap">
-      <p className="lede">{whoText(who)} Read only.</p>
-      <OrgTabs tab={tab} who={who} />
-      <FilterBar specs={[{ key: "since", label: "Since", options: sinceOptions(Date.now()) }]} values={{ since: query?.["since"] ?? "" }} onChange={(v) => setQuery({ company: query?.["company"], ...v })} />
-      <div className="card"><Company query={query ?? {}} /></div>
-    </div></section>
-  );
+  return <OrgPage tab={tab === "company" ? "members" : tab} who={who} />;
 }
 function OrgPage({ tab, who, embedded = false }: { tab: Exclude<OrgTab, "company">; who: WhoAmI | null; embedded?: boolean }) {
   const [data, setData] = useState<OrgData>({});
