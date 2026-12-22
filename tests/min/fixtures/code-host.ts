@@ -139,7 +139,7 @@ for (const kind of ["gitlab", "forgejo"] as const) for (const r of (await runHos
 // registry
 const says = await codeHostSays("/srv/git/r.git");
 say(codeHost("/srv/git/r.git").system === "git" && codeHost("https://github.com/o/r.git").system === "github" && CODE_HOSTS.length === 4, "registry: a remote nobody owns gets plain git, github.com gets github");
-say(says.can.length === 0 && says.cannot.length === HOST_CALLS.length, "registry: plain git says each of the ten calls it cannot make");
+say(says.can.length === 0 && says.cannot.length === HOST_CALLS.length, `registry: plain git says each of the ${HOST_CALLS.length} calls it cannot make`);
 
 // named hosts: a host named for a system is answered by that adapter, one that is not named is plain git, the name file is read, and askHost asks a server what it is
 const named = { LOKI_CODE_HOSTS: "git.example.com=gitlab, code.example.org=forgejo" };
@@ -157,8 +157,9 @@ rmSync(homeDir, { recursive: true, force: true });
   try { say((await askHost(g.origin)) === "gitlab" && (await askHost(f.origin)) === "forgejo" && (await askHost(g.otherOrigin.replace(/\/o\/r\.git$/, ""))) === null, "hosts: askHost names a GitLab and a Forgejo server and says nothing for any other"); } finally { g.close(); f.close(); rmSync(probeDir, { recursive: true, force: true }); }
 }
 {
+  const MERGE_CALLS: string[] = ["branchRules", "armMerge", "disarmMerge"];
   const gl = await gitlabAdapter().can("https://gitlab.com/o/r.git", {}), fg = await forgejoAdapter().can("https://codeberg.org/o/r.git", { LOKI_FORGEJO_TOKEN: "x" });
-  say(HOST_CALLS.filter((c) => c !== "event").every((c) => typeof gl[c] === "string" && String(gl[c]).includes("LOKI_GITLAB_TOKEN")) && gl.event === true && HOST_CALLS.every((c) => fg[c] === true) && gitlabAdapter().secretNames?.[0] === "LOKI_GITLAB_TOKEN", "hosts: with no key can() says in a sentence which key to set, with the key every call is true");
+  say(HOST_CALLS.filter((c) => c !== "event" && !MERGE_CALLS.includes(c)).every((c) => typeof gl[c] === "string" && String(gl[c]).includes("LOKI_GITLAB_TOKEN")) && gl.event === true && HOST_CALLS.every((c) => (MERGE_CALLS.includes(c) ? /so (a person merges there|there is none to disarm)/.test(String(fg[c])) : fg[c] === true)) && gitlabAdapter().secretNames?.[0] === "LOKI_GITLAB_TOKEN", "hosts: with no key can() says in a sentence which key to set, with the key every call but the merge calls is true");
 }
 
 // before a run spends anything: the key is tried once at its own server, and what is missing is said with the setting's own name
@@ -200,4 +201,28 @@ say(ev.ok && ev.value?.kind === "pull_request" && ev.value.change === "7", "gith
 const bad = [await g.event({ headers: {}, body, secret }), await g.event({ headers: { "x-hub-signature-256": sig }, body, secret: null }), await g.event({ headers: { "x-hub-signature-256": sig }, body, secret: "other" })];
 say(bad.every((r) => r.ok && r.value === null), "github: no secret, no header or a wrong secret gives value null");
 say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn === false, "github: can says event is available and the adapter is not a stand-in");
+// GitHub's merge calls: the exact argument lists, and no call ever passes --admin or a force flag
+{
+  const sent: string[][] = [];
+  const merger = githubAdapter({ gh: async (argv) => {
+    sent.push(argv);
+    const out = argv[1] === "repos/o/r" ? { allow_auto_merge: true } : argv[1] === "repos/o/r/rules/branches/main" ? [{ type: "pull_request", parameters: { required_approving_review_count: 1 } }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "loki/merge" }] } }] : {};
+    return { code: 0, stdout: JSON.stringify(out), stderr: "" };
+  } });
+  const head = "b".repeat(40);
+  const took = async (run: () => Promise<{ ok: boolean }>): Promise<string> => { sent.length = 0; const r = await run(); return `${r.ok} ${JSON.stringify(sent)}`; };
+  const want = (...argvs: string[][]): string => `true ${JSON.stringify(argvs)}`;
+  const rules = await merger.branchRules({ ...ask, branch: "main" });
+  say(rules.ok && rules.value.required_statuses.join() === "loki/merge" && rules.value.required_reviews === 1 && rules.value.pull_request && rules.value.auto_merge, "github: the rules of a branch are read");
+  say((await took(() => merger.branchRules({ ...ask, branch: "main" }))) === want(["api", "repos/o/r/rules/branches/main"], ["api", "repos/o/r"]), "github: the two reads of branch rules");
+  say((await took(() => merger.armMerge({ ...ask, change: "7", head }))) === want(["pr", "merge", "7", "--repo", "o/r", "--auto", "--merge", "--match-head-commit", head]), "github: arming is gh's own auto-merge held to the head");
+  say((await took(() => merger.disarmMerge({ ...ask, change: "7" }))) === want(["pr", "merge", "7", "--repo", "o/r", "--disable-auto"]), "github: disarming turns auto-merge off");
+  say((await took(() => merger.setStatus({ ...ask, sha: head, state: "success", description: "ok", context: "loki/merge" }))) === want(["api", "-X", "POST", `repos/o/r/statuses/${head}`, "-f", "state=success", "-f", "context=loki/merge", "-f", "description=ok"]), "github: a named status is posted on the commit");
+  sent.length = 0;
+  const no = [await merger.armMerge({ ...ask, change: "7", head: "main" }), await merger.armMerge({ ...ask, change: "7 --admin", head }), await merger.branchRules({ ...ask, branch: "../x" })];
+  say(no.every((r) => !r.ok) && sent.length === 0, "github: a head, change or branch that is not in form never reaches gh");
+  const blind = await githubAdapter({ gh: async () => ({ code: 1, stdout: "", stderr: "HTTP 404" }) }).branchRules({ ...ask, branch: "main" });
+  say(!blind.ok && blind.unsure === true, "github: rules that cannot be read are unsure");
+  say([...calls, ...sent].every((argv) => argv.every((x) => x !== "--admin" && x !== "--force")), "github: no call passes --admin or a force flag");
+}
 console.log(out.join("\n"));

@@ -21,6 +21,11 @@ export const realGh: GhExec = (argv, env) => new Promise((res) => {
 });
 
 const CHANGE = /^\d{1,9}$/;
+const COMMIT = /^[0-9a-f]{40}$/;
+const BRANCH = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+const CONTEXT = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
+/** The call may or may not have reached GitHub. */
+const CUT = /\bEOF\b|connection reset|broken pipe|timeout|timed out/i;
 const MARKER = /^[A-Za-z0-9_.:-]{1,100}$/;
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 const NO_GH = "gh is not signed in on this machine, so GitHub cannot be reached. Sign it in with: gh auth login";
@@ -43,6 +48,14 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     const r = await gh(argv, env);
     if (r.code !== 0) { const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr); return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1); }
     try { return { ok: true, json: JSON.parse(r.stdout.slice(0, 2_000_000)) }; } catch { return { ok: false, reason: `${what} returned unreadable output`, retryable: true, unsure: true }; }
+  };
+  /** A gh call that changes something: exit 0 is done, a cut connection is unsure. */
+  const act = async (argv: string[], env: NodeJS.ProcessEnv, what: string): Promise<{ ok: true; value: undefined } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
+    const r = await gh(argv, env);
+    if (r.code === 0) return { ok: true, value: undefined };
+    if (CUT.test(r.stderr)) return { ok: false, reason: `${what} was cut off, so it is not known whether it took effect`, retryable: true, unsure: true };
+    const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr);
+    return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1);
   };
   return {
     system: "github",
@@ -81,6 +94,11 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       return r.code === 0 ? { ok: true, value: { posted: true } } : fail(`gh pr comment failed (gh exit ${r.code})`, r.code !== 1);
     },
     async setStatus(a): Promise<AdapterResult> {
+      if (a.context !== undefined) {
+        const t = target(a); if ("err" in t) return fail(t.err);
+        if (!COMMIT.test(a.sha) || !CONTEXT.test(a.context)) return fail("the head or the status name is not in a form Loki will send");
+        return act(["api", "-X", "POST", `repos/${t.slug}/statuses/${a.sha}`, "-f", `state=${a.state}`, "-f", `context=${a.context}`, "-f", `description=${a.description.slice(0, 140)}`], t.env, "gh api statuses");
+      }
       return runReceiptStatus({ ...a, scriptPath }) ? { ok: true, value: undefined } : { ok: false, reason: "commit status loki/receipt not set", retryable: false };
     },
     async checks(a) {
@@ -104,11 +122,56 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     async mergeState(a) {
       const t = target(a); if ("err" in t) return fail(t.err);
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
-      const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,headRefOid"], t.env, "gh pr view");
+      const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,headRefOid,mergeCommit,mergedBy,autoMergeRequest"], t.env, "gh pr view");
       if (!r.ok) return r;
-      const j = r.json as { state?: unknown; headRefOid?: unknown }, st = String(j.state ?? "").toUpperCase();
+      const j = r.json as { state?: unknown; headRefOid?: unknown; mergeCommit?: { oid?: unknown } | null; mergedBy?: { login?: unknown } | null; autoMergeRequest?: unknown }, st = String(j.state ?? "").toUpperCase();
       if (st !== "OPEN" && st !== "MERGED" && st !== "CLOSED") return { ok: false, reason: "gh pr view gave a state Loki does not know", retryable: false, unsure: true };
-      return { ok: true, value: { state: st === "OPEN" ? "open" : st === "MERGED" ? "merged" : "closed", head: typeof j.headRefOid === "string" && /^[0-9a-f]{40}$/.test(j.headRefOid) ? j.headRefOid : null } };
+      return { ok: true, value: { state: st === "OPEN" ? "open" : st === "MERGED" ? "merged" : "closed", head: typeof j.headRefOid === "string" && COMMIT.test(j.headRefOid) ? j.headRefOid : null,
+        merge_commit: typeof j.mergeCommit?.oid === "string" && COMMIT.test(j.mergeCommit.oid) ? j.mergeCommit.oid : null,
+        merged_by: text(j.mergedBy?.login, 100) || null, armed: j.autoMergeRequest !== null && typeof j.autoMergeRequest === "object" } };
+    },
+    /** The rules GitHub applies to the branch, and whether the repository allows auto-merge. Anything that cannot be read is unsure, never "no rules". */
+    async branchRules(a) {
+      const t = target(a); if ("err" in t) return fail(t.err);
+      if (!BRANCH.test(a.branch)) return fail("the branch name is not one Loki will send");
+      const unsure = (reason: string): { ok: false; reason: string; retryable: boolean; unsure: true } => ({ ok: false, reason, retryable: true, unsure: true });
+      const rules = await run(["api", `repos/${t.slug}/rules/branches/${a.branch}`], t.env, "gh api rules");
+      if (!rules.ok) return unsure(rules.reason);
+      const repo = await run(["api", `repos/${t.slug}`], t.env, "gh api repos");
+      if (!repo.ok) return unsure(repo.reason);
+      const allow = (repo.json as { allow_auto_merge?: unknown } | null)?.allow_auto_merge;
+      // 30 is one page: a full page may not be the whole list.
+      if (!Array.isArray(rules.json) || rules.json.length >= 30 || typeof allow !== "boolean") return unsure("the rules of this branch could not be read in full");
+      const statuses = new Set<string>();
+      let pull = false, reviews = 0;
+      for (const x of rules.json as ({ type?: unknown; parameters?: { required_status_checks?: unknown; required_approving_review_count?: unknown } } | null)[]) {
+        if (x?.type === "pull_request") {
+          pull = true;
+          const n = x.parameters?.required_approving_review_count;
+          if (typeof n === "number" && Number.isInteger(n) && n > reviews) reviews = n;
+        }
+        const checks = x?.type === "required_status_checks" ? x.parameters?.required_status_checks : null;
+        if (!Array.isArray(checks)) continue;
+        for (const c of checks as ({ context?: unknown } | null)[]) if (typeof c?.context === "string") statuses.add(text(c.context, 200));
+      }
+      return { ok: true, value: { branch: a.branch, required_statuses: [...statuses], pull_request: pull, required_reviews: reviews, auto_merge: allow } };
+    },
+    /** GitHub's own auto-merge, held to the head that was read. Never --admin, never a force flag, never a merge without --auto. */
+    async armMerge(a) {
+      const t = target(a); if ("err" in t) return fail(t.err);
+      if (!CHANGE.test(a.change) || !COMMIT.test(a.head)) return fail("the change number or the head is not in a form Loki will send");
+      const r = await act(["pr", "merge", a.change, "--repo", t.slug, "--auto", "--merge", "--match-head-commit", a.head], t.env, "arming the merge with gh");
+      return r.ok ? { ok: true, value: { armed: true } } : r;
+    },
+    async disarmMerge(a) {
+      const t = target(a); if ("err" in t) return fail(t.err);
+      if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
+      const r = await act(["pr", "merge", a.change, "--repo", t.slug, "--disable-auto"], t.env, "disarming the merge with gh");
+      if (r.ok) return { ok: true, value: { armed: false } };
+      // An open change with no auto-merge request is already what was asked for.
+      const seen = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,autoMergeRequest"], t.env, "gh pr view");
+      const j = seen.ok ? (seen.json as { state?: unknown; autoMergeRequest?: unknown }) : null;
+      return j && j.state === "OPEN" && j.autoMergeRequest === null ? { ok: true, value: { armed: false } } : r;
     },
     async listChanges(a) {
       const t = target(a); if ("err" in t) return fail(t.err);

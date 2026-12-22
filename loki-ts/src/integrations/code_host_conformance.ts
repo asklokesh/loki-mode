@@ -20,6 +20,8 @@ export interface Rig {
   /** For a host answered over HTTP: make its answerer behave for the next calls (ok, cut in the middle, redirect to the other answerer, 401, 500, slow). */
   mode?: (m: "ok" | "cut" | "redirect" | "401" | "500" | "slow") => void;
   /** How many calls the other answerer (the one the run did not pin) has had. */ reached?: () => number;
+  /** For a host that can arm a merge: what the host itself does. require: main asks for this status; push: one more commit on the branch, answering the new head. */
+  merges?: { require(status: string): void; green(change: string): void; settle(): string[]; push(): string; cut(on: boolean): void };
 }
 
 const git = (args: string[], cwd?: string): string => {
@@ -91,11 +93,56 @@ export async function codeHostConformance(rig: Rig): Promise<Row[]> {
     ["checks", () => a.checks({ ...base, change })], ["mergeState", () => a.mergeState({ ...base, change })], ["listChanges", () => a.listChanges({ ...base })]] as const) {
     const r = await run(); keep(r); note(call, r);
   }
+  await armRows(rig, can, base, change, row, keep, note);
   const lies = HOST_CALLS.filter((c) => c !== "openOrUpdatePr" && can[c] !== true && !(answers[c]?.unsupported && (answers[c]?.reason ?? "").length >= 10));
   row("can names every call the host lacks, and each answers unsupported", lies.length === 0, `${lies.join(", ")} not answered as unsupported`);
   await listRows(rig, env, row, keep);
   row("no token in any output", !seen.join("\n").includes(TOKEN), "a token appeared in a result");
   return rows;
+}
+
+/** The three merge calls. A host that cannot make them answers unsupported (checked with the other calls); one that can never merges ahead of its own rules. */
+async function armRows(rig: Rig, can: HostCan, base: { repoDir: string; pinnedOrigin: string; env: NodeJS.ProcessEnv }, change: string, row: (check: string, ok: boolean, note?: string) => void, keep: (v: unknown) => void,
+  note: (call: HostCall, r: { ok: boolean; reason?: string; unsupported?: true }) => void): Promise<void> {
+  const a = rig.adapter, status = "loki/merge";
+  const rules = (on = base) => a.branchRules({ ...on, branch: "main" });
+  const arm = (head: string, on = base) => a.armMerge({ ...on, change, head });
+  const disarm = (on = base) => a.disarmMerge({ ...on, change });
+  if (can.branchRules !== true || can.armMerge !== true || can.disarmMerge !== true) {
+    for (const [call, run] of [["branchRules", () => rules()], ["armMerge", () => arm(rig.sha)], ["disarmMerge", () => disarm()]] as const) {
+      if (can[call] === true) continue;
+      const r = await run(); keep(r); note(call, r);
+    }
+    return;
+  }
+  const m = rig.merges;
+  if (!m) { row("a host that can arm a merge gives the check a way to act as the host", false, "the rig has no merges"); return; }
+  m.require(status);
+  const read = await rules(); keep(read);
+  row("the rules of a branch are read", read.ok && read.value.branch === "main" && read.value.required_statuses.includes(status), read.ok ? "the required status is not in the rules" : read.reason);
+  const wrong = await arm("0".repeat(40)); keep(wrong);
+  row("arming with a head that is not the tip is refused", !wrong.ok && wrong.unsure !== true, "a moved head was armed");
+  const other = { ...base, pinnedOrigin: rig.otherOrigin }, away = [await rules(other), await arm(rig.sha, other), await disarm(other)]; keep(away);
+  row("no merge call goes to a remote that is not pinned", away.every((r) => !r.ok), "a call went to a remote that was not pinned");
+  const state = async () => { const r = await a.mergeState({ ...base, change }); keep(r); return r.ok ? r.value : null; };
+  const green = async (head: string) => { const r = await a.setStatus({ ...base, sha: head, state: "success", description: "ok", context: status }); keep(r); return r.ok; };
+  m.green(change);
+  m.cut(true); const cut = await arm(rig.sha); keep(cut); m.cut(false);
+  row("a merge call cut in the middle answers unsure", !cut.ok && cut.unsure === true, "a cut answer was taken for a result or for a plain failure");
+  const armed = await arm(rig.sha); keep(armed);
+  const early = m.settle(), waiting = await state();
+  row("an armed change is not merged before its required status is success", armed.ok && early.length === 0 && waiting?.state === "open" && waiting.armed === true, "it merged early or was not armed");
+  const off = [await disarm(), await disarm()]; keep(off);
+  const said = await green(rig.sha);
+  row("disarmed before the status means nothing is merged, and disarming twice is fine", off.every((r) => r.ok) && said && m.settle().length === 0, "a disarmed change was merged");
+  // a new head has no status yet, so arming it cannot merge at once
+  const second = m.push(), rearm = await arm(second); keep(rearm);
+  const third = m.push();
+  const stale = await green(second), after = m.settle(), now = await state();
+  row("a push after arming disarms", rearm.ok && stale && after.length === 0 && now?.state === "open" && now.armed === false && now.head === third, "a change was merged or still armed after a push");
+  const last = await arm(third); keep(last);
+  const ready = await green(third), merged = m.settle(), end = await state();
+  row("once the status is success the host merges, with a merge commit", last.ok && ready && merged.includes(change) && end?.state === "merged" && /^[0-9a-f]{40}$/.test(end.merge_commit ?? ""), "the armed change was not merged");
 }
 
 /** The one optional call, listRepositories. A host without it says so in one sentence (the registry asks git_plain for it); a host with it must give each repository once
@@ -131,8 +178,17 @@ export async function runCodeHostConformance(kind: "git" | "stand-in" | "company
     git(["init", "--bare", "--quiet", other]); mkdirSync(work);
     git(["init", "--quiet", "-b", "main"], work); writeFileSync(join(work, "a.txt"), "a\n");
     git(["add", "a.txt"], work); git(["commit", "--quiet", "-m", "one"], work); git(["checkout", "--quiet", "-b", "loki/conf"], work); git(["remote", "add", "origin", bare], work);
+    if (forge) git(["push", "--quiet", "origin", "main"], work); // the branch a change is merged into
+    let pushes = 0;
+    const merges: Rig["merges"] = forge ? {
+      require: (status) => { const f = forge.read(); f.rules["main"] = { branch: "main", required_statuses: [status], pull_request: true, required_reviews: 0, auto_merge: true }; forge.write(f); },
+      green: (change) => { const f = forge.read(); f.checks[change] = "green"; forge.write(f); },
+      settle: () => forge.settle(),
+      push: () => { writeFileSync(join(work, `more-${++pushes}.txt`), "more\n"); git(["add", `more-${pushes}.txt`], work); git(["commit", "--quiet", "-m", "more"], work); git(["push", "--quiet", "origin", "loki/conf"], work); return git(["rev-parse", "HEAD"], work); },
+      cut: (on) => { const f = forge.read(); f.arm = on ? "cut" : "ok"; forge.write(f); },
+    } : undefined;
     const sha = git(["rev-parse", "HEAD"], work), secret = "conformance-secret";
-    const rig: Rig = { adapter: forge?.adapter ?? company?.adapter ?? plainGit(), ...(company ? { listing: { host: company.host, owner: company.owner } } : {}), repoDir: work, pinnedOrigin: bare, otherOrigin: other, branch: "loki/conf", sha, canary: join(root, "canary"), secret,
+    const rig: Rig = { ...(merges ? { merges } : {}), adapter: forge?.adapter ?? company?.adapter ?? plainGit(), ...(company ? { listing: { host: company.host, owner: company.owner } } : {}), repoDir: work, pinnedOrigin: bare, otherOrigin: other, branch: "loki/conf", sha, canary: join(root, "canary"), secret,
       sign: (b) => ({ "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(b).digest("hex")}` }),
       ...(forge ? { plantReview: (change: string, by: string, body: string): void => { const f = forge.read(); f.reviews.push({ change, by, state: "comment", body }); forge.write(f); } } : {}) };
     return await codeHostConformance(rig);
