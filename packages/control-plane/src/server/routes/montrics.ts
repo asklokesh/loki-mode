@@ -1,0 +1,197 @@
+// The Hub's one answer for every number (GET /v1/montrics and what hangs off it). Nothing here counts: the facts are read once (montrics_facts.ts) and every figure, row, list,
+// split and CSV below is the measures module's (loki-ts/src/measures), so the number on the page, the rows behind it, the CSV and the command line cannot disagree.
+// A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
+import { eq } from "drizzle-orm";
+import type { Context } from "hono";
+import { csvOf, figure, rowsOf, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
+import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
+import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
+import type { View } from "../../db/company.ts";
+import type { Db } from "../../db/migrate.ts";
+import { montricsSettings, orgs } from "../../db/schema.ts";
+import { actorLabel } from "../actor.ts";
+import { audit } from "../audit.ts";
+import { currentActor, viewOf } from "../auth.ts";
+import { address, factsOf } from "../montrics_facts.ts";
+import { lastCheck } from "./drift.ts";
+import { shipRecords } from "./ship.ts";
+import type { RouteCtx } from "./index.ts";
+import { heldDeployNeeds, jobRepos } from "./needs.ts";
+import { goalsSeenBy, ownerHere } from "./work.ts";
+
+const DAY_MS = 86_400_000, HOUR_MS = 3_600_000, ROWS_PAGE = 200;
+const BY = ["repo", "team", "model", "org", "person"] as const;
+type By = (typeof BY)[number];
+const err = (c: Context, status: 400 | 403 | 404, error: string, code: string): Response => c.json({ error, code }, status);
+
+/** What the caller may read: the owner everything; a person held to repositories their own organisation's; a company reader every organisation of the company. */
+function viewFor(): View | undefined {
+  const a = currentActor();
+  if (!a || a.kind === "owner") return undefined;
+  if (a.repos === null && a.company) return { orgs: a.company.orgs, repos: null };
+  return viewOf(a) ?? { orgs: [], repos: null };
+}
+
+/** The period asked for: from inclusive, to exclusive, UTC. Neither given: the last 30 days, as the page has them. */
+function periodOf(c: Context): Period | Response {
+  const f = c.req.query("from"), t = c.req.query("to");
+  for (const [k, v] of [["from", f], ["to", t]] as const) if (v !== undefined && Number.isNaN(Date.parse(v))) return err(c, 400, `${k} must be a date or a time, in UTC`, "bad_period");
+  if (f === undefined && t === undefined) return lastDays(30, Date.now());
+  const to = t !== undefined ? Date.parse(t) : Date.now(), from = f !== undefined ? Date.parse(f) : to - 30 * DAY_MS;
+  if (from >= to) return err(c, 400, "from must be before to", "bad_period");
+  if (to - from > 3660 * DAY_MS) return err(c, 400, "a period is at most ten years", "bad_period");
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
+}
+
+const namesOn = (db: Db, orgIds: readonly string[]): boolean => {
+  if (orgIds.length === 0) return false;
+  const on = new Set(db.select().from(montricsSettings).all().filter((s) => s.peopleNames === 1).map((s) => s.orgId));
+  return orgIds.every((o) => on.has(o));
+};
+
+interface Asked { view: View | undefined; scope: Scope; p: Period; f: Facts; names: boolean; /** the deploys held on this machine that Needs you counts and Waiting on people does not */ heldDeploys: number; /** the same for its cards about recurring jobs */ jobCards: number }
+/** The view, filters, period and facts of one request, or the answer that refuses it. */
+function ask(ctx: RouteCtx, c: Context): Asked | Response {
+  const { db } = ctx;
+  const p = periodOf(c);
+  if (p instanceof Response) return p;
+  const view = viewFor(), org = c.req.query("org") || undefined;
+  if (org !== undefined && view !== undefined && !view.orgs.includes(org)) return err(c, 404, "no such organisation in your company", "org_not_found");
+  const f = factsOf(db, view, undefined, goalsSeenBy(ctx, c), shipRecords);
+  const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
+  const names = namesOn(db, inScope);
+  const scope: Scope = {};
+  for (const k of ["org", "team", "repo", "model", "person", "cause", "wait"] as const) {
+    const v = c.req.query(k);
+    if (v === undefined || v === "") continue;
+    if (v.length > 300) return err(c, 400, `${k} is at most 300 characters`, "bad_filter");
+    scope[k] = k === "repo" ? v.toLowerCase() : v;
+  }
+  if (scope.person !== undefined && !names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
+  // a deploy has a repository and nothing else the filters name; only the owner on this machine has them in Needs you (routes/work.ts GET /v1/work)
+  const only = scope.repo, heldDeploys = !ownerHere(ctx, c) || scope.org || scope.team || scope.model || scope.person ? 0 : heldDeployNeeds(ctx).filter((n) => !only || n.repo?.toLowerCase() === only || n.repo?.toLowerCase().endsWith(`/${only}`)).length;
+  const jobCards = scope.org || scope.team || scope.model || scope.person ? 0 : jobRepos(ctx.jobs?.needs(c) ?? []).filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
+  return { view, scope, p, f, names, heldDeploys, jobCards };
+}
+
+const piecesOf = (a: Asked, ids: readonly string[]): Map<string, Asked["f"]["pieces"][number]> => { const want = new Set(ids); return new Map(a.f.pieces.filter((x) => want.has(x.id)).map((x) => [x.id, x])); };
+
+const BUCKETS: readonly [string, number, number][] = [["Under 4 hours", 0, 4 * HOUR_MS], ["4 to 24 hours", 4 * HOUR_MS, DAY_MS], ["1 to 3 days", DAY_MS, 3 * DAY_MS], ["Over 3 days", 3 * DAY_MS, Infinity]];
+
+function page(db: Db, a: Asked) {
+  const { f, scope: s, p } = a, addr = address(s, p);
+  const days = Math.max(1, Math.round((Date.parse(p.to) - Date.parse(p.from)) / DAY_MS));
+  const before: Period = { from: new Date(Date.parse(p.from) - (Date.parse(p.to) - Date.parse(p.from))).toISOString(), to: p.from };
+  const fig = (id: MeasureId): Figure => figure(id, f, s, p, addr);
+  const beside = [...(a.heldDeploys ? [`${a.heldDeploys} held ${a.heldDeploys === 1 ? "deploy" : "deploys"}`] : []), ...(a.jobCards ? [`${a.jobCards} ${a.jobCards === 1 ? "card" : "cards"} about recurring jobs`] : [])];
+  const held = beside.length ? `${beside.join(" and ")} ${a.heldDeploys + a.jobCards === 1 ? "is" : "are"} counted in Needs you, not here` : "";
+  const six = SIX.map(fig).map((x) => (x.id === "waiting" && held ? { ...x, note: x.n ? `${x.note}; ${held}` : held } : x));
+  const delivered = six[0]!, spent = six[5]!;
+  const per = delivered.n === 0 ? "Nothing delivered" : spent.value === null ? "Not measured" : usdText(spent.value / delivered.n);
+
+  const started = f.pieces.filter((x) => (!s.org || x.org === s.org) && (!s.repo || x.repo === s.repo) && (!s.team || x.teams.includes(s.team)) && x.tries.some((t) => t.started_at !== null && t.started_at >= p.from && t.started_at < p.to && (!s.model || t.model === s.model) && (!s.person || t.person === s.person)));
+  const tryPeople = new Set<string>();
+  for (const x of started) for (const t of x.tries) if (t.person && t.started_at !== null && t.started_at >= p.from && t.started_at < p.to) tryPeople.add(t.person);
+
+  const byId = piecesOf(a, rowsOf("not_delivered", f, s, p).map((r) => r.piece_id ?? ""));
+  const causes = new Map<string, { cause: string; whose: Whose; n: number; rows: string }>();
+  for (const [, piece] of byId) {
+    const t = piece.tries[piece.tries.length - 1]!, name = t.cause ?? "Not known", whose = t.whose ?? "not known", k = `${name}|${whose}`;
+    const have = causes.get(k);
+    if (have) have.n++; else causes.set(k, { cause: name, whose, n: 1, rows: addr("not_delivered", { cause: name }) });
+  }
+  const waits = new Map<string, { on: string; n: number; oldest: string | null; rows: string }>();
+  const waitingPieces = piecesOf(a, rowsOf("waiting", f, s, p).map((r) => r.piece_id ?? ""));
+  for (const [, piece] of waitingPieces) {
+    const w = piece.waiting;
+    if (!w) continue;
+    const have = waits.get(w.on);
+    if (have) { have.n++; if (w.since && (have.oldest === null || w.since < have.oldest)) have.oldest = w.since; } else waits.set(w.on, { on: w.on, n: 1, oldest: w.since, rows: addr("waiting", { wait: w.on }) });
+  }
+  const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
+  const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
+  return {
+    period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per,
+    activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
+    weeks: weeks(f, s, 13),
+    causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),
+    waits: [...waits.values()].sort((x, y) => y.n - x.n || x.on.localeCompare(y.on)),
+    deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("deploys_held") },
+    time_buckets: BUCKETS.map(([label, lo, hi]) => ({ label, n: times.filter((t) => t >= lo && t < hi).length })),
+    removed: f.removed_runs > 0 ? `${f.removed_runs} ${f.removed_runs === 1 ? "run was" : "runs were"} removed from this Hub. The numbers above count what is still here.` : null,
+    check: lastCheck(db),
+    filters: { orgs: uniq(f.pieces.map((x) => x.org)), teams: uniq(f.pieces.flatMap((x) => x.teams)), repos: uniq(f.pieces.map((x) => x.repo)), models: uniq(f.pieces.flatMap((x) => x.tries.map((t) => t.model))) },
+    names: f.names ?? { orgs: {}, teams: {} },
+    people_names: a.names,
+    definitions: (Object.values(MEASURES) as (typeof MEASURES)[MeasureId][]).map((m) => ({ id: m.id, name: m.name, say: m.say, rule: m.rule, unmeasured: m.unmeasured })),
+  };
+}
+
+/** One CSV cell: quoted when it needs it, and a leading = + - or @ defused so a spreadsheet never runs it as a formula. */
+const cell = (v: string | number | boolean | null): string => {
+  let t = v === null ? "" : String(v);
+  if (/^[=+\-@\t\r]/.test(t) && typeof v === "string") t = `'${t}`;
+  return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+const ROW_COLUMNS: readonly (keyof Row)[] = ["kind", "id", "title", "org", "repo", "result", "tries", "n", "usd", "priced", "at", "source_id", "run_id", "trace_id", "pr_url", "ms"];
+const rowsCsv = (rows: readonly Row[]): string => [ROW_COLUMNS.join(","), ...rows.map((r) => ROW_COLUMNS.map((k) => cell(r[k] as string | number | boolean | null)).join(","))].join("\n") + "\n";
+
+export function mount(ctx: RouteCtx): void {
+  const { app, db } = ctx;
+  const csv = (c: Context, body: string): Response => c.body(body, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="montrics.csv"' });
+  const measureOf = (c: Context): MeasureId | Response => {
+    const m = c.req.query("measure") ?? "";
+    return Object.hasOwn(MEASURES, m) ? (m as MeasureId) : err(c, 400, `measure must be one of ${Object.keys(MEASURES).join(", ")}`, "bad_measure");
+  };
+
+  app.get("/v1/montrics", (c) => {
+    const a = ask(ctx, c);
+    return a instanceof Response ? a : c.json(page(db, a));
+  });
+  app.get("/v1/montrics.csv", (c) => {
+    const a = ask(ctx, c);
+    if (a instanceof Response) return a;
+    const addr = address(a.scope, a.p);
+    return csv(c, csvOf((Object.keys(MEASURES) as MeasureId[]).map((id) => figure(id, a.f, a.scope, a.p, addr)), a.p));
+  });
+  app.get("/v1/montrics/split", (c) => {
+    const by = c.req.query("by") ?? "repo";
+    if (!(BY as readonly string[]).includes(by)) return err(c, 400, `by must be one of ${BY.join(", ")}`, "bad_by");
+    const a = ask(ctx, c);
+    if (a instanceof Response) return a;
+    if (by === "person" && !a.names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
+    const rows = split(a.f, a.scope, a.p, by as By, address(a.scope, a.p));
+    return c.json({ by, rows, note: splitNote(by) });
+  });
+  app.get("/v1/montrics/rows", (c) => {
+    const id = measureOf(c);
+    if (id instanceof Response) return id;
+    const a = ask(ctx, c);
+    if (a instanceof Response) return a;
+    const from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
+    const all = rowsOf(id, a.f, a.scope, a.p);
+    return c.json({ measure: id, name: MEASURES[id].name, say: MEASURES[id].say, total: all.length, rows: all.slice(from, from + ROWS_PAGE), next_cursor: from + ROWS_PAGE < all.length ? String(from + ROWS_PAGE) : null });
+  });
+  app.get("/v1/montrics/rows.csv", (c) => {
+    const id = measureOf(c);
+    if (id instanceof Response) return id;
+    const a = ask(ctx, c);
+    return a instanceof Response ? a : csv(c, rowsCsv(rowsOf(id, a.f, a.scope, a.p)));
+  });
+  app.put("/v1/montrics/settings", async (c) => {
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return err(c, 400, "a JSON object is required", "bad_body");
+    const b = (await c.req.json().catch(() => null)) as { people_names?: unknown; org?: unknown } | null;
+    if (typeof b?.people_names !== "boolean") return err(c, 400, "people_names must be true or false", "bad_body");
+    const who = currentActor();
+    const org = who && who.kind !== "owner" ? who.orgId : typeof b.org === "string" ? b.org : c.req.query("org");
+    if (!org && who && who.kind !== "owner") return err(c, 400, "name the organisation", "org_required");
+    const targets = db.select({ id: orgs.id }).from(orgs).where(org ? eq(orgs.id, org) : undefined).all(); // the Hub's owner naming none means every organisation of this Hub
+    if (targets.length === 0) return err(c, 404, "no such organisation", "org_not_found");
+    for (const { id } of targets) {
+      const row = { orgId: id, peopleNames: b.people_names ? 1 : 0, setBy: actorLabel(), setAt: new Date().toISOString() };
+      db.insert(montricsSettings).values(row).onConflictDoUpdate({ target: montricsSettings.orgId, set: { peopleNames: row.peopleNames, setBy: row.setBy, setAt: row.setAt } }).run();
+      audit(db, { kind: "montrics.names", target: id, result: "ok", detail: b.people_names ? "on" : "off", org: id });
+    }
+    return c.json({ ok: true });
+  });
+}

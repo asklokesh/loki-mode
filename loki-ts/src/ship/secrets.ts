@@ -1,17 +1,20 @@
 // The secrets broker (#1007): values a deploy, a migration or a service test needs, kept outside every agent session. New file: util/credential_env.ts
 // decides which names a session may see; nothing owned values a person hands to Loki.
 //   ~/.loki/secrets/<repository>/<target>.<environment>.json   0600, each value encrypted with the key in ~/.loki/keys/secrets.key
+// (where the sealed document is kept is ship/secret_stores.ts: a file by default, or the keychain, Kubernetes or a company vault, LOKI_SECRET_STORE)
 // Both folders are on the credential list every session is refused (util/credential_env.ts HOME_CREDENTIAL_STORES). A person types values into a form
 // on this machine's loopback address, or pipes one in; a value is never an argument, never printed, and never written to a record, an event or a log.
 // Each value names the steps it is for, and only those steps get it, in the environment of the one child they start, with that child's output masked.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { homedir } from "node:os";
 import { spawn } from "node:child_process";
 import { maskOutbound } from "../util/redact.ts";
-import { withGate, writeAtomic } from "../util/repo_record.ts";
+import { recordDir as recordDirOf, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import type { Environment } from "./ledger.ts";
+import { offSentence, partOff } from "../util/parts_off.ts";
+import { fileKeyPath, lokiHome, namedSecretValues, secretStore } from "./secret_stores.ts";
+import { productionPolicy, type SecretsFromSpec } from "./targets.ts";
 
 export const STEPS = ["deploy", "migrations", "tests", "checks"] as const;
 export type Step = (typeof STEPS)[number];
@@ -32,11 +35,12 @@ interface Store { v: 1; entries: Record<string, Entry> }
 /** What may be shown of a secret: everything but its value. */
 export interface SecretView { name: string; steps: Step[]; by: string; set_at: string; expires_at: string | null }
 
-const lokiHome = (env: NodeJS.ProcessEnv): string => join(env["HOME"] || homedir(), ".loki");
 const keyFile = (env: NodeJS.ProcessEnv): string => join(lokiHome(env), "keys", "secrets.key");
 /** The record folder below ~/.loki/repos as one name, so a value belongs to one repository. */
 const repoPart = (recordDir: string): string => encodeURIComponent(recordDir.split("/.loki/repos/").pop()!);
-export const storeFile = (p: Place, env: NodeJS.ProcessEnv = process.env): string => join(lokiHome(env), "secrets", repoPart(p.recordDir), `${p.target}.${p.environment}.json`);
+const keyOf = (p: Place): string => `${repoPart(p.recordDir)}/${p.target}.${p.environment}`;
+/** Where the document of a place is kept by the file store; also the name of its gate, whichever store holds the document. */
+export const storeFile = (p: Place, env: NodeJS.ProcessEnv = process.env): string => fileKeyPath(keyOf(p), env);
 
 function privateDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -70,28 +74,28 @@ function unseal(sealed: string, name: string, key: Buffer): string {
   return Buffer.concat([d.update(body!), d.final()]).toString("utf8");
 }
 
-function readStore(file: string): Store {
-  if (!existsSync(file)) return { v: 1, entries: {} };
-  const j = JSON.parse(readFileSync(file, "utf8")) as Store;
-  if (j.v !== 1 || typeof j.entries !== "object") throw new Error(`${file} is not a secrets file Loki can read`);
+function parseStore(doc: string, where: string): Store {
+  const j = JSON.parse(doc) as Store;
+  if (j.v !== 1 || typeof j.entries !== "object") throw new Error(`${where} is not a secrets document Loki can read`);
   return j;
 }
 
-/** Reads the store, drops every value whose time is over, applies f, and writes it back when anything changed. */
+/** Reads the document from the store, drops every value whose time is over, applies f, and writes it back when anything changed. */
 function change<T>(p: Place, env: NodeJS.ProcessEnv, now: Date, f: (s: Store) => T): T {
-  const file = storeFile(p, env);
+  const file = storeFile(p, env), key = keyOf(p), store = secretStore(env);
   privateDir(join(lokiHome(env), "secrets"));
   privateDir(dirname(file));
   return withGate(`${file}.gate`, () => {
-    const s = readStore(file);
+    const doc = store.read(key);
+    const s: Store = doc === null ? { v: 1, entries: {} } : parseStore(doc, `The ${store.name} secret store's document for ${p.target}.${p.environment}`);
     const before = JSON.stringify(s);
     for (const [name, e] of Object.entries(s.entries)) {
       if (e.expires_at && Date.parse(e.expires_at) <= now.getTime()) delete s.entries[name];
     }
     const out = f(s);
     if (JSON.stringify(s) !== before) {
-      if (Object.keys(s.entries).length) writeAtomic(file, `${JSON.stringify(s)}\n`);
-      else if (existsSync(file)) unlinkSync(file);
+      if (Object.keys(s.entries).length) store.write(key, `${JSON.stringify(s)}\n`);
+      else if (doc !== null) store.remove(key);
     }
     return out;
   });
@@ -120,7 +124,7 @@ export function putSecret(p: Place, a: { name: string; value: string; steps: Ste
   const why = secretProblem({ ...a, environment: p.environment });
   if (why) throw new Error(why);
   if (!a.value || a.value.length > 16_384 || a.value.includes("\0")) throw new Error(`${a.name} is empty or longer than 16 KB, so it was not stored`);
-  if (a.value.length < MASK_MIN) throw new Error(`${a.name} is shorter than ${MASK_MIN} characters, so it could not be told from other text and masked: it was not stored`);
+  if (a.value.trim().length < MASK_MIN) throw new Error(`${a.name} is shorter than ${MASK_MIN} characters, so it could not be told from other text and masked: it was not stored`);
   const key = storeKey(env);
   const expires_at = a.lifetime_s === null ? null : new Date(now.getTime() + a.lifetime_s * 1000).toISOString();
   change(p, env, now, (s) => {
@@ -150,15 +154,54 @@ export function secretsFor(p: Place, step: Step, env: NodeJS.ProcessEnv = proces
   });
 }
 
-/** The text with every given value, each line of a value of several lines, and their common encodings, replaced; then the general secret rules (util/redact.ts). */
-export function maskValues(text: string, values: Record<string, string>): string {
-  let out = text;
-  for (const [name, v] of Object.entries(values)) {
-    const lines = v.includes("\n") ? v.split(/\r?\n/).filter((l) => l.length >= 8) : [];
-    const forms = [v, ...lines].flatMap((x) => [x, encodeURIComponent(x), Buffer.from(x).toString("base64"), Buffer.from(x).toString("base64").replace(/=+$/, ""), Buffer.from(x).toString("base64url"), JSON.stringify(x).slice(1, -1)]);
-    for (const f of [...new Set(forms)].filter((x) => x.length >= MASK_MIN).sort((a, b) => b.length - a.length)) out = out.split(f).join(`[${name}]`);
+/** The values one step gets: the keys of the Secret a target named for it (secrets_from, read only; its steps default to deploy), then the stored values on top,
+ *  so a value a person stored wins. A production place never gives tests a value, as secretProblem says. Throws one plain sentence when the Secret cannot be read
+ *  or holds a name a step may not take or a value too short to mask, so a step never runs with half its keys. */
+export function stepSecrets(p: Place, target: { secrets_from?: SecretsFromSpec } | null, step: Step, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Record<string, string> {
+  const stored = secretsFor(p, step, env, now);
+  const from = target?.secrets_from;
+  if (!from || !(from.steps ?? ["deploy"]).includes(step) || (p.environment === "production" && step === "tests")) return stored;
+  if (partOff("secrets/kubernetes-secret", env)) throw new Error(offSentence("secrets/kubernetes-secret"));
+  const named = namedSecretValues({ name: from.kubernetes_secret, ...(from.namespace ? { namespace: from.namespace } : {}), ...(from.context ? { context: from.context } : {}) }, env);
+  const taken: Record<string, string> = {};
+  for (const [name, value] of Object.entries(named)) {
+    if (!NAME.test(name)) continue; // a key that cannot be an environment variable, such as tls.crt, is not a value for a step
+    if (RESERVED.has(name)) throw new Error(`the Secret ${from.kubernetes_secret} holds a key named ${name}, which the step itself needs, so no value was given; rename the key`);
+    if (value !== "" && value.trim().length < MASK_MIN) throw new Error(`the key ${name} of the Secret ${from.kubernetes_secret} is shorter than ${MASK_MIN} characters, so it could not be kept out of what a step prints and no value was given; make it longer, or take it out of the Secret`);
+    taken[name] = value;
   }
-  return maskOutbound(out);
+  return { ...taken, ...stored };
+}
+
+/** The values stored for step "tests" in the preview and staging places of this repository's record, for the checks that need a service. Never production
+ *  (secretProblem refuses a production secret for tests). A store that cannot answer throws, and the caller gives the checks nothing. */
+export function testValues(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Record<string, string> {
+  let targets: string[] = [];
+  try { targets = productionPolicy(repoDir).targets.map((t) => t.name); } catch { /* no readable policy: no targets, so no values */ }
+  if (!targets.length) return {};
+  const recordDir = recordDirOf(repoId(repoDir), env), out: Record<string, string> = {};
+  for (const environment of ["preview", "staging"] as const) {
+    for (const target of targets) Object.assign(out, secretsFor({ recordDir, target, environment }, "tests", env, now));
+  }
+  return out;
+}
+
+/** The text with every given value, also without the spaces and the newline around it, each line of a value of several lines (not the frame lines of a PEM key), and their common encodings, replaced by
+ *  [NAME], the longest first, so a value that begins with another one leaves no tail; nothing else is changed. */
+export function maskExact(text: string, values: Record<string, string>): string {
+  const named = new Map<string, string>();
+  for (const [name, v] of Object.entries(values)) {
+    const lines = v.includes("\n") ? v.split(/\r?\n/).filter((l) => l.length >= 8 && !/^-----(BEGIN|END) [A-Z0-9 ]+-----$/.test(l)) : [];
+    const forms = [v, v.trim(), ...lines].flatMap((x) => [x, encodeURIComponent(x), Buffer.from(x).toString("base64"), Buffer.from(x).toString("base64").replace(/=+$/, ""), Buffer.from(x).toString("base64url"), JSON.stringify(x).slice(1, -1)]);
+    for (const f of forms) if (f.length >= MASK_MIN && !named.has(f)) named.set(f, name);
+  }
+  let out = text;
+  for (const [f, name] of [...named].sort((a, b) => b[0].length - a[0].length)) out = out.split(f).join(`[${name}]`);
+  return out;
+}
+/** maskExact, then the general secret rules (util/redact.ts). */
+export function maskValues(text: string, values: Record<string, string>): string {
+  return maskOutbound(maskExact(text, values));
 }
 
 export interface StepRun { code: number; stdout: string; stderr: string }

@@ -59,7 +59,7 @@ if [ -f "$_LOKI_SCRIPT_DIR/lib/browser-open.sh" ]; then
 fi
 
 # Crash-reporting helpers (provides loki_collection_enabled, used by
-# cmd_telemetry status and cmd_crash). Self-guarded against double-source.
+# cmd_telemetry status). Self-guarded against double-source.
 if [ -f "$_LOKI_SCRIPT_DIR/crash.sh" ]; then
     # shellcheck source=crash.sh
     source "$_LOKI_SCRIPT_DIR/crash.sh"
@@ -276,7 +276,6 @@ fi
 
 SANDBOX_SH="$SKILL_DIR/autonomy/sandbox.sh"
 EMIT_SH="$SKILL_DIR/events/emit.sh"
-LEARNING_EMIT_SH="$SKILL_DIR/learning/emit.sh"
 _LOKI_DIR_GIVEN="${LOKI_DIR:-}"
 LOKI_DIR="${LOKI_DIR:-.loki}"
 export LOKI_DIR
@@ -555,17 +554,6 @@ _deprecated_alias() {
             "from=${old}" \
             "to=${new}" \
             "argv=${*:-}"
-    fi
-}
-
-# Emit learning signal (non-blocking) - SYN-018
-# Usage: emit_learning_signal <signal_type> [options]
-# Signal types: user_preference, error_pattern, success_pattern, tool_efficiency, workflow_pattern
-# See learning/emit.sh for full option documentation
-emit_learning_signal() {
-    if [ -f "$LEARNING_EMIT_SH" ]; then
-        # Run in background to be non-blocking
-        (LOKI_DIR="$LOKI_DIR" LOKI_SKILL_DIR="$SKILL_DIR" "$LEARNING_EMIT_SH" "$@" >/dev/null 2>&1 &)
     fi
 }
 
@@ -990,6 +978,8 @@ cmd_start() {
                 echo "  --resume [RUN_ID]     Resume an interrupted run at the stage it stopped in"
                 echo "                        Exit 4 means the run cannot be resumed OR the resumed run ended BLOCKED; read the printed line to tell them apart."
                 echo "  --fresh               Skip the offer to resume an interrupted or cancelled run"
+                echo "  --allow-unpinned-agent Run on an agent program other than the version and checksum Loki was tested with; the statement then says unpinned agent"
+                echo "                        (also LOKI_ALLOW_UNPINNED_AGENT=1)"
                 echo "  --dry-run             Validate flags, run the preflight and print the provider, model and cost cap without starting"
                 echo "  --explain-route       Print the engine, provider, model and input type this call would use, then exit"
                 echo "  --yes, -y             Accepted and ignored by the Loki 10 engine"
@@ -1009,6 +999,7 @@ cmd_start() {
                 echo "                        program branch, every goal line re-proved on the final tree; one part at a time unless"
                 echo "                        --parallel N (or LOKI_EPIC_PARALLEL) asks for more; a bare loki start continues it"
                 echo "  --workspace NAME      Run a loki.yaml workspace (several repositories) for the brief"
+                echo "  --host HOST           The issue is on your own GitHub Enterprise Server at HOST (also GH_HOST)"
                 echo "  --repo DIR            With --program, repeatable: another repository on this machine the program may change;"
                 echo "                        each gets its own program branch, integration and pull request"
                 echo "  --hub                 With --program: every part runs on a Hub worker (loki queue work); this machine still"
@@ -1420,6 +1411,8 @@ cmd_stop() {
         exit 1
     fi
 
+    if [ -z "$target_session" ] && [ "$stop_all" != true ]; then _loki_follow_live_run; fi
+
     # --graceful: the stage-boundary request the cancel writer makes for a Loki 10 run (cmd_cancel), else the
     # legacy PAUSE file (cmd_pause). Nothing is killed.
     if [ "$graceful" = true ]; then
@@ -1446,13 +1439,6 @@ cmd_stop() {
     if [ ! -d "$LOKI_DIR" ]; then
         echo -e "${YELLOW}No .loki directory found.${NC}"
         echo "No active session to stop."
-        emit_learning_signal error_pattern \
-            --source cli \
-            --action "cmd_stop" \
-            --error-type "SessionNotFound" \
-            --error-message "No .loki directory found" \
-            --recovery-steps '["Run loki start first"]' \
-            --confidence 0.7
         exit 0
     fi
 
@@ -1713,14 +1699,6 @@ PYDASH
 
         # Emit session stop event
         emit_event session cli stop "reason=user_requested"
-        # Emit success pattern for clean stop (SYN-018)
-        emit_learning_signal success_pattern \
-            --source cli \
-            --action "cmd_stop" \
-            --pattern-name "session_stop" \
-            --action-sequence '["check_session", "send_stop_signal"]' \
-            --outcome success \
-            --confidence 0.9
 
         if [ -n "$killed_pid" ]; then
             echo -e "${RED}Stopped Loki Mode (PID: $killed_pid)${NC}"
@@ -1801,6 +1779,7 @@ cmd_cancel() {
             return 0
             ;;
     esac
+    _loki_follow_live_run
     if _loki_e10_active_run; then
         ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate cancel ) || {
             echo "loki cancel needs the Bun engine, which is unavailable: ${_LOKI_DELEGATE_WHY:-bun route unavailable}" >&2
@@ -1831,6 +1810,7 @@ cmd_pause() {
             return 0
             ;;
     esac
+    _loki_follow_live_run
     if [ ! -d "$LOKI_DIR" ]; then
         echo -e "${YELLOW}No .loki directory found.${NC}"
         echo "No active session to pause."
@@ -1848,14 +1828,6 @@ cmd_pause() {
         touch "$LOKI_DIR/PAUSE"
         # Emit session pause event
         emit_event session cli pause "reason=user_requested"
-        # Emit user preference for pause action (SYN-018)
-        emit_learning_signal user_preference \
-            --source cli \
-            --action "session_control" \
-            --key "control_action" \
-            --value "pause" \
-            --rejected '["stop", "continue"]' \
-            --confidence 0.9
         echo -e "${YELLOW}PAUSE signal sent. Execution will pause after current task.${NC}"
         echo -e "${DIM}Resume with: loki resume${NC}"
     else
@@ -1960,6 +1932,8 @@ cmd_resume() {
             return 0
             ;;
     esac
+    local _rz_here="$LOKI_DIR"
+    _loki_follow_run
     if [ ! -d "$LOKI_DIR" ]; then
         echo -e "${YELLOW}No .loki directory found.${NC}"
         echo "No session to resume. Start a session with: loki start"
@@ -1977,7 +1951,7 @@ cmd_resume() {
     # (exit 0 resumed, 4 phase reported, 5 publish failed, anything else: nothing for it, fall through).
     if ls "$LOKI_DIR"/runs/e10-*/events.jsonl >/dev/null 2>&1; then
         local _e10_rc=0
-        ( _loki_bun_delegate engine10 resume "$@" ) || _e10_rc=$?
+        ( LOKI_DIR="$_rz_here"; _loki_bun_delegate engine10 resume "$@" ) || _e10_rc=$? # the engine goes to the run's own worktree by itself (cli.ts followRun)
         if _loki_e10_resume_map "$_e10_rc"; then return "$_LOKI_E10_RC"; fi
     fi
 
@@ -2010,14 +1984,6 @@ cmd_resume() {
     if [ -n "$removed_signal" ]; then
         # Emit session resume event
         emit_event session cli resume "cleared_signal=$removed_signal"
-        # Emit success pattern for resume (SYN-018)
-        emit_learning_signal success_pattern \
-            --source cli \
-            --action "session_resume" \
-            --pattern-name "resume_after_$removed_signal" \
-            --action-sequence '["check_signals", "clear_signal", "resume"]' \
-            --outcome success \
-            --confidence 0.85
         if $session_running; then
             echo -e "${GREEN}$removed_signal signal cleared. Session will resume automatically.${NC}"
         else
@@ -2028,148 +1994,6 @@ cmd_resume() {
         # Session is running but no signals to clear
         echo -e "${CYAN}Session is running normally. Nothing to resume.${NC}"
     fi
-}
-
-# loki next --suggest: with no active run, propose up to 3 small tasks drawn
-# from open GitHub issues (only when gh is authenticated), TODO/FIXME lines and
-# the last recorded failing test run. est_usd comes from the one estimator
-# ('loki estimate --json', cost_preview.ts) and is null / NOT AVAILABLE when it
-# has no usable history (Engine Law L0: never a number from task text).
-# Sources are interleaved so one noisy source cannot fill all 3.
-_loki_next_suggest() {
-    local as_json=false
-    case "${1:-}" in
-        --json) as_json=true ;;
-        "") : ;;
-        *) echo "Usage: loki next --suggest [--json]" >&2; return 1 ;;
-    esac
-    if _loki_e10_active_run; then
-        echo "loki next --suggest: a run is active here; see loki status." >&2
-        return 1
-    fi
-    local tmp note=""
-    tmp="$(mktemp -d "${TMPDIR:-/tmp}/loki-run.XXXXXXXX")" || return 1
-    : > "$tmp/issues"; : > "$tmp/todos"; : > "$tmp/tests"
-    # gh runs under a python timeout so a hung network call cannot hang the command.
-    python3 - > "$tmp/issues" 2>/dev/null <<'PYEOF' || note="issues skipped: gh not installed, not authenticated, or timed out"
-import json, os, subprocess, sys
-def _t(name, default):
-    try:
-        return float(os.environ.get(name) or default)
-    except ValueError:
-        return default
-try:
-    if subprocess.run(["gh", "auth", "status"], capture_output=True, timeout=_t("LOKI_NEXT_GH_AUTH_TIMEOUT", 10)).returncode != 0:
-        sys.exit(1)
-    r = subprocess.run(["gh", "issue", "list", "--state", "open", "--limit", "10", "--json", "number,title"],
-                       capture_output=True, text=True, timeout=_t("LOKI_NEXT_GH_LIST_TIMEOUT", 15))
-    if r.returncode != 0:
-        sys.exit(1)
-    for i in json.loads(r.stdout):
-        print("#%s %s" % (i["number"], str(i["title"]).replace("\t", " ")))
-except Exception:
-    sys.exit(1)
-PYEOF
-    local est_json="" est_pid="" est_ticks=0 est_max est_kid
-    est_max=$(( ${LOKI_NEXT_ESTIMATE_TIMEOUT:-20} * 4 ))
-    # The estimate runs in the background and is polled, so a slow or hung
-    # estimator cannot hang the command (no timeout binary is assumed: macOS
-    # bash 3.2 may lack one). Only the PID started here, and its direct
-    # children, are ever signalled.
-    ( cmd_estimate --json > "$tmp/est" 2>/dev/null ) &
-    est_pid=$!
-    while kill -0 "$est_pid" 2>/dev/null; do
-        if [ "$est_ticks" -ge "$est_max" ]; then
-            for est_kid in $(pgrep -P "$est_pid" 2>/dev/null); do kill "$est_kid" 2>/dev/null || true; done
-            kill "$est_pid" 2>/dev/null || true
-            note="${note:+$note; }estimate unavailable: timed out after ${LOKI_NEXT_ESTIMATE_TIMEOUT:-20}s"
-            : > "$tmp/est"
-            break
-        fi
-        sleep 0.25
-        est_ticks=$((est_ticks + 1))
-    done
-    wait "$est_pid" 2>/dev/null || true
-    est_json="$(cat "$tmp/est" 2>/dev/null)" || est_json=""
-    { git grep -nIE 'TODO|FIXME' -- . ':!.loki' 2>/dev/null \
-        || grep -rnIE 'TODO|FIXME' --exclude-dir=.git --exclude-dir=.loki --exclude-dir=node_modules . 2>/dev/null; } \
-        | head -20 > "$tmp/todos" || true
-    python3 - "${LOKI_DIR:-.loki}/quality/test-results.json" > "$tmp/tests" 2>/dev/null <<'PYEOF' || true
-import json, sys
-try:
-    d = json.load(open(sys.argv[1]))
-    if d.get("pass") in (False, "false", "False"):
-        print("failing tests (%s): %s" % (d.get("runner", "unknown"), str(d.get("summary", ""))[:120].replace("\n", " ")))
-except Exception:
-    pass
-PYEOF
-    SUGGEST_JSON=$as_json SUGGEST_NOTE="$note" SUGGEST_EST="$est_json" python3 - "$tmp" <<'PYEOF'
-import json, os, sys
-d = sys.argv[1]
-def rd(n):
-    return [l.rstrip("\n") for l in open(os.path.join(d, n)) if l.strip()]
-est, na = None, "estimator returned nothing"
-try:
-    r = json.loads(os.environ.get("SUGGEST_EST", ""))
-    if r.get("ok") is True and isinstance(r.get("est", {}).get("usd"), list):
-        est = r["est"]["usd"]
-    else:
-        na = str(r.get("reason", "no usable run history"))
-except Exception:
-    pass
-src = [("failing_test", "small", rd("tests")), ("issue", "medium", rd("issues")), ("todo", "small", rd("todos"))]
-out = []
-while len(out) < 3 and any(x[2] for x in src):
-    for name, size, items in src:
-        if items and len(out) < 3:
-            out.append({"source": name, "task": items.pop(0), "size": size, "est_usd": est})
-note = os.environ.get("SUGGEST_NOTE", "")
-if os.environ.get("SUGGEST_JSON") == "true":
-    print(json.dumps({"suggestions": out, "notes": [note] if note else [], "est_usd_reason": None if est else na}))
-else:
-    if note:
-        print("note: " + note)
-    if not out:
-        print("No suggestions found (no open issues, TODO/FIXME lines or failing tests).")
-    for i, o in enumerate(out, 1):
-        e = ("est_usd %.2f-%.2f" % tuple(o["est_usd"])) if o["est_usd"] else "est_usd NOT AVAILABLE (%s)" % na
-        print("%d. [%s] %s (%s)" % (i, o["source"], o["task"], e))
-PYEOF
-    rm -rf "$tmp"
-    return 0
-}
-
-# loki next: --suggest proposes a task; bare `loki next` points at loki status.
-cmd_next() {
-    case "${1:-}" in
-        --help|-h|help)
-            echo -e "${BOLD}Loki Mode -- propose a next task${NC}"
-            echo ""
-            echo "Usage: loki next --suggest [--json]"
-            echo ""
-            echo "With no active run, proposes up to 3 small tasks (open issues,"
-            echo "TODO/FIXME lines, the last failing test run)."
-            echo "How the last run ended, and what to do about it: loki status"
-            return 0
-            ;;
-        --suggest) shift; _loki_next_suggest "$@"; return $? ;;
-    esac
-    # Bare `loki next` mapped the removed legacy loop's end states (council
-    # approval, iteration and retry caps) to a command. Loki 10 writes none of
-    # them; its receipt verdict and next step are in `loki status`.
-    echo "loki next: the last run's verdict and next step are in: loki status" >&2
-    echo "To pick a new task: loki next --suggest" >&2
-    return 2
-}
-
-# loki why: how the last run ended. Loki 10 records that in the run's receipt,
-# which `loki status` reads; the legacy loop's autonomy-state.json and
-# completion.json that this command used to explain are no longer written.
-cmd_why() {
-    case "${1:-}" in
-        --help|-h) echo "Usage: loki why [--json]  -- how the last run ended (the same view as loki status)"; return 0 ;;
-    esac
-    _loki_bun_delegate status "$@"
 }
 
 # Show current status
@@ -5532,9 +5356,11 @@ _LOKI_AIRGAP_EGRESS_ENV=(
     "LOKI_WEBHOOK_URL|custom webhook notifications"
     "LOKI_SLACK_WEBHOOK|Slack notifications"
     "LOKI_SLACK_WEBHOOK_URL|Slack run events (loki-ts)"
+    "LOKI_TEAMS_WEBHOOK_URL|Microsoft Teams notices"
+    "LOKI_SMTP_URL|mail server for notices"
     "LOKI_DISCORD_WEBHOOK|Discord notifications"
-    "LOKI_OTEL_ENDPOINT|OpenTelemetry trace export"
     "LOKI_TRACE_ENDPOINT|run trace export (spans of names, times, cost and labels)"
+    "LOKI_OTEL_ENDPOINT|run trace export (older name of LOKI_TRACE_ENDPOINT)"
     "LOKI_MIROFISH_URL|MiroFish market-simulation service"
     "LOKI_CONTROL_URL|control plane shipping"
     "LOKI_CONTROL_PLANE_URL|control plane live line"
@@ -5557,7 +5383,6 @@ _LOKI_AIRGAP_EGRESS_NOT=(
     "LOKI_EGRESS_ENDPOINT|set per session from the model's own address, never configuration"
     "LOKI_DEPLOYED_URL|a link written into a proof page, never contacted"
     "LOKI_PROOF_AUTHZ_DETAIL_URL_TEMPLATE|a path template for the app under test"
-    "LOKI_TELEM_ENDPOINT|internal copy of LOKI_OTEL_ENDPOINT"
     "LOKI_BASE_URL|internal variable inside issue-providers.sh"
     "LOKI_CS_PR_URL|internal variable carrying a PR link this run created"
     "LOKI_DELEGATE_PR_URL|internal variable carrying a PR link this run created"
@@ -6039,6 +5864,13 @@ _loki_follow_run() {
     [ -d "$at" ] || return 0
     LOKI_DIR="$at"
 }
+# The same for a command about a live run (stop, pause, cancel): only when no run is live in this folder and the newest one is live where it works.
+_loki_follow_live_run() {
+    local was="$LOKI_DIR"
+    _loki_e10_active_run && return 0
+    _loki_follow_run
+    [ "$LOKI_DIR" = "$was" ] || _loki_e10_active_run || LOKI_DIR="$was"
+}
 
 _loki_bun_delegate() {
     local cmd="$1"
@@ -6068,6 +5900,15 @@ _loki_bun_delegate() {
     fi
 
     exec "$bun_bin" --no-env-file --config=/dev/null "$cli" "$cmd" "$@"
+}
+
+_loki_needs_bun() {
+    local c="$1"
+    shift
+    _loki_bun_delegate "$c" "$@" || true
+    echo "loki $c: needs the Bun engine, which is unavailable: ${_LOKI_DELEGATE_WHY:-bun route unavailable}" >&2
+    [ -z "${_LOKI_DELEGATE_FIX:-}" ] || echo "Fix: ${_LOKI_DELEGATE_FIX}" >&2
+    exit 1
 }
 
 # One-line fix for a requirement id (a provider name is an id), read from the shared
@@ -7982,7 +7823,7 @@ if manifests:
             echo "  ${_mr_ok} of ${repo_count} migrated, ${_mr_bad} blocked."
             if [ "$_mr_bad" -gt 0 ]; then
                 # A non-zero exit is what keeps "continue" from becoming
-                # "silently tolerate": CI and `loki next` both branch on it.
+                # "silently tolerate": CI branches on it.
                 echo -e "${YELLOW}Some repositories did not complete. Re-run just those, or inspect them with 'loki status'.${NC}"
                 return 1
             fi
@@ -9645,8 +9486,6 @@ cmd_trigger() {
 
     local trigger_server_script
     trigger_server_script="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/trigger-server.py"
-    local trigger_schedule_script
-    trigger_schedule_script="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/trigger-schedule.py"
     local pid_file=".loki/triggers/server.pid"
 
     case "$subcmd" in
@@ -9735,14 +9574,6 @@ print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
             else
                 echo "Trigger server: not running"
             fi
-            local sched_file=".loki/triggers/schedules.json"
-            if [[ -f "$sched_file" ]]; then
-                local count
-                count=$(_SCHED_FILE="$sched_file" python3 -c "import json, os; d=json.load(open(os.environ['_SCHED_FILE'])); print(len(d) if isinstance(d,list) else len(d.get('schedules',[])))" 2>/dev/null || echo "?")
-                echo "Schedules configured: $count"
-            else
-                echo "Schedules configured: 0"
-            fi
             python3 "$trigger_server_script" --health
             ;;
         resume)
@@ -9752,43 +9583,14 @@ print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
             fi
             python3 "$trigger_server_script" --resume "$1"
             ;;
-        list)
-            python3 "$trigger_schedule_script" list
-            ;;
-        add)
-            local add_type="${1:-}"
-            shift || true
-            if [[ "$add_type" == "schedule" ]]; then
-                local name="${1:-}"
-                local cron_expr="${2:-}"
-                local action="${3:-}"
-                shift 3 || true
-                if [[ -z "$name" || -z "$cron_expr" || -z "$action" ]]; then
-                    echo "Usage: loki trigger add schedule <name> <cron_expr> <action> [args...]"
-                    echo ""
-                    echo "Example:"
-                    echo "  loki trigger add schedule daily-review '0 9 * * 1-5' quality-review"
-                    echo "  loki trigger add schedule auto-issue '*/30 * * * *' run 42"
-                    return 1
-                fi
-                python3 "$trigger_schedule_script" add "$name" "$cron_expr" "$action" "$@"
-            else
-                echo "Usage: loki trigger add schedule <name> <cron_expr> <action> [args...]"
-                return 1
+        list|add|remove|daemon)
+            echo "Schedules are recurring jobs now: a file under loki/jobs, started by the Hub once you turn it on."
+            echo "Make one:   loki control jobs add nightly --when \"every day at 02:00\" --what \"owner/repo#12\""
+            echo "See them:   loki control jobs list"
+            if [ -f .loki/triggers/schedules.json ]; then
+                echo "Old schedules wait in this folder (.loki/triggers/schedules.json). Move them: loki control jobs move"
             fi
-            ;;
-        remove)
-            local name="${1:-}"
-            if [[ -z "$name" ]]; then
-                echo "Usage: loki trigger remove <name>"
-                return 1
-            fi
-            python3 "$trigger_schedule_script" remove "$name"
-            ;;
-        daemon)
-            local dry_run_flag=""
-            [[ "${1:-}" == "--dry-run" ]] && dry_run_flag="--dry-run"
-            python3 "$trigger_schedule_script" daemon $dry_run_flag
+            return 2
             ;;
         test)
             local event_type="${1:-issues}"
@@ -9894,13 +9696,8 @@ for line in sys.stdin:
             echo "  start [--port PORT] [--secret SECRET] [--dry-run]"
             echo "                        Start the webhook receiver server (default port: 7373)"
             echo "  stop                  Stop the webhook receiver server"
-            echo "  status                Show server and schedule status"
+            echo "  status                Show server status"
             echo "  resume <source>       Resume a source that auto-paused (also clears its failure count)"
-            echo "  list                  List configured schedules"
-            echo "  add schedule <name> <cron_expr> <action> [args...]"
-            echo "                        Add a cron-based schedule trigger"
-            echo "  remove <name>         Remove a schedule trigger"
-            echo "  daemon [--dry-run]    Run one pass of schedule checks (call from cron)"
             echo "  test <event-type> [--repo owner/repo] [--issue NUM]"
             echo "                        Send a test webhook event (event-types: issues, pull_request, workflow_run)"
             echo "  logs [--tail N]       Show recent trigger event log (default: last 50)"
@@ -9917,15 +9714,8 @@ for line in sys.stdin:
             echo "Auto-pause: LOKI_TRIGGER_PAUSE_AFTER=N consecutive failed runs pause a source"
             echo "(default 3, 0 disables). 'loki trigger status' shows each source's health."
             echo ""
-            echo "Schedule cron format: minute hour day-of-month month day-of-week"
-            echo "  Examples:"
-            echo "    '0 9 * * 1-5'   - 9am Mon-Fri"
-            echo "    '*/30 * * * *'  - Every 30 minutes"
-            echo "    '0 0 * * 0'     - Midnight Sunday"
-            echo ""
             echo "Examples:"
             echo "  loki trigger start --port 7373 --secret mywebhooksecret"
-            echo "  loki trigger add schedule daily-review '0 9 * * 1-5' quality-review"
             echo "  loki trigger test issues --repo owner/repo --issue 42"
             echo "  loki trigger logs --tail 20"
             echo "  loki trigger stop"
@@ -9936,232 +9726,6 @@ for line in sys.stdin:
             return 1
             ;;
     esac
-}
-
-# Cross-provider auto-failover management (v6.19.0)
-cmd_failover() {
-    local loki_dir="${TARGET_DIR:-.}/.loki"
-    local failover_file="$loki_dir/state/failover.json"
-    local script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-    if [ $# -eq 0 ]; then
-        # No args: show current failover config and health
-        if [ ! -f "$failover_file" ]; then
-            echo -e "${BOLD}Cross-Provider Auto-Failover${NC}"
-            echo ""
-            echo "Status: DISABLED"
-            echo ""
-            echo "Enable with: loki failover --enable"
-            echo "Or set:      LOKI_FAILOVER=true loki start"
-            return 0
-        fi
-
-        echo -e "${BOLD}Cross-Provider Auto-Failover${NC}"
-        echo ""
-        python3 << 'PYEOF'
-import json, os
-fpath = os.path.join(os.environ.get('TARGET_DIR', '.'), '.loki/state/failover.json')
-try:
-    with open(fpath) as f:
-        d = json.load(f)
-    status = "ENABLED" if d.get("enabled") else "DISABLED"
-    print(f"Status:           {status}")
-    print(f"Chain:            {' -> '.join(d.get('chain', []))}")
-    print(f"Current provider: {d.get('currentProvider', 'unknown')}")
-    print(f"Primary provider: {d.get('primaryProvider', 'unknown')}")
-    print(f"Failover count:   {d.get('failoverCount', 0)}")
-    last = d.get('lastFailover')
-    print(f"Last failover:    {last if last else 'never'}")
-    print()
-    print("Health Status:")
-    health = d.get('healthCheck', {})
-    for provider in d.get('chain', []):
-        h = health.get(provider, 'unknown')
-        indicator = '[OK]' if h == 'healthy' else '[--]' if h == 'unknown' else '[!!]'
-        print(f"  {indicator} {provider}: {h}")
-except FileNotFoundError:
-    print("Failover not initialized. Run: loki failover --enable")
-except Exception as e:
-    print(f"Error reading failover state: {e}")
-PYEOF
-        return 0
-    fi
-
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --enable)
-                mkdir -p "$loki_dir/state"
-                local current_provider
-                current_provider=$(cat "$loki_dir/state/provider" 2>/dev/null || echo "claude")
-                local chain="claude,opencode"
-
-                cat > "$failover_file" << FEOF
-{
-  "enabled": true,
-  "chain": $(printf '%s' "$chain" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip().split(",")))' 2>/dev/null || echo '["claude","opencode"]'),
-  "currentProvider": "$current_provider",
-  "primaryProvider": "$current_provider",
-  "lastFailover": null,
-  "failoverCount": 0,
-  "healthCheck": {}
-}
-FEOF
-                echo -e "${GREEN}Failover enabled${NC}"
-                echo "Chain: $chain"
-                echo "Primary: $current_provider"
-                shift
-                ;;
-            --disable)
-                if [ -f "$failover_file" ]; then
-                    if _FAILOVER_FILE="$failover_file" python3 -c "
-import json, os
-failover_file = os.environ['_FAILOVER_FILE']
-with open(failover_file) as f: d = json.load(f)
-d['enabled'] = False
-with open(failover_file, 'w') as f: json.dump(d, f, indent=2)
-"; then
-                        echo -e "${YELLOW}Failover disabled${NC}"
-                    else
-                        echo -e "${RED}Error: failed to disable failover${NC}"
-                        return 1
-                    fi
-                else
-                    echo "Failover not initialized."
-                fi
-                shift
-                ;;
-            --chain)
-                shift
-                local new_chain="$1"
-                if [ -z "$new_chain" ]; then
-                    echo -e "${RED}Error: --chain requires a comma-separated list of providers${NC}"
-                    return 1
-                fi
-                # Validate each provider in chain
-                local IFS=','
-                for p in $new_chain; do
-                    if ! validate_provider "$p" || loki_is_image_provider "$p"; then # never picked by itself: only a run that names it uses it
-                        echo -e "${RED}Error: invalid provider '$p' in chain${NC}"; return 1
-                    fi
-                done
-                unset IFS
-
-                if [ ! -f "$failover_file" ]; then
-                    echo -e "${RED}Error: failover not initialized. Run: loki failover --enable${NC}"
-                    return 1
-                fi
-
-                if _FAILOVER_FILE="$failover_file" _NEW_CHAIN="$new_chain" python3 -c "
-import json, os
-failover_file = os.environ['_FAILOVER_FILE']
-new_chain = os.environ['_NEW_CHAIN']
-with open(failover_file) as f: d = json.load(f)
-d['chain'] = new_chain.split(',')
-with open(failover_file, 'w') as f: json.dump(d, f, indent=2)
-"; then
-                    echo "Failover chain updated: $new_chain"
-                else
-                    echo -e "${RED}Error: failed to update failover chain${NC}"
-                    return 1
-                fi
-                shift
-                ;;
-            --test)
-                echo -e "${BOLD}Testing all providers in failover chain...${NC}"
-                echo ""
-                # Source provider loader for health checks
-                if [ -f "$script_dir/../providers/loader.sh" ]; then
-                    source "$script_dir/../providers/loader.sh"
-                fi
-
-                local chain_providers="claude,opencode"
-                if [ -f "$failover_file" ]; then
-                    chain_providers=$(_FAILOVER_FILE="$failover_file" python3 -c "import json, os; print(','.join(json.load(open(os.environ['_FAILOVER_FILE'])).get('chain', ['claude','opencode'])))" 2>/dev/null || echo "claude,opencode")
-                fi
-
-                local IFS=','
-                local all_pass=true
-                for p in $chain_providers; do
-                    printf "  %-10s " "$p:"
-
-                    # Check CLI installed
-                    local cli_name="$p"
-                    if command -v "$cli_name" &>/dev/null; then
-                        local cli_version
-                        cli_version=$("$cli_name" --version 2>/dev/null | head -1 || echo "unknown")
-                        printf "CLI %-20s " "[$cli_version]"
-                    else
-                        printf "CLI %-20s " "[NOT INSTALLED]"
-                        echo -e "${RED}FAIL${NC}"
-                        all_pass=false
-                        continue
-                    fi
-
-                    # Check API key
-                    local has_key=false
-                    case "$p" in
-                        claude) [ -n "${ANTHROPIC_API_KEY:-}" ] && has_key=true ;;
-                        opencode) has_key=true ;;  # opencode auth login or a provider key (e.g. OPENROUTER_API_KEY)
-                    esac
-
-                    if [ "$has_key" = "true" ]; then
-                        printf "Key [OK]  "
-                        echo -e "${GREEN}PASS${NC}"
-                    else
-                        printf "Key [MISSING]  "
-                        echo -e "${RED}FAIL${NC}"
-                        all_pass=false
-                    fi
-                done
-                unset IFS
-
-                echo ""
-                if [ "$all_pass" = "true" ]; then
-                    echo -e "${GREEN}All providers healthy${NC}"
-                else
-                    echo -e "${YELLOW}Some providers unavailable - failover chain may be limited${NC}"
-                fi
-                shift
-                ;;
-            --reset)
-                if [ -f "$failover_file" ]; then
-                    rm -f "$failover_file"
-                    echo "Failover state reset to defaults."
-                else
-                    echo "No failover state to reset."
-                fi
-                shift
-                ;;
-            --help|-h)
-                echo -e "${BOLD}loki failover${NC} - Cross-provider auto-failover management"
-                echo ""
-                echo "Usage: loki failover [options]"
-                echo ""
-                echo "Options:"
-                echo "  (no args)        Show failover status and health"
-                echo "  --enable         Enable auto-failover"
-                echo "  --disable        Disable auto-failover"
-                echo "  --chain X,Y,Z    Set failover chain (e.g., claude,opencode)"
-                echo "  --test           Test all providers in chain"
-                echo "  --reset          Reset failover state to defaults"
-                echo "  --help, -h       Show this help"
-                echo ""
-                echo "Environment:"
-                echo "  LOKI_FAILOVER=true         Enable failover at startup"
-                echo ""
-                echo "When a rate limit (429/529) is detected, Loki automatically switches"
-                echo "to the next healthy provider in the chain. After each successful"
-                echo "iteration on a fallback provider, the primary is health-checked and"
-                echo "execution switches back when it recovers."
-                return 0
-                ;;
-            *)
-                echo -e "${RED}Unknown option: $1${NC}"
-                echo "Run 'loki failover --help' for usage."
-                return 1
-                ;;
-        esac
-    done
 }
 
 # Reusable PRD plan analysis (v6.81.1)
@@ -11501,14 +11065,6 @@ main() {
         status)
             cmd_status "$@"
             ;;
-        why)
-            _loki_follow_run
-            cmd_why "$@"
-            ;;
-        next)
-            _loki_follow_run
-            cmd_next "$@"
-            ;;
         stats)
             echo "loki stats needs the Bun engine (https://bun.sh)." >&2
             exit 1
@@ -11587,7 +11143,7 @@ main() {
             cmd_provider "$@"
             ;;
         memory)
-            cmd_memory "$@"
+            _loki_needs_bun memory "$@"
             ;;
         checkpoint|cp)
             # CLI consolidation (Phase A): 'cp' is a deprecated alias of 'checkpoint'.
@@ -11595,13 +11151,7 @@ main() {
             cmd_checkpoint "$@"
             ;;
         rollback)
-            cmd_rollback "$@"
-            ;;
-        backup)
-            cmd_backup "$@"
-            ;;
-        restore)
-            cmd_restore "$@"
+            _loki_needs_bun rollback "$@"
             ;;
         merge)
             if [ "${1:-}" = policy ]; then # which VERIFIED changes may merge without a reviewer: loki-ts/src/ship/cli.ts
@@ -11708,9 +11258,7 @@ main() {
             cmd_state "$@"
             ;;
         metrics)
-            # CLI consolidation (Phase A): 'metrics' -> 'report metrics'.
-            _deprecated_alias metrics "report metrics" "$@"
-            cmd_report metrics "$@"
+            _loki_needs_bun metrics "$@"
             ;;
         cost)
             # CLI consolidation (Phase A): 'cost' -> 'report cost'.
@@ -11721,7 +11269,7 @@ main() {
             cmd_estimate "$@"
             ;;
         trust)
-            cmd_trust "$@"
+            _loki_needs_bun trust "$@"
             ;;
         telemetry|otel)
             # CLI consolidation (Phase A): 'otel' is a deprecated alias of 'telemetry'.
@@ -11733,9 +11281,6 @@ main() {
             ;;
         plan)
             cmd_plan "$@"
-            ;;
-        failover)
-            cmd_failover "$@"
             ;;
         onboard)
             # Every `loki onboard` form is the Bun command; bin/loki routes it there when Bun is present, so this line is the no-Bun case only.
@@ -11757,14 +11302,11 @@ main() {
         ci)
             cmd_ci "$@"
             ;;
-        test)
-            cmd_test "$@"
-            ;;
         report)
             cmd_report "$@"
             ;;
         crash)
-            cmd_crash "$@"
+            _loki_needs_bun crash "$@"
             ;;
         share)
             # The session report it shared is gone; cmd_share points at loki receipt share.
@@ -12903,1421 +12445,6 @@ print(RigourIntegration().export_report(fmt="json"))
     esac
 }
 
-# Cross-project memory/learnings management
-cmd_memory() {
-    local subcommand="${1:-list}"
-    local learnings_dir="${HOME}/.loki/learnings"
-
-    # Ensure directory exists
-    mkdir -p "$learnings_dir"
-
-    case "$subcommand" in
-        list|ls)
-            echo -e "${BOLD}Cross-Project Learnings${NC}"
-            echo ""
-
-            local patterns=0 mistakes=0 successes=0
-            [ -f "$learnings_dir/patterns.jsonl" ] && patterns=$(grep -c '"description"' "$learnings_dir/patterns.jsonl" 2>/dev/null) || patterns=0
-            [ -f "$learnings_dir/mistakes.jsonl" ] && mistakes=$(grep -c '"description"' "$learnings_dir/mistakes.jsonl" 2>/dev/null) || mistakes=0
-            [ -f "$learnings_dir/successes.jsonl" ] && successes=$(grep -c '"description"' "$learnings_dir/successes.jsonl" 2>/dev/null) || successes=0
-
-            echo -e "  Patterns:  ${GREEN}$patterns${NC}"
-            echo -e "  Mistakes:  ${YELLOW}$mistakes${NC}"
-            echo -e "  Successes: ${CYAN}$successes${NC}"
-            echo ""
-            echo "Location: $learnings_dir"
-            echo ""
-            echo "Use 'loki memory show <type>' to view entries"
-            ;;
-
-        show)
-            # Parse arguments: show <type> [--limit N] [--project P]
-            local type="${2:-all}"
-            local limit=20
-            local project=""
-            shift 2 2>/dev/null || true
-
-            while [[ $# -gt 0 ]]; do
-                case "$1" in
-                    --limit|-l)
-                        limit="${2:-20}"
-                        if [ $# -ge 2 ]; then shift 2; else shift; fi
-                        ;;
-                    --project|-p)
-                        project="${2:-}"
-                        if [ $# -ge 2 ]; then shift 2; else shift; fi
-                        ;;
-                    *)
-                        shift
-                        ;;
-                esac
-            done
-
-            case "$type" in
-                patterns|pattern)
-                    echo -e "${BOLD}Patterns${NC}"
-                    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                    if [ -f "$learnings_dir/patterns.jsonl" ]; then
-                        python3 -c "
-import json, sys, os
-limit = int(sys.argv[1])
-project_filter = sys.argv[2]
-filepath = os.path.join(sys.argv[3], 'patterns.jsonl')
-count = 0
-with open(filepath, 'r') as f:
-    for line in f:
-        if count >= limit:
-            break
-        try:
-            e = json.loads(line)
-            if 'description' in e:
-                if project_filter and e.get('project', '') != project_filter:
-                    continue
-                print(f\"[{e.get('project', 'unknown')}] {e['description'][:100]}\")
-                count += 1
-        except: pass
-if count == 0:
-    print('(empty - no patterns recorded)')
-" "$limit" "$project" "$learnings_dir" 2>/dev/null
-                    else
-                        echo "(empty - no patterns recorded)"
-                    fi
-                    ;;
-
-                mistakes|mistake)
-                    echo -e "${BOLD}Mistakes${NC}"
-                    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                    if [ -f "$learnings_dir/mistakes.jsonl" ]; then
-                        python3 -c "
-import json, sys, os
-limit = int(sys.argv[1])
-project_filter = sys.argv[2]
-filepath = os.path.join(sys.argv[3], 'mistakes.jsonl')
-count = 0
-with open(filepath, 'r') as f:
-    for line in f:
-        if count >= limit:
-            break
-        try:
-            e = json.loads(line)
-            if 'description' in e:
-                if project_filter and e.get('project', '') != project_filter:
-                    continue
-                print(f\"[{e.get('project', 'unknown')}] {e['description'][:100]}\")
-                count += 1
-        except: pass
-if count == 0:
-    print('(empty - no mistakes recorded)')
-" "$limit" "$project" "$learnings_dir" 2>/dev/null
-                    else
-                        echo "(empty - no mistakes recorded)"
-                    fi
-                    ;;
-
-                successes|success)
-                    echo -e "${BOLD}Successes${NC}"
-                    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                    if [ -f "$learnings_dir/successes.jsonl" ]; then
-                        python3 -c "
-import json, sys, os
-limit = int(sys.argv[1])
-project_filter = sys.argv[2]
-filepath = os.path.join(sys.argv[3], 'successes.jsonl')
-count = 0
-with open(filepath, 'r') as f:
-    for line in f:
-        if count >= limit:
-            break
-        try:
-            e = json.loads(line)
-            if 'description' in e:
-                if project_filter and e.get('project', '') != project_filter:
-                    continue
-                print(f\"[{e.get('project', 'unknown')}] {e['description'][:100]}\")
-                count += 1
-        except: pass
-if count == 0:
-    print('(empty - no successes recorded)')
-" "$limit" "$project" "$learnings_dir" 2>/dev/null
-                    else
-                        echo "(empty - no successes recorded)"
-                    fi
-                    ;;
-
-                all)
-                    cmd_memory show patterns --limit "$limit" --project "$project"
-                    echo ""
-                    cmd_memory show mistakes --limit "$limit" --project "$project"
-                    echo ""
-                    cmd_memory show successes --limit "$limit" --project "$project"
-                    ;;
-
-                *)
-                    echo -e "${RED}Unknown type: $type${NC}"
-                    echo "Valid types: patterns, mistakes, successes, all"
-                    return 1
-                    ;;
-            esac
-            ;;
-
-        search)
-            local query="${2:-}"
-            if [ -z "$query" ]; then
-                echo -e "${RED}Usage: loki memory search <query>${NC}"
-                return 1
-            fi
-
-            echo -e "${BOLD}Memory Search: $query${NC}"
-            echo ""
-
-            # Use python3.12 for ML packages (3.14 lacks sentence-transformers)
-            local _search_py="python3"
-            if command -v /opt/homebrew/bin/python3.12 &>/dev/null; then
-                _search_py="/opt/homebrew/bin/python3.12"
-            elif command -v python3.12 &>/dev/null; then
-                _search_py="python3.12"
-            fi
-
-            # BUG-PU-010: Pass query via environment variable instead of embedding
-            # directly in heredoc to prevent shell/Python injection via triple-quotes
-            export LOKI_MEM_QUERY="$query"
-            $_search_py << 'PYEOF'
-import os, json, sys, glob
-
-query = os.environ.get('LOKI_MEM_QUERY', '')
-results = []
-
-# Keyword search across all memory files
-memory_dirs = [
-    '.loki/memory/episodic',
-    '.loki/memory/semantic',
-    '.loki/memory/skills',
-    '.loki/memory/handoffs',
-]
-
-for mdir in memory_dirs:
-    if not os.path.isdir(mdir):
-        continue
-    for fpath in glob.glob(os.path.join(mdir, '*.json')):
-        try:
-            with open(fpath) as f:
-                data = json.load(f)
-            text = json.dumps(data).lower()
-            if query.lower() in text:
-                # Score by number of matches
-                score = text.count(query.lower())
-                title = data.get('title', data.get('task_id', data.get('name', os.path.basename(fpath))))
-                category = os.path.basename(mdir)
-                results.append((score, category, title, fpath))
-        except Exception:
-            continue
-
-# Also search markdown files
-for mdir in ['.loki/memory', '.loki']:
-    if not os.path.isdir(mdir):
-        continue
-    for fpath in glob.glob(os.path.join(mdir, '*.md')):
-        try:
-            with open(fpath) as f:
-                text = f.read().lower()
-            if query.lower() in text:
-                score = text.count(query.lower())
-                title = os.path.basename(fpath)
-                results.append((score, 'docs', title, fpath))
-        except Exception:
-            continue
-
-# Try vector search if available
-vector_results = []
-try:
-    sys.path.insert(0, '.')
-    from memory.retrieval import MemoryRetrieval
-    from memory.storage import MemoryStorage
-    storage = MemoryStorage('.loki/memory')
-    retriever = MemoryRetrieval(storage)
-    retriever.build_indices()
-    for coll in ['episodic', 'semantic', 'skills']:
-        try:
-            vr = retriever.retrieve_by_similarity(query, coll, top_k=3)
-            for item in vr:
-                if isinstance(item, dict):
-                    item['_collection'] = coll
-                vector_results.append(item)
-        except Exception:
-            continue
-    if vector_results:
-        print("  [Vector Search Results]")
-        for item in vector_results[:5]:
-            if isinstance(item, dict):
-                coll = item.get('_collection', '?')
-                title = item.get('title', item.get('name', item.get('id', '?')))
-                summary = item.get('summary', item.get('pattern', ''))[:80]
-                print(f"    [{coll}] {title}")
-                if summary:
-                    print(f"           {summary}")
-            else:
-                print(f"    {str(item)[:80]}")
-        print()
-except ImportError:
-    pass  # Vector search not available
-except Exception:
-    pass
-
-# Show keyword results
-if results:
-    results.sort(key=lambda x: -x[0])
-    print("  [Keyword Search Results]")
-    for score, category, title, fpath in results[:10]:
-        print(f"    [{category}] {title}  ({score} matches)")
-        print(f"           {fpath}")
-    print()
-    print(f"  Found: {len(results)} result(s)")
-else:
-    if not vector_results:
-        print("  No results found for: " + query)
-        print("  Tip: Try broader search terms")
-PYEOF
-            ;;
-
-        clear)
-            local type="${2:-}"
-            local confirm=""
-
-            if [ -z "$type" ]; then
-                # LOKI_AUTO_CONFIRM takes precedence when explicitly set;
-                # fall back to CI env var only when LOKI_AUTO_CONFIRM is unset
-                local _auto_confirm="${LOKI_AUTO_CONFIRM:-${CI:-false}}"
-                if [[ "$_auto_confirm" == "true" ]]; then
-                    confirm="yes"
-                else
-                    echo -e "${YELLOW}This will delete ALL cross-project learnings.${NC}"
-                    echo -n "Are you sure? (yes/no): "
-                    read -r confirm
-                fi
-                if [ "$confirm" = "yes" ]; then
-                    rm -rf "$learnings_dir"
-                    mkdir -p "$learnings_dir"
-                    echo '{"version":"1.0","created":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' > "$learnings_dir/patterns.jsonl"
-                    echo '{"version":"1.0","created":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' > "$learnings_dir/mistakes.jsonl"
-                    echo '{"version":"1.0","created":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' > "$learnings_dir/successes.jsonl"
-                    echo -e "${GREEN}All learnings cleared${NC}"
-                else
-                    echo "Cancelled"
-                fi
-            else
-                case "$type" in
-                    patterns|mistakes|successes)
-                        echo '{"version":"1.0","created":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' > "$learnings_dir/${type}.jsonl"
-                        echo -e "${GREEN}Cleared $type${NC}"
-                        ;;
-                    *)
-                        echo -e "${RED}Unknown type: $type${NC}"
-                        echo "Valid types: patterns, mistakes, successes"
-                        return 1
-                        ;;
-                esac
-            fi
-            ;;
-
-        export)
-            local output="${2:-learnings-export.json}"
-
-            # BUG-PU-010: pass the output filename via an environment variable
-            # rather than interpolating $output into the python -c source, so a
-            # filename containing quotes/backslashes/newlines cannot break out of
-            # the string literal or inject python.
-            LOKI_LEARNINGS_DIR="$learnings_dir" LOKI_LEARNINGS_OUT="$output" python3 -c "
-import json
-import os
-
-learnings_dir = os.environ['LOKI_LEARNINGS_DIR']
-result = {'patterns': [], 'mistakes': [], 'successes': []}
-
-for category in ['patterns', 'mistakes', 'successes']:
-    filepath = os.path.join(learnings_dir, f'{category}.jsonl')
-    if os.path.exists(filepath):
-        with open(filepath, 'r') as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                    if 'description' in e:
-                        result[category].append(e)
-                except: pass
-
-_out = os.environ['LOKI_LEARNINGS_OUT']
-with open(_out, 'w') as f:
-    json.dump(result, f, indent=2)
-print(f'Exported to {_out}')
-" 2>/dev/null
-            ;;
-
-        stats)
-            echo -e "${BOLD}Learning Statistics${NC}"
-            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-            LOKI_LEARNINGS_DIR="$learnings_dir" python3 -c "
-import json
-import os
-from collections import Counter
-
-learnings_dir = os.environ['LOKI_LEARNINGS_DIR']
-projects = Counter()
-categories = Counter()
-
-for filename in ['patterns.jsonl', 'mistakes.jsonl', 'successes.jsonl']:
-    filepath = os.path.join(learnings_dir, filename)
-    if not os.path.exists(filepath):
-        continue
-
-    category = filename.replace('.jsonl', '')
-    with open(filepath, 'r') as f:
-        for line in f:
-            try:
-                e = json.loads(line)
-                if 'description' in e:
-                    projects[e.get('project', 'unknown')] += 1
-                    categories[category] += 1
-            except: pass
-
-print('By Category:')
-for cat, count in categories.most_common():
-    print(f'  {cat}: {count}')
-
-print()
-print('By Project:')
-for proj, count in projects.most_common(10):
-    print(f'  {proj}: {count}')
-" 2>/dev/null
-            ;;
-
-        dedupe|dedup)
-            echo -e "${BOLD}Deduplicating Learnings${NC}"
-            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-            LOKI_LEARNINGS_DIR="$learnings_dir" python3 -c "
-import json
-import os
-import hashlib
-from datetime import datetime, timezone
-
-learnings_dir = os.environ['LOKI_LEARNINGS_DIR']
-
-def dedupe_file(filepath):
-    '''Deduplicate a JSONL file, keeping first occurrence of each unique description'''
-    if not os.path.exists(filepath):
-        return 0, 0
-
-    seen_hashes = set()
-    unique_entries = []
-    duplicates = 0
-
-    # Read all entries
-    with open(filepath, 'r') as f:
-        for line in f:
-            try:
-                entry = json.loads(line)
-                if 'description' not in entry:
-                    # Keep header/metadata lines
-                    if 'version' in entry:
-                        unique_entries.append(entry)
-                    continue
-
-                # Normalize description for hashing (case-insensitive, trimmed)
-                desc = entry['description'].strip().lower()
-                h = hashlib.md5(desc.encode()).hexdigest()
-
-                if h not in seen_hashes:
-                    seen_hashes.add(h)
-                    unique_entries.append(entry)
-                else:
-                    duplicates += 1
-            except json.JSONDecodeError:
-                continue
-
-    # Write back unique entries
-    with open(filepath, 'w') as f:
-        for entry in unique_entries:
-            f.write(json.dumps(entry) + '\n')
-
-    return len(unique_entries) - (1 if unique_entries and 'version' in unique_entries[0] else 0), duplicates
-
-total_kept = 0
-total_removed = 0
-
-for category in ['patterns', 'mistakes', 'successes']:
-    filepath = os.path.join(learnings_dir, f'{category}.jsonl')
-    kept, removed = dedupe_file(filepath)
-    total_kept += kept
-    total_removed += removed
-    if removed > 0:
-        print(f'{category}: kept {kept}, removed {removed} duplicates')
-    else:
-        print(f'{category}: {kept} entries (no duplicates)')
-
-print()
-print(f'Total: kept {total_kept} unique entries, removed {total_removed} duplicates')
-if total_removed > 0:
-    reduction = total_removed / (total_kept + total_removed) * 100
-    print(f'Storage reduced by {reduction:.1f}%')
-" 2>/dev/null
-            ;;
-
-        index)
-            # Show or rebuild the memory index layer
-            if [ "${2:-}" = "rebuild" ]; then
-                PYTHONPATH="${SKILL_DIR}${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
-import sys
-try:
-    from memory.engine import MemoryEngine
-    engine = MemoryEngine(base_path='.loki/memory')
-    engine.rebuild_index()
-    total = (engine.get_index() or {}).get('total_memories', 0)
-except Exception as e:
-    print(f'Error: index rebuild failed: {type(e).__name__}: {e}', file=sys.stderr)
-    sys.exit(1)
-print(f'Index rebuilt: {total} memories indexed')
-" || return 1
-            else
-                cat .loki/memory/index.json 2>/dev/null | python3 -m json.tool 2>/dev/null || echo "No index found"
-            fi
-            ;;
-
-        timeline)
-            # Show timeline layer
-            cat .loki/memory/timeline.json 2>/dev/null | python3 -m json.tool 2>/dev/null || echo "No timeline found"
-            ;;
-
-        consolidate)
-            # Run consolidation pipeline
-            local hours="${2:-24}"
-            LOKI_HOURS="$hours" PYTHONPATH="${SKILL_DIR}${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
-import os
-try:
-    from memory.consolidation import ConsolidationPipeline
-    from memory.storage import MemoryStorage
-    storage = MemoryStorage('.loki/memory')
-    pipeline = ConsolidationPipeline(storage)
-    result = pipeline.consolidate(since_hours=int(os.environ.get('LOKI_HOURS', '24')))
-    print('Consolidation complete:')
-    print(f'  Patterns created: {result.patterns_created}')
-    print(f'  Patterns merged: {result.patterns_merged}')
-    print(f'  Anti-patterns: {result.anti_patterns_created}')
-    print(f'  Links created: {result.links_created}')
-    print(f'  Episodes processed: {result.episodes_processed}')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-            ;;
-
-        economics)
-            # v7.6.6 B-3d fix: previously only read .loki/memory/token_economics.json
-            # which is rarely written by current sessions, so users saw
-            # "No token economics data" while .loki/metrics/efficiency/iter-*.json
-            # held it. Prefer that source; fall back to the legacy file for
-            # backward compat with pre-v7.6.6 sessions.
-            # v7.7.7 fix: also check iteration-*.json (the canonical filename)
-            # in addition to iter-*.json. Use a portable glob check (no compgen)
-            # so the function works in any POSIX shell, not just bash.
-            local _eff_dir=".loki/metrics/efficiency"
-            local _legacy_file=".loki/memory/token_economics.json"
-            local _have_iters=0
-            if [ -d "$_eff_dir" ]; then
-                if ls "$_eff_dir"/iteration-*.json >/dev/null 2>&1 || ls "$_eff_dir"/iter-*.json >/dev/null 2>&1; then
-                    _have_iters=1
-                fi
-            fi
-            if [ "$_have_iters" -eq 1 ]; then
-                PYTHONPATH="${SKILL_DIR}${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PYEOF' 2>/dev/null
-import json, glob, os, sys
-# v7.7.7 fix: canonical filename is `iteration-N.json`, NOT `iter-N.json`.
-# We glob both for compat with any older runs.
-files = sorted(set(glob.glob('.loki/metrics/efficiency/iteration-*.json') + glob.glob('.loki/metrics/efficiency/iter-*.json')))
-totals = {
-    'source': '.loki/metrics/efficiency/iteration-*.json',
-    'iterations': len(files),
-    'total_input_tokens': 0,
-    'total_output_tokens': 0,
-    # Cache tiers. These DOMINATE real traffic -- a measured iteration carried
-    # 797,496 cache-read tokens against 10,272 of plain input, so a report that
-    # omits them describes 1% of the run and hides the single biggest lever a
-    # user has on cost.
-    'total_cache_read_tokens': 0,
-    'total_cache_creation_tokens': 0,
-    'cache_hit_ratio': 0.0,
-    'total_tokens': 0,
-    'total_cost_usd': 0.0,
-    'total_duration_ms': 0,
-    'by_model': {},
-    'by_phase': {},
-}
-def _num(x, cast=float, default=0):
-    try:
-        return cast(x) if x is not None else default
-    except (TypeError, ValueError):
-        return default
-for f in files:
-    try:
-        d = json.load(open(f))
-    except Exception:
-        continue
-    ti = int(_num(d.get('input_tokens'), int))
-    to = int(_num(d.get('output_tokens'), int))
-    co = float(_num(d.get('cost_usd'), float))
-    du = int(_num(d.get('duration_ms'), int))
-    cr = int(_num(d.get('cache_read_tokens'), int))
-    cw = int(_num(d.get('cache_creation_tokens'), int))
-    totals['total_input_tokens'] += ti
-    totals['total_output_tokens'] += to
-    totals['total_cache_read_tokens'] += cr
-    totals['total_cache_creation_tokens'] += cw
-    # total_tokens counts EVERY token the run was billed for. Leaving cache out
-    # made the headline number describe a fraction of the run.
-    totals['total_tokens'] += ti + to + cr + cw
-    totals['total_cost_usd'] += co
-    totals['total_duration_ms'] += du
-    m = d.get('model') or 'unknown'
-    totals['by_model'][m] = totals['by_model'].get(m, 0) + 1
-    p = d.get('phase') or 'unknown'
-    totals['by_phase'][p] = totals['by_phase'].get(p, 0) + 1
-# Cache hit ratio against everything read IN: the number that says whether the
-# prompt cache is working. Zero reads renders 0.0 rather than a divide error.
-_read_in = totals['total_input_tokens'] + totals['total_cache_read_tokens']
-if _read_in > 0:
-    totals['cache_hit_ratio'] = round(totals['total_cache_read_tokens'] / _read_in, 4)
-print(json.dumps(totals, indent=2))
-PYEOF
-            elif [ -f "$_legacy_file" ]; then
-                # Backward compat: pre-v7.6.6 sessions wrote here.
-                cat "$_legacy_file" | python3 -m json.tool 2>/dev/null || echo "Error parsing token economics JSON"
-            else
-                echo "No token economics data. Run a session first."
-            fi
-            ;;
-
-        retrieve)
-            # Test memory retrieval
-            local query="${2:-}"
-            if [ -z "$query" ]; then
-                echo "Usage: loki memory retrieve <query>"
-                exit 1
-            fi
-            LOKI_QUERY="$query" PYTHONPATH="${SKILL_DIR}${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
-import os
-try:
-    from memory.retrieval import MemoryRetrieval
-    from memory.storage import MemoryStorage
-    query = os.environ.get('LOKI_QUERY', '')
-    storage = MemoryStorage('.loki/memory')
-    retriever = MemoryRetrieval(storage)
-    results = retriever.retrieve_task_aware({'goal': query}, top_k=5)
-    if not results:
-        print('No relevant memories found')
-    else:
-        for i, r in enumerate(results, 1):
-            # Retrieval results expose _source/_score/_weighted_score and the
-            # raw stored fields (pattern/description/goal/name), not
-            # source/summary/score. Read the fields that actually exist so the
-            # output is not a uniform [unknown] ... (score 0.00).
-            source = r.get('_source', 'unknown')
-            score = r.get('_score', r.get('_weighted_score', 0))
-            summary = (r.get('pattern') or r.get('description') or r.get('goal')
-                       or (r.get('context') or {}).get('goal') or r.get('name')
-                       or 'No summary')[:80]
-            print(f'{i}. [{source}] {summary}... (score: {score:.2f})')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-            ;;
-
-        episode)
-            # Show full episode by ID
-            local id="${2:-}"
-            if [ -z "$id" ]; then
-                echo "Usage: loki memory episode <id>"
-                exit 1
-            fi
-            LOKI_ID="$id" PYTHONPATH="${SKILL_DIR}${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
-import os
-try:
-    from memory.engine import MemoryEngine
-    import json
-    episode_id = os.environ.get('LOKI_ID', '')
-    engine = MemoryEngine(base_path='.loki/memory')
-    episode = engine.get_episode(episode_id)
-    if episode:
-        print(json.dumps(episode.to_dict(), indent=2))
-    else:
-        print(f'Episode not found: {episode_id}')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-            ;;
-
-        pattern)
-            # Show semantic pattern by ID or list all patterns
-            local id="${2:-}"
-            if [ -z "$id" ]; then
-                # List all patterns
-                PYTHONPATH="${SKILL_DIR}${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
-try:
-    from memory.engine import MemoryEngine
-    engine = MemoryEngine(base_path='.loki/memory')
-    patterns = engine.find_patterns()
-    if not patterns:
-        print('No patterns found')
-    else:
-        for p in patterns[:20]:
-            pattern_text = p.pattern[:60] if hasattr(p, 'pattern') else str(p)[:60]
-            confidence = p.confidence if hasattr(p, 'confidence') else 0.0
-            print(f'{p.id}: {pattern_text}... (conf: {confidence:.2f})')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-            else
-                LOKI_ID="$id" PYTHONPATH="${SKILL_DIR}${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
-import os
-try:
-    from memory.engine import MemoryEngine
-    import json
-    pattern_id = os.environ.get('LOKI_ID', '')
-    engine = MemoryEngine(base_path='.loki/memory')
-    pattern = engine.get_pattern(pattern_id)
-    if pattern:
-        print(json.dumps(pattern.to_dict(), indent=2))
-    else:
-        print(f'Pattern not found: {pattern_id}')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-            fi
-            ;;
-
-        skill)
-            # Show procedural skill by name or list all skills
-            local name="${2:-}"
-            if [ -z "$name" ]; then
-                # List all skills
-                if ls -1 .loki/memory/skills/*.json 2>/dev/null | head -1 >/dev/null 2>&1; then
-                    ls -1 .loki/memory/skills/*.json 2>/dev/null | xargs -I{} basename {} .json
-                else
-                    echo "No skills found"
-                fi
-            else
-                if [ -f ".loki/memory/skills/${name}.json" ]; then
-                    cat ".loki/memory/skills/${name}.json" | python3 -m json.tool 2>/dev/null || echo "Error parsing skill JSON"
-                else
-                    echo "Skill not found: $name"
-                fi
-            fi
-            ;;
-
-        vectors)
-            local vec_cmd="${2:-stats}"
-            case "$vec_cmd" in
-                setup)
-                    echo -e "${BOLD}Vector Search Setup${NC}"
-                    echo ""
-
-                    # Detect best Python for ML packages (3.12 preferred, 3.14+ has compat issues)
-                    local py_ml="python3"
-                    local pip_ml="pip3"
-                    if command -v /opt/homebrew/bin/python3.12 &>/dev/null; then
-                        py_ml="/opt/homebrew/bin/python3.12"
-                        pip_ml="/opt/homebrew/bin/pip3.12"
-                        echo -e "  Using Python 3.12 for ML packages (${DIM}system python3 may be 3.14+${NC})"
-                    elif command -v python3.12 &>/dev/null; then
-                        py_ml="python3.12"
-                        pip_ml="pip3.12"
-                        echo -e "  Using Python 3.12 for ML packages"
-                    else
-                        local py_ver
-                        py_ver=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>/dev/null || echo "0.0")
-                        local py_minor
-                        py_minor=$(echo "$py_ver" | cut -d. -f2)
-                        if [ "${py_minor:-0}" -ge 13 ] 2>/dev/null; then
-                            echo -e "  ${YELLOW}WARNING: Python $py_ver detected. sentence-transformers may not install.${NC}"
-                            echo -e "  ${YELLOW}Install Python 3.12 for best compatibility: brew install python@3.12${NC}"
-                        fi
-                    fi
-
-                    # Check/install numpy
-                    echo -n "  Checking numpy... "
-                    if $py_ml -c "import numpy" 2>/dev/null; then
-                        echo -e "${GREEN}installed${NC}"
-                    else
-                        echo -n "installing... "
-                        if $pip_ml install numpy 2>/dev/null || $pip_ml install --break-system-packages numpy 2>/dev/null; then
-                            echo -e "${GREEN}done${NC}"
-                        else
-                            echo -e "${RED}failed${NC}"
-                            echo "    Try: $pip_ml install numpy"
-                        fi
-                    fi
-
-                    # Check/install sentence-transformers
-                    echo -n "  Checking sentence-transformers... "
-                    if $py_ml -c "import sentence_transformers" 2>/dev/null; then
-                        echo -e "${GREEN}installed${NC}"
-                    else
-                        echo -n "installing (this may take a while)... "
-                        if $pip_ml install sentence-transformers 2>/dev/null || $pip_ml install --break-system-packages sentence-transformers 2>/dev/null; then
-                            echo -e "${GREEN}done${NC}"
-                        else
-                            echo -e "${RED}failed${NC}"
-                            echo "    Try: $pip_ml install sentence-transformers"
-                        fi
-                    fi
-
-                    # Create vector directory
-                    mkdir -p .loki/memory/vectors
-                    echo -e "  Vector directory: ${GREEN}.loki/memory/vectors/${NC}"
-
-                    # Build initial index if memory files exist
-                    echo ""
-                    echo -n "  Building vector indices... "
-                    $py_ml -c "
-try:
-    import sys
-    sys.path.insert(0, '.')
-    from memory.retrieval import MemoryRetrieval
-    from memory.storage import MemoryStorage
-    storage = MemoryStorage('.loki/memory')
-    retriever = MemoryRetrieval(storage)
-    retriever.build_indices()
-    retriever.save_indices()
-    print('done')
-except ImportError as e:
-    print(f'skipped (missing: {e})')
-except Exception as e:
-    print(f'error: {e}')
-" 2>/dev/null || echo "skipped"
-
-                    echo ""
-                    echo -e "${GREEN}Vector search setup complete${NC}"
-                    echo "Run 'loki memory search <query>' to search."
-                    ;;
-
-                rebuild)
-                    local py_rb="python3"
-                    if command -v /opt/homebrew/bin/python3.12 &>/dev/null; then
-                        py_rb="/opt/homebrew/bin/python3.12"
-                    elif command -v python3.12 &>/dev/null; then
-                        py_rb="python3.12"
-                    fi
-                    $py_rb -c "
-try:
-    import sys
-    sys.path.insert(0, '.')
-    from memory.retrieval import MemoryRetrieval
-    from memory.storage import MemoryStorage
-    storage = MemoryStorage('.loki/memory')
-    retriever = MemoryRetrieval(storage)
-    retriever.build_indices()
-    retriever.save_indices()
-    print('Vector indices rebuilt')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-                    ;;
-
-                stats|*)
-                    echo "Vector index stats:"
-                    if ls -1 .loki/memory/vectors/*.npz 2>/dev/null | head -1 >/dev/null 2>&1; then
-                        for f in .loki/memory/vectors/*.npz; do
-                            if [ -f "$f" ]; then
-                                count=$(_NPZ_FILE="$f" python3 -c "import numpy as np, os; d=np.load(os.environ['_NPZ_FILE']); print(len(d['ids']))" 2>/dev/null || echo "error")
-                                echo "  $(basename "$f"): $count vectors"
-                            fi
-                        done
-                    else
-                        echo "  No vector indices found"
-                        echo "  Run 'loki memory vectors setup' to initialize"
-                    fi
-                    ;;
-            esac
-            ;;
-
-        namespace|ns)
-            # Namespace management (COMP-005)
-            local ns_cmd="${2:-detect}"
-            shift 2 2>/dev/null || true
-
-            case "$ns_cmd" in
-                detect)
-                    # Auto-detect namespace from current directory
-                    python3 -c "
-try:
-    from memory.namespace import detect_namespace
-    ns = detect_namespace()
-    print(f'Detected namespace: {ns}')
-except ImportError as e:
-    print(f'Error: memory.namespace module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-                    ;;
-
-                list|ls)
-                    # List all namespaces
-                    python3 -c "
-try:
-    from memory.storage import MemoryStorage
-    storage = MemoryStorage('.loki/memory')
-    namespaces = storage.list_namespaces()
-    if not namespaces:
-        print('No namespaces found')
-    else:
-        print('Available namespaces:')
-        for ns in namespaces:
-            stats = storage.get_namespace_stats(ns)
-            print(f'  {ns}: {stats[\"episode_count\"]} episodes, {stats[\"pattern_count\"]} patterns, {stats[\"skill_count\"]} skills')
-except ImportError as e:
-    print(f'Error: memory.storage module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-                    ;;
-
-                create)
-                    # Create a new namespace
-                    local name="${1:-}"
-                    local parent="${2:-}"
-
-                    if [ -z "$name" ]; then
-                        echo "Usage: loki memory namespace create <name> [parent]"
-                        exit 1
-                    fi
-
-                    LOKI_NS_NAME="$name" LOKI_NS_PARENT="$parent" python3 -c "
-import os
-try:
-    from memory.namespace import NamespaceManager
-    name = os.environ.get('LOKI_NS_NAME', '')
-    parent = os.environ.get('LOKI_NS_PARENT', '') or None
-
-    manager = NamespaceManager('.loki/memory')
-    info = manager.create_namespace(name=name, parent=parent)
-    print(f'Created namespace: {info.name}')
-    print(f'  Path: {info.path}')
-    if info.parent:
-        print(f'  Parent: {info.parent}')
-except ValueError as e:
-    print(f'Error: {e}')
-except ImportError as e:
-    print(f'Error: memory.namespace module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-                    ;;
-
-                delete|rm)
-                    # Delete a namespace
-                    local name="${1:-}"
-                    local delete_data="${2:-}"
-
-                    if [ -z "$name" ]; then
-                        echo "Usage: loki memory namespace delete <name> [--data]"
-                        exit 1
-                    fi
-
-                    local with_data="false"
-                    if [ "$delete_data" = "--data" ]; then
-                        with_data="true"
-                    fi
-
-                    LOKI_NS_NAME="$name" LOKI_DELETE_DATA="$with_data" python3 -c "
-import os
-try:
-    from memory.namespace import NamespaceManager
-    name = os.environ.get('LOKI_NS_NAME', '')
-    delete_data = os.environ.get('LOKI_DELETE_DATA', 'false') == 'true'
-
-    manager = NamespaceManager('.loki/memory')
-    result = manager.delete_namespace(name, delete_data=delete_data)
-    if result:
-        msg = f'Deleted namespace: {name}'
-        if delete_data:
-            msg += ' (including data)'
-        print(msg)
-    else:
-        print(f'Namespace not found: {name}')
-except ValueError as e:
-    print(f'Error: {e}')
-except ImportError as e:
-    print(f'Error: memory.namespace module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-                    ;;
-
-                stats)
-                    # Show stats for a namespace
-                    local name="${1:-}"
-
-                    if [ -z "$name" ]; then
-                        # Show current namespace stats
-                        python3 -c "
-try:
-    from memory.namespace import detect_namespace
-    from memory.storage import MemoryStorage
-    ns = detect_namespace()
-    storage = MemoryStorage('.loki/memory', namespace=ns)
-    stats = storage.get_namespace_stats()
-    print(f'Namespace: {stats[\"namespace\"]}')
-    print(f'  Path: {stats[\"path\"]}')
-    print(f'  Episodes: {stats[\"episode_count\"]}')
-    print(f'  Patterns: {stats[\"pattern_count\"]}')
-    print(f'  Skills: {stats[\"skill_count\"]}')
-    print(f'  Total: {stats[\"total_count\"]}')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-                    else
-                        LOKI_NS_NAME="$name" python3 -c "
-import os
-try:
-    from memory.storage import MemoryStorage
-    name = os.environ.get('LOKI_NS_NAME', '')
-    storage = MemoryStorage('.loki/memory', namespace=name)
-    stats = storage.get_namespace_stats()
-    print(f'Namespace: {stats[\"namespace\"]}')
-    print(f'  Path: {stats[\"path\"]}')
-    print(f'  Episodes: {stats[\"episode_count\"]}')
-    print(f'  Patterns: {stats[\"pattern_count\"]}')
-    print(f'  Skills: {stats[\"skill_count\"]}')
-    print(f'  Total: {stats[\"total_count\"]}')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-                    fi
-                    ;;
-
-                copy)
-                    # Copy from current namespace to target
-                    local target="${1:-}"
-
-                    if [ -z "$target" ]; then
-                        echo "Usage: loki memory namespace copy <target-namespace>"
-                        exit 1
-                    fi
-
-                    LOKI_NS_TARGET="$target" python3 -c "
-import os
-try:
-    from memory.namespace import detect_namespace
-    from memory.storage import MemoryStorage
-    target = os.environ.get('LOKI_NS_TARGET', '')
-
-    source_ns = detect_namespace()
-    storage = MemoryStorage('.loki/memory', namespace=source_ns)
-    result = storage.copy_to_namespace(target)
-
-    print(f'Copied from {source_ns} to {target}:')
-    print(f'  Episodes: {result[\"episodes\"]}')
-    print(f'  Patterns: {result[\"patterns\"]}')
-    print(f'  Skills: {result[\"skills\"]}')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-                    ;;
-
-                merge)
-                    # Merge from source namespace into current
-                    local source="${1:-}"
-
-                    if [ -z "$source" ]; then
-                        echo "Usage: loki memory namespace merge <source-namespace>"
-                        exit 1
-                    fi
-
-                    LOKI_NS_SOURCE="$source" python3 -c "
-import os
-try:
-    from memory.namespace import detect_namespace
-    from memory.storage import MemoryStorage
-    source = os.environ.get('LOKI_NS_SOURCE', '')
-
-    target_ns = detect_namespace()
-    storage = MemoryStorage('.loki/memory', namespace=target_ns)
-    result = storage.merge_from_namespace(source, deduplicate=True)
-
-    print(f'Merged from {source} into {target_ns}:')
-    print(f'  Episodes: {result[\"episodes\"]}')
-    print(f'  Patterns: {result[\"patterns\"]}')
-    print(f'  Skills: {result[\"skills\"]}')
-except ImportError as e:
-    print(f'Error: Required module not found - {e}')
-except Exception as e:
-    print(f'Error: {e}')
-" 2>/dev/null
-                    ;;
-
-                help|--help|-h)
-                    echo "Namespace management commands:"
-                    echo ""
-                    echo "  detect            Auto-detect namespace from current directory"
-                    echo "  list              List all available namespaces"
-                    echo "  create <name>     Create a new namespace"
-                    echo "  delete <name>     Delete a namespace (--data to also delete data)"
-                    echo "  stats [name]      Show stats for a namespace"
-                    echo "  copy <target>     Copy current namespace to target"
-                    echo "  merge <source>    Merge source namespace into current"
-                    echo ""
-                    echo "Examples:"
-                    echo "  loki memory namespace detect"
-                    echo "  loki memory namespace list"
-                    echo "  loki memory namespace create my-project"
-                    echo "  loki memory namespace create child-project parent-project"
-                    echo "  loki memory namespace stats my-project"
-                    echo "  loki memory namespace copy backup-ns"
-                    echo "  loki memory namespace merge shared-patterns"
-                    ;;
-
-                *)
-                    echo -e "${RED}Unknown namespace command: $ns_cmd${NC}"
-                    echo "Run 'loki memory namespace help' for usage."
-                    exit 1
-                    ;;
-            esac
-            ;;
-
-        --namespace|-n)
-            # Global option to specify namespace for memory commands
-            echo "Note: --namespace is a global option, use it before the subcommand:"
-            echo "  loki memory --namespace=myproject retrieve 'query'"
-            echo ""
-            echo "Or use the namespace subcommand:"
-            echo "  loki memory namespace stats myproject"
-            ;;
-
-        --help|-h|help)
-            echo -e "${BOLD}loki memory${NC} - Manage cross-project learnings and memory system"
-            echo ""
-            echo "Usage: loki memory <command> [args]"
-            echo ""
-            echo "Learnings Commands:"
-            echo "  list [--json]     Show summary of all learnings"
-            echo "  show [type]       Show entries (patterns|mistakes|successes|all)"
-            echo "                    Options: --limit N, --project P"
-            echo "  search <query>    Search across all learnings"
-            echo "  stats             Show statistics by project and category"
-            echo "  export [file]     Export to JSON file"
-            echo "  dedupe            Remove duplicate entries"
-            echo "  clear [type]      Clear learnings (all or specific type)"
-            echo "  lessons [--json]  PR review lessons with their uses and outcomes"
-            echo "  learn <o/r#PR>    Learn lessons from a merged PR's review comments and human commits"
-            echo "  promote <prl-id>  Share one lesson with every repo's briefs (undo with forget)"
-            echo "  forget <prl-id>   Delete one PR lesson and print its text"
-            echo "  brief [--task T]  Print the lessons and learnings block injected into a run"
-            echo ""
-            echo "Memory System Commands:"
-            echo "  index [rebuild]   Show or rebuild the memory index layer"
-            echo "  timeline          Show timeline layer with temporal context"
-            echo "  consolidate [h]   Run consolidation pipeline (default: 24 hours)"
-            echo "  economics         Show token economics data"
-            echo "  retrieve <query>  Test memory retrieval for a query"
-            echo "  episode <id>      Show full episode by ID"
-            echo "  pattern [id]      Show pattern by ID or list all patterns"
-            echo "  skill [name]      Show skill by name or list all skills"
-            echo "  vectors [rebuild] Show vector index stats or rebuild indices"
-            echo ""
-            echo "Namespace Commands:"
-            echo "  namespace detect       Auto-detect namespace from current directory"
-            echo "  namespace list         List all available namespaces"
-            echo "  namespace create NAME  Create a new namespace"
-            echo "  namespace delete NAME  Delete a namespace"
-            echo "  namespace stats [NAME] Show stats for a namespace"
-            echo "  namespace copy TARGET  Copy current namespace to target"
-            echo "  namespace merge SOURCE Merge source namespace into current"
-            echo ""
-            echo "Examples:"
-            echo "  loki memory list"
-            echo "  loki memory show mistakes --limit 10"
-            echo "  loki memory show patterns --project myapp"
-            echo "  loki memory search 'rate limit'"
-            echo "  loki memory dedupe"
-            echo "  loki memory export backup.json"
-            echo ""
-            echo "  loki memory index"
-            echo "  loki memory index rebuild"
-            echo "  loki memory consolidate 48"
-            echo "  loki memory retrieve 'API rate limiting'"
-            echo "  loki memory episode ep-20260202-abc123"
-            echo "  loki memory pattern"
-            echo "  loki memory pattern pat-api-error-handling"
-            echo "  loki memory skill"
-            echo "  loki memory vectors"
-            echo "  loki memory vectors rebuild"
-            echo ""
-            echo "  loki memory ingest --from-claude-transcript <path>"
-            echo "  loki memory ingest --from-stdin"
-            echo "  loki memory replay <episode-id> [--json]"
-            echo "  loki memory enable-hook"
-            echo "  loki memory disable-hook"
-            echo ""
-            echo "  loki memory namespace detect"
-            echo "  loki memory namespace list"
-            echo "  loki memory namespace create my-project"
-            echo "  loki memory namespace stats"
-            ;;
-
-        ingest)
-            # v7.7.18 capture wedge: ingest a Claude Code session transcript
-            # into the project's .loki/memory/ store. Solves the diagnosis
-            # root cause where memory only captured during `loki start`.
-            #
-            # Usage:
-            #   loki memory ingest --from-claude-transcript <path>
-            #   loki memory ingest --from-stdin   (reads a JSON summary doc)
-            shift  # drop "ingest"
-            local _ingest_mode=""
-            local _ingest_path=""
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    --from-claude-transcript)
-                        _ingest_mode="transcript"
-                        _ingest_path="${2:-}"
-                        if [ $# -ge 2 ]; then shift 2; else shift; fi
-                        ;;
-                    --from-stdin)
-                        _ingest_mode="stdin"
-                        shift
-                        ;;
-                    -h|--help)
-                        echo "Usage: loki memory ingest --from-claude-transcript <path>"
-                        echo "       loki memory ingest --from-stdin   (JSON doc on stdin)"
-                        echo ""
-                        echo "Honors LOKI_MEMORY_CAPTURE_DISABLED=true (escape hatch)."
-                        return 0
-                        ;;
-                    *) shift ;;
-                esac
-            done
-            if [ -z "$_ingest_mode" ]; then
-                echo -e "${RED}Usage: loki memory ingest --from-claude-transcript <path> | --from-stdin${NC}"
-                exit 1
-            fi
-            local _project_root_for_ingest="${SKILL_DIR:-$(pwd)}"
-            local _target_memory_dir
-            _target_memory_dir="$(pwd)/.loki/memory"
-            mkdir -p "$_target_memory_dir" 2>/dev/null || true
-            if [ "$_ingest_mode" = "transcript" ]; then
-                if [ -z "$_ingest_path" ] || [ ! -f "$_ingest_path" ]; then
-                    echo -e "${RED}Transcript not found: $_ingest_path${NC}"
-                    exit 1
-                fi
-                PYTHONPATH="$_project_root_for_ingest" \
-                    python3 -c "
-import sys, json
-from memory.ingest import ingest_from_claude_transcript
-path = ingest_from_claude_transcript(sys.argv[1], sys.argv[2])
-print(json.dumps({'episode_path': path}))
-" "$_ingest_path" "$_target_memory_dir"
-            else
-                PYTHONPATH="$_project_root_for_ingest" \
-                    python3 -c "
-import sys, json
-from memory.ingest import ingest_from_summary
-doc = json.loads(sys.stdin.read())
-path = ingest_from_summary(
-    sys.argv[1],
-    goal=doc.get('goal',''),
-    outcome=doc.get('outcome','success'),
-    files_modified=doc.get('files_modified',[]),
-    files_read=doc.get('files_read',[]),
-    tool_calls_summary=doc.get('tool_calls_summary',''),
-    duration_seconds=int(doc.get('duration_seconds',0) or 0),
-)
-print(json.dumps({'episode_path': path}))
-" "$_target_memory_dir"
-            fi
-            ;;
-
-        replay)
-            # v7.7.22 wow feature: READ-ONLY deterministic session replay.
-            # Renders a past episode's action timeline + current state of
-            # touched files. Does NOT re-execute (LLM tool_uses are
-            # non-deterministic + re-running edits could clobber work;
-            # --apply deferred to a future release).
-            # Usage: loki memory replay <episode-id> [--json]
-            shift  # drop "replay"
-            local _replay_id=""
-            local _replay_json="false"
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    --json) _replay_json="true"; shift ;;
-                    -h|--help) echo "Usage: loki memory replay <episode-id> [--json]"; return 0 ;;
-                    *) [ -z "$_replay_id" ] && _replay_id="$1"; shift ;;
-                esac
-            done
-            if [ -z "$_replay_id" ]; then
-                echo -e "${RED}Usage: loki memory replay <episode-id> [--json]${NC}"
-                exit 1
-            fi
-            local _replay_mem
-            _replay_mem="$(pwd)/.loki/memory"
-            PYTHONPATH="${SKILL_DIR:-$(pwd)}" _LOKI_REPLAY_JSON="$_replay_json" python3 -c "
-import sys, os, json
-from memory.replay import replay_episode, render_markdown
-report = replay_episode(sys.argv[1], sys.argv[2])
-if os.environ.get('_LOKI_REPLAY_JSON') == 'true':
-    print(json.dumps(report, indent=2, default=str))
-else:
-    print(render_markdown(report))
-sys.exit(0 if report.get('found') else 1)
-" "$_replay_id" "$_replay_mem"
-            ;;
-
-        crossproject|graph)
-            echo "loki memory $1 was removed. What Loki knows across repositories is: loki knowledge sources, loki knowledge find (connect a repository with: loki knowledge add <folder>)" >&2
-            return 2
-            ;;
-
-        enable-hook)
-            # v7.7.20: idempotently install a Claude Code SessionEnd hook
-            # using the VERIFIED schema {matcher, hooks:[{type,command}]}.
-            # Per WebSearch (v7.7.18 council): SessionEnd fires on /clear,
-            # payload is JSON on stdin with transcript_path. The shipped
-            # script claude/hooks/loki-session-end.sh handles both stdin
-            # JSON and env-var fallback, so we point the hook at it.
-            # No-op under LOKI_MEMORY_HOOK_DISABLED=true.
-            shift
-            if [ "${LOKI_MEMORY_HOOK_DISABLED:-}" = "true" ]; then
-                echo -e "${YELLOW}Hook install skipped (LOKI_MEMORY_HOOK_DISABLED=true)${NC}"
-                return 0
-            fi
-            local _settings="$HOME/.claude/settings.json"
-            local _hook_script="${SKILL_DIR:-$(pwd)}/claude/hooks/loki-session-end.sh"
-            # FAIL CLOSED on a missing script. This path was built unguarded and
-            # written into the user's REAL ~/.claude/settings.json, then reported
-            # green "installed" -- while claude/ was absent from package.json
-            # files[], so for every npm user the hook pointed at a file that did
-            # not exist. The install claimed success and transcripts were never
-            # ingested; the SessionEnd failure surfaces nowhere the user reads.
-            # Writing a settings entry we cannot honor is worse than not writing
-            # one, so refuse and say why instead of mutating their config.
-            if [ ! -f "$_hook_script" ]; then
-                echo -e "${RED}Cannot install the SessionEnd hook: script not found${NC}" >&2
-                echo -e "${YELLOW}  expected: $_hook_script${NC}" >&2
-                echo -e "${YELLOW}  ~/.claude/settings.json was NOT modified.${NC}" >&2
-                return 1
-            fi
-            mkdir -p "$(dirname "$_settings")" 2>/dev/null || true
-            [ ! -f "$_settings" ] && echo '{}' > "$_settings"
-            _LOKI_HOOK_SCRIPT="$_hook_script" _LOKI_SETTINGS="$_settings" python3 -c "
-import json, os, sys, tempfile
-settings_path = os.environ['_LOKI_SETTINGS']
-hook_script = os.environ['_LOKI_HOOK_SCRIPT']
-hook_cmd = f'bash {hook_script}'
-try:
-    with open(settings_path) as f:
-        data = json.load(f)
-except Exception:
-    data = {}
-hooks = data.setdefault('hooks', {})
-session_end = hooks.setdefault('SessionEnd', [])
-# Verified Claude Code schema: list of {matcher, hooks:[{type,command}]}.
-# Idempotency: detect an existing entry whose nested command references
-# our hook script.
-for entry in session_end:
-    if isinstance(entry, dict):
-        for h in entry.get('hooks', []):
-            if isinstance(h, dict) and 'loki-session-end.sh' in str(h.get('command', '')):
-                print('already-installed')
-                sys.exit(0)
-session_end.append({
-    'matcher': 'clear',
-    'hooks': [{'type': 'command', 'command': hook_cmd}],
-})
-tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(settings_path), prefix='.loki-settings-')
-with os.fdopen(tmp_fd, 'w') as f:
-    json.dump(data, f, indent=2)
-os.replace(tmp_path, settings_path)
-print('installed')
-"
-            local _r=$?
-            if [ $_r -eq 0 ]; then
-                echo -e "${GREEN}SessionEnd hook ready.${NC} Fires on /clear; pipes transcript to loki memory ingest."
-                echo -e "${CYAN}Note: SessionEnd only fires on /clear, not normal exits (Claude Code limitation).${NC}"
-                echo -e "${CYAN}Remove with: loki memory disable-hook${NC}"
-            fi
-            ;;
-
-        disable-hook)
-            # v7.7.20: reverse counterpart. Removes any SessionEnd entry
-            # whose nested command references loki-session-end.sh.
-            shift
-            local _settings="$HOME/.claude/settings.json"
-            if [ ! -f "$_settings" ]; then
-                echo -e "${YELLOW}No ~/.claude/settings.json to clean${NC}"
-                return 0
-            fi
-            _LOKI_SETTINGS="$_settings" python3 -c "
-import json, os, sys, tempfile
-settings_path = os.environ['_LOKI_SETTINGS']
-try:
-    with open(settings_path) as f:
-        data = json.load(f)
-except Exception:
-    print('settings-not-readable')
-    sys.exit(0)
-hooks = data.get('hooks', {})
-session_end = hooks.get('SessionEnd', [])
-def refs_loki(entry):
-    if not isinstance(entry, dict):
-        return False
-    for h in entry.get('hooks', []):
-        if isinstance(h, dict) and 'loki-session-end.sh' in str(h.get('command', '')):
-            return True
-    return False
-filtered = [e for e in session_end if not refs_loki(e)]
-if len(filtered) == len(session_end):
-    print('not-installed')
-    sys.exit(0)
-hooks['SessionEnd'] = filtered
-data['hooks'] = hooks
-tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(settings_path), prefix='.loki-settings-')
-with os.fdopen(tmp_fd, 'w') as f:
-    json.dump(data, f, indent=2)
-os.replace(tmp_path, settings_path)
-print('removed')
-"
-            ;;
-
-        compound)
-            echo "loki: 'loki memory compound' was removed with the legacy loop it drove. Use: loki start \"<goal>\"" >&2
-            return 2
-            ;;
-
-        *)
-            # Error-channel parity with the consolidated noun family (analyze,
-            # modernize): unknown-subcommand diagnostics go to STDERR so a scripted
-            # consumer capturing stdout is not handed error text. Exit 1 unchanged.
-            echo -e "${RED}Unknown memory command: $subcommand${NC}" >&2
-            echo "Run 'loki memory help' for usage." >&2
-            exit 1
-            ;;
-    esac
-}
-
 # Checkpoint management - save and restore session state (v5.34.0)
 cmd_checkpoint() {
     local subcommand="${1:-list}"
@@ -15185,329 +13312,6 @@ cmd_policy() {
     esac
 }
 
-# R6: one-command rollback. Top-level, obvious entry point that mirrors the Bun
-# `loki rollback` subcommands (list/show/to/latest) so both routes are at parity.
-# Restore is destructive on .loki/ state, so it ALWAYS captures a forced
-# pre-rollback snapshot first (re-undoability invariant) and then glob-restores
-# whatever the checkpoint dir contains (works across all three checkpoint writers).
-# P12-48: back up and restore the machine-global dashboard state directory
-# (audit log, retention checkpoint, config). Archive = tar.gz holding
-# LOKI-BACKUP-MANIFEST (sha256 per file) plus the state tree, with a sidecar
-# <archive>.sha256 over the whole archive. Restore verifies both before
-# touching anything and refuses to overwrite existing state without --force.
-_backup_state_dir() {
-    printf '%s' "${HOME}/.loki/dashboard"
-}
-
-_backup_sha256() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
-    else
-        shasum -a 256 "$1" | awk '{print $1}'
-    fi
-}
-
-cmd_backup() {
-    local dir out="" arg
-    dir="$(_backup_state_dir)"
-    while [ $# -gt 0 ]; do
-        arg="$1"; shift
-        case "$arg" in
-            --dir) dir="${1:-}"; shift || true ;;
-            --out) out="${1:-}"; shift || true ;;
-            -h|--help)
-                echo "Usage: loki backup [--dir STATE_DIR] [--out ARCHIVE.tar.gz]"
-                echo "  Archives the dashboard state directory (default ~/.loki/dashboard) with a"
-                echo "  sha256 manifest and writes ARCHIVE.sha256 next to it."
-                return 0 ;;
-            *) echo -e "${RED}Unknown option: $arg${NC}" >&2; return 2 ;;
-        esac
-    done
-    if [ ! -d "$dir" ]; then
-        echo -e "${RED}Error: state directory not found: $dir${NC}" >&2
-        return 1
-    fi
-    [ -n "$out" ] || out="./loki-backup-$(date -u +%Y%m%d-%H%M%S).tar.gz"
-    if [ -e "$out" ]; then
-        echo -e "${RED}Error: refusing to overwrite existing archive: $out${NC}" >&2
-        return 1
-    fi
-    dir="$(cd "$dir" && pwd -P)" || return 1
-
-    local mdir manifest rel digest count=0
-    mdir="$(mktemp -d "${TMPDIR:-/tmp}/loki-backup.XXXXXXXX")" || return 1
-    manifest="$mdir/LOKI-BACKUP-MANIFEST"
-    : > "$manifest"
-    while IFS= read -r -d '' rel; do
-        digest="$(_backup_sha256 "$dir/$rel")" || { rm -rf -- "$mdir"; return 1; }
-        printf '%s  %s\n' "$digest" "$rel" >> "$manifest"
-        count=$((count + 1))
-    done < <(cd "$dir" && find . -type f ! -name '*.pid' -print0 | LC_ALL=C sort -z)
-
-    # Symlinks and special files cannot be verified by the manifest; refuse them.
-    if [ -n "$(cd "$dir" && find . ! -type f ! -type d ! -name '*.pid' -print -quit)" ]; then
-        rm -rf -- "$mdir"
-        echo -e "${RED}Error: $dir holds symlinks or special files; cannot back up safely${NC}" >&2
-        return 1
-    fi
-    if ! tar -czf "$out" --exclude='*.pid' -C "$mdir" LOKI-BACKUP-MANIFEST -C "$dir" .; then
-        rm -f -- "$out"
-        rm -rf -- "$mdir"
-        echo -e "${RED}Error: tar failed${NC}" >&2
-        return 1
-    fi
-    rm -rf -- "$mdir"
-    printf '%s  %s\n' "$(_backup_sha256 "$out")" "$(basename "$out")" > "${out}.sha256"
-    echo "Backed up $count file(s) from $dir"
-    echo "  archive: $out"
-    echo "  sha256:  ${out}.sha256"
-}
-
-cmd_restore() {
-    local archive="" dir force=0 expect="" arg
-    dir="$(_backup_state_dir)"
-    while [ $# -gt 0 ]; do
-        arg="$1"; shift
-        case "$arg" in
-            --dir) dir="${1:-}"; shift || true ;;
-            --force) force=1 ;;
-            --sha256) expect="${1:-}"; shift || true ;;
-            -h|--help)
-                echo "Usage: loki restore ARCHIVE.tar.gz [--dir STATE_DIR] [--force] [--sha256 HEX]"
-                echo "  Verifies the archive (sidecar or --sha256) and its manifest, then restores."
-                echo "  Refuses to replace a non-empty STATE_DIR without --force; with --force the"
-                echo "  existing directory is moved to STATE_DIR.pre-restore.<timestamp>."
-                return 0 ;;
-            -*) echo -e "${RED}Unknown option: $arg${NC}" >&2; return 2 ;;
-            *) archive="$arg" ;;
-        esac
-    done
-    if [ -z "$archive" ] || [ ! -f "$archive" ]; then
-        echo -e "${RED}Error: archive not found. Usage: loki restore ARCHIVE.tar.gz${NC}" >&2
-        return 2
-    fi
-
-    # 1. Whole-archive digest: explicit --sha256, else the sidecar. Required.
-    if [ -z "$expect" ]; then
-        if [ -f "${archive}.sha256" ]; then
-            expect="$(awk 'NR==1 {print $1}' "${archive}.sha256")"
-        else
-            echo -e "${RED}Error: no ${archive}.sha256 sidecar and no --sha256; refusing unverified restore${NC}" >&2
-            return 1
-        fi
-    fi
-    if [ "$(_backup_sha256 "$archive")" != "$expect" ]; then
-        echo -e "${RED}Error: archive sha256 mismatch (tampered or corrupt); nothing restored${NC}" >&2
-        return 1
-    fi
-
-    # 2. Entry names must be plain relative paths with no symlinks or specials.
-    local listing
-    listing="$(tar -tzf "$archive" 2>/dev/null)" || { echo -e "${RED}Error: unreadable archive${NC}" >&2; return 1; }
-    if printf '%s\n' "$listing" | grep -E -q '(^/|(^|/)\.\.(/|$))'; then
-        echo -e "${RED}Error: archive contains unsafe paths; nothing restored${NC}" >&2
-        return 1
-    fi
-
-    # 3. Extract to a staging dir beside the target (same filesystem), verify the manifest.
-    mkdir -p "$(dirname "$dir")" || return 1
-    local stage
-    stage="$(mktemp -d "${dir}.restore.XXXXXXXX")" || return 1
-    if ! tar -xzf "$archive" -C "$stage" 2>/dev/null; then
-        rm -rf -- "$stage"
-        echo -e "${RED}Error: extraction failed; nothing restored${NC}" >&2
-        return 1
-    fi
-    local bad=""
-    if [ ! -f "$stage/LOKI-BACKUP-MANIFEST" ]; then
-        bad="missing manifest"
-    elif [ -n "$(find "$stage" ! -type f ! -type d -print -quit)" ]; then
-        bad="non-regular entry in archive"
-    else
-        local digest rel n_files n_listed
-        while IFS= read -r line; do
-            digest="${line%%  *}"; rel="${line#*  }"
-            if [ ! -f "$stage/$rel" ] || [ "$(_backup_sha256 "$stage/$rel")" != "$digest" ]; then
-                bad="manifest mismatch: $rel"; break
-            fi
-        done < "$stage/LOKI-BACKUP-MANIFEST"
-        if [ -z "$bad" ]; then
-            n_files="$(find "$stage" -type f ! -name LOKI-BACKUP-MANIFEST | wc -l | tr -d ' ')"
-            n_listed="$(wc -l < "$stage/LOKI-BACKUP-MANIFEST" | tr -d ' ')"
-            [ "$n_files" = "$n_listed" ] || bad="archive holds files the manifest does not list"
-        fi
-    fi
-    if [ -n "$bad" ]; then
-        rm -rf -- "$stage"
-        echo -e "${RED}Error: archive failed verification ($bad); nothing restored${NC}" >&2
-        return 1
-    fi
-    rm -f -- "$stage/LOKI-BACKUP-MANIFEST"
-
-    # 4. Never overwrite existing state silently.
-    if [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
-        if [ "$force" -ne 1 ]; then
-            rm -rf -- "$stage"
-            echo -e "${RED}Error: $dir is not empty; re-run with --force to replace it${NC}" >&2
-            return 1
-        fi
-        local aside
-        aside="${dir}.pre-restore.$(date -u +%Y%m%d-%H%M%S)"
-        mv "$dir" "$aside" || { rm -rf -- "$stage"; return 1; }
-        echo "  previous state kept at: $aside"
-    elif [ -d "$dir" ]; then
-        rmdir "$dir" 2>/dev/null || true
-    fi
-    mv "$stage" "$dir" || return 1
-    echo "Restored $dir from $archive (verified)"
-}
-
-cmd_rollback() {
-    local subcommand="${1:-help}"
-    shift 2>/dev/null || true
-
-    local checkpoints_dir=".loki/state/checkpoints"
-    local index_file="$checkpoints_dir/index.jsonl"
-
-    # Resolve the most recent checkpoint id from on-disk cp-*/chk-* dirs, sorted
-    # by mtime (newest last). Mirrors the Bun "latest = last entry" semantics but
-    # is robust to the three differing id formats.
-    _rollback_latest_id() {
-        [ -d "$checkpoints_dir" ] || return 1
-        ls -1dt "$checkpoints_dir"/*/ 2>/dev/null | head -1 | sed 's#/$##' | xargs -I{} basename {} 2>/dev/null
-    }
-
-    # Force a pre-rollback snapshot of current state, then glob-restore the target.
-    # Delegates the actual restore to `cmd_checkpoint rollback`, which already
-    # glob-restores and is shared with the manual path (no duplication).
-    _rollback_restore() {
-        local target_id="$1"
-        local want_code="$2"
-
-        # Validate id (defense in depth; cmd_checkpoint validates again).
-        if [[ ! "$target_id" =~ ^[a-zA-Z0-9_-]+$ ]]; then
-            echo -e "${RED}Error: Invalid checkpoint ID${NC}"
-            return 1
-        fi
-        if [ ! -d "$checkpoints_dir/$target_id" ]; then
-            echo -e "${RED}Error: Checkpoint not found: $target_id${NC}"
-            echo "Run 'loki rollback list' to see available checkpoints."
-            return 1
-        fi
-
-        # Re-undoability: snapshot current state before overwriting it.
-        local pre_id
-        pre_id="rb-pre-$(date -u '+%Y%m%d-%H%M%S')"
-        local pre_dir="$checkpoints_dir/$pre_id"
-        mkdir -p "$pre_dir"
-        local saved=0
-        for item in .loki/session.json .loki/dashboard-state.json .loki/CONTINUITY.md .loki/autonomy-state.json .loki/state .loki/queue; do
-            if [ -e "$item" ]; then
-                cp -r "$item" "$pre_dir/" 2>/dev/null && saved=$((saved + 1))
-            fi
-        done
-        _RB_PID="$pre_id" _RB_TS="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" _RB_DIR="$pre_dir" \
-        _RB_INDEX="$index_file" _RB_CHKDIR="$checkpoints_dir" python3 << 'RB_PRE_EOF' 2>/dev/null || true
-import json, os
-meta = {"id": os.environ["_RB_PID"], "timestamp": os.environ["_RB_TS"],
-        "message": "pre-rollback snapshot", "created_by": "loki rollback"}
-d = os.environ["_RB_DIR"]
-os.makedirs(d, exist_ok=True)
-with open(os.path.join(d, "metadata.json"), "w") as f:
-    json.dump(meta, f, indent=2)
-os.makedirs(os.environ["_RB_CHKDIR"], exist_ok=True)
-with open(os.environ["_RB_INDEX"], "a") as f:
-    f.write(json.dumps({"id": meta["id"], "timestamp": meta["timestamp"], "message": meta["message"]}) + "\n")
-RB_PRE_EOF
-        echo -e "  ${DIM}Saved prior state as ${pre_id} (undo this rollback with: loki rollback to ${pre_id})${NC}"
-
-        # Perform the actual state restore via the shared glob-restore path.
-        cmd_checkpoint rollback "$target_id"
-
-        # Optional code restore from the anchored working-tree snapshot.
-        if [ "$want_code" = "1" ]; then
-            if git rev-parse --verify "refs/loki/cp/${target_id}" >/dev/null 2>&1; then
-                echo ""
-                echo -e "  ${YELLOW}Restoring working tree from snapshot refs/loki/cp/${target_id}...${NC}"
-                if git stash apply "refs/loki/cp/${target_id}" 2>/dev/null; then
-                    echo -e "  ${GREEN}Working tree restored.${NC} (tracked files only; newly-added files were not removed)"
-                else
-                    echo -e "  ${RED}Could not apply snapshot cleanly.${NC} Resolve conflicts, or run: git stash apply refs/loki/cp/${target_id}"
-                fi
-            else
-                echo ""
-                echo -e "  ${YELLOW}No working-tree snapshot anchored for ${target_id}; code not restored.${NC}"
-            fi
-        fi
-    }
-
-    case "$subcommand" in
-        list|ls)
-            cmd_checkpoint list
-            ;;
-        show)
-            cmd_checkpoint show "$@"
-            ;;
-        to)
-            local target="${1:-}"
-            local want_code=0
-            shift 2>/dev/null || true
-            for a in "$@"; do [ "$a" = "--code" ] && want_code=1; done
-            if [ -z "$target" ]; then
-                echo -e "${RED}Error: Specify a checkpoint ID${NC}"
-                echo "Usage: loki rollback to <id> [--code]"
-                echo "Run 'loki rollback list' to see available checkpoints."
-                return 1
-            fi
-            echo -e "${BOLD}Rolling back to checkpoint: $target${NC}"
-            echo ""
-            _rollback_restore "$target" "$want_code"
-            ;;
-        latest)
-            local want_code=0
-            for a in "$@"; do [ "$a" = "--code" ] && want_code=1; done
-            local latest_id
-            latest_id=$(_rollback_latest_id)
-            if [ -z "$latest_id" ]; then
-                echo -e "${RED}No checkpoints found to roll back to.${NC}"
-                return 1
-            fi
-            echo -e "${BOLD}Rolling back to latest checkpoint: $latest_id${NC}"
-            echo ""
-            _rollback_restore "$latest_id" "$want_code"
-            ;;
-        help|--help|-h)
-            echo -e "${BOLD}loki rollback${NC} - One-command rollback to a checkpoint"
-            echo ""
-            echo "Restore .loki/ state and iteration/conversation context to a"
-            echo "previous checkpoint. Every rollback first saves your current state"
-            echo "as a pre-rollback snapshot, so you can always undo the undo."
-            echo ""
-            echo "Usage: loki rollback <command> [args]"
-            echo ""
-            echo "Commands:"
-            echo "  list              List recent checkpoints"
-            echo "  show <id>         Show checkpoint details"
-            echo "  to <id> [--code]  Restore to checkpoint <id>"
-            echo "  latest [--code]   Restore to the most recent checkpoint"
-            echo ""
-            echo "  --code            Also restore the working tree from the anchored"
-            echo "                    git snapshot (tracked files only; overwrites them)."
-            echo ""
-            echo "Examples:"
-            echo "  loki rollback list"
-            echo "  loki rollback latest"
-            echo "  loki rollback to cp-3-1717000000"
-            echo "  loki rollback to cp-3-1717000000 --code"
-            ;;
-        *)
-            echo -e "${RED}Unknown rollback command: $subcommand${NC}"
-            echo "Run 'loki rollback help' for usage."
-            return 1
-            ;;
-    esac
-}
-
 # Cross-project registry management
 cmd_projects() {
     local subcommand="${1:-list}"
@@ -16108,202 +13912,6 @@ cmd_enterprise() {
     esac
 }
 
-# Telemetry management (v6.7.0)
-cmd_crash() {
-    # Phase 0: local-only crash report inspection. NO network egress.
-    #
-    # PARITY: the user-facing strings here MUST match the TS canonical command
-    # at loki-ts/src/commands/crash.ts byte-for-byte (ignoring color codes).
-    # The whole subcommand body is implemented in one Python helper so the
-    # behavior (filename-id resolution, "-" for missing fields, JSON shape,
-    # URL encoding, exit codes) cannot drift from the TS route.
-    #
-    # Subcommands:
-    #   loki crash               list .loki/crash/*.json reports
-    #   loki crash show <id>     pretty-print one scrubbed report
-    #   loki crash submit [<id>] print the scrubbed payload + a prefilled
-    #                            GitHub issue URL for MANUAL submission
-    _LOKI_CRASH_DIR=".loki/crash" _LOKI_CRASH_SUB="${1-}" _LOKI_CRASH_ARG="${2-}" \
-    python3 -c '
-import json, os, sys, urllib.parse
-
-# Colors: honor NO_COLOR (https://no-color.org) exactly like the TS route
-# (loki-ts/src/util/colors.ts). Codes match autonomy/loki:25-32 byte-for-byte.
-_no_color = len(os.environ.get("NO_COLOR", "")) > 0
-def _c(code):
-    return "" if _no_color else code
-RED = _c("\x1b[0;31m")
-GREEN = _c("\x1b[0;32m")
-YELLOW = _c("\x1b[1;33m")
-CYAN = _c("\x1b[0;36m")
-BOLD = _c("\x1b[1m")
-NC = _c("\x1b[0m")
-
-ISSUE_BASE = "https://github.com/asklokesh/loki-mode/issues/new"
-CRASH_DIR = os.environ["_LOKI_CRASH_DIR"]
-SUB = os.environ.get("_LOKI_CRASH_SUB", "")
-ARG = os.environ.get("_LOKI_CRASH_ARG", "")
-
-HELP = (
-    BOLD + "loki crash" + NC + " - inspect and manually submit local crash reports\n"
-    "\n"
-    "Usage: loki crash [subcommand] [args]\n"
-    "\n"
-    "Subcommands:\n"
-    "  (none) | list        List crash reports in .loki/crash/\n"
-    "  show <id>            Pretty-print one scrubbed crash report\n"
-    "  submit [<id>]        Print the scrubbed payload and a prefilled GitHub\n"
-    "                       issue URL for manual submission\n"
-    "\n"
-    "Crash reports are anonymous, scrubbed, and stored locally only. Nothing is\n"
-    "sent automatically in this version. See docs/PRIVACY.md.\n"
-)
-
-def s(v):
-    return "-" if v is None else str(v)
-
-def pad(text, w):
-    return text if len(text) >= w else text + " " * (w - len(text))
-
-def report_ids():
-    if not os.path.isdir(CRASH_DIR):
-        return []
-    try:
-        names = [e for e in os.listdir(CRASH_DIR)
-                 if e.endswith(".json") and os.path.isfile(os.path.join(CRASH_DIR, e))]
-    except OSError:
-        return []
-    return sorted(n[:-len(".json")] for n in names)
-
-def _safe_id(rid):
-    # Reject path traversal: ids are bare filenames (no separators, no "..",
-    # no leading separator). This guards the direct filename lookup; the
-    # fingerprint-resolution loop only ever passes real listdir ids, which
-    # always pass. Mirrors the identical rule in loki-ts crash.ts.
-    if rid is None or rid == "":
-        return False
-    if "/" in rid or "\\" in rid or ".." in rid:
-        return False
-    if rid[0] in ("/", "\\"):
-        return False
-    return True
-
-def read_report(rid):
-    if not _safe_id(rid):
-        return None
-    p = os.path.join(CRASH_DIR, rid + ".json")
-    if not os.path.exists(p):
-        return None
-    try:
-        with open(p) as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-def resolve_report(arg):
-    direct = read_report(arg)
-    if direct is not None:
-        return (arg, direct)
-    for rid in report_ids():
-        r = read_report(rid)
-        if r is not None and str(r.get("fingerprint", "")) == arg:
-            return (rid, r)
-    return None
-
-def dumps(obj):
-    return json.dumps(obj, indent=2, ensure_ascii=False)
-
-def list_crashes():
-    ids = report_ids()
-    if not ids:
-        sys.stdout.write(YELLOW + "No crash reports found." + NC +
-                         " Nothing has been captured in .loki/crash/.\n")
-        return 0
-    sys.stdout.write(pad("ID", 40) + "  " + pad("CAPTURED_AT", 22) + "  ERROR_CLASS\n")
-    for rid in ids:
-        d = read_report(rid) or {}
-        fp = s(d.get("fingerprint"))
-        captured_at = s(d.get("captured_at"))
-        error_class = s(d.get("error_class"))
-        visible_id = fp if fp != "-" else rid
-        sys.stdout.write(pad(visible_id, 40) + "  " + pad(captured_at, 22) + "  " + error_class + "\n")
-    sys.stdout.write(
-        "\n" + str(len(ids)) + " report(s). Run \x27loki crash show <id>\x27 to inspect, "
-        "\x27loki crash submit\x27 to get a prefilled GitHub issue URL.\n")
-    return 0
-
-def show_crash(rid):
-    if not rid:
-        sys.stderr.write(RED + "Missing crash id." + NC + " Use \x27loki crash\x27 to list reports.\n")
-        return 2
-    resolved = resolve_report(rid)
-    if resolved is None:
-        sys.stderr.write(RED + "Crash report not found: " + rid + NC + "\n")
-        sys.stderr.write("Use \x27loki crash\x27 to see available reports.\n")
-        return 1
-    sys.stdout.write(dumps(resolved[1]) + "\n")
-    return 0
-
-def issue_url(report):
-    error_class = s(report.get("error_class"))
-    fp = s(report.get("fingerprint"))
-    short_fp = fp[:12] if fp != "-" else "unknown"
-    title = "crash: " + error_class + " (" + short_fp + ")"
-    payload = dumps(report)
-    body = "\n".join([
-        "Anonymous crash report captured by Loki Mode (scrubbed, whitelist-only).",
-        "",
-        "Scrubbed payload:",
-        "```json",
-        payload,
-        "```",
-        "",
-        "Nothing was sent automatically. This issue is submitted manually by me.",
-    ])
-    q = urllib.parse.urlencode({"title": title, "body": body})
-    return ISSUE_BASE + "?" + q
-
-def submit_crash(rid):
-    if rid:
-        target = resolve_report(rid)
-        if target is None:
-            sys.stderr.write(RED + "Crash report not found: " + rid + NC + "\n")
-            sys.stderr.write("Use \x27loki crash\x27 to see available reports.\n")
-            return 1
-    else:
-        ids = report_ids()
-        if not ids:
-            sys.stdout.write(YELLOW + "No crash reports found." + NC + " Nothing to submit.\n")
-            return 0
-        last_id = ids[-1]
-        target = (last_id, read_report(last_id) or {})
-    sys.stdout.write(BOLD + "Scrubbed payload (this is the ENTIRE report):" + NC + "\n")
-    sys.stdout.write(dumps(target[1]) + "\n\n")
-    sys.stdout.write(YELLOW + "Nothing is sent automatically in this version." + NC +
-                     " Loki Mode never transmits crash data on its own.\n")
-    sys.stdout.write("To submit manually, open this prefilled GitHub issue and review it first:\n\n")
-    sys.stdout.write("  " + CYAN + issue_url(target[1]) + NC + "\n\n")
-    sys.stdout.write(GREEN + "The payload above is exactly what the URL contains." + NC + "\n")
-    sys.stdout.write("See docs/PRIVACY.md for what is and is not collected.\n")
-    return 0
-
-if SUB == "" or SUB == "list":
-    sys.exit(list_crashes())
-elif SUB in ("--help", "-h", "help"):
-    sys.stdout.write(HELP)
-    sys.exit(0)
-elif SUB == "show":
-    sys.exit(show_crash(ARG))
-elif SUB == "submit":
-    sys.exit(submit_crash(ARG))
-else:
-    sys.stderr.write(RED + "Unknown crash subcommand: " + SUB + NC + "\n")
-    sys.stdout.write(HELP)
-    sys.exit(2)
-'
-    return $?
-}
-
 cmd_telemetry() {
     local subcommand="${1:-status}"
     shift 2>/dev/null || true
@@ -16313,25 +13921,15 @@ cmd_telemetry() {
             echo -e "${BOLD}Telemetry Status${NC}"
             echo ""
 
-            # Check persistent opt-out (~/.loki/config)
-            local global_config="${HOME}/.loki/config"
-            local persistently_disabled=false
-            if [ -f "$global_config" ] && grep -q "^TELEMETRY_DISABLED=true" "$global_config" 2>/dev/null; then
-                persistently_disabled=true
-            fi
-
-            if [ "$persistently_disabled" = true ]; then
-                echo -e "  Opt-out:   ${RED}disabled persistently${NC} (loki telemetry start to re-enable)"
-            fi
-
-            local endpoint="${LOKI_OTEL_ENDPOINT:-}"
-            if [ -n "$endpoint" ] && [ "$persistently_disabled" = false ]; then
-                echo -e "  Endpoint:  ${GREEN}$endpoint${NC}"
-                # BUG-PU-004: Actually test connectivity to the endpoint instead of
-                # failing silently when Jaeger/collector is down
-                local health_url="${endpoint}/v1/traces"
+            # Traces go to the person's own collector, so the opt-out of usage reports does not touch them.
+            local endpoint="${LOKI_TRACE_ENDPOINT:-${LOKI_OTEL_ENDPOINT:-}}"
+            if [ -n "$endpoint" ]; then
+                echo -e "  Traces:    ${GREEN}$endpoint${NC}"
+                if [ -z "${LOKI_TRACE_ENDPOINT:-}" ]; then
+                    echo "  LOKI_OTEL_ENDPOINT is now called LOKI_TRACE_ENDPOINT. The old name still works; please set the new one."
+                fi
                 local health_code
-                health_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 "$health_url" 2>/dev/null) || health_code="000"
+                health_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 "${endpoint%/}/v1/traces" 2>/dev/null) || health_code="000"
                 if [ "$health_code" = "000" ]; then
                     echo -e "  Reachable: ${RED}NO (connection failed - is the collector running?)${NC}"
                 elif [ "$health_code" -ge 400 ] 2>/dev/null && [ "$health_code" -ne 405 ]; then
@@ -16339,34 +13937,11 @@ cmd_telemetry() {
                 else
                     echo -e "  Reachable: ${GREEN}YES${NC}"
                 fi
-            elif [ "$persistently_disabled" = true ]; then
-                echo -e "  Endpoint:  ${YELLOW}ignored (opted out)${NC}"
             else
-                echo -e "  Endpoint:  ${YELLOW}not configured${NC}"
+                echo -e "  Traces:    ${YELLOW}not sent to a collector${NC} (set LOKI_TRACE_ENDPOINT)"
             fi
-
-            # Check SDK mode
-            local sdk_mode="unknown"
-            if command -v node &>/dev/null; then
-                sdk_mode=$(node -e "
-try {
-    require('@opentelemetry/sdk-trace-node');
-    console.log('real-sdk');
-} catch(_) {
-    console.log('custom-exporter');
-}
-" 2>/dev/null || echo "unavailable")
-            fi
-            echo -e "  SDK mode:  $sdk_mode"
-
-            # Check config file
-            local config_file=".loki/config.json"
-            if [ -f "$config_file" ]; then
-                local saved_endpoint
-                saved_endpoint=$(_CFG_FILE="$config_file" python3 -c "import json, os; print(json.load(open(os.environ['_CFG_FILE'])).get('otel_endpoint',''))" 2>/dev/null || echo "")
-                if [ -n "$saved_endpoint" ]; then
-                    echo -e "  Saved:     $saved_endpoint"
-                fi
+            if [ -n "${LOKI_TRACE_FILE:-}" ]; then
+                echo "  Folder:    $LOKI_TRACE_FILE"
             fi
 
             # Unified collection state (usage reports + crash reporting): off until
@@ -16391,67 +13966,16 @@ try {
             ;;
 
         enable)
-            local endpoint="${1:-http://localhost:4318}"
-
-            # Check persistent opt-out
-            local global_config="${HOME}/.loki/config"
-            if [ -f "$global_config" ] && grep -q "^TELEMETRY_DISABLED=true" "$global_config" 2>/dev/null; then
-                echo -e "${YELLOW}Telemetry is persistently disabled.${NC}"
-                echo "Run 'loki telemetry start' first to re-enable."
-                return 1
-            fi
-
-            echo -e "${BOLD}Enabling telemetry${NC}"
-
-            # Save to config
-            mkdir -p .loki
-            local config_file=".loki/config.json"
-            if [ -f "$config_file" ]; then
-                # BUG-PU-011: Use separate if/then/fi to prevent python3 failure
-                # from falling through to else and overwriting config
-                if ! LOKI_TELEM_CFG="$config_file" LOKI_TELEM_ENDPOINT="$endpoint" \
-                python3 << 'TELEM_ENABLE_PY'
-import json, os
-cfg = os.environ['LOKI_TELEM_CFG']
-ep = os.environ['LOKI_TELEM_ENDPOINT']
-with open(cfg) as f:
-    config = json.load(f)
-config['otel_endpoint'] = ep
-with open(cfg, 'w') as f:
-    json.dump(config, f, indent=2)
-TELEM_ENABLE_PY
-                then
-                    echo -e "${YELLOW}Warning: Could not update existing config, recreating${NC}"
-                    echo "{\"otel_endpoint\": \"$endpoint\"}" > "$config_file"
-                fi
-            else
-                echo "{\"otel_endpoint\": \"$endpoint\"}" > "$config_file"
-            fi
-
-            echo -e "  Endpoint set to: ${GREEN}$endpoint${NC}"
+            # Loki keeps no address of its own: a run reads it from the environment, so a repository can never choose where traces go.
+            echo "Loki sends each run's trace to the collector named in LOKI_TRACE_ENDPOINT. In your shell, or its profile to keep it:"
             echo ""
-            echo "  Set LOKI_OTEL_ENDPOINT=$endpoint in your shell for immediate use."
-            echo "  Or restart loki to pick up the saved config."
+            printf '  export LOKI_TRACE_ENDPOINT=%q\n' "${1:-http://localhost:4318}"
             ;;
 
         disable)
-            echo -e "${BOLD}Disabling telemetry${NC}"
-
-            local config_file=".loki/config.json"
-            if [ -f "$config_file" ]; then
-                LOKI_TELEM_CFG="$config_file" python3 << 'TELEM_DISABLE_PY'
-import json, os
-cfg = os.environ['LOKI_TELEM_CFG']
-with open(cfg) as f:
-    config = json.load(f)
-config.pop('otel_endpoint', None)
-with open(cfg, 'w') as f:
-    json.dump(config, f, indent=2)
-TELEM_DISABLE_PY
-            fi
-
-            echo -e "  Telemetry disabled"
-            echo "  Unset LOKI_OTEL_ENDPOINT in your shell for immediate effect."
+            echo "Traces stop when no address is set. In your shell, and its profile if you put it there:"
+            echo ""
+            echo "  unset LOKI_TRACE_ENDPOINT LOKI_OTEL_ENDPOINT"
             ;;
 
         stop|off)
@@ -16497,7 +14021,7 @@ TELEM_DISABLE_PY
             echo "  Opt-in saved to: $global_config"
             echo "  Anonymous diagnostics collection is now ON for this user."
             echo "  Run 'loki telemetry off' to opt back out at any time."
-            echo "  OTEL tracing can be configured with 'loki telemetry enable [endpoint]'."
+            echo "  Traces to your own collector are a separate setting: loki telemetry enable"
             ;;
 
         analytics)
@@ -16589,14 +14113,14 @@ for ev, props in s["events"].items():
             ;;
 
         --help|-h|help)
-            echo -e "${BOLD}loki telemetry${NC} - OpenTelemetry management"
+            echo -e "${BOLD}loki telemetry${NC} - Usage reports, and traces to your own collector"
             echo ""
             echo "Usage: loki telemetry <command>"
             echo ""
             echo "Commands:"
-            echo "  status              Show OTEL config + collection state + pending crash reports"
-            echo "  enable [endpoint]   Enable OTEL (default: http://localhost:4318)"
-            echo "  disable             Disable OTEL for current project"
+            echo "  status              Show where traces go, whether reports are on, and pending crash reports"
+            echo "  enable [address]    Print the line that sends traces to a collector (default: http://localhost:4318)"
+            echo "  disable             Print the line that stops them"
             echo "  on                  Opt in explicitly to anonymous diagnostics"
             echo "  off                 Opt out of all anonymous diagnostics (telemetry + crash)"
             echo "  start               Alias for 'on' (persistent opt-in across all sessions)"
@@ -16617,39 +14141,6 @@ for ev, props in s["events"].items():
             return 1
             ;;
     esac
-}
-
-# loki trust: the per-path record behind an earned merge. One implementation, loki-ts/src/commands/
-# trust.ts; this arm only hands off to the Bun CLI (bin/loki is the normal
-# route; this covers 'loki help trust' and a direct bash invocation).
-cmd_trust() {
-    case "${1:-}" in
-        --help|-h|help)
-            echo -e "${BOLD}loki trust${NC} - The per-path record behind an earned merge"
-            echo ""
-            echo "Usage: loki trust [--json | --check | --help]"
-            echo ""
-            echo "Per path: VERIFIED receipts whose pull request merged, and reverts."
-            echo "--check reads paths from standard input and prints the merge gate's"
-            echo "decision for each. How often Loki's changes held: loki report scorecard."
-            echo "Needs the Bun runtime."
-            return 0
-            ;;
-    esac
-    local entry="${LOKI_TS_ENTRY:-}"
-    if [ -z "$entry" ]; then
-        if [ -f "$SKILL_DIR/loki-ts/dist/loki.js" ]; then
-            entry="$SKILL_DIR/loki-ts/dist/loki.js"
-        elif [ -f "$SKILL_DIR/loki-ts/src/cli.ts" ]; then
-            entry="$SKILL_DIR/loki-ts/src/cli.ts"
-        fi
-    fi
-    if [ -z "$entry" ] || [ ! -f "$entry" ] || ! command -v bun >/dev/null 2>&1; then
-        echo -e "${RED}loki trust requires the Bun runtime and is not available on the bash route.${NC}" >&2
-        echo "Install Bun (https://bun.sh) or remove LOKI_LEGACY_BASH=1." >&2
-        return 1
-    fi
-    bun --no-env-file --config=/dev/null "$entry" trust "$@"
 }
 
 # loki estimate: one estimator. The estimate is loki-ts/src/runner/router/cost_preview.ts,
@@ -17117,47 +14608,6 @@ print()
 print(DIM + "Dashboard cost panel: /cost   |   JSON: loki cost --json" + NC)
 print()
 COST_SCRIPT
-}
-
-# Fetch and display Prometheus metrics from dashboard
-# `loki metrics` / `loki report metrics`: the session productivity report read the legacy loop's files (checkpoint index,
-# autonomy-state.json, state/agents.json, queue/*.json, efficiency/*.json), none of which a Loki 10 run writes. The Loki 10
-# figures are `loki report scorecard` and `loki runs`; the Prometheus text from the Hub stays here.
-cmd_metrics() {
-    case "${1:-}" in
-        prometheus)
-            # Prometheus text from the Control Plane (GET /v1/metrics). The
-            # token, when set, goes in through a header file, never argv.
-            shift
-            local url response
-            url=$(_loki_control_live_url) || url=""
-            if [ -z "$url" ]; then
-                echo -e "${RED}Error: the dashboard (Control Plane) is not running${NC}" >&2
-                echo "Start it with: loki dashboard" >&2
-                exit 1
-            fi
-            local token="${LOKI_CONTROL_TOKEN:-}"
-            [ -n "$token" ] || token=$(tr -d '[:space:]' < "${HOME}/.loki/control/token" 2>/dev/null) || token=""
-            if [ -n "$token" ]; then
-                response=$(curl -sf -H @<(printf 'Authorization: Bearer %s\n' "$token") "${url}/v1/metrics" 2>/dev/null) || response=""
-            else
-                response=$(curl -sf "${url}/v1/metrics" 2>/dev/null) || response=""
-            fi
-            if [ -z "$response" ]; then
-                echo -e "${RED}Error: no metrics from ${url}/v1/metrics${NC}" >&2
-                exit 1
-            fi
-            echo "$response"
-            exit 0
-            ;;
-        --help|-h)
-            echo "Usage: loki metrics prometheus   (Prometheus text from the Control Plane, GET /v1/metrics)"
-            echo "The session productivity report is removed; what became of changes: loki report scorecard; runs: loki runs."
-            exit 0
-            ;;
-    esac
-    echo "loki metrics: the session productivity report read the removed legacy loop's state files and is removed. What became of changes: loki report scorecard; runs: loki runs; Prometheus text: loki metrics prometheus." >&2
-    exit 2
 }
 
 # Output shell completion scripts
@@ -20345,970 +17795,15 @@ for t in tests:
     return "$exit_code"
 }
 
-# AI-powered test generation (v6.24.0)
-cmd_test() {
-    local test_file=""
-    local test_dir=""
-    local test_changed=false
-    local test_coverage=80
-    local test_format=""
-    local test_output=""
-    local test_dry_run=false
-    local test_json=false
-    local test_verbose=false
-
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --help|-h)
-                echo -e "${BOLD}loki test${NC} - AI-powered test generation"
-                echo ""
-                echo "Usage: loki test [options] [file-or-dir]"
-                echo ""
-                echo "Analyzes source files and generates comprehensive test suites."
-                echo "Detects language and framework automatically. Works without API keys."
-                echo ""
-                echo "Sources (default: git-changed files):"
-                echo "  --file <path>        Test a specific file"
-                echo "  --dir <path>         Test all files in a directory"
-                echo "  --changed            Test only git-changed files (default if no source given)"
-                echo "  <file-or-dir>        Positional: auto-detect file or directory"
-                echo ""
-                echo "Options:"
-                echo "  --coverage <n>       Target coverage percentage (default: 80)"
-                echo "  --format <fmt>       Test framework: auto, jest, pytest, vitest, mocha, go-test"
-                echo "  --output <path>      Custom output directory for generated tests"
-                echo "  --dry-run            Preview what tests would be generated without writing"
-                echo "  --json               JSON output"
-                echo "  --verbose            Detailed output"
-                echo "  --help, -h           Show this help"
-                echo ""
-                echo "Supported languages:"
-                echo "  JavaScript/TypeScript  (.js, .ts, .jsx, .tsx)  -> jest, vitest, mocha"
-                echo "  Python                 (.py)                   -> pytest"
-                echo "  Go                     (.go)                   -> go-test"
-                echo "  Rust                   (.rs)                   -> cargo-test"
-                echo "  Java                   (.java)                 -> junit"
-                echo "  Ruby                   (.rb)                   -> rspec"
-                echo "  Shell/Bash             (.sh)                   -> bats"
-                echo ""
-                echo "Exit codes:"
-                echo "  0  Tests generated successfully"
-                echo "  1  No testable files found"
-                echo "  2  Error (invalid arguments, missing paths)"
-                echo ""
-                echo "Examples:"
-                echo "  loki test                           # Generate tests for git-changed files"
-                echo "  loki test --file src/utils.ts       # Test a specific file"
-                echo "  loki test --dir src/lib/            # Test all files in directory"
-                echo "  loki test --changed --format jest   # Changed files, force Jest format"
-                echo "  loki test --dry-run                 # Preview without writing"
-                echo "  loki test --coverage 90             # Target 90% coverage"
-                echo "  loki test --json                    # Machine-readable output"
-                echo "  loki test src/utils.ts              # Positional file argument"
-                return 0
-                ;;
-            --file)
-                shift
-                test_file="${1:-}"
-                if [ -z "$test_file" ]; then
-                    echo -e "${RED}Error: --file requires a path${NC}"
-                    return 2
-                fi
-                shift
-                ;;
-            --dir)
-                shift
-                test_dir="${1:-}"
-                if [ -z "$test_dir" ]; then
-                    echo -e "${RED}Error: --dir requires a path${NC}"
-                    return 2
-                fi
-                shift
-                ;;
-            --changed) test_changed=true; shift ;;
-            --coverage)
-                shift
-                test_coverage="${1:-80}"
-                if ! [[ "$test_coverage" =~ ^[0-9]+$ ]] || [ "$test_coverage" -lt 1 ] || [ "$test_coverage" -gt 100 ]; then
-                    echo -e "${RED}Error: --coverage must be a number between 1 and 100${NC}"
-                    return 2
-                fi
-                shift
-                ;;
-            --format)
-                shift
-                test_format="${1:-}"
-                if [ -z "$test_format" ]; then
-                    echo -e "${RED}Error: --format requires a framework name${NC}"
-                    return 2
-                fi
-                test_format="$(echo "$test_format" | tr '[:upper:]' '[:lower:]')"
-                case "$test_format" in
-                    auto|jest|pytest|vitest|mocha|go-test|cargo-test|junit|rspec|bats) ;;
-                    *) echo -e "${RED}Error: unsupported format '$test_format'. Use: auto, jest, pytest, vitest, mocha, go-test, cargo-test, junit, rspec, bats${NC}"; return 2 ;;
-                esac
-                shift
-                ;;
-            --output)
-                shift
-                test_output="${1:-}"
-                if [ -z "$test_output" ]; then
-                    echo -e "${RED}Error: --output requires a path${NC}"
-                    return 2
-                fi
-                shift
-                ;;
-            --dry-run) test_dry_run=true; shift ;;
-            --json) test_json=true; shift ;;
-            --verbose) test_verbose=true; shift ;;
-            -*)
-                echo -e "${RED}Unknown option: $1${NC}"
-                echo "Run 'loki test --help' for usage."
-                return 2
-                ;;
-            *)
-                # Positional argument: auto-detect file or directory
-                if [ -f "$1" ]; then
-                    test_file="$1"
-                elif [ -d "$1" ]; then
-                    test_dir="$1"
-                else
-                    echo -e "${RED}Error: '$1' is not a file or directory${NC}"
-                    return 2
-                fi
-                shift
-                ;;
-        esac
-    done
-
-    # Default to --changed if no source specified
-    if [ -z "$test_file" ] && [ -z "$test_dir" ] && [ "$test_changed" = false ]; then
-        test_changed=true
-    fi
-
-    # --- Collect source files ---
-    local -a source_files=()
-
-    if [ -n "$test_file" ]; then
-        if [ ! -f "$test_file" ]; then
-            echo -e "${RED}Error: file not found: $test_file${NC}"
-            return 2
-        fi
-        source_files+=("$test_file")
-    elif [ -n "$test_dir" ]; then
-        if [ ! -d "$test_dir" ]; then
-            echo -e "${RED}Error: directory not found: $test_dir${NC}"
-            return 2
-        fi
-        while IFS= read -r f; do
-            source_files+=("$f")
-        done < <(_test_find_source_files "$test_dir")
-    elif [ "$test_changed" = true ]; then
-        while IFS= read -r f; do
-            [ -n "$f" ] && [ -f "$f" ] && source_files+=("$f")
-        done < <(git diff --name-only HEAD 2>/dev/null; git diff --name-only --cached 2>/dev/null; git diff --name-only 2>/dev/null)
-        # Deduplicate
-        if [ ${#source_files[@]} -gt 0 ]; then
-            local -a unique_files=()
-            local seen_list=""
-            for f in "${source_files[@]}"; do
-                if [[ "$seen_list" != *"|$f|"* ]]; then
-                    seen_list="${seen_list}|$f|"
-                    unique_files+=("$f")
-                fi
-            done
-            source_files=("${unique_files[@]}")
-        fi
-    fi
-
-    # Filter to testable source files only (exclude test files, configs, etc.)
-    local -a testable_files=()
-    for f in "${source_files[@]}"; do
-        if _test_is_testable_file "$f"; then
-            testable_files+=("$f")
-        fi
-    done
-
-    if [ ${#testable_files[@]} -eq 0 ]; then
-        if [ "$test_json" = true ]; then
-            echo '{"status":"no_files","message":"No testable source files found","files_scanned":'"${#source_files[@]}"'}'
-        else
-            echo -e "${YELLOW}No testable source files found.${NC}"
-            if [ "$test_changed" = true ]; then
-                echo "Tip: Use --file or --dir to specify source files directly."
-            fi
-        fi
-        return 1
-    fi
-
-    # --- Generate tests ---
-    local total_files=${#testable_files[@]}
-    local generated=0
-    local skipped=0
-    local -a generated_paths=()
-    local json_entries=""
-
-    if [ "$test_json" = false ] && [ "$test_dry_run" = false ]; then
-        echo -e "${BOLD}Loki Test Generator${NC}"
-        echo -e "Target coverage: ${CYAN}${test_coverage}%${NC}"
-        echo -e "Files to process: ${CYAN}${total_files}${NC}"
-        echo ""
-    elif [ "$test_json" = false ] && [ "$test_dry_run" = true ]; then
-        echo -e "${BOLD}Loki Test Generator (dry run)${NC}"
-        echo -e "Files to process: ${CYAN}${total_files}${NC}"
-        echo ""
-    fi
-
-    for src_file in "${testable_files[@]}"; do
-        local lang=""
-        local framework=""
-        local test_path=""
-
-        # Detect language
-        lang=$(_test_detect_language "$src_file")
-        if [ -z "$lang" ]; then
-            ((++skipped))
-            [ "$test_verbose" = true ] && echo -e "  ${DIM}Skip: $src_file (unsupported language)${NC}"
-            continue
-        fi
-
-        # Detect or use specified framework
-        if [ -n "$test_format" ] && [ "$test_format" != "auto" ]; then
-            framework="$test_format"
-        else
-            framework=$(_test_detect_framework "$lang")
-        fi
-
-        # Determine test output path
-        test_path=$(_test_output_path "$src_file" "$lang" "$framework" "$test_output")
-
-        # Extract testable constructs
-        local constructs=""
-        constructs=$(_test_extract_constructs "$src_file" "$lang")
-
-        if [ -z "$constructs" ]; then
-            ((++skipped))
-            [ "$test_verbose" = true ] && echo -e "  ${DIM}Skip: $src_file (no testable constructs found)${NC}"
-            continue
-        fi
-
-        local construct_count
-        construct_count=$(echo "$constructs" | wc -l | tr -d ' ')
-
-        if [ "$test_dry_run" = true ]; then
-            if [ "$test_json" = true ]; then
-                local json_entry
-                json_entry=$(printf '{"source":"%s","test_path":"%s","language":"%s","framework":"%s","constructs":%d}' \
-                    "$src_file" "$test_path" "$lang" "$framework" "$construct_count")
-                if [ -n "$json_entries" ]; then
-                    json_entries="${json_entries},${json_entry}"
-                else
-                    json_entries="$json_entry"
-                fi
-            else
-                echo -e "  ${CYAN}$src_file${NC}"
-                echo -e "    -> ${GREEN}$test_path${NC}"
-                echo -e "    Language: $lang | Framework: $framework | Constructs: $construct_count"
-                if [ "$test_verbose" = true ]; then
-                    echo "$constructs" | while IFS= read -r c; do
-                        echo -e "      - $c"
-                    done
-                fi
-            fi
-            ((++generated))
-            continue
-        fi
-
-        # Generate test content
-        local test_content=""
-        test_content=$(_test_generate_content "$src_file" "$lang" "$framework" "$constructs" "$test_coverage")
-
-        # Write test file
-        local test_dir_path
-        test_dir_path=$(dirname "$test_path")
-        mkdir -p "$test_dir_path"
-        echo "$test_content" > "$test_path"
-
-        generated_paths+=("$test_path")
-        ((++generated))
-
-        if [ "$test_json" = false ]; then
-            echo -e "  ${GREEN}[generated]${NC} $test_path  (${construct_count} constructs, $framework)"
-        else
-            local json_entry
-            json_entry=$(printf '{"source":"%s","test_path":"%s","language":"%s","framework":"%s","constructs":%d,"status":"generated"}' \
-                "$src_file" "$test_path" "$lang" "$framework" "$construct_count")
-            if [ -n "$json_entries" ]; then
-                json_entries="${json_entries},${json_entry}"
-            else
-                json_entries="$json_entry"
-            fi
-        fi
-    done
-
-    # --- Output summary ---
-    if [ "$test_json" = true ]; then
-        local mode="generate"
-        [ "$test_dry_run" = true ] && mode="dry_run"
-        printf '{"status":"success","mode":"%s","files_scanned":%d,"tests_generated":%d,"skipped":%d,"coverage_target":%d,"results":[%s]}\n' \
-            "$mode" "$total_files" "$generated" "$skipped" "$test_coverage" "$json_entries"
-    else
-        echo ""
-        if [ "$test_dry_run" = true ]; then
-            echo -e "${BOLD}Dry run summary:${NC} $generated test files would be generated, $skipped skipped"
-        else
-            echo -e "${BOLD}Summary:${NC} $generated test files generated, $skipped skipped"
-            if [ ${#generated_paths[@]} -gt 0 ] && [ "$test_verbose" = true ]; then
-                echo ""
-                echo "Generated files:"
-                for p in "${generated_paths[@]}"; do
-                    echo "  $p"
-                done
-            fi
-        fi
-    fi
-
-    if [ "$generated" -eq 0 ]; then
-        return 1
-    fi
-    return 0
-}
-
 # --- Test generation helper functions ---
 
-# Find source files in a directory (non-test, non-config files)
-_test_find_source_files() {
-    local dir="$1"
-    find "$dir" -type f \( \
-        -name "*.js" -o -name "*.ts" -o -name "*.jsx" -o -name "*.tsx" \
-        -o -name "*.py" -o -name "*.go" -o -name "*.rs" \
-        -o -name "*.java" -o -name "*.rb" -o -name "*.sh" \
-    \) ! -path "*/node_modules/*" ! -path "*/.git/*" ! -path "*/vendor/*" \
-       ! -path "*/__pycache__/*" ! -path "*/target/*" ! -path "*/dist/*" \
-       ! -path "*/build/*" ! -path "*/.loki/*" \
-    2>/dev/null | sort
-}
-
-# Check if a file is a testable source file (not a test, config, or generated file)
-_test_is_testable_file() {
-    local f="$1"
-    local base
-    base=$(basename "$f")
-
-    # Must be a recognized source file extension
-    case "$f" in
-        *.js|*.ts|*.jsx|*.tsx|*.py|*.go|*.rs|*.java|*.rb|*.sh) ;;
-        *) return 1 ;;
-    esac
-
-    # Skip test files
-    case "$base" in
-        test_*|*_test.*|*.test.*|*.spec.*|*_spec.*|test.*) return 1 ;;
-    esac
-    case "$f" in
-        */__tests__/*|*/tests/*|*/test/*|*/spec/*|*_test/*) return 1 ;;
-    esac
-
-    # Skip config and generated files
-    case "$base" in
-        setup.*|config.*|*.config.*|*.d.ts|__init__.py|conftest.py) return 1 ;;
-        jest.config.*|vitest.config.*|webpack.config.*|rollup.config.*) return 1 ;;
-        .eslintrc.*|.prettierrc.*|tsconfig.*|package.json) return 1 ;;
-        Makefile|Dockerfile|*.lock|*.min.js|*.min.css) return 1 ;;
-    esac
-
-    return 0
-}
-
-# Detect language from file extension
-_test_detect_language() {
-    local f="$1"
-    case "$f" in
-        *.ts|*.tsx) echo "typescript" ;;
-        *.js|*.jsx) echo "javascript" ;;
-        *.py) echo "python" ;;
-        *.go) echo "go" ;;
-        *.rs) echo "rust" ;;
-        *.java) echo "java" ;;
-        *.rb) echo "ruby" ;;
-        *.sh) echo "bash" ;;
-        *) echo "" ;;
-    esac
-}
-
-# Detect test framework based on language and project files
-_test_detect_framework() {
-    local lang="$1"
-    case "$lang" in
-        typescript|javascript)
-            if [ -f "vitest.config.ts" ] || [ -f "vitest.config.js" ]; then
-                echo "vitest"
-            elif [ -f ".mocharc.yml" ] || [ -f ".mocharc.json" ] || [ -f ".mocharc.js" ]; then
-                echo "mocha"
-            elif [ -f "jest.config.ts" ] || [ -f "jest.config.js" ] || [ -f "jest.config.json" ]; then
-                echo "jest"
-            elif [ -f "package.json" ] && grep -q '"vitest"' package.json 2>/dev/null; then
-                echo "vitest"
-            elif [ -f "package.json" ] && grep -q '"jest"' package.json 2>/dev/null; then
-                echo "jest"
-            else
-                echo "jest"
-            fi
-            ;;
-        python) echo "pytest" ;;
-        go) echo "go-test" ;;
-        rust) echo "cargo-test" ;;
-        java) echo "junit" ;;
-        ruby) echo "rspec" ;;
-        bash) echo "bats" ;;
-        *) echo "unknown" ;;
-    esac
-}
-
-# Determine output path for generated test file
-_test_output_path() {
-    local src="$1"
-    local lang="$2"
-    local framework="$3"
-    local custom_output="$4"
-
-    local dir
-    local base
-    local name
-    local ext
-    dir=$(dirname "$src")
-    base=$(basename "$src")
-    name="${base%.*}"
-    ext="${base##*.}"
-
-    # Use custom output dir if specified
-    if [ -n "$custom_output" ]; then
-        dir="$custom_output"
-    fi
-
-    case "$framework" in
-        jest|vitest)
-            # __tests__/ directory convention
-            if [ -n "$custom_output" ]; then
-                echo "${dir}/${name}.test.${ext}"
-            else
-                echo "${dir}/__tests__/${name}.test.${ext}"
-            fi
-            ;;
-        mocha)
-            if [ -n "$custom_output" ]; then
-                echo "${dir}/${name}.spec.${ext}"
-            else
-                echo "${dir}/test/${name}.spec.${ext}"
-            fi
-            ;;
-        pytest)
-            if [ -n "$custom_output" ]; then
-                echo "${dir}/test_${name}.py"
-            else
-                echo "${dir}/tests/test_${name}.py"
-            fi
-            ;;
-        go-test)
-            # Go tests live alongside source
-            echo "${dir}/${name}_test.go"
-            ;;
-        cargo-test)
-            # Rust tests in same file or tests/ dir
-            if [ -n "$custom_output" ]; then
-                echo "${dir}/${name}_test.rs"
-            else
-                echo "${dir}/tests/${name}_test.rs"
-            fi
-            ;;
-        junit)
-            if [ -n "$custom_output" ]; then
-                echo "${dir}/${name}Test.java"
-            else
-                echo "${dir}/test/${name}Test.java"
-            fi
-            ;;
-        rspec)
-            if [ -n "$custom_output" ]; then
-                echo "${dir}/${name}_spec.rb"
-            else
-                echo "${dir}/spec/${name}_spec.rb"
-            fi
-            ;;
-        bats)
-            if [ -n "$custom_output" ]; then
-                echo "${dir}/${name}.bats"
-            else
-                echo "${dir}/tests/${name}.bats"
-            fi
-            ;;
-        *)
-            echo "${dir}/tests/test_${name}.${ext}"
-            ;;
-    esac
-}
-
-# Extract testable constructs from a source file (functions, classes, exports)
-_test_extract_constructs() {
-    local src="$1"
-    local lang="$2"
-
-    case "$lang" in
-        javascript|typescript)
-            # Match exported functions, classes, consts, and standalone functions
-            grep -E '^\s*(export\s+)?(default\s+)?(async\s+)?function\s+\w+|^\s*(export\s+)?(const|let|var)\s+\w+\s*=\s*(async\s+)?\(|^\s*(export\s+)?class\s+\w+|^module\.exports' "$src" 2>/dev/null \
-                | sed 's/^\s*//' | head -50
-            ;;
-        python)
-            # Match function definitions, class definitions
-            grep -E '^\s*(async\s+)?def\s+\w+|^\s*class\s+\w+' "$src" 2>/dev/null \
-                | grep -v '^\s*def\s+_' \
-                | sed 's/^\s*//' | head -50
-            ;;
-        go)
-            # Match function definitions (exported only - capitalized)
-            grep -E '^func\s+(\([^)]+\)\s+)?[A-Z]\w*\(' "$src" 2>/dev/null \
-                | head -50
-            ;;
-        rust)
-            # Match pub functions and impl blocks
-            grep -E '^\s*pub\s+(async\s+)?fn\s+\w+|^\s*impl\s+' "$src" 2>/dev/null \
-                | sed 's/^\s*//' | head -50
-            ;;
-        java)
-            # Match public methods and classes
-            grep -E '^\s*public\s+(static\s+)?\w+\s+\w+\s*\(|^\s*public\s+class\s+\w+' "$src" 2>/dev/null \
-                | sed 's/^\s*//' | head -50
-            ;;
-        ruby)
-            # Match def and class
-            grep -E '^\s*def\s+\w+|^\s*class\s+\w+' "$src" 2>/dev/null \
-                | sed 's/^\s*//' | head -50
-            ;;
-        bash)
-            # Match function definitions
-            grep -E '^\s*\w+\s*\(\)\s*\{|^\s*function\s+\w+' "$src" 2>/dev/null \
-                | sed 's/^\s*//' | head -50
-            ;;
-        *) echo "" ;;
-    esac
-}
-
-# Generate test file content for a given source file
-_test_generate_content() {
-    local src="$1"
-    local lang="$2"
-    local framework="$3"
-    local constructs="$4"
-    local coverage="$5"
-
-    local base
-    local name
-    base=$(basename "$src")
-    name="${base%.*}"
-
-    case "$framework" in
-        jest|vitest)
-            _test_gen_jest_vitest "$src" "$name" "$base" "$framework" "$constructs" "$coverage"
-            ;;
-        mocha)
-            _test_gen_mocha "$src" "$name" "$base" "$constructs" "$coverage"
-            ;;
-        pytest)
-            _test_gen_pytest "$src" "$name" "$base" "$constructs" "$coverage"
-            ;;
-        go-test)
-            _test_gen_go "$src" "$name" "$base" "$constructs" "$coverage"
-            ;;
-        cargo-test)
-            _test_gen_rust "$src" "$name" "$base" "$constructs" "$coverage"
-            ;;
-        junit)
-            _test_gen_junit "$src" "$name" "$base" "$constructs" "$coverage"
-            ;;
-        rspec)
-            _test_gen_rspec "$src" "$name" "$base" "$constructs" "$coverage"
-            ;;
-        bats)
-            _test_gen_bats "$src" "$name" "$base" "$constructs" "$coverage"
-            ;;
-        *)
-            echo "// Unsupported framework: $framework"
-            ;;
-    esac
-}
-
 # --- Framework-specific generators ---
-
-_test_gen_jest_vitest() {
-    local src="$1" name="$2" base="$3" framework="$4" constructs="$5" coverage="$6"
-
-    local import_style="require"
-    local ext="${base##*.}"
-    if [[ "$ext" == "ts" || "$ext" == "tsx" ]]; then
-        import_style="import"
-    fi
-
-    # Header
-    if [ "$framework" = "vitest" ]; then
-        echo "import { describe, it, expect, beforeEach, afterEach } from 'vitest';"
-    fi
-
-    # Import statement
-    local rel_path
-    rel_path=$(echo "$src" | sed 's|^\./||')
-    local import_path="../${base%.*}"
-
-    if [ "$import_style" = "import" ]; then
-        echo "import { /* TODO: import constructs */ } from '${import_path}';"
-    else
-        echo "const ${name} = require('${import_path}');"
-    fi
-    echo ""
-    echo "// Generated test suite for ${base}"
-    echo "// Target coverage: ${coverage}%"
-    echo "// Source: ${src}"
-    echo ""
-    echo "describe('${name}', () => {"
-
-    # Generate test cases from constructs
-    echo "$constructs" | while IFS= read -r construct; do
-        [ -z "$construct" ] && continue
-        # Skip module.exports lines
-        echo "$construct" | grep -q '^module\.exports' && continue
-        local func_name=""
-        # Extract function/class name
-        func_name=$(echo "$construct" | grep -oE '(function|const|let|var|class)\s+\w+' | awk '{print $2}')
-        if [ -z "$func_name" ]; then
-            func_name=$(echo "$construct" | grep -oE '\w+\s*=' | sed 's/\s*=$//')
-        fi
-        [ -z "$func_name" ] && continue
-
-        # Check if it's a class
-        if echo "$construct" | grep -q 'class\s'; then
-            echo ""
-            echo "  describe('${func_name}', () => {"
-            echo "    it('should be instantiable', () => {"
-            echo "      // TODO: const instance = new ${func_name}();"
-            echo "      // expect(instance).toBeDefined();"
-            echo "    });"
-            echo ""
-            echo "    it('should have expected properties', () => {"
-            echo "      // TODO: verify instance properties"
-            echo "    });"
-            echo "  });"
-        else
-            echo ""
-            echo "  describe('${func_name}', () => {"
-            echo "    it('should return expected result for valid input', () => {"
-            echo "      // TODO: const result = ${func_name}(/* args */);"
-            echo "      // expect(result).toEqual(/* expected */);"
-            echo "    });"
-            echo ""
-            echo "    it('should handle edge cases', () => {"
-            echo "      // TODO: test with null, undefined, empty, boundary values"
-            echo "    });"
-            echo ""
-            echo "    it('should throw on invalid input', () => {"
-            echo "      // TODO: expect(() => ${func_name}(/* invalid */)).toThrow();"
-            echo "    });"
-            echo "  });"
-        fi
-    done
-
-    echo "});"
-}
-
-_test_gen_mocha() {
-    local src="$1" name="$2" base="$3" constructs="$4" coverage="$5"
-
-    echo "const { expect } = require('chai');"
-    echo "const ${name} = require('../${name}');"
-    echo ""
-    echo "// Generated test suite for ${base}"
-    echo "// Target coverage: ${coverage}%"
-    echo ""
-    echo "describe('${name}', function () {"
-
-    echo "$constructs" | while IFS= read -r construct; do
-        [ -z "$construct" ] && continue
-        echo "$construct" | grep -q '^module\.exports' && continue
-        local func_name=""
-        func_name=$(echo "$construct" | grep -oE '(function|const|let|var|class)\s+\w+' | awk '{print $2}')
-        [ -z "$func_name" ] && continue
-
-        echo ""
-        echo "  describe('${func_name}', function () {"
-        echo "    it('should return expected result', function () {"
-        echo "      // TODO: const result = ${name}.${func_name}(/* args */);"
-        echo "      // expect(result).to.equal(/* expected */);"
-        echo "    });"
-        echo ""
-        echo "    it('should handle edge cases', function () {"
-        echo "      // TODO: test edge cases"
-        echo "    });"
-        echo "  });"
-    done
-
-    echo "});"
-}
-
-_test_gen_pytest() {
-    local src="$1" name="$2" base="$3" constructs="$4" coverage="$5"
-
-    local module_name
-    module_name=$(echo "$name" | tr '-' '_')
-
-    echo "\"\"\"Tests for ${base}."
-    echo ""
-    echo "Target coverage: ${coverage}%"
-    echo "Source: ${src}"
-    echo "\"\"\""
-    echo "import pytest"
-    echo "# from ${module_name} import  # TODO: import from source module"
-    echo ""
-
-    echo "$constructs" | while IFS= read -r construct; do
-        [ -z "$construct" ] && continue
-        local func_name=""
-
-        if echo "$construct" | grep -q '^\s*class\s'; then
-            func_name=$(echo "$construct" | grep -oE 'class\s+\w+' | awk '{print $2}')
-            [ -z "$func_name" ] && continue
-            echo ""
-            echo "class Test${func_name}:"
-            echo "    \"\"\"Tests for ${func_name} class.\"\"\""
-            echo ""
-            echo "    def test_init(self):"
-            echo "        \"\"\"Test ${func_name} instantiation.\"\"\""
-            echo "        # TODO: instance = ${func_name}()"
-            echo "        # assert instance is not None"
-            echo "        pass"
-            echo ""
-            echo "    def test_expected_behavior(self):"
-            echo "        \"\"\"Test ${func_name} expected behavior.\"\"\""
-            echo "        # TODO: implement"
-            echo "        pass"
-        else
-            func_name=$(echo "$construct" | grep -oE 'def\s+\w+' | awk '{print $2}')
-            [ -z "$func_name" ] && continue
-            echo ""
-            echo "def test_${func_name}_valid_input():"
-            echo "    \"\"\"Test ${func_name} with valid input.\"\"\""
-            echo "    # TODO: result = ${func_name}(/* args */)"
-            echo "    # assert result == expected"
-            echo "    pass"
-            echo ""
-            echo ""
-            echo "def test_${func_name}_edge_cases():"
-            echo "    \"\"\"Test ${func_name} edge cases.\"\"\""
-            echo "    # TODO: test with None, empty, boundary values"
-            echo "    pass"
-            echo ""
-            echo ""
-            echo "def test_${func_name}_invalid_input():"
-            echo "    \"\"\"Test ${func_name} with invalid input.\"\"\""
-            echo "    # TODO: with pytest.raises(ValueError):"
-            echo "    #     ${func_name}(/* invalid */)"
-            echo "    pass"
-        fi
-    done
-}
-
-_test_gen_go() {
-    local src="$1" name="$2" base="$3" constructs="$4" coverage="$5"
-
-    local pkg
-    pkg=$(grep -m1 '^package\s' "$src" 2>/dev/null | awk '{print $2}')
-    [ -z "$pkg" ] && pkg="main"
-
-    echo "package ${pkg}"
-    echo ""
-    echo "import ("
-    echo "	\"testing\""
-    echo ")"
-    echo ""
-    echo "// Generated tests for ${base}"
-    echo "// Target coverage: ${coverage}%"
-
-    echo "$constructs" | while IFS= read -r construct; do
-        [ -z "$construct" ] && continue
-        local func_name=""
-        func_name=$(echo "$construct" | grep -oE 'func\s+(\([^)]+\)\s+)?\w+' | grep -oE '\w+$')
-        [ -z "$func_name" ] && continue
-
-        echo ""
-        echo "func Test${func_name}(t *testing.T) {"
-        echo "	t.Run(\"valid input\", func(t *testing.T) {"
-        echo "		// TODO: result := ${func_name}(/* args */)"
-        echo "		// if result != expected {"
-        echo "		// 	t.Errorf(\"${func_name}() = %v, want %v\", result, expected)"
-        echo "		// }"
-        echo "	})"
-        echo ""
-        echo "	t.Run(\"edge cases\", func(t *testing.T) {"
-        echo "		// TODO: test boundary values"
-        echo "	})"
-        echo "}"
-    done
-}
-
-_test_gen_rust() {
-    local src="$1" name="$2" base="$3" constructs="$4" coverage="$5"
-
-    echo "// Generated tests for ${base}"
-    echo "// Target coverage: ${coverage}%"
-    echo ""
-    echo "#[cfg(test)]"
-    echo "mod tests {"
-    echo "    use super::*;"
-    echo ""
-
-    echo "$constructs" | while IFS= read -r construct; do
-        [ -z "$construct" ] && continue
-        local func_name=""
-        func_name=$(echo "$construct" | grep -oE 'fn\s+\w+' | awk '{print $2}')
-        [ -z "$func_name" ] && continue
-
-        echo "    #[test]"
-        echo "    fn test_${func_name}_valid_input() {"
-        echo "        // TODO: let result = ${func_name}(/* args */);"
-        echo "        // assert_eq!(result, expected);"
-        echo "    }"
-        echo ""
-        echo "    #[test]"
-        echo "    fn test_${func_name}_edge_cases() {"
-        echo "        // TODO: test boundary values"
-        echo "    }"
-        echo ""
-    done
-
-    echo "}"
-}
-
-_test_gen_junit() {
-    local src="$1" name="$2" base="$3" constructs="$4" coverage="$5"
-
-    echo "import org.junit.jupiter.api.Test;"
-    echo "import org.junit.jupiter.api.BeforeEach;"
-    echo "import static org.junit.jupiter.api.Assertions.*;"
-    echo ""
-    echo "/**"
-    echo " * Generated tests for ${base}"
-    echo " * Target coverage: ${coverage}%"
-    echo " */"
-    echo "class ${name}Test {"
-    echo ""
-
-    echo "$constructs" | while IFS= read -r construct; do
-        [ -z "$construct" ] && continue
-        local func_name=""
-        func_name=$(echo "$construct" | grep -oE '(class|void|int|String|boolean|double|float|long)\s+\w+' | awk '{print $NF}')
-        [ -z "$func_name" ] && continue
-
-        # Skip class definitions
-        if echo "$construct" | grep -q 'class\s'; then
-            continue
-        fi
-
-        echo "    @Test"
-        echo "    void test${func_name^}ValidInput() {"
-        echo "        // TODO: var result = instance.${func_name}(/* args */);"
-        echo "        // assertEquals(expected, result);"
-        echo "    }"
-        echo ""
-        echo "    @Test"
-        echo "    void test${func_name^}EdgeCases() {"
-        echo "        // TODO: test boundary values"
-        echo "    }"
-        echo ""
-    done
-
-    echo "}"
-}
-
-_test_gen_rspec() {
-    local src="$1" name="$2" base="$3" constructs="$4" coverage="$5"
-
-    echo "# Generated tests for ${base}"
-    echo "# Target coverage: ${coverage}%"
-    echo ""
-    echo "require_relative '../${name}'"
-    echo ""
-    echo "RSpec.describe ${name^} do"
-
-    echo "$constructs" | while IFS= read -r construct; do
-        [ -z "$construct" ] && continue
-        local func_name=""
-
-        if echo "$construct" | grep -q 'class\s'; then
-            func_name=$(echo "$construct" | grep -oE 'class\s+\w+' | awk '{print $2}')
-            [ -z "$func_name" ] && continue
-            echo ""
-            echo "  describe ${func_name} do"
-            echo "    it 'is instantiable' do"
-            echo "      # TODO: instance = ${func_name}.new"
-            echo "      # expect(instance).not_to be_nil"
-            echo "    end"
-            echo "  end"
-        else
-            func_name=$(echo "$construct" | grep -oE 'def\s+\w+' | awk '{print $2}')
-            [ -z "$func_name" ] && continue
-            echo ""
-            echo "  describe '#${func_name}' do"
-            echo "    it 'returns expected result' do"
-            echo "      # TODO: result = subject.${func_name}"
-            echo "      # expect(result).to eq(expected)"
-            echo "    end"
-            echo ""
-            echo "    it 'handles edge cases' do"
-            echo "      # TODO: test edge cases"
-            echo "    end"
-            echo "  end"
-        fi
-    done
-
-    echo "end"
-}
-
-_test_gen_bats() {
-    local src="$1" name="$2" base="$3" constructs="$4" coverage="$5"
-
-    echo "#!/usr/bin/env bats"
-    echo "# Generated tests for ${base}"
-    echo "# Target coverage: ${coverage}%"
-    echo ""
-    echo "setup() {"
-    echo "    source \"\$(dirname \"\$BATS_TEST_FILENAME\")/../${base}\""
-    echo "}"
-    echo ""
-
-    echo "$constructs" | while IFS= read -r construct; do
-        [ -z "$construct" ] && continue
-        local func_name=""
-        func_name=$(echo "$construct" | grep -oE '\w+' | head -1)
-        [ -z "$func_name" ] && continue
-
-        echo "@test \"${func_name} returns expected result\" {"
-        echo "    # TODO: run ${func_name} args"
-        echo "    # [ \"\$status\" -eq 0 ]"
-        echo "    # [ \"\$output\" = \"expected\" ]"
-        echo "    skip \"TODO: implement\""
-        echo "}"
-        echo ""
-        echo "@test \"${func_name} handles edge cases\" {"
-        echo "    # TODO: test edge cases"
-        echo "    skip \"TODO: implement\""
-        echo "}"
-        echo ""
-    done
-}
 
 # Session report generator (v6.27.0)
 # CLI consolidation (Phase A): `report` noun dispatcher.
 # Groups the read-only reporting cluster under one noun:
 #   report scorecard -> loki-ts/src/metrics/scorecard.ts, routed by bin/loki
-#   report metrics  -> cmd_metrics     (productivity report)
+#   report metrics  -> loki metrics    (loki-ts/src/commands/metrics.ts)
 #   report cost     -> cmd_cost        (cost + budget view)
 #   report export   -> cmd_export      (session data export)
 #   report share    -> cmd_share       (share report as Gist)
@@ -21324,7 +17819,7 @@ cmd_report() {
     case "${1:-}" in
         scorecard) echo "loki report scorecard needs the Bun engine (https://bun.sh)." >&2; return 1 ;;
         session|kpis) echo "loki report $1 was removed: it read files Loki no longer writes. Use: loki report scorecard" >&2; return 2 ;;
-        metrics)  shift; cmd_metrics "$@"; return $? ;;
+        metrics)  shift; _loki_needs_bun metrics "$@" ;;
         cost)     shift; cmd_cost "$@";    return $? ;;
         export)   shift; cmd_export "$@";  return $? ;;
         share)    shift; cmd_share "$@";   return $? ;;
@@ -21411,45 +17906,6 @@ cmd_share() {
     esac
     echo "Share a run's signed receipt instead: loki receipt share <run id> (list them with: loki receipt list)." >&2
     return 2
-}
-
-# loki_tier_gate - R9 open-core tier/license seam.
-#
-# OSS-FIRST CONTRACT: this is a no-op ALLOW for OSS users. LOKI_TIER defaults
-# to "oss" and every existing free feature stays fully free. This function is
-# the single place where a future hosted/enterprise build would gate a
-# hosted-only capability. It is NEVER called from any existing free command
-# path; its only caller is the opt-in --hosted publish seam below. For OSS
-# (the default), it always returns 0 (allow).
-#
-# Args: $1 = capability name (informational; e.g. "hosted_publish").
-# Returns: 0 = allowed, 1 = gated (non-OSS tier without entitlement).
-# Env:  LOKI_TIER (default "oss"), LOKI_LICENSE_KEY (optional, non-OSS only).
-loki_tier_gate() {
-    local capability="${1:-}"
-    local tier="${LOKI_TIER:-oss}"
-
-    # OSS tier: everything is allowed, always. No license, no network, no gate.
-    if [ "$tier" = "oss" ]; then
-        return 0
-    fi
-
-    # Non-OSS tiers (hosted/enterprise) are a SEAM only. The hosted backend
-    # and license-verification service do not exist yet, so we cannot validate
-    # an entitlement. Be honest: do not pretend to grant a paid capability.
-    # A real hosted build replaces this branch with a verified license check.
-    if [ -z "${LOKI_LICENSE_KEY:-}" ]; then
-        echo -e "${YELLOW}LOKI_TIER='${tier}' requested but no LOKI_LICENSE_KEY set.${NC}" >&2
-        echo "Hosted/enterprise license verification is not available yet." >&2
-        echo "OSS users: leave LOKI_TIER unset (or 'oss') -- everything stays free." >&2
-        return 1
-    fi
-
-    # A license key is present but there is no verification backend yet. We do
-    # NOT fabricate a successful verification. The capability stays ungated for
-    # OSS-equivalent use; the seam is documented in docs/OPEN-CORE-BOUNDARY.md.
-    echo -e "${YELLOW}LOKI_LICENSE_KEY set but the verification backend is not available yet (R9 seam).${NC}" >&2
-    return 0
 }
 
 # loki own (alias loki handoff): print the handoff the last `loki start` run wrote at

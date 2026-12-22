@@ -1,6 +1,6 @@
 # What every release must show in the Hub before it ships
 
-New file: no other document owns what a Hub page must do before a release. One page, ten rules. The Hub's source is
+New file: no other document owns what a Hub page must do before a release. One page, thirteen rules. The Hub's source is
 `packages/control-plane/ui/src`; its legs are in `tests/min/control-ui.sh`.
 
 1. **A place.** Every result a person gets from the command line can be read in the Hub, or the release notes say where it
@@ -25,6 +25,14 @@ New file: no other document owns what a Hub page must do before a release. One p
     light and dark, and does the job the page is for. `LOKI_UI_SHOTS=<folder> bash tests/min/control-ui.sh` writes
     pictures of the frame at both widths and in both themes as a start; it does not replace that person.
 
+11. **Six entries.** The menu is Needs you, Work, Repositories, Deploys, Montrics, Settings, in that order (`MENU` in
+    `lib/nav.ts`), and Needs you carries the only badge (`counts.needs`). A page is added only when no page can hold it: a new
+    thing is a tab, a pill or a card on one of the six, and every address that ever opened a page keeps opening it
+    (`parse` in `lib/router.ts`).
+12. **Buttons come from the server's actions.** A button is drawn only when the server said the action exists for this viewer
+    (`NeedAction`, `caps`, or `lines.can_rerun`); otherwise the sentence says what to do instead. No dead button.
+13. **Phone has a bottom bar.** Under 620 px the six entries are a bottom bar of icons with words; there is no drawer.
+
 Two more things every list page holds to. Which list a piece of work is on, why it waits on a person, how many there are, what the filters offer and which goal stands for
 its parts is decided once, on the server: `waitingOf` and `listWork` in `packages/control-plane/src/server/routes/work.ts`, and `goalBucket` in `routes/programs.ts` for a long
 goal. `GET /v1/work` sends it (`bucket`, `waiting`, `counts`, `results`, `facets`, `goals`, and pages by `next_cursor`); a page draws that answer and never counts, filters or
@@ -32,3 +40,5 @@ files the rows it happens to hold. Needs you empties by itself when a pull reque
 and when until a new attempt arrives. Nothing is kept in the browser to change a count. A goal that could not be read is said above the rows, never left out in silence. A page
 that is about the product and not about a person's work (Get started, Deploy and connect, What is real today) is not a page: it lives under the empty list or in Settings. A tab
 with no sign-in shows one sentence and the one command that signs in (`SignIn` in `components/Shell.tsx`), never an error inside an empty page.
+The count of Needs you is `goalWaits` plus the work rows in the needs bucket plus paused runs plus held deploys, made in `listWork` only; the badge, the tab title, the page sentence and the number of cards are that one count, and a button that changes what waits calls `pulse()` (`lib/pulse.ts`) so they are read again at once.
+What one piece of work waits for is `standReader` in `routes/work.ts` and what a goal waits for is `goalWaits`; `listWork` and Montrics (`montrics_facts.ts`) both ask them, so `Waiting on people` is the count of Needs you without the held deploys, which are no piece of work. No other file decides it.

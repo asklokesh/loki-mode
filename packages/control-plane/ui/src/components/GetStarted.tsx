@@ -1,8 +1,7 @@
-// Get started (the first run panel under the empty work list): first the check on pull requests (it needs no model and no run of Loki; VerifySetup.tsx has the steps), then four
-// steps from nothing to a change you can merge, each ticked only when the server knows it is done (GET
-// /v1/doctor for this machine, GET /v1/runners for a runner reporting here, GET /v1/stats for a run and a finished run), the label glossary,
-// and the pointer to Search or do anything.
-import { useEffect, useState } from "react";
+// Get started (the first run panel under the empty work list): four steps from nothing to a change you can merge, the first one the start box, each ticked
+// only when the server knows it is done (GET /v1/doctor for this machine, GET /v1/runners for a runner reporting here, GET /v1/stats for a run and a finished
+// run), then the check on pull requests (it needs no model and no run of Loki; VerifySetup.tsx has the steps) and the label glossary.
+import { useEffect, useState, type ReactNode } from "react";
 import { getRunners, getStats } from "../api";
 import { href } from "../lib/router";
 import { GLOSSARY, hubGet, labelClass, labelText, stepStates, type DoctorCheck, type StepFacts } from "../lib/pages";
@@ -13,20 +12,19 @@ export interface StartData { facts: StepFacts; doctorErr: string | null; failing
 const done = (on: boolean | null): string | undefined => (on ? "did" : undefined);
 
 /** The page, pure in its props. firstRepo: the first repository the Hub knows; a name that is not owner/name is not on GitHub as far as Loki knows. */
-export function GetStartedView({ d, onNew, onSearch, firstRepo = null }: { d: StartData; onNew: () => void; onSearch?: () => void; firstRepo?: string | null }) {
+export function GetStartedView({ d, onNew, firstRepo = null, startBox = null }: { d: StartData; onNew: () => void; onSearch?: () => void; firstRepo?: string | null; startBox?: ReactNode }) {
   const st = stepStates(d.facts), doc = d.facts.doctor, first = ownerName(firstRepo ?? "");
   return (
     <section className="page">
       <div className="dwrap narrow">
-        <section className="card clip" aria-labelledby="gs-h">
-          <h2 id="gs-h">The fastest start: a check on your pull requests</h2>
-          <p className="plain">One file of about ten lines. It uses no AI model, so there is no model bill. It runs on GitHub Actions and uses your Actions minutes, which GitHub may charge for on private repositories.</p>
-          {first ? <><div className="btns"><a className="btn pri qbtn" style={{ borderRadius: 22 }} href={href.repo(first)}>Set it up on {first}</a></div><details><summary>Another repository</summary><PickRepo /></details></> : <PickRepo />}
-        </section>
         <div className="card">
           <h2>Hand work to Loki</h2>
-          <p className="plain">Four steps from nothing to a change you can merge. A step is ticked when this control service knows it is done.</p>
+          <p className="plain">Four steps from nothing to a change you can merge. A step is ticked when Loki Hub knows it is done.</p>
           <ol className="steps">
+            <li className={done(st.handedIn)}><div><b>Say what to build or fix</b>
+              <div className="plain">Write an idea, paste an issue link, or name a repository. Loki says what it read, then you press Start.</div>
+              {startBox ?? <div className="btns"><button className="btn pri" onClick={onNew}>Start</button></div>}
+            </div></li>
             <li className={done(st.machine)}><div><b>Check this machine</b>
               <div className="plain">Loki looks for a model login, git and the GitHub CLI, and fixes what it can.</div>
               <pre className="cmd">loki doctor --fix</pre>
@@ -39,33 +37,29 @@ export function GetStartedView({ d, onNew, onSearch, firstRepo = null }: { d: St
               <div className="plain">So the people you work with can see what ran and what it cost. Each machine that runs Loki needs two settings.</div>
               <div className="btns"><a className="btn" href={href.hub("runners")}>How to add a runner</a></div>
             </div></li>
-            <li className={done(st.handedIn)}><div><b>Hand in one small piece of work</b>
-              <div className="plain">Pick an issue with clear acceptance lines. Check it first to see what Loki will hold itself to before it spends.</div>
-              <div className="btns"><button className="btn pri" onClick={onNew}>New work</button></div>
-            </div></li>
             <li className={done(st.decided)}><div><b>Read the result and decide</b>
               <div className="plain">Every run ends with a label, the things you need to check, and a signed receipt.</div>
               <div className="btns"><a className="btn" href={href.view("needs")}>Needs you</a></div>
             </div></li>
           </ol>
         </div>
+        <section className="card clip" aria-labelledby="gs-h">
+          <h2 id="gs-h">A check on your pull requests</h2>
+          <p className="plain">One file of about ten lines. It uses no AI model, so there is no model bill. It runs on GitHub Actions and uses your Actions minutes, which GitHub may charge for on private repositories.</p>
+          {first ? <><div className="btns"><a className="btn pri qbtn" style={{ borderRadius: 22 }} href={href.repo(first)}>Set it up on {first}</a></div><details><summary>Another repository</summary><PickRepo /></details></> : <PickRepo />}
+        </section>
         <div className="card">
           <h2>What the labels mean</h2>
           <div className="tw"><table><tbody>
             {GLOSSARY.map(([k, v]) => <tr key={k}><td style={{ width: 190 }}><span className={labelClass(k)}>{labelText(k)}</span></td><td>{v}</td></tr>)}
           </tbody></table></div>
         </div>
-        <div className="card">
-          <h2>Everything the command line does, from here</h2>
-          <p className="plain">Press Ctrl K or Cmd K, or use Search or do anything at the top. Type what you want in your own words. Each action shows the command it runs, so nothing in the Hub is a mystery, and anything can be scripted.</p>
-          {onSearch ? <div className="btns"><button className="btn" onClick={onSearch}>Open it</button></div> : null}
-        </div>
       </div>
     </section>
   );
 }
 
-export function GetStarted({ onNew, onSearch, tick = 0, firstRepo = null }: { onNew: () => void; onSearch?: () => void; tick?: number; firstRepo?: string | null }) {
+export function GetStarted({ onNew, onSearch, tick = 0, firstRepo = null, startBox = null }: { onNew: () => void; onSearch?: () => void; tick?: number; firstRepo?: string | null; startBox?: ReactNode }) {
   const [d, setD] = useState<StartData>({ facts: { doctor: null, reporters: null, runs: null, finished: null }, doctorErr: null, failing: [] });
   useEffect(() => {
     let alive = true;
@@ -82,5 +76,5 @@ export function GetStarted({ onNew, onSearch, tick = 0, firstRepo = null }: { on
     getRunners().then((r) => { if (alive) setD((o) => ({ ...o, facts: { ...o.facts, reporters: r.runners.length } })); }).catch(() => { /* falls back to the run count */ });
     return () => { alive = false; };
   }, [tick]);
-  return <GetStartedView d={d} onNew={onNew} onSearch={onSearch} firstRepo={firstRepo} />;
+  return <GetStartedView d={d} onNew={onNew} onSearch={onSearch} firstRepo={firstRepo} startBox={startBox} />;
 }

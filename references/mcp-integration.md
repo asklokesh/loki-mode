@@ -162,7 +162,7 @@ lexical and semantic retrieval over the indexed codebase:
 
 When ChromaDB or its docker container is unreachable, search degrades to grep-only
 so it still returns results instead of erroring. The implementation lives in
-`tools/hybrid_search.py`.
+`loki-ts/src/mcp/tools_code.ts`.
 
 ### Index freshness and staleness reporting
 

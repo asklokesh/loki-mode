@@ -13,16 +13,20 @@ import { mount as changes } from "./changes.ts";
 import { mount as checkpoints } from "./checkpoints.ts";
 import { mount as company } from "./company.ts";
 import { mount as config } from "./config.ts";
+import { mount as connections } from "./connections.ts";
 import { mount as control } from "./control.ts";
 import { mount as cost } from "./cost.ts";
 import { mount as costLedger } from "./cost_ledger.ts";
 import { mount as doctor } from "./doctor.ts";
+import { mount as drift } from "./drift.ts";
 import { mount as grants } from "./grants.ts";
 import { mount as fleet } from "./fleet.ts";
 import { mount as improve } from "./improve.ts";
 import { mount as knowledge } from "./knowledge.ts";
+import { mount as lines, type Jobs } from "./lines.ts";
 import { mount as memory } from "./memory.ts";
 import { mount as metrics } from "./metrics.ts";
+import { mount as montrics } from "./montrics.ts";
 import { mount as moves } from "./moves.ts";
 import { mount as needs } from "./needs.ts";
 import { mount as safety } from "./safety.ts";
@@ -38,6 +42,8 @@ import { mount as service } from "./service.ts";
 import { mount as scim } from "./scim.ts";
 import { mount as sso } from "./sso.ts";
 import { mount as trust } from "./trust.ts";
+import { mount as undo } from "./undo.ts";
+import { mount as outside } from "./outside.ts";
 import { mount as stats } from "./stats.ts";
 import { mount as stream } from "./stream.ts";
 import { mount as verify } from "./verify.ts";
@@ -87,6 +93,8 @@ export interface RouteCtx {
   prs?: PrReader;
   /** The long goals as GET /v1/programs last read them (programs.ts), so the work list counts a goal and its parts once. registerRoutes makes the holder. */
   goals?: { rows: readonly GoalView[] };
+  /** What waits on a person about the recurring jobs (routes/lines.ts sets it when it mounts), so Needs you, Work and Montrics count the same cards. */
+  jobs?: Jobs;
   /** #743: this server's own lifecycle (routes/service.ts); absent when the server was not started by `loki control serve`. */
   service?: ServiceCtl;
   /** the version this process started as and the one on disk now (the /health fields), and E3 the newest published release (null: not known or the check is off). */
@@ -97,7 +105,7 @@ export interface RouteCtx {
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms, grants, trust, safety, stop];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, montrics, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines];
 
 export function registerRoutes(ctx: RouteCtx): void {
   const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null), prs: ctx.prs ?? prReader(ctx.db, ctx.ghImpl), goals: ctx.goals ?? { rows: [] } };

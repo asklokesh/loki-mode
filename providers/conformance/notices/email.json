@@ -1,0 +1,26 @@
+{
+  "contract": "notices",
+  "adapter": "email",
+  "title": "Email",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Sends the four lines as a plain text mail, with the link on its own line.",
+    "The link opens a Hub page; it never answers anything."
+  ],
+  "cannot": [
+    {
+      "call": "receive",
+      "why": "Notices go out only; nothing here takes an answer back."
+    }
+  ],
+  "key_where": "LOKI_SMTP_URL holds the mail server, with the sign-in when it needs one; LOKI_NOTIFY_EMAIL_TO and LOKI_NOTIFY_EMAIL_FROM hold who gets it and who it is from",
+  "secret_names": [],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": true,
+  "remove_instead": null
+}

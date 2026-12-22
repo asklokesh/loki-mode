@@ -151,7 +151,7 @@ class MigrationManifest:
 def _atomic_write(path: Path, content: str) -> None:
     """Write content to file atomically using temp-file-then-rename.
 
-    Matches the pattern in prompt_optimizer.py for POSIX safety.
+    Temp file then rename, so a reader never sees a partial file.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = None

@@ -1,0 +1,27 @@
+{
+  "contract": "database",
+  "adapter": "rehearsal",
+  "title": "Rehearsal database on this machine",
+  "default": false,
+  "stand_in": true,
+  "can": [
+    "Create the database of an environment.",
+    "Take a snapshot and make a separate copy of it, to try a schema change and its reversal on.",
+    "Put a snapshot back, run a statement and list the tables with their row counts and digests."
+  ],
+  "cannot": [
+    {
+      "call": "create",
+      "why": "It makes a file on this machine, not a database on a real server."
+    }
+  ],
+  "key_where": null,
+  "secret_names": [],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "loki_version": "13.11.0",
+  "failed": [],
+  "removable": false,
+  "remove_instead": "Nothing to remove: it is always there so a change can be tried safely."
+}

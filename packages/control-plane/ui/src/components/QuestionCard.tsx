@@ -2,6 +2,7 @@
 // Details. Drawn in the Hub's lead card style (verdict line, plain sentence, pill buttons). Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
 import { useEffect, useId, useRef, useState } from "react";
 import { getAnswers, postAnswer, resumeRun, type PlainHold, type QuestionCard as Card, type RunAnswer, type RunAnswers } from "../api";
+import { pulse } from "../lib/pulse";
 
 /** The first sentence of a line, cut at a word (never mid-word). Mirrors loki-ts/src/util/term_width.ts firstSentence for a server that sends no card. */
 export function firstSentence(s: string, max = 200): string {
@@ -26,9 +27,9 @@ export function cardOf(question: Card | null | undefined, blocked: string | null
 export const hasMore = (c: Card): boolean => c.details.replace(/\s+/g, " ").trim() !== c.summary.replace(/\s+/g, " ").trim();
 
 /** The status line after a send, keyed on what the resume route answered (never a success line without a parsed ok). */
-export function sentLine(r: { ok: boolean; status: number }, runId: string, decide: boolean): { t: string; bad: boolean } {
+export function sentLine(r: { ok: boolean; status: number }, runId: string, decide: boolean): { t: string; bad: boolean; /** the run did not start again: the words have to stay on screen */ stays?: boolean } {
   if (r.ok) return { t: decide ? "Loki is deciding. The run is starting again." : "Answer sent. The run is starting again.", bad: false };
-  return { t: `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500 };
+  return { t: `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500, stays: true };
 }
 
 /** Who has answered already. Two different answers wait for a person to choose one; the run goes on with that one only. */
@@ -54,8 +55,8 @@ export function Answers({ said, off, onChoose }: { said: RunAnswers; off: boolea
 const ASK_AGAIN_MS = 5000;
 
 /** What is sent and what is said once it is: a run's question goes to the run, and the run starts again (the route chat answers on too). */
-type Send = (answer: string | { decide: true }) => Promise<{ t: string; bad: boolean }>;
-const answerRun = async (source: string, run: string, answer: string | { decide: true } | { choose: number }): Promise<{ t: string; bad: boolean }> => {
+type Send = (answer: string | { decide: true }) => Promise<{ t: string; bad: boolean; stays?: boolean }>;
+const answerRun = async (source: string, run: string, answer: string | { decide: true } | { choose: number }): ReturnType<Send> => {
   const { queued } = await postAnswer(source, run, answer);
   if (queued === true) return { t: "Answer sent. The runner that has this work goes on with it.", bad: false };
   if (queued) throw new Error(`The answer was not taken: ${queued}`);
@@ -91,7 +92,7 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
       const taken = sendTo && (typeof answer === "string" || "decide" in answer) ? await sendTo(answer) : await answerRun(source, run, answer);
       setSent(true);
       setMsg(taken);
-      onSent?.();
+      if (!taken.stays) { pulse(); onSent?.(); }
     } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setAsked((n) => n + 1); }
   };
   const off = busy || (sent && !said?.conflict);

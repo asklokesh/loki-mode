@@ -11,7 +11,7 @@ import { holdDeployCredentials, withoutDeployCredentials } from "./credentials.t
 import { parseDeployArgs, runDeploy, runPreview } from "./deploy.ts";
 import { builtCommit } from "./gate.ts";
 import { detectType } from "./providers.ts";
-import type { PreviewResult } from "./preview.ts";
+import type { PreviewResult } from "./adapters/hosted_preview.ts";
 import { NC, RED } from "./record.ts";
 
 export interface FrontArgs {

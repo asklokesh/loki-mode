@@ -193,11 +193,11 @@ for n in $(rb 'import { SETTINGS } from "./src/cli/registry.ts"; console.log(SET
 done
 [ -z "$set_unread" ] && ok "every supported setting is read by code" || bad "settings listed but read by no code:$set_unread"
 set_count="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings-count 2>&1 | sed -n 's/^LOKI_ names read by the code: \([0-9]*\);.*/\1/p')"
-SET_CEILING=1241 # scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
+SET_CEILING=1248 # 1241, the name of a followed run (LOKI_FOLLOWED_FROM) and the names of the plan wait (LOKI_PLAN_WAIT) and of the secret stores (LOKI_SECRET_ and its five endings); scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
 [ -n "$set_count" ] && [ "$set_count" -le "$SET_CEILING" ] && ok "the code reads $set_count LOKI_ names (ceiling $SET_CEILING)" || bad "the code reads ${set_count:-?} LOKI_ names, above the ceiling $SET_CEILING: register the new one in SETTINGS or lower the others"
 # The first-hour pages name no renamed or removed command, say Bun is required, and show the result block the terminal prints (endOfRun).
 gone_names="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => (c.cls === "FOLD" || c.cls === "REMOVED") && c.name !== "verify-pr").flatMap((c) => [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]).join("|"))')"
-doc_gone="$(cd "$ROOT" && grep -noE "loki ($gone_names)([ \`.,)]|$)" README.md docs/QUICKSTART.md docs/INSTALLATION.md | head -5 | tr '\n' ' ')"
+doc_gone="$(cd "$ROOT" && for f in README.md docs/QUICKSTART.md docs/INSTALLATION.md; do grep -noE "loki ($gone_names)([ \`.,)]|$)" "$f" | sed "s|^|$f:|"; done | head -5 | tr '\n' ' ')"
 [ -z "$doc_gone" ] && ok "README, QUICKSTART and INSTALLATION name no renamed or removed command" || bad "docs name a command that is renamed or removed: $doc_gone"
 sed -n '/^Required:/,/^Needed for/p' "$ROOT/README.md" | grep -q 'Bun 1.3+' && ! sed -n '/^Optional:/,/^macOS/p' "$ROOT/README.md" | grep -q 'Bun' && ok "README lists Bun under Required, not Optional" || bad "README does not list Bun as required"
 qs_want="$(rb 'import { endOfRun } from "./src/engine10/output.ts"; import { runResultOf } from "./src/engine10/hold_labels.ts"; const ev = (type: string, data: object) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r", type, stage: null, data }), url = "https://github.com/you/repo/pull/12"; process.stdout.write(endOfRun(runResultOf({ runId: "<run-id>", events: [ev("run.started", {}), ev("pr.opened", { url, draft: false }), ev("run.completed", { verdict: "VERIFIED", pr_url: url })], receipt: { verdict: "VERIFIED", run_id: "<run-id>", issue_acceptance: [1, 2, 3].map((n) => ({ line: "line " + n, status: "met", evidence: "ran" })) } }), { cost: "$0.42", more: ".loki/review/HANDOFF.md" }).join("\n"))')"
@@ -232,7 +232,7 @@ for c in $CORE; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "loki $c --help exits 0" || bad "loki $c --help exited $rc"
 done
-for c in quick plan proof resume steer review trigger merge workspace magic test cost provider backlog; do
+for c in quick plan proof resume steer review trigger merge workspace magic cost provider backlog; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "hidden loki $c --help still runs" || bad "hidden loki $c --help exited $rc"
 done
@@ -379,7 +379,7 @@ db_hint="$(grep -cE 'Start it with: loki dashboard|Unset it and run: loki dashbo
 py_launch="$(grep -nF -e '-m dashboard.server' -e 'dashboard.server:app' -e 'ensure_dashboard_venv' "$ROOT/autonomy/loki" "$ROOT/bin/loki" 2>/dev/null | head -3)"
 py_left="$(cd "$ROOT" && ls dashboard/server.py dashboard/requirements.txt dashboard/Dockerfile collab 2>/dev/null | head -3)"
 [ -z "$py_launch" ] && [ -z "$py_left" ] && ok "no CLI path launches dashboard.server, and server.py, requirements.txt, the dashboard Dockerfile and collab/ are deleted" || bad "classic server still launched or shipped: $py_launch $py_left"
-(cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "."); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import dashboard.registry, dashboard.api_releases, dashboard.migration_engine, dashboard.prompt_optimizer, dashboard.rigour_integration, dashboard.audit' 2>"$T/pylib.err") && ok "the dashboard/ library modules the CLI imports load with no web framework installed" || bad "dashboard library import: $(head -c 300 "$T/pylib.err")"
+(cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "."); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import dashboard.registry, dashboard.api_releases, dashboard.migration_engine, dashboard.rigour_integration, dashboard.audit' 2>"$T/pylib.err") && ok "the dashboard/ library modules the CLI imports load with no web framework installed" || bad "dashboard library import: $(head -c 300 "$T/pylib.err")"
 for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0" "api start --tls-key k.pem" "serve --host 10.0.0.1"; do
     # shellcheck disable=SC2086
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?
@@ -448,6 +448,8 @@ for c in "control serve" "control prune --repo a/b" "control tenancy org list"; 
         && [ -z "$(find "$T/dash-cwd" "$HOME/.loki" -name 'postgres*' 2>/dev/null)" ] \
         && ok "loki $c refuses a database URL that does not answer (exit 2, no password echoed, no file)" || bad "loki $c with a postgres URL: rc $pg_rc: $(head -c 300 <<< "$pg_out")"
 done
+cu_out="$(dash control stop --nope 2>&1)"; cu_rc=$?
+[ "$cu_rc" = 2 ] && grep -qF -- 'Usage: loki control stop [--all | --goal ID [--reason TEXT]]' <<< "$cu_out" && ok "loki control stop names --goal ID in its usage" || bad "loki control stop --nope: rc $cu_rc: $(head -c 300 <<< "$cu_out")"
 dash control stop >/dev/null; cs_rc=$?
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$co_pid" 2>/dev/null || break; sleep 0.3; done
 [ "$cs_rc" = 0 ] && [ -n "$co_pid" ] && ! kill -0 "$co_pid" 2>/dev/null && ok "loki control stop stops it" || { bad "loki control stop: rc $cs_rc, pid $co_pid still running"; [ -n "$co_pid" ] && kill "$co_pid" 2>/dev/null; }
@@ -694,6 +696,8 @@ ht_flag() { # FLAG PLACEHOLDER
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
         --provider|--model|--no-pr|--budget|--cost|--haiku|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard)
             ht_probe "$1" "\"\$L\" start $1 $(ht_val "$2") $G --explain-route" "engine10" ;;
+        --allow-unpinned-agent) ht_probe "$1" "\"\$L\" start --allow-unpinned-agent $G --explain-route" "engine10" ;; # #945
+        --host) ht_probe "$1" "\"\$L\" start --host ghe.example.com $G --explain-route" "engine10" ;; # #996
         --split|--program) ht_probe "$1" "\"\$L\" start $1 $G --explain-route" "engine10" ;;
         --workspace) ht_probe "$1" "\"\$L\" start --workspace ws $G --explain-route" "engine10" ;;
         --repo) ht_probe "$1" "\"\$L\" start --program --repo . $G --explain-route" "engine10" ;;
@@ -725,7 +729,7 @@ done < <(printf '%s\n' "$ht_start" | sed -n '/^Examples:/,/^$/p' | grep 'loki st
 ht_o="$(ht "$HT/repo" '"$L" start --answer "use Postgres"')"
 [[ "$ht_o" == *"nothing is BLOCKED"* ]] && ok "start --answer runs loki answer (no runs: nothing is BLOCKED)" || bad "start --answer did not reach loki answer: $ht_o"
 ht_o="$(ht "$HT/repo" '"$L" start 5 --no-pr')"
-[[ "$ht_o" == *"no github.com origin"*$'\nrc=2' ]] && ok "start 5 is issue #5 of this checkout, refused with the fix when there is no GitHub origin" || bad "start 5 with no origin: $ht_o"
+[[ "$ht_o" == *"has no origin on github.com; give the issue as owner/repo#N or its URL"*$'\nrc=2' ]] && ok "start 5 is issue #5 of this checkout, refused with the fix when there is no GitHub origin" || bad "start 5 with no origin: $ht_o"
 ht_o="$(ht "$HT/repo" "\"\$L\" start $G --no-pr --parallel 2")"
 [[ "$ht_o" == *"run several issues at once"*$'\nrc=2' ]] && ok "--parallel K without --label or several refs is refused with the right form" || bad "--parallel on one goal: $ht_o"
 ht_o="$(ht "$HT/repo" "\"\$L\" start --isolation sandbox $G --no-pr")"; ht_o2="$(ht "$HT/repo" "\"\$L\" start --attempts 2 -w $G --no-pr")" # ISOLATION (#232, #828): none, worktree, container and worktree,container run; any other value is refused
@@ -1036,5 +1040,17 @@ rs_o="$(ht "$T/rs856" '"$L" receipt show --json')"; rs_l="$(ht "$T/rs856" '"$L" 
 rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"; mkdir -p "$T/rs856-empty"; rs_e="$(ht "$T/rs856-empty" '"$L" receipt show')"
 [[ "$rs_e" == *"Missing run id"*$'\nrc=2' ]] && ok "receipt show with no run id and no receipts still says Missing run id (exit 2)" || bad "receipt show with no receipts: $rs_e"
 # ---- LAUNCH lane legs end ----
+
+# ---- parts legs (13.11.0) ----
+# loki doctor --parts lists the parts from result files; the fixture covers a broken file, off and on, a default part and stand-in endpoints.
+# Plant: in loki-ts/src/util/parts.ts drop the `!isDefault` guard on removable; the default-part leg of the fixture fails.
+mkdir -p "$T/parts/home"
+parts_fx="$(env HOME="$T/parts/home" bun "$ROOT/tests/min/fixtures/parts.ts" "$ROOT" "$T/parts/work" 2>&1)"
+[[ "$parts_fx" != *"bad:"* && "$parts_fx" == *"can build"* ]] && ok "parts fixture: list, broken file, off and on, default refused, endpoint verdicts" || bad "parts fixture: $parts_fx"
+parts_j="$(ht "$T/parts" 'HOME="'"$T"'/parts/home" LOKI_PARTS_ROOT="'"$T"'/parts/work/install" "$L" doctor --parts --json')"
+[[ "$parts_j" == *'"parts"'* && "$parts_j" == *'"version"'* && "$parts_j" == *$'\nrc=0' ]] && ok "loki doctor --parts --json prints the version and the parts" || bad "doctor --parts --json: $parts_j"
+parts_d="$(ht "$T/parts" 'HOME="'"$T"'/parts/home" LOKI_PARTS_ROOT="'"$T"'/parts/work/install" "$L" doctor --parts deploy/basic --off')"
+[[ "$parts_d" == *"cannot be removed"*$'\nrc=1' ]] && ok "loki doctor --parts <default part> --off is refused" || bad "doctor --parts default --off: $parts_d"
+# ---- parts legs end ----
 
 finish

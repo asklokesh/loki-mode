@@ -1,0 +1,81 @@
+// The engine's four lines for a finished run, for the Hub. New file: no file owns turning a stored run (its events and receipt) into the lines the engine words.
+// Nothing here words a result: runResultOf builds it from what the run stored, fourLines and LABELS say it, and the Hub shows those words as they are.
+import { and, eq } from "drizzle-orm";
+import { fourLines, HOLD_LABELS, labelOf, leftLine, NO_RERUN_NEXT, plainHold, runResultOf } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import type { Db } from "../db/migrate.ts";
+import { prState, runs } from "../db/schema.ts";
+import { effectiveVerdict } from "./integrity.ts";
+import { readRunJson, runDirFor } from "./diffstat.ts";
+import { loadEvents } from "./runs.ts";
+
+export type Who = "you" | "loki" | "nobody";
+export interface ResultLines {
+  label: string;
+  done: string; left: string; /** the engine's own line when left was put in plain words, else null */ left_raw: string | null; who: Who; next: string;
+  command: string | null;
+  left_items: { id: string; what: string; question: string | null; raw: string }[];
+  left_count: number;
+  can_rerun: boolean;
+  ended: "finished" | "stopped" | "not_started" | "unfinished";
+}
+
+const CACHE_MAX = 500;
+const cache = new Map<string, ResultLines>();
+
+/** The four lines of a run that has ended; null for a run that has not (or one this Hub does not know). Cached per run, end time and what the Hub found out about its record.
+ *  pr: the state of the pull request of the piece of work when the caller read it; without it, the state of the run's own. */
+export function resultLines(db: Db, source: string, run: string, pr?: string | null): ResultLines | null {
+  const row = db.select({ endedAt: runs.endedAt, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, prUrl: runs.prUrl }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+  if (!row?.endedAt) return null;
+  const state = pr !== undefined ? pr : row.prUrl ? db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state ?? null : null;
+  const tampered = row.tampered === 1, attested = row.attested === 1, checked = row.sigChecked === 1;
+  const verdict = String(effectiveVerdict({ verdict: row.verdict, tampered, attested, sig_checked: checked }) ?? "");
+  const key = `${source}/${run}/${row.endedAt}/${row.tampered}${row.attested}${row.sigChecked}`, hit = cache.get(key);
+  if (hit) return afterPr(hit, verdict, state);
+  let lines: ResultLines;
+  try {
+    const dir = runDirFor(db, source, run);
+    const receipt = dir ? readRunJson(dir.runDir, "receipt.json") : null;
+    const mergeState = dir ? readRunJson(dir.runDir, "merge-state.json") : null;
+    // the engine knows a changed log by its own event; the Hub found the change by reading the log, so it says so the same way
+    const events = [...loadEvents(db, source, run), ...(tampered ? [{ type: "tamper.detected", data: {} }] : [])];
+    const r = runResultOf({ runId: run, events: events as never, receipt, mergeState, ...(dir ? { repoDir: dir.repoReal } : {}) });
+    const four = new Map(fourLines(r)), command = r.next.command;
+    // a run a person stopped goes on when it is started again, though the engine says the turn is theirs; one stopped by a limit needs a new limit first
+    const goesOn = r.ended === "stopped" && !!command && command.startsWith("loki start") && !command.includes("<");
+    // one thing left that the hold table knows is said in the table's plain sentence; the engine's own line stays in left_raw
+    const only = r.left.length === 1 && HOLD_LABELS.some((h) => h.kinds.includes(r.left[0]!.kind)) ? r.left[0]! : null;
+    const engineLeft = four.get("Left") ?? "", plainLeft = only ? plainHold(only.raw, { verdict: r.label, heldByKinds: [] }).plain : null;
+    lines = {
+      label: labelOf(r.label).words, done: four.get("Done") ?? "", left: plainLeft ?? engineLeft, left_raw: plainLeft ? engineLeft : null, who: r.who, next: r.next.say, command,
+      left_items: r.left.slice(0, 5).map((i) => ({ id: i.id, what: leftLine(i), question: i.question ?? null, raw: i.raw })), left_count: r.left.length,
+      can_rerun: !tampered && ((r.who === "loki" && r.next.say !== NO_RERUN_NEXT) || goesOn), ended: r.ended,
+    };
+  } catch { return null; }
+  if (tampered) lines = { ...lines, label: "TAMPERED", who: "you" };
+  else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", left_raw: null, who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false };
+  else if (/^(VERIFIED|ALREADY_SATISFIED) \(/.test(verdict)) lines = { ...lines, label: verdict.replace(/_/g, " "), done: `${lines.done}; this Hub holds no key to check the signature` };
+  if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
+  cache.set(key, lines);
+  return afterPr(lines, verdict, state);
+}
+
+/** The lines are the run's own, written before a person merged or closed its pull request: after that nobody has anything to do. A record that does not hold and a question stay as they are. */
+function afterPr(lines: ResultLines, verdict: string, state: string | null): ResultLines {
+  if ((state !== "merged" && state !== "closed") || /^(TAMPERED|UNVERIFIED|SPEC_CONFLICT)/.test(verdict)) return lines;
+  const next = state === "merged" ? "Nothing to do: the pull request was merged" : "Nothing to do: the pull request was closed without a merge";
+  return { ...lines, who: "nobody", next, command: null, can_rerun: state === "closed" && lines.can_rerun };
+}
+
+/** Whose turn it is, by the cheap rule that counts every piece of work: the verdict, the pull request and the run's outcome event, nothing else read. */
+export function whoOf(a: { verdict: string; hasPr: boolean; pr: string | null | undefined; outcome: { command?: unknown; ended?: unknown; label?: unknown } | null }): Who {
+  const v = a.verdict.toUpperCase(), tested = v === "TESTED" || a.outcome?.label === "TESTED";
+  if (/^(STOPPED|CANCELLED)/.test(v) || a.outcome?.ended === "stopped") return "nobody";
+  if (v.startsWith("SPEC_CONFLICT")) return "you";
+  if (a.hasPr && (a.pr === "merged" || a.pr === "closed")) return "nobody";
+  if (v.startsWith("ALREADY_SATISFIED")) return "nobody";
+  if (tested) return "you";
+  if (v.startsWith("VERIFIED")) return a.hasPr ? "you" : "nobody";
+  if (v.startsWith("NOT_PROVEN") || v.startsWith("FAILED")) return "loki";
+  return "nobody";
+}

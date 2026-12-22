@@ -107,7 +107,7 @@ export const EVENT_TYPES = [
   "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",
   "standards.brief", "standards.check", "standards.checked", // D1 standards packs: reported only (STANDARDS_EVENT_REQUIRED below)
   "receipt.unsigned", // pr stage: the receipt comment carries no signed envelope; data.reason says why
-  "work.step", "item.settled", "spend.now", "outcome", // WorkEventDataOf below
+  "work.step", "item.settled", "spend.now", "outcome", "model.call", "act.intent", "act.result", // WorkEventDataOf below
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 /* THE WORK EVENTS. The supervisor writes work.step and outcome (a worker's copy is dropped); the worker writes item.settled and spend.now. All four go in

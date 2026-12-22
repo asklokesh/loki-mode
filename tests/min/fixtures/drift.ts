@@ -1,0 +1,100 @@
+// Driver for the check that names drift (loki-ts/src/drift/check.ts): a runs row whose cost was changed is named and mended, a Hub that holds lines 4 to 8
+// of 8 is named with "send the missing lines" and not called edited, a clean store says "Everything agrees", a run that lives on another machine is
+// "not compared". Prints "PASS <leg>" or "FAIL <leg>: <why>". Hermetic: in-process SQLite files and scratch folders under the temp directory in argv[3], no
+// server is bound, nothing is spawned, no network. Run it with a throwaway HOME.
+// Usage: bun drift.ts <repo root> <temp dir>
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
+const CP = join(ROOT, "packages/control-plane/src");
+const { createApp } = await import(join(CP, "server/app.ts"));
+const { sourceId } = await import(join(CP, "shipper/ship.ts"));
+const { checkHub, checkLocal, renderReport } = await import(join(ROOT, "loki-ts/src/drift/check.ts"));
+for (const k of ["log", "warn", "error", "info", "debug"] as const) (console as unknown as Record<string, () => void>)[k] = () => {};
+process.stderr.write = (() => true) as typeof process.stderr.write;
+
+const out: string[] = [];
+const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
+const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
+const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
+
+const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
+let n = 0;
+const mk = () => {
+  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never });
+};
+type App = ReturnType<typeof mk>;
+const ev = (run: string, seq: number, type: string, data: Record<string, unknown>, stage: string | null = null) => ({ v: 1, seq, ts: new Date(Date.UTC(2026, 11, 1, 0, 0, seq)).toISOString(), run, type, stage, data });
+/** Eight lines: started, intake, pull request, a cost line, two more, the receipt, the end (cost 2). */
+const eight = (run: string) => [
+  ev(run, 0, "run.started", { provider: "claude", model: "haiku", task_source: "text", origin_repo: "acme/api" }),
+  ev(run, 1, "stage.completed", { title: "Add paging" }, "intake"),
+  ev(run, 2, "stage.started", {}, "implement"),
+  ev(run, 3, "cost", { usd: 2, input_tokens: 10, output_tokens: 5, model: "haiku" }, "implement"),
+  ev(run, 4, "stage.completed", {}, "implement"),
+  ev(run, 5, "pr.opened", { url: "https://github.com/acme/api/pull/1", draft: false }),
+  ev(run, 6, "receipt.sealed", { verdict: "FAILED", signed: false, receipt_sha256: null, path: null, not_proven: [] }, "seal"),
+  ev(run, 7, "run.completed", { verdict: "FAILED", not_proven: [], cost_usd: 2, pr_url: "https://github.com/acme/api/pull/1" }),
+];
+const send = async (t: App, source: string, run: string, events: unknown[]) => {
+  const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source, run_id: run, events }) }), LOOP);
+  ok(r.status === 200, `ingest ${source}/${run}: ${r.status} ${await r.text()}`);
+};
+const fetchVia = (t: App) => (async (url: string | URL | Request, init?: RequestInit) => t.app.fetch(new Request(String(url), { headers: { host: "127.0.0.1", ...(init?.headers as Record<string, string> | undefined) } }), LOOP)) as unknown as typeof fetch;
+const HUB = { url: "http://127.0.0.1", headers: {} as Record<string, string> };
+
+await leg("a clean store says Everything agrees", async () => {
+  const t = mk();
+  await send(t, "aaaaaaaaaaaaaaaa", "r1", eight("r1"));
+  await send(t, "aaaaaaaaaaaaaaaa", "r2", eight("r2"));
+  const r = checkHub(t.db);
+  eq([r.say, r.differences.length], ["Everything agrees", 0], "report");
+  ok(r.compared >= 2, `compared ${r.compared}`);
+});
+
+await leg("a runs row with a changed cost is named with both values and mended from its events", async () => {
+  const t = mk();
+  await send(t, "aaaaaaaaaaaaaaaa", "r1", eight("r1"));
+  t.db.$client.query("update runs set cost_usd = 9 where run_id = 'r1'").run();
+  const named = checkHub(t.db);
+  const d = named.differences.find((x: { what: string }) => x.what.endsWith("r1: cost"));
+  ok(d, `no cost difference: ${JSON.stringify(named.differences.map((x: { what: string }) => x.what))}`);
+  eq([d.a.value, d.b.value, d.mend, d.mended], ["$9.00", "$2.00", "counted again from its events", false], "named, not mended");
+  ok(/9/.test(d.say) && /2/.test(d.say), `sentence ${d.say}`);
+  const mended = checkHub(t.db, { mend: true });
+  ok(mended.differences.length > 0 && mended.differences.every((x: { mended: boolean }) => x.mended), "mended flag");
+  const after = checkHub(t.db);
+  eq([after.say, (t.db.$client.query("select cost_usd c from runs where run_id = 'r1'").get() as { c: number }).c], ["Everything agrees", 2], "after the mend");
+});
+
+const local = join(T, "local"); mkdirSync(join(local, ".loki", "runs", "rl"), { recursive: true });
+writeFileSync(join(local, ".loki", "runs", "rl", "events.jsonl"), eight("rl").map((e) => JSON.stringify(e)).join("\n") + "\n");
+const SRC = sourceId(local);
+
+await leg("a Hub that holds lines 4 to 8 of 8 is told to be sent the missing lines, and the record is not called edited", async () => {
+  const t = mk();
+  await send(t, SRC, "rl", eight("rl").slice(3));
+  const r = await checkLocal(local, HUB, { env: {}, fetchImpl: fetchVia(t) });
+  const d = r.differences.find((x: { what: string }) => x.what.includes("lines on the Hub"));
+  ok(d, `no lines difference: ${JSON.stringify(r)}`);
+  eq([d.mend, d.a.value, d.b.value], ["send the missing lines", "8 lines", "5 lines"], "values");
+  ok(/send the missing lines/.test(d.say), `sentence ${d.say}`);
+  ok(!/edited|changed|tamper/i.test(d.say.replace("is not edited", "")), `called edited: ${d.say}`);
+  ok(/\bnot edited\b/.test(d.say), "says the record is not edited");
+  ok(renderReport(r).includes("send the missing lines"), "plain list");
+  await send(t, SRC, "rl", eight("rl").slice(0, 3));
+  eq((await checkLocal(local, HUB, { env: {}, fetchImpl: fetchVia(t) })).say, "Everything agrees", "after the lines are sent");
+});
+
+await leg("a run that lives on another machine is not compared, never agrees", async () => {
+  const t = mk();
+  await send(t, SRC, "rl", eight("rl"));
+  await send(t, "ffffffffffffffff", "elsewhere", eight("elsewhere"));
+  const r = await checkLocal(local, HUB, { env: {}, fetchImpl: fetchVia(t) });
+  ok(r.not_compared >= 1, `not_compared ${r.not_compared}`);
+  ok(!r.differences.some((x: { what: string }) => x.what.includes("elsewhere")), "named as a difference");
+  eq(r.compared, 1, "only the run held here is compared");
+});
+
+process.stdout.write(out.join("\n") + "\n");

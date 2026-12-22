@@ -73,17 +73,12 @@ SHELL_PATTERNS = [
     "providers/opencode.sh",
     "providers/loader.sh",
     "events/emit.sh",
-    "learning/aggregate.sh",
-    "learning/emit.sh",
-    "learning/suggest.sh",
 ]
 
 PYTHON_GLOBS = [
-    "memory/*.py",
     "dashboard/*.py",
     "mcp/*.py",
     "swarm/*.py",
-    "learning/*.py",
     "events/*.py",
     "state/*.py",
 ]
@@ -506,7 +501,7 @@ def file_is_changed(filepath: Path, rel: str, old_manifest: dict) -> bool:
 def check_staleness(manifest_path: Path = MANIFEST_PATH) -> dict:
     """Compare manifest mtimes against current files on disk.
 
-    Mirrors the mtime-staleness pattern in memory/retrieval.py. Returns a dict
+    Returns a dict
     {"stale": bool, "stale_files": int, "manifest_present": bool} computed from
     the manifest alone (no ChromaDB, no chunking) so it is safe to call from the
     MCP server under any Python. A missing manifest degrades to not-stale.

@@ -12,24 +12,26 @@ import { safeGitSpawn } from "../util/safe_git.ts";
 import { holdDeployCredentials, providerEnv } from "./credentials.ts";
 import { askTargetYes, authorizingReceipt, gate, noYes, targetOf, targetYes } from "./gate.ts";
 import { DEPLOY_HELP } from "./help.ts";
-import { commandOnPath, detectCicd, detectType, firstInstalledCommand, isDestructive, optionsForType, provenanceRoot, rollbackFor } from "./providers.ts";
+import { commandOnPath, detectCicd, detectType, provenanceRoot } from "./providers.ts";
+import { CURRENT_RELEASE, envFileVerb, firstInstalledCommand, installHint, isDestructive, NO_STAGED_ROLLOUT, NO_STAGING_COMMAND, optionsForType, rollbackFor, stagedRollout, stagingCommand, type EnvFileVerb, type StagedRollout } from "./adapters/index.ts";
 import type { DeployProvider, DeployResult } from "./providers.ts";
 import { maskValues } from "./secrets.ts";
 import { sessionProblem, type Environment } from "./ledger.ts";
+import { offSentence, partOff } from "../util/parts_off.ts";
 import { BOLD, clearProvenance, domainStep, GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, recordOnChange, RED, writeDeployRecord, writeProvenance, YELLOW } from "./record.ts";
 import type { LineAfter, LinesResult } from "./after_deploy.ts";
-import type { PreviewResult } from "./preview.ts";
+import type { PreviewResult } from "./adapters/hosted_preview.ts";
 
 export interface DeployOpts {
   dir: string; clip: boolean; execute: boolean; healthUrl: string; healthMatch: string; autoRollback: boolean;
   canary: boolean; destination: string; envFile: string; domain: string; target: string;
 }
-const NO_FLAGS: DeployOpts = { dir: ".", clip: true, execute: false, healthUrl: "", healthMatch: "", autoRollback: false, canary: false, destination: "", envFile: "", domain: "", target: "" };
+export const NO_FLAGS: DeployOpts = { dir: ".", clip: true, execute: false, healthUrl: "", healthMatch: "", autoRollback: false, canary: false, destination: "", envFile: "", domain: "", target: "" };
 
 const out = (s: string): void => { process.stdout.write(`${s}\n`); };
 const err = (s: string): void => { process.stderr.write(`${s}\n`); };
 const nowZ = (): string => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-const git = (dir: string, args: readonly string[]): string => { const r = safeGitSpawn(dir, args, { encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : ""; };
+export const git = (dir: string, args: readonly string[]): string => { const r = safeGitSpawn(dir, args, { encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : ""; };
 
 /** Parses the loki deploy flags. A refusal carries its message and exit code (the order of checks is the bash one). */
 export function parseDeployArgs(args: readonly string[], env: NodeJS.ProcessEnv = process.env): DeployOpts | { done: number } | { error: string; code: number } {
@@ -106,16 +108,13 @@ function copyToClipboard(cmd: string, env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
-const HINTS: Record<string, string> = { vercel: "brew install vercel      ", netlify: "brew install netlify-cli ", flyctl: "brew install flyctl       ", wrangler: "npm i -g wrangler         " };
-const HINT_LABEL: Record<string, string> = { vercel: "Vercel:     ", netlify: "Netlify:    ", flyctl: "Fly.io:     ", wrangler: "Cloudflare: " };
-
 function printInstallHint(type: string): void {
   err(`No deploy CLI found for this ${type} project.`);
   err("Loki never accesses your cloud account or runs deploy for you -- you run");
   err("the printed command. Install one of the following, then re-run 'loki deploy':");
   err("");
   for (const o of optionsForType(type)) {
-    err(HINT_LABEL[o.cli] ? `  ${HINT_LABEL[o.cli]} ${HINTS[o.cli]} |  ${o.docs}` : `  ${o.provider}:  ${o.docs}`);
+    err(installHint(o));
   }
 }
 
@@ -192,10 +191,9 @@ function providerIo(dir: string, secrets: Record<string, string>) {
       if (masks) process.stderr.write(mask(r.stderr ?? ""));
       return { rc: r.status ?? 1, text: mask(r.stdout ?? "") };
     },
-    flyVersion(): string {
-      const r = spawnSync("fly", ["releases", "--json"], { cwd: dir, env: env(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-      if (r.status !== 0) return "";
-      try { const rel = JSON.parse(r.stdout) as Array<{ Version?: unknown }>; const v = rel[0]?.Version; return v === undefined || v === null ? "" : String(Math.trunc(Number(v))); } catch { return ""; }
+    currentRelease(): string {
+      const r = spawnSync(CURRENT_RELEASE.argv[0]!, CURRENT_RELEASE.argv.slice(1), { cwd: dir, env: env(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      return r.status === 0 ? CURRENT_RELEASE.read(r.stdout) : "";
     },
   };
 }
@@ -207,7 +205,7 @@ const refusedExecute = (rc = 1): Executed => ({ rc, ran: false, url: "", unhealt
 export interface ForTarget { target: string; environment: Environment; secrets: Record<string, string> }
 
 /** The one place a deploy command is run. Evaluates the gate, then executes and records, or refuses naming every failed check. Returns the deploy's exit code (1 on refusal). */
-async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.ProcessEnv = process.env, to?: ForTarget): Promise<Executed> {
+export async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.ProcessEnv = process.env, to?: ForTarget): Promise<Executed> {
   const io = providerIo(dir, to?.secrets ?? {});
   let healthUrl = o.healthUrl;
   const command = firstInstalledCommand(type, env);
@@ -218,32 +216,29 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
     return refusedExecute();
   }
   let execCmd = command;
-  let canaryKind = "";
+  let staged: StagedRollout | null = null;
   if (o.canary) {
-    if (command === "vercel --prod") { canaryKind = "vercel"; execCmd = "vercel"; }
-    else if (command === "fly deploy") { canaryKind = "fly"; execCmd = "fly deploy --strategy canary"; }
+    if ((staged = stagedRollout(command))) execCmd = staged.command;
     else {
       err(`${RED}REFUSED: --canary is not supported for: ${command}${NC}`);
-      err("  This provider documents no staged rollout verb (Vercel: deploy then 'vercel promote'; Fly: 'fly deploy --strategy canary'). Nothing was run.");
+      err(`  ${NO_STAGED_ROLLOUT} Nothing was run.`);
       return refusedExecute();
     }
   }
   if (o.destination === "staging") {
-    if (command === "vercel --prod") execCmd = "vercel";
+    const other = stagingCommand(command);
+    if (other) execCmd = other;
     else {
       err(`${RED}REFUSED: --destination ${o.destination} is not supported for: ${command}${NC}`);
-      err("  No non-production verb is documented for this provider (Vercel: 'vercel' without --prod). Nothing was run.");
+      err(`  ${NO_STAGING_COMMAND} Nothing was run.`);
       return refusedExecute();
     }
   }
-  // --env-file: values live only in envPairs and the provider argv. Output, the 'Running:' line and the record carry names (K=***).
-  let envKind = "";
-  let envDisp = "", envPreDisp = "";
+  // --env-file: values live only in envPairs and the argv the host's adapter makes of them. Output, the 'Running:' line and the record carry names (K=***).
   let envPairs: Array<[string, string]> = [];
-  let envPreArgv: string[] = [];
+  let envVerb: EnvFileVerb = { before: [], beforeText: "", args: [], argsText: "" };
   if (o.envFile) {
-    envKind = ({ "vercel --prod": "vercel", "fly deploy": "fly", "netlify deploy --prod": "netlify", "wrangler deploy": "cloudflare" } as Record<string, string>)[command] ?? "";
-    if (!envKind) {
+    if (!envFileVerb(command, o.envFile, [])) {
       err(`${RED}REFUSED: --env-file is not supported for: ${command}${NC}`);
       err("  No documented env verb is wired for this provider. Nothing was run.");
       return refusedExecute();
@@ -255,14 +250,9 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
       return refusedExecute();
     }
     envPairs = loaded.pairs;
-    if (envKind === "fly") { envPreArgv = ["fly", "secrets", "set", "--stage"]; envPreDisp = "fly secrets set --stage"; }
-    else if (envKind === "netlify") { envPreArgv = ["netlify", "env:import", o.envFile]; envPreDisp = `netlify env:import ${o.envFile}`; }
-    else if (envKind === "cloudflare") { envPreArgv = ["wrangler", "secret", "bulk", o.envFile]; envPreDisp = `wrangler secret bulk ${o.envFile}`; }
-    for (const [k, v] of envPairs) {
-      if (envKind === "vercel") envDisp += ` -e ${k}=***`;
-      else if (envKind === "fly") { envPreArgv.push(`${k}=${v}`); envPreDisp += ` ${k}=***`; }
-    }
+    envVerb = envFileVerb(command, o.envFile, envPairs)!;
   }
+  const { before: envPreArgv, beforeText: envPreDisp, argsText: envDisp } = envVerb;
   const reasons = gate(dir, command, o.destination, env, to);
   const target = targetOf(command, o.destination);
   if (!to && !targetYes(dir, target, env)) { // a target on the allow list came through moveTo: the list, and for production a named person's yes for the build, is its yes
@@ -291,15 +281,15 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
   if (envPreDisp) out(`Running (env): ${envPreDisp}`);
   out(o.canary ? `Running (canary): ${execCmd}${envDisp}` : `Running: ${execCmd}${envDisp}`);
   out("");
-  // The rollback target is resolved before deploying: afterwards the previous Fly release is no longer the newest.
+  // The rollback target is resolved before deploying: afterwards the previous release is no longer the newest.
   let rbCmd = "", rbNote = "";
   if (healthUrl) {
     const raw = rollbackFor(type, command);
     if (raw.startsWith("manual:")) rbNote = raw.slice(7);
     else if (raw.includes("<captured-version>")) {
-      const fv = io.flyVersion();
+      const fv = io.currentRelease();
       if (fv) rbCmd = raw.replace("<captured-version>", fv);
-      else rbNote = "could not read the current Fly release before deploying, so no rollback target is known";
+      else rbNote = CURRENT_RELEASE.unknown;
     } else if (raw === "") rbNote = "no rollback verb is documented for this command";
     else rbCmd = raw;
   }
@@ -317,8 +307,7 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
   } else err(`${YELLOW}WARNING: the provenance doc could not be signed, so the live URL will not be bound to this SHA.${NC}`);
 
   let rc = 0;
-  const deployArgv = execCmd.split(" ");
-  if (envKind === "vercel") for (const [k, v] of envPairs) deployArgv.push("-e", `${k}=${v}`);
+  const deployArgv = [...execCmd.split(" "), ...envVerb.args];
   let execDisp = `${envPreDisp ? `${envPreDisp}; ` : ""}${execCmd}${envDisp}`;
   if (envPreArgv.length) {
     const erc = io.run(envPreArgv);
@@ -332,7 +321,8 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
   let deployedUrl = "", healthSrc = healthUrl ? "flag" : "";
   let healthStatus = "unchecked", rbAttempted = false, rbExit: number | null = null, hcode = "", postRb = "unchecked";
   let autoRollback = o.autoRollback;
-  if (canaryKind === "vercel") {
+  const promote = staged?.promote ?? null;
+  if (promote) {
     // Staged: a preview deploy, probe the preview URL, promote only when healthy. Nothing reaches production before the probe.
     rbCmd = ""; autoRollback = false;
     const cap = io.capture(deployArgv);
@@ -346,9 +336,10 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
       hcode = h.code;
       if (h.ok) {
         healthStatus = "healthy";
-        out(`Promoting: vercel promote ${purl}`);
-        execDisp = `${execDisp}; vercel promote ${purl}`;
-        const prc = io.run(["vercel", "promote", purl]);
+        const go = promote(purl);
+        out(`Promoting: ${go.join(" ")}`);
+        execDisp = `${execDisp}; ${go.join(" ")}`;
+        const prc = io.run(go);
         if (prc !== 0) rc = prc;
       } else {
         healthStatus = "FAILED_HEALTH";
@@ -359,7 +350,17 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
       rc = 4;
     }
   } else {
-    const r = await io.stream(deployArgv);
+    let r: { rc: number; text: string };
+    const actx = (await import("../engine10/acts.ts")).actCtxOf(dir, env);
+    if (!actx) r = await io.stream(deployArgv);
+    else { // with a run: intent before, result after, and a deploy with an open intent is never sent again by itself
+      let got: { rc: number; text: string } | null = null;
+      const res = await (await import("../engine10/acts.ts")).deployAct(actx, { step: "deploy", target, release: anchor, live: () => null,
+        send: async () => { got = await io.stream(deployArgv); if (got.rc !== 0) throw new Error(`the deploy command exited ${got.rc}`); } });
+      if (!got && res.outcome !== "done") err(`${YELLOW}The deploy to ${target} was not sent again: an earlier try of it has no result. ${res.outcome === "unknown" ? res.why : ""}${NC}`);
+      if (!got && res.outcome === "done") out(`This run already deployed ${anchor} to ${target}; it was not sent again.`);
+      r = got ?? { rc: res.outcome === "done" ? 0 : 1, text: "" };
+    }
     rc = r.rc;
     if (rc === 0) {
       deployedUrl = lastUrl(r.text);
@@ -369,7 +370,7 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
       }
     }
   }
-  if (canaryKind !== "vercel" && rc === 0 && healthUrl) {
+  if (!promote && rc === 0 && healthUrl) {
     out(`Probing health: ${healthUrl}`);
     const h = await probeHealth(healthUrl, o.healthMatch, env);
     hcode = h.code;
@@ -446,39 +447,6 @@ async function execute(dir: string, type: string, o: DeployOpts, env: NodeJS.Pro
   return { rc: ended, ran: true, url: deployedUrl, unhealthy: healthStatus === "FAILED_HEALTH", tookBack: rbAttempted && rbExit === 0 };
 }
 
-/** A preview of a target on the allow list: the same preview as an unlisted host's, with the target's own login. */
-async function hostPreview(r: Parameters<DeployProvider["deploy"]>[0]): Promise<DeployResult> {
-  const p = await import("./preview.ts");
-  const o: DeployOpts = { ...NO_FLAGS, ...r.options, dir: r.repoDir, execute: true, destination: "preview", target: r.target.name };
-  const made = await p.createPreview(r.repoDir, p.typeAt(r.repoDir, r.commit), o, r.env, r.commit, { target: r.target.name, environment: "preview", secrets: r.secrets });
-  if (!made.state || !made.state.url) return { ok: false, ref: null, url: null, note: "the preview step made none, and the reasons are above", exit: made.rc };
-  const live = made.rc === 0;
-  return { ok: true, ref: made.state.id, url: made.state.url, note: live ? `it was made as preview ${made.state.id}` : `preview ${made.state.id} was made and is not usable`, exit: made.rc, ...(live ? {} : { unhealthy: true as const }) };
-}
-/** The provider `cli` of a target: a host's own command line tool. A preview is made of the commit in a checkout of its own (preview.ts); anything else is run by
- *  execute() in the folder that holds the build. */
-export const hostTool: DeployProvider = {
-  name: "cli",
-  rehearsal: false,
-  async deploy(r): Promise<DeployResult> {
-    const no = (note: string, exit?: number): DeployResult => ({ ok: false, ref: null, url: null, note, ...(exit === undefined ? {} : { exit }) });
-    if (r.environment === "preview") return hostPreview(r);
-    const at = git(r.repoDir, ["rev-parse", "HEAD"]);
-    if (at !== r.commit) return no(`the host's tool ships the folder it runs in, and that is at ${at.slice(0, 12) || "no commit"}, not at ${r.commit.slice(0, 12)}: check the build out first`);
-    const type = detectType(r.repoDir);
-    if (!type) return no("this folder is no project a host's tool can deploy: name it with --dir");
-    const o: DeployOpts = { ...NO_FLAGS, ...r.options, dir: r.repoDir, execute: true, destination: r.environment, target: r.target.name };
-    const d = await execute(r.repoDir, type, o, r.env, { target: r.target.name, environment: r.environment, secrets: r.secrets });
-    if (!d.ran) return no("the deploy step refused it, and the reasons are above: nothing was deployed", d.rc);
-    if (d.tookBack) return no("it was not healthy, and the host's own rollback put its previous release back", d.rc);
-    if (d.unhealthy && o.canary) return no("the canary was not healthy", d.rc);
-    if (d.rc !== 0 && ![4, 5, 6].includes(d.rc)) return no(`the host's tool ended with exit ${d.rc}`, d.rc);
-    return { ok: true, ref: null, url: d.url || null, note: d.unhealthy ? "it was deployed and is not healthy" : d.rc === 6 ? "it was deployed, and its domain or certificate is not right" : "it was deployed", exit: d.rc, ...(d.rc !== 0 ? { unhealthy: true as const } : {}) };
-  },
-  // No host documents a verb that puts one named commit back, so Loki does not claim one: the build stays, held, and a person is told what to do.
-  rollback: async (r) => ({ ok: false, ref: null, url: null, note: `the host's tool cannot be told to go back to ${r.commit.slice(0, 12)}: use its own rollback or dashboard, or check that build out and deploy it again` }),
-};
-
 /** `loki deploy --execute --target NAME`: the same move as `loki deploy to`, with the flags of this command. */
 async function executeForTarget(o: DeployOpts, env: NodeJS.ProcessEnv, build = ""): Promise<number> {
   const session = sessionProblem(env);
@@ -504,7 +472,7 @@ async function executeForTarget(o: DeployOpts, env: NodeJS.ProcessEnv, build = "
  *  (`loki start` puts the checkout back). With --target it is the move to preview of that target, gate and record included. The result carries the live
  *  address for what comes after it. */
 export async function runPreview(o: DeployOpts, env: NodeJS.ProcessEnv = process.env, build = ""): Promise<PreviewResult> {
-  const p = await import("./preview.ts");
+  const p = await import("./adapters/hosted_preview.ts");
   if (o.target) {
     const rc = await executeForTarget(o, env, build);
     const state = p.listPreviews(o.dir, env)[0]?.state ?? null;
@@ -529,7 +497,7 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
   const { DEPLOY_WORDS, runDeployCli } = await import("./cli.ts");
   if ((DEPLOY_WORDS as readonly string[]).includes(args[0] ?? "")) return runDeployCli(args, env);
   if (args[0] === "previews" || args[0] === "down") {
-    const { printPreviews, removePreview } = await import("./preview.ts");
+    const { printPreviews, removePreview } = await import("./adapters/hosted_preview.ts");
     const dir = resolve(env["TARGET_DIR"] || ".");
     if (args.length > (args[0] === "down" ? 2 : 1)) { err("Usage: loki deploy previews | loki deploy down <preview id or address>"); return 2; }
     return args[0] === "down" ? removePreview(dir, args[1] ?? "", env) : printPreviews(dir, env);
@@ -539,6 +507,7 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
   if ("error" in o) { err(o.error); return o.code; }
   const session = o.execute ? sessionProblem(env) : null; // with or without --target: nothing leaves this machine on an agent's word
   if (session) { err(`loki deploy --execute: ${session}`); return 1; }
+  if (o.execute && partOff("deploy/cli", env)) { err(`REFUSED: ${offSentence("deploy/cli")}`); return 1; } // the same door a target has, for a deploy with no target
   if (o.execute && o.destination === "preview") return (await runPreview(o, env)).rc;
   const cicd = detectCicd(o.dir);
   const type = detectType(o.dir);

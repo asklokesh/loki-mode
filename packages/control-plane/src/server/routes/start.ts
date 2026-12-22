@@ -8,8 +8,8 @@ import { audit } from "../audit.ts";
 import { basename, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
-import { checkMany, hubEnv, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
-import { defaultGh, issueKey, liveLease, openLokiPrs, repoPathsByName, resolveRepo } from "../repos.ts";
+import { checkMany, hubEnv, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, type RunOpts } from "../spawn.ts";
+import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalFolder } from "./programs.ts";
 import { hubStart, hubStartIssues, type QueueResult } from "./queue.ts";
@@ -85,24 +85,29 @@ export function mount(ctx: RouteCtx): void {
       else if (hits.length > 1) { audit(db, { kind, target, result: "refused", detail: `${hits.length} checkouts match ${b.repo}` }); return c.json({ error: `${hits.length} checkouts on this machine belong to ${b.repo}; start the run from the one you mean with loki start` }, 400); }
     }
     const plan = planStart(body, known, ctx.startBin);
-    if (!plan.ok) { audit(db, { kind, target, result: "refused", detail: plan.error }); return c.json({ error: plan.error }, 400); }
+    if (!plan.ok) { audit(db, { kind, target, result: "refused", detail: plan.error }); return c.json({ error: plan.error }, plan.status ?? 400); }
     return { plan, target, body };
   };
   const handler = async (c: Context) => {
-    const q = await queued(c, "run.start", (b) => ((b as RunOpts | null)?.program === true ? null : hubStart(ctx, b))); // HUB-QUEUE: a start for the work queue (routes/queue.ts); null: spawn here. A queue item is one run, so a long goal never goes there
+    const q = await queued(c, "run.start", (b) => ((b as RunOpts | null)?.program === true || typeof (b as { new_app?: unknown } | null)?.new_app === "string" ? null : hubStart(ctx, b))); // a new app is made in a folder on this machine, so it never goes to the queue; HUB-QUEUE: a start for the work queue (routes/queue.ts); null: spawn here. A queue item is one run, so a long goal never goes there
     if (q) return q;
     const p = await prepare(c, "run.start");
     if (p instanceof Response) return p;
     const { plan, target } = p;
     const keys = startKeys(target, plan.cwd), free = () => { for (const k of keys) inflight.delete(k); };
-    if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo" }, 409); }
-    for (const k of keys) inflight.add(k);
+    if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return c.json({ error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo", code: "start_busy", retry_after_s: 20 }, 409); }
+    for (const k of keys) inflight.add(k); // before the folder is made, so two presses at once cannot both start in it
+    if (plan.newApp) {
+      const made = await makeAppFolder(plan.cwd);
+      if (!made.ok) { free(); audit(db, { kind: "run.start", target, result: "refused", detail: made.error }); return c.json({ error: made.error }, 409); }
+      rememberRepo(db, plan.cwd);
+    }
     const issueM = target ? ISSUE_TARGET.exec(target.trim()) : null;
     const b = p.body as RunOpts;
     const req = requests.open({ kind: "run.start", target: target ?? null, cwd: plan.cwd, issues: issueM ? [Number(issueM[2])] : [], opts: { provider: b.provider, model: b.model, budget: b.budget, roles: b.roles } });
     const r = await spawnWatched(watch, req, plan.argv, plan.cwd, { ...plan.env, ...hubEnv(c.req.url) }, free);
     if ("error" in r) { free(); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return c.json({ error: r.error }, 500); }
-    const a = startAnswer(r.view);
+    const a = startAnswer(r.view, plan.newApp ? { folder: plan.cwd, app: plan.newApp } : {});
     audit(db, { kind: "run.start", target, result: r.view.state === "refused" ? "refused" : "started", detail: `pid ${r.view.pid}; request ${req.id}; ${r.view.command}${r.view.state === "refused" ? `; ${r.view.reason ?? ""}` : ""}`.slice(0, 2000) });
     return c.json(a.body, a.status);
   };
@@ -113,6 +118,7 @@ export function mount(ctx: RouteCtx): void {
     if (p instanceof Response) return p;
     const { plan, target } = p;
     if (plan.argv[1] === "workspace") return c.json({ error: "Check first is not available for workspace runs" }, 400);
+    if (plan.newApp) { const made = await makeAppFolder(plan.cwd); if (!made.ok) return c.json({ error: made.error }, 409); }
     const goal = plan.argv.at(-1) === "--program"; // the CLI's dry run has no goal preview and refuses the flag: the other options are checked, and the answer says so
     const r = await (ctx.checkImpl ?? runCheck)([...(goal ? plan.argv.slice(0, -1) : plan.argv), "--dry-run"], plan.cwd, plan.env);
     audit(db, { kind: "run.check", target, result: r.exit === 0 ? "ok" : "failed", detail: `exit ${r.exit}` });
@@ -120,6 +126,23 @@ export function mount(ctx: RouteCtx): void {
   });
   act.post("/v1/runs", handler);
   act.post("/v1/start", handler);
+
+  // POST /v1/repos/add {repo: "owner/name"} -> gh repo clone into the apps folder, so Start can pick it. 200 {repo, folder}; 409 {error} in gh's own words,
+  // or "This repository is already on this machine." Loopback, same-origin, JSON, audited.
+  act.post("/v1/repos/add", async (c: Context) => {
+    const refuse = (status: 400 | 403 | 409 | 413, error: string, target?: string) => { audit(db, { kind: "repo.add", target, result: "refused", detail: error }); return c.json({ error }, status); };
+    if (!local(c)) return refuse(403, "loopback JSON requests only");
+    if (!originOk(c.req.header("origin"))) return refuse(403, "origin not allowed");
+    const text = await c.req.text();
+    if (text.length > START_BODY_MAX) return refuse(413, "body too large");
+    let body: unknown;
+    try { body = JSON.parse(text); } catch { return refuse(400, "invalid JSON"); }
+    const repo = (body as { repo?: unknown } | null)?.repo;
+    if (typeof repo !== "string") return refuse(400, "Name the repository as owner/name, then press Add again.");
+    const r = await addRepo(db, ctx.ghImpl ?? cloneGh, repo);
+    audit(db, { kind: "repo.add", target: repo.slice(0, 200), result: r.ok ? "added" : "refused", detail: r.ok ? "cloned" : r.error });
+    return r.ok ? c.json({ repo: r.repo, folder: r.folder }) : c.json({ error: r.error }, r.status);
+  });
 
   // POST /v1/repos/start-issues {repo, numbers[], where: "managed"|"checkout", checkout?, per_run_usd? (absent, null or empty: no cost cap), parallel?}
   //   -> 200 {ok: true, pid, command, batch, issues: IssueAnswer[]} when at least one issue started (one detached loki start for all of them),

@@ -8,11 +8,10 @@ Modules:
     registry: the ~/.loki/dashboard/projects.json project registry
     api_releases: release reader (loki proof releases)
     migration_engine: loki migrate
-    prompt_optimizer, failure_extractor: the bash cmd_optimize (bin/loki refuses `loki optimize` since 11.130.0)
     rigour_integration: loki audit scan
     audit: verify_log_integrity for audit logs written by older installs
 """
 
-__version__ = "13.4.0"
+__version__ = "13.12.1"
 
 __all__ = ["__version__"]

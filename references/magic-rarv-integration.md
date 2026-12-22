@@ -2,7 +2,7 @@
 
 Magic Modules is embedded in the autonomous orchestrator. Users do not
 run `loki magic` commands directly unless they want manual override.
-Agents invoke component generation, debate, and memory capture as part of
+Agents invoke component generation and debate as part of
 normal RARV-C phase execution.
 
 This reference describes which phase does what.
@@ -22,9 +22,6 @@ This reference describes which phase does what.
 ## REASON (start of each iteration)
 - Agents read existing specs from `.loki/magic/specs/` as part of the
   context injected by `build_prompt()`.
-- `magic.core.memory_bridge.recall_similar_components()` surfaces prior
-  successful patterns for components with matching tags. Agents reuse these
-  patterns rather than designing from scratch.
 
 ## ACT (the agent does work)
 - Agents do NOT need to invoke `loki magic generate` manually. The build
@@ -44,16 +41,6 @@ This reference describes which phase does what.
   3. If any persona returns `severity: block`, Gate 12 fails and the
      iteration does not close. Agent receives the block reasons in the
      next REASON phase and refines the spec.
-
-## COMPOUND (after iteration or run completes)
-- `_magic_compound_capture()` calls
-  `magic.core.memory_bridge.capture_iteration_compound()`.
-- Memory writes:
-  - Episodic: each generated component with its debate result and timing
-  - Semantic: tag clusters that consistently pass debate (3+ components,
-    >=80% pass rate) become "stable patterns" future iterations reuse
-  - Procedural: refinements to design tokens that survived multiple
-    iterations become promoted defaults
 
 ## Human in the loop escalation
 Only one path requires human attention: when Gate 12 returns a block and
@@ -75,11 +62,8 @@ PRD says: "Add a login form with email, password, and submit button."
 5. Iteration 2 REASON: agent reads block reason from `.loki/signals/` and
    updates the spec's Accessibility section.
 6. Iteration 2 VERIFY: debate passes. Gate 12 passes. Iteration closes.
-7. COMPOUND: episode stored ("LoginForm generated, debate passed rounds=2,
-   12.4s"). Tag cluster `[form, auth]` now tracked with 2/2 pass rate.
 
 ## Related
 - `skills/magic-modules.md` -- skill module for agents
 - `references/magic-modules-patterns.md` -- full API and pattern reference
-- `references/memory-system.md` -- memory engine details
 - `skills/quality-gates.md` -- the numbered quality gates

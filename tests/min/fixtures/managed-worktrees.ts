@@ -164,6 +164,10 @@ if (SET === "cleanup") {
   const vr = made(base, sha, true); startLine(vr, 51); events(vr, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "VERIFIED" } }]);
   const vrr = ir.finishManaged(base, vr.wt, vr.id, { deepPids: () => [process.pid], spawn: () => null });
   check(vrr.worktree === "kept" && vrr.reason === "verify_running" && existsSync(vr.wt) && endOf(vr.id)?.kept_reason === "verify_running", "MW reaper: a deep verify still running whose reaper cannot be started keeps the worktree (verify_running)", `${vrr.line}`);
+  // a run that is BLOCKED on a question goes on in its own worktree when it is answered: kept (waits_for_answer) though its draft is pushed, and it says how to answer
+  const qa = made(base, sha, true); startLine(qa, 52); events(qa, [{ type: "pr.opened", data: { url: PR } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT" } }]);
+  const qar = ir.finishManaged(base, qa.wt, qa.id, { deepPids: () => [] });
+  check(qar.worktree === "kept" && qar.reason === "waits_for_answer" && existsSync(join(qa.wt, ".loki", "runs", qa.id, "events.jsonl")) && endOf(qa.id)?.kept_reason === "waits_for_answer" && qar.line.includes(`loki answer ${qa.id} `), "MW answer: a run that waits for an answer keeps its worktree although its draft is on origin (waits_for_answer), and the line says how to answer", `${qar.line} ${JSON.stringify(endOf(qa.id))}`);
   // never --force, never rm, never branch -D on a managed path
   const removes = gl().filter((l) => / worktree remove /.test(` ${l} `));
   check(removes.length >= 3 && removes.every((l) => !/(^| )(--force|-f)( |$)/.test(l)) && !gl().some((l) => / branch -D /.test(` ${l} `)), "MW cleanup: every git worktree remove ran without --force, and no branch was deleted", removes.join(" | "));

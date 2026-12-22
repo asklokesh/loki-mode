@@ -125,6 +125,9 @@ async function serveMcp(env: NodeJS.ProcessEnv, runAs: string | undefined): Prom
   return 0;
 }
 
+/** What a source lacks, in one line. Text search is built in: a source read by an older Loki has none until its first question or its next sync. */
+export const partLine = (e: { part: string; state: string; note: string }, source: string): string =>
+  `${e.part}: ${e.state !== "missing" ? `failed (${plain(e.note, 200)})` : e.part === "Text search" ? `built in now; the first text search reads this repository, or run loki knowledge sync ${source}` : `not installed; to add it: ${e.note}`}`;
 export async function runLayer(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const sub = argv[0] as (typeof LAYER_COMMANDS)[number];
   const p = parse(argv.slice(1));
@@ -278,9 +281,10 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const items = `${s.items.current} current${s.items.stale ? `, ${s.items.stale} stale` : ""}${s.items.retired ? `, ${s.items.retired} retired` : ""}`;
     out(`${s.name} (${s.kind.replace("_", " ")}): ${items}; ${s.synced_at ? `read ${s.synced_at.slice(0, 16)}` : "never read"}${s.commit ? ` at ${s.commit.slice(0, 12)}` : ""}${s.waiting_for ? `; pushed to ${s.waiting_for.slice(0, 12)} and not read since` : s.behind ? "; the checkout has moved since: the Hub reads it again once its edits are committed, or run loki knowledge sync" : ""}`);
     if (s.owners.length > 0) out(`  owned by ${s.owners.map((o) => o.owner).join(", ")} [${s.owners[0]!.source}]`);
-    for (const e of s.engine.filter((x) => x.state !== "indexed")) out(`  ${e.part}: ${e.state === "missing" ? `not installed; to add it: ${e.note}` : `failed (${plain(e.note, 200)})`}`);
+    for (const e of s.engine.filter((x) => x.state !== "indexed")) out(`  ${partLine(e, s.name)}`);
     if (s.note) out(`  ${plain(s.note, 300)}`);
   }
+  out(m.query_time ? `query time, last day: ${m.query_time.n} reads, median ${m.query_time.p50_ms} ms, 95th percentile ${m.query_time.p95_ms} ms` : "query time: not measured");
   for (const e of m.edges) out(`${e.from} uses ${e.name} of ${e.to} [${e.path}:${e.line}, ${e.kind}]`);
   return 0;
 }

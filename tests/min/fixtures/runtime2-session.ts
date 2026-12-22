@@ -1,0 +1,242 @@
+// Checks of a session that runs in a box through the box driver (loki-ts/src/runner/box/session_box.ts, engine10/session.ts sessionExecutor) over a
+// stand-in BoxDriver: a box is a temp folder, a job is the real sh command run in it, and git is the real git on a temp repository.
+// Usage: bun runtime2-session.ts <repo root>. Prints "ok <name>" / "bad <name>" lines and exits 1 on any bad.
+// New file: the session lane's own fixture; no existing fixture owns the box session. Every pass here is a stand-in pass: no Docker daemon, no cluster, no model.
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const root = resolve(process.argv[2] ?? ".");
+const work = mkdtempSync(join(tmpdir(), "loki-runtime2-session-"));
+const home = join(work, "home");
+mkdirSync(home);
+process.env["HOME"] = home;
+process.env["LOKI_INSTALL_ID"] = "bbbbbbbbbbbb";
+process.env["GIT_CONFIG_GLOBAL"] = "/dev/null";
+process.env["GIT_CONFIG_SYSTEM"] = "/dev/null";
+delete process.env["LOKI_E10_RUN_ID"];
+delete process.env["LOKI_BOX_REQUIRE_ISOLATION"];
+
+const src = (p: string): string => join(root, "loki-ts", "src", p);
+const { runInBox, boxKey, boxRowsFile } = await import(src("runner/box/session_box.ts"));
+const { boxEndMinutes } = await import(src("runner/box/open.ts"));
+const { boxIdFor } = await import(src("runner/box/labels.ts"));
+const { sessionExecutor } = await import(src("engine10/session.ts"));
+const { REGISTRY } = await import(src("engine10/registry.ts"));
+const { TABLE } = await import(src("engine10/cli.ts"));
+
+type Box = { id: string; key: string | null; kind: "box" | "disk"; state: "starting" | "running" | "stopped" | "gone"; labels: Record<string, string>; end_time: string | null; isolation: "container" | null };
+interface JobRec { out: string; codeFile: string; proc: ChildProcess | null; lost: boolean }
+const dec = new TextDecoder();
+const git = (cwd: string, ...a: string[]): string => {
+  const r = spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const repo = (dir: string): string => {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  writeFileSync(join(dir, "tracked.txt"), "base\n");
+  writeFileSync(join(dir, ".gitignore"), ".loki/\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "base");
+  return dir;
+};
+
+/** A box driver whose box is a temp folder. Paths the box code names (/work, /tmp/loki-in, /tmp/loki-out) are moved under that folder. */
+function standIn(name: "container" | "kubernetes", log: string[], o: { chunk?: number } = {}): { d: any; calls: { create: any[]; renew: string[]; deleted: string[]; stopped: string[]; fetched: string[] }; lose(): void; onFetch: (fn: (path: string) => void) => void; procs: ChildProcess[] } {
+  const base = mkdtempSync(join(work, "box-"));
+  const jobs = new Map<string, JobRec>();
+  const calls = { create: [] as any[], renew: [] as string[], deleted: [] as string[], stopped: [] as string[], fetched: [] as string[] };
+  const procs: ChildProcess[] = [];
+  let spec: any = null, gone = false, fetchHook: (p: string) => void = () => undefined, seq = 0;
+  const map = (s: string): string => s.replace(/\/(work|tmp\/loki-in|tmp\/loki-out|tmp\/loki-scratch)(?![\w.-])/g, (_m, g: string) => `${base}/${g === "work" ? "work" : g.slice("tmp/loki-".length)}`);
+  const real = (p: string): string => map(p);
+  const ours = (c: string[]): boolean => c[0] === "sh" && c[1] === "-c" && /^(export GIT_CONFIG|cd \/work)/.test(c[2] ?? "");
+  const tar = (args: string[], input?: Uint8Array): { code: number | null; out: Buffer } => { const r = spawnSync("tar", args, { input: input ? Buffer.from(input) : undefined, maxBuffer: 1 << 28, env: { ...process.env, COPYFILE_DISABLE: "1" } }); return { code: r.status, out: r.stdout }; };
+  const d = {
+    name,
+    async capabilities() { return { isolation: "container", max_life_seconds: null, end_notice_seconds: 10, cpu_kinds: ["x86_64"], docker_inside: false, egress_pin: true, can_list: "this-machine", ambient_identity: null, box_can_change_its_network: false }; },
+    async create(s: any): Promise<Box> {
+      log.push("create");
+      calls.create.push(s);
+      spec = s;
+      for (const dir of ["work", "in", "out"]) mkdirSync(join(base, dir), { recursive: true });
+      return { id: boxIdFor(s.key), key: null, kind: "box", state: "running", labels: s.labels, end_time: s.end_time, isolation: "container" };
+    },
+    async get(_id: string): Promise<Box | null> { return gone || !spec ? null : { id: boxIdFor(spec.key), key: null, kind: "box", state: "running", labels: spec.labels, end_time: spec.end_time, isolation: "container" }; },
+    async list() { return []; },
+    async run(_id: string, command: string[]) {
+      if (gone) throw Object.assign(new Error("no such box"), { code: "not_found" });
+      const id = (++seq).toString(16).padStart(16, "0"), out = join(base, `job-${id}.out`), codeFile = join(base, `job-${id}.code`);
+      writeFileSync(out, "");
+      const rec: JobRec = { out, codeFile, proc: null, lost: !ours(command) }; // anything that is not the session's own steps (a wall probe) is never run: no network
+      jobs.set(id, rec);
+      if (!rec.lost) {
+        const env: Record<string, string> = { PATH: process.env["PATH"] ?? "", HOME: join(base, "work"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
+        for (const [k, v] of Object.entries(spec?.env ?? {})) env[k] = map(String(v));
+        const proc = spawn(command[0]!, command.slice(1).map(map), { cwd: base, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+        procs.push(proc);
+        rec.proc = proc;
+        const w = (b: Buffer): void => { writeFileSync(out, b, { flag: "a" }); };
+        proc.stdout!.on("data", w);
+        proc.stderr!.on("data", w);
+        proc.on("close", (c) => writeFileSync(codeFile, `${c ?? 143}\n`));
+      }
+      return { id, box: _id };
+    },
+    async status(job: { id: string }) {
+      const r = jobs.get(job.id);
+      if (!r || r.lost || gone) return { state: "lost", exit_code: null };
+      return existsSync(r.codeFile) ? { state: "exited", exit_code: Number(readFileSync(r.codeFile, "utf8").trim()) } : { state: "running", exit_code: null };
+    },
+    async logs(job: { id: string }, offset: number) {
+      const r = jobs.get(job.id);
+      const all = r ? readFileSync(r.out) : Buffer.alloc(0);
+      const end = o.chunk ? Math.min(all.length, offset + o.chunk) : all.length;
+      return { text: all.subarray(offset, end).toString("utf8"), next: end };
+    },
+    async put(_id: string, t: Uint8Array, dir: string) { mkdirSync(real(dir), { recursive: true }); tar(["-x", "-C", real(dir), "-f", "-"], t); },
+    async fetch(_id: string, path: string) {
+      if (gone) throw new Error("no such box");
+      calls.fetched.push(path);
+      fetchHook(path);
+      const p = real(path), r = tar(["-c", "-C", join(p, ".."), "-f", "-", p.split("/").pop()!]);
+      if (r.code !== 0) throw new Error("fetch failed");
+      return new Uint8Array(r.out);
+    },
+    async renew(_id: string, end: string) { log.push("renew"); calls.renew.push(end); },
+    async stop(id: string) { calls.stopped.push(id); },
+    async delete(id: string) { log.push("delete"); calls.deleted.push(id); },
+  };
+  return { d, calls, lose: () => { gone = true; }, onFetch: (fn) => { fetchHook = fn; }, procs };
+}
+
+let failures = 0;
+const check = (name: string, pass: boolean, why = ""): void => {
+  if (!pass) failures++;
+  console.log(`${pass ? "ok" : "bad"} ${name}${pass ? "" : ` (${why})`}`);
+};
+const plan = (dir: string, over: Record<string, unknown> = {}): any => ({
+  run: "e10-test", attempt: "0", org: "local", sessionId: "s1", image: "stand-in", workDir: dir, runDir: join(dir, ".loki", "runs", "e10-test"), command: ["sh", "-c", "true"],
+  env: {}, network: "none", endMinutes: 3, checkpointEveryMs: 0, ...over,
+});
+const clockFor = (): { now: () => number; sleep: (ms: number) => Promise<void>; at: () => number } => {
+  let t = Date.parse("2030-01-01T00:00:00Z");
+  return { now: () => t, at: () => t, sleep: async () => { t += 30_000; await new Promise((r) => setTimeout(r, 40)); } };
+};
+const SESSION = `printf 'line one\\n'; sleep 0.6; echo changed > tracked.txt; echo made > newfile.txt; mkdir -p .loki; echo log > .loki/iteration-s1.log; echo stray > .loki/other.txt; printf 'line two\\nline three\\n'`;
+
+try {
+  // (a), (b), (c), (f): one full session
+  {
+    const dir = repo(join(work, "repo-a")), headBefore = git(dir, "rev-parse", "HEAD"), log: string[] = [], rows: any[] = [];
+    const s = standIn("container", log, { chunk: 12 }), clk = clockFor();
+    let out = "";
+    const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", SESSION] }), {
+      out: (c: string) => { out += c; }, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep,
+      note: (row: any) => { rows.push(row); log.push(`note:${row.type}`); },
+    });
+    check("session: exits with the job's code in state exited", r.state === "exited" && r.exit === 0, JSON.stringify(r));
+    check("session: the edit and a new file come back into the work folder", readFileSync(join(dir, "tracked.txt"), "utf8") === "changed\n" && readFileSync(join(dir, "newfile.txt"), "utf8") === "made\n");
+    check("session: HEAD did not move", git(dir, "rev-parse", "HEAD") === headBefore && git(dir, "rev-parse", "--abbrev-ref", "HEAD") === "main");
+    check("session: only the session's own files come back from .loki", existsSync(join(dir, ".loki", "iteration-s1.log")) && !existsSync(join(dir, ".loki", "other.txt")));
+    check("box: create was called once with the labels and an end time endMinutes ahead", s.calls.create.length === 1 && JSON.stringify(s.calls.create[0].labels) === JSON.stringify({ install: "bbbbbbbbbbbb", org: "local", run: "e10-test", attempt: "0", role: "box" }) && s.calls.create[0].end_time === "2030-01-01T00:03:00.000Z" && s.calls.create[0].key === boxKey({ run: "e10-test", attempt: "0", sessionId: "s1" }), JSON.stringify(s.calls.create[0]));
+    check("box: renew was called when the clock passed a third of the end time", s.calls.renew.length >= 1 && Date.parse(s.calls.renew[0]!) > Date.parse("2030-01-01T00:03:00Z"), String(s.calls.renew.length));
+    check("logs: three or more slices reach out with no gap and no repeat", out === "line one\nline two\nline three\n", JSON.stringify(out));
+    check("note: box.created is noted before create is called", log.indexOf("note:box.created") >= 0 && log.indexOf("note:box.created") < log.indexOf("create"), log.join(","));
+    check("note: the rows are created, probed, renewed, ended", ["box.created", "box.probed", "box.renewed", "box.ended"].every((t) => rows.some((x) => x.type === t)), rows.map((x) => x.type).join(","));
+    check("box: stopped and deleted at the end", log.includes("delete") && s.calls.deleted.length === 1);
+    check("plan: boxRowsFile names box.jsonl in the run folder", boxRowsFile("/x/run") === "/x/run/box.jsonl");
+  }
+  // (i) what the box is not shown, what it hands back, and work done here in the meantime
+  {
+    const dir = repo(join(work, "repo-i")), scratch = join(work, "scratch-i"), runDir = join(dir, ".loki", "runs", "e10-test"), asked = join(runDir, "plan-output.txt"), denied = join(work, "denied-i.jsonl"), log: string[] = [], s = standIn("container", log), clk = clockFor();
+    mkdirSync(scratch); mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(scratch, "acceptance.txt"), "one\n");
+    writeFileSync(join(dir, ".env"), "KEY=mine\n");
+    writeFileSync(denied, "");
+    const script = `[ -e .env ] && echo seen > leaked.txt; cat "$LOKI_SCRATCH/acceptance.txt" > got.txt; printf 'cd %s\\n' "$PWD" > "$LOKI_SCRATCH/loki-proof.sh"; chmod 700 "$LOKI_SCRATCH/loki-proof.sh"; echo box > .env; echo plan > .loki/runs/e10-test/plan-output.txt; echo no > .loki/runs/e10-test/receipt.json; echo '{"path":"x"}' > "$LOKI_E10_FENCE_DENYLOG"; echo done > after.txt; sleep 0.6`;
+    const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", script], hide: [join(dir, ".env")], env: { LOKI_SCRATCH: scratch, LOKI_E10_FENCE_DENYLOG: denied, LOKI_E10_WRITE_OUTPUTS: JSON.stringify([asked]), NOTE: `work in ${dir}, not ${dir}-2`, LOKI_ELSEWHERE: "/somewhere/else" } }), {
+      out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: async (ms: number) => { writeFileSync(join(dir, "tracked.txt"), "changed here\n"); await clk.sleep(ms); },
+    });
+    const env = (s.calls.create[0]?.env ?? {}) as Record<string, string>;
+    check("hidden: a secret file is not in the box and the one here is not written over", r.state === "exited" && existsSync(join(dir, "after.txt")) && !existsSync(join(dir, "leaked.txt")) && readFileSync(join(dir, ".env"), "utf8") === "KEY=mine\n", JSON.stringify(r));
+    check("apply: a change made here while the box worked stays", readFileSync(join(dir, "tracked.txt"), "utf8") === "changed here\n");
+    check("scratch: goes in, comes back with its mode", readFileSync(join(dir, "got.txt"), "utf8") === "one\n" && (statSync(join(scratch, "loki-proof.sh")).mode & 0o100) !== 0);
+    check("outputs: the file the stage asked for and the refused writes come back, a run record does not", readFileSync(asked, "utf8") === "plan\n" && readFileSync(denied, "utf8").includes("path") && !existsSync(join(runDir, "receipt.json")));
+    check("env: paths inside a value become the box's own, a sibling's does not, an outside one is dropped", env["NOTE"] === `work in /work/checkout, not ${dir}-2` && !("LOKI_ELSEWHERE" in env), JSON.stringify(env));
+    check("pulse: the engine can see the checkout move", existsSync(join(runDir, "box", "pulse-s1")));
+  }
+  {
+    const dir = repo(join(work, "repo-j")), log: string[] = [], s = standIn("container", log), clk = clockFor();
+    const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", "echo late > late.txt"] }), { out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep, mayApply: () => false });
+    check("orphan: work of a session nobody waits for is kept, not written", !existsSync(join(dir, "late.txt")) && r.exit === 1 && /kept as a checkpoint/.test(r.why ?? ""), JSON.stringify(r));
+  }
+  // (d) abort
+  {
+    const dir = repo(join(work, "repo-d")), log: string[] = [], ac = new AbortController(), s = standIn("container", log), clk = clockFor();
+    let n = 0;
+    const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", "echo partial > partial.txt; sleep 30"] }), {
+      out: () => undefined, err: () => undefined, signal: ac.signal, store: null, now: clk.now,
+      sleep: async (ms: number) => { await clk.sleep(ms); if (++n === 6) ac.abort(); },
+    });
+    check("abort: the result is stopped", r.state === "stopped", JSON.stringify(r));
+    check("abort: the job was stopped", s.procs.every((p) => p.exitCode !== null || p.signalCode !== null));
+    check("abort: a last bundle was fetched and its work is in the folder", s.calls.fetched.some((p) => p.endsWith("/last")) && existsSync(join(dir, "partial.txt")), s.calls.fetched.join(","));
+    check("abort: the box is deleted", s.calls.deleted.length === 1);
+  }
+  // (e) lost job
+  {
+    const dir = repo(join(work, "repo-e")), log: string[] = [], s = standIn("container", log), clk = clockFor(), errs: string[] = [];
+    s.onFetch((p) => { if (p.endsWith("/c1")) setTimeout(() => s.lose(), 0); });
+    const r = await runInBox(s.d, plan(dir, { checkpointEveryMs: 60_000, command: ["sh", "-c", "echo saved > kept.txt; sleep 30"] }), {
+      out: () => undefined, err: (l: string) => errs.push(l), signal: new AbortController().signal, store: null, now: clk.now, sleep: async (ms: number) => { await clk.sleep(ms); await new Promise((x) => setTimeout(x, 150)); },
+    });
+    check("lost: the state is lost with no exit code", r.state === "lost" && r.exit === null, JSON.stringify(r));
+    check("lost: the last checkpoint's work is in the folder", existsSync(join(dir, "kept.txt")) && r.head !== null, JSON.stringify(r) + errs.join("|"));
+    check("lost: the last bundle's failure is said", errs.some((l) => /last checkpoint is used/.test(l)), errs.join("|"));
+  }
+  // (g) the same code with a second stand-in named kubernetes
+  {
+    const dir = repo(join(work, "repo-g")), log: string[] = [], s = standIn("kubernetes", log), clk = clockFor(), rows: any[] = [];
+    const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", SESSION] }), { out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep, note: (x: any) => rows.push(x) });
+    check("kubernetes stand-in: the same runInBox passes", r.state === "exited" && readFileSync(join(dir, "tracked.txt"), "utf8") === "changed\n" && rows.find((x) => x.type === "box.created")?.data.driver === "kubernetes", JSON.stringify(r));
+  }
+  // refused
+  {
+    const dir = repo(join(work, "repo-r")), log: string[] = [], s = standIn("container", log), clk = clockFor();
+    s.d.create = async () => { throw new Error("docker run failed: no space left"); };
+    const r = await runInBox(s.d, plan(dir), { out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep });
+    check("refused: a create the driver refuses gives state refused with one plain line", r.state === "refused" && (r.why ?? "").includes("no space left") && !(r.why ?? "").includes("\n"), JSON.stringify(r));
+  }
+  // (h) the executor, and the small settings
+  {
+    const was = process.stderr.write.bind(process.stderr);
+    const said: string[] = [];
+    (process.stderr as any).write = (c: string | Uint8Array): boolean => { said.push(String(c)); return true; };
+    let none: string, cont: string, hostIso: string, kube1: string, kube2: string, box: string, badIso: string;
+    try {
+      none = sessionExecutor({}, "claude");
+      cont = sessionExecutor({ LOKI_ISOLATION: "container" }, "claude");
+      hostIso = sessionExecutor({ LOKI_BOX_DRIVER: "container", LOKI_ISOLATION: "worktree,host" }, "claude");
+      kube1 = sessionExecutor({ LOKI_BOX_DRIVER: "kubernetes" }, "claude");
+      kube2 = sessionExecutor({ LOKI_BOX_DRIVER: "kubernetes" }, "claude");
+      box = sessionExecutor({ LOKI_BOX_DRIVER: "container" }, "claude");
+      badIso = sessionExecutor({ LOKI_BOX_DRIVER: "container", LOKI_ISOLATION: "nonsense" }, "claude");
+    } finally {
+      (process.stderr as any).write = was;
+    }
+    check("executor: LOKI_BOX_DRIVER unset decides as in 13.4.0", none === "process" && cont === "container", `${none} ${cont}`);
+    check("executor: naming host in LOKI_ISOLATION wins over the container driver", hostIso === "process", hostIso);
+    check("executor: the container driver gives box", box === "box", box);
+    check("executor: an unreadable LOKI_ISOLATION never gives box", badIso !== "box", badIso);
+    check("executor: kubernetes keeps today's value and says so once", kube1 === "process" && kube2 === "process" && said.filter((l) => l.includes("sessions stay in this process")).length === 1, said.join("|"));
+    check("end minutes: 1 to 1440, else 15", boxEndMinutes({ LOKI_BOX_END_MINUTES: "7" }) === 7 && boxEndMinutes({ LOKI_BOX_END_MINUTES: "0" }) === 15 && boxEndMinutes({ LOKI_BOX_END_MINUTES: "1441" }) === 15 && boxEndMinutes({ LOKI_BOX_END_MINUTES: "x" }) === 15 && boxEndMinutes({}) === 15);
+    check("route: box-session is in the router table and the registry", TABLE["box-session"]?.fn === "boxSessionMain" && typeof REGISTRY["./../runner/box/session_box.ts"] === "function");
+  }
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}
+process.exit(failures > 0 ? 1 : 0);

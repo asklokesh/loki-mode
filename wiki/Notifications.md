@@ -84,6 +84,8 @@ loki notify test
 
 Each request carries `X-Loki-Signature: sha256=<hex>`, the HMAC-SHA256 of the raw request body keyed with `LOKI_WEBHOOK_SECRET`. A receiver recomputes it over the raw bytes and compares in constant time before trusting the body. With a URL but no secret, nothing is sent.
 
+`X-Loki-Signature` does not cover the time, so an old request sent again still checks. Each request also carries `webhook-id`, `webhook-timestamp` and `webhook-signature: v1,<base64>` in the Standard Webhooks form: the HMAC-SHA256 of `id.timestamp.body`. A receiver that checks this one and refuses an old timestamp or an id it has seen is safe from a repeat. A secret that starts with `whsec_` is read for this header as that form says: the base64 after the prefix.
+
 ---
 
 ## CLI Commands

@@ -205,6 +205,8 @@ export interface DisplayFacts {
   rerunHelps?: boolean;
   /** What was found after the receipt was sealed and holds the label whatever the receipt says: the pull request step's own scan, and the last check (lastCheckItems). */
   late?: readonly DisplayItem[];
+  /** The change touches no code file (receipt text_only, or the receipt.sealed event for a reader with no receipt): three kinds of hold read as one item. */
+  textOnly?: boolean;
 }
 /** The next step when Loki only read that the work is there: no test of it ran, so a person looks before they rely on it. */
 export const THERE_LOOK = "Look at the code it named; if it does not do what you asked, start over";
@@ -394,7 +396,7 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   const reviewerNotes = rest.filter((l) => REVIEWER_NOTE.test(l)).length, disclosures = rest.length - reviewerNotes;
   if (f.preflightStop?.shown === false && base === "NOT_PROVEN") { const what = String(f.preflightStop.reason ?? "Loki read this as already in the code; no test shows it"); return { label: "NOT_PROVEN", reason: null, items: [{ kind: "already there, not shown", class: "decision", what, file: null, todo: THERE_LOOK, raw: what, cause: "person" }], reviewerNotes, disclosures, rest, next: THERE_LOOK }; } // nothing was built: the one open thing is whether that reading is right
   if (f.preflightStop && f.preflightStop.shown !== false && typeof f.preflightStop === "object" && (base === "NOT_PROVEN" || base === "ALREADY_SATISFIED")) { const t = preflightStopText(f.preflightStop); return { label: "ALREADY_SATISFIED", reason: t.reason, items: [], reviewerNotes, disclosures, rest, next: t.next }; } // no change was made, so nothing is work and nothing failed
-  const ended = (dl: DisplayLabel): DisplayLabel => applyAdvice(f.rerunHelps === false ? withoutRerun(dl) : dl, f.advice);
+  const ended = (dl0: DisplayLabel): DisplayLabel => { const dl = f.textOnly === true ? { ...dl0, items: textOnlyItems(dl0.items) } : dl0; return applyAdvice(f.rerunHelps === false ? withoutRerun(dl) : dl, f.advice); };
   if (base !== "NOT_PROVEN") return ended({ label: base, reason: null, items, reviewerNotes, disclosures, rest });
   const acc = f.acceptance ?? [], met = acc.filter((a) => a?.status === "met").length, failing = f.failingChecks ?? [];
   const work = items.filter((i) => i.class === "work").length;
@@ -411,8 +413,24 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
     : null;
   return ended(why ? { label: "NOT_PROVEN", reason: why, items, reviewerNotes, disclosures, rest } : { label: DISPLAY_READY, reason: `${items.length} item${items.length === 1 ? "" : "s"} to check`, items, reviewerNotes, disclosures, rest }); // JUDGE: advice changes todo text only, after the label is decided
 }
+/** A change that touches no code file has no test to run for it. The three kinds that say so are shown as one item; the label, held_by, verdict and exit code are not changed. */
+export const TEXT_ONLY_WHAT = "This change is text only, so there is no test to run for it.";
+export const TEXT_ONLY_TODO = "Read the changed text before you merge.";
+const TEXT_ONLY_KINDS: readonly string[] = ["no tests executed", "no agent-independent proof", "only agent-authored tests", "no fail-then-pass test"]; // the three kinds; the second is also filed under its row's first name
+/** Display only, after the label is decided: the items of the three kinds become one. Pure. */
+export function textOnlyItems(items: readonly DisplayItem[]): DisplayItem[] {
+  const first = items.find((i) => TEXT_ONLY_KINDS.includes(i.kind));
+  if (!first) return [...items];
+  const one: DisplayItem = { kind: "text only", class: first.class, what: TEXT_ONLY_WHAT, file: null, todo: TEXT_ONLY_TODO, raw: first.raw };
+  return [...items.filter((i) => !TEXT_ONLY_KINDS.includes(i.kind)), one];
+}
+/** The same sentence for a reader that shows the receipt's lines one by one (the Hub's run page). The first such line gets it, the others keep their own words. Only that sentence changes: every line stays with its kind, its raw text and whether it holds the label, so a person still decides each. */
+export function textOnlyPlain(lines: readonly PlainHold[]): PlainHold[] {
+  const first = lines.findIndex((p) => p.holds === "yes" && TEXT_ONLY_KINDS.includes(p.kind));
+  return lines.map((p, i) => (i === first ? { ...p, plain: TEXT_ONLY_WHAT } : p));
+}
 /** One line per holding item: "<what>: <file>. <todo>" (or "<what>. <todo>" when it names no file). */
-const lineOf = (i: DisplayItem): string => `${i.what}${i.file ? `: ${i.file}` : ""}. ${i.todo}`;
+const lineOf = (i: DisplayItem): string => `${i.what.replace(/\.$/, "")}${i.file ? `: ${i.file}` : ""}. ${i.todo.replace(/\.$/, "")}`;
 /** Lane F1's fact: does the run's branch merge cleanly into its target. null (unknown) until F1 records it; unknown never demotes a label. */
 /** Lane F1's fact branch_merges = { state: true | false | "unknown", target, target_sha, conflicts, behind }. Read order: the run directory file
  *  merge-state.json (latest; written at start, at seal and before the pull request is opened or updated), else the receipt at pr_base.branch_merges,
@@ -453,6 +471,7 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     acceptance: acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null, proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, conflicts: bm.conflicts, target: typeof target === "string" ? target : null,
     prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events), rerunHelps: !workRanOut(events),
+    ...((receipt?.["text_only"] ?? sealed?.["text_only"]) === true ? { textOnly: true } : {}),
     preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
   };
 }
@@ -564,7 +583,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.unopened?.kind === "secret") return you(`Take the secret out of the change on ${o.unopened.branch} before you push it; nothing has left this machine`);
   if (o.unopened) return o.unopened.publish ? you(`The work is safe on ${o.unopened.branch}; open its pull request`, o.unopened.publish) : you(`The work is safe on ${o.unopened.branch}; put it together with what is on the pull request now`, o.prBranch ? `git fetch origin ${o.prBranch} && git checkout ${o.unopened.branch} && git merge FETCH_HEAD && ${pushByHand(o.unopened.branch, o.prBranch)}` : pushByHand(o.unopened.branch, null));
   if (o.signIn && !o.pr && o.branch && (o.label === "VERIFIED" || o.label === DISPLAY_READY)) return you("Sign in to GitHub, push the work and open its pull request", `gh auth login && git push -u origin ${o.branch} && gh pr create --fill`);
-  if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you(`Look at the change on ${o.branch}, then merge it`, `git merge ${o.branch}`);
+  if (o.label === "VERIFIED") return o.pr || !o.branch ? you(o.pr ? (o.draft ? "Review the pull request, mark it ready and merge it: it is a draft" : "Review and merge the pull request") : "Review the change") : you("Look at the change, then merge it", `git merge ${o.branch}`);
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
   // TESTED is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
   if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) {

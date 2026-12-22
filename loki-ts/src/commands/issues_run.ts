@@ -10,6 +10,7 @@
 // MANY: `loki start owner/repo#12 owner/repo#15` and `loki start owner/repo --label L` (startMany) run several whole issues at once through steps 4 and 5.
 // Every external effect (gh, triage, runner, worktrees, prompt) is injectable so tests never call a provider.
 import { groupEnv, parseCapUsd } from "../e10ext/budget_cap.ts";
+import { actCtxOf, commentAct } from "../engine10/acts.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
@@ -54,6 +55,16 @@ export interface GhResult {
   rc: number;
   stdout: string;
   stderr: string;
+}
+
+/** An issue comment: through the action ledger when a run is named (LOKI_E10_RUN_ID), else straight through gh as before. The rc is gh's, or 1 when the ledger did not hold it as sent. */
+async function issueComment(d: IssuesRunDeps, slug: string, n: number, step: string, body: string): Promise<number> {
+  const ctx = actCtxOf(d.repoDir);
+  if (!ctx) return d.gh(["issue", "comment", String(n), "--repo", slug, "--body", body]).rc;
+  const r = await commentAct(ctx, { act: "issue.comment", step, target: `${slug}#${n}`, body,
+    send: (b) => { const c = d.gh(["issue", "comment", String(n), "--repo", slug, "--body", b]); if (c.rc !== 0) throw new Error(`gh exit ${c.rc}`); },
+    bodies: () => { const v = d.gh(["issue", "view", String(n), "--repo", slug, "--json", "comments"]); if (v.rc !== 0) throw new Error("gh could not read the comments"); return ((JSON.parse(v.stdout) as { comments?: { body?: string }[] }).comments ?? []).map((c) => String(c.body ?? "")); } });
+  return r.outcome === "done" ? 0 : 1;
 }
 
 export interface IssuesRunDeps {
@@ -905,8 +916,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     }
     rows.set(i.number, { issue: i.number, title: i.title, triage: t.decision, outcome: `skipped: ${clip(skipReason, 120)}`, pr: "none", cost: "-", time: "-" });
     if (a.comment && t.decision !== "unknown") {
-      const c = d.gh(["issue", "comment", String(i.number), "--repo", slug, "--body", `Loki triage: ${t.decision}. ${t.reason}`]);
-      if (c.rc !== 0) d.err(`#${i.number}: triage comment failed (rc ${c.rc})\n`);
+      const rc = await issueComment(d, slug, i.number, "issues-triage", `Loki triage: ${t.decision}. ${t.reason}`);
+      if (rc !== 0) d.err(`#${i.number}: triage comment failed (rc ${rc})\n`);
     }
   }
 
@@ -927,8 +938,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     }
     if (a.comment) {
       for (const e of epics) {
-        const c = d.gh(["issue", "comment", String(e.issue.number), "--repo", slug, "--body", planComment(e.reason, e.plan.slices)]);
-        if (c.rc !== 0) d.err(`#${e.issue.number}: plan comment failed (rc ${c.rc})\n`);
+        const rc = await issueComment(d, slug, e.issue.number, "issues-plan", planComment(e.reason, e.plan.slices));
+        if (rc !== 0) d.err(`#${e.issue.number}: plan comment failed (rc ${rc})\n`);
       }
     }
   }
@@ -1554,7 +1565,7 @@ export const RUN_ID_RE = /^e10-\d{8}T\d{6}Z-[0-9a-f]{4}$/;
 export const freshRunId = (now: Date = new Date()): string => `e10-${now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${Math.random().toString(16).slice(2, 6).padEnd(4, "0")}`;
 
 export interface ManagedBase { kind: "mirror" | "checkout"; git: string; record: string }
-export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed" | "branch_unknown" | "copy_failed" | "verify_running";
+export type KeptReason = "no_pr" | "not_pushed" | "push_differs" | "dirty" | "not_managed" | "fetch_failed" | "branch_unknown" | "copy_failed" | "verify_running" | "waits_for_answer";
 const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
 const run1 = (cwd: string, args: string[], timeout = 120_000): { code: number; out: string } =>
   answered(spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }));
@@ -1997,7 +2008,7 @@ function cleanRemove(o: { record: string; base: string; wt: string }, keep: (r: 
   });
 }
 
-const KEPT_WORDS: Record<KeptReason, string> = { no_pr: "no pull request was opened", not_pushed: "its branch is not on origin", push_differs: "origin's copy of its branch differs from the worktree", dirty: "it has uncommitted or untracked files", not_managed: "it is not a worktree Loki can remove", fetch_failed: "origin could not be reached to confirm the push", branch_unknown: "the branch it pushed cannot be read from its run directory", copy_failed: "its run directory could not be copied to the record, so the worktree still holds the only receipt and events", verify_running: "its background deep verify is still running there and the process that would remove it later could not be started" };
+const KEPT_WORDS: Record<KeptReason, string> = { waits_for_answer: "its run waits for your answer and goes on there", no_pr: "no pull request was opened", not_pushed: "its branch is not on origin", push_differs: "origin's copy of its branch differs from the worktree", dirty: "it has uncommitted or untracked files", not_managed: "it is not a worktree Loki can remove", fetch_failed: "origin could not be reached to confirm the push", branch_unknown: "the branch it pushed cannot be read from its run directory", copy_failed: "its run directory could not be copied to the record, so the worktree still holds the only receipt and events", verify_running: "its background deep verify is still running there and the process that would remove it later could not be started" };
 export type ManagedEnd = { worktree: "removed" | "kept" | "deferred" | "unused"; reason: KeptReason | null; detail: string; verdict: string | null; prUrl: string | null; copy: string | null; line: string };
 
 /** Run end for a managed worktree, by the parent that made it: copy the run directory to <record>/runs/<runId>, then the cleanup (or, while the run's
@@ -2020,6 +2031,10 @@ export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { sp
   const pushed = pushedBranchOf(runDir, runId); // CLAIM-FENCE: a held claim pushes loki/issue-<n>; a run from before the claim pushed its run branch
   const copy = copyRun(b.record, runDir, runId);
   const receipt = copy ? join(b.record, copy, "receipt.json") : join(runDir, "receipt.json");
+  if (verdict === "SPEC_CONFLICT" && !o.landed) { // BLOCKED on a question: `loki answer` goes on in this worktree, so it is never cleaned up while the question is open, also when its draft was pushed
+    recordEnd(b.record, runId, { verdict, pr_url: prUrl, pushed: null, worktree: "kept", kept_reason: "waits_for_answer", copy });
+    return { worktree: "kept", reason: "waits_for_answer", detail: "", verdict, prUrl, copy, line: `Worktree: kept at ${wt} (branch ${branch}): ${KEPT_WORDS.waits_for_answer} (waits_for_answer): loki answer ${runId} --text "<your answer>"` };
+  }
   const pids = (o.deepPids ?? deepPids)(wt);
   if (pids.length) {
     const argv = [process.execPath, ...SAFE_BUN_FLAGS, process.argv[1] ?? "", "issues", "reap-managed", b.record, b.git, wt, runId, ...pids.map(String)];

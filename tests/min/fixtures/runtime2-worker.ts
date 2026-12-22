@@ -1,0 +1,119 @@
+// Lane "worker": the queue worker sends its lease epoch, beats before any placing, and ends an item by rule.
+// Usage: bun tests/min/fixtures/runtime2-worker.ts <repo root>     Prints "ok <name>" or "bad <name>"; exits 1 on any bad.
+// A stub Hub (ControlInject fetch) answers the lease and records every call; a stub runner stands in for `loki start`. No network, no model.
+// The endings (endings.ts) are the endings lane's file: the legs that read an ending need it merged.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const ROOT = process.argv[2];
+if (!ROOT) { console.log("bad usage: bun runtime2-worker.ts <repo root>"); process.exit(1); }
+const TMP = mkdtempSync(join(tmpdir(), "runtime2-worker-"));
+process.env.HOME = join(TMP, "home");
+mkdirSync(process.env.HOME, { recursive: true });
+const queue = await import(join(ROOT, "loki-ts/src/commands/queue.ts"));
+
+let bad = 0;
+const say = (good: boolean, name: string, why = ""): void => { if (!good) bad++; console.log(`${good ? "ok" : "bad"} ${name}${good || !why ? "" : `: ${why}`}`); };
+
+type Call = { seq: number; path: string; body: Record<string, unknown> };
+function hub(epochs: number[]) {
+  const calls: Call[] = [];
+  let seq = 0, leases = 0;
+  const events: string[] = [];
+  const fetchImpl = (async (u: string, init?: RequestInit) => {
+    const path = new URL(u).pathname, method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+    const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+    if (method === "GET" && path === "/v1/queue/stats") return json(200, { states: { queued: 0, leased: 0, done: 0, failed: 0, cancelled: 0 } });
+    if (method === "GET") return json(200, { items: [{ id: "item-1", kind: "start", repo: "acme/api", ref: "acme/api#1", state: "queued", lease_expires_at: null }] }); // a worker asks what waits before it leases
+    calls.push({ seq: ++seq, path, body });
+    events.push(path);
+    if (path === "/v1/queue/lease") {
+      const epoch = epochs[Math.min(leases, epochs.length - 1)]!;
+      leases++;
+      return json(200, { item: { id: "item-1", kind: "start", repo: "acme/api", ref: "acme/api#1", change_id: null, state: "leased", created_at: new Date().toISOString(), lease_expires_at: null, request: null, attempts: 0 }, lease_token: "tok", lease_expires_at: new Date(Date.now() + 60_000).toISOString(), lease_epoch: epoch });
+    }
+    return json(200, { item: { id: "item-1", ref: "acme/api#1" } });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls, events };
+}
+
+async function once(h: ReturnType<typeof hub>, dir: string, runner: (ref: string) => Promise<{ rc: number; output: string; verdict?: string }>): Promise<number> {
+  mkdirSync(dir, { recursive: true });
+  Bun.spawnSync(["git", "init", "-q"], { cwd: dir });
+  Bun.spawnSync(["git", "remote", "add", "origin", "https://github.com/acme/api.git"], { cwd: dir });
+  return queue.runQueue(["work", "--once", "--no-pr"], {
+    lokiDir: join(dir, ".loki"), governor: async () => ({ ok: true, hold: false, reason: "ok" }), out: () => {}, err: () => {}, now: () => new Date(),
+    runner: runner as never,
+    control: { env: { PATH: process.env.PATH, HOME: process.env.HOME, LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "60" }, fetchImpl: h.fetchImpl, cwd: dir, owner: "w", sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 5))) },
+  });
+}
+const after = (h: ReturnType<typeof hub>, tail: string) => h.calls.filter((c) => c.path.endsWith(tail));
+
+try {
+  // 1 every call after the lease carries the epoch the lease gave
+  {
+    const h = hub([3]);
+    const rc = await once(h, join(TMP, "a"), async () => { await new Promise((r) => setTimeout(r, 40)); return { rc: 0, output: "" }; });
+    const later = h.calls.filter((c) => c.path.startsWith("/v1/queue/items/"));
+    say(rc === 0 && later.length >= 2 && later.every((c) => c.body.lease_epoch === 3 && c.body.lease_token === "tok"), "every call after the lease carries the epoch", JSON.stringify({ rc, later }));
+    say(after(h, "/complete").length === 1, "rc 0 completes", h.events.join(","));
+  }
+  // 2 a second lease with a higher epoch is used after a release
+  {
+    const h = hub([3, 4]);
+    const dir = join(TMP, "b");
+    const rc1 = await once(h, dir, async () => ({ rc: 1, output: "provider returned HTTP 503 service unavailable" }));
+    const rel = after(h, "/release")[0];
+    const rc2 = await once(h, dir, async () => ({ rc: 0, output: "" }));
+    const done = after(h, "/complete")[0];
+    say(rel?.body.lease_epoch === 3 && done?.body.lease_epoch === 4, "a second lease with a higher epoch is used after a release", JSON.stringify({ rc1, rc2, rel: rel?.body, done: done?.body }));
+  }
+  // 3 the first heartbeat is sent before the first step after the lease (the stand-in for the clone is the runner start)
+  {
+    const h = hub([1]);
+    let beatsBefore = -1;
+    await once(h, join(TMP, "c"), async () => { await new Promise((r) => setTimeout(r, 30)); beatsBefore = after(h, "/heartbeat").length; return { rc: 0, output: "" }; });
+    say(beatsBefore >= 1, "the first heartbeat is sent before the stand-in clone step is reached", `heartbeats before the step: ${beatsBefore}`);
+  }
+  // 4 a run that ends with a 503 in its tail is released as not now with a time ahead
+  {
+    const h = hub([1]);
+    const rc = await once(h, join(TMP, "d"), async () => ({ rc: 1, output: "request failed\nprovider returned HTTP 503 service unavailable" }));
+    const rel = after(h, "/release")[0];
+    const nb = typeof rel?.body.not_before === "string" ? Date.parse(rel.body.not_before) : NaN;
+    say(rc === 75 && rel?.body.ending === "not_now" && nb > Date.now() && typeof rel.body.reason === "string", "a 503 in the tail is released with ending not_now and a not_before ahead", JSON.stringify({ rc, rel: rel?.body }));
+  }
+  // 5 a 403 is held
+  {
+    const h = hub([1]);
+    const rc = await once(h, join(TMP, "e"), async () => ({ rc: 1, output: "github api: HTTP 403 Forbidden: resource not accessible" }));
+    const hold = after(h, "/hold")[0];
+    say(rc === 77 && hold?.body.cause === "access_refused" && typeof hold.body.reason === "string", "a 403 is held with cause access_refused", JSON.stringify({ rc, hold: hold?.body }));
+  }
+  // 6 an open intent in the run folder is held with cause unknown_act
+  {
+    const h = hub([1]);
+    const dir = join(TMP, "f");
+    const rc = await once(h, dir, async () => {
+      const run = join(dir, ".loki", "runs", "e10-x1");
+      mkdirSync(run, { recursive: true });
+      writeFileSync(join(run, "events.jsonl"), `${JSON.stringify({ type: "run.started", data: { started_by: "queue:item-1" } })}\n`);
+      writeFileSync(join(run, "actions.jsonl"), `${JSON.stringify({ v: 1, key: "k1", step: "intent", act: "pr.comment", target: "acme/api#1" })}\n`);
+      return { rc: 1, output: "stopped" };
+    });
+    const hold = after(h, "/hold")[0];
+    say(rc === 77 && hold?.body.cause === "unknown_act", "an open intent is held with cause unknown_act", JSON.stringify({ rc, hold: hold?.body, events: h.events }));
+  }
+  // 7 a failing check fails
+  {
+    const h = hub([1]);
+    const rc = await once(h, join(TMP, "g"), async () => ({ rc: 1, output: "check failed: tests did not pass", verdict: "FAILED" }));
+    const fail = after(h, "/fail")[0];
+    say(rc === 1 && fail?.body.lease_epoch === 1 && typeof fail.body.error === "string", "a failing check fails", JSON.stringify({ rc, fail: fail?.body }));
+  }
+} finally {
+  rmSync(TMP, { recursive: true, force: true });
+}
+process.exit(bad === 0 ? 0 : 1);

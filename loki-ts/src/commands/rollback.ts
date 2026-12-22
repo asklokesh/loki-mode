@@ -22,6 +22,7 @@ import {
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { BOLD, CYAN, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
+import { ROLLBACK_BY_PROGRAM } from "../ship/adapters/index.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { lokiDir } from "../util/paths.ts";
 
@@ -190,21 +191,7 @@ async function executePlan(id: string, force = false): Promise<number> {
   return 0;
 }
 
-// Rollback verbs by deploy command, mirroring _deploy_options_for_type in autonomy/loki. Only these
-// fixed strings are printed; the record's own command text and any environment are never echoed.
-const DEPLOY_ROLLBACKS: ReadonlyArray<{ prefix: string; provider: string; cmd?: string; manual?: string }> = [
-  { prefix: "vercel", provider: "Vercel", cmd: "vercel rollback" },
-  { prefix: "fly", provider: "Fly.io", cmd: "fly releases rollback <previous-version>" },
-  { prefix: "netlify", provider: "Netlify", manual: "Netlify documents no CLI rollback; restore the previous deploy from the Netlify dashboard" },
-  { prefix: "wrangler", provider: "Cloudflare", manual: "roll back from the Cloudflare dashboard or with the provider CLI yourself" },
-  { prefix: "heroku", provider: "Heroku", cmd: "heroku releases:rollback" },
-  { prefix: "railway", provider: "Railway", manual: "Railway documents no CLI rollback; redeploy the previous deployment from the Railway dashboard" },
-  { prefix: "render", provider: "Render", manual: "Render documents no CLI rollback; roll back to a previous deploy from the Render dashboard" },
-  { prefix: "gcloud", provider: "Google Cloud Run", manual: "list revisions with `gcloud run revisions list`, then shift traffic to the previous one with `gcloud run services update-traffic --to-revisions=<revision>=100` (not run by loki)" },
-];
-
-// First real program of a deploy command: skips npx/bunx/pnpm dlx/yarn dlx wrappers and their flags, and
-// aliases flyctl to fly.
+// First real program of a deploy command: skips npx/bunx/pnpm dlx/yarn dlx wrappers and their flags.
 function deployProgram(command: string): string {
   const toks = command.split(/\s+/).filter((t) => t !== "");
   let i = 0;
@@ -216,8 +203,7 @@ function deployProgram(command: string): string {
     else break;
     while ((toks[i] ?? "").startsWith("-")) i += 1;
   }
-  const prog = toks[i] ?? "";
-  return prog === "flyctl" ? "fly" : prog;
+  return toks[i] ?? "";
 }
 
 // loki rollback deploy: read-only. Reads the newest .loki/deploys/*.json (loki.deploy/1) and prints the
@@ -248,7 +234,7 @@ function printDeployRollback(json = false): number {
     return say(false, "No deploy to roll back: last deploy record unreadable");
   }
   const first = deployProgram(command);
-  const hit = DEPLOY_ROLLBACKS.find((r) => r.prefix === first);
+  const hit = ROLLBACK_BY_PROGRAM.find((r) => r.programs.includes(first));
   if (hit === undefined) {
     return say(false, "No rollback command known for the last deploy's provider; roll back with the provider's own tooling");
   }

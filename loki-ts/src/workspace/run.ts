@@ -331,7 +331,7 @@ export async function runWorkspace(name: string, ref: string, workspaces: Worksp
   sealComposite(ordered, outcome, ev, runDir, say);
 
   let links: Record<string, PrLink> = {};
-  try { links = findPrs(worktrees); postComments(name, runId, runDir, worktrees, ev, say, links); } catch (e) { say(`workspace: commenting skipped (${(e as Error).name})`); }
+  try { links = findPrs(worktrees); await postComments(name, runId, runDir, worktrees, ev, say, links); } catch (e) { say(`workspace: commenting skipped (${(e as Error).name})`); }
 
   say("");
   say(`Summary: workspace ${name} (${runId})`);

@@ -266,7 +266,8 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     } catch { return []; }
   })();
   const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
-  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result, toProveOf(hit.events), decisionsOf(hit.events))}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${await otherFolders(repoDir)}`);
+  const ck = json ? null : await (await import("./status.ts")).checkpointStatusLine(join(root, hit.id), env); // the run's newest checkpoint, when it has one
+  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result, toProveOf(hit.events), decisionsOf(hit.events))}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${ck ? `  ${ck}\n` : ""}${await otherFolders(repoDir)}`);
   return 0;
 }
 
@@ -354,7 +355,7 @@ export async function runStopVerb(env: NodeJS.ProcessEnv = process.env, repoDir:
     return r.ok ? 0 : 1;
   }
   try { // #827: an open program here is marked stopped first, so the unattended helper never resumes it; its driver then stops its own part runs
-    const rg = await import("../plan/record.ts"), p = rg.openProgramFor(repoDir);
+    const rg = await import("../plan/record.ts"), p = rg.openProgramFor(env.LOKI_FOLLOWED_FROM ?? repoDir); // cli.ts followRun moved a stop typed in the checkout into the run's worktree; the program is the checkout's
     if (p && (await import("./control.ts")).setProgramFields(p.path, p.rec.spec_sha256, { wanted: "stopped", stop_reason: "stopped by loki stop" })) process.stdout.write(`Program ${p.rec.spec_sha256.slice(0, 16)} marked stopped\n`);
   } catch { /* an unreadable record never blocks a stop */ }
   const live = liveRun(runsRoot(env, repoDir));

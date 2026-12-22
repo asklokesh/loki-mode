@@ -6,7 +6,7 @@
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. ui/src/lib/model.ts bucket(): drop the `blocked.has` line, the "holding a question" leg must fail.
 #   2. ui/src/lib/model.ts money(): return "$0.00" for a null cost, the unpriced leg must fail.
-#   3. ui/src/components/Spend.tsx: add the text "Sample data", the no-sample-data leg must fail.
+#   3. ui/src/components/Montrics.tsx: add the text "Sample data", the no-sample-data leg must fail.
 #   4. server/spawn.ts planStart(): drop `...roleArgs` from the flags, the roles and check legs must fail.
 #   5. server/app.ts detail(): drop `code: "run_not_found"`, the run-not-found leg must fail (#744).
 #   6. ui/src/api.ts explainHttp(): return the out-of-date sentence when versions match, the uncoded-404 leg must fail (#744).
@@ -16,8 +16,6 @@
 #   returns the success line (C6).
 #   5. server/routes/service.ts: drop the not-supervised (409) check, the "each guard refuses in order" leg must fail.
 #   6. server/routes/service.ts: drop originOk and the same-host rule, the same leg must fail.
-#   loki improve B7 (run 2026-12-07): components/Causes.tsx renders Details open by default, the "causes view (B7): the plain sentence comes
-#   first, Details are closed" leg fails.
 #   Tenancy (lane A4, fixtures/control-tenancy.ts and the loki enterprise legs below; each committed first, then reverted by file): P1 to P24,
 #   listed in fixtures/control-tenancy.ts.
 #   F2 #760 (display label; each turned its leg red on the final F2 commit): model.ts labelOf returns the verdict (chip leg); tone gives
@@ -32,8 +30,11 @@
 #   requested repository with no checkout (R2). Each turned the "New work's default repository" leg red.
 #   Release B promise list and stage reasons (legs written, not run; the founder deferred suites to the final pass): runs.ts promiseView: read only
 #   stage.completed for the plan (the skipped row reads null) (B-P1); drop the intake-promise judge-event fallback (the cut row reads null) (B-P2);
-#   detail.ts timelineOf: drop the why (the strip row reads "skipped") (B-P3); skippedWhy: take the first member's reason instead of the plan's (the
+#   detail.ts skippedSay: drop the why (the line names the stage alone) (B-P3); skippedWhy: take the first member's reason instead of the plan's (the
 #   strip row reads the Wall's default reason) (B-P4).
+#   Hub fix release, Needs you cards (leg written, not run; the founder deferred suites to the final pass): NeedsYou.tsx stops drawing need.steps (C1);
+#   NeedsYou.tsx draws the Odd.record chip through the label chip, so the label changes (C2); NeedsYou.tsx drops need.app (C3); Shell.tsx draws the Start
+#   pill when canStart is false (C4); lib/data.ts useAct no longer calls pulse() (C5); styles.css puts the phone badge back at right:calc(50% - 22px) (C6).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -438,29 +439,37 @@ done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" -eq "$(wc -w <<< "${RUNNER_LEGS:-restart survivor answered away give stop chat}" | tr -d ' ')" ] || bad "runner: not every leg passed or ran: $(grep -v '^PASS\|^    ' <<< "$res" | tail -3 | tr '\n' ' ')"
 
 
+# ---- What a person says from chat or the terminal (approve a deploy, stop one goal): driver tests/min/fixtures/say.ts, a stand-in Hub and chat ----
+mkdir -p "$T/say" "$T/say-home"
+res="$(HOME="$T/say-home" bun "$ROOT/tests/min/fixtures/say.ts" "$ROOT" "$T/say" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "say: ${l#PASS }" ;; FAIL\ *) bad "say: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "say driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # RELEASE B: the Hub shows what a run without its own acceptance list promised before the build (runs.ts promiseView, from the plan stage event, else the
-# judge event of a cut plan stage: intake-promise before Release A, understand after it), apart from acceptance; and a skipped stage on the strip says why (detail.ts timelineOf, the plan's reason
+# judge event of a cut plan stage: intake-promise before Release A, understand after it), apart from acceptance; and a skipped stage on the strip says why (detail.ts skippedSay, the plan's reason
 # before the Wall's default one). Plants B-P1 to B-P4 are listed in the header.
 PRV="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, r = await import(R + "/packages/control-plane/src/server/runs.ts"), d = await import(R + "/packages/control-plane/ui/src/lib/detail.ts"), j = JSON.stringify;
 const lines = [{ line: "The settings page lists every provider", check: "test" }, { line: "y", check: "weird" }];
 const st = [{ stage: "intake", started_at: "2026-12-10T00:00:00Z", ended_at: "2026-12-10T00:00:05Z", status: "completed", reason: null }, { stage: "wall", started_at: null, ended_at: null, status: "skipped", reason: "Wall session off (default; LOKI_E10_WALL=1 turns it on)" }, { stage: "plan", started_at: null, ended_at: null, status: "skipped", reason: "small task: implementer plans; 2 promised lines written before the build" }];
-const strip = d.timelineOf(d.foldStages(st, false, null, null), false, null)[1];
+const strip = d.skippedSay(d.foldStages(st, false, null, null));
 console.log([j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { promise: { source: "judge", lines } } }])),
   j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "intake-promise", promise: [lines[0]] } }])),
   j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { promise_none: "LOKI_JUDGE is off, so no model wrote the list" } }])),
-  j(r.promiseView([{ type: "stage.completed", stage: "plan", data: {} }])), strip.why, strip.duration,
+  j(r.promiseView([{ type: "stage.completed", stage: "plan", data: {} }])), strip,
   j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "understand", size: "normal", promise: [{ line: "Expired sessions are deleted", check: "unclassified" }] } }])),
   j(r.promiseView([{ type: "stage.started", stage: "plan", data: {} }, { type: "judge", stage: "plan", data: { key: "understand", size: "normal" } }]))].join("|"));
 ' 2>&1)"
-[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|small task: implementer plans; 2 promised lines written before the build|skipped: small task: implementer plans; 2 promised...|{"source":"judge","lines":[{"line":"Expired sessions are deleted","check":"unclassified"}]}|null' ] \
+[ "$PRV" = '{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"},{"line":"y","check":"unclassified"}]}|{"source":"judge","lines":[{"line":"The settings page lists every provider","check":"test"}]}|{"none":"LOKI_JUDGE is off, so no model wrote the list"}|null|Skipped: Contract (small task: implementer plans; 2 promised lines written before the build).|{"source":"judge","lines":[{"line":"Expired sessions are deleted","check":"unclassified"}]}|null' ] \
     && ok "Release B Hub: a run without its own list shows the promise the plan stage recorded (an unknown check reads unclassified), the judge event of a cut plan stage (intake-promise for a run recorded before Release A, understand after it; an understand event with no promise, as for an issue with its own list, is null), or why no list was written; nothing recorded is null; a skipped Contract stage shows the plan's own reason" \
     || bad "Release B Hub gave: $PRV"
 
 # ---- Release 11.250.0 Hub fixtures (verify in the Hub): each driver prints PASS/FAIL lines; a driver that does not exist yet is skipped with a line ----
 # control-scale.ts: endpoint lists, the remote knowledge service, companies, push events, company figures and two people on one run.
-# control-verify-routes.ts: GET /v1/verify-pr/checks and /setup (stubbed gh). control-checks.ts: the Pull request checks page. control-setup.ts: the Loki verify setup card and the network card. control-pages.ts: the pages of 13.x, from the public proof page to moves.
-for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale"; do
+# control-verify-routes.ts: GET /v1/verify-pr/checks and /setup (stubbed gh). control-checks.ts: the Pull request checks page. control-setup.ts: the Loki verify setup card and the network card. control-pages.ts: the pages of 13.x, from the public proof page to moves. control-montrics.ts: the Montrics numbers, their rows, the drift check and the trace.
+for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale" "montrics:control-montrics:$T/montrics"; do
     tag="${spec%%:*}"; rest="${spec#*:}"; fx="${rest%%:*}"; dir="${rest#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
@@ -471,5 +480,57 @@ for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:contr
     done <<< "$res"
     case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 done
+
+# Release 13.11.0: the Connections routes (list, test, remove, put back, test notice) against a throwaway home; its page is drawn by frame leg D9b of control-ui.ts and the axe leg D8.
+TEST_NAME="Hub connections routes (control-connections.ts)"; echo "TEST: $TEST_NAME"
+if [ ! -f "$ROOT/tests/min/fixtures/control-connections.ts" ]; then echo "SKIP: tests/min/fixtures/control-connections.ts does not exist yet (its lane has not landed)"; else
+    mkdir -p "$T/connections/home"
+    res="$(env HOME="$T/connections/home" bun "$ROOT/tests/min/fixtures/control-connections.ts" "$ROOT" "$T/connections" 2>&1)"
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "connections: ${l#PASS }" ;; FAIL\ *) bad "connections: ${l#FAIL }" ;; esac
+    done <<< "$res"
+    case "$res" in *PASS*) ;; *) bad "connections driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+fi
+
+# Release 13.12.0: one line per new fixture, each against a throwaway home (changes to look at and open your app, recurring jobs in the Hub, the engine under them, answer once).
+for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once"; do
+    tag="${spec%%:*}"; fx="${spec#*:}"
+    echo "TEST: Hub $tag fixture ($fx.ts)"
+    if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
+    mkdir -p "$T/$tag/home"
+    res="$(env HOME="$T/$tag/home" bun "$ROOT/tests/min/fixtures/$fx.ts" "$ROOT" "$T/$tag" 2>&1)"
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; esac
+    done <<< "$res"
+    case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+done
+
+# Hub fix release, the cards of Needs you and the frame: a card draws the steps the server sent as a numbered list above its buttons, the seen action like any
+# other, the app's name and folder, a second chip for an edited or unsigned record beside the unchanged label; the frame draws no Start pill when the viewer may
+# not start; every act calls pulse() so the badge, the title and the list are read again at once; the phone badge sits at the icon's top right corner. Plants C1 to C6 are listed in the header.
+NYC="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT, ui = R + "/packages/control-plane/ui", { renderToStaticMarkup } = await import(ui + "/node_modules/react-dom/server.js"), { createElement: h } = await import(ui + "/node_modules/react/index.js");
+const { NeedsView } = await import(ui + "/src/components/NeedsYou.tsx"), { Shell } = await import(ui + "/src/components/Shell.tsx");
+const act = (id: string, label: string, method: string, path: string) => ({ id, label, primary: id !== "seen", method, path, body: null, ask: [], confirm: null, instead: null });
+const need = (o: object) => ({ id: "w1", kind: "hold", title: "Fix login", repo: "acme/api", why: "Waiting.", at: null, link: "#work/w1", run: { source_id: "s", run_id: "r" }, question: null, items: [], pr_url: null, goal: null, steps: [], app: null, ...o });
+const a = (items: object[]) => ({ items, total: items.length, next_cursor: null, can: { answer: true }, others: 0 });
+const view = (items: object[]) => renderToStaticMarkup(h(NeedsView, { a: a(items), error: null, loading: false, onRetry() {}, onDone() {} }));
+const steps = view([need({ steps: ["Open a terminal.", "Run claude auth login."], actions: [act("start_again", "Start it again", "POST", "/v1/runs/s/r/retry"), act("seen", "Mark as seen", "POST", "/v1/work/w1/ack")] })]);
+const app = view([need({ app: { name: "todo-app", folder: "/apps/todo-app" }, actions: [act("open", "Open its page", "LINK", "#work/w1")] })]);
+const rec = view([need({ lines: null, odd: { kind: "edited", say: "x", record: "edited" } })]);
+const none = (can: boolean) => renderToStaticMarkup(h(Shell, { menu: "needs", title: "Needs you", open: false, onStart() {}, onToggleTheme() {}, theme: null, canStart: can }, null));
+const css = await Bun.file(ui + "/src/styles.css").text(), data = await Bun.file(ui + "/src/lib/data.ts").text();
+console.log([
+  /<ol class="steps"><li>Open a terminal.<\/li><li>Run claude auth login.<\/li><\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),
+  />todo-app<\/strong>[\s\S]*\/apps\/todo-app[\s\S]*Open its page/.test(app),
+  /Edited record/.test(rec) && /ON HOLD/.test(rec),
+  /aria-label="Start"/.test(none(true)) && !/aria-label="Start"/.test(none(false)),
+  /setSaid\(\{ t: await f\(\), bad: false \}\);\s*pulse\(\);/.test(data),
+  /\.nav a \.n\{[^}]*left:calc\(50% \+ 6px\)/.test(css) && !/right:calc\(50% - 22px\)/.test(css),
+].join(","));
+' 2>&1 | tail -1)"
+[ "$NYC" = "true,true,true,true,true,true" ] \
+    && ok "Hub cards: steps as a numbered list above the buttons with the seen action, the app's name and folder, the record chip beside the unchanged label, no Start pill without leave to start, pulse after every act, the phone badge off the icon" \
+    || bad "Hub cards gave: $NYC"
 
 finish

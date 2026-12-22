@@ -99,11 +99,14 @@ function pythonManifests(repoDir: string): string[] {
 }
 /** Distribution names the manifests declare, normalized by depKey: requirements lists; pyproject and Pipfile dependency tables and arrays; setup.cfg install_requires, tests_require and extras_require; the quoted strings after those keys in the setup script. */
 function declaredPythonDeps(repoDir: string, manifests: string[]): Set<string> {
-  const out = new Set<string>(), add = (s: string): void => { const m = /^\s*([A-Za-z0-9][\w.-]*)/.exec(s); if (m) out.add(depKey(m[1]!)); };
+  return new Set(manifests.flatMap((f) => { const t = text(repoDir, f); return t === null ? [] : pythonDepsOf(f, t); }).map(depKey));
+}
+/** The distribution names of one Python manifest's text, as written; one installed from a folder (`path =`, `name @ file:`) is not one. Pure. */
+function pythonDepsOf(f: string, t: string): string[] {
+  const out: string[] = [], add = (s: string): void => { const m = /^\s*([A-Za-z0-9][\w.-]*)/.exec(s); if (m && !/^\s*[\w.-]+(?:\[[^\]]*\])?\s*@\s*(?:file:|\.{0,2}\/)/.test(s)) out.push(m[1]!); };
   const strings = (v: string): string[] => [...v.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]!);
   const open = (x: string): number => (x.match(/[[{]/g) ?? []).length - (x.match(/[\]}]/g) ?? []).length;
-  for (const f of manifests) {
-    let t: string; try { t = readFileSync(join(repoDir, f), "utf8"); } catch { continue; }
+  {
     const base = basename(f), lines = t.split("\n");
     if (base.endsWith(".txt")) { for (const l of lines) if (!/^\s*-/.test(l)) add(l.replace(/(^|\s)#.*$/, "")); }
     else if (/^setup\.py$/.test(base)) { for (const m of t.matchAll(/\b(?:install_requires|tests_require|extras_require)\s*=\s*([[{][^]*?[\]}])\s*[,)]/g)) strings(m[1]!).forEach(add); }
@@ -121,7 +124,7 @@ function declaredPythonDeps(repoDir: string, manifests: string[]): Set<string> {
         const a = /^\s*("[^"]+"|'[^']+'|[\w.-]+)\s*=\s*(.*)$/.exec(lines[i]!); if (!a) continue;
         let v = a[2]!; while (open(v) > 0 && i + 1 < lines.length) v += `\n${lines[++i]}`;
         const key = a[1]!.replace(/["']/g, ""), depTable = /(^|\.)(dependencies|dev-dependencies|optional-dependencies|dependency-groups|extras|packages|dev-packages)$/.test(table);
-        if (depTable || /^(optional-)?dependencies$|^dev-dependencies$/.test(key)) { if (v.trimStart().startsWith("[")) strings(v).forEach(add); else if (depTable) add(key); }
+        if (depTable || /^(optional-)?dependencies$|^dev-dependencies$/.test(key)) { if (v.trimStart().startsWith("[")) strings(v).forEach(add); else if (depTable && !LOCAL_PATH.test(v)) add(key); }
       }
     }
   }
@@ -129,6 +132,50 @@ function declaredPythonDeps(repoDir: string, manifests: string[]): Set<string> {
 }
 /** Does any Python dependency manifest under repoDir declare the distribution `name` (case, dash, dot and underscore insensitive)? Unreadable manifests declare nothing. */
 export function declaresPythonDep(repoDir: string, name: string): boolean { return declaredPythonDeps(repoDir, pythonManifests(repoDir)).has(depKey(name)); }
+/** A dependency given as a folder of the repository: in a JSON manifest, and in a TOML table (`{ path = "stub" }`). */
+const LOCAL_SPEC = /^(?:file:|link:|portal:|workspace:|\.{0,2}\/|~\/)/;
+const LOCAL_PATH = /(?:^|[{,\s])path\s*=/;
+const JVM_DOTNET_MANIFEST = /^(pom\.xml|build\.gradle(\.kts)?|libs\.versions\.toml|Directory\.Packages\.props|.+\.(cs|fs|vb)proj)$/;
+export const isDependencyManifest = (path: string): boolean => { const b = basename(path); return /^(package\.json|composer\.json|Cargo\.toml|go\.mod|Gemfile)$/.test(b) || JVM_DOTNET_MANIFEST.test(b) || PY_MANIFEST.test(b) || (b.endsWith(".txt") && /(^|\/)requirements$/.test(dirname(path))); };
+/** The outside packages one manifest's text declares, as written (`group:artifact` for the JVM). Only a dependency counts: never the package's own name, description, keywords
+ *  or scripts, never a comment, and never a package that is a folder of the repository. [] for a text that does not parse or a file that is no manifest. Pure. */
+export function declaredPackages(path: string, t: string): string[] {
+  const b = basename(path); if (!isDependencyManifest(path)) return [];
+  const all = (re: RegExp, x: string): string[] => [...x.matchAll(re)].map((m) => m.slice(1).filter(Boolean).join(":"));
+  if (b === "package.json" || b === "composer.json") {
+    let j: Record<string, unknown>; try { j = JSON.parse(t) as Record<string, unknown>; } catch { return []; }
+    return (b === "composer.json" ? ["require", "require-dev"] : DEP_FIELDS).flatMap((k) => Object.entries((j?.[k] ?? {}) as Record<string, unknown>)).flatMap(([n, v]) => { const at = String(v), alias = /^npm:(@?[^@]+)/.exec(at)?.[1]; return LOCAL_SPEC.test(at) ? [] : [alias ?? n]; });
+  }
+  if (b === "go.mod") {
+    const bare = t.replace(/\/\/.*$/gm, ""), local = new Set(all(/^\s*(?:replace\s+)?(\S+)(?:\s+v\S+)?\s*=>\s*\.{0,2}\//gm, bare));
+    return all(/^\s*(?:require\s+)?([^\s()]+\.[^\s()]*\/\S+)\s+v\S+\s*$/gm, bare).filter((n) => !local.has(n));
+  }
+  if (b === "Gemfile") return t.split("\n").flatMap((l) => (/\bpath\s*(?::|=>)/.test(l) ? [] : all(/^\s*gem\s*\(?\s*["']([^"']+)["']/g, l)));
+  if (b === "Cargo.toml") return t.replace(/^\s*#.*$/gm, "").split(/^(?=\s*\[)/m).flatMap((sec) => {
+    const h = /^\s*\[+([^\]]+)\]/.exec(sec)?.[1]?.trim() ?? "", one = /(?:^|\.)(?:dev-|build-)?dependencies\.["']?([\w-]+)["']?$/.exec(h)?.[1], named = (n: string, v: string): string[] => (LOCAL_PATH.test(v) ? [] : [/(?:^|[{,\s])package\s*=\s*"([^"]+)"/.exec(v)?.[1] ?? n]);
+    return one ? named(one, sec.slice(sec.indexOf("]") + 1)) : /(?:^|\.)(?:dev-|build-)?dependencies$/.test(h) ? [...sec.matchAll(/^\s*["']?([\w-]+)["']?(?:\.\w+)?\s*=\s*(.*)$/gm)].flatMap((m) => named(m[1]!, m[2]!)) : [];
+  });
+  if (JVM_DOTNET_MANIFEST.test(b)) {
+    const bare = t.replace(/<!--[^]*?-->|\/\*[^]*?\*\//g, "").replace(/^\s*(?:\/\/|#).*$/gm, "");
+    return b === "pom.xml" ? all(/<dependency>\s*<groupId>\s*([^<\s]+)\s*<\/groupId>\s*<artifactId>\s*([^<\s]+)/g, bare) : /proj$|props$/.test(b) ? all(/<Package(?:Reference|Version)\s[^>]*?Include\s*=\s*"([^"]+)"/g, bare) : all(/["']([\w-][\w.-]*):([\w.-]+)(?::[^"']*)?["']/g, bare);
+  }
+  return pythonDepsOf(path, t);
+}
+/** The names one manifest's text gives to code of this repository: the package's own name (a workspace links it whatever version asks for it) and each name it points at a folder
+ *  (npm overrides and resolutions, uv sources, a Cargo patch). A dependency of that name is not an outside package. Pure. */
+export function repositoryPackages(path: string, t: string): string[] {
+  const b = basename(path);
+  if (b === "package.json" || b === "composer.json") {
+    let j: Record<string, unknown>; try { j = JSON.parse(t) as Record<string, unknown>; } catch { return []; }
+    const pnpm = (j?.["pnpm"] as Record<string, unknown> | undefined)?.["overrides"], moved = [j?.["overrides"], j?.["resolutions"], pnpm].flatMap((o) => Object.entries((o ?? {}) as Record<string, unknown>)).filter(([, v]) => LOCAL_SPEC.test(String(v))).map(([n]) => n.replace(/^\*\*\//, ""));
+    return [...(typeof j?.["name"] === "string" ? [j["name"]] : []), ...moved];
+  }
+  if (!/\.toml$/.test(b)) return [];
+  return t.replace(/^\s*#.*$/gm, "").split(/^(?=\s*\[)/m).flatMap((sec) => {
+    const h = /^\s*\[+([^\]]+)\]/.exec(sec)?.[1]?.trim() ?? "", rows = [...sec.matchAll(/^\s*["']?([\w.-]+)["']?\s*=\s*(.*)$/gm)];
+    return /^(?:package|project|tool\.poetry)$/.test(h) ? rows.filter((m) => m[1] === "name").map((m) => m[2]!.replace(/["'\s]/g, "")) : /^(?:tool\.uv\.sources|patch\..+)$/.test(h) ? rows.filter((m) => LOCAL_PATH.test(m[2]!) || /\bworkspace\s*=\s*true/.test(m[2]!)).map((m) => m[1]!) : [];
+  });
+}
 
 const OUTPUT_DIRS: { dir: string; sigs: string[] }[] = [ // a toolchain's build output dir; `sigs` are files the toolchain itself writes in it (cachedir.org tag, cargo's rustc info), so a user's own `target/` is never matched by name alone
   { dir: "target", sigs: ["CACHEDIR.TAG", ".rustc_info.json"] },

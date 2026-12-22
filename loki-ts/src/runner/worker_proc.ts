@@ -19,13 +19,16 @@ export function killGroup(pid: number | undefined, sig: NodeJS.Signals): void {
   try { process.kill(-pid, sig); } catch { /* group already gone */ }
 }
 const KILL_GRACE_MS = 2000; // ENGINE.md section 10: SIGKILL 2s after SIGTERM
+/** A box session told to stop fetches its last work first (runner/box/session_box.ts), so it gets longer. */
+export const BOX_KILL_GRACE_MS = 120_000;
 // SIGTERM now, SIGKILL after the grace, against the whole group; shared by the limit timeout and an external abort.
-export function killGroupWithGrace(pgid: number | undefined): void {
+export function killGroupWithGrace(pgid: number | undefined, graceMs = KILL_GRACE_MS): void {
   if (!pgid) return;
   const send = (signal: NodeJS.Signals) => { try { process.kill(-pgid, signal); } catch { /* already exited */ } };
   send("SIGTERM");
   // Re-check before SIGKILL: a group that is gone may have its pgid reused by an unrelated process.
-  setTimeout(() => { try { process.kill(-pgid, 0); } catch { return; } send("SIGKILL"); }, KILL_GRACE_MS);
+  const t = setTimeout(() => { try { process.kill(-pgid, 0); } catch { return; } send("SIGKILL"); }, graceMs);
+  if (graceMs > KILL_GRACE_MS) t.unref(); // a long wait never keeps this process alive
 }
 /** On a child's exit, reap its own group (recorded pgid only) when anything is still alive in it; onReap runs first, only then. */
 export function reapLiveGroup(pgid: number | undefined, onReap: () => void): void {
@@ -75,7 +78,7 @@ export function bareBashTimeoutEnv(env: NodeJS.ProcessEnv, limitS: number): void
   env["BASH_MAX_TIMEOUT_MS"] = String(max);
   env["BASH_DEFAULT_TIMEOUT_MS"] = String(Math.min(pos("BASH_DEFAULT_TIMEOUT_MS") ?? 120_000, max));
 }
-/** #265 COMMAND BOUNDS: the limits of one command, held by the shell the agent starts (autonomy/lib/bounded/bash), so they are the core's on every agent. A
+/** #265 COMMAND BOUNDS: the limits of one command, held by the shell the agent starts (autonomy/lib/bounded/bash), so they are the core's on every agent that uses the shell named in SHELL. A
  *  person sets any of them (LOKI_CMD_MAX_S, LOKI_CMD_MAX_OUTPUT_BYTES, LOKI_CMD_MAX_PROCS); an agent other than Claude Code, which has no bounds of its own that
  *  Loki knows, gets these defaults. Claude Code keeps its own Bash time limit, and with nothing set its session is as it was. Returns the shell's name to
  *  start, or null when no bound applies. */

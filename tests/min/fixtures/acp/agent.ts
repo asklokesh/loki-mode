@@ -3,7 +3,8 @@
 // conformance suite's stand-in), runs the shell commands the model asks for and sends the results back. It keeps each session on disk under HOME, so a second
 // process can go on with it. It names a file it never changed in a file event, asks for permission before every command, and sends the whole history again
 // when a session is loaded: what a real agent may do and Loki must cope with. ACP_STUB_VERSION: the protocol version it answers with. ACP_STUB_USAGE=1: its
-// answer also carries `usage`, outside the stable protocol, with 50 of the input tokens read from the cache and 5 spent thinking.
+// answer also carries `usage`, outside the stable protocol, with 50 of the input tokens read from the cache and 5 spent thinking. ACP_STUB_SHELL: the shell it runs commands
+// with, for an agent that does not take the one named in SHELL (Loki's limits of one command are in that one).
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,7 +54,7 @@ async function ask(messages: Message[], signal: AbortSignal): Promise<Answer> {
 }
 function shell(command: string, cwd: string, signal: AbortSignal): Promise<string> {
   return new Promise((done) => {
-    const p = spawn(process.env.SHELL || "sh", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const p = spawn(process.env["ACP_STUB_SHELL"] || process.env["SHELL"] || "sh", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     p.stdout.on("data", (d) => { out += d; });
     p.stderr.on("data", (d) => { out += d; });

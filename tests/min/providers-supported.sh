@@ -20,7 +20,7 @@
 #   saved engine: `loki provider set opencode` is honored by the engine: `loki start` and a bare `loki "task"` with
 #             opencode saved run every session on opencode; `start --dry-run` names the saved provider, and LOKI_PROVIDER
 #             still wins over it; a bare `loki "task"` with a removed name saved gets the migration line and the hint
-#             (exit 2); a CRLF-saved name reads as the name; `loki failover --chain claude,bogus` names bogus.
+#             (exit 2); a CRLF-saved name reads as the name.
 #   adapters: the agent contract (#894). No file outside the adapter files starts an agent or builds a model call's argv; on stub agents,
 #             the Claude Code CLI, the Agent SDK and opencode give one event stream that ends with a cause, resume and stop through it, and the
 #             files a turn changed come from git, never from what the agent says it changed.
@@ -68,7 +68,6 @@
 #  10. loki-ts/src/engine10/supervisor.ts: drop the resolveRunProvider saved check (the saved-opencode runs go to claude,
 #      and the bare saved-cline leg runs instead of refusing).
 #  11. autonomy/route.sh _route_provider: drop the trailing-whitespace strip (the CRLF cline leg prints 'cline\r').
-#  12. providers/loader.sh validate_provider: drop `p` from the local list (the failover leg names opencode).
 #  13. autonomy/loki cmd_provider_show: put ${saved_provider} before ${LOKI_PROVIDER} again (bashshow leg names opencode).
 #  14. loki-ts/src/commands/provider.ts defaultProvider (show) or runProviderList: saved before env (bunshow, bunlist legs).
 #  15. autonomy/loki cmd_status: saved before env (bashstatus leg). 16. loki-ts/src/contrib/plan_cmd.ts: back to
@@ -286,8 +285,6 @@ printf 'cline\r\n' > "$G/.loki/state/provider"
 out="$(cd "$G" && env -u LOKI_PROVIDER bash "$ROOT/bin/loki" start "add a function" </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)
 $(hint cline)" ] && ok "a CRLF-saved cline reads as cline (start: migration line and hint)" || bad "CRLF saved: rc=$rc out=$(printf '%s' "$out" | od -c | head -3)"
-out="$(cd "$T/empty" && bash "$ROOT/bin/loki" failover --chain claude,bogus </dev/null 2>&1)"; rc=$?
-[ "$rc" -ne 0 ] && grep -q "invalid provider 'bogus' in chain" <<< "$out" && ok "failover --chain claude,bogus names bogus" || bad "failover chain: rc=$rc out=$out"
 
 # Every entry point reads the order flag > LOKI_PROVIDER > saved > claude: show, list and status name the env value, and
 # `loki plan` and `loki estimate` use the saved project choice instead of claude.
@@ -599,7 +596,7 @@ cc="$(for i in 1 2 3; do printf '{}' | sh "$ROOT/autonomy/hooks/child-cap.sh" 2 
 # By version and checksum, on this machine and in the image; another program is refused in one line, or runs under the flag and is called an unpinned agent on
 # the statement and the start line. Plants: supply_guard.ts comparePin: return pinned (the version, program and refusal cells); pinRefusal: return null.
 mkdir -p "$T/pin/bin" "$T/pin/home"; printf '#!/bin/sh\necho "2.1.336 (Claude Code)"\n' > "$T/pin/bin/claude"; chmod +x "$T/pin/bin/claude"
-printf '#!/bin/sh\necho "2.9.9 (Claude Code)"\n' > "$T/pin/bin/newer"; chmod +x "$T/pin/bin/newer"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "2.9.9 (Claude Code)"; exit 0; }\nexec "%s" "$@"\n' "$FIX/bin/claude" > "$T/pin/bin/newer"; chmod +x "$T/pin/bin/newer"
 printf '#!/bin/sh\necho "2.0.1 (Claude Code)"\n' > "$T/pin/bin/older"; chmod +x "$T/pin/bin/older" # a newer Claude Code you installed runs as an unpinned agent since 13.0; an older one is still refused
 pn="$(cd "$ROOT/loki-ts" && PB="$T/pin/bin" HOME="$T/pin/home" env -u LOKI_ALLOW_UNPINNED_AGENT -u LOKI_AGENT_SEEN bun -e '
 const g = await import("./src/supply/supply_guard.ts"), p = await import("./src/runner/providers.ts"), r = await import("./src/util/run_outputs.ts"), c = await import("./src/util/claude_model.ts"), b = process.env.PB;
@@ -619,6 +616,15 @@ true true' ] && ok "pins: an agent is held to its version and checksum, refused 
 mkdir -p "$T/pin/repo"; cp "$FIX/repo/calc.ts" "$T/pin/repo/"; git -C "$T/pin/repo" init -q -b main; git -C "$T/pin/repo" add .; git -C "$T/pin/repo" -c user.name=t -c user.email=t@example.invalid commit -q -m base
 pr="$(cd "$T/pin/repo" && env -u LOKI_ALLOW_UNPINNED_AGENT HOME="$T/pin/home" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$T/pin/bin/older" bash "$ROOT/bin/loki" start "add a function" --no-pr --isolation none </dev/null 2>&1)"; prc=$?
 [ "$prc" = 2 ] && [ "$(grep -c 'Loki was tested with 2.1.336' <<< "$pr")" = 1 ] && [ ! -d "$T/pin/repo/.loki/runs" ] && ok "pins: a run on another version is refused at the start with one line and runs nothing" || bad "pins, refusal: rc=$prc $(tail -3 <<< "$pr" | tr '\n' ' ')"
+# The 13.0 exception, on a real start with no flag: a newer Claude Code the person installed runs, and the start line and the statement say unpinned agent. Plant: supervisor.ts settleAgent
+# without newerThanTested (the start is refused with 2).
+cp -R "$FIX/repo" "$T/pin/newer-repo"; git -C "$T/pin/newer-repo" init -q -b main; git -C "$T/pin/newer-repo" config user.name e2e; git -C "$T/pin/newer-repo" config user.email e2e@example.invalid
+git -C "$T/pin/newer-repo" add calc.ts calc.test.ts bunfig.toml; git -C "$T/pin/newer-repo" commit -q -m base
+pnw="$(cd "$T/pin/newer-repo" && env -u LOKI_ALLOW_UNPINNED_AGENT -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_PROVIDER HOME="$T/pin/home" PATH="$FIX/bin:$PATH" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$T/pin/bin/newer" E2E_STUB_MODE=done E2E_STUB_LOG="$T/pin/stub.log" LOKI_E10_PLAN=1 \
+    LOKI_RECEIPT_SIGNING_KEY_FILE="$T/pin/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "add a multiply(a, b) function to calc.ts" --no-pr --isolation none </dev/null 2>&1)"; pnrc=$?
+pnr="$(python3 -I -c 'import glob,json,sys; r=[json.load(open(p)) for p in glob.glob(sys.argv[1])]; print(len(r), *[(x["verdict"], x["ran_under"]["adapter_version"], x["ran_under"]["adapter_pin"]) for x in r])' "$T/pin/newer-repo/.loki/runs/e10-*/receipt.json" 2>&1)"
+[ "$pnrc" = 0 ] && [ -s "$T/pin/stub.log" ] && [ "$(grep -c '^adapter: claude-cli 2\.9\.9 (unpinned agent)' <<< "$pnw")" = 1 ] && [ "$pnr" = "1 ('VERIFIED', '2.9.9', 'unpinned agent')" ] \
+    && ok "pins: a newer Claude Code the person installed runs with no flag, and the start line and the statement both say unpinned agent" || { bad "pins, newer: rc=$pnrc, statement $pnr"; tail -12 <<< "$pnw" | cut -c1-300 | sed 's/^/    | /'; }
 
 # --- protocol: the Agent Client Protocol client on a stub agent (#941) ----------------------------------------------------
 PC="$T/protocol"; mkdir -p "$PC/home" "$PC/repo"
@@ -646,11 +652,20 @@ real(`given codex ${asks("codex")} gemini ${asks("gemini")}\n`);
 real(`caps ${a.capabilities().usage}; ${a.capabilities().usageGap}\n`);
 real(`host ${await a.start(repo, "x", [], { tier: "development" }, "process").then(() => "started", (e: Error) => e.message)}\n`);
 real(`masked ${model.requests.some((r) => r.includes("Commit hygiene still applies"))}\n`);
+// #265: the limits of one command sit in the program SHELL names, so they hold an agent that starts its commands with it, and not one that starts sh by itself
+const { boundsHit, commandBoundsEnv } = await import("./src/runner/worker_proc.ts"), log = `${process.env.HOME}/bounds.log`;
+for (const [who, more] of [["its SHELL", {}], ["its own sh", { ACP_STUB_SHELL: "/bin/sh" }]] as const) {
+  process.env.LOKI_CMD_MAX_OUTPUT_BYTES = "1000";
+  commandBoundsEnv(process.env, { provider: "codex", limitS: 60, root: process.env.PC_ROOT!, log });
+  model.play((a) => (a.results.length > 0 ? { say: `${/x*/.exec(a.results.at(-1)!)![0].length} characters\nLOKI_DONE` } : { run: "head -c 5000 /dev/zero | tr '\\0' x" }));
+  const c = make("1", "codex", more), u = await c.start(repo, "print", [], { tier: "development" }, "container"), got = await line(c, u);
+  real(`limits with ${who}: ${boundsHit(log).map((h) => `${h.bound} ${h.limit}`).join(",") || "none held"}, ${/(\d+) characters/.exec(got)?.[1]} characters\n`);
+}
 model.stop();
 process.exit(0);
 EOF
 cp "$PC/run.ts" "$ROOT/loki-ts/.protocol-leg-$$.ts"
-pc="$(cd "$ROOT/loki-ts" && HOME="$PC/home" PC_REPO="$PC/repo" PC_GUIDED="$PC/guided" PC_AGENT="$ROOT/tests/min/fixtures/acp/agent.ts" bun "./.protocol-leg-$$.ts" 2>&1)"
+pc="$(cd "$ROOT/loki-ts" && HOME="$PC/home" PC_REPO="$PC/repo" PC_GUIDED="$PC/guided" PC_AGENT="$ROOT/tests/min/fixtures/acp/agent.ts" PC_ROOT="$ROOT" bun "./.protocol-leg-$$.ts" 2>&1)"
 rm -f "$ROOT/loki-ts/.protocol-leg-$$.ts"
 want_pc='first message:"Working on it." tool:execute:echo x > made.txt message:"it is\ndone\nLOKI_DONE" usage:200/40/0:standin-1 added:made.txt ended:completed:0:"Working on it.\nit is\ndone\nLOKI_DONE"
 again message:"Working on it." tool:execute:echo x > blue.txt message:"it is\ndone\nLOKI_DONE" usage:200/40/0:standin-1 added:blue.txt ended:completed:0:"Working on it.\nit is\ndone\nLOKI_DONE"
@@ -660,8 +675,10 @@ counts gemini usage:150/45/50:standin-1
 given codex false gemini true
 caps reported; one total for each turn and none for a turn that fails; no dollars
 host stub sessions run only in: container (asked for process). Nothing was run.
-masked true'
-[ "$pc" = "$want_pc" ] && ok "protocol: version 1 only; whole messages, granted commands, the turn's tokens, files from git and none from a file event; a loaded session's history is not taken as this turn's; nothing outside a container" \
+masked true
+limits with its SHELL: output 1000, 1000 characters
+limits with its own sh: none held, 5000 characters'
+[ "$pc" = "$want_pc" ] && ok "protocol: version 1 only; whole messages, granted commands, the turn's tokens, files from git and none from a file event; a loaded session's history is not taken as this turn's; nothing outside a container; a command limit holds an agent that uses SHELL and, as the architecture page says, not one that starts sh itself" \
     || { bad "protocol: the client on the stub agent gave:"; diff <(printf '%s\n' "$want_pc") <(printf '%s\n' "$pc") | sed 's/^/    | /'; }
 
 # --- editor: `loki acp`, Loki as an agent for an editor (#942) ----------------------------------------------------------------

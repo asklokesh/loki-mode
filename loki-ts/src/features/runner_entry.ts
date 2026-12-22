@@ -34,6 +34,8 @@ export interface EntryOptions {
   people: () => ReadonlySet<string>;
   /** Who may say yes to something that waits for a person. "*" does not count here: a yes is always from someone named. */
   approvers: ReadonlySet<string>;
+  /** The name each approver id is known by (LOKI_*_APPROVERS entries written id=Full Name): a deploy target is approved by a named person only. */
+  approverNames?: ReadonlyMap<string, string>;
   say: (place: string, thread: string, text: string) => Promise<void>;
   /** Where the talks are kept, so a restart of this process still knows them. */
   file: string;
@@ -41,6 +43,9 @@ export interface EntryOptions {
 
 const STOP = /^(?:stop|cancel|\/loki stop)[.!]?$/i;
 const APPROVE = /^approve(?:\s+(all|\d+(?:[\s,]+\d+)*))?[.!]?$/i;
+// "approve deploy <target> [to] <preview|staging|production> [<commit>]": must be tested before the plain approve. Anything after the commit is data, never read as a word.
+const DEPLOY_WORD = /^approve\s+deploy\b/i;
+const DEPLOY_YES = /^approve\s+deploy\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s+(?:to\s+)?(preview|staging|production)(?:\s+([0-9a-f]{7,40}))?[.!]?$/i;
 const DECIDE = /^(?:decide|let loki decide|you decide)[.!]?$/i;
 const ISSUE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 const MAX_GOAL = 8000;
@@ -78,6 +83,7 @@ export class Entry {
       const say = (s: string): Promise<void> => this.o.say(place, thread, s), t = this.talks.get(this.key(place, thread)), repo = this.o.places.get(place);
       if (!t && !goal) return "ignored";
       if (!repo) { await say("Loki is not connected here, so nothing was started."); return "refused"; }
+      if (DEPLOY_WORD.test(text)) return this.approveDeploy(place, thread, person, text, repo); // before the plain approve, and never a goal of its own
       const yes = APPROVE.test(text) && t?.waiting?.for === "approval" && this.o.approvers.has(person); // the lists are separate: who may say yes need not be one who may start
       if (!this.allowed(person) && !yes) {
         if (!goal && !t?.waiting && !STOP.test(text)) return "ignored"; // people talking in the thread
@@ -144,6 +150,21 @@ export class Entry {
     this.keep();
     await this.o.say(t.place, t.thread, decide ? "Loki decides and goes on." : "Thank you. Loki goes on with that answer.");
     return "answered";
+  }
+  /** A yes for one deploy target, by a named approver: the Hub records it as `loki deploy yes --via` would (POST /v1/ship/yes). Someone not on the approver list is
+   *  refused with the same line as an approve, and nothing is called. */
+  private async approveDeploy(place: string, thread: string, person: string, text: string, repo: string): Promise<string> {
+    const say = (s: string): Promise<void> => this.o.say(place, thread, s);
+    if (!this.o.approvers.has(person)) { await say("You are not on the list of people who may approve here, so nothing was approved."); return "refused"; }
+    const name = plain(this.o.approverNames?.get(person) ?? "");
+    if (!name) { await say("No approver name is set for you, so a deploy target cannot be approved from here."); return "refused"; }
+    const m = DEPLOY_YES.exec(text.trim());
+    if (!m) { await say("Say it as: approve deploy <target> <preview|staging|production> [commit]. Words after the target are not read, so nothing was recorded."); return "noted"; }
+    const [, target, environment, commit] = m, via = `${this.o.from === "chat" ? "slack" : "linear"}:${person}`;
+    const r = await this.call("POST", "/v1/ship/yes", { repo, target, environment: environment!.toLowerCase(), ...(commit ? { commit } : {}), by: name, via });
+    if (r?.status !== 200) { await say(`It was not recorded: ${plain(String(r?.body["error"] ?? "the Hub did not answer"))}`); return "failed"; }
+    await say(`Recorded: ${name} says yes to ${target} in ${environment!.toLowerCase()}.`);
+    return "approved-deploy";
   }
   private async approve(t: Talk, person: string, text: string): Promise<string> {
     const say = (s: string): Promise<void> => this.o.say(t.place, t.thread, s);
@@ -239,7 +260,9 @@ export function placesOf(raw: string | undefined): { places: Map<string, string>
   }
   return { places, bad };
 }
-const names = (raw: string | undefined): Set<string> => new Set((raw ?? "").split(",").map((x) => x.trim()).filter(Boolean));
+const names = (raw: string | undefined): Set<string> => new Set((raw ?? "").split(",").map((x) => x.trim().split("=")[0]!.trim()).filter(Boolean));
+/** The id=Full Name entries of an approvers list; a bare id has no name. */
+const approverNamesOf = (raw: string | undefined): Map<string, string> => new Map((raw ?? "").split(",").map((x) => x.trim()).filter((x) => x.includes("=")).map((x) => [x.slice(0, x.indexOf("=")).trim(), x.slice(x.indexOf("=") + 1).trim()] as [string, string]).filter(([id, n]) => id && n));
 
 const SKEW_MS = 5 * 60_000;
 /** Linear-Signature: hex HMAC-SHA256 of the raw body, and the signed body's own time within five minutes, so a captured request is not good for long (the door also takes each one once). */
@@ -308,7 +331,7 @@ export async function runListen(args: readonly string[], env: NodeJS.ProcessEnv 
     const s = await import("../contrib/slack_inbound.ts"), post = s.slackPoster(chat.token, fetchImpl), seen = s.newInboundState(join(dir, "chat-seen"));
     const people = (): Set<string> => names(s.readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS), inFlight = new Set<string>();
     if (!people().size) warn("LOKI_SLACK_ALLOWED_USERS is not set, so nobody may start work from chat");
-    const e = new Entry({ from: "chat", hub, page, places: connected("channel", env.LOKI_SLACK_CHANNELS, "LOKI_SLACK_CHANNELS"), people, approvers: names(env.LOKI_SLACK_APPROVERS), file: join(dir, "chat.json"), say: async (c, t, text) => { await post(c, t, s.slackSafe(text)); } });
+    const e = new Entry({ from: "chat", hub, page, places: connected("channel", env.LOKI_SLACK_CHANNELS, "LOKI_SLACK_CHANNELS"), people, approvers: names(env.LOKI_SLACK_APPROVERS), approverNames: approverNamesOf(env.LOKI_SLACK_APPROVERS), file: join(dir, "chat.json"), say: async (c, t, text) => { await post(c, t, s.slackSafe(text)); } });
     entries.push(e);
     routes.set("/slack", async (req, body) => {
       if (!s.verifySlackSignature(chat.secret, req.headers.get("x-slack-request-timestamp") ?? "", body, req.headers.get("x-slack-signature") ?? "")) return new Response("invalid signature", { status: 401 });
@@ -339,7 +362,7 @@ export async function runListen(args: readonly string[], env: NodeJS.ProcessEnv 
     const { linearAdapter } = await import("../integrations/writeback.ts"), s = await import("../contrib/slack_inbound.ts"), seen = s.newInboundState(join(dir, "tracker-seen")), intake = await import("./tracker_intake.ts"), label = (env.LOKI_LINEAR_LABEL ?? "").trim() || "loki";
     const people = (): Set<string> => intake.steerActors(env, "linear");
     if (!people().size) warn("LOKI_LINEAR_STEER_ACTORS is not set, so nobody may start work from the tracker");
-    const e = new Entry({ from: "tracker", hub, page, places: connected("team", env.LOKI_LINEAR_TEAMS, "LOKI_LINEAR_TEAMS"), people, approvers: names(env.LOKI_LINEAR_APPROVERS), file: join(dir, "tracker.json"), say: async (_team, ticket, text) => {
+    const e = new Entry({ from: "tracker", hub, page, places: connected("team", env.LOKI_LINEAR_TEAMS, "LOKI_LINEAR_TEAMS"), people, approvers: names(env.LOKI_LINEAR_APPROVERS), approverNames: approverNamesOf(env.LOKI_LINEAR_APPROVERS), file: join(dir, "tracker.json"), say: async (_team, ticket, text) => {
       const r = await linearAdapter(env).comment({ system: "linear", key: ticket }, `${MARK}runner -->\n${text}`);
       if (!r.ok) warn(`could not comment on ${ticket}: ${r.reason}`);
     } });

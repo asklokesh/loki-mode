@@ -73,9 +73,13 @@ export const runs = sqliteTable("runs", {
   trigger: text("trigger"), // hub | queue | github:<event> | ci | cli
   loginKind: text("login_kind"), // subscription | oauth_token | api_key | bedrock | vertex | foundry
   orgId: text("org_id"), // #991: the tenant the run belongs to (tenancy.ts tenantOf): the organisation holding its repository, else the owner's
+  traceId: text("trace_id"), // from run.started: the 32 hex the run's spans share
+  goalId: text("goal_id"), // from run.started: the long goal the run is a part of
+  labelVersion: integer("label_version"), // from run.started: which wording of the labels the run was named under
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId] }),
   index("runs_started").on(t.startedAt),
+  index("runs_ended").on(t.endedAt),
   index("runs_verdict").on(t.verdict),
   index("runs_group").on(t.groupId),
   index("runs_change").on(t.changeId),
@@ -464,6 +468,13 @@ export const queueItems = sqliteTable("queue_items", {
   result: text("result"),
   orgId: text("org_id"), // #991: the tenant of its repository
   leaseEpoch: integer("lease_epoch").notNull().default(0), // raised by every lease; a write carrying an older one is refused
+  heldReason: text("held_reason"), // set: the item waits for a person and is never leased (state stays queued)
+  heldCause: text("held_cause"),
+  heldAt: text("held_at"),
+  notNowSince: text("not_now_since"), // the first not-now hand-back of this stretch; 24 hours of them hold the item
+  losses: integer("losses").notNull().default(0), // expired leases since the last new checkpoint; three hold the item
+  lastCheckpoint: text("last_checkpoint"),
+  traceId: text("trace_id"), // set at enqueue, sent with the claimed item, so the run it becomes joins one trace
 }, (t) => [
   index("queue_items_pick").on(t.state, sql`${t.priority} desc`, t.createdAt),
   index("queue_items_lease").on(t.state, t.leaseExpiresAt),
@@ -719,3 +730,104 @@ export const stops = sqliteTable("stops", {
   liftedAt: text("lifted_at"),
   liftedBy: text("lifted_by"),
 }, (t) => [index("stops_open").on(t.kind, t.target, t.liftedAt)]);
+
+// The newest comparison of the Hub's numbers with each other (GET /v1/montrics/check): how many differences and the report as the check wrote it.
+export const montricsChecks = sqliteTable("montrics_checks", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  checkedAt: text("checked_at").notNull(),
+  differences: integer("differences").notNull(),
+  body: text("body").notNull(),
+});
+// Whether an organisation's page may be split by person. No row: names are off.
+export const montricsSettings = sqliteTable("montrics_settings", {
+  orgId: text("org_id").primaryKey(),
+  peopleNames: integer("people_names").notNull().default(0),
+  setBy: text("set_by").notNull(),
+  setAt: text("set_at").notNull(),
+});
+
+// One row per part shown in Settings, Connections (routes/connections.ts): when it last answered a Test and whether it was taken off, and by whom.
+export const connections = sqliteTable("connections", {
+  id: text("id").primaryKey(),
+  lastAnsweredAt: text("last_answered_at"),
+  lastAnswer: text("last_answer"),
+  lastNote: text("last_note"),
+  removedAt: text("removed_at"),
+  removedBy: text("removed_by"),
+  updatedAt: text("updated_at").notNull(),
+});
+
+// Recurring jobs (routes/lines.ts): a job file read from a repository, the version of it a person said yes to, and each time it fired. One firing per job and due time.
+export const lines = sqliteTable("lines", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id"),
+  repo: text("repo").notNull(),
+  name: text("name").notNull(),
+  file: text("file").notNull(),
+  spec: text("spec").notNull(),
+  specSha256: text("spec_sha256").notNull(),
+  off: integer("off").notNull().default(0),
+  offBy: text("off_by"),
+  offAt: text("off_at"),
+  approvedSha256: text("approved_sha256"),
+  approvedBy: text("approved_by"),
+  approvedAt: text("approved_at"),
+  movedFrom: text("moved_from"),
+  firstReadAt: text("first_read_at").notNull(),
+  readAt: text("read_at").notNull(),
+}, (t) => [uniqueIndex("lines_repo_name").on(t.repo, t.name)]);
+
+export const lineFirings = sqliteTable("line_firings", {
+  id: text("id").primaryKey(),
+  lineId: text("line_id").notNull(),
+  orgId: text("org_id"),
+  dueAt: text("due_at").notNull(),
+  firedAt: text("fired_at"),
+  cause: text("cause").notNull(),
+  by: text("by"),
+  late: integer("late").notNull().default(0),
+  state: text("state").notNull(),
+  note: text("note"),
+  itemId: text("item_id"),
+  traceId: text("trace_id"),
+  sourceId: text("source_id"),
+  runId: text("run_id"),
+}, (t) => [uniqueIndex("line_firings_once").on(t.lineId, t.dueAt)]);
+
+// A person's choice of channels for notices (routes/connections.ts); [] in channels = tell me nowhere.
+export const noticeChoices = sqliteTable("notice_choices", {
+  orgId: text("org_id").notNull().default(""),
+  person: text("person").notNull(),
+  channels: text("channels").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.person] })]);
+
+// Every try to tell a person about a question: one row per question, person and channel.
+export const noticeRecord = sqliteTable("notice_record", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orgId: text("org_id").notNull().default(""),
+  questionKey: text("question_key").notNull(),
+  person: text("person").notNull(),
+  channel: text("channel").notNull(),
+  outcome: text("outcome").notNull(),
+  note: text("note"),
+  standIn: integer("stand_in").notNull().default(0),
+  at: text("at").notNull(),
+  sourceId: text("source_id"),
+  runId: text("run_id"),
+  traceId: text("trace_id"),
+}, (t) => [uniqueIndex("notice_record_once").on(t.orgId, t.questionKey, t.person, t.channel)]);
+
+// A person's say that Loki read a change wrongly (server/risk_reading.ts). It changes no label and no run.
+export const riskCalls = sqliteTable("risk_calls", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orgId: text("org_id"),
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  kind: text("kind").notNull(),
+  tier: text("tier").notNull(),
+  said: text("said").notNull(),
+  note: text("note"),
+  actor: text("actor").notNull(),
+  at: text("at").notNull(),
+}, (t) => [uniqueIndex("risk_calls_once").on(t.sourceId, t.runId, t.actor)]);

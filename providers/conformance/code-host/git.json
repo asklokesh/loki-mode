@@ -1,0 +1,62 @@
+{
+  "contract": "code-host",
+  "loki_version": "13.11.0",
+  "removable": false,
+  "remove_instead": "Nothing to remove: it is git itself, used when no code host is there.",
+  "adapter": "git",
+  "title": "Plain git (no code host service)",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Push the work as a branch to the remote Loki was given.",
+    "Say in one plain sentence each thing it cannot do, so a run never pretends."
+  ],
+  "cannot": [
+    {
+      "call": "readIssue",
+      "why": "Plain git has no issues, so there is nothing to read."
+    },
+    {
+      "call": "openOrUpdatePr",
+      "why": "Plain git can push the branch but has no pull request to open: the work is pushed and nothing more."
+    },
+    {
+      "call": "updatePr",
+      "why": "Plain git has no pull requests, so there is nothing to update."
+    },
+    {
+      "call": "comment",
+      "why": "Plain git has nowhere to post a comment."
+    },
+    {
+      "call": "setStatus",
+      "why": "Plain git has no commit statuses to set."
+    },
+    {
+      "call": "checks",
+      "why": "Plain git runs no checks of its own to read."
+    },
+    {
+      "call": "reviews",
+      "why": "Plain git has no reviews to read."
+    },
+    {
+      "call": "mergeState",
+      "why": "Plain git cannot say whether a change was merged."
+    },
+    {
+      "call": "listChanges",
+      "why": "Plain git has no list of open changes."
+    },
+    {
+      "call": "event",
+      "why": "Plain git sends no events to Loki."
+    }
+  ],
+  "key_where": null,
+  "secret_names": [],
+  "mark": "stand-in",
+  "against": "a local bare repository on this machine, with the real git program and no code host service",
+  "checked_at": "2026-12-22T07:23:10.272Z",
+  "failed": []
+}

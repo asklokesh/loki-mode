@@ -596,7 +596,7 @@ grep -q 'export function multiply' "$REPO/calc.ts" && ok "stub's change landed i
 DSUM="$(printf '%s\n' "$OUT" | sed -n '/^Outcome:/,$p')"; DHEAD="$(awk '/^(Loki 10 engine|model |cap |estimate:)/ && !done { n++; next } { done = 1 } END { print n + 0 }' <<< "$OUT")"
 DROWS="$(sed -E 's/:.*//' <<< "$DSUM" | tr '\n' ' ')"
 [ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DROWS" = "Outcome Done Left Who Next Cost Details " ] && grep -Eq '^Left: +nothing$' <<< "$DSUM" && grep -Eq '^Done: +the one thing asked for is proven$' <<< "$DSUM" && ok "D48: a done run starts with $DHEAD lines and ends with the label, the four lines, the cost and where the rest is" || { bad "D48: start lines $DHEAD, end rows '$DROWS'"; printf '%s\n' "$DSUM" | sed 's/^/    | /'; }
-grep -Eq '^Next: +Look at the change on (loki/e10-[A-Za-z0-9-]+), then merge it: git merge loki/e10-' <<< "$DSUM" && ok "D48: with no pull request the one next step is the merge command of the run's branch" || bad "D48: Next reads '$(grep '^Next:' <<< "$DSUM")'"
+grep -Eq '^Next: +Look at the change, then merge it: git merge loki/e10-' <<< "$DSUM" && ok "D48: with no pull request the one next step is the merge command of the run's branch" || bad "D48: Next reads '$(grep '^Next:' <<< "$DSUM")'"
 [ -n "$RUNDIR" ] && [ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["label"], r["ended"], len(r["left"]), r["who"])' "$RUNDIR/result.json" 2>/dev/null)" = "VERIFIED finished 0 you" ] && ok "D48: the result is stored beside the receipt once the run ends" || bad "D48: result.json reads '$(tr -d '\n' < "$RUNDIR/result.json" 2>&1 | cut -c1-200)'"
 # BARE-SESSION T6 (D8): a default run (LOKI_SESSION unset) carries no session_mode on run.started and prints no Build line, so the D48 header above is unchanged.
 started_mode() { python3 -I -c 'import json, sys
@@ -695,9 +695,13 @@ lk="$(links)"
 run_engine done
 lk="$(links)"
 [ "${lk%% *}" = 0 ] && ! grep -q 'LOKI_CHANGE_LINK' <<< "$OUT" && ok "D2: with LOKI_CHANGE_LINK unset a run records no change.linked and says nothing about it" || bad "D2: unset LOKI_CHANGE_LINK gave '$lk'"
-grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT" && { bad "VERIFIED console summary compares models"; printf '%s\n' "$OUT" | grep -iE 'opus|parity|top-tier|cost avoided|tier sealed' | sed 's/^/    | /'; } || ok "VERIFIED console summary (default): no opus, parity, top-tier or tier-sealed text (Loki's own cost only)"
+# 13.0 (#932 to #934) prints the model policy line at the start: the rule the run follows, not a comparison of results. Exactly this line may name a tier; one word more on it and it is read like any other line.
+POLICY_LINE="model policy: build on sonnet, then opus when the work stalls (Loki's default; solving with a move to a stronger model is not measured yet)"
+[ "$(grep -cxF "$POLICY_LINE" <<< "$OUT")" = 1 ] && ok "the model policy is said once, in its own words" || bad "the model policy line: $(grep '^model policy: ' <<< "$OUT")"
+OUT_NOPOLICY="$(grep -vxF "$POLICY_LINE" <<< "$OUT")"
+grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT_NOPOLICY" && { bad "VERIFIED console summary compares models"; printf '%s\n' "$OUT_NOPOLICY" | grep -iE 'opus|parity|top-tier|cost avoided|tier sealed' | sed 's/^/    | /'; } || ok "VERIFIED console summary (default): no opus, parity, top-tier or tier-sealed text (Loki's own cost only)"
 run_engine done --verbose
-grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$OUT" && bad "VERIFIED console summary (--verbose) compares models" || ok "VERIFIED console summary (--verbose): no opus, parity, top-tier or tier-sealed text"
+grep -qiE 'opus|parity|top-tier|cost avoided|tier sealed' <<< "$(grep -vxF "$POLICY_LINE" <<< "$OUT")" && bad "VERIFIED console summary (--verbose) compares models" || ok "VERIFIED console summary (--verbose): no opus, parity, top-tier or tier-sealed text"
 # 12.0.0: one result, said once: --verbose adds the stage lines to the same four rows and prints no second card of proof and not-proven lines after them.
 grep -qE '^\[[0-9:]+\] verify +done' <<< "$OUT" && grep -qE '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && grep -qE '^Done: +' <<< "$OUT" && grep -qE '^Left: +nothing$' <<< "$OUT" && grep -qE '^Who: +' <<< "$OUT" && grep -qE '^Next: +' <<< "$OUT" && ! grep -qE '^(Proof|Not proven): ' <<< "$OUT" && ok "--verbose: the stage lines and the four rows print, and no second proof card follows" || { bad "--verbose: stage lines, the four rows or a second card are wrong"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
@@ -1060,7 +1064,9 @@ fi
 # root. A path relative to the bundle file points outside the package and reads "secret-scan.sh not found" (NOT PROVEN).
 LOKI_RISK_TIER=high LOKI_SESSION_MODEL=haiku E2E_STUB_ARGV_LOG="$T/high-argv.log" run_engine done
 rv="$(grep '^review ' "$T/high-argv.log" 2>/dev/null | grep -o -- '--model [^ ]*' | sort -u | tr '\n' ' ')"
-[ "$rv" = "--model haiku " ] && ok "high tier: the default review runs (on by default for high risk), on the run's own Haiku pin" || bad "high tier: review --model arguments '$rv' (want one review on haiku)"
+# #1052: the reviewer decides a label, so an alias named for it runs on the catalog's pinned id of that family (label_models.haiku), not the alias.
+HAIKU_LABEL="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["providers"]["claude"]["label_models"]["haiku"])' "$ROOT/providers/model_catalog.json")"
+[ "$rv" = "--model $HAIKU_LABEL " ] && ok "high tier: the default review runs (on by default for high risk), on the run's own Haiku pin" || bad "high tier: review --model arguments '$rv' (want one review on haiku)"
 scan="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["result"] for c in json.load(open(sys.argv[1]))["checks"] if c["name"]=="security scan"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$scan" = "pass" ] && ok "high tier through the bundle: the security scan ran and passed" || { bad "high tier through the bundle: security scan result '$scan'"; printf '%s\n' "$OUT" | grep -E '^(Outcome|NOT PROVEN)' | sed 's/^/    | /'; }
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "high tier through the bundle: VERIFIED" || bad "high tier through the bundle: not VERIFIED"
@@ -1451,7 +1457,7 @@ TW4="$(cd "$ROOT/loki-ts" && TWG="$TWG" bun --no-env-file --config=/dev/null -e 
 const p = await import("./src/engine10/stages/prove.ts"), cx = await import("./src/e10ext/context.ts"), pr = await import("./src/engine10/proof_rerun.ts");
 const { execFileSync } = await import("node:child_process"), { existsSync, readFileSync, writeFileSync } = await import("node:fs"), d = process.env.TWG;
 const MARK = "AUTHOR-REPLY-MARK-7c1", base = execFileSync("git", ["-C", d + "/repo", "rev-parse", "HEAD"]).toString().trim(), seen = [];
-const ctx = { repoDir: d + "/repo", runDir: d + "/run", runId: "r1", baseSha: base, provider: "claude", outputs: () => ({ intake: { task: "Add b", source: "issue" }, implement: { final_reply: MARK, summary_tail: MARK } }), emit: () => undefined,
+const ctx = { repoDir: d + "/repo", runDir: d + "/run", runId: "r1", baseSha: base, provider: "claude", model: "sonnet", outputs: () => ({ intake: { task: "Add b", source: "issue" }, implement: { final_reply: MARK, summary_tail: MARK } }), emit: () => undefined,
   sessions: { run: async (o) => { seen.push(o); writeFileSync(d + "/repo/a.ts", "export const a = 2;\n"); writeFileSync(d + "/repo/new.ts", "x\n"); writeFileSync(d + "/scratch/loki-proof.sh", "#!/bin/bash\ntrue\n"); return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 1, killed: false, summary: "prover reply" }; } } };
 const b = p.proofAuthorBrief("Add b", null, null, true, "");
 const cell4 = [b.includes(cx.PROOF_SCRIPT_LINE), b.includes(cx.OLD_RECORD_PROOF_LINE), b.includes("never from what the changed code currently returns"), b.includes("Do not change, add or delete any file in the repository"), b.includes("PRODUCT FAILS"), b.startsWith(p.PROOF_AUTHOR_ROLE)].join(" ");
@@ -2391,8 +2397,10 @@ PRB_LINE="starting from origin/main, not from your branch feature/x, so the pull
 prb_run a tip
 f="$(prb_facts)"; set -- $f
 [ "$(grep -cxF "$PRB_LINE" <<< "$OUT")" = 1 ] && ok "PR-BASE a: the run says once, in one plain line, that it starts from origin/main and names --base-current" || { bad "PR-BASE a: the start sentence is printed $(grep -cxF "$PRB_LINE" <<< "$OUT") times"; sed -n '1,6s/^/    | /p' <<< "$OUT"; }
-[ "$(awk -v l="$PRB_LINE" 'index($0, l) { print NR; exit }' <<< "$OUT")" -le 5 ] 2>/dev/null \
-    && ok "PR-BASE a: the sentence is among the run's first lines, before any stage output" || bad "PR-BASE a: the sentence is not among the first five lines"
+# The header grew by the isolation, adapter, policy and checker lines (12.0 to 13.0), so the sentence is held to its place: line 8 at the latest, and before the first line about the work itself.
+prb_at="$(awk -v l="$PRB_LINE" 'index($0, l) { print NR; exit }' <<< "$OUT")"; prb_work="$(awk '/^(\[[0-9:]+\] |Candidate |estimate: |loki: the understand call )/ { print NR; exit }' <<< "$OUT")"
+[ -n "$prb_at" ] && [ -n "$prb_work" ] && [ "$prb_at" -le 8 ] && [ "$prb_at" -lt "$prb_work" ] \
+    && ok "PR-BASE a: the sentence is among the run's first lines (line $prb_at), before any stage output (line $prb_work)" || bad "PR-BASE a: the sentence is on line '${prb_at}', the first stage output on line '${prb_work}' (want line 8 at the latest, and before it)"
 has "PR-BASE a: the header names the target as the base" "$OUT" "Loki 10 engine, PR target: origin/main, base: origin/main"
 [ "$1 $2 $3" = "VERIFIED 1 False" ] && ok "PR-BASE a: the run is VERIFIED and its pull request opens ready" || { bad "PR-BASE a: facts $f (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$4 $5 $6" = "yes target-tip origin/main" ] && ok "PR-BASE a: the receipt's base is the origin/main tip and it records the target and the mode" || bad "PR-BASE a: receipt base facts: $f"
@@ -2578,7 +2586,7 @@ grep -q '^up=' <<< "$U" || { bad "BASE-SYNC unit: the script did not run"; print
 cat > "$T/bsy-claude" <<'SH'
 #!/usr/bin/env bash
 d="$(dirname "$E2E_STUB_LOG")"
-if [ -n "${BSY_MOVE:-}" ] && [ ! -f "$d/bsy-moved" ]; then
+if [ -n "${BSY_MOVE:-}" ] && [ "${LOKI_E10_STAGE:-}" = implement ] && [ ! -f "$d/bsy-moved" ]; then # the understand call runs before the target is read, so only the build session is after it
     : > "$d/bsy-moved"; c="$d/bsy-mover"
     git clone -q "$d/origin.git" "$c" && {
         if [ "$BSY_MOVE" = conflict ]; then printf '\nexport function other(): number {\n  return 2;\n}\n' >> "$c/calc.ts"; else printf 'news\n' > "$c/NEWS.md"; fi
@@ -3049,8 +3057,10 @@ has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomple
 # loki answer (features/blocked_answer.ts, 0c1af70f4) reads displayLabel(...).items only to list a NOT PROVEN run's review questions and write the same
 # "fair" run_decisions rows the Hub route writes; it sets no verdict, receipt, exit code or loki/receipt status, and /ready still checks the label itself.
 # commands/verify_pr.ts and the Hub's Checks.tsx read "TESTED" as the pull request check's own result, not as a run's display label.
+# 13.0 display readers: commands/acp.ts (the label word its chat view shows), label_v2.ts (the TESTED to VERIFIED display rule), features/runner_entry.ts (the end-of-run chat line),
+# routes/needs.ts (the Needs you page reads whether a run is ready to list its items; the answers go through the decisions route), routes/proof_page.ts (the public proof page's label), ui lib/pages.ts (chip colour).
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|receiptStatusOf|[!=]==? "TESTED"' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | sort | tr '\n' ' ')"
-[ "$F2_READERS" = "loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/components/WorkList.tsx packages/control-plane/ui/src/lib/model.ts " ] \
+[ "$F2_READERS" = "loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/components/WorkList.tsx packages/control-plane/ui/src/lib/model.ts packages/control-plane/ui/src/lib/pages.ts " ] \
     && ! grep -n 'exitCodeOf(' "$ROOT/loki-ts/src/engine10/supervisor.ts" | grep -q display \
     && ok "F2: no gate reads the display label (only the display files name it; the exit code never does)" || bad "F2: files naming the display label: $F2_READERS"
 
@@ -3688,11 +3698,11 @@ tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export f
 tw_engine proveredit; TWF="$(tw_facts)"
 case "$TWF" in *" pa=script rounds=1 restored=calc.ts created=prover-made.txt "*" leak=no") ok "THIN-WRAP stub run 8: the prover's edit to calc.ts is restored and its new file removed, both named in proof_author, and neither is in the committed change" ;;
     *) bad "THIN-WRAP stub run 8 gave: $TWF" ;; esac
-# Cell 9: the first change is wrong, so one check fails. One author turn (told not to edit the proof), then one prover resume, then a passing run; no second author turn.
+# Cell 9: the first change is wrong, so one check fails. One author turn (told not to edit the proof; 646ff7b410: it names the failing line by the issue's own words, never the check's own description, which would hand it the blind proof), then one prover resume, then a passing run; no second author turn.
 tw_cfg; echo wrong > "$TWD/cfg/first"; echo fixit > "$TWD/cfg/fix"; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'
 tw_engine failing; TWF="$(tw_facts)"; TWFIX="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf$' | head -1)"
 case "$TWF" in *" pa=script rounds=2 "*" undone=false "*" reruns=3 last=0/0 "*)
-    [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ -n "$TWFIX" ] && [ ! -e "$TWDIR/author-saw-proof" ] && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$TWFIX" && grep -qF 'item one' "$TWDIR/prompts/$TWFIX" \
+    [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ -n "$TWFIX" ] && [ ! -e "$TWDIR/author-saw-proof" ] && grep -qF 'Do not write a proof script' "$TWDIR/prompts/$TWFIX" && grep -qF 'item 1: multiply(2, 3) returns 6' "$TWDIR/prompts/$TWFIX" \
         && ok "THIN-WRAP stub run 9: a failing check gives one author turn (its text names the line, and the proof script is out of its scratch directory), then one prover resume, then a passing run of Loki's copy; no second author turn" || bad "THIN-WRAP stub run 9 sessions: '$TWSESS', fix prompt '$TWFIX'" ;;
     *) bad "THIN-WRAP stub run 9 gave: $TWF (sessions '$TWSESS')" ;; esac
 # Cell 10: the author's one fix turn breaks a check that passed. The turn is undone, fix_turn.undone is true, the finding handed back is still open, and the run is NOT PROVEN held by review open.
@@ -5027,7 +5037,8 @@ de_loki() { (cd "$DEP/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODE
 DEP_OUT="$(de_loki "$TASK")"
 DEP_ID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$DEP/repo/.loki/engine.json" 2>/dev/null)"
 DEP_PR="$(grep -E '^(Outcome|Left|Next):' <<< "$DEP_OUT")"
-case "$DEP_PR" in *"Left:"*"the pull request could not be opened: push refused or failed (rc=1): push failed: remote: the test origin rejects loki branches today"*"Next:"*"The work is safe on loki/$DEP_ID; open its pull request: loki start --resume $DEP_ID")
+# a7360112ba (#229): the push script reads the host's answer and the Left row carries its class; a hook that declines the branch is "policy" and still gets the publish command (only a "policy denied" note does not).
+case "$DEP_PR" in *"Left:"*"the pull request could not be opened (policy): push refused or failed (rc=1): push failed: remote: the test origin rejects loki branches today"*"Next:"*"The work is safe on loki/$DEP_ID; open its pull request: loki start --resume $DEP_ID")
     ok "DELIVER-ENG B e2e: a run whose push the origin rejects says so on its Left row with git's words, and the Next row names the branch and the publish command" ;;
     *) bad "DELIVER-ENG B e2e: PR line: $DEP_PR"; printf '%s\n' "$DEP_OUT" | tail -15 | sed 's/^/    | /' ;; esac
 [ -z "$(git --git-dir="$DEP/origin.git" for-each-ref refs/heads/loki/)" ] && ok "DELIVER-ENG B e2e: nothing reached the origin while it rejected" || bad "DELIVER-ENG B e2e: the origin holds a loki branch after a rejected push"
@@ -5717,7 +5728,7 @@ try {
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/u1ultra.ts" "$ROOT" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "U1 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 11 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 10"
+[ "$(grep -c '^OK ' <<< "$out")" = 13 ] || bad "U1 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 10"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -6359,7 +6370,8 @@ has "what is left SV6: the requirement that is not met comes first" "$SV" "SV6 3
 has "what is left SV7: Loki goes on while something is open that is not a person's to decide, whatever the advice; a question or a review is the person's" "$SV" "SV7 loki:loki start a/b#7 loki:loki start a/b#7 loki:loki start a/b#7 you:null you:null"
 case "$SV" in *SV7*) ;; *) printf '%s\n' "$SV" | tail -6 | cut -c1-300 | sed 's/^/    | /' ;; esac
 E2E_STUB_FIX=noprogress run_engine wrong; SV5="$(python3 -I -c 'import json,sys; d=sys.argv[1]; r=json.load(open(d+"/receipt.json")); x=json.load(open(d+"/result.json")); print(r["verdict"], sum(h["detail"].startswith("not addressed: ") for h in r["held_by"]), sum(h["kind"]=="check fails" for h in r["held_by"]) > 0, x["left"][0]["kind"], x["who"])' "$RUNDIR" 2>&1 | tail -1)"
-[ "$SV5" = "FAILED 1 True acceptance line not addressed loki" ] && ok "what is left SV5: a requirement that is not met is an open item also when a failing check already holds the label" || bad "what is left SV5: $SV5 (want FAILED 1 True acceptance line not addressed loki)"
+# 13.0 (#932 to #934): the stub fix rounds stall on the last model the policy allows, a held "no stronger model allowed" that only a person can lift, so the turn is the person's ("you").
+[ "$SV5" = "FAILED 1 True acceptance line not addressed you" ] && ok "what is left SV5: a requirement that is not met is an open item also when a failing check already holds the label" || bad "what is left SV5: $SV5 (want FAILED 1 True acceptance line not addressed you)"
 # SV8: a whole run. The change comes with a test that reads its database address; the receipt says what that test did on the code before the change. It
 # asserts on multiply(), which the task names, and fails there with a stand-in for it, so it is the change's proof.
 cp -R "$FIX" "$SVD/fix"; mv "$SVD/fix/bin/claude" "$SVD/real-claude"; cp "$SVD/bin/"* "$SVD/fix/bin/"
@@ -6946,5 +6958,10 @@ const had = p.cachedRerun(R, run) !== null; fs.writeFileSync(run + "/loki-hostil
 fs.mkdirSync(S, { recursive: true }); fs.writeFileSync(S + "/loki-proof.sh", "true\n"); fs.writeFileSync(S + "/loki-hostile-rows.tsv", ""); p.keepProofScript(S, run);
 console.log(had, again, i.priorProof(run) !== null, fs.readFileSync(run + "/loki-hostile-rows.tsv", "utf8") === "absent\tx\ty\n");' "$ROOT" "$HR" 2>&1)"
 [ "$o" = "true true true true" ] && ok "hostile input: rows that came after a result was kept make Loki run the proof again, a later attempt can still reuse the script, and the session's scratch cannot empty the rows" || bad "hostile input, rows came later: $o"
+
+# NOTICES (lane notices): one notifier, four channels, against stand-ins on this machine (a loopback receiver, a mail catcher on a socket, a stand-in chat address).
+NT="$T/notifier"; mkdir -p "$NT/home"
+o="$(env HOME="$NT/home" bun "$ROOT/tests/min/fixtures/notifier.ts" "$ROOT" "$NT" 2>&1)"
+[ "$(grep -c '^ok ' <<< "$o")" = 18 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
 
 finish

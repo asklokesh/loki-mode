@@ -27,6 +27,8 @@ import { safeGit } from "../util/safe_git.ts";
 import { run } from "../util/shell.ts";
 import { saveWorkRecord, workRefOf } from "../util/work_record.ts";
 import { originSlug, testCommand } from "../features/speed/run_group.ts";
+import { EventLog } from "../engine10/events.ts";
+import { actIds } from "../ship/ledger.ts";
 import { applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
 import { inScope, scopesOverlap, workspaceOf, withWorkspaceOrder, type Workspace, type WorkOrder } from "./orders.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
@@ -49,6 +51,15 @@ const sha256 = (t: string): string => createHash("sha256").update(t).digest("hex
 // no_progress_rounds and resumes_without_progress say whether a start may continue it (lanes F2 and the login helper read them).
 /** Why a part's run stopped the driver instead of ending as a result: a wait the person must clear, a cancel, or the user's cap. */
 interface ProgramStopNote { part: string; kind: "wait" | "cancel" | "cap"; line: string; held: boolean; /** A provider usage limit: when it resets, as the provider said it. The driver waits and goes on. */ usage?: { resets: string | null } }
+/** LOKI_PLAN_WAIT when nobody is at a terminal: "now" (unset or 0), "go" (also LOKI_CONFIRM=1), or the time to wait in milliseconds ("30s", "10m", "2h"). */
+const PLAN_POLL_MS = 5000;
+export function planWait(env: NodeJS.ProcessEnv): "now" | "go" | number {
+  if (confirmRequested(env)) return "go";
+  const v = (env["LOKI_PLAN_WAIT"] ?? "").trim().toLowerCase();
+  if (v === "go") return "go";
+  const m = /^(\d+)\s*([smh])$/.exec(v), n = m ? Number(m[1]) * { s: 1000, m: 60_000, h: 3_600_000 }[m[2] as "s" | "m" | "h"] : 0;
+  return n > 0 ? n : "now";
+}
 export interface ProgramDeps {
   plan: (o: PlanRoundOpts) => Promise<RoundPlan>;
   /** How the goal's lines are read before the first plan (plan/planner.ts readGoal), and how deep a model wants the plan. */
@@ -390,29 +401,50 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       rg.writeProgram(p!.path, rec);
     };
     /** Carries out what a person wrote about the lines since it was last read. True: a line changed, and the orders still waiting were taken back. */
+    let heardGo = false; // the last hear() read the go word
     const hear = (): boolean => {
       rg.writeProgram(p!.path, p!.rec); // brings in the answers another process wrote to the file
       const got = applyAnswers(p!);
+      heardGo = got.go;
       for (const t of got.said) say(t);
       if (got.changed) planAgain();
       return got.changed;
     };
-    /** #964: the person sees the plan once, before the build. At a terminal they can change lines there; else the plan is in the output and the record, and
-     *  LOKI_CONFIRM=1 makes the build wait for their next start. Null: build it. A number: the driver ends with it. "again": lines changed, so plan again. */
+    /** #964: the person sees the plan once, before the build. At a terminal they can change lines there. With nobody at a terminal the plan is in the output and
+     *  the record, and LOKI_PLAN_WAIT sets what happens next: unset or 0 builds at once; a time (30s, 10m, 2h) waits that long, reading the record every 5 seconds
+     *  for a changed line (plan again, time starts over), a go (build now) or a stop; go, like LOKI_CONFIRM=1, holds until the next loki start. Null: build it.
+     *  A number: the driver ends with it. "again": lines changed, so plan again. */
+    let rewait = false; // a changed line made the plan again, and the time starts once more
+    const planEvent = (type: string, data: Record<string, unknown>): void => { // an event with ids is the span; the log is the goal's own, kept beside its record
+      try { new EventLog(join(jdir, "events.jsonl"), progId).append(type, null, { ...data, ids: actIds(env, { goal: key, work: `program-${key}`, run: progId }) }); } catch { /* the record holds it all */ }
+    };
     const showPlan = async (seen: R.GoalPlan["shown"]): Promise<number | null | "again"> => {
       const rec = p!.rec, plan = rec.plan;
       const text = planText(rec), md = p!.path.replace(/\.json$/, ".plan.md");
       try { writeFileSync(md, `${text}\n`); } catch { /* it is printed below */ }
       d.out(`\n${text}\n\n`);
       if (seen) { if (plan) plan.shown = seen; rg.writeProgram(p!.path, rec); return null; }
-      const waits = confirmRequested(env);
-      if (plan) plan.shown = { at: rg.nowIso(), on: askPerson ? "terminal" : "record", waits: waits && !askPerson };
+      rewait = false;
+      const wait = askPerson ? null : planWait(env), ms = typeof wait === "number" ? wait : 0, until = ms ? new Date(Date.now() + ms).toISOString() : null;
+      if (plan) plan.shown = { at: rg.nowIso(), on: askPerson ? "terminal" : "record", waits: wait !== null && wait !== "now", ...(wait !== null && wait !== "now" ? { until } : {}) };
       rg.writeProgram(p!.path, rec);
+      planEvent("plan.shown", { on: askPerson ? "terminal" : "record", waits: wait !== null && wait !== "now", until });
       const how = 'change L1: <new words> | drop L1: <why> | add line: <words>';
       if (!askPerson) {
-        if (!waits) { say(`the build starts now. To change a line of the goal: loki answer --text "<one of: ${how}>"; the next round reads it`); return null; }
-        ask(p!, { kind: "plan", text: "Look at the plan before the build starts" });
-        return hold(`the plan waits for you (LOKI_CONFIRM=1). Read ${relPath(o.repoDir, md)}. To change a line: loki answer --text "<one of: ${how}>". Run loki start to build it`);
+        if (wait === "now") { say(`the build starts now. To change a line of the goal: loki answer --text "<one of: ${how}>"; the next round reads it`); return null; }
+        const q = ask(p!, { kind: "plan", text: "Look at the plan before the build starts" });
+        const change = `To change a line write loki answer --text "<one of: ${how}>", and to build it now write loki answer --text "go"`;
+        if (wait === "go") return hold(`the plan waits for your go (LOKI_PLAN_WAIT=go or LOKI_CONFIRM=1); read ${relPath(o.repoDir, md)}. ${change}, then run loki start`);
+        say(`the plan waits ${ms / 1000} seconds, until ${until}, and then the build starts by itself. ${change}. Read ${relPath(o.repoDir, md)}`);
+        for (let end = Date.now() + ms; ; ) {
+          const left = end - Date.now();
+          if (left <= 0) { q.answered = { at: rg.nowIso(), text: "no change in the time given; built as shown" }; rg.writeProgram(p!.path, rec); planEvent("plan.wait.ended", { how: "time" }); say("no change in the time given; the plan is built as shown"); return null; }
+          await new Promise<void>((r) => setTimeout(r, Math.min(left, PLAN_POLL_MS)));
+          const changed = hear();
+          if (p!.rec.wanted === "stopped") { planEvent("plan.wait.ended", { how: "stopped" }); say("stopped before the build; nothing was built"); return EXIT_WAIT; }
+          if (changed) { if (p!.rec.plan) p!.rec.plan.shown = null; rg.writeProgram(p!.path, p!.rec); rewait = true; planEvent("plan.wait.ended", { how: "changed" }); return "again"; }
+          if (heardGo) { planEvent("plan.wait.ended", { how: "go" }); say("go heard; the build starts now"); return null; }
+        }
       }
       const changes: ReturnType<typeof lineChanges> = [];
       for (;;) {
@@ -815,7 +847,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           saveLedger();
           if (first) {
             const shown = await showPlan(seen);
-            shownBefore = p.rec.plan?.shown ?? { at: rg.nowIso(), on: askPerson ? "terminal" : "record", waits: false };
+            shownBefore = p.rec.plan?.shown ?? (rewait ? null : { at: rg.nowIso(), on: askPerson ? "terminal" : "record", waits: false });
             if (typeof shown === "number") return shown;
             if (shown === "again") { planAgain(); continue; }
           }

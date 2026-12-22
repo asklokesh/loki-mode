@@ -2,6 +2,8 @@
 
 **Where it runs (12.1).** `loki deploy` and the deploy step of `loki start --deploy` are TypeScript (`loki-ts/src/ship`); the bash deploy block and its `LOCK 7` (bash only) are gone. The text below describes behaviour, which was ported unchanged.
 
+**Where it deploys.** A deploy target and a database each sit behind one small contract (`DeployProvider` and `DatabaseProvider` in `loki-ts/src/ship/providers.ts`), and the core files know no vendor. The open defaults run anywhere: Kubernetes for a deploy target (an image set on one deployment and a rollout waited for, through `kubectl`) and Postgres for a database (any server that speaks the protocol). Your own pipeline and your host's own command line tool are adapters beside them, and so are the hosted vendors named below. A stand-in, the rehearsal pair, runs on this machine only and can be told to fail, to be slow and to forget (`rehearsal/faults.json` in the repository record). Every adapter lives in `loki-ts/src/ship/adapters/` and is judged by the same conformance check.
+
 **Live preview and the rule for it.** A preview and production are different things.
 
 - A preview (`loki deploy --execute --destination preview`, or `loki start "<brief>" --deploy --destination preview`) may be made of any build that starts, proven or
@@ -18,7 +20,7 @@
   (`loki app-proof accept`) for as long as what it was read from does not change; what was accepted, by whom and why is on the statement.
 - When the run it shows has an app proof (`loki app-proof run`), its lines are run again on the live link. A line that fails there makes it a preview of an unproven build.
 - The statement names what a person you choose must answer for before production: sign-in, payments, personal data, permissions, infrastructure, production data.
-- Previews run on one host, Vercel. An app that reads `DATABASE_URL` or `POSTGRES_URL`, or uses a Postgres client package, gets its own Neon project for each preview:
+- The hosted preview is one adapter (`adapters/hosted_preview.ts`), not the only way to deploy: it uses a hosted host and a hosted Postgres provider. An app that reads `DATABASE_URL` or `POSTGRES_URL`, or uses a Postgres client package, gets its own project at that Postgres provider for each preview:
   a new, empty Postgres database that shares no data, role or password with any other. The app makes its own tables when it builds or starts. An app that reads no
   database address gets none.
 - What ships is a clean checkout of the commit: no ignored or untracked file (so no `.env` you keep out of git), no `.loki`. After `loki start` it is the
@@ -30,7 +32,7 @@
   When the host refuses the deploy, the database made for it is removed again.
 - It is called a live preview, never production: no custom domain, no data moved in or out, no rollback of data.
 
-Not yet shown: a real preview. Everything above is tested against stand-ins for the Vercel and Neon commands; no run on a real account has been made or timed.
+Not yet shown: a real preview. Everything above is tested against stand-ins for the hosted host and database commands; no run on a real account has been made or timed.
 To make one you need `vercel login` and `neon auth` (or `VERCEL_TOKEN` and `NEON_API_KEY`, which only the deploy step can read, and `NEON_ORG_ID` when your
 login covers several organisations).
 

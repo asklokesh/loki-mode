@@ -1,0 +1,291 @@
+// Trace out (contract section 2): the run's spans as OTLP, to the collector a person set or to a folder, without ever slowing or failing a run.
+// Two adapters sit behind one small contract (TraceSink): OTLP over HTTP JSON, the open default, and a file sink that writes the same JSON lines to a
+// folder. A span is marked sent only after the sink accepted it; what a sink could not take for now is kept, and sent at the next loki start.
+// Nothing here is awaited inside a run except flushTrace, which waits five seconds at the end at most.
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { EventEnvelope } from "../engine10/types.ts";
+import { readEvents } from "../engine10/events.ts";
+import { readShip } from "../ship/ledger.ts";
+import { recordDir, repoId } from "../util/repo_record.ts";
+import { getVersion } from "../version.ts";
+import { traceIdOfLog } from "./ids.ts";
+import { spansOf, spansOfShip, type Span } from "./spans.ts";
+
+export type Verdict = "accepted" | "retry" | "drop";
+export interface TraceSink { name: string; /** Why the last send was not accepted, in plain words. */ why?: string; send(spans: readonly Span[], signal: AbortSignal): Promise<Verdict> }
+export interface SendState { v: 1; trace_id: string; sent: string[]; kept: number; dropped: number; tries: number; last_try: string | null; last_error: string | null; /** tries in a row that a sink asked to have again; 0 after one that was taken */ fails?: number; /** no try before this time */ not_before?: string | null; /** span ids every sink refused for good: never tried again */ gone?: string[]; /** by sink, while another sink still has to take them: the span ids it took and the ones it refused, so it is not sent them twice */ by?: Record<string, { took: string[]; refused: string[] }> }
+
+const STATE_FILE = "trace-sent.json";
+const SHIP_STATE = "ship"; // the state beside a ship record: its acts stand in many traces, so it names none
+const END_MS = 5000;
+const LIVE_MS = 30 * 60_000;
+/** The wait after a try that was not taken: 2 s, doubling, ten minutes at most, times a random 0.5 to 1.5 so many runs do not come back together. */
+export const waitMs = (fails: number, rand: () => number = Math.random): number => Math.round(Math.min(2000 * 2 ** Math.min(Math.max(fails, 1) - 1, 20), 600_000) * (0.5 + rand()));
+const waiting = (st: SendState, now: number): boolean => { const at = Date.parse(st.not_before ?? ""); return Number.isFinite(at) && at > now; };
+const RETRY_STATUS = new Set([408, 429, 502, 503, 504]);
+
+type Attr = string | number | boolean;
+const kv = (k: string, v: Attr) => ({ key: k, value: typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { boolValue: v } : Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v } });
+
+/** The OTLP JSON body: one resource (service.name, service.version), one scope (with its version). */
+export function bodyOf(spans: readonly Span[]): string {
+  const version = getVersion();
+  return JSON.stringify({ resourceSpans: [{ resource: { attributes: [kv("service.name", "loki"), kv("service.version", version)] }, scopeSpans: [{ scope: { name: "loki", version }, spans: spans.map((s) => ({ traceId: s.traceId, spanId: s.spanId, ...(s.parentSpanId ? { parentSpanId: s.parentSpanId } : {}), name: s.name, kind: 1, startTimeUnixNano: s.startUnixNano, endTimeUnixNano: s.endUnixNano, status: { code: s.ok === null ? 0 : s.ok ? 1 : 2 }, attributes: Object.entries(s.attributes).map(([k, v]) => kv(k, v)) })) }] }] });
+}
+
+function headersOf(raw: string | undefined): Record<string, string> {
+  const h: Record<string, string> = { "content-type": "application/json" };
+  for (const part of (raw ?? "").split(",")) {
+    const i = part.indexOf("=");
+    if (i > 0) { const k = part.slice(0, i).trim(); if (/^[A-Za-z0-9-]+$/.test(k)) h[k] = part.slice(i + 1).trim(); }
+  }
+  return h;
+}
+
+/** LOKI_TRACE_ENDPOINT, else LOKI_OTEL_ENDPOINT, the name it had before. */
+const endpointOf = (env: NodeJS.ProcessEnv): string => (env["LOKI_TRACE_ENDPOINT"] || env["LOKI_OTEL_ENDPOINT"] || "").trim();
+/** One line when the address comes from the older name, else null. */
+export const oldNameLine = (env: NodeJS.ProcessEnv): string | null => (!env["LOKI_TRACE_ENDPOINT"] && (env["LOKI_OTEL_ENDPOINT"] ?? "").trim() !== "" ? "LOKI_OTEL_ENDPOINT is now called LOKI_TRACE_ENDPOINT. The old name still works; please set the new one." : null);
+
+/** OTLP over HTTP JSON to that address (path /v1/traces). Null when no address is set. Headers: LOKI_TRACE_HEADERS, else OTEL_EXPORTER_OTLP_HEADERS. */
+export function otlpHttpSink(env: NodeJS.ProcessEnv): TraceSink | null {
+  const base = endpointOf(env);
+  if (!/^https?:\/\/[^\s]+$/i.test(base)) return null;
+  const url = `${base.replace(/\/+$/, "")}/v1/traces`;
+  const headers = headersOf(env["LOKI_TRACE_HEADERS"] || env["OTEL_EXPORTER_OTLP_HEADERS"]);
+  const sink: TraceSink = {
+    name: "otlp-http",
+    async send(spans, signal) {
+      if (spans.length === 0) return "accepted";
+      try {
+        const r = await fetch(url, { method: "POST", headers, body: bodyOf(spans), signal: AbortSignal.any([signal, AbortSignal.timeout(END_MS)]) });
+        await r.body?.cancel().catch(() => undefined);
+        if (r.status >= 200 && r.status < 300) return "accepted";
+        sink.why = `the collector answered ${r.status}`;
+        return RETRY_STATUS.has(r.status) ? "retry" : "drop";
+      } catch {
+        sink.why = "the collector could not be reached in time";
+        return "retry";
+      }
+    },
+  };
+  return sink;
+}
+
+/** The same OTLP JSON, one request body per line, appended to <dir>/traces.jsonl. The stand-in collector's twin. */
+export function fileSink(dir: string): TraceSink {
+  const sink: TraceSink = {
+    name: "file",
+    async send(spans, signal) {
+      if (spans.length === 0) return "accepted";
+      if (signal.aborted) { sink.why = "the folder was not written in time"; return "retry"; }
+      try { mkdirSync(dir, { recursive: true }); appendFileSync(join(dir, "traces.jsonl"), `${bodyOf(spans)}\n`); return "accepted"; } catch { sink.why = "the folder could not be written"; return "retry"; }
+    },
+  };
+  return sink;
+}
+
+/** Every sink the environment asks for: LOKI_TRACE_ENDPOINT and LOKI_TRACE_FILE. None set: nothing is sent and nothing is read. */
+export function sinksFor(env: NodeJS.ProcessEnv): TraceSink[] {
+  const out: TraceSink[] = [];
+  const http = otlpHttpSink(env);
+  if (http) out.push(http);
+  const dir = (env["LOKI_TRACE_FILE"] ?? "").trim();
+  if (dir) out.push(fileSink(dir));
+  return out;
+}
+
+// ---- state ----
+
+const emptyState = (traceId: string): SendState => ({ v: 1, trace_id: traceId, sent: [], kept: 0, dropped: 0, tries: 0, last_try: null, last_error: null });
+function readState(runDir: string, traceId: string): SendState {
+  try {
+    const s = JSON.parse(readFileSync(join(runDir, STATE_FILE), "utf8")) as SendState;
+    if (s && s.v === 1 && s.trace_id === traceId && Array.isArray(s.sent)) return s;
+  } catch { /* none yet */ }
+  return emptyState(traceId);
+}
+function writeState(runDir: string, s: SendState): void {
+  try { const p = join(runDir, STATE_FILE); writeFileSync(`${p}.tmp`, JSON.stringify(s)); renameSync(`${p}.tmp`, p); } catch { /* a trace never fails a run */ }
+}
+
+const startOf = (events: readonly EventEnvelope[]): Record<string, unknown> => events.find((e) => e.type === "run.started")?.data ?? {};
+function spansFor(events: readonly EventEnvelope[]): { traceId: string; spans: Span[] } {
+  const traceId = traceIdOfLog(events);
+  if (!traceId) return { traceId: "", spans: [] }; // a log from before every run had a trace id: nothing to send
+  const goal = startOf(events)["goal_id"];
+  return { traceId, spans: spansOf(events, traceId, typeof goal === "string" && goal ? goal : undefined) };
+}
+const lastNano = (events: readonly EventEnvelope[]): bigint => { const n = Date.parse(events[events.length - 1]?.ts ?? ""); return Number.isFinite(n) ? BigInt(n) * 1000000n : 0n; };
+
+/** Sends each sink what it has not answered for yet. A span is done once every sink took it or refused it for good: sent when one took it, dropped (counted, with the
+ *  reason) when all refused. A sink that took a span is never sent it again while another one still asks for it later. Returns how many spans are newly sent. */
+async function sendSpans(sinks: readonly TraceSink[], spans: readonly Span[], st: SendState, signal: AbortSignal): Promise<number> {
+  const over = new Set([...st.sent, ...(st.gone ?? [])]);
+  const todo = spans.filter((s) => !over.has(s.spanId));
+  if (todo.length === 0) return 0;
+  st.tries++; st.last_try = new Date().toISOString();
+  let retry = false, why: string | null = null;
+  const by = (st.by ??= {}), took = new Map<string, Set<string>>(), refused = new Map<string, Set<string>>();
+  for (const sink of sinks) {
+    const mine = (by[sink.name] ??= { took: [], refused: [] }), had = new Set([...mine.took, ...mine.refused]), next = todo.filter((s) => !had.has(s.spanId));
+    if (next.length > 0) {
+      let v: Verdict = "retry";
+      try { v = await sink.send(next, signal); } catch { sink.why = "the sink failed"; }
+      if (v === "retry") { retry = true; why = sink.why ?? "kept for later"; }
+      else {
+        (v === "accepted" ? mine.took : mine.refused).push(...next.map((s) => s.spanId));
+        if (v === "drop") why ??= `${sink.name}: ${sink.why ?? "refused"}`;
+      }
+    }
+    took.set(sink.name, new Set(mine.took)); refused.set(sink.name, new Set(mine.refused));
+  }
+  st.last_error = why;
+  if (retry) { st.fails = (st.fails ?? 0) + 1; st.not_before = new Date(Date.now() + waitMs(st.fails)).toISOString(); } else { st.fails = 0; st.not_before = null; }
+  const done = todo.map((s) => s.spanId).filter((id) => sinks.every((k) => took.get(k.name)!.has(id) || refused.get(k.name)!.has(id)));
+  const sent = done.filter((id) => sinks.some((k) => took.get(k.name)!.has(id))), isSent = new Set(sent), gone = done.filter((id) => !isSent.has(id)), isDone = new Set(done);
+  st.sent.push(...sent);
+  if (gone.length > 0) { st.dropped += gone.length; st.gone = [...(st.gone ?? []), ...gone]; }
+  for (const [name, x] of Object.entries(by)) { x.took = x.took.filter((id) => !isDone.has(id)); x.refused = x.refused.filter((id) => !isDone.has(id)); if (x.took.length + x.refused.length === 0) delete by[name]; }
+  return sent.length;
+}
+
+// ---- in a run ----
+
+interface RunState { events: EventEnvelope[]; chain: Promise<void>; ctl: AbortController; st: SendState | null }
+const runs = new Map<string, RunState>();
+const SEND_ON = new Set(["stage.completed", "cost", "run.completed"]); // cost is written right after its session.ended: the session's span holds its dollars then
+
+async function pass(rs: RunState, runDir: string, sinks: readonly TraceSink[], final: boolean): Promise<void> {
+  const { traceId, spans } = spansFor(rs.events);
+  rs.st ??= readState(runDir, traceId);
+  // mid-run only what has closed before the last line: a span still open is drawn up to that line and would be sent short
+  const cut = lastNano(rs.events);
+  const ready = final ? spans : spans.filter((s) => s.kind !== "run" && BigInt(s.endUnixNano) < cut);
+  if (final || !waiting(rs.st, Date.now())) await sendSpans(sinks, ready, rs.st, rs.ctl.signal); // the end of a run tries once more, whatever the wait
+  const done = new Set([...rs.st.sent, ...(rs.st.gone ?? [])]);
+  rs.st.kept = spans.filter((s) => !done.has(s.spanId)).length;
+  writeState(runDir, rs.st);
+}
+
+/** Supervisor only, after each line it wrote. Not awaited; never throws. */
+export function onAppended(e: EventEnvelope, runDir: string): void {
+  try {
+    const sinks = sinksFor(process.env);
+    if (sinks.length === 0) return;
+    let rs = runs.get(runDir);
+    if (!rs) { const old = oldNameLine(process.env); if (old) process.stderr.write(`${old}\n`); rs = { events: [], chain: Promise.resolve(), ctl: new AbortController(), st: null }; runs.set(runDir, rs); if (e.type !== "run.started") rs.events = readEvents(join(runDir, "events.jsonl")).filter((x) => x.seq < e.seq); } // a resume goes on from the lines before it: its trace id is in the first
+    rs.events.push(e);
+    if (!SEND_ON.has(e.type)) return;
+    const r = rs;
+    r.chain = r.chain.then(() => pass(r, runDir, sinks, false)).catch(() => undefined);
+  } catch { /* never fails a run */ }
+}
+
+/** The rest, at the end of a run: waits five seconds at most, then lets go. What was not taken stays kept for the next loki start. Never throws. */
+export async function flushTrace(at: { runDir: string; runId: string }): Promise<void> {
+  const sinks = sinksFor(process.env);
+  if (sinks.length === 0) return;
+  const rs = runs.get(at.runDir);
+  if (!rs) return;
+  runs.delete(at.runDir);
+  const timer = setTimeout(() => rs.ctl.abort(), END_MS);
+  try {
+    const wait = new Promise<void>((r) => { rs.ctl.signal.addEventListener("abort", () => r(), { once: true }); });
+    await Promise.race([rs.chain.then(() => pass(rs, at.runDir, sinks, true)).catch(() => undefined), wait]);
+  } catch { /* never fails a run */ }
+  clearTimeout(timer);
+  // a pass cut short by the five seconds has not counted yet: what is kept is counted here, so the next start knows of it
+  try {
+    const { traceId, spans } = spansFor(rs.events), st = (rs.st ??= readState(at.runDir, traceId)), done = new Set([...st.sent, ...(st.gone ?? [])]);
+    st.kept = spans.filter((s) => !done.has(s.spanId)).length;
+    writeState(at.runDir, st);
+  } catch { /* never fails a run */ }
+}
+
+// ---- what was put where ----
+
+/** Sends the acts of these ship records (a deploy, a yes, a take-back, a change across repositories) that no sink has answered for yet. `loki deploy` awaits it after
+ *  it wrote its line; what is not taken is kept beside the record and goes at the next start. Never throws, and reads nothing when no sink is set. */
+export async function sendShip(recordDirs: readonly string[], env: NodeJS.ProcessEnv = process.env, signal: AbortSignal = AbortSignal.timeout(END_MS), force = false): Promise<{ sent: number; kept: number }> {
+  const out = { sent: 0, kept: 0 }, sinks = sinksFor(env);
+  if (sinks.length === 0) return out;
+  for (const dir of new Set(recordDirs)) {
+    try {
+      const spans = spansOfShip(readShip(dir));
+      if (spans.length === 0) continue;
+      const st = readState(dir, SHIP_STATE);
+      if (!signal.aborted && (force || !waiting(st, Date.now()))) out.sent += await sendSpans(sinks, spans, st, signal);
+      const done = new Set([...st.sent, ...(st.gone ?? [])]);
+      st.kept = spans.filter((s) => !done.has(s.spanId)).length;
+      out.kept += st.kept;
+      writeState(dir, st);
+    } catch { /* a trace never fails a deploy */ }
+  }
+  return out;
+}
+
+// ---- at the next loki start, and in loki doctor ----
+
+/** Sends what earlier runs kept. Reads only runs whose state says something is kept. Unawaited at start, awaited in doctor. A try that is not taken ends the round, and
+ *  until its wait is over nothing is tried (force: a person asked, so it is tried now). Never throws. */
+export async function sendPending(lokiRoot: string, env: NodeJS.ProcessEnv = process.env, capMs = END_MS, force = false): Promise<{ runs: number; sent: number; kept: number }> {
+  const out = { runs: 0, sent: 0, kept: 0 };
+  try {
+    const sinks = sinksFor(env);
+    const dir = join(lokiRoot, "runs");
+    if (sinks.length === 0) return out;
+    const signal = AbortSignal.timeout(capMs);
+    const acts = await sendShip([recordDir(repoId(dirname(lokiRoot)).key, env)], env, signal, force);
+    out.sent += acts.sent; out.kept += acts.kept;
+    if (!existsSync(dir)) return out;
+    const held: { runDir: string; s: SendState }[] = [];
+    for (const id of readdirSync(dir)) {
+      const runDir = join(dir, id);
+      try { const s = JSON.parse(readFileSync(join(runDir, STATE_FILE), "utf8")) as SendState; if (s && s.kept > 0) held.push({ runDir, s }); } catch { /* none, or not readable */ }
+    }
+    let away = !force && held.some((h) => waiting(h.s, Date.now()));
+    for (const { runDir, s } of held) {
+      if (away || signal.aborted) { out.kept += s.kept; continue; }
+      const events = readEvents(join(runDir, "events.jsonl"));
+      if (events.length === 0) continue;
+      if (!events.some((e) => e.type === "run.completed") && Date.now() - Date.parse(events[events.length - 1]!.ts) < LIVE_MS) continue; // still going: it sends its own, and an open span would go out short
+      const { traceId, spans } = spansFor(events);
+      const st = readState(runDir, traceId);
+      out.runs++;
+      out.sent += await sendSpans(sinks, spans, st, signal);
+      const done = new Set([...st.sent, ...(st.gone ?? [])]);
+      st.kept = spans.filter((s) => !done.has(s.spanId)).length;
+      out.kept += st.kept;
+      writeState(runDir, st);
+      away = (st.fails ?? 0) > 0;
+    }
+  } catch { /* never fails a start */ }
+  return out;
+}
+
+/** The loki doctor line for traces: where they go, and what is still kept. Awaits sendPending once. */
+export async function doctorTraceLine(lokiRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<{ on: boolean; text: string }> {
+  const sinks = sinksFor(env);
+  if (sinks.length === 0) return { on: false, text: "Traces: not sent anywhere (set LOKI_TRACE_ENDPOINT, or LOKI_TRACE_FILE for a folder)" };
+  const r = await sendPending(lokiRoot, env, END_MS, true), old = oldNameLine(env);
+  return { on: true, text: `Traces: sent to ${sinks.map((s) => s.name).join(" and ")}${r.kept > 0 ? `, ${r.kept} spans kept for later` : ""}${old ? `. ${old}` : ""}` };
+}
+
+// ---- the same checks for every sink ----
+
+/** Run the same checks on any sink. Returns the lines that failed (empty: it conforms). The sink is handed one span, and an aborted signal. */
+export async function sinkConformance(sink: TraceSink): Promise<string[]> {
+  const bad: string[] = [];
+  const span: Span = { traceId: "a".repeat(32), spanId: "b".repeat(16), kind: "run", name: "Run", startUnixNano: "1000000000", endUnixNano: "2000000000", ok: true, attributes: { "loki.run": "r1" } };
+  try {
+    if ((await sink.send([], AbortSignal.timeout(1000))) !== "accepted") bad.push("an empty batch is accepted");
+    const v = await sink.send([span], AbortSignal.timeout(2000));
+    if (v !== "accepted") bad.push(`one span is accepted, got ${v}`);
+    const ac = new AbortController(); ac.abort();
+    const a = await sink.send([span], ac.signal);
+    if (a === "drop") bad.push("a cut-short send is retried, never dropped");
+  } catch { bad.push("send never throws"); }
+  return bad;
+}

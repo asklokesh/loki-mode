@@ -1,0 +1,19 @@
+{
+  "gate": "Index under a second on 200 made-up repositories, built-in text search, no zoekt and no symbol indexer on the PATH (#1027, #988)",
+  "written": "2026-12-21, before any run of the changed index",
+  "set": "200 made-up repositories, seven languages (TypeScript, Python, Go, Java, C++, Ruby, C#) made by loki-ts/scripts/measure-index.ts --made 200: a stand-in, not the public measurement",
+  "set_sha256": null,
+  "machine": "The machine the run is made on; its name and size are written in the result",
+  "needs": "nothing outside git and bun; a symbol indexer that is not installed is printed as not installed here: not measured (#977)",
+  "command": "bun loki-ts/scripts/measure-index.ts --made 200 --pushes 20 --queries 100 --out benchmarks/results/knowledge-index-200.json",
+  "repositories": 200,
+  "pushes": 20,
+  "queries": 100,
+  "bars": {
+    "query_p95_s": 1.0,
+    "fresh_after_push_p95_s": 60,
+    "stale_served_as_fresh": 0,
+    "leaked_to_second_asker": 0
+  },
+  "reading": "query_p95_s: one question of any kind over every repository, the 95th percentile of the took_ms the audit rows carry (queryTimes). leaked_to_second_asker: planted private items a second asker, who may not read them, was served, from knowledge/planted.ts. A missed bar is published with the numbers; the bars are not changed after the run starts."
+}

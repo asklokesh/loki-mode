@@ -14,10 +14,44 @@ Counts are `wc -l` of the files named, taken from the commit before the change.
 | `state/manager.ts`, `state/index.ts` | 1,835 | deleted | The TypeScript twin of the same manager; nothing in `loki-ts/src`, `packages` or `autonomy` imports it. |
 | `state/sqlite_backend.py` (188) and `state/__init__.py` (3) | 191 | kept | `autonomy/loki` (`loki state query`, the `STATE_QUERY_PY` block) imports `state.sqlite_backend`. `__init__.py` no longer imports the manager. |
 | `magic/` | 3,316 | kept | `loki magic generate`, `update` and `debate` (bash, class HIDE, `autonomy/loki` `cmd_magic`) run on it, and the MCP tools `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` call that command (`docs/dev/mcp-capabilities.md`). The four other `loki_magic_*` tools are TypeScript. If the lead removes the legacy UI generator, the command, these three tools and `magic/` go together. |
-| `memory/` (16,486) and `learning/` (3,254) | 19,740 | kept | They wait for the Knowledge release (PLAN-FINAL section 6). The MCP memory tools no longer import them: `loki-ts/src/mcp/memory_store.ts` reads and writes the same files. `learning/aggregator.py` still reads the learning signals the tools write. |
+| `memory/` (Python 15,667) and `learning/` (Python 3,254, bash 1,061, `signals.ts` 759) | 20,741 | deleted | The slimming release. `loki-ts/src/mcp/memory_store.ts` reads and writes the same files, and `loki memory` runs on it. Run `git grep -nE "import memory|from memory|memory/|learning/" -- autonomy loki-ts/src packages bin` to see what still names the folders. |
 | `verify.sh` (in autonomy, 3,271), `proof-verify.py` (1,794) and `fast_verify.py` (488), both in autonomy/lib | 5,553 | deleted | 13.1. Every form of `loki verify` runs in `loki-ts/src/verify/`, and so do the MCP tool `loki_verify_fast` and `loki edit --verify`. The list of what they did is in `docs/dev/diet-capability-lists.md`; `tests/min/pack-contents.sh` asserts none is packed or called. They stay runnable from the v13.0.1 tag. |
 | `no_mock_scan.py` (813), `tree_digest.py` (266) and `workspace_diff.py` (265), in autonomy/lib | 1,344 | deleted | 13.1. Only the three files above used them. |
+
+## The slimming release
+
+Lines are `wc -l` at the base commit. The net line is filled from `python3 scripts/diet-ledger.py` at release.
+
+| Folder or file | Lines | Action | Reason |
+|---|---|---|---|
+| `memory/` (Python) | 15,667 | deleted | `git grep -nE "(import|from) memory" -- '*.py' '*.sh' autonomy bin` finds only the folder itself, the deleted twin and `memory_bridge.py` (in magic/core) (deleted with it); `loki memory` and the MCP tools run on `loki-ts/src/mcp/memory_store.ts`. |
+| `learning/` (Python 3,254, bash 1,061, `signals.ts` 759) | 5,074 | deleted | `loki improve` and `loki memory lessons` replace it; the only caller was `emit_learning_signal` in `autonomy/loki`, removed with it. |
+| `store-episode.sh` (in autonomy/hooks) | 54 | deleted | `git grep -n store-episode -- autonomy bin loki-ts/src` finds no caller after `cmd_memory` goes. |
+| `managed.py` (in providers) | 940 | deleted | `git grep -n "providers.managed" -- autonomy bin loki-ts/src` finds nothing outside the files deleted with it. |
+| `managed_registry.py` (in agents) | 247 | deleted | It imports only `managed.py` (in providers) and `memory.managed_memory`. |
+| `memory_bridge.py` (in magic/core) | 220 | deleted | It only wrapped the Python memory engine; `git grep -n memory_bridge` finds no caller. |
+| `hybrid_search.py` (in tools) | 455 | deleted | Run by hand only (`docs/TOOLS.md`); `git grep -n hybrid_search -- autonomy bin loki-ts/src` finds no caller. |
+| `bench_memory_retrieval.py` (in tools) | 157 | deleted | It measured the deleted engine; no caller. |
+| `failure_extractor.py` (in dashboard) | 230 | deleted | It served `loki optimize`, refused since 11.130.0 (`dashboard/__init__.py:11`). |
+| `prompt_optimizer.py` (in dashboard) | 303 | deleted | Same; `tests/min/cli-entrypoints.sh:377` no longer imports it. |
+| `audit-docs.py` (in tools) | 488 | deleted | `git grep -n audit-docs` finds no caller and no document. |
+| `tier.ts` (in loki-ts/src/util) | 61 | deleted | `git grep -n "util/tier"` finds no importer. |
+| `OPEN-CORE-BOUNDARY.md` (in docs) | 59 | deleted | It described the allow-all seam in `tier.ts` and `loki_tier_gate`, both deleted. |
+| `dashboard/registry.py` | 880 | kept | `autonomy/loki` stop and project registry paths import it (`git grep -n "dashboard.registry" -- autonomy`). |
+| `dashboard/audit.py` | 456 | kept | Still checks old audit logs; `autonomy/lib/secure-scan.py:28` mirrors its shim. |
+| `dashboard/api_releases.py` | 242 | kept | `autonomy/loki` `loki proof releases` imports it (`from dashboard import api_releases`). |
+| `dashboard/rigour_integration.py` | 341 | kept | `autonomy/loki` imports `RigourIntegration` for the scan (lines 12687 and 12739). |
+| `dashboard/migration_engine.py` | 1,265 | kept | `autonomy/loki` `loki migrate` imports `list_migrations` and `MigrationPipeline` (lines 7667, 7713, 7768). |
+| `tools/index-codebase.py` | 786 | kept | `loki-ts/src/mcp/tools_code.ts` runs it for the code-search tools (lines 58 and 116). |
+| `autonomy/trigger-server.py` | 3,660 | kept | `autonomy/loki` `loki trigger` starts it (line 9647); TypeScript comments name it as the shared steering rule. |
+| `trigger-schedule.py` (in autonomy) | 374 | deleted | Replaced by recurring jobs (`loki-ts/src/lines/`); `loki trigger list`, `add`, `remove` and `daemon` now name `loki control jobs` and exit 2. |
 
 Net, from the commit before #969 to the end of #970 (`git diff --numstat <before> HEAD`): Python lines deleted 9,293 (`mcp/*.py` 7,372 and `state/manager.py` 1,921),
 TypeScript lines deleted 1,835 (`state/manager.ts`, `state/index.ts`), bash lines deleted 559 (`mcp-launch.sh`); TypeScript added in `loki-ts/src/mcp` and
 `loki-ts/src/commands/mcp.ts`: see the `### Diet` section of the release notes, which `scripts/diet-ledger.py` counts from git.
+
+## Kept for now: the workspace runner (#965)
+
+| Folder or file | Lines | Action | Reason |
+|---|---|---|---|
+| `loki-ts/src/workspace/` | see `wc -l loki-ts/src/workspace/*.ts` | kept | `loki-ts/src/workspace/run.ts:1` to `5` runs one issue as a separate engine run in each repository of a `loki.yaml` workspace, with one integration command and its own signed composite. It is reached from `loki workspace` (`loki-ts/src/cli.ts:419`) and from `loki start --workspace` (`loki-ts/src/ship/front.ts:147`), and it has its own suite, `tests/min/workspace.sh`. `plan/` delivers one goal in change order and already reads the same repository list (`workspaceOf`, `loki-ts/src/plan/orders.ts:215`). It goes when a workspace start is planned as work orders by `plan/` and `tests/min/workspace.sh` passes on that path; the two signed composites then become one. |

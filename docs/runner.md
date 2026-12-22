@@ -98,7 +98,7 @@ Every message that needs a person ends with a link to one page of the Hub, Needs
 | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | From your Slack app. Scopes and events are in [slack.md](slack.md); send events to `/slack`. |
 | `LOKI_SLACK_CHANNELS` | Connected channels and their repository: `C012ABC=acme/api,C034DEF=acme/web` |
 | `LOKI_SLACK_ALLOWED_USERS` | Who may start work, answer and stop: Slack user ids, or `*` for everyone in a connected channel |
-| `LOKI_SLACK_APPROVERS` | Who may approve; they need not be on the list above. Empty: nobody can approve from chat |
+| `LOKI_SLACK_APPROVERS` | Who may approve; they need not be on the list above. Empty: nobody can approve from chat. `id=Full Name` also lets that person say yes to a deploy target |
 
 Mention Loki with a goal, or with an issue of the channel's repository (`acme/api#12`). It answers in the thread with the run's link. When the run needs a decision the question comes to the thread; reply with a number, your own words, or `decide`. When a finished run waits for a person's yes, the thread lists what for; say `approve all` or `approve 1 2`.
 
@@ -109,12 +109,12 @@ Mention Loki with a goal, or with an issue of the channel's repository (`acme/ap
 | `LINEAR_API_KEY`, `LINEAR_WEBHOOK_SECRET` | The key Loki comments with, and the webhook's secret. Send issue and comment events to `/linear`. |
 | `LOKI_LINEAR_TEAMS` | Connected teams and their repository: `ENG=acme/api` |
 | `LOKI_LINEAR_STEER_ACTORS` | Who may start work, answer and stop: Linear user ids |
-| `LOKI_LINEAR_APPROVERS` | Who may approve; they need not be on the list above |
+| `LOKI_LINEAR_APPROVERS` | Who may approve; they need not be on the list above. `id=Full Name` also lets that person say yes to a deploy target |
 | `LOKI_LINEAR_LABEL` | The label that starts work. Default `loki` |
 
 Put the label on a ticket, or comment `/loki start`, and the ticket's title and description become the goal. The run link, questions and results are comments; reply in a comment. Linear is the one tracker connected this way. Jira still starts runs on the machine that hosts the trigger server ([trackers.md](trackers.md)).
 
-Approving a deploy target from chat is not built: this release has no per-target approval to answer yet.
+A yes for one deploy target can be said from chat by a named approver: `approve deploy <target> <preview|staging|production>`, with a commit (7 to 40 hex) after the environment when the yes is for one build. Write the approver as `id=Full Name` in `LOKI_SLACK_APPROVERS` or `LOKI_LINEAR_APPROVERS` (`U123=Ada Lovelace,U456=Grace Hopper`). The Hub records it as `loki deploy yes --by "Ada Lovelace" --via slack:U123` does, and the name must also be an entry of `production.approvers` in `.loki/policies.json`, or the Hub refuses and says so. Someone who is not on the approvers list gets the same refusal as for `approve`, and an approver written as a bare id (no name) is told a deploy target cannot be approved from there. Words after the environment and commit are never read, so nothing is recorded for them. An agent cannot say yes for a person.
 
 ## What the runner holds
 

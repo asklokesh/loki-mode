@@ -4,6 +4,7 @@
 // Ported from autonomy/lib/workspace_comment.py.
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { actCtxOf, commentAct } from "../engine10/acts.ts";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -63,21 +64,40 @@ export function findPrs(worktrees: Record<string, string>): Record<string, PrLin
   return found;
 }
 
-/** One comment per repo that has an open PR on its run branch. Never throws. */
-export function postComments(wsName: string, runId: string, runDir: string, worktrees: Record<string, string>, ev: Evidence, say: (s: string) => void, links?: Record<string, PrLink>): number {
+/** One comment per repo that has an open PR on its run branch. Never throws. With a run (LOKI_E10_RUN_ID) each comment goes through the action ledger and the
+ *  answer is a promise of the count; with none it sends at once and returns the count, as before. */
+export function postComments(wsName: string, runId: string, runDir: string, worktrees: Record<string, string>, ev: Evidence, say: (s: string) => void, links?: Record<string, PrLink>): number | Promise<number> {
   if (process.env["LOKI_WORKSPACE_COMMENT"] === "0") return 0;
   let posted = 0;
+  const bodyOf = (repo: string, l: Record<string, PrLink>): string => render(wsName, runId, repo, ev, l);
+  const sendFile = (repo: string, num: string, text: string): { status: number | null } => {
+    const dir = mkdtempSync(join(runDir || tmpdir(), "comment-"));
+    try { const body = join(dir, "comment.md"); writeFileSync(body, text, { mode: 0o600 }); return gh(["pr", "comment", num, "--repo", repo, "--body-file", body], worktrees[repo]!); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
   try {
     const l = links ?? findPrs(worktrees);
+    const first = Object.keys(worktrees)[0], c0 = first ? actCtxOf(worktrees[first]!) : null;
+    if (c0) {
+      return (async (): Promise<number> => {
+        for (const repo of Object.keys(worktrees).sort()) {
+          try {
+            if (!(repo in l)) continue;
+            const num = String(l[repo]!.number), text = bodyOf(repo, l);
+            const r = await commentAct(c0, { act: "pr.comment", step: "workspace", target: `${repo}#${num}`, body: text,
+              send: (b) => { const x = sendFile(repo, num, b); if (x.status !== 0) throw new Error(`gh exit ${x.status}`); },
+              bodies: () => { const v = gh(["pr", "view", num, "--repo", repo, "--json", "comments"], worktrees[repo]!); if (v.status !== 0) throw new Error("gh could not read the comments"); return ((JSON.parse(v.stdout) as { comments?: { body?: string }[] }).comments ?? []).map((c) => String(c.body ?? "")); } });
+            if (r.outcome === "done") posted++;
+            else say(`workspace: comment on ${repo}#${num} ${r.outcome === "unknown" ? "may not have been sent" : "was not sent"}`);
+          } catch (e) { say(`workspace: comment for ${repo} skipped (${(e as Error).name})`); }
+        }
+        return posted;
+      })();
+    }
     for (const repo of Object.keys(worktrees).sort()) {
       try {
         if (!(repo in l)) continue;
         const num = String(l[repo]!.number);
-        const dir = mkdtempSync(join(runDir || tmpdir(), "comment-"));
-        const body = join(dir, "comment.md");
-        let c;
-        try { writeFileSync(body, render(wsName, runId, repo, ev, l), { mode: 0o600 }); c = gh(["pr", "comment", num, "--repo", repo, "--body-file", body], worktrees[repo]!); }
-        finally { rmSync(dir, { recursive: true, force: true }); }
+        const c = sendFile(repo, num, bodyOf(repo, l));
         if (c.status === 0) posted++;
         else say(`workspace: comment on ${repo}#${num} failed (gh exit ${c.status})`);
       } catch (e) { say(`workspace: comment for ${repo} skipped (${(e as Error).name})`); }

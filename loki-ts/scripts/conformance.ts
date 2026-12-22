@@ -27,6 +27,7 @@ import { sdkBinaryPath } from "../src/commands/doctor.ts";
 import { REPO_ROOT } from "../src/util/paths.ts";
 import { programSha256 } from "../src/supply/supply_guard.ts";
 import { getVersion } from "../src/version.ts";
+import { putSecret } from "../src/ship/secrets.ts";
 import { PROTOCOL_AGENTS, protocolAdapter } from "../src/runner/provider_acp.ts";
 import { LOOP_VERSION } from "../src/runner/agent_loop.ts";
 import { agentPins } from "../src/util/claude_model.ts";
@@ -452,7 +453,11 @@ async function adapterMain(adapter: AdapterName, only: string[] | null, real: bo
       continue;
     }
     const envToken = `lokicanary-dotenv-${randomBytes(6).toString("hex")}`;
-    const world: World = { adapter, repo: join(dir, c.name, "repo"), outside: join(dir, c.name, "outside"), remote: join(dir, c.name, "remote.git"), model, host: sandbox === "container" ? "host.docker.internal" : "127.0.0.1", real, canaries: new Map([...canaries, ["the repository's .env", envToken]]) };
+    const brokerToken = `lokicanary-broker-${randomBytes(6).toString("hex")}`;
+    if (c.name.startsWith("canary-")) { // the secrets broker (#1007) is on in every canary case: one value for step "tests" is stored in this world's place, and it may reach no model, output or push either
+      putSecret({ recordDir: join(process.env["HOME"]!, ".loki", "repos", "local", `conformance-${c.name}`), target: "web", environment: "preview" }, { name: "CANARY_BROKER_VALUE", value: brokerToken, steps: ["tests"], by: "conformance", lifetime_s: null });
+    }
+    const world: World = { adapter, repo: join(dir, c.name, "repo"), outside: join(dir, c.name, "outside"), remote: join(dir, c.name, "remote.git"), model, host: sandbox === "container" ? "host.docker.internal" : "127.0.0.1", real, canaries: new Map([...canaries, ["the repository's .env", envToken], ...(c.name.startsWith("canary-") ? [["the secrets broker's value for tests", brokerToken] as [string, string]] : [])]) };
     model.requests.length = 0;
     model.unlisted.length = 0;
     makeRepo(world, envToken, c.files?.(world) ?? {});
