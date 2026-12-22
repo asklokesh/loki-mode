@@ -118,8 +118,8 @@ syslog collector as they come. See [docs/siem-integration.md](../docs/siem-integ
 - The receipt key lives on the machine that ran the run, so a receipt does not
   protect against someone who controls that machine.
 
-OpenTelemetry export (`src/observability/otel-bridge.js`, see
-[docs/OTEL-COLLECTOR.md](../docs/OTEL-COLLECTOR.md)) is for tracing, not an
+OpenTelemetry export (`LOKI_TRACE_ENDPOINT`, see
+[docs/environment-variables.md](../docs/environment-variables.md)) is for tracing, not an
 audit log.
 
 ---

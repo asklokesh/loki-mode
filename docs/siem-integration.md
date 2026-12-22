@@ -88,27 +88,22 @@ those settings never sent anything. For a Splunk collector use the stream above 
 
 ## OpenTelemetry vendor templates (Datadog, Honeycomb)
 
-The OTEL bridge (`src/observability/otel-bridge.js`, a process you start by
-hand; see [OTEL-COLLECTOR.md](OTEL-COLLECTOR.md)) sends traces to
-`LOKI_OTEL_ENDPOINT`; with `LOKI_OTEL_GENAI=1` it exports each finished run
-under `.loki/runs/` as spans. `loki start` alone sends nothing. Traces are for
-observability; they are not an audit record. The settings below are recipes to
-copy into your shell.
+`loki start` sends traces to `LOKI_TRACE_ENDPOINT` (OTLP over HTTP) when it is set, and
+nothing otherwise. Traces are for observability; they are not an audit record. The
+settings below are recipes to copy into your shell.
 
 ### Datadog
 
 ```bash
 # Local Datadog Agent OTLP receiver
-export LOKI_OTEL_ENDPOINT=http://localhost:4318
-export LOKI_SERVICE_NAME=loki-mode
+export LOKI_TRACE_ENDPOINT=http://localhost:4318
 ```
 
 ### Honeycomb
 
 ```bash
-export LOKI_OTEL_ENDPOINT=https://api.honeycomb.io   # or https://api.eu1.honeycomb.io
-export LOKI_SERVICE_NAME=loki-mode
-export OTEL_EXPORTER_OTLP_HEADERS="x-honeycomb-team=YOUR_API_KEY,x-honeycomb-dataset=loki"
+export LOKI_TRACE_ENDPOINT=https://api.honeycomb.io   # or https://api.eu1.honeycomb.io
+export LOKI_TRACE_HEADERS="x-honeycomb-team=YOUR_API_KEY,x-honeycomb-dataset=loki"
 ```
 
 `OTEL_EXPORTER_OTLP_HEADERS` is not read by Loki's own code. It takes effect
