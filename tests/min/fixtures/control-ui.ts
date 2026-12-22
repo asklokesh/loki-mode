@@ -763,7 +763,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(model.safePrHref("https://github.com/acme/api/pull/12"), "https://github.com/acme/api/pull/12", "a real pull request URL");
     const members = draw(og.OrgView, { tab: "members", who: null, data: { members: [{ user_id: "u1", role: "member", email: bad, name: bad }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
     const tokens = draw(og.OrgView, { tab: "tokens", who: null, data: { tokens: [{ id: "t1", name: bad, org_id: "acme", user_id: null, role: "viewer", scopes: ["runs:read"], created_at: "2026-12-01T00:00:00Z", expires_at: null, revoked_at: null, last_used_at: null }] }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
-    const audit = draw(og.OrgView, { tab: "audit", who: null, data: { audit: { records: [{ type: "action", id: "1", ts: "2026-12-01T00:00:00Z", actor: bad, action: bad, target: bad, result: "ok", detail: bad, repo: bad, issue: null, started_by: null, session: null, trigger: null, login_kind: null, runner: null, provider: null, model: null, loki_version: null, pr_url: "javascript:alert(1)", cost_usd: null }], next_cursor: null, facets: { people: [bad], actions: [bad] } } }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
+    const audit = draw(og.OrgView, { tab: "audit", who: null, data: { audit: { records: [{ type: "action", id: "1", ts: "2026-12-01T00:00:00Z", actor: bad, action: bad, target: bad, result: "ok", detail: bad, repo: bad, issue: null, started_by: null, session: null, trigger: null, login_kind: null, runner: null, provider: null, model: null, loki_version: null, pr_url: "javascript:alert(1)", cost_usd: null }], next_cursor: null, facets: { people: [], actions: [] } } }, loading: false, page: 0, setPage: () => {}, q: "", setQ: () => {}, acts: noActs });
     const page = draw(rc.RecordView, { c: detail({ request_ref: bad, approvals: [fact("2026-12-01T01:00:00Z", { approver: bad, decision: bad }, true), fact("2026-12-01T01:00:00Z", { approver: bad }, false)] }), err: null });
     for (const [w, h] of [["members", members], ["tokens", tokens], ["audit", audit], ["signed record", page]] as const) {
       if (/<img|<script|href="javascript|<[^>]*\sonerror=/i.test(h) || !h.includes("&lt;img src=x onerror=alert(1)&gt;")) throw new Error(`${w}: server text became markup or a link, or was not shown as text`);
@@ -1579,7 +1579,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(tags(h, /<div class="sec">([^<]+)</g), ["Repositories", "More"], "groups");
     ok(shell({ counts: { all: 3 } }).includes("No name recorded yet"), "work with no name reads as none seen");
     const links = tags(h, /<a href="(#[^"]+)"/g);
-    eq(links, ["#needs", "#running", "#delivered", "#history", "#all", "#checks", "#runners", "#spend", "#causes", "#setup"], "links in order");
+    eq(links, ["#needs", "#running", "#delivered", "#history", "#all", "#checks", "#runners", "#deploys", "#moves", "#knowledge", "#spend", "#causes", "#setup"], "links in order");
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
