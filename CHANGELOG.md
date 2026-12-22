@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v13.18.0 - A new Hub, known security holes fixed across repositories, and less waiting in a run
+
+### New
+- **A new look for the whole Hub.** Every page is rebuilt from the same parts: Needs you, Work, one piece of work, goals, Repositories, Deploys, Montrics, Settings, and starting work. Lists are tables you can filter, sort and save as views, a row opens beside the list, and there is one main button on a page. It works on a phone, in light and dark.
+- **One piece of work in four tabs:** Promises, Change, Activity and Record. Each promise opens to what proves it, and the change can be read in the Hub.
+- **Known holes.** A page under Repositories lists the known security holes in the packages your repositories use, with how bad each one is, whether your code reaches it, and when it should be fixed. Fix all safe ones, decide on the rest, and follow each fix until the hole is gone from the main branch. A hole that comes back goes to Needs you.
+- `loki control holes` does the same in a terminal: scan, list, fix, decide, rule and report. Scan and list need no Hub.
+- A pull request that changes packages says which holes go, which stay and which come.
+- **Invite people** with a link, and see who was last active and what they spent.
+
+### Better
+- A command that hung is no longer started again the same way, and Loki says what to do instead.
+- When Loki's own check cannot run because a tool or a throwaway database is missing, it says so by name and does not send good work back for repair.
+- The session that writes the checks no longer runs all of them once more right before Loki does.
+- `loki verify` fails a change only for security holes the change itself brings in.
+- `loki verify-pr` also judges the packages of a dependency pull request.
+
+### What changes on upgrade
+- Old addresses in the Hub still work. "New work" is now part of the start box.
+- When a change touches packages, Loki asks a public advisory service about them. Only package names and versions are sent, and names that look private are not. Turn it off with `LOKI_HOLE_SCANNER=none`.
+- An organisation's rule for security holes can be changed by an admin only.
+
+### Removed
+- The old Hub pages and their style sheet.
+- The npm and pip audit counting in `loki verify`.
+
+### Known limits
+- Only npm, pnpm, yarn, bun, uv, poetry and Cargo files are read in full. `requirements.txt` and `go.mod` are read in part, and every file that was not read is named.
+- Holes in container images and in the operating system are not looked for.
+- A fix that brings in a new hole of its own waits for a person.
+
 ## v13.17.0 - One change, every repository
 
 ### New: say a change once, and Loki carries it to every repository that needs it
