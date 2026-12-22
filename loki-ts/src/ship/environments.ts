@@ -15,17 +15,17 @@ import { checkAfter, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeH
 import { changeOf, type Change } from "./change.ts";
 import { databaseProvider } from "./database.ts";
 import type { DeployOpts } from "./deploy.ts";
-import { DEPLOY_ADAPTERS } from "./adapters/index.ts";
+import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { runsDir } from "./gate.ts";
 import { holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./holds.ts";
 import { actOf, alive, appendShip, isMove, newShipId, nowOf, readShip, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type ActIds, type Now, type ReadLine, type Standing } from "./ledger.ts";
 import { sendShip } from "../trace/send.ts";
 import { applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
 import type { DatabasePlace, DeployProvider, DeployResult } from "./providers.ts";
-import { secretsFor } from "./secrets.ts";
+import { secretsFor, stepSecrets } from "./secrets.ts";
 import { policyRefusal, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
 
-const PROVIDERS: Record<TargetSpec["provider"], DeployProvider> = DEPLOY_ADAPTERS;
+const PROVIDERS: Record<string, DeployProvider> = DEPLOY_ADAPTERS; // a target whose provider is not here is refused before anything moves (adapterRefusal)
 export const UNPROVEN = "preview of an unproven build";
 
 const standing = (lines: readonly ReadLine[], target: string, environment: Environment): Standing | null => standings(lines).find((s) => s.target === target && s.environment === environment) ?? null;
@@ -34,7 +34,7 @@ const standing = (lines: readonly ReadLine[], target: string, environment: Envir
 export const linesFor = (lines: readonly ReadLine[], target: TargetSpec): ReadLine[] => lines.filter((l) => {
   if (l.target !== target.name) return true;
   if (l.kind === "database") return l.data["provider"] === target.database?.provider;
-  return !isMove(l) || (l.data["rehearsal"] === true) === PROVIDERS[target.provider].rehearsal;
+  return !isMove(l) || (l.data["rehearsal"] === true) === (PROVIDERS[target.provider]?.rehearsal === true);
 });
 
 /** One build that is, or was, in an environment, with the deploys that put it there. */
@@ -167,6 +167,8 @@ export async function prepare(p: Place, a: { target: string; environment: Enviro
   const no = (why: string): void => void got.refused.push(why);
   const refusal = policyRefusal(p.repoDir, a, p.env);
   if (refusal) no(refusal);
+  const unusable = target ? adapterRefusal("deploy", target.provider, p.env) : null;
+  if (unusable) no(unusable);
   if (!target) {
     if (!refusal) no(`no target ${a.target} is set up: list it under production.targets in .loki/policies.json`);
     return got;
@@ -186,7 +188,8 @@ export async function prepare(p: Place, a: { target: string; environment: Enviro
   got.plan = migrationsOf(got.change, readAt(p.repoDir, a.commit));
   for (const x of got.plan.problems) no(x);
   if (got.plan.migrations.length && !target.database) no(`this build changes the database schema (${got.plan.migrations[0]!.name}) and target ${target.name} names no database, so the change cannot be proven`);
-  else if (got.plan.migrations.length && !databaseProvider(target)) no(`Loki has no database provider ${target.database!.provider}`);
+  else if (got.plan.migrations.length && !databaseProvider(target)) no(adapterRefusal("database", target.database!.provider, p.env)!);
+  else if (got.plan.migrations.length && adapterRefusal("database", target.database!.provider, p.env)) no(adapterRefusal("database", target.database!.provider, p.env)!);
   else if (got.plan.migrations.length && !databaseLine(lines, target.name, a.environment)) no(`this build changes the database schema and ${a.environment} has no database yet: loki deploy database create --target ${target.name} --environment ${a.environment}`);
   if (a.environment !== "production") return got;
   got.yes = yesLine(p.lines, target, "production", a.commit);
@@ -214,7 +217,7 @@ const refusedMove = (refused: string[]): MoveResult => ({ ok: false, refused, id
 type KeptStep = Omit<DataStep, "migrations">;
 const kept = ({ migrations: _sql, ...s }: DataStep): KeptStep => s;
 
-const dbPlace = (p: Place, target: TargetSpec, environment: Environment): DatabasePlace => ({ recordDir: p.recordDir, target, environment, secrets: secretsFor({ recordDir: p.recordDir, target: target.name, environment }, "migrations", p.env, p.now()) });
+const dbPlace = (p: Place, target: TargetSpec, environment: Environment): DatabasePlace => ({ recordDir: p.recordDir, target, environment, secrets: stepSecrets({ recordDir: p.recordDir, target: target.name, environment }, target, "migrations", p.env, p.now()) });
 const stamp = (d: Date): string => d.toISOString().replace(/\.\d+Z$/, "Z");
 
 export interface TakenBack { ok: boolean; commit: string | null; code: DeployResult; data: DataBack; health: AfterDeploy["health"] | null }
@@ -228,8 +231,13 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   const steps = [bad.step, ...since.map((l) => stepOf(p, l))].filter((s): s is DataStep => s !== null && s.applied);
   const noWay = (note: string): TakenBack => ({ ok: false, commit: null, code: { ok: false, ref: null, url: null, note }, data: steps.length ? { ok: false, how: "none", note: "the data was left as it is, because the new code may still be there" } : NO_DATA, health: null });
   if (!to?.commit) return noWay(`there is no earlier healthy version of ${target.name} in ${environment} to go back to`);
-  const secrets = secretsFor({ recordDir: p.recordDir, target: target.name, environment }, "deploy", p.env, p.now());
-  const code = await PROVIDERS[target.provider].rollback({ id, repoDir: p.repoDir, recordDir: p.recordDir, target, environment, commit: to.commit, secrets, env: p.env });
+  let secrets: Record<string, string>;
+  try {
+    secrets = stepSecrets({ recordDir: p.recordDir, target: target.name, environment }, target, "deploy", p.env, p.now());
+  } catch (e) {
+    return noWay((e as Error).message);
+  }
+  const code = await PROVIDERS[target.provider]!.rollback({ id, repoDir: p.repoDir, recordDir: p.recordDir, target, environment, commit: to.commit, secrets, env: p.env });
   if (!code.ok) return { ...noWay(code.note), code };
   const data = steps.length ? await reverseAll(p, target, environment, steps) : NO_DATA;
   const health = await probeHealth(healthUrl(target, liveUrl(target, environment, code.url ?? to.url)), p.env);
@@ -255,13 +263,20 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   if (got.refused.length || !got.target) return refusedMove(got.refused);
   const { target, receipt } = got;
   const p: Place = { ...asked, lines: linesFor(asked.lines, target) };
-  const provider = PROVIDERS[target.provider];
+  const provider = PROVIDERS[target.provider]!;
   const id = newShipId(p.now());
   const started = stamp(p.now());
   const place = { recordDir: p.recordDir, target: target.name, environment: a.environment }, act = actAt(p, a.commit);
   const was = standing(p.lines, target.name, a.environment);
   const say: string[] = [];
   const checksSecrets = secretsFor(place, "checks", p.env, p.now());
+  let deploySecrets: Record<string, string>;
+  try { // read before anything is written: a Secret that cannot be read refuses the move, it never leaves a started line behind
+    deploySecrets = stepSecrets(place, target, "deploy", p.env, p.now());
+    if (got.plan.migrations.length) dbPlace(p, target, a.environment);
+  } catch (e) {
+    return refusedMove([(e as Error).message]);
+  }
   const errors = await watchErrors(target.errors, checksSecrets);
   let step: DataStep | null = null;
   let deployed: DeployResult = { ok: false, ref: null, url: null, note: "not started: the data step did not pass" };
@@ -290,7 +305,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     end = "held";
   } else if (!step || step.applied) {
     p.tell(`${provider.name}: putting ${a.commit.slice(0, 12)} in ${a.environment}`);
-    deployed = await provider.deploy({ id, repoDir: p.repoDir, recordDir: p.recordDir, target, environment: a.environment, commit: a.commit, secrets: secretsFor(place, "deploy", p.env, p.now()), env: p.env, ...(a.options ? { options: a.options } : {}) });
+    deployed = await provider.deploy({ id, repoDir: p.repoDir, recordDir: p.recordDir, target, environment: a.environment, commit: a.commit, secrets: deploySecrets, env: p.env, ...(a.options ? { options: a.options } : {}) });
     say.push(deployed.note);
     if (deployed.ok) {
       const live = liveUrl(target, a.environment, deployed.url);
@@ -359,6 +374,8 @@ const acceptCommand = (target: string, environment: Environment): string => `lok
 export async function acceptHeld(asked: Place, a: { target: string; environment: Environment; by: string; reason: string }): Promise<MoveResult> {
   const target = asked.policy.targets.find((t) => t.name === a.target);
   if (!target) return refusedMove([`no target ${a.target} is set up in .loki/policies.json`]);
+  const unusable = adapterRefusal("deploy", target.provider, asked.env);
+  if (unusable) return refusedMove([unusable]);
   const lines = linesFor(asked.lines, target);
   const cur = standing(lines, a.target, a.environment);
   if (!cur?.commit) return refusedMove([`nothing Loki put there is in ${a.environment} of ${a.target}`]);
@@ -374,7 +391,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
   const heldFor = why?.decision?.reason ?? why?.rolled_back?.data?.note ?? why?.data?.note ?? "no reason was recorded";
   const id = newShipId(asked.now());
   const at = stamp(asked.now());
-  const provider = PROVIDERS[target.provider];
+  const provider = PROVIDERS[target.provider]!;
   const said = { accepts: cur.deploy, held_for: heldFor, reason: a.reason };
   const taken = withGate(`${shipFile(asked.recordDir)}.gate`, (): MoveResult => { // read again: the yes is to the build that was looked at, not to one that came meanwhile
     const latest = linesFor(readShip(asked.recordDir), target);
@@ -395,6 +412,8 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
 export async function rollBack(asked: Place, a: { target: string; environment: Environment; by: string; reason: string }): Promise<MoveResult> {
   const target = asked.policy.targets.find((t) => t.name === a.target);
   if (!target) return refusedMove([`no target ${a.target} is set up in .loki/policies.json`]);
+  const unusable = adapterRefusal("deploy", target.provider, asked.env);
+  if (unusable) return refusedMove([unusable]);
   const p: Place = { ...asked, lines: linesFor(asked.lines, target) };
   const busy = running(p.lines, a.target, a.environment);
   if (busy) return refusedMove([`${busy.id} is moving a build to ${a.environment} of ${a.target} now; wait for it, or stop it first`]);
@@ -404,7 +423,7 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   if (refusal) return refusedMove([refusal]);
   const id = newShipId(p.now());
   const started = stamp(p.now()), act = actAt(p, cur.commit);
-  const provider = PROVIDERS[target.provider];
+  const provider = PROVIDERS[target.provider]!;
   // written before anything changes, as a deploy's is: no move starts meanwhile, and a rollback that is cut off never reads as the build still being live
   const overtaken = withGate(`${shipFile(p.recordDir)}.gate`, () => {
     const other = running(readShip(p.recordDir), a.target, a.environment);

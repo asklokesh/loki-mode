@@ -12,8 +12,9 @@ import { spawn } from "node:child_process";
 import { maskOutbound } from "../util/redact.ts";
 import { recordDir as recordDirOf, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import type { Environment } from "./ledger.ts";
-import { fileKeyPath, lokiHome, secretStore } from "./secret_stores.ts";
-import { productionPolicy } from "./targets.ts";
+import { offSentence, partOff } from "../util/parts_off.ts";
+import { fileKeyPath, lokiHome, namedSecretValues, secretStore } from "./secret_stores.ts";
+import { productionPolicy, type SecretsFromSpec } from "./targets.ts";
 
 export const STEPS = ["deploy", "migrations", "tests", "checks"] as const;
 export type Step = (typeof STEPS)[number];
@@ -151,6 +152,24 @@ export function secretsFor(p: Place, step: Step, env: NodeJS.ProcessEnv = proces
     const key = storeKey(env);
     return Object.fromEntries(mine.map(([name, e]) => [name, unseal(e.value, name, key)]));
   });
+}
+
+/** The values one step gets: the keys of the Secret a target named for it (secrets_from, read only; its steps default to deploy), then the stored values on top,
+ *  so a value a person stored wins. A production place never gives tests a value, as secretProblem says. Throws one plain sentence when the Secret cannot be read
+ *  or holds a name a step may not take, so a step never runs with half its keys. */
+export function stepSecrets(p: Place, target: { secrets_from?: SecretsFromSpec } | null, step: Step, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Record<string, string> {
+  const stored = secretsFor(p, step, env, now);
+  const from = target?.secrets_from;
+  if (!from || !(from.steps ?? ["deploy"]).includes(step) || (p.environment === "production" && step === "tests")) return stored;
+  if (partOff("secrets/kubernetes-secret", env)) throw new Error(offSentence("secrets/kubernetes-secret"));
+  const named = namedSecretValues({ name: from.kubernetes_secret, ...(from.namespace ? { namespace: from.namespace } : {}), ...(from.context ? { context: from.context } : {}) }, env);
+  const taken: Record<string, string> = {};
+  for (const [name, value] of Object.entries(named)) {
+    if (!NAME.test(name)) continue; // a key that cannot be an environment variable, such as tls.crt, is not a value for a step
+    if (RESERVED.has(name)) throw new Error(`the Secret ${from.kubernetes_secret} holds a key named ${name}, which the step itself needs, so no value was given; rename the key`);
+    if (value.length >= MASK_MIN) taken[name] = value;
+  }
+  return { ...taken, ...stored };
 }
 
 /** The values stored for step "tests" in the preview and staging places of this repository's record, for the checks that need a service. Never production

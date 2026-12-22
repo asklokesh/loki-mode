@@ -6,17 +6,27 @@ import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import type { Environment } from "./ledger.ts";
 import type { HoldClass } from "./holds.ts";
+import type { CommandSpec } from "./adapters/command.ts";
+import type { GitopsSpec } from "./adapters/gitops.ts";
+import type { LocalSpec } from "./adapters/local.ts";
+import type { Step } from "./secrets.ts";
 
 export interface PipelineSpec { workflow: string; ref?: string; repo?: string; watch_s?: number; poll_s?: number }
 export interface DatabaseSpec { provider: string /* a name of DATABASE_ADAPTERS (adapters/index.ts); the open default is postgres */; project?: string; database?: string; role?: string }
 export interface KubernetesSpec { namespace: string; deployment: string; container?: string; image: string /* holds {commit}; {environment} in any of these is the environment of the move */; context?: string; rollout_s?: number }
 export interface ErrorsSpec { url: string; field: string; window_s?: number; max_new?: number }
+/** Read the keys of a step from a Kubernetes Secret the team named (read only; values are never printed). steps default to ["deploy"]. */
+export interface SecretsFromSpec { kubernetes_secret: string; namespace?: string; context?: string; steps?: Step[] }
 export interface TargetSpec {
   name: string;
   environments: Environment[];
-  provider: "kubernetes" | "pipeline" | "cli" | "rehearsal"; // cli: a host's own command line tool, run here (adapters/host_cli.ts)
+  provider: string; // a name of DEPLOY_ADAPTERS (adapters/index.ts); cli: a host's own command line tool, run here (adapters/host_cli.ts)
   pipeline?: PipelineSpec;
   kubernetes?: KubernetesSpec;
+  gitops?: GitopsSpec;
+  command?: CommandSpec;
+  local?: LocalSpec;
+  secrets_from?: SecretsFromSpec;
   url?: Partial<Record<Environment, string>>;
   health_path?: string;
   database?: DatabaseSpec;

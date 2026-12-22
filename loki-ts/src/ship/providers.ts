@@ -82,13 +82,24 @@ export interface DeployResult {
   unhealthy?: true; // it is there, and the provider's own check says it is not right
   unsure?: true; // not ok, and it may still arrive: nobody knows what the provider did
   exit?: number; // how the provider command ended, when one ran
+  unsupported?: true; // not ok because this provider cannot do what was asked (not a failure of the thing itself)
 }
+/** What a deploy would change, said before it is done. `changes` is one plain line per thing; [] with ok true means nothing would change. */
+export interface DeployPlan { ok: boolean; changes: string[]; note: string; unsupported?: true }
 export interface DeployProvider {
   name: string;
   rehearsal: boolean; // true: nothing left this machine, and every record says so
   deploy(r: DeployRequest): Promise<DeployResult>;
   /** Puts an earlier commit back. */
   rollback(r: DeployRequest): Promise<DeployResult>;
+  /** What deploy would change, read only. A provider without it cannot say. */
+  plan?(r: DeployRequest): Promise<DeployPlan>;
+  /** Asks the place whether the build there answers. */
+  health?(r: DeployRequest): Promise<DeployResult>;
+  /** Takes the app away from the place. */
+  remove?(r: DeployRequest): Promise<DeployResult>;
+  /** The names of the keys this provider reads, never values. */
+  secretNames?: readonly string[];
 }
 
 /** One table as it is now: its columns in one fixed order, its row count and a digest of its rows, so two states compare without printing a value. */
@@ -155,6 +166,11 @@ export const rehearsalDeploy: DeployProvider = {
   rehearsal: true,
   deploy: (r) => place(r, `rehearsed ${r.commit.slice(0, 12)} in ${r.environment}: nothing left this machine`),
   rollback: (r) => place(r, `rehearsed going back to ${r.commit.slice(0, 12)} in ${r.environment}: nothing left this machine`),
+  async plan(r) {
+    const there = rehearsedCommit(r.recordDir, r.target.name, r.environment);
+    const changes = there === r.commit ? [] : [`put ${r.commit.slice(0, 12)} in the rehearsal place for ${r.target.name} in ${r.environment}${there ? ` (${there.slice(0, 12)} is there now)` : ""}; nothing leaves this machine`];
+    return { ok: true, changes, note: changes.length ? "this is a rehearsal, so nothing outside this machine would change" : `${r.commit.slice(0, 12)} is already in the rehearsal place for ${r.environment}` };
+  },
 };
 /** What the rehearsal says is in an environment, for a test and for `loki deploy environments`. */
 export function rehearsedCommit(recordDir: string, target: string, environment: Environment): string | null {
