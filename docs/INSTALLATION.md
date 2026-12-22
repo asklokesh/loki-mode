@@ -14,7 +14,7 @@ What changes for a person, and the one thing to do for each.
 
 Starting work:
 
-- Starting an issue again goes on with the stopped run or the open pull request by itself. To begin from nothing, add `--fresh`; it closes the pull request it replaces, once the new one is open.
+- Starting an issue again, or a goal in the same words, goes on with the stopped run or the open pull request by itself. To begin from nothing, add `--fresh`; it closes the pull request it replaces, once the new one is open.
 - Starting an issue with nothing left to do ends with exit code 0. It was 2. Change a script that tests for 2.
 - An issue whose work is already on the branch ends without a build. To build it anyway, use `--fresh`.
 - Large issues no longer start many agents by themselves. Set `LOKI_E10_ULTRACODE=1` when you want that.

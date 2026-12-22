@@ -182,13 +182,19 @@ export function closeToSessions(paths: readonly string[]): () => void {
 /** A run's records for a person, in its own folder: the sealed receipt, the pull request's text and the proof pages. They say what an independent check ran and
  *  what it printed, because a person has to see that. Every other file of a run is in session words (sessionWords). */
 export const PERSON_RECORDS = ["receipt.json", "receipt.md", "pr-body.md", "proof", "combined"] as const;
-/** Closes every record that is written for a person to the sessions of this run: this run's own, the folders of this repository's other runs, the last review
- *  handoff and the repository's kept records. record: the repository's folder under ~/.loki/repos, or null. */
+/** Where one checkout keeps copies of such records outside its runs: the last review, the records of a goal in parts and of its groups with their receipts, and
+ *  the receipts `loki backlog` keeps beside the checkout. */
+const personFolders = (checkout: string): string[] => [...["review", "milestones", "splits", "groups"].map((n) => join(checkout, ".loki", n)), join(`${checkout}-backlog`, "receipts")];
+/** Closes every record that is written for a person to the sessions of this run: this run's own, the folders of this repository's other runs, the
+ *  copies kept beside them (personFolders), the repository's kept records, and the same folders in its other checkouts on this machine: a run works in a worktree of its own by default, so the
+ *  runs before it are in the person's checkout and in worktrees that were kept. record: the repository's folder under ~/.loki/repos, or null. */
 export function closeRecords(repoDir: string, runId: string, record: string | null): () => void {
-  const runs = join(repoDir, ".loki", "runs");
-  let others: string[] = [];
-  try { others = readdirSync(runs).filter((n) => n !== runId && /^[A-Za-z0-9]/.test(n)).sort().slice(-30).map((n) => join(runs, n)); } catch { /* the first run here */ }
-  return closeToSessions([...(record === null ? [] : [join(record, "runs"), join(record, "work")]), ...others, join(repoDir, ".loki", "review"), ...PERSON_RECORDS.map((n) => join(runs, runId, n))]);
+  const runs = join(repoDir, ".loki", "runs"), names = (d: string): string[] => { try { return readdirSync(d).filter((n) => /^[A-Za-z0-9]/.test(n)).sort(); } catch { return []; } };
+  const newest = (d: string): string[] => names(d).filter((n) => n !== runId).slice(-30).map((n) => join(d, n));
+  const real = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } }, here = real(repoDir), trees = record === null ? "" : real(join(record, "worktrees"));
+  const registered = record === null ? [] : names(join(record, "checkouts")).flatMap((n) => { try { const p = (JSON.parse(readFileSync(join(record, "checkouts", n), "utf8")) as { path?: unknown }).path; return typeof p === "string" ? [p] : []; } catch { return []; } });
+  const there = (ps: string[]): string[] => ps.filter((p) => real(p) !== here && existsSync(join(p, ".loki"))), persons = there(registered.filter((p) => dirname(p) !== trees)), kept = record === null ? [] : there(newest(trees));
+  return closeToSessions([...(record === null ? [] : [join(record, "runs"), join(record, "work")]), ...newest(runs), ...[...persons, ...kept].map((p) => join(p, ".loki", "runs")), ...kept.map((p) => join(p, ".loki", "review")), ...[repoDir, ...persons].flatMap(personFolders), ...PERSON_RECORDS.map((n) => join(runs, runId, n))]);
 }
 export function closedBy(env: NodeJS.ProcessEnv): string[] {
   try {

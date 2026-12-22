@@ -613,6 +613,40 @@ grep -q '^loki: Starting over; this replaces https://github.com/acme/search/pull
     && ok "fresh e2e: --fresh on the same issue starts from main without the draft's work or holds, opens its own pull request, closes the one it replaces with a link to the new one, and leaves the old branch alone" \
     || { bad "fresh e2e: rc $RC, run $FRUN, pushed ${FTIP:0:12} on base ${FBASE:0:12}, draft branch at ${FDRAFT:0:12}, gh writes: $(grep -E '^(pr|api|issue)' "$T/cont-gh-writes.log" | cut -c1-80 | tr '\n' '|')"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
+# The same work started twice as a person starts it, in the run's own worktree (the default; the legs above run in the checkout): an issue, then a goal in
+# words. The stand-in for gh keeps the pull requests that were opened. Planted defects (each turns this row red): intake.ts `checkout -b` for the run's own
+# branch (the second start of the issue ends FAILED before any work); supervisor.ts without prepareContinue for a goal, or issues_run.ts takeStep reading no
+# pull request for a goal (the goal gets a second pull request).
+OW="$T/one-work"; mkdir -p "$OW/bin" "$OW/home"; git init -q --bare -b main "$OW/origin.git"; git -C "$RCE" push -q "$OW/origin.git" "$CBASE:refs/heads/main"
+git config --file "$OW/gitconfig" "url.$OW/origin.git.insteadOf" https://github.com/acme/search.git; git config --file "$OW/gitconfig" user.name e2e; git config --file "$OW/gitconfig" user.email e2e@example.invalid
+cat > "$OW/bin/gh" <<GH
+#!/usr/bin/env bash
+all="\$*"; at="https://github.com/acme/search/pull"
+case "\$all" in
+  "pr create "*) prev=""; for a in "\$@"; do [ "\$prev" = "--head" ] && echo "\$a" >> "$OW/heads"; [ "\$prev" = "--body-file" ] && { grep -q 'acme/search#24' "\$a" && echo "Refs acme/search#24" || echo "no issue"; } >> "$OW/refs"; prev="\$a"; done
+    echo "\$at/\$(wc -l < "$OW/heads" | tr -d ' ')"; exit 0 ;;
+  "pr list --repo acme/search --state open --json number,headRefName,body,url,"*)
+    n=0; while IFS= read -r head; do n=\$((n+1)); jq -cn --argjson n "\$n" --arg h "\$head" --arg b "\$(sed -n "\${n}p" "$OW/refs")" --arg u "\$at/\$n" --arg s "\$(git --git-dir "$OW/origin.git" rev-parse "refs/heads/\$head")" \
+      '{number: \$n, title: "[NOT PROVEN] x", headRefName: \$h, body: \$b, url: \$u, headRepositoryOwner: {login: "acme"}, isDraft: true, headRefOid: \$s, baseRefName: "main"}'; done < "$OW/heads" | jq -cs .; exit 0 ;;
+  "pr list --repo acme/search --head "*) n="\$(grep -m1 -nxF -- "\$6" "$OW/heads" | cut -d: -f1)"; [ -z "\$n" ] || echo "OPEN \$at/\$n"; exit 0 ;;
+  "pr view "*" --json author,comments") echo '{"author":{"login":"acme"},"comments":[]}'; exit 0 ;;
+  "api repos/acme/search/git/ref/heads/"*) git --git-dir "$OW/origin.git" rev-parse -q --verify "refs/heads/\${2#repos/acme/search/git/ref/heads/}"; exit 0 ;;
+esac
+exec "$T/bin-cont/gh" "\$@"
+GH
+chmod +x "$OW/bin/gh"; : > "$OW/heads"; : > "$OW/refs"; GIT_CONFIG_GLOBAL="$OW/gitconfig" git clone -q https://github.com/acme/search.git "$OW/repo"
+OWG=$'Add a multiply(a, b) function to calc.ts.\n\nAcceptance:\n- multiply(2, 3) returns 6\n- multiply(0, 5) returns 0'
+ow_start() { # ow_start <issue or goal>: one start; waits until its last check has let the worktree go
+    local i
+    OWO="$(cd "$OW/repo" && env -u LOKI_ISOLATION -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED HOME="$OW/home" CLAUDE_CONFIG_DIR="$OW/home/.claude" GIT_CONFIG_GLOBAL="$OW/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" \
+        PATH="$OW/bin:$T/bin-cont:$T/bin:$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_PROOF=off E2E_STUB_PROVER=none LOKI_RECEIPT_SIGNING_KEY_FILE="$OW/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$1" --max-cost 5 2>&1)"
+    for i in $(seq 1 180); do ls "$OW"/home/.loki/repos/github.com/acme/search/worktrees/*/.loki/run.lock >/dev/null 2>&1 || break; sleep 1; done
+    printf '%s, on %s' "$(sed -n '/^Outcome:/{s/^Outcome: *//p;q;}' <<< "$OWO")" "$(sed -n 's#^loki: Going on with https://github.com/acme/search/pull/\([0-9]*\): .*#\1#p' <<< "$OWO")"
+}
+OWR="$(ow_start acme/search#24); $(ow_start acme/search#24); pulls $(grep -c . "$OW/heads")"; OWR="$OWR / $(ow_start "$OWG"); $(ow_start "$OWG"); pulls $(grep -c . "$OW/heads")"
+[ "$OWR" = "NOT PROVEN, on ; NOT PROVEN, on 1; pulls 1 / NOT PROVEN, on ; NOT PROVEN, on 2; pulls 2" ] \
+    && ok "one pull request e2e: an issue and a goal in words, each started twice in the run's own worktree: the second start goes on with the pull request the first one opened, and each has one" || bad "one pull request e2e: $OWR"
+
 # --- CONTINUE-LATEST / CONTINUE-FIX: a continue reads the newest attempt on the draft; a draft left with only reviewer findings reruns as a fix run --------
 # The founder clicked "Have Loki fix these findings" on a NOT PROVEN run with 17 of 17 lines met and 2 findings open; the third attempt was handed the first
 # attempt's 20 holds, rebuilt from scratch, sized "large" from the issue text and wrote its proof again. Legs (real git, a throwaway HOME):

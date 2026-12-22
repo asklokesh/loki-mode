@@ -4,7 +4,7 @@
 // items as closure rounds until the reading is VERIFIED or a round moves nothing. New file: closure.ts (the rule table) is a protected label file, and this
 // owns only the model judgment and its wording; it never changes a verdict or a label rule.
 import type { JudgeAsk, JudgeCtx } from "../features/opus_consult.ts";
-import { NOT_ADDRESSED } from "../util/intent_card.ts"; import { askWords, sessionWords } from "../util/withheld.ts";
+import { NOT_ADDRESSED } from "../util/intent_card.ts"; import { askWords, proofWords, sessionWords } from "../util/withheld.ts";
 import { type CapReason, fileOfCheck, ruleOf, wallCheckNames } from "./closure.ts";
 import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
 import type { ProofRerun } from "./proof_rerun.ts";
@@ -82,7 +82,7 @@ const WITHHELD_KINDS: ReadonlySet<string> = new Set(["proof re-run did not pass"
 /** One open item in the words the builder gets. */
 export function builderWords(kind: string, detail: string, blind: ReadonlySet<string>): string {
   if (detail.startsWith(NOT_ADDRESSED)) return `this line of the request is not shown yet: ${detail.slice(NOT_ADDRESSED.length)}`;
-  return WITHHELD_KINDS.has(ruleOf(detail) ?? kind) || isBlind(detail, blind) ? WITHHELD : detail;
+  return WITHHELD_KINDS.has(ruleOf(detail) ?? kind) || isBlind(detail, blind) ? WITHHELD : proofWords(detail);
 }
 /** What a run's event log says of the same things. The log lies in the run's folder, where a session can read it, so it holds no text of an independent test, of
  *  what one printed, or of what the independent proof runs; the tests themselves are among the run's withheld files (util/withheld.ts), where a run that goes
@@ -99,7 +99,7 @@ function stageForLog(type: string, stage: string | null, data: Record<string, un
   if (type === "stage.completed" && stage === "wall") return { ...data, ...(data["readOnlyFiles"] ? { readOnlyFiles: rows(data["readOnlyFiles"]).map(({ content: _content, ...f }) => f) } : {}) };
   if (type === "stage.completed" && stage === "prove") {
     const quiet = (v: unknown): unknown => (v && typeof v === "object" ? { ...v, tail: "" } : v);
-    return { ...data, asks: rows(data["asks"]).map((a) => ({ ...a, cmd_line: "", head: quiet(a["head"]), base: quiet(a["base"]), reason: askWords(a["result"], a["reason"]) })), ...(data["setup"] ? { setup: quiet(data["setup"]) } : {}) };
+    return { ...data, asks: rows(data["asks"]).map((a) => ({ ...a, cmd_line: "", head: quiet(a["head"]), base: quiet(a["base"]), reason: askWords(a["result"], a["reason"]) })), ...(data["setup"] ? { setup: quiet(data["setup"]) } : {}), ...(data["endpoints"] ? { endpoints: rows(data["endpoints"]).map((e) => ({ ok: e["ok"] })) } : {}) };
   }
   if (type === "stage.completed" && stage === "implement") {
     const items = (v: unknown): unknown => (v && typeof v === "object" && Array.isArray((v as { regressed?: unknown }).regressed) ? { ...v, regressed: [...new Set((v as { regressed: unknown[] }).regressed.map((r) => `item ${String(r).split(":")[0]}`))] } : v);
