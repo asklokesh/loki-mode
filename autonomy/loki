@@ -1345,6 +1345,8 @@ cmd_stop() {
     local target_session=""
     local stop_all=false
     local graceful=false
+    local stop_fleet=false
+    local stop_reason=""
 
     # Parse arguments
     while [[ $# -gt 0 ]]; do
@@ -1372,6 +1374,8 @@ cmd_stop() {
                 echo "                     registered open program stopped and stop every live Loki 10 run"
                 echo "                     in this folder, the registered checkouts and Loki's own checkouts"
                 echo "                     (it also sets the stop marker; loki control unattended resume clears it)"
+                echo "  loki stop --all --fleet [--reason TEXT]"
+                echo "                     The same, then the Hub stops every runner and box too (loki control stop --fleet)"
                 echo ""
                 echo "The shared dashboard stays up if other projects are still"
                 echo "running; it is stopped only when no project remains (or --all)."
@@ -1382,6 +1386,18 @@ cmd_stop() {
             --all)
                 stop_all=true
                 shift
+                ;;
+            --fleet)
+                stop_fleet=true
+                shift
+                ;;
+            --reason)
+                if [ $# -lt 2 ]; then
+                    echo -e "${RED}--reason needs a value.${NC}"
+                    exit 1
+                fi
+                stop_reason="$2"
+                shift 2
                 ;;
             --graceful)
                 graceful=true
@@ -1719,7 +1735,12 @@ PYDASH
     # every registered open program is marked stopped, and every live Loki 10 run in this folder, the registered checkouts
     # and projects and Loki's own checkouts is stopped through its verified run.pid. Nothing is killed by name or pattern.
     if [ "$stop_all" = true ]; then
-        ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate control stop --all || { [ -z "${_LOKI_DELEGATE_WHY:-}" ] || echo "loki stop --all needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2; exit 1; } ) || true
+        local _fleet_args=()
+        if [ "$stop_fleet" = true ]; then
+            _fleet_args=(--fleet)
+            if [ -n "$stop_reason" ]; then _fleet_args+=(--reason "$stop_reason"); fi
+        fi
+        ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate control stop --all ${_fleet_args[@]+"${_fleet_args[@]}"} || { [ -z "${_LOKI_DELEGATE_WHY:-}" ] || echo "loki stop --all needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2; exit 1; } ) || true
 
         # FIX-DOCKER-STOP --all: also reap EVERY loki-mode container on this
         # machine (parity with the machine-wide PID kill above). Best-effort.
