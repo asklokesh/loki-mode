@@ -16,7 +16,7 @@ import { basename, join, relative, resolve } from "node:path";
 import { conflictReasonOf, partialCost, readEvents, recordChangeEvent, type Folded, endedCostUsd } from "../engine10/events.ts";
 import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
-import { eventsRelPath, readOriginUrl } from "./engine_origin.ts";
+import { eventsRelPath, githubRepoFromUrl, readOriginUrl } from "./engine_origin.ts"; import { grantGateSync } from "./grants.ts";
 import { stopOrderOf, type StopOrder } from "./run_control.ts";
 import { ALIVE_BEAT_MS, readAliveBeat, runOwnerAlive } from "./run_pid.ts";
 import { editsWhileStopped, withStoppedEdits, type StoppedEdits } from "../e10ext/preexisting_dirty.ts";
@@ -757,6 +757,11 @@ export function policyGate(repoDir: string, action: string, env: NodeJS.ProcessE
 export function prGate(repoDir: string, runId?: string): ({ deny: string } | { draft: boolean; note?: string }) & { policy?: PolicyDecision } {
   const gate = policyGate(repoDir, "pr", process.env, undefined, undefined, runId), policy = gate.record ? { policy: gate.record } : {};
   if (gate.decision === "deny") return { deny: `PR not opened: policy denied (${gate.reason})`, ...policy };
+  const goal = process.env["LOKI_GOAL_ID"]; // 13.2.0 grants: a goal that has grants opens a PR only inside one; no goal or no grant: as before
+  if (goal) {
+    const repo = githubRepoFromUrl(readOriginUrl(repoDir)) ?? repoDir, g = grantGateSync({ goal, action: "pr.open", repo, ...(runId ? { run: runId } : {}) });
+    if (g !== "none") return g.allowed ? { draft: gate.decision === "approval", note: `a grant allows this pull request (${g.grant})`, ...policy } : { draft: true, note: g.ask, ...policy };
+  }
   return gate.decision === "allow" && gate.reason.startsWith("policy NOT evaluated") ? { draft: false, note: gate.reason, ...policy } : { draft: gate.decision === "approval", ...policy };
 }
 /** MASS-2: a stacked slice's PR targets its parent slice's run branch (LOKI_PR_BASE, set by `loki issues run`).
