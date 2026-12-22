@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_CALLS, HOST_CALL_WORDS, httpFailure, originRefusal, secureUrl, signedBy, unsupported } from "./adapter.ts";
-import type { AdapterResult, HostAsk, HostCall, HostCan, Listed, OpenPrInput, SourceControlAdapter } from "./adapter.ts";
+import type { AdapterResult, BranchRules, HostAsk, HostCall, HostCan, Listed, OpenPrInput, SourceControlAdapter } from "./adapter.ts";
 import { remoteAddress } from "./host_names.ts";
 
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
@@ -22,6 +22,9 @@ const NO_FORGE: Record<Exclude<HostCall, "openOrUpdatePr">, string> = {
   mergeState: "Plain git cannot say whether a change was merged.",
   listChanges: "Plain git has no list of open changes.",
   event: "Plain git sends no events to Loki.",
+  branchRules: "Plain git has no branch rules to read.",
+  armMerge: "Plain git has no merge to arm.",
+  disarmMerge: "Plain git has no merge to disarm.",
 };
 
 /** What a host with no list of an owner's repositories says to a person who asked for one. Plain git has no listRepositories, so the registry asks for this sentence. */
@@ -90,6 +93,9 @@ export function plainGit(): SourceControlAdapter {
     mergeState: () => no("mergeState"),
     listChanges: () => no("listChanges"),
     event: () => no("event"),
+    branchRules: () => no("branchRules"),
+    armMerge: () => no("armMerge"),
+    disarmMerge: () => no("disarmMerge"),
   };
 }
 
@@ -145,6 +151,12 @@ const MARKER = /^[A-Za-z0-9_.:-]{1,100}$/;
 const fail = (reason: string, retryable = false): { ok: false; reason: string; retryable: boolean } => ({ ok: false, reason, retryable });
 
 export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter {
+  /** The calls no REST host answers yet, each with the sentence a person is given. */
+  const notYet: Partial<Record<HostCall, string>> = {
+    branchRules: `Loki cannot read branch rules on ${d.title} yet, so a person merges there.`,
+    armMerge: `Loki cannot arm a merge on ${d.title} yet, so a person merges there.`,
+    disarmMerge: `Loki cannot arm a merge on ${d.title} yet, so there is none to disarm.`,
+  };
   const f: typeof fetch = o.fetchImpl ?? (((u: string | URL | Request, i?: RequestInit) => fetch(u, i)) as typeof fetch);
   const target = (a: { repoDir: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): { w: Wire; token: string } | { err: string } => {
     const refused = originRefusal(a.repoDir, a.pinnedOrigin);
@@ -189,7 +201,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
     async can(remote, env = process.env): Promise<HostCan> {
       const p = remoteParts(remote), ready = p !== null && d.slugOk.test(p.slug) && ((env[d.tokenName] ?? "").trim() !== "");
       const no = p === null || !d.slugOk.test(p.slug) ? `This is not a ${d.title} repository address Loki can read.` : undefined;
-      return Object.fromEntries(HOST_CALLS.map((c) => [c, c === "event" || ready ? true : (no ?? `Set ${d.tokenName} to a key for ${d.title} and Loki can ${HOST_CALL_WORDS[c]} there.`)])) as HostCan;
+      return Object.fromEntries(HOST_CALLS.map((c) => [c, notYet[c] ?? (c === "event" || ready ? true : (no ?? `Set ${d.tokenName} to a key for ${d.title} and Loki can ${HOST_CALL_WORDS[c]} there.`))])) as HostCan;
     },
     async readIssue(a) {
       const t = await keyed(a); if (!("w" in t)) return t;
@@ -224,6 +236,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
     },
     async setStatus(a) {
       if (!/^[0-9a-f]{40}$/.test(a.sha)) return fail("the head is not a full commit id");
+      if (a.context !== undefined && a.context !== "loki/receipt") return unsupported(`Loki posts only its receipt status on ${d.title} yet.`);
       const t = await keyed(a); if (!("w" in t)) return t;
       return d.status(t.w, a.sha, a.state, hostText(a.description, 140));
     },
@@ -246,30 +259,83 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
       const r = d.read(h, a.body);
       return { ok: true, value: { kind: r.kind.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40) || "unknown", change: r.change && CHANGE.test(r.change) ? r.change : null } };
     },
+    branchRules: async () => unsupported(notYet.branchRules!),
+    armMerge: async () => unsupported(notYet.armMerge!),
+    disarmMerge: async () => unsupported(notYet.disarmMerge!),
   };
 }
 
 // ---- the stand-in forge (checks only) ----
-interface Change { id: string; branch: string; title: string; draft: boolean; state: "open" | "merged" | "closed"; head: string | null }
+interface Change { id: string; branch: string; base: string; title: string; draft: boolean; state: "open" | "merged" | "closed"; head: string | null; armed: string | null; merge_commit: string | null; merged_by: string | null }
 interface ForgeFile {
   next: number; changes: Change[]; comments: { change: string; marker: string; body: string }[];
-  statuses: { sha: string; state: string; description: string }[]; reviews: { change: string; by: string; state: "approved" | "changes" | "comment"; body: string }[];
+  statuses: { sha: string; context: string; state: string; description: string }[]; reviews: { change: string; by: string; state: "approved" | "changes" | "comment"; body: string }[];
   issues: { number: number; title: string; body: string; state: string }[]; checks: Record<string, "green" | "pending" | "red" | "none">;
+  rules: Record<string, BranchRules>;
+  arm: "ok" | "refuse" | "slow" | "cut";
 }
-export interface StandInForge { adapter: SourceControlAdapter; bare: string; file: string; read(): ForgeFile; write(f: ForgeFile): void }
+export interface StandInForge {
+  adapter: SourceControlAdapter; bare: string; file: string; read(): ForgeFile; write(f: ForgeFile): void;
+  /** The host's own turn: merge every armed change whose rules are met on the head it was armed with, and return their ids. */
+  settle(): string[];
+  /** A person merges the change. False when there is nothing open to merge. */
+  mergeBy(change: string, person: string): boolean;
+}
 
 /** A bare repository plus one JSON file in `dir`: changes, comments, statuses and reviews. Its remote is the bare repository's path. */
 export function standInForge(dir: string): StandInForge {
   mkdirSync(dir, { recursive: true });
   const bare = join(dir, "remote.git"), file = join(dir, "forge.json");
   if (!existsSync(bare)) spawnSync("git", ["init", "--bare", "--quiet", bare], { stdio: "ignore" });
-  const blank: ForgeFile = { next: 1, changes: [], comments: [], statuses: [], reviews: [], issues: [], checks: {} };
+  const blank: ForgeFile = { next: 1, changes: [], comments: [], statuses: [], reviews: [], issues: [], checks: {}, rules: {}, arm: "ok" };
   const read = (): ForgeFile => { try { return { ...blank, ...(JSON.parse(readFileSync(file, "utf8")) as ForgeFile) }; } catch { return { ...blank }; } };
   const write = (f: ForgeFile): void => { const tmp = `${file}.tmp`; writeFileSync(tmp, JSON.stringify(f, null, 2)); renameSync(tmp, file); };
   const tip = (branch: string): string | null => { const r = spawnSync("git", ["--git-dir", bare, "rev-parse", "-q", "--verify", `refs/heads/${branch}`], { encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : null; };
   const find = (f: ForgeFile, id: string): Change | undefined => f.changes.find((c) => c.id === id);
   const bad = (a: HostAsk): string | null => originRefusal(a.repoDir, a.pinnedOrigin) ?? (a.pinnedOrigin === bare ? null : "this stand-in forge only answers for its own bare repository");
   const gone = (): AdapterResult<never> => ({ ok: false, reason: "no such change on this host", retryable: false });
+  /** The file as it stands, after disarming every armed change whose branch moved. */
+  const current = (): ForgeFile => {
+    const f = read();
+    const moved = f.changes.filter((c) => c.armed && c.armed !== tip(c.branch));
+    if (moved.length) {
+      for (const c of moved) c.armed = null;
+      write(f);
+    }
+    return f;
+  };
+  const forgeGit = (args: string[]): string | null => {
+    const r = spawnSync("git", ["--git-dir", bare, "-c", "user.name=forge", "-c", "user.email=forge@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  /** A merge commit of the change's head into its base, made in the bare repository. No base branch or a conflict: nothing is merged. */
+  const merge = (c: Change, by: string | null): boolean => {
+    const head = tip(c.branch), base = tip(c.base);
+    if (!head || !base) return false;
+    const tree = forgeGit(["merge-tree", "--write-tree", base, head]);
+    const made = tree ? forgeGit(["commit-tree", tree.split("\n")[0]!, "-p", base, "-p", head, "-m", `Merge change ${c.id}`]) : null;
+    if (!made || forgeGit(["update-ref", `refs/heads/${c.base}`, made, base]) === null) return false;
+    Object.assign(c, { state: "merged", head, armed: null, merge_commit: made, merged_by: by });
+    return true;
+  };
+  const settle = (): string[] => {
+    const f = current(), done: string[] = [];
+    for (const c of f.changes) {
+      if (c.state !== "open" || !c.armed || f.checks[c.id] !== "green") continue;
+      const rules = f.rules[c.base];
+      const met = (rules?.required_statuses ?? []).every((n) => f.statuses.some((s) => s.sha === c.armed && s.context === n && s.state === "success"));
+      const approved = new Set(f.reviews.filter((r) => r.change === c.id && r.state === "approved").map((r) => r.by)).size;
+      if (met && approved >= (rules?.required_reviews ?? 0) && merge(c, null)) done.push(c.id);
+    }
+    if (done.length) write(f);
+    return done;
+  };
+  const mergeBy = (change: string, person: string): boolean => {
+    const f = read(), c = find(f, change);
+    if (!c || c.state !== "open" || !merge(c, person)) return false;
+    write(f);
+    return true;
+  };
   const adapter: SourceControlAdapter = {
     system: "stand-in",
     standIn: true,
@@ -284,8 +350,10 @@ export function standInForge(dir: string): StandInForge {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
       const p = pushBranch(a); if (!p.ok) return p;
       const f = read(), have = f.changes.find((c) => c.branch === a.branch && c.state === "open");
-      if (have) { have.head = tip(a.branch); write(f); return { ok: true, value: { url: `stand-in://${have.id}`, existing: true, local: false } }; }
-      const c: Change = { id: String(f.next++), branch: a.branch, title: a.title, draft: a.draft, state: "open", head: tip(a.branch) };
+      if (have) { have.head = tip(a.branch); if (have.armed !== have.head) have.armed = null; write(f); return { ok: true, value: { url: `stand-in://${have.id}`, existing: true, local: false } }; }
+      const main = forgeGit(["symbolic-ref", "--short", "HEAD"]);
+      const base = a.base ?? (main && tip(main) ? main : "main");
+      const c: Change = { id: String(f.next++), branch: a.branch, base, title: a.title, draft: a.draft, state: "open", head: tip(a.branch), armed: null, merge_commit: null, merged_by: null };
       f.changes.push(c); write(f);
       return { ok: true, value: { url: `stand-in://${c.id}`, existing: false, local: false } };
     },
@@ -308,13 +376,39 @@ export function standInForge(dir: string): StandInForge {
     async setStatus(a) {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
       if (!/^[0-9a-f]{40}$/.test(a.sha)) return { ok: false, reason: "the head is not a full commit id", retryable: false };
-      const f = read(); f.statuses = f.statuses.filter((s) => s.sha !== a.sha);
-      f.statuses.push({ sha: a.sha, state: a.state, description: a.description }); write(f);
+      const context = a.context ?? "loki/receipt";
+      const f = read(); f.statuses = f.statuses.filter((s) => s.sha !== a.sha || s.context !== context);
+      f.statuses.push({ sha: a.sha, context, state: a.state, description: a.description }); write(f);
       return { ok: true, value: undefined };
     },
     async checks(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = read(); return find(f, a.change) ? { ok: true, value: { state: f.checks[a.change] ?? "none" } } : gone(); },
     async reviews(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = read(); return find(f, a.change) ? { ok: true, value: f.reviews.filter((r) => r.change === a.change).map(({ by, state, body }) => ({ by, state, body })) } : gone(); },
-    async mergeState(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const c = find(read(), a.change); return c ? { ok: true, value: { state: c.state, head: c.head } } : gone(); },
+    async mergeState(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const c = find(current(), a.change); return c ? { ok: true, value: { state: c.state, head: c.state === "open" ? (tip(c.branch) ?? c.head) : c.head, merge_commit: c.merge_commit ?? null, merged_by: c.merged_by ?? null, armed: !!c.armed } } : gone(); },
+    async branchRules(a) {
+      const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
+      const r = read().rules[a.branch] ?? { required_statuses: [], pull_request: false, required_reviews: 0, auto_merge: true };
+      return { ok: true, value: { ...r, branch: a.branch } };
+    },
+    async armMerge(a) {
+      const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
+      if (read().arm === "slow") await new Promise((res) => setTimeout(res, 200));
+      const f = current(), c = find(f, a.change);
+      if (!c) return gone();
+      if (f.arm === "refuse") return { ok: false, reason: "the host refused to arm this merge", retryable: false };
+      if (c.state !== "open") return { ok: false, reason: "this change is not open", retryable: false };
+      if (f.rules[c.base]?.auto_merge === false) return { ok: false, reason: "this repository does not allow a merge to be armed", retryable: false };
+      if (a.head !== tip(c.branch)) return { ok: false, reason: "the head moved since it was read, so nothing was armed", retryable: false };
+      c.armed = a.head; write(f);
+      // cut: the host armed it and the answer was lost, so a caller has to look.
+      return f.arm === "cut" ? { ok: false, reason: "the answer from the host was cut off, so it is not known whether the call took effect", retryable: true, unsure: true } : { ok: true, value: { armed: true } };
+    },
+    async disarmMerge(a) {
+      const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
+      const f = read(), c = find(f, a.change);
+      if (!c) return gone();
+      c.armed = null; write(f);
+      return { ok: true, value: { armed: false } };
+    },
     async listChanges(a) {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
       return { ok: true, value: read().changes.filter((c) => c.state === "open" && (!a.branchPrefix || c.branch.startsWith(a.branchPrefix))).map((c) => ({ change: c.id, url: `stand-in://${c.id}`, title: c.title, head: c.branch, draft: c.draft })) };
@@ -327,7 +421,7 @@ export function standInForge(dir: string): StandInForge {
       } catch { return { ok: true, value: null }; }
     },
   };
-  return { adapter, bare, file, read, write };
+  return { adapter, bare, file, read, write, settle, mergeBy };
 }
 
 // ---- the stand-in company (a host that lists an owner's repositories) ----
