@@ -1,11 +1,12 @@
 // The default code host: plain git with no forge. New file: no module owned a remote with no pull request service behind it. It owns nothing by format and is
 // what code_hosts.ts answers when no other host owns the remote. It can push a branch to the pinned origin and nothing else: every forge call says, in one
-// plain sentence, that this host has no such thing. In the same file a stand-in forge for the checks (a bare repository and one JSON file); it is a test
-// double, not a part, and has no result file.
+// plain sentence, that this host has no such thing. In the same file the kit the REST code hosts share (restHost) and a stand-in forge for the checks (a bare
+// repository and one JSON file); the forge is a test double, not a part, and has no result file.
 import { spawnSync } from "node:child_process";
+import { timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HOST_CALLS, originRefusal, signedBy, unsupported } from "./adapter.ts";
+import { HOST_CALLS, HOST_CALL_WORDS, httpFailure, originRefusal, secureUrl, signedBy, unsupported } from "./adapter.ts";
 import type { AdapterResult, HostAsk, HostCall, HostCan, OpenPrInput, SourceControlAdapter } from "./adapter.ts";
 
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
@@ -21,13 +22,20 @@ const NO_FORGE: Record<Exclude<HostCall, "openOrUpdatePr">, string> = {
   event: "Plain git sends no events to Loki.",
 };
 
-/** git push of one branch to the pinned origin. Never prompts; the output is not kept (it can name the remote with credentials). */
-function pushBranch(a: { repoDir: string; branch: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): AdapterResult {
+/** git push of one branch to the pinned origin. Never prompts, never forces, never follows a redirect; the output is not kept (it can name the remote with
+ *  credentials). `key`: a token for the pinned origin only, handed to git by a one-shot credential helper that reads it from the child's environment, so it
+ *  is in no URL, no argument and no file. */
+function pushBranch(a: { repoDir: string; branch: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }, key?: { user: string; token: string }): AdapterResult {
   const refused = originRefusal(a.repoDir, a.pinnedOrigin);
   if (refused) return { ok: false, reason: refused, retryable: false };
   if (!BRANCH.test(a.branch)) return { ok: false, reason: "the branch name is not one Loki will push", retryable: false };
-  const env = { ...(a.env ?? process.env), GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
-  const r = spawnSync("git", ["-C", a.repoDir, "push", "--no-verify", a.pinnedOrigin, `refs/heads/${a.branch}:refs/heads/${a.branch}`], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const env: NodeJS.ProcessEnv = { ...(a.env ?? process.env), GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  const via: string[] = [];
+  if (key) {
+    env["LOKI_PUSH_TOKEN"] = key.token;
+    via.push("-c", "credential.helper=", "-c", `credential.helper=!f() { test "$1" = get && { echo username=${key.user}; echo "password=$LOKI_PUSH_TOKEN"; }; }; f`, "-c", "http.followRedirects=false");
+  }
+  const r = spawnSync("git", ["-C", a.repoDir, ...via, "push", "--no-verify", a.pinnedOrigin, `refs/heads/${a.branch}:refs/heads/${a.branch}`], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   return r.status === 0 ? { ok: true, value: undefined } : { ok: false, reason: "git push to the pinned origin was refused or did not answer", retryable: true };
 }
 
@@ -54,6 +62,156 @@ export function plainGit(): SourceControlAdapter {
     mergeState: () => no("mergeState"),
     listChanges: () => no("listChanges"),
     event: () => no("event"),
+  };
+}
+
+// ---- the kit two REST code hosts share (gitlab.ts, forgejo.ts) ----
+// New: both hosts answer the same ten calls over their own REST API at the address of the remote, so the guards live here once: the pinned origin, the key read
+// from one named value and sent only to that origin over https (or to a loopback stand-in), no redirect followed, an answer cut in the middle read as unsure, a
+// marker that posts once, and the push by plain git. A host file supplies only the shape of its own answers.
+type Wired = { ok: true; json: unknown } | { ok: false; reason: string; retryable: boolean; unsure?: true; auth?: boolean };
+export interface Wire { get(path: string): Promise<Wired>; send(method: "POST" | "PUT" | "PATCH", path: string, body: unknown): Promise<Wired>; readonly base: string; readonly slug: string }
+export interface RestChange { id: string; head: string | null }
+export interface RestDialect {
+  system: string; title: string; tokenName: string; pushUser: string; draftPrefix: string; slugOk: RegExp;
+  /** The web address of the host's own service, for a remote it owns by its format. */
+  ownsHost(host: string): boolean;
+  headers(token: string): Record<string, string>;
+  /** The API path of one repository. */
+  root(slug: string): string;
+  changeUrl(base: string, slug: string, id: string): string;
+  probe(base: string, f: typeof fetch): Promise<boolean>;
+  defaultBranch(w: Wire): Promise<AdapterResult<string>>;
+  find(w: Wire, branch: string): Promise<AdapterResult<RestChange | null>>;
+  create(w: Wire, a: { branch: string; base: string; title: string; body: string }): Promise<AdapterResult<RestChange>>;
+  /** Replace the body; title when given; ready: take the draft form off the title. */
+  refresh(w: Wire, id: string, a: { title?: string; body: string; ready: boolean }): Promise<AdapterResult>;
+  comments(w: Wire, id: string): Promise<AdapterResult<string[]>>;
+  post(w: Wire, id: string, body: string): Promise<AdapterResult>;
+  status(w: Wire, sha: string, state: "success" | "failure", description: string): Promise<AdapterResult>;
+  checks(w: Wire, id: string): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none" }>>;
+  reviews(w: Wire, id: string): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
+  merge(w: Wire, id: string): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null }>>;
+  list(w: Wire, prefix: string | undefined): Promise<AdapterResult<{ change: string; title: string; head: string; draft: boolean }[]>>;
+  issue(w: Wire, n: number): Promise<AdapterResult<{ title: string; body: string; state: string }>>;
+  /** Whether the host's own proof of the sender holds. */
+  proven(headers: Record<string, string>, body: string, secret: string): boolean;
+  /** The kind of event and the change number, from a body already proven. */
+  read(headers: Record<string, string>, body: string): { kind: string; change: string | null };
+}
+
+/** Text from a host, cut to a length; anything that is not text is empty. */
+export const hostText = (v: unknown, n: number): string => (typeof v === "string" ? v.slice(0, n) : "");
+/** Two secrets equal, compared in constant time. */
+export function sameSecret(a: string, b: string): boolean { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); }
+export const lowered = (h: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), String(v)]));
+
+/** The base address and repository path of a remote: https or http with the host's own port, or ssh and scp forms answered over https on the same host. */
+export function remoteParts(remote: string): { base: string; slug: string } | null {
+  const u = remote.trim();
+  const web = /^(https?):\/\/(?:[^@/]+@)?([^/]+)\/(.+?)(?:\.git)?\/?$/i.exec(u);
+  if (web) return { base: `${web[1]!.toLowerCase()}://${web[2]!.toLowerCase()}`, slug: web[3]! };
+  const ssh = /^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/i.exec(u) ?? /^[^@/\s]+@([^/:]+):(.+?)(?:\.git)?\/?$/.exec(u);
+  return ssh ? { base: `https://${ssh[1]!.toLowerCase()}`, slug: ssh[2]! } : null;
+}
+
+const CHANGE = /^\d{1,9}$/;
+const MARKER = /^[A-Za-z0-9_.:-]{1,100}$/;
+const fail = (reason: string, retryable = false): { ok: false; reason: string; retryable: boolean } => ({ ok: false, reason, retryable });
+
+export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter {
+  const f: typeof fetch = o.fetchImpl ?? (((u: string | URL | Request, i?: RequestInit) => fetch(u, i)) as typeof fetch);
+  const target = (a: { repoDir: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): { w: Wire; token: string } | { err: string } => {
+    const refused = originRefusal(a.repoDir, a.pinnedOrigin);
+    if (refused) return { err: refused };
+    const p = remoteParts(a.pinnedOrigin);
+    if (!p || !d.slugOk.test(p.slug)) return { err: `the pinned origin is not a ${d.title} repository address Loki can read` };
+    const token = ((a.env ?? process.env)[d.tokenName] ?? "").trim();
+    if (!token) return { err: `${d.tokenName} is not set, so ${d.title} cannot be asked` };
+    if (!secureUrl(p.base)) return { err: `the address of this ${d.title} server is not https, so no key was sent` };
+    const root = d.root(p.slug);
+    const call = async (method: string, path: string, body?: unknown): Promise<Wired> => {
+      let res: Response;
+      try {
+        res = await f(`${p.base}${root}${path}`, { method, redirect: "manual", headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...d.headers(token) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      } catch (e) { return { ok: false, reason: `the call to ${d.title} failed (${(e as Error)?.name ?? "Error"})`, retryable: true, unsure: true }; }
+      if (res.status >= 300 && res.status < 400 || res.type === "opaqueredirect") return { ok: false, reason: `${d.title} answered with a redirect, which Loki does not follow, so nothing was sent there`, retryable: false };
+      if (!res.ok) return httpFailure(`the call to ${d.title}`, res.status);
+      let text: string;
+      try { text = await res.text(); } catch { return { ok: false, reason: `the answer from ${d.title} was cut off, so it is not known whether the call took effect`, retryable: true, unsure: true }; }
+      if (text.trim() === "") return { ok: true, json: null };
+      try { return { ok: true, json: JSON.parse(text) as unknown }; } catch { return { ok: false, reason: `the answer from ${d.title} could not be read`, retryable: true, unsure: true }; }
+    };
+    return { token, w: { base: p.base, slug: p.slug, get: (path) => call("GET", path), send: (m, path, body) => call(m, path, body) } };
+  };
+  const changeId = (v: string): string | null => (CHANGE.test(v) ? v : null);
+  const bad = (what: string): { ok: false; reason: string; retryable: boolean } => fail(`${what} is not in a form Loki will send`);
+  const keyed = async (a: { repoDir: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): Promise<{ w: Wire; token: string } | { ok: false; reason: string; retryable: boolean }> => { const t = target(a); return "err" in t ? fail(t.err) : t; };
+  return {
+    system: d.system,
+    standIn: false,
+    secretNames: [d.tokenName],
+    owns: (remote) => { const p = remoteParts(remote); return p !== null && d.ownsHost(p.base.replace(/^https?:\/\//, "")); },
+    probe: (base, fetchImpl) => d.probe(base.replace(/\/+$/, ""), fetchImpl ?? f).catch(() => false),
+    async can(remote, env = process.env): Promise<HostCan> {
+      const p = remoteParts(remote), ready = p !== null && d.slugOk.test(p.slug) && ((env[d.tokenName] ?? "").trim() !== "");
+      const no = p === null || !d.slugOk.test(p.slug) ? `This is not a ${d.title} repository address Loki can read.` : undefined;
+      return Object.fromEntries(HOST_CALLS.map((c) => [c, c === "event" || ready ? true : (no ?? `Set ${d.tokenName} to a key for ${d.title} and Loki can ${HOST_CALL_WORDS[c]} there.`)])) as HostCan;
+    },
+    async readIssue(a) {
+      const t = await keyed(a); if (!("w" in t)) return t;
+      if (!Number.isInteger(a.number) || a.number < 1) return fail("the issue number is not a positive whole number");
+      const r = await d.issue(t.w, a.number); if (!r.ok) return r;
+      return { ok: true, value: { title: hostText(r.value.title, 500), body: hostText(r.value.body, 200_000), state: hostText(r.value.state, 20).toLowerCase(), url: null } };
+    },
+    async openOrUpdatePr(a) {
+      const t = await keyed(a); if (!("w" in t)) return t;
+      const p = pushBranch(a, { user: d.pushUser, token: t.token }); if (!p.ok) return p;
+      const have = await d.find(t.w, a.branch); if (!have.ok) return have;
+      if (have.value) return { ok: true, value: { url: d.changeUrl(t.w.base, t.w.slug, have.value.id), existing: true, local: false } };
+      let body = ""; try { body = readFileSync(a.bodyFile, "utf8"); } catch { return fail("the pull request body file could not be read"); }
+      const into = a.base ? { ok: true as const, value: a.base } : await d.defaultBranch(t.w); if (!into.ok) return into;
+      const made = await d.create(t.w, { branch: a.branch, base: into.value, title: a.draft ? `${d.draftPrefix}${a.title}` : a.title, body });
+      return made.ok ? { ok: true, value: { url: d.changeUrl(t.w.base, t.w.slug, made.value.id), existing: false, local: false } } : made;
+    },
+    async updatePr(a) {
+      const t = await keyed(a); if (!("w" in t)) return t;
+      const id = /(\d{1,9})\/?$/.exec(a.url)?.[1]; if (!id) return bad("the change address");
+      let body = ""; try { body = readFileSync(a.bodyFile, "utf8"); } catch { return fail("the pull request body file could not be read"); }
+      return d.refresh(t.w, id, { ...(a.title ? { title: a.keepDraft ? `${d.draftPrefix}${a.title}` : a.title } : {}), body, ready: a.keepDraft !== true });
+    },
+    async comment(a) {
+      const t = await keyed(a); if (!("w" in t)) return t;
+      const id = changeId(a.change); if (!id || !MARKER.test(a.marker)) return bad("the change number or the marker");
+      const tag = `<!-- loki:${a.marker} -->`, seen = await d.comments(t.w, id); if (!seen.ok) return seen;
+      if (seen.value.some((b) => b.includes(tag))) return { ok: true, value: { posted: false } };
+      const r = await d.post(t.w, id, `${tag}\n${a.body}`);
+      return r.ok ? { ok: true, value: { posted: true } } : r;
+    },
+    async setStatus(a) {
+      if (!/^[0-9a-f]{40}$/.test(a.sha)) return fail("the head is not a full commit id");
+      const t = await keyed(a); if (!("w" in t)) return t;
+      return d.status(t.w, a.sha, a.state, hostText(a.description, 140));
+    },
+    async checks(a) { const t = await keyed(a); if (!("w" in t)) return t; const id = changeId(a.change); return id ? d.checks(t.w, id) : bad("the change number"); },
+    async reviews(a) {
+      const t = await keyed(a); if (!("w" in t)) return t; const id = changeId(a.change); if (!id) return bad("the change number");
+      const r = await d.reviews(t.w, id);
+      return r.ok ? { ok: true, value: r.value.map((v) => ({ by: hostText(v.by, 100), state: v.state, body: hostText(v.body, 20_000) })) } : r;
+    },
+    async mergeState(a) { const t = await keyed(a); if (!("w" in t)) return t; const id = changeId(a.change); return id ? d.merge(t.w, id) : bad("the change number"); },
+    async listChanges(a) {
+      const t = await keyed(a); if (!("w" in t)) return t;
+      const r = await d.list(t.w, a.branchPrefix); if (!r.ok) return r;
+      return { ok: true, value: r.value.filter((x) => !a.branchPrefix || x.head.startsWith(a.branchPrefix)).map((x) => ({ change: x.change, url: d.changeUrl(t.w.base, t.w.slug, x.change), title: hostText(x.title, 500), head: x.head, draft: x.draft })) };
+    },
+    async event(a) {
+      const h = lowered(a.headers);
+      if (!a.secret || !d.proven(h, a.body, a.secret)) return { ok: true, value: null };
+      try { JSON.parse(a.body); } catch { return { ok: true, value: null }; }
+      const r = d.read(h, a.body);
+      return { ok: true, value: { kind: r.kind.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40) || "unknown", change: r.change && CHANGE.test(r.change) ? r.change : null } };
+    },
   };
 }
 
