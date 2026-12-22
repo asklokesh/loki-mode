@@ -296,12 +296,23 @@ loki control jobs add nightly-tidy --when "every day at 02:00" --what "Remove co
 }
 ```
 
-- `when` is a schedule with five cron fields, on this machine's clock or with `"zone": "utc"` in UTC, or `{ "kind": "webhook", "senders": ["jobs/build.key"] }` for a signed web call.
+- `when` is a schedule with five cron fields, on this machine's clock or with `"zone": "utc"` in UTC, or `{ "kind": "webhook", "senders": ["jobs/build.key"] }` for a signed web call, or `{ "kind": "alertmanager", "senders": ["jobs/alerts.key"] }` for the alerts of your monitoring.
 - `what` is a sentence, or an issue as `owner/name#12`. `where` is `.` for the repository the file is in, or `owner/name`.
 - `leave.actions` with `pr.open` lets it open pull requests that are ready to merge. Without it every one is a draft. No job merges or deploys.
 - `leave.until`, `leave.limit` (starts) and `leave.limit_usd` (per run) are held when you write them. Without them there is no limit.
 - A time that passed while the Hub was down starts once when it is back, and the job says it was late.
 - On the night the clocks move ahead, a time that does not exist (02:30) starts an hour later. On the night they move back, a time that comes twice starts once.
+
+**Alerts.** A job with `"kind": "alertmanager"` waits for the open Alertmanager webhook format (version 4). Point your monitoring at the job's address and send the
+secret named in `senders` as a bearer token (`Authorization: Bearer ...`); signed web call headers work too. A call that does not prove who sent it, or whose body
+is not that format, is refused with a sentence. One problem is one problem: the same alert group coming again is counted, not started again, and a resolved
+call starts nothing. Whatever the alert says in its labels and notes is kept as data for the work to read; it never picks a repository, a command or a person.
+A job file that names no sender is refused.
+
+**Looking after an app.** `loki deploy watch <target>` says what looking after that app is doing now: the problems seen, which have a fix, which fix is live,
+and whether the problem stopped. `--on` turns it on and `--off` turns it off, which needs a person and a running Hub. After a fix is live it is watched for 24
+hours. It says "Stopped" only when no alert for it came again and, when an error count is connected to the target, the count did not stay as high; when the count
+cannot be read it says it cannot tell, and never says zero. The same sentences are on the app's card in the Hub.
 
 **Nothing starts without your yes.** A new file, or one that changed, waits on Needs you until a person turns it on. The yes is for that version of the
 file: when it changes, the job waits again. `loki control jobs add` says the yes for the file it writes. While Loki is stopped (`loki stop --all`) no job starts.

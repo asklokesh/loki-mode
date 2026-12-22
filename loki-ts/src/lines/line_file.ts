@@ -12,7 +12,7 @@ export const LINES_DIR = "loki/jobs";
 export interface LineSpec {
   version: 1;
   name: string;
-  when: { kind: "schedule"; cron: string; zone?: "local" | "utc" } | { kind: "webhook"; senders: string[] };
+  when: { kind: "schedule"; cron: string; zone?: "local" | "utc" } | { kind: "webhook"; senders: string[] } | { kind: "alertmanager"; senders: string[] };
   what: string;
   where: string;
   leave: { actions: string[]; until?: string; limit?: number; limit_usd?: number };
@@ -45,11 +45,11 @@ export function parseLine(text: string, fileName: string): { ok: true; line: Lin
     const z = w["zone"];
     if (z !== undefined && z !== "local" && z !== "utc") return no('when.zone must be "local" or "utc"');
     when = z === undefined ? { kind: "schedule", cron: w["cron"] } : { kind: "schedule", cron: w["cron"], zone: z };
-  } else if (w["kind"] === "webhook") {
+  } else if (w["kind"] === "webhook" || w["kind"] === "alertmanager") {
     const s = w["senders"];
-    if (!isStrings(s) || s.length === 0 || s.some((x) => !x.trim())) return no('when.senders must name at least one secret, such as ["jobs/build.key"]');
-    when = { kind: "webhook", senders: s };
-  } else return no('when.kind must be "schedule" or "webhook"');
+    if (!isStrings(s) || s.length === 0 || s.some((x) => !x.trim())) return no(w["kind"] === "alertmanager" ? 'This job waits for an alert but names no sender. Write when.senders with the name of the secret the alert sender presents, such as ["jobs/alerts.key"]' : 'when.senders must name at least one secret, such as ["jobs/build.key"]');
+    when = { kind: w["kind"], senders: s };
+  } else return no('when.kind must be "schedule", "webhook" or "alertmanager"');
   const what = j["what"];
   if (typeof what !== "string" || what.length < 1 || what.length > 8000) return no('what must be 1 to 8000 characters: an issue such as "owner/repo#12", or the task in words');
   if (what.trimStart().startsWith("-")) return no("what must not start with a dash");
