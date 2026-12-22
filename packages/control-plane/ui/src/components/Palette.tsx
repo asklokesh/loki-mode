@@ -29,7 +29,7 @@ export function paletteActions(o: { repos: string[]; org: boolean; onNew: () => 
   // The keys the list pages answer to, so a person can find them without reading the code.
   for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 9"], ["Start new work", "n"], ["Open this search", "Shift K or Ctrl K"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
-  if (o.org) a.push({ group: "Go to", label: "Organisation", cli: "loki control tenancy help", go: to(href.org()), words: "members tokens audit" });
+  if (o.org) a.push({ group: "Go to", label: "Organisation", cli: "loki control tenancy help", go: to(href.org()), words: "members tokens audit" }, { group: "Go to", label: "Company figures", cli: "loki enterprise company list", go: to(href.org("company")), words: "company organisations analytics scorecard" });
   for (const r of o.repos) a.push({ group: "Repositories", label: r, cli: "", go: to(href.repo(r)), words: "repository repo" });
   return a;
 }

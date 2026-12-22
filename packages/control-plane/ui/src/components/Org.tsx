@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { getMembers, getTokens, HttpError, listAudit, type AuditRow, type Member, type TokenRow, type WhoAmI } from "../api";
 import { accessText, ago, day, ORG_CLI, ORG_TABS, pageOf, tokenState, type OrgTab } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
+import { Company } from "./Company";
 import { FilterBar, filterValues, sinceOptions, type FilterSpec } from "./FilterBar";
 
 type Err = { status: number; code?: string; message?: string };
@@ -14,10 +15,16 @@ const NEED: Record<OrgTab, [string, string]> = {
   members: ["the member list", "tokens with the org:read scope"],
   tokens: ["the API tokens", "tokens with the org:admin scope (organisation owners and admins)"],
   audit: ["the audit list", "the owner of this Control Plane (its LOKI_CONTROL_TOKEN) only"],
+  company: ["the company", "people with a role in the company"],
 };
 const STATE_TONE = { active: "ok", expired: "warn", revoked: "idle" } as const;
 const SIZE = 50;
 
+const OrgTabs = ({ tab }: { tab: OrgTab }) => (
+  <nav className="tabs" aria-label="Organisation">
+    {ORG_TABS.map(([k, label], i) => <a key={k} href={href.org(k)} aria-current={tab === k ? "page" : undefined} title={`Press ${i + 1}`}>{label}</a>)}
+  </nav>
+);
 export interface OrgData { members?: Member[]; tokens?: TokenRow[]; audit?: { actions: AuditRow[]; total: number; next_cursor: string | null }; err?: Err | null }
 
 /** Who is signed in, in one sentence. */
@@ -35,9 +42,7 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, audit
     <section className="page">
       <div className="dwrap">
         <p className="lede">{whoText(who)} Read only.</p>
-        <nav className="tabs" aria-label="Organisation">
-          {ORG_TABS.map(([k, label], i) => <a key={k} href={href.org(k)} aria-current={tab === k ? "page" : undefined} title={`Press ${i + 1}`}>{label}</a>)}
-        </nav>
+        <OrgTabs tab={tab} />
         <div className="card">
           {data.err ? <div className="ask" role="status"><h3>Not available to this sign-in</h3><p>{accessText(what, need, data.err)}</p></div> : null}
           {!data.err && loading ? <div className="empty">Loading</div> : null}
@@ -79,7 +84,7 @@ export function OrgView({ tab, who, data, loading, page, setPage, q, setQ, audit
           </> : null}
 
           {tab === "audit" ? <p className="note">The Control Plane records actions taken through it, such as runs started or stopped, saved settings, checkpoints and merges, answers sent with an API token, and each <code className="cmd">loki control tenancy</code> command that changes the store. Reading a page is not recorded, and nothing here can edit or remove an entry.</p>
-            : <p className="note">{tab === "tokens" ? "To create a token, run" : "To add a member or change a role, run"} <code className="cmd">{ORG_CLI[tab]}</code> on the Control Plane's machine with LOKI_TENANCY=1.{tab === "tokens" ? <> To revoke one, run <code className="cmd">loki control tenancy token revoke &lt;id|name&gt;</code>.</> : <> To remove one, run <code className="cmd">loki control tenancy member remove &lt;org&gt; &lt;user&gt;</code>.</>}</p>}
+            : <p className="note">{tab === "tokens" ? "To create a token, run" : "To add a member or change a role, run"} <code className="cmd">{ORG_CLI[tab === "tokens" ? "tokens" : "members"]}</code> on the Control Plane's machine with LOKI_TENANCY=1.{tab === "tokens" ? <> To revoke one, run <code className="cmd">loki control tenancy token revoke &lt;id|name&gt;</code>.</> : <> To remove one, run <code className="cmd">loki control tenancy member remove &lt;org&gt; &lt;user&gt;</code>.</>}</p>}
         </div>
       </div>
     </section>
@@ -107,6 +112,18 @@ export function auditSpecs(rows: readonly { actor: string; kind: string }[], now
     { key: "since", label: "Since", options: sinceOptions(now) }];
 }
 export function Org({ tab, who }: { tab: OrgTab; who: WhoAmI | null }) {
+  const { query } = useRoute();
+  if (tab !== "company") return <OrgPage tab={tab} who={who} />;
+  return (
+    <section className="page"><div className="dwrap">
+      <p className="lede">{whoText(who)} Read only.</p>
+      <OrgTabs tab={tab} />
+      <FilterBar specs={[{ key: "since", label: "Since", options: sinceOptions(Date.now()) }]} values={{ since: query?.["since"] ?? "" }} onChange={(v) => setQuery({ company: query?.["company"], ...v })} />
+      <div className="card"><Company query={query ?? {}} /></div>
+    </div></section>
+  );
+}
+function OrgPage({ tab, who }: { tab: Exclude<OrgTab, "company">; who: WhoAmI | null }) {
   const [data, setData] = useState<OrgData>({});
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(0);

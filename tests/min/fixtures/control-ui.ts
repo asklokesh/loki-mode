@@ -757,6 +757,23 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const a401 = view({ status: 401 }, "audit"), a404 = view({ status: 404 }, "audit");
     if (!a401.includes("Sign in to see the audit list") || !a404.includes("does not serve the audit list")) throw new Error("401 or 404 not worded");
   });
+  // Not yet planted: Company.tsx Cell draws a null value as 0 (the "not measured" test); getFigureRows without its test of the address (the last line).
+  await leg("company (#1029): each figure links to the rows it counts, what was not measured says so, and a link that names no list of rows is not asked", async () => {
+    const co = await import(join(ui, "components/Company.tsx")), api = await import(join(ui, "api.ts"));
+    const fig = (value: number | null, rows: string) => ({ value, rows });
+    const set = (n: number, sent: number) => ({
+      work: { pieces: fig(n, "/v1/work?org=red"), running: fig(0, "/v1/work?r"), spend_usd: fig(null, "/v1/work?s"), unpriced: fig(n, "/v1/work?u"), cost_per_verified_usd: fig(null, "/v1/work?v"), labels: { verified: fig(1, "/v1/work?label=verified"), review: fig(0, "/v1/work?label=review"), work: fig(0, "/v1/work?label=work") } },
+      scorecard: { repositories: sent, oldest_sent_at: sent ? "2026-12-01T00:00:00Z" : null, stay_days: 14, outcomes_read: { n: 1, of: 2 }, lines: sent ? [{ category: "all", closed: fig(7, "/v1/company/analytics/rows?of=closed"), stayed: { n: fig(3, "/v1/company/analytics/rows?of=stayed"), of: fig(4, "/v1/company/analytics/rows?of=known") }, reverted: { n: fig(0, "/v1/company/analytics/rows?of=revert_counted"), of: fig(4, "/v1/company/analytics/rows?of=revert_known") } }] : [] },
+    });
+    const page = (o: Record<string, unknown>): string => draw(co.CompanyView, { data: null, err: null, rows: null, rowsErr: null, open: null, since: null, ...o });
+    const full = page({ data: { since: null, company: "paint", total: set(5, 1), organisations: [{ org: "red", ...set(5, 1) }] } });
+    for (const x of ['href="#org/company?rows=%2Fv1%2Fcompany%2Fanalytics%2Frows%3Fof%3Dclosed"', "Whole company, Spent: not measured. Show the rows", "1 of 2 outcomes could be read"]) if (!full.includes(x)) throw new Error(`missing: ${x}`);
+    if (full.includes("$0.00")) throw new Error("money that was not measured is drawn as $0.00");
+    if (!page({ data: { since: null, total: set(5, 0), organisations: [] } }).includes("loki report scorecard --all --send")) throw new Error("no way to send the scorecards");
+    const rows = page({ data: { since: null, total: set(1, 1), organisations: [] }, open: "x", rows: { total: 2, rows: [{ org: "red", repo: "red/api", pr_url: "javascript:alert(1)", label: "VERIFIED", state: "merged", reverted: false, usd: null }] } });
+    if (rows.includes('href="javascript') || !rows.includes("The first 1 of 2")) throw new Error("the rows");
+    for (const bad of ["/v1/runs", "https://example.com/v1/work?x", "/v1/work", "/v1/company/analytics/rowsx?a"]) if (await api.getFigureRows(bad).then(() => true, (e: Error) => !e.message.includes("names no list of rows"))) throw new Error(`asked: ${bad}`);
+  });
   await leg("hostile text (E1/E2): names, refs and audit details render as text; a pull request links only as an https pull request URL", () => {
     const bad = '<img src=x onerror=alert(1)><script>alert(2)</script><a href="javascript:alert(3)">x</a>';
     eq([model.safePrHref("javascript:alert(1)"), model.safePrHref("acme/api#12"), model.safePrHref("/acme/api/pull/1"), model.safePrHref("http://github.com/a/b/pull/1"), model.safePrHref("https://u:p@github.com/a/b/pull/1")], [null, null, null, null, null], "refused");

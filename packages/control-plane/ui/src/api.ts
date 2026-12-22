@@ -565,3 +565,17 @@ export async function startIssues(body: StartIssuesBody): Promise<StartIssuesRes
   await failIfNotOk(res);
   return (await res.json()) as StartIssuesResult;
 }
+
+// ---- the company's figures (#1029, routes/company.ts) ----
+/** One count, and the address that lists exactly what it counts. */
+export interface Figure { value: number | null; rows: string }
+export interface FigureSet {
+  work: Record<"pieces" | "running" | "spend_usd" | "unpriced" | "cost_per_verified_usd", Figure> & { labels: Record<string, Figure> };
+  scorecard: { repositories: number; oldest_sent_at: string | null; stay_days: number; outcomes_read: { n: number; of: number }; lines: { category: string; closed: Figure; stayed: { n: Figure; of: Figure }; reverted: { n: Figure; of: Figure } }[] };
+}
+export interface CompanyFigures { since: string | null; company?: string; total: FigureSet; organisations: (FigureSet & { org: string })[] }
+/** Pieces of work (GET /v1/work), or closed changes and people's changes (GET /v1/company/analytics/rows). */
+export interface FigureRows { total: number; work?: WorkItem[]; rows?: { org: string; repo: string; pr_url?: string; sha?: string; label?: string; state?: string; reverted?: unknown; usd?: number | null }[] }
+export const getCompanyFigures = (company: string | null, since: string | null): Promise<CompanyFigures> => get(`/v1/company/analytics?${new URLSearchParams([["company", company ?? ""], ["since", since ?? ""]].filter(([, v]) => v) as [string, string][])}`);
+/** The address comes from the page's own hash, so only the two lists a figure can name are asked. */
+export const getFigureRows = (path: string): Promise<FigureRows> => (/^\/v1\/(work|company\/analytics\/rows)\?[^#]*$/.test(path) ? get(path) : Promise.reject(new Error("This link names no list of rows.")));

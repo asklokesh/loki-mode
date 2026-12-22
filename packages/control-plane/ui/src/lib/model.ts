@@ -412,8 +412,8 @@ export function tenancyFrom(status: number, body: unknown): boolean {
   if (status === 200) return typeof b.kind === "string";
   return status === 403 && (b.code === "scope_missing" || b.code === "scope_undeclared");
 }
-export type OrgTab = "members" | "tokens" | "audit";
-export const ORG_TABS: [OrgTab, string][] = [["members", "Members"], ["tokens", "API tokens"], ["audit", "Audit"]];
+export type OrgTab = "members" | "tokens" | "audit" | "company";
+export const ORG_TABS: [OrgTab, string][] = [["members", "Members"], ["tokens", "API tokens"], ["audit", "Audit"], ["company", "Company"]];
 export const isOrgTab = (s: string | undefined): s is OrgTab => ORG_TABS.some(([k]) => k === s);
 /** The terminal command that does what the read-only views cannot (no HTTP route writes members or tokens in this release). */
 export const ORG_CLI: Record<"members" | "tokens", string> = {
