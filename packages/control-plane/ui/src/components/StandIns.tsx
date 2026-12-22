@@ -3,41 +3,42 @@
 import { useCallback, useEffect, useState } from "react";
 import { HttpError, type WhoAmI } from "../api";
 import { getStandIns, sayStandInYes, takeStandInYesBack, type StandInsAnswer } from "../lib/calls";
-import { useAct } from "../lib/data";
-import { EmptyState, Loading, Said } from "./Shell";
+import { useDo } from "./Admin";
+import { Button } from "./Controls";
+import { DataTable, type Column } from "./Table";
+import { Empty, ErrorNote, Loading, NotAllowed } from "./Status";
 
 export const STAND_INS_NOT_ALLOWED = "Your sign-in may not read who steps in. Ask the person who runs this Hub.";
 export const STAND_INS_EMPTY = "No order of models is set. To choose who steps in, name the models in order in the repository's loki.yaml, under model_policy, then the agent (claude or opencode), then build.";
 const YES: Record<"said" | "needed" | "not needed", string> = { said: "Yes said", needed: "Needs a yes", "not needed": "No yes needed" };
 const hostOf = (endpoint: string): string => { try { return new URL(endpoint).host || endpoint; } catch { return endpoint.replace(/^[a-z]+:\/\//i, "").split("/")[0] ?? endpoint; } };
+const ORDER = ["Used first", "Takes over when the first stops", "Takes over after that"];
 
-export interface StandInsViewProps { a: StandInsAnswer | null; error: { status: number; message: string } | null; onRetry: () => void; onYes: (host: string) => void; onBack: (host: string) => void; busy?: boolean; said?: { t: string; bad: boolean } | null }
-export function StandInsView({ a, error, onRetry, onYes, onBack, busy = false, said = null }: StandInsViewProps) {
-  if (error && (error.status === 403 || error.status === 404)) return <EmptyState say={STAND_INS_NOT_ALLOWED} />;
-  if (!a) return error ? <div className="err" role="alert">{error.message} <button type="button" className="btn" onClick={onRetry}>Try again</button></div> : <Loading what="Reading who steps in" rows={2} />;
-  if (a.error) return <div className="err" role="alert">{a.error} <button type="button" className="btn" onClick={onRetry}>Try again</button></div>;
+export interface StandInsViewProps { a: StandInsAnswer | null; error: { status: number; message: string } | null; onRetry: () => void; onYes: (host: string) => void; onBack: (host: string) => void; busy?: boolean }
+type Line = { key: string; i: number; model: string; host: string | null; yes: "said" | "needed" | "not needed" };
+export function StandInsView({ a, error, onRetry, onYes, onBack, busy = false }: StandInsViewProps) {
+  if (error && (error.status === 403 || error.status === 404)) return <NotAllowed>{STAND_INS_NOT_ALLOWED}</NotAllowed>;
+  if (!a) return error ? <ErrorNote what="Who steps in could not be read." who={error.message} action={<Button onClick={onRetry}>Try again</Button>} /> : <Loading what="Reading who steps in" rows={2} />;
+  if (a.error) return <ErrorNote what="Who steps in could not be read." who={a.error} action={<Button onClick={onRetry}>Try again</Button>} />;
   return (
-    <section className="blk" aria-label="Who steps in">
-      <h3>Who steps in</h3>
-      <p className="plain">{a.when_stops}</p>
-      {a.roles.length === 0 ? <EmptyState say={STAND_INS_EMPTY} /> : a.roles.map((r) => (
-        <div key={r.role} className="blk">
-          <h4>{r.name}</h4>
-          <ol className="plainlist">{r.order.map((m, i) => {
-            const host = m.endpoint ? hostOf(m.endpoint) : null;
-            return (
-              <li key={`${m.model} ${i}`}>
-                {m.model}{i === 0 ? ", used first" : i === 1 ? ", takes over when the first stops" : ", takes over after that"}{host ? `, at ${host}` : ""}. {YES[m.yes]}.
-                {a.can_say_yes && host && m.yes === "needed" ? <> <button type="button" className="btn" disabled={busy} onClick={() => onYes(host)}>Yes, code may go there</button></> : null}
-                {a.can_say_yes && host && m.yes === "said" ? <> <button type="button" className="btn" disabled={busy} onClick={() => onBack(host)}>Take the yes back</button></> : null}
-              </li>
-            );
-          })}</ol>
-        </div>
-      ))}
-      {!a.can_say_yes && a.roles.some((r) => r.order.some((m) => m.yes === "needed")) ? <p className="note">An endpoint here needs a yes before code may go there. Only an administrator can say it.</p> : null}
-      <Said said={said} />
-      {a.from ? <p className="note">Where this is set: {a.from}</p> : null}
+    <section className="lk-sect" aria-label="Who steps in">
+      <h2>Who steps in</h2>
+      <p className="lk-f2">{a.when_stops}</p>
+      {a.roles.length === 0 ? <Empty icon="list" title="No order of models is set">{STAND_INS_EMPTY}</Empty> : a.roles.map((r) => {
+        const rows: Line[] = r.order.map((m, i) => ({ key: `${r.role}-${m.model}-${i}`, i, model: m.model, host: m.endpoint ? hostOf(m.endpoint) : null, yes: m.yes }));
+        const cols: Column<Line>[] = [
+          { key: "order", label: "Order", w: 280, cell: (l) => ORDER[Math.min(l.i, 2)] },
+          { key: "model", label: "Model", cell: (l) => <span className="lk-cut">{l.model}{l.host ? ` at ${l.host}` : ""}</span> },
+          { key: "yes", label: "Yes", w: 220, cell: (l) => (
+            <span className="lk-line">{YES[l.yes]}
+              {a.can_say_yes && l.host && l.yes === "needed" ? <Button small disabled={busy} onClick={() => onYes(l.host!)}>Yes, code may go there</Button> : null}
+              {a.can_say_yes && l.host && l.yes === "said" ? <Button small kind="plain" disabled={busy} onClick={() => onBack(l.host!)}>Take the yes back</Button> : null}
+            </span>) },
+        ];
+        return <div key={r.role}><h3>{r.name}</h3><DataTable label={`Who steps in for ${r.name}`} columns={cols} rows={rows} rowId={(l) => l.key} flush wrap /></div>;
+      })}
+      {!a.can_say_yes && a.roles.some((r) => r.order.some((m) => m.yes === "needed")) ? <NotAllowed>An endpoint here needs a yes before code may go there. Only an administrator can say it.</NotAllowed> : null}
+      {a.from ? <p className="lk-f2 lk-sm">Where this is set: {a.from}</p> : null}
     </section>
   );
 }
@@ -46,7 +47,7 @@ export function StandIns({ who }: { who: WhoAmI | null }) {
   const [a, setA] = useState<StandInsAnswer | null>(null), [error, setError] = useState<StandInsViewProps["error"]>(null);
   const load = useCallback((): void => { getStandIns().then((x) => { setA(x); setError(null); }, (e: unknown) => setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message })); }, []);
   useEffect(() => { load(); }, [load, who?.token_id, who?.role]);
-  const { busy, said, act } = useAct();
-  const run = (f: (h: string) => Promise<StandInsAnswer>, h: string, ok: string): void => void act(async () => { setA(await f(h)); return ok; });
-  return <StandInsView a={a} error={error} onRetry={load} busy={busy} said={said} onYes={(h) => run(sayStandInYes, h, `Code may go to ${h} when a model steps in.`)} onBack={(h) => run(takeStandInYesBack, h, `The yes for ${h} is taken back.`)} />;
+  const { busy, run } = useDo();
+  const go = (f: (h: string) => Promise<StandInsAnswer>, h: string, ok: string): void => void run(async () => { setA(await f(h)); return ok; });
+  return <StandInsView a={a} error={error} onRetry={load} busy={busy} onYes={(h) => go(sayStandInYes, h, `Code may go to ${h} when a model steps in.`)} onBack={(h) => go(takeStandInYesBack, h, `The yes for ${h} is taken back.`)} />;
 }
